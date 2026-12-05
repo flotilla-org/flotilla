@@ -35,7 +35,6 @@ use flotilla_vcs::vcs::REMOTE_CHECKOUT_ARCHIVE_SWEEP_TIMEOUT;
 use futures::stream::{BoxStream, SelectAll};
 use futures::FutureExt;
 use futures::StreamExt;
-use serde_json::Value;
 use tokio::{
     sync::{broadcast, oneshot, watch, Mutex},
     task::JoinHandle,
@@ -74,63 +73,52 @@ pub(super) fn spawn_charter_head_observer_task(daemon: Arc<InProcessDaemon>) -> 
 }
 
 /// Reconciles bound project charters, their image layers and cache retention at the start, then
-/// whenever a charter source's head moves, a Project's spec changes or a Repository changes. A
-/// watch that fails or ends is made again on [`LOCAL_RETRY_BACKOFF`], and the pass runs again then.
+/// whenever a charter source's head moves, a Project's spec changes or a Repository changes. Its
+/// watches end only with their store; ones it cannot make stop it, with the reason.
 pub(super) fn spawn_charter_reconciliation_task(daemon: Arc<InProcessDaemon>, namespace: String) -> JoinHandle<()> {
     tokio::spawn(attributed(caller("charter manifests"), async move {
         let mut moved = daemon.charter_heads_moved();
-        let mut lost = 0;
+        let reads = daemon.resource_reads();
+        let watches = async {
+            let projects = reads.listed::<flotilla_resources::Project>().watch(&namespace).await?;
+            let repositories = reads.keyed::<flotilla_resources::Repository>().changes().await?;
+            Ok::<_, ResourceError>((projects, repositories))
+        };
+        let (mut projects, mut repositories) = match watches.await {
+            Ok(watches) => watches,
+            Err(error) => {
+                error!(%error, "charter reconciliation could not watch its inputs; bound charters are not reconciled until the daemon restarts");
+                return;
+            }
+        };
+        // Each Project's spec as last seen: its status is the pass's own write.
+        let mut specs = BTreeMap::<String, String>::new();
         loop {
-            if lost > 0 {
-                tokio::time::sleep(LOCAL_RETRY_BACKOFF.delay(lost)).await;
+            if let Err(error) = daemon.reconcile_bound_project_charters().instrument(tracing::info_span!("charter manifests")).await {
+                warn!(%error, "bound project charter reconciliation failed");
             }
-            let reads = daemon.resource_reads();
-            let watches = async {
-                let projects = reads.listed::<flotilla_resources::Project>().watch(&namespace).await?;
-                let repositories = reads.keyed::<flotilla_resources::Repository>().changes().await?;
-                Ok::<_, ResourceError>((projects, repositories))
-            };
-            let (mut projects, mut repositories) = match watches.await {
-                Ok(watches) => watches,
-                Err(error) => {
-                    lost += 1;
-                    warn!(%error, lost, "watch charter inputs failed");
-                    continue;
-                }
-            };
-            // Each Project's spec as last seen: its status is the pass's own write.
-            let mut specs = BTreeMap::<String, String>::new();
             loop {
-                if let Err(error) = daemon.reconcile_bound_project_charters().instrument(tracing::info_span!("charter manifests")).await {
-                    warn!(%error, "bound project charter reconciliation failed");
-                }
-                let woken = loop {
-                    tokio::select! {
-                        _ = moved.recv() => break true,
-                        event = projects.next() => match event {
-                            Some(Ok(event)) => {
-                                if project_spec_changed(&mut specs, &event) {
-                                    break true;
-                                }
+                tokio::select! {
+                    head = moved.recv() => match head {
+                        Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => break,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                    },
+                    event = projects.next() => match event {
+                        Some(Ok(event)) => {
+                            if project_spec_changed(&mut specs, &event) {
+                                break;
                             }
-                            Some(Err(error)) => {
-                                warn!(%error, "project watch failed; resubscribing");
-                                break false;
-                            }
-                            None => break false,
-                        },
-                        event = repositories.next() => match event {
-                            Some(()) => break true,
-                            None => break false,
-                        },
-                    }
-                };
-                if !woken {
-                    break;
+                        }
+                        // The watch reads the change again at the store's next commit.
+                        Some(Err(error)) => warn!(%error, "the project watch could not read a change"),
+                        None => return,
+                    },
+                    event = repositories.next() => match event {
+                        Some(()) => break,
+                        None => return,
+                    },
                 }
-                lost = 0;
             }
-            lost += 1;
         }
     }))
 }
@@ -810,7 +798,16 @@ pub(super) fn spawn_heartbeat_task_with_credentials(
     tokio::spawn(attributed(caller("host heartbeat"), async move {
         let mut ticker = tokio::time::interval(interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // Made before the first publish, so a declaration applied after it wakes the next. The
+        // declarations' own changes: the port's ticks also follow every other definition kind's
+        // writes. The watch ends only with its store.
         let mut declarations: Option<BoxStream<'static, ()>> = None;
+        if credential_store.is_some() {
+            match daemon.resource_reads().listed::<CredentialSpec>().watch(&namespace).await {
+                Ok(watch) => declarations = Some(watch.map(|_| ()).boxed()),
+                Err(error) => error!(%error, "credential declarations cannot be watched; held credentials are judged each heartbeat"),
+            }
+        }
         loop {
             let declaration = async {
                 match declarations.as_mut() {
@@ -818,22 +815,13 @@ pub(super) fn spawn_heartbeat_task_with_credentials(
                     None => std::future::pending().await,
                 }
             };
-            let (ticked, watching) = tokio::select! {
-                _ = ticker.tick() => (true, true),
-                () = runtime_health.heartbeat_now.notified() => (false, true),
-                event = declaration => (false, event.is_some()),
-            };
-            if !watching {
-                declarations = None;
-            }
-            // Made at a tick, before the publish, so a declaration applied after the publish wakes
-            // the next; one that fails or closes is made again an interval later.
-            if ticked && declarations.is_none() && credential_store.is_some() {
-                // The declarations' own changes: the port's ticks also follow every other
-                // definition kind's writes.
-                match daemon.resource_reads().listed::<CredentialSpec>().watch(&namespace).await {
-                    Ok(watch) => declarations = Some(watch.map(|_| ()).boxed()),
-                    Err(error) => warn!(%error, "credential declarations cannot be watched; held credentials are judged each heartbeat"),
+            tokio::select! {
+                _ = ticker.tick() => {}
+                () = runtime_health.heartbeat_now.notified() => {}
+                event = declaration => {
+                    if event.is_none() {
+                        declarations = None;
+                    }
                 }
             }
             if let Err(err) =
@@ -860,55 +848,46 @@ pub(super) async fn apply_host_heartbeat(
 }
 
 /// Projects the host descriptions on each change of a Host record. A failed pass is retried on
-/// [`LOCAL_RETRY_BACKOFF`] up to [`LOCAL_RETRY_LIMIT`] times, then waits for the next change; a
-/// watch that fails or ends is made again on that backoff, and the pass runs again then.
+/// [`LOCAL_RETRY_BACKOFF`] up to [`LOCAL_RETRY_LIMIT`] times, then waits for the next change. The
+/// watch ends only with its store; one it cannot make stops it, with the reason.
 pub(super) fn spawn_host_description_projection_task(daemon: Arc<InProcessDaemon>) -> JoinHandle<()> {
     tokio::spawn(attributed(caller("host description projection"), async move {
-        let mut lost = 0;
-        loop {
-            if lost > 0 {
-                tokio::time::sleep(LOCAL_RETRY_BACKOFF.delay(lost)).await;
+        // Subscribe before listing so an update during projection cannot be lost.
+        let mut watch = match daemon.resource_reads().keyed::<Host>().changes().await {
+            // Drain ready bursts together so replicated heartbeat fan-in
+            // causes one projection pass per batch, not one scan per event.
+            Ok(watch) => watch.ready_chunks(64),
+            Err(error) => {
+                error!(%error, "watch host descriptions failed; they are not projected until the daemon restarts");
+                return;
             }
-            let mut watch = match daemon.resource_reads().keyed::<Host>().changes().await {
-                // Drain ready bursts together so replicated heartbeat fan-in
-                // causes one projection pass per batch, not one scan per event.
-                Ok(watch) => watch.ready_chunks(64),
+        };
+        let mut failures = 0;
+        loop {
+            let retry = match daemon.refresh_resource_host_summaries().await {
+                Ok(()) => {
+                    failures = 0;
+                    None
+                }
                 Err(error) => {
-                    lost += 1;
-                    warn!(%error, lost, "watch host descriptions failed");
-                    continue;
+                    failures += 1;
+                    warn!(%error, failures, "project host descriptions failed");
+                    (failures <= LOCAL_RETRY_LIMIT).then(|| LOCAL_RETRY_BACKOFF.delay(failures))
                 }
             };
-            // Subscribe before listing so an update during projection cannot be lost.
-            let mut failures = 0;
-            loop {
-                let retry = match daemon.refresh_resource_host_summaries().await {
-                    Ok(()) => {
-                        failures = 0;
-                        None
+            tokio::select! {
+                event = watch.next() => {
+                    if event.is_none() {
+                        return;
                     }
-                    Err(error) => {
-                        failures += 1;
-                        warn!(%error, failures, "project host descriptions failed");
-                        (failures <= LOCAL_RETRY_LIMIT).then(|| LOCAL_RETRY_BACKOFF.delay(failures))
-                    }
-                };
-                tokio::select! {
-                    event = watch.next() => {
-                        match event {
-                            Some(_) => lost = 0,
-                            None => break,
-                        }
-                    }
-                    () = tokio::time::sleep(retry.unwrap_or_default()), if retry.is_some() => {}
                 }
+                () = tokio::time::sleep(retry.unwrap_or_default()), if retry.is_some() => {}
             }
-            lost += 1;
         }
     }))
 }
 
-/// Reconcile durable supervisor turns on resource changes, with periodic recovery.
+/// Reconcile durable supervisor turns on resource changes.
 /// The caller owns the returned task and must abort it when the daemon stops.
 /// Readiness resolves after both watches subscribe and the startup scan completes.
 #[doc(hidden)]
@@ -916,103 +895,76 @@ pub fn spawn_pending_supervisor_turn_task(daemon: Arc<InProcessDaemon>, namespac
     let sessions = daemon.resource_reads().keyed::<TerminalSession>();
     let message_path = daemon.crew_message_path();
     let reads = daemon.lifecycle_reads();
-    spawn_pending_supervisor_turn_task_with_watches(daemon, namespace, move || {
-        let sessions = Arc::clone(&sessions);
-        let message_path = Arc::clone(&message_path);
-        let reads = Arc::clone(&reads);
-        async move {
-            // A follow-up is a convoy note of this home's: the notes' changes, not every convoy's.
-            let notes = reads.convoys().map_err(ResourceError::other)?.memory().subscribe();
-            let notes = futures::stream::unfold(notes, |mut notes| async move {
-                match notes.recv().await {
-                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => Some((Ok(()), notes)),
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => None,
-                }
-            });
-            let sessions = sessions.changes().await?;
-            // The Message path's commits, which list no message to hear one.
-            let messages = message_path.changes()?.map(Ok);
-            Ok((futures::stream::select(notes, messages.map(|event| event.map(|_| ()))).boxed(), sessions.map(Ok).boxed()))
-        }
+    spawn_pending_supervisor_turn_task_with_watches(daemon, namespace, async move {
+        // A follow-up is a convoy note of this home's: the notes' changes, not every convoy's.
+        let notes = reads.convoys().map_err(ResourceError::other)?.memory().subscribe();
+        let notes = futures::stream::unfold(notes, |mut notes| async move {
+            match notes.recv().await {
+                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => Some(((), notes)),
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => None,
+            }
+        });
+        let sessions = sessions.changes().await?;
+        // The Message path's commits, which list no message to hear one.
+        let messages = message_path.changes()?.map(|_| ());
+        Ok((futures::stream::select(notes, messages).boxed(), sessions))
     })
 }
 
-pub(super) type SupervisorTurnWatches = (BoxStream<'static, Result<(), ResourceError>>, BoxStream<'static, Result<(), ResourceError>>);
+pub(super) type SupervisorTurnWatches = (BoxStream<'static, ()>, BoxStream<'static, ()>);
 
-/// Failed passes and subscriptions back off from one second to a minute; a pass gives up after
-/// this many failures until the next change.
+/// Failed passes back off from one second to a minute; a pass gives up after this many failures
+/// until the next change.
 const SUPERVISOR_TURN_RETRY_LIMIT: u32 = 10;
 const SUPERVISOR_TURN_RETRY: RetryBackoff = RetryBackoff { initial: Duration::from_secs(1), maximum: Duration::from_secs(60) };
 
-// Watch subscription is the notification boundary. Tests can close one input
-// without changing the resource stores or the reconciliation they exercise.
-#[visibility::make(pub)]
-#[doc(hidden)]
-pub(super) fn spawn_pending_supervisor_turn_task_with_watches<F, Fut>(
+/// The supervisor turn passes over the watches `subscribe` makes, which end only with their
+/// stores; watches it cannot make stop it, with the reason.
+pub(super) fn spawn_pending_supervisor_turn_task_with_watches(
     daemon: Arc<InProcessDaemon>,
     namespace: String,
-    mut subscribe: F,
-) -> (JoinHandle<()>, oneshot::Receiver<()>)
-where
-    F: FnMut() -> Fut + Send + 'static,
-    Fut: Future<Output = Result<SupervisorTurnWatches, ResourceError>> + Send,
-{
+    subscribe: impl Future<Output = Result<SupervisorTurnWatches, ResourceError>> + Send + 'static,
+) -> (JoinHandle<()>, oneshot::Receiver<()>) {
     let (ready_tx, ready_rx) = oneshot::channel();
     let task = tokio::spawn(inherit(async move {
         let mut ready_tx = Some(ready_tx);
         let mut pass_failures = 0_u32;
-        let mut watch_failures = 0_u32;
-        loop {
-            let (mut convoys, mut sessions) = match subscribe().await {
-                Ok((convoys, sessions)) => (convoys.ready_chunks(64), sessions.ready_chunks(64)),
-                Err(error) => {
-                    warn!(%error, %namespace, "supervisor turn watch failed; resubscribing");
-                    watch_failures = watch_failures.saturating_add(1);
-                    tokio::time::sleep(SUPERVISOR_TURN_RETRY.delay(watch_failures)).await;
-                    continue;
-                }
-            };
-            // Subscribe to both inputs before scanning to preserve updates during a pass.
-            // Invariant: a no-op reconcile_pending_supervisor_turns_once must issue no
-            // writes, or its own watch events would keep this loop running.
-            loop {
-                let mut failed = false;
-                if let Err(error) = daemon.reconcile_pending_supervisor_turns_once(&namespace).await {
-                    warn!(%error, %namespace, "failed to reconcile pending supervisor turns");
-                    failed = true;
-                }
-                pass_failures = if failed { pass_failures.saturating_add(1) } else { 0 };
-                if pass_failures == SUPERVISOR_TURN_RETRY_LIMIT {
-                    error!(%namespace, failures = pass_failures, "pending supervisor turns failed repeatedly; waiting for the next change");
-                }
-                if let Some(ready_tx) = ready_tx.take() {
-                    let _ = ready_tx.send(());
-                }
-                let retry = (failed && pass_failures < SUPERVISOR_TURN_RETRY_LIMIT).then(|| SUPERVISOR_TURN_RETRY.delay(pass_failures));
-                let events = tokio::select! {
-                    events = convoys.next() => events,
-                    events = sessions.next() => events,
-                    _ = tokio::time::sleep(retry.unwrap_or_default()), if retry.is_some() => continue,
-                };
-                match events {
-                    Some(events) => {
-                        if let Some(error) = events.into_iter().find_map(Result::err) {
-                            warn!(%error, %namespace, "supervisor turn watch failed; resubscribing");
-                            break;
-                        }
-                        watch_failures = 0;
-                        // A change revives a pass that gave up.
-                        if pass_failures >= SUPERVISOR_TURN_RETRY_LIMIT {
-                            pass_failures = 0;
-                        }
-                    }
-                    None => break,
-                }
+        let (mut convoys, mut sessions) = match subscribe.await {
+            Ok((convoys, sessions)) => (convoys.ready_chunks(64), sessions.ready_chunks(64)),
+            Err(error) => {
+                error!(%error, %namespace, "supervisor turn watch failed; pending supervisor turns are not reconciled until the daemon restarts");
+                return;
             }
-            // Re-subscribe promptly after a transient failure, then scan to recover
-            // any events missed during the gap. Pace retries to avoid a hot loop.
-            watch_failures = watch_failures.saturating_add(1);
-            tokio::time::sleep(SUPERVISOR_TURN_RETRY.delay(watch_failures)).await;
+        };
+        // Subscribe to both inputs before scanning to preserve updates during a pass.
+        // Invariant: a no-op reconcile_pending_supervisor_turns_once must issue no
+        // writes, or its own watch events would keep this loop running.
+        loop {
+            let mut failed = false;
+            if let Err(error) = daemon.reconcile_pending_supervisor_turns_once(&namespace).await {
+                warn!(%error, %namespace, "failed to reconcile pending supervisor turns");
+                failed = true;
+            }
+            pass_failures = if failed { pass_failures.saturating_add(1) } else { 0 };
+            if pass_failures == SUPERVISOR_TURN_RETRY_LIMIT {
+                error!(%namespace, failures = pass_failures, "pending supervisor turns failed repeatedly; waiting for the next change");
+            }
+            if let Some(ready_tx) = ready_tx.take() {
+                let _ = ready_tx.send(());
+            }
+            let retry = (failed && pass_failures < SUPERVISOR_TURN_RETRY_LIMIT).then(|| SUPERVISOR_TURN_RETRY.delay(pass_failures));
+            let events = tokio::select! {
+                events = convoys.next() => events,
+                events = sessions.next() => events,
+                _ = tokio::time::sleep(retry.unwrap_or_default()), if retry.is_some() => continue,
+            };
+            if events.is_none() {
+                return;
+            }
+            // A change revives a pass that gave up.
+            if pass_failures >= SUPERVISOR_TURN_RETRY_LIMIT {
+                pass_failures = 0;
+            }
         }
     }));
     (task, ready_rx)
@@ -1093,14 +1045,15 @@ pub(super) fn spawn_environment_orphan_sweep_task(state: Arc<ControllerRuntimeSt
     })
 }
 
-/// Failed dispatch passes and subscriptions back off from one second to a minute; a pass gives up
-/// after this many failures until the next change.
+/// Failed dispatch passes back off from one second to a minute; a pass gives up after this many
+/// failures until the next change.
 const DISPATCH_RETRY_LIMIT: u32 = 10;
 const DISPATCH_RETRY: RetryBackoff = RetryBackoff { initial: Duration::from_secs(1), maximum: Duration::from_secs(60) };
 
 /// Dispatch passes wake on board probe changes, on Project, Repository, WorkflowTemplate and Convoy
 /// changes, and when a queue goes stale. Project and Repository changes also read every Project's
-/// boards, which enrols their sources in the probe and retires removed ones.
+/// boards, which enrols their sources in the probe and retires removed ones. Its watches end only
+/// with their stores; ones it cannot make stop it, with the reason.
 pub(super) fn spawn_dispatch_reconciler_task(daemon: Arc<InProcessDaemon>, namespace: String) -> JoinHandle<()> {
     let issues = Arc::new(DaemonDispatchIssueSource::new(Arc::clone(&daemon))) as Arc<dyn DispatchIssueSource>;
     let surface = daemon.resource_reads();
@@ -1111,174 +1064,130 @@ pub(super) fn spawn_dispatch_reconciler_task(daemon: Arc<InProcessDaemon>, names
         let mut boards = daemon.dispatch_board_changes();
         let mut enrol = true;
         let mut pass_failures = 0_u32;
-        let mut watch_failures = 0_u32;
-        loop {
-            // Subscribe before the pass so a change during it wakes the next one. Each event says
-            // whether it changes the board sources.
-            let mut watches = SelectAll::new();
-            let mut subscribed = true;
+        // Subscribe before the pass so a change during it wakes the next one. Each event says
+        // whether it changes the board sources.
+        let watches = async {
             // A convoy's change is its record's, heard from the engine's log by name: what its
-            // vessels and sessions do moves no queue.
-            match reads.convoys() {
-                Ok(convoys) => watches.push(
-                    // A lagged follower missed changes but not the next pass, which reads every queue;
-                    // only a closed log ends the follow.
-                    futures::stream::unfold(convoys.changes(), |mut changes| async move {
-                        match changes.recv().await {
-                            Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => Some((Ok(false), changes)),
-                            Err(error @ tokio::sync::broadcast::error::RecvError::Closed) => {
-                                Some((Err(ResourceError::other(format!("convoy changes: {error}"))), changes))
-                            }
-                        }
-                    })
-                    .boxed(),
-                ),
+            // vessels and sessions do moves no queue. A lagged follower missed changes but not the
+            // next pass, which reads every queue.
+            let convoys = futures::stream::unfold(reads.convoys().map_err(ResourceError::other)?.changes(), |mut changes| async move {
+                match changes.recv().await {
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => Some((false, changes)),
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => None,
+                }
+            })
+            .boxed();
+            Ok::<_, ResourceError>(futures::stream::select_all([
+                convoys,
+                wakes::<Project, _>(&surface, true).await?,
+                wakes::<Repository, _>(&surface, true).await?,
+                wakes::<WorkflowTemplate, _>(&surface, false).await?,
+            ]))
+        };
+        let mut watches = match watches.await {
+            Ok(watches) => watches.ready_chunks(64),
+            Err(error) => {
+                error!(%error, %namespace, "could not watch the dispatch inputs; dispatch does not run until the daemon restarts");
+                return;
+            }
+        };
+        loop {
+            // Until every board has been read once, the probe's first observations wake this
+            // pass to finish enrolling and retiring.
+            if enrol {
+                match daemon.refresh_dispatch_boards_internal().await {
+                    Ok(()) => enrol = false,
+                    Err(error) => debug!(%error, "dispatch board observation unavailable"),
+                }
+            }
+            let (failed, due) = match reconciler.reconcile_once().await {
+                Ok(pass) => (pass.project_errors > 0, pass.next_due),
                 Err(error) => {
-                    warn!(%error, %namespace, "could not follow convoy changes; resubscribing");
-                    watch_failures = watch_failures.saturating_add(1);
-                    tokio::time::sleep(DISPATCH_RETRY.delay(watch_failures)).await;
-                    enrol = true;
-                    continue;
+                    warn!(%error, "dispatch reconciliation pass failed");
+                    (true, None)
                 }
+            };
+            pass_failures = if failed { pass_failures.saturating_add(1) } else { 0 };
+            if pass_failures == DISPATCH_RETRY_LIMIT {
+                error!(%namespace, failures = pass_failures, "dispatch passes failed repeatedly; waiting for the next change");
             }
-            for input in [
-                wakes::<Project, _>(&surface, true).await,
-                wakes::<Repository, _>(&surface, true).await,
-                wakes::<WorkflowTemplate, _>(&surface, false).await,
-            ] {
-                match input {
-                    Ok(wakes) => watches.push(wakes),
-                    Err(error) => {
-                        warn!(%error, %namespace, "could not watch a dispatch input; resubscribing");
-                        subscribed = false;
-                        break;
+            let retry = (failed && pass_failures < DISPATCH_RETRY_LIMIT).then(|| DISPATCH_RETRY.delay(pass_failures));
+            let due = due.map(|due| due.signed_duration_since(flotilla_resources::clock::now()).to_std().unwrap_or_default());
+            let wake = retry.into_iter().chain(due).min();
+            tokio::select! {
+                events = watches.next() => match events {
+                    Some(events) => enrol |= events.into_iter().any(|sources| sources),
+                    None => return,
+                },
+                changed = boards.changed() => {
+                    if changed.is_err() {
+                        return;
                     }
                 }
+                _ = tokio::time::sleep(wake.unwrap_or_default()), if wake.is_some() => continue,
             }
-            if !subscribed {
-                watch_failures = watch_failures.saturating_add(1);
-                tokio::time::sleep(DISPATCH_RETRY.delay(watch_failures)).await;
-                enrol = true;
-                continue;
+            // A change revives a pass that gave up.
+            if pass_failures >= DISPATCH_RETRY_LIMIT {
+                pass_failures = 0;
             }
-            let mut watches = watches.ready_chunks(64);
-            loop {
-                // Until every board has been read once, the probe's first observations wake this
-                // pass to finish enrolling and retiring.
-                if enrol {
-                    match daemon.refresh_dispatch_boards_internal().await {
-                        Ok(()) => enrol = false,
-                        Err(error) => debug!(%error, "dispatch board observation unavailable"),
-                    }
-                }
-                let (failed, due) = match reconciler.reconcile_once().await {
-                    Ok(pass) => (pass.project_errors > 0, pass.next_due),
-                    Err(error) => {
-                        warn!(%error, "dispatch reconciliation pass failed");
-                        (true, None)
-                    }
-                };
-                pass_failures = if failed { pass_failures.saturating_add(1) } else { 0 };
-                if pass_failures == DISPATCH_RETRY_LIMIT {
-                    error!(%namespace, failures = pass_failures, "dispatch passes failed repeatedly; waiting for the next change");
-                }
-                let retry = (failed && pass_failures < DISPATCH_RETRY_LIMIT).then(|| DISPATCH_RETRY.delay(pass_failures));
-                let due = due.map(|due| due.signed_duration_since(flotilla_resources::clock::now()).to_std().unwrap_or_default());
-                let wake = retry.into_iter().chain(due).min();
-                tokio::select! {
-                    events = watches.next() => match events {
-                        Some(events) => {
-                            if let Some(error) = events.iter().find_map(|event| event.as_ref().err()) {
-                                warn!(%error, %namespace, "dispatch input watch failed; resubscribing");
-                                break;
-                            }
-                            enrol |= events.into_iter().any(|event| matches!(event, Ok(true)));
-                            watch_failures = 0;
-                        }
-                        None => break,
-                    },
-                    changed = boards.changed() => {
-                        if changed.is_err() {
-                            return;
-                        }
-                    }
-                    _ = tokio::time::sleep(wake.unwrap_or_default()), if wake.is_some() => continue,
-                }
-                // A change revives a pass that gave up.
-                if pass_failures >= DISPATCH_RETRY_LIMIT {
-                    pass_failures = 0;
-                }
-            }
-            // Re-subscribe after a failed or ended watch, then pass again to recover any events
-            // missed during the gap.
-            enrol = true;
-            watch_failures = watch_failures.saturating_add(1);
-            tokio::time::sleep(DISPATCH_RETRY.delay(watch_failures)).await;
         }
     }))
 }
 
-/// `R`'s changes as wakes each carrying `value`; their end is told as a failure, so the task
-/// subscribes again rather than silently losing the kind's changes.
-async fn wakes<R: Resource, T: Clone + Send + 'static>(
-    surface: &ResourceReads,
-    value: T,
-) -> Result<BoxStream<'static, Result<T, ResourceError>>, ResourceError> {
+/// `R`'s changes as wakes each carrying `value`.
+async fn wakes<R: Resource, T: Clone + Send + 'static>(surface: &ResourceReads, value: T) -> Result<BoxStream<'static, T>, ResourceError> {
     let changes = surface.keyed::<R>().changes().await?;
-    Ok(changes
-        .map(move |()| Ok(value.clone()))
-        .chain(futures::stream::once(async { Err(ResourceError::other(format!("the {} changes ended", R::API_PATHS.kind))) }))
-        .boxed())
+    Ok(changes.map(move |()| value.clone()).boxed())
 }
 
 pub(super) async fn convoy_ensure_dependency_watches(
     surface: &ResourceReads,
     attentions: &dyn Attentions,
     reads: &Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>,
-) -> SelectAll<BoxStream<'static, Result<Value, ResourceError>>> {
+) -> SelectAll<BoxStream<'static, ()>> {
     let mut watches = Vec::new();
     match reads.clones() {
         Ok(clones) => {
             let changed = futures::stream::unfold(clones.changes(), |mut changes| async move {
                 match changes.recv().await {
-                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => Some((Ok(Value::Null), changes)),
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => Some(((), changes)),
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => None,
                 }
             });
-            watches.push(Box::pin(changed) as BoxStream<'static, Result<Value, ResourceError>>);
+            watches.push(changed.boxed());
         }
-        Err(error) => warn!(kind = "Clone", %error, "could not watch standing convoy admission trigger"),
+        Err(error) => error!(kind = "Clone", %error, "could not watch standing convoy admission trigger"),
     }
     // An ended environment is the backing evidence a standing convoy's successor waits for.
     match reads.environments() {
         Ok(environments) => {
             let changed = futures::stream::unfold(environments.changes(), |mut changes| async move {
                 match changes.recv().await {
-                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => Some((Ok(Value::Null), changes)),
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => Some(((), changes)),
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => None,
                 }
             });
-            watches.push(Box::pin(changed) as BoxStream<'static, Result<Value, ResourceError>>);
+            watches.push(changed.boxed());
         }
-        Err(error) => warn!(kind = "Environment", %error, "could not watch standing convoy backing evidence"),
+        Err(error) => error!(kind = "Environment", %error, "could not watch standing convoy backing evidence"),
     }
     // Clone and ConvoyEnsure lifecycle changes are trigger dependencies:
     // renewed clone demand and ensure readmission can unblock work even
     // though their payloads are not part of the admission hash.
     for dependency in [
-        wakes::<Convoy, _>(surface, Value::Null).await,
-        wakes::<ConvoyEnsure, _>(surface, Value::Null).await,
-        wakes::<Project, _>(surface, Value::Null).await,
-        wakes::<Repository, _>(surface, Value::Null).await,
-        wakes::<WorkflowTemplate, _>(surface, Value::Null).await,
-        wakes::<FulfilmentKind, _>(surface, Value::Null).await,
-        wakes::<CredentialGrant, _>(surface, Value::Null).await,
-        wakes::<CredentialSpec, _>(surface, Value::Null).await,
-        wakes::<Host, _>(surface, Value::Null).await,
+        wakes::<Convoy, _>(surface, ()).await,
+        wakes::<ConvoyEnsure, _>(surface, ()).await,
+        wakes::<Project, _>(surface, ()).await,
+        wakes::<Repository, _>(surface, ()).await,
+        wakes::<WorkflowTemplate, _>(surface, ()).await,
+        wakes::<FulfilmentKind, _>(surface, ()).await,
+        wakes::<CredentialGrant, _>(surface, ()).await,
+        wakes::<CredentialSpec, _>(surface, ()).await,
+        wakes::<Host, _>(surface, ()).await,
     ] {
         match dependency {
             Ok(wakes) => watches.push(wakes),
-            Err(error) => warn!(%error, "could not watch standing convoy admission dependency"),
+            Err(error) => error!(%error, "could not watch standing convoy admission dependency"),
         }
     }
     // A person acknowledging a hold releases it on the next pass; holds are acknowledged at
@@ -1287,13 +1196,13 @@ pub(super) async fn convoy_ensure_dependency_watches(
         let acknowledged = futures::stream::unfold(changes, |mut changes| async move {
             loop {
                 match changes.recv().await {
-                    Ok(()) => return Some((Ok(Value::Null), changes)),
+                    Ok(()) => return Some(((), changes)),
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
                 }
             }
         });
-        watches.push(Box::pin(acknowledged) as BoxStream<'static, Result<Value, ResourceError>>);
+        watches.push(acknowledged.boxed());
     }
     futures::stream::select_all(watches)
 }
@@ -1304,7 +1213,8 @@ const CONVOY_ENSURE_RETRY_LIMIT: u32 = 10;
 const CONVOY_ENSURE_RETRY: RetryBackoff = RetryBackoff { initial: Duration::from_secs(1), maximum: Duration::from_secs(60) };
 
 /// The ensure pass wakes on its dependencies' changes, at the time it last deferred an ensure to
-/// (a strike or admission retry, or a backoff reset), and to retry its own failure.
+/// (a strike or admission retry, or a backoff reset), and to retry its own failure. Its
+/// dependencies' watches end only with their stores.
 pub(super) fn spawn_convoy_ensure_reconciler_task(
     state: Arc<ControllerRuntimeState>,
     namespace: String,
@@ -1313,19 +1223,14 @@ pub(super) fn spawn_convoy_ensure_reconciler_task(
 ) -> JoinHandle<()> {
     tokio::spawn(attributed(caller("ConvoyEnsure"), async move {
         let (surface, attentions) = (state.daemon.resource_reads(), state.daemon.attentions());
-        let dependencies = || async {
-            let mut events = convoy_ensure_dependency_watches(&surface, &*attentions, &state.daemon.lifecycle_reads()).await;
-            // The local backing inventory latching is backing evidence too.
-            let observed = futures::stream::unfold(state.local_backing_observed.subscribe(), |mut observed| async move {
-                observed.changed().await.ok().map(|()| (Ok(Value::Null), observed))
-            });
-            events.push(Box::pin(observed) as BoxStream<'static, Result<Value, ResourceError>>);
-            events
-        };
-        let mut dependency_events = dependencies().await;
+        let mut dependency_events = convoy_ensure_dependency_watches(&surface, &*attentions, &state.daemon.lifecycle_reads()).await;
+        // The local backing inventory latching is backing evidence too.
+        let observed = futures::stream::unfold(state.local_backing_observed.subscribe(), |mut observed| async move {
+            observed.changed().await.ok().map(|()| ((), observed))
+        });
+        dependency_events.push(observed.boxed());
         let clock = state.daemon.clock_for_scenarios();
         let mut failures = 0_u32;
-        let mut watch_failures = 0_u32;
         loop {
             let result = run_watched_operation(
                 overrun_after,
@@ -1361,42 +1266,23 @@ pub(super) fn spawn_convoy_ensure_reconciler_task(
                     }
                 }
             };
-            let mut restart_watches = dependency_events.is_empty();
             // Measured on the daemon's clock.
             let due_wait = due.map(|due| (due - clock.now()).to_std().unwrap_or_default());
             tokio::select! {
                 _ = tokio::time::sleep_until(retry.unwrap_or_else(tokio::time::Instant::now)), if retry.is_some() => {}
                 _ = tokio::time::sleep(due_wait.unwrap_or_default()), if due_wait.is_some() => {}
-                event = dependency_events.next(), if !dependency_events.is_empty() => {
-                    if let Some(Err(error)) = event {
-                        warn!(%error, "standing convoy admission dependency watch failed");
-                        restart_watches = true;
-                    }
+                Some(()) = dependency_events.next() => {
                     tokio::time::sleep(Duration::from_millis(200)).await;
-                    while let Some(Some(event)) = dependency_events.next().now_or_never() {
-                        if let Err(error) = event {
-                            warn!(%error, "standing convoy admission dependency watch failed");
-                            restart_watches = true;
-                        }
-                    }
+                    while let Some(Some(())) = dependency_events.next().now_or_never() {}
                     // A change revives a pass that gave up.
                     if failures >= CONVOY_ENSURE_RETRY_LIMIT {
                         failures = 0;
                     }
                 }
                 else => {
-                    // Every dependency stream ended: re-arm them, paced.
-                    watch_failures = watch_failures.saturating_add(1);
-                    tokio::time::sleep(CONVOY_ENSURE_RETRY.delay(watch_failures)).await;
-                    restart_watches = true;
+                    error!("standing convoy ensure has no dependency, due time or retry left to wake it; it stops until the daemon restarts");
+                    return;
                 }
-            }
-            if restart_watches {
-                // Reconciliation is level-triggered; re-arm dependencies
-                // after overflow so subsequent changes still wake admission.
-                dependency_events = dependencies().await;
-            } else {
-                watch_failures = 0;
             }
         }
     }))

@@ -187,45 +187,6 @@ async fn queued_by_one_brief(others: usize) -> (Vec<String>, u64, KeyedGets) {
     (names, vessels.launches_read() - before.0, keyed_gets(convoys, engine) - before.1)
 }
 
-// Behaviour: a wake watch that fails is followed again: a brief published after the watch of
-// briefs overflowed, while the controller was not taking rechecks, still rechecks its vessel.
-#[tokio::test(start_paused = true)]
-async fn a_brief_after_its_watch_overflowed_rechecks_its_vessel() {
-    let home = EngineHome::open_in("home", NAMESPACE);
-    let (engine, convoys) = (&home.engine.engine, &home.convoys);
-    let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref(NAMESPACE.into()).build();
-    let launch = convoys.launch(convoy(NAMESPACE, "convoy", spec, single_agent("coder"))).await;
-    let vessel = engine.vessels.request(&launch, "work", "host");
-    let accounts: Arc<dyn AccountRecords> = Arc::clone(&home.engine.ports.accounts);
-    // Briefs are the engine's: written through the surface's Artifact port, heard in the store's log.
-    let artifact_changes = Arc::new(EngineArtifactChanges::new(Arc::clone(home.service())));
-    let wake = ConvoyVesselWake::new(NAMESPACE, Arc::clone(convoys.reads()), artifact_changes, accounts);
-    let (sender, mut queued) = tokio::sync::mpsc::channel(1);
-    let waking = tokio::spawn(wake.recheck(NAMESPACE.to_owned(), sender));
-    let heard = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            publish_brief(&home, &launch, "coder").await;
-            if let Ok(Some(name)) = tokio::time::timeout(Duration::from_millis(50), queued.recv()).await {
-                return name;
-            }
-        }
-    })
-    .await
-    .expect("the wake hears a brief");
-    assert_eq!(heard, vessel);
-
-    // Not taken, the rechecks fill their queue and hold the wake while more briefs are published
-    // than a watch holds.
-    for _ in 0..600 {
-        publish_brief(&home, &launch, "coder").await;
-    }
-    while tokio::time::timeout(Duration::from_secs(60), queued.recv()).await.is_ok_and(|name| name.is_some()) {}
-    publish_brief(&home, &launch, "coder").await;
-    let rechecked = tokio::time::timeout(Duration::from_secs(5), queued.recv()).await.expect("the brief rechecks").expect("open queue");
-    assert_eq!(rechecked, vessel);
-    waking.abort();
-}
-
 // Behaviour: a convoy change that leaves what its vessels' plans read where it was, such as a
 // subject linked, rechecks none of them; one that moves it, such as the convoy failing, rechecks
 // its vessel. Each vessel was planned again at every change of its convoy.

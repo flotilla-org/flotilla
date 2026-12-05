@@ -90,7 +90,6 @@ use crate::{
 };
 pub(crate) use tasks::manifest_reconciler_enabled;
 pub use tasks::spawn_pending_supervisor_turn_task;
-pub use tasks::spawn_pending_supervisor_turn_task_with_watches;
 #[cfg(test)]
 pub(crate) use tasks::wait_for_listening;
 
