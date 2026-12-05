@@ -1875,14 +1875,6 @@ impl CredentialStore {
         Ok(self.delivery_paths(runner).await?.base)
     }
 
-    /// The daemon host's durable home base (#4012): the daemon's own state directory, which
-    /// is `$XDG_STATE_HOME/flotilla`, else `~/.local/state/flotilla`, unless configured
-    /// elsewhere. Harness homes on the daemon's own host live under it, never under
-    /// [`Self::writable_base`].
-    pub fn home_base(&self) -> &Path {
-        &self.state_dir
-    }
-
     async fn spec(&self, name: &str) -> Result<CredentialSpecSpec, String> {
         self.reads.credential_specs.get(&self.namespace, name).await.map(|object| object.spec).map_err(|error| match error {
             ResourceError::NotFound { .. } => format!("credential `{name}` declaration not found"),

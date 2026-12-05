@@ -440,7 +440,12 @@ impl Shippers {
             .await
             .map_err(|error| error.to_string())??
             .ok_or_else(|| format!("vessel {} is not held", launch.vessel))?;
-        let home = requester_home(&agent.home_base().await?, &vessel.convoy, &launch.role, home.name);
+        let base = if launch.environment == state.host_direct_environment_name {
+            state.host_home_base().to_path_buf()
+        } else {
+            agent.home_base().await?
+        };
+        let home = requester_home(&base, &vessel.convoy, &launch.role, home.name);
         Ok(Some(Source { files: Arc::new(AgentFiles(agent)), home, log }))
     }
 }

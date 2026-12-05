@@ -49,7 +49,8 @@ pub struct Progress {
     pub bytes: u64,
     /// When a flush last completed.
     pub flushed_at: Option<SystemTime>,
-    /// Why the last flush or close failed; none once one succeeds.
+    /// Why the last flush or close failed, or the transcript was last unreadable; none once a
+    /// flush succeeds.
     pub error: Option<String>,
     /// This launch closed its generation.
     pub closed: bool,
@@ -127,7 +128,15 @@ pub fn spawn(mut stream: Stream, source: Arc<dyn ByteSource>, settings: Settings
                         }
                         Ok(None) => false,
                         Err(error) => {
-                            tracing::warn!(stream = %stream.key().prefix(), %error, "session log: transcript unreadable");
+                            let error = ShipError::Source(error).to_string();
+                            progress.send_if_modified(|progress| {
+                                let changed = progress.error.as_ref() != Some(&error);
+                                if changed {
+                                    tracing::warn!(stream = %stream.key().prefix(), %error, "session log: transcript unreadable");
+                                    progress.error = Some(error);
+                                }
+                                changed
+                            });
                             false
                         }
                     };

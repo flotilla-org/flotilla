@@ -252,6 +252,12 @@ impl ControllerRuntimeState {
         vessels.access(Arc::clone(self) as Arc<dyn super::ssh_host_vessels::VesselPreparer>, profile, vessel).await
     }
 
+    /// Where this host's own crews' harness homes are: under the daemon's state directory. The
+    /// launch places them there and the session-log shipper follows them there.
+    pub(super) fn host_home_base(&self) -> &Path {
+        self.config.state_dir().as_path()
+    }
+
     /// The vessel agent at `env_ref` a crew's access layer runs through: its SSH host
     /// vessel's own when given, else the provisioned environment's, else, for an
     /// environment without a provisioned handle, its host's, in process through the host
