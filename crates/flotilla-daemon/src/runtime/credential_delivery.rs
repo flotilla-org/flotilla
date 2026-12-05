@@ -413,18 +413,9 @@ impl CredentialDelivery {
             return;
         }
         let reads = self.state.daemon.resource_reads();
-        let lifecycle = self.state.daemon.lifecycle_reads();
-        let environments = match lifecycle.environments() {
-            Ok(environments) => environments,
-            Err(error) => {
-                warn!(%error, "failed to reconcile credential refresh attention");
-                return;
-            }
-        };
         match reconcile_credential_refresh_attention_in(
             &*self.state.daemon.attentions(),
-            environments,
-            &*reads.keyed::<flotilla_resources::Vessel>(),
+            &*reads.queried::<flotilla_resources::Vessel>(),
             &*reads.keyed::<flotilla_resources::Convoy>(),
             &self.namespace,
             &failing,

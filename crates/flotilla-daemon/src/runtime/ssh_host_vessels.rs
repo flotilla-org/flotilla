@@ -865,11 +865,8 @@ impl<'a> VesselLiveness<'a> {
             ..Default::default()
         };
         let sessions = sessions.query(namespace, &on_environment).await.map_err(|error| error.to_string())?;
-        let named = sessions
-            .iter()
-            .filter(|session| session.object.spec.env_ref == environment)
-            .filter_map(|session| TerminalSessionTarget::from(&session.object).vessel_ref.map(str::to_string))
-            .collect();
+        let named =
+            sessions.iter().filter_map(|session| TerminalSessionTarget::from(&session.object).vessel_ref.map(str::to_string)).collect();
         Ok(Self { vessels, namespace, named })
     }
 }

@@ -14,9 +14,11 @@ use flotilla_credentials::{compose_agent_environment, AgentMaterialRegistry, Cre
 use flotilla_crew::ports::WorkCredentialReconciler;
 use flotilla_provider_runtime::CommandRunner;
 use flotilla_resources::attentions::{Attention, Attentions, Sender, Subject};
-use flotilla_resources::environment_records::EnvironmentRecords;
-use flotilla_resources::{Convoy, RepositoryTrust, ResourceError, ResourceProvenance, Vessel};
-use flotilla_store::kind_ports::KindKeyed;
+use flotilla_resources::{Convoy, RepositoryTrust, ResourceError, Vessel};
+use flotilla_store::{
+    kind_ports::{KindKeyed, KindQueried},
+    StoreQuery,
+};
 use tracing::{info, warn};
 
 use super::state::ControllerRuntimeState;
@@ -162,8 +164,7 @@ fn told(reason: &str) -> BTreeSet<String> {
 /// attention is acknowledged begins a new episode, so the person is told again.
 pub(super) async fn reconcile_credential_refresh_attention_in(
     attentions: &dyn Attentions,
-    environments: &dyn EnvironmentRecords,
-    vessels: &dyn KindKeyed<Vessel>,
+    vessels: &dyn KindQueried<Vessel>,
     convoy_records: &dyn KindKeyed<Convoy>,
     namespace: &str,
     errors: &[CredentialRefreshError],
@@ -174,18 +175,18 @@ pub(super) async fn reconcile_credential_refresh_attention_in(
         .into_iter()
         .map(|open| (open.subject, told(&open.reason)))
         .collect();
-    // The vessels homed here that the environments a credential failed in are held for, each read
-    // by the name its environment gives.
-    let failed: BTreeSet<&str> = errors.iter().map(|error| error.environment_ref.as_str()).collect();
-    let mut failing = Vec::new();
-    for environment in failed {
-        let Some(vessel) = environments.find(environment)?.and_then(|record| record.vessel) else { continue };
-        match vessels.get_read(namespace, &vessel).await {
-            Ok(read) if matches!(read.provenance, ResourceProvenance::Local) => failing.push(read.object),
-            Ok(_) | Err(ResourceError::NotFound { .. }) => {}
-            Err(error) => return Err(error.to_string()),
-        }
-    }
+    // The vessels homed here standing on an environment a credential failed in: a shared
+    // environment, a host's host-direct one, is stood on by every vessel placed there.
+    let failed: BTreeSet<String> = errors.iter().map(|error| error.environment_ref.clone()).collect();
+    let failing: Vec<_> = if failed.is_empty() {
+        Vec::new()
+    } else {
+        let standing = StoreQuery {
+            field_values: BTreeMap::from([("status.environment_ref".to_owned(), failed.into_iter().collect())]),
+            ..Default::default()
+        };
+        vessels.query(namespace, &standing).await.map_err(|error| error.to_string())?.into_iter().map(|read| read.object).collect()
+    };
     // Only a convoy with a vessel whose environment a credential failed in, or with an attention
     // open, has one to raise or clear: each is read by its name, and a terminal one is passed over.
     let mut named: BTreeSet<String> = failing.iter().map(|vessel| vessel.spec.convoy_ref.clone()).collect();
