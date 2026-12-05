@@ -517,6 +517,43 @@ async fn a_session_that_starts_and_ends_between_two_passes_leaves_no_live_agent_
     assert!(passes_until_ended(&crew.daemon, &mut delivery, &launch).await, "the ended launch's AgentSession is ended");
 }
 
+// Behaviour: a session whose harness's first hook created its AgentSession before its launch
+// reads running keeps a Live AgentSession, as its launch has not ended; it ends once the launch
+// does.
+#[tokio::test(start_paused = true)]
+async fn a_session_made_before_its_launch_runs_stays_live_until_the_launch_ends() {
+    let crew = engine_crew("claude-code", lossy_pool()).await;
+    let mut delivery = crew.delivery();
+    passes(&mut delivery, 5).await;
+
+    let convoy = admit_convoy(
+        &crew.daemon,
+        flotilla_engine_convoys_testkit::convoy(
+            NAMESPACE,
+            "early",
+            ConvoySpec::builder().workflow_ref("test".into()).project_ref(NAMESPACE.into()).build(),
+            flotilla_engine_convoys_testkit::single_agent("coder"),
+        ),
+    )
+    .await;
+    let launch = request_crew_session(&crew.daemon, &crew.profile, "claude-code", &convoy, "early-agent");
+    crate::agent_attention::record_agent_session(
+        crew.daemon.lifecycle_reads(),
+        &crew.primitives,
+        "early-agent",
+        Some((Activity::Working, "UserPromptSubmit")),
+        None,
+    )
+    .await
+    .expect("the hook records the agent's activity");
+    passes(&mut delivery, 5).await;
+    assert_eq!(agent_session_live(&crew.daemon, &launch), Some(true), "a launch not yet running has not ended");
+
+    run_crew_session(&crew.daemon, "claude-code", &launch, "early-agent");
+    engine(&crew.daemon).terminals.exited(&launch, "the agent exited");
+    assert!(passes_until_ended(&crew.daemon, &mut delivery, &launch).await, "the ended launch's AgentSession is ended");
+}
+
 // Behaviour (d15 finding 3): a session held before a restart, whose launch ends after it and
 // before the restarted daemon's delivery routes it, leaves no Live AgentSession: the restarted
 // daemon reads the Live records from its store, not from the stopped daemon's memory.
