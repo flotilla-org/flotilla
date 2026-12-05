@@ -52,7 +52,7 @@ use flotilla_resources::{
 #[cfg(test)]
 use flotilla_resources::{HoldAct, InputMeta, RepositorySpec};
 use flotilla_store::{
-    kind_ports::{KindKeyed, KindListed},
+    kind_ports::{KindKeyed, KindListed, KindQueried},
     resolve_project_issue_sources, PlacementImageSourceStoreExt, RequestSnapshot, StoreQuery, ViewSnapshot,
 };
 use sha2::{Digest, Sha256};
@@ -64,8 +64,9 @@ use crate::kinds::{selected_definitions, AdmissionKinds};
 use crate::project_ops;
 use crate::support::{
     authoritative_placement_host, check_placement_capacity, ensure_prepared_placement_snapshot, ensure_prepared_workflow_snapshot,
-    home_copy_wins_by_name, host_generation, is_ssh_host, placement_actuator_host_ref, placement_host_not_ready_reason,
-    placement_target_host, prepared_snapshot_name, resolve_placement_provider, unready_placement_refusal, SSH_HOST_PIN_ONLY,
+    home_copy_wins_by_name, host_generation, is_ssh_host, named_placement_host, placement_actuator_host_ref,
+    placement_host_not_ready_reason, placement_target_host, prepared_snapshot_name, resolve_placement_provider, unready_placement_refusal,
+    SSH_HOST_PIN_ONLY,
 };
 use flotilla_store::occupancy::{host_occupancies, host_occupancy};
 
@@ -499,9 +500,11 @@ impl ConvoyAdmission {
             .query(namespace, &StoreQuery::names(repository_keys.iter().map(ToString::to_string), true))
             .await
             .map_err(|error| error.to_string())?;
-        // One merged read: a remote's host resolves through its declared Forge.
-        let forges =
-            selected_definitions(&*self.kinds.forges, namespace, StoreQuery::default()).await.map_err(|error| error.to_string())?;
+        // A remote's host resolves through the Forge it names.
+        let remotes = repositories.iter().flat_map(|source| source.object.spec.remotes()).collect::<Vec<_>>();
+        let forges = flotilla_store::forge_definitions_named(&*self.kinds.forges, namespace, remotes.iter().map(|remote| remote.as_str()))
+            .await
+            .map_err(|error| error.to_string())?;
         let forge_specs = forges.iter().map(|forge| forge.spec.clone()).collect::<Vec<_>>();
         let mut names = BTreeSet::new();
         if let Ok(number) = id.parse::<u64>() {
@@ -4581,7 +4584,7 @@ pub fn required_workflow_agent_adapters(workflow: &WorkflowTemplateSpec) -> Resu
 }
 
 pub async fn placement_agent_adapters(
-    hosts: &dyn KindListed<ResourceHost>,
+    hosts: &dyn KindQueried<ResourceHost>,
     namespace: &str,
     placement: &ResourceObject<FulfilmentKind>,
     allow_unready: bool,
@@ -4594,7 +4597,7 @@ pub async fn placement_agent_adapters(
             None | Some(flotilla_resources::PlacementImageSource::Built { .. }) => Ok((BTreeSet::new(), "composed image".to_string())),
             Some(image) => {
                 let detail = format!("image `{}`", image.resolve()?);
-                let target_host = placement_target_host(hosts, namespace, placement).await?;
+                let target_host = named_placement_host(hosts, namespace, placement).await?;
                 let host = authoritative_placement_host(hosts, namespace, &target_host, &placement.metadata.name).await?;
                 let probed = host
                     .status
@@ -4606,7 +4609,7 @@ pub async fn placement_agent_adapters(
             }
         }
     } else if placement.spec.realisation == FulfilmentRealisation::HostDirect {
-        let target_host = placement_target_host(hosts, namespace, placement).await?;
+        let target_host = named_placement_host(hosts, namespace, placement).await?;
         let host = authoritative_placement_host(hosts, namespace, &target_host, &placement.metadata.name).await?;
         let host_label = target_host.display_name;
         let ssh_host = is_ssh_host(&host);

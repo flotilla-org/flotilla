@@ -9,7 +9,7 @@ use flotilla_resources::{
     Vessel, WorkflowTemplate,
 };
 use flotilla_store::{
-    kind_ports::{KindKeyed, KindListed},
+    kind_ports::{KindKeyed, KindListed, KindQueried},
     occupancy::OccupancyReads,
     CascadeCatalog, CascadeSources, ViewSnapshot,
 };
@@ -20,7 +20,7 @@ use crate::account_access::AccountAccessReads;
 #[derive(Clone)]
 pub struct AdmissionKinds {
     pub projects: Arc<dyn KindListed<Project>>,
-    pub repositories: Arc<dyn KindListed<Repository>>,
+    pub repositories: Arc<dyn KindQueried<Repository>>,
     pub forges: Arc<dyn KindListed<Forge>>,
     pub hosts: Arc<dyn KindListed<Host>>,
     pub fulfilment_kinds: Arc<dyn KindListed<FulfilmentKind>>,
@@ -28,12 +28,12 @@ pub struct AdmissionKinds {
     pub convoys: Arc<dyn KindListed<Convoy>>,
     pub convoy_ensures: Arc<dyn KindListed<ConvoyEnsure>>,
     pub crew_defaults: Arc<dyn KindListed<CrewDefaults>>,
-    pub designations: Arc<dyn KindListed<FleetDesignation>>,
-    pub credential_grants: Arc<dyn KindListed<CredentialGrant>>,
-    pub credentials: Arc<dyn KindListed<CredentialSpec>>,
+    pub designations: Arc<dyn KindKeyed<FleetDesignation>>,
+    pub credential_grants: Arc<dyn KindQueried<CredentialGrant>>,
+    pub credentials: Arc<dyn KindQueried<CredentialSpec>>,
     pub image_layers: Arc<dyn KindListed<ImageLayer>>,
     pub terminals: Arc<dyn KindListed<TerminalSession>>,
-    pub change_requests: Arc<dyn KindListed<ChangeRequest>>,
+    pub change_requests: Arc<dyn KindQueried<ChangeRequest>>,
     pub vessels: Arc<dyn KindListed<Vessel>>,
 }
 
@@ -42,7 +42,7 @@ impl AdmissionKinds {
     pub fn of_snapshot(snapshot: &ViewSnapshot) -> Self {
         Self {
             projects: snapshot.listed(),
-            repositories: snapshot.listed(),
+            repositories: snapshot.queried(),
             forges: snapshot.listed(),
             hosts: snapshot.listed(),
             fulfilment_kinds: snapshot.listed(),
@@ -50,12 +50,12 @@ impl AdmissionKinds {
             convoys: snapshot.listed(),
             convoy_ensures: snapshot.listed(),
             crew_defaults: snapshot.listed(),
-            designations: snapshot.listed(),
-            credential_grants: snapshot.listed(),
-            credentials: snapshot.listed(),
+            designations: snapshot.keyed(),
+            credential_grants: snapshot.queried(),
+            credentials: snapshot.queried(),
             image_layers: snapshot.listed(),
             terminals: snapshot.listed(),
-            change_requests: snapshot.listed(),
+            change_requests: snapshot.queried(),
             vessels: snapshot.listed(),
         }
     }
@@ -67,7 +67,7 @@ impl AdmissionKinds {
     pub fn cascade_catalog(&self) -> CascadeCatalog {
         CascadeCatalog {
             projects: Arc::clone(&self.projects),
-            designations: Arc::clone(&self.designations) as Arc<dyn KindKeyed<FleetDesignation>>,
+            designations: Arc::clone(&self.designations),
             crew_defaults: Arc::clone(&self.crew_defaults),
         }
     }

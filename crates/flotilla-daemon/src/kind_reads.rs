@@ -36,13 +36,14 @@ pub(crate) fn credential_reads(reads: &ResourceReads) -> CredentialReads {
 
 pub(crate) fn ensure_reads(reads: &ResourceReads) -> EnsureReads {
     EnsureReads {
-        ensures: reads.listed(),
+        ensures: reads.queried(),
+        declared: flotilla_store::Followed::new(reads.listed()),
         projects: reads.keyed(),
         repositories: reads.keyed(),
         workflows: reads.keyed(),
         fulfilment_kinds: reads.keyed(),
-        hosts: reads.listed(),
-        convoys: reads.listed(),
+        hosts: reads.queried(),
+        convoys: reads.queried(),
         cascade: cascade_sources(reads),
     }
 }

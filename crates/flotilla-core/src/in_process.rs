@@ -125,6 +125,7 @@ use crate::repo_state::RepoRootState;
 use crate::repo_state::RepoState;
 use crate::repository_inspection::GitRepositoryInspector;
 use flotilla_admission::convoy_ensure::{ConvoyEnsureAdmission, ConvoyEnsureReconciler, StandingConvoyBackingInspector};
+use flotilla_admission::reconcilers::convoy_ensure::EnsureSelection;
 use flotilla_admission::repository_inspection::RepositoryContinuity;
 use flotilla_admission::repository_inspection::RepositoryInspection;
 use flotilla_admission::repository_inspection::RepositoryInspector;
@@ -3797,14 +3798,28 @@ impl InProcessDaemon {
         namespace: &str,
         backing_inspector: &dyn StandingConvoyBackingInspector,
     ) -> Result<Vec<String>, String> {
-        self.convoy_ensure_reconciler()
-            .await?
-            .reconcile_convoy_ensures_once_with_backing_inspector(self, namespace, backing_inspector)
-            .await
+        self.reconcile_convoy_ensures(namespace, EnsureSelection::Every, backing_inspector).await
     }
-    /// The earliest time the last ensure pass deferred work to; nothing else wakes the pass then.
+    /// One ensure pass over the ensures `selection` names.
+    pub async fn reconcile_convoy_ensures(
+        &self,
+        namespace: &str,
+        selection: EnsureSelection,
+        backing_inspector: &dyn StandingConvoyBackingInspector,
+    ) -> Result<Vec<String>, String> {
+        self.convoy_ensure_reconciler().await?.reconcile_convoy_ensures(self, namespace, selection, backing_inspector).await
+    }
+    /// The earliest time an ensure pass deferred work to; nothing else wakes the pass then.
     pub async fn convoy_ensure_next_due(&self, namespace: &str) -> Result<Option<chrono::DateTime<chrono::Utc>>, String> {
         Ok(self.convoy_ensure_reconciler().await?.next_due(namespace))
+    }
+    /// The ensures deferred to `at` or earlier.
+    pub async fn convoy_ensures_due_by(
+        &self,
+        namespace: &str,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> Result<std::collections::BTreeSet<String>, String> {
+        Ok(self.convoy_ensure_reconciler().await?.due_by(namespace, at))
     }
     pub async fn reconcile_convoy_ensure_now(
         &self,

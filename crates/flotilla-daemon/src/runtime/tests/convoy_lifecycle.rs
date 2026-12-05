@@ -1,3 +1,4 @@
+use super::super::tasks::EnsureWake;
 use super::*;
 use crate::testkits::engine::{admit_convoy, engine};
 
@@ -94,35 +95,53 @@ async fn a_requested_clone_wakes_standing_ensure_admission() {
 }
 
 /// Waits for the next wake of standing ensure admission, then lets any others the same change
-/// raised pass, so the next change is judged on its own wakes.
-async fn next_wake(wakes: &mut (impl futures::Stream<Item = ()> + Unpin), change: &str) {
-    tokio::time::timeout(Duration::from_secs(1), wakes.next())
+/// raised pass, so the next change is judged on its own wakes: the wakes it raised.
+async fn next_wake(wakes: &mut (impl futures::Stream<Item = EnsureWake> + Unpin), change: &str) -> Vec<EnsureWake> {
+    let first = tokio::time::timeout(Duration::from_secs(1), wakes.next())
         .await
         .unwrap_or_else(|_| panic!("{change} should wake promptly"))
         .expect("the wakes stay open");
-    while tokio::time::timeout(Duration::from_millis(100), wakes.next()).await.is_ok() {}
+    let mut raised = vec![first];
+    while let Ok(Some(wake)) = tokio::time::timeout(Duration::from_millis(100), wakes.next()).await {
+        raised.push(wake);
+    }
+    raised
 }
 
 #[tokio::test(start_paused = true)]
 async fn standing_ensure_dependency_changes_emit_wakes() {
     let home = flotilla_engine_convoys_testkit::EngineHome::open_in("home", NAMESPACE);
-    let lifecycle = home.engine.lifecycle();
+    // The lifecycle reads as the composition root installs them, the engine's convoys among them.
+    let lifecycle = Arc::clone(home.convoys.reads());
     for kind in ["Convoy", "ConvoyEnsure", "WorkflowTemplate"] {
         let mut wakes = super::super::tasks::convoy_ensure_dependency_watches(home.reads(), &*home.messages.attentions(), &lifecycle).await;
         match kind {
             "Convoy" => {
-                // Admitted, then ended: a launch is never deleted.
-                let launch = home
-                    .admit(
-                        "standing",
-                        ConvoySpec::builder().workflow_ref("workflow".to_string()).project_ref(NAMESPACE.into()).build(),
-                        flotilla_engine_convoys_testkit::single_agent("coder"),
-                    )
-                    .await;
-                next_wake(&mut wakes, "a convoy admit").await;
+                // A generation of a standing role, admitted then ended (a launch is never
+                // deleted), wakes that role alone.
+                let spec = || {
+                    ConvoySpec::builder()
+                        .workflow_ref("workflow".to_string())
+                        .project_ref(NAMESPACE.into())
+                        .role("governor".to_string())
+                        .build()
+                };
+                let mut generation = flotilla_engine_convoys_testkit::convoy(
+                    NAMESPACE,
+                    "governor-generation",
+                    spec(),
+                    flotilla_engine_convoys_testkit::single_agent("governor"),
+                );
+                generation.metadata.annotations.insert(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "ensure-governor".into());
+                let launch = home.convoys.launch(generation).await;
+                let standing = EnsureWake::Standing(NAMESPACE.into(), "governor".into());
+                assert_eq!(next_wake(&mut wakes, "a generation's admission").await, std::slice::from_ref(&standing));
                 let view = home.convoy(&launch).await;
                 home.convoys.path().abandon(&view, "operator", "abandoned").await.expect("end the launch");
-                next_wake(&mut wakes, "a convoy's end").await;
+                assert!(next_wake(&mut wakes, "a generation's end").await.iter().all(|wake| *wake == standing));
+                // A finite convoy is no ensure's generation: its admission wakes none.
+                home.admit("finite", spec(), flotilla_engine_convoys_testkit::single_agent("coder")).await;
+                assert!(tokio::time::timeout(Duration::from_secs(1), wakes.next()).await.is_err(), "a finite convoy wakes no ensure");
             }
             "ConvoyEnsure" => {
                 home.reads()
@@ -139,7 +158,7 @@ async fn standing_ensure_dependency_changes_emit_wakes() {
                     )
                     .await
                     .expect("create readmitted ensure");
-                next_wake(&mut wakes, "an ensure create").await;
+                assert!(next_wake(&mut wakes, "an ensure create").await.iter().all(|wake| *wake == EnsureWake::Every));
             }
             "WorkflowTemplate" => {
                 let templates = home.reads().keyed::<WorkflowTemplate>();
