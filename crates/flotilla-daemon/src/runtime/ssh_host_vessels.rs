@@ -38,7 +38,7 @@ use flotilla_provider_runtime::{
     ChannelLabel, CommandLines, CommandOutput, CommandProcess, CommandRunner,
 };
 use flotilla_resources::{TerminalSession, TerminalSessionTarget, Vessel};
-use flotilla_store::kind_ports::KindListed;
+use flotilla_store::kind_ports::{KindKeyed, KindQueried};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex, OnceCell};
@@ -755,20 +755,18 @@ impl SshHostVessels {
         info!(environment = %key.environment, %vessel, "vessel agent retired");
     }
 
-    /// Retire every vessel of `profile`'s host that is not in `live`: those
-    /// this controller prepared, and those it finds marked on the host, which
-    /// a restarted controller never prepared. Vessels live again are admitted.
-    pub(super) async fn retire_absent(&self, profile: &SshHostProfile, live: &BTreeSet<String>) -> Result<(), String> {
+    /// Retire every vessel of `profile`'s host that `live` does not hold live: those this
+    /// controller prepared, and those it finds marked on the host, which a restarted controller
+    /// never prepared. Vessels live again are admitted.
+    pub(super) async fn retire_absent(&self, profile: &SshHostProfile, live: &dyn LiveVessels) -> Result<(), String> {
         let environment = profile.environment_id.to_string();
-        self.retired.lock().await.retain(|key| key.environment != environment || !live.contains(&key.vessel));
-        let known = self
-            .vessels
-            .lock()
-            .await
-            .keys()
-            .filter(|key| key.environment == environment && !live.contains(&key.vessel))
-            .map(|key| key.vessel.clone())
-            .collect::<BTreeSet<_>>();
+        let retired = self.retired.lock().await.iter().filter(|key| key.environment == environment).map(|key| key.vessel.clone()).collect();
+        let readmitted = live.live(&retired).await?;
+        self.retired.lock().await.retain(|key| key.environment != environment || !readmitted.contains(&key.vessel));
+        let prepared =
+            self.vessels.lock().await.keys().filter(|key| key.environment == environment).map(|key| key.vessel.clone()).collect();
+        let held = live.live(&prepared).await?;
+        let known = prepared.difference(&held).cloned().collect::<BTreeSet<_>>();
         // Vessels this controller prepared are retired even when the host's
         // markers cannot be listed; the next pass retries the listing.
         for vessel in &known {
@@ -778,11 +776,12 @@ impl SshHostVessels {
             .marked(profile)
             .await?
             .into_iter()
-            .filter(|key| key.environment == environment && !live.contains(&key.vessel) && !known.contains(&key.vessel))
+            .filter(|key| key.environment == environment && !prepared.contains(&key.vessel))
             .map(|key| key.vessel)
             .collect::<BTreeSet<_>>();
-        for vessel in marked {
-            self.retire(profile, &vessel).await;
+        let held = live.live(&marked).await?;
+        for vessel in marked.difference(&held) {
+            self.retire(profile, vessel).await;
         }
         Ok(())
     }
@@ -827,26 +826,67 @@ impl SshHostVessels {
     }
 }
 
-/// The vessels that still need their agents: every Vessel in the store, and
-/// every vessel a session on `environment` names, since a session is torn
-/// down through its vessel's agent. Replicas count: a convoy homed on another
-/// daemon may place its vessel on this daemon's host.
-pub(super) async fn live_vessels(
-    vessels: &dyn KindListed<Vessel>,
-    sessions: &dyn KindListed<TerminalSession>,
-    namespace: &str,
-    environment: &str,
-) -> Result<BTreeSet<String>, String> {
-    let vessels = vessels.listed(namespace).await.map_err(|error| error.to_string())?;
-    let mut live = vessels.into_iter().map(|vessel| vessel.object.metadata.name).collect::<BTreeSet<_>>();
-    let sessions = sessions.listed(namespace).await.map_err(|error| error.to_string())?;
-    live.extend(
-        sessions
+/// Which of a host's vessels still need their agents.
+#[async_trait]
+pub(super) trait LiveVessels: Send + Sync {
+    /// Those of `vessels` that are live.
+    async fn live(&self, vessels: &BTreeSet<String>) -> Result<BTreeSet<String>, String>;
+}
+
+/// A set of the vessels live.
+#[async_trait]
+impl LiveVessels for BTreeSet<String> {
+    async fn live(&self, vessels: &BTreeSet<String>) -> Result<BTreeSet<String>, String> {
+        Ok(vessels.intersection(self).cloned().collect())
+    }
+}
+
+/// The vessels that still need their agents: each one a Vessel record names, and each one a
+/// session on the environment names, since a session is torn down through its vessel's agent.
+/// Replicas count: a convoy homed on another daemon may place its vessel on this daemon's host.
+pub(super) struct VesselLiveness<'a> {
+    vessels: &'a dyn KindKeyed<Vessel>,
+    namespace: &'a str,
+    /// The vessels the environment's sessions name.
+    named: BTreeSet<String>,
+}
+
+impl<'a> VesselLiveness<'a> {
+    /// The liveness of `environment`'s vessels, its sessions read as of now.
+    pub(super) async fn read(
+        vessels: &'a dyn KindKeyed<Vessel>,
+        sessions: &dyn KindQueried<TerminalSession>,
+        namespace: &'a str,
+        environment: &str,
+    ) -> Result<Self, String> {
+        let on_environment = flotilla_store::StoreQuery {
+            fields: std::collections::BTreeMap::from([("spec.env_ref".to_owned(), environment.to_owned())]),
+            include_replicas: true,
+            ..Default::default()
+        };
+        let sessions = sessions.query(namespace, &on_environment).await.map_err(|error| error.to_string())?;
+        let named = sessions
             .iter()
             .filter(|session| session.object.spec.env_ref == environment)
-            .filter_map(|session| TerminalSessionTarget::from(&session.object).vessel_ref.map(str::to_string)),
-    );
-    Ok(live)
+            .filter_map(|session| TerminalSessionTarget::from(&session.object).vessel_ref.map(str::to_string))
+            .collect();
+        Ok(Self { vessels, namespace, named })
+    }
+}
+
+#[async_trait]
+impl LiveVessels for VesselLiveness<'_> {
+    async fn live(&self, vessels: &BTreeSet<String>) -> Result<BTreeSet<String>, String> {
+        let mut live = BTreeSet::new();
+        for vessel in vessels {
+            if self.named.contains(vessel)
+                || !self.vessels.get_all(self.namespace, vessel).await.map_err(|error| error.to_string())?.is_empty()
+            {
+                live.insert(vessel.clone());
+            }
+        }
+        Ok(live)
+    }
 }
 
 /// Core's way into sessions on SSH hosts: their files and attach go

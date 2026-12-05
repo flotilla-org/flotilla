@@ -649,7 +649,7 @@ async fn checkout_authority_observes_replicated_landing_and_convoy_authority_set
     let inspector = CheckoutControllerRuntime::new(
         runner,
         Some(vcs),
-        Some(ChangeRequestObservations::new(checkout_host.listed(), checkout_host.listed(), NAMESPACE)),
+        Some(ChangeRequestObservations::new(checkout_host.queried(), checkout_host.queried(), NAMESPACE)),
     );
     let observed = inspector
         .inspect_at(

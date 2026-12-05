@@ -63,7 +63,8 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     };
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &*surface.listed::<Vessel>(),
+        daemon.lifecycle_reads().environments().expect("environments"),
+        &*surface.keyed::<Vessel>(),
         &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[transient],
@@ -83,7 +84,8 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     };
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &*surface.listed::<Vessel>(),
+        daemon.lifecycle_reads().environments().expect("environments"),
+        &*surface.keyed::<Vessel>(),
         &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[failure("outage; expires in 120 seconds", true)],
@@ -97,7 +99,8 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     acknowledge_all().await;
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &*surface.listed::<Vessel>(),
+        daemon.lifecycle_reads().environments().expect("environments"),
+        &*surface.keyed::<Vessel>(),
         &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[failure("outage; expires in 60 seconds", true)],
@@ -107,7 +110,8 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     assert!(open().await.is_empty(), "an acknowledged attention is not raised again while the same credentials fail");
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &*surface.listed::<Vessel>(),
+        daemon.lifecycle_reads().environments().expect("environments"),
+        &*surface.keyed::<Vessel>(),
         &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[],
@@ -119,7 +123,8 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     episode.set(flotilla_resources::clock::now());
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &*surface.listed::<Vessel>(),
+        daemon.lifecycle_reads().environments().expect("environments"),
+        &*surface.keyed::<Vessel>(),
         &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[failure("outage; expires in 90 seconds", true)],
@@ -129,7 +134,8 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     assert_eq!(open().await.len(), 1, "a failure after recovery is told again");
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &*surface.listed::<Vessel>(),
+        daemon.lifecycle_reads().environments().expect("environments"),
+        &*surface.keyed::<Vessel>(),
         &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[failure("outage; expired 5 seconds ago", false)],
@@ -139,7 +145,8 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     assert_eq!(open().await.len(), 1);
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &*surface.listed::<Vessel>(),
+        daemon.lifecycle_reads().environments().expect("environments"),
+        &*surface.keyed::<Vessel>(),
         &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[],
@@ -158,7 +165,8 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     {
         reconcile_credential_refresh_attention_in(
             &*daemon.attentions(),
-            &*surface.listed::<Vessel>(),
+            daemon.lifecycle_reads().environments().expect("environments"),
+            &*surface.keyed::<Vessel>(),
             &*surface.keyed::<Convoy>(),
             NAMESPACE,
             &failing,
@@ -173,7 +181,8 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     let forgejo = CredentialRefreshError { credential_name: Some("forgejo".to_string()), ..failure("token refused", true) };
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &*surface.listed::<Vessel>(),
+        daemon.lifecycle_reads().environments().expect("environments"),
+        &*surface.keyed::<Vessel>(),
         &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[failure("outage", true), forgejo],
@@ -183,7 +192,8 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     acknowledge_all().await;
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &*surface.listed::<Vessel>(),
+        daemon.lifecycle_reads().environments().expect("environments"),
+        &*surface.keyed::<Vessel>(),
         &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[failure("outage", true)],
@@ -193,7 +203,8 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     assert!(open().await.is_empty(), "a partial fix leaves the acknowledgement standing");
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &*surface.listed::<Vessel>(),
+        daemon.lifecycle_reads().environments().expect("environments"),
+        &*surface.keyed::<Vessel>(),
         &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[],
@@ -205,7 +216,8 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     episode.set(flotilla_resources::clock::now());
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &*surface.listed::<Vessel>(),
+        daemon.lifecycle_reads().environments().expect("environments"),
+        &*surface.keyed::<Vessel>(),
         &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[failure("outage", true)],
@@ -219,7 +231,8 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     acknowledge_all().await;
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &*surface.listed::<Vessel>(),
+        daemon.lifecycle_reads().environments().expect("environments"),
+        &*surface.keyed::<Vessel>(),
         &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[failure("outage", true)],
@@ -233,7 +246,8 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     tokio::time::advance(Duration::from_secs(1)).await;
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &*surface.listed::<Vessel>(),
+        daemon.lifecycle_reads().environments().expect("environments"),
+        &*surface.keyed::<Vessel>(),
         &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &both,
@@ -246,7 +260,8 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     acknowledge_all().await;
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &*surface.listed::<Vessel>(),
+        daemon.lifecycle_reads().environments().expect("environments"),
+        &*surface.keyed::<Vessel>(),
         &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &both,
@@ -1118,7 +1133,8 @@ async fn credential_attention_reads_only_the_convoys_it_may_tell() {
         Arc::clone(&reads),
         super::super::credentials::reconcile_credential_refresh_attention_in(
             home.messages.primitives().as_ref(),
-            &*surface.listed::<Vessel>(),
+            home.convoys.reads().environments().expect("environments"),
+            &*surface.keyed::<Vessel>(),
             &*surface.keyed::<Convoy>(),
             "flotilla",
             &[failure],
