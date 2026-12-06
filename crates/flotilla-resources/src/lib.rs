@@ -177,13 +177,13 @@ pub use credential::{
 pub use environment::{
     host_direct_environment_name, validate_environment_provider_address, CloudSandboxEnvironmentSpec, CloudSandboxSize,
     DockerEnvironmentSpec, Environment, EnvironmentMemoryPolicy, EnvironmentMount, EnvironmentMountMode, EnvironmentPhase,
-    EnvironmentProviderDescriptor, EnvironmentSpec, EnvironmentStatus, EnvironmentStatusPatch, HostDirectEnvironmentSpec,
+    EnvironmentProviderDescriptor, EnvironmentSpec, EnvironmentStatus, EnvironmentStatusPatch, EnvironmentUser, HostDirectEnvironmentSpec,
     HOST_DIRECT_NAME_PREFIX,
 };
 pub use error::{FinalizerWaitReason, ResourceError};
 pub use field_ownership::{FieldOwnershipViolation, WriterIdentity, WriterRole};
 pub use fleet_designation::{FleetDesignation, FleetDesignationSpec, FLEET_DESIGNATION_NAME};
-pub use flotilla_protocol::{PrincipalRef, ResourceRef};
+pub use flotilla_protocol::{provider::PublicationId, PrincipalRef, ResourceRef};
 pub use forge::{Forge, ForgeKind, ForgeSpec};
 pub use fulfilment_kind::{FulfilmentCostClass, FulfilmentGrant, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation};
 pub use host::{
@@ -251,7 +251,7 @@ pub use terminal_session::{
     TerminalSessionSource, TerminalSessionSpec, TerminalSessionStatus, TerminalSessionTarget,
 };
 pub use vessel::{
-    vessel_resource_name, Vessel, VesselImage, VesselPhase, VesselSpec, VesselStatus, ACTUATOR_HOST_REF_ANNOTATION,
+    vessel_resource_name, Vessel, VesselImage, VesselPhase, VesselSpec, VesselStatus, VesselStorage, ACTUATOR_HOST_REF_ANNOTATION,
     ACTUATOR_SOURCE_ROOT_ANNOTATION,
 };
 pub use vessel_occupancy::{home_copies_first, HostOccupancy};
@@ -313,7 +313,7 @@ pub use convoy::admission::{AdmissionDocument, AdmissionDocumentError};
 pub use convoy::promises;
 pub use credential::{HostActionSelector, HostImageAction};
 pub use fleet_designation::ImageCacheBinding;
-pub use image_build::{is_image_digest, ImageAcquisitionCost, LocalImageInventories, IMAGE_DIGESTS_CAPABILITY};
+pub use image_build::{is_digest_pinned_reference, is_image_digest, ImageAcquisitionCost, LocalImageInventories, IMAGE_DIGESTS_CAPABILITY};
 pub use role_cascade::{ResolvedCascade, ResolvedSetting, RoleCascadeLayer, RoleDefinition, RoleSubscription};
 
 mod actuation;

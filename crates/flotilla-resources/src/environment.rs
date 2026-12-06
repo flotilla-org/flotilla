@@ -168,6 +168,19 @@ pub struct CloudSandboxEnvironmentSpec {
     pub lifetime_cap_seconds: Option<u64>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// Paths on the provider's storage host, each mounted at its own path.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mounts: Vec<EnvironmentMount>,
+    /// Who the vessel's processes run as; absent, as its agent runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<EnvironmentUser>,
+}
+
+/// A user and group by number, as the vessel's processes run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnvironmentUser {
+    pub uid: u32,
+    pub gid: u32,
 }
 
 impl<'de> Deserialize<'de> for CloudSandboxEnvironmentSpec {
@@ -183,6 +196,10 @@ impl<'de> Deserialize<'de> for CloudSandboxEnvironmentSpec {
             #[serde(default)]
             env: BTreeMap<String, String>,
             probe_needs: Option<BTreeSet<crate::CapabilityNeed>>,
+            #[serde(default)]
+            mounts: Vec<EnvironmentMount>,
+            #[serde(default)]
+            user: Option<EnvironmentUser>,
         }
         let mut stored = Stored::deserialize(deserializer)?;
         // ADR 0047: remove one fleet roll after #3765. Lift preceding-generation
@@ -212,6 +229,8 @@ impl<'de> Deserialize<'de> for CloudSandboxEnvironmentSpec {
             lifetime_cap_seconds: stored.lifetime_cap_seconds,
             env: stored.env,
             probe_needs,
+            mounts: stored.mounts,
+            user: stored.user,
         })
     }
 }
@@ -241,6 +260,9 @@ pub struct EnvironmentProviderDescriptor {
     /// before it was recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_connection: Option<flotilla_protocol::provider::AgentConnectionReport>,
+    /// The vessel paths its provision mounted from the provider's storage host.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mounted: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -724,6 +746,8 @@ mod cloud_schema_tests {
                 image_build_ref,
                 size: CloudSandboxSize { cpus, memory_bytes, disk_bytes },
                 lifetime_cap_seconds,
+                mounts: Vec::new(),
+                user: None,
                 env: BTreeMap::from([("VALUE".into(), value)]),
             }),
             ..Default::default()

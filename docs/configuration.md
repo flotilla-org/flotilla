@@ -130,6 +130,47 @@ model are separate axes: `--agent claude-code:opus` and
 
 ## Convoy placement admission
 
+### Drydock kinds
+
+A drydock FulfilmentKind names no host. It names the drydockd that makes its
+vessels, by the Tender publication its API is served under, and that drydockd's
+provider instance, as `GET /v1/providers` lists it. Its image is pinned by digest
+(or left out for each vessel's composed image), and its size is required and
+passed to the provider as given:
+
+```yaml
+kind: FulfilmentKind
+spec:
+  host_ref: ""
+  pool: cleat
+  realisation: drydock
+  drydock: { scope: "drydock:lab", name: "drydock/api" }
+  provider: feta-docker
+  image: registry.example/crew@sha256:...
+  size: { cpus: 4, memory_bytes: 8589934592 }   # docker_engine takes no disk_bytes
+```
+
+A flotillad drives the drydockd it embeds from `~/.config/flotilla/drydock.toml`
+and any others on its machine by their API sockets, and names each by its
+publication there:
+
+```toml
+[flotilla]
+publication = { scope = "drydock:lab", name = "drydock/api" }
+
+[[flotilla.drydockd]]
+publication = { scope = "drydock:lab", name = "drydock/feta-2" }
+socket = "/run/drydock/api.sock"
+```
+
+Admission places a drydock kind on the host whose flotillad advertises its
+drydockd. A kind whose drydockd or provider no host advertises is refused with
+that reason and never selected. When the provider declares `host_path` storage
+and its `storage_host`, written as the flotilla host name, is the host of a
+vessel's adopted worktree, the vessel mounts that worktree and its main
+repository's `.git`, each at its own path, and runs its processes as the
+worktree's owner; otherwise it clones in the vessel. The vessel's status records which, as `storage`.
+
 ### SSH hosts
 
 An owning daemon can place a trusted, host-direct crew on an SSH host without

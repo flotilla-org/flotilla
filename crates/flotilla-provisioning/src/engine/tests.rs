@@ -155,6 +155,8 @@ fn a_cloud_sandbox_environment_is_requested_from_its_recipe(tc: hegel::TestCase)
         image_build_ref: built.then(|| "image-00-amd64".into()),
         size: size.clone(),
         lifetime_cap_seconds,
+        mounts: Vec::new(),
+        user: None,
         env,
     });
     let request = request_of(&obj.spec, None, |_| Ok(HOME.to_owned()));
@@ -173,6 +175,8 @@ fn a_cloud_sandbox_environment_is_requested_from_its_recipe(tc: hegel::TestCase)
         lifetime_cap_seconds,
         env: [("A".to_owned(), "1".to_owned())].into(),
         probe_needs: probe_needs.clone(),
+        mounts: Vec::new(),
+        user: None,
     };
     assert_eq!(request.recipe.value().read::<CloudSandboxRecipe>().expect("the cloud sandbox recipe"), expected);
     let spec = spec_of(&request).expect("its spec");
@@ -186,6 +190,8 @@ fn a_cloud_sandbox_environment_is_requested_from_its_recipe(tc: hegel::TestCase)
             image_build_ref: built.then(|| "image-00-amd64".into()),
             size,
             lifetime_cap_seconds,
+            mounts: Vec::new(),
+            user: None,
             env: [("A".to_owned(), "1".to_owned())].into(),
         })
     );

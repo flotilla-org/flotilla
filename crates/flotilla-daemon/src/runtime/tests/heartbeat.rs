@@ -827,6 +827,7 @@ async fn capped_docker_kind_publishes_free_slots_from_the_hosts_vessels() {
     let decision = flotilla_protocol::PlacementDecision {
         provider_instance: None,
         provider_workspace_root: None,
+        provider_storage_host: None,
         kind: format!("host-direct-{host_id}"),
         target_host: flotilla_protocol::PlacementTargetHost {
             reference: flotilla_protocol::CanonicalHostId::resolved(host_id.clone()),

@@ -30,6 +30,8 @@ pub struct Exec {
     pub program: String,
     pub args: Vec<String>,
     pub cwd: Option<PathBuf>,
+    /// Who the process runs as; absent, as the agent runs.
+    pub user: Option<flotilla_resources::EnvironmentUser>,
 }
 impl Exec {
     pub fn new(program: impl Into<String>, args: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -65,6 +67,8 @@ pub struct FileOptions {
     pub parents: bool,
     /// Refuse to replace an existing entry.
     pub exclusive: bool,
+    /// Owner of a created entry and the parents it creates; absent, the agent's user.
+    pub owner: Option<flotilla_resources::EnvironmentUser>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -145,6 +145,9 @@ pub struct ProviderDeclaration {
     pub module: String,
     pub capabilities: Capabilities,
     pub readiness: Readiness,
+    /// The flotilla host name of the machine `host_path` storage names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_host: Option<String>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Capabilities {
@@ -153,6 +156,34 @@ pub struct Capabilities {
     /// The vessels share the host's filesystem (drydock's `local` module).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub host_filesystem: bool,
+    /// The kinds of storage a provision may mount.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub storage: Vec<StorageDeclaration>,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StorageDeclaration {
+    pub kind: StorageKind,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageKind {
+    HostPath,
+    #[serde(other)]
+    Other,
+}
+/// Storage that already exists, at a guest path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mount {
+    pub storage: Storage,
+    pub target: String,
+    #[serde(default)]
+    pub read_only: bool,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Storage {
+    /// A path on the provider's `storage_host`.
+    HostPath { path: String },
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -226,6 +257,8 @@ pub struct ProvisionRequest {
     /// A key for the vessel; without one drydock makes and holds the vessel's key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh_public_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mounts: Vec<Mount>,
 }
 /// A provision's environment: created by it, or one its label already named.
 #[derive(Debug, Clone, PartialEq)]

@@ -502,7 +502,12 @@ mod vessel_cap_tests {
         let ssh_host = HostConnection::SshHost { owning_daemon: "owner".into(), destination: "crew@b1".into() };
         let docker = FulfilmentRealisation::DockerPerVessel { image: None };
         let direct = FulfilmentRealisation::HostDirect;
-        let cloud = FulfilmentRealisation::CloudSandboxPerVessel { image: Some("sandbox".into()), size: None };
+        let cloud = FulfilmentRealisation::Drydock {
+            drydock: crate::PublicationId { scope: "drydock:lab".into(), name: "drydock/api".into() },
+            provider: "docker".into(),
+            image: None,
+            size: crate::CloudSandboxSize { cpus: 1, memory_bytes: 1 << 30, disk_bytes: None },
+        };
         for (connection, realisation, capped) in [
             (ssh_host.clone(), &direct, true),
             (ssh_host, &docker, true),

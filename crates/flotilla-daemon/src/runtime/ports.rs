@@ -363,6 +363,14 @@ impl WorktreeMetadataResolver for RoutingCheckoutRuntime {
         let runtime = self.runtime_for(env_ref, target).await?;
         runtime.vcs(target)?.worktree_metadata(Path::new(target)).await
     }
+    async fn owner(&self, env_ref: &str, target: &str) -> Result<flotilla_resources::EnvironmentUser, String> {
+        use std::os::unix::fs::MetadataExt;
+        if env_ref != self.state.host_direct_environment_name {
+            return Err(format!("worktree {target} is not on this host"));
+        }
+        let metadata = tokio::fs::metadata(target).await.map_err(|error| format!("inspect worktree {target}: {error}"))?;
+        Ok(flotilla_resources::EnvironmentUser { uid: metadata.uid(), gid: metadata.gid() })
+    }
 }
 
 impl RoutingCheckoutRuntime {

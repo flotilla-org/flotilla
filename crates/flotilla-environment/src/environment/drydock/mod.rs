@@ -57,6 +57,7 @@ pub struct DrydockEnvironmentProvider {
     link: Arc<dyn AgentLink>,
     instance: String,
     module: String,
+    publication: Option<flotilla_protocol::provider::PublicationId>,
     lab_reach: Option<(String, u16)>,
     guest: GuestLayout,
     agent_timeout: Duration,
@@ -75,6 +76,7 @@ impl DrydockEnvironmentProvider {
             link,
             instance,
             module,
+            publication: None,
             lab_reach: None,
             guest: GuestLayout::default(),
             agent_timeout: AGENT_CONNECT_TIMEOUT,
@@ -110,6 +112,11 @@ impl DrydockEnvironmentProvider {
         self.agent_timeout = timeout;
         self
     }
+    /// The drydockd serving this instance, by the publication its API is named by.
+    pub fn with_publication(mut self, publication: Option<flotilla_protocol::provider::PublicationId>) -> Self {
+        self.publication = publication;
+        self
+    }
     pub fn with_lab_reach(mut self, reach: Option<(String, u16)>) -> Self {
         self.lab_reach = reach;
         self
@@ -138,16 +145,16 @@ impl DrydockEnvironmentProvider {
         environment: wire::Environment,
         image: String,
         env: BTreeMap<String, String>,
-        provisioned: bool,
+        provisioned: Option<&flotilla_resources::CloudSandboxEnvironmentSpec>,
     ) -> Result<Arc<DrydockEnvironment>, String> {
         let label = environment.label.as_ref().ok_or("unlabelled backing cannot be adopted")?;
         let declared = self.declared.read().expect("declaration lock").clone().ok_or("drydock has not declared this instance")?;
-        let capabilities = capabilities(&declared.declaration.capabilities);
+        let capabilities = capabilities(&declared.declaration);
         let id = EnvironmentId::new(label.clone());
         let platform = environment.platform.ok_or("guest platform unknown in recorded drydock environment")?;
         let report = Arc::new(std::sync::Mutex::new(None));
         let exposures = exposures::Exposures { api: self.api.clone(), instance: self.instance.clone(), backing: environment.id.clone() };
-        let agent = provisioned.then(|| {
+        let agent = provisioned.map(|spec| {
             let connector = connector::DrydockAgentConnector {
                 link: self.link.clone(),
                 exposures: exposures.clone(),
@@ -160,8 +167,9 @@ impl DrydockEnvironmentProvider {
                 relayed: Default::default(),
             };
             // Attach sockets are drydock's exposures, never this runner's forwards.
-            Arc::new(AgentRunner::without_attach_forwards(Arc::new(connector)))
+            Arc::new(AgentRunner::without_attach_forwards(Arc::new(connector)).with_user(spec.user))
         });
+        let mounted = provisioned.map(|spec| spec.mounts.iter().map(|mount| mount.target_path.clone()).collect()).unwrap_or_default();
         Ok(Arc::new(DrydockEnvironment {
             api: self.api.clone(),
             instance: self.instance.clone(),
@@ -174,6 +182,7 @@ impl DrydockEnvironmentProvider {
                 module_version: declared.module_version,
                 capabilities: capabilities.clone(),
                 agent_connection: None,
+                mounted,
             },
             watch: self
                 .observations
@@ -235,7 +244,10 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
         ProviderKind::new(EnvironmentClass::CloudSandbox, &self.module)
     }
     fn capabilities(&self) -> Option<ProviderCapabilities> {
-        self.declared.read().expect("declaration lock").as_ref().map(|declared| capabilities(&declared.declaration.capabilities))
+        self.declared.read().expect("declaration lock").as_ref().map(|declared| capabilities(&declared.declaration))
+    }
+    fn drydock(&self) -> Option<flotilla_protocol::provider::PublicationId> {
+        self.publication.clone()
     }
     async fn detect_readiness(&self) -> ProviderReadiness {
         match self.declaration().await {
@@ -258,7 +270,7 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
         if spec.lifetime_cap_seconds.is_some() {
             return Err("per-environment lifetime cap is unsupported by drydock; configure the module cap".into());
         }
-        if !spec.image.rsplit_once("@sha256:").is_some_and(|(_, d)| d.len() == 64 && d.bytes().all(|c| c.is_ascii_hexdigit())) {
+        if !flotilla_resources::is_digest_pinned_reference(&spec.image) {
             return Err("cloud sandbox image must be pinned by sha256 digest".into());
         }
         let image_pull = match &opts.prepared_auth {
@@ -329,6 +341,16 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
             egress: wire::EgressRequest::Open,
             // Drydock makes and holds the vessel's key under this label.
             ssh_public_key: None,
+            mounts: prepared
+                .spec
+                .mounts
+                .iter()
+                .map(|mount| wire::Mount {
+                    storage: wire::Storage::HostPath { path: mount.source_path.clone() },
+                    target: mount.target_path.clone(),
+                    read_only: mount.mode == flotilla_resources::EnvironmentMountMode::Ro,
+                })
+                .collect(),
         };
         let provisioned = match self.api.provision(&self.instance, &request).await {
             Ok(provisioned) => provisioned,
@@ -357,7 +379,7 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
                 return Ok(handle);
             }
         }
-        let handle = self.handle(environment, prepared.spec.image.clone(), env, true)?;
+        let handle = self.handle(environment, prepared.spec.image.clone(), env, Some(&prepared.spec))?;
         handle.created_for_setup.store(created, std::sync::atomic::Ordering::Release);
         let setup = async {
             self.set_up(&handle).await?;
@@ -385,7 +407,7 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
         items
             .into_iter()
             .filter(|e| e.label.is_some())
-            .map(|e| self.handle(e, String::new(), BTreeMap::new(), false).map(|h| h as EnvironmentHandle))
+            .map(|e| self.handle(e, String::new(), BTreeMap::new(), None).map(|h| h as EnvironmentHandle))
             .collect()
     }
     async fn list_backings(&self) -> Result<Vec<EnvironmentBacking>, String> {
@@ -421,7 +443,8 @@ fn readiness(r: wire::Readiness) -> ProviderReadiness {
         }
     }
 }
-fn capabilities(c: &wire::Capabilities) -> ProviderCapabilities {
+fn capabilities(declaration: &wire::ProviderDeclaration) -> ProviderCapabilities {
+    let c = &declaration.capabilities;
     // Report only operations implemented by this adapter, even if a module
     // offers more. Tool delivery uses the native agent on every provision.
     ProviderCapabilities {
@@ -439,7 +462,7 @@ fn capabilities(c: &wire::Capabilities) -> ProviderCapabilities {
         receives_host_tools: true,
         per_vessel: true,
         host_filesystem: c.host_filesystem,
-        storage_host: None,
+        storage_host: declaration.storage_host.clone().filter(|_| c.storage.iter().any(|s| s.kind == wire::StorageKind::HostPath)),
     }
 }
 /// The pipeline defaults drydock-agent sets on every process it starts, over

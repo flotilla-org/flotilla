@@ -1790,53 +1790,82 @@ mod tests;
 
 /// Optional provider-only Drydock configuration, served by drydock's daemon
 /// embedded here: it supervises the hosts and keeps each vessel's key and
-/// exposures under the state directory, across restarts. The adapter sees only
+/// exposures under the state directory, across restarts. The drydockds named
+/// beside it are driven through their API sockets. The adapter sees only
 /// ProviderApi.
 #[cfg(unix)]
 async fn compose_drydock(config: &ConfigStore, registry: &mut ProviderRegistry) -> Result<(), String> {
-    use flotilla_discovery_api::{ProviderCategory, ProviderDescriptor};
-    use flotilla_environment::environment::{drydock::DrydockEnvironmentProvider, EnvironmentProvider};
     let path = config.base_path().as_path().join("drydock.toml");
     let text = match tokio::fs::read_to_string(&path).await {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(format!("read drydock provider configuration: {error}")),
     };
-    let (provider_text, lab_reach) = flotilla_config::drydock::split_configuration(&text)?;
+    let (provider_text, settings) = flotilla_config::drydock::split_configuration(&text)?;
     let configuration = drydock::config::Config::parse(&provider_text)?;
-    if configuration.providers.is_empty() {
-        return Ok(());
+    if !configuration.providers.is_empty() {
+        let instances: Vec<(String, String)> = configuration.providers.iter().map(|(name, p)| (name.clone(), p.module.clone())).collect();
+        // A missing bundled host leaves its providers advertised as missing-tool.
+        let hosts = drydock::daemon::HostOption::installed().await.unwrap_or_else(|error| {
+            warn!(%error, "drydock's bundled host is not installed; its providers stay missing-tool unless drydock-host is on PATH");
+            vec![drydock::daemon::HostOption {
+                name: "rust".into(),
+                optional: true,
+                connection: drydock::HostConnection::Managed { command: vec!["drydock-host".into()], runtime: None },
+            }]
+        });
+        let state = config.state_dir().as_path().to_path_buf();
+        let run = drydock_run_directory(&state);
+        let seams = drydock::daemon::Seams {
+            builds: Arc::new(InstalledAgentBuilds),
+            ..drydock::daemon::Seams::new(Arc::new(drydock::launch::RegistryResolver::new().map_err(|error| error.to_string())?))
+        };
+        // Keys and exposure records are durable state; the run directory holds
+        // only sockets, which drydock makes again when it starts.
+        let daemon =
+            drydock::daemon::Daemon::start_with_seams(configuration, &run, state.join("drydock").join("keys"), hosts, seams).await?;
+        register_drydock_providers(registry, daemon, instances, settings.publication.clone(), &settings.lab_reach).await?;
     }
-    let instances: Vec<(String, String)> = configuration.providers.iter().map(|(name, p)| (name.clone(), p.module.clone())).collect();
-    // A missing bundled host leaves its providers advertised as missing-tool.
-    let hosts = drydock::daemon::HostOption::installed().await.unwrap_or_else(|error| {
-        warn!(%error, "drydock's bundled host is not installed; its providers stay missing-tool unless drydock-host is on PATH");
-        vec![drydock::daemon::HostOption {
-            name: "rust".into(),
-            optional: true,
-            connection: drydock::HostConnection::Managed { command: vec!["drydock-host".into()], runtime: None },
-        }]
-    });
-    let state = config.state_dir().as_path().to_path_buf();
-    let run = drydock_run_directory(&state);
-    let seams = drydock::daemon::Seams {
-        builds: Arc::new(InstalledAgentBuilds),
-        ..drydock::daemon::Seams::new(Arc::new(drydock::launch::RegistryResolver::new().map_err(|error| error.to_string())?))
-    };
-    // Keys and exposure records are durable state; the run directory holds
-    // only sockets, which drydock makes again when it starts.
-    let daemon = drydock::daemon::Daemon::start_with_seams(configuration, &run, state.join("drydock").join("keys"), hosts, seams).await?;
+    for drydockd in &settings.drydockds {
+        let client: Arc<dyn drydock::api::ProviderApi> = Arc::new(
+            drydock::client::Client::unix(&drydockd.socket).map_err(|error| format!("drydockd {}: {error}", drydockd.publication))?,
+        );
+        // A drydockd that does not answer registers nothing: kinds naming it stay unmet.
+        let declarations = match drydock::api::ProviderApi::providers(&*client).await {
+            Ok(declarations) => declarations,
+            Err(error) => {
+                warn!(drydockd = %drydockd.publication, %error, "drydockd did not list its providers; kinds naming it stay unmet");
+                continue;
+            }
+        };
+        let instances = declarations.into_iter().map(|declaration| (declaration.provider, declaration.module)).collect();
+        register_drydock_providers(registry, client, instances, Some(drydockd.publication.clone()), &settings.lab_reach).await?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+async fn register_drydock_providers(
+    registry: &mut ProviderRegistry,
+    api: Arc<dyn drydock::api::ProviderApi>,
+    instances: Vec<(String, String)>,
+    publication: Option<flotilla_protocol::provider::PublicationId>,
+    lab_reach: &std::collections::BTreeMap<String, flotilla_config::drydock::LabReach>,
+) -> Result<(), String> {
+    use flotilla_discovery_api::{ProviderCategory, ProviderDescriptor};
+    use flotilla_environment::environment::{drydock::DrydockEnvironmentProvider, EnvironmentProvider};
     for (name, module) in instances {
         if registry.environment_providers.contains_key(&name) {
             return Err(format!("duplicate environment provider instance {name}"));
         }
         let adapter: Arc<dyn EnvironmentProvider> = Arc::new(
             DrydockEnvironmentProvider::new(
-                flotilla_drydock::api::provider_api(daemon.clone()),
+                flotilla_drydock::api::provider_api(api.clone()),
                 flotilla_drydock::agent::link(),
                 name.clone(),
                 module,
             )
+            .with_publication(publication.clone())
             .with_lab_reach(lab_reach.get(&name).map(|reach| (reach.hostname.clone(), reach.port))),
         );
         adapter.detect_readiness().await;

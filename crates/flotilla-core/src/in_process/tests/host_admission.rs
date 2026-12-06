@@ -244,6 +244,7 @@ async fn self_targeted_admission_uses_live_local_host() {
             Some(&PlacementDecision {
                 provider_instance: None,
                 provider_workspace_root: None,
+                provider_storage_host: None,
                 minimal_alternatives: Vec::new(),
                 escalation_reason: None,
                 kind: "self-targeted".to_string(),
@@ -336,6 +337,7 @@ async fn self_targeted_admission_resolves_display_name_policy_to_live_local_host
             Some(&PlacementDecision {
                 provider_instance: None,
                 provider_workspace_root: None,
+                provider_storage_host: None,
                 minimal_alternatives: Vec::new(),
                 escalation_reason: None,
                 kind: "self-targeted".to_string(),
@@ -465,6 +467,7 @@ async fn admitting_host_floor_gates_only_work_that_lands_on_it() {
     let decision = |host: &str| PlacementDecision {
         provider_instance: None,
         provider_workspace_root: None,
+        provider_storage_host: None,
         kind: format!("host-direct-{host}"),
         target_host: PlacementTargetHost { reference: flotilla_protocol::CanonicalHostId::resolved(host), display_name: host.into() },
         minimal_alternatives: Vec::new(),
@@ -712,6 +715,7 @@ async fn capped_ssh_hosts_spread_unpinned_convoys_and_queue_beyond_their_cap() {
         // Admission records the decision on the convoy it creates.
         let decision = PlacementDecision {
             provider_instance: None,
+            provider_storage_host: None,
             minimal_alternatives: Vec::new(),
             escalation_reason: None,
             kind: selected.metadata.name.clone(),
@@ -809,6 +813,7 @@ async fn placement_prefers_the_capped_host_with_most_free_slots() {
         hosts.push(target_host.reference.to_string());
         let decision = PlacementDecision {
             provider_instance: None,
+            provider_storage_host: None,
             minimal_alternatives: Vec::new(),
             escalation_reason: None,
             kind: selected.metadata.name.clone(),
@@ -863,6 +868,7 @@ async fn concurrent_admissions_onto_one_free_slot_provision_in_admission_order()
         let selected = placement.selected.expect("unpinned placement");
         decisions.push(PlacementDecision {
             provider_instance: None,
+            provider_storage_host: None,
             minimal_alternatives: Vec::new(),
             escalation_reason: None,
             kind: selected.metadata.name.clone(),
@@ -947,6 +953,7 @@ async fn admit(daemon: &InProcessDaemon, resources: &ResourceReads, name: &str, 
     let selected = placement.selected.expect("unpinned placement");
     let decision = PlacementDecision {
         provider_instance: None,
+        provider_storage_host: None,
         minimal_alternatives: alternatives,
         escalation_reason: None,
         kind: selected.metadata.name.clone(),

@@ -104,6 +104,8 @@ pub fn request_of(
                 lifetime_cap_seconds: cloud.lifetime_cap_seconds,
                 env: stored_env(&cloud.env),
                 probe_needs: cloud.probe_needs.clone(),
+                mounts: cloud.mounts.clone(),
+                user: cloud.user,
             };
             recipe.validate(image_build.as_ref())?;
             (Recipe::of(&recipe)?, image_build)
@@ -150,6 +152,8 @@ pub fn spec_of(request: &EnvironmentRequest) -> Result<EnvironmentSpec, String> 
                 size: recipe.size,
                 lifetime_cap_seconds: recipe.lifetime_cap_seconds,
                 env: recipe.env,
+                mounts: recipe.mounts,
+                user: recipe.user,
             });
         }
     }
