@@ -693,6 +693,7 @@ fn rejected_promise_arms_owner_turn(tc: hegel::TestCase) {
         // The PR closes after the work started: evidence no newer asks for nothing.
         tokio::time::advance(Duration::from_secs(1)).await;
         let observed = flotilla_resources::ChangeRequestStatus {
+            failing_checks: Vec::new(),
             web_url: Default::default(),
             state: Observation::known(ObservedChangeRequestState::Closed, flotilla_resources::clock::now()),
             head_sha: Observation::known("closed-head".into(), flotilla_resources::clock::now()),
@@ -916,6 +917,7 @@ impl ReplicaTurnSetup<'_> {
             name,
             &spec,
             &flotilla_resources::ChangeRequestStatus {
+                failing_checks: Vec::new(),
                 web_url: Default::default(),
                 title: Default::default(),
                 author: Default::default(),
@@ -1202,6 +1204,7 @@ async fn four_review_rounds_deliver_the_green_checks_on_the_last_round() {
         let current = records.get("flotilla", &name).await.expect("record");
         let observed_at = flotilla_resources::clock::now();
         let observed = flotilla_resources::ChangeRequestStatus {
+            failing_checks: Vec::new(),
             web_url: Default::default(),
             title: Default::default(),
             author: Default::default(),
@@ -1227,13 +1230,13 @@ async fn four_review_rounds_deliver_the_green_checks_on_the_last_round() {
         sources,
         [
             ("actionable-review", "ae5be374"),
-            ("checks-settled", "ae5be374@fail"),
+            ("checks-settled", "ae5be374@fail:e3b0c44298fc1c14"),
             ("actionable-review", "51844bae"),
-            ("checks-settled", "51844bae@fail"),
+            ("checks-settled", "51844bae@fail:e3b0c44298fc1c14"),
             ("actionable-review", "765a01ce"),
-            ("checks-settled", "765a01ce@fail"),
+            ("checks-settled", "765a01ce@fail:e3b0c44298fc1c14"),
             ("actionable-review", "a2bc4085"),
-            ("checks-settled", "a2bc4085@fail"),
+            ("checks-settled", "a2bc4085@fail:e3b0c44298fc1c14"),
             ("checks-settled", "a2bc4085@pass"),
         ]
     );
@@ -1258,6 +1261,7 @@ async fn a_checks_turn_asks_to_act_only_when_checks_fail() {
         let current = records.get("flotilla", &name).await.expect("record");
         let observed_at = flotilla_resources::clock::now();
         let observed = flotilla_resources::ChangeRequestStatus {
+            failing_checks: Vec::new(),
             web_url: Default::default(),
             title: Default::default(),
             author: Default::default(),
@@ -1275,7 +1279,7 @@ async fn a_checks_turn_asks_to_act_only_when_checks_fail() {
     let status = surface.keyed::<Convoy>().get("flotilla", &launch).await.expect("convoy").status.expect("status");
     let episodes: Vec<_> =
         status.turn_deliveries["checks-settled"].episodes.iter().map(|episode| (episode.subject_revision.as_str(), episode.owes)).collect();
-    assert_eq!(episodes, [("ae5be374@fail", true), ("ae5be374@pass", false)]);
+    assert_eq!(episodes, [("ae5be374@fail:e3b0c44298fc1c14", true), ("ae5be374@pass", false)]);
 }
 
 // Custom checks predicates may request Pending too; outcome-aware identity must
@@ -1292,6 +1296,7 @@ fn custom_checks_rules_deliver_pending_once(tc: hegel::TestCase) {
         let record = records.get("flotilla", &name).await.expect("PR");
         let now = flotilla_resources::clock::now();
         let observed = flotilla_resources::ChangeRequestStatus {
+            failing_checks: Vec::new(),
             web_url: Default::default(),
             head_sha: Observation::known("same-head".into(), now),
             checks: Observation::known(ObservedChecks::Pending, now),
@@ -1416,6 +1421,7 @@ async fn observe_review_head(surface: &ResourceReads, head: &str) {
     let current = records.get("flotilla", &name).await.expect("change request");
     let now = flotilla_resources::clock::now();
     let observed = flotilla_resources::ChangeRequestStatus {
+        failing_checks: Vec::new(),
         web_url: Default::default(),
         title: Default::default(),
         author: Default::default(),

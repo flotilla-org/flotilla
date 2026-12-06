@@ -345,8 +345,8 @@ impl LeafSubscriptionTable {
                         None => "unknown",
                     };
                     format!(
-                        "{}\n\n## Turn firing context\n\n- Condition source: `{source}`\n- Head SHA: `{head_sha}`\n- Checks: {checks}\n- Review actionable at head: {actionable_review}\n- Durable convoy record: `{namespace}/{convoy_name}`\n- Target crew: `{}/{}`\n",
-                        rule.brief.trim(), rule.to.vessel, rule.to.role,
+                        "{}\n\n## Turn firing context\n\n- Condition source: `{source}`\n- Head SHA: `{head_sha}`\n- Checks: {checks}\n{}- Review actionable at head: {actionable_review}\n- Durable convoy record: `{namespace}/{convoy_name}`\n- Target crew: `{}/{}`\n",
+                        rule.brief.trim(), failing_checks_brief(cr), rule.to.vessel, rule.to.role,
                     )
                 } else {
                     claim_at
@@ -672,17 +672,44 @@ pub(super) fn asks_now(rule: &TurnDeliveryRule, leaf: &Leaf, subject: &dyn LeafS
 
 /// The subject revision a turn on change-request leaf `leaf` (not a merged settlement) fires at
 /// while the change request is observed as `cr`: its head, with the checks' state for a checks
-/// leaf. `None` while the head, or a checks leaf's checks, is unknown.
+/// leaf. A failure also carries a digest of its failing checks' run ids, so a re-run at the same
+/// head that fails again is a new revision, whether or not its URL changed. `None` while the
+/// head, or a checks leaf's checks, is unknown.
 pub(super) fn change_request_turn_revision(leaf: &Leaf, cr: &flotilla_resources::ChangeRequestStatus) -> Option<String> {
+    use sha2::Digest;
+
     let head = cr.head_sha.value.clone()?;
     if leaf.field_path != ".checks" {
         return Some(head);
     }
     Some(match cr.checks.value? {
         ObservedChecks::Pass => format!("{head}@pass"),
-        ObservedChecks::Fail => format!("{head}@fail"),
+        ObservedChecks::Fail => {
+            let mut digest = sha2::Sha256::new();
+            for check in &cr.failing_checks {
+                digest.update(check.run.as_bytes());
+                digest.update([0]);
+            }
+            let digest = digest.finalize();
+            format!("{head}@fail:{}", digest[..8].iter().map(|byte| format!("{byte:02x}")).collect::<String>())
+        }
         ObservedChecks::Pending => format!("{head}@pending"),
     })
+}
+
+/// The failing checks of `cr` as brief lines, each with the link to its run.
+fn failing_checks_brief(cr: &flotilla_resources::ChangeRequestStatus) -> String {
+    if cr.failing_checks.is_empty() {
+        return String::new();
+    }
+    let mut lines = String::from("- Failing checks:\n");
+    for check in &cr.failing_checks {
+        match &check.url {
+            Some(url) => lines.push_str(&format!("  - `{}`: {url}\n", check.name)),
+            None => lines.push_str(&format!("  - `{}` (the forge gives no link)\n", check.name)),
+        }
+    }
+    lines
 }
 
 /// True when an episode's recorded revision is `progress` itself or a repeat
@@ -717,11 +744,12 @@ pub(super) fn compose_change_request_turn_brief(
         _ => String::new(),
     };
     let observation = format!(
-        "- Head SHA: `{}`\n- Review actionable at head: {:?}\n{}- Checks: {:?}\n- Mergeability: {:?}\n",
+        "- Head SHA: `{}`\n- Review actionable at head: {:?}\n{}- Checks: {:?}\n{}- Mergeability: {:?}\n",
         cr.head_sha.value.as_deref().unwrap_or("unknown"),
         cr.review.actionable_at_head.value,
         review_link,
         cr.checks.value,
+        failing_checks_brief(cr),
         cr.mergeable.value,
     );
     compose_subject_turn_brief(convoy, source, rule, leaf, &observation, claim_at, decision_ledger_ref)

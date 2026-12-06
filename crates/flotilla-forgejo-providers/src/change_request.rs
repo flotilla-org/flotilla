@@ -9,8 +9,8 @@ use flotilla_provider_runtime::CommandRunner;
 use flotilla_provider_runtime::HttpClient;
 use flotilla_provider_runtime::ObservationError;
 use flotilla_resources::{
-    ChangeRequestReviewObservation, ChangeRequestStatus as ObservedStatus, Observation, ObservedChangeRequestState, ObservedChecks,
-    ObservedMergeability, ObservedReviewDecision,
+    ChangeRequestReviewObservation, ChangeRequestStatus as ObservedStatus, FailingCheck, Observation, ObservedChangeRequestState,
+    ObservedChecks, ObservedMergeability, ObservedReviewDecision,
 };
 
 use flotilla_change_request::ChangeRequestAdmission;
@@ -155,6 +155,7 @@ impl ForgejoChangeRequestProvider {
             })
         });
         ObservedStatus {
+            failing_checks: Vec::new(),
             web_url: Observation { value: value["html_url"].as_str().map(str::to_string), observed_at },
             title: Observation { value: value["title"].as_str().map(str::to_string), observed_at },
             author: Observation { value: value["user"]["login"].as_str().map(str::to_string), observed_at },
@@ -206,8 +207,9 @@ impl ForgejoChangeRequestProvider {
 
     /// What CI reports on commit `sha`: the worst of its statuses, every page of them, since
     /// Forgejo combines only the page it returns. A commit with none reports none, which is a
-    /// fact and reads as passing, as an empty GitHub check rollup does.
-    async fn read_checks(&self, sha: &str) -> Result<Option<ObservedChecks>, ObservationError> {
+    /// fact and reads as passing, as an empty GitHub check rollup does. Beside it, each failed
+    /// status by context and id, with its target URL when it has one.
+    async fn read_checks(&self, sha: &str) -> Result<(Option<ObservedChecks>, Vec<FailingCheck>), ObservationError> {
         const PAGE_SIZE: usize = 50;
         const MAX_PAGES: usize = 100;
         let mut statuses = Vec::new();
@@ -228,19 +230,32 @@ impl ForgejoChangeRequestProvider {
             let exhausted = batch.is_empty();
             statuses.extend(batch);
             if exhausted || statuses.len() as u64 >= total {
+                let failing = statuses
+                    .iter()
+                    .filter(|status| matches!(status["status"].as_str(), Some("failure" | "error")))
+                    .filter_map(|status| {
+                        Some(FailingCheck {
+                            name: status["context"].as_str()?.to_string(),
+                            url: status["target_url"].as_str().filter(|url| !url.is_empty()).map(str::to_string),
+                            run: status["id"].as_u64()?.to_string(),
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                if !failing.is_empty() {
+                    return Ok((Some(ObservedChecks::Fail), failing));
+                }
                 let mut checks = ObservedChecks::Pass;
                 for status in &statuses {
                     match status["status"].as_str() {
-                        Some("failure" | "error") => return Ok(Some(ObservedChecks::Fail)),
                         Some("pending") => checks = ObservedChecks::Pending,
                         Some("success" | "warning") => {}
                         state => {
                             tracing::warn!(?state, "Unknown Forgejo commit status");
-                            return Ok(None);
+                            return Ok((None, Vec::new()));
                         }
                     }
                 }
-                return Ok(Some(checks));
+                return Ok((Some(checks), Vec::new()));
             }
         }
         Err(format!("Forgejo commit status page limit ({MAX_PAGES}) reached for {sha}").into())
@@ -349,7 +364,10 @@ impl ChangeRequestTracker for ForgejoChangeRequestProvider {
                     }
                     if let Some(head) = status.head_sha.value.clone() {
                         status.checks = match self.read_checks(&head).await {
-                            Ok(value) => Observation { value, observed_at: flotilla_resources::clock::now() },
+                            Ok((value, failing)) => {
+                                status.failing_checks = failing;
+                                Observation { value, observed_at: flotilla_resources::clock::now() }
+                            }
                             Err(error @ ObservationError::RateLimited { .. }) => {
                                 statuses.insert(*number, Err(error));
                                 continue;
@@ -818,21 +836,27 @@ mod tests {
     }
 
     // Forgejo combines only the page it returns, so every page is read and combined here: a
-    // failure on the second page outranks a pending status on the first, which outranks success.
+    // failure on the second page outranks a pending status on the first, which outranks success,
+    // and the failure is named by its context and target URL.
     #[tokio::test]
     async fn checks_combine_every_page_of_statuses() {
         let page = |statuses: &[&str]| {
             json_response(&serde_json::json!({
                 "state": statuses[0], "total_count": 3,
-                "statuses": statuses.iter().map(|status| serde_json::json!({"status": status})).collect::<Vec<_>>(),
+                "statuses": statuses.iter().map(|status| serde_json::json!({
+                    "id": status.len(), "status": status, "context": format!("ci/{status}"), "target_url": format!("https://ci.example/{status}"),
+                })).collect::<Vec<_>>(),
             }))
         };
-        for (second, expected) in [("failure", ObservedChecks::Fail), ("warning", ObservedChecks::Pending)] {
+        let failing = vec![FailingCheck { name: "ci/failure".into(), url: Some("https://ci.example/failure".into()), run: "7".into() }];
+        for (second, expected) in
+            [("failure", (Some(ObservedChecks::Fail), failing)), ("warning", (Some(ObservedChecks::Pending), Vec::new()))]
+        {
             let http = Arc::new(MockHttp {
                 responses: Mutex::new(VecDeque::from([page(&["success", "pending"]), page(&[second])])),
                 urls: Mutex::new(Vec::new()),
             });
-            assert_eq!(provider(http.clone()).read_checks("abc").await.expect("checks"), Some(expected), "{second}");
+            assert_eq!(provider(http.clone()).read_checks("abc").await.expect("checks"), expected, "{second}");
             assert_eq!(
                 *http.urls.lock().expect("urls"),
                 [1, 2].map(|page| format!("https://forgejo.example/api/v1/repos/team/repo/commits/abc/status?limit=50&page={page}"))

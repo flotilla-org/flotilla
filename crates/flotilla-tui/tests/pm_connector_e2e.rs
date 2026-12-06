@@ -85,6 +85,7 @@ fn meta(name: &str) -> InputMeta {
 fn status(title: &str, time: i64) -> ChangeRequestStatus {
     let at = chrono::DateTime::from_timestamp(time, 0).expect("timestamp");
     ChangeRequestStatus {
+        failing_checks: Vec::new(),
         web_url: Default::default(),
         title: Observation::known(title.to_string(), at),
         author: Observation::default(),

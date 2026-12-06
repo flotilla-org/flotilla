@@ -88,6 +88,7 @@ pub trait ChangeRequestTracker: Send + Sync {
             statuses.insert(
                 *number,
                 Ok(ChangeRequestStatus {
+                    failing_checks: Vec::new(),
                     web_url: Default::default(),
                     title: Observation::known(request.title, observed_at),
                     author: Observation::unknown(observed_at),

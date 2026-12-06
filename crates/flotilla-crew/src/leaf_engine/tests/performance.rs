@@ -2,6 +2,7 @@ use super::*;
 
 fn observed_request(state: flotilla_resources::ObservedChangeRequestState, at: DateTime<Utc>) -> flotilla_resources::ChangeRequestStatus {
     flotilla_resources::ChangeRequestStatus {
+        failing_checks: Vec::new(),
         web_url: Default::default(),
         title: Default::default(),
         author: Default::default(),

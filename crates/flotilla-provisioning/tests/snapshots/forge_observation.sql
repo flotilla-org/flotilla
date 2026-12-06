@@ -75,6 +75,15 @@ CREATE TABLE "change_request" (
   "mergeable" TEXT CHECK ("mergeable" IN ('co', 'me')),
   "failing_since" INTEGER
 ) STRICT;
+CREATE TABLE "change_request_failing_checks" (
+  "change_request" INTEGER NOT NULL,
+  "pos" INTEGER NOT NULL,
+  "name" TEXT NOT NULL,
+  "url" TEXT,
+  "run" TEXT NOT NULL,
+  PRIMARY KEY ("change_request", "pos"),
+  FOREIGN KEY ("change_request") REFERENCES "change_request" ("id") ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
 CREATE INDEX "change_request_by_branch" ON "change_request" ("service", "scope", "head_branch") WHERE "head_branch" IS NOT NULL;
 CREATE INDEX "change_request_by_subject" ON "change_request" ("service", "scope", "number");
 INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
@@ -110,6 +119,13 @@ CREATE VIEW "change_request_view" AS SELECT
   (SELECT "name" FROM "codes" WHERE "kind" = 'cq' AND "field" = 'mergeable' AND "code" = "change_request"."mergeable") AS "mergeable",
   "change_request"."failing_since"
 FROM "change_request";
+CREATE VIEW "change_request_failing_checks_view" AS SELECT
+  "change_request_failing_checks"."change_request",
+  "change_request_failing_checks"."pos",
+  "change_request_failing_checks"."name",
+  "change_request_failing_checks"."url",
+  "change_request_failing_checks"."run"
+FROM "change_request_failing_checks";
 CREATE TABLE "issue" (
   "id" INTEGER PRIMARY KEY REFERENCES "resource_identity" ("id"),
   "version" INTEGER NOT NULL,

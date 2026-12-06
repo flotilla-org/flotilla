@@ -240,6 +240,7 @@ impl Samples<ChangeRequest> for ChangeRequests {
     }
     fn status(&self) -> Option<ChangeRequestStatus> {
         Some(ChangeRequestStatus {
+            failing_checks: Vec::new(),
             web_url: Default::default(),
             title: seen(Some("Stale writes".to_owned())),
             author: seen(Some("coder".to_owned())),
