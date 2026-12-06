@@ -100,6 +100,11 @@ pub struct ProviderCapabilities {
     /// at a container's fixed locations.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub host_filesystem: bool,
+    /// The flotilla host name of the machine whose filesystem the provider's host
+    /// paths name, so admission can match it against a host; absent unless the
+    /// provider mounts host paths.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub storage_host: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,6 +114,17 @@ pub struct ProviderAdvertisement {
     pub kind: Option<ProviderKind>,
     pub capabilities: ProviderCapabilities,
     pub readiness: ProviderReadiness,
+    /// The drydockd serving the instance, for a drydock provider.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drydock: Option<PublicationId>,
+}
+
+/// A Tender publication's identity: a drydockd is named by the one it serves its API under.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublicationId {
+    pub scope: String,
+    pub name: String,
 }
 
 /// Readiness is observed on the advertising host, including cloud credentials.

@@ -279,6 +279,7 @@ fn capabilities(connection: &HostConnection, observation: &HostObservation) -> B
                 material_modes: provider.material_modes.clone(),
                 checkout_strategies: provider.checkout_strategies.clone(),
                 workspace_root: provider.workspace_root.clone().into(),
+                storage_host: provider.storage_host.clone(),
                 ..ProviderCapabilities::default()
             },
             readiness: match &provider.readiness {
@@ -287,6 +288,10 @@ fn capabilities(connection: &HostConnection, observation: &HostObservation) -> B
                 Readiness::MissingCredential { reason } => ProviderReadiness::MissingCredential { reason: reason.clone() },
                 Readiness::Unknown { reason } => ProviderReadiness::Unknown { reason: reason.clone() },
             },
+            drydock: provider
+                .drydock
+                .as_ref()
+                .map(|drydock| flotilla_protocol::provider::PublicationId { scope: drydock.scope.clone(), name: drydock.name.clone() }),
         })
         .collect();
     let expiry: BTreeMap<String, CredentialExpiry> = observation

@@ -439,6 +439,7 @@ fn capabilities(c: &wire::Capabilities) -> ProviderCapabilities {
         receives_host_tools: true,
         per_vessel: true,
         host_filesystem: c.host_filesystem,
+        storage_host: None,
     }
 }
 /// The pipeline defaults drydock-agent sets on every process it starts, over

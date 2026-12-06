@@ -422,7 +422,15 @@ fn host_direct(root: &str) -> EnvironmentSpec {
 }
 
 fn provider_readiness(readiness: Readiness) -> HostObservation {
-    let provider = Provider { class: None, readiness, workspace_root: "/".into(), material_modes: vec![], checkout_strategies: vec![] };
+    let provider = Provider {
+        class: None,
+        readiness,
+        workspace_root: "/".into(),
+        material_modes: vec![],
+        checkout_strategies: vec![],
+        drydock: None,
+        storage_host: None,
+    };
     HostObservation { providers: BTreeMap::from([("docker".to_owned(), provider)]), ..HostObservation::default() }
 }
 

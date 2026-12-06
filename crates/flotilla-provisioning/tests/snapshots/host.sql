@@ -143,6 +143,9 @@ CREATE TABLE "host_observation_providers" (
   "workspace_root" TEXT NOT NULL,
   "material_modes" BLOB NOT NULL,
   "checkout_strategies" BLOB NOT NULL,
+  "drydock_scope" TEXT,
+  "drydock_name" TEXT,
+  "storage_host" TEXT,
   PRIMARY KEY ("host_observation", "key"),
   FOREIGN KEY ("host_observation") REFERENCES "host_observation" ("id") ON DELETE CASCADE,
   CHECK (CASE WHEN "readiness" = 'rd'
@@ -156,6 +159,10 @@ CREATE TABLE "host_observation_providers" (
       END),
   CHECK (CASE WHEN "readiness" = 'un'
       THEN "readiness_reason" IS NOT NULL
+      END),
+  CHECK (CASE WHEN "drydock_scope" IS NOT NULL
+      THEN "drydock_name" IS NOT NULL
+      ELSE "drydock_name" IS NULL
       END)
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE "host_observation_agent_adapters" (
@@ -260,7 +267,10 @@ CREATE VIEW "host_observation_providers_view" AS SELECT
   "host_observation_providers"."readiness_reason",
   "host_observation_providers"."workspace_root",
   "host_observation_providers"."material_modes",
-  "host_observation_providers"."checkout_strategies"
+  "host_observation_providers"."checkout_strategies",
+  "host_observation_providers"."drydock_scope",
+  "host_observation_providers"."drydock_name",
+  "host_observation_providers"."storage_host"
 FROM "host_observation_providers";
 CREATE VIEW "host_observation_agent_adapters_view" AS SELECT
   "host_observation_agent_adapters"."host_observation",
