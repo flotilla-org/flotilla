@@ -1,7 +1,8 @@
 //! binnacle-described-http: an optional HTTP transport for Described
 //! Tables. A [`binnacle_described::DescribedSource`] does no I/O; it asks
 //! its host to open a watch ([`HostRequest`]). This crate serves those
-//! requests over HTTP/1.1 (TCP or a Unix socket, no TLS) and hands back
+//! requests over HTTP/1.1 (TCP, a Unix socket or a Windows named pipe, no
+//! TLS) and hands back
 //! [`Event`]s for the host to feed the source.
 //!
 //! The host passes in everything: where to connect ([`Endpoint`]), what
@@ -40,6 +41,8 @@ use hyper::Request;
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
 use tokio::io::{AsyncRead, AsyncWrite};
+#[cfg(windows)]
+use tokio::net::windows::named_pipe::ClientOptions;
 use tokio::time::Instant;
 
 /// Where the table server is.
@@ -50,6 +53,9 @@ pub enum Endpoint {
     Tcp(String),
     /// A Unix socket, asked with `Host: localhost`.
     Unix(PathBuf),
+    /// A Windows named pipe, by its full name (`\\.\pipe\name`, not
+    /// `name` alone), asked with `Host: localhost`.
+    Pipe(PathBuf),
 }
 
 /// The credential to send, exactly as given. Its `Debug` leaves the secret
@@ -224,6 +230,8 @@ pub enum Unserved {
     Auth,
     /// A Unix socket, where there are none: never on a Unix platform.
     Unix,
+    /// A named pipe, where there are none: anywhere but Windows.
+    Pipe,
 }
 
 impl std::fmt::Display for Unserved {
@@ -235,6 +243,7 @@ impl std::fmt::Display for Unserved {
             ),
             Unserved::Auth => f.write_str("the credential is not a valid HTTP header value"),
             Unserved::Unix => f.write_str("no Unix sockets here"),
+            Unserved::Pipe => f.write_str("no named pipes here"),
         }
     }
 }
@@ -358,7 +367,7 @@ impl Transport {
                     return Attempt::Done;
                 }
             },
-            Endpoint::Unix(_) => ("localhost".to_owned(), target.to_owned()),
+            Endpoint::Unix(_) | Endpoint::Pipe(_) => ("localhost".to_owned(), target.to_owned()),
         };
         let request = Request::get(path)
             .header(hyper::header::HOST, host.as_str())
@@ -391,6 +400,11 @@ impl Transport {
             emit(Event::Unserved(Unserved::Unix));
             return Attempt::Done;
         }
+        #[cfg(not(windows))]
+        if let Endpoint::Pipe(_) = &self.options.endpoint {
+            emit(Event::Unserved(Unserved::Pipe));
+            return Attempt::Done;
+        }
         // Connecting and the response's head are bounded; the body, a
         // watch's stream, is not.
         let opened = tokio::time::timeout(self.options.timeout, async {
@@ -406,6 +420,15 @@ impl Transport {
                 },
                 #[cfg(not(unix))]
                 Endpoint::Unix(_) => return Err("no Unix sockets here".to_owned()),
+                // A pipe whose every instance is busy refuses as a socket
+                // would, and is tried again after the backoff.
+                #[cfg(windows)]
+                Endpoint::Pipe(path) => match ClientOptions::new().open(path) {
+                    Ok(stream) => send(stream, request).await,
+                    Err(e) => return Err(format!("connecting to {}: {e}", path.display())),
+                },
+                #[cfg(not(windows))]
+                Endpoint::Pipe(_) => return Err("no named pipes here".to_owned()),
             };
             sent.map_err(|e| format!("sending the request: {e}"))
         });

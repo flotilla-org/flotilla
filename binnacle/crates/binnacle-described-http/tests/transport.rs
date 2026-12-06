@@ -547,6 +547,58 @@ fn a_table_reads_over_a_unix_socket() {
     assert_eq!(fake.requests()[0].header("host"), Some("localhost"));
 }
 
+#[cfg(not(windows))]
+#[test]
+fn a_named_pipe_is_unserved_off_windows() {
+    let transport = Blocking::new(Options::new(Endpoint::Pipe(r"\\.\pipe\tables".into()))).unwrap();
+    transport.open(source().poll_request().unwrap());
+    assert_eq!(
+        transport.recv_timeout(WAIT),
+        Some(Event::Unserved(Unserved::Pipe))
+    );
+}
+
+/// The fake listens on TCP alone, so each connection to the pipe is carried
+/// to it, as a Tender Binding carries one to its publication.
+#[cfg(windows)]
+#[test]
+fn a_table_reads_over_a_named_pipe() {
+    use tokio::net::windows::named_pipe::ServerOptions;
+
+    let fake = fake().start().unwrap();
+    let tcp = fake.url().unwrap().trim_start_matches("http://").to_owned();
+    let pipe = format!(r"\\.\pipe\binnacle-described-http-{}", std::process::id());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut server = runtime
+        .block_on(async { ServerOptions::new().first_pipe_instance(true).create(&pipe) })
+        .unwrap();
+    let name = pipe.clone();
+    std::thread::spawn(move || {
+        runtime.block_on(async move {
+            loop {
+                if server.connect().await.is_err() {
+                    return;
+                }
+                let mut client =
+                    std::mem::replace(&mut server, ServerOptions::new().create(&name).unwrap());
+                let tcp = tcp.clone();
+                tokio::spawn(async move {
+                    let mut upstream = tokio::net::TcpStream::connect(tcp).await.unwrap();
+                    let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+                });
+            }
+        })
+    });
+    let transport = Blocking::new(Options::new(Endpoint::Pipe(pipe.into()))).unwrap();
+    let mut source = source();
+    host(&transport, &mut source, synced);
+    assert_eq!(source.row_count(), 6);
+    assert_eq!(fake.requests()[0].header("host"), Some("localhost"));
+}
+
 /// A directory of its own, removed when dropped, assertions or not.
 struct TempDir(PathBuf);
 
