@@ -1523,7 +1523,7 @@ impl ReadProjections<'_> {
             .map_err(|error| error.to_string())?;
         // Evidence is aged against a clock read after every read of it: a value confirmed as it
         // is read must not appear to come from the future.
-        // A checkout's held release, as teardown's open attention about it at its home tells it.
+        // A checkout's failing release, as teardown's open attention about it at its home tells it.
         let holds: BTreeMap<(String, String), ExplainedHold> = self
             .attentions
             .open(namespace, Some(Sender::Teardown), None)

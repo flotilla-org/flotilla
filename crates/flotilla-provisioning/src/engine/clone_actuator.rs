@@ -28,7 +28,7 @@ use flotilla_state_machines::{
 };
 
 use super::{
-    controller::{Actuator, Backing, Holding, ProviderFailure, Unreleased, Usability},
+    controller::{Actuator, Backing, Holding, ProviderFailure, Usability},
     environment_actuator::{host_provider, state_of},
     launch_log::StagedFacts,
     reads::StoreReads,
@@ -183,7 +183,7 @@ where
         }
     }
 
-    async fn release(&self, _: &str, _: &CloneRequest, _: Option<&str>) -> Result<(), Unreleased> {
+    async fn release(&self, _: &str, _: &CloneRequest, _: Option<&str>) -> Result<(), Cause> {
         // Held for no one, a clone is never released; its checkouts' teardown leaves it in place.
         Ok(())
     }

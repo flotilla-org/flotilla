@@ -631,7 +631,7 @@ async fn an_undecodable_launch_is_listed_and_the_daemon_serves_the_others() {
 #[tokio::test(start_paused = true)]
 async fn an_attention_raised_on_the_engine_marks_its_convoys_row() {
     use flotilla_resources::{
-        attentions::{Attention, Fact},
+        attentions::{Attention, Fact, Reclaiming},
         FleetDesignation, FleetDesignationSpec, FLEET_DESIGNATION_NAME,
     };
     let tmp = tempfile::TempDir::new().expect("tempdir");
@@ -680,8 +680,11 @@ async fn an_attention_raised_on_the_engine_marks_its_convoys_row() {
     let demo = admit_convoy(&daemon, engine_convoy("demo", spec)).await;
     let _ = next_convoys_event(&mut rx, "the convoy's row").await;
 
-    let attention =
-        Attention::new(Fact::ReclaimRefused { convoy: demo.clone() }, "reclaim refused: backing alive", flotilla_resources::clock::now());
+    let attention = Attention::new(
+        Fact::ReclaimRefused { convoy: demo.clone(), what: Reclaiming::Convoy },
+        "reclaim refused: backing alive",
+        flotilla_resources::clock::now(),
+    );
     daemon.attentions().raise("flotilla", &attention).await.expect("raise on the engine");
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {

@@ -10,7 +10,7 @@ use chrono::{DateTime, Utc};
 use flotilla_engine_convoys_testkit::{single_agent, EngineHome};
 use flotilla_engine_messages::view::record_name;
 use flotilla_resources::{
-    attentions::{Attention, Attentions, Fact, Sender, Subject},
+    attentions::{Attention, Attentions, Fact, Reclaiming, Sender, Subject},
     ConvoyEnsure, ConvoySpec,
 };
 use flotilla_schema_sqlite::stream::Service;
@@ -111,7 +111,7 @@ fn attention(demo: &str, fact: usize, reason: &str, began_at: DateTime<Utc>) -> 
     let convoy = || demo.to_owned();
     match fact {
         0 => Attention::new(Fact::Hold { ensure: "standing-gui".into(), convoy: convoy() }, reason, began_at),
-        1 => Attention::new(Fact::ReclaimRefused { convoy: convoy() }, reason, began_at),
+        1 => Attention::new(Fact::ReclaimRefused { convoy: convoy(), what: Reclaiming::Convoy }, reason, began_at),
         2 => Attention::new(
             Fact::Drift { ensure: "standing-gui".into(), project: NAMESPACE.into(), role: "gui".into(), convoy: convoy() },
             reason,
@@ -128,8 +128,9 @@ fn attention(demo: &str, fact: usize, reason: &str, began_at: DateTime<Utc>) -> 
             )
         }
         4 => Attention::new(Fact::DeliveryHeld { session: "session-1".into(), convoy: convoy(), role: "coder".into() }, reason, began_at),
+        // About a checkout at its host: told through the convoy, but not a record under it.
         _ => Attention::new(
-            Fact::SessionLeftRunning { convoy: convoy(), vessel: "work".into(), session: "session-1".into() },
+            Fact::ReclaimRefused { convoy: convoy(), what: Reclaiming::Checkout { host: "home-a".into(), checkout: "demo-work".into() } },
             reason,
             began_at,
         ),
@@ -366,7 +367,11 @@ async fn nothing_open_is_left_within(implementation: Implementation) {
     attentions.clear_within(NAMESPACE, &Subject::convoy(&demo)).await.expect("clear within");
     let left: std::collections::BTreeSet<_> =
         attentions.open(NAMESPACE, None, None).await.expect("open").into_iter().map(|open| open.subject).collect();
-    assert_eq!(left, [key(&demo, 2).1].into(), "only the standing role's drift is not under the convoy");
+    assert_eq!(
+        left,
+        [key(&demo, 2).1, key(&demo, 5).1].into(),
+        "only the standing role's drift and the checkout's reclaim are not under the convoy"
+    );
 }
 
 // Behaviour: clearing within a convoy ends every attention about it and its records, acknowledged

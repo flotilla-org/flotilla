@@ -257,12 +257,12 @@ pub struct ExplainedCheckout {
     /// The clone launch a worktree checkout is made from, as the engine reads it (#3108).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clone: Option<ExplainedClone>,
-    /// Its release held on its work, as the open attention telling a person says.
+    /// Its release failing, as the open attention telling a person says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held: Option<ExplainedHold>,
 }
 
-/// A checkout's release held until a person acts: why, and since when.
+/// A checkout's release that keeps failing: why, and since when.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExplainedHold {
     pub reason: String,

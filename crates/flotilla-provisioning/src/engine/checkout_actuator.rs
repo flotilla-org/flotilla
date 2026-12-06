@@ -20,6 +20,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use flotilla_resources::attentions::Reclaiming;
 use flotilla_resources::{
     checkout_records::{launched, CheckoutHolder, CheckoutRecords, Inspection},
     CheckoutSpec, CloneCredentials,
@@ -40,7 +41,7 @@ use tracing::warn;
 use super::{
     checkouts::spec_of,
     clone_actuator::{classify, CloneFailure},
-    controller::{Actuator, Backing, Holding, ProviderFailure, Recheck, Unreleased, Usability},
+    controller::{Actuator, Backing, Holding, ProviderFailure, Recheck, Usability},
     environment_actuator::state_of,
     launch_log::StagedFacts,
     reads::StoreReads,
@@ -757,8 +758,8 @@ where
         Ok(request.path.clone())
     }
 
-    async fn release(&self, _: &str, request: &CheckoutRequest, _: Option<&str>) -> Result<(), Unreleased> {
-        self.release_as(request).await.map_err(Unreleased::Held)
+    async fn release(&self, _: &str, request: &CheckoutRequest, _: Option<&str>) -> Result<(), Cause> {
+        self.release_as(request).await
     }
 
     fn followed(&self) -> Vec<KindCode> {
@@ -773,6 +774,14 @@ where
 
     fn holder(&self, read: &mut Read<'_>, name: &str, _: &CheckoutRequest) -> Result<Holding, StoreError> {
         convoy_holding(read, name, &self.home)
+    }
+
+    /// A checkout is told of by its record name at this home, through the convoy it was held for.
+    fn told_about(&self, _: &mut Read<'_>, name: &str, request: &CheckoutRequest) -> Result<Option<(String, Reclaiming)>, StoreError> {
+        let Some(CheckoutHolder::Convoy(convoy)) = request.holder.as_ref().and_then(super::checkouts::checkout_holder) else {
+            return Ok(None);
+        };
+        Ok(Some((convoy, Reclaiming::Checkout { host: self.home.clone(), checkout: launched(name).to_owned() })))
     }
 
     fn usability(&self, read: &mut Read<'_>, request: &CheckoutRequest) -> Result<Vec<Usability>, StoreError> {

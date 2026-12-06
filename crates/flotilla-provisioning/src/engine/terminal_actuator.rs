@@ -19,8 +19,7 @@
 //!   is realised.
 //! - **Release** kills the process, unless the environment has ended and taken it with it. A turn
 //!   already typed into it settles first, so its receipt is recorded. The launch's exit receipt and
-//!   its harness's files go with it. The launch ends whatever that teardown left, which this home's
-//!   terminal orphan sweep reclaims.
+//!   its harness's files go with it. The launch ends once that teardown has succeeded.
 //! - **Backing**: an agent whose exit receipt is written has exited; a session the pool no longer
 //!   runs is gone, as the pool says why; a screen that shows the harness refused its credential
 //!   failed it. Each ends the launch, which is never revived: its holder asks for the next.
@@ -34,6 +33,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use flotilla_resources::attentions::Reclaiming;
 use flotilla_resources::{
     agent_activity::ProgressFacts,
     terminal_records::{TerminalLaunchFacts as FactsView, TerminalRecord, TerminalRecords, PROCESS_EXITED},
@@ -52,7 +52,7 @@ use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
 use super::{
-    controller::{Actuator, Backing, BackingEvent, Holding, ProviderFailure, Unreleased, Usability},
+    controller::{Actuator, Backing, BackingEvent, Holding, ProviderFailure, Usability},
     environment_actuator::{has_ended, state_of},
     environments::RecipeOf,
     launch_log::StagedFacts,
@@ -320,18 +320,16 @@ where
         }
     }
 
-    /// A kill or cleanup that fails leaves the session to its environment's teardown, when that
-    /// ends its processes, and to this home's terminal orphan sweep.
-    async fn release(&self, name: &str, request: &TerminalSessionRequest, identity: Option<&str>) -> Result<(), Unreleased> {
+    async fn release(&self, name: &str, request: &TerminalSessionRequest, identity: Option<&str>) -> Result<(), Cause> {
         self.records.observations().forget(name);
         self.briefs.arrived(name);
-        let environment = self.environment_teardown(request).map_err(Unreleased::Left)?;
+        let environment = self.environment_teardown(request)?;
         // An ended container's teardown removed its sessions, pool and harness with it; a
         // host-direct environment's end stops nothing, so its sessions are still killed here.
         if environment.ended && environment.ends_processes {
             return Ok(());
         }
-        let record = self.record(name).map_err(Unreleased::Left)?;
+        let record = self.record(name)?;
         let mut errors = Vec::new();
         if let Some(session_id) = identity {
             self.provider.settle_turn(session_id).await;
@@ -350,7 +348,7 @@ where
         }
         match errors.is_empty() {
             true => Ok(()),
-            false => Err(Unreleased::Left(transient(errors.join("; ")))),
+            false => Err(transient(errors.join("; "))),
         }
     }
 
@@ -379,6 +377,16 @@ where
         };
         let ended = has_ended::<VesselKind>(read, vessel, &self.home)?;
         Ok(Holding::followed(ended, Identity { kind: VESSEL, name: vessel.to_owned(), home: self.home.clone() }))
+    }
+
+    fn told_about(
+        &self,
+        read: &mut Read<'_>,
+        _: &str,
+        request: &TerminalSessionRequest,
+    ) -> Result<Option<(String, Reclaiming)>, StoreError> {
+        let Some(vessel) = request.holder.as_ref().and_then(holder_vessel) else { return Ok(None) };
+        super::vessel::reclaiming(read, vessel, &self.home)
     }
 
     fn usability(&self, read: &mut Read<'_>, request: &TerminalSessionRequest) -> Result<Vec<Usability>, StoreError> {

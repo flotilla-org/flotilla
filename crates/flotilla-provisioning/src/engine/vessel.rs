@@ -33,12 +33,13 @@ use std::{
 use chrono::DateTime;
 use flotilla_engine_store::follow::Followed;
 use flotilla_resources::{
+    attentions::Reclaiming,
     checkout_records::CheckoutHolder,
     convoy::admission::AdmissionDocument,
     vessel_records::{VesselChange, VesselLaunchRequest, VesselRecord, VesselRecords, VesselStep},
 };
 use flotilla_schema::{Identity, Kind, Timestamp};
-use flotilla_schema_sqlite::{stream::Service, Read, StoreHandle};
+use flotilla_schema_sqlite::{stream::Service, Read, StoreError, StoreHandle};
 use flotilla_state_machines::{
     machines::{
         convoy::{Convoy, ConvoyId, Priority, VesselClass},
@@ -501,6 +502,20 @@ impl EngineVessels {
         };
         self.lifecycles.step(name, &Step::BeginRelease(evidence), Self::now()).map(drop).map_err(|error| format!("vessel {name}: {error}"))
     }
+}
+
+/// What vessel launch `vessel` at `home` serves: its convoy, and its work, as what a person is
+/// told of when the release of something held for it keeps failing. None when this store does not
+/// hold it.
+pub(crate) fn reclaiming(read: &mut Read<'_>, vessel: &str, home: &str) -> Result<Option<(String, Reclaiming)>, StoreError> {
+    let Some(id) = read.resolve(Resource::<Lifecycle<VesselKind>>::CODE, vessel, home)? else { return Ok(None) };
+    let Some(loaded) = read.load::<Resource<Lifecycle<VesselKind>>>(id)? else { return Ok(None) };
+    let spec = loaded.value.spec();
+    let convoy = spec.convoy.name.clone();
+    let of = format!("{}-", flotilla_resources::convoy::launch_of(&convoy));
+    let Some(work) = spec.launch_of.strip_prefix(&of) else { return Ok(None) };
+    let what = Reclaiming::Vessel { vessel: work.to_owned() };
+    Ok(Some((convoy, what)))
 }
 
 /// `view` as a reader sees it.

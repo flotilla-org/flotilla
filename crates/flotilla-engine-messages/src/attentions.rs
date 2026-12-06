@@ -10,7 +10,7 @@ use chrono::{DateTime, Utc};
 use flotilla_address::{Address, Kind};
 use flotilla_inbox::InboxBackend;
 use flotilla_resources::{
-    attentions::{self, Attentions, Fact, OpenAttention, Sender, Subject},
+    attentions::{self, Attentions, Fact, OpenAttention, Reclaiming, Sender, Subject},
     convoy::engine::{split_launch, standing_name},
     ConvoyEnsure, Project, ResourceError, ResourceObject,
 };
@@ -268,23 +268,30 @@ impl MessagePrimitives {
         let inbox = self.person_inbox(namespace, roles, &principal, Some(&convoy.object.spec.project_ref)).await?;
         let cause = match fact {
             Fact::Hold { .. } => Cause::Hold { convoy: held },
-            Fact::ReclaimRefused { .. } => Cause::ReclaimRefused { convoy: held },
+            // What could not be removed is read at the convoy's revision that finished it, as a
+            // convoy role is.
+            Fact::ReclaimRefused { what, .. } => Cause::ReclaimRefused {
+                subject: match what {
+                    Reclaiming::Convoy => held,
+                    Reclaiming::Vessel { vessel } => Read { address: child(&held.address, Kind::Vessel, vessel)?, revision: held.revision },
+                    Reclaiming::Checkout { host, checkout } => {
+                        let at = Address::root(Kind::Host, host).map_err(|error| format!("host `{host}`: {error}"))?;
+                        Read { address: child(&at, Kind::Checkout, checkout)?, revision: held.revision }
+                    }
+                },
+            },
             Fact::Drift { ensure, project, role, .. } => {
                 Cause::Drift { role: self.standing_role(namespace, ensure, project, role).await?, convoy: held }
             }
             Fact::Refused { .. } => unreachable!("a refused admission names no convoy"),
-            Fact::CredentialRefresh { vessel, .. } | Fact::SessionLeftRunning { vessel, .. } => {
+            Fact::CredentialRefresh { vessel, .. } => {
                 // A vessel's view is versioned by its launch, so its newest launch is its revision.
                 let launch = self
                     .keyed_reads()
                     .vessel(name, &convoy.home, vessel)
                     .await?
                     .ok_or_else(|| format!("convoy `{name}` has no vessel `{vessel}`"))?;
-                let vessel = Read { address: child(&held.address, Kind::Vessel, vessel)?, revision: launch.name };
-                match fact {
-                    Fact::CredentialRefresh { .. } => Cause::CredentialRefresh { vessel },
-                    _ => Cause::SessionLeftRunning { vessel },
-                }
+                Cause::CredentialRefresh { vessel: Read { address: child(&held.address, Kind::Vessel, vessel)?, revision: launch.name } }
             }
             Fact::DeliveryHeld { role, .. } => {
                 Cause::DeliveryHeld { role: Read { address: child(&held.address, Kind::Role, role)?, revision: held.revision } }

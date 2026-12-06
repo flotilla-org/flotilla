@@ -93,24 +93,22 @@ pub enum Fact {
     /// A standing role's admission was refused [`LOCAL_RETRY_LIMIT`](crate::LOCAL_RETRY_LIMIT)
     /// times in a row with the same declaration and dependencies; it waits for an event.
     Refused { ensure: String, project: String, role: String },
-    /// Reclaiming a finished convoy's resources is refused.
-    ReclaimRefused { convoy: String },
+    /// Reclaiming one of a finished convoy's resources keeps failing: what could not be removed,
+    /// as `what` names it, and why the reason says. Its release goes on trying.
+    ReclaimRefused { convoy: String, what: Reclaiming },
     /// A vessel's credentials stop refreshing: each failing credential, with why.
     CredentialRefresh { convoy: String, vessel: String, failures: BTreeMap<String, String> },
     /// Turns to a crew session's convoy role are held until a person rules.
     DeliveryHeld { session: String, convoy: String, role: String },
     /// A convoy role's stall reached the operator with no person named to supervise it.
     Stalled { convoy: String, role: String },
-    /// A vessel's session was released though its release kept failing, and nothing else ends
-    /// its process: it may still run.
-    SessionLeftRunning { convoy: String, vessel: String, session: String },
 }
 
 impl Fact {
     pub fn sender(&self) -> Sender {
         match self {
             Fact::Hold { .. } | Fact::Drift { .. } | Fact::Refused { .. } => Sender::Standing,
-            Fact::ReclaimRefused { .. } | Fact::SessionLeftRunning { .. } => Sender::Teardown,
+            Fact::ReclaimRefused { .. } => Sender::Teardown,
             Fact::CredentialRefresh { .. } => Sender::Capabilities,
             Fact::DeliveryHeld { .. } => Sender::TurnRules,
             Fact::Stalled { .. } => Sender::StallJudge,
@@ -119,13 +117,16 @@ impl Fact {
 
     pub fn subject(&self) -> Subject {
         match self {
-            Fact::Hold { convoy, .. } | Fact::ReclaimRefused { convoy } => Subject::convoy(convoy.clone()),
+            Fact::Hold { convoy, .. } => Subject::convoy(convoy.clone()),
+            Fact::ReclaimRefused { convoy, what } => match what {
+                Reclaiming::Convoy => Subject::convoy(convoy.clone()),
+                Reclaiming::Vessel { vessel } => Subject::Vessel { convoy: convoy.clone(), vessel: vessel.clone() },
+                Reclaiming::Checkout { host, checkout } => Subject::Checkout { host: host.clone(), checkout: checkout.clone() },
+            },
             Fact::Drift { project, role, .. } | Fact::Refused { project, role, .. } => {
                 Subject::StandingRole { project: project.clone(), role: role.clone() }
             }
-            Fact::CredentialRefresh { convoy, vessel, .. } | Fact::SessionLeftRunning { convoy, vessel, .. } => {
-                Subject::Vessel { convoy: convoy.clone(), vessel: vessel.clone() }
-            }
+            Fact::CredentialRefresh { convoy, vessel, .. } => Subject::Vessel { convoy: convoy.clone(), vessel: vessel.clone() },
             Fact::DeliveryHeld { convoy, role, .. } | Fact::Stalled { convoy, role } => {
                 Subject::ConvoyRole { convoy: convoy.clone(), role: role.clone() }
             }
@@ -138,14 +139,22 @@ impl Fact {
         match self {
             Fact::Hold { convoy, .. }
             | Fact::Drift { convoy, .. }
-            | Fact::ReclaimRefused { convoy }
+            | Fact::ReclaimRefused { convoy, .. }
             | Fact::CredentialRefresh { convoy, .. }
             | Fact::DeliveryHeld { convoy, .. }
-            | Fact::Stalled { convoy, .. }
-            | Fact::SessionLeftRunning { convoy, .. } => Some(convoy),
+            | Fact::Stalled { convoy, .. } => Some(convoy),
             Fact::Refused { .. } => None,
         }
     }
+}
+
+/// What a reclaim that keeps failing is about: something the convoy holds as a whole, something
+/// one of its vessels holds, or a checkout, by its record name at the host that holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reclaiming {
+    Convoy,
+    Vessel { vessel: String },
+    Checkout { host: String, checkout: String },
 }
 
 /// One attention to raise: its fact, the reason a person reads, and when this episode of the fact

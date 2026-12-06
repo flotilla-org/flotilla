@@ -39,9 +39,10 @@ pub struct DummyVcs {
 /// The environment a host's dummy-forge checkouts are recorded under.
 const HOST_CHECKOUTS: &str = "host";
 
-/// The branch each dummy checkout was materialised on, by environment and path.
+/// The branch each dummy checkout was materialised on, by environment and path, and how many of
+/// each one's removals failed.
 #[derive(Default)]
-pub(crate) struct DummyCheckouts(Mutex<HashMap<(String, PathBuf), String>>);
+pub(crate) struct DummyCheckouts(Mutex<HashMap<(String, PathBuf), String>>, Mutex<HashMap<(String, PathBuf), u32>>);
 
 impl DummyCheckouts {
     pub(crate) fn destroy_environment(&self, fleet: &DummyFleet, environment: &str) {
@@ -222,6 +223,14 @@ impl Vcs for DummyVcs {
     /// not on the forge is archived first. Which branch it is on does not matter.
     async fn remove_materialised_checkout(&self, _branch: &str, target: &str) -> Result<CheckoutRemoval, String> {
         let path = Path::new(target);
+        if self.recorded(path) {
+            let mut failed = self.fleet.checkouts.1.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let failed = failed.entry((self.environment.clone(), path.to_path_buf())).or_default();
+            if *failed < self.fleet.config.vcs.failed_removals {
+                *failed += 1;
+                return Err(format!("rm: cannot remove '{target}': host out of reach"));
+            }
+        }
         let archive = (self.recorded(path) && (self.dirty(path) || self.unpushed(path))).then(|| {
             let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
             path.parent().unwrap_or(path).join(".flotilla-archives").join(format!("{name}-dummy"))

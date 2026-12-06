@@ -614,18 +614,24 @@ async fn a_provider_refusal_gives_the_environment_up(#[case] spec: EnvironmentSp
     assert_eq!(world.provider.provisioned("env-v1").len(), 1, "a refusal is not tried again");
 }
 
-// Behaviour: a failed teardown releases the environment all the same, after the provider was asked
-// once to destroy its backing under its identity: the backing left is the orphan sweep's.
+// Behaviour: a failed teardown keeps the environment releasing, and is tried again on its own
+// until the provider destroys its backing; only then is it released.
 #[tokio::test(start_paused = true)]
-async fn a_failed_teardown_releases_the_environment_leaving_its_backing() {
+async fn a_failed_teardown_keeps_the_environment_until_its_backing_is_destroyed() {
     let world = World::start(None);
     let v1 = world.vessel("v1");
     world.environments.request("env-v1", &docker("crew@sha256:pinned", None), Some(&v1)).expect("request");
     world.until("env-v1 ready", |world| world.ready("env-v1")).await;
     world.provider.asked().teardown_failure = Some("failed to parse provisioned mount metadata: corrupt label".into());
+    let tried = world.provider.torn_down.notified();
+    tokio::pin!(tried);
+    tried.as_mut().enable();
     world.vessels.step(&v1, &Step::Released, now()).expect("vessel ended");
+    tried.await;
+    assert!(!world.released("env-v1"), "kept while its backing is not destroyed");
+    world.provider.asked().teardown_failure = None;
     world.until("env-v1 released", |world| world.released("env-v1")).await;
-    assert_eq!(world.provider.asked().destroyed, [("env-v1".to_owned(), "ctr-env-v1".to_owned())]);
+    assert_eq!(world.provider.asked().destroyed.last(), Some(&("env-v1".to_owned(), "ctr-env-v1".to_owned())));
 }
 
 // Behaviour: an environment whose vessel ends before it is realised is released through the

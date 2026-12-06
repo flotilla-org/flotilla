@@ -682,6 +682,42 @@ async fn a_landed_convoy_on_another_merged_branch_releases_everything_and_retire
     assert_eq!(counts.environments_destroyed, 1, "{counts:?}");
 }
 
+// A checkout whose removal keeps failing stays releasing and is tried again on its own: after a
+// few failures a person is told, once, what could not be removed and why, and once it is removed
+// its record ends, the person is told no longer and the convoy retires.
+#[tokio::test(start_paused = true)]
+async fn a_failing_removal_retries_tells_a_person_once_and_ends_only_when_it_succeeds() {
+    let fleet = TestDaemon::builder().vcs("failed_removals = 4").start().await;
+    let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    fleet.wait("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
+    let told = |set: &ResultSet| {
+        set.rows.as_convoys().is_some_and(|rows| {
+            rows.iter().any(|row| {
+                row.resource.name == name
+                    && row.surface_state == flotilla_protocol::result_set::SurfaceState::NeedsYou
+                    && row
+                        .message
+                        .as_deref()
+                        .is_some_and(|message| message.contains("could not be removed") && message.contains("host out of reach"))
+            })
+        })
+    };
+    fleet.wait_query(QueryId::Convoys { scope: None }, told).await;
+    let rows = fleet.rows("checkout", "").await;
+    assert!(rows.iter().all(|row| text(row, "state") == "Releasing"), "its record stays while its removal fails: {rows:?}");
+    fleet.wait_row("its checkout removed", "checkout", "", |row| text(row, "state") == "Gone").await;
+    fleet.wait_logged("convoy", &name, "Retired").await;
+    // Teardown's attentions are its messages to a person's role in the convoy's project.
+    let told: Vec<Row> = fleet
+        .rows("message", "")
+        .await
+        .into_iter()
+        .filter(|row| text(row, "sender") == "fleet:lab/role:teardown" && text(row, "inbox").starts_with("project:"))
+        .collect();
+    assert_eq!(told.len(), 1, "told once: {told:?}");
+    assert_eq!((text(&told[0], "state"), text(&told[0], "reason")), ("Dropped", "Withdrawn"), "{told:?}");
+}
+
 // A landed convoy's dirty worktree is archived, then removed: nothing waits for a person.
 #[tokio::test(start_paused = true)]
 async fn a_dirty_worktree_is_archived_then_removed() {

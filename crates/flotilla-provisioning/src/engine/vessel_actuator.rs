@@ -29,7 +29,7 @@ use flotilla_state_machines::{
     Cause, CauseCategory, Resource,
 };
 
-use super::controller::{Actuator, Backing, Holding, Holdings, ProviderFailure, Unreleased, Usability};
+use super::controller::{Actuator, Backing, Holding, Holdings, ProviderFailure, Usability};
 use crate::stored::{
     checkout::CheckoutKind, clone::CloneKind, environment::EnvironmentKind, process::ProcessKind, terminal_session::TerminalSessionKind,
 };
@@ -126,7 +126,7 @@ impl Actuator<VesselKind> for VesselActuator {
         }
     }
 
-    async fn release(&self, _: &str, _: &VesselSpec, _: Option<&str>) -> Result<(), Unreleased> {
+    async fn release(&self, _: &str, _: &VesselSpec, _: Option<&str>) -> Result<(), Cause> {
         Ok(())
     }
 
