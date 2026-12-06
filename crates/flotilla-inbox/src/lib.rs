@@ -922,7 +922,7 @@ impl<L: InboxLog + 'static> EngineInbox<L> {
             );
             spec.references.push(MessageReference {
                 address: message.parse().expect("message identity is an address"),
-                revision: resource.version().0.to_string(),
+                revision: resource.version().0.to_string().into(),
                 subject: true,
             });
             self.enqueue_named(state, spec, Some(name.clone()))?;

@@ -15,7 +15,7 @@
 
 use std::collections::BTreeMap;
 
-use flotilla_schema::{Stored, Timestamp};
+use flotilla_schema::{Stored, Text, Timestamp};
 
 use crate::{
     machines::{
@@ -31,10 +31,10 @@ use crate::{
 /// a plain column rather than a `Ref`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Stored)]
 #[store(intern = "hs")]
-pub struct Host(pub String);
+pub struct Host(pub Text);
 
 impl Host {
-    pub fn new(id: impl Into<String>) -> Self {
+    pub fn new(id: impl Into<Text>) -> Self {
         Host(id.into())
     }
 }
@@ -48,10 +48,10 @@ pub type Units = BTreeMap<Dimension, u32>;
 
 /// A vessel at the ledger: the vessel resource's name at its home.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct VesselId(pub String);
+pub struct VesselId(pub Text);
 
 impl VesselId {
-    pub fn new(name: impl Into<String>) -> Self {
+    pub fn new(name: impl Into<Text>) -> Self {
         VesselId(name.into())
     }
 }

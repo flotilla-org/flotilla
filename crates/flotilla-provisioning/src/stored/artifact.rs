@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use flotilla_resources::ArtifactSpec;
-use flotilla_schema::{KindRegistry, RegistryError, Stored, Timestamp};
+use flotilla_schema::{KindRegistry, RegistryError, Stored, Text, Timestamp};
 
 /// One summary value: the scalars a put accepts.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -65,17 +65,17 @@ impl SummaryValue {
 #[store(kind = "Artifact", code = "af", index(name = "by_convoy", eq(convoy)))]
 pub struct ArtifactRecord {
     /// The convoy the artifact belongs to; empty for one that belongs to none (a build log).
-    pub convoy: String,
-    pub producer: String,
+    pub convoy: Text,
+    pub producer: Text,
     /// What the artifact is (`decision-ledger`, `brief`, `build-log`, …).
-    pub artifact_kind: String,
-    pub subject: String,
+    pub artifact_kind: Text,
+    pub subject: Text,
     /// Scalar facts about the body, read whole.
     #[store(cbor)]
     pub summary: BTreeMap<String, SummaryValue>,
-    pub digest: String,
+    pub digest: Text,
     pub size: u64,
-    pub media_type: String,
+    pub media_type: Text,
     /// When the body was put; none for a brief, whose writer does not stamp it.
     pub recorded_at: Option<Timestamp>,
     pub expires_at: Timestamp,
@@ -96,14 +96,14 @@ impl ArtifactRecord {
             .map(|(key, value)| Ok((key.clone(), SummaryValue::from_json(value).map_err(|error| format!("summary `{key}`: {error}"))?)))
             .collect::<Result<_, String>>()?;
         Ok(Self {
-            convoy: spec.convoy.clone(),
-            producer: spec.producer.clone(),
-            artifact_kind: spec.kind.clone(),
-            subject: spec.subject.clone(),
+            convoy: spec.convoy.as_str().into(),
+            producer: spec.producer.as_str().into(),
+            artifact_kind: spec.kind.as_str().into(),
+            subject: spec.subject.as_str().into(),
             summary,
-            digest: spec.digest.clone(),
+            digest: spec.digest.as_str().into(),
             size: spec.size,
-            media_type: spec.media_type.clone(),
+            media_type: spec.media_type.as_str().into(),
             recorded_at: spec.recorded_at.as_ref().map(Timestamp::from_datetime),
             expires_at: Timestamp::from_datetime(&spec.expires_at),
             pinned: spec.pinned,
@@ -115,14 +115,14 @@ impl ArtifactRecord {
     pub fn spec(&self) -> Result<ArtifactSpec, String> {
         let time = |at: Timestamp| at.to_datetime().ok_or_else(|| format!("time {} is out of range", at.micros()));
         Ok(ArtifactSpec {
-            convoy: self.convoy.clone(),
-            producer: self.producer.clone(),
-            kind: self.artifact_kind.clone(),
-            subject: self.subject.clone(),
+            convoy: self.convoy.to_string(),
+            producer: self.producer.to_string(),
+            kind: self.artifact_kind.to_string(),
+            subject: self.subject.to_string(),
             summary: self.summary.iter().map(|(key, value)| (key.clone(), value.to_json())).collect(),
-            digest: self.digest.clone(),
+            digest: self.digest.to_string(),
             size: self.size,
-            media_type: self.media_type.clone(),
+            media_type: self.media_type.to_string(),
             recorded_at: self.recorded_at.map(time).transpose()?,
             expires_at: time(self.expires_at)?,
             pinned: self.pinned,

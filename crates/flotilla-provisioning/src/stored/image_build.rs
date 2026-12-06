@@ -1,7 +1,7 @@
 //! ImageBuild: one build of one composed image identity for one architecture (ADR 0062).
 
 use flotilla_resources::{ImageLayerSpec, IMAGE_BUILD_MAX_ATTEMPTS};
-use flotilla_schema::{Frozen, IndexQuery, Ref, Stored};
+use flotilla_schema::{Frozen, IndexQuery, Ref, Stored, Text};
 use flotilla_state_machines::{
     machines::lifecycle::{Lifecycle, LifecycleKind, LifecycleState},
     AttemptPolicy,
@@ -31,7 +31,7 @@ impl LifecycleKind for ImageBuildKind {
 
 impl super::Launches for ImageBuildKind {
     fn by_launch(of: &str) -> IndexQuery<ImageBuildRequest> {
-        ImageBuildRequest::by_launch(&of.to_owned())
+        ImageBuildRequest::by_launch(&Text::from(of))
     }
 }
 
@@ -66,12 +66,12 @@ pub type ImageBuild = Lifecycle<ImageBuildKind>;
 pub struct ImageBuildRequest {
     /// The build this is a launch of (`image_build_name`), interned (domain `ln`).
     #[store(intern = "ln")]
-    pub launch_of: String,
+    pub launch_of: Text,
     /// The home sequence the launch's create took; 0 until its log numbers it.
     pub launch: u64,
     /// The composed identity, `image_identity` of the layers: `sha256:<hex>`.
     /// Not `identity`, which is the lifecycle's realised identity.
-    pub composition: String,
+    pub composition: Text,
     pub architecture: Architecture,
     /// The ordered composition, stored once by content hash and shared by
     /// every build of the same layers (on every architecture and host).
@@ -90,7 +90,7 @@ pub struct ImageBuildRequest {
 #[store(kind = "ImageBuildDemand", code = "iq", index(name = "by_builder", eq(builder)), index(name = "by_composition", eq(composition)))]
 pub struct ImageBuildDemand {
     /// The composed identity, `image_identity` of the layers: `sha256:<hex>`.
-    pub composition: String,
+    pub composition: Text,
     pub architecture: Architecture,
     /// Shared by content hash with the builds and other demands of the same layers.
     #[store(frozen)]
@@ -115,7 +115,7 @@ pub enum Architecture {
 pub enum Delivery {
     /// Pushed to `repository`, named without tag or digest.
     #[store(code = "rg")]
-    Registry { repository: String },
+    Registry { repository: Text },
     /// Kept on the builder: single-host mode without a registry.
     #[store(code = "lo")]
     Local,

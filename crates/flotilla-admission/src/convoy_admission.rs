@@ -4568,7 +4568,7 @@ pub fn choose_agents(
                 if let Some(value) = target.as_ref() {
                     cascade.set(&format!("roles.{}.{field}", crew.role), value, "convoy:workflow");
                 } else {
-                    *target = default.clone();
+                    *target = default.as_deref().map(String::from);
                 }
             }
             if let Some(template) = brief_template {

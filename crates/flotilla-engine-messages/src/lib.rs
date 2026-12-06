@@ -44,6 +44,7 @@ use flotilla_resources::convoy::engine::convoy_reference_address;
 use flotilla_resources::{
     vessel_records::VesselRecords, Message as OldMessage, ReadResourceObject, ResourceError, ResourceObject, ResourceProvenance,
 };
+use flotilla_schema::Text;
 use flotilla_schema::{
     reads::{self, carry},
     CreatedAt, Identity, IndexQuery, Kind as StoredKind, Ref, Timestamp,
@@ -610,7 +611,7 @@ impl RequestAnswer {
     pub fn of(state: &MessageState) -> RequestAnswer {
         match state {
             MessageState::Pending => RequestAnswer::Waiting,
-            MessageState::Dropped { reason: DropReason::Failed { detail }, .. } => RequestAnswer::Failed { reason: detail.clone() },
+            MessageState::Dropped { reason: DropReason::Failed { detail }, .. } => RequestAnswer::Failed { reason: detail.to_string() },
             MessageState::Dropped { reason, .. } => RequestAnswer::Dropped { reason: format!("the request was dropped: {reason:?}") },
             MessageState::Awaiting { receiver, .. } | MessageState::Settled { receiver: Some(receiver), .. } => {
                 RequestAnswer::Answered { receiver: receiver.clone() }
@@ -954,7 +955,7 @@ impl MessagePrimitives {
 
     /// The consumer identity of a crew session's record at this home.
     pub fn consumer(&self, session: &str) -> Receiver {
-        Receiver { kind: ConsumerKind::AgentSession, id: session.to_owned(), host: self.home.clone() }
+        Receiver { kind: ConsumerKind::AgentSession, id: session.into(), host: self.home.as_str().into() }
     }
 
     /// Whether crew session `session` is registered as a consumer here.
@@ -988,7 +989,7 @@ impl MessagePrimitives {
 
     /// The person consumer's identity at this home (#3938).
     pub fn person(&self) -> Receiver {
-        Receiver { kind: ConsumerKind::Person, id: PERSON.to_owned(), host: self.home.clone() }
+        Receiver { kind: ConsumerKind::Person, id: PERSON.into(), host: self.home.as_str().into() }
     }
 
     /// Registers the person consumer: its record exists, and the inbox writes
@@ -1014,7 +1015,7 @@ impl MessagePrimitives {
 
     /// The consumer identity of service `name` at this home (#3108).
     pub fn service_receiver(&self, name: &str) -> Receiver {
-        Receiver { kind: ConsumerKind::Service, id: name.to_owned(), host: self.home.clone() }
+        Receiver { kind: ConsumerKind::Service, id: name.into(), host: self.home.as_str().into() }
     }
 
     /// Registers service `name` as a consumer (#3108): its record exists, and the inbox writes
@@ -1174,7 +1175,7 @@ impl MessagePrimitives {
     /// what is not there.
     pub async fn fail_request(&self, message: &str, reason: &str) -> Result<(), String> {
         self.world.update(|world| world.delivery_failure.put(&flotilla_state_machines::Ref::new(message), ()));
-        self.inbox.drop(message, DropReason::Failed { detail: reason.to_owned() }).await.map_err(|error| error.to_string())
+        self.inbox.drop(message, DropReason::Failed { detail: reason.into() }).await.map_err(|error| error.to_string())
     }
 
     /// Every person role's inbox in `namespace` (#3938): each person role
@@ -1475,10 +1476,10 @@ impl MessagePrimitives {
             sender: sender.clone(),
             recipient,
             subject,
-            kind: kind.to_owned(),
+            kind: kind.into(),
             awaited,
             deadline: intent.deadline.as_ref().map(Timestamp::from_datetime),
-            report: stall.and_then(|stall| stall.report.clone()),
+            report: stall.and_then(|stall| stall.report.as_deref()).map(Text::from),
             stall_reason: stall.and_then(|stall| stall.reason).map(awaiting::stored_reason),
             proposed_disposition: stall.and_then(|stall| stall.proposed_disposition).map(awaiting::stored_disposition),
         };

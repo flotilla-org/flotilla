@@ -70,7 +70,7 @@ fn message(id: &str, kind: ConsumerKind, relation: Relation) -> Resource<Message
             MessageBody::text("take a turn").expect("small body"),
         )
     };
-    let receiver = Receiver { kind, id: format!("{id}-consumer"), host: HOME.into() };
+    let receiver = Receiver { kind, id: format!("{id}-consumer").into(), host: HOME.into() };
     Resource::<Message>::stored(
         &name,
         spec,
@@ -538,5 +538,5 @@ fn a_session_table_predating_its_convoy_and_harness_gains_them_at_open() {
     let request = AgentSessionRequest { vessel: Some(Ref::new("convoy-work#2", HOME)), ..agent_session_request() };
     sessions.create("later", request.clone(), &MemoryAgentSessionWorld::default(), Timestamp(2)).expect("a session with its convoy");
     let spec = sessions.get("later").expect("written").spec().clone();
-    assert_eq!((spec.convoy, spec.vessel, spec.role), (Some(request.convoy), request.vessel, Some(request.role)));
+    assert_eq!((spec.convoy, spec.vessel, spec.role), (Some(request.convoy), request.vessel, Some(request.role.into())));
 }

@@ -27,7 +27,7 @@ use flotilla_resources::{
     manifest_roots::{refusal_evidence, refusals, removals, root_stall, ManifestRoots, PassReport, RootDeclaration, RootView},
     DocumentKey, DocumentPhase, DocumentState, ManifestRootSpec, ManifestRootStatus, Resolution, ResolutionAction, ResolutionOutcome,
 };
-use flotilla_schema::{Identity, Kind, KindCode, Timestamp};
+use flotilla_schema::{Identity, Kind, KindCode, Text, Timestamp};
 use flotilla_schema_sqlite::{stream::Service, Read, StoreError};
 use flotilla_state_machines::{Home, Resource, WriteError};
 
@@ -49,7 +49,7 @@ const ROOT: KindCode = <Resource<ManifestRoot> as Kind>::CODE;
 /// looks its records up. A key with no such encoding is refused, never renamed.
 pub fn document_name(key: &DocumentKey) -> Result<DocumentName, String> {
     match serde_json::to_value(key) {
-        Ok(serde_json::Value::String(encoded)) => Ok(DocumentName(encoded)),
+        Ok(serde_json::Value::String(encoded)) => Ok(DocumentName(encoded.into())),
         Ok(other) => Err(format!("document {}: key encodes as {other}, not text", key.path)),
         Err(error) => Err(format!("document {}: key does not encode: {error}", key.path)),
     }
@@ -280,7 +280,7 @@ fn rescan(read: &mut Read<'_>, resident: &mut Resident, home: &str) -> Result<()
 
 /// The old document key an engine document name encodes, if it is one.
 fn key_of(name: &DocumentName) -> Option<DocumentKey> {
-    serde_json::from_value(serde_json::Value::String(name.0.clone())).ok()
+    serde_json::from_value(serde_json::Value::String(name.0.to_string())).ok()
 }
 
 fn action(act: Act) -> ResolutionAction {
@@ -296,7 +296,7 @@ fn outcome(outcome: &Outcome) -> Option<ResolutionOutcome> {
         Outcome::Started => Some(ResolutionOutcome::Started),
         Outcome::Synced => Some(ResolutionOutcome::Synced),
         Outcome::Adopted => Some(ResolutionOutcome::Adopted),
-        Outcome::Failed { reason } => Some(ResolutionOutcome::Failed(reason.clone())),
+        Outcome::Failed { reason } => Some(ResolutionOutcome::Failed(reason.to_string())),
     }
 }
 
@@ -338,7 +338,7 @@ fn view(
                 } else {
                     DocumentPhase::Applied
                 },
-                reason: refusal.map(|refusal| refusal.reason.clone()),
+                reason: refusal.map(|refusal| refusal.reason.to_string()),
                 live_hash: None,
                 desired_hash: None,
                 baseline_hash: None,
@@ -349,16 +349,16 @@ fn view(
             }
         });
         // The records are the decided state; the judgement only adds what they do not hold.
-        entry.baseline_hash = spec.baselines.get(document).cloned();
-        entry.removed_in = spec.removals.get(document).cloned();
+        entry.baseline_hash = spec.baselines.get(document).map(Text::to_string);
+        entry.removed_in = spec.removals.get(document).map(Text::to_string);
         if let Some(resolution) = spec.resolutions.get(document) {
             let settled = outcome(&resolution.outcome);
-            entry.resolved_token = settled.is_some().then(|| resolution.token.clone());
+            entry.resolved_token = settled.is_some().then(|| resolution.token.to_string());
             entry.resolution_outcome = settled;
         }
     }
     let stalled = match (state.source_error(), state.source_failed_at()) {
-        (Some(error), at) => Some(root_stall(name, error.to_owned(), at.and_then(|at| at.to_datetime()).unwrap_or(now))),
+        (Some(error), at) => Some(root_stall(name, error.to_string(), at.and_then(|at| at.to_datetime()).unwrap_or(now))),
         (None, _) => {
             let refused: Vec<_> = spec.refusals.iter().filter_map(|(document, refusal)| Some((key_of(document)?, refusal))).collect();
             let evidence = refusal_evidence(refused.iter().map(|(key, refusal)| (key, refusal.reason.as_str())));
@@ -371,9 +371,9 @@ fn view(
         local,
         spec: ManifestRootSpec {
             binding: state.binding().cloned(),
-            host: spec.host.clone(),
-            path: spec.path.clone(),
-            source: spec.source.clone(),
+            host: spec.host.to_string(),
+            path: spec.path.to_string(),
+            source: spec.source.to_string(),
             suspended: spec.suspended.iter().filter_map(key_of).collect(),
             resolutions: spec
                 .resolutions
@@ -381,14 +381,14 @@ fn view(
                 .filter_map(|(document, record)| {
                     Some((
                         key_of(document)?,
-                        Resolution { action: action(record.act), token: record.token.clone(), requested_by: record.by.clone() },
+                        Resolution { action: action(record.act), token: record.token.to_string(), requested_by: record.by.to_string() },
                     ))
                 })
                 .collect(),
         },
         status: ManifestRootStatus {
-            applied_revision: state.applied().map(str::to_owned),
-            source_error: state.source_error().map(str::to_owned),
+            applied_revision: state.applied().map(Text::to_string),
+            source_error: state.source_error().map(Text::to_string),
             documents,
             stalled,
         },
@@ -396,7 +396,7 @@ fn view(
 }
 
 fn names(keys: impl IntoIterator<Item = DocumentKey>) -> Result<BTreeSet<String>, String> {
-    keys.into_iter().map(|key| document_name(&key).map(|name| name.0)).collect()
+    keys.into_iter().map(|key| document_name(&key).map(|name| name.0.into())).collect()
 }
 
 #[async_trait::async_trait]
@@ -481,15 +481,15 @@ impl ManifestRoots for EngineManifestRoots {
                 .documents
                 .iter()
                 .filter_map(|(key, document)| document.baseline_hash.as_ref().map(|hash| (key, hash)))
-                .map(|(key, hash)| document_name(key).map(|name| (name.0, hash.clone())))
+                .map(|(key, hash)| document_name(key).map(|name| (name.0.into(), hash.clone())))
                 .collect::<Result<_, _>>()?,
             refusals: refused
                 .iter()
-                .map(|(key, reason)| document_name(key).map(|name| (name.0, reason.clone())))
+                .map(|(key, reason)| document_name(key).map(|name| (name.0.into(), reason.clone())))
                 .collect::<Result<_, _>>()?,
             removals: removals(&pass)
                 .iter()
-                .map(|(key, revision)| document_name(key).map(|name| (name.0, revision.clone())))
+                .map(|(key, revision)| document_name(key).map(|name| (name.0.into(), revision.clone())))
                 .collect::<Result<_, _>>()?,
         };
         self.apply(&engine, applied)?;
@@ -512,12 +512,12 @@ impl ManifestRoots for EngineManifestRoots {
                 ResolutionOutcome::Started => continue,
                 ResolutionOutcome::Synced => Outcome::Synced,
                 ResolutionOutcome::Adopted => Outcome::Adopted,
-                ResolutionOutcome::Failed(reason) => Outcome::Failed { reason: reason.clone() },
+                ResolutionOutcome::Failed(reason) => Outcome::Failed { reason: reason.as_str().into() },
             };
             let document_key = document_name(key)?;
             let claimed = resolutions.get(&document_key).is_some_and(|record| record.token == *token && record.outcome == Outcome::Started);
             if claimed {
-                self.apply(&engine, Resolve { document: document_key.0, token: token.clone(), outcome: settled })?;
+                self.apply(&engine, Resolve { document: document_key.0.into(), token: token.clone(), outcome: settled })?;
             }
         }
         Ok(())
@@ -547,7 +547,7 @@ impl ManifestRoots for EngineManifestRoots {
 
     async fn claim_resolution(&self, _namespace: &str, name: &str, key: &DocumentKey, token: &str) -> Result<bool, String> {
         let engine = self.live_or_missing(name)?;
-        let edge = Resolve { document: document_name(key)?.0, token: token.to_owned(), outcome: Outcome::Started };
+        let edge = Resolve { document: document_name(key)?.0.into(), token: token.to_owned(), outcome: Outcome::Started };
         match locked(&self.roots).apply(&engine, edge, &(), self.now()) {
             Ok(_) => Ok(true),
             Err(WriteError::Refused(RootRefusal::NoRequest | RootRefusal::Settled | RootRefusal::Unchanged)) => Ok(false),
@@ -571,7 +571,7 @@ impl ManifestRoots for EngineManifestRoots {
             ResolutionAction::Adopt => Act::Adopt,
         };
         let by = if requested_by.is_empty() { "unknown".to_owned() } else { requested_by.to_owned() };
-        self.apply(&engine, RequestResolution { document: document_name(key)?.0, act, token: token.clone(), by })?;
+        self.apply(&engine, RequestResolution { document: document_name(key)?.0.into(), act, token: token.clone(), by })?;
         Ok(token)
     }
 
@@ -579,9 +579,9 @@ impl ManifestRoots for EngineManifestRoots {
         let engine = self.live_or_missing(name)?;
         let document = document_name(key)?.0;
         if suspended {
-            self.apply(&engine, Suspend { document }).map(drop)
+            self.apply(&engine, Suspend { document: document.into() }).map(drop)
         } else {
-            self.apply(&engine, Unsuspend { document }).map(drop)
+            self.apply(&engine, Unsuspend { document: document.into() }).map(drop)
         }
     }
 }

@@ -6,7 +6,7 @@
 //! record, as the Clone controller reads its environment's), and progress, liveness and screen
 //! readings (in memory at the adapter, traced).
 
-use flotilla_schema::Stored;
+use flotilla_schema::{Stored, Text};
 
 /// What one launch of a TerminalSession was given, fixed when it was realised: kind code `tf`, a
 /// plain record named and homed as the launch it describes (`name#n` at its environment's
@@ -39,16 +39,16 @@ pub struct TerminalLaunchFacts {
 /// Where a cleat session runs.
 #[derive(Clone, Debug, PartialEq, Eq, Stored)]
 pub struct TerminalEndpoint {
-    pub runtime_root: String,
-    pub daemon: String,
+    pub runtime_root: Text,
+    pub daemon: Text,
 }
 
 /// The harness an agent launch resolved to.
 #[derive(Clone, Debug, PartialEq, Eq, Stored)]
 pub struct AgentLaunch {
     #[store(intern = "ad")]
-    pub adapter: String,
-    pub model: Option<String>,
+    pub adapter: Text,
+    pub model: Option<Text>,
     /// The harness's permission stance, as its adapter names it.
-    pub stance: String,
+    pub stance: Text,
 }

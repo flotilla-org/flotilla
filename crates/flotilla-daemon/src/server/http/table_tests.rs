@@ -100,7 +100,7 @@ fn engine_reads_over(namespace: &str, directory: tempfile::TempDir) -> (Resource
 /// A delivery whose convoy label reads `convoy`.
 pub(super) fn delivery(convoy: &str) -> AccessDeliverySpec {
     AccessDeliverySpec {
-        access: access_key("flotilla", convoy, "implement", "coder"),
+        access: access_key("flotilla", convoy, "implement", "coder").into(),
         place: "env".into(),
         harness: "claude-code".into(),
         home: "/home".into(),

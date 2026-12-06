@@ -13,7 +13,7 @@
 //! own resource, whose master is the message, so the message's gates read
 //! the receipts about it whatever kind wrote them ([`Consumer`]).
 
-use flotilla_schema::Stored;
+use flotilla_schema::{Stored, Text};
 use serde::{Deserialize, Serialize};
 
 use crate::{EdgeKind, Machine, Transport};
@@ -41,9 +41,9 @@ pub enum ConsumerKind {
 pub struct Receiver {
     pub kind: ConsumerKind,
     #[store(intern = "rn")]
-    pub id: String,
+    pub id: Text,
     #[store(intern = "hm")]
-    pub host: String,
+    pub host: Text,
 }
 
 /// A machine whose resource consumes inboxes: it declares a `Receive` edge,

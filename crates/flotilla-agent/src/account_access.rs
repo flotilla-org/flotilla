@@ -44,7 +44,7 @@ pub fn declared_account_access(item: &str) -> Option<AccessName> {
     REGISTERED_ITEMS
         .iter()
         .find(|declaration| declaration.item == item)
-        .map(|declaration| AccessName(declaration.account_access.to_string()))
+        .map(|declaration| AccessName(declaration.account_access.to_string().into()))
 }
 
 /// What a declared credential supplies for a family's access: the account it belongs to, as the
@@ -198,7 +198,7 @@ impl AccountProvisioner for ClaudeDirect {
         // The family's own knowledge: a subscription OAuth declaration supplies the
         // subscription; an API key is a different access (#3878).
         match consumer {
-            CredentialConsumer::ClaudeOauth { account_email } => Some(SuppliedAccess { account: Some(account_email.clone()) }),
+            CredentialConsumer::ClaudeOauth { account_email } => Some(SuppliedAccess { account: Some(account_email.to_string()) }),
             _ => None,
         }
     }
@@ -207,9 +207,9 @@ impl AccountProvisioner for ClaudeDirect {
         // Every kind's vessel agent writes the requester's home, a cloud sandbox's
         // through drydock's agent (#3980), so one plan serves them all.
         Ok(ProvisionPlan {
-            implementation: Self::IMPLEMENTATION.to_string(),
-            effective_access: "account".to_string(),
-            mechanism: Self::MECHANISM.to_string(),
+            implementation: Self::IMPLEMENTATION.into(),
+            effective_access: "account".into(),
+            mechanism: Self::MECHANISM.into(),
             update_mode: UpdateMode::Push,
         })
     }

@@ -213,8 +213,8 @@ pub(crate) fn resolve_stamped_root(service: &Service, home: &str, origin: Defini
                         let spec = loaded.value.spec();
                         here.push(DeclaringRoot {
                             name: base(&loaded.name).to_owned(),
-                            host: spec.host.clone(),
-                            source: spec.source.clone(),
+                            host: spec.host.to_string(),
+                            source: spec.source.to_string(),
                         });
                     }
                 }
@@ -329,10 +329,10 @@ fn load_root(read: &mut Read<'_>, root: &Identity) -> Result<Option<Root>, Store
     let paths = spec
         .baselines
         .keys()
-        .filter_map(|document| serde_json::from_value::<DocumentKey>(serde_json::Value::String(document.0.clone())).ok())
+        .filter_map(|document| serde_json::from_value::<DocumentKey>(serde_json::Value::String(document.0.to_string())).ok())
         .map(|key| ((key.kind, key.name), key.path))
         .collect();
-    Ok(Some(Root { source: spec.source.clone(), paths }))
+    Ok(Some(Root { source: spec.source.to_string(), paths }))
 }
 
 /// The generation of `root` that reads for it at its home: a change names a root by the name it

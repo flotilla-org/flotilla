@@ -73,7 +73,7 @@ impl World {
     /// A vessel lease and a realised environment held for it.
     fn environment(&self, name: &str) -> String {
         let lease = VesselSpec {
-            launch_of: format!("vessel-{name}"),
+            launch_of: format!("vessel-{name}").into(),
             launch: 0,
             convoy: ConvoyId::new("convoy", HOME),
             class: VesselClass::new("pinned"),

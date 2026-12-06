@@ -62,9 +62,9 @@ impl AccessStatus {
         let name = record_name(access, launch.env_ref);
         let existing = deliveries.get(&name)?;
         let identity = AccessDeliverySpec {
-            access: access.to_string(),
-            place: launch.env_ref.to_string(),
-            harness: harness.to_string(),
+            access: access.to_string().into(),
+            place: launch.env_ref.to_string().into(),
+            harness: harness.to_string().into(),
             home: existing.as_ref().map(|existing| existing.spec.home.clone()).unwrap_or_default(),
             needs: existing.as_ref().map(|existing| existing.spec.needs.clone()).unwrap_or_default(),
             retry: None,
@@ -98,10 +98,10 @@ impl AccessStatus {
                     (Action::Keep, Some(previous)) => previous.at,
                     _ => now,
                 };
-                (step.need.as_str().to_string(), DeliveredNeed { mechanism: delivery_mechanism(step.mechanism), digest, at })
+                (step.need.as_str().into(), DeliveredNeed { mechanism: delivery_mechanism(step.mechanism), digest: digest.into(), at })
             })
             .collect();
-        self.write(state, AccessDeliverySpec { home: home.to_string(), needs, retry: None, ..self.identity.clone() }).await
+        self.write(state, AccessDeliverySpec { home: home.into(), needs, retry: None, ..self.identity.clone() }).await
     }
 
     /// Record a failed delivery: the need it failed at, a bounded diagnostic and when the
@@ -122,7 +122,7 @@ impl AccessStatus {
         } else {
             (Timestamp::from_datetime(&(now + retry_delay(attempts))), bounded(error))
         };
-        let retry = DeliveryRetry { need, attempts, error, next_at };
+        let retry = DeliveryRetry { need: need.into(), attempts, error: error.into(), next_at };
         self.write(state, AccessDeliverySpec { retry: Some(retry), ..self.identity.clone() }).await
     }
 
@@ -151,7 +151,7 @@ pub(in crate::runtime) async fn record_push(
     spec.retry = match pushed {
         Ok(()) => {
             if let Some(landed) = spec.needs.get_mut(need) {
-                landed.digest = digest.to_string();
+                landed.digest = digest.to_string().into();
                 landed.at = Timestamp::from_datetime(&now);
             }
             // A launch's retry for another need stays recorded.
@@ -160,7 +160,7 @@ pub(in crate::runtime) async fn record_push(
         Err(error) => {
             let attempts = record.spec.retry.as_ref().filter(|retry| retry.need == need).map_or(0, |retry| retry.attempts) + 1;
             let next_at = Timestamp::from_datetime(&(now + retry_delay(attempts)));
-            Some(DeliveryRetry { need: need.to_string(), attempts, error: bounded(&error), next_at })
+            Some(DeliveryRetry { need: need.to_string().into(), attempts, error: bounded(&error).into(), next_at })
         }
     };
     state.access_deliveries().write(&record.name, Some(record.version), &spec, Timestamp::from_datetime(&now))?;
@@ -247,7 +247,7 @@ fn ending(read: &mut Read<'_>, delivery: &AccessDeliverySpec, home: &str, host_d
             }
             None => {
                 ending.unresolved.push(format!("its place `{place}` is not found"));
-                ending.followed.push(Identity { kind: environment, name: place.clone(), home: home.to_owned() });
+                ending.followed.push(Identity { kind: environment, name: place.to_string(), home: home.to_owned() });
             }
         }
     }
@@ -312,7 +312,7 @@ impl AccessDeliveryActuator {
             return Ok(());
         }
         let place = &delivery.place;
-        match (convoy_of_access(&delivery.access), self.state.ssh_host.get(place)) {
+        match (convoy_of_access(&delivery.access), self.state.ssh_host.get(place.as_str())) {
             (Some(convoy), Some(profile)) => remove_requester_state(profile.runner.as_ref(), &convoy).await,
             (convoy, None) => {
                 tracing::debug!(%place, ?convoy, "no SSH host profile for the place; requester state not removed");
@@ -440,7 +440,7 @@ pub(in crate::runtime) async fn sweep_requester_orphans(state: &ControllerRuntim
                 continue;
             }
         };
-        for convoy in ended.iter().filter(|convoy| !served.contains(&(place.clone(), (*convoy).clone()))) {
+        for convoy in ended.iter().filter(|convoy| !served.contains(&(place.as_str().into(), (*convoy).clone()))) {
             let name = requester_convoy_dir(Path::new("/"), REQUESTER_HOME_DIR, convoy);
             if !name.file_name().is_some_and(|name| present.contains(&name.to_string_lossy().into_owned())) {
                 continue;

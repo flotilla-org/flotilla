@@ -39,7 +39,7 @@ use flotilla_resources::{
     terminal_records::{TerminalLaunchFacts as FactsView, TerminalRecord, TerminalRecords, PROCESS_EXITED},
     ScreenObstruction, TerminalAttention, TerminalAttentionState, TerminalOccupancy,
 };
-use flotilla_schema::{reads::carry, Identity, Kind, KindCode};
+use flotilla_schema::{reads::carry, Identity, Kind, KindCode, Text};
 use flotilla_schema_sqlite::{Read, StoreError};
 use flotilla_state_machines::{
     machines::{
@@ -162,7 +162,7 @@ const VESSEL: KindCode = <Resource<Lifecycle<VesselKind>> as Kind>::CODE;
 const ARTIFACT: KindCode = <ArtifactRecord as Kind>::CODE;
 const CONVOY: KindCode = <Resource<Convoy> as Kind>::CODE;
 
-fn transient(message: impl Into<String>) -> Cause {
+fn transient(message: impl Into<Text>) -> Cause {
     Cause::new(CauseCategory::Transient, message)
 }
 
@@ -390,7 +390,7 @@ where
         let Some(id) = read.resolve(VESSEL, vessel, &self.home)? else { return Ok(Holding::followed(false, lease)) };
         let Some(loaded) = read.load::<Resource<Lifecycle<VesselKind>>>(id)? else { return Ok(Holding::followed(false, lease)) };
         let convoy = &loaded.value.spec().convoy;
-        let record = Identity { kind: CONVOY, name: convoy.name.clone(), home: convoy.home.clone() };
+        let record = Identity { kind: CONVOY, name: convoy.name.to_string(), home: convoy.home.to_string() };
         // A convoy this store does not hold yet has not ended: its entries wake the session once
         // they replicate.
         let ended = match read.resolve(CONVOY, &convoy.name, &convoy.home)? {

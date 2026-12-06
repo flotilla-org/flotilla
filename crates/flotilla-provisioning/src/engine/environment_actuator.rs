@@ -165,7 +165,7 @@ impl<R> EnvironmentActuator<R> {
             .map_err(|error| failed(format!("read ImageBuild {}: {error}", build.name), true))?
             .ok_or_else(|| failed(format!("ImageBuild {} awaiting replicated build status", build.name), true))?;
         match view.state {
-            LifecycleState::Realised { identity } => Ok((identity, view.request.delivery)),
+            LifecycleState::Realised { identity } => Ok((identity.into(), view.request.delivery)),
             LifecycleState::Requested { .. } => Err(failed(format!("ImageBuild {} is not built yet", build.name), true)),
             _ => Err(failed(format!("ImageBuild {} ended without an image: {}", build.name, view.judgement.reading().label()), false)),
         }
@@ -257,7 +257,7 @@ where
             .read(|read| Ok(state_of::<EnvironmentKind>(read, name, &self.home)?))
             .map_err(|error| Cause::new(CauseCategory::Transient, format!("read environment {name}: {error}")))?;
         Ok(match state {
-            Some(LifecycleState::Realised { identity }) => Backing::Present { identity },
+            Some(LifecycleState::Realised { identity }) => Backing::Present { identity: identity.into() },
             _ => Backing::Absent { reason: None },
         })
     }
@@ -303,7 +303,7 @@ where
             depends.push(Identity { kind: VESSEL, name: vessel.to_owned(), home: self.home.clone() });
         }
         if let Some(build) = &request.image_build {
-            depends.push(Identity { kind: IMAGE_BUILD, name: build.name.clone(), home: build.home.clone() });
+            depends.push(Identity { kind: IMAGE_BUILD, name: build.name.to_string(), home: build.home.to_string() });
         }
         depends
     }
@@ -337,7 +337,7 @@ where
             let building = latest_state_of::<ImageBuildKind>(read, &build.name, &build.home)?
                 .is_none_or(|state| matches!(state, LifecycleState::Requested { .. }));
             facts.push(Usability {
-                fact: Identity { kind: IMAGE_BUILD, name: build.name.clone(), home: build.home.clone() },
+                fact: Identity { kind: IMAGE_BUILD, name: build.name.to_string(), home: build.home.to_string() },
                 usable: !building,
             });
         }
@@ -393,7 +393,7 @@ pub fn fenced(
 ) -> Result<Option<Gather<bool>>, String> {
     let mut store = store.reader().map_err(|error| error.to_string())?;
     let mut read = store.read().map_err(|error| error.to_string())?;
-    let identity = Identity { kind: ENVIRONMENT, name: environment.name.clone(), home: environment.home.clone() };
+    let identity = Identity { kind: ENVIRONMENT, name: environment.name.to_string(), home: environment.home.to_string() };
     let Some(id) = read.resolve(ENVIRONMENT, &identity.name, &identity.home).map_err(|error| error.to_string())? else { return Ok(None) };
     let Some(loaded) = read.load::<Resource<Lifecycle<EnvironmentKind>>>(id).map_err(|error| error.to_string())? else { return Ok(None) };
     let reads = vec![record_read(&mut read, &identity, here).map_err(|error| error.to_string())?];

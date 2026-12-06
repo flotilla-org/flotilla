@@ -192,15 +192,15 @@ pub fn old_reference(reference: &MessageReference, lookups: &dyn ViewLookups) ->
     match address.kind() {
         Kind::ChangeRequest => {
             let (service, scope, number) = numbered(address)?;
-            Ok(OldReference::ChangeRequest { service, scope, number, revision })
+            Ok(OldReference::ChangeRequest { service, scope, number, revision: revision.into() })
         }
         Kind::Issue => {
             let (service, scope, number) = numbered(address)?;
-            Ok(OldReference::Issue { service, scope, number, revision })
+            Ok(OldReference::Issue { service, scope, number, revision: revision.into() })
         }
         Kind::Comment => {
             let (service, scope) = stored_service_scope(address).ok_or_else(|| format!("`{address}` names no repository"))?;
-            Ok(OldReference::Comment { service, scope, id: address.name().to_owned(), revision })
+            Ok(OldReference::Comment { service, scope, id: address.name().to_owned(), revision: revision.into() })
         }
         _ => lookups.record(address, &revision).ok_or_else(|| format!("`{address}` names no record this view can spell")),
     }
@@ -337,7 +337,7 @@ fn view_spelled(
     let phase = old_phase(resource);
     let delivered_at = delivered_at(resource).unwrap_or(since);
     let resolved_receiver = state.receiver().map(|consumer| {
-        let (crew_id, session) = lookups.session(consumer).unwrap_or_else(|| (consumer.id.clone(), consumer.id.clone()));
+        let (crew_id, session) = lookups.session(consumer).unwrap_or_else(|| (consumer.id.to_string(), consumer.id.to_string()));
         ResolvedMessageReceiver {
             role_address: Some(receiver.clone()),
             crew_id,

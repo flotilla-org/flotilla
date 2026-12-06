@@ -19,7 +19,7 @@ use flotilla_resources::{
     lifecycle_reads::LifecycleReads,
     AdmissionDocument, CheckoutSpec, WorkflowSnapshot,
 };
-use flotilla_schema::{Address, ChangeItem, Frozen, Identity, Kind, Timestamp};
+use flotilla_schema::{Address, ChangeItem, Frozen, Identity, Kind, Text, Timestamp};
 use flotilla_schema_sqlite::StoreHandle;
 use flotilla_state_machines::{
     machines::{
@@ -168,7 +168,7 @@ impl CheckoutFixture {
     pub fn open_convoy(&self, name: &str) -> String {
         let seat = Seat {
             role: "lead".into(),
-            seat: String::new(),
+            seat: Text::default(),
             parent: None,
             supervised_by: Address::project(PROJECT).expect("project"),
             failed: None,
@@ -257,8 +257,8 @@ impl CheckoutFixture {
     /// Realises launch `launch` under its path, made short of what was asked if `degraded` says so.
     pub fn ready(&self, launch: &str, degraded: Option<&str>) {
         let path = self.lifecycles.get(launch).expect("held").spec().path.clone();
-        self.staged.stage(launch, CheckoutFacts { degraded: degraded.map(str::to_owned) });
-        self.step(launch, Step::Realised { identity: path });
+        self.staged.stage(launch, CheckoutFacts { degraded: degraded.map(Text::from) });
+        self.step(launch, Step::Realised { identity: path.into() });
     }
 
     /// Requests checkout `name` and realises it.

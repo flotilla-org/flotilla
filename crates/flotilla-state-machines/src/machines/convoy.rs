@@ -44,7 +44,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use flotilla_address::Template;
 use flotilla_schema::{
-    Address, Described, Edge as StoredEdge, EdgeError, Frozen, Part, Position, Records, RecordsFull, RecordsOf, State, Stored,
+    Address, Described, Edge as StoredEdge, EdgeError, Frozen, Part, Position, Records, RecordsFull, RecordsOf, State, Stored, Text,
 };
 use serde::{Deserialize, Serialize};
 
@@ -67,10 +67,10 @@ pub struct PromiseId(pub u32);
 /// class (#3627 look-over ruling 4).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Stored)]
 #[store(intern = "vc")]
-pub struct VesselClass(pub String);
+pub struct VesselClass(pub Text);
 
 impl VesselClass {
-    pub fn new(class: impl Into<String>) -> Self {
+    pub fn new(class: impl Into<Text>) -> Self {
         VesselClass(class.into())
     }
 }
@@ -90,13 +90,13 @@ pub struct DutyId(pub u32);
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Stored)]
 pub struct SeatName {
     #[store(intern = "rl")]
-    pub role: String,
+    pub role: Text,
     #[store(intern = "st")]
-    pub seat: String,
+    pub seat: Text,
 }
 
 impl SeatName {
-    pub fn new(role: impl Into<String>, seat: impl Into<String>) -> Self {
+    pub fn new(role: impl Into<Text>, seat: impl Into<Text>) -> Self {
         SeatName { role: role.into(), seat: seat.into() }
     }
 }
@@ -111,15 +111,15 @@ impl SeatName {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Stored)]
 pub struct Seat {
     #[store(intern = "rl")]
-    pub role: String,
+    pub role: Text,
     #[store(intern = "st")]
-    pub seat: String,
+    pub seat: Text,
     #[store(flatten)]
     pub parent: Option<SeatName>,
     pub supervised_by: Address,
     /// A supervisor's or operator's Fail verdict on the seat, its reason;
     /// final for the seat.
-    pub failed: Option<String>,
+    pub failed: Option<Text>,
     pub retired: bool,
     pub replacements: u32,
 }
@@ -172,7 +172,7 @@ pub enum Progress {
 pub struct Submission {
     pub address: Address,
     /// Opaque: compared, never interpreted.
-    pub revision: String,
+    pub revision: Text,
     #[store(flatten)]
     pub by: SeatName,
 }
@@ -188,9 +188,9 @@ pub struct Submission {
 pub struct Promise {
     pub id: PromiseId,
     #[store(intern = "pl")]
-    pub label: String,
+    pub label: Text,
     #[store(intern = "pk")]
-    pub kind: String,
+    pub kind: Text,
     pub target: Address,
     pub source: PromiseSource,
     #[store(flatten)]
@@ -385,7 +385,7 @@ impl ConvoySpec {
 pub struct ConvoySpec {
     /// The name this is a launch of, interned (domain `ln`).
     #[store(intern = "ln")]
-    pub launch_of: String,
+    pub launch_of: Text,
     /// The home sequence the launch's create took; 0 until its log numbers it.
     pub launch: u64,
     /// The role admission froze, interned (domain `rl`). None only on a launch admitted before
@@ -393,10 +393,10 @@ pub struct ConvoySpec {
     /// from the admission document once no open convoy lacks one.
     #[store(intern = "rl")]
     #[serde(default)]
-    pub role: Option<String>,
+    pub role: Option<Text>,
     /// The workflow template admission resolved.
     #[store(intern = "wf")]
-    pub workflow_ref: String,
+    pub workflow_ref: Text,
     /// What else admission froze, opaque here: the machine stores it and never reads it.
     #[store(frozen)]
     pub admission: Frozen<AdmissionBytes>,
@@ -425,12 +425,12 @@ states! {
         } = "op",
         Delivered {
             #[store(child)] retired_duties: BTreeSet<DutyId>,
-            disposition: String,
+            disposition: Text,
         } = "de",
         Abandoned {
             #[store(child)] retired_duties: BTreeSet<DutyId>,
             cause: AbandonCause,
-            reason: String,
+            reason: Text,
         } = "ab",
         Retired = "re",
     }
@@ -806,7 +806,7 @@ impl RecordWrite<ConvoySpec> for ConvoyWrite {
             }
             ConvoyWrite::Failed { seat, reason } => {
                 if let Some(row) = spec.seats.get_mut(*seat) {
-                    row.failed = Some(reason.clone());
+                    row.failed = Some(reason.as_str().into());
                 }
                 Ok(())
             }
@@ -855,7 +855,7 @@ impl StoredWrite<Resource<Convoy>> for ConvoyWrite {
         match self {
             ConvoyWrite::Retired { seat } => edge.set_in(SEATS, *seat, Seat::RETIRED, &true),
             ConvoyWrite::Replaced { seat, count } => edge.set_in(SEATS, *seat, Seat::REPLACEMENTS, count),
-            ConvoyWrite::Failed { seat, reason } => edge.set_in(SEATS, *seat, Seat::FAILED, &Some(reason.clone())),
+            ConvoyWrite::Failed { seat, reason } => edge.set_in(SEATS, *seat, Seat::FAILED, &Some(reason.as_str().into())),
             ConvoyWrite::Subject(link) => edge.append(SUBJECTS, link),
             ConvoyWrite::Unlinked { subject } => edge.set_in(SUBJECTS, *subject, SubjectLink::UNLINKED, &true),
             ConvoyWrite::Promise(promise) => edge.append(PROMISES, promise),
@@ -1278,10 +1278,10 @@ impl Machine for Convoy {
         }
         let now = admission.now();
         let mut spec = ConvoySpec {
-            launch_of: request.launch_of,
+            launch_of: request.launch_of.into(),
             launch: 0,
-            role: Some(request.role),
-            workflow_ref: request.workflow_ref,
+            role: Some(request.role.into()),
+            workflow_ref: request.workflow_ref.into(),
             admission: request.admission,
             project: request.project,
             priority: request.priority,
@@ -1300,8 +1300,8 @@ impl Machine for Convoy {
         for (id, promise) in request.promises {
             let row = Promise {
                 id,
-                label: promise.label,
-                kind: promise.kind,
+                label: promise.label.into(),
+                kind: promise.kind.into(),
                 target: promise.target,
                 source: promise.source,
                 owner: promise.owner,
@@ -1565,8 +1565,8 @@ fn gate_retire(h: &mut Handle<'_, Convoy>, retire: &Retire) -> Result<(), Convoy
 fn declare(h: &mut Handle<'_, Convoy>, state: ConvoyState, declare: &Declare) -> ConvoyState {
     let row = Promise {
         id: declare.promise,
-        label: declare.label.clone(),
-        kind: declare.kind.clone(),
+        label: declare.label.as_str().into(),
+        kind: declare.kind.as_str().into(),
         target: declare.target.clone(),
         source: PromiseSource::Crew,
         owner: declare.owner.clone(),
@@ -1581,7 +1581,7 @@ fn declare(h: &mut Handle<'_, Convoy>, state: ConvoyState, declare: &Declare) ->
 // a row, and the promise stays Submitted.
 fn submit(h: &mut Handle<'_, Convoy>, state: ConvoyState, submit: &Submit) -> ConvoyState {
     if let Some((position, promise)) = h.spec().promise(submit.promise) {
-        let submission = Submission { address: submit.address.clone(), revision: submit.revision.clone(), by: submit.by.clone() };
+        let submission = Submission { address: submit.address.clone(), revision: submit.revision.as_str().into(), by: submit.by.clone() };
         h.write(ConvoyWrite::Submission { promise: position, submission });
         if promise.progress.value != Progress::Submitted {
             h.write(ConvoyWrite::Progress { promise: position, progress: State::new(Progress::Submitted, h.now()) });
@@ -1658,7 +1658,7 @@ fn unlink(h: &mut Handle<'_, Convoy>, state: ConvoyState, unlink: &Unlink) -> Co
 
 fn deliver(_: &mut Handle<'_, Convoy>, state: ConvoyState, deliver: &Deliver) -> ConvoyState {
     match state {
-        ConvoyState::Open { retired_duties } => ConvoyState::Delivered { retired_duties, disposition: deliver.disposition.clone() },
+        ConvoyState::Open { retired_duties } => ConvoyState::Delivered { retired_duties, disposition: deliver.disposition.as_str().into() },
         other => other,
     }
 }
@@ -1666,7 +1666,7 @@ fn deliver(_: &mut Handle<'_, Convoy>, state: ConvoyState, deliver: &Deliver) ->
 fn abandon(_: &mut Handle<'_, Convoy>, state: ConvoyState, abandon: &Abandon) -> ConvoyState {
     match state {
         ConvoyState::Open { retired_duties } => {
-            ConvoyState::Abandoned { retired_duties, cause: abandon.cause, reason: abandon.reason.clone() }
+            ConvoyState::Abandoned { retired_duties, cause: abandon.cause, reason: abandon.reason.as_str().into() }
         }
         other => other,
     }

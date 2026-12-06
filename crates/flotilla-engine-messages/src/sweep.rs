@@ -234,7 +234,7 @@ impl OpenMessages {
                                 let Some(loaded) = read.load::<Resource<AwaitingReply>>(id)? else { continue };
                                 let record = loaded.value;
                                 if matches!(record.state(), AwaitingReplyState::Withdrawn { .. }) && record.spec().message.home == own {
-                                    withdrawals.push((record.spec().message.name.clone(), record.spec().sender.clone()));
+                                    withdrawals.push((record.spec().message.name.to_string(), record.spec().sender.clone()));
                                 }
                             }
                             let names: BTreeSet<_> = events
@@ -298,10 +298,10 @@ impl OpenMessages {
         // reply observed once stays a reply, and settling on it is monotone.
         let spec = message.spec();
         if let Some(original) = spec.in_reply_to.as_ref().filter(|original| original.home == own) {
-            self.replied.insert(original.name.clone());
+            self.replied.insert(original.name.to_string());
         }
         if let Some(older) = spec.supersedes.as_ref().filter(|older| older.home == own) {
-            self.superseded.insert(older.name.clone(), name.clone());
+            self.superseded.insert(older.name.to_string(), name.clone());
         }
         if home == own {
             if matches!(message.state(), MessageState::Pending | MessageState::Awaiting { .. }) {
@@ -528,7 +528,7 @@ impl MessagePrimitives {
                 // Refused while the consumer's stream lags the deadline; counted so a lasting refusal shows.
                 index.refused(&name, "drop(expired)");
                 if let Some(receiver) = state.receiver().filter(|receiver| receiver.host != self.home()) {
-                    report.awaiting_heard.insert(receiver.host.clone());
+                    report.awaiting_heard.insert(receiver.host.to_string());
                 }
             }
             // A bound inbox refuses this every pass by design, so it is not counted.

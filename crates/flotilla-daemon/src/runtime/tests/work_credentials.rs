@@ -29,8 +29,8 @@ async fn convoy_work_state_reconciles_credentials_after_resume_and_review_delive
             NAMESPACE,
             &empty_meta("work-token"),
             CredentialSpecSpec {
-                consumer: CredentialConsumer::GitHttpToken { host: "github.com".to_string(), username: "bot".to_string() },
-                source: CredentialSource::Env { name: "TEST_WORK_TOKEN".to_string() },
+                consumer: CredentialConsumer::GitHttpToken { host: "github.com".into(), username: "bot".into() },
+                source: CredentialSource::Env { name: "TEST_WORK_TOKEN".into() },
                 lifecycle: CredentialLifecycle::Issued,
                 placement: CredentialPlacementRequirements::default(),
                 authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,
@@ -371,8 +371,8 @@ async fn a_missing_credential_declaration_is_delivered_once_it_arrives() {
             NAMESPACE,
             &empty_meta("late-token"),
             CredentialSpecSpec {
-                consumer: CredentialConsumer::GitHttpToken { host: "github.com".to_string(), username: "bot".to_string() },
-                source: CredentialSource::Env { name: "TEST_LATE_TOKEN".to_string() },
+                consumer: CredentialConsumer::GitHttpToken { host: "github.com".into(), username: "bot".into() },
+                source: CredentialSource::Env { name: "TEST_LATE_TOKEN".into() },
                 lifecycle: CredentialLifecycle::Issued,
                 placement: CredentialPlacementRequirements::default(),
                 authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,
@@ -449,8 +449,8 @@ impl KeyedDelivery {
                 NAMESPACE,
                 &empty_meta("work-token"),
                 CredentialSpecSpec {
-                    consumer: CredentialConsumer::GitHttpToken { host: "github.com".to_string(), username: "bot".to_string() },
-                    source: CredentialSource::Env { name: "TEST_WORK_TOKEN".to_string() },
+                    consumer: CredentialConsumer::GitHttpToken { host: "github.com".into(), username: "bot".into() },
+                    source: CredentialSource::Env { name: "TEST_WORK_TOKEN".into() },
                     lifecycle: CredentialLifecycle::Issued,
                     placement: CredentialPlacementRequirements::default(),
                     authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,

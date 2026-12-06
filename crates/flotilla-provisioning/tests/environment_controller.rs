@@ -292,7 +292,7 @@ impl World {
     /// Leases a launch of work `name` here; its launch name, which the environment is held for.
     fn vessel(&self, name: &str) -> String {
         let lease = VesselSpec {
-            launch_of: name.to_owned(),
+            launch_of: name.into(),
             launch: 0,
             convoy: ConvoyId::new("convoy", HOME),
             class: VesselClass::new("pinned"),
@@ -434,7 +434,7 @@ fn provider_readiness(readiness: Readiness) -> HostObservation {
         drydock: None,
         storage_host: None,
     };
-    HostObservation { providers: BTreeMap::from([("docker".to_owned(), provider)]), ..HostObservation::default() }
+    HostObservation { providers: BTreeMap::from([("docker".into(), provider)]), ..HostObservation::default() }
 }
 
 // Behaviour: a vessel's environment is launched with its declared env and the env derived from the

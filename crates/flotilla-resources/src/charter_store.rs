@@ -2,7 +2,7 @@
 //! identity needed by future write-through and branch promotion.
 use std::path::{Component, Path};
 
-use flotilla_schema::Stored;
+use flotilla_schema::{Stored, Text};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Stored)]
@@ -10,13 +10,13 @@ use serde::{Deserialize, Serialize};
 pub enum CharterSource {
     #[store(code = "rp")]
     Repository {
-        repo: String,
-        branch: String,
+        repo: Text,
+        branch: Text,
         #[serde(default)]
-        path: String,
+        path: Text,
     },
     #[store(code = "ld")]
-    LocalDirectory { directory: String },
+    LocalDirectory { directory: Text },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,12 +39,12 @@ impl CharterSource {
                 if branch.trim().is_empty() || branch.starts_with('-') || branch.starts_with("refs/") {
                     return Err("charter branch must be a branch name".into());
                 }
-                if Path::new(path).components().any(|part| !matches!(part, Component::Normal(_) | Component::CurDir)) {
+                if Path::new(path.as_str()).components().any(|part| !matches!(part, Component::Normal(_) | Component::CurDir)) {
                     return Err("charter path must stay within the repository".into());
                 }
             }
             Self::LocalDirectory { directory } => {
-                if !Path::new(directory).is_absolute() {
+                if !Path::new(directory.as_str()).is_absolute() {
                     return Err("local charter directory must be absolute".into());
                 }
             }
@@ -61,10 +61,10 @@ mod tests {
     #[test]
     fn repository_transports_exclude_external_helpers() {
         for repo in ["ext::sh -c command", "custom::destination", " ext::x"] {
-            assert!(CharterSource::Repository { repo: repo.into(), branch: "main".into(), path: String::new() }.validate().is_err());
+            assert!(CharterSource::Repository { repo: repo.into(), branch: "main".into(), path: Text::default() }.validate().is_err());
         }
         for repo in ["/tmp/source", "file:///tmp/source", "https://github.com/example/source", "ssh://[::1]/source"] {
-            assert!(CharterSource::Repository { repo: repo.into(), branch: "main".into(), path: String::new() }.validate().is_ok());
+            assert!(CharterSource::Repository { repo: repo.into(), branch: "main".into(), path: Text::default() }.validate().is_ok());
         }
     }
 }
@@ -93,7 +93,8 @@ impl CharterPointer {
     pub fn validate(&self) -> Result<(), String> {
         match self {
             Self::Repository { repo, branch, path } => {
-                CharterSource::Repository { repo: repo.clone(), branch: branch.clone(), path: path.clone() }.validate()
+                CharterSource::Repository { repo: repo.as_str().into(), branch: branch.as_str().into(), path: path.as_str().into() }
+                    .validate()
             }
             Self::Inline { files, .. } => {
                 for path in files.keys() {

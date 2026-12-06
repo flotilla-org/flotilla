@@ -238,7 +238,7 @@ pub async fn read_charter_source(source: &CharterSource, cache: &Path, vcs: Opti
                 Ok(CharterSnapshot { revision, files })
             }
             CharterSource::LocalDirectory { directory } => {
-                let tree = LocalDirectoryTree::new(PathBuf::from(directory));
+                let tree = LocalDirectoryTree::new(PathBuf::from(directory.as_str()));
                 let revision = tree.resolve("").await?;
                 let files = tree.read_files(&revision, ".").await?;
                 Ok(CharterSnapshot { revision, files })
@@ -277,11 +277,11 @@ pub fn charter_image_layer_source(source: &CharterSource) -> CharterSource {
         CharterSource::Repository { repo, branch, path } => CharterSource::Repository {
             repo: repo.clone(),
             branch: branch.clone(),
-            path: Path::new(path).join(CHARTER_IMAGE_LAYER_PATH).to_string_lossy().into_owned(),
+            path: Path::new(path.as_str()).join(CHARTER_IMAGE_LAYER_PATH).to_string_lossy().into_owned().into(),
         },
-        CharterSource::LocalDirectory { directory } => {
-            CharterSource::LocalDirectory { directory: Path::new(directory).join(CHARTER_IMAGE_LAYER_PATH).to_string_lossy().into_owned() }
-        }
+        CharterSource::LocalDirectory { directory } => CharterSource::LocalDirectory {
+            directory: Path::new(directory.as_str()).join(CHARTER_IMAGE_LAYER_PATH).to_string_lossy().into_owned().into(),
+        },
     }
 }
 
@@ -321,7 +321,7 @@ pub async fn read_layer_directory(
                 Ok(Some(LayerDirectorySnapshot { revision, files }))
             }
             CharterSource::LocalDirectory { directory } => {
-                let directory = PathBuf::from(directory);
+                let directory = PathBuf::from(directory.as_str());
                 flotilla_provider_runtime::probe::blocking(
                     "local image layer",
                     flotilla_provider_runtime::probe::PROBE_TIMEOUT,
@@ -525,17 +525,23 @@ mod tests {
             ("layer.yaml".to_string(), b"name: native\n".to_vec()),
             ("prelude.d/50-native.sh".to_string(), vec![0x23, 0x21, 0xff]),
         ]);
-        let git = charter_image_layer_source(&CharterSource::Repository { repo: repo.clone(), branch: "main".into(), path: "ops".into() });
+        let git = charter_image_layer_source(&CharterSource::Repository {
+            repo: repo.as_str().into(),
+            branch: "main".into(),
+            path: "ops".into(),
+        });
         let snapshot = read_layer_directory(&git, cache.path(), Some(&vcs)).await.expect("git layer").expect("present");
         assert_eq!(snapshot.files, expected);
-        let local =
-            charter_image_layer_source(&CharterSource::LocalDirectory { directory: dir.path().join("ops").to_string_lossy().into_owned() });
+        let local = charter_image_layer_source(&CharterSource::LocalDirectory {
+            directory: dir.path().join("ops").to_string_lossy().into_owned().into(),
+        });
         let snapshot = read_layer_directory(&local, cache.path(), None).await.expect("local layer").expect("present");
         assert_eq!(snapshot.files, expected);
-        let absent = charter_image_layer_source(&CharterSource::Repository { repo, branch: "main".into(), path: "ops-other".into() });
+        let absent =
+            charter_image_layer_source(&CharterSource::Repository { repo: repo.into(), branch: "main".into(), path: "ops-other".into() });
         assert_eq!(read_layer_directory(&absent, cache.path(), Some(&vcs)).await.expect("absent git layer"), None);
         let absent = charter_image_layer_source(&CharterSource::LocalDirectory {
-            directory: dir.path().join("ignored").to_string_lossy().into_owned(),
+            directory: dir.path().join("ignored").to_string_lossy().into_owned().into(),
         });
         assert_eq!(read_layer_directory(&absent, cache.path(), None).await.expect("absent local layer"), None);
     }
@@ -751,8 +757,8 @@ mod tests {
         fixture_git(dir.path(), &["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "boundary"]).await;
         let vcs = git_tree_provider(dir.path());
         let repo = dir.path().to_str().expect("repository path").to_string();
-        let git = CharterSource::Repository { repo, branch: "main".into(), path: "ops".into() };
-        let local = CharterSource::LocalDirectory { directory: dir.path().join("ops").to_string_lossy().into_owned() };
+        let git = CharterSource::Repository { repo: repo.into(), branch: "main".into(), path: "ops".into() };
+        let local = CharterSource::LocalDirectory { directory: dir.path().join("ops").to_string_lossy().into_owned().into() };
         for source in [&git, &local] {
             assert!(read_charter_source(source, cache.path(), Some(&vcs))
                 .await

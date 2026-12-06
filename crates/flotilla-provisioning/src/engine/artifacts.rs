@@ -65,7 +65,7 @@ impl flotilla_resources::artifact_records::ArtifactChanges for EngineArtifactCha
                             Followed::Changed(identity) => {
                                 let Some(id) = read.resolve(code(), &identity.name, &identity.home)? else { continue };
                                 if let Some(loaded) = read.load::<ArtifactRecord>(id)? {
-                                    changes.push(ArtifactChange::Convoy(loaded.value.convoy));
+                                    changes.push(ArtifactChange::Convoy(loaded.value.convoy.into()));
                                 }
                             }
                             Followed::Rescan(_) => changes.push(ArtifactChange::Rescanned),

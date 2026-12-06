@@ -321,7 +321,9 @@ impl Found {
 fn act(state: &LifecycleState, judgement: &Judgement, found: &Found, trigger: Trigger, usable_again: bool) -> Action {
     let usable = found.usable();
     match state {
-        LifecycleState::Releasing { identity } => Action::Release { identity: identity.clone(), told_before: trigger == Trigger::Start },
+        LifecycleState::Releasing { identity } => {
+            Action::Release { identity: identity.as_deref().map(String::from), told_before: trigger == Trigger::Start }
+        }
         LifecycleState::Requested { .. } | LifecycleState::Realised { .. } if found.release() => {
             Action::BeginRelease { identity: state.identity().map(str::to_owned) }
         }

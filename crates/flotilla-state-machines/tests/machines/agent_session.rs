@@ -243,7 +243,10 @@ fn activity_observations_change_only_on_a_real_change(tc: hegel::TestCase) {
             assert_eq!(h.get("s").unwrap(), &before);
         } else {
             result.expect("activity changed");
-            assert_eq!(state(&h).observation(), Some(ActivityObservation { activity, activity_since: at(tick), activity_cause: cause }));
+            assert_eq!(
+                state(&h).observation(),
+                Some(ActivityObservation { activity, activity_since: at(tick), activity_cause: cause.into() })
+            );
             assert!(h.get("s").unwrap().version() > before.version());
         }
         assert_eq!(h.get("s").unwrap().since(), at(0));

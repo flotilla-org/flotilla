@@ -24,7 +24,7 @@ use flotilla_resources::{
     host_direct_environment_name, CheckoutSpec, CheckoutWorktreeSpec, FreshCloneCheckoutSpec, ObservedCheckoutSpec, RepositoryKey,
     HOST_DIRECT_NAME_PREFIX,
 };
-use flotilla_schema::{ChangeItem, Identity, Kind, NewChange, Ref, Timestamp};
+use flotilla_schema::{ChangeItem, Identity, Kind, NewChange, Ref, Text, Timestamp};
 use flotilla_schema_sqlite::{Read, StoreHandle};
 use flotilla_state_machines::{
     machines::convoy::{Convoy as EngineConvoy, ConvoyLabel},
@@ -89,37 +89,37 @@ pub fn request_of(checkout: &str, spec: &CheckoutSpec, holder: Option<&CheckoutH
     let holder = holder.map(holder_of);
     let request = match spec {
         CheckoutSpec::Worktree(spec) => CheckoutRequest {
-            launch_of: checkout.to_owned(),
+            launch_of: checkout.into(),
             launch: 0,
-            repository: spec.repo_ref.to_string(),
+            repository: spec.repo_ref.to_string().into(),
             environment: local(&spec.env_ref, home),
-            branch: spec.r#ref.clone(),
-            base: spec.base_ref.clone(),
-            path: spec.target_path.clone(),
+            branch: spec.r#ref.as_str().into(),
+            base: spec.base_ref.as_deref().map(Text::from),
+            path: spec.target_path.as_str().into(),
             source: Source::Worktree,
             clone: Some(local(&spec.clone_ref, home)),
             holder,
         },
         CheckoutSpec::FreshClone(spec) => CheckoutRequest {
-            launch_of: checkout.to_owned(),
+            launch_of: checkout.into(),
             launch: 0,
-            repository: spec.repo_ref.to_string(),
+            repository: spec.repo_ref.to_string().into(),
             environment: local(&spec.env_ref, home),
-            branch: spec.r#ref.clone(),
-            base: spec.base_ref.clone(),
-            path: spec.target_path.clone(),
-            source: Source::FreshClone { url: spec.url.clone() },
+            branch: spec.r#ref.as_str().into(),
+            base: spec.base_ref.as_deref().map(Text::from),
+            path: spec.target_path.as_str().into(),
+            source: Source::FreshClone { url: spec.url.as_str().into() },
             clone: spec.source_clone_ref.as_deref().map(|name| local(name, home)),
             holder,
         },
         CheckoutSpec::Observed(spec) => CheckoutRequest {
-            launch_of: checkout.to_owned(),
+            launch_of: checkout.into(),
             launch: 0,
-            repository: spec.repo_ref.to_string(),
+            repository: spec.repo_ref.to_string().into(),
             environment: local(&host_direct_environment_name(&spec.host_ref), home),
-            branch: spec.r#ref.clone(),
+            branch: spec.r#ref.as_str().into(),
             base: None,
-            path: spec.path.clone(),
+            path: spec.path.as_str().into(),
             source: Source::Adopted,
             clone: None,
             holder,
@@ -131,28 +131,28 @@ pub fn request_of(checkout: &str, spec: &CheckoutSpec, holder: Option<&CheckoutH
 
 /// The spec `request` shows its readers.
 pub fn spec_of(request: &CheckoutRequest) -> CheckoutSpec {
-    let repo_ref = RepositoryKey(request.repository.clone());
+    let repo_ref = RepositoryKey(request.repository.to_string());
     match &request.source {
         Source::Worktree => CheckoutSpec::Worktree(CheckoutWorktreeSpec {
             repo_ref,
-            env_ref: request.environment.name.clone(),
-            r#ref: request.branch.clone(),
-            base_ref: request.base.clone(),
-            target_path: request.path.clone(),
-            clone_ref: request.clone.as_ref().map(|clone| clone.name.clone()).unwrap_or_default(),
+            env_ref: request.environment.name.to_string(),
+            r#ref: request.branch.to_string(),
+            base_ref: request.base.as_deref().map(String::from),
+            target_path: request.path.to_string(),
+            clone_ref: request.clone.as_ref().map(|clone| clone.name.to_string()).unwrap_or_default(),
         }),
         Source::FreshClone { url } => CheckoutSpec::FreshClone(FreshCloneCheckoutSpec {
-            source_clone_ref: request.clone.as_ref().map(|clone| clone.name.clone()),
+            source_clone_ref: request.clone.as_ref().map(|clone| clone.name.to_string()),
             repo_ref,
-            env_ref: request.environment.name.clone(),
-            r#ref: request.branch.clone(),
-            base_ref: request.base.clone(),
-            target_path: request.path.clone(),
-            url: url.clone(),
+            env_ref: request.environment.name.to_string(),
+            r#ref: request.branch.to_string(),
+            base_ref: request.base.as_deref().map(String::from),
+            target_path: request.path.to_string(),
+            url: url.to_string(),
         }),
         Source::Adopted => CheckoutSpec::Observed(ObservedCheckoutSpec {
-            r#ref: request.branch.clone(),
-            path: request.path.clone(),
+            r#ref: request.branch.to_string(),
+            path: request.path.to_string(),
             repo_ref,
             host_ref: request.environment.name.strip_prefix(HOST_DIRECT_NAME_PREFIX).unwrap_or(&request.environment.name).to_owned(),
             is_main: is_main_branch(&request.branch),
@@ -169,7 +169,7 @@ pub(crate) fn stored_integration(inspection: Inspection, failing_since: Option<T
     let details = |details: Vec<String>| (!details.is_empty()).then_some(details);
     CheckoutIntegration {
         failing_since,
-        head_revision: inspection.head_revision,
+        head_revision: inspection.head_revision.map(Text::from),
         clean: inspection.clean,
         pushed: inspection.pushed,
         landed: inspection.landed,
@@ -180,17 +180,17 @@ pub(crate) fn stored_integration(inspection: Inspection, failing_since: Option<T
         landed_evidence: inspection.landed_evidence.map(|landed| LandedEvidence {
             change_request: landed.change_request,
             merged_at: landed.merged_at.as_ref().map(Timestamp::from_datetime),
-            target_ref: landed.target_ref,
+            target_ref: landed.target_ref.map(Text::from),
             head_in_merged_head: landed.head_in_merged_head,
         }),
-        remote_digest: inspection.remote_digest,
+        remote_digest: inspection.remote_digest.map(Text::from),
     }
 }
 
 /// The inspection a stored `integration` holds.
 fn inspection_of(integration: &CheckoutIntegration) -> Inspection {
     Inspection {
-        head_revision: integration.head_revision.clone(),
+        head_revision: integration.head_revision.as_deref().map(String::from),
         clean: integration.clean,
         pushed: integration.pushed,
         landed: integration.landed,
@@ -201,10 +201,10 @@ fn inspection_of(integration: &CheckoutIntegration) -> Inspection {
         landed_evidence: integration.landed_evidence.as_ref().map(|landed| Landed {
             change_request: landed.change_request,
             merged_at: landed.merged_at.and_then(time),
-            target_ref: landed.target_ref.clone(),
+            target_ref: landed.target_ref.as_deref().map(String::from),
             head_in_merged_head: landed.head_in_merged_head,
         }),
-        remote_digest: integration.remote_digest.clone(),
+        remote_digest: integration.remote_digest.as_deref().map(String::from),
     }
 }
 
@@ -319,7 +319,7 @@ impl EngineCheckouts {
             holder: view.request.holder.as_ref().and_then(checkout_holder),
             name: view.name,
             home: view.home,
-            degraded,
+            degraded: degraded.map(String::from),
             integration: (),
         })
     }
@@ -479,7 +479,9 @@ impl CheckoutRecords for EngineCheckouts {
     }
 
     fn of_repository(&self, repository: &RepositoryKey) -> Result<Vec<CheckoutRecord>, String> {
-        self.records(&format!("of repository {repository}"), |read| indexed(read, &CheckoutRequest::by_repository(&repository.to_string())))
+        self.records(&format!("of repository {repository}"), |read| {
+            indexed(read, &CheckoutRequest::by_repository(&repository.to_string().into()))
+        })
     }
 
     fn in_environment(&self, environment: &str, home: Option<&str>) -> Result<Vec<CheckoutRecord>, String> {

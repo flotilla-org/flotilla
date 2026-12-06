@@ -239,8 +239,8 @@ async fn registry_admission_delivers_opaque_auth_without_runtime_preflight_and_r
                 NAMESPACE,
                 &InputMeta::builder().name("private-registry".to_string()).build(),
                 CredentialSpecSpec {
-                    consumer: CredentialConsumer::DockerRegistry { registry: "registry.example".to_string(), username: "crew".to_string() },
-                    source: CredentialSource::Env { name: "TEST_REGISTRY_TOKEN".to_string() },
+                    consumer: CredentialConsumer::DockerRegistry { registry: "registry.example".into(), username: "crew".into() },
+                    source: CredentialSource::Env { name: "TEST_REGISTRY_TOKEN".into() },
                     lifecycle: CredentialLifecycle::Static,
                     placement: CredentialPlacementRequirements::default(),
                     authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,
@@ -390,11 +390,8 @@ async fn composed_registry_images_pull_with_the_fleet_pull_credential() {
                 NAMESPACE,
                 &InputMeta::builder().name("crew-image-registry-pull".to_string()).build(),
                 CredentialSpecSpec {
-                    consumer: CredentialConsumer::DockerRegistry {
-                        registry: "registry.example".to_string(),
-                        username: "puller".to_string(),
-                    },
-                    source: CredentialSource::Env { name: "TEST_PULL_TOKEN".to_string() },
+                    consumer: CredentialConsumer::DockerRegistry { registry: "registry.example".into(), username: "puller".into() },
+                    source: CredentialSource::Env { name: "TEST_PULL_TOKEN".into() },
                     lifecycle: CredentialLifecycle::Static,
                     placement: CredentialPlacementRequirements::default(),
                     authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,

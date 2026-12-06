@@ -22,7 +22,7 @@
 
 use std::collections::BTreeMap;
 
-use flotilla_schema::{Described, Stored};
+use flotilla_schema::{Described, Stored, Text};
 
 use super::{
     convoy::{ConvoyId, Priority, VesselClass},
@@ -86,7 +86,7 @@ pub type Vessel = Lifecycle<VesselKind>;
 pub struct VesselSpec {
     /// The name this is a launch of, `<convoy>-<work>`, interned (domain `ln`).
     #[store(intern = "ln")]
-    pub launch_of: String,
+    pub launch_of: Text,
     /// The home sequence the launch's create took; 0 until its log numbers it.
     pub launch: u64,
     /// The convoy the lease serves, at its own home.
@@ -112,7 +112,7 @@ impl VesselSpec {
 
 impl VesselSpec {
     /// The spec of a launch of `launch_of` granted `lease`, numbered when its create is logged.
-    pub fn of(launch_of: impl Into<String>, lease: Lease) -> VesselSpec {
+    pub fn of(launch_of: impl Into<Text>, lease: Lease) -> VesselSpec {
         let Lease { request: Request { convoy, class, shape, priority }, host } = lease;
         VesselSpec { launch_of: launch_of.into(), launch: 0, convoy, class, shape, priority, host }
     }

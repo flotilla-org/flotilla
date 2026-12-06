@@ -17,39 +17,39 @@ use flotilla_resources::{
     HostActionSelector, HostImageAction, ImageCacheBinding, ImageLayerSource, ImageLayerSpec, ImageLayerTier, ImageSelection,
     LandingCredentialScope, RepositoryTrust, RoleDefinition, WorkflowTemplateSpec,
 };
-use flotilla_schema::{Frozen, KindRegistry, RegistryError, Stored};
+use flotilla_schema::{Frozen, KindRegistry, RegistryError, Stored, Text};
 
 /// A Forge, as the engine stores it: kind code `fo`.
 #[derive(Clone, Debug, PartialEq, Eq, Stored)]
 #[store(kind = "Forge", code = "fo")]
 pub struct ForgeDefinition {
-    pub forge_id: String,
+    pub forge_id: Text,
     pub forge_kind: ForgeKind,
     /// DNS names and SSH aliases; the remote-host selection reads them.
     #[store(child)]
-    pub hosts: BTreeSet<String>,
-    pub https_url: String,
-    pub git_ssh_host: String,
+    pub hosts: BTreeSet<Text>,
+    pub https_url: Text,
+    pub git_ssh_host: Text,
 }
 
 impl ForgeDefinition {
     pub fn new(spec: &ForgeSpec) -> Self {
         Self {
-            forge_id: spec.forge_id.clone(),
+            forge_id: Text::from(&spec.forge_id),
             forge_kind: spec.kind,
-            hosts: spec.hosts.clone(),
-            https_url: spec.https_url.clone(),
-            git_ssh_host: spec.git_ssh_host.clone(),
+            hosts: spec.hosts.iter().map(Text::from).collect(),
+            https_url: Text::from(&spec.https_url),
+            git_ssh_host: Text::from(&spec.git_ssh_host),
         }
     }
 
     pub fn spec(&self) -> ForgeSpec {
         ForgeSpec {
-            forge_id: self.forge_id.clone(),
+            forge_id: self.forge_id.to_string(),
             kind: self.forge_kind,
-            hosts: self.hosts.clone(),
-            https_url: self.https_url.clone(),
-            git_ssh_host: self.git_ssh_host.clone(),
+            hosts: self.hosts.iter().map(Text::to_string).collect(),
+            https_url: self.https_url.to_string(),
+            git_ssh_host: self.git_ssh_host.to_string(),
         }
     }
 }
@@ -58,19 +58,23 @@ impl ForgeDefinition {
 #[derive(Clone, Debug, PartialEq, Eq, Stored)]
 #[store(kind = "FleetDesignation", code = "fl")]
 pub struct FleetDesignationDefinition {
-    pub fleet: Option<String>,
-    pub project: String,
+    pub fleet: Option<Text>,
+    pub project: Text,
     #[store(flatten)]
     pub image_cache: Option<ImageCacheBinding>,
 }
 
 impl FleetDesignationDefinition {
     pub fn new(spec: &FleetDesignationSpec) -> Self {
-        Self { fleet: spec.fleet.clone(), project: spec.project.clone(), image_cache: spec.image_cache.clone() }
+        Self { fleet: spec.fleet.as_deref().map(Text::from), project: Text::from(&spec.project), image_cache: spec.image_cache.clone() }
     }
 
     pub fn spec(&self) -> FleetDesignationSpec {
-        FleetDesignationSpec { fleet: self.fleet.clone(), project: self.project.clone(), image_cache: self.image_cache.clone() }
+        FleetDesignationSpec {
+            fleet: self.fleet.as_deref().map(String::from),
+            project: self.project.to_string(),
+            image_cache: self.image_cache.clone(),
+        }
     }
 }
 
@@ -83,7 +87,7 @@ pub struct CredentialSpecDefinition {
     pub lifecycle: CredentialLifecycle,
     /// The binaries a placement must provide.
     #[store(child)]
-    pub binaries: BTreeSet<String>,
+    pub binaries: BTreeSet<Text>,
     pub authorization_epoch: u32,
 }
 
@@ -93,7 +97,7 @@ impl CredentialSpecDefinition {
             consumer: spec.consumer.clone(),
             source: spec.source.clone(),
             lifecycle: spec.lifecycle,
-            binaries: spec.placement.binaries.clone(),
+            binaries: spec.placement.binaries.iter().map(Text::from).collect(),
             authorization_epoch: spec.authorization_epoch,
         }
     }
@@ -103,7 +107,7 @@ impl CredentialSpecDefinition {
             consumer: self.consumer.clone(),
             source: self.source.clone(),
             lifecycle: self.lifecycle,
-            placement: CredentialPlacementRequirements { binaries: self.binaries.clone() },
+            placement: CredentialPlacementRequirements { binaries: self.binaries.iter().map(Text::to_string).collect() },
             authorization_epoch: self.authorization_epoch,
         }
     }
@@ -113,7 +117,7 @@ impl CredentialSpecDefinition {
 #[derive(Clone, Debug, PartialEq, Eq, Stored)]
 pub enum LandingScope {
     #[store(code = "br")]
-    Branch { repository: String, branch: String },
+    Branch { repository: Text, branch: Text },
     #[store(code = "tm")]
     TemporalOnly,
 }
@@ -122,7 +126,7 @@ impl From<&LandingCredentialScope> for LandingScope {
     fn from(scope: &LandingCredentialScope) -> Self {
         match scope {
             LandingCredentialScope::Branch { repository, branch } => {
-                LandingScope::Branch { repository: repository.0.clone(), branch: branch.clone() }
+                LandingScope::Branch { repository: Text::from(&repository.0), branch: Text::from(branch) }
             }
             LandingCredentialScope::TemporalOnly => LandingScope::TemporalOnly,
         }
@@ -133,7 +137,7 @@ impl From<&LandingScope> for LandingCredentialScope {
     fn from(scope: &LandingScope) -> Self {
         match scope {
             LandingScope::Branch { repository, branch } => {
-                LandingCredentialScope::Branch { repository: RepositoryKey(repository.clone()), branch: branch.clone() }
+                LandingCredentialScope::Branch { repository: RepositoryKey(repository.to_string()), branch: branch.to_string() }
             }
             LandingScope::TemporalOnly => LandingCredentialScope::TemporalOnly,
         }
@@ -149,21 +153,21 @@ pub struct CredentialGrantDefinition {
     pub host_action: Option<HostImageAction>,
     /// The hosts a host-action grant names; empty selects every eligible host.
     #[store(child)]
-    pub host_action_hosts: BTreeSet<String>,
+    pub host_action_hosts: BTreeSet<Text>,
     #[store(child)]
-    pub projects: BTreeSet<String>,
+    pub projects: BTreeSet<Text>,
     #[store(child)]
-    pub repositories: BTreeSet<String>,
+    pub repositories: BTreeSet<Text>,
     #[store(child)]
-    pub roles: BTreeSet<String>,
+    pub roles: BTreeSet<Text>,
     pub repository_trust: Option<RepositoryTrust>,
     #[store(child)]
-    pub credentials: BTreeSet<String>,
+    pub credentials: BTreeSet<Text>,
     /// Per credential, the GitHub App permissions the grant allows: a document, read whole.
     #[store(cbor)]
     pub permissions: BTreeMap<String, BTreeMap<String, String>>,
     #[store(child)]
-    pub landing_credentials: BTreeMap<String, LandingScope>,
+    pub landing_credentials: BTreeMap<Text, LandingScope>,
 }
 
 impl CredentialGrantDefinition {
@@ -171,29 +175,31 @@ impl CredentialGrantDefinition {
         let selector = &spec.selector;
         Self {
             host_action: selector.host_action.as_ref().map(|host| host.action),
-            host_action_hosts: selector.host_action.as_ref().map(|host| host.hosts.clone()).unwrap_or_default(),
-            projects: selector.projects.clone(),
-            repositories: selector.repositories.iter().map(|key| key.0.clone()).collect(),
-            roles: selector.roles.clone(),
+            host_action_hosts: selector.host_action.as_ref().map(|host| host.hosts.iter().map(Text::from).collect()).unwrap_or_default(),
+            projects: selector.projects.iter().map(Text::from).collect(),
+            repositories: selector.repositories.iter().map(|key| Text::from(&key.0)).collect(),
+            roles: selector.roles.iter().map(Text::from).collect(),
             repository_trust: selector.repository_trust,
-            credentials: spec.credentials.clone(),
+            credentials: spec.credentials.iter().map(Text::from).collect(),
             permissions: spec.permissions.clone(),
-            landing_credentials: spec.landing_credentials.iter().map(|(name, scope)| (name.clone(), scope.into())).collect(),
+            landing_credentials: spec.landing_credentials.iter().map(|(name, scope)| (Text::from(name), scope.into())).collect(),
         }
     }
 
     pub fn spec(&self) -> CredentialGrantSpec {
         CredentialGrantSpec {
             selector: CredentialGrantSelector {
-                host_action: self.host_action.map(|action| HostActionSelector { action, hosts: self.host_action_hosts.clone() }),
-                projects: self.projects.clone(),
-                repositories: self.repositories.iter().map(|key| RepositoryKey(key.clone())).collect(),
-                roles: self.roles.clone(),
+                host_action: self
+                    .host_action
+                    .map(|action| HostActionSelector { action, hosts: self.host_action_hosts.iter().map(Text::to_string).collect() }),
+                projects: self.projects.iter().map(Text::to_string).collect(),
+                repositories: self.repositories.iter().map(|key| RepositoryKey(key.to_string())).collect(),
+                roles: self.roles.iter().map(Text::to_string).collect(),
                 repository_trust: self.repository_trust,
             },
-            credentials: self.credentials.clone(),
+            credentials: self.credentials.iter().map(Text::to_string).collect(),
             permissions: self.permissions.clone(),
-            landing_credentials: self.landing_credentials.iter().map(|(name, scope)| (name.clone(), scope.into())).collect(),
+            landing_credentials: self.landing_credentials.iter().map(|(name, scope)| (name.to_string(), scope.into())).collect(),
         }
     }
 }
@@ -202,10 +208,10 @@ impl CredentialGrantDefinition {
 #[derive(Clone, Debug, PartialEq, Eq, Stored)]
 #[store(kind = "CrewDefaults", code = "dc")]
 pub struct CrewDefaultsDefinition {
-    pub project_ref: Option<String>,
-    pub default_workflow_ref: Option<String>,
+    pub project_ref: Option<Text>,
+    pub default_workflow_ref: Option<Text>,
     #[store(child)]
-    pub roles: BTreeMap<String, RoleDefinition>,
+    pub roles: BTreeMap<Text, RoleDefinition>,
     /// Skill lists by role: a document, read whole by the cascade.
     #[store(cbor)]
     pub skills: BTreeMap<String, Vec<String>>,
@@ -217,9 +223,9 @@ pub struct CrewDefaultsDefinition {
 impl CrewDefaultsDefinition {
     pub fn new(spec: &CrewDefaultsSpec) -> Self {
         Self {
-            project_ref: spec.project_ref.clone(),
-            default_workflow_ref: spec.default_workflow_ref.clone(),
-            roles: spec.roles.clone(),
+            project_ref: spec.project_ref.as_deref().map(Text::from),
+            default_workflow_ref: spec.default_workflow_ref.as_deref().map(Text::from),
+            roles: spec.roles.iter().map(|(name, role)| (Text::from(name), role.clone())).collect(),
             skills: spec.skills.clone(),
             image: spec.image.clone(),
         }
@@ -227,9 +233,9 @@ impl CrewDefaultsDefinition {
 
     pub fn spec(&self) -> CrewDefaultsSpec {
         CrewDefaultsSpec {
-            project_ref: self.project_ref.clone(),
-            default_workflow_ref: self.default_workflow_ref.clone(),
-            roles: self.roles.clone(),
+            project_ref: self.project_ref.as_deref().map(String::from),
+            default_workflow_ref: self.default_workflow_ref.as_deref().map(String::from),
+            roles: self.roles.iter().map(|(name, role)| (name.to_string(), role.clone())).collect(),
             skills: self.skills.clone(),
             image: self.image.clone(),
         }
@@ -242,13 +248,13 @@ impl CrewDefaultsDefinition {
 #[derive(Clone, Debug, PartialEq, Eq, Stored)]
 #[store(kind = "ImageLayer", code = "il")]
 pub struct ImageLayerDefinition {
-    pub layer: String,
-    pub layer_version: String,
+    pub layer: Text,
+    pub layer_version: Text,
     pub tier: ImageLayerTier,
     pub source: ImageLayerSource,
-    pub project: Option<String>,
+    pub project: Option<Text>,
     #[store(child)]
-    pub provides: BTreeSet<String>,
+    pub provides: BTreeSet<Text>,
     #[store(frozen)]
     pub definition: Frozen<ImageLayerSpec>,
 }
@@ -256,12 +262,12 @@ pub struct ImageLayerDefinition {
 impl ImageLayerDefinition {
     pub fn new(spec: &ImageLayerSpec) -> Result<Self, String> {
         Ok(Self {
-            layer: spec.name.clone(),
-            layer_version: spec.version.clone(),
+            layer: Text::from(&spec.name),
+            layer_version: Text::from(&spec.version),
             tier: spec.tier,
             source: spec.source,
-            project: spec.project.clone(),
-            provides: spec.provides.clone(),
+            project: spec.project.as_deref().map(Text::from),
+            provides: spec.provides.iter().map(Text::from).collect(),
             definition: Frozen::new(spec.clone()).map_err(|error| format!("freeze the layer: {error}"))?,
         })
     }
@@ -279,18 +285,18 @@ pub struct WorkflowTemplateDefinition {
     /// The project a template was materialised for: by project operations from its operational
     /// entries, or by a charter for the project it delegates to (#4024 ruling 2). Admission and
     /// project operations read it to know whose template it is.
-    pub project: Option<String>,
+    pub project: Option<Text>,
     #[store(child)]
-    pub roles: BTreeSet<String>,
+    pub roles: BTreeSet<Text>,
     #[store(frozen)]
     pub template: Frozen<WorkflowTemplateSpec>,
 }
 
 impl WorkflowTemplateDefinition {
-    pub fn new(project: Option<String>, spec: &WorkflowTemplateSpec) -> Result<Self, String> {
+    pub fn new(project: Option<Text>, spec: &WorkflowTemplateSpec) -> Result<Self, String> {
         Ok(Self {
             project,
-            roles: spec.roles.iter().map(|role| role.role.clone()).collect(),
+            roles: spec.roles.iter().map(|role| Text::from(&role.role)).collect(),
             template: Frozen::new(spec.clone()).map_err(|error| format!("freeze the template: {error}"))?,
         })
     }
@@ -307,13 +313,13 @@ impl WorkflowTemplateDefinition {
 #[derive(Clone, Debug, PartialEq, Eq, Stored)]
 #[store(kind = "ConvoyEnsure", code = "ce")]
 pub struct ConvoyEnsureDefinition {
-    pub project: String,
-    pub role: String,
-    pub driver: Option<String>,
-    pub workflow: String,
-    pub placement: Option<String>,
-    pub escalation_reason: Option<String>,
-    pub presents_as: Option<String>,
+    pub project: Text,
+    pub role: Text,
+    pub driver: Option<Text>,
+    pub workflow: Text,
+    pub placement: Option<Text>,
+    pub escalation_reason: Option<Text>,
+    pub presents_as: Option<Text>,
     #[store(cbor)]
     pub repositories: Vec<String>,
     #[store(cbor)]
@@ -323,13 +329,13 @@ pub struct ConvoyEnsureDefinition {
 impl ConvoyEnsureDefinition {
     pub fn new(spec: &ConvoyEnsureSpec) -> Self {
         Self {
-            project: spec.project_ref.clone(),
-            role: spec.role.clone(),
-            driver: spec.driver_ref.clone(),
-            workflow: spec.workflow_ref.clone(),
-            placement: spec.placement_policy.clone(),
-            escalation_reason: spec.escalation_reason.clone(),
-            presents_as: spec.presents_as.clone(),
+            project: Text::from(&spec.project_ref),
+            role: Text::from(&spec.role),
+            driver: spec.driver_ref.as_deref().map(Text::from),
+            workflow: Text::from(&spec.workflow_ref),
+            placement: spec.placement_policy.as_deref().map(Text::from),
+            escalation_reason: spec.escalation_reason.as_deref().map(Text::from),
+            presents_as: spec.presents_as.as_deref().map(Text::from),
             repositories: spec.repositories.iter().map(|key| key.0.clone()).collect(),
             agent_overrides: spec.agent_overrides.clone(),
         }
@@ -337,14 +343,14 @@ impl ConvoyEnsureDefinition {
 
     pub fn spec(&self) -> ConvoyEnsureSpec {
         ConvoyEnsureSpec {
-            project_ref: self.project.clone(),
-            role: self.role.clone(),
-            driver_ref: self.driver.clone(),
-            workflow_ref: self.workflow.clone(),
-            placement_policy: self.placement.clone(),
-            escalation_reason: self.escalation_reason.clone(),
+            project_ref: self.project.to_string(),
+            role: self.role.to_string(),
+            driver_ref: self.driver.as_deref().map(String::from),
+            workflow_ref: self.workflow.to_string(),
+            placement_policy: self.placement.as_deref().map(String::from),
+            escalation_reason: self.escalation_reason.as_deref().map(String::from),
             repositories: self.repositories.iter().map(|key| RepositoryKey(key.clone())).collect(),
-            presents_as: self.presents_as.clone(),
+            presents_as: self.presents_as.as_deref().map(String::from),
             agent_overrides: self.agent_overrides.clone(),
         }
     }

@@ -25,8 +25,8 @@ pub enum Head {
 impl Head {
     pub fn of(source: &CharterSource) -> Self {
         match source {
-            CharterSource::Repository { repo, branch, .. } => Head::Branch { repo: repo.clone(), branch: branch.clone() },
-            CharterSource::LocalDirectory { directory } => Head::Directory { directory: directory.clone() },
+            CharterSource::Repository { repo, branch, .. } => Head::Branch { repo: repo.to_string(), branch: branch.to_string() },
+            CharterSource::LocalDirectory { directory } => Head::Directory { directory: directory.to_string() },
         }
     }
 
@@ -146,7 +146,7 @@ mod tests {
         std::fs::write(charter.path().join("project.yaml"), "name: a\n").unwrap();
         let cache = tempfile::tempdir().unwrap();
         let vcs = FlotillaVcs::object_cache(Arc::new(DiscoveryMockRunner::builder().build()));
-        let source = CharterSource::LocalDirectory { directory: charter.path().display().to_string() };
+        let source = CharterSource::LocalDirectory { directory: charter.path().display().to_string().into() };
         let head = Head::of(&source);
         let heads = CharterHeads::default();
         let mut receiver = heads.subscribe();
@@ -175,7 +175,7 @@ mod tests {
         let charter = parent.path().join("charter");
         let cache = tempfile::tempdir().unwrap();
         let vcs = FlotillaVcs::object_cache(Arc::new(DiscoveryMockRunner::builder().build()));
-        let source = CharterSource::LocalDirectory { directory: charter.display().to_string() };
+        let source = CharterSource::LocalDirectory { directory: charter.display().to_string().into() };
         let heads = CharterHeads::default();
         let mut receiver = heads.subscribe();
         heads.read(&source);

@@ -189,7 +189,7 @@ async fn a_fresh_convoy_is_admitted_with_its_seeded_promises() {
     let convoy = admitted(&fixture, "c", status).await;
     let engine = fixture.convoys.get("c").expect("held");
     let promises: Vec<_> = engine.spec().promises.iter().map(|row| (row.record.label.clone(), row.record.owner.clone())).collect();
-    assert_eq!(promises, vec![("template/coder/pr".to_owned(), SeatName::new("coder", ""))]);
+    assert_eq!(promises, vec![("template/coder/pr".into(), SeatName::new("coder", ""))]);
     assert_eq!(engine.spec().seats.len(), 2);
     assert_eq!(convoy.status.as_ref().expect("status").promises, seeded, "the engine's view reproduces the seeded promises");
     let launch = engine.name().to_owned();

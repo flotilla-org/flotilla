@@ -82,14 +82,14 @@ pub fn judge<K: LifecycleKind>(state: &LifecycleState) -> Judgement {
             }
         }
         LifecycleState::Requested { last_failure: None, .. } => Judgement::InProgress,
-        LifecycleState::Realised { identity } => Judgement::Ready { identity: identity.clone() },
+        LifecycleState::Realised { identity } => Judgement::Ready { identity: identity.to_string() },
         // Its readers see it as they did before its release was decided: as realised, or in progress.
-        LifecycleState::Releasing { identity: Some(identity) } => Judgement::Ready { identity: identity.clone() },
+        LifecycleState::Releasing { identity: Some(identity) } => Judgement::Ready { identity: identity.to_string() },
         LifecycleState::Releasing { identity: None } => Judgement::InProgress,
         LifecycleState::Gone { ending } => match ending {
             Ending::Released => Judgement::Released,
             Ending::Lost => Judgement::Lost { reason: None },
-            Ending::Failed { reason } => Judgement::Failed { reason: reason.clone() },
+            Ending::Failed { reason } => Judgement::Failed { reason: reason.to_string() },
         },
         LifecycleState::GaveUp { cause } => Judgement::GaveUp { cause: cause.clone() },
     }
@@ -470,14 +470,14 @@ impl Judgement {
                 if converted.is_none() {
                     tracing::warn!(retry_at = ?next, "stored lifecycle retry time is outside chrono range; using epoch fallback");
                 }
-                LifecycleReading::Retrying { failures: *failures, next: converted.unwrap_or_default(), cause: last.detail.clone() }
+                LifecycleReading::Retrying { failures: *failures, next: converted.unwrap_or_default(), cause: last.detail.to_string() }
             }
-            Judgement::Exhausted { last } => LifecycleReading::Exhausted { cause: last.detail.clone() },
+            Judgement::Exhausted { last } => LifecycleReading::Exhausted { cause: last.detail.to_string() },
             Judgement::Ready { identity } => LifecycleReading::Ready { identity: identity.clone() },
             Judgement::Failed { reason } => LifecycleReading::Failed { reason: reason.clone() },
             Judgement::Lost { reason } => LifecycleReading::Lost { reason: reason.clone() },
             Judgement::Released => LifecycleReading::Released,
-            Judgement::GaveUp { cause } => LifecycleReading::GaveUp { cause: cause.detail.clone() },
+            Judgement::GaveUp { cause } => LifecycleReading::GaveUp { cause: cause.detail.to_string() },
         }
     }
 }

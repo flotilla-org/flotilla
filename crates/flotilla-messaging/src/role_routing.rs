@@ -141,7 +141,7 @@ fn topic_candidates_from_declarations(
                 {
                     continue;
                 }
-                let address = definition.principal.clone().unwrap_or_else(|| format!("{name}/{role}"));
+                let address = definition.principal.as_deref().map_or_else(|| format!("{name}/{role}"), str::to_owned);
                 let holder = match receivers {
                     ReceiverPresence::Current(receivers) if definition.principal.is_none() => receivers.resolve(&address)?,
                     _ => None,

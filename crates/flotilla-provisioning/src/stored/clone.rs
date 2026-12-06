@@ -1,6 +1,6 @@
 //! Clone: one repository cloned once into one environment, shared by its checkouts.
 
-use flotilla_schema::{IndexQuery, Ref, Stored};
+use flotilla_schema::{IndexQuery, Ref, Stored, Text};
 use flotilla_state_machines::{
     machines::lifecycle::{Lifecycle, LifecycleKind, LifecycleState},
     AttemptPolicy, Resource,
@@ -35,7 +35,7 @@ impl LifecycleKind for CloneKind {
 
 impl super::Launches for CloneKind {
     fn by_launch(of: &str) -> IndexQuery<CloneRequest> {
-        CloneRequest::by_launch(&of.to_owned())
+        CloneRequest::by_launch(&Text::from(of))
     }
 }
 
@@ -65,15 +65,15 @@ pub type Clone = Lifecycle<CloneKind>;
 pub struct CloneRequest {
     /// The name this is a launch of (`clone-<key>`), interned (domain `ln`).
     #[store(intern = "ln")]
-    pub launch_of: String,
+    pub launch_of: Text,
     /// The home sequence the launch's create took; 0 until its log numbers it.
     pub launch: u64,
     /// The Repository resource's key, interned (domain `rk`).
     #[store(intern = "rk")]
-    pub repository: String,
-    pub url: String,
+    pub repository: Text,
+    pub url: Text,
     pub environment: Ref<Resource<Environment>>,
-    pub path: String,
+    pub path: Text,
     /// Found already at `path` on this host by startup discovery, not cloned there: realising it
     /// inspects the existing repository and never clones over it.
     pub discovered: bool,
@@ -86,5 +86,5 @@ pub struct CloneRequest {
 #[store(kind = "CloneFacts", code = "cf")]
 pub struct CloneFacts {
     /// The remote's default branch, from its symbolic HEAD; absent when the remote reported none.
-    pub default_branch: Option<String>,
+    pub default_branch: Option<Text>,
 }

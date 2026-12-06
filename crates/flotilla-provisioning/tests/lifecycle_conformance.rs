@@ -143,7 +143,7 @@ impl Sample for TerminalSessionKind {
             role: "coder".into(),
             pool: "cleat".into(),
             cwd: "/workspace".into(),
-            env: [("A".to_owned(), "1".to_owned())].into(),
+            env: [("A".into(), "1".into())].into(),
             source: Launch::Tool { command: "bash".into() },
             agent_session: None,
         }

@@ -45,14 +45,14 @@ fn architecture(spec: &ImageBuildSpec) -> Result<Architecture, String> {
 
 fn delivery(delivery: &ImageDelivery) -> Delivery {
     match delivery {
-        ImageDelivery::Registry { repository } => Delivery::Registry { repository: repository.clone() },
+        ImageDelivery::Registry { repository } => Delivery::Registry { repository: repository.as_str().into() },
         ImageDelivery::Local => Delivery::Local,
     }
 }
 
 fn image_delivery(delivery: &Delivery) -> ImageDelivery {
     match delivery {
-        Delivery::Registry { repository } => ImageDelivery::Registry { repository: repository.clone() },
+        Delivery::Registry { repository } => ImageDelivery::Registry { repository: repository.to_string() },
         Delivery::Local => ImageDelivery::Local,
     }
 }
@@ -68,7 +68,7 @@ fn architecture_name(architecture: Architecture) -> String {
 /// The demand `spec` makes of the builder whose Host record is `builder`.
 pub fn demand_of(spec: &ImageBuildSpec, builder: Ref<HostRecord>) -> Result<ImageBuildDemand, String> {
     Ok(ImageBuildDemand {
-        composition: spec.identity.clone(),
+        composition: spec.identity.as_str().into(),
         architecture: architecture(spec)?,
         layers: Frozen::new(spec.layers.clone()).map_err(|error| format!("freeze the layers: {error}"))?,
         builder,
@@ -80,10 +80,10 @@ pub fn demand_of(spec: &ImageBuildSpec, builder: Ref<HostRecord>) -> Result<Imag
 /// The spec `demand` shows its readers.
 pub fn demand_spec(demand: &ImageBuildDemand) -> ImageBuildSpec {
     ImageBuildSpec {
-        identity: demand.composition.clone(),
+        identity: demand.composition.to_string(),
         architecture: architecture_name(demand.architecture),
         layers: demand.layers.value().clone(),
-        host_ref: demand.builder.name.clone(),
+        host_ref: demand.builder.name.to_string(),
         delivery: image_delivery(&demand.delivery),
         reservation: ImageBuildReservation { cpu: demand.reservation.cpu, disk_bytes: demand.reservation.disk_bytes },
     }
@@ -92,7 +92,7 @@ pub fn demand_spec(demand: &ImageBuildDemand) -> ImageBuildSpec {
 /// The launch of build `name` that `demand` asks its builder for.
 pub fn launch_of(name: &str, demand: &ImageBuildDemand) -> ImageBuildRequest {
     ImageBuildRequest {
-        launch_of: name.to_owned(),
+        launch_of: name.into(),
         launch: 0,
         composition: demand.composition.clone(),
         architecture: demand.architecture,
@@ -105,7 +105,7 @@ pub fn launch_of(name: &str, demand: &ImageBuildDemand) -> ImageBuildRequest {
 /// The spec `request` shows its readers, built by `builder`.
 pub fn spec_of(request: &ImageBuildRequest, builder: &str) -> ImageBuildSpec {
     ImageBuildSpec {
-        identity: request.composition.clone(),
+        identity: request.composition.to_string(),
         architecture: architecture_name(request.architecture),
         layers: request.layers.value().clone(),
         host_ref: builder.to_owned(),
@@ -119,7 +119,7 @@ pub(crate) fn builder_home(read: &mut Read<'_>, homes: &[String], name: &str) ->
     for home in homes {
         let Some(id) = read.resolve(ImageBuildDemand::CODE, name, home)? else { continue };
         if let Some(loaded) = read.load::<ImageBuildDemand>(id)? {
-            return Ok(Some(loaded.value.builder.home));
+            return Ok(Some(loaded.value.builder.home.into()));
         }
     }
     Ok(None)
@@ -165,7 +165,7 @@ fn record(view: View<ImageBuildKind>, builder: &str) -> ImageBuildRecord {
         _ => 0,
     };
     ImageBuildRecord {
-        name: view.request.launch_of.clone(),
+        name: view.request.launch_of.to_string(),
         launch: view.name,
         spec: spec_of(&view.request, builder),
         home: view.home,
@@ -181,7 +181,7 @@ fn builder_host(read: &mut Read<'_>, homes: &[String], name: &str, home: &str) -
         let Some(id) = read.resolve(ImageBuildDemand::CODE, name, demand_home)? else { continue };
         if let Some(loaded) = read.load::<ImageBuildDemand>(id)? {
             if loaded.value.builder.home == home {
-                return Ok(loaded.value.builder.name);
+                return Ok(loaded.value.builder.name.into());
             }
         }
     }

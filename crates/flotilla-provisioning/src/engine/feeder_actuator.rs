@@ -18,7 +18,7 @@ use std::{sync::Arc, time::Duration};
 use async_trait::async_trait;
 use flotilla_resources::attentions::Reclaiming;
 use flotilla_resources::feeder_records::{FeederRecord, FeederRecords, FEEDER_EXITED, SERVER_EXITED};
-use flotilla_schema::{reads::carry, Identity, Kind, KindCode};
+use flotilla_schema::{reads::carry, Identity, Kind, KindCode, Text};
 use flotilla_schema_sqlite::{Read, StoreError};
 use flotilla_state_machines::{
     machines::{
@@ -179,7 +179,7 @@ const ENVIRONMENT: KindCode = <Resource<Lifecycle<EnvironmentKind>> as Kind>::CO
 const VESSEL: KindCode = <Resource<Lifecycle<VesselKind>> as Kind>::CODE;
 const AGENT_SESSION: KindCode = <Resource<AgentSession> as Kind>::CODE;
 
-fn transient(message: impl Into<String>) -> Cause {
+fn transient(message: impl Into<Text>) -> Cause {
     Cause::new(CauseCategory::Transient, message)
 }
 

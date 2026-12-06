@@ -91,7 +91,7 @@ use std::{
     path::Path,
 };
 
-use flotilla_schema::{Address, Timestamp};
+use flotilla_schema::{Address, Text, Timestamp};
 use flotilla_state_machines::{
     machines::{
         agent_session::{AgentSession, AgentSessionEdge, Attach, Detach, End, EndReason, MemoryAgentSessionWorld, Receive},
@@ -708,7 +708,7 @@ fn convoy_request(id: i64, parts: &Value) -> ConvoyRequest {
             retired: false,
             replacements: 0,
             role: name.into(),
-            seat: String::new(),
+            seat: Text::default(),
             parent: (tag(&record["parent"]) == "Under").then(|| seat(payload(&record["parent"]))),
             supervised_by: address(&record["supervisedBy"]),
         })
@@ -1359,7 +1359,7 @@ impl Feed {
     fn receiver(self, who: i64) -> message::Receiver {
         match self {
             Feed::Service if who == ROBOT => {
-                message::Receiver { kind: ConsumerKind::Service, id: who.to_string(), host: "consumer".into() }
+                message::Receiver { kind: ConsumerKind::Service, id: who.to_string().into(), host: "consumer".into() }
             }
             _ => consumer(who.to_string()),
         }
@@ -1435,8 +1435,9 @@ impl<'a> MessageReplay<'a> {
                         if receiver.kind == ConsumerKind::Service {
                             return (receiver, Transport::Turn);
                         }
-                        let entries =
-                            about.get(&receiver.id).unwrap_or_else(|| panic!("receipt row from session {who} without its Receive entry"));
+                        let entries = about
+                            .get(receiver.id.as_str())
+                            .unwrap_or_else(|| panic!("receipt row from session {who} without its Receive entry"));
                         (receiver, entries[0])
                     })
                     .collect()

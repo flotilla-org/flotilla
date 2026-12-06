@@ -86,7 +86,7 @@ fn port_round_trips_every_message_edge_at_the_home_sequence() {
         assert_eq!(&stored(&store, message), resource);
     }
 
-    sessions.create(&session().id, agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(2)).expect("session");
+    sessions.create(session().id.as_str(), agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(2)).expect("session");
     sessions
         .apply(
             &session().id,

@@ -441,7 +441,7 @@ mod agent_sessions {
                 Activity::Interrupted => AgentActivity::Interrupted,
             }),
             activity_since: observation.as_ref().and_then(|observation| observation.activity_since.to_datetime()),
-            activity_cause: observation.map(|observation| observation.activity_cause),
+            activity_cause: observation.map(|observation| observation.activity_cause.into()),
             stale: false,
         }
     }

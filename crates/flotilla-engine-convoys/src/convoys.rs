@@ -115,7 +115,7 @@ impl Convoys {
         self.service
             .with_reader(|store| {
                 let mut read = store.read()?;
-                let query = ConvoySpec::by_launch(project, &of.to_owned());
+                let query = ConvoySpec::by_launch(project, &of.into());
                 let Some((id, _)) = read.integer_index_keys_before(&query, home, i64::MAX, 1)?.first().copied() else {
                     return Ok(None);
                 };

@@ -28,7 +28,7 @@ use flotilla_resources::{
     vessel_resource_name, CheckoutSpec, CloneCredentials,
 };
 use flotilla_schema::CodeEnum;
-use flotilla_schema::{reads::carry, Identity, Kind, KindCode};
+use flotilla_schema::{reads::carry, Identity, Kind, KindCode, Text};
 use flotilla_schema_sqlite::{Read, ResourceId, StoreError};
 use flotilla_state_machines::{
     machines::{
@@ -251,7 +251,7 @@ fn crew_sessions(read: &mut Read<'_>, convoy: &Identity) -> Result<Vec<Identity>
     let mut sessions = Vec::new();
     for work in &admission.workflow_snapshot.vessels {
         let launch_of = vessel_resource_name(flotilla_resources::convoy::launch_of(&convoy.name), &work.name);
-        for (vessel, _) in live::<VesselKind, _>(read, &VesselSpec::by_launch(&of, &launch_of), VESSEL)? {
+        for (vessel, _) in live::<VesselKind, _>(read, &VesselSpec::by_launch(&of, &launch_of.into()), VESSEL)? {
             let held = TerminalSessionRequest::by_holder(&Holder::vessel(&vessel.name));
             sessions.extend(live::<TerminalSessionKind, _>(read, &held, TERMINAL_SESSION)?.into_iter().map(|(session, _)| session));
         }
@@ -318,11 +318,11 @@ pub fn removal_for(request: &CheckoutRequest, clone_path: Option<String>) -> Opt
     match &request.source {
         Source::Adopted => None,
         Source::Worktree => Some(match clone_path {
-            None => CheckoutRemoval::OrphanedWorktree { branch, target_path },
-            Some(clone_path) => CheckoutRemoval::Worktree { clone_path, branch, target_path },
+            None => CheckoutRemoval::OrphanedWorktree { branch: branch.into(), target_path: target_path.into() },
+            Some(clone_path) => CheckoutRemoval::Worktree { clone_path, branch: branch.into(), target_path: target_path.into() },
         }),
-        Source::FreshClone { .. } if request.clone.is_some() => Some(CheckoutRemoval::LocalClone { target_path }),
-        Source::FreshClone { .. } => Some(CheckoutRemoval::FreshClone { target_path }),
+        Source::FreshClone { .. } if request.clone.is_some() => Some(CheckoutRemoval::LocalClone { target_path: target_path.into() }),
+        Source::FreshClone { .. } => Some(CheckoutRemoval::FreshClone { target_path: target_path.into() }),
     }
 }
 
@@ -348,11 +348,11 @@ fn created_at(read: &mut Read<'_>, name: &str, home: &str) -> Result<u64, StoreE
     Ok(read.changes(id, 0, 1)?.first().map_or(u64::MAX, |entry| entry.home_seq))
 }
 
-fn transient_cause(message: impl Into<String>) -> Cause {
+fn transient_cause(message: impl Into<Text>) -> Cause {
     Cause::new(CauseCategory::Transient, message)
 }
 
-fn transient(message: impl Into<String>) -> ProviderFailure {
+fn transient(message: impl Into<Text>) -> ProviderFailure {
     ProviderFailure::new(transient_cause(message), true)
 }
 
@@ -416,7 +416,7 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
             .map_err(|error| transient(format!("read clone {}: {error}", clone.name)))?;
         match found {
             Some((_, LifecycleState::Realised { .. }, clone_request)) if clone_request.environment == request.environment => {
-                Ok(Some(clone_request.path))
+                Ok(Some(clone_request.path.into()))
             }
             Some((launch, LifecycleState::Realised { .. }, _)) => Err(ProviderFailure::new(
                 Cause::new(CauseCategory::Misconfigured, format!("clone {launch} is in another environment than the checkout")),
@@ -594,10 +594,10 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
         let outcome = self.provider.remove(environment, &removal).await.map_err(transient_cause)?;
         match outcome {
             CheckoutRemovalOutcome::Archived { archive_path } => {
-                tracing::warn!(target: "flotilla::checkout", event = "CheckoutArchived", home = %self.home, environment, path = %request.path, archive = %archive_path, "checkout work archived before its removal");
+                tracing::warn!(target: "flotilla::checkout", event = "CheckoutArchived", home = %self.home, %environment, path = %request.path, archive = %archive_path, "checkout work archived before its removal");
             }
             CheckoutRemovalOutcome::Removed => {
-                tracing::info!(target: "flotilla::checkout", event = "CheckoutRemoved", home = %self.home, environment, path = %request.path, "checkout removed");
+                tracing::info!(target: "flotilla::checkout", event = "CheckoutRemoved", home = %self.home, %environment, path = %request.path, "checkout removed");
             }
         }
         Ok(())
@@ -664,7 +664,7 @@ where
                 }
                 // A requested launch found already made is realised as it is found.
                 self.staged.stage(name, CheckoutFacts { degraded: None });
-                Ok(Backing::Present { identity: request.path.clone() })
+                Ok(Backing::Present { identity: request.path.to_string() })
             }
             Ok(Some(false)) => Ok(Backing::Absent { reason: None }),
             Ok(None) => Err(Cause::new(CauseCategory::Transient, format!("{} cannot be observed from this host", request.path))),
@@ -684,7 +684,7 @@ where
                 return match self.provider.path_exists(environment, &request.path).await {
                     Ok(Some(true)) => {
                         self.staged.stage(name, CheckoutFacts { degraded: None });
-                        Ok(request.path.clone())
+                        Ok(request.path.to_string())
                     }
                     Ok(Some(false)) => Err(ProviderFailure::new(
                         Cause::new(CauseCategory::Misconfigured, format!("no checkout at {}", request.path)),
@@ -749,9 +749,9 @@ where
                 }
             },
         };
-        self.staged.stage(name, CheckoutFacts { degraded });
+        self.staged.stage(name, CheckoutFacts { degraded: degraded.map(Text::from) });
         // Realised under its path, where the branch was checked out.
-        Ok(request.path.clone())
+        Ok(request.path.to_string())
     }
 
     async fn release(&self, _: &str, request: &CheckoutRequest, _: Option<&str>) -> Result<(), Cause> {
@@ -763,8 +763,10 @@ where
     }
 
     fn dependencies(&self, request: &CheckoutRequest) -> Vec<Identity> {
-        let environment = Identity { kind: ENVIRONMENT, name: request.environment.name.clone(), home: request.environment.home.clone() };
-        let clone = request.clone.as_ref().map(|clone| Identity { kind: CLONE, name: clone.name.clone(), home: clone.home.clone() });
+        let environment =
+            Identity { kind: ENVIRONMENT, name: request.environment.name.to_string(), home: request.environment.home.to_string() };
+        let clone =
+            request.clone.as_ref().map(|clone| Identity { kind: CLONE, name: clone.name.to_string(), home: clone.home.to_string() });
         std::iter::once(environment).chain(clone).collect()
     }
 
@@ -793,14 +795,14 @@ where
         let realised =
             matches!(state_of::<EnvironmentKind>(read, &environment.name, &environment.home)?, Some(LifecycleState::Realised { .. }));
         let mut facts = vec![Usability {
-            fact: Identity { kind: ENVIRONMENT, name: environment.name.clone(), home: environment.home.clone() },
+            fact: Identity { kind: ENVIRONMENT, name: environment.name.to_string(), home: environment.home.to_string() },
             usable: realised,
         }];
         if let Some(clone) = &request.clone {
             let found = clone_launch(read, &clone.name, &clone.home)?;
-            let launch = found.as_ref().map_or_else(|| clone.name.clone(), |(launch, ..)| launch.clone());
+            let launch = found.as_ref().map_or_else(|| clone.name.to_string(), |(launch, ..)| launch.clone());
             facts.push(Usability {
-                fact: Identity { kind: CLONE, name: launch, home: clone.home.clone() },
+                fact: Identity { kind: CLONE, name: launch, home: clone.home.to_string() },
                 usable: matches!(found, Some((_, LifecycleState::Realised { .. }, _))),
             });
         }

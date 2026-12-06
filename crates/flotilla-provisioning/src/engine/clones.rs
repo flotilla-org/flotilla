@@ -24,12 +24,12 @@ use crate::stored::clone::{Clone, CloneFacts, CloneKind, CloneRequest};
 /// The request `spec` makes at `home`, for a launch of clone `clone`.
 pub fn request_of(clone: &str, spec: &CloneSpec, discovered: bool, home: &str) -> CloneRequest {
     CloneRequest {
-        launch_of: clone.to_owned(),
+        launch_of: clone.into(),
         launch: 0,
-        repository: spec.repo_ref.to_string(),
-        url: spec.url.clone(),
+        repository: spec.repo_ref.to_string().into(),
+        url: spec.url.as_str().into(),
         environment: Ref::new(spec.env_ref.clone(), home),
-        path: spec.path.clone(),
+        path: spec.path.as_str().into(),
         discovered,
     }
 }
@@ -37,10 +37,10 @@ pub fn request_of(clone: &str, spec: &CloneSpec, discovered: bool, home: &str) -
 /// The spec `request` shows its readers.
 pub fn spec_of(request: &CloneRequest) -> CloneSpec {
     CloneSpec {
-        repo_ref: RepositoryKey(request.repository.clone()),
-        url: request.url.clone(),
-        env_ref: request.environment.name.clone(),
-        path: request.path.clone(),
+        repo_ref: RepositoryKey(request.repository.to_string()),
+        url: request.url.to_string(),
+        env_ref: request.environment.name.to_string(),
+        path: request.path.to_string(),
     }
 }
 
@@ -57,7 +57,7 @@ fn record(read: &mut Read<'_>, view: View<CloneKind>) -> Result<CloneRecord, Rea
         requested_at: view.created,
         name: view.name,
         home: view.home,
-        default_branch,
+        default_branch: default_branch.map(String::from),
     })
 }
 
@@ -195,7 +195,7 @@ impl CloneRecords for EngineClones {
     fn of_repository(&self, repository: &RepositoryKey) -> Result<Vec<CloneRecord>, String> {
         self.reads
             .read(|read| {
-                let views = indexed::<CloneKind, _>(read, &CloneRequest::by_repository(&repository.to_string()))?;
+                let views = indexed::<CloneKind, _>(read, &CloneRequest::by_repository(&repository.to_string().into()))?;
                 views.into_iter().map(|view| record(read, view)).collect()
             })
             .map_err(|error| format!("engine clones of repository {repository}: {error}"))

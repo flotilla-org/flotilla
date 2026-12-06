@@ -22,7 +22,7 @@ use flotilla_resources::{
     engine_records::{CommitMark, IndexCover, KindRecords, LogPosition, Record, Since, Ticks, WriteError},
     Repository, RepositoryKey, RepositorySpec, RepositoryStatus,
 };
-use flotilla_schema::{Kind, KindCode, NewChange, Timestamp};
+use flotilla_schema::{Kind, KindCode, NewChange, Text, Timestamp};
 use flotilla_schema_sqlite::{stream::Service, Read, StoreError};
 use flotilla_store::{record_index_keys, ViewIndex};
 use futures::stream::BoxStream;
@@ -91,17 +91,17 @@ fn object(name: String, home: String, version: u64, created_at: DateTime<Utc>, r
     let encode = |error: serde_json::Error| format!("{KIND} {name} at {home}: {error}");
     let mut annotations = BTreeMap::new();
     if let Some(project) = &record.verification_project {
-        annotations.insert(VERIFICATION_PROJECT_ANNOTATION.to_owned(), project.clone());
+        annotations.insert(VERIFICATION_PROJECT_ANNOTATION.to_owned(), project.to_string());
     }
     if !record.verification_provenance.is_empty() {
         annotations
             .insert(VERIFICATION_PROVENANCE_ANNOTATION.to_owned(), serde_json::to_string(&record.verification_provenance).map_err(encode)?);
     }
     if let Some(target) = &record.superseded_by {
-        annotations.insert(SUPERSEDED_BY_ANNOTATION.to_owned(), target.clone());
+        annotations.insert(SUPERSEDED_BY_ANNOTATION.to_owned(), target.to_string());
     }
     let status = RepositoryStatus {
-        default_branch: record.default_branch.clone(),
+        default_branch: record.default_branch.as_deref().map(String::from),
         default_branch_observations: record.default_branch_observations.clone(),
         ..Default::default()
     };
@@ -319,7 +319,7 @@ impl EngineRepositories {
         self.write(name, Some(version), |current| {
             let mut record = current.ok_or_else(|| format!("{KIND} {name} is not held here"))?;
             // Checkouts by host and diagnostics have no reader and are not kept (#3824 layer 3a).
-            record.default_branch.clone_from(&status.default_branch);
+            record.default_branch = status.default_branch.as_deref().map(Text::from);
             record.default_branch_observations.clone_from(&status.default_branch_observations);
             Ok(record)
         })
@@ -448,9 +448,9 @@ impl KindRecords<Repository> for EngineRepositories {
         self.write(name, version, |current| {
             // The observations stay: they are the reconciler's, written through the status.
             let mut record = RepositoryRecord::new(spec.clone())?;
-            record.verification_project = annotations.get(VERIFICATION_PROJECT_ANNOTATION).cloned();
+            record.verification_project = annotations.get(VERIFICATION_PROJECT_ANNOTATION).map(Text::from);
             record.verification_provenance.clone_from(&verification_provenance);
-            record.superseded_by = annotations.get(SUPERSEDED_BY_ANNOTATION).cloned();
+            record.superseded_by = annotations.get(SUPERSEDED_BY_ANNOTATION).map(Text::from);
             if let Some(current) = current {
                 record.default_branch = current.default_branch;
                 record.default_branch_observations = current.default_branch_observations;

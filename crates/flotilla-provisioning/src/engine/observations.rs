@@ -166,7 +166,7 @@ impl Observed for ChangeRequestRecord {
 
     fn of_subject(current: Option<Self>, spec: &ChangeRequestSpec) -> Self {
         let mut record = current.unwrap_or_else(|| Self::unobserved(spec));
-        (record.service, record.scope, record.number) = (spec.service.clone(), spec.scope.clone(), spec.number);
+        (record.service, record.scope, record.number) = (spec.service.as_str().into(), spec.scope.as_str().into(), spec.number);
         record
     }
 
@@ -232,7 +232,7 @@ impl Observed for IssueRecord {
 
     fn of_subject(current: Option<Self>, spec: &IssueSpec) -> Self {
         let mut record = current.unwrap_or_else(|| Self::unobserved(spec));
-        (record.service, record.scope, record.number) = (spec.service.clone(), spec.scope.clone(), spec.number);
+        (record.service, record.scope, record.number) = (spec.service.as_str().into(), spec.scope.as_str().into(), spec.number);
         record
     }
 
@@ -789,8 +789,8 @@ impl ChangeRequestBranches for EngineObservations {
         let current = self.log.get::<ChangeRequestRecord>(&found.name, &self.home).map_err(|error| error.to_string())?;
         let mut record = current.map(|current| current.spec).unwrap_or_else(|| ChangeRequestRecord {
             web_url: Default::default(),
-            service: found.service.clone(),
-            scope: found.scope.clone(),
+            service: found.service.as_str().into(),
+            scope: found.scope.as_str().into(),
             number: found.number,
             title: None,
             author: None,
@@ -805,7 +805,7 @@ impl ChangeRequestBranches for EngineObservations {
             mergeable: None,
             failing_since: None,
         });
-        record.head_branch = Some(found.branch.clone());
+        record.head_branch = Some(found.branch.as_str().into());
         if let Some(state) = found.state {
             record.state = Some(state.into());
         }
@@ -813,7 +813,7 @@ impl ChangeRequestBranches for EngineObservations {
     }
 
     async fn on_branch(&self, service: &str, scope: &str, branch: &str) -> Result<Vec<BranchChangeRequest>, String> {
-        let query = ChangeRequestRecord::by_branch(&service.to_owned(), &scope.to_owned(), &branch.to_owned());
+        let query = ChangeRequestRecord::by_branch(&service.into(), &scope.into(), &branch.into());
         self.service
             .with_reader(|store| {
                 let mut read = store.read()?;
@@ -827,10 +827,10 @@ impl ChangeRequestBranches for EngineObservations {
                             found.push(BranchChangeRequest {
                                 name: loaded.name,
                                 home: loaded.home,
-                                service: record.service,
-                                scope: record.scope,
+                                service: record.service.into(),
+                                scope: record.scope.into(),
                                 number: record.number,
-                                branch: record.head_branch.unwrap_or_default(),
+                                branch: record.head_branch.unwrap_or_default().into(),
                                 state: record.state.map(Into::into),
                             });
                         }

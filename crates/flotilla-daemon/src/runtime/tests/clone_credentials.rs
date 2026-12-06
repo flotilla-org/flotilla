@@ -107,8 +107,8 @@ async fn cloud_vessel() -> CloudVessel {
             NAMESPACE,
             &empty_meta("lab-forge"),
             CredentialSpecSpec {
-                consumer: CredentialConsumer::GitHttpToken { host: "forge.test".to_string(), username: "crew".to_string() },
-                source: CredentialSource::Env { name: "TEST_FORGE_TOKEN".to_string() },
+                consumer: CredentialConsumer::GitHttpToken { host: "forge.test".into(), username: "crew".into() },
+                source: CredentialSource::Env { name: "TEST_FORGE_TOKEN".into() },
                 lifecycle: CredentialLifecycle::Static,
                 placement: CredentialPlacementRequirements::default(),
                 authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,

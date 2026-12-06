@@ -514,8 +514,8 @@ async fn a_credential_declared_after_a_heartbeat_is_held_without_waiting_for_the
             NAMESPACE,
             &empty_meta("lab-forge"),
             CredentialSpecSpec {
-                consumer: CredentialConsumer::GitHttpToken { host: "forge.test".to_string(), username: "crew".to_string() },
-                source: CredentialSource::Env { name: "TEST_FORGE_TOKEN".to_string() },
+                consumer: CredentialConsumer::GitHttpToken { host: "forge.test".into(), username: "crew".into() },
+                source: CredentialSource::Env { name: "TEST_FORGE_TOKEN".into() },
                 lifecycle: CredentialLifecycle::Static,
                 placement: CredentialPlacementRequirements::default(),
                 authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,

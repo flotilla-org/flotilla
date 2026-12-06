@@ -314,7 +314,7 @@ impl EngineConvoys for ConvoyEngine {
                                 Progress::Kept if same => return Ok((Vec::new(), ())),
                                 Progress::Submitted if same && !newer && actor != Actor::Crew => return Ok((Vec::new(), ())),
                                 Progress::Submitted if same && !newer => {
-                                    revision = current.map(|last| last.revision.clone()).unwrap_or_default();
+                                    revision = current.map(|last| last.revision.to_string()).unwrap_or_default();
                                 }
                                 _ => {}
                             }
@@ -429,7 +429,7 @@ impl EngineConvoys for ConvoyEngine {
             };
             let promises: Vec<&Promise> =
                 current.spec().promises.iter().map(|row| &row.record).filter(|promise| open(promise) && in_scope(&promise.owner)).collect();
-            let labels = promises.iter().map(|promise| promise.label.clone()).collect();
+            let labels = promises.iter().map(|promise| promise.label.to_string()).collect();
             let edges = promises
                 .into_iter()
                 .map(|promise| {
@@ -498,7 +498,7 @@ impl EngineConvoys for ConvoyEngine {
 
     fn delivered(&self, convoy: &ResourceObject<OldConvoy>) -> Option<String> {
         match self.held(convoy)?.state() {
-            ConvoyState::Delivered { disposition, .. } => Some(disposition.clone()),
+            ConvoyState::Delivered { disposition, .. } => Some(disposition.to_string()),
             _ => None,
         }
     }

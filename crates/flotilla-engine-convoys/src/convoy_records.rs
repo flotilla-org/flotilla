@@ -239,7 +239,7 @@ impl ConvoyRecords for EngineConvoyRecords {
         let home = home.unwrap_or(&self.home).to_owned();
         let project = Address::project(project).map_err(|error| format!("project `{project}`: {error}"))?;
         self.read(&format!("newest launch of {of} at {home}"), |read| {
-            let query = ConvoySpec::by_launch(&project, &of.to_owned());
+            let query = ConvoySpec::by_launch(&project, &of.into());
             let Some((id, _)) = read.integer_index_keys_before(&query, &home, i64::MAX, 1)?.first().copied() else { return Ok(None) };
             let Some(loaded) = read.load::<Resource<Convoy>>(id)? else { return Ok(None) };
             record(read, &self.stalls, loaded)
@@ -263,14 +263,14 @@ impl ConvoyRecords for EngineConvoyRecords {
     fn launches_of(&self, of: &str, project: &str) -> Result<ConvoyListing, String> {
         let address = Address::project(project).map_err(|error| format!("project `{project}`: {error}"))?;
         self.read(&format!("launches of {of} in {project}"), |read| {
-            Self::paged(read, &self.stalls, &ConvoySpec::by_launch(&address, &of.to_owned()))
+            Self::paged(read, &self.stalls, &ConvoySpec::by_launch(&address, &of.into()))
         })
     }
 
     fn open_of_role(&self, project: &str, role: &str) -> Result<ConvoyListing, String> {
         let address = Address::project(project).map_err(|error| format!("project `{project}`: {error}"))?;
         self.read(&format!("open {role} launches in {project}"), |read| {
-            let mut listing = Self::paged(read, &self.stalls, &ConvoySpec::open_by_role(&address, &role.to_owned()))?;
+            let mut listing = Self::paged(read, &self.stalls, &ConvoySpec::open_by_role(&address, &role.into()))?;
             // ADR 0047 N->N+1: a launch admitted before its role was stored has none in the index.
             // While the store held one at the first ask, the project's open launches without one
             // are read and judged by the role their admission names. A launch written since
@@ -529,7 +529,7 @@ pub(crate) fn promise_history(
             }
             ConvoyEdge::Keep(Keep::Verdict { promise, by, reason, .. }) => {
                 if let Some(position) = settled(promise, entry.home_seq) {
-                    history.verdicts.insert((promise, position), verdict(true, by.role, reason));
+                    history.verdicts.insert((promise, position), verdict(true, by.role.into(), reason));
                 }
             }
             ConvoyEdge::Retract(retract) => {
@@ -538,7 +538,7 @@ pub(crate) fn promise_history(
                     history
                         .verdicts
                         .entry((retract.promise, position))
-                        .or_insert_with(|| verdict(false, retract.by.role.clone(), retract.reason.clone()));
+                        .or_insert_with(|| verdict(false, retract.by.role.to_string(), retract.reason.clone()));
                 }
                 history.retractions.insert(retract.promise, retract.reason);
             }
@@ -617,8 +617,8 @@ fn entry(
     let held = |end: ConvoyEnd, at: Timestamp| Some(Ending::Held(end, time(at)));
     let ended = match convoy.state() {
         ConvoyState::Open { .. } => None,
-        ConvoyState::Delivered { disposition, .. } => held(ConvoyEnd::Delivered { disposition: disposition.clone() }, convoy.since()),
-        ConvoyState::Abandoned { cause, reason, .. } => held(end_of(*cause, reason.clone()), convoy.since()),
+        ConvoyState::Delivered { disposition, .. } => held(ConvoyEnd::Delivered { disposition: disposition.to_string() }, convoy.since()),
+        ConvoyState::Abandoned { cause, reason, .. } => held(end_of(*cause, reason.to_string()), convoy.since()),
         ConvoyState::Retired if retired == Retired::Skip => return Ok(None),
         // Retired is ended. A replica restored from a snapshot taken after the end may not hold
         // the entry saying how: it reads as ended, how not held here.
@@ -632,10 +632,10 @@ fn entry(
         name: convoy.name().to_owned(),
         home: home.to_owned(),
         version,
-        launch_of: spec.launch_of.clone(),
+        launch_of: spec.launch_of.to_string(),
         launch: spec.launch,
         project: spec.project.get(AddressKind::Project).unwrap_or_default().to_owned(),
-        workflow_ref: spec.workflow_ref.clone(),
+        workflow_ref: spec.workflow_ref.to_string(),
         created_at: admitted_at,
         reason,
     };
@@ -648,7 +648,7 @@ fn entry(
     let crews = map::Crews::of(&status);
     let crew_of = |seat: &flotilla_state_machines::machines::convoy::SeatName| match crews.crew(seat) {
         Some((work, role)) => (work.to_owned(), role.to_owned()),
-        None => (seat.seat.clone(), seat.role.clone()),
+        None => (seat.seat.to_string(), seat.role.to_string()),
     };
 
     let project = spec.project.clone();
@@ -676,7 +676,7 @@ fn entry(
             .filter(|promise| promise.owner == name && promise.progress.value == Progress::Kept)
             .map(|promise| time(promise.progress.since))
             .max();
-        let record = SeatRecord { failed: seat.failed.clone(), handed_back, stalled: stalls.stall(&subject), kept_at };
+        let record = SeatRecord { failed: seat.failed.as_deref().map(String::from), handed_back, stalled: stalls.stall(&subject), kept_at };
         seats.entry(work).or_default().insert(role, record);
     }
 
@@ -711,10 +711,10 @@ fn entry(
     Ok(Some(Ok(ConvoyRecord {
         home: home.to_owned(),
         version,
-        launch_of: spec.launch_of.clone(),
+        launch_of: spec.launch_of.to_string(),
         launch: spec.launch,
         project: project.get(AddressKind::Project).unwrap_or_default().to_owned(),
-        workflow_ref: spec.workflow_ref.clone(),
+        workflow_ref: spec.workflow_ref.to_string(),
         admitted_at,
         ended,
         retired: is_retired,

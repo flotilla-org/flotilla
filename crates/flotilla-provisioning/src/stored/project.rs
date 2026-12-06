@@ -15,12 +15,12 @@
 use std::collections::BTreeMap;
 
 use flotilla_resources::{ProjectSpec, ProjectStatus};
-use flotilla_schema::{Frozen, KindRegistry, RegistryError, Stored, Timestamp};
+use flotilla_schema::{Frozen, KindRegistry, RegistryError, Stored, Text, Timestamp};
 
 /// One repository of a project, by its key: the host of its charter store, if it has one.
 #[derive(Clone, Debug, PartialEq, Eq, Stored)]
 pub struct ProjectMember {
-    pub charter_host: Option<String>,
+    pub charter_host: Option<Text>,
 }
 
 /// A Project, as the engine stores it: kind code `pj`.
@@ -28,12 +28,12 @@ pub struct ProjectMember {
 #[store(kind = "Project", code = "pj")]
 pub struct ProjectDefinition {
     /// The declared parent; none inherits the designated fleet.
-    pub parent: Option<String>,
+    pub parent: Option<Text>,
     /// Whether the project declares a charter source; charter registration selects by it.
     pub chartered: bool,
     /// The project's repositories by key; attach and the charter index select by them.
     #[store(child)]
-    pub repositories: BTreeMap<String, ProjectMember>,
+    pub repositories: BTreeMap<Text, ProjectMember>,
     /// The authored project, read whole.
     #[store(frozen)]
     pub definition: Frozen<ProjectSpec>,
@@ -45,13 +45,13 @@ impl ProjectDefinition {
     pub fn new(spec: &ProjectSpec) -> Result<Self, String> {
         let mut repositories = BTreeMap::new();
         for member in &spec.repositories {
-            let held = ProjectMember { charter_host: member.charter_store.as_ref().map(|store| store.host.clone()) };
-            if repositories.insert(member.repo.0.clone(), held).is_some() {
+            let held = ProjectMember { charter_host: member.charter_store.as_ref().map(|store| store.host.as_str().into()) };
+            if repositories.insert(member.repo.0.as_str().into(), held).is_some() {
                 return Err(format!("names repository `{}` twice", member.repo.0));
             }
         }
         Ok(Self {
-            parent: spec.parent.clone(),
+            parent: spec.parent.as_deref().map(Text::from),
             chartered: spec.charter.is_some(),
             repositories,
             definition: Frozen::new(spec.clone()).map_err(|error| format!("freeze the project: {error}"))?,
@@ -66,8 +66,8 @@ impl ProjectDefinition {
 /// The declaration project operations last refused: the entry, the reason, and since when.
 #[derive(Clone, Debug, PartialEq, Eq, Stored)]
 pub struct DeclarationRefusal {
-    pub entry_path: String,
-    pub message: String,
+    pub entry_path: Text,
+    pub message: Text,
     pub since: Timestamp,
     pub observed_at: Timestamp,
 }
@@ -89,7 +89,7 @@ pub struct ProjectOpsRecord {
 #[derive(Clone, Debug, PartialEq, Eq, Stored)]
 pub struct EntriesReadiness {
     pub ready: bool,
-    pub message: String,
+    pub message: Text,
 }
 
 impl ProjectOpsRecord {
@@ -100,15 +100,15 @@ impl ProjectOpsRecord {
         }
         Some(Self {
             refused: status.declaration_refused.as_ref().map(|refused| DeclarationRefusal {
-                entry_path: refused.entry_path.clone(),
-                message: refused.message.clone(),
+                entry_path: refused.entry_path.as_str().into(),
+                message: refused.message.as_str().into(),
                 since: Timestamp::from_datetime(&refused.since),
                 observed_at: Timestamp::from_datetime(&refused.observed_at),
             }),
             entries: status
                 .operational_entries
                 .as_ref()
-                .map(|entries| EntriesReadiness { ready: entries.ready, message: entries.message.clone() }),
+                .map(|entries| EntriesReadiness { ready: entries.ready, message: entries.message.as_str().into() }),
         })
     }
 }

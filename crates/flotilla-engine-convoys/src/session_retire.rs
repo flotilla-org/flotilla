@@ -13,7 +13,7 @@ use flotilla_engine_messages::{SessionRetirement, Sessions};
 use flotilla_engine_store::{follow::Followed, watch::EngineWatch};
 use flotilla_provisioning::stored::{process::Process, terminal_session::TerminalSession};
 use flotilla_resources::{convoy::engine::convoy_records, Clock};
-use flotilla_schema::{reads, Identity, Kind, KindCode, Timestamp};
+use flotilla_schema::{reads, Identity, Kind, KindCode, Text, Timestamp};
 use flotilla_schema_sqlite::{stream::Service, Read, StoreError};
 use flotilla_state_machines::{
     machines::{
@@ -45,7 +45,7 @@ fn followed_kinds() -> [KindCode; 6] {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Seat {
     convoy: ConvoyId,
-    role: String,
+    role: Text,
 }
 
 impl Seat {
@@ -56,7 +56,7 @@ impl Seat {
 
     /// Whether `address` is this seat or names it: a seat's address carries its convoy and role.
     fn named_by(&self, address: &Address) -> bool {
-        address.get(AddressKind::Role) == Some(self.role.as_str()) && convoy_records(address).contains(&self.convoy.name)
+        address.get(AddressKind::Role) == Some(self.role.as_str()) && convoy_records(address).iter().any(|name| *name == self.convoy.name)
     }
 }
 
@@ -239,8 +239,10 @@ fn named(
         read.load::<Resource<Message>>(id)?.map(|loaded| {
             let receiver = loaded.value.state().receiver();
             receiver
-                .filter(|receiver| receiver.kind == ConsumerKind::AgentSession && receiver.host == home && held.contains_key(&receiver.id))
-                .map(|receiver| receiver.id.clone())
+                .filter(|receiver| {
+                    receiver.kind == ConsumerKind::AgentSession && receiver.host == home && held.contains_key(receiver.id.as_str())
+                })
+                .map(|receiver| receiver.id.to_string())
                 .into_iter()
                 .collect()
         })
@@ -266,8 +268,8 @@ fn launched_for(
     held: &BTreeMap<String, Option<Seat>>,
 ) -> Vec<String> {
     session
-        .filter(|session| session.home == home && held.contains_key(&session.name))
-        .map(|session| session.name.clone())
+        .filter(|session| session.home == home && held.contains_key(session.name.as_str()))
+        .map(|session| session.name.to_string())
         .into_iter()
         .collect()
 }

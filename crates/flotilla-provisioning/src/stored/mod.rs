@@ -49,7 +49,7 @@ pub mod terminal_session;
 
 use std::collections::BTreeMap;
 
-use flotilla_schema::{IndexQuery, Kind, KindRegistry, RegistryError, Stored};
+use flotilla_schema::{IndexQuery, Kind, KindRegistry, RegistryError, Stored, Text};
 use flotilla_state_machines::{
     machines::{lifecycle::LifecycleKind, vessel::Vessel},
     Diagram, Machine, Resource,
@@ -62,17 +62,17 @@ use flotilla_state_machines::{
 /// form, but it is not an Address: a vessel's address nests under its convoy.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Stored)]
 #[store(intern = "hl")]
-pub struct Holder(pub String);
+pub struct Holder(pub Text);
 
 impl Holder {
     /// A convoy's: its checkouts.
     pub fn convoy(name: &str) -> Holder {
-        Holder(format!("convoy:{name}"))
+        Holder(format!("convoy:{name}").into())
     }
 
     /// A vessel's: its environment.
     pub fn vessel(name: &str) -> Holder {
-        Holder(format!("vessel:{name}"))
+        Holder(format!("vessel:{name}").into())
     }
 }
 

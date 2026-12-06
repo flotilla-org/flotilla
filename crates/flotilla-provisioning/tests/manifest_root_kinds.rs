@@ -63,7 +63,7 @@ fn every_edge_of_a_root_reads_back_from_the_store() {
     let store = Arc::new(StoreHandle::new(open()));
     let mut home = Home::<ManifestRoot, StoreLog>::with_log("home", StoreLog::new(Arc::clone(&store))).expect("declaration");
     let at = |seconds: i64| Timestamp::from_micros(seconds * 1_000_000);
-    let repository = CharterSource::Repository { repo: "project-map".into(), branch: "main".into(), path: String::new() };
+    let repository = CharterSource::Repository { repo: "project-map".into(), branch: "main".into(), path: String::new().into() };
     let request = RootRequest { host: "feta".into(), path: "/manifests".into(), source: "project-map".into(), binding: Some(repository) };
     home.create("root", request, &(), at(1)).expect("declared");
     let docs = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<BTreeSet<_>>();

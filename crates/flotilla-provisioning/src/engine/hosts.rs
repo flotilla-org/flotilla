@@ -38,7 +38,7 @@ use flotilla_resources::{
     HELD_CREDENTIALS_CAPABILITY, IMAGE_DIGESTS_CAPABILITY, OWNING_DAEMON_CAPABILITY, PLACEMENT_CAPABILITY, SSH_HOST_CAPABILITY,
     TRANSPORT_CAPABILITY,
 };
-use flotilla_schema::{reads, Kind, KindCode, NewChange, Timestamp};
+use flotilla_schema::{reads, Kind, KindCode, NewChange, Text, Timestamp};
 use flotilla_schema_sqlite::{stream::Service, Read, StoreError};
 use futures::stream::BoxStream;
 use serde_json::{json, Value};
@@ -209,10 +209,10 @@ fn judged(
         .conditions
         .iter()
         .map(|(condition_type, condition)| HostCondition {
-            condition_type: condition_type.clone(),
+            condition_type: condition_type.to_string(),
             value: condition.value.into(),
-            reason: condition.reason.clone(),
-            message: condition.message.clone(),
+            reason: condition.reason.to_string(),
+            message: condition.message.to_string(),
             observed_at,
             blocks_readiness: condition.blocks_readiness,
             blocks_forge_observation: condition.blocks_forge_observation,
@@ -225,7 +225,7 @@ fn judged(
         // every view keys the host by.
         host_name: Some(flotilla_protocol::HostName::new(spec.display_name.clone())),
         node: NodeInfo::new(NodeId::new(home), spec.display_name.clone()),
-        system: SystemInfo { arch: Some(arch.clone()), ..SystemInfo::default() },
+        system: SystemInfo { arch: Some(arch.to_string()), ..SystemInfo::default() },
         inventory: Default::default(),
         providers: Vec::new(),
         environments: Vec::new(),
@@ -241,9 +241,11 @@ fn judged(
                     harnesses: facts
                         .harnesses
                         .iter()
-                        .map(|(harness, version)| (harness.clone(), HarnessFacts { version: version.clone(), models: BTreeMap::new() }))
+                        .map(|(harness, version)| {
+                            (harness.to_string(), HarnessFacts { version: version.to_string(), models: BTreeMap::new() })
+                        })
                         .collect(),
-                    toolchains: facts.toolchains.clone(),
+                    toolchains: facts.toolchains.iter().map(|(name, version)| (name.to_string(), version.to_string())).collect(),
                     gui_session_logged_in: facts.gui_session_logged_in,
                     free_vessel_slots: (facts.crew_pool_missing == Some(true)).then_some(0),
                     crew_pool_missing: facts.crew_pool_missing,
@@ -251,14 +253,14 @@ fn judged(
                     image_present: None,
                     observed_at,
                 };
-                (kind.clone(), facts)
+                (kind.to_string(), facts)
             })
             .collect(),
-        agent_adapter_baseline: Some(observation.agent_adapter_baseline.clone()),
+        agent_adapter_baseline: Some(observation.agent_adapter_baseline.iter().map(Text::to_string).collect()),
         heartbeat_at: heard,
         ready: true,
-        daemon_generation: observation.daemon_generation.clone(),
-        protocol_fingerprint: observation.protocol_fingerprint.clone(),
+        daemon_generation: observation.daemon_generation.as_deref().map(String::from),
+        protocol_fingerprint: observation.protocol_fingerprint.as_deref().map(String::from),
         below_free_space_floor: observation.below_free_space_floor,
         conditions,
         ..HostStatus::default()
@@ -273,25 +275,25 @@ fn capabilities(connection: &HostConnection, observation: &HostObservation) -> B
         .providers
         .iter()
         .map(|(instance, provider)| ProviderAdvertisement {
-            instance: instance.clone(),
+            instance: instance.to_string(),
             kind: provider.class.and_then(Class::environment_class).map(|class| ProviderKind::new(class, String::new())),
             capabilities: ProviderCapabilities {
                 material_modes: provider.material_modes.clone(),
                 checkout_strategies: provider.checkout_strategies.clone(),
-                workspace_root: provider.workspace_root.clone().into(),
-                storage_host: provider.storage_host.clone(),
+                workspace_root: provider.workspace_root.as_str().into(),
+                storage_host: provider.storage_host.as_deref().map(String::from),
                 ..ProviderCapabilities::default()
             },
             readiness: match &provider.readiness {
                 Readiness::Ready => ProviderReadiness::Ready,
-                Readiness::MissingTool { reason } => ProviderReadiness::MissingTool { reason: reason.clone() },
-                Readiness::MissingCredential { reason } => ProviderReadiness::MissingCredential { reason: reason.clone() },
-                Readiness::Unknown { reason } => ProviderReadiness::Unknown { reason: reason.clone() },
+                Readiness::MissingTool { reason } => ProviderReadiness::MissingTool { reason: reason.to_string() },
+                Readiness::MissingCredential { reason } => ProviderReadiness::MissingCredential { reason: reason.to_string() },
+                Readiness::Unknown { reason } => ProviderReadiness::Unknown { reason: reason.to_string() },
             },
-            drydock: provider
-                .drydock
-                .as_ref()
-                .map(|drydock| flotilla_protocol::provider::PublicationId { scope: drydock.scope.clone(), name: drydock.name.clone() }),
+            drydock: provider.drydock.as_ref().map(|drydock| flotilla_protocol::provider::PublicationId {
+                scope: drydock.scope.to_string(),
+                name: drydock.name.to_string(),
+            }),
         })
         .collect();
     let expiry: BTreeMap<String, CredentialExpiry> = observation
@@ -302,11 +304,15 @@ fn capabilities(connection: &HostConnection, observation: &HostObservation) -> B
                 expires_at: expiry.expires_at.and_then(Timestamp::to_datetime),
                 refresh_expires_at: expiry.refresh_expires_at.and_then(Timestamp::to_datetime),
             };
-            (scope.clone(), expiry)
+            (scope.to_string(), expiry)
         })
         .collect();
     let images = LocalImageInventories(
-        observation.image_digests.iter().map(|(instance, images)| (instance.clone(), images.images.clone())).collect(),
+        observation
+            .image_digests
+            .iter()
+            .map(|(instance, images)| (instance.to_string(), images.images.iter().map(Text::to_string).collect()))
+            .collect(),
     );
     let mut capabilities = BTreeMap::from([
         (ENVIRONMENT_PROVIDERS_CAPABILITY.to_owned(), json!(providers)),

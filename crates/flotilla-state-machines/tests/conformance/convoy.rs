@@ -44,7 +44,7 @@
 //!
 //! The frozen promise kinds and each row's stamps and times are not in the spec.
 
-use flotilla_schema::{Frozen, Timestamp};
+use flotilla_schema::{Frozen, Text, Timestamp};
 use flotilla_state_machines::{
     machines::convoy::{
         Abandon, AbandonCause, AddSeat, AdmittedPromise, Authority, Convoy, ConvoyRefusal, ConvoyRequest, ConvoySpec, ConvoyState, Declare,
@@ -170,7 +170,7 @@ fn seat_of(name: &str, v: &Value) -> Seat {
         retired: false,
         replacements: 0,
         role: name.into(),
-        seat: String::new(),
+        seat: Text::default(),
         parent,
         supervised_by: address(&v["supervisedBy"]),
     }
@@ -311,7 +311,7 @@ fn parts(spec: &ConvoySpec, state: &ConvoyState) -> Value {
         });
         (int(promise.id.0.into()), record)
     });
-    let seats: Map<String, Value> = spec.seats.iter().map(|row| (row.record.role.clone(), seat_value(&row.record))).collect();
+    let seats: Map<String, Value> = spec.seats.iter().map(|row| (row.record.role.to_string(), seat_value(&row.record))).collect();
     let duties = spec.duties.iter().map(|(d, duty)| (int(d.0.into()), duty_value(duty)));
     let subjects: Vec<Value> = spec
         .subjects

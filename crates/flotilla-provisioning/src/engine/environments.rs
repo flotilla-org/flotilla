@@ -12,7 +12,7 @@ use flotilla_resources::{
     environment_records::{EnvironmentChange, EnvironmentObservations, EnvironmentRecord, EnvironmentRecords, LaunchFacts},
     CloudSandboxEnvironmentSpec, DockerEnvironmentSpec, EnvironmentSpec, HostDirectEnvironmentSpec,
 };
-use flotilla_schema::{Frozen, Kind, Ref, Timestamp};
+use flotilla_schema::{Frozen, Kind, Ref, Text, Timestamp};
 use flotilla_schema_sqlite::{Read, StoreHandle};
 use flotilla_state_machines::Resource;
 
@@ -136,7 +136,7 @@ pub fn spec_of(request: &EnvironmentRequest) -> Result<EnvironmentSpec, String> 
             spec.docker = Some(DockerEnvironmentSpec {
                 host_ref: host,
                 image: reference(&recipe.image),
-                image_build_ref,
+                image_build_ref: image_build_ref.map(String::from),
                 declared_agent_adapters: recipe.declared_adapters,
                 required_agent_adapters: recipe.required_adapters,
                 pull_policy: recipe.pull_policy,
@@ -148,7 +148,7 @@ pub fn spec_of(request: &EnvironmentRequest) -> Result<EnvironmentSpec, String> 
             spec.cloud_sandbox = Some(CloudSandboxEnvironmentSpec {
                 probe_needs: recipe.probe_needs,
                 image: reference(&recipe.image),
-                image_build_ref,
+                image_build_ref: image_build_ref.map(String::from),
                 size: recipe.size,
                 lifetime_cap_seconds: recipe.lifetime_cap_seconds,
                 env: recipe.env,
@@ -165,9 +165,9 @@ pub fn launch_facts(facts: &LaunchFacts) -> Result<EnvironmentLaunchFacts, Strin
     let limit = |value: Option<usize>| value.map(|value| value as u64);
     let limits = facts.configured_limits.clone().unwrap_or_default();
     Ok(EnvironmentLaunchFacts {
-        image_ref: facts.image_ref.clone(),
-        local_image_id: facts.local_image_id.clone(),
-        registry_digest: facts.registry_digest.clone(),
+        image_ref: facts.image_ref.as_deref().map(Text::from),
+        local_image_id: facts.local_image_id.as_deref().map(Text::from),
+        registry_digest: facts.registry_digest.as_deref().map(Text::from),
         configured_limits: LaunchLimits {
             cpus: limit(limits.cpus),
             cpu_shares: limit(limits.cpu_shares),
@@ -194,9 +194,9 @@ pub fn facts_of(facts: &EnvironmentLaunchFacts) -> LaunchFacts {
         linker_threads: limit(limits.linker_threads),
     };
     LaunchFacts {
-        image_ref: facts.image_ref.clone(),
-        local_image_id: facts.local_image_id.clone(),
-        registry_digest: facts.registry_digest.clone(),
+        image_ref: facts.image_ref.as_deref().map(String::from),
+        local_image_id: facts.local_image_id.as_deref().map(String::from),
+        registry_digest: facts.registry_digest.as_deref().map(String::from),
         configured_limits: (configured != ConfiguredResourceLimits::default()).then_some(configured),
         provider_descriptor: facts.provider_descriptor.as_ref().map(|descriptor| (**descriptor).clone()),
     }

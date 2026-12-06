@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use flotilla_schema::{Edge, Frozen, Records, State, Timestamp};
+use flotilla_schema::{Edge, Frozen, Records, State, Text, Timestamp};
 use flotilla_state_machines::{
     machines::convoy::{
         Abandon, AbandonCause, AddSeat, AdmissionBytes, Authority, Convoy, ConvoySpec, ConvoyState, ConvoyWorld, Declare, Deliver, Duty,
@@ -44,7 +44,15 @@ fn seat_name(tc: &TestCase) -> SeatName {
 fn seat(tc: &TestCase, pick: Pick) -> Seat {
     let parent = pick.some(tc, SHAPES / 2).then(|| seat_name(tc));
     let failed = pick.some(tc, SHAPES / 3).then(|| text(tc));
-    Seat { failed, retired: false, replacements: 0, role: name(tc), seat: name(tc), parent, supervised_by: address(tc) }
+    Seat {
+        failed: failed.map(Text::from),
+        retired: false,
+        replacements: 0,
+        role: name(tc).into(),
+        seat: name(tc).into(),
+        parent,
+        supervised_by: address(tc),
+    }
 }
 
 fn subject(tc: &TestCase, pick: Pick) -> SubjectLink {
@@ -57,15 +65,15 @@ fn subject(tc: &TestCase, pick: Pick) -> SubjectLink {
 }
 
 fn submission(tc: &TestCase) -> Submission {
-    Submission { address: address(tc), revision: text(tc), by: seat_name(tc) }
+    Submission { address: address(tc), revision: text(tc).into(), by: seat_name(tc) }
 }
 
 fn promise(tc: &TestCase, pick: Pick, n: usize) -> Promise {
     use PromiseSource::*;
     Promise {
         id: PromiseId(small(tc, pick, n)),
-        label: name(tc),
-        kind: name(tc),
+        label: name(tc).into(),
+        kind: name(tc).into(),
         target: address(tc),
         source: code_enum(tc, pick, &[Template, Dispatch, Crew]),
         owner: seat_name(tc),
@@ -108,10 +116,10 @@ pub fn spec(tc: &TestCase, pick: Pick) -> ConvoySpec {
         }
     }
     ConvoySpec {
-        launch_of: name(tc),
+        launch_of: name(tc).into(),
         launch: version(tc),
-        role: tc.draw(gs::booleans()).then(|| name(tc)),
-        workflow_ref: name(tc),
+        role: tc.draw(gs::booleans()).then(|| name(tc)).map(Text::from),
+        workflow_ref: name(tc).into(),
         admission: Frozen::new(AdmissionBytes::new(name(tc).into_bytes())).expect("freeze"),
         project: address(tc),
         priority: Priority(tc.draw(gs::integers::<u32>())),
@@ -132,12 +140,12 @@ pub fn state_value(tc: &TestCase, pick: Pick) -> ConvoyState {
     let retired = retired(tc, pick);
     match pick.digit(tc, 4, SHAPES) {
         0 => ConvoyState::Open { retired_duties: retired },
-        1 => ConvoyState::Delivered { retired_duties: retired, disposition: text(tc) },
+        1 => ConvoyState::Delivered { retired_duties: retired, disposition: text(tc).into() },
         3 => ConvoyState::Retired,
         _ => ConvoyState::Abandoned {
             retired_duties: retired,
             cause: code_enum(tc, pick.nth(3), &[AbandonCause::Failed, AbandonCause::Operator]),
-            reason: text(tc),
+            reason: text(tc).into(),
         },
     }
 }
@@ -167,7 +175,7 @@ pub fn linking(subjects: impl IntoIterator<Item = flotilla_schema::Address>) -> 
                 retired: false,
                 replacements: 0,
                 role: "coder".into(),
-                seat: String::new(),
+                seat: Default::default(),
                 parent: None,
                 supervised_by: "project:p".parse().expect("address"),
             },

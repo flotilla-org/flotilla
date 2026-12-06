@@ -296,7 +296,7 @@ impl Actuator<ImageBuildKind> for ImageBuildActuator {
             .read(|read| Ok(state_of::<ImageBuildKind>(read, name, &self.home)?))
             .map_err(|error| Cause::new(CauseCategory::Transient, format!("read image build {name}: {error}")))?;
         Ok(match state {
-            Some(LifecycleState::Realised { identity }) => Backing::Present { identity },
+            Some(LifecycleState::Realised { identity }) => Backing::Present { identity: identity.into() },
             _ => Backing::Absent { reason: None },
         })
     }

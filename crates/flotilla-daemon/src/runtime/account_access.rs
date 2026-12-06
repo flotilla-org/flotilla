@@ -160,8 +160,8 @@ impl BoundAccount {
         accounts.record_provision(launch.namespace, &record, launch.convoy, &provision, false).await?;
         self.provisioner.deliver(dir, &self.material, runner).await?;
         provision.delivered = Some(Delivered {
-            epoch: self.epoch.clone(),
-            generation: material_generation(&self.material),
+            epoch: self.epoch.as_str().into(),
+            generation: material_generation(&self.material).into(),
             at: delivered_at(state, &self.binding.spec),
         });
         accounts.record_provision(launch.namespace, &record, launch.convoy, &provision, true).await
@@ -288,7 +288,7 @@ async fn withdraw(
     let implementation = provisioners
         .for_implementation(&spec.plan.implementation)
         .ok_or_else(|| format!("no registered implementation `{}` to remove its copy", spec.plan.implementation))?;
-    let access = AccessName(implementation.access().to_string());
+    let access = AccessName(implementation.access().to_string().into());
     let sessions = match state.daemon.account_records().binding(namespace, &spec.binding.name).await? {
         Some(binding) => requester_sessions(state, namespace, &binding, &access, &spec.place).await?,
         None => Vec::new(),
@@ -332,12 +332,12 @@ async fn push_generation(
     let implementation = provisioners
         .for_implementation(&spec.plan.implementation)
         .ok_or_else(|| format!("no registered implementation `{}` to push its generation", spec.plan.implementation))?;
-    let access = AccessName(implementation.access().to_string());
+    let access = AccessName(implementation.access().to_string().into());
     let sessions = requester_sessions(state, namespace, binding, &access, &spec.place).await?;
     let runner = place_runner(state, &sessions, &spec.place).await?;
     implementation.deliver(&spec.home, &material, &*runner).await?;
     let mut updated = spec.clone();
-    updated.delivered = Some(Delivered { epoch, generation, at: delivered_at(state, &binding.spec) });
+    updated.delivered = Some(Delivered { epoch: epoch.into(), generation: generation.into(), at: delivered_at(state, &binding.spec) });
     state
         .daemon
         .account_records()

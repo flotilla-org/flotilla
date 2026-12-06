@@ -107,7 +107,7 @@ pub fn expected_build_name(
     placement_host: &str,
 ) -> String {
     match image_cache {
-        Some(cache) => image_build_name(identity, architecture, &ImageDelivery::Registry { repository: cache.repository.clone() }, ""),
+        Some(cache) => image_build_name(identity, architecture, &ImageDelivery::Registry { repository: cache.repository.to_string() }, ""),
         None => image_build_name(identity, architecture, &ImageDelivery::Local, placement_host),
     }
 }
@@ -194,7 +194,7 @@ fn registry_builder(
     builders.sort_by(|left, right| left.0.cmp(&right.0));
     let (host, reservation) =
         builders.into_iter().next().ok_or_else(|| format!("no host can build images for architecture {architecture}"))?;
-    Ok((host, ImageDelivery::Registry { repository: cache.repository.clone() }, reservation))
+    Ok((host, ImageDelivery::Registry { repository: cache.repository.to_string() }, reservation))
 }
 
 /// Why a cloud kind that runs the composed image cannot place without a fleet image cache.
@@ -450,7 +450,7 @@ mod tests {
         for placement in &hosts[..2] {
             let (builder, delivery, reservation) = choose_builder(&hosts, placement, "amd64", Some(&cache())).expect("builder");
             assert_eq!(builder, "feta");
-            assert_eq!(delivery, ImageDelivery::Registry { repository: cache().repository });
+            assert_eq!(delivery, ImageDelivery::Registry { repository: cache().repository.into() });
             assert_eq!(reservation.cpu, 2);
         }
         assert!(choose_builder(&hosts, &hosts[0], "riscv64", Some(&cache())).expect_err("no builder").contains("riscv64"));

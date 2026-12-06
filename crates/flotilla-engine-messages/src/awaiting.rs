@@ -234,7 +234,7 @@ impl OpenAwaiting {
             .max_by_key(|record| record.since())?;
         let spec = newest.spec();
         Some(SeatStall {
-            report: spec.report.clone(),
+            report: spec.report.as_deref().map(String::from),
             reason: spec.stall_reason.map(read_reason),
             proposed_disposition: spec.proposed_disposition.map(read_disposition),
         })

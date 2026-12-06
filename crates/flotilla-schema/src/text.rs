@@ -141,6 +141,12 @@ impl From<&String> for Text {
     }
 }
 
+impl From<&Text> for Text {
+    fn from(text: &Text) -> Text {
+        text.clone()
+    }
+}
+
 impl From<Text> for String {
     fn from(text: Text) -> String {
         text.0.to_string()

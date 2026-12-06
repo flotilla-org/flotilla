@@ -106,14 +106,14 @@ fn object(name: &str, home: &str, held: &Held, judged: Option<&Judged>) -> Optio
     let queue = judged.map(|judged| judged.queue.clone()).unwrap_or_default();
     let status = ProjectStatus {
         declaration_refused: ops.and_then(|ops| ops.refused.as_ref()).map(|refused| DeclarationRefusedCondition {
-            entry_path: refused.entry_path.clone(),
-            message: refused.message.clone(),
+            entry_path: refused.entry_path.to_string(),
+            message: refused.message.to_string(),
             since: datetime(refused.since),
             observed_at: datetime(refused.observed_at),
         }),
         operational_entries: ops
             .and_then(|ops| ops.entries.as_ref())
-            .map(|entries| OperationalEntriesCondition { ready: entries.ready, message: entries.message.clone() }),
+            .map(|entries| OperationalEntriesCondition { ready: entries.ready, message: entries.message.to_string() }),
         dispatch_queue: queue.entries,
         dispatch_queue_error: queue.error,
         dispatch_queue_attention: queue.attention,

@@ -45,7 +45,7 @@ mod tests {
                 name: name.into(),
                 workflow: None,
                 skills: BTreeMap::new(),
-                roles: BTreeMap::from([("governor".into(), RoleDefinition { model, ..Default::default() })]),
+                roles: BTreeMap::from([("governor".into(), RoleDefinition { model: model.map(Into::into), ..Default::default() })]),
             });
         }
         let resolved = ResolvedCascade::resolve(&layers);

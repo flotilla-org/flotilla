@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use flotilla_resources::{remote_condition_type, remote_host};
-use flotilla_schema::{Identity, Kind, KindCode};
+use flotilla_schema::{Identity, Kind, KindCode, Text};
 use flotilla_schema_sqlite::{Read, StoreError};
 use flotilla_state_machines::{
     machines::lifecycle::{Lifecycle, LifecycleState},
@@ -152,7 +152,7 @@ where
             .read(|read| Ok(state_of::<CloneKind>(read, name, &self.home)?))
             .map_err(|error| Cause::new(CauseCategory::Transient, format!("read clone {name}: {error}")))?;
         Ok(match state {
-            Some(LifecycleState::Realised { identity }) => Backing::Present { identity },
+            Some(LifecycleState::Realised { identity }) => Backing::Present { identity: identity.into() },
             _ => Backing::Absent { reason: None },
         })
     }
@@ -166,9 +166,9 @@ where
         };
         match found {
             Ok(default_branch) => {
-                self.staged.stage(name, CloneFacts { default_branch });
+                self.staged.stage(name, CloneFacts { default_branch: default_branch.map(Text::from) });
                 // Realised under its path, where the repository was observed.
-                Ok(request.path.clone())
+                Ok(request.path.to_string())
             }
             Err(message) => Err(match classify(&message) {
                 CloneFailure::Misconfigured => ProviderFailure::new(Cause::new(CauseCategory::Misconfigured, message), false),
@@ -193,7 +193,7 @@ where
     }
 
     fn dependencies(&self, request: &CloneRequest) -> Vec<Identity> {
-        vec![Identity { kind: ENVIRONMENT, name: request.environment.name.clone(), home: request.environment.home.clone() }]
+        vec![Identity { kind: ENVIRONMENT, name: request.environment.name.to_string(), home: request.environment.home.to_string() }]
     }
 
     fn holder(&self, _: &mut Read<'_>, _: &str, _: &CloneRequest) -> Result<Holding, StoreError> {
@@ -205,14 +205,14 @@ where
         let realised =
             matches!(state_of::<EnvironmentKind>(read, &environment.name, &environment.home)?, Some(LifecycleState::Realised { .. }));
         let mut facts = vec![Usability {
-            fact: Identity { kind: ENVIRONMENT, name: environment.name.clone(), home: environment.home.clone() },
+            fact: Identity { kind: ENVIRONMENT, name: environment.name.to_string(), home: environment.home.to_string() },
             usable: realised,
         }];
         let Some(host) = environment_host(read, &environment.name, &environment.home)? else { return Ok(facts) };
         let Some(id) = read.resolve(OBSERVATION, &host, &self.home)? else { return Ok(facts) };
         let Some(observation) = read.load::<HostObservation>(id)? else { return Ok(facts) };
         let unreachable = remote_host(&request.url)
-            .and_then(|remote| observation.value.conditions.get(&remote_condition_type(&remote)).map(|condition| condition.value))
+            .and_then(|remote| observation.value.conditions.get(remote_condition_type(&remote).as_str()).map(|condition| condition.value))
             == Some(Value::False);
         facts.push(Usability {
             fact: Identity { kind: OBSERVATION, name: host, home: self.home.clone() },

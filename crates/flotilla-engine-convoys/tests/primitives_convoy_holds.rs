@@ -142,7 +142,7 @@ fn request(document: AdmissionDocument) -> ConvoyRequest {
             retired: false,
             replacements: 0,
             role: "coder".into(),
-            seat: String::new(),
+            seat: Default::default(),
             parent: None,
             supervised_by: operator(),
         }],
@@ -376,7 +376,7 @@ async fn each_unreleased_dependent_holds_the_convoy() {
 
     // Access delivered to its crew member.
     let delivery = AccessDeliverySpec {
-        access: access_key("fleet", &fixture.launch, work, "coder"),
+        access: access_key("fleet", &fixture.launch, work, "coder").into(),
         place: "env".into(),
         harness: "claude-code".into(),
         home: "/home/coder".into(),

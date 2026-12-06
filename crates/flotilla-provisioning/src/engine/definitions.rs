@@ -28,7 +28,7 @@ use flotilla_resources::{
     ConvoyEnsure, CredentialGrant, CredentialSpec, CrewDefaults, FleetDesignation, Forge, ImageLayer, ImageLayerResourceSpec, Resource,
     WorkflowTemplate,
 };
-use flotilla_schema::{Identity, Kind, KindCode, NewChange, Timestamp};
+use flotilla_schema::{Identity, Kind, KindCode, NewChange, Text, Timestamp};
 use flotilla_schema_sqlite::{stream::Service, Read, ResourceId, StoreError};
 use futures::stream::BoxStream;
 
@@ -144,7 +144,7 @@ impl Defined for ImageLayer {
 impl Definition for WorkflowTemplateDefinition {
     type Resource = WorkflowTemplate;
     fn build(project: Option<String>, spec: SpecOf<Self>) -> Result<Self, String> {
-        WorkflowTemplateDefinition::new(project, &spec)
+        WorkflowTemplateDefinition::new(project.map(Text::from), &spec)
     }
     fn project(&self) -> Option<&str> {
         self.project.as_deref()

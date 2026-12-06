@@ -298,7 +298,7 @@ pub async fn admission<F: Factory>(factory: &F) {
     envelope.references = vec![reference.clone(), reference.clone()];
     assert!(matches!(backend.enqueue(envelope).await, Err(Error::Message(WriteError::Refused(MessageRefusal::SubjectsConflict)))));
     let mut envelope = spec();
-    envelope.references = vec![MessageReference { revision: String::new(), ..reference }];
+    envelope.references = vec![MessageReference { revision: Default::default(), ..reference }];
     assert!(matches!(backend.enqueue(envelope).await, Err(Error::Message(WriteError::Refused(MessageRefusal::EmptyRevision)))));
     let mut envelope = spec();
     envelope.in_reply_to = Some(flotilla_schema::Ref::new("missing", "test"));

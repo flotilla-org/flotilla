@@ -21,12 +21,12 @@ const NS: &str = "flotilla";
 
 fn spec(convoy: &str, home: &str) -> AccessDeliverySpec {
     AccessDeliverySpec {
-        access: access_key("flotilla", convoy, "implement", "coder"),
+        access: access_key("flotilla", convoy, "implement", "coder").into(),
         place: "env-a".into(),
         harness: "claude-code".into(),
         home: home.into(),
         needs: BTreeMap::from([(
-            "home".to_owned(),
+            "home".into(),
             DeliveredNeed { mechanism: DeliveryMechanism::AgentPush, digest: "ab12".into(), at: Timestamp::ZERO },
         )]),
         retry: None,

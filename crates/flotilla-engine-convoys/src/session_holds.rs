@@ -57,7 +57,7 @@ pub fn holds(read: &mut Read<'_>, session: &Resource<AgentSession>, home: &str) 
             }
         }
 
-        let receiver = Receiver { kind: ConsumerKind::AgentSession, id: name.to_owned(), host: home.to_owned() };
+        let receiver = Receiver { kind: ConsumerKind::AgentSession, id: name.into(), host: home.into() };
         each(read, &MessageSpec::by_inbox(&seat, &MessageLabel::Awaiting), |read, id| {
             if let Some(message) = read.load::<Resource<Message>>(id)? {
                 if message.value.state().receiver() == Some(&receiver) {

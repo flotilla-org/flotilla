@@ -83,7 +83,7 @@ impl Attention {
             if read.revision.is_empty() {
                 return Err(format!("{} is read at no revision", read.address));
             }
-            Ok(MessageReference { address: read.address.clone(), revision: read.revision.clone(), subject })
+            Ok(MessageReference { address: read.address.clone(), revision: read.revision.as_str().into(), subject })
         };
         let mut references = vec![reference(self.cause.subject(), true)?];
         if let Some(context) = self.cause.context() {

@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use flotilla_schema::{
     Address, Cbor, Code, CodeEnum, Decoder, EdgeParts, Encoder, Frozen, Kind, KindCode, KindSpec, Labelled, RowPath, State, StateData,
-    Timestamp,
+    Text, Timestamp,
 };
 use flotilla_state_machines::{
     kinds,
@@ -91,7 +91,7 @@ fn convoy_request() -> ConvoyRequest {
             retired: false,
             replacements: 0,
             role: "coder".into(),
-            seat: String::new(),
+            seat: Text::default(),
             parent: None,
             supervised_by: project(),
         }],
@@ -391,7 +391,7 @@ fn convoy_and_awaiting_reply_round_trip() {
                 retired: false,
                 replacements: 0,
                 role: "lead".into(),
-                seat: String::new(),
+                seat: Text::default(),
                 parent: None,
                 supervised_by: project(),
             },

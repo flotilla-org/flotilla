@@ -29,7 +29,7 @@
 
 use std::collections::BTreeSet;
 
-use flotilla_schema::{Address, Stored, Timestamp};
+use flotilla_schema::{Address, Stored, Text, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -99,13 +99,13 @@ pub struct AwaitingReplySpec {
     pub subject: Option<Address>,
     /// The record's kind: opaque text, such as `stall`.
     #[store(intern = "ak")]
-    pub kind: String,
+    pub kind: Text,
     pub awaited: Awaited,
     pub deadline: Option<Timestamp>,
     /// A stall's evidence, so another home can show it: what the stalled crew
     /// reported when it declared, why, and what it proposed. None for an
     /// inferred stall, where no crew declared anything, and for other kinds.
-    pub report: Option<String>,
+    pub report: Option<Text>,
     pub stall_reason: Option<StallReason>,
     pub proposed_disposition: Option<ProposedDisposition>,
 }
@@ -117,7 +117,7 @@ states! {
         Open = "op",
         Answered = "an",
         Expired = "ex",
-        Withdrawn { reason: String } = "wd",
+        Withdrawn { reason: Text } = "wd",
     }
 }
 
@@ -303,7 +303,7 @@ impl Machine for AwaitingReply {
                     .to([Withdrawn])
                     .changes(["reason"])
                     .gate("an authorised withdrawal with a reason", gate_withdraw)
-                    .effect(|_, _, withdraw| AwaitingReplyState::Withdrawn { reason: withdraw.reason.clone() }),
+                    .effect(|_, _, withdraw| AwaitingReplyState::Withdrawn { reason: withdraw.reason.as_str().into() }),
             )
             .end(Answered, "a reply answered the record")
             .end(Expired, "the record expired unanswered")

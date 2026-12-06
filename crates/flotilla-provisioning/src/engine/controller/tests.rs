@@ -251,7 +251,7 @@ impl Actuator<EnvironmentKind> for Scripted {
             let name = format!("hold-{key}-{index}");
             if records.newest_launch(&name).is_none() {
                 records
-                    .request(&name, ImageBuildRequest { launch_of: name.clone(), ..record_request() }, World::now())
+                    .request(&name, ImageBuildRequest { launch_of: name.as_str().into(), ..record_request() }, World::now())
                     .expect("request holding");
             }
             let usable = records.newest_launch(&name).is_some_and(|holding| holding.state().realised());

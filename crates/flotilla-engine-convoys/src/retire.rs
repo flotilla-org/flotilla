@@ -202,7 +202,7 @@ fn candidates(read: &mut Read<'_>, followed: Vec<Followed>, home: &str, held: &B
 fn convoy_here(vessel: &Resource<Vessel>, home: &str) -> Vec<String> {
     let convoy = &vessel.spec().convoy;
     if convoy.home == home {
-        vec![convoy.name.clone()]
+        vec![convoy.name.to_string()]
     } else {
         Vec::new()
     }

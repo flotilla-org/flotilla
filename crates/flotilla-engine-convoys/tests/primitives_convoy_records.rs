@@ -106,7 +106,7 @@ fn request() -> ConvoyRequest {
             retired: false,
             replacements: 0,
             role: "coder".into(),
-            seat: String::new(),
+            seat: Default::default(),
             parent: None,
             supervised_by: project().child(flotilla_address::Kind::Role, "operator").expect("operator"),
         }],

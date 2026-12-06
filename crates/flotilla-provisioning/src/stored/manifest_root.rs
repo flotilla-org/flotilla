@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use flotilla_resources::CharterSource;
-use flotilla_schema::{Edge, EdgeError, KindRegistry, RegistryError, Stored, Timestamp};
+use flotilla_schema::{Edge, EdgeError, KindRegistry, RegistryError, Stored, Text, Timestamp};
 use flotilla_state_machines::{
     edges, states, Admission, EdgeDef, Ended, Handle, Machine, MachineDef, RecordWrite, Resource, StoredWrite, WrongState,
 };
@@ -25,12 +25,12 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Stored)]
 #[serde(transparent)]
 #[store(intern = "md")]
-pub struct DocumentName(pub String);
+pub struct DocumentName(pub Text);
 
 /// Why a document was refused, and since when: the first pass that refused it for this reason.
 #[derive(Clone, Debug, PartialEq, Eq, Stored)]
 pub struct RefusalRecord {
-    pub reason: String,
+    pub reason: Text,
     pub since: Timestamp,
 }
 
@@ -56,7 +56,7 @@ pub enum Outcome {
     #[store(code = "ad")]
     Adopted,
     #[store(code = "fl")]
-    Failed { reason: String },
+    Failed { reason: Text },
 }
 
 impl Outcome {
@@ -69,8 +69,8 @@ impl Outcome {
 #[derive(Clone, Debug, PartialEq, Eq, Stored)]
 pub struct ResolutionRecord {
     pub act: Act,
-    pub token: String,
-    pub by: String,
+    pub token: Text,
+    pub by: Text,
     pub outcome: Outcome,
 }
 
@@ -79,12 +79,12 @@ pub struct ResolutionRecord {
 #[store(kind = "ManifestRoot", code = "mr", state = RootState, index(name = "bound_by_host", eq(host), when(state in [Bound])))]
 pub struct RootSpec {
     /// What declares the root: its host, tree path and source. Fixed at declaration.
-    pub host: String,
-    pub path: String,
-    pub source: String,
+    pub host: Text,
+    pub path: Text,
+    pub source: Text,
     /// The hash of what the reconciler last applied, by document.
     #[store(child)]
-    pub baselines: BTreeMap<DocumentName, String>,
+    pub baselines: BTreeMap<DocumentName, Text>,
     /// The documents the last pass to reach them refused.
     #[store(child)]
     pub refusals: BTreeMap<DocumentName, RefusalRecord>,
@@ -96,7 +96,7 @@ pub struct RootSpec {
     /// The documents no longer declared whose removal the root still reports, with the revision
     /// that removed each: deleted, or orphaned where a refusal records why its resource was kept.
     #[store(child)]
-    pub removals: BTreeMap<DocumentName, String>,
+    pub removals: BTreeMap<DocumentName, Text>,
 }
 
 states! {
@@ -105,15 +105,15 @@ states! {
         /// Declared, and reconciled by its host.
         Bound {
             binding: Option<CharterSource>,
-            applied: Option<String>,
-            source_error: Option<String>,
+            applied: Option<Text>,
+            source_error: Option<Text>,
             source_failed_at: Option<Timestamp>,
         } = "bd",
         /// Its source was removed; its records stay for attribution.
         Retired {
             binding: Option<CharterSource>,
-            applied: Option<String>,
-            source_error: Option<String>,
+            applied: Option<Text>,
+            source_error: Option<Text>,
             source_failed_at: Option<Timestamp>,
         } = "rt",
     }
@@ -126,15 +126,15 @@ impl RootState {
         }
     }
 
-    pub fn applied(&self) -> Option<&str> {
+    pub fn applied(&self) -> Option<&Text> {
         match self {
-            RootState::Bound { applied, .. } | RootState::Retired { applied, .. } => applied.as_deref(),
+            RootState::Bound { applied, .. } | RootState::Retired { applied, .. } => applied.as_ref(),
         }
     }
 
-    pub fn source_error(&self) -> Option<&str> {
+    pub fn source_error(&self) -> Option<&Text> {
         match self {
-            RootState::Bound { source_error, .. } | RootState::Retired { source_error, .. } => source_error.as_deref(),
+            RootState::Bound { source_error, .. } | RootState::Retired { source_error, .. } => source_error.as_ref(),
         }
     }
 
@@ -253,11 +253,11 @@ impl From<WrongState<RootLabel, RootEdgeKind>> for RootRefusal {
 /// The spec writes the root's edges make: each collection replaced whole.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RootWrite {
-    Baselines { before: BTreeMap<DocumentName, String>, after: BTreeMap<DocumentName, String> },
+    Baselines { before: BTreeMap<DocumentName, Text>, after: BTreeMap<DocumentName, Text> },
     Refusals { before: BTreeMap<DocumentName, RefusalRecord>, after: BTreeMap<DocumentName, RefusalRecord> },
     Suspended { before: BTreeSet<DocumentName>, after: BTreeSet<DocumentName> },
     Resolutions { before: BTreeMap<DocumentName, ResolutionRecord>, after: BTreeMap<DocumentName, ResolutionRecord> },
-    Removals { before: BTreeMap<DocumentName, String>, after: BTreeMap<DocumentName, String> },
+    Removals { before: BTreeMap<DocumentName, Text>, after: BTreeMap<DocumentName, Text> },
 }
 
 impl RecordWrite<RootSpec> for RootWrite {
@@ -313,16 +313,16 @@ pub struct ManifestRoot;
 
 /// What a pass leaves: the collections and the state, or why it is refused.
 struct Pass {
-    baselines: BTreeMap<DocumentName, String>,
+    baselines: BTreeMap<DocumentName, Text>,
     refusals: BTreeMap<DocumentName, RefusalRecord>,
     suspended: BTreeSet<DocumentName>,
     resolutions: BTreeMap<DocumentName, ResolutionRecord>,
-    removals: BTreeMap<DocumentName, String>,
+    removals: BTreeMap<DocumentName, Text>,
     state: RootState,
 }
 
 fn names<'a>(documents: impl IntoIterator<Item = &'a String>) -> BTreeSet<DocumentName> {
-    documents.into_iter().map(|document| DocumentName(document.clone())).collect()
+    documents.into_iter().map(|document| DocumentName(document.into())).collect()
 }
 
 /// The spec's `replaceKeys`: `current` with each of `replaced` taken from `by`, or removed where
@@ -363,7 +363,7 @@ fn pass(spec: &RootSpec, state: &RootState, applied: &Applied, now: Timestamp) -
     let baselines = replace(
         &spec.baselines,
         &replaced_in(spec.baselines.keys().collect()),
-        applied.baselines.iter().map(|(document, hash)| (DocumentName(document.clone()), hash.clone())).collect(),
+        applied.baselines.iter().map(|(document, hash)| (DocumentName(document.into()), hash.into())).collect(),
     );
     // A refusal that stands for the same reason keeps the time it began.
     let refusals = replace(
@@ -373,16 +373,16 @@ fn pass(spec: &RootSpec, state: &RootState, applied: &Applied, now: Timestamp) -
             .refusals
             .iter()
             .map(|(document, reason)| {
-                let name = DocumentName(document.clone());
+                let name = DocumentName(document.into());
                 let since = spec.refusals.get(&name).filter(|current| current.reason == *reason).map_or(now, |current| current.since);
-                (name, RefusalRecord { reason: reason.clone(), since })
+                (name, RefusalRecord { reason: reason.into(), since })
             })
             .collect(),
     );
     let removals = replace(
         &spec.removals,
         &replaced_in(spec.removals.keys().collect()),
-        applied.removals.iter().map(|(document, revision)| (DocumentName(document.clone()), revision.clone())).collect(),
+        applied.removals.iter().map(|(document, revision)| (DocumentName(document.into()), revision.into())).collect(),
     );
     let (suspended, resolutions) = if applied.complete {
         (
@@ -396,10 +396,10 @@ fn pass(spec: &RootSpec, state: &RootState, applied: &Applied, now: Timestamp) -
     } else {
         (spec.suspended.clone(), spec.resolutions.clone())
     };
-    let (binding, previous) = (state.binding().cloned(), state.applied().map(str::to_owned));
+    let (binding, previous) = (state.binding().cloned(), state.applied().cloned());
     let state = RootState::Bound {
         binding,
-        applied: if applied.complete { Some(applied.revision.clone()) } else { previous },
+        applied: if applied.complete { Some(applied.revision.as_str().into()) } else { previous },
         source_error: None,
         source_failed_at: None,
     };
@@ -407,13 +407,13 @@ fn pass(spec: &RootSpec, state: &RootState, applied: &Applied, now: Timestamp) -
 }
 
 fn request(h: &Handle<'_, ManifestRoot>, document: &str) -> Option<ResolutionRecord> {
-    h.spec().resolutions.get(&DocumentName(document.to_owned())).cloned()
+    h.spec().resolutions.get(&DocumentName(document.into())).cloned()
 }
 
 fn set_resolution(h: &mut Handle<'_, ManifestRoot>, document: &str, record: ResolutionRecord) {
     let before = h.spec().resolutions.clone();
     let mut after = before.clone();
-    after.insert(DocumentName(document.to_owned()), record);
+    after.insert(DocumentName(document.into()), record);
     h.write(RootWrite::Resolutions { before, after });
 }
 
@@ -483,7 +483,7 @@ impl Machine for ManifestRoot {
                     .gate("a failure names its error, and a new one", |h, failed| {
                         if failed.error.is_empty() {
                             Err(RootRefusal::Empty)
-                        } else if h.state().source_error() == Some(failed.error.as_str()) {
+                        } else if h.state().source_error().is_some_and(|held| *held == failed.error) {
                             Err(RootRefusal::Unchanged)
                         } else {
                             Ok(())
@@ -491,8 +491,8 @@ impl Machine for ManifestRoot {
                     })
                     .effect(|h, state, failed| RootState::Bound {
                         binding: state.binding().cloned(),
-                        applied: state.applied().map(str::to_owned),
-                        source_error: Some(failed.error.clone()),
+                        applied: state.applied().cloned(),
+                        source_error: Some(failed.error.as_str().into()),
                         source_failed_at: Some(h.now()),
                     }),
             )
@@ -502,7 +502,7 @@ impl Machine for ManifestRoot {
                     .to([Bound])
                     .writes(["suspended"])
                     .gate("the document is not suspended", |h, suspend| {
-                        if h.spec().suspended.contains(&DocumentName(suspend.document.clone())) {
+                        if h.spec().suspended.contains(&DocumentName(suspend.document.as_str().into())) {
                             Err(RootRefusal::Unchanged)
                         } else {
                             Ok(())
@@ -511,7 +511,7 @@ impl Machine for ManifestRoot {
                     .effect(|h, state, suspend| {
                         let before = h.spec().suspended.clone();
                         let mut after = before.clone();
-                        after.insert(DocumentName(suspend.document.clone()));
+                        after.insert(DocumentName(suspend.document.as_str().into()));
                         h.write(RootWrite::Suspended { before, after });
                         state
                     }),
@@ -522,7 +522,7 @@ impl Machine for ManifestRoot {
                     .to([Bound])
                     .writes(["suspended"])
                     .gate("the document is suspended", |h, unsuspend| {
-                        if h.spec().suspended.contains(&DocumentName(unsuspend.document.clone())) {
+                        if h.spec().suspended.contains(&DocumentName(unsuspend.document.as_str().into())) {
                             Ok(())
                         } else {
                             Err(RootRefusal::Unchanged)
@@ -531,7 +531,7 @@ impl Machine for ManifestRoot {
                     .effect(|h, state, unsuspend| {
                         let before = h.spec().suspended.clone();
                         let mut after = before.clone();
-                        after.remove(&DocumentName(unsuspend.document.clone()));
+                        after.remove(&DocumentName(unsuspend.document.as_str().into()));
                         h.write(RootWrite::Suspended { before, after });
                         state
                     }),
@@ -553,8 +553,8 @@ impl Machine for ManifestRoot {
                     .effect(|h, state, requested| {
                         let record = ResolutionRecord {
                             act: requested.act,
-                            token: requested.token.clone(),
-                            by: requested.by.clone(),
+                            token: requested.token.as_str().into(),
+                            by: requested.by.as_str().into(),
                             outcome: Outcome::Requested,
                         };
                         set_resolution(h, &requested.document, record);
@@ -603,8 +603,8 @@ impl Machine for ManifestRoot {
                     })
                     .effect(|_, state, rebind| RootState::Bound {
                         binding: rebind.binding.clone(),
-                        applied: state.applied().map(str::to_owned),
-                        source_error: state.source_error().map(str::to_owned),
+                        applied: state.applied().cloned(),
+                        source_error: state.source_error().cloned(),
                         source_failed_at: state.source_failed_at(),
                     }),
             )
@@ -615,8 +615,8 @@ impl Machine for ManifestRoot {
                     .ungated("only the root's home retires it, when its source is removed")
                     .effect(|_, state, _| RootState::Retired {
                         binding: state.binding().cloned(),
-                        applied: state.applied().map(str::to_owned),
-                        source_error: state.source_error().map(str::to_owned),
+                        applied: state.applied().cloned(),
+                        source_error: state.source_error().cloned(),
                         source_failed_at: state.source_failed_at(),
                     }),
             )
@@ -626,9 +626,9 @@ impl Machine for ManifestRoot {
     /// A root is declared with no records yet.
     fn admit(_: &mut Admission<'_, ManifestRoot>, request: RootRequest) -> Result<(RootSpec, RootState), RootRefusal> {
         let spec = RootSpec {
-            host: request.host,
-            path: request.path,
-            source: request.source,
+            host: request.host.into(),
+            path: request.path.into(),
+            source: request.source.into(),
             baselines: BTreeMap::new(),
             refusals: BTreeMap::new(),
             suspended: BTreeSet::new(),

@@ -84,8 +84,8 @@ async fn remote_placement_resolves_replicated_credentials_before_admission() {
             "flotilla",
             &test_meta("claude-max"),
             CredentialSpecSpec {
-                consumer: CredentialConsumer::ClaudeOauth { account_email: "governor@example.com".to_string() },
-                source: CredentialSource::Env { name: "CLAUDE_MAX_TOKEN".to_string() },
+                consumer: CredentialConsumer::ClaudeOauth { account_email: "governor@example.com".into() },
+                source: CredentialSource::Env { name: "CLAUDE_MAX_TOKEN".into() },
                 lifecycle: CredentialLifecycle::Static,
                 placement: CredentialPlacementRequirements::default(),
                 authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,

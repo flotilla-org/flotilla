@@ -18,7 +18,7 @@ use flotilla_resources::{
     lifecycle_reads::LifecycleReads,
     CloneSpec, RepositorySpec,
 };
-use flotilla_schema::Timestamp;
+use flotilla_schema::{Text, Timestamp};
 use flotilla_schema_sqlite::StoreHandle;
 use flotilla_state_machines::{
     machines::lifecycle::{LifecycleState, VanishCause},
@@ -73,8 +73,8 @@ impl CloneFixture {
     /// Realises launch `launch` under its path, having found `default_branch`.
     pub fn ready(&self, launch: &str, default_branch: Option<&str>) {
         let path = self.lifecycles.get(launch).expect("held").spec().path.clone();
-        self.staged.stage(launch, CloneFacts { default_branch: default_branch.map(str::to_owned) });
-        self.step(launch, Step::Realised { identity: path });
+        self.staged.stage(launch, CloneFacts { default_branch: default_branch.map(Text::from) });
+        self.step(launch, Step::Realised { identity: path.into() });
     }
 
     /// Requests a clone of `repository` with `spec` and realises it, having found `default_branch`.

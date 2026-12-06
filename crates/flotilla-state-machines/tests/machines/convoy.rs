@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use flotilla_schema::{Address, Code, CodeEnum, Frozen, Timestamp};
+use flotilla_schema::{Address, Code, CodeEnum, Frozen, Text, Timestamp};
 use flotilla_state_machines::{
     machines::convoy::{
         Abandon, AbandonCause, AddSeat, AdmittedPromise, Authority, Convoy, ConvoyEdgeKind, ConvoyLabel, ConvoyRefusal, ConvoyRequest,
@@ -34,7 +34,7 @@ fn seat_row(role: &str, parent: Option<&str>) -> Seat {
         retired: false,
         replacements: 0,
         role: role.into(),
-        seat: String::new(),
+        seat: Text::default(),
         parent: parent.map(seat),
         supervised_by: address("supervisor"),
     }

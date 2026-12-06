@@ -100,7 +100,7 @@ pub fn holds(read: &mut Read<'_>, convoy: &Resource<Convoy>, home: &str) -> Resu
     let mut vessels = Vec::new();
     for work in &admission.workflow_snapshot.vessels {
         let launch_of = vessel_resource_name(flotilla_resources::convoy::launch_of(name), &work.name);
-        each(read, &VesselSpec::by_launch(&id, &launch_of), |read, vessel| {
+        each(read, &VesselSpec::by_launch(&id, &launch_of.into()), |read, vessel| {
             if let Some(vessel) = read.load::<Resource<Vessel>>(vessel)? {
                 if vessel.value.state().live() {
                     holds.insert(format!("vessel:{}", vessel.name));
@@ -121,7 +121,7 @@ pub fn holds(read: &mut Read<'_>, convoy: &Resource<Convoy>, home: &str) -> Resu
         })?;
     }
     for access in crew_accesses(convoy)? {
-        first(read, &AccessDeliverySpec::by_access(&access), &mut holds, "access-delivery")?;
+        first(read, &AccessDeliverySpec::by_access(&access.into()), &mut holds, "access-delivery")?;
     }
 
     // A standing generation's end is its role's next strike or reset: it holds until the role's

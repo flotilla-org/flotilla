@@ -3055,8 +3055,8 @@ async fn lagging_start_placement_scenario(explicit: bool, destination_holds_cred
             namespace,
             &InputMeta::builder().name("claude-max".to_string()).build(),
             CredentialSpecSpec {
-                consumer: CredentialConsumer::ClaudeOauth { account_email: "crew@example.com".to_string() },
-                source: CredentialSource::Env { name: "TEST_CLAUDE_TOKEN".to_string() },
+                consumer: CredentialConsumer::ClaudeOauth { account_email: "crew@example.com".into() },
+                source: CredentialSource::Env { name: "TEST_CLAUDE_TOKEN".into() },
                 lifecycle: CredentialLifecycle::Static,
                 placement: CredentialPlacementRequirements::default(),
                 authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,

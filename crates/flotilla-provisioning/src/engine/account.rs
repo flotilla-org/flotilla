@@ -29,7 +29,7 @@ use flotilla_resources::account_access::{
 use flotilla_resources::engine_records::{CommitMark, KindRecords, LogPosition, Record, Since, Ticks, WriteError as RecordWriteError};
 use flotilla_resources::ownership::{OwnerRule, Ownership};
 use flotilla_resources::CONVOY_LABEL;
-use flotilla_schema::{Identity, Kind, KindCode, NewChange, Ref, State, Timestamp};
+use flotilla_schema::{Identity, Kind, KindCode, NewChange, Ref, State, Text, Timestamp};
 use flotilla_schema_sqlite::{stream::Service, Read, StoreError, Write};
 use flotilla_state_machines::{EdgeEventOf, Home, InputRead, Log, LogError, Machine, Resource, StoredState, Version, WriteError};
 use futures::stream::BoxStream;
@@ -370,13 +370,13 @@ fn scan_home(read: &mut Read<'_>, home: &str) -> Result<(Bindings, Provisions, C
 pub fn binding_spec(old: &AccountBindingSpec) -> BindingSpec {
     BindingSpec {
         requester: old.requester.clone(),
-        item: old.item.clone(),
+        item: old.item.as_str().into(),
         requirement: old.requirement.clone(),
         credential: old.credential.clone(),
-        account: old.account.clone(),
+        account: old.account.as_deref().map(Text::from),
         grants: old.grants.clone(),
         candidates: old.candidates.clone(),
-        exclusions: old.exclusions.clone(),
+        exclusions: old.exclusions.iter().map(|(name, reason)| (name.clone(), reason.into())).collect(),
         selection: old.selection.clone(),
         epochs: old.epochs.clone(),
         opened_at: old.opened_at,
@@ -387,9 +387,11 @@ pub fn binding_spec(old: &AccountBindingSpec) -> BindingSpec {
 pub fn binding_state(old: &OldState) -> BindingState {
     match old {
         OldState::Open => BindingState::Open,
-        OldState::Closed { reason, delivered_until } => BindingState::Closed { reason: reason.clone(), delivered_until: *delivered_until },
+        OldState::Closed { reason, delivered_until } => {
+            BindingState::Closed { reason: reason.as_str().into(), delivered_until: *delivered_until }
+        }
         OldState::Revoked { reason, delivered_until } => {
-            BindingState::Revoked { reason: reason.clone(), delivered_until: *delivered_until }
+            BindingState::Revoked { reason: reason.as_str().into(), delivered_until: *delivered_until }
         }
     }
 }
@@ -399,9 +401,11 @@ fn record(binding: &Resource<AccountBinding>, home: &str) -> BindingRecord {
     let stored = binding.stored_state();
     let state = match &stored.value {
         BindingState::Open => OldState::Open,
-        BindingState::Closed { reason, delivered_until } => OldState::Closed { reason: reason.clone(), delivered_until: *delivered_until },
+        BindingState::Closed { reason, delivered_until } => {
+            OldState::Closed { reason: reason.to_string(), delivered_until: *delivered_until }
+        }
         BindingState::Revoked { reason, delivered_until } => {
-            OldState::Revoked { reason: reason.clone(), delivered_until: *delivered_until }
+            OldState::Revoked { reason: reason.to_string(), delivered_until: *delivered_until }
         }
     };
     BindingRecord {
@@ -410,13 +414,13 @@ fn record(binding: &Resource<AccountBinding>, home: &str) -> BindingRecord {
         version: binding.version().0.to_string(),
         spec: AccountBindingSpec {
             requester: spec.requester.clone(),
-            item: spec.item.clone(),
+            item: spec.item.to_string(),
             requirement: spec.requirement.clone(),
             credential: spec.credential.clone(),
-            account: spec.account.clone(),
+            account: spec.account.as_deref().map(String::from),
             grants: spec.grants.clone(),
             candidates: spec.candidates.clone(),
-            exclusions: spec.exclusions.clone(),
+            exclusions: spec.exclusions.iter().map(|(name, reason)| (name.clone(), reason.to_string())).collect(),
             selection: spec.selection.clone(),
             epochs: spec.epochs.clone(),
             opened_at: spec.opened_at,
@@ -429,10 +433,10 @@ fn record(binding: &Resource<AccountBinding>, home: &str) -> BindingRecord {
 pub fn provision_spec(old: &AccountProvisionSpec) -> ProvisionSpec {
     ProvisionSpec {
         binding: Ref::new(old.binding.name.clone(), old.binding.home.clone()),
-        place: old.place.clone(),
-        environment_kind: old.environment_kind.clone(),
+        place: old.place.as_str().into(),
+        environment_kind: old.environment_kind.as_str().into(),
         plan: old.plan.clone(),
-        home: old.home.clone(),
+        home: old.home.as_str().into(),
         delivered: old.delivered.clone(),
     }
 }
@@ -445,10 +449,10 @@ fn provision_record(provision: &Plain<ProvisionSpec>) -> ProvisionRecord {
         version: provision.version.to_string(),
         spec: AccountProvisionSpec {
             binding: Ref::new(spec.binding.name.clone(), spec.binding.home.clone()),
-            place: spec.place.clone(),
-            environment_kind: spec.environment_kind.clone(),
+            place: spec.place.to_string(),
+            environment_kind: spec.environment_kind.to_string(),
             plan: spec.plan.clone(),
-            home: spec.home.clone(),
+            home: spec.home.to_string(),
             delivered: spec.delivered.clone(),
         },
     }
@@ -473,7 +477,7 @@ impl AccountRecords for EngineAccounts {
     }
 
     async fn binding_archived(&self, _namespace: &str, binding: &Ref<AccountBindingSpec>) -> Result<bool, String> {
-        let identity = Identity { kind: BINDING, name: binding.name.clone(), home: binding.home.clone() };
+        let identity = Identity { kind: BINDING, name: binding.name.to_string(), home: binding.home.to_string() };
         self.service.with_reader(|store| flotilla_engine_store::archive::archived(&mut store.read()?, &identity)).map_err(store_error)
     }
 
@@ -509,7 +513,7 @@ impl AccountRecords for EngineAccounts {
         let mut bound = BTreeSet::new();
         for binding in local {
             let Some(convoy) = convoy_of(binding) else { continue };
-            if credentials.contains(&binding.spec().credential.0) {
+            if credentials.iter().any(|credential| *credential == binding.spec().credential.0) {
                 using.insert(convoy.clone());
             }
             bound.insert(convoy);
@@ -540,7 +544,7 @@ impl AccountRecords for EngineAccounts {
     }
 
     async fn observe_epoch(&self, _namespace: &str, binding: &BindingRecord, epoch: EpochEntry) -> Result<(), String> {
-        self.apply(binding, ObserveEpoch { epoch: epoch.epoch, observed_at: epoch.observed_at }, epoch.observed_at)
+        self.apply(binding, ObserveEpoch { epoch: epoch.epoch.into(), observed_at: epoch.observed_at }, epoch.observed_at)
     }
 
     /// Closes the requester's open binding and opens the next in one write, which checks that no
@@ -581,7 +585,9 @@ impl AccountRecords for EngineAccounts {
         Ok(resident
             .provisions
             .iter()
-            .filter(|((home, _), provision)| (!local || *home == self.home) && bindings.contains(&provision.spec.binding.name))
+            .filter(|((home, _), provision)| {
+                (!local || *home == self.home) && bindings.iter().any(|binding| *binding == provision.spec.binding.name)
+            })
             .map(|(_, provision)| provision_record(provision))
             .collect())
     }
@@ -682,7 +688,7 @@ fn change(read: &mut Read<'_>, identity: &Identity) -> Result<Option<AccountChan
     match id.map(|id| read.load::<ProvisionSpec>(id)).transpose()?.flatten() {
         Some(loaded) => {
             let convoy = provision_convoy(read, &loaded.value)?;
-            Ok(Some(AccountChange::Provision { name: identity.name.clone(), binding: loaded.value.binding.name, convoy }))
+            Ok(Some(AccountChange::Provision { name: identity.name.clone(), binding: loaded.value.binding.name.into(), convoy }))
         }
         // A removed provision wakes only its place's controller, which finds it gone.
         None => Ok(Some(AccountChange::Provision { name: identity.name.clone(), binding: String::new(), convoy: None })),
@@ -702,7 +708,7 @@ fn rescanned(read: &mut Read<'_>, home: &str) -> Result<Vec<AccountChange>, Stor
         bindings.iter().map(|((_, name), binding)| AccountChange::Binding { name: name.clone(), convoy: convoy_of(binding) }).collect();
     for ((_, name), provision) in &provisions {
         let convoy = provision_convoy(read, &provision.spec)?;
-        changes.push(AccountChange::Provision { name: name.clone(), binding: provision.spec.binding.name.clone(), convoy });
+        changes.push(AccountChange::Provision { name: name.clone(), binding: provision.spec.binding.name.to_string(), convoy });
     }
     Ok(changes)
 }
@@ -732,7 +738,7 @@ fn binding_object(binding: &Resource<AccountBinding>, home: &str, created: &Crea
     let created_at = created_of(created, BINDING, home, &record.name)?;
     let mut labels = BTreeMap::from([
         (ACCOUNT_BINDING_LABEL.to_owned(), record.name.clone()),
-        (ACCOUNT_CREDENTIAL_LABEL.to_owned(), record.spec.credential.0.clone()),
+        (ACCOUNT_CREDENTIAL_LABEL.to_owned(), record.spec.credential.0.to_string()),
     ]);
     labels.extend(convoy_of(binding).map(|convoy| (CONVOY_LABEL.to_owned(), convoy)));
     Ok(Record {
@@ -757,8 +763,8 @@ fn created_of(created: &Created, kind: KindCode, home: &str, name: &str) -> Resu
 fn provision_object(provision: &Plain<ProvisionSpec>, bindings: &Bindings, created: &Created) -> Result<Record<ProvisionResource>, String> {
     let record = provision_record(provision);
     let created_at = created_of(created, PROVISION, &provision.home, &provision.name)?;
-    let mut labels = BTreeMap::from([(ACCOUNT_BINDING_LABEL.to_owned(), record.spec.binding.name.clone())]);
-    let binding = bindings.get(&(record.spec.binding.home.clone(), record.spec.binding.name.clone()));
+    let mut labels = BTreeMap::from([(ACCOUNT_BINDING_LABEL.to_owned(), record.spec.binding.name.to_string())]);
+    let binding = bindings.get(&(record.spec.binding.home.to_string(), record.spec.binding.name.to_string()));
     labels.extend(binding.and_then(convoy_of).map(|convoy| (CONVOY_LABEL.to_owned(), convoy)));
     Ok(Record {
         name: record.name,

@@ -33,7 +33,7 @@ use flotilla_resources::{
     environment_records::LaunchFacts,
     remote_condition_type, CloneSpec, EnvironmentSpec, HostDirectEnvironmentSpec, RepositoryKey, RepositorySpec,
 };
-use flotilla_schema::{NewChange, Timestamp};
+use flotilla_schema::{NewChange, Text, Timestamp};
 use flotilla_schema_sqlite::stream::{CommitListener, Service};
 use flotilla_store_testkit::PausedClock;
 use tokio::sync::Notify;
@@ -250,11 +250,11 @@ impl World {
                 let condition = Condition {
                     value,
                     reason: "Probe".into(),
-                    message: String::new(),
+                    message: Text::default(),
                     blocks_readiness: false,
                     blocks_forge_observation: false,
                 };
-                BTreeMap::from([(remote_condition_type("forge.example"), condition)])
+                BTreeMap::from([(remote_condition_type("forge.example").into(), condition)])
             })
             .unwrap_or_default();
         let observation = HostObservation { below_free_space_floor, conditions, ..HostObservation::default() };

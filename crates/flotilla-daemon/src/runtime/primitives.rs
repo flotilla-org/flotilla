@@ -658,7 +658,7 @@ impl MessageDelivery {
         // one whose turn is settling, when the turn is collected. The Live records are the store's,
         // as this home opened them and has written them since, so a session never held here, or
         // held before a restart, ends as well as one held now.
-        let held: BTreeSet<_> = self.holders.values().map(|holder| holder.consumer.id.clone()).collect();
+        let held: BTreeSet<_> = self.holders.values().map(|holder| holder.consumer.id.to_string()).collect();
         let (created, live) = self.primitives.sessions().live();
         for name in live.difference(&held).cloned().collect::<Vec<_>>() {
             // A turn still settling ends its session only once its receipt is recorded.
@@ -830,7 +830,7 @@ impl MessageDelivery {
     fn show_held_turns(&mut self) {
         let mut held = BTreeMap::<String, chrono::DateTime<Utc>>::new();
         for turn in self.held_turns.iter().filter(|turn| !turn.confirmed && turn.members.iter().any(|message| self.held.is_held(message))) {
-            let since = held.entry(turn.consumer.id.clone()).or_insert(turn.submitted_at);
+            let since = held.entry(turn.consumer.id.to_string()).or_insert(turn.submitted_at);
             *since = (*since).min(turn.submitted_at);
         }
         let reads = self.state.daemon.lifecycle_reads();

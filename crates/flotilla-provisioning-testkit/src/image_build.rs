@@ -408,7 +408,7 @@ pub fn demands_at(store: Arc<StoreHandle>, home: &str) -> Vec<String> {
 /// Writes host `host`'s Host record at `home`, offering `capacity`, and its observed `architecture`.
 pub fn write_host(store: &StoreHandle, home: &str, host: &str, architecture: &str, capacity: Option<ImageBuildCapacity>) {
     let record = HostRecord::new(&HostSpec { image_build_capacity: capacity, ..Default::default() });
-    let observation = HostObservation { architecture: Some(architecture.to_owned()), ..Default::default() };
+    let observation = HostObservation { architecture: Some(architecture.into()), ..Default::default() };
     let mut store = store.lock().expect("store");
     let mut write = store.write().expect("write");
     let change = write.open_change(&NewChange::new("probe", Timestamp::from_datetime(&flotilla_resources::clock::now()))).expect("change");

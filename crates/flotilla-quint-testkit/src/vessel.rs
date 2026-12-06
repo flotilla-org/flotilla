@@ -47,7 +47,7 @@ const IDENTITY: &str = "vessel";
 /// The spec's host `n`: its id is the number's text. The spec numbers its hosts, so this adaptor
 /// names them by number and parses a lease's host back as one; production hosts are fleet ids.
 fn spec_host(n: u32) -> Host {
-    Host(n.to_string())
+    Host::new(n.to_string())
 }
 
 /// Where a run's vessel resources are written: a fresh log per subject.

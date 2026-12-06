@@ -13,6 +13,7 @@ use crate::{
     codec::{DecodeError, Decoder, EncodeError, Encoder},
     descriptor::ColumnType,
     layout::Layout,
+    text::Text,
     traits::{Column, Columns, Element, KeyColumn, Kind},
     value::{Identity, Value},
 };
@@ -22,21 +23,21 @@ use crate::{
 #[derive(Serialize, Deserialize)]
 #[serde(bound = "")]
 pub struct Ref<K> {
-    pub name: String,
-    pub home: String,
+    pub name: Text,
+    pub home: Text,
     #[serde(skip)]
     kind: PhantomData<fn() -> K>,
 }
 
 impl<K> Ref<K> {
-    pub fn new(name: impl Into<String>, home: impl Into<String>) -> Ref<K> {
+    pub fn new(name: impl Into<Text>, home: impl Into<Text>) -> Ref<K> {
         Ref { name: name.into(), home: home.into(), kind: PhantomData }
     }
 }
 
 impl<K: Kind> Ref<K> {
     pub fn identity(&self) -> Identity {
-        Identity { kind: K::CODE, name: self.name.clone(), home: self.home.clone() }
+        Identity { kind: K::CODE, name: self.name.to_string(), home: self.home.to_string() }
     }
 }
 
@@ -102,7 +103,9 @@ impl<K: Kind> Columns for Ref<K> {
     fn decode(d: &mut Decoder) -> Result<Option<Self>, DecodeError> {
         match d.take()? {
             Value::Null => Ok(None),
-            Value::Ref(identity) if identity.kind == K::CODE => Ok(Some(Ref::new(identity.name, identity.home))),
+            Value::Ref(identity) if identity.kind == K::CODE => {
+                Ok(Some(Ref::new(Text::interned(identity.name), Text::interned(identity.home))))
+            }
             Value::Ref(identity) => Err(DecodeError::RefKind { column: String::new(), expected: K::CODE, found: identity.kind }),
             other => Err(DecodeError::unexpected("reference", &other)),
         }
