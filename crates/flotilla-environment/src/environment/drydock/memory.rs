@@ -37,6 +37,7 @@ impl MemoryApi {
                     fallback_runner: false,
                     host_filesystem: false,
                     storage: Vec::new(),
+                    remaps_users: None,
                 },
                 readiness: Readiness::Ready,
                 storage_host: None,
@@ -119,6 +120,7 @@ impl ProviderApi for MemoryApi {
             provider: provider.into(),
             state: Observation::Running,
             platform: Some(request.prepared.platform.clone()),
+            mounts: None,
         };
         environments.insert(environment.id.clone(), environment.clone());
         Ok(Provisioned::Created(environment))
