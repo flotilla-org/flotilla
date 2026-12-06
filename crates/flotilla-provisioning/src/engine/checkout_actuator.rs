@@ -571,8 +571,13 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
         };
         let Some(removal) = removal_for(request, clone_path) else { return Ok(()) };
         let outcome = self.provider.remove(environment, &removal).await.map_err(transient_cause)?;
-        if let CheckoutRemovalOutcome::Archived { archive_path } = outcome {
-            tracing::warn!(target: "flotilla::checkout", event = "CheckoutArchived", home = %self.home, environment, path = %request.path, archive = %archive_path, "checkout work archived before its removal");
+        match outcome {
+            CheckoutRemovalOutcome::Archived { archive_path } => {
+                tracing::warn!(target: "flotilla::checkout", event = "CheckoutArchived", home = %self.home, environment, path = %request.path, archive = %archive_path, "checkout work archived before its removal");
+            }
+            CheckoutRemovalOutcome::Removed => {
+                tracing::info!(target: "flotilla::checkout", event = "CheckoutRemoved", home = %self.home, environment, path = %request.path, "checkout removed");
+            }
         }
         Ok(())
     }

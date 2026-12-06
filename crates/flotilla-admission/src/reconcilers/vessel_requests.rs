@@ -30,7 +30,7 @@ use flotilla_resources::{
     ResourceError, PROVISIONING_RETRY_BACKOFF,
 };
 use flotilla_store::load_metrics::carry;
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 mod engine_convoys;
 
@@ -235,7 +235,10 @@ impl VesselRequests {
                 let (mut released, mut waiting) = (Vec::new(), BTreeSet::new());
                 for (launch, key) in release {
                     match vessels.step(&launch, &VesselStep::Released) {
-                        Ok(record) if record.ended() => released.push(launch),
+                        Ok(record) if record.ended() => {
+                            info!(vessel = %launch, convoy = %key.0, "vessel released");
+                            released.push(launch)
+                        }
                         Ok(_) => {
                             waiting.insert(key);
                         }

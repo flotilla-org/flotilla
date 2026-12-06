@@ -49,7 +49,7 @@ use flotilla_state_machines::{
     Cause, CauseCategory, Resource,
 };
 use tokio::sync::mpsc;
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 use super::{
     controller::{Actuator, Backing, BackingEvent, Holding, ProviderFailure, Usability},
@@ -327,6 +327,7 @@ where
         // An ended container's teardown removed its sessions, pool and harness with it; a
         // host-direct environment's end stops nothing, so its sessions are still killed here.
         if environment.ended && environment.ends_processes {
+            info!(session = name, "terminal session released: its environment's teardown ended it");
             return Ok(());
         }
         let record = self.record(name)?;
@@ -347,7 +348,10 @@ where
             errors.push(error);
         }
         match errors.is_empty() {
-            true => Ok(()),
+            true => {
+                info!(session = name, "terminal session released");
+                Ok(())
+            }
             false => Err(transient(errors.join("; "))),
         }
     }
