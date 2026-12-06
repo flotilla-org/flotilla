@@ -101,11 +101,6 @@ pub enum SubCommand {
         #[command(subcommand)]
         command: HooksSubCommand,
     },
-    /// Presentation-manager integration
-    Pm {
-        #[command(subcommand)]
-        command: PmSubCommand,
-    },
     /// Roll changed standing-convoy declarations at an operator-chosen boundary
     Ensure {
         #[command(subcommand)]
@@ -499,22 +494,6 @@ pub enum CompletionShell {
     Bash,
     Zsh,
     Fish,
-}
-
-#[derive(clap::Subcommand)]
-pub enum PmSubCommand {
-    /// Run the manifest metadata-patch connector for the enclosing PM
-    Connect {
-        /// Publish to a Wheelhouse Unix socket (Windows: named pipe); default: $WHEELHOUSE_SOCKET
-        #[arg(long)]
-        wheelhouse_socket: Option<PathBuf>,
-        /// Executable path or name the PM runs (default: this connector executable)
-        ///
-        /// The recipe executes on the PM host; use this override when that host
-        /// needs a different path or wrapper.
-        #[arg(long)]
-        flotilla_bin: Option<String>,
-    },
 }
 
 #[derive(clap::Subcommand)]
@@ -1026,16 +1005,6 @@ mod tests {
         }
         assert!(Cli::try_parse_from(["flotilla", "ensure", "roll"]).is_err());
         assert!(Cli::try_parse_from(["flotilla", "ensure", "roll", "demo--governor", "--drifted"]).is_err());
-    }
-
-    #[test]
-    fn pm_connector_cli_leaves_flotilla_bin_unset_without_override() {
-        let cli = Cli::try_parse_from(["flotilla", "pm", "connect", "--wheelhouse-socket", "/tmp/wheelhouse.sock"])
-            .expect("parse connector command");
-        let Some(SubCommand::Pm { command: PmSubCommand::Connect { flotilla_bin, .. } }) = cli.command else {
-            panic!("expected pm connect command")
-        };
-        assert_eq!(flotilla_bin, None);
     }
 
     #[test]
