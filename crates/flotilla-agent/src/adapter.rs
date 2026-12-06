@@ -750,13 +750,13 @@ enum AdapterFlavor {
 }
 
 /// Names the bash or zsh Claude Code's Bash tool runs in, instead of one it picks
-/// from `SHELL` or the first it finds (#4173). Claude Code 2.1.287 accepts a path
+/// from `SHELL` or the first it finds (#4173). Claude Code 2.1.337 accepts a path
 /// containing `bash` or `zsh` that is executable, and otherwise detects one.
 pub const CLAUDE_CODE_SHELL_ENV: &str = "CLAUDE_CODE_SHELL";
 
 /// The Claude Code harness version whose `CLAUDE_CODE_SHELL` handling was read;
 /// `ci/crew-image/test-harness-pins.py` fails when the stdlib pin moves past it.
-pub const CLAUDE_CODE_SHELL_VERIFIED: &str = "2.1.287";
+pub const CLAUDE_CODE_SHELL_VERIFIED: &str = "2.1.337";
 
 /// The Codex harness version whose shell configuration was read for
 /// [`CODEX_LAUNCH_ENVIRONMENT_OVERRIDES`]; `ci/crew-image/test-harness-pins.py`

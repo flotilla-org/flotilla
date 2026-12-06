@@ -54,21 +54,24 @@ fn feeder(mut args: Vec<String>, request: &LaunchRequest, thread: &str) -> Launc
 impl SessionLogs for ClaudeCode {
     fn session_log(&self, version: &str) -> Option<&'static dyn SessionLog> {
         match version {
-            "2.1.287" => Some(&V2_1_287),
+            "2.1.337" => Some(&Transcripts),
+            // Goes once no host runs a 2.1.287 image, one roll after 2.1.337 ships.
+            "2.1.287" => Some(&Transcripts),
             _ => None,
         }
     }
 }
 
-/// Claude Code 2.1.287, recorded in `tests/fixtures/claude-code-2.1.287.json`. A thread is a
+/// Claude Code 2.1.337, recorded in `tests/fixtures/claude-code-2.1.337.json`, and 2.1.287 before
+/// it, recorded in `tests/fixtures/claude-code-2.1.287.json`, which wrote the same layout. A thread is a
 /// session, its transcript under the project directory named from the session's working
 /// directory, which a long path shortens with a digest, so the directory is matched, not derived.
 /// A resume finds the transcript by session id alone. A sub-agent's `.meta.json` beside its
 /// transcript is one JSON document with no closing newline, which a stream cut at line ends never
 /// carries, so it is not part of the log.
-struct V2_1_287;
+struct Transcripts;
 
-impl SessionLog for V2_1_287 {
+impl SessionLog for Transcripts {
     fn files(&self) -> &'static [LogFilePattern] {
         &[
             LogFilePattern { role: LogRole::Transcript, pattern: "projects/*/{thread}.jsonl" },
@@ -123,7 +126,7 @@ mod tests {
 
     #[test]
     fn the_sdk_feeder_resumes_a_session_by_its_id() {
-        let log = ClaudeCode.session_log("2.1.287").expect("declared");
+        let log = ClaudeCode.session_log("2.1.337").expect("declared");
         let thread = ThreadId::new("0b9f5d0e-8f5c-4b8e-9a43-2a1c1c7b6f10").expect("a thread id");
         let request = LaunchRequest { cwd: "/workspace".into(), autonomous: true, ..LaunchRequest::default() };
         let plan = log.resume(&ShapeId::new(SDK_SHAPE), &thread, &request).expect("sdk resumes");

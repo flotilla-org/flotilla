@@ -17,7 +17,7 @@ use flotilla_session_log_testkit::{
     check_whole_lines, fixture, restore_into, Fixture, LiveHome, Recorder, Restore, StepKind,
 };
 
-const VERSION: &str = "2.1.287";
+const VERSION: &str = "2.1.337";
 
 fn log() -> &'static dyn SessionLog {
     ClaudeCode.session_log(VERSION).expect("the recorded version is declared")
