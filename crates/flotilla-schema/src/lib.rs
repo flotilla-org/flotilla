@@ -80,6 +80,7 @@ mod records;
 mod reference;
 mod registry;
 mod state;
+pub mod text;
 mod time;
 mod token;
 mod traits;
@@ -114,6 +115,7 @@ pub use registry::{AnyValue, KindRegistry, RegistryError, Typed};
 #[doc(hidden)]
 pub use state::StateDelta;
 pub use state::{RowEdit, State};
+pub use text::{Interner, Text};
 pub use time::{CreatedAt, Timestamp};
 pub use token::{Token, Tokens};
 pub use traits::{CodeEnum, Column, Columns, Element, Flat, Intern, KeyColumn, Kind, KindSpec, StateData, SUPPORTED_ATTRIBUTES};

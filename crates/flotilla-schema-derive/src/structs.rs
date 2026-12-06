@@ -379,9 +379,10 @@ pub(crate) fn newtype(input: &DeriveInput, fields: &FieldsUnnamed, type_attrs: T
     let Generics { impl_generics, ty_generics, where_clause } = &generics;
     let element = columns_element(ident, &generics);
     let key_where = Generics::new(&input.generics, [quote!(for<'__store> #ty: #schema::KeyColumn)]).where_clause;
-    let wraps_string = matches!(ty, Type::Path(path) if path.qself.is_none() && path.path.is_ident("String"));
+    let wraps_string =
+        matches!(ty, Type::Path(path) if path.qself.is_none() && (path.path.is_ident("String") || path.path.is_ident("Text")));
     if let (Some(domain), false) = (&type_attrs.intern, wraps_string) {
-        return Err(refuse(domain, "`intern` on a type belongs on a newtype of String"));
+        return Err(refuse(domain, "`intern` on a type belongs on a newtype of String or Text"));
     }
     let intern = wraps_string.then(|| {
         let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
@@ -389,11 +390,11 @@ pub(crate) fn newtype(input: &DeriveInput, fields: &FieldsUnnamed, type_attrs: T
             #[automatically_derived]
             impl #impl_generics #schema::Intern for #ident #ty_generics #where_clause {
                 fn as_str(&self) -> &str {
-                    &self.0
+                    #schema::Intern::as_str(&self.0)
                 }
 
                 fn from_string(value: ::std::string::String) -> Self {
-                    Self(value)
+                    Self(<#ty as #schema::Intern>::from_string(value))
                 }
             }
         }
