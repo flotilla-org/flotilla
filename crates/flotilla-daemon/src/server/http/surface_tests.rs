@@ -439,6 +439,25 @@ async fn the_upgrade_admits_users_offering_a_surface_subprotocol() {
     assert!(client.cbor);
 }
 
+// A trusted host follows a table's watch on the surface but is refused its command observations,
+// with the host named.
+#[tokio::test]
+async fn a_host_caller_watches_a_table_and_is_refused_a_command() {
+    let (reads, store) = engine_reads();
+    let router = router(reads, &store);
+    let host = CallerAuth::Host(flotilla_protocol::CallerHost { name: "there".into(), instance: "there-instance".into() });
+    let mut client = connect(&router, host, &[surface::JSON]).await.expect("a host is admitted");
+    client.send(json!({"type": "subscribe", "id": "projects", "table": "projects", "namespace": "test"})).await;
+    client.until(|message| message["type"] == "synced").await;
+    client.send(json!({"type": "command", "id": "c", "command": "00000000-0000-0000-0000-000000000000"})).await;
+    let refused = client.until(|message| message["type"] == "error").await.pop().unwrap();
+    assert_eq!(refused["code"], "unauthorized");
+    assert_eq!(refused["message"], "this route is not available to host:there");
+    client.send(json!({"type": "wait_subscribe", "id": "w", "subscription": {"namespace": "test", "leaves": []}})).await;
+    let refused = client.until(|message| message["type"] == "error").await.pop().unwrap();
+    assert_eq!(refused["code"], "unauthorized");
+}
+
 // Review of #4298: browsers exempt WebSocket upgrades from CORS, so the TCP listener's Origin
 // policy guards `/v1/surface` before the upgrade: a foreign `Origin` is refused, and so is a
 // cookie-authenticated upgrade with no `Origin`; a same-origin one is admitted.
