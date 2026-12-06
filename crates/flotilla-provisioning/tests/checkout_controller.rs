@@ -15,8 +15,7 @@ use flotilla_provisioning::{
     checkout_runtime::{CheckoutRemoval, CheckoutRemovalOutcome, PreparedCheckout},
     engine::{
         checkout_actuator::{
-            Against, BranchLookupError, BranchValidation, CheckoutActuator, CheckoutHolds, CheckoutInputs, CheckoutProvider, FreshClone,
-            HolderInputs, NamedHolderInputs,
+            Against, BranchLookupError, BranchValidation, CheckoutActuator, CheckoutProvider, FreshClone, HolderInputs, NamedHolderInputs,
         },
         controller::{Controller, DoorChanges},
         reads::StoreReads,
@@ -58,7 +57,7 @@ struct Asked {
     inspection: Option<Inspection>,
     /// What a local clone reports it made short of.
     degraded: Option<String>,
-    /// How many removals to refuse, as the reclaim guard refuses unclean work.
+    /// How many removals to fail, as a busy filesystem fails one.
     refusals: usize,
     /// Each removal tried, refused or not.
     removal_tries: usize,
@@ -66,9 +65,6 @@ struct Asked {
     protected: Vec<String>,
     /// How many inspections read the branch's ref on its remote.
     remote_reads: usize,
-    /// Each inspection judges `landed` only when its holder's branch was searched for a change
-    /// request, as the VCS inspection does: landed then, unknown otherwise.
-    landed_once_searched: bool,
 }
 
 #[derive(Default)]
@@ -131,12 +127,7 @@ impl CheckoutProvider for RecordingProvider {
         let mut asked = self.asked();
         asked.inspected.push(path.into());
         asked.remote_reads += usize::from(against.remote);
-        let landed_once_searched = asked.landed_once_searched;
-        let inspection = asked.inspection.clone().ok_or_else(|| "fatal: not a git repository".to_owned())?;
-        Ok(match landed_once_searched {
-            true => Inspection { landed: against.change_request_searched.then_some(true), ..inspection },
-            false => inspection,
-        })
+        asked.inspection.clone().ok_or_else(|| "fatal: not a git repository".to_owned())
     }
 
     async fn remove(&self, _: &str, removal: &CheckoutRemoval) -> Result<CheckoutRemovalOutcome, String> {
@@ -144,13 +135,11 @@ impl CheckoutProvider for RecordingProvider {
         asked.removal_tries += 1;
         if asked.refusals > 0 {
             asked.refusals -= 1;
-            return Err("preserving local clone /work/c/feature: uncommitted changes".into());
+            return Err("rm: cannot remove '/work/c/feature': Device or resource busy".into());
         }
         let target = match removal {
             CheckoutRemoval::Worktree { target_path, .. }
-            | CheckoutRemoval::ForcedWorktree { target_path, .. }
-            | CheckoutRemoval::LandedWorktree { target_path, .. }
-            | CheckoutRemoval::OrphanedWorktree { target_path }
+            | CheckoutRemoval::OrphanedWorktree { target_path, .. }
             | CheckoutRemoval::FreshClone { target_path }
             | CheckoutRemoval::LocalClone { target_path } => target_path.clone(),
         };
@@ -162,47 +151,6 @@ impl CheckoutProvider for RecordingProvider {
     async fn protect(&self, _: &str, _: &str, target: &str, _: &str) -> Result<(), String> {
         self.asked().protected.push(target.into());
         Ok(())
-    }
-}
-
-/// Who was told of each held checkout: its convoy, checkout and reason.
-#[derive(Default)]
-struct RecordingHolds {
-    held: Mutex<Vec<(String, String, String)>>,
-}
-
-impl RecordingHolds {
-    fn held(&self) -> Vec<(String, String, String)> {
-        self.held.lock().expect("held").clone()
-    }
-}
-
-#[async_trait]
-impl CheckoutHolds for RecordingHolds {
-    async fn held(&self, convoy: &str, _: &str, checkout: &str, reason: &str) {
-        self.held.lock().expect("held").push((convoy.into(), checkout.into(), reason.into()));
-    }
-
-    async fn released(&self, _: &str, _: &str) {}
-}
-
-/// A holder whose branch this daemon has not searched since it started, as after a restart, until
-/// its checkout's release searches it.
-#[derive(Default)]
-struct SearchedOnRelease {
-    searched: Mutex<Vec<CheckoutHolder>>,
-}
-
-#[async_trait]
-impl HolderInputs for SearchedOnRelease {
-    async fn inputs(&self, holder: Option<&CheckoutHolder>, spec: &CheckoutSpec) -> Result<CheckoutInputs, String> {
-        let named = NamedHolderInputs.inputs(holder, spec).await?;
-        let searched = holder.is_some_and(|holder| self.searched.lock().expect("searched").contains(holder));
-        Ok(CheckoutInputs { change_request_searched: searched, ..named })
-    }
-
-    async fn associate(&self, holder: Option<&CheckoutHolder>) {
-        self.searched.lock().expect("searched").extend(holder.cloned());
     }
 }
 
@@ -241,8 +189,6 @@ struct World {
     validation: Arc<ScriptedValidation>,
     /// The controller's actuator, which a checkout's inspector shares.
     actuator: Arc<CheckoutActuator<RecordingProvider>>,
-    /// Who was told of a held checkout.
-    holds: Arc<RecordingHolds>,
     checkouts: CheckoutFixture,
     clones: CloneFixture,
     service: Arc<Service>,
@@ -282,11 +228,6 @@ impl World {
         Self::composed(provider, validation, Arc::new(NamedHolderInputs), clock)
     }
 
-    /// As [`World::start`], the holders' inputs read from `inputs`.
-    fn with_inputs(provider: RecordingProvider, inputs: Arc<dyn HolderInputs>) -> Self {
-        Self::composed(provider, ScriptedValidation::default(), inputs, Arc::new(PausedClock::start()))
-    }
-
     fn composed(
         provider: RecordingProvider,
         validation: ScriptedValidation,
@@ -309,7 +250,6 @@ impl World {
         let checkouts = CheckoutFixture::over(HOME, service.store());
         let provider = Arc::new(provider);
         let validation = Arc::new(validation);
-        let holds = Arc::new(RecordingHolds::default());
         let actuator = Arc::new(
             CheckoutActuator::new(
                 Arc::clone(&provider),
@@ -319,8 +259,7 @@ impl World {
                 HOME,
                 checkouts.staged.clone(),
             )
-            .with_branch_validation(Arc::clone(&validation) as Arc<dyn BranchValidation>)
-            .with_holds(Arc::clone(&holds) as Arc<dyn CheckoutHolds>),
+            .with_branch_validation(Arc::clone(&validation) as Arc<dyn BranchValidation>),
         );
         let doors = DoorChanges::default();
         let controller = Controller::start(Arc::clone(&checkouts.lifecycles), Arc::clone(&actuator), clock, Arc::clone(&service), &doors)
@@ -337,7 +276,6 @@ impl World {
             provider,
             validation,
             actuator,
-            holds,
             checkouts,
             clones,
             service,
@@ -446,74 +384,23 @@ async fn a_checkout_is_requested_only_under_an_open_convoy() {
     assert!(refused.is_err_and(|error| error.contains(&ended)), "{ended}");
 }
 
-// Behaviour: a convoy abandoned as deleted releases its checkout; a clean and pushed worktree is
-// inspected afresh, the inspection recorded, and removed plainly, keeping its branch. Another
-// convoy's checkout is not released.
+// Behaviour: an ended convoy releases its checkout, removed from its clone as it is, with no
+// inspection; another convoy's checkout is not released.
 #[tokio::test(start_paused = true)]
-async fn an_abandoned_convoys_clean_pushed_worktree_is_removed_plainly() {
-    let world = World::start(RecordingProvider {
-        asked: Mutex::new(Asked { inspection: Some(inspection(true, true, false)), ..Asked::default() }),
-    });
+async fn an_ended_convoys_worktree_is_removed_from_its_clone() {
+    let world = World::start(RecordingProvider::default());
     world.checkouts.open_convoy("c1");
     world.checkouts.open_convoy("c2");
     let launch = world.ready_worktree("c1", "feature").await;
     let other = world.ready_worktree("c2", "other").await;
-    world.checkouts.abandon_convoy("c1", "deleted");
+    world.checkouts.deliver_convoy("c1");
     world.until("released", |world| world.released(&launch)).await;
     assert_eq!(
         world.provider.asked().removals,
         vec![CheckoutRemoval::Worktree { clone_path: CLONE_PATH.into(), branch: "feature".into(), target_path: "/work/c/feature".into() }]
     );
-    assert_eq!(world.provider.asked().inspected, vec!["/work/c/feature".to_owned()]);
-    let integration = world.checkouts.record(&launch).integration.expect("inspection recorded");
-    assert_eq!((integration.inspection.clean, integration.inspection.pushed), (Some(true), Some(true)));
+    assert!(world.provider.asked().inspected.is_empty(), "a release judges its work in its removal");
     assert!(world.ready(&other), "another convoy's checkout is still held");
-}
-
-// Behaviour: a dirty worktree is archived and removed when its convoy is force-deleted.
-#[tokio::test(start_paused = true)]
-async fn a_dirty_worktree_is_archived_then_removed() {
-    let world = World::start(RecordingProvider {
-        asked: Mutex::new(Asked { inspection: Some(inspection(false, true, false)), ..Asked::default() }),
-    });
-    world.checkouts.open_convoy("c1");
-    let launch = world.ready_worktree("c1", "feature").await;
-    world.checkouts.abandon_convoy("c1", "force-deleted");
-    world.until("released", |world| world.released(&launch)).await;
-    assert_eq!(
-        world.provider.asked().removals,
-        vec![CheckoutRemoval::ForcedWorktree {
-            clone_path: CLONE_PATH.into(),
-            branch: "feature".into(),
-            target_path: "/work/c/feature".into()
-        }]
-    );
-}
-
-// Behaviour: an inspection that fails judges nothing: the worktree is archived and removed, and
-// the inspection is recorded as failing.
-#[tokio::test(start_paused = true)]
-async fn a_worktree_that_cannot_be_inspected_is_archived() {
-    let world = World::start(RecordingProvider::default());
-    world.checkouts.open_convoy("c1");
-    let launch = world.ready_worktree("c1", "feature").await;
-    world.checkouts.abandon_convoy("c1", "deleted");
-    world.until("released", |world| world.released(&launch)).await;
-    assert!(matches!(world.provider.asked().removals.as_slice(), [CheckoutRemoval::ForcedWorktree { .. }]));
-    assert!(world.checkouts.record(&launch).integration.expect("recorded").failing_since.is_some());
-}
-
-// Behaviour: a delivered convoy's landed worktree is removed by the landed removal.
-#[tokio::test(start_paused = true)]
-async fn a_delivered_convoys_landed_worktree_takes_the_landed_removal() {
-    let world = World::start(RecordingProvider {
-        asked: Mutex::new(Asked { inspection: Some(inspection(false, false, true)), ..Asked::default() }),
-    });
-    world.checkouts.open_convoy("c1");
-    let launch = world.ready_worktree("c1", "feature").await;
-    world.checkouts.deliver_convoy("c1");
-    world.until("released", |world| world.released(&launch)).await;
-    assert!(matches!(world.provider.asked().removals.as_slice(), [CheckoutRemoval::LandedWorktree { .. }]));
 }
 
 // Behaviour: a checkout adopted where it was found is realised once it is seen there, and is left
@@ -565,135 +452,6 @@ async fn a_local_clone_records_its_degradation_and_a_sibling_shares_its_branch()
     world.until("second ready", |world| world.ready(&second)).await;
     let intents: Vec<String> = world.provider.asked().local_clones.iter().map(|(_, _, intent)| intent.clone()).collect();
     assert_eq!(intents, ["NewBranch", "ShareConvoyBranch"]);
-}
-
-// Behaviour: a refused removal is not tried again at once; the checkout's integration being
-// written again, as cleaning its work up does, tries it again.
-#[tokio::test(start_paused = true)]
-async fn a_refused_removal_waits_for_the_checkouts_integration_to_change() {
-    let world = World::start(RecordingProvider {
-        asked: Mutex::new(Asked { inspection: Some(inspection(true, true, false)), refusals: 1, ..Asked::default() }),
-    });
-    world.checkouts.open_convoy("c1");
-    let launch = world.ready_worktree("c1", "feature").await;
-    world.checkouts.abandon_convoy("c1", "deleted");
-    world.until("a refused removal", |world| world.provider.asked().removal_tries == 1).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(world.provider.asked().removal_tries, 1, "not tried again until something changes");
-    assert!(world.ready(&launch));
-    // The work is cleaned up: the next inspection writes a changed integration.
-    world
-        .checkouts
-        .checkouts
-        .inspected(&launch, Inspection { head_revision: Some("def".into()), ..inspection(true, true, false) })
-        .expect("write");
-    world.until("released", |world| world.released(&launch)).await;
-    assert_eq!(world.provider.asked().removal_tries, 2);
-}
-
-// Behaviour (d11 finding 1): a delivered convoy's worktree whose work is not clean, and whose
-// landing could not be judged, is held for a person as landed work that is not clean is, and is
-// not archived: unknown is not false. Once its work is clean it is removed.
-#[tokio::test(start_paused = true)]
-async fn a_dirty_worktree_whose_landing_is_unknown_is_held_for_a_person() {
-    let unjudged = Inspection { clean: Some(false), pushed: Some(true), landed: None, ..Inspection::default() };
-    let world = World::start(RecordingProvider { asked: Mutex::new(Asked { inspection: Some(unjudged), ..Asked::default() }) });
-    world.checkouts.open_convoy("c1");
-    let launch = world.ready_worktree("c1", "feature").await;
-    world.checkouts.deliver_convoy("c1");
-    world.until("held for a person", |world| !world.holds.held().is_empty()).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(world.provider.asked().removal_tries, 0, "nothing is removed: {:?}", world.provider.asked().removals);
-    assert!(world.ready(&launch));
-    let held = world.holds.held();
-    assert_eq!((held[0].0.as_str(), held[0].1.as_str()), (world.checkouts.launch("c1").as_str(), "feature"));
-    assert!(held[0].2.contains("whether it landed could not be judged"), "{}", held[0].2);
-    // The work is cleaned up and pushed: its next inspection is clean, and it is removed plainly.
-    world.provider.asked().inspection = Some(inspection(true, true, false));
-    world
-        .checkouts
-        .checkouts
-        .inspected(&launch, Inspection { head_revision: Some("def".into()), ..inspection(true, true, false) })
-        .expect("write");
-    world.until("released", |world| world.released(&launch)).await;
-    assert!(matches!(world.provider.asked().removals.as_slice(), [CheckoutRemoval::Worktree { .. }]));
-}
-
-// Behaviour (d11 finding 1): a released checkout's convoy branch is searched for its change
-// request at its release when it has not been since the daemon started, so the release judges
-// its landing: a dirty landed worktree takes the landed removal, whose refusal holds it for a
-// person.
-#[tokio::test(start_paused = true)]
-async fn a_release_searches_its_convoys_branch_to_judge_landing() {
-    let dirty = Inspection { clean: Some(false), pushed: Some(true), ..Inspection::default() };
-    let inputs = Arc::new(SearchedOnRelease::default());
-    let world = World::with_inputs(
-        RecordingProvider {
-            asked: Mutex::new(Asked { inspection: Some(dirty), landed_once_searched: true, refusals: 1, ..Asked::default() }),
-        },
-        Arc::clone(&inputs) as Arc<dyn HolderInputs>,
-    );
-    world.checkouts.open_convoy("c1");
-    let launch = world.ready_worktree("c1", "feature").await;
-    world.checkouts.deliver_convoy("c1");
-    world.until("a removal tried", |world| world.provider.asked().removal_tries == 1).await;
-    assert_eq!(*inputs.searched.lock().expect("searched"), vec![world.checkouts.holder("c1")], "searched for the convoy released");
-    assert_eq!(world.checkouts.record(&launch).integration.expect("recorded").inspection.landed, Some(true));
-    world.until("held for a person", |world| !world.holds.held().is_empty()).await;
-    assert!(world.holds.held()[0].2.contains("landed, but its removal is held"), "{:?}", world.holds.held());
-    assert!(world.ready(&launch));
-}
-
-/// A holder's inputs that do not read while `unread` is set.
-#[derive(Default)]
-struct UnreadInputs {
-    unread: std::sync::atomic::AtomicBool,
-    /// How many reads did not read.
-    refused: std::sync::atomic::AtomicUsize,
-}
-
-#[async_trait]
-impl HolderInputs for UnreadInputs {
-    async fn inputs(&self, holder: Option<&CheckoutHolder>, spec: &CheckoutSpec) -> Result<CheckoutInputs, String> {
-        if self.unread.load(std::sync::atomic::Ordering::SeqCst) {
-            self.refused.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            return Err("the holder's record did not read".into());
-        }
-        NamedHolderInputs.inputs(holder, spec).await
-    }
-
-    async fn associate(&self, _: Option<&CheckoutHolder>) {}
-}
-
-// Behaviour: a release whose inputs do not read judges nothing from none: it fails, naming the
-// read, and the worktree is neither removed nor held for a person. Once the inputs read, the
-// release judges the work as it is.
-#[tokio::test(start_paused = true)]
-async fn a_release_whose_inputs_do_not_read_waits_for_them() {
-    let inputs = Arc::new(UnreadInputs::default());
-    let world = World::with_inputs(
-        RecordingProvider { asked: Mutex::new(Asked { inspection: Some(inspection(true, true, false)), ..Asked::default() }) },
-        Arc::clone(&inputs) as Arc<dyn HolderInputs>,
-    );
-    world.checkouts.open_convoy("c1");
-    let launch = world.ready_worktree("c1", "feature").await;
-    inputs.unread.store(true, std::sync::atomic::Ordering::SeqCst);
-    world.checkouts.abandon_convoy("c1", "deleted");
-    world.until("a release tried", |_| inputs.refused.load(std::sync::atomic::Ordering::SeqCst) > 0).await;
-    // The controller tries one resource at a time, so the second try's read begins only once
-    // the first try has returned: had it gone on, it has removed the worktree by then.
-    world.rechecks.send(launch.clone()).await.expect("recheck");
-    world
-        .until("a second release tried", |world| inputs.refused.load(std::sync::atomic::Ordering::SeqCst) >= 2 || world.released(&launch))
-        .await;
-    assert!(world.ready(&launch), "kept");
-    assert!(world.provider.asked().removals.is_empty(), "nothing removed");
-    assert!(world.holds.held().is_empty(), "nor held for a person");
-
-    inputs.unread.store(false, std::sync::atomic::Ordering::SeqCst);
-    world.rechecks.send(launch.clone()).await.expect("recheck");
-    world.until("released", |world| world.released(&launch)).await;
-    assert!(matches!(world.provider.asked().removals.as_slice(), [CheckoutRemoval::Worktree { .. }]));
 }
 
 /// Convoy `c1` at home `beta`, written as `write` says after a checkout at `alpha` read it, and

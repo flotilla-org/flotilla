@@ -128,8 +128,11 @@ fn attention(demo: &str, fact: usize, reason: &str, began_at: DateTime<Utc>) -> 
             )
         }
         4 => Attention::new(Fact::DeliveryHeld { session: "session-1".into(), convoy: convoy(), role: "coder".into() }, reason, began_at),
-        // About a checkout at its host: told through the convoy, but not a record under it.
-        _ => Attention::new(Fact::CheckoutHeld { convoy: convoy(), host: "home-a".into(), checkout: "demo-work".into() }, reason, began_at),
+        _ => Attention::new(
+            Fact::SessionLeftRunning { convoy: convoy(), vessel: "work".into(), session: "session-1".into() },
+            reason,
+            began_at,
+        ),
     }
 }
 
@@ -365,8 +368,8 @@ async fn nothing_open_is_left_within(implementation: Implementation) {
         attentions.open(NAMESPACE, None, None).await.expect("open").into_iter().map(|open| open.subject).collect();
     assert_eq!(
         left,
-        [key(&demo, 2).1, key(&demo, 5).1].into(),
-        "only the standing role's drift and the checkout's hold are not under the convoy"
+        [key(&demo, 2).1].into(),
+        "only the standing role's drift is not under the convoy"
     );
 }
 

@@ -1,8 +1,8 @@
 //! Checkouts inside a dummy environment, and a host's clones and worktrees of
 //! repositories on the dummy forge. Materialising a clone or worktree
 //! succeeds at once with a revision derived from the target path; the work is
-//! clean and pushed but for the configured shares, which removal refuses as Git
-//! does, and its head is in the history of any merged request. A checkout holds no commits beyond its base: a crew's work lives
+//! clean and pushed but for the configured shares, which removal archives first as
+//! Git does, and its head is in the history of any merged request. A checkout holds no commits beyond its base: a crew's work lives
 //! in the change request it opens on the dummy forge. Nothing is read from or
 //! written to disk beyond the empty directory each clone or checkout is.
 
@@ -12,7 +12,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use crate::{state::Event, DummyFleet};
+use crate::{fleet::Counter, state::Event, DummyFleet};
 use async_trait::async_trait;
 use flotilla_discovery_api::{
     provider_config::ProviderConfigView, EnvironmentBag, Factory, ProviderCategory, ProviderDescriptor, UnmetRequirement,
@@ -23,8 +23,8 @@ use flotilla_protocol::{Checkout, CheckoutIntent};
 use flotilla_provider_runtime::{ChannelLabel, CommandRunner};
 use flotilla_resources::CheckoutBranchProvenance;
 use flotilla_vcs::vcs::{
-    CheckoutMaterialisation, CheckoutMaterialisationError, CheckoutPreservationReason, CheckoutRemoval, EnumeratedCheckout, RepositoryRead,
-    Vcs, VcsCheck, WorktreeMetadata,
+    CheckoutMaterialisation, CheckoutMaterialisationError, CheckoutRemoval, EnumeratedCheckout, RepositoryRead, Vcs, VcsCheck,
+    WorktreeMetadata,
 };
 
 pub struct DummyVcs {
@@ -216,41 +216,26 @@ impl Vcs for DummyVcs {
         Ok(Self::materialised(target, CheckoutBranchProvenance::CreatedForConvoy))
     }
 
-    /// As the Git worktree provider removes one: a checkout with uncommitted changes stays,
-    /// and a branch with commits past its base outlives its removed checkout.
-    async fn remove_materialised_checkout(&self, branch: &str, target: &str) -> Result<CheckoutRemoval, String> {
+    /// As the Git worktree provider removes one: a checkout with uncommitted changes or commits
+    /// not on the forge is archived first. Which branch it is on does not matter.
+    async fn remove_materialised_checkout(&self, _branch: &str, target: &str) -> Result<CheckoutRemoval, String> {
         let path = Path::new(target);
-        if self.recorded(path) && self.dirty(path) {
-            return Ok(CheckoutRemoval::PreservedCheckout { path: target.into(), reason: CheckoutPreservationReason::DirtyCheckout });
-        }
-        if self.recorded(path)
-            && dummy_draw(self.fleet.config.seed, "checkout-refused", target) < self.fleet.config.vcs.refused_removal_rate
-        {
-            return Ok(CheckoutRemoval::PreservedCheckout { path: target.into(), reason: CheckoutPreservationReason::DifferentBranch });
-        }
-        let advanced = self.recorded(path) && self.unpushed(path);
+        let archive = (self.recorded(path) && (self.dirty(path) || self.unpushed(path))).then(|| {
+            let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+            path.parent().unwrap_or(path).join(".flotilla-archives").join(format!("{name}-dummy"))
+        });
         self.remove(target).await?;
-        Ok(match advanced {
-            true => CheckoutRemoval::PreservedBranch { branch: branch.into(), reason: CheckoutPreservationReason::CommitsPastBase },
-            false => CheckoutRemoval::Removed,
+        Ok(match archive {
+            Some(archive) => {
+                self.fleet.count(Counter::CheckoutsArchived);
+                CheckoutRemoval::ArchivedAndRemoved { archive_path: archive.to_string_lossy().into_owned() }
+            }
+            None => CheckoutRemoval::Removed,
         })
     }
 
-    /// As the Git worktree provider forces one: a checkout still there is archived first, and
-    /// a branch with commits past its base outlives it.
-    async fn force_remove_materialised_checkout(&self, branch: &str, target: &str) -> Result<CheckoutRemoval, String> {
-        let path = Path::new(target);
-        if !self.recorded(path) {
-            return self.remove_materialised_checkout(branch, target).await;
-        }
-        let advanced = self.unpushed(path);
-        let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        let archive = path.parent().unwrap_or(path).join(".flotilla-archives").join(format!("{name}-dummy"));
-        self.remove(target).await?;
-        Ok(CheckoutRemoval::ArchivedAndRemoved {
-            archive_path: archive.to_string_lossy().into_owned(),
-            preserved_branch: advanced.then(|| (branch.to_owned(), CheckoutPreservationReason::CommitsPastBase)),
-        })
+    async fn remove_clone(&self, target: &str) -> Result<CheckoutRemoval, String> {
+        self.remove_materialised_checkout("", target).await
     }
 
     async fn is_clean(&self) -> VcsCheck {
@@ -295,17 +280,6 @@ impl Vcs for DummyVcs {
 
     async fn local_clone_is_clean(&self, target: &str) -> VcsCheck {
         self.status(Path::new(target))
-    }
-
-    async fn verify_local_clone_reclaimable(&self, target: &str) -> Result<(), String> {
-        let target = Path::new(target);
-        if self.dirty(target) {
-            return Err(format!("{} has uncommitted changes", target.display()));
-        }
-        if self.unpushed(target) {
-            return Err(format!("{} has a local branch not pushed to origin", target.display()));
-        }
-        Ok(())
     }
 
     async fn remote_ref_digest(&self, _remote: &str, reference: &str) -> Result<Option<String>, String> {
@@ -498,7 +472,7 @@ mod host_tests {
 
     // At the configured shares a checkout reports uncommitted changes and unpushed commits, as
     // `git status` and a branch ahead of its own name on origin do, for the checkout's life; a
-    // merged request's head still holds an unpushed branch, and reclaiming refuses either.
+    // merged request's head still holds an unpushed branch, and its removal archives either first.
     #[tokio::test]
     async fn checkouts_report_dirt_and_unpushed_commits_at_the_configured_shares() {
         let check = |check: VcsCheck| match check {
@@ -512,40 +486,28 @@ mod host_tests {
         let directory = tempfile::tempdir().expect("configuration");
         let config = ConfigStore::with_base(directory.path().to_path_buf());
         let root = ExecutionEnvironmentPath::new("/workspace/fleet");
-        for (dirty_rate, unpushed_rate) in [(0.0, 0.0), (1.0, 1.0)] {
+        for (dirty_rate, unpushed_rate) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)] {
             let settings = DummyFleetConfig {
                 vcs: flotilla_config::dummy_fleet::DummyVcsConfig { dirty_rate, unpushed_rate, ..Default::default() },
                 ..DummyFleetConfig::default()
             };
-            let factory = DummyVcsFactory { fleet: DummyFleet::new(settings) };
+            let fleet = DummyFleet::new(settings);
+            let factory = DummyVcsFactory { fleet: Arc::clone(&fleet) };
             let runner = Arc::new(DummyCommandRunner::default());
             let vcs = factory.probe(&vessel_bag("one"), &config, &root, runner).await.unwrap_or_else(|_| panic!("claimed"));
-            let clean = dirty_rate == 0.0;
-            assert_eq!(check(vcs.is_clean().await), Some(clean));
-            assert_eq!(check(vcs.is_clean().await), Some(clean), "the same checkout answers the same");
-            assert_eq!(check(vcs.unpushed_commits(None).await), Some(clean));
+            assert_eq!(check(vcs.is_clean().await), Some(dirty_rate == 0.0));
+            assert_eq!(check(vcs.is_clean().await), Some(dirty_rate == 0.0), "the same checkout answers the same");
+            assert_eq!(check(vcs.unpushed_commits(None).await), Some(unpushed_rate == 0.0));
             assert_eq!(check(vcs.unpushed_commits(Some("abc123")).await), Some(true));
-            assert_eq!(check(vcs.local_clone_is_clean("/workspace/fleet").await), Some(clean));
-            assert_eq!(vcs.verify_local_clone_reclaimable("/workspace/fleet").await.is_ok(), clean);
+            assert_eq!(check(vcs.local_clone_is_clean("/workspace/fleet").await), Some(dirty_rate == 0.0));
 
-            // Removal refuses as `git worktree remove` and `git branch -d` do; forcing archives.
             let (branch, target) = ("dummy/convoy/aide", "/workspace/aide");
             vcs.materialise_checkout(branch, Some("main"), target, "test").await.expect("worktree");
             let removed = vcs.remove_materialised_checkout(branch, target).await.expect("removal");
-            if clean {
-                assert_eq!(removed, CheckoutRemoval::Removed);
-                continue;
-            }
-            let dirty = CheckoutRemoval::PreservedCheckout { path: target.into(), reason: CheckoutPreservationReason::DirtyCheckout };
-            assert_eq!(removed, dirty);
-            assert_eq!(vcs.remove_materialised_checkout(branch, target).await.expect("removal"), dirty, "it stays dirty");
-            let CheckoutRemoval::ArchivedAndRemoved { preserved_branch, .. } =
-                vcs.force_remove_materialised_checkout(branch, target).await.expect("forced")
-            else {
-                panic!("a forced removal archives the checkout")
-            };
-            assert_eq!(preserved_branch, Some((branch.into(), CheckoutPreservationReason::CommitsPastBase)));
-            assert_eq!(vcs.remove_materialised_checkout(branch, target).await.expect("removal"), CheckoutRemoval::Removed);
+            let published = dirty_rate == 0.0 && unpushed_rate == 0.0;
+            assert_eq!(matches!(removed, CheckoutRemoval::ArchivedAndRemoved { .. }), !published, "{removed:?}");
+            assert_eq!(fleet.snapshot().checkouts_archived, u64::from(!published));
+            assert_eq!(vcs.remove_materialised_checkout(branch, target).await.expect("removal"), CheckoutRemoval::Removed, "it is gone");
         }
     }
 }

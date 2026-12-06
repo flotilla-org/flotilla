@@ -409,10 +409,13 @@ measurement from silently disabling admission.
 Set the floor to `0` only when an external system provides an equivalent
 capacity guard.
 
-## Forced checkout archives
+## Checkout archives
 
-Forced checkout removal saves a Git bundle and patch under `.flotilla-archives/`
-beside the base clone. A `worktree.tar.gz` is written only when the checkout has
+A checkout's release removes it. When its working tree is clean and every commit
+it holds is reachable from a remote-tracking ref, nothing is kept; which branch
+it is on does not matter. Otherwise its work is archived first: a Git bundle and
+patch under `.flotilla-archives/` beside the base clone, or beside a clone of its
+own. A `worktree.tar.gz` is written only when the checkout has
 modified or untracked files that Git does not ignore. The
 `excluded-ignored.txt` manifest lists excluded ignored paths, one per line.
 The daemon log records the archive path in a `CheckoutArchived` warning under the

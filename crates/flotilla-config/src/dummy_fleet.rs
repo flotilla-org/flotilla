@@ -91,10 +91,6 @@ pub struct DummyVcsConfig {
     /// landing cannot be judged when no change request names its branch.
     #[serde(default, deserialize_with = "deserialize_rate")]
     pub unjudged_rate: f64,
-    /// Probability that a checkout's plain removal is refused though it is clean, as when its
-    /// branch has moved: only forcing it, which archives it, removes it.
-    #[serde(default, deserialize_with = "deserialize_rate")]
-    pub refused_removal_rate: f64,
 }
 
 /// How dummy environments are realised.

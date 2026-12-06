@@ -11,9 +11,8 @@
 //! - **The holder** is the engine Convoy the launch was created under, at the version its
 //!   requester read: it has ended at the first entry after that version that delivers or
 //!   abandons it, read from the Convoy's log rather than from its current state.
-//! - **Release** inspects the checkout afresh, records the inspection, and removes it as its
-//!   integration says: a landed branch by the landed removal, a clean and pushed one plainly,
-//!   keeping its branch, and anything else archived first. An adopted checkout is never removed
+//! - **Release** removes it: plainly when its work is clean and every commit it holds is on a
+//!   remote, and archived first otherwise. It never refuses. An adopted checkout is never removed
 //!   from disk.
 //!
 //! [`Controller`]: super::controller::Controller
@@ -40,7 +39,7 @@ use tracing::warn;
 
 use super::{
     checkouts::spec_of,
-    clone_actuator::{classify, environment_host, CloneFailure},
+    clone_actuator::{classify, CloneFailure},
     controller::{Actuator, Backing, Holding, ProviderFailure, Recheck, Unreleased, Usability},
     environment_actuator::state_of,
     launch_log::StagedFacts,
@@ -49,10 +48,9 @@ use super::{
 use crate::{
     checkout_runtime::{managed_checkout_reason, CheckoutRemoval, CheckoutRemovalOutcome, PreparedCheckout},
     stored::{
-        checkout::{CheckoutFacts, CheckoutIntegration, CheckoutKind, CheckoutRequest, Source},
+        checkout::{CheckoutFacts, CheckoutKind, CheckoutRequest, Source},
         clone::{CloneKind, CloneRequest},
         environment::EnvironmentKind,
-        host::HostObservation,
         Launches,
     },
 };
@@ -194,12 +192,6 @@ pub struct Against<'a> {
 #[async_trait]
 pub trait HolderInputs: Send + Sync + 'static {
     async fn inputs(&self, holder: Option<&CheckoutHolder>, spec: &CheckoutSpec) -> Result<CheckoutInputs, String>;
-
-    /// Establishes, for `holder`'s checkout being released, what judging its landing needs and
-    /// this daemon may not hold: the search for a change request from its branch, which is held
-    /// in memory and so is not held after a restart. Keyed by the holder being released; one
-    /// that cannot be established leaves landing unknown.
-    async fn associate(&self, _holder: Option<&CheckoutHolder>) {}
 }
 
 /// A holder that supplies nothing but its convoy's name as the owner: tests, and holders whose records
@@ -218,8 +210,6 @@ const ENVIRONMENT: KindCode = <Resource<Lifecycle<EnvironmentKind>> as Kind>::CO
 const CLONE: KindCode = <Resource<Lifecycle<CloneKind>> as Kind>::CODE;
 const CHECKOUT: KindCode = <Resource<Lifecycle<CheckoutKind>> as Kind>::CODE;
 const CONVOY: KindCode = <Resource<EngineConvoy> as Kind>::CODE;
-const INTEGRATION: KindCode = <CheckoutIntegration as Kind>::CODE;
-const OBSERVATION: KindCode = <HostObservation as Kind>::CODE;
 
 /// How many log entries of a holder are read at a time.
 const PAGE: u32 = 64;
@@ -294,52 +284,19 @@ fn ended_in_snapshot(read: &mut Read<'_>, id: ResourceId, read_at: u64) -> Resul
     Ok(convoy.state().label() != ConvoyLabel::Open)
 }
 
-/// The removal a checkout's integration calls for, with its clone at `clone_path` when it is a
-/// worktree's and the clone is held. A landed branch takes the landed removal; a clean and pushed
-/// one is removed plainly, keeping its branch; anything else, including integration that could
-/// not be judged, is archived and removed. An adopted checkout is not removed.
-pub fn removal_for(request: &CheckoutRequest, clone_path: Option<String>, integration: Option<&Inspection>) -> Option<CheckoutRemoval> {
+/// How a checkout is removed, with its clone at `clone_path` when it is a worktree's and the clone
+/// is held. An adopted checkout is not removed.
+pub fn removal_for(request: &CheckoutRequest, clone_path: Option<String>) -> Option<CheckoutRemoval> {
     let target_path = request.path.clone();
+    let branch = request.branch.clone();
     match &request.source {
         Source::Adopted => None,
         Source::Worktree => Some(match clone_path {
-            None => CheckoutRemoval::OrphanedWorktree { target_path },
-            Some(clone_path) => {
-                let branch = request.branch.clone();
-                match integration {
-                    Some(inspection) if inspection.landed == Some(true) => {
-                        CheckoutRemoval::LandedWorktree { clone_path, branch, target_path }
-                    }
-                    Some(inspection) if inspection.clean == Some(true) && inspection.pushed == Some(true) => {
-                        CheckoutRemoval::Worktree { clone_path, branch, target_path }
-                    }
-                    _ => CheckoutRemoval::ForcedWorktree { clone_path, branch, target_path },
-                }
-            }
+            None => CheckoutRemoval::OrphanedWorktree { branch, target_path },
+            Some(clone_path) => CheckoutRemoval::Worktree { clone_path, branch, target_path },
         }),
         Source::FreshClone { .. } if request.clone.is_some() => Some(CheckoutRemoval::LocalClone { target_path }),
         Source::FreshClone { .. } => Some(CheckoutRemoval::FreshClone { target_path }),
-    }
-}
-
-/// A removal's outcome as structured telemetry: the audit of what a release kept, by checkout,
-/// home and environment (owner ruling: audit records are telemetry). `event` names what happened.
-fn removal_events(checkout: &str, home: &str, environment: &str, outcome: &CheckoutRemovalOutcome) {
-    const TARGET: &str = "flotilla::checkout";
-    let preserved = match outcome {
-        CheckoutRemovalOutcome::Removed => None,
-        CheckoutRemovalOutcome::ArchivedAndRemoved { archive_path, preserved_branch } => {
-            tracing::warn!(target: TARGET, event = "CheckoutArchived", checkout, home, environment, archive = %archive_path, reason = "the checkout was not clean, pushed or landed", "checkout archived before removal");
-            preserved_branch.as_ref().map(|(branch, reason)| (branch, reason))
-        }
-        CheckoutRemovalOutcome::PreservedBranch { branch, reason } => Some((branch, reason)),
-        CheckoutRemovalOutcome::PreservedOrphanedCheckout { path } => {
-            tracing::warn!(target: TARGET, event = "OrphanedCheckoutPreserved", checkout, home, environment, path = %path, reason = "its Git admin directory is missing", "checkout preserved; recover its files before removing it");
-            None
-        }
-    };
-    if let Some((branch, reason)) = preserved {
-        tracing::warn!(target: TARGET, event = "CheckoutBranchPreserved", checkout, home, environment, branch = %branch, reason = %reason, "branch preserved during checkout removal");
     }
 }
 
@@ -392,25 +349,6 @@ fn materialisation_failure(error: CheckoutMaterialisationError) -> ProviderFailu
     }
 }
 
-/// Who is told when a finished convoy's checkout is held: its landed removal refuses work that is
-/// not clean, and the checkout waits until it is cleaned up and rechecked, or ruled archived.
-#[async_trait]
-pub trait CheckoutHolds: Send + Sync {
-    /// Checkout `checkout` at `home`, held for convoy `convoy`, is not released, for `reason`.
-    async fn held(&self, convoy: &str, home: &str, checkout: &str, reason: &str);
-    /// Checkout `checkout` at `home` is released: a hold on it, if one was told, has ended.
-    async fn released(&self, home: &str, checkout: &str);
-}
-
-/// Tells no one.
-pub struct NoCheckoutHolds;
-
-#[async_trait]
-impl CheckoutHolds for NoCheckoutHolds {
-    async fn held(&self, _: &str, _: &str, _: &str, _: &str) {}
-    async fn released(&self, _: &str, _: &str) {}
-}
-
 /// The running Checkout controller's rechecks at this home, by which a person's archive ruling
 /// reaches it: the ruling travels in the recheck and is acted on in that pass only. A restarted
 /// controller's channel replaces the last.
@@ -441,67 +379,6 @@ impl CheckoutRechecks {
     }
 }
 
-/// Why a landed checkout's removal is held: the work its inspection found not clean.
-fn held_reason(launch: &str, inspection: &Inspection) -> String {
-    let mut reason = format!("checkout {launch} landed, but its removal is held: the checkout is not clean");
-    for detail in &inspection.clean_details {
-        reason.push_str("\n  ");
-        reason.push_str(detail);
-    }
-    let checkout = launched(launch);
-    reason.push_str(&format!(
-        "\nclean it up and run `flotilla checkout {checkout} recheck`, or rule it archived with `flotilla checkout {checkout} archive`"
-    ));
-    reason
-}
-
-/// Why a checkout's removal is held when whether it landed could not be judged: the work its
-/// inspection found not clean, and why landing was not judged.
-fn unjudged_reason(launch: &str, inspection: &Inspection) -> String {
-    let mut reason = format!("checkout {launch} ended, but its removal is held: the checkout is not clean");
-    for detail in &inspection.clean_details {
-        reason.push_str("\n  ");
-        reason.push_str(detail);
-    }
-    reason.push_str("\nand whether it landed could not be judged");
-    for detail in &inspection.landed_details {
-        reason.push_str("\n  ");
-        reason.push_str(detail);
-    }
-    let checkout = launched(launch);
-    reason.push_str(&format!(
-        "\nclean it up and run `flotilla checkout {checkout} recheck`, or rule it archived with `flotilla checkout {checkout} archive`"
-    ));
-    reason
-}
-
-/// Why a checkout's removal was refused though its inspection found nothing to hold it: what the
-/// removal reported, and what the inspection judged of its work and landing.
-fn refused_reason(launch: &str, inspection: Option<&Inspection>, error: &str) -> String {
-    let mut reason = format!("checkout {launch} ended, but its removal failed: {error}");
-    match inspection {
-        Some(inspection) => {
-            let judged = |value: Option<bool>| value.map_or("unknown", |value| if value { "yes" } else { "no" });
-            reason.push_str(&format!(
-                "\nclean: {}, pushed: {}, landed: {}",
-                judged(inspection.clean),
-                judged(inspection.pushed),
-                judged(inspection.landed)
-            ));
-            for detail in inspection.landed_details.iter().filter(|_| inspection.landed != Some(true)) {
-                reason.push_str("\n  ");
-                reason.push_str(detail);
-            }
-        }
-        None => reason.push_str("\nits work could not be inspected"),
-    }
-    let checkout = launched(launch);
-    reason.push_str(&format!(
-        "\nrun `flotilla checkout {checkout} recheck` to try again, or rule it archived with `flotilla checkout {checkout} archive`"
-    ));
-    reason
-}
-
 /// The Checkout kind's [`Actuator`] over the host's checkout provider.
 pub struct CheckoutActuator<P> {
     provider: Arc<P>,
@@ -511,7 +388,6 @@ pub struct CheckoutActuator<P> {
     home: String,
     staged: StagedFacts<CheckoutFacts>,
     validation: Arc<dyn BranchValidation>,
-    holds: Arc<dyn CheckoutHolds>,
 }
 
 impl<P> CheckoutActuator<P> {
@@ -523,27 +399,12 @@ impl<P> CheckoutActuator<P> {
         home: impl Into<String>,
         staged: StagedFacts<CheckoutFacts>,
     ) -> Self {
-        Self {
-            provider,
-            inputs,
-            records,
-            reads,
-            home: home.into(),
-            staged,
-            validation: Arc::new(NoBranchValidation),
-            holds: Arc::new(NoCheckoutHolds),
-        }
+        Self { provider, inputs, records, reads, home: home.into(), staged, validation: Arc::new(NoBranchValidation) }
     }
 
     /// New branches are validated by `validation` before they are made.
     pub fn with_branch_validation(mut self, validation: Arc<dyn BranchValidation>) -> Self {
         self.validation = validation;
-        self
-    }
-
-    /// A held checkout is told to `holds`.
-    pub fn with_holds(mut self, holds: Arc<dyn CheckoutHolds>) -> Self {
-        self.holds = holds;
         self
     }
 }
@@ -719,113 +580,30 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
         Ok(Some(view.name))
     }
 
-    /// Checkout `checkout` is released here: its ruling is spent and its hold has ended.
-    async fn released(&self, checkout: &str) {
-        self.holds.released(&self.home, checkout).await;
-    }
-
-    /// Releases launch `name`: inspects it afresh, records the inspection, and removes it as its
-    /// integration says, or, when a person ruled it so, archives it and removes it whatever that
-    /// says.
-    async fn release_as(&self, name: &str, request: &CheckoutRequest, archive: bool) -> Result<(), ProviderFailure> {
+    /// Releases launch `name`: removes it, archiving its work first unless the work is clean and
+    /// on a remote.
+    async fn release_as(&self, request: &CheckoutRequest) -> Result<(), Cause> {
         let environment = &request.environment.name;
         if request.source == Source::Adopted {
             // Adopted where it was found: releasing it leaves it on disk.
             return Ok(());
         }
-        let checkout = launched(name);
         match self.provider.path_exists(environment, &request.path).await {
             // Nothing was made, or it is already gone.
-            Ok(Some(false)) => {
-                self.released(checkout).await;
-                return Ok(());
-            }
+            Ok(Some(false)) => return Ok(()),
             Ok(_) => {}
-            Err(error) => return Err(transient(error)),
+            Err(error) => return Err(transient_cause(error)),
         }
-        let holder = request.holder.as_ref().and_then(super::checkouts::checkout_holder);
-        if !archive {
-            self.inputs.associate(holder.as_ref()).await;
-        }
-        // Inputs that do not read are not none: what the work came to is judged once they read.
-        let inputs = self
-            .inputs
-            .inputs(holder.as_ref(), &spec_of(request))
-            .await
-            .map_err(|error| transient(format!("read checkout {name}'s inputs for its release: {error}")))?;
-        let integration = self.inspected(name, request, &inputs).await;
         let clone_path = match &request.source {
-            Source::Worktree => self.release_clone_path(request)?,
+            Source::Worktree => self.release_clone_path(request).map_err(|failure| failure.cause)?,
             _ => None,
         };
-        // A person's ruling archives it, as integration that could not be judged is.
-        let judged = if archive { None } else { integration.as_ref() };
-        let Some(removal) = removal_for(request, clone_path, judged) else { return Ok(()) };
-        // Work not clean whose landing could not be judged is held for a person, as landed work
-        // that is not clean is: unknown is not false, so it is not archived on the strength of it.
-        if let (CheckoutRemoval::ForcedWorktree { .. }, Some(inspection), Some(CheckoutHolder::Convoy(convoy))) =
-            (&removal, judged, &holder)
-        {
-            if inspection.landed.is_none() && inspection.clean == Some(false) {
-                self.holds.held(convoy, &self.home, checkout, &unjudged_reason(name, inspection)).await;
-                return Err(transient(format!(
-                    "checkout {name} is not clean and whether it landed could not be judged; held for a person"
-                )));
-            }
+        let Some(removal) = removal_for(request, clone_path) else { return Ok(()) };
+        let outcome = self.provider.remove(environment, &removal).await.map_err(transient_cause)?;
+        if let CheckoutRemovalOutcome::Archived { archive_path } = outcome {
+            tracing::warn!(target: "flotilla::checkout", event = "CheckoutArchived", home = %self.home, environment, path = %request.path, archive = %archive_path, "checkout work archived before its removal");
         }
-        match self.provider.remove(environment, &removal).await {
-            Ok(outcome) => {
-                removal_events(checkout, &self.home, environment, &outcome);
-                self.released(checkout).await;
-                Ok(())
-            }
-            Err(error) => {
-                // A convoy's checkout that is not released is never held silently: a person is
-                // told why. A landed checkout whose work is not clean says so; any other refusal
-                // says what the removal reported and what its inspection judged.
-                if let Some(CheckoutHolder::Convoy(convoy)) = &holder {
-                    let reason = match judged {
-                        Some(inspection)
-                            if matches!(removal, CheckoutRemoval::LandedWorktree { .. }) && inspection.clean == Some(false) =>
-                        {
-                            held_reason(name, inspection)
-                        }
-                        _ => refused_reason(name, judged, &error),
-                    };
-                    self.holds.held(convoy, &self.home, checkout, &reason).await;
-                }
-                Err(transient(error))
-            }
-        }
-    }
-
-    /// Inspects launch `name` afresh and records it; the integration its removal is decided from.
-    /// A failed inspection is recorded as failing and judges nothing afresh: a landing held before
-    /// stays landed, so its removal is the one that refuses dirty work (unknown is not false), and
-    /// anything else is archived before removal.
-    async fn inspected(&self, name: &str, request: &CheckoutRequest, inputs: &CheckoutInputs) -> Option<Inspection> {
-        let error = match self.record_inspection(name, request, inputs, false).await {
-            Ok(integration) => return integration,
-            Err(error) => error,
-        };
-        let records = Arc::clone(&self.records);
-        let launch = name.to_owned();
-        let held = tokio::task::spawn_blocking(carry(move || records.get(&launch, None)))
-            .await
-            .map_err(|error| error.to_string())
-            .and_then(|held| held)
-            .unwrap_or_else(|error| {
-                warn!(checkout = name, %error, "a released checkout's held inspection could not be read");
-                None
-            })
-            .and_then(|record| record.integration)
-            .map(|integration| integration.inspection)
-            .filter(|held| held.landed == Some(true));
-        match held {
-            Some(_) => warn!(checkout = name, %error, "a released checkout could not be inspected; its held landing stands"),
-            None => warn!(checkout = name, %error, "a released checkout could not be inspected; it is archived before removal"),
-        }
-        held
+        Ok(())
     }
 
     /// Inspects launch `name` afresh, reading its branch's remote ref when `remote`, and records
@@ -979,18 +757,12 @@ where
         Ok(request.path.clone())
     }
 
-    /// A removal not made is held: its work is a person's to rule on, or waits on its host's facts.
-    async fn release(&self, name: &str, request: &CheckoutRequest, _: Option<&str>) -> Result<(), Unreleased> {
-        self.release_as(name, request, false).await.map_err(|failure| Unreleased::Held(failure.cause))
-    }
-
-    /// A person ruled it archived: it is archived and removed, whatever its integration says.
-    async fn release_ruled(&self, name: &str, request: &CheckoutRequest, _: Option<&str>) -> Result<(), Unreleased> {
-        self.release_as(name, request, true).await.map_err(|failure| Unreleased::Held(failure.cause))
+    async fn release(&self, _: &str, request: &CheckoutRequest, _: Option<&str>) -> Result<(), Unreleased> {
+        self.release_as(request).await.map_err(Unreleased::Held)
     }
 
     fn followed(&self) -> Vec<KindCode> {
-        vec![ENVIRONMENT, CLONE, CONVOY, INTEGRATION, OBSERVATION]
+        vec![ENVIRONMENT, CLONE, CONVOY]
     }
 
     fn dependencies(&self, request: &CheckoutRequest) -> Vec<Identity> {
@@ -1001,16 +773,6 @@ where
 
     fn holder(&self, read: &mut Read<'_>, name: &str, _: &CheckoutRequest) -> Result<Holding, StoreError> {
         convoy_holding(read, name, &self.home)
-    }
-
-    /// A refused removal (work not clean, not pushed) waits on the checkout's integration being
-    /// written again, as it is once the work is cleaned up; a host's failure waits on its facts.
-    fn release_waits(&self, read: &mut Read<'_>, name: &str, request: &CheckoutRequest) -> Result<Vec<Identity>, StoreError> {
-        let mut waits = vec![Identity { kind: INTEGRATION, name: name.to_owned(), home: self.home.clone() }];
-        if let Some(host) = environment_host(read, &request.environment.name, &request.environment.home)? {
-            waits.push(Identity { kind: OBSERVATION, name: host, home: self.home.clone() });
-        }
-        Ok(waits)
     }
 
     fn usability(&self, read: &mut Read<'_>, request: &CheckoutRequest) -> Result<Vec<Usability>, StoreError> {

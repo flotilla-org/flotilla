@@ -225,10 +225,6 @@ impl Vcs for NoPushVcs {
         self.0.remove_materialised_checkout(branch, target).await
     }
 
-    async fn force_remove_materialised_checkout(&self, branch: &str, target: &str) -> Result<CheckoutRemoval, String> {
-        self.0.force_remove_materialised_checkout(branch, target).await
-    }
-
     async fn is_clean(&self) -> VcsCheck {
         self.0.is_clean().await
     }
@@ -266,8 +262,8 @@ impl Vcs for NoPushVcs {
         self.0.local_clone_is_clean(target).await
     }
 
-    async fn verify_local_clone_reclaimable(&self, target: &str) -> Result<(), String> {
-        self.0.verify_local_clone_reclaimable(target).await
+    async fn remove_clone(&self, target: &str) -> Result<CheckoutRemoval, String> {
+        self.0.remove_clone(target).await
     }
 
     async fn materialise_local_clone(&self, request: LocalCloneRequest<'_>) -> Result<(CheckoutMaterialisation, Option<String>), String> {

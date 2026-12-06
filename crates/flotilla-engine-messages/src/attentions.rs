@@ -292,12 +292,6 @@ impl MessagePrimitives {
             Fact::Stalled { role, .. } => {
                 Cause::Stalled { role: Read { address: child(&held.address, Kind::Role, role)?, revision: held.revision } }
             }
-            Fact::CheckoutHeld { host, checkout, .. } => {
-                // The checkout's address names it at its host, read at the convoy's revision that
-                // finished it, as a convoy role's is.
-                let at = Address::root(Kind::Host, host).map_err(|error| format!("host `{host}`: {error}"))?;
-                Cause::CheckoutHeld { checkout: Read { address: child(&at, Kind::Checkout, checkout)?, revision: held.revision } }
-            }
         };
         Ok((cause, inbox))
     }

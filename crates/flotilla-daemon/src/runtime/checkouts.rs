@@ -16,12 +16,10 @@ use flotilla_protocol::RepositoryKey;
 use flotilla_provisioning::{
     checkout_runtime::{CheckoutRemoval, CheckoutRemovalOutcome, PreparedCheckout},
     engine::checkout_actuator::{
-        Against, BranchLookupError, BranchValidation, CheckoutActuator, CheckoutHolds, CheckoutInputs, CheckoutProvider, FreshClone,
-        HolderInputs,
+        Against, BranchLookupError, BranchValidation, CheckoutActuator, CheckoutInputs, CheckoutProvider, FreshClone, HolderInputs,
     },
 };
 use flotilla_resources::{
-    attentions::{Attention, Fact, Sender, Subject},
     checkout_integration::convoy_change_request_id,
     checkout_records::{CheckoutHolder, Inspection},
     CheckoutSpec, CloneCredentials, Convoy, Forge, LandedEvidence, ResourceError, ResourceObject, Vessel,
@@ -151,7 +149,6 @@ impl BranchValidation for ForgeBranchValidation {
 /// branch, and, for a fresh clone, the credential grants of the vessel whose environment it is
 /// cloned into, from the convoy's frozen requirement.
 pub(super) struct ConvoyHolderInputs {
-    pub(super) daemon: Arc<InProcessDaemon>,
     pub(super) vessels: Arc<dyn KindKeyed<Vessel>>,
     pub(super) convoys: Arc<dyn KindKeyed<Convoy>>,
     pub(super) forges: Arc<dyn KindQueried<Forge>>,
@@ -225,27 +222,6 @@ impl HolderInputs for ConvoyHolderInputs {
             change_request_searched: convoy.status.as_ref().is_some_and(|status| status.branch_subject_scan_at.is_some()),
         })
     }
-
-    /// The convoy's branch is searched for its change request now, unless it is bound to one or its
-    /// branch scan is recorded: branch discovery does not search an ended convoy's branch. Only the
-    /// convoy released is searched.
-    async fn associate(&self, holder: Option<&CheckoutHolder>) {
-        let Some(CheckoutHolder::Convoy(launch)) = holder else { return };
-        let convoy = match self.convoys.get_read(&self.namespace, launch).await {
-            Ok(convoy) => convoy.object,
-            Err(error) => {
-                debug!(convoy = %launch, %error, "a released checkout's convoy did not read; its association is not searched");
-                return;
-            }
-        };
-        if convoy.spec.change_request.is_some() || convoy.status.as_ref().is_some_and(|status| status.branch_subject_scan_at.is_some()) {
-            return;
-        }
-        let Some(branch) = convoy.spec.r#ref.as_deref() else { return };
-        if let Err(error) = self.daemon.discover_convoy_branch_subjects(&self.namespace, launch, branch).await {
-            warn!(convoy = %launch, %branch, %error, "a released checkout's convoy branch could not be searched; its landing stays unknown");
-        }
-    }
 }
 
 /// Rechecks this home's checkout launches as the refresh's discovered checkouts change (#3108): a
@@ -309,32 +285,6 @@ async fn recheck_launches(state: &super::state::ControllerRuntimeState, path: Op
         }
     }
     true
-}
-
-/// A held checkout told to a person as teardown's attention about it, on the convoy it was held
-/// for, and withdrawn once it is released.
-pub(super) struct AttentionHolds {
-    pub(super) daemon: Arc<InProcessDaemon>,
-    pub(super) namespace: String,
-}
-
-#[async_trait]
-impl CheckoutHolds for AttentionHolds {
-    async fn held(&self, convoy: &str, home: &str, checkout: &str, reason: &str) {
-        let fact = Fact::CheckoutHeld { convoy: convoy.to_owned(), host: home.to_owned(), checkout: checkout.to_owned() };
-        if let Err(error) =
-            self.daemon.attentions().raise(&self.namespace, &Attention::new(fact, reason, flotilla_resources::clock::now())).await
-        {
-            warn!(%checkout, %error, "a held checkout could not be told to a person");
-        }
-    }
-
-    async fn released(&self, home: &str, checkout: &str) {
-        let subject = Subject::Checkout { host: home.to_owned(), checkout: checkout.to_owned() };
-        if let Err(error) = self.daemon.attentions().clear(&self.namespace, Sender::Teardown, &subject).await {
-            warn!(%checkout, %error, "a released checkout's hold could not be withdrawn");
-        }
-    }
 }
 
 /// What a gate's inspection request asks of this host: checkout `checkout` inspected afresh, its

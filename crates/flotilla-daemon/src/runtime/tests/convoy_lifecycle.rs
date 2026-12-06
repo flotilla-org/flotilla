@@ -274,7 +274,7 @@ async fn checkout_removals_queue_across_environments_and_release_capacity() {
         } else {
             state.with_checkout_removal_concurrency(NonZeroUsize::new(concurrency).expect("positive limit"))
         });
-        let removal = CheckoutRemoval::OrphanedWorktree { target_path: "/checkouts/queued".into() };
+        let removal = CheckoutRemoval::OrphanedWorktree { branch: "queued".into(), target_path: "/checkouts/queued".into() };
         let runtime = RoutingCheckoutRuntime { state: Arc::clone(&state), change_requests: None };
         assert!(runtime.remove_checkout_in("missing-environment", &removal).await.is_err(), "failed removals release capacity");
         let mut tasks = Vec::new();
@@ -324,7 +324,7 @@ async fn checkout_archive_catalog_keeps_custom_roots_after_checkout_resources_ar
     state
         .register_checkout_archive_roots(
             "host-direct-test-host",
-            &CheckoutRemoval::ForcedWorktree {
+            &CheckoutRemoval::Worktree {
                 clone_path: temp.path().join("custom/base").display().to_string(),
                 branch: "feature/work".to_string(),
                 target_path: temp.path().join("checkouts/work").display().to_string(),
@@ -801,146 +801,6 @@ async fn passing_teardown_gate_removes_the_managed_worktree_path() {
     .await;
 
     run_stage4a_flow_reaches_running_and_completes_convoy(daemon, config, repo_default_dir, CompletionAction::Delete).await;
-}
-
-/// A convoy whose work completes naming change request 884, read by the forge observer in
-/// `state`, its branch pushed when `pushed`: what became of its checkout.
-async fn checkout_release_after_change_request(
-    state: flotilla_resources::ObservedChangeRequestState,
-    pushed: bool,
-    untracked: bool,
-    then: OnHold,
-) -> ReleaseSeen {
-    checkout_released(state, pushed, untracked, then, Release::Prompt).await
-}
-
-/// As [`checkout_release_after_change_request`], its release reaching the checkout as `release`.
-async fn checkout_released(
-    state: flotilla_resources::ObservedChangeRequestState,
-    pushed: bool,
-    untracked: bool,
-    then: OnHold,
-    release: Release,
-) -> ReleaseSeen {
-    let temp = TempDir::new().expect("tempdir");
-    let repo_default_dir = temp.path().join("flotilla-repos");
-    let git_repo =
-        TestGitRepo::init(temp.path().join("repo")).with_initial_commit().with_origin("git@github.com:flotilla-org/flotilla.git");
-    let repo = git_repo.path().to_path_buf();
-    let config_base = temp.path().join("config");
-    fs::create_dir_all(&config_base).expect("config directory");
-    fs::write(config_base.join("daemon.toml"), "machine_id = \"change-request-release-test\"\n").expect("daemon config");
-    let config = Arc::new(ConfigStore::with_base(config_base));
-    config.add_observation_root(&ExecutionEnvironmentPath::new(&repo)).expect("persist observation root");
-    let daemon = daemon_with_runner_and_change_requests(
-        vec![repo.clone()],
-        Arc::clone(&config),
-        Arc::new(Stage4aGitRunner { inner: Arc::new(MergedPrProcessRunner::new(884)), upstream: repo.clone() }),
-        Some(Arc::new(FakeChangeRequest::new())),
-    )
-    .await;
-    run_stage4a_flow_reaches_running_and_completes_convoy(
-        daemon,
-        config,
-        repo_default_dir,
-        CompletionAction::ChangeRequest { state, pushed, untracked, then, release },
-    )
-    .await
-    .expect("what became of the checkout")
-}
-
-// F5 (run 3): the checkout is held for the convoy's launch, `<name>#<n>`, and its change request
-// is found through that launch's convoy, so a merged one lands it. Its commits were never pushed,
-// so without the change request it would be archived as forced removal.
-#[tokio::test(start_paused = true)]
-async fn a_merged_change_request_releases_its_checkout_as_landed() {
-    let seen =
-        checkout_release_after_change_request(flotilla_resources::ObservedChangeRequestState::Merged, false, false, OnHold::Nothing).await;
-    assert_eq!(seen.convoy, Some(ConvoyPhase::Landed), "{seen:?}");
-    assert_eq!(seen.landed, Some(true), "{seen:?}");
-    assert!(matches!(seen.reading, LifecycleReading::Released), "{seen:?}");
-    assert!(!seen.on_disk, "{seen:?}");
-    assert_eq!(seen.archives, 0, "a landed checkout is removed, not archived: {seen:?}");
-}
-
-// The convoy ends, its change request's observer has its chance to collect the observation, and
-// only then is the checkout released: the convoy's demand is held until the checkout it holds is
-// released, so the merged change request is still observed and the checkout is removed as landed.
-#[tokio::test(start_paused = true)]
-async fn a_checkout_released_after_its_convoy_ended_is_still_judged_against_its_merged_change_request() {
-    let seen =
-        checkout_released(flotilla_resources::ObservedChangeRequestState::Merged, false, false, OnHold::Nothing, Release::AfterCollection)
-            .await;
-    assert_eq!(seen.convoy, Some(ConvoyPhase::Landed), "{seen:?}");
-    assert_eq!(seen.landed, Some(true), "{seen:?}");
-    assert!(matches!(seen.reading, LifecycleReading::Released), "{seen:?}");
-    assert!(!seen.on_disk, "{seen:?}");
-    assert_eq!(seen.archives, 0, "a landed checkout is removed, not archived: {seen:?}");
-}
-
-// A change request closed unmerged did not land the work: its checkout is kept as an archive,
-// never removed as landed.
-#[tokio::test(start_paused = true)]
-async fn a_change_request_closed_unmerged_archives_its_checkout() {
-    let seen =
-        checkout_release_after_change_request(flotilla_resources::ObservedChangeRequestState::Closed, false, false, OnHold::Nothing).await;
-    assert_eq!(seen.convoy, Some(ConvoyPhase::Landed), "{seen:?}");
-    assert_eq!(seen.landed, Some(false), "{seen:?}");
-    assert!(seen.landed_details.iter().any(|detail| detail.contains("#884")), "the change request was read: {seen:?}");
-    assert_eq!(seen.pushed, Some(false), "{seen:?}");
-    assert!(matches!(seen.reading, LifecycleReading::Released), "{seen:?}");
-    assert!(!seen.on_disk, "{seen:?}");
-    assert_eq!(seen.archives, 1, "{seen:?}");
-}
-
-// An unmerged branch pushed to origin under its own name is pushed, though it is ahead of the
-// origin/main it was made from: its clean checkout is removed as clean and pushed, keeping the
-// branch, and nothing is archived.
-#[tokio::test(start_paused = true)]
-async fn an_unmerged_pushed_clean_branch_is_removed_as_pushed_not_archived() {
-    let seen =
-        checkout_release_after_change_request(flotilla_resources::ObservedChangeRequestState::Closed, true, false, OnHold::Nothing).await;
-    assert_eq!(seen.convoy, Some(ConvoyPhase::Landed), "{seen:?}");
-    assert_eq!(seen.landed, Some(false), "{seen:?}");
-    assert_eq!(seen.pushed, Some(true), "{seen:?}");
-    assert!(matches!(seen.reading, LifecycleReading::Released), "{seen:?}");
-    assert!(!seen.on_disk, "{seen:?}");
-    assert!(seen.branch_kept, "{seen:?}");
-    assert_eq!(seen.archives, 0, "a pushed checkout is not archived: {seen:?}");
-}
-
-/// A merged change request's checkout left with an untracked file is landed, but its landed
-/// removal refuses a checkout that is not clean: a person is told, naming the file, and the
-/// convoy's explanation shows the hold. Then `then` acts.
-async fn held_landed_checkout(then: OnHold) -> ReleaseSeen {
-    let seen = checkout_release_after_change_request(flotilla_resources::ObservedChangeRequestState::Merged, false, true, then).await;
-    assert_eq!(seen.convoy, Some(ConvoyPhase::Landed), "{seen:?}");
-    assert_eq!(seen.landed, Some(true), "{seen:?}");
-    let told = seen.told.as_deref().unwrap_or_else(|| panic!("a person is told the release is held: {seen:?}"));
-    assert!(told.contains("left-over.pyc"), "the reason names the file: {seen:?}");
-    assert_eq!(seen.explained.as_deref(), Some(told), "the explanation shows the hold: {seen:?}");
-    seen
-}
-
-// Cleaned up and rechecked, the held checkout is released as landed: removed, nothing archived,
-// and the person's attention withdrawn.
-#[tokio::test(start_paused = true)]
-async fn a_held_landed_checkout_cleaned_and_rechecked_is_released() {
-    let seen = held_landed_checkout(OnHold::CleanAndRecheck).await;
-    assert!(matches!(seen.reading, LifecycleReading::Released), "{seen:?}");
-    assert!(!seen.on_disk, "{seen:?}");
-    assert_eq!(seen.archives, 0, "{seen:?}");
-    assert_eq!(seen.still_told, 0, "the attention is withdrawn: {seen:?}");
-}
-
-// Ruled archived, the held checkout is archived and removed, and the person's attention withdrawn.
-#[tokio::test(start_paused = true)]
-async fn a_held_landed_checkout_ruled_archived_is_archived_and_released() {
-    let seen = held_landed_checkout(OnHold::Archive).await;
-    assert!(matches!(seen.reading, LifecycleReading::Released), "{seen:?}");
-    assert!(!seen.on_disk, "{seen:?}");
-    assert_eq!(seen.archives, 1, "{seen:?}");
-    assert_eq!(seen.still_told, 0, "the attention is withdrawn: {seen:?}");
 }
 
 #[test]

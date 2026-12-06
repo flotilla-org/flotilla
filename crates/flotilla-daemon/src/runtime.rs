@@ -1344,7 +1344,6 @@ fn spawn_checkout_controller(
     let actuator = CheckoutActuator::new(
         Arc::new(checkouts::EngineCheckoutProvider { routing }),
         Arc::new(checkouts::ConvoyHolderInputs {
-            daemon: Arc::clone(&state.daemon),
             vessels: state.daemon.resource_reads().keyed(),
             convoys: state.daemon.resource_reads().keyed(),
             forges: state.daemon.resource_reads().queried(),
@@ -1360,8 +1359,7 @@ fn spawn_checkout_controller(
     // A held checkout is told to a person; one they rule archived reaches the controller as a
     // recheck carrying the ruling.
     state.daemon.checkout_rechecks().wake_with(state.checkout_rechecks.clone());
-    let holds = checkouts::AttentionHolds { daemon: Arc::clone(&state.daemon), namespace: state.namespace.clone() };
-    let actuator = Arc::new(actuator.with_holds(Arc::new(holds)));
+    let actuator = Arc::new(actuator);
     // This host's checkout inspector answers gates' inspection requests through the same
     // actuator, so an inspection is recorded as the controller records it.
     let primitives = state.daemon.message_primitives();

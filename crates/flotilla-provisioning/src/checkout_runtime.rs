@@ -14,47 +14,27 @@ use flotilla_store::{kind_ports::KindQueried, StoreQuery};
 use flotilla_vcs::checkout_integration::{inspect_recorded_checkout_integration, ChangeRequestIntegrationInput, RecordedAssociation};
 use flotilla_vcs::providers::vessel_owned::VesselOwnedCheckout;
 use flotilla_vcs::vcs as core_vcs;
-use flotilla_vcs::vcs::CheckoutRegistration;
 use flotilla_vcs::vcs::Vcs;
 use tracing::{debug, warn};
 
 use crate::reconcilers::clone::runtime::{clone_staging_path, controller_vcs};
 
-/// How a checkout is removed: a worktree from its clone (plainly, archiving first, or as landed),
-/// a worktree whose clone is gone, or a clone of its own.
+/// How a checkout is removed: a worktree from its clone, a worktree whose clone is gone, or a
+/// clone of its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CheckoutRemoval {
     Worktree { clone_path: String, branch: String, target_path: String },
-    ForcedWorktree { clone_path: String, branch: String, target_path: String },
-    LandedWorktree { clone_path: String, branch: String, target_path: String },
-    OrphanedWorktree { target_path: String },
+    OrphanedWorktree { branch: String, target_path: String },
     FreshClone { target_path: String },
     LocalClone { target_path: String },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BranchPreservationReason {
-    CommitsPastBase,
-    CheckedOutElsewhere,
-    NotCreatedForConvoy,
-}
-
-impl std::fmt::Display for BranchPreservationReason {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(match self {
-            Self::CommitsPastBase => "has commits beyond the recorded base",
-            Self::CheckedOutElsewhere => "is checked out in another worktree",
-            Self::NotCreatedForConvoy => "was not created for this convoy",
-        })
-    }
-}
-
+/// What a removal did with the checkout's work: nothing needed keeping, or it was archived at
+/// `archive_path` first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CheckoutRemovalOutcome {
     Removed,
-    ArchivedAndRemoved { archive_path: String, preserved_branch: Option<(String, BranchPreservationReason)> },
-    PreservedBranch { branch: String, reason: BranchPreservationReason },
-    PreservedOrphanedCheckout { path: String },
+    Archived { archive_path: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,12 +72,10 @@ impl ChangeRequestObservations {
 /// Selects the VCS discovery path used by the daemon’s environment-routing adapter.
 pub fn removal_source_path(removal: &CheckoutRemoval) -> &str {
     match removal {
-        CheckoutRemoval::Worktree { clone_path, .. }
-        | CheckoutRemoval::ForcedWorktree { clone_path, .. }
-        | CheckoutRemoval::LandedWorktree { clone_path, .. } => clone_path,
+        CheckoutRemoval::Worktree { clone_path, .. } => clone_path,
         CheckoutRemoval::LocalClone { target_path }
         | CheckoutRemoval::FreshClone { target_path }
-        | CheckoutRemoval::OrphanedWorktree { target_path } => target_path,
+        | CheckoutRemoval::OrphanedWorktree { target_path, .. } => target_path,
     }
 }
 
@@ -217,110 +195,45 @@ impl CheckoutControllerRuntime {
 
     async fn remove_checkout_impl(&self, removal: &CheckoutRemoval) -> Result<CheckoutRemovalOutcome, String> {
         let runner = self.local_runner()?;
-        let outcome = match removal {
-            CheckoutRemoval::LocalClone { target_path } => {
-                VesselOwnedCheckout.verify_local_clone_reclaimable(target_path).await?;
-                flotilla_vcs::vcs::remove_checkout_tree(&*runner, utf8_path(target_path)?).await?;
-                flotilla_vcs::vcs::remove_checkout_tree(&*runner, &clone_staging_path(utf8_path(target_path)?)).await?;
-                Ok(CheckoutRemovalOutcome::Removed)
-            }
+        let removed = match removal {
+            // The host runs no Git in a vessel-writable clone: its work cannot be judged here.
+            CheckoutRemoval::LocalClone { target_path } => VesselOwnedCheckout.remove_clone(target_path).await?,
             CheckoutRemoval::FreshClone { target_path } => {
-                // A fresh clone is the only copy of its unpublished work, so apply
-                // the guard local clones get: hold the finalizer rather than remove it.
-                if runner.path_exists(Path::new(target_path)).await? {
-                    let vcs = controller_vcs(&self.vcs, &self.runner, target_path)?;
-                    vcs.verify_local_clone_reclaimable(target_path).await?;
-                }
-                let target_path = utf8_path(target_path)?;
-                flotilla_vcs::vcs::remove_checkout_tree(&*runner, target_path).await?;
-                flotilla_vcs::vcs::remove_checkout_tree(&*runner, &clone_staging_path(target_path)).await?;
-                Ok(CheckoutRemovalOutcome::Removed)
+                let removed = if runner.path_exists(Path::new(target_path)).await? {
+                    controller_vcs(&self.vcs, &self.runner, target_path)?.remove_clone(target_path).await?
+                } else {
+                    core_vcs::CheckoutRemoval::Removed
+                };
+                flotilla_vcs::vcs::remove_checkout_tree(&*runner, &clone_staging_path(utf8_path(target_path)?)).await?;
+                removed
             }
-            CheckoutRemoval::OrphanedWorktree { target_path } => {
-                // The Clone resource may be gone while the linked checkout and
-                // its shared registration remain. Release it before deleting
-                // the last path from which its VCS can still be discovered.
-                let registration = if runner.path_exists(&Path::new(target_path).join(".git")).await? {
-                    let vcs = controller_vcs(&self.vcs, &self.runner, target_path)?;
-                    if let Err(error) = vcs.checkout_registration(target_path, CheckoutRegistration::Release).await {
-                        return match vcs.orphaned_worktree(target_path).await {
-                            Ok(true) => Ok(CheckoutRemovalOutcome::PreservedOrphanedCheckout { path: target_path.to_string() }),
-                            Ok(false) => Err(error),
-                            Err(probe_error) => Err(format!("{error}; orphaned worktree probe failed: {probe_error}")),
-                        };
-                    }
-                    Some(vcs)
+            // The Clone resource may be gone while the linked checkout and its shared
+            // registration remain: the VCS found at the checkout removes it from its clone.
+            CheckoutRemoval::OrphanedWorktree { branch, target_path } => {
+                if runner.path_exists(&Path::new(target_path).join(".git")).await? {
+                    controller_vcs(&self.vcs, &self.runner, target_path)?.remove_materialised_checkout(branch, target_path).await?
                 } else {
-                    None
-                };
-                if let Err(error) = flotilla_vcs::vcs::remove_checkout_tree(&*runner, utf8_path(target_path)?).await {
-                    if let Some(vcs) = registration {
-                        let reason = managed_checkout_reason(
-                            None,
-                            Path::new(target_path).file_name().unwrap_or_default().to_string_lossy().as_ref(),
-                        );
-                        if let Err(restore) =
-                            vcs.checkout_registration(target_path, CheckoutRegistration::Protect { reason: &reason }).await
-                        {
-                            return Err(format!("{error}; registration protection restoration failed: {restore}"));
-                        }
-                    }
-                    return Err(error);
-                }
-                Ok(CheckoutRemovalOutcome::Removed)
-            }
-            CheckoutRemoval::Worktree { branch, target_path, .. }
-            | CheckoutRemoval::ForcedWorktree { branch, target_path, .. }
-            | CheckoutRemoval::LandedWorktree { branch, target_path, .. } => {
-                let vcs = controller_vcs(&self.vcs, &self.runner, removal_source_path(removal))?;
-                let result = if matches!(removal, CheckoutRemoval::ForcedWorktree { .. }) {
-                    vcs.force_remove_materialised_checkout(branch, target_path).await?
-                } else {
-                    vcs.remove_materialised_checkout(branch, target_path).await?
-                };
-                let result = if matches!(removal, CheckoutRemoval::LandedWorktree { .. })
-                    && matches!(
-                        result,
-                        core_vcs::CheckoutRemoval::PreservedCheckout { reason: core_vcs::CheckoutPreservationReason::DifferentBranch, .. }
-                    ) {
-                    // A merged PR may have deleted its head ref after a squash.
-                    // Archive first so a checkout that changed since settlement
-                    // evidence was observed still remains recoverable.
-                    vcs.force_remove_materialised_checkout(branch, target_path).await?
-                } else {
-                    result
-                };
-                match result {
-                    core_vcs::CheckoutRemoval::Removed => Ok(CheckoutRemovalOutcome::Removed),
-                    core_vcs::CheckoutRemoval::ArchivedAndRemoved { archive_path, preserved_branch } => {
-                        tracing::warn!(checkout = %target_path, archive = %archive_path, "checkout archive saved before forced removal");
-                        let preserved_branch = preserved_branch
-                            .map(|(branch, reason)| branch_preservation_reason(reason).map(|reason| (branch, reason)))
-                            .transpose()?;
-                        Ok(CheckoutRemovalOutcome::ArchivedAndRemoved { archive_path, preserved_branch })
-                    }
-                    core_vcs::CheckoutRemoval::PreservedBranch { branch, reason } => {
-                        let reason = branch_preservation_reason(reason)?;
-                        Ok(CheckoutRemovalOutcome::PreservedBranch { branch, reason })
-                    }
-                    core_vcs::CheckoutRemoval::PreservedCheckout {
-                        path,
-                        reason: core_vcs::CheckoutPreservationReason::OrphanedCheckout,
-                    } => Ok(CheckoutRemovalOutcome::PreservedOrphanedCheckout { path }),
-                    core_vcs::CheckoutRemoval::PreservedCheckout { path, reason } => Err(format!("checkout {path} preserved: {reason:?}")),
+                    flotilla_vcs::vcs::remove_checkout_tree(&*runner, utf8_path(target_path)?).await?;
+                    core_vcs::CheckoutRemoval::Removed
                 }
             }
-        }?;
+            CheckoutRemoval::Worktree { branch, target_path, .. } => {
+                controller_vcs(&self.vcs, &self.runner, removal_source_path(removal))?
+                    .remove_materialised_checkout(branch, target_path)
+                    .await?
+            }
+        };
         let target_path = match removal {
             CheckoutRemoval::LocalClone { target_path }
             | CheckoutRemoval::FreshClone { target_path }
-            | CheckoutRemoval::OrphanedWorktree { target_path }
-            | CheckoutRemoval::Worktree { target_path, .. }
-            | CheckoutRemoval::ForcedWorktree { target_path, .. }
-            | CheckoutRemoval::LandedWorktree { target_path, .. } => target_path,
+            | CheckoutRemoval::OrphanedWorktree { target_path, .. }
+            | CheckoutRemoval::Worktree { target_path, .. } => target_path,
         };
         cleanup_convoy_checkout_parents(&*runner, Path::new(target_path)).await;
-        Ok(outcome)
+        Ok(match removed {
+            core_vcs::CheckoutRemoval::Removed => CheckoutRemovalOutcome::Removed,
+            core_vcs::CheckoutRemoval::ArchivedAndRemoved { archive_path } => CheckoutRemovalOutcome::Archived { archive_path },
+        })
     }
 }
 
@@ -435,15 +348,6 @@ impl CheckoutControllerRuntime {
     }
     pub fn vcs(&self, checkout: &str) -> Result<Arc<dyn Vcs>, String> {
         controller_vcs(&self.vcs, &self.runner, checkout)
-    }
-}
-
-fn branch_preservation_reason(reason: core_vcs::CheckoutPreservationReason) -> Result<BranchPreservationReason, String> {
-    match reason {
-        core_vcs::CheckoutPreservationReason::CommitsPastBase => Ok(BranchPreservationReason::CommitsPastBase),
-        core_vcs::CheckoutPreservationReason::CheckedOutElsewhere => Ok(BranchPreservationReason::CheckedOutElsewhere),
-        core_vcs::CheckoutPreservationReason::NotCreatedForConvoy => Ok(BranchPreservationReason::NotCreatedForConvoy),
-        other => Err(format!("unexpected branch preservation reason: {other:?}")),
     }
 }
 
