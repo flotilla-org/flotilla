@@ -9,8 +9,9 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use flotilla_engine_store::{follow::Followed, watch::EngineWatch};
-use flotilla_provisioning::stored::{
-    account::AccountBinding, checkout::Checkout, environment::Environment, standing_role::StandingRoleRecord,
+use flotilla_provisioning::{
+    engine::terminals::holder_vessel,
+    stored::{account::AccountBinding, checkout::Checkout, environment::Environment, standing_role::StandingRoleRecord},
 };
 use flotilla_resources::{
     access_delivery::convoy_of_access, account_access::requester_parts, convoy::engine::convoy_records, AccessDeliverySpec, Clock,
@@ -225,7 +226,7 @@ fn named(read: &mut Read<'_>, identity: &Identity, home: &str) -> Result<Option<
     } else if kind == <Resource<Environment> as Kind>::CODE {
         match read.load::<Resource<Environment>>(id)? {
             // Its vessel's lease is homed with it.
-            Some(loaded) => match loaded.value.spec().holder.as_ref().and_then(|holder| holder.0.strip_prefix("vessel:")) {
+            Some(loaded) => match loaded.value.spec().holder.as_ref().and_then(holder_vessel) {
                 Some(vessel) => match read.resolve(<Resource<Vessel> as Kind>::CODE, vessel, &identity.home)? {
                     Some(vessel) => {
                         Some(read.load::<Resource<Vessel>>(vessel)?.map(|loaded| convoy_here(&loaded.value, home)).unwrap_or_default())

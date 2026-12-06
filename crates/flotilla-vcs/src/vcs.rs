@@ -1452,14 +1452,16 @@ impl Vcs for FlotillaVcs {
         let clone_path = clone.to_str().ok_or_else(|| "clone path is not valid UTF-8".to_string())?;
         let admin = GitCliBackend::explicit_checkout(clone, &*self.runner).with_strategy(&self.strategy);
         admin.set_aside_worktree(target, &aside).await?;
-        remove_checkout_tree(&*self.runner, &aside).await?;
+        // Its registration and branch go before the tree set aside does, so a deletion that fails
+        // leaves only that tree, which a retry deletes whether or not it can find the clone.
         admin.worktree_prune().await?;
-        remove_empty_worktree_parents(&*self.runner, clone_path, target).await?;
         // A branch the convoy made, holding nothing beyond the base it was made from, goes with
         // it; any other stays in the clone.
         if admin.branch_ownership(branch, CheckoutSharing::Shared).await? == CheckoutOwnership::OwnedAtBase {
             admin.delete_owned_branch(branch).await?;
         }
+        remove_checkout_tree(&*self.runner, &aside).await?;
+        remove_empty_worktree_parents(&*self.runner, clone_path, target).await?;
         Ok(match archive_path {
             Some(archive_path) => CheckoutRemoval::ArchivedAndRemoved { archive_path },
             None => CheckoutRemoval::Removed,
@@ -5213,26 +5215,32 @@ mod tests {
         names
     }
 
+    // Whether the checkout is addressed through its clone or at the worktree itself, as one whose
+    // clone's record is gone is.
     #[tokio::test]
     async fn a_removal_that_failed_partway_succeeds_once_its_cause_is_gone() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let root = dir.path().canonicalize().expect("physical temp root");
-        let at = format!("{}.flotilla-removing", root.join("checkout").display());
-        let runner = Arc::new(Blocked { program: "sh", at, blocked: true.into() });
-        let (vcs, target) = checkout_with_work(&root, runner.clone()).await;
+        for at_worktree in [false, true] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let root = dir.path().canonicalize().expect("physical temp root");
+            let at = format!("{}.flotilla-removing", root.join("checkout").display());
+            let runner = Arc::new(Blocked { program: "sh", at, blocked: true.into() });
+            let (vcs, target) = checkout_with_work(&root, runner.clone()).await;
+            let vcs = if at_worktree { test_fl(Path::new(&target), runner.clone(), true) } else { vcs };
 
-        for _ in 0..2 {
-            let error = vcs.remove_materialised_checkout("convoy/work", &target).await.expect_err("busy");
-            assert!(error.contains("Device or resource busy"), "{error}");
+            for _ in 0..2 {
+                let error = vcs.remove_materialised_checkout("convoy/work", &target).await.expect_err("busy");
+                assert!(error.contains("Device or resource busy"), "{error}");
+            }
+            runner.blocked.store(false, std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(vcs.remove_materialised_checkout("convoy/work", &target).await.expect("retry"), CheckoutRemoval::Removed);
+            assert!(!Path::new(&target).exists());
+            assert!(!Path::new(&runner.at).exists());
+            assert!(!root.join("source/.git/worktrees/checkout").exists(), "its registration is pruned");
+            assert!(!root.join("source/.git/refs/heads/convoy/work").exists(), "the branch it made at its base goes with it");
+            let [archive] = archives(&root).try_into().expect("one archive");
+            let patch = std::fs::read_to_string(root.join(".flotilla-archives").join(archive).join("changes.patch")).expect("patch");
+            assert!(patch.contains("uncommitted"), "{patch}");
         }
-        runner.blocked.store(false, std::sync::atomic::Ordering::SeqCst);
-        assert_eq!(vcs.remove_materialised_checkout("convoy/work", &target).await.expect("retry"), CheckoutRemoval::Removed);
-        assert!(!Path::new(&target).exists());
-        assert!(!Path::new(&runner.at).exists());
-        assert!(!root.join("source/.git/worktrees/checkout").exists(), "its registration is pruned");
-        let [archive] = archives(&root).try_into().expect("one archive");
-        let patch = std::fs::read_to_string(root.join(".flotilla-archives").join(archive).join("changes.patch")).expect("patch");
-        assert!(patch.contains("uncommitted"), "{patch}");
     }
 
     #[tokio::test]

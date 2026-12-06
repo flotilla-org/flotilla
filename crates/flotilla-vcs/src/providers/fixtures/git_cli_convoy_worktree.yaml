@@ -88,7 +88,7 @@ rounds:
     - origin/main
     cwd: /
     stdout: |
-      HEAD is now at c406099 initial
+      HEAD is now at f2d1167 initial
     exit_code: 0
   - channel: command
     cmd: git
@@ -100,7 +100,7 @@ rounds:
     - HEAD
     cwd: /
     stdout: |
-      c406099430db92292cf4d943e3ea0193c3651647
+      f2d1167db80e4224f9d0a18cac43b0e7aad2b275
     exit_code: 0
   - channel: command
     cmd: git
@@ -109,7 +109,7 @@ rounds:
     - '{root}/repo'
     - update-ref
     - refs/flotilla/bootstrap/convoy/new
-    - c406099430db92292cf4d943e3ea0193c3651647
+    - f2d1167db80e4224f9d0a18cac43b0e7aad2b275
     cwd: /
     stdout: ''
     exit_code: 0
@@ -123,7 +123,7 @@ rounds:
     - --porcelain
     - -z
     cwd: /
-    stdout: "worktree {root}/repo\0HEAD c406099430db92292cf4d943e3ea0193c3651647\0branch refs/heads/main\0\0worktree {root}/convoy-new\0HEAD c406099430db92292cf4d943e3ea0193c3651647\0branch refs/heads/convoy/new\0locked flotilla-managed: convoy/new\0\0"
+    stdout: "worktree {root}/repo\0HEAD f2d1167db80e4224f9d0a18cac43b0e7aad2b275\0branch refs/heads/main\0\0worktree {root}/convoy-new\0HEAD f2d1167db80e4224f9d0a18cac43b0e7aad2b275\0branch refs/heads/convoy/new\0locked flotilla-managed: convoy/new\0\0"
     exit_code: 0
   - channel: command
     cmd: git
@@ -146,7 +146,7 @@ rounds:
     - --porcelain
     - -z
     cwd: /
-    stdout: "worktree {root}/repo\0HEAD c406099430db92292cf4d943e3ea0193c3651647\0branch refs/heads/main\0\0worktree {root}/convoy-new\0HEAD c406099430db92292cf4d943e3ea0193c3651647\0branch refs/heads/convoy/new\0locked flotilla-managed: convoy/new\0\0"
+    stdout: "worktree {root}/repo\0HEAD f2d1167db80e4224f9d0a18cac43b0e7aad2b275\0branch refs/heads/main\0\0worktree {root}/convoy-new\0HEAD f2d1167db80e4224f9d0a18cac43b0e7aad2b275\0branch refs/heads/convoy/new\0locked flotilla-managed: convoy/new\0\0"
     exit_code: 0
   - channel: command
     cmd: git
@@ -185,7 +185,7 @@ rounds:
     - --porcelain
     - -z
     cwd: /
-    stdout: "worktree {root}/repo\0HEAD c406099430db92292cf4d943e3ea0193c3651647\0branch refs/heads/main\0\0worktree {root}/convoy-new\0HEAD c406099430db92292cf4d943e3ea0193c3651647\0detached\0locked flotilla-managed: convoy/new\0\0"
+    stdout: "worktree {root}/repo\0HEAD f2d1167db80e4224f9d0a18cac43b0e7aad2b275\0branch refs/heads/main\0\0worktree {root}/convoy-new\0HEAD f2d1167db80e4224f9d0a18cac43b0e7aad2b275\0detached\0locked flotilla-managed: convoy/new\0\0"
     exit_code: 0
   - channel: command
     cmd: git
@@ -197,7 +197,7 @@ rounds:
     - --porcelain
     - -z
     cwd: /
-    stdout: "worktree {root}/repo\0HEAD c406099430db92292cf4d943e3ea0193c3651647\0branch refs/heads/main\0\0worktree {root}/convoy-new\0HEAD c406099430db92292cf4d943e3ea0193c3651647\0detached\0locked flotilla-managed: convoy/new\0\0"
+    stdout: "worktree {root}/repo\0HEAD f2d1167db80e4224f9d0a18cac43b0e7aad2b275\0branch refs/heads/main\0\0worktree {root}/convoy-new\0HEAD f2d1167db80e4224f9d0a18cac43b0e7aad2b275\0detached\0locked flotilla-managed: convoy/new\0\0"
     exit_code: 0
   - channel: command
     cmd: git
@@ -230,7 +230,7 @@ rounds:
     - refs/heads/convoy/new
     cwd: /
     stdout: |
-      c406099430db92292cf4d943e3ea0193c3651647
+      f2d1167db80e4224f9d0a18cac43b0e7aad2b275
     stderr: ''
     exit_code: 0
   - channel: command
@@ -243,7 +243,7 @@ rounds:
     - refs/flotilla/bootstrap/convoy/new
     cwd: /
     stdout: |
-      c406099430db92292cf4d943e3ea0193c3651647
+      f2d1167db80e4224f9d0a18cac43b0e7aad2b275
     stderr: ''
     exit_code: 0
   - channel: command
@@ -257,7 +257,7 @@ rounds:
     cwd: /
     stdout: |+
       worktree {root}/repo
-      HEAD c406099430db92292cf4d943e3ea0193c3651647
+      HEAD f2d1167db80e4224f9d0a18cac43b0e7aad2b275
       branch refs/heads/main
 
     exit_code: 0
@@ -272,7 +272,7 @@ rounds:
     - convoy/new
     cwd: /
     stdout: |
-      Deleted branch convoy/new (was c406099).
+      Deleted branch convoy/new (was f2d1167).
     exit_code: 0
   - channel: command
     cmd: git
