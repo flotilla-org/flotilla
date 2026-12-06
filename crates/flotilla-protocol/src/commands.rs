@@ -1235,6 +1235,10 @@ pub enum CommandAction {
         generation: String,
         diagnostics_dir: PathBuf,
     },
+    /// Removes every record this host holds of `home`, a home whose front door is gone.
+    FleetForgetHome {
+        home: crate::NodeId,
+    },
     QueryFulfilmentList {},
     /// One ImageBuild as `flotilla image check` reports it.
     QueryImageBuild {
@@ -1462,6 +1466,7 @@ impl Command {
             CommandAction::QueryHostProviders { .. } => "query host providers",
             CommandAction::QueryFleetHealth {} => "query fleet health",
             CommandAction::FleetPostInstall { .. } => "fleet post-install",
+            CommandAction::FleetForgetHome { .. } => "fleet forget-home",
             CommandAction::QueryFulfilmentList {} => "query fulfilment list",
             CommandAction::QueryImageBuild { .. } => "query image build",
             CommandAction::ImageCheck { .. } => "Checking composed image...",

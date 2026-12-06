@@ -182,6 +182,7 @@ def verify_baseline(report):
 
 
 REGISTRY_CREDENTIAL = 'lab-forgejo-registry-pull'
+CANARY_HOST_NAME = 'fleet-canary'
 
 
 def registry_credential(host_home, live_spec=None):
@@ -375,8 +376,13 @@ class Canary:
     def prepare(self):
         """Start the isolated daemon and admit the probe, before observing Docker."""
         self.registry_spec = registry_credential(self.host_home, self.live_spec)
-        for directory in ('config/run', 'state', 'home', 'cleat'):
+        for directory in ('config/run', 'state', 'home', 'cleat', 'tender'):
             (self.root / directory).mkdir(parents=True)
+        # Left unnamed, the probe's Host would take this machine's name, which a fleet host has.
+        config = self.root / 'config/daemon.toml'
+        # A caller may seed settings first, as the real-daemon contract does; they are kept.
+        existing = config.read_text() if config.exists() else ''
+        config.write_text(f'host_name = "{CANARY_HOST_NAME}"\n{existing}')
         docker_vessels(self.host_home, self.root / 'config')
         with (self.root / 'daemon.log').open('w') as log:
             self.daemon = self.commands.start([
@@ -496,8 +502,12 @@ class Canary:
 
 
 def isolated_environment(release, root):
+    # The account's Tender is found by uid (/run/user/<uid>/tender), not HOME. TENDER_ROOT points the
+    # probe at a directory where no Tender runs, so it never publishes its front door on the
+    # account's Tender nor follows, or routes to, a fleet home through it.
     environment = {'HOME': str(root / 'home'), 'PATH': f'{release}/bin:/usr/local/bin:/usr/bin:/bin',
-                   'CLEAT_RUNTIME_DIR': str(root / 'cleat'), 'FLOTILLA_FLEET_CANARY': '1',
+                   'CLEAT_RUNTIME_DIR': str(root / 'cleat'), 'TENDER_ROOT': str(root / 'tender'),
+                   'FLOTILLA_FLEET_CANARY': '1',
                    'FLOTILLA_SKILLS_DIR': str(release / 'share/flotilla/skills'),
                    'FLOTILLA_CODEX_HOME_TEMPLATE': str(release / 'share/flotilla/codex-home')}
     # The private HOME hides the operator's Docker contexts, so an endpoint other than the
