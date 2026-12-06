@@ -453,6 +453,9 @@ async fn a_host_caller_watches_a_table_and_is_refused_a_command() {
     let refused = client.until(|message| message["type"] == "error").await.pop().unwrap();
     assert_eq!(refused["code"], "unauthorized");
     assert_eq!(refused["message"], "this route is not available to host:there");
+    client.send(json!({"type": "wait_subscribe", "id": "w", "subscription": {"namespace": "test", "leaves": []}})).await;
+    let refused = client.until(|message| message["type"] == "error").await.pop().unwrap();
+    assert_eq!(refused["code"], "unauthorized");
 }
 
 // Review of #4298: browsers exempt WebSocket upgrades from CORS, so the TCP listener's Origin
