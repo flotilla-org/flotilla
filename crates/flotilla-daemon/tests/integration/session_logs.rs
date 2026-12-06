@@ -17,9 +17,11 @@ fn text<'a>(row: &'a Row, column: &str) -> &'a str {
 async fn a_terminal_crews_hooks_identify_its_session_with_their_thread() {
     let daemon = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
     let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    // A clear comes between turns: until its stalled turn stops, the crew's Claude Code still
+    // reports its first session in every hook.
     let session = daemon
-        .wait_row("the crew's session identified", "agent_session", "", |row| {
-            text(row, "convoy") == convoy && !text(row, "thread_id").is_empty()
+        .wait_row("the crew's turn stopped", "agent_session", "", |row| {
+            text(row, "convoy") == convoy && text(row, "activity_cause") == "Stop"
         })
         .await;
     let name = text(&session, "resource.name").to_owned();
