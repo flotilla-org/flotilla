@@ -92,6 +92,7 @@ pub fn ready_placement_advertisements() -> Vec<flotilla_environment::environment
             kind: Some(ProviderKind::new(class, "fixture")),
             capabilities: injected_capabilities(),
             readiness: ProviderReadiness::Ready,
+            drydock: None,
         })
         .collect()
 }

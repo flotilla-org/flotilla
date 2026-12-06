@@ -210,6 +210,11 @@ pub struct Provider {
     pub material_modes: Vec<MaterialMode>,
     #[store(cbor)]
     pub checkout_strategies: Vec<CheckoutStrategy>,
+    /// The drydockd serving a drydock provider.
+    #[store(flatten)]
+    pub drydock: Option<Drydock>,
+    /// The flotilla host name of the machine the provider's host paths are on; none unless it mounts them.
+    pub storage_host: Option<String>,
 }
 
 impl Provider {
@@ -222,8 +227,17 @@ impl Provider {
             workspace_root: root.to_str().ok_or_else(|| format!("workspace root {} is not UTF-8", root.display()))?.to_owned(),
             material_modes: advertisement.capabilities.material_modes.clone(),
             checkout_strategies: advertisement.capabilities.checkout_strategies.clone(),
+            drydock: advertisement.drydock.as_ref().map(|drydock| Drydock { scope: drydock.scope.clone(), name: drydock.name.clone() }),
+            storage_host: advertisement.capabilities.storage_host.clone(),
         })
     }
+}
+
+/// A drydockd, by the scope and name of the publication it serves its API under.
+#[derive(Clone, Debug, PartialEq, Eq, Stored)]
+pub struct Drydock {
+    pub scope: String,
+    pub name: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Stored)]

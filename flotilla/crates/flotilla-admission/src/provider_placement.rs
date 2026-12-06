@@ -33,6 +33,7 @@ mod tests {
             instance: "sandbox".into(),
             kind: Some(ProviderKind::new(class, "open-implementation-name")),
             readiness: ProviderReadiness::Ready,
+            drydock: None,
             capabilities: ProviderCapabilities {
                 workspace_root: "/workspace".into(),
                 material_modes: vec![MaterialMode::Frozen, MaterialMode::Pushed, MaterialMode::Shared],
