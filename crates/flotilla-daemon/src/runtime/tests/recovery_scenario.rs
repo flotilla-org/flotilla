@@ -61,8 +61,14 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
     );
     state.local_core_count = || Ok(std::num::NonZeroUsize::new(32).expect("32 cores"));
     let state = Arc::new(state);
-    let controller_handles =
-        spawn_controller_loops(Arc::clone(&state), &provisioning, NAMESPACE, ControllerSupervision::default(), RuntimeHealth::default());
+    let controller_handles = spawn_controller_loops(
+        Arc::clone(&state),
+        &provisioning,
+        NAMESPACE,
+        ControllerSupervision::default(),
+        RuntimeHealth::default(),
+        None,
+    );
 
     surface
         .keyed::<WorkflowTemplate>()
@@ -476,8 +482,14 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
         profile.host_id.clone(),
         profile.host_direct_environment_name(),
     ));
-    let controller_handles =
-        spawn_controller_loops(Arc::clone(&state), &provisioning, NAMESPACE, ControllerSupervision::default(), RuntimeHealth::default());
+    let controller_handles = spawn_controller_loops(
+        Arc::clone(&state),
+        &provisioning,
+        NAMESPACE,
+        ControllerSupervision::default(),
+        RuntimeHealth::default(),
+        None,
+    );
     wait_until(|| {
         let terminals = terminals.clone();
         let name = coder.metadata.name.clone();
