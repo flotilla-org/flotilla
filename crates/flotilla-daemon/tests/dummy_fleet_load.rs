@@ -299,10 +299,22 @@ async fn seed(reads: &ResourceReads, port: &Operator, config: &flotilla_config::
 /// Track the driver's local convoys, and time replicas arriving from other homes.
 async fn watch_convoys(reads: &ResourceReads, view: Arc<HomeView>, admissions: Admissions) {
     let mut events = reads.listed::<Convoy>().watch(NAMESPACE).await.expect("convoy watch");
+    let convoys = reads.keyed::<Convoy>();
     tokio::spawn(inherit(async move {
         let mut replicated = HashSet::new();
         while let Some(event) = events.next().await {
-            let Ok(ReadWatchEvent::Added(source) | ReadWatchEvent::Modified(source)) = event else { continue };
+            let source = match event {
+                Ok(ReadWatchEvent::Added(source) | ReadWatchEvent::Modified(source)) => source,
+                // A convoy that ended and retired between two of the watch's reads leaves the
+                // listing without its end being listed: read by name, it reads with how it ended.
+                Ok(ReadWatchEvent::Deleted(source)) if source.provenance == ResourceProvenance::Local => {
+                    match convoys.get_read(NAMESPACE, &source.object.metadata.name).await {
+                        Ok(ended) => ended,
+                        Err(_) => continue,
+                    }
+                }
+                _ => continue,
+            };
             let convoy = source.object;
             match source.provenance {
                 ResourceProvenance::Local => {
