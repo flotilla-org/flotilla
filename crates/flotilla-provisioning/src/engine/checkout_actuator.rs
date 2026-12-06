@@ -11,7 +11,8 @@
 //! - **The holder** is the engine Convoy the launch was created under, at the version its
 //!   requester read: it has ended at the first entry after that version that delivers or
 //!   abandons it, read from the Convoy's log rather than from its current state.
-//! - **Release** removes it: plainly when its work is clean and every commit it holds is on a
+//! - **Release** waits until its convoy's crew's terminal sessions are gone, so no crew writes to
+//!   it once its work is judged. Then it removes it: plainly when its work is clean and every commit it holds is on a
 //!   remote, and archived first otherwise. It never refuses. An adopted checkout is never removed
 //!   from disk.
 //!
@@ -23,15 +24,17 @@ use async_trait::async_trait;
 use flotilla_resources::attentions::Reclaiming;
 use flotilla_resources::{
     checkout_records::{launched, CheckoutHolder, CheckoutRecords, Inspection},
-    CheckoutSpec, CloneCredentials,
+    convoy::admission::AdmissionDocument,
+    vessel_resource_name, CheckoutSpec, CloneCredentials,
 };
 use flotilla_schema::CodeEnum;
 use flotilla_schema::{reads::carry, Identity, Kind, KindCode};
 use flotilla_schema_sqlite::{Read, ResourceId, StoreError};
 use flotilla_state_machines::{
     machines::{
-        convoy::{Convoy as EngineConvoy, ConvoyLabel},
+        convoy::{Convoy as EngineConvoy, ConvoyId, ConvoyLabel},
         lifecycle::{Lifecycle, LifecycleState},
+        vessel::{VesselKind, VesselSpec},
     },
     Cause, CauseCategory, Resource, StateValue,
 };
@@ -42,7 +45,7 @@ use super::{
     checkouts::spec_of,
     clone_actuator::{classify, CloneFailure},
     controller::{Actuator, Backing, Holding, ProviderFailure, Usability},
-    environment_actuator::state_of,
+    environment_actuator::{live, state_of},
     launch_log::StagedFacts,
     reads::StoreReads,
 };
@@ -52,7 +55,8 @@ use crate::{
         checkout::{CheckoutFacts, CheckoutKind, CheckoutRequest, Source},
         clone::{CloneKind, CloneRequest},
         environment::EnvironmentKind,
-        Launches,
+        terminal_session::{TerminalSessionKind, TerminalSessionRequest},
+        Holder, Launches,
     },
 };
 
@@ -211,6 +215,8 @@ const ENVIRONMENT: KindCode = <Resource<Lifecycle<EnvironmentKind>> as Kind>::CO
 const CLONE: KindCode = <Resource<Lifecycle<CloneKind>> as Kind>::CODE;
 const CHECKOUT: KindCode = <Resource<Lifecycle<CheckoutKind>> as Kind>::CODE;
 const CONVOY: KindCode = <Resource<EngineConvoy> as Kind>::CODE;
+const TERMINAL_SESSION: KindCode = <Resource<Lifecycle<TerminalSessionKind>> as Kind>::CODE;
+const VESSEL: KindCode = <Resource<Lifecycle<VesselKind>> as Kind>::CODE;
 
 /// How many log entries of a holder are read at a time.
 const PAGE: u32 = 64;
@@ -232,6 +238,25 @@ pub fn convoy_holding(read: &mut Read<'_>, name: &str, home: &str) -> Result<Hol
     let Some(convoy) = read.resolve(CONVOY, &record.name, &record.home)? else { return Ok(Holding::followed(false, record)) };
     let ended = ended_since(read, convoy, read_at)?;
     Ok(Holding::followed(ended, record))
+}
+
+/// The live terminal sessions held for engine Convoy `convoy`'s vessels: those of each work its
+/// admission names.
+fn crew_sessions(read: &mut Read<'_>, convoy: &Identity) -> Result<Vec<Identity>, StoreError> {
+    let Some(id) = read.resolve(CONVOY, &convoy.name, &convoy.home)? else { return Ok(Vec::new()) };
+    let Some(loaded) = read.load::<Resource<EngineConvoy>>(id)? else { return Ok(Vec::new()) };
+    let admission = AdmissionDocument::decode(&convoy.name, loaded.value.spec().admission.value().bytes())
+        .map_err(|error| StoreError::Stream(format!("convoy {}'s admission: {error}", convoy.name)))?;
+    let of = ConvoyId::new(convoy.name.as_str(), convoy.home.as_str());
+    let mut sessions = Vec::new();
+    for work in &admission.workflow_snapshot.vessels {
+        let launch_of = vessel_resource_name(flotilla_resources::convoy::launch_of(&convoy.name), &work.name);
+        for (vessel, _) in live::<VesselKind, _>(read, &VesselSpec::by_launch(&of, &launch_of), VESSEL)? {
+            let held = TerminalSessionRequest::by_holder(&Holder::vessel(&vessel.name));
+            sessions.extend(live::<TerminalSessionKind, _>(read, &held, TERMINAL_SESSION)?.into_iter().map(|(session, _)| session));
+        }
+    }
+    Ok(sessions)
 }
 
 /// Whether engine Convoy `id` has ended since version `read_at`: an entry after it delivers or
@@ -738,7 +763,7 @@ where
     }
 
     fn followed(&self) -> Vec<KindCode> {
-        vec![ENVIRONMENT, CLONE, CONVOY]
+        vec![ENVIRONMENT, CLONE, CONVOY, TERMINAL_SESSION]
     }
 
     fn dependencies(&self, request: &CheckoutRequest) -> Vec<Identity> {
@@ -749,6 +774,14 @@ where
 
     fn holder(&self, read: &mut Read<'_>, name: &str, _: &CheckoutRequest) -> Result<Holding, StoreError> {
         convoy_holding(read, name, &self.home)
+    }
+
+    /// The live terminal sessions of its convoy's crew.
+    fn release_blockers(&self, read: &mut Read<'_>, name: &str, _: &CheckoutRequest) -> Result<Vec<Identity>, StoreError> {
+        match convoy_holding(read, name, &self.home)?.records.first() {
+            Some(convoy) => crew_sessions(read, convoy),
+            None => Ok(Vec::new()),
+        }
     }
 
     /// A checkout is told of by its record name at this home, through the convoy it was held for.

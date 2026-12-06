@@ -710,6 +710,24 @@ async fn a_convoy_retires_only_after_its_terminal_sessions_and_environment_are_g
     }
 }
 
+// A convoy's checkout is released only once its crew's terminal session is gone, so no crew
+// writes to it after its work is judged.
+#[tokio::test(start_paused = true)]
+async fn a_checkout_is_released_only_after_its_crews_terminal_session_is_gone() {
+    let fleet = TestDaemon::builder().start().await;
+    let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    // Its one checkout, the fleet's only one.
+    let checkout = fleet.wait_row("its checkout removed", "checkout", "", |row| text(row, "state") == "Gone").await;
+    let releasing = entered(&fleet.rows("checkout.log", "").await, text(&checkout, "resource.name"), "Releasing");
+    let sessions: Vec<Row> = fleet.rows("terminal_session", "").await.into_iter().filter(|row| text(row, "convoy") == name).collect();
+    assert!(!sessions.is_empty(), "its crew ran in a terminal session");
+    let log = fleet.rows("terminal_session.log", "").await;
+    for session in &sessions {
+        let gone = entered(&log, text(session, "resource.name"), "Gone");
+        assert!(gone < releasing, "its crew's session was gone ({gone}) before its checkout was released ({releasing})");
+    }
+}
+
 // A checkout whose removal keeps failing stays releasing and is tried again on its own: after a
 // few failures a person is told, once, what could not be removed and why, and once it is removed
 // its record ends, the person is told no longer and the convoy retires.

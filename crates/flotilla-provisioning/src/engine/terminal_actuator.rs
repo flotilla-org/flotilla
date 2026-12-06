@@ -14,9 +14,9 @@
 //! - **Usable** only while its environment is realised and, for an agent whose brief is an
 //!   artifact, while that artifact's body can be read here: put here, or uploaded by its writer.
 //!   The artifact's commit wakes the launch.
-//! - **Holder**: a crew's session is held for its vessel's lease, homed here; a tool's for its
-//!   environment. Either ending releases the launch. A launch is usable only while its environment
-//!   is realised.
+//! - **Holder**: a crew's session is held for its vessel's lease, homed here, and for that
+//!   vessel's convoy; a tool's for its environment. Any ending releases the launch. A launch is
+//!   usable only while its environment is realised.
 //! - **Release** kills the process, unless the environment has ended and taken it with it. A turn
 //!   already typed into it settles first, so its receipt is recorded. The launch's exit receipt and
 //!   its harness's files go with it. The launch ends once that teardown has succeeded.
@@ -43,6 +43,7 @@ use flotilla_schema::{reads::carry, Identity, Kind, KindCode};
 use flotilla_schema_sqlite::{Read, StoreError};
 use flotilla_state_machines::{
     machines::{
+        convoy::{Convoy, ConvoyLabel},
         lifecycle::{Lifecycle, LifecycleState},
         vessel::VesselKind,
     },
@@ -159,6 +160,7 @@ pub trait TerminalProvider: Send + Sync {
 const ENVIRONMENT: KindCode = <Resource<Lifecycle<EnvironmentKind>> as Kind>::CODE;
 const VESSEL: KindCode = <Resource<Lifecycle<VesselKind>> as Kind>::CODE;
 const ARTIFACT: KindCode = <ArtifactRecord as Kind>::CODE;
+const CONVOY: KindCode = <Resource<Convoy> as Kind>::CODE;
 
 fn transient(message: impl Into<String>) -> Cause {
     Cause::new(CauseCategory::Transient, message)
@@ -357,7 +359,7 @@ where
     }
 
     fn followed(&self) -> Vec<KindCode> {
-        vec![ENVIRONMENT, VESSEL, ARTIFACT]
+        vec![ENVIRONMENT, VESSEL, ARTIFACT, CONVOY]
     }
 
     fn dependencies(&self, request: &TerminalSessionRequest) -> Vec<Identity> {
@@ -379,8 +381,23 @@ where
         let Some(vessel) = request.holder.as_ref().and_then(holder_vessel) else {
             return Ok(Holding::followed(false, environment.identity()));
         };
-        let ended = has_ended::<VesselKind>(read, vessel, &self.home)?;
-        Ok(Holding::followed(ended, Identity { kind: VESSEL, name: vessel.to_owned(), home: self.home.clone() }))
+        let lease = Identity { kind: VESSEL, name: vessel.to_owned(), home: self.home.clone() };
+        if has_ended::<VesselKind>(read, vessel, &self.home)? {
+            return Ok(Holding::followed(true, lease));
+        }
+        // It ends with its vessel's convoy too: the convoy's checkouts are released only once its
+        // crew's sessions are gone, and its vessel only once those checkouts are.
+        let Some(id) = read.resolve(VESSEL, vessel, &self.home)? else { return Ok(Holding::followed(false, lease)) };
+        let Some(loaded) = read.load::<Resource<Lifecycle<VesselKind>>>(id)? else { return Ok(Holding::followed(false, lease)) };
+        let convoy = &loaded.value.spec().convoy;
+        let record = Identity { kind: CONVOY, name: convoy.name.clone(), home: convoy.home.clone() };
+        // A convoy this store does not hold yet has not ended: its entries wake the session once
+        // they replicate.
+        let ended = match read.resolve(CONVOY, &convoy.name, &convoy.home)? {
+            Some(id) => read.load::<Resource<Convoy>>(id)?.is_some_and(|loaded| loaded.value.label() != ConvoyLabel::Open),
+            None => false,
+        };
+        Ok(Holding { ended, records: vec![lease, record] })
     }
 
     fn told_about(
