@@ -347,24 +347,21 @@ struct GithubAppDelivery {
 }
 
 impl GithubAppDelivery {
-    /// Backs off the next attempt, never past expiry. Once the token has expired a failure
-    /// schedules nothing: only an event (a definition change, a crew resume, a person) retries it.
+    /// Backs off the next attempt, never past expiry while the token lives. An expired token keeps
+    /// retrying at the capped backoff: the mint is the provider edge that recovers it.
     fn record_refresh_failure(&mut self, now: DateTime<Utc>, error: String) -> bool {
         self.refresh_failures += 1;
         self.first_refresh_failure_at.get_or_insert(now);
         self.last_refresh_error = Some(error);
-        if now >= self.expires_at {
-            self.next_refresh_attempt_at = None;
-        } else {
-            let mut delay = GITHUB_APP_INITIAL_REFRESH_BACKOFF.min(GITHUB_APP_MAX_REFRESH_BACKOFF);
-            for _ in 1..self.refresh_failures {
-                if delay >= GITHUB_APP_MAX_REFRESH_BACKOFF {
-                    break;
-                }
-                delay = (delay * 2).min(GITHUB_APP_MAX_REFRESH_BACKOFF);
+        let mut delay = GITHUB_APP_INITIAL_REFRESH_BACKOFF.min(GITHUB_APP_MAX_REFRESH_BACKOFF);
+        for _ in 1..self.refresh_failures {
+            if delay >= GITHUB_APP_MAX_REFRESH_BACKOFF {
+                break;
             }
-            self.next_refresh_attempt_at = Some((now + delay).min(self.expires_at));
+            delay = (delay * 2).min(GITHUB_APP_MAX_REFRESH_BACKOFF);
         }
+        let next = now + delay;
+        self.next_refresh_attempt_at = Some(if now >= self.expires_at { next } else { next.min(self.expires_at) });
         self.should_surface(now)
     }
 
@@ -372,13 +369,8 @@ impl GithubAppDelivery {
         self.refresh_failures >= GITHUB_APP_REFRESH_FAILURE_THRESHOLD || now + GITHUB_APP_REFRESH_MARGIN >= self.expires_at
     }
 
-    /// Failed, and expired with it: no attempt is scheduled until an event.
-    fn gave_up(&self) -> bool {
-        self.refresh_failures > 0 && self.next_refresh_attempt_at.is_none()
-    }
-
     /// When the next timed attempt falls due: the backoff after a failure, otherwise the
-    /// refresh point. None once it gave up.
+    /// refresh point.
     fn due_at(&self) -> Option<DateTime<Utc>> {
         if self.refresh_failures > 0 {
             self.next_refresh_attempt_at
@@ -398,7 +390,6 @@ struct GithubAppDeliveries {
     deliveries: BTreeMap<GithubAppKey, GithubAppDelivery>,
     due: BTreeSet<(DateTime<Utc>, GithubAppKey)>,
     dirty: BTreeSet<GithubAppKey>,
-    gave_up: BTreeSet<GithubAppKey>,
     failing: BTreeSet<GithubAppKey>,
     by_project: BTreeMap<String, BTreeSet<GithubAppKey>>,
 }
@@ -424,9 +415,6 @@ impl GithubAppDeliveries {
         if delivery.scope_dirty {
             self.dirty.insert(key.clone());
         }
-        if delivery.gave_up() {
-            self.gave_up.insert(key.clone());
-        }
         if delivery.refresh_failures > 0 {
             self.failing.insert(key.clone());
         }
@@ -440,7 +428,6 @@ impl GithubAppDeliveries {
             self.due.remove(&(at, key.clone()));
         }
         self.dirty.remove(key);
-        self.gave_up.remove(key);
         self.failing.remove(key);
         for project in delivery.scope.iter().flat_map(|scope| &scope.projects) {
             if let Some(keys) = self.by_project.get_mut(project) {
@@ -505,14 +492,11 @@ impl GithubAppDeliveries {
     }
 
     /// The deliveries a refresh pass at `now` woken by `wake` tries: those due, those whose scope
-    /// changed or names a project the wake names, and, when it retries them, those that gave up.
+    /// changed or names a project the wake names.
     fn candidates(&self, now: DateTime<Utc>, wake: &GithubAppRefreshWake) -> Vec<(GithubAppKey, GithubAppDelivery)> {
         let mut keys = self.due.iter().take_while(|(at, _)| *at <= now).map(|(_, key)| key).collect::<BTreeSet<_>>();
         keys.extend(&self.dirty);
         keys.extend(wake.projects.iter().filter_map(|project| self.by_project.get(project)).flatten());
-        if wake.retry_given_up {
-            keys.extend(&self.gave_up);
-        }
         keys.into_iter().filter_map(|key| self.deliveries.get(key).map(|delivery| (key.clone(), delivery.clone()))).collect()
     }
 
@@ -534,8 +518,6 @@ impl GithubAppDeliveries {
 pub struct GithubAppRefreshWake {
     /// Projects whose membership may have changed: deliveries scoped by them are resolved again.
     pub projects: BTreeSet<String>,
-    /// A definition changed or a person asked: deliveries that gave up are tried again.
-    pub retry_given_up: bool,
 }
 
 /// What a GitHub App refresh pass did.
@@ -1651,7 +1633,7 @@ impl CredentialStore {
     }
 
     /// One refresh pass: the deliveries whose refresh or retry is due, those whose scope `wake`
-    /// names or that were given a new scope, and, when `wake` says so, those that gave up.
+    /// names or that were given a new scope.
     pub fn refresh_github_app_tokens<'a>(&'a self, wake: &'a GithubAppRefreshWake) -> BoxFuture<'a, GithubAppRefresh> {
         Box::pin(async move {
             let now = self.clock.now();
@@ -1662,7 +1644,7 @@ impl CredentialStore {
             for (key, delivery) in deliveries {
                 let touched = delivery.scope_dirty
                     || delivery.scope.as_ref().is_some_and(|scope| scope.projects.iter().any(|project| wake.projects.contains(project)));
-                let waiting = if delivery.gave_up() { !wake.retry_given_up } else { delivery.due_at().is_some_and(|due| now < due) };
+                let waiting = delivery.due_at().is_some_and(|due| now < due);
                 if waiting && !touched {
                     continue;
                 }
@@ -3315,7 +3297,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_expired_github_app_delivery_is_retried_only_by_an_event() {
+    async fn an_expired_github_app_delivery_keeps_retrying_until_the_mint_succeeds() {
         let now: DateTime<Utc> = "2026-08-03T16:00:00Z".parse().expect("test timestamp");
         let clock = Arc::new(VirtualClock::new(now));
         let minter = Arc::new(FakeGithubAppTokenMinter {
@@ -3362,23 +3344,21 @@ mod tests {
                 scope_dirty: false,
             },
         );
-        // A failure just before expiry backs off no further than expiry; the one at expiry gives up.
+        // A failure just before expiry backs off no further than expiry; the one at expiry retries
+        // at the capped backoff.
         clock.advance(Duration::minutes(59) + Duration::seconds(50));
         assert_eq!(store.refresh_due_github_app_tokens().await.len(), 1);
         assert_eq!(store.next_github_app_refresh_at().await, Some(now + Duration::hours(1)));
         clock.advance(Duration::seconds(10));
         assert_eq!(store.refresh_due_github_app_tokens().await.len(), 1);
-        assert_eq!(store.next_github_app_refresh_at().await, None, "an expired delivery schedules no attempt");
+        assert_eq!(store.next_github_app_refresh_at().await, Some(now + Duration::hours(1) + Duration::minutes(1)));
         let failing = store.github_app_refresh_failures().await;
         assert_eq!(failing.len(), 1);
         assert!(failing[0].should_surface && failing[0].message.contains("expired"), "{failing:?}");
         assert_eq!(failing[0].first_failure_at, Some(now + Duration::minutes(59) + Duration::seconds(50)));
+        // The mint recovers hours later, with no definition change.
         clock.advance(Duration::hours(3));
-        assert!(store.refresh_due_github_app_tokens().await.is_empty(), "no timed retry after giving up");
-        assert_eq!(minter.requests.lock().expect("requests lock").len(), 2);
-        let event = GithubAppRefreshWake { retry_given_up: true, ..GithubAppRefreshWake::default() };
-        let errors = store.refresh_github_app_tokens(&event).await.errors;
-        // It recovers, reporting that the refresh came after expiry.
+        let errors = store.refresh_due_github_app_tokens().await;
         assert!(errors.len() == 1 && errors[0].message.contains("refresh started inside the expiry margin"), "{errors:?}");
         assert_eq!(minter.requests.lock().expect("requests lock").len(), 3);
         assert!(store.github_app_refresh_failures().await.is_empty());
@@ -3449,10 +3429,10 @@ mod tests {
         clock.advance(Duration::minutes(59) + Duration::seconds(50));
         assert_eq!(named().await, BTreeSet::from(["vessel".to_string()]));
         assert!(card().await.contains("github-app"));
-        // The failure at expiry gives up and names it; the card no longer lists the credential.
+        // The failure at expiry names it; the card no longer lists the credential.
         clock.advance(Duration::seconds(10));
         assert_eq!(named().await, BTreeSet::from(["vessel".to_string()]));
-        assert_eq!(store.next_github_app_refresh_at().await, None, "an expired delivery schedules no attempt");
+        assert!(store.next_github_app_refresh_at().await.is_some(), "an expired delivery keeps retrying");
         assert!(store.credentials("vessel", &references).await.expect("observed").is_empty());
         assert!(!card().await.contains("github-app"), "{}", card().await);
         assert_eq!(minter.requests.lock().expect("requests lock").len(), 3);
