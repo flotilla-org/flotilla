@@ -57,6 +57,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use flotilla_resources::{
     attentions::{Attention, Attentions, Fact, Reclaiming},
     Clock, LOCAL_RETRY_BACKOFF, LOCAL_RETRY_LIMIT, RELEASE_RETRY_BACKOFF, RELEASE_TOLD_AFTER,
@@ -1142,16 +1143,17 @@ where
     K::Request: Clone + Send + Sync + 'static,
     A: Actuator<K>,
 {
-    /// Tries the teardown on [`RELEASE_RETRY_BACKOFF`] until it succeeds. After
+    /// Tries the teardown on [`RELEASE_RETRY_BACKOFF`] until it succeeds. From
     /// [`RELEASE_TOLD_AFTER`] failures in a row a person is told what could not be removed and
     /// why; once it is gone they are told no longer, as they are when `told_before` says a
     /// controller before this one may have told them.
     async fn until_gone(self, told_before: bool) -> Done {
         let mut failures = 0;
+        let mut failing_since = None;
         loop {
             match self.actuator.release(&self.name, &self.request, self.identity.as_deref()).await {
                 Ok(()) => {
-                    if told_before || failures >= RELEASE_TOLD_AFTER {
+                    if told_before || failing_since.is_some() {
                         self.tell(None).await;
                     }
                     return Done::Released;
@@ -1159,8 +1161,9 @@ where
                 Err(cause) => {
                     failures += 1;
                     warn!(kind = K::NAME, name = self.name, failures, cause = %cause.detail, "release failed; tried again");
-                    if failures == RELEASE_TOLD_AFTER {
-                        self.tell(Some(&cause)).await;
+                    if failures >= RELEASE_TOLD_AFTER {
+                        let since = *failing_since.get_or_insert_with(flotilla_resources::clock::now);
+                        self.tell(Some((&cause, since))).await;
                     }
                     tokio::time::sleep(RELEASE_RETRY_BACKOFF.delay(failures)).await;
                 }
@@ -1168,9 +1171,14 @@ where
         }
     }
 
-    /// Tells a person that the release keeps failing for `failing`, or, with none, that it no
-    /// longer does.
-    async fn tell(&self, failing: Option<&Cause>) {
+    /// Tells a person that the release keeps failing for a cause, as it has since a time, or,
+    /// with none, that it no longer does.
+    ///
+    /// Other releases may be about the same subject, as a vessel's resources are, so one that
+    /// succeeds withdraws what another still failing told; that one tells it again at its next
+    /// failure. While one is open it stands for them all, and a person's acknowledgement answers
+    /// each failing since before it.
+    async fn tell(&self, failing: Option<(&Cause, DateTime<Utc>)>) {
         let Some(told) = &self.told else { return };
         let (actuator, name, request) = (Arc::clone(&self.actuator), self.name.clone(), self.request.clone());
         let about = tokio::task::spawn_blocking(carry({
@@ -1190,9 +1198,16 @@ where
         };
         let fact = Fact::ReclaimRefused { convoy, what };
         let told = match failing {
-            Some(cause) => {
-                let reason = format!("{} {} could not be removed, and is tried again: {}", K::NAME, self.name, cause.detail);
-                told.attentions.raise(&told.namespace, &Attention::new(fact, reason, flotilla_resources::clock::now())).await
+            Some((cause, since)) => {
+                let subject = fact.subject();
+                match told.attentions.open(&told.namespace, Some(fact.sender()), Some(&subject)).await {
+                    Ok(open) if open.iter().any(|open| open.subject == subject) => return,
+                    Ok(_) => {
+                        let reason = format!("{} {} could not be removed, and is tried again: {}", K::NAME, self.name, cause.detail);
+                        told.attentions.raise(&told.namespace, &Attention::new(fact, reason, since)).await
+                    }
+                    Err(error) => Err(error),
+                }
             }
             None => told.attentions.clear(&told.namespace, fact.sender(), &fact.subject()).await,
         };

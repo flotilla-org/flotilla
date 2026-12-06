@@ -116,6 +116,8 @@ struct Script {
     release: BTreeMap<String, VecDeque<Result<(), Cause>>>,
     /// Each key's tries at releasing, failed or not.
     release_tries: Vec<String>,
+    /// The convoy each key's release is about; `convoy-<key>` when unset.
+    convoys: BTreeMap<String, String>,
     /// How many times the controller has read a holder, as it does for each resource it looks at.
     reads: usize,
     /// `reads` at the latest try at realising: a later read is the look the try's end leads to.
@@ -218,7 +220,9 @@ impl Actuator<EnvironmentKind> for Scripted {
     }
 
     fn told_about(&self, _: &mut Read<'_>, _: &str, request: &EnvironmentRequest) -> Result<Option<(String, Reclaiming)>, StoreError> {
-        Ok(Some((format!("convoy-{}", key(request)), Reclaiming::Convoy)))
+        let key = key(request);
+        let convoy = self.script().convoys.get(&key).cloned().unwrap_or_else(|| format!("convoy-{key}"));
+        Ok(Some((convoy, Reclaiming::Convoy)))
     }
 
     fn release_blockers(&self, read: &mut Read<'_>, _: &str, request: &EnvironmentRequest) -> Result<Vec<Identity>, StoreError> {
@@ -266,23 +270,27 @@ fn torn(detail: &str) -> Cause {
     Cause::new(CauseCategory::Transient, detail)
 }
 
-/// What a person was told: each attention raised, by its subject and reason, and each cleared.
+/// What a person was told: each attention raised, by its subject and reason, each cleared, and
+/// the reason of each open.
 #[derive(Default)]
 struct Told {
     raised: Mutex<Vec<(Subject, String)>>,
     cleared: Mutex<Vec<Subject>>,
+    open: Mutex<BTreeMap<Subject, String>>,
 }
 
 #[async_trait]
 impl Attentions for Told {
     async fn raise(&self, _: &str, attention: &Attention) -> Result<(), String> {
         self.raised.lock().expect("raised").push((attention.fact.subject(), attention.reason.clone()));
+        self.open.lock().expect("open").insert(attention.fact.subject(), attention.reason.clone());
         Ok(())
     }
 
     async fn clear(&self, _: &str, sender: Sender, subject: &Subject) -> Result<(), String> {
         assert_eq!(sender, Sender::Teardown);
         self.cleared.lock().expect("cleared").push(subject.clone());
+        self.open.lock().expect("open").remove(subject);
         Ok(())
     }
 
@@ -290,8 +298,19 @@ impl Attentions for Told {
         unreachable!("a controller clears what it raised")
     }
 
-    async fn open(&self, _: &str, _: Option<Sender>, _: Option<&Subject>) -> Result<Vec<OpenAttention>, String> {
-        unreachable!("a controller reads no attentions")
+    async fn open(&self, _: &str, from: Option<Sender>, scope: Option<&Subject>) -> Result<Vec<OpenAttention>, String> {
+        assert_eq!(from, Some(Sender::Teardown));
+        let open = self.open.lock().expect("open");
+        Ok(open
+            .iter()
+            .filter(|(subject, _)| scope.is_none_or(|scope| subject.within(scope)))
+            .map(|(subject, reason)| OpenAttention {
+                sender: Sender::Teardown,
+                subject: subject.clone(),
+                reason: reason.clone(),
+                raised_at: flotilla_resources::clock::now(),
+            })
+            .collect())
     }
 
     async fn acknowledged(&self, _: &str, _: Sender, _: &Subject, _: chrono::DateTime<chrono::Utc>) -> Result<Option<String>, String> {
@@ -416,6 +435,10 @@ impl World {
     /// Waits for `holds` to hold of the environments, rechecked at each commit, each try and
     /// each look the controller takes.
     async fn until(&self, what: &str, holds: impl Fn(&Self) -> bool) {
+        self.until_within(Duration::from_secs(10), what, holds).await;
+    }
+
+    async fn until_within(&self, within: Duration, what: &str, holds: impl Fn(&Self) -> bool) {
         let wait = async {
             loop {
                 let committed = self.commits.notified();
@@ -432,7 +455,7 @@ impl World {
                 }
             }
         };
-        tokio::time::timeout(Duration::from_secs(10), wait).await.unwrap_or_else(|_| panic!("timed out waiting for {what}"));
+        tokio::time::timeout(within, wait).await.unwrap_or_else(|_| panic!("timed out waiting for {what}"));
     }
 }
 
@@ -773,6 +796,37 @@ async fn a_release_told_before_a_restart_is_withdrawn_once_it_succeeds_after() {
     world.until("a released", |world| world.state("a").gone()).await;
     assert_eq!(world.actuator.script().release_tries.len(), 5);
     assert_eq!(*world.told.cleared.lock().expect("cleared"), [Subject::convoy("convoy-a")]);
+}
+
+// Releases about one subject tell a person one attention. One that succeeds withdraws it, and
+// another still failing tells it again at its next failure, until it too is gone.
+#[tokio::test(start_paused = true)]
+async fn a_release_still_failing_after_another_about_its_subject_succeeds_is_told_again() {
+    let mut world = World::open();
+    world.actuator.script().release.insert("a".into(), (0..5).map(|_| Err(torn("rm: device busy"))).collect());
+    world.actuator.script().release.insert("b".into(), (0..3).map(|_| Err(torn("rm: no such host"))).collect());
+    for key in ["a", "b"] {
+        world.actuator.script().convoys.insert(key.into(), "convoy-shared".into());
+        world.record(&format!("holder-{key}"));
+    }
+    world.start();
+    world.request("a");
+    world.request("b");
+    world.until("a and b realised", |world| world.state("a").realised() && world.state("b").realised()).await;
+    world.record_step("holder-a", Step::Released);
+    let backoff = Duration::from_secs(60);
+    world.until_within(backoff, "a told at its third failure", |world| world.actuator.script().release_tries.len() == 4).await;
+    assert_eq!(world.told.raised.lock().expect("raised").len(), 1);
+    world.record_step("holder-b", Step::Released);
+    world.until_within(backoff, "b released at its fourth try", |world| world.state("b").gone()).await;
+    let about = Subject::convoy("convoy-shared");
+    assert_eq!(*world.told.cleared.lock().expect("cleared"), std::slice::from_ref(&about), "b's release withdrew what a told");
+    world.until_within(backoff, "a told again", |world| world.told.open.lock().expect("open").contains_key(&about)).await;
+    let raised = world.told.raised.lock().expect("raised").clone();
+    assert_eq!(raised.len(), 2, "told by a, and by a again, never by b: {raised:?}");
+    assert!(raised.iter().all(|(subject, reason)| *subject == about && reason.contains("rm: device busy")), "{raised:?}");
+    world.until_within(backoff, "a released", |world| world.state("a").gone()).await;
+    assert!(world.told.open.lock().expect("open").is_empty());
 }
 
 // A release that fails fewer times than a person is told after tells no one.
