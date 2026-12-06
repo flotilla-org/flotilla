@@ -25,7 +25,6 @@ use std::{
 use chrono::{DateTime, Utc};
 use flotilla_protocol::{CanonicalHostId, LifecycleReading};
 use flotilla_resources::{
-    checkout_records::CheckoutHolder,
     lifecycle_reads::LifecycleReads,
     vessel_records::{VesselLaunchRequest, VesselRecord, VesselRecords, VesselStep},
     ResourceError, PROVISIONING_RETRY_BACKOFF,
@@ -212,55 +211,45 @@ impl VesselRequests {
             .await?;
         // A live launch no work wants is kept while its convoy is live (its work is done, or not
         // yet placed again) or not read here, and released once its convoy has ended, by its record
-        // or its tombstone, and the checkouts held for the convoy are gone.
+        // or its tombstone; its release waits while the checkouts held for the convoy are live.
         let mut release = Vec::new();
         let mut judged = BTreeMap::<ConvoyKey, bool>::new();
         for (launch, key) in unwanted {
-            let released = match judged.get(&key) {
-                Some(released) => *released,
+            let ended = match judged.get(&key) {
+                Some(ended) => *ended,
                 None => {
-                    let released = match self.works.standing(&key.0, &key.1).await.map_err(ResourceError::other)? {
+                    let ended = match self.works.standing(&key.0, &key.1).await.map_err(ResourceError::other)? {
                         ConvoyStanding::Live | ConvoyStanding::Unread => false,
-                        ConvoyStanding::Ended if self.holds_checkouts(&key.0).await? => {
-                            pass.waiting.insert(key.clone());
-                            false
-                        }
                         ConvoyStanding::Ended => true,
                     };
-                    judged.insert(key, released);
-                    released
+                    judged.insert(key.clone(), ended);
+                    ended
                 }
             };
-            if released {
-                release.push(launch);
+            if ended {
+                release.push((launch, key));
             }
         }
-        pass.released = self
+        (pass.released, pass.waiting) = self
             .blocking(move |vessels| {
-                let mut released = Vec::new();
-                for launch in release {
+                let (mut released, mut waiting) = (Vec::new(), BTreeSet::new());
+                for (launch, key) in release {
                     match vessels.step(&launch, &VesselStep::Released) {
-                        Ok(_) => released.push(launch),
+                        Ok(record) if record.ended() => released.push(launch),
+                        Ok(_) => {
+                            waiting.insert(key);
+                        }
                         // Another step ended it first: there is nothing left to release.
                         Err(error) => warn!(%launch, %error, "a vessel no convoy needs could not be released"),
                     }
                 }
-                Ok(released)
+                Ok((released, waiting))
             })
             .await?;
         if !pass.requested.is_empty() || !pass.released.is_empty() {
             debug!(requested = ?pass.requested, released = ?pass.released, "vessel launches requested and released");
         }
         Ok(pass)
-    }
-
-    /// Whether a checkout held for convoy `convoy` is live.
-    async fn holds_checkouts(&self, convoy: &str) -> Result<bool, ResourceError> {
-        let (reads, holder) = (Arc::clone(&self.reads), CheckoutHolder::Convoy(convoy.to_owned()));
-        spawn_blocking(flotilla_schema::reads::carry(move || {
-            Ok(reads.checkouts()?.held(&holder)?.iter().any(|checkout| !checkout.ended()))
-        }))
-        .await
     }
 
     async fn blocking<T: Send + 'static>(

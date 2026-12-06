@@ -462,7 +462,9 @@ impl VesselRecords for EngineVessels {
             VesselStep::Lost { reason } => Step::Vanished { cause: VanishCause::Lost { reason: Some(reason.clone()) } },
             VesselStep::Broke { reason } => Step::Vanished { cause: VanishCause::Failed { reason: reason.clone() } },
             VesselStep::Released => {
-                self.begin_release(name)?;
+                if !self.begin_release(name)? {
+                    return self.get(name, None)?.ok_or_else(|| format!("vessel {name} is not held here"));
+                }
                 Step::Released
             }
         };
@@ -474,11 +476,11 @@ impl VesselRecords for EngineVessels {
 impl EngineVessels {
     /// Decides `name`'s release, on its convoy's end as its requester judged it: the convoy, read
     /// where this store holds it, is the evidence, and the checkouts held for the convoy must be
-    /// gone first. A vessel already releasing is left so.
-    fn begin_release(&self, name: &str) -> Result<(), String> {
+    /// gone first. A vessel already releasing is left so. False while it waits for those checkouts.
+    fn begin_release(&self, name: &str) -> Result<bool, String> {
         let held = self.lifecycles.get(name).ok_or_else(|| format!("vessel {name} is not held here"))?;
         if held.state().releasing() || !held.state().live() {
-            return Ok(());
+            return Ok(true);
         }
         let convoy = &held.spec().convoy;
         let identity = Identity { kind: Resource::<Convoy>::CODE, name: convoy.name.clone(), home: convoy.home.clone() };
@@ -496,11 +498,16 @@ impl EngineVessels {
                 Ok((convoy, blockers))
             })
             .map_err(|error| format!("vessel {name}: {error}"))?;
+        let blocked = !blockers.is_empty();
         let evidence = ReleaseEvidence {
             holders: Gather { reads: vec![read], value: true },
             blockers: Gather { value: blockers.len(), reads: blockers },
         };
-        self.lifecycles.step(name, &Step::BeginRelease(evidence), Self::now()).map(drop).map_err(|error| format!("vessel {name}: {error}"))
+        match self.lifecycles.step(name, &Step::BeginRelease(evidence), Self::now()) {
+            Ok(_) => Ok(true),
+            Err(EngineError::Refused(_)) if blocked => Ok(false),
+            Err(error) => Err(format!("vessel {name}: {error}")),
+        }
     }
 }
 
