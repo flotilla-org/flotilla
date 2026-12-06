@@ -60,7 +60,6 @@ use flotilla_protocol::NodeInfo;
 use flotilla_protocol::PeerConnectionState;
 use flotilla_protocol::PrincipalRef;
 use flotilla_protocol::RepoSelector;
-use flotilla_protocol::SurfaceCharacter;
 use flotilla_protocol::SurfaceDeclaration;
 use flotilla_protocol_testkit::TestIssue;
 use flotilla_provider_runtime::ChannelLabel;
@@ -1500,7 +1499,7 @@ async fn convoy_creation_attribution_scenario() {
     let topology = spawn_in_memory_request_topology_stateful_with_surface(
         Arc::clone(&leader),
         follower,
-        SurfaceDeclaration { principal_ref: principal_ref.clone(), character: SurfaceCharacter::Focal },
+        SurfaceDeclaration { principal_ref: principal_ref.clone() },
     )
     .await
     .expect("spawn named focal client topology");
@@ -1554,13 +1553,10 @@ fn implementing() -> ConvoyStatus {
 async fn assert_abandon_attribution(principal_ref: PrincipalRef) {
     let leader = empty_daemon_named("leader").await;
     let follower = empty_daemon_named("follower").await;
-    let topology = spawn_in_memory_request_topology_stateful_with_surface(
-        Arc::clone(&leader),
-        follower,
-        SurfaceDeclaration { principal_ref, character: SurfaceCharacter::Focal },
-    )
-    .await
-    .expect("spawn attributed client topology");
+    let topology =
+        spawn_in_memory_request_topology_stateful_with_surface(Arc::clone(&leader), follower, SurfaceDeclaration { principal_ref })
+            .await
+            .expect("spawn attributed client topology");
     let role = "attributed-abandon";
     let address = format!("{role}@flotilla");
     let launch = admit_convoy(&leader, engine_convoy("attributed-abandon-g1", convoy_spec("empty", role), implementing())).await;
@@ -1622,14 +1618,10 @@ async fn in_memory_mutation_preserves_socket_caller_in_status_and_explain() {
         ),
         host: None,
     };
-    let topology = spawn_in_memory_request_topology_stateful_with_caller(
-        Arc::clone(&leader),
-        follower,
-        SurfaceDeclaration { principal_ref, character: SurfaceCharacter::Focal },
-        caller,
-    )
-    .await
-    .expect("spawn caller-attributed topology");
+    let topology =
+        spawn_in_memory_request_topology_stateful_with_caller(Arc::clone(&leader), follower, SurfaceDeclaration { principal_ref }, caller)
+            .await
+            .expect("spawn caller-attributed topology");
     let convoys = leader.resource_reads().listed::<Convoy>();
     let role = "attributed-status";
     let address = format!("{role}@flotilla");
@@ -2785,7 +2777,7 @@ async fn assert_convoy_start_routes_through_peer_session(caller: Option<CommandC
             spawn_in_memory_request_topology_stateful_with_caller(
                 leader,
                 follower,
-                SurfaceDeclaration { principal_ref: caller.principal_ref.clone(), character: SurfaceCharacter::Focal },
+                SurfaceDeclaration { principal_ref: caller.principal_ref.clone() },
                 caller,
             )
             .await

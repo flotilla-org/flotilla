@@ -1,49 +1,11 @@
-use std::path::PathBuf;
-
 use color_eyre::Result;
 use flotilla_daemon_api::daemon::DaemonHandle;
 use flotilla_protocol::{commands::CommandValue, output::OutputFormat, Command, CommandAction};
 
-use flotilla_cli::cli::args::{Cli, CliPaths, PmSubCommand};
+use flotilla_cli::cli::args::{Cli, CliPaths};
 
-use super::daemon::{connect_cli_socket, host_daemon_socket_required};
+use super::daemon::connect_cli_socket;
 use super::resource::run_control_command;
-
-pub(crate) async fn run_pm_command(cli: &Cli, command: PmSubCommand) -> Result<()> {
-    match command {
-        PmSubCommand::Connect { wheelhouse_socket, flotilla_bin } => {
-            let flotilla_bin = resolve_pm_flotilla_bin(flotilla_bin, std::env::current_exe)?;
-            let options = flotilla_cli::pm_connect::PmConnectOptions::builder()
-                .maybe_wheelhouse_socket(wheelhouse_socket)
-                .flotilla_bin(flotilla_bin)
-                .build();
-            let CliPaths { config_dir, state_dir, socket_path } = cli.client_paths().map_err(|error| color_eyre::eyre::eyre!(error))?;
-            let remote = cli.remote_daemon().map_err(|error| color_eyre::eyre::eyre!(error))?;
-            flotilla_cli::pm_connect::run(
-                remote,
-                &socket_path,
-                &config_dir,
-                &state_dir,
-                host_daemon_socket_required(std::env::var_os(flotilla_environment::environment::CONTAINED_DAEMON_REQUIRED_ENV).as_deref()),
-                options,
-            )
-            .await
-            .map_err(|e| color_eyre::eyre::eyre!(e))
-        }
-    }
-}
-
-fn resolve_pm_flotilla_bin(override_bin: Option<String>, current_exe: impl FnOnce() -> std::io::Result<PathBuf>) -> Result<String> {
-    if let Some(override_bin) = override_bin {
-        return Ok(override_bin);
-    }
-
-    let current_exe = current_exe().map_err(|error| color_eyre::eyre::eyre!("resolve running Flotilla executable: {error}"))?;
-    current_exe
-        .into_os_string()
-        .into_string()
-        .map_err(|path| color_eyre::eyre::eyre!("running Flotilla executable path is not valid UTF-8: {}", PathBuf::from(path).display()))
-}
 
 pub(crate) async fn run_fleet_list(cli: &Cli, format: OutputFormat, project: Option<String>, all: bool) -> Result<()> {
     let (crew_id, convoy) = ls_crew_scope(project.as_deref(), all, |key| std::env::var(key).ok());
@@ -94,29 +56,6 @@ pub(crate) async fn run_fleet_health(cli: &Cli, format: OutputFormat) -> Result<
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use std::path::PathBuf;
-
-    #[test]
-    fn pm_connector_defaults_to_running_executable_and_override_wins() {
-        let discovered =
-            resolve_pm_flotilla_bin(None, || Ok(PathBuf::from("/different/from/path/flotilla"))).expect("discover running executable");
-        assert_eq!(discovered, "/different/from/path/flotilla");
-
-        let overridden = resolve_pm_flotilla_bin(Some("remote-flotilla".to_owned()), || {
-            panic!("explicit override must not inspect the connector executable")
-        })
-        .expect("use explicit override");
-        assert_eq!(overridden, "remote-flotilla");
-    }
-
-    #[test]
-    fn pm_connector_reports_executable_discovery_failure() {
-        let error = resolve_pm_flotilla_bin(None, || Err(std::io::Error::new(std::io::ErrorKind::NotFound, "missing executable")))
-            .expect_err("discovery failure should be reported");
-        assert!(error.to_string().contains("resolve running Flotilla executable: missing executable"));
-    }
-
     #[test]
     fn ls_scope_defaults_to_crew_and_explicit_flags_win() {
         let env = |key: &str| match key {

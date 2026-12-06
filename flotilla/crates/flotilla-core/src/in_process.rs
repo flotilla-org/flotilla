@@ -2793,9 +2793,7 @@ impl InProcessDaemon {
         match requested {
             flotilla_protocol::ConvoyAutoAttach::Always => true,
             flotilla_protocol::ConvoyAutoAttach::Never => false,
-            flotilla_protocol::ConvoyAutoAttach::Default => {
-                self.config.load_config().convoy.auto_attach.unwrap_or_else(|| !self.surfaces.has_ambient())
-            }
+            flotilla_protocol::ConvoyAutoAttach::Default => self.config.load_config().convoy.auto_attach.unwrap_or(true),
         }
     }
 

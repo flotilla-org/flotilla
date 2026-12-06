@@ -26,7 +26,6 @@ color-eyre = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 async-trait = { workspace = true }
-tracing-subscriber = { version = "0.3.22", features = ["env-filter"] }
 futures = "0.3"
 # Plain preset tables need no terminal support; `tty` would pull crossterm into the CLI (#4263).
 comfy-table = { version = "7.2.2", default-features = false }
@@ -41,16 +40,10 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Syste
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
-tender-types = { workspace = true }
 
 [dev-dependencies]
-flotilla-address = { path = "../flotilla-address" }
-hegeltest.workspace = true
-flotilla-projections = { path = "../flotilla-projections" }
 flotilla-discovery-testkit = { path = "../flotilla-discovery-testkit" }
-flotilla-provisioning-testkit = { path = "../flotilla-provisioning-testkit" }
 tokio = { workspace = true, features = ["test-util"] }
-tracing-subscriber = { version = "0.3.22", features = ["json"] }
 async-trait = { workspace = true }
 flotilla-core = { path = "../flotilla-core" }
 flotilla-charter = { path = "../flotilla-charter" }
@@ -60,9 +53,6 @@ tempfile = { workspace = true }
 
 [target.'cfg(unix)'.dev-dependencies]
 flotilla-daemon-testkit = { path = "../flotilla-daemon-testkit" }
-flotilla-daemon = { path = "../flotilla-daemon" }
-flotilla-test-support = { path = "../flotilla-test-support" }
-tender = { workspace = true }
 
 [lints]
 workspace = true

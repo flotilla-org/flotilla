@@ -6,7 +6,6 @@ license.workspace = true
 
 [dependencies]
 rigging-tls = { workspace = true }
-async-trait = { workspace = true }
 bon = { workspace = true }
 flotilla-address = { path = "../flotilla-address" }
 flotilla-protocol = { path = "../flotilla-protocol" }
@@ -22,8 +21,6 @@ flotilla-build-features-http-server = { path = "../flotilla-build-features-http-
 tokio = { workspace = true, features = ["test-util"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 flotilla-test-support = { path = "../flotilla-test-support" }
-hegeltest = "=0.48.1"
-tempfile = { workspace = true }
 
 [lints]
 workspace = true

@@ -927,8 +927,9 @@ _Avoid_: Parked, idle.
 **Presentation**:
 How running work is surfaced to a person — which panes/surfaces show which
 **Processes**, across multiplexers and external windows. Dual to placement.
-Multiplexer adapters consume the `pm connect` metadata stream (ADR 0051); the
-in-daemon **PresentationManager providers** are retired (ADR 0059).
+Presentation managers read flotillad's tables, directly or through a Tender
+**Binding** (#4659); the in-daemon **PresentationManager providers** are retired
+(ADR 0059).
 _Avoid_: Layout, UI, workspace template (the latter is one mechanism).
 
 **Demand**:
@@ -1305,8 +1306,8 @@ _Avoid_: attachable set (as a model of terminals).
 **PresentationManager provider**:
 An in-daemon provider (cmux, zellij) that laid out multiplexer workspaces,
 driven by the presentation reconciler. Retired with that reconciler:
-multiplexer adapters consume the `pm connect` metadata stream from outside
-flotilla's core (ADR 0051, ADR 0059, #2916).
+presentation managers read flotillad's tables from outside flotilla's core
+(ADR 0059, #2916, #4659).
 
 **Personal-checkout workspace**:
 A multiplexer workspace prepared for a hand-managed checkout through an

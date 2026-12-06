@@ -5,8 +5,8 @@
 use std::{collections::BTreeMap, env, fs, path::Path};
 
 use wheelhouse_core::{
-    EntityRef, ExternalMessage, MetadataIdentity, MetadataPatch, MetadataTarget,
-    MetadataValue, MetadataValueUpdate, ObservedMetadataIdentity, PaneTarget,
+    EntityRef, ExternalMessage, MetadataPatch, MetadataTarget, MetadataValue,
+    MetadataValueUpdate, PaneTarget,
 };
 
 fn text(value: &str) -> MetadataValue {
@@ -125,33 +125,12 @@ fn main() {
         vec![],
     );
 
-    // 5. Observed identities: the shape the observed-identities pipe returns.
-    let observed = vec![
-        ObservedMetadataIdentity {
-            identity: MetadataIdentity {
-                key: "flotilla.session".to_owned(),
-                value: text("feta/dev/terminal-impl-coder"),
-            },
-            target_count: 1,
-            nearest_distance: 0,
-        },
-        ObservedMetadataIdentity {
-            identity: MetadataIdentity {
-                key: "zellij.pane.cwd".to_owned(),
-                value: text("/Users/robert/dev/flotilla"),
-            },
-            target_count: 2,
-            nearest_distance: 1,
-        },
-    ];
-
     let fixtures: Vec<(&str, serde_json::Value)> = vec![
         ("patch_entity_catalog.json", serde_json::to_value(&entity_patch).expect("serialize")),
         ("patch_entity_session.json", serde_json::to_value(&session_patch).expect("serialize")),
         ("patch_pane_stamp.json", serde_json::to_value(&pane_patch).expect("serialize")),
         ("patch_value_variants.json", serde_json::to_value(&variants_patch).expect("serialize")),
         ("patch_pane_plugin.json", serde_json::to_value(&plugin_pane_patch).expect("serialize")),
-        ("observed_identities.json", serde_json::to_value(&observed).expect("serialize")),
     ];
 
     for (name, value) in fixtures {

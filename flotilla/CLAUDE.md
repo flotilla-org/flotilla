@@ -155,7 +155,7 @@ User actions flow: **TableIntent/UI action → Command → daemon executor → p
 | `flotilla-config` | Host-local config files (`config.toml`, `daemon.toml`, `hosts.toml`, observation roots, open views), provider preference values, default checkout path and bounded log files |
 | `flotilla-daemon-api` | `DaemonHandle` and event publication interfaces, query subscription token, build identity and lifecycle lock file |
 | `flotilla-client` | Socket client: `SocketDaemon`, `connect_or_spawn`, gap recovery, client socket resolution and the sibling-binary handoff contract |
-| `flotilla-cli` | Shared CLI parsing/output, image-check client, PM connector and foreground terminal attachment; no dashboard renderer |
+| `flotilla-cli` | Shared CLI parsing/output, image-check client and foreground terminal attachment; no dashboard renderer |
 | `flotilla-vessel` (in `flotilla-cli`) | Pushed CLI for domain commands, artifacts and hooks; no daemon or TUI. Drydock owns the resident agent |
 | `flotilla-table` | The `flotilla-table` sibling binary (#4249): described tables through binnacle, inline or printed; `flotilla table` hands off to it |
 | `flotilla-tui` | The `flotilla-tui` sibling binary (#4263): UI rendering (widget tree), input handling, binding table, keymap and event loop; `flotilla` with no subcommand and `flotilla view` hand off to it |
@@ -192,7 +192,7 @@ User actions flow: **TableIntent/UI action → Command → daemon executor → p
 | `rigging-http-serve` (external) | Axum serving over Unix sockets, accepted connections and loopback TCP: typed caller identity, the token file, and the Host/Origin/cookie-Origin TCP policy around consumer authentication |
 | `rigging-http-client` (external) | Injectable HTTP execution and the reqwest implementation |
 | `rigging-ssh` (external) | OpenSSH argument builders and the forwarded-socket waiter for the peer transport, from the locked Rigging commit |
-| `tender-types` (external), `tender` (external, dev-only) | The per-account Tender daemon and its control API, in [rigging](https://github.com/flotilla-org/rigging) (moved out of this repo, #4365). flotillad publishes each vessel's Cleat daemon through its control API with `tender-types`, and `pm-connect` reads the viewer's Bindings through it (#4401); tests run the `tender` daemon itself. The fleet roll builds `tender` from the locked Rigging commit into `bin/tender` and runs it as its own service beside flotillad (`docs/fleet-install.md`) |
+| `tender-types` (external), `tender` (external, dev-only) | The per-account Tender daemon and its control API, in [rigging](https://github.com/flotilla-org/rigging) (moved out of this repo, #4365). flotillad publishes each vessel's Cleat daemon through its control API with `tender-types` (#4401); tests run the `tender` daemon itself. The fleet roll builds `tender` from the locked Rigging commit into `bin/tender` and runs it as its own service beside flotillad (`docs/fleet-install.md`) |
 | `rigging-replay-testkit` (external, dev-only) | Replay sessions, recording, masks, mock runners and HTTP stand-ins |
 | `flotilla-replay-testkit` | GitHub replay channel over `rigging-replay-testkit` scheduling, masks and test helpers |
 | `flotilla-commands` | Resource-oriented command preparation and execution |
