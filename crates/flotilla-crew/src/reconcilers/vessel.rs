@@ -329,14 +329,14 @@ impl VesselPlanning {
         }
     }
 
-    /// Whether `vessel`'s provider made its environment without the host checkouts it asked to mount.
+    /// Whether `vessel`'s drydock environment was made without host mounts: it asked for none, as
+    /// one made to clone in, or its provider could not mount them as their owner.
     fn mounts_refused(&self, vessel: &ResourceObject<Vessel>) -> Result<bool, ResourceError> {
         let Some(environment) = self.environment(&self.own_environment_name(vessel)?)? else {
             return Ok(false);
         };
-        let asked = environment.spec.cloud_sandbox.as_ref().is_some_and(|drydock| !drydock.mounts.is_empty());
-        let mounted = environment.launch.as_ref().and_then(|launch| launch.provider_descriptor.as_ref()).map(|d| !d.mounted.is_empty());
-        Ok(asked && mounted == Some(false))
+        let descriptor = environment.launch.as_ref().and_then(|launch| launch.provider_descriptor.as_ref());
+        Ok(descriptor.is_some_and(|descriptor| descriptor.mounted.is_empty()))
     }
 
     pub fn with_federated_dependencies(mut self, local_host_ref: CanonicalHostId) -> Self {
@@ -673,7 +673,7 @@ impl VesselPlanning {
         };
         let mut strategy = placement_strategy(&placement.kind.spec);
         // A drydock vessel works in host checkouts where its provider stores on its placement host,
-        // unless its provider could not mount them; otherwise it clones.
+        // unless its environment was made without them; otherwise it clones.
         if let (PlacementStrategy::CloneInVessel { pool, image, .. }, FulfilmentRealisation::Drydock { .. }, Some(decision)) =
             (&strategy, &placement.kind.spec.realisation, placement_decision.as_ref())
         {
