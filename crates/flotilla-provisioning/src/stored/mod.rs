@@ -41,6 +41,7 @@ pub mod launch_facts;
 pub mod manifest_root;
 pub mod placement;
 pub mod process;
+pub mod process_facts;
 pub mod project;
 pub mod repository;
 pub mod standing_role;
@@ -91,12 +92,14 @@ const SECOND: i64 = 1_000_000;
 
 /// Registers the kinds declared here into `registry`, each under the code it
 /// holds for good: Environment `ev`, ImageBuild `ib`, Clone `cl`, Checkout
-/// `ck`, TerminalSession `ts` and its launch facts `tf`, and Process `pc`.
+/// `ck`, TerminalSession `ts` and its launch facts `tf`, and Process `pc` and its launch facts
+/// `pf`.
 pub fn register(registry: &mut KindRegistry) -> Result<(), RegistryError> {
     register_provisioning(registry)?;
     registry.register::<Resource<terminal_session::TerminalSession>>()?;
     registry.register::<terminal_facts::TerminalLaunchFacts>()?;
     registry.register::<Resource<process::Process>>()?;
+    registry.register::<process_facts::ProcessLaunchFacts>()?;
     account::register(registry)?;
     manifest_root::register(registry)?;
     definition::register(registry)?;
@@ -154,13 +157,14 @@ pub fn registry() -> Result<KindRegistry, RegistryError> {
 }
 
 /// The crew kinds (Track B): Vessel, declared by the engine, TerminalSession with its launch
-/// facts, and Process, for their DDL snapshot.
+/// facts, and Process with its launch facts, for their DDL snapshot.
 pub fn crew_registry() -> Result<KindRegistry, RegistryError> {
     let mut registry = KindRegistry::new();
     registry.register::<Resource<Vessel>>()?;
     registry.register::<Resource<terminal_session::TerminalSession>>()?;
     registry.register::<terminal_facts::TerminalLaunchFacts>()?;
     registry.register::<Resource<process::Process>>()?;
+    registry.register::<process_facts::ProcessLaunchFacts>()?;
     Ok(registry)
 }
 

@@ -149,6 +149,7 @@ pub fn stored_facts(facts: &FactsView) -> TerminalLaunchFacts {
             adapter: agent.adapter.as_str().into(),
             model: agent.model.as_deref().map(Text::from),
             stance: agent.stance.as_str().into(),
+            home: None,
         }),
         build_jobs: facts.build_jobs,
     }

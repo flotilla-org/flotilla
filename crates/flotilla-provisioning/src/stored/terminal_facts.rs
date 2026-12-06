@@ -51,4 +51,8 @@ pub struct AgentLaunch {
     pub model: Option<Text>,
     /// The harness's permission stance, as its adapter names it.
     pub stance: Text,
+    /// The harness home the launch ran the harness with, where the harness keeps its session
+    /// logs: what the session-log shipper follows. Absent for a launch realised before it was
+    /// recorded.
+    pub home: Option<Text>,
 }
