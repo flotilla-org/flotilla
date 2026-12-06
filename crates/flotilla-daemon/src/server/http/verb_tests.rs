@@ -217,6 +217,22 @@ async fn rows(router: &Router, path: &str) -> Vec<Row> {
         .collect()
 }
 
+// A trusted host reads the tables through the front door but is refused the verbs: the refusal
+// names the host.
+#[tokio::test]
+async fn a_host_caller_reads_the_tables_and_is_refused_a_verb() {
+    let Fixture { router, runs, .. } = fixture().await;
+    let host = || CallerAuth::Host(flotilla_protocol::CallerHost { name: "there".into(), instance: "there-instance".into() });
+    for path in ["/tables", "/tables/verbs", "/tables/verbs/rows"] {
+        let (status, _) = send(&router, host(), "GET", path, None).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+    }
+    let (status, refused) = invoke(&router, host(), "convoy.touch", json!({"invocation": "x", "subjects": [RUNNING]})).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(refused["message"], "this route is not available to host:there");
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
+}
+
 // Behaviour (#4197): a native verb appears in `verbs` with its declaration and presentation, and
 // its parameters in `verbs_params`, keyed by verb and name; `where`, `sort` and `limit` apply to
 // the derived rows as to any table's.

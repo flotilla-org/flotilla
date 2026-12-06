@@ -64,7 +64,7 @@ pub(super) async fn upgrade(
 ) -> Response {
     let headers = request.headers();
     let errors = Encoding::for_errors(headers);
-    if let Some((status, message)) = caller.user_refusal() {
+    if let Some((status, message)) = caller.table_refusal() {
         return errors.error_code(status, "unauthorized", message);
     }
     let Some((protocol, encoding)) = subprotocol(headers) else {
@@ -579,6 +579,11 @@ impl Connection {
     fn command(&self, command: String) -> Work {
         let (state, caller) = (Arc::clone(&self.state), self.caller.clone());
         Box::pin(async move {
+            if matches!(caller, CallerAuth::Host(_)) {
+                if let Some((_, message)) = caller.user_refusal() {
+                    return Err(Failure::new("unauthorized", message));
+                }
+            }
             let (Some(daemon), Some(commands)) = (state.daemon.as_ref(), state.commands.as_ref()) else {
                 return Err(Failure::new("unavailable", "the command service is unavailable"));
             };
