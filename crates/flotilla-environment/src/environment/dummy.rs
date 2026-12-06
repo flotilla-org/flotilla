@@ -795,10 +795,18 @@ impl DummyCommandRunner {
             DummyFileChange::Wrote { path, content } => self.store(path, content),
             DummyFileChange::Made { paths } => self.directories().extend(paths.iter().cloned()),
             DummyFileChange::Removed { path } => self.remove(path),
+            // A file, or a directory with everything beneath it.
             DummyFileChange::Moved { from, to } => {
-                let moved = self.files().remove(from);
-                if let Some(content) = moved {
-                    self.store(to, &content);
+                let beneath = |path: &Path| {
+                    let rest = path.strip_prefix(from).ok()?;
+                    Some(if rest.as_os_str().is_empty() { to.clone() } else { to.join(rest) })
+                };
+                let files = self.files().iter().filter_map(|(path, content)| Some((beneath(path)?, content.clone()))).collect::<Vec<_>>();
+                let directories = self.directories().iter().filter_map(|path| beneath(path)).collect::<Vec<_>>();
+                self.remove(from);
+                self.directories().extend(directories);
+                for (path, content) in files {
+                    self.store(&path, &content);
                 }
             }
         }
