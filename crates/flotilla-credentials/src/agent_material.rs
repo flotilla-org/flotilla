@@ -552,12 +552,15 @@ async fn read_crew_copy(source: &Path) -> Result<Vec<u8>, String> {
 
 /// A crew's copy of the central login (#4037): the central `auth.json` with its refresh
 /// token blanked, so the refresher alone ever holds it. codex-rs requires the field but
-/// accepts it empty (`TokenData::refresh_token` in `codex-rs/login/src/token_data.rs`,
-/// verified at openai/codex@133c11db), loading the copy as ChatGPT auth that runs on its
-/// access token. A refresh it then attempts sends the empty token, which the endpoint
-/// rejects, and `logout` revokes nothing (`codex-rs/login/src/auth/revoke.rs`). However long
-/// pushes fail, a copy fails closed at its access token's expiry and can never consume,
-/// rotate or revoke the central lineage. Docker and SSH-host crews take the same copy.
+/// accepts it empty (`TokenData::refresh_token`, `codex-rs/login/src/token_data.rs:22` at
+/// openai/codex rust-v0.174.0), loading the copy as ChatGPT auth that runs on its access
+/// token. A refresh it then attempts sends the empty token, which the endpoint rejects, and
+/// Codex will not replace the read-only file (`codex-rs/login/src/auth/storage_file.rs:34`).
+/// A crew's `logout` revokes the shared access token in place of the absent refresh token
+/// (`revocable_token`, `codex-rs/login/src/auth/revoke.rs:68`), which every crew holds until
+/// the refresher's next rotation. However long pushes fail, a copy fails closed at its access
+/// token's expiry and can never consume or rotate the central refresh token. Docker and
+/// SSH-host crews take the same copy.
 fn crew_copy(central: &[u8]) -> Result<Vec<u8>, String> {
     let mut auth: serde_json::Value = serde_json::from_slice(central).map_err(|_| "is not valid JSON".to_string())?;
     if let Some(tokens) = auth.get_mut("tokens").and_then(serde_json::Value::as_object_mut) {

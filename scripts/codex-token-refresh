@@ -3,16 +3,17 @@
 
 Codex itself only refreshes on use, and only once the access token is
 within 5 minutes of expiry (`codex-rs/login/src/auth/manager.rs`,
-`should_refresh_proactively`). A crew handed a read-only, comfortably-fresh
+`proactive_refresh_reason`). A crew handed a read-only, comfortably-fresh
 auth.json therefore never refreshes it. This script performs the same
 direct OAuth refresh codex would make (POST grant_type=refresh_token to
 codex's token endpoint) so a scheduled timer can keep one central login's
 auth.json fresh, handling the single-use refresh-token rotation write-back.
 
 Endpoint, client id, and the auth.json shape (`tokens.{access_token,
-refresh_token,id_token}`, top-level `last_refresh`) are verified against
-`codex-rs/login/src/auth/manager.rs`, `codex-rs/login/src/oauth/client.rs`,
-and `codex-rs/login/src/auth/storage.rs` in openai/codex.
+refresh_token,id_token,oauth_provenance}`, top-level `last_refresh`) are
+verified against `codex-rs/login/src/auth/manager.rs`,
+`codex-rs/login/src/token_data.rs`, `codex-rs/login/src/oauth/client.rs`,
+and `codex-rs/login/src/auth/storage.rs` in openai/codex rust-v0.174.0.
 """
 
 import argparse
@@ -181,11 +182,30 @@ def decode_jwt_exp(jwt):
         return None
 
 
-def refresh(codex_home, token_url, client_id):
+def recorded_provenance(auth):
+    """The authority a login recorded when its refresh token was issued; older logins have none."""
+    provenance = auth["tokens"].get("oauth_provenance")
+    if not isinstance(provenance, dict):
+        return None
+    issuer, client_id = provenance.get("issuer"), provenance.get("client_id")
+    if not isinstance(issuer, str) or not isinstance(client_id, str):
+        return None
+    return issuer.rstrip("/") + "/oauth/token", client_id
+
+
+def refresh(codex_home, token_url_override, configured_client_id):
     path = auth_file_path(codex_home)
     auth, refresh_token = load_auth(path)
+    # As codex-rs's refresh_token_endpoint and its refresh: the URL override, else the
+    # login's issuer, else the default; the login's client, else the configured one.
+    provenance = recorded_provenance(auth)
+    token_url = token_url_override or (provenance[0] if provenance else DEFAULT_TOKEN_URL)
+    client_id = provenance[1] if provenance else configured_client_id
     response = request_refresh(token_url, client_id, refresh_token)
     updated = apply_refresh(auth, response)
+    # codex-rs keeps the recorded authority only while the refresh went to it.
+    if provenance and provenance[0] != token_url:
+        del auth["tokens"]["oauth_provenance"]
     write_auth_atomic(path, auth)
     return path, auth, updated
 
@@ -199,11 +219,11 @@ def main(argv=None):
     )
     args = parser.parse_args(argv)
 
-    token_url = os.environ.get(TOKEN_URL_ENV_VAR) or DEFAULT_TOKEN_URL
+    token_url_override = os.environ.get(TOKEN_URL_ENV_VAR) or None
     client_id = (os.environ.get(CLIENT_ID_ENV_VAR) or "").strip() or DEFAULT_CLIENT_ID
 
     try:
-        path, auth, updated = refresh(args.codex_home, token_url, client_id)
+        path, auth, updated = refresh(args.codex_home, token_url_override, client_id)
     except RefreshFailure as failure:
         print(f"codex-token-refresh: error: {failure.reason}: {failure}", file=sys.stderr)
         return failure.exit_code

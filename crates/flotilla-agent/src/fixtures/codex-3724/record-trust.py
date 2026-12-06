@@ -9,8 +9,8 @@ import tempfile
 
 root = Path(__file__).resolve().parents[2]
 version = subprocess.check_output(["codex", "--version"], text=True).strip()
-if version != "codex-cli 0.160.0":
-    raise RuntimeError(f"Expected codex-cli 0.160.0, got {version}")
+if version != "codex-cli 0.174.0":
+    raise RuntimeError(f"Expected codex-cli 0.174.0, got {version}")
 subscriptions = (root / "hooks.rs").read_text().split("const CODEX_HOOK_SUBSCRIPTIONS:")[1].split("];")[0]
 events = re.findall(r'\("([^"]+)", "([^"]+)",', subscriptions)
 assert events, "No subscriptions found"
@@ -74,5 +74,5 @@ with tempfile.TemporaryDirectory(prefix="codex-hooks-") as home:
     hooks = result["data"][0]["hooks"]
     assert len(hooks) == len(events)
     assert all(hook["trustStatus"] == "trusted" for hook in hooks)
-    (root / "fixtures/codex-hooks-list-0.160.0.json").write_text(json.dumps(result, indent=2) + "\n")
+    (root / "fixtures/codex-hooks-list-0.174.0.json").write_text(json.dumps(result, indent=2) + "\n")
     print([(hook["eventName"], hook["timeoutSec"], hook["trustStatus"]) for hook in hooks])

@@ -93,9 +93,11 @@ class CodexTokenRefreshTest(unittest.TestCase):
         path.chmod(0o600)
         return path
 
-    def run_script(self, codex_home):
+    def run_script(self, codex_home, override=True):
         env = dict(os.environ)
-        env["CODEX_REFRESH_TOKEN_URL_OVERRIDE"] = self.server.url
+        env.pop("CODEX_REFRESH_TOKEN_URL_OVERRIDE", None)
+        if override:
+            env["CODEX_REFRESH_TOKEN_URL_OVERRIDE"] = self.server.url
         env.pop("CODEX_APP_SERVER_LOGIN_CLIENT_ID", None)
         return subprocess.run(
             [str(SCRIPT), "--codex-home", str(codex_home)],
@@ -134,6 +136,20 @@ class CodexTokenRefreshTest(unittest.TestCase):
 
         leftovers = [entry for entry in codex_home.iterdir() if entry.name != "auth.json"]
         self.assertEqual(leftovers, [], "no temp files should remain after a successful run")
+
+    def test_a_login_refreshes_against_the_authority_it_records(self):
+        auth_path = self.write_auth(self.codex_home)
+        auth = json.loads(auth_path.read_text())
+        issuer = self.server.url.removesuffix("/oauth/token") + "/"
+        auth["tokens"]["oauth_provenance"] = {"issuer": issuer, "client_id": "app_recorded"}
+        auth_path.write_text(json.dumps(auth))
+        self.server.queue(200, {"access_token": make_jwt({"exp": 1_800_000_000})})
+
+        result = self.run_script(self.codex_home, override=False)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.server.received[0]["client_id"], "app_recorded")
+        self.assertEqual(json.loads(auth_path.read_text())["tokens"]["oauth_provenance"]["issuer"], issuer)
 
     def test_run_is_safe_to_repeat_on_a_timer(self):
         codex_home = self.codex_home

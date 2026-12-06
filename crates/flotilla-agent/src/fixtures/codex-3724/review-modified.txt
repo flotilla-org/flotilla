@@ -1,7 +1,7 @@
   Interrupt hooks
   2 hooks need review before they can run.
 
-› [!] Hook 1 · modified
+› [!]  1  Unnamed hook · modified
 
   Event     Interrupt
   Source    User config - /tmp/config.toml

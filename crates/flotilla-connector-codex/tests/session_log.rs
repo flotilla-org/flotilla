@@ -26,7 +26,7 @@ use flotilla_session_log_testkit::{
 };
 use serde_json::{json, Value};
 
-const VERSION: &str = "0.160.0";
+const VERSION: &str = "0.174.0";
 const WORD: &str = "heron";
 
 fn log() -> &'static dyn SessionLog {
