@@ -736,7 +736,17 @@ async fn a_failing_removal_retries_tells_a_person_once_and_ends_only_when_it_suc
     let fleet = TestDaemon::builder().vcs("failed_removals = 4").start().await;
     let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
     fleet.wait("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
-    let told = |set: &ResultSet| {
+    fleet.wait_query(QueryId::Convoys { scope: None }, told_could_not_be_removed(&name)).await;
+    let rows = fleet.rows("checkout", "").await;
+    assert!(rows.iter().all(|row| text(row, "state") == "Releasing"), "its record stays while its removal fails: {rows:?}");
+    fleet.wait_row("its checkout removed", "checkout", "", |row| text(row, "state") == "Gone").await;
+    fleet.wait_logged("convoy", &name, "Retired").await;
+    assert_told_once_and_withdrawn(&fleet).await;
+}
+
+/// Whether convoy `name`'s row tells a person that its checkout could not be removed, and why.
+fn told_could_not_be_removed(name: &str) -> impl Fn(&ResultSet) -> bool + '_ {
+    move |set: &ResultSet| {
         set.rows.as_convoys().is_some_and(|rows| {
             rows.iter().any(|row| {
                 row.resource.name == name
@@ -744,16 +754,15 @@ async fn a_failing_removal_retries_tells_a_person_once_and_ends_only_when_it_suc
                     && row
                         .message
                         .as_deref()
-                        .is_some_and(|message| message.contains("could not be removed") && message.contains("host out of reach"))
+                        .is_some_and(|message| message.contains("could not be removed") && message.contains("Permission denied"))
             })
         })
-    };
-    fleet.wait_query(QueryId::Convoys { scope: None }, told).await;
-    let rows = fleet.rows("checkout", "").await;
-    assert!(rows.iter().all(|row| text(row, "state") == "Releasing"), "its record stays while its removal fails: {rows:?}");
-    fleet.wait_row("its checkout removed", "checkout", "", |row| text(row, "state") == "Gone").await;
-    fleet.wait_logged("convoy", &name, "Retired").await;
-    // Teardown's attentions are its messages to a person's role in the convoy's project.
+    }
+}
+
+/// Teardown's attentions are its messages to a person's role in the convoy's project: there was
+/// one, and it was withdrawn.
+async fn assert_told_once_and_withdrawn(fleet: &TestDaemon) {
     let told: Vec<Row> = fleet
         .rows("message", "")
         .await
@@ -762,6 +771,59 @@ async fn a_failing_removal_retries_tells_a_person_once_and_ends_only_when_it_suc
         .collect();
     assert_eq!(told.len(), 1, "told once: {told:?}");
     assert_eq!((text(&told[0], "state"), text(&told[0], "reason")), ("Dropped", "Withdrawn"), "{told:?}");
+}
+
+/// The host's own host-direct kind.
+async fn host_direct_kind(daemon: &TestDaemon) -> String {
+    let kinds = daemon.list::<flotilla_resources::FulfilmentKind>().await;
+    kinds
+        .iter()
+        .find(|kind| matches!(kind.spec.realisation, flotilla_resources::FulfilmentRealisation::HostDirect))
+        .unwrap_or_else(|| panic!("the host's host-direct kind: {kinds:?}"))
+        .metadata
+        .name
+        .clone()
+}
+
+/// Abandons a convoy dispatched on `daemon`'s host-direct kind once its checkout is realised, and
+/// gives the convoy and the checkout's path.
+async fn abandon_host_direct_checkout(daemon: &TestDaemon) -> (String, std::path::PathBuf) {
+    let name = daemon.dispatch(CrewMix::Coder, &host_direct_kind(daemon).await).await;
+    // Its one checkout, the fleet's only one.
+    let checkout = daemon.wait_row("its checkout realised", "checkout", "", |row| text(row, "state") == "Realised").await;
+    let abandon = CommandAction::ConvoyAbandon { namespace: None, name: name.clone(), reason: "the work is not needed".into() };
+    assert_eq!(daemon.execute(abandon).await, CommandValue::ConvoyAbandoned { name: name.clone() });
+    (name, text(&checkout, "path").into())
+}
+
+// A removal that moved its checkout's tree aside and then failed to delete it has not finished,
+// though the checkout's own path is gone: the checkout stays releasing, a person is told after
+// repeated failures, and it is gone only once the tree aside is deleted, with its convoy's
+// directory.
+#[tokio::test(start_paused = true)]
+async fn a_removal_that_failed_partway_ends_only_once_nothing_it_started_is_left() {
+    let fleet = TestDaemon::builder().host_direct(true).vcs("failed_removals = 4").start().await;
+    let (name, path) = abandon_host_direct_checkout(&fleet).await;
+    let aside = std::path::PathBuf::from(format!("{}.flotilla-removing", path.display()));
+    let convoy_directory = path.parent().expect("its convoy's directory");
+    fleet.wait_query(QueryId::Convoys { scope: None }, told_could_not_be_removed(&name)).await;
+    let rows = fleet.rows("checkout", "").await;
+    assert!(rows.iter().all(|row| text(row, "state") == "Releasing"), "its record stays while its removal fails: {rows:?}");
+    assert!(!path.exists() && aside.exists(), "its tree waits aside");
+    fleet.wait_row("its checkout removed", "checkout", "", |row| text(row, "state") == "Gone").await;
+    assert!(!aside.exists(), "its tree aside is deleted");
+    assert!(!convoy_directory.exists(), "its convoy's directory goes with it");
+    fleet.wait_logged("convoy", &name, "Retired").await;
+    assert_told_once_and_withdrawn(&fleet).await;
+}
+
+// A checkout removed at its first try takes its convoy's directory with it.
+#[tokio::test(start_paused = true)]
+async fn a_checkout_removed_at_once_takes_its_convoys_directory() {
+    let fleet = TestDaemon::builder().host_direct(true).start().await;
+    let (_, path) = abandon_host_direct_checkout(&fleet).await;
+    fleet.wait_row("its checkout removed", "checkout", "", |row| text(row, "state") == "Gone").await;
+    assert!(!path.exists() && !path.parent().expect("its convoy's directory").exists());
 }
 
 // An abandoned convoy whose checkout holds commits no remote holds has them archived before its
@@ -982,14 +1044,7 @@ async fn a_teardown_releases_its_own_workflow_snapshot_and_no_other() {
 #[tokio::test(start_paused = true)]
 async fn a_host_direct_crew_whose_session_vanishes_is_relaunched() {
     let daemon = TestDaemon::builder().host_direct(true).start().await;
-    let kinds = daemon.list::<flotilla_resources::FulfilmentKind>().await;
-    let kind = kinds
-        .iter()
-        .find(|kind| matches!(kind.spec.realisation, flotilla_resources::FulfilmentRealisation::HostDirect))
-        .unwrap_or_else(|| panic!("the host's host-direct kind: {kinds:?}"))
-        .metadata
-        .name
-        .clone();
+    let kind = host_direct_kind(&daemon).await;
     let convoy = daemon.dispatch(CrewMix::Coder, &kind).await;
     let launch = |session: &ResourceObject<TerminalSession>| {
         session.metadata.annotations.get(flotilla_resources::terminal_records::LAUNCH_ANNOTATION).cloned()
@@ -1013,14 +1068,7 @@ async fn a_host_direct_crew_whose_session_vanishes_is_relaunched() {
 #[tokio::test(start_paused = true)]
 async fn a_host_direct_crew_launches_in_the_fleet_pool_after_a_process_restart() {
     let daemon = TestDaemon::builder().host_direct(true).start().await.restart_process().await;
-    let kinds = daemon.list::<flotilla_resources::FulfilmentKind>().await;
-    let kind = kinds
-        .iter()
-        .find(|kind| matches!(kind.spec.realisation, flotilla_resources::FulfilmentRealisation::HostDirect))
-        .unwrap_or_else(|| panic!("the host's host-direct kind: {kinds:?}"))
-        .metadata
-        .name
-        .clone();
+    let kind = host_direct_kind(&daemon).await;
     let convoy = daemon.dispatch(CrewMix::Coder, &kind).await;
     daemon
         .wait("the coder's session", |session: &ResourceObject<TerminalSession>| {
