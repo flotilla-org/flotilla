@@ -162,6 +162,12 @@ impl FeederRecords for EngineFeeders {
             .map_err(|error| format!("engine Process/{name}: {error}"))
     }
 
+    fn at(&self, name: &str, home: &str) -> Result<Option<FeederRecord>, String> {
+        self.reads
+            .read(|read| Ok(keyed::<ProcessKind>(read, name, home)?.map(record)))
+            .map_err(|error| format!("engine Process/{name}: {error}"))
+    }
+
     fn of_vessel(&self, vessel: &str) -> Result<Vec<FeederRecord>, String> {
         self.records(&format!("of vessel {vessel}"), |read| indexed(read, &ProcessRequest::by_holder(&Holder::vessel(vessel))))
     }

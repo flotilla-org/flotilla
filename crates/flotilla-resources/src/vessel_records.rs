@@ -21,6 +21,7 @@ pub use crate::clone_records::launched;
 use crate::{
     checkout_records::CheckoutLaunch,
     environment_records::EnvironmentRecord,
+    feeder_records::FeederRecord,
     terminal_records::{TerminalHolderView, TerminalRecord},
     Convoy, CrewSource, CrewWorkPhase, ResourceObject, Stance, Vessel, VesselPhase, VesselRequirement, WorkPhase,
     ACTUATOR_HOST_REF_ANNOTATION, ACTUATOR_SOURCE_ROOT_ANNOTATION,
@@ -86,19 +87,34 @@ impl VesselRecord {
     }
 
     /// The crew agents of `requirement` wanted running (`active`, by crew index) whose session
-    /// stopped, by role, each with the session: its newest launch among `terminals` (every launch
-    /// of each session held for this launch) exited, failed, was lost by its pool or was released, or is
-    /// relaunching. While this launch is ready, any one interrupts it until the next session runs.
+    /// stopped, by role, each with what stopped. A terminal seat's newest launch among `terminals`
+    /// (every launch of each session held for this launch) exited, failed, was lost by its pool or
+    /// was released, or is relaunching. A feeder seat's newest launch among `feeders` was lost
+    /// with its server, or is relaunching: a feeder that exited or was released is not relaunched,
+    /// so it interrupts nothing. While this launch is ready, any one interrupts it until the next
+    /// session runs.
     pub fn interrupted_roles(
         &self,
         requirement: &VesselRequirement,
         terminals: &[TerminalRecord],
+        feeders: &[FeederRecord],
         active: impl Fn(usize) -> bool,
     ) -> BTreeMap<String, String> {
         let newest: Vec<TerminalRecord> = crate::terminal_records::newest_launches(terminals.iter().cloned()).into_values().collect();
+        let newest_feeders = newest_feeder_launches(feeders);
         let mut interrupted = BTreeMap::new();
         for (index, member) in requirement.crew.iter().enumerate() {
             if !matches!(member.source, CrewSource::Agent { .. }) || !active(index) {
+                continue;
+            }
+            if let Some(feeder) = newest_feeders.iter().find(|feeder| feeder.role() == Some(member.role.as_str())) {
+                let relaunching = !feeder.is_running()
+                    && feeders.iter().any(|earlier| {
+                        earlier.home == feeder.home && launched(&earlier.name) == launched(&feeder.name) && earlier.name != feeder.name
+                    });
+                if feeder.lost_with_its_server() || relaunching {
+                    interrupted.insert(member.role.clone(), format!("feeder {}", launched(&feeder.name)));
+                }
                 continue;
             }
             let Some(terminal) = newest.iter().find(|terminal| terminal.role == member.role) else { continue };
@@ -109,7 +125,7 @@ impl VesselRecord {
                     earlier.home == terminal.home && earlier.session_name() == terminal.session_name() && earlier.name != terminal.name
                 });
             if stopped || relaunching {
-                interrupted.insert(member.role.clone(), terminal.session_name().to_owned());
+                interrupted.insert(member.role.clone(), format!("terminal session {}", terminal.session_name()));
             }
         }
         interrupted
@@ -126,7 +142,19 @@ impl VesselRecord {
 
 /// Why a launch is Interrupted, naming the first of `interrupted`'s stopped sessions.
 pub fn interrupted_message(interrupted: &BTreeMap<String, String>) -> Option<String> {
-    interrupted.values().next().map(|session| format!("crew terminal session {session} disappeared; relaunching from its durable brief"))
+    interrupted.values().next().map(|session| format!("crew {session} disappeared; relaunching from its durable brief"))
+}
+
+/// The newest launch of each feeder process among `feeders`, by its home and process.
+pub fn newest_feeder_launches(feeders: &[FeederRecord]) -> Vec<&FeederRecord> {
+    let mut newest = BTreeMap::<(&str, &str), &FeederRecord>::new();
+    for feeder in feeders {
+        let key = (feeder.home.as_str(), launched(&feeder.name));
+        if newest.get(&key).is_none_or(|held| held.launch_number() < feeder.launch_number()) {
+            newest.insert(key, feeder);
+        }
+    }
+    newest.into_values().collect()
 }
 
 /// What a vessel's home asks of its next launch.
@@ -404,6 +432,8 @@ pub struct VesselJoins<'a> {
     pub environment: Option<&'a EnvironmentRecord>,
     /// Every launch of each terminal session held for it.
     pub terminals: &'a [TerminalRecord],
+    /// Every launch of each feeder held for it.
+    pub feeders: &'a [FeederRecord],
     /// Its convoy's checkouts at its home.
     pub checkouts: &'a [CheckoutLaunch],
 }
@@ -468,7 +498,7 @@ impl VesselRecord {
             crate::terminal_records::newest_launches(joins.terminals.iter().cloned()).into_values().collect();
         let interrupted = match (convoy, requirement) {
             (Some(convoy), Some(requirement)) => {
-                self.interrupted_roles(requirement, joins.terminals, |index| crew_active(convoy, requirement, index))
+                self.interrupted_roles(requirement, joins.terminals, joins.feeders, |index| crew_active(convoy, requirement, index))
             }
             _ => BTreeMap::new(),
         };
@@ -727,7 +757,7 @@ mod tests {
         for (work, crew, terminal, phase) in cases {
             let convoy = convoy(work, crew);
             let terminals = [terminal.clone()];
-            let joins = VesselJoins { convoy: Some(&convoy), environment: None, terminals: &terminals, checkouts: &[] };
+            let joins = VesselJoins { convoy: Some(&convoy), environment: None, terminals: &terminals, feeders: &[], checkouts: &[] };
             let status = ready.read_view("flotilla", joins).status.expect("status");
             assert_eq!(status.phase, phase, "{work:?} {crew:?} {:?}", terminal.reading);
             assert_eq!(status.interrupted_roles.contains("coder"), phase == VesselPhase::Interrupted);
@@ -744,7 +774,7 @@ mod tests {
             next.name = "terminal-c-work#2-coder#3".into();
             next.reading = reading;
             let terminals = [lost.clone(), next];
-            let joins = VesselJoins { convoy: Some(&convoy), environment: None, terminals: &terminals, checkouts: &[] };
+            let joins = VesselJoins { convoy: Some(&convoy), environment: None, terminals: &terminals, feeders: &[], checkouts: &[] };
             let status = ready.read_view("flotilla", joins).status.expect("status");
             assert_eq!(status.phase, phase);
             assert_eq!(status.terminal_session_refs, vec!["terminal-c-work#2-coder".to_owned()]);

@@ -21,6 +21,7 @@ use flotilla_resources::{
     convoy_records::ConvoyChange,
     engine_records::{KindRecords, LogPosition, Record, Since, UnloggedJournal, WriteError},
     environment_records::{EnvironmentChange, EnvironmentRecord},
+    feeder_records::{FeederChange, FeederRecord},
     lifecycle_reads::{ChangeCursor, LifecycleReads},
     terminal_records::{TerminalChange, TerminalRecord},
     vessel_records::{VesselChange, VesselJoins, VesselRecord, VesselRecords},
@@ -62,6 +63,7 @@ pub struct VesselViews {
 struct Joined {
     environment: Option<EnvironmentRecord>,
     terminals: Vec<TerminalRecord>,
+    feeders: Vec<FeederRecord>,
     checkouts: Vec<CheckoutLaunch>,
 }
 
@@ -145,6 +147,7 @@ struct Dirt {
     vessels: BTreeSet<(String, String)>,
     environments: BTreeSet<String>,
     terminals: BTreeSet<(String, String)>,
+    feeders: BTreeSet<(String, String)>,
     checkouts: BTreeSet<String>,
     convoys: BTreeSet<String>,
     /// How many convoy changes the watch told.
@@ -157,6 +160,8 @@ struct Cursors {
     environments: Box<dyn ChangeCursor<EnvironmentChange>>,
     terminals: Box<dyn ChangeCursor<TerminalChange>>,
     checkouts: Box<dyn ChangeCursor<CheckoutChange>>,
+    /// The feeders, where they are served.
+    feeders: Option<Box<dyn ChangeCursor<FeederChange>>>,
     /// The convoys' launches, where their log is held: a pass then sees a convoy written before it,
     /// which their watch tells only later. Their notes, held in memory, still come by the watch.
     convoys: Option<Box<dyn ChangeCursor<ConvoyChange>>>,
@@ -170,14 +175,16 @@ impl Cursors {
         else {
             return Ok(None);
         };
+        let feeders = reads.feeders().ok().and_then(|feeders| feeders.cursor());
         let convoys = reads.convoys().ok().and_then(|convoys| convoys.cursor());
-        Ok(Some(Self { vessels, environments, terminals, checkouts, convoys }))
+        Ok(Some(Self { vessels, environments, terminals, checkouts, feeders, convoys }))
     }
 
     /// How far the cursors have read the log.
     fn position(&self) -> u64 {
         [self.vessels.position(), self.environments.position(), self.terminals.position(), self.checkouts.position()]
             .into_iter()
+            .chain(self.feeders.as_ref().map(|feeders| feeders.position()))
             .chain(self.convoys.as_ref().map(|convoys| convoys.position()))
             .fold(0, u64::saturating_add)
     }
@@ -213,6 +220,15 @@ impl Cursors {
             }
             CheckoutChange::Rescanned => true,
         });
+        if let Some(feeders) = &mut self.feeders {
+            dirt.all |= read(feeders, |change| match change {
+                FeederChange::Changed { name, home } => {
+                    dirt.feeders.insert((name, home));
+                    false
+                }
+                FeederChange::Rescanned => true,
+            });
+        }
         if let Some(convoys) = &mut self.convoys {
             dirt.all |= read(convoys, |change| match change {
                 ConvoyChange::Changed { name, .. } => {
@@ -240,6 +256,7 @@ impl Dirt {
             && self.vessels.is_empty()
             && self.environments.is_empty()
             && self.terminals.is_empty()
+            && self.feeders.is_empty()
             && self.checkouts.is_empty()
             && self.convoys.is_empty()
     }
@@ -257,7 +274,7 @@ impl Watched for Dirt {
 struct Touched {
     /// Launches that changed.
     vessels: Vec<VesselRecord>,
-    /// Launches whose environment or terminal sessions changed.
+    /// Launches whose environment, terminal sessions or feeders changed.
     names: BTreeSet<String>,
     /// Holders whose checkouts changed.
     holders: BTreeSet<CheckoutHolder>,
@@ -359,7 +376,7 @@ impl VesselViews {
 
     /// Composes again the launches `dirt` touched in `listing`, and takes in their new launches.
     async fn pass(&self, listing: &mut Listing, dirt: Dirt) -> Result<(), ResourceError> {
-        let Dirt { vessels, environments, terminals, checkouts, convoys, .. } = dirt;
+        let Dirt { vessels, environments, terminals, feeders, checkouts, convoys, .. } = dirt;
         let touched = self
             .blocking(move |reads| {
                 let mut touched = Touched::default();
@@ -379,6 +396,12 @@ impl VesselViews {
                     let records = reads.terminals()?;
                     for (name, home) in &terminals {
                         touched.names.extend(records.get(name, Some(home))?.and_then(|terminal| terminal.vessel));
+                    }
+                }
+                if !feeders.is_empty() {
+                    let records = reads.feeders()?;
+                    for (name, home) in &feeders {
+                        touched.names.extend(records.at(name, home)?.map(|feeder| feeder.vessel));
                     }
                 }
                 if !checkouts.is_empty() {
@@ -520,6 +543,7 @@ impl VesselViews {
                     convoy: convoys.get(&(record.convoy.clone(), record.convoy_home.clone())),
                     environment: joined.environment.as_ref(),
                     terminals: &joined.terminals,
+                    feeders: &joined.feeders,
                     checkouts: &joined.checkouts,
                 };
                 let object = record.read_view(&self.namespace, joins);
@@ -601,6 +625,7 @@ fn join(reads: &dyn LifecycleReads, record: &VesselRecord, holder: Option<&Check
         None => Ok(environments.held(&record.name)?.into_iter().find(|environment| !environment.ended())),
     });
     let terminals = reads.terminals().and_then(|terminals| terminals.of_vessel(&record.name));
+    let feeders = reads.feeders().and_then(|feeders| feeders.of_vessel(&record.name));
     let checkouts = match holder {
         Some(holder) => reads.checkouts().and_then(|checkouts| checkouts.launches(Launches::Held(holder))),
         None => Ok(Vec::new()),
@@ -609,6 +634,7 @@ fn join(reads: &dyn LifecycleReads, record: &VesselRecord, holder: Option<&Check
     Joined {
         environment: environment.inspect_err(|error| unknown("environment", error)).ok().flatten(),
         terminals: terminals.inspect_err(|error| unknown("terminal sessions", error)).unwrap_or_default(),
+        feeders: feeders.inspect_err(|error| unknown("feeders", error)).unwrap_or_default(),
         checkouts: checkouts
             .inspect_err(|error| unknown("checkouts", error))
             .map(|checkouts| latest_launches(checkouts).into_values().filter(|checkout| checkout.home == record.home).collect())
@@ -627,7 +653,14 @@ impl KindRecords<Vessel> for VesselViews {
     /// The launches' kinds and those of everything their views join, the convoys among them.
     fn codes(&self) -> Vec<flotilla_resources::engine_records::KindCode> {
         use flotilla_resources::lifecycle_reads::{record_codes, RecordSet};
-        let sets = [RecordSet::Vessels, RecordSet::Environments, RecordSet::Terminals, RecordSet::Checkouts, RecordSet::Convoys];
+        let sets = [
+            RecordSet::Vessels,
+            RecordSet::Environments,
+            RecordSet::Terminals,
+            RecordSet::Feeders,
+            RecordSet::Checkouts,
+            RecordSet::Convoys,
+        ];
         record_codes(self.reads.as_ref(), &sets)
     }
 
@@ -733,8 +766,8 @@ impl KindRecords<Vessel> for VesselViews {
         Err(OWNERSHIP.refusal(name, &[]))
     }
 
-    /// A tick at each change of a launch, or of the convoys, environments, terminal sessions and
-    /// checkouts its view is joined with, at any home. The next pass composes again what each
+    /// A tick at each change of a launch, or of the convoys, environments, terminal sessions,
+    /// feeders and checkouts its view is joined with, at any home. The next pass composes again what each
     /// change touched.
     async fn changes(&self) -> Result<BoxStream<'static, ()>, String> {
         // The convoys' names alone: a pass reads the convoys it composes with itself.
@@ -747,6 +780,7 @@ impl KindRecords<Vessel> for VesselViews {
         }
         let dirt = Arc::clone(&self.dirt);
         let unwatched = Unwatched(Arc::clone(&dirt));
+        let feeders = self.reads.feeders().ok().map(|feeders| ticks(feeders.changes()));
         let streams = vec![
             ticks(self.vessels()?.changes()),
             ticks(self.reads.environments()?.changes()),
@@ -765,6 +799,6 @@ impl KindRecords<Vessel> for VesselViews {
                 })
                 .boxed(),
         ];
-        Ok(watched(streams, unwatched))
+        Ok(watched(streams.into_iter().chain(feeders).collect(), unwatched))
     }
 }
