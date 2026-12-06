@@ -40,6 +40,7 @@ pub fn tui_actionable_action(action: &CommandAction) -> bool {
         | CommandAction::QueryHostProviders { .. }
         | CommandAction::QueryFleetHealth {}
         | CommandAction::FleetPostInstall { .. }
+        | CommandAction::FleetForgetHome { .. }
         | CommandAction::QueryFulfilmentList {}
         | CommandAction::QueryImageBuild { .. }
         // A check's report is a CLI wait loop with no TUI effect.

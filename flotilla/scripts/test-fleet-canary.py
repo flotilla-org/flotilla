@@ -59,6 +59,9 @@ class Processes:
         for option in ('--config-dir', '--state-dir', '--socket'):
             if not Path(args[args.index(option) + 1]).is_relative_to(self.root):
                 raise AssertionError('daemon directory escaped the canary root')
+        config = canary.tomllib.loads((Path(args[args.index('--config-dir') + 1]) / 'daemon.toml').read_text())
+        if config.get('host_name') != canary.CANARY_HOST_NAME:
+            raise AssertionError("the probe daemon must not take this machine's host name")
         return Process()
 
     # The engine's records of one probe convoy: what each table lists and the states its log shows.
@@ -359,6 +362,14 @@ class Contract(unittest.TestCase):
         with patch.dict(os.environ, {'DOCKER_HOST': 'unix:///run/user/1000/docker.sock'}):
             self.assertEqual(canary.isolated_environment(Path('/release'), Path('/probe'))['DOCKER_HOST'],
                              'unix:///run/user/1000/docker.sock')
+
+    # The probe never reaches the account's Tender (#4708): it is found by uid, so the probe names a
+    # private Tender root where none runs, whatever the operator's environment says.
+    def test_probe_has_no_account_tender(self):
+        with patch.dict(os.environ, {'XDG_RUNTIME_DIR': '/run/user/1000', 'TENDER_ROOT': '/ambient/tender'}):
+            environment = canary.isolated_environment(Path('/release'), Path('/probe'))
+        self.assertEqual(environment['TENDER_ROOT'], '/probe/tender')
+        self.assertNotIn('XDG_RUNTIME_DIR', environment)
 
     # CLI failures may put structured diagnostics on stdout, stderr, or both.
     # Exercise the actual subprocess boundary, including empty streams.

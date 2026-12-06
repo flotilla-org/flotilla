@@ -388,7 +388,12 @@ The probe runs the generation's own unpacked `flotillad`, `flotilla`, and
 
 The second daemon has private config, state, HOME, socket, and
 `CLEAT_RUNTIME_DIR` under a short `/tmp/fleet-canary.*` path. No fleet config is
-copied and it has no peers. Its scratch Git repository needs no forge
+copied and it has no peers. It is not part of the fleet: its `TENDER_ROOT` is a
+private directory where no Tender runs, because the account's Tender is found by
+uid (`/run/user/<uid>/tender`) whatever `HOME` says, and every fleet daemon
+follows any home published there. So the probe never publishes its front door,
+follows a fleet home or routes a command to one. Its `daemon.toml` names its host
+`fleet-canary`, never the machine's name, which a fleet host already has. Its scratch Git repository needs no forge
 credential. The scratch checkout has a private local bare repository as a
 `file://` remote, so convoy admission has a clonable transport; the host
 worktree checkout mode keeps that path outside the container. The generation
@@ -427,6 +432,18 @@ commands include both stdout (including CLI JSON errors) and stderr;
 no active generation is switched. Inspect `daemon.log`, `commands.log`, and
 `crew-report.json` when present. After inspection, remove only the container ID
 recorded by that canary and its `/tmp/fleet-canary.*` directory.
+
+A home that joined the fleet and went (as a canary did before it had its own
+Tender root, #4708) leaves its records replicated on every host that followed it,
+and nothing deletes a replica record by record. Once its front door is gone,
+`flotilla fleet forget-home <home>` removes every record of that home from the
+store of the host it runs on; run it on each host that holds them. It refuses this
+host's own home, a home still followed through its front door, and a home the host
+holds nothing of. The daemon's resident views follow each home's log forward and do
+not see a home reset behind them, so restart flotillad afterwards
+(`systemctl --user restart flotillad.service` on Linux) for its reads, host-name
+resolution and placement to drop the forgotten records. `flotilla resource list <kind> --include-replicas --json` names each record's
+home as its `originRoot`.
 
 `fleet-install --canary <generation>` stages and probes a named generation
 without activation, for an operator. Rollback does not run a canary. The real-Codex optional probe is not implemented.

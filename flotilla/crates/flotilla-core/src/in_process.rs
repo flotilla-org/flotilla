@@ -2812,6 +2812,35 @@ impl InProcessDaemon {
         self.host_registry.peer_connection_status(node_id).await
     }
 
+    /// Removes every record this host holds of `home`, as the change stream's follower does before
+    /// it installs a home's snapshot, for a home whose front door is gone: nothing else deletes a
+    /// replica. It refuses this host's own home and a home it still follows. The resident views
+    /// follow each home's log forward and miss a home reset behind them, so they drop the records
+    /// at the daemon's next restart.
+    pub async fn forget_home(&self, home: &NodeId) -> Result<(), String> {
+        if home == &self.node_id {
+            return Err(format!("{home} is this host's own home; its records are deleted here one by one"));
+        }
+        if self.message_primitives().followed_homes().contains(home.as_str()) {
+            return Err(format!("home {home} is still followed through its front door; it can be forgotten once that door is gone"));
+        }
+        let service = self.decided_store();
+        if !service.has_watermark(home.as_str()) {
+            return Err(format!("this host holds no records of home {home}"));
+        }
+        let home = home.to_string();
+        tokio::task::spawn_blocking(move || {
+            service.with_store(|store| {
+                let mut write = store.write()?;
+                write.reset_replica(&home)?;
+                write.commit()
+            })
+        })
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
+    }
+
     pub async fn connected_peer_node_ids(&self) -> Vec<NodeId> {
         let mut peers =
             self.host_registry.connected_peer_summaries().await.into_iter().map(|summary| summary.node.node_id).collect::<Vec<_>>();
@@ -5987,6 +6016,7 @@ impl InProcessDaemon {
                 return boxed_action!(self.execute_action_person(id, &command))
             }
             CommandAction::FleetPostInstall { .. } => return boxed_action!(executor.execute_action_fleet_post_install(id, &command)),
+            CommandAction::FleetForgetHome { .. } => return boxed_action!(executor.execute_action_fleet_forget_home(id, &command)),
             CommandAction::ResourceStatusPatch { .. } => return boxed_action!(executor.execute_action_resource_status_patch(id, &command)),
             CommandAction::ResourceDelete { .. } => return boxed_action!(executor.execute_action_resource_delete(id, &command)),
             CommandAction::ResourceWatch { .. } => {
@@ -6529,6 +6559,9 @@ impl executor_actions::ExecutorActionPort for InProcessDaemon {
     }
     async fn peer_connection_status(&self, node_id: &NodeId) -> PeerConnectionState {
         InProcessDaemon::peer_connection_status(self, node_id).await
+    }
+    async fn forget_home(&self, home: &NodeId) -> Result<(), String> {
+        InProcessDaemon::forget_home(self, home).await
     }
     async fn refresh(&self, repo: &flotilla_protocol::RepoSelector) -> Result<Option<RepositoryIdentityChange>, String> {
         InProcessDaemon::refresh(self, repo).await

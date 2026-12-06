@@ -77,11 +77,14 @@ impl InProcessDaemon {
         if matches!(action, A::FleetPostInstall { .. }) && requested_node.is_some_and(|node| node != self.node_id()) {
             return Err(TargetError::RecordHome("fleet post-install must run on the installing host".to_string()));
         }
+        if matches!(action, A::FleetForgetHome { .. }) && requested_node.is_some_and(|node| node != self.node_id()) {
+            return Err(TargetError::RecordHome("fleet forget-home forgets a home on the host it runs on".to_string()));
+        }
 
         // Keep this exhaustive: adding a command requires choosing its execution
         // semantics here, before the transport sees it.
         let (mut reason, mut delivery) = match action {
-            A::FleetPostInstall { .. } => (TargetReason::LocalMutation, RemoteDelivery::Command),
+            A::FleetPostInstall { .. } | A::FleetForgetHome { .. } => (TargetReason::LocalMutation, RemoteDelivery::Command),
             // Any daemon may ask for a composed image: the check reads the
             // project's repository and demands the image build at this home,
             // which its builder launches.

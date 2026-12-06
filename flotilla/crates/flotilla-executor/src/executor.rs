@@ -280,6 +280,7 @@ pub async fn build_plan(
         | CommandAction::QueryDispatchQueue { .. }
         | CommandAction::QueryFleetHealth {}
         | CommandAction::FleetPostInstall { .. }
+        | CommandAction::FleetForgetHome { .. }
         | CommandAction::QueryFulfilmentList {}
         | CommandAction::QueryImageBuild { .. }
         | CommandAction::ImageCheck { .. }

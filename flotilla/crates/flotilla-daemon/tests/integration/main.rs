@@ -7,6 +7,7 @@ mod dummy_fleet;
 mod dummy_fleet_writes;
 mod engine_only;
 mod fearnought;
+mod gone_homes;
 mod message_delivery;
 mod message_framing;
 mod operator_commands;

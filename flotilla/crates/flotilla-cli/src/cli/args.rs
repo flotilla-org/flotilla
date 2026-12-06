@@ -801,6 +801,12 @@ pub enum FleetSubCommand {
         #[arg(long)]
         diagnostics_dir: PathBuf,
     },
+    /// Remove every record this host's store holds of a home whose front door is gone; the daemon
+    /// reads without them once restarted
+    ForgetHome {
+        /// The home's node id, as `flotilla resource list --include-replicas` names a record's home
+        home: String,
+    },
 }
 
 impl Cli {
