@@ -81,8 +81,9 @@ impl DummyVcs {
         self.fleet.checkouts.lock().contains_key(&(self.environment.clone(), path.to_path_buf()))
     }
 
-    async fn remove(&self, target: &str) -> Result<(), String> {
-        self.run(&["rm", "-rf", "--", target]).await?;
+    /// Deletes the tree at `aside`, which was the checkout at `target`.
+    async fn remove(&self, aside: &str, target: &str) -> Result<(), String> {
+        self.run(&["rm", "-rf", "--", aside]).await?;
         self.fleet.record(&Event::CheckoutRemoved { environment: self.environment.clone(), path: target.into() });
         self.fleet.checkouts.lock().remove(&(self.environment.clone(), PathBuf::from(target)));
         Ok(())
@@ -220,27 +221,32 @@ impl Vcs for DummyVcs {
     }
 
     /// As the Git worktree provider removes one: a checkout with uncommitted changes or commits
-    /// not on the forge is archived first. Which branch it is on does not matter.
+    /// not on the forge is archived first, then its tree is moved aside whole and deleted there.
+    /// Which branch it is on does not matter. The configured deletions fail after the move, as
+    /// one that meets a file another user owns does, so the next try finds only the tree aside.
     async fn remove_materialised_checkout(&self, _branch: &str, target: &str) -> Result<CheckoutRemoval, String> {
         let path = Path::new(target);
-        if self.recorded(path) {
+        let aside = format!("{target}.flotilla-removing");
+        let mut archive = None;
+        if self.runner.path_exists(path).await? {
+            if self.recorded(path) && (self.dirty(path) || self.unpushed(path)) {
+                let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+                archive = Some(path.parent().unwrap_or(path).join(".flotilla-archives").join(format!("{name}-dummy")));
+                self.fleet.count(Counter::CheckoutsArchived);
+            }
+            self.run(&["mv", "--", target, &aside]).await?;
+        }
+        if self.runner.path_exists(Path::new(&aside)).await? {
             let mut failed = self.fleet.checkouts.1.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let failed = failed.entry((self.environment.clone(), path.to_path_buf())).or_default();
             if *failed < self.fleet.config.vcs.failed_removals {
                 *failed += 1;
-                return Err(format!("rm: cannot remove '{target}': host out of reach"));
+                return Err(format!("rm: cannot remove '{aside}/target': Permission denied"));
             }
         }
-        let archive = (self.recorded(path) && (self.dirty(path) || self.unpushed(path))).then(|| {
-            let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-            path.parent().unwrap_or(path).join(".flotilla-archives").join(format!("{name}-dummy"))
-        });
-        self.remove(target).await?;
+        self.remove(&aside, target).await?;
         Ok(match archive {
-            Some(archive) => {
-                self.fleet.count(Counter::CheckoutsArchived);
-                CheckoutRemoval::ArchivedAndRemoved { archive_path: archive.to_string_lossy().into_owned() }
-            }
+            Some(archive) => CheckoutRemoval::ArchivedAndRemoved { archive_path: archive.to_string_lossy().into_owned() },
             None => CheckoutRemoval::Removed,
         })
     }

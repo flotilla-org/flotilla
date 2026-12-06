@@ -680,7 +680,8 @@ pub trait Vcs: Send + Sync {
     /// Removes the checkout of `branch` at `target`. Its work goes with it when its working tree
     /// is clean and every commit it holds is reachable from a remote-tracking ref; otherwise the
     /// work is archived first (see [`CheckoutRemoval::ArchivedAndRemoved`]). Which branch it is on
-    /// does not matter. A target already gone is removed.
+    /// does not matter. A target already gone may have been set aside by an earlier removal that
+    /// failed partway: removed means its tree set aside and its registration are gone too.
     async fn remove_materialised_checkout(&self, _branch: &str, _target: &str) -> Result<CheckoutRemoval, String> {
         Err("checkout removal is unavailable".into())
     }
@@ -722,7 +723,8 @@ pub trait Vcs: Send + Sync {
     }
 
     /// Removes the clone at `target` as [`Vcs::remove_materialised_checkout`] removes a checkout,
-    /// judging every worktree it owns and every commit its refs and worktrees hold.
+    /// judging every worktree it owns and every commit its refs and worktrees hold. Removed means
+    /// neither the clone nor the tree an earlier removal set aside is left.
     async fn remove_clone(&self, _target: &str) -> Result<CheckoutRemoval, String> {
         Err("clone removal is unavailable".into())
     }
@@ -5241,6 +5243,34 @@ mod tests {
             let patch = std::fs::read_to_string(root.join(".flotilla-archives").join(archive).join("changes.patch")).expect("patch");
             assert!(patch.contains("uncommitted"), "{patch}");
         }
+    }
+
+    // A clone moved aside whole by a removal whose deletion then failed partway is removed by the
+    // next try once the cause is gone, though its own path was already gone.
+    #[tokio::test]
+    async fn a_clones_removal_that_failed_partway_succeeds_once_its_cause_is_gone() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("physical temp root");
+        let remote = root.join("remote.git");
+        git(&root, &["init", "--bare", "-b", "main", remote.to_str().expect("remote path")]);
+        let target = root.join("workspace");
+        git(&root, &["clone", remote.to_str().expect("remote path"), target.to_str().expect("target path")]);
+        git(&target, &["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "unpushed"]);
+        let at = format!("{}.flotilla-removing", target.display());
+        let runner = Arc::new(Blocked { program: "sh", at, blocked: true.into() });
+        let vcs = test_fl(&root, runner.clone(), true);
+        let target = target.to_str().expect("target path");
+
+        for _ in 0..2 {
+            let error = vcs.remove_clone(target).await.expect_err("busy");
+            assert!(error.contains("Device or resource busy"), "{error}");
+            assert!(!Path::new(target).exists() && Path::new(&runner.at).exists(), "its tree waits aside");
+        }
+        runner.blocked.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(vcs.remove_clone(target).await.expect("retry"), CheckoutRemoval::Removed);
+        assert!(!Path::new(&runner.at).exists());
+        let [archive] = archives(&root).try_into().expect("one archive");
+        assert!(root.join(".flotilla-archives").join(archive).join("history.bundle").exists(), "its unpushed commit is kept");
     }
 
     #[tokio::test]

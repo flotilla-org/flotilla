@@ -95,8 +95,8 @@ pub struct DummyVcsConfig {
     /// its commits are on the forge though it is not on the branch it was made on.
     #[serde(default, deserialize_with = "deserialize_rate")]
     pub off_branch_rate: f64,
-    /// How many times each checkout's removal fails before it succeeds, as one on a host out of
-    /// reach does.
+    /// How many times each checkout's removal fails after moving its tree aside, before it
+    /// succeeds, as one whose deletion meets a file another user owns does.
     #[serde(default)]
     pub failed_removals: u32,
 }

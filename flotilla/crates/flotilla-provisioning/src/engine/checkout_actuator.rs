@@ -584,12 +584,8 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
             // Adopted where it was found: releasing it leaves it on disk.
             return Ok(());
         }
-        match self.provider.path_exists(environment, &request.path).await {
-            // Nothing was made, or it is already gone.
-            Ok(Some(false)) => return Ok(()),
-            Ok(_) => {}
-            Err(error) => return Err(transient_cause(error)),
-        }
+        // Asked even when its path is gone: a removal that failed partway leaves its tree set
+        // aside elsewhere, and only the provider knows what is left.
         let clone_path = match &request.source {
             Source::Worktree => self.release_clone_path(request).map_err(|failure| failure.cause)?,
             _ => None,

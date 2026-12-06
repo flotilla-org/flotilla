@@ -196,21 +196,25 @@ impl CheckoutControllerRuntime {
     async fn remove_checkout_impl(&self, removal: &CheckoutRemoval) -> Result<CheckoutRemovalOutcome, String> {
         let runner = self.local_runner()?;
         let removed = match removal {
-            // The host runs no Git in a vessel-writable clone: its work cannot be judged here.
-            CheckoutRemoval::LocalClone { target_path } => VesselOwnedCheckout.remove_clone(target_path).await?,
-            CheckoutRemoval::FreshClone { target_path } => {
-                let removed = if runner.path_exists(Path::new(target_path)).await? {
-                    controller_vcs(&self.vcs, &self.runner, target_path)?.remove_clone(target_path).await?
+            // The host runs no Git in a vessel-writable clone: its work cannot be judged here, so
+            // it is never set aside, and one that is not there is removed.
+            CheckoutRemoval::LocalClone { target_path } => {
+                if runner.path_exists(Path::new(target_path)).await? {
+                    VesselOwnedCheckout.remove_clone(target_path).await?
                 } else {
                     core_vcs::CheckoutRemoval::Removed
-                };
+                }
+            }
+            CheckoutRemoval::FreshClone { target_path } => {
+                let removed = controller_vcs(&self.vcs, &self.runner, target_path)?.remove_clone(target_path).await?;
                 flotilla_vcs::vcs::remove_checkout_tree(&*runner, &clone_staging_path(utf8_path(target_path)?)).await?;
                 removed
             }
             // The Clone resource may be gone while the linked checkout and its shared
             // registration remain: the VCS found at the checkout removes it from its clone.
             CheckoutRemoval::OrphanedWorktree { branch, target_path } => {
-                if runner.path_exists(&Path::new(target_path).join(".git")).await? {
+                let target = Path::new(target_path);
+                if runner.path_exists(&target.join(".git")).await? || !runner.path_exists(target).await? {
                     controller_vcs(&self.vcs, &self.runner, target_path)?.remove_materialised_checkout(branch, target_path).await?
                 } else {
                     flotilla_vcs::vcs::remove_checkout_tree(&*runner, utf8_path(target_path)?).await?;
