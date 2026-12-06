@@ -466,7 +466,6 @@ pub struct Service {
     store: std::sync::Arc<StoreHandle>,
     source: Source,
     watermarks: Watermarks,
-    positions: Positions,
     applied: AppliedListeners,
     commits: Commits,
     heards: Heards,
@@ -476,9 +475,6 @@ pub struct Service {
     checkpoints: Arc<crate::WalCheckpoints>,
     /// The serving rounds reading now, which a starved checkpoint names.
     readers: Arc<crate::wal::Readers>,
-    /// What one layer above keeps once per store, held weakly so it lapses with its holders: the
-    /// views the engine builds from this store's log.
-    attached: Mutex<Option<std::sync::Weak<dyn std::any::Any + Send + Sync>>>,
 }
 /// A completed serving round. Tail success does not prove snapshot servability.
 pub struct ServedRound {
@@ -621,12 +617,6 @@ impl Service {
     pub fn on_heard(&self, listener: std::sync::Weak<HeardListener>) {
         self.heards.listen(listener);
     }
-    /// `home`'s last sequence held here, as of the last commit: what a reader on a connection
-    /// taken now sees at least. Told before any [`Service::on_count`] counter of the commit that
-    /// moved it. 0 for a home not held here.
-    pub fn position(&self, home: &str) -> u64 {
-        self.positions.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(home).copied().unwrap_or(0)
-    }
     /// Whether a complete round has committed, including an empty snapshot at zero.
     pub fn has_watermark(&self, home: &str) -> bool {
         self.watermarks.read().unwrap_or_else(std::sync::PoisonError::into_inner).contains_key(home)
@@ -675,7 +665,6 @@ impl Service {
         let readers = Arc::new(crate::wal::Readers::default());
         let checkpoints = store.own_wal(policy, Arc::clone(&readers))?;
         let watermarks = store.watermarks();
-        let positions = store.positions();
         let applied = store.applied_listeners();
         let commits = store.commits();
         let carriers = store.carriers();
@@ -692,7 +681,6 @@ impl Service {
             store: std::sync::Arc::new(handle),
             source,
             watermarks,
-            positions,
             applied,
             commits,
             heards,
@@ -700,23 +688,7 @@ impl Service {
             carriers,
             checkpoints,
             readers,
-            attached: Mutex::default(),
         })
-    }
-
-    /// What is attached to this store, while its holders keep it: see [`Service::attach`].
-    pub fn attached(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
-        self.attached.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().and_then(std::sync::Weak::upgrade)
-    }
-
-    /// Attaches `value`, unless something attached is still held: what is attached then.
-    pub fn attach(&self, value: Arc<dyn std::any::Any + Send + Sync>) -> Arc<dyn std::any::Any + Send + Sync> {
-        let mut attached = self.attached.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(held) = attached.as_ref().and_then(std::sync::Weak::upgrade) {
-            return held;
-        }
-        *attached = Some(Arc::downgrade(&value));
-        value
     }
     /// What the writer's write-ahead log checkpoints have found: the log's frames, those a reader
     /// kept the last checkpoint from copying back, and the checkpoints that completed or starved.

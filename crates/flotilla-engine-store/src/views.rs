@@ -17,10 +17,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use flotilla_schema::{reads::carry, AnyValue, Condition, Event, IndexQuery, Kind, KindCode, KindRegistry, Rows, TableSet, Tokens, Value};
+use flotilla_schema::{
+    reads::carry, AnyValue, ChangeHeader, Condition, CreatedAt, Event, IndexQuery, Kind, KindCode, KindRegistry, Rows, TableSet, Tokens,
+    Value,
+};
 use flotilla_schema_sqlite::{
-    stream::{CommitListener, Committed, Service},
-    Lowering, Snapshot, StoreError,
+    stream::{CommitListener, Committed},
+    Lowering, Snapshot, StoreError, StoreHandle,
 };
 use tokio::sync::Notify;
 
@@ -32,6 +35,10 @@ const PAGE: u32 = 256;
 pub struct Held {
     pub version: u64,
     pub value: AnyValue,
+    /// When it was created at its home.
+    pub created_at: CreatedAt,
+    /// The change of its newest entry: why it is as it is.
+    pub cause: Option<Arc<ChangeHeader>>,
     /// When the views first held it, across every home: the order a declared index breaks ties
     /// by, as a store's row ids do.
     arrival: u64,
@@ -57,11 +64,26 @@ pub struct Partition {
     kinds: imbl::OrdMap<KindCode, imbl::OrdMap<String, Held>>,
     /// Each kind's declared indexes over the resources held.
     indexes: imbl::OrdMap<KindCode, imbl::OrdSet<IndexRow>>,
+    /// Each kind's resources by the position of their last write, those deleted and not yet
+    /// expunged among them: what changed since a position.
+    changes: imbl::OrdMap<KindCode, imbl::OrdMap<u64, String>>,
+    /// Each kind's deleted resources not yet expunged, at their delete's position.
+    gone: imbl::OrdMap<KindCode, imbl::OrdMap<String, u64>>,
+    /// The watermark it was last loaded from a checkpoint at: what changed before it is unknown.
+    loaded_at: u64,
 }
 
 impl Partition {
     fn empty(home: &str) -> Self {
-        Self { home: Arc::from(home), watermark: 0, kinds: imbl::OrdMap::new(), indexes: imbl::OrdMap::new() }
+        Self {
+            home: Arc::from(home),
+            watermark: 0,
+            kinds: imbl::OrdMap::new(),
+            indexes: imbl::OrdMap::new(),
+            changes: imbl::OrdMap::new(),
+            gone: imbl::OrdMap::new(),
+            loaded_at: 0,
+        }
     }
 
     pub fn home(&self) -> &str {
@@ -96,23 +118,45 @@ fn typed<K: Kind + Send + Sync + 'static>(held: &Held) -> Option<Arc<K>> {
 impl Partition {
     /// Places `held` as resource `name` of `kind`, replacing what was held, its index rows with it.
     fn place(&mut self, kind: KindCode, name: String, held: Held) {
-        self.remove(kind, &name);
+        self.unplace(kind, &name);
+        self.forget_gone(kind, &name);
         let rows = self.indexes.entry(kind).or_default();
         for (index, key) in held.keys.iter() {
             rows.insert(IndexRow { index: *index, key: key.clone(), arrival: held.arrival, name: name.clone() });
         }
+        self.changes.entry(kind).or_default().insert(held.version, name.clone());
         self.kinds.entry(kind).or_default().insert(name, held);
     }
 
-    /// Removes resource `name` of `kind` and its index rows; what it held.
-    fn remove(&mut self, kind: KindCode, name: &str) -> Option<Held> {
+    /// Takes resource `name` of `kind` out, with its index rows and its place among the changes.
+    fn unplace(&mut self, kind: KindCode, name: &str) -> Option<Held> {
         let held = self.kinds.get_mut(&kind)?.remove(name)?;
         if let Some(rows) = self.indexes.get_mut(&kind) {
             for (index, key) in held.keys.iter() {
                 rows.remove(&IndexRow { index: *index, key: key.clone(), arrival: held.arrival, name: name.to_owned() });
             }
         }
+        if let Some(changes) = self.changes.get_mut(&kind) {
+            changes.remove(&held.version);
+        }
         Some(held)
+    }
+
+    /// Deletes resource `name` of `kind` by the entry at `position`, which then names it among the
+    /// changes until it is expunged or created again.
+    fn delete(&mut self, kind: KindCode, name: &str, position: u64) {
+        self.unplace(kind, name);
+        self.forget_gone(kind, name);
+        self.changes.entry(kind).or_default().insert(position, name.to_owned());
+        self.gone.entry(kind).or_default().insert(name.to_owned(), position);
+    }
+
+    /// Forgets that resource `name` of `kind` was deleted: it is expunged, or created again.
+    fn forget_gone(&mut self, kind: KindCode, name: &str) {
+        let Some(position) = self.gone.get_mut(&kind).and_then(|gone| gone.remove(name)) else { return };
+        if let Some(changes) = self.changes.get_mut(&kind) {
+            changes.remove(&position);
+        }
     }
 
     /// The rows of declared index `index` of `kind` whose key starts with `eq`, in key order.
@@ -224,6 +268,13 @@ fn plans(set: &TableSet) -> Vec<IndexPlan> {
     plans
 }
 
+/// What changed since a position: see [`ViewRead::changed_since`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Since {
+    pub changed: Vec<flotilla_schema::Identity>,
+    pub through: BTreeMap<String, u64>,
+}
+
 /// One resource a read found: where it is homed, its name and version, and its value.
 pub struct Found<K> {
     pub home: Arc<str>,
@@ -248,6 +299,38 @@ impl ViewRead {
     /// The homes read.
     pub fn homes(&self) -> impl Iterator<Item = &str> {
         self.partitions.keys().map(String::as_str)
+    }
+
+    /// Resource `name` of `kind` homed at `home`, as held.
+    pub fn held(&self, kind: KindCode, name: &str, home: &str) -> Option<&Held> {
+        self.partition(home)?.held(kind, name)
+    }
+
+    /// Each home's watermark as read: the position these reads hold the log through.
+    pub fn watermarks(&self) -> BTreeMap<String, u64> {
+        self.partitions.iter().map(|(home, partition)| (home.clone(), partition.watermark)).collect()
+    }
+
+    /// The resources of `kinds` written since each home's position in `at` (deleted ones among
+    /// them), and each home's watermark they are read through. A home `at` does not name is read
+    /// from its start. Expired, with why, where a home was loaded from a checkpoint since the
+    /// position, which then names no change before it, or was reset behind the position.
+    pub fn changed_since(&self, kinds: &[KindCode], at: &BTreeMap<String, u64>) -> Result<Since, String> {
+        let mut changed = Vec::new();
+        for (home, partition) in &self.partitions {
+            let since = at.get(home).copied().unwrap_or(0);
+            if since > partition.watermark {
+                return Err(format!("{home}'s views were reset behind position {since}"));
+            }
+            if since < partition.loaded_at {
+                return Err(format!("{home}'s views were loaded from a checkpoint at {} since position {since}", partition.loaded_at));
+            }
+            for kind in kinds {
+                let written = partition.changes.get(kind).into_iter().flat_map(|changes| changes.range(since + 1..));
+                changed.extend(written.map(|(_, name)| flotilla_schema::Identity { kind: *kind, name: name.clone(), home: home.clone() }));
+            }
+        }
+        Ok(Since { changed, through: self.watermarks() })
     }
 
     /// Resource `name` of kind `K` homed at `home`.
@@ -320,8 +403,9 @@ fn found<K: Kind + Send + Sync + 'static>(partition: &Partition, name: &str, hel
 
 /// What a home's log has after a position.
 pub enum Tail {
-    /// The entries after it, in the home's order: none once it is at the home's position.
-    Entries(Vec<Event>),
+    /// The entries after it, in the home's order, each with the change it belongs to: none once it
+    /// is at the home's position.
+    Entries(Vec<(Event, Option<Arc<ChangeHeader>>)>),
     /// The home's position moved past it with no entries to read: a launch number reserved,
     /// which wrote nothing. The view moves to it.
     Skipped(u64),
@@ -347,37 +431,51 @@ pub trait LogSource: Send + Sync {
 
 /// [`LogSource`] over the decided store's log, read on its read connections.
 pub struct StoreLogSource {
-    service: Arc<Service>,
+    store: Arc<StoreHandle>,
     kinds: Vec<KindCode>,
 }
 
 impl StoreLogSource {
-    pub fn new(service: Arc<Service>, kinds: &KindRegistry) -> Self {
-        Self { service, kinds: kinds.iter().map(|set| set.code).collect() }
+    pub fn new(store: Arc<StoreHandle>, kinds: &KindRegistry) -> Self {
+        Self { store, kinds: kinds.iter().map(|set| set.code).collect() }
+    }
+
+    fn with_reader<T>(&self, op: impl FnOnce(&mut flotilla_schema_sqlite::Read<'_>) -> Result<T, StoreError>) -> Result<T, StoreError> {
+        let mut reader = self.store.reader()?;
+        let mut read = reader.read()?;
+        op(&mut read)
     }
 }
 
 impl LogSource for StoreLogSource {
     fn homes(&self) -> Vec<String> {
-        self.service.homes()
+        self.store.homes()
     }
 
     fn position(&self, home: &str) -> u64 {
-        self.service.position(home)
+        self.store.position(home)
     }
 
     fn tail(&self, home: &str, after: u64, limit: u32) -> Result<Tail, StoreError> {
-        let own = home == self.service.home();
-        self.service.with_reader(|store| {
-            let mut read = store.read()?;
+        let own = home == self.store.home();
+        self.with_reader(|read| {
             let last = read.last_sequence(home)?;
-            if after > last || after < read.resume_floor(home)? || !flotilla_schema_sqlite::stream::continues(&mut read, home, after, last)?
-            {
+            if after > last || after < read.resume_floor(home)? || !flotilla_schema_sqlite::stream::continues(read, home, after, last)? {
                 return Ok(Tail::Cut);
             }
             let entries = read.changes_since(home, after, limit)?;
+            let changes: BTreeMap<u64, Arc<ChangeHeader>> =
+                read.changes_of(&entries)?.into_iter().map(|change| (change.seq, Arc::new(change))).collect();
             Ok(match entries.is_empty() {
-                false => Tail::Entries(entries),
+                false => Tail::Entries(
+                    entries
+                        .into_iter()
+                        .map(|entry| {
+                            let change = changes.get(&entry.change).cloned();
+                            (entry, change)
+                        })
+                        .collect(),
+                ),
                 true if after == last => Tail::Entries(Vec::new()),
                 // This home's own sequence moves without entries only for an empty change; another
                 // home's moves so only by a snapshot, which wrote what it holds.
@@ -388,8 +486,7 @@ impl LogSource for StoreLogSource {
     }
 
     fn checkpoint(&self, home: &str) -> Result<(u64, Vec<Snapshot>), StoreError> {
-        self.service.with_reader(|store| {
-            let mut read = store.read()?;
+        self.with_reader(|read| {
             let position = read.last_sequence(home)?;
             let mut snapshots = Vec::new();
             for kind in &self.kinds {
@@ -408,7 +505,7 @@ impl LogSource for StoreLogSource {
     }
 
     fn on_commit(&self, listener: Weak<CommitListener>) {
-        self.service.on_commit(listener)
+        self.store.on_commit(listener)
     }
 }
 
@@ -428,6 +525,8 @@ struct Inner {
     kinds: KindRegistry,
     lowering: Lowering,
     plans: Arc<Plans>,
+    /// Each home's strings: a record's text is its home's, shared by every record holding it.
+    interners: Mutex<BTreeMap<String, flotilla_schema::Interner>>,
     /// The next resource's arrival.
     arrivals: std::sync::atomic::AtomicU64,
     partitions: RwLock<BTreeMap<String, Arc<Partition>>>,
@@ -465,6 +564,7 @@ impl Views {
             kinds,
             lowering,
             plans,
+            interners: Mutex::default(),
             arrivals: Default::default(),
             partitions: RwLock::default(),
             wake: Arc::new(Notify::new()),
@@ -493,8 +593,8 @@ impl Views {
         inner.source.on_commit(Arc::downgrade(&listener));
         *inner._listener.lock().unwrap_or_else(PoisonError::into_inner) = Some(listener);
         for home in inner.source.homes() {
-            let partition = inner.load(&home)?;
-            inner.publish(partition);
+            let partition = inner.interned(&home, || inner.load(&home))?;
+            inner.publish(partition, &ViewWake::default());
         }
         tokio::spawn(follow(Arc::downgrade(&inner), Arc::clone(&inner.wake)));
         Ok(Self { inner })
@@ -502,13 +602,13 @@ impl Views {
 
     /// The views of `service`'s log: the one its holders share, opened here when none is held.
     /// Blocking when it opens them: it reads every home's records.
-    pub fn of(service: &Arc<Service>) -> Result<Self, StoreError> {
-        if let Some(inner) = service.attached().and_then(|held| held.downcast::<Inner>().ok()) {
+    pub fn of(store: &Arc<StoreHandle>) -> Result<Self, StoreError> {
+        if let Some(inner) = store.attached().and_then(|held| held.downcast::<Inner>().ok()) {
             return Ok(Self { inner });
         }
-        let kinds = service.with_reader(|store| Ok(store.kinds().clone()))?;
-        let opened = Self::open(Arc::new(StoreLogSource::new(Arc::clone(service), &kinds)), kinds)?;
-        let attached = service.attach(Arc::clone(&opened.inner) as Arc<dyn Any + Send + Sync>);
+        let kinds = store.reader()?.kinds().clone();
+        let opened = Self::open(Arc::new(StoreLogSource::new(Arc::clone(store), &kinds)), kinds)?;
+        let attached = store.attach(Arc::clone(&opened.inner) as Arc<dyn Any + Send + Sync>);
         let inner =
             attached.downcast::<Inner>().map_err(|_| StoreError::Stream("another kind of value is attached to the store".into()))?;
         Ok(Self { inner })
@@ -549,9 +649,24 @@ impl Views {
     /// Wakes for each batch the views take that writes one of `kinds`, carrying what it wrote:
     /// woken, the subscriber reads the views holding it.
     pub fn subscribe(&self, kinds: impl IntoIterator<Item = KindCode>) -> Subscription {
-        let subscribed = Arc::new(Subscribed { kinds: kinds.into_iter().collect(), wake: Mutex::default(), notify: Notify::new() });
+        let subscribed = Arc::new(Subscribed::new(kinds, false));
         self.inner.subscribers.lock().unwrap_or_else(PoisonError::into_inner).push(Arc::downgrade(&subscribed));
-        Subscription { views: self.clone(), subscribed, passed: Tokens::new() }
+        Subscription { subscribed, passed: Tokens::new(), _views: Arc::clone(&self.inner) }
+    }
+
+    /// Counts the batches the views publish that write one of `kinds`, keeping none of them.
+    pub fn count(&self, kinds: impl IntoIterator<Item = KindCode>) -> Counted {
+        let subscribed = Arc::new(Subscribed::new(kinds, true));
+        self.inner.subscribers.lock().unwrap_or_else(PoisonError::into_inner).push(Arc::downgrade(&subscribed));
+        Counted { subscribed, _views: Arc::clone(&self.inner) }
+    }
+
+    /// Resolves once the views hold every write the log holds now, at every home.
+    pub async fn caught_up(&self) {
+        let source = &self.inner.source;
+        let now: Tokens =
+            source.homes().into_iter().map(|home| flotilla_schema::Token { position: source.position(&home), home }).collect();
+        self.at_least(&now).await
     }
 
     /// Resolves once the views hold every write `tokens` name: each home's watermark has reached
@@ -595,7 +710,7 @@ impl Inner {
         };
         let mut failed = None;
         for (home, since) in homes {
-            match self.catch_up(&home) {
+            match self.interned(&home, || self.catch_up(&home)) {
                 Ok(()) => {
                     let observer = self.lag.lock().unwrap_or_else(PoisonError::into_inner).clone();
                     if let (Some(observer), Some(since)) = (observer, since) {
@@ -613,6 +728,15 @@ impl Inner {
         failed.map_or(Ok(()), Err)
     }
 
+    /// `work`, decoding with `home`'s interner, which is swept after it.
+    fn interned<T>(&self, home: &str, work: impl FnOnce() -> T) -> T {
+        let mut interner = self.interners.lock().unwrap_or_else(PoisonError::into_inner).remove(home).unwrap_or_default();
+        let done = flotilla_schema::text::interning(&mut interner, work);
+        interner.sweep();
+        self.interners.lock().unwrap_or_else(PoisonError::into_inner).insert(home.to_owned(), interner);
+        done
+    }
+
     /// Brings `home`'s partition up to its log's position, page by page, each page published as
     /// it is read.
     fn catch_up(&self, home: &str) -> Result<(), StoreError> {
@@ -621,8 +745,7 @@ impl Inner {
             Some(partition) => Partition::clone(&partition),
             None => {
                 let loaded = self.load(home)?;
-                self.publish(loaded.clone());
-                self.tell(&ViewWake { rescanned: [home.to_owned()].into(), ..ViewWake::default() });
+                self.publish(loaded.clone(), &ViewWake { rescanned: [home.to_owned()].into(), ..ViewWake::default() });
                 loaded
             }
         };
@@ -631,22 +754,20 @@ impl Inner {
                 Tail::Entries(entries) if entries.is_empty() => return Ok(()),
                 Tail::Entries(entries) => {
                     let mut wake = ViewWake::default();
-                    for entry in &entries {
-                        self.apply(&mut partition, entry)?;
+                    for (entry, change) in &entries {
+                        self.apply(&mut partition, entry, change.as_ref())?;
                         let identity = flotilla_schema::Identity { kind: entry.kind, name: entry.name.clone(), home: home.to_owned() };
                         wake.changed.insert(identity, entry.home_seq);
                     }
-                    self.publish(partition.clone());
-                    self.tell(&wake);
+                    self.publish(partition.clone(), &wake);
                 }
                 Tail::Skipped(to) => {
                     partition.watermark = to;
-                    self.publish(partition.clone());
+                    self.publish(partition.clone(), &ViewWake::default());
                 }
                 Tail::Cut => {
                     partition = self.load(home)?;
-                    self.publish(partition.clone());
-                    self.tell(&ViewWake { rescanned: [home.to_owned()].into(), ..ViewWake::default() });
+                    self.publish(partition.clone(), &ViewWake { rescanned: [home.to_owned()].into(), ..ViewWake::default() });
                 }
             }
         }
@@ -661,14 +782,17 @@ impl Inner {
             let keys = self.plans.keys(snapshot.kind, &snapshot.rows);
             let value = (typed.decode)(snapshot.rows, &snapshot.name, snapshot.version).map_err(decode_error)?;
             let arrival = self.arrivals.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            partition.place(snapshot.kind, snapshot.name, Held { version: snapshot.version, value, arrival, keys });
+            let created_at = snapshot.created_at.unwrap_or(CreatedAt(0));
+            let cause = snapshot.cause.map(Arc::new);
+            partition.place(snapshot.kind, snapshot.name, Held { version: snapshot.version, value, created_at, cause, arrival, keys });
         }
         partition.watermark = position;
+        partition.loaded_at = position;
         Ok(partition)
     }
 
-    /// Moves `partition` by `entry`, the next of its home's log.
-    fn apply(&self, partition: &mut Partition, entry: &Event) -> Result<(), StoreError> {
+    /// Moves `partition` by `entry`, the next of its home's log, written by `change`.
+    fn apply(&self, partition: &mut Partition, entry: &Event, change: Option<&Arc<ChangeHeader>>) -> Result<(), StoreError> {
         partition.watermark = partition.watermark.max(entry.home_seq);
         let Some(typed) = self.kinds.typed(entry.kind) else { return Ok(()) };
         let held = partition.held(entry.kind, &entry.name).cloned();
@@ -680,31 +804,49 @@ impl Inner {
             Some(rows) => {
                 let keys = self.plans.keys(entry.kind, &rows);
                 let value = (typed.decode)(rows, &entry.name, entry.home_seq).map_err(decode_error)?;
-                let arrival = held.map_or_else(|| self.arrivals.fetch_add(1, std::sync::atomic::Ordering::Relaxed), |held| held.arrival);
-                partition.place(entry.kind, entry.name.clone(), Held { version: entry.home_seq, value, arrival, keys });
+                let created = matches!(entry.cause, flotilla_schema::Cause::Create);
+                let arrival = match &held {
+                    Some(held) if !created => held.arrival,
+                    _ => self.arrivals.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                };
+                let created_at = match (&held, created) {
+                    (Some(held), false) => held.created_at,
+                    _ => entry.effect.created.or_else(|| change.map(|change| CreatedAt::from(change.at))).unwrap_or(CreatedAt(0)),
+                };
+                let cause = change.cloned().or_else(|| held.and_then(|held| held.cause));
+                partition.place(entry.kind, entry.name.clone(), Held { version: entry.home_seq, value, created_at, cause, arrival, keys });
             }
-            None => {
-                partition.remove(entry.kind, &entry.name);
+            None if matches!(entry.cause, flotilla_schema::Cause::Expunge) => {
+                partition.unplace(entry.kind, &entry.name);
+                partition.forget_gone(entry.kind, &entry.name);
             }
+            None => partition.delete(entry.kind, &entry.name, entry.home_seq),
         }
         Ok(())
     }
 
-    /// Wakes each subscriber `wake` concerns with its part of it.
-    fn tell(&self, wake: &ViewWake) {
-        let mut subscribers = self.subscribers.lock().unwrap_or_else(PoisonError::into_inner);
-        subscribers.retain(|subscriber| match subscriber.upgrade() {
-            Some(subscriber) => {
-                subscriber.tell(wake);
-                true
-            }
-            None => false,
-        });
-    }
-
-    fn publish(&self, partition: Partition) {
+    /// Publishes `partition` and announces what moved it: each subscriber `wake` concerns is
+    /// counted, then the readers waiting at_least are woken, then the subscribers. A reader that
+    /// waited for a write reads a count that holds it.
+    fn publish(&self, partition: Partition, wake: &ViewWake) {
         self.partitions.write().unwrap_or_else(PoisonError::into_inner).insert(partition.home.to_string(), Arc::new(partition));
+        let mut told = Vec::new();
+        {
+            let mut subscribers = self.subscribers.lock().unwrap_or_else(PoisonError::into_inner);
+            subscribers.retain(|subscriber| match subscriber.upgrade() {
+                Some(subscriber) => {
+                    if subscriber.tell(wake) {
+                        told.push(subscriber);
+                    }
+                    true
+                }
+                None => false,
+            });
+        }
         self.reached.notify_waiters();
+        for subscriber in told {
+            subscriber.notify.notify_one();
+        }
     }
 }
 
@@ -745,30 +887,62 @@ impl ViewWake {
 
 struct Subscribed {
     kinds: std::collections::BTreeSet<KindCode>,
+    /// A subscriber that only counts its wakes keeps none of them.
+    counting: bool,
     wake: Mutex<ViewWake>,
+    /// The batches that concerned it, counted as each is published.
+    count: Arc<std::sync::atomic::AtomicU64>,
     notify: Notify,
 }
 
 impl Subscribed {
-    fn tell(&self, wake: &ViewWake) {
+    fn new(kinds: impl IntoIterator<Item = KindCode>, counting: bool) -> Self {
+        Self { kinds: kinds.into_iter().collect(), counting, wake: Mutex::default(), count: Arc::default(), notify: Notify::new() }
+    }
+
+    /// Takes `wake`'s part that concerns it; whether there was one, which wakes it.
+    fn tell(&self, wake: &ViewWake) -> bool {
         let changed = wake.changed.iter().filter(|(identity, _)| self.kinds.contains(&identity.kind));
         let mine = ViewWake {
             changed: changed.map(|(identity, position)| (identity.clone(), *position)).collect(),
             rescanned: wake.rescanned.clone(),
         };
         if mine.is_empty() {
-            return;
+            return false;
         }
-        self.wake.lock().unwrap_or_else(PoisonError::into_inner).merge(mine);
-        self.notify.notify_one();
+        self.count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if !self.counting {
+            self.wake.lock().unwrap_or_else(PoisonError::into_inner).merge(mine);
+        }
+        true
+    }
+}
+
+/// How many batches the views published of some kinds: see [`Views::count`].
+pub struct Counted {
+    subscribed: Arc<Subscribed>,
+    // As a subscription does, it keeps open the views it counts.
+    _views: Arc<Inner>,
+}
+
+impl Counted {
+    /// The count, moved as each batch is published, before any reader waiting at_least wakes.
+    pub fn count(&self) -> Arc<std::sync::atomic::AtomicU64> {
+        Arc::clone(&self.subscribed.count)
+    }
+
+    /// What moves the count, to keep it moving while held.
+    pub fn source(&self) -> Arc<dyn Any + Send + Sync> {
+        Arc::clone(&self.subscribed) as Arc<dyn Any + Send + Sync>
     }
 }
 
 /// A subscriber's wakes: see [`Views::subscribe`].
 pub struct Subscription {
-    views: Views,
     subscribed: Arc<Subscribed>,
     passed: Tokens,
+    // The store holds the views weakly: a subscriber keeps open the views that wake it.
+    _views: Arc<Inner>,
 }
 
 impl Subscription {
@@ -783,12 +957,6 @@ impl Subscription {
         let wake = std::mem::take(&mut *self.subscribed.wake.lock().unwrap_or_else(PoisonError::into_inner));
         self.passed.merge(wake.tokens());
         wake
-    }
-
-    /// Puts back a wake taken by a pass that failed, so the next pass takes it again.
-    pub fn give_back(&self, wake: ViewWake) {
-        self.subscribed.wake.lock().unwrap_or_else(PoisonError::into_inner).merge(wake);
-        self.subscribed.notify.notify_one();
     }
 
     /// Each home's furthest position among the wakes taken.
@@ -807,22 +975,15 @@ impl Subscription {
         let wake = std::mem::take(&mut *self.subscribed.wake.lock().unwrap_or_else(PoisonError::into_inner));
         (wake, Returner(Arc::clone(&self.subscribed)))
     }
-
-    /// The views it subscribes to.
-    pub fn views(&self) -> &Views {
-        &self.views
-    }
 }
 
 /// Gives a borrowed wake back to its subscription: see [`Subscription::borrow`].
 pub struct Returner(Arc<Subscribed>);
 
 impl Returner {
+    /// Puts `wake` back for the next pass, which the next write of its kinds wakes: a pass that
+    /// failed is not retried until then.
     pub fn give_back(&self, wake: ViewWake) {
-        if wake.is_empty() {
-            return;
-        }
         self.0.wake.lock().unwrap_or_else(PoisonError::into_inner).merge(wake);
-        self.0.notify.notify_one();
     }
 }

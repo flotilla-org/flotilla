@@ -233,7 +233,7 @@ impl<D: Send + 'static, N: Clone + Ord + Debug + Send + Sync + 'static> Runner<D
         clock: Arc<dyn Clock>,
         service: Arc<Service>,
     ) -> Result<Self, StoreError> {
-        let reached = Arc::new(ViewsReached(Views::of(&service)?));
+        let reached = Arc::new(ViewsReached(Views::of(&service.store())?));
         let watch = EngineWatch::start(service, std::iter::once(code).chain(followed))?;
         Ok(Self {
             watch,
@@ -381,16 +381,11 @@ impl<D: Send + 'static, N: Clone + Ord + Debug + Send + Sync + 'static> Runner<D
                 }
                 // Cancel-safe: an unconsumed wake stays for the next turn.
                 () = self.watch.woken() => {
-                    match self.watch.pass(|_, followed| Ok(followed)).await {
-                        Ok(followed) => {
-                            // Before `touched`: a policy's `touches` reads what woke it too.
-                            self.reach().await;
-                            let touched = self.touched(followed, &policy);
-                            self.evaluate(&mut policy, touched).await;
-                        }
-                        // Tried again at the next commit.
-                        Err(error) => warn!(kind, %error, "controller log pass failed"),
-                    }
+                    let followed = self.watch.take();
+                    // Before `touched`: a policy's `touches` reads what woke it too.
+                    self.reach().await;
+                    let touched = self.touched(followed, &policy);
+                    self.evaluate(&mut policy, touched).await;
                 }
                 Some(home) = self.doors.changed.recv() => {
                     let waited = self.doors.changed(&home);

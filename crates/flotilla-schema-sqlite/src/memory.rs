@@ -21,11 +21,6 @@ impl Lowering {
         Self { kinds: kinds.iter().map(|set| (set.code, KindSql::render(set))).collect() }
     }
 
-    /// Whether `kind` is registered here.
-    pub fn knows(&self, kind: KindCode) -> bool {
-        self.kinds.contains_key(&kind)
-    }
-
     /// The rows `event` leaves its resource with, from `rows`, the rows it held before: none once
     /// it is deleted or expunged. Refused for an entry its kind's tables cannot hold, or a create of
     /// rows already held.

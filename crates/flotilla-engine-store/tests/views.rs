@@ -3,11 +3,7 @@
 
 use std::sync::Arc;
 
-use flotilla_engine_store::{
-    registry,
-    views::{StoreLogSource, Views},
-    MessageLog, StoreLog,
-};
+use flotilla_engine_store::{registry, views::Views, MessageLog, StoreLog};
 use flotilla_quint_testkit::agent_session::agent_session_request;
 use flotilla_schema::{Address, Kind, Timestamp, Token, Tokens};
 use flotilla_schema_sqlite::stream::{Follower, Service};
@@ -24,8 +20,7 @@ fn service(dir: &tempfile::TempDir, home: &str) -> Arc<Service> {
 }
 
 fn views(service: &Arc<Service>) -> Views {
-    let kinds = registry().expect("registry");
-    Views::open(Arc::new(StoreLogSource::new(Arc::clone(service), &kinds)), kinds).expect("views")
+    Views::of(&service.store()).expect("views")
 }
 
 fn message(n: usize) -> (String, MessageSpec) {

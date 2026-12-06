@@ -1172,7 +1172,7 @@ impl InProcessDaemon {
         // The views every reader reads, built from the decided log by one materialiser (#4662).
         let views = {
             let service = Arc::clone(&engine.service);
-            tokio::task::spawn_blocking(move || flotilla_engine_store::views::Views::of(&service))
+            tokio::task::spawn_blocking(move || flotilla_engine_store::views::Views::of(&service.store()))
                 .await
                 .map_err(|error| format!("the views did not open: {error}"))?
                 .map_err(|error| format!("the views could not read the decided log: {error}"))?

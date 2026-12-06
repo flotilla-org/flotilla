@@ -63,7 +63,7 @@ impl EngineWatch {
     }
 
     fn start_waking(service: Arc<Service>, kinds: impl IntoIterator<Item = KindCode>, hearing: bool) -> Result<Self, StoreError> {
-        let subscription = Views::of(&service)?.subscribe(kinds);
+        let subscription = Views::of(&service.store())?.subscribe(kinds);
         let heard = hearing.then(|| Arc::new(Notify::new()));
         let hearing = heard.as_ref().map(|heard| {
             let (on_commit, on_heard) = (Arc::clone(heard), Arc::clone(heard));
@@ -122,6 +122,11 @@ impl EngineWatch {
             self.subscription.pass(tokens);
         }
         result
+    }
+
+    /// Takes what the views took since the last pass, as a pass finds it, reading nothing.
+    pub fn take(&mut self) -> Vec<Followed> {
+        followed(&self.subscription.take())
     }
 
     /// Each home's furthest position among the wakes passed: a reader that must see what woke
@@ -206,7 +211,7 @@ impl std::fmt::Debug for SharedChanges {
 }
 
 impl SharedChanges {
-    /// Shares changes to `kinds`, naming them `what` in the warning a failed pass logs.
+    /// Shares changes to `kinds`, named `what`.
     pub fn new(service: Arc<Service>, kinds: impl IntoIterator<Item = KindCode>, what: &'static str) -> Self {
         Self { service, kinds: kinds.into_iter().collect(), what, running: Running::default() }
     }
@@ -220,7 +225,7 @@ impl SharedChanges {
                 // Started before it is shared: a commit from here on wakes its first pass.
                 let watch = EngineWatch::start(Arc::clone(&self.service), self.kinds.iter().copied())?;
                 let (sender, receiver) = tokio::sync::watch::channel(0u64);
-                tokio::spawn(follow(watch, sender.clone(), Arc::clone(&self.running), self.what));
+                tokio::spawn(follow(watch, sender.clone(), Arc::clone(&self.running)));
                 *running = Some(sender);
                 receiver
             }
@@ -232,7 +237,7 @@ impl SharedChanges {
     }
 }
 
-async fn follow(mut watch: EngineWatch, sender: tokio::sync::watch::Sender<u64>, running: Running, what: &'static str) {
+async fn follow(mut watch: EngineWatch, sender: tokio::sync::watch::Sender<u64>, running: Running) {
     loop {
         tokio::select! {
             () = sender.closed() => {
@@ -243,23 +248,19 @@ async fn follow(mut watch: EngineWatch, sender: tokio::sync::watch::Sender<u64>,
                     return;
                 }
             }
-            // A pass that fails is tried again at the next commit; the watchers see no tick.
-            passed = async {
+            () = async {
                 watch.woken().await;
-                tick(&mut watch, &sender).await
-            } => if let Err(error) = passed {
-                tracing::warn!(%error, what, "change stream could not read the log; retrying")
-            },
+                tick(&mut watch, &sender);
+            } => {}
         }
     }
 }
 
 /// One pass of `watch`, counted on `sender` only when it found the followed kinds changed.
-async fn tick(watch: &mut EngineWatch, sender: &tokio::sync::watch::Sender<u64>) -> Result<(), StoreError> {
-    if watch.pass(|_, followed| Ok(!followed.is_empty())).await? {
+fn tick(watch: &mut EngineWatch, sender: &tokio::sync::watch::Sender<u64>) {
+    if !watch.take().is_empty() {
         sender.send_modify(|passes| *passes += 1);
     }
-    Ok(())
 }
 
 /// The pass of `follower` over `homes`, or, where a home was `reset` since it last passed (a
@@ -309,7 +310,7 @@ mod tests {
 
         let mut sessions = Home::<AgentSession, StoreLog>::with_log(HOME, StoreLog::new(service.store())).expect("session home");
         sessions.create("session", agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(1)).expect("session");
-        tick(&mut watch, &sender).await.expect("pass");
+        tick(&mut watch, &sender);
         assert_eq!(*sender.borrow(), 0, "an AgentSession's entries are no Message: the pass does not tick");
 
         let inbox: Address = "project:fleet/convoy:demo/role:coder".parse().expect("inbox");
@@ -323,7 +324,7 @@ mod tests {
         let mut messages = Home::<Message, MessageLog>::with_log(HOME, MessageLog::new(service.store())).expect("message home");
         messages.create(&name, spec, &MemoryMessageWorld::default(), Timestamp(2)).expect("message");
         watch.woken().await;
-        tick(&mut watch, &sender).await.expect("pass");
+        tick(&mut watch, &sender);
         assert_eq!(*sender.borrow(), 1, "a pass over a Message's entries ticks");
     }
 }
