@@ -9,7 +9,9 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use flotilla_engine_store::{follow::Followed, watch::EngineWatch};
-use flotilla_provisioning::stored::{account::AccountBinding, checkout::Checkout, standing_role::StandingRoleRecord};
+use flotilla_provisioning::stored::{
+    account::AccountBinding, checkout::Checkout, environment::Environment, standing_role::StandingRoleRecord,
+};
 use flotilla_resources::{
     access_delivery::convoy_of_access, account_access::requester_parts, convoy::engine::convoy_records, AccessDeliverySpec, Clock,
 };
@@ -29,7 +31,7 @@ use super::convoys::{Convoys, Retirement};
 
 /// The kinds whose writes can retire a convoy: the convoy's own, which ends it and keeps or
 /// returns its pr promise, and each other hold's.
-fn followed_kinds() -> [KindCode; 8] {
+fn followed_kinds() -> [KindCode; 9] {
     [
         <StandingRoleRecord as Kind>::CODE,
         <Resource<Convoy> as Kind>::CODE,
@@ -37,6 +39,7 @@ fn followed_kinds() -> [KindCode; 8] {
         <Resource<AwaitingReply> as Kind>::CODE,
         <Resource<Checkout> as Kind>::CODE,
         <Resource<Vessel> as Kind>::CODE,
+        <Resource<Environment> as Kind>::CODE,
         <AccessDeliverySpec as Kind>::CODE,
         <Resource<AccountBinding> as Kind>::CODE,
     ]
@@ -194,6 +197,16 @@ fn candidates(read: &mut Read<'_>, followed: Vec<Followed>, home: &str, held: &B
     Ok(found)
 }
 
+/// The convoy `vessel` serves, when it is homed at `home`.
+fn convoy_here(vessel: &Resource<Vessel>, home: &str) -> Vec<String> {
+    let convoy = &vessel.spec().convoy;
+    if convoy.home == home {
+        vec![convoy.name.clone()]
+    } else {
+        Vec::new()
+    }
+}
+
 /// The convoys dependent `identity` names; `None` when it is gone.
 fn named(read: &mut Read<'_>, identity: &Identity, home: &str) -> Result<Option<Vec<String>>, StoreError> {
     let Some(id) = read.resolve(identity.kind, &identity.name, &identity.home)? else { return Ok(None) };
@@ -208,14 +221,21 @@ fn named(read: &mut Read<'_>, identity: &Identity, home: &str) -> Result<Option<
             holder.into_iter().collect()
         })
     } else if kind == <Resource<Vessel> as Kind>::CODE {
-        read.load::<Resource<Vessel>>(id)?.map(|loaded| {
-            let convoy = &loaded.value.spec().convoy;
-            if convoy.home == home {
-                vec![convoy.name.clone()]
-            } else {
-                Vec::new()
-            }
-        })
+        read.load::<Resource<Vessel>>(id)?.map(|loaded| convoy_here(&loaded.value, home))
+    } else if kind == <Resource<Environment> as Kind>::CODE {
+        match read.load::<Resource<Environment>>(id)? {
+            // Its vessel's lease is homed with it.
+            Some(loaded) => match loaded.value.spec().holder.as_ref().and_then(|holder| holder.0.strip_prefix("vessel:")) {
+                Some(vessel) => match read.resolve(<Resource<Vessel> as Kind>::CODE, vessel, &identity.home)? {
+                    Some(vessel) => {
+                        Some(read.load::<Resource<Vessel>>(vessel)?.map(|loaded| convoy_here(&loaded.value, home)).unwrap_or_default())
+                    }
+                    None => Some(Vec::new()),
+                },
+                None => Some(Vec::new()),
+            },
+            None => None,
+        }
     } else if kind == <AccessDeliverySpec as Kind>::CODE {
         read.load::<AccessDeliverySpec>(id)?.map(|loaded| convoy_of_access(&loaded.value.access).into_iter().collect())
     } else if kind == <Resource<AccountBinding> as Kind>::CODE {
