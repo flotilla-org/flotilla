@@ -156,9 +156,10 @@ where
         self.with_placements(|placements| {
             let id = VesselId::new(name);
             match step {
-                Step::Attempted(outcome) => super::apply_attempt::<VesselKind, _, _>(
+                Step::Attempted(outcome) | Step::Kept(outcome) => super::apply_attempt::<VesselKind, _, _>(
                     placements,
                     outcome,
+                    matches!(step, Step::Attempted(_)),
                     |placements| placements.get(&id).map(|resource| resource.state().clone()),
                     |placements, edge| placements.apply(&id, edge, &world, at).map(|_| ()),
                 )?,
