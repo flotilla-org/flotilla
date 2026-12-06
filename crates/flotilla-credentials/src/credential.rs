@@ -384,7 +384,7 @@ type GithubAppKey = (String, String);
 
 /// The registered GitHub App deliveries, keyed by environment and credential, with the
 /// indexes a refresh pass reads instead of walking every delivery: when each falls due, which
-/// scopes changed, which gave up, which are failing, and which projects scope which.
+/// scopes changed, which are failing, and which projects scope which.
 #[derive(Default)]
 struct GithubAppDeliveries {
     deliveries: BTreeMap<GithubAppKey, GithubAppDelivery>,
