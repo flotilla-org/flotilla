@@ -41,7 +41,7 @@ Every number that grows. Other tables refer to these by the name in backticks.
 | `principals` (people directing work) | 1 | 5 | 50 | a principal-and-teams model replaces "it's all one operator", expected from about 2026-11 | owner, 2026-10 |
 | `running_convoys` (one daemon) | ~10 | 1,000 | 10,000 | tracks `principals` and navigator sessions; beyond what fixed hosts can run, because agents are elastic | owner, 2026-10 |
 | `hosts` (hosts and environments in the mesh) | 3 | 50 | 500 | elastic cloud placement drives it | owner, 2026-10 |
-| `view_clients` (attached wheelhouse, TUI, `pm connect`) | 2 | 50 | 500 | tracks `principals` and the integrations each one runs | owner, 2026-10 |
+| `view_clients` (attached wheelhouse, TUI) | 2 | 50 | 500 | tracks `principals` and the integrations each one runs | owner, 2026-10 |
 | `change_events` (all kinds, per s) | <10 | 1,000 sustained | 10,000 burst | tracks `running_convoys` x `vessel` churn, plus `hosts` heartbeats | owner, 2026-10 |
 | `history_window` (resident history) | everything | 7 days | 7 days | fixed by policy; older history archives | owner, 2026-10 |
 | `history_total` (finished convoys retained) | ~1k | 100k | 1M | `running_convoys` x turnover x retention | estimate |

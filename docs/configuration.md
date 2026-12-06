@@ -943,7 +943,6 @@ local daemon. For example, in PowerShell:
 
 ```powershell
 $env:FLOTILLA_DAEMON = "ssh://crew@kiwi"
-flotilla pm connect # inside Wheelhouse, which supplies WHEELHOUSE_SOCKET
 flotilla attach --host kiwi <session-or-role-reference>
 ```
 
@@ -968,9 +967,6 @@ ssh_multiplex = false
 Add one entry per host the viewer attaches to, even when it is also the daemon
 endpoint. Multiple entries for the same `expected_host_name` are ambiguous and
 are refused. Windows OpenSSH does not need Unix ControlMaster sockets.
-The connector uses the Windows machine's hostname for local reachability when
-its daemon is remote; copying the daemon's `host_name` setting does not make
-that remote host local.
 
 Attachment inherits the real console handles. Native OpenSSH carries console
 size changes to its remote PTY; Flotilla scopes raw input mode to the SSH child
