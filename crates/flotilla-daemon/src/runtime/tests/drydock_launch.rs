@@ -490,7 +490,7 @@ async fn an_environment_refused_a_handle_is_destroyed_by_its_release_when_its_co
         [],
     );
     let pass = requests.sync_once(flotilla_resources::clock::now()).await.expect("the vessel requester's pass");
-    assert_eq!(pass.released, [stand_in.vessel.clone()], "the abandoned convoy's vessel is released");
+    assert_eq!(pass.released, std::slice::from_ref(&stand_in.vessel), "the abandoned convoy's vessel is released");
 
     settled("the environment released", || async { reading() == Some(LifecycleReading::Released) }).await;
     assert!(backings().await.is_empty(), "the environment drydock made is destroyed");
