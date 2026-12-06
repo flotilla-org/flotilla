@@ -99,8 +99,8 @@ pub(super) struct ControllerRuntimeState {
     /// The checkout launches a host probe saw change, for the Checkout controller to observe
     /// again, or a person's archive ruling: the sender the probe and the ruling use, and the
     /// receiver its controller takes once.
-    pub(super) checkout_rechecks: tokio::sync::mpsc::Sender<flotilla_provisioning::engine::controller::Recheck>,
-    pub(super) checkout_recheck_events: StdMutex<Option<tokio::sync::mpsc::Receiver<flotilla_provisioning::engine::controller::Recheck>>>,
+    pub(super) checkout_rechecks: tokio::sync::mpsc::Sender<String>,
+    pub(super) checkout_recheck_events: StdMutex<Option<tokio::sync::mpsc::Receiver<String>>>,
     /// The vessel launches to plan again, as their convoys, crews' bindings or seats change: the
     /// sender the wakes and seats use, and the receiver the Vessel controller takes once.
     pub(super) vessel_rechecks: tokio::sync::mpsc::Sender<String>,
@@ -416,15 +416,17 @@ impl ControllerRuntimeState {
     }
 
     pub(super) async fn register_checkout_archive_roots(&self, env_ref: &str, removal: &CheckoutRemoval) -> Result<(), String> {
-        let (clone_path, target_path) = match removal {
-            CheckoutRemoval::ForcedWorktree { clone_path, target_path, .. }
-            | CheckoutRemoval::LandedWorktree { clone_path, target_path, .. } => (clone_path, target_path),
-            _ => return Ok(()),
+        // A removal archives work it cannot drop beside the clone, or beside a clone of its own.
+        let sources = match removal {
+            CheckoutRemoval::Worktree { clone_path, target_path, .. } => vec![clone_path, target_path],
+            CheckoutRemoval::OrphanedWorktree { target_path, .. }
+            | CheckoutRemoval::FreshClone { target_path }
+            | CheckoutRemoval::LocalClone { target_path } => vec![target_path],
         };
         let _guard = self.archive_catalog_lock.lock().await;
         let catalog = self.config.state_dir().as_path().join("checkout-archive-roots.json");
         let mut roots = load_checkout_archive_roots(&catalog).await?;
-        for source in [clone_path, target_path] {
+        for source in sources {
             if let Some(parent) = Path::new(source).parent() {
                 roots.insert(CheckoutArchiveRoot { env_ref: env_ref.to_string(), path: parent.join(".flotilla-archives") });
             }

@@ -54,8 +54,8 @@ pub enum Trigger {
     Retry,
     /// The controller started, or its home's log was rescanned.
     Start,
-    /// A host probe saw the backing change, or a person ruled on it: a realised one is observed
-    /// again, and a failed attempt, a failed release among them, runs again.
+    /// A host probe saw the backing change: a realised one is observed again, and a failed
+    /// attempt runs again.
     Recheck,
 }
 

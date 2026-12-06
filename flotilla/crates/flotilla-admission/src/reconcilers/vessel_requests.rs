@@ -7,14 +7,13 @@
 //! a vessel, its newest launch here is kept live: a lost launch is replaced by the next, after a
 //! delay that grows with each launch lost in a row ([`PROVISIONING_RETRY_BACKOFF`]), up to
 //! [`LOST_LAUNCH_LIMIT`] in a row; a failed one is not, since a failed vessel fails its work. A
-//! live launch is released once its convoy has ended, or its home archived it, and the
-//! [`VesselReleaseGate`] sanctions reclaiming what it holds; what is held for it ends with it. A
-//! convoy not read here has not ended: its launches are kept. An ended convoy's launch is
-//! released, never failed.
+//! live launch is released once its convoy has ended, or its home archived it, and the checkouts
+//! held for the convoy are gone; what is held for it ends with it. A convoy not read here has not
+//! ended: its launches are kept. An ended convoy's launch is released, never failed.
 //!
 //! A pass reads only the convoys it is given, each by its key. The daemon runs passes on the
 //! engine's controller runner: for the convoys a change of a convoy, of a launch here, or of a
-//! checkout an ended convoy's reclaim waits on names, and at the deadline of a replacement it is
+//! checkout an ended convoy's launches wait on names, and at the deadline of a replacement it is
 //! waiting to request; there is no periodic pass. Every live convoy and every launch here
 //! ([`VesselRequests::live`]) is passed at the start and after missed changes alone.
 
@@ -60,7 +59,7 @@ pub struct WorkNeedingVessel {
 pub enum ConvoyStanding {
     Live,
     /// It has ended, as its record or its home's archive tombstone says: its launches are
-    /// released once their reclaim is sanctioned.
+    /// released once the checkouts held for it are gone.
     Ended,
     /// No record of it is read here, and no tombstone: its replica is missing or behind. Its
     /// launches are kept, and it is judged again when it is read.
@@ -89,14 +88,6 @@ pub trait ConvoyWorks: Send + Sync {
     async fn standing(&self, convoy: &str, convoy_home: &str) -> Result<ConvoyStanding, String>;
 }
 
-/// Whether a convoy that has ended may have its vessels released: what they hold is reclaimed
-/// with them, so its work must be safe first. A refusal says why, and is judged again at the
-/// next change.
-#[async_trait::async_trait]
-pub trait VesselReleaseGate: Send + Sync {
-    async fn may_release(&self, convoy: &str, convoy_home: &str) -> Result<(), String>;
-}
-
 /// What one pass did, and when the next must run without any change.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct VesselRequestPass {
@@ -108,8 +99,9 @@ pub struct VesselRequestPass {
     pub next: Option<DateTime<Utc>>,
     /// When each convoy's earliest waiting replacement falls due, by convoy and home.
     pub due: BTreeMap<ConvoyKey, DateTime<Utc>>,
-    /// The ended convoys whose release the gate refused: judged again as checkouts change.
-    pub refused: BTreeSet<ConvoyKey>,
+    /// The ended convoys whose launches wait for the checkouts held for them to go: passed again
+    /// as those checkouts change.
+    pub waiting: BTreeSet<ConvoyKey>,
 }
 
 /// A work that needs a vessel launch here.
@@ -123,7 +115,6 @@ struct Wanted {
 pub struct VesselRequests {
     works: Arc<dyn ConvoyWorks>,
     reads: Arc<dyn LifecycleReads>,
-    gate: Arc<dyn VesselReleaseGate>,
     hosts: BTreeSet<CanonicalHostId>,
     local_host_ref: CanonicalHostId,
 }
@@ -134,13 +125,12 @@ impl VesselRequests {
     pub fn new(
         works: Arc<dyn ConvoyWorks>,
         reads: Arc<dyn LifecycleReads>,
-        gate: Arc<dyn VesselReleaseGate>,
         local_host_ref: CanonicalHostId,
         additional_host_refs: impl IntoIterator<Item = CanonicalHostId>,
     ) -> Self {
         let mut hosts: BTreeSet<_> = additional_host_refs.into_iter().collect();
         hosts.insert(local_host_ref.clone());
-        Self { works, reads, gate, hosts, local_host_ref }
+        Self { works, reads, hosts, local_host_ref }
     }
 
     /// Every live convoy, and the convoy of each live launch here: what a pass at the start, or
@@ -221,43 +211,39 @@ impl VesselRequests {
             .await?;
         // A live launch no work wants is kept while its convoy is live (its work is done, or not
         // yet placed again) or not read here, and released once its convoy has ended, by its record
-        // or its tombstone, when the gate sanctions the reclaim.
+        // or its tombstone; its release waits while the checkouts held for the convoy are live.
         let mut release = Vec::new();
         let mut judged = BTreeMap::<ConvoyKey, bool>::new();
         for (launch, key) in unwanted {
-            let sanctioned = match judged.get(&key) {
-                Some(sanctioned) => *sanctioned,
+            let ended = match judged.get(&key) {
+                Some(ended) => *ended,
                 None => {
-                    let sanctioned = match self.works.standing(&key.0, &key.1).await.map_err(ResourceError::other)? {
+                    let ended = match self.works.standing(&key.0, &key.1).await.map_err(ResourceError::other)? {
                         ConvoyStanding::Live | ConvoyStanding::Unread => false,
-                        ConvoyStanding::Ended => match self.gate.may_release(&key.0, &key.1).await {
-                            Ok(()) => true,
-                            Err(reason) => {
-                                debug!(convoy = %key.0, home = %key.1, %reason, "an ended convoy's vessels are kept until its reclaim is sanctioned");
-                                pass.refused.insert(key.clone());
-                                false
-                            }
-                        },
+                        ConvoyStanding::Ended => true,
                     };
-                    judged.insert(key, sanctioned);
-                    sanctioned
+                    judged.insert(key.clone(), ended);
+                    ended
                 }
             };
-            if sanctioned {
-                release.push(launch);
+            if ended {
+                release.push((launch, key));
             }
         }
-        pass.released = self
+        (pass.released, pass.waiting) = self
             .blocking(move |vessels| {
-                let mut released = Vec::new();
-                for launch in release {
+                let (mut released, mut waiting) = (Vec::new(), BTreeSet::new());
+                for (launch, key) in release {
                     match vessels.step(&launch, &VesselStep::Released) {
-                        Ok(_) => released.push(launch),
+                        Ok(record) if record.ended() => released.push(launch),
+                        Ok(_) => {
+                            waiting.insert(key);
+                        }
                         // Another step ended it first: there is nothing left to release.
                         Err(error) => warn!(%launch, %error, "a vessel no convoy needs could not be released"),
                     }
                 }
-                Ok(released)
+                Ok((released, waiting))
             })
             .await?;
         if !pass.requested.is_empty() || !pass.released.is_empty() {

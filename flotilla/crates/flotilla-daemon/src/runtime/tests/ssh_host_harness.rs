@@ -1511,10 +1511,11 @@ async fn retiring_a_convoy_removes_its_requester_state_from_the_ssh_host() {
     assert_eq!(requester_files(&host), Vec::<PathBuf>::new(), "removed with its convoy");
 }
 
-// An ended convoy's access ends though its requester state could not be removed from the SSH
-// host; the host's requester orphan sweep removes it then, and leaves a live convoy's alone.
+// An ended convoy's access whose requester state cannot be removed from the SSH host keeps its
+// record, which the host's requester orphan sweep leaves alone, and its release is tried again
+// until the state is removed; then the record goes.
 #[tokio::test(start_paused = true)]
-async fn requester_state_a_release_left_is_reclaimed_by_the_orphan_sweep() {
+async fn requester_state_that_cannot_be_removed_keeps_its_access_until_it_is() {
     let tokens = TempDir::new().expect("token dir");
     let token = tokens.path().join("box-a");
     fs::write(&token, "box-a-token").expect("token");
@@ -1531,11 +1532,13 @@ async fn requester_state_a_release_left_is_reclaimed_by_the_orphan_sweep() {
     assert_eq!(requester_files(&host), before, "a live convoy's state is not an orphan");
     host.keeps_requester_state.store(true, std::sync::atomic::Ordering::SeqCst);
     end_convoy(&runtime.daemon, &runtime.convoy).await;
-    until_no_deliveries(&runtime.state, "the record to go with its convoy").await;
-    assert_eq!(requester_files(&host), before, "the release could not remove it");
-    host.keeps_requester_state.store(false, std::sync::atomic::Ordering::SeqCst);
+    settle().await;
+    assert!(!deliveries(&runtime.state).is_empty(), "the record stays while the release fails");
     assert!(super::super::access_layer::status::sweep_requester_orphans(&runtime.state).await.is_empty());
-    assert_eq!(requester_files(&host), Vec::<PathBuf>::new(), "reclaimed by the sweep");
+    assert_eq!(requester_files(&host), before, "state a record still serves is not an orphan");
+    host.keeps_requester_state.store(false, std::sync::atomic::Ordering::SeqCst);
+    until_no_deliveries(&runtime.state, "the record to go once its state is removed").await;
+    assert_eq!(requester_files(&host), Vec::<PathBuf>::new(), "removed by its release");
 }
 
 // #3108: not finding an access's convoy or place is no record that it ended. A delivery whose

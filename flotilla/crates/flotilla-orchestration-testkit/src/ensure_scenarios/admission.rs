@@ -8,17 +8,8 @@ pub async fn two_origins_admit_identical_placements_without_authorship_collision
 }
 
 pub async fn rebooted_standing_governor_admits_one_replacement_vessel_without_a_second_convoy(factory: &dyn EnsureScenarioController) {
-    use flotilla_admission::reconcilers::vessel_requests::{VesselReleaseGate, VesselRequests};
+    use flotilla_admission::reconcilers::vessel_requests::VesselRequests;
     use flotilla_resources::vessel_records::{VesselRecords, VesselStep};
-
-    /// The governor's convoy never ends here: no release is asked of the gate.
-    struct NeverReleased;
-    #[async_trait::async_trait]
-    impl VesselReleaseGate for NeverReleased {
-        async fn may_release(&self, convoy: &str, _convoy_home: &str) -> Result<(), String> {
-            Err(format!("convoy {} is live", convoy))
-        }
-    }
 
     let (daemon, _reads, clock, temp) = standing_ensure_fixture(factory).await;
     configure_standing_ensure_agent(&daemon, Vec::new()).await;
@@ -33,7 +24,6 @@ pub async fn rebooted_standing_governor_admits_one_replacement_vessel_without_a_
                 "flotilla",
             )),
             daemon.lifecycle_reads(),
-            Arc::new(NeverReleased),
             // The host the governor's work is placed on: the standing agent's.
             flotilla_protocol::CanonicalHostId::resolved("standing-agent-host"),
             [],

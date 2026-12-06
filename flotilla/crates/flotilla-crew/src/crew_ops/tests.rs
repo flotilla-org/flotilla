@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -7,7 +6,7 @@ use flotilla_change_request::observation::ChangeRequestKey;
 use flotilla_change_request::observation::ChangeRequestObservationSource;
 use flotilla_config::ConfigStore;
 use flotilla_engine_messages_testkit::{designate_fleet, EngineMessagesHome};
-use flotilla_protocol::{EnvironmentId, HostName};
+use flotilla_protocol::HostName;
 use flotilla_provider_runtime::ObservationError;
 use flotilla_resources::terminal_records::{TerminalLaunchRequest, TerminalLaunchSource};
 use flotilla_resources::{
@@ -18,7 +17,6 @@ use flotilla_resources::{
 use crate::engine_home::EngineHome;
 use flotilla_read_surface::ResourceReads;
 use flotilla_store::kind_ports::KindKeyed;
-use flotilla_vcs::vcs::{CheckoutVcsResolver, Vcs};
 use tokio::sync::RwLock;
 
 use crate::crew_ops::{CrewCatalog, CrewService};
@@ -27,7 +25,6 @@ use crate::ports::WorkCredentialReconciler;
 use flotilla_observation::change_request_observer::ChangeRequestRefreshCadence;
 use flotilla_observation::change_request_observer::ChangeRequestRefresher;
 use flotilla_protocol_testkit::event_sink::RecordingEventSink;
-use flotilla_resources::ConvoyPhase;
 
 /// Admits a Message at this home, as the composition root's publisher does for a receiver homed
 /// here: every receiver of these fixtures is.
@@ -58,20 +55,6 @@ struct UnusedForge;
 impl ChangeRequestObservationSource for UnusedForge {
     async fn observe(&self, _: &ChangeRequestKey) -> Result<ChangeRequestStatus, ObservationError> {
         panic!("crew delivery must not query the forge")
-    }
-}
-
-// These crew fixtures own no Checkouts, so no scenario resolves a checkout VCS.
-struct NoCheckoutVcs;
-
-#[async_trait]
-impl CheckoutVcsResolver for NoCheckoutVcs {
-    async fn vcs_for(&self, _: Option<&EnvironmentId>, path: &std::path::Path) -> Result<Arc<dyn Vcs>, String> {
-        Err(format!("crew fixture has no checkout VCS for {}", path.display()))
-    }
-
-    async fn vcs_for_env_ref(&self, _: &str, path: &std::path::Path) -> Result<Arc<dyn Vcs>, String> {
-        self.vcs_for(None, path).await
     }
 }
 
@@ -293,7 +276,6 @@ async fn build_fixture(
 ) -> (Arc<CrewService>, ResourceReads, Arc<StagingProbe>, Held) {
     let config_dir = tempfile::tempdir().expect("config directory");
     let config = Arc::new(ConfigStore::with_base(config_dir.path()));
-    let environment = EnvironmentId::new("local");
     let namespace = Arc::new(std::sync::RwLock::new("flotilla".into()));
     let engine = EngineHome::open("flotilla", "host");
     let reads = engine.surface().clone();
@@ -335,8 +317,6 @@ async fn build_fixture(
             .config(config)
             .host_name(HostName::new("host"))
             .brief_artifact_writer(Arc::new(RwLock::new(None)))
-            .checkout_vcs(Arc::new(NoCheckoutVcs))
-            .local_environment_id(environment)
             .capability_cards(crate::crew_capabilities::CapabilityCardTracker::with_message_path(message_path.clone()))
             .message_path(message_path)
             .convoy_engine(engine.path())
@@ -437,39 +417,6 @@ async fn resume_reads_environment_lifecycle_without_a_copy() {
     assert!(error.contains("lost, recoverable") && !error.contains("stale"));
     lifecycle.poison();
     assert!(crew.ensure_vessel_backing_available("flotilla", launch, "work").await.expect_err("checked read").contains("poisoned"));
-}
-
-// Teardown reads Checkout endings from the engine's records of the convoy's checkouts: a live
-// launch refuses, and a released, lost or given-up one has ended and passes.
-#[tokio::test(start_paused = true)]
-async fn teardown_reads_checkout_endings_from_the_engine() {
-    use flotilla_provisioning_testkit::{CheckoutFixture, Ending};
-    use flotilla_resources::{CheckoutSpec, CheckoutWorktreeSpec, RepositoryKey};
-
-    for ending in [Ending::Released, Ending::Lost("/work"), Ending::GaveUp("failure")] {
-        let (crew, _reads, _, held) = fixture(CrewWorkPhase::Working).await;
-        let engine = CheckoutFixture::default();
-        let mut convoy = held.convoy().await;
-        convoy.spec.adopted_checkout_refs.insert(RepositoryKey("github.com/org/repo".into()), "checkout".into());
-        engine.open_convoy("crew");
-        let launch = engine.request(
-            "checkout",
-            &CheckoutSpec::Worktree(CheckoutWorktreeSpec {
-                repo_ref: RepositoryKey("github.com/org/repo".into()),
-                env_ref: "env".into(),
-                r#ref: "branch".into(),
-                base_ref: None,
-                target_path: "/work".into(),
-                clone_ref: "source".into(),
-            }),
-            Some(&engine.holder("crew")),
-        );
-        assert!(crew.verify_convoy_teardown_gate_for_checkouts(&convoy, &[engine.record(&launch)], false).await.is_err());
-        engine.finish(&launch, ending);
-        for _ in 0..2 {
-            assert!(crew.verify_convoy_teardown_gate_for_checkouts(&convoy, &[engine.record(&launch)], false).await.is_ok());
-        }
-    }
 }
 
 // A crew restart starts an ended session's next launch; a repeated or late restart while that

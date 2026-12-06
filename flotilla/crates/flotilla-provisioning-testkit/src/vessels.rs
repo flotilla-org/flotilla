@@ -10,6 +10,7 @@ use flotilla_provisioning::engine::{
     Lifecycles,
 };
 use flotilla_resources::{
+    checkout_records::CheckoutRecords,
     lifecycle_reads::LifecycleReads,
     vessel_records::{VesselLaunchRequest, VesselRecords, VesselStep},
 };
@@ -23,13 +24,17 @@ use flotilla_state_machines::{
     Cause, CauseCategory, Home, Outcome,
 };
 
+use crate::CheckoutFixture;
+
 /// One home's vessels on a decided store, served through the engine's readings.
 pub struct VesselsFixture {
     pub home: String,
     pub store: Arc<StoreHandle>,
     pub lifecycles: Arc<dyn Lifecycles<VesselKind>>,
     pub vessels: Arc<EngineVessels>,
-    /// The engine's readings, serving [`Self::vessels`].
+    /// The checkouts on the same store, which an ended convoy's launches wait on.
+    pub checkouts: CheckoutFixture,
+    /// The engine's readings, serving [`Self::vessels`] and [`Self::checkouts`].
     pub reads: Arc<dyn LifecycleReads>,
 }
 
@@ -62,11 +67,13 @@ impl VesselsFixture {
         let lifecycles: Arc<dyn Lifecycles<VesselKind>> =
             Arc::new(PlacementLifecycles::new(home, Home::with_log(home, log).expect("vessel home")).expect("vessel placements"));
         let vessels = Arc::new(EngineVessels::new(Arc::clone(&lifecycles), Arc::clone(&store), homes));
+        let checkouts = CheckoutFixture::over(home, Arc::clone(&store));
         let reads = Arc::new(
             LifecycleReadPort::new(StoreReads::new(Arc::clone(&store)), home.to_owned())
-                .with_vessels(Arc::clone(&vessels) as Arc<dyn VesselRecords>),
+                .with_vessels(Arc::clone(&vessels) as Arc<dyn VesselRecords>)
+                .with_checkouts(Arc::clone(&checkouts.checkouts) as Arc<dyn CheckoutRecords>),
         );
-        Self { home: home.to_owned(), store, lifecycles, vessels, reads }
+        Self { home: home.to_owned(), store, lifecycles, vessels, checkouts, reads }
     }
 
     /// The launch that serves `work` of `convoy` (homed here) on `host`.

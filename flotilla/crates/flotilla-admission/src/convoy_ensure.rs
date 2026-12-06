@@ -40,7 +40,6 @@ pub trait ConvoyEnsureReconciler: Send + Sync {
         namespace: &str,
         ensure_name: &str,
         convoy_name: &str,
-        force: bool,
     ) -> Result<(), String>;
     /// The earliest time a pass deferred an ensure to (a strike's backoff or an admission
     /// refusal's retry): nothing else wakes the pass then.

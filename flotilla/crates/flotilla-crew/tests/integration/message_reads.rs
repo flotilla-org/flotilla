@@ -412,7 +412,7 @@ async fn an_attention_cause_and_its_seat_share_the_launchs_address() {
     for (launch, session) in [(home.crew.clone(), home.session.clone()), (standing, standing_session)] {
         let seat = flotilla_resources::convoy::engine::seat_address(&project, &launch, "coder").expect("the seat");
         let held = Fact::DeliveryHeld { session, convoy: launch.clone(), role: "coder".into() };
-        let refused = Fact::ReclaimRefused { convoy: launch.clone() };
+        let refused = Fact::ReclaimRefused { convoy: launch.clone(), what: flotilla_resources::attentions::Reclaiming::Convoy };
         for fact in [held, refused] {
             primitives.raise(NAMESPACE, &Attention::new(fact, "held", flotilla_resources::clock::now())).await.expect("raise");
         }

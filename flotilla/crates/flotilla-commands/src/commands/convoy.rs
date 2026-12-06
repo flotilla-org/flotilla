@@ -35,13 +35,11 @@ pub enum ConvoyVerb {
     Work(ConvoyWorkNoun),
     /// An operator's attributed verdict on one promise
     Promise(ConvoyPromiseNoun),
-    /// Delete a convoy and tear down its managed resources
-    Delete(ConvoyDeleteArgs),
     /// Link an issue or change request to a convoy
     Link(ConvoyLinkArgs),
     /// Unlink a discovered subject and suppress automatic rediscovery
     Unlink(ConvoyUnlinkArgs),
-    /// Abandon a convoy, archive best-effort, and tear it down
+    /// Abandon a convoy; its teardown archives any work its checkouts hold
     Abandon(ConvoyAbandonArgs),
     /// Close a crew's account binding and open a new one; its harness starts afresh
     Rebind(ConvoyRebindArgs),
@@ -60,19 +58,6 @@ pub struct ConvoyExplainArgs {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
-pub struct ConvoyDeleteArgs {
-    /// Convoy role or role@project address
-    pub name: String,
-    /// End an open convoy without its integration safety checks; on an ended convoy, retract each
-    /// promise that holds it as the operator's verdict (its checkouts are still checked)
-    #[arg(long, default_value_t = false)]
-    pub force: bool,
-    /// Why the operator releases what holds an ended convoy; --force retracts its promises only with one
-    #[arg(long)]
-    pub reason: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
 pub struct ConvoyLinkArgs {
     pub name: String,
     pub reference: String,
@@ -88,7 +73,7 @@ pub struct ConvoyUnlinkArgs {
 pub struct ConvoyAbandonArgs {
     /// Convoy role or role@project address
     pub name: String,
-    /// Human-readable reason for accepting loss of uncommitted work
+    /// Why the convoy is abandoned
     #[arg(long)]
     pub reason: String,
 }
@@ -392,21 +377,6 @@ impl ConvoyNoun {
                     host: HostResolution::Local,
                 })
             }
-            ConvoyVerb::Delete(ConvoyDeleteArgs { name, force, reason }) => {
-                if self.subject.is_some() {
-                    return Err("convoy delete takes its name after `delete`".to_string());
-                }
-                Ok(Resolved::NeedsContext {
-                    command: Command {
-                        node_id: None,
-                        provisioning_target: None,
-                        context_repo: None,
-                        action: CommandAction::ConvoyDelete { namespace: None, name, force, reason },
-                    },
-                    repo: RepoContext::None,
-                    host: HostResolution::Local,
-                })
-            }
             ConvoyVerb::Link(ConvoyLinkArgs { name, reference }) => Ok(Resolved::NeedsContext {
                 command: Command {
                     node_id: None,
@@ -670,15 +640,6 @@ impl std::fmt::Display for ConvoyNoun {
                 match &promise.verb {
                     ConvoyPromiseVerb::Keep(args) => write!(f, " keep --reason {}", quote_value(&args.reason))?,
                     ConvoyPromiseVerb::Retract(args) => write!(f, " retract --reason {}", quote_value(&args.reason))?,
-                }
-            }
-            ConvoyVerb::Delete(ConvoyDeleteArgs { name, force, reason }) => {
-                write!(f, " delete {}", quote_value(name))?;
-                if *force {
-                    write!(f, " --force")?;
-                }
-                if let Some(reason) = reason {
-                    write!(f, " --reason {}", quote_value(reason))?;
                 }
             }
             ConvoyVerb::Link(ConvoyLinkArgs { name, reference }) => {
@@ -970,23 +931,6 @@ mod tests {
     #[test]
     fn round_trip_complete() {
         assert_round_trip::<ConvoyNoun>(&["convoy", "convoy-a", "work", "implement", "complete"]);
-    }
-
-    #[test]
-    fn convoy_delete_resolves() {
-        let resolved = parse(&["convoy", "delete", "failed-convoy"]).resolve().expect("resolve");
-        crate::test_utils::assert_needs_context(
-            resolved,
-            CommandAction::ConvoyDelete { namespace: None, name: "failed-convoy".into(), force: false, reason: None },
-            RepoContext::None,
-            HostResolution::Local,
-        );
-    }
-
-    #[test]
-    fn round_trip_delete() {
-        assert_round_trip::<ConvoyNoun>(&["convoy", "delete", "failed-convoy"]);
-        assert_round_trip::<ConvoyNoun>(&["convoy", "delete", "failed-convoy", "--force", "--reason", "its PR closed"]);
     }
 
     #[test]

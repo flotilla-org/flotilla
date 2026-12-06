@@ -7,8 +7,8 @@ use crate::{
     binding_table::{BindingModeId, KeyBindingMode},
     interaction::InteractionContext,
     keymap::Action,
-    table_view::{PendingRowContext, TableIntent},
-    widgets::{convoy_delete_confirm::ConvoyDeleteConfirmWidget, dispatch_confirm::DispatchConfirmWidget, InteractiveWidget},
+    table_view::TableIntent,
+    widgets::{dispatch_confirm::DispatchConfirmWidget, InteractiveWidget},
 };
 
 impl App {
@@ -151,30 +151,6 @@ impl App {
                     host: Some(host),
                     mode: flotilla_protocol::commands::AttachMode::Shared,
                 }));
-                return;
-            }
-            TableIntent::DeleteConvoy { row_id, namespace, name, host } => {
-                let Ok(node_id) = self.table_intent_node_id(host.as_ref()) else {
-                    return;
-                };
-                let mut command = self.command(CommandAction::ConvoyDelete {
-                    namespace: Some(namespace.clone()),
-                    name: name.clone(),
-                    force: false,
-                    reason: None,
-                });
-                command.node_id = node_id;
-                let Some(address) = self.views.active_address().cloned() else {
-                    self.set_error_message("Cannot delete convoy: active view has no address".into());
-                    return;
-                };
-                let panel = matches!(&address, flotilla_protocol::ViewAddress::Project { .. })
-                    .then(|| self.views.active_project_table_state().active());
-                let pending = PendingActionContext::table_row(
-                    PendingRowContext { address, panel, query: flotilla_protocol::QueryId::Convoys { scope: None }, row_id },
-                    "Delete convoy".into(),
-                );
-                self.screen.modal_stack.push(Box::new(ConvoyDeleteConfirmWidget::new(command, pending)));
                 return;
             }
             TableIntent::OpenChangeRequest { id, repository_key, host } => {

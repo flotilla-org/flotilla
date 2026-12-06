@@ -7,5 +7,5 @@ use flotilla_protocol::PrincipalRef;
 /// Crew-service teardown required by standing-convoy admission.
 pub trait ConvoyTeardown: Send + Sync {
     async fn abandon(&self, namespace: &str, name: &str, reason: &str, principal: Option<&PrincipalRef>) -> Result<(), String>;
-    async fn reap(&self, namespace: &str, name: &str, force: bool) -> Result<(), String>;
+    async fn reap(&self, namespace: &str, name: &str) -> Result<(), String>;
 }

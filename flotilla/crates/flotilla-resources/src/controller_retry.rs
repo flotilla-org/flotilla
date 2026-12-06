@@ -50,6 +50,14 @@ pub const LOCAL_RETRY_BACKOFF: RetryBackoff = RetryBackoff { initial: Duration::
 /// event alone.
 pub const LOCAL_RETRY_LIMIT: u32 = 10;
 
+/// A release's tries while its teardown keeps failing (an IO error, a container runtime, a host
+/// out of reach): 2 s doubling to 5 min, without end, since its record ends only once the thing
+/// is gone.
+pub const RELEASE_RETRY_BACKOFF: RetryBackoff = RetryBackoff { initial: Duration::from_secs(2), maximum: Duration::from_secs(5 * 60) };
+
+/// A release's failed tries in a row after which a person is told what could not be removed.
+pub const RELEASE_TOLD_AFTER: u32 = 3;
+
 impl RetryBackoff {
     pub fn delay(self, attempts: u32) -> Duration {
         self.initial.saturating_mul(1_u32 << attempts.saturating_sub(1).min(31)).min(self.maximum)

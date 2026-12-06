@@ -16,6 +16,7 @@
 use std::{sync::Arc, time::Duration};
 
 use async_trait::async_trait;
+use flotilla_resources::attentions::Reclaiming;
 use flotilla_resources::feeder_records::{FeederRecord, FeederRecords, FEEDER_EXITED, SERVER_EXITED};
 use flotilla_schema::{reads::carry, Identity, Kind, KindCode};
 use flotilla_schema_sqlite::{Read, StoreError};
@@ -32,7 +33,7 @@ use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
 use super::{
-    controller::{Actuator, Backing, BackingEvent, Holding, ProviderFailure, Unreleased, Usability},
+    controller::{Actuator, Backing, BackingEvent, Holding, ProviderFailure, Usability},
     environment_actuator::{has_ended, state_of},
     terminal_actuator::LaunchFailure,
     terminals::holder_vessel,
@@ -123,10 +124,10 @@ where
         }
     }
 
-    async fn release(&self, name: &str, _: &ProcessRequest, identity: Option<&str>) -> Result<(), Unreleased> {
+    async fn release(&self, name: &str, _: &ProcessRequest, identity: Option<&str>) -> Result<(), Cause> {
         let Some(feeder) = identity else { return Ok(()) };
-        let record = self.record(name).map_err(Unreleased::Left)?;
-        self.provider.stop(&record, feeder).await.map_err(|error| Unreleased::Left(transient(error)))
+        let record = self.record(name)?;
+        self.provider.stop(&record, feeder).await.map_err(transient)
     }
 
     fn followed(&self) -> Vec<KindCode> {
@@ -159,6 +160,11 @@ where
         let Some(vessel) = holder_vessel(&request.holder) else { return Ok(Holding::followed(false, environment.identity())) };
         let ended = has_ended::<VesselKind>(read, vessel, &self.home)?;
         Ok(Holding::followed(ended, Identity { kind: VESSEL, name: vessel.to_owned(), home: self.home.clone() }))
+    }
+
+    fn told_about(&self, read: &mut Read<'_>, _: &str, request: &ProcessRequest) -> Result<Option<(String, Reclaiming)>, StoreError> {
+        let Some(vessel) = holder_vessel(&request.holder) else { return Ok(None) };
+        super::vessel::reclaiming(read, vessel, &self.home)
     }
 
     fn usability(&self, read: &mut Read<'_>, request: &ProcessRequest) -> Result<Vec<Usability>, StoreError> {

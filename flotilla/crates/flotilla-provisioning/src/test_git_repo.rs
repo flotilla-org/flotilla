@@ -36,6 +36,16 @@ impl TestGitRepo {
         self
     }
 
+    /// Pushes `main` to a bare remote beside the repository, so that its commits are on a remote.
+    pub fn published(self) -> Self {
+        let remote = self.path.with_extension("remote.git");
+        let (path_str, remote_str) = (self.path.to_string_lossy().to_string(), remote.to_string_lossy().to_string());
+        run_git(&["init", "--bare", &remote_str]);
+        run_git(&["-C", &path_str, "remote", "add", "origin", &remote_str]);
+        run_git(&["-C", &path_str, "push", "--quiet", "origin", "main"]);
+        self
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }

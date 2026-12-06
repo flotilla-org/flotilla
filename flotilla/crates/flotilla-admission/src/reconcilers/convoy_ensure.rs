@@ -295,9 +295,8 @@ impl ConvoyEnsureReconciler for EnsureReconciler {
         namespace: &str,
         ensure_name: &str,
         convoy_name: &str,
-        force: bool,
     ) -> Result<(), String> {
-        self.pass(admission).reap_ensured_convoy(namespace, ensure_name, convoy_name, force).await
+        self.pass(admission).reap_ensured_convoy(namespace, ensure_name, convoy_name).await
     }
     fn next_due(&self, namespace: &str) -> Option<DateTime<Utc>> {
         self.next_due.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(namespace)?.values().min().copied()
@@ -1168,7 +1167,7 @@ impl EnsurePass<'_> {
         Ok(name)
     }
 
-    async fn reap_ensured_convoy(&self, namespace: &str, ensure_name: &str, convoy_name: &str, force: bool) -> Result<(), String> {
+    async fn reap_ensured_convoy(&self, namespace: &str, ensure_name: &str, convoy_name: &str) -> Result<(), String> {
         let convoy = match self.reads.convoys.get(namespace, convoy_name).await {
             Ok(convoy) => convoy,
             Err(ResourceError::NotFound { .. }) => return Ok(()),
@@ -1177,7 +1176,7 @@ impl EnsurePass<'_> {
         if convoy.metadata.annotations.get(ENSURED_FROM_ANNOTATION).map(String::as_str) != Some(ensure_name) {
             return Err(format!("refusing to reap standing convoy: it is not owned by ConvoyEnsure/{ensure_name}"));
         }
-        self.teardown.reap(namespace, convoy_name, force).await
+        self.teardown.reap(namespace, convoy_name).await
     }
 }
 /// The role `ensure`'s newest generation homed here, or at every home with `everywhere`, that has
@@ -1370,7 +1369,7 @@ mod tests {
         async fn abandon(&self, _: &str, _: &str, _: &str, _: Option<&PrincipalRef>) -> Result<(), String> {
             unreachable!("not rolling in these contracts")
         }
-        async fn reap(&self, namespace: &str, name: &str, _: bool) -> Result<(), String> {
+        async fn reap(&self, namespace: &str, name: &str) -> Result<(), String> {
             self.reaps.fetch_add(1, Ordering::SeqCst);
             // The engine ends the launch; it stays readable, ended.
             let convoy = self.home.reads().keyed::<ResourceConvoy>().get(namespace, name).await.map_err(|e| e.to_string())?;
@@ -1829,13 +1828,13 @@ mod tests {
         let ensure = admission.ensures().get("test", "standing").await.expect("ensure fixture");
         controller.start_ensured_convoy(&admission, "test", &ensure).await.expect("fixture operation succeeds");
         let generation = first(&admission);
-        assert!(controller.reap_ensured_convoy(&admission, "test", "foreign", &generation, false).await.is_err());
+        assert!(controller.reap_ensured_convoy(&admission, "test", "foreign", &generation).await.is_err());
         assert_eq!(admission.reaps.load(Ordering::SeqCst), 0);
-        controller.reap_ensured_convoy(&admission, "test", "standing", &generation, false).await.expect("fixture operation succeeds");
+        controller.reap_ensured_convoy(&admission, "test", "standing", &generation).await.expect("fixture operation succeeds");
         assert_eq!(admission.reaps.load(Ordering::SeqCst), 1);
         // An ended launch stays readable on the engine; a generation that is absent is reaped
         // without crossing the lifecycle port.
-        controller.reap_ensured_convoy(&admission, "test", "standing", "absent#9", false).await.expect("fixture operation succeeds");
+        controller.reap_ensured_convoy(&admission, "test", "standing", "absent#9").await.expect("fixture operation succeeds");
         assert_eq!(admission.reaps.load(Ordering::SeqCst), 1);
     }
     // d9: a role refused because its pinned placement's host had not yet published the harness

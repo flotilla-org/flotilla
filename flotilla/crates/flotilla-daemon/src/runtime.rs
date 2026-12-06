@@ -877,7 +877,6 @@ fn spawn_controller_loops(
                     namespace_string.clone(),
                 )),
                 state.daemon.lifecycle_reads(),
-                Arc::new(ports::DaemonVesselReleaseGate { daemon: Arc::clone(&state.daemon), namespace: namespace_string.clone() }),
                 CanonicalHostId::resolved(state.local_host_ref.clone()),
                 state.ssh_host_refs(),
             ),
@@ -1112,7 +1111,9 @@ fn spawn_environment_controller(state: &Arc<ControllerRuntimeState>, engine: &Pr
         state.daemon.clock_for_scenarios(),
         service,
         &state.door_changes,
-    ) {
+    )
+    .map(|controller| controller.telling(state.daemon.attentions(), state.namespace.clone()))
+    {
         Ok(controller) => Some(tokio::spawn(counted(state, "engine Environment", reported(controller.run(backings))))),
         Err(error) => {
             error!(%error, "the Environment controller could not start; environments will not launch");
@@ -1217,7 +1218,7 @@ fn spawn_image_build_controller(state: &Arc<ControllerRuntimeState>, engine: &Pr
 /// The TerminalSession controller (#3108): the single writer of this home's terminal launches,
 /// starting each in its environment's terminal pool and killing it once its holder has ended. This
 /// host's probe looks at the running launches at an interval, pushing each one it finds ended, and
-/// its orphan sweep kills what an ended launch left running.
+/// its orphan sweep kills what its pool runs under a name no live launch holds.
 fn spawn_terminal_controller(
     state: &Arc<ControllerRuntimeState>,
     engine: &ProvisioningLifecycles,
@@ -1247,7 +1248,9 @@ fn spawn_terminal_controller(
         state.daemon.clock_for_scenarios(),
         service,
         &state.door_changes,
-    ) {
+    )
+    .map(|controller| controller.telling(state.daemon.attentions(), state.namespace.clone()))
+    {
         Ok(controller) => {
             let (backings, backing_events) = tokio::sync::mpsc::channel(64);
             let (rechecks, recheck_events) = tokio::sync::mpsc::channel(64);
@@ -1305,7 +1308,9 @@ fn spawn_feeder_controller(
         state.daemon.clock_for_scenarios(),
         service,
         &state.door_changes,
-    ) {
+    )
+    .map(|controller| controller.telling(state.daemon.attentions(), state.namespace.clone()))
+    {
         Ok(controller) => {
             let (backings, backing_events) = tokio::sync::mpsc::channel(64);
             let probe = FeederProbe::new(provider, records, backings);
@@ -1344,7 +1349,6 @@ fn spawn_checkout_controller(
     let actuator = CheckoutActuator::new(
         Arc::new(checkouts::EngineCheckoutProvider { routing }),
         Arc::new(checkouts::ConvoyHolderInputs {
-            daemon: Arc::clone(&state.daemon),
             vessels: state.daemon.resource_reads().keyed(),
             convoys: state.daemon.resource_reads().keyed(),
             forges: state.daemon.resource_reads().queried(),
@@ -1357,11 +1361,7 @@ fn spawn_checkout_controller(
         engine.checkout_facts.clone(),
     )
     .with_branch_validation(Arc::new(checkouts::ForgeBranchValidation { daemon: Arc::clone(&state.daemon) }));
-    // A held checkout is told to a person; one they rule archived reaches the controller as a
-    // recheck carrying the ruling.
-    state.daemon.checkout_rechecks().wake_with(state.checkout_rechecks.clone());
-    let holds = checkouts::AttentionHolds { daemon: Arc::clone(&state.daemon), namespace: state.namespace.clone() };
-    let actuator = Arc::new(actuator.with_holds(Arc::new(holds)));
+    let actuator = Arc::new(actuator);
     // This host's checkout inspector answers gates' inspection requests through the same
     // actuator, so an inspection is recorded as the controller records it.
     let primitives = state.daemon.message_primitives();
@@ -1372,7 +1372,9 @@ fn spawn_checkout_controller(
     let observer = Arc::new(checkouts::ForgeObserver { daemon: Arc::clone(&state.daemon) });
     tasks.push(tokio::spawn(attributed(caller("forge observer"), role_consumer::serve_role(primitives, observer))));
     tasks.push(tokio::spawn(attributed(caller("checkout rechecks"), checkouts::recheck_on_discovered_refresh(Arc::clone(state)))));
-    match Controller::start(Arc::clone(&engine.checkouts), actuator, state.daemon.clock_for_scenarios(), service, &state.door_changes) {
+    match Controller::start(Arc::clone(&engine.checkouts), actuator, state.daemon.clock_for_scenarios(), service, &state.door_changes)
+        .map(|controller| controller.telling(state.daemon.attentions(), state.namespace.clone()))
+    {
         Ok(controller) => Some(tokio::spawn(counted(state, "engine Checkout", async move {
             // A checkout's backing is observed at a recheck, not pushed.
             let (_unobserved, backings) = tokio::sync::mpsc::channel(1);
@@ -1576,7 +1578,9 @@ fn spawn_access_delivery_controller(state: &Arc<ControllerRuntimeState>) -> Opti
     use flotilla_provisioning::engine::controller::Controller;
     let records = Arc::new(state.access_deliveries().controlled());
     let actuator = Arc::new(access_layer::status::AccessDeliveryActuator::new(Arc::clone(state)));
-    match Controller::over(records, actuator, state.daemon.clock_for_scenarios(), state.daemon.decided_store(), &state.door_changes) {
+    match Controller::over(records, actuator, state.daemon.clock_for_scenarios(), state.daemon.decided_store(), &state.door_changes)
+        .map(|controller| controller.telling(state.daemon.attentions(), state.namespace.clone()))
+    {
         Ok(controller) => Some(tokio::spawn(counted(state, "engine AccessDelivery", async move {
             // No probe observes a delivery: its place's and its convoy's commits look at it.
             let (_unobserved, backings) = tokio::sync::mpsc::channel(1);

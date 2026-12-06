@@ -531,28 +531,34 @@ async fn an_ended_host_direct_environments_sessions_are_still_killed() {
     assert_eq!(asked.cleaned, vec![launch]);
 }
 
-// Behaviour: a session whose kill fails is released all the same, after one try; this home's
-// terminal orphan sweep then kills what its pool still runs under the session's name, and leaves a
-// session that is not one of its launches.
+// Behaviour: a session whose kill fails stays releasing and is tried again on its own until the
+// kill goes through; only then is it released.
 #[tokio::test(start_paused = true)]
-async fn a_session_whose_kill_fails_is_released_and_its_orphan_reclaimed() {
+async fn a_session_whose_kill_fails_is_kept_until_it_is_killed() {
     let world = World::start(RecordingProvider::default(), true);
     let (launch, lease) = world.running_agent("v1").await;
     world.provider.asked().unreachable_pool = Some("cleat socket refused".into());
     world.vessels.vessels.ready(&lease, "vessel-v1");
     world.vessels.vessels.step(&lease, VesselStep::Released);
+    world.until("a kill tried", |world| !world.provider.asked().killed.is_empty()).await;
+    assert_ne!(world.reading(&launch), LifecycleReading::Released, "kept while its kill fails");
+    world.provider.asked().unreachable_pool = None;
     world.until("released", |world| world.reading(&launch) == LifecycleReading::Released).await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(world.provider.asked().killed, vec![format!("pool-{launch}")], "tried once");
+    assert!(world.provider.asked().cleaned.contains(&launch));
+}
+
+// Behaviour: this home's terminal orphan sweep kills what its pool still runs under an ended
+// session's name, and leaves a session that is not one of its launches.
+#[tokio::test(start_paused = true)]
+async fn the_orphan_sweep_kills_what_runs_under_an_ended_sessions_name() {
+    let world = World::start(RecordingProvider::default(), true);
+    let (launch, lease) = world.running_agent("v1").await;
+    world.vessels.vessels.ready(&lease, "vessel-v1");
+    world.vessels.vessels.step(&lease, VesselStep::Released);
+    world.until("released", |world| world.reading(&launch) == LifecycleReading::Released).await;
     let session = world.terminals.record(&launch).session_name().to_owned();
-    {
-        let mut asked = world.provider.asked();
-        asked.unreachable_pool = None;
-        asked.pool = vec![session.clone(), "someone-elses".into()];
-    }
+    world.provider.asked().pool = vec![session.clone(), "someone-elses".into()];
     let records = Arc::clone(&world.terminals.terminals) as Arc<dyn TerminalRecords>;
     assert!(sweep_terminal_orphans(&*records, &world.provider).await.is_empty());
-    let asked = world.provider.asked();
-    assert_eq!(asked.killed, vec![format!("pool-{launch}"), session]);
-    assert!(asked.cleaned.contains(&launch));
+    assert_eq!(world.provider.asked().killed.last(), Some(&session));
 }

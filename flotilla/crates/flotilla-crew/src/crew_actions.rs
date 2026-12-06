@@ -278,39 +278,6 @@ impl CrewActions<'_> {
         Err("ConvoyUnlink action selected the wrong handler".to_string())
     }
 
-    pub async fn execute_action_convoy_delete(
-        &self,
-        id: u64,
-        command: &Command,
-        caller: &Option<CommandCaller>,
-        dispatching_principal_ref: &Option<PrincipalRef>,
-    ) -> Result<u64, String> {
-        let caller = caller.clone();
-        let dispatching_principal_ref = dispatching_principal_ref.clone();
-        if let CommandAction::ConvoyDelete { namespace, name, force, reason } = &command.action {
-            let empty_identity = self.events.start(id, command.description().to_string());
-            let namespace = match namespace {
-                Some(namespace) => namespace.clone(),
-                None => self.crew.provisioning_namespace().await,
-            };
-            let result = match resolve_convoy_record(self.convoys, &namespace, name).await {
-                Ok(record_name) => {
-                    match self.crew.reap(&namespace, &record_name, *force, reason.as_deref(), dispatching_principal_ref.as_ref()).await {
-                        Ok(()) => {
-                            self.crew.record_lifecycle_mutation(&namespace, &record_name, "convoy_delete", caller.as_ref());
-                            CommandValue::Ok
-                        }
-                        Err(message) => CommandValue::Error { message },
-                    }
-                }
-                Err(message) => CommandValue::Error { message },
-            };
-            self.events.finish(id, empty_identity, result);
-            return Ok(id);
-        }
-        Err("ConvoyDelete action selected the wrong handler".to_string())
-    }
-
     pub async fn execute_action_convoy_abandon(
         &self,
         id: u64,
@@ -328,9 +295,9 @@ impl CrewActions<'_> {
             };
             let result = match resolve_convoy_record(self.convoys, &namespace, name).await {
                 Ok(record_name) => match self.crew.abandon(&namespace, &record_name, reason, dispatching_principal_ref.as_ref()).await {
-                    Ok(archives) => {
+                    Ok(()) => {
                         self.crew.record_lifecycle_mutation(&namespace, &record_name, "convoy_abandon", caller.as_ref());
-                        CommandValue::ConvoyAbandoned { name: name.clone(), archives }
+                        CommandValue::ConvoyAbandoned { name: name.clone() }
                     }
                     Err(message) => CommandValue::Error { message },
                 },

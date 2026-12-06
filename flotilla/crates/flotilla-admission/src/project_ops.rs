@@ -272,7 +272,7 @@ pub trait ProjectOperations: Send + Sync {
     async fn inspect_repository_path(&self, path: &Path, remote: Option<&str>) -> Result<RepositoryInspection, String>;
     async fn resolve_repository_remote(&self, remote: &str) -> Result<RepositorySpec, String>;
     async fn resolve_forge_identity_in(&self, namespace: &str, spec: RepositorySpec) -> Result<RepositorySpec, String>;
-    async fn reap_ensured_convoy(&self, namespace: &str, ensure_name: &str, convoy_name: &str, force: bool) -> Result<(), String>;
+    async fn reap_ensured_convoy(&self, namespace: &str, ensure_name: &str, convoy_name: &str) -> Result<(), String>;
     async fn project_add(
         &self,
         target: &str,
@@ -982,7 +982,7 @@ impl ProjectService<'_> {
                 .await
                 .map_err(|error| error.to_string())?;
             if let Some(convoy) = current.get(&stale.metadata.name) {
-                self.operations.reap_ensured_convoy(&namespace, &stale.metadata.name, &convoy.metadata.name, false).await?;
+                self.operations.reap_ensured_convoy(&namespace, &stale.metadata.name, &convoy.metadata.name).await?;
             }
             convoy_ensures.delete(&namespace, &stale.metadata.name).await.map(drop).map_err(|error| error.to_string())?;
             changes.push(format!("deleted ConvoyEnsure/{}", stale.metadata.name));

@@ -341,6 +341,7 @@ impl DummyFleet {
             command_errors: read(Counter::CommandErrors),
             submissions_refused: read(Counter::SubmissionsRefused),
             hook_failures: read(Counter::HookFailures),
+            checkouts_archived: read(Counter::CheckoutsArchived),
             live_sessions: self.sessions.len() as u64,
         }
     }
@@ -358,10 +359,11 @@ pub(crate) enum Counter {
     CommandErrors,
     SubmissionsRefused,
     HookFailures,
+    CheckoutsArchived,
 }
 
 impl Counter {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::SessionsLaunched,
         Self::TurnsReceived,
         Self::CrewsCompleted,
@@ -371,11 +373,12 @@ impl Counter {
         Self::CommandErrors,
         Self::SubmissionsRefused,
         Self::HookFailures,
+        Self::CheckoutsArchived,
     ];
 }
 
 #[derive(Default)]
-struct Counters([AtomicU64; 9]);
+struct Counters([AtomicU64; 10]);
 
 impl Counters {
     fn get(&self, counter: Counter) -> &AtomicU64 {
@@ -397,6 +400,8 @@ pub struct DummyFleetSnapshot {
     pub submissions_refused: u64,
     /// Claude Code hook events that did not reach the daemon.
     pub hook_failures: u64,
+    /// Checkouts whose work was archived before their removal.
+    pub checkouts_archived: u64,
     pub live_sessions: u64,
     /// Backings the environment vendors realised.
     pub environments_provisioned: u64,

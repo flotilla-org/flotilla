@@ -71,7 +71,7 @@ use flotilla_resources::terminal_records::{
     AgentLaunch, TerminalLaunchFacts, TerminalLaunchRequest, TerminalLaunchSource, TerminalRecords,
 };
 use flotilla_resources::{
-    Artifact, ArtifactSpec, ArtifactSubjectBinding, CheckoutSpec, Convoy, ConvoyPhase as ResourceConvoyPhase, ConvoySpec, ConvoyStatus,
+    Artifact, ArtifactSpec, ArtifactSubjectBinding, Convoy, ConvoyPhase as ResourceConvoyPhase, ConvoySpec, ConvoyStatus,
     CredentialConsumer, CredentialGrant, CredentialGrantSelector, CredentialGrantSpec, CredentialLifecycle,
     CredentialPlacementRequirements, CredentialSource, CredentialSpec, CredentialSpecSpec, CrewCompletionExpectation, CrewSource, CrewSpec,
     CrewWorkPhase, CrewWorkState, FulfilmentKind, FulfilmentKindSpec, Host, HostSpec, HostStatus, InputMeta, Message, RepositoryKey,
@@ -85,10 +85,9 @@ use hegel::generators as gs;
 
 // A convoy's checkouts are the engine's, released at their home when the convoy ends (#3108):
 // `flotilla-provisioning`'s `checkout_controller` tests cover that half, a holder at another home
-// included. A forced delete ends the convoy at its own home: a convoy ends on the engine, never
-// deleted, so it reads Abandoned there.
+// included. An abandon ends the convoy at its own home, so it reads Abandoned there.
 #[tokio::test]
-async fn deleting_mis_homed_convoy_finalizes_it_at_its_home() {
+async fn abandoning_a_mis_homed_convoy_ends_it_at_its_home() {
     let topology =
         spawn_in_memory_request_topology_stateful(empty_daemon_named("convoy-home").await, empty_daemon_named("checkout-home").await)
             .await
@@ -104,12 +103,16 @@ async fn deleting_mis_homed_convoy_finalizes_it_at_its_home() {
         .client
         .execute(
             Command::builder()
-                .action(CommandAction::ConvoyDelete { namespace: Some(namespace.into()), name: launch.clone(), force: true, reason: None })
+                .action(CommandAction::ConvoyAbandon {
+                    namespace: Some(namespace.into()),
+                    name: launch.clone(),
+                    reason: "operator abandons".into(),
+                })
                 .build(),
         )
         .await
-        .expect("route parent delete");
-    assert_eq!(await_command_result(&mut events, command_id).await, CommandValue::Ok);
+        .expect("route parent abandon");
+    assert!(matches!(await_command_result(&mut events, command_id).await, CommandValue::ConvoyAbandoned { .. }));
     eventually(Duration::from_secs(3), Duration::from_millis(10), "the convoy ends at its home", || async {
         convoy_phase(&topology.leader, &launch).await == Some(ResourceConvoyPhase::Abandoned)
     })
@@ -549,16 +552,19 @@ async fn paired_world_trace(home_index: usize, issuer_index: usize) -> Vec<Strin
     let id = mesh.clients[issuer_index]
         .execute(
             Command::builder()
-                .action(CommandAction::ConvoyDelete { namespace: Some("flotilla".into()), name: name.clone(), force: true, reason: None })
+                .action(CommandAction::ConvoyAbandon {
+                    namespace: Some("flotilla".into()),
+                    name: name.clone(),
+                    reason: "operator abandons".into(),
+                })
                 .build(),
         )
         .await
-        .expect("pair convoy delete dispatch");
+        .expect("pair convoy abandon dispatch");
     let (node, result) = await_command_finished(&mut events, id).await;
     assert_eq!(node, *home.node_id());
-    assert_eq!(result, CommandValue::Ok);
-    trace.push("convoy deleted".into());
-    // A convoy ends on the engine and is never deleted (#3108): the delete ends it at its home.
+    assert!(matches!(result, CommandValue::ConvoyAbandoned { .. }), "{result:?}");
+    trace.push("convoy abandoned".into());
     assert_eq!(convoy_phase(&home, &name).await, Some(ResourceConvoyPhase::Abandoned));
     create_sample(&home, "pair-resource").await.expect("pair resource");
     eventually(Duration::from_secs(5), Duration::from_millis(10), "pair resource visible", || async {
@@ -900,10 +906,10 @@ fn generated_admission_covers_remote_placement_for_origin_first_fault_model() {
 }
 
 // The checkout on another host is the engine's, released at its home when its convoy ends
-// (#3108): `flotilla-provisioning`'s `checkout_controller` tests cover that half. A forced teardown
+// (#3108): `flotilla-provisioning`'s `checkout_controller` tests cover that half. An abandon
 // dispatched from a third host ends the convoy at its home.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn forced_convoy_teardown_from_another_host_finalizes_at_its_home() {
+async fn convoy_abandon_from_another_host_ends_it_at_its_home() {
     let hosts = vec![empty_daemon_named("home-a").await, empty_daemon_named("checkout-b").await, empty_daemon_named("desk-c").await];
     let mesh = spawn_in_memory_request_mesh(hosts).await.expect("request mesh");
     let namespace = "flotilla";
@@ -932,17 +938,16 @@ async fn forced_convoy_teardown_from_another_host_finalizes_at_its_home() {
     let command_id = mesh.clients[2]
         .execute(
             Command::builder()
-                .action(CommandAction::ConvoyDelete {
+                .action(CommandAction::ConvoyAbandon {
                     namespace: Some(namespace.to_string()),
                     name: convoy_name.to_string(),
-                    force: true,
-                    reason: None,
+                    reason: "operator abandons".into(),
                 })
                 .build(),
         )
         .await
-        .expect("dispatch forced teardown");
-    assert_eq!(await_command_result(&mut events, command_id).await, CommandValue::Ok);
+        .expect("dispatch abandon");
+    assert!(matches!(await_command_result(&mut events, command_id).await, CommandValue::ConvoyAbandoned { .. }));
     eventually(Duration::from_secs(5), Duration::from_millis(10), "#2343: the convoy on A must end", || async {
         convoy_phase(&mesh.hosts[0], convoy_name).await == Some(ResourceConvoyPhase::Abandoned)
     })
@@ -1151,18 +1156,16 @@ fn generated_convoy_admission_is_homed_on_placement(tc: hegel::TestCase) {
         let delete_id = mesh.clients[deleting_index]
             .execute(
                 Command::builder()
-                    .action(CommandAction::ConvoyDelete {
+                    .action(CommandAction::ConvoyAbandon {
                         namespace: Some("flotilla".into()),
                         name: convoy_name.clone(),
-                        force: true,
-                        reason: None,
+                        reason: "operator abandons".into(),
                     })
                     .build(),
             )
             .await
-            .expect("dispatch forced delete");
-        assert_eq!(await_command_result(&mut delete_events, delete_id).await, CommandValue::Ok);
-        // A convoy ends on the engine and is never deleted (#3108): the delete ends it at its home.
+            .expect("dispatch abandon");
+        assert!(matches!(await_command_result(&mut delete_events, delete_id).await, CommandValue::ConvoyAbandoned { .. }));
         assert_eq!(convoy_phase(&placement, &convoy_name).await, Some(ResourceConvoyPhase::Abandoned));
         let resource_name = "generated-resource";
         create_sample(&placement, resource_name).await.expect("create resource at home");
@@ -1286,19 +1289,12 @@ async fn router_homing_scenario_table_runs_mutations_at_the_record_home() {
         Unspecified,
         StaleDesk,
     }
-    #[derive(Clone, Copy)]
-    enum Mutation {
-        Delete,
-        Abandon,
-    }
     let scenarios = [
-        ("delete-at-home", Home::Desk, RequestedTarget::Unspecified, Mutation::Delete),
-        ("delete-from-desk", Home::Placement, RequestedTarget::Unspecified, Mutation::Delete),
-        ("delete-with-stale-target", Home::Placement, RequestedTarget::StaleDesk, Mutation::Delete),
-        ("abandon-at-home", Home::Desk, RequestedTarget::Unspecified, Mutation::Abandon),
-        ("abandon-from-desk", Home::Placement, RequestedTarget::Unspecified, Mutation::Abandon),
+        ("abandon-at-home", Home::Desk, RequestedTarget::Unspecified),
+        ("abandon-from-desk", Home::Placement, RequestedTarget::Unspecified),
+        ("abandon-with-stale-target", Home::Placement, RequestedTarget::StaleDesk),
     ];
-    for (name, home, requested_target, mutation) in scenarios {
+    for (name, home, requested_target) in scenarios {
         let leader = empty_daemon_named("desk").await;
         let follower = empty_daemon_named("placement").await;
         let topology = spawn_in_memory_request_topology_stateful(leader, follower).await.expect("connect router scenario hosts");
@@ -1313,14 +1309,8 @@ async fn router_homing_scenario_table_runs_mutations_at_the_record_home() {
             apply_convoy_replica_feed(&topology.leader, namespace, &launch, topology.follower_host.clone()).await;
         }
 
-        let action = match mutation {
-            Mutation::Abandon => {
-                CommandAction::ConvoyAbandon { namespace: Some(namespace.into()), name: launch.clone(), reason: "accepted loss".into() }
-            }
-            Mutation::Delete => {
-                CommandAction::ConvoyDelete { namespace: Some(namespace.into()), name: launch.clone(), force: true, reason: None }
-            }
-        };
+        let action =
+            CommandAction::ConvoyAbandon { namespace: Some(namespace.into()), name: launch.clone(), reason: "accepted loss".into() };
         let mut command = Command::builder().action(action).build();
         if matches!(requested_target, RequestedTarget::StaleDesk) {
             command.node_id = Some(topology.leader.node_id().clone());
@@ -1341,12 +1331,7 @@ async fn router_homing_scenario_table_runs_mutations_at_the_record_home() {
         })
         .await
         .expect("scenario completes");
-        if matches!(mutation, Mutation::Abandon) {
-            assert!(matches!(result, CommandValue::ConvoyAbandoned { .. }), "{name}: {result:?}");
-        } else {
-            assert_eq!(result, CommandValue::Ok, "{name}");
-        }
-        // A convoy ends on the engine and is never deleted (#3108): a delete ends it, as an abandon does.
+        assert!(matches!(result, CommandValue::ConvoyAbandoned { .. }), "{name}: {result:?}");
         assert_eq!(convoy_phase(home, &launch).await, Some(ResourceConvoyPhase::Abandoned), "{name}");
     }
 }
@@ -1439,17 +1424,18 @@ async fn router_delivery_scenario_table_reaches_remote_convoy_authority() {
     }
 }
 
-// A convoy ends on the engine and is never deleted (#3108): a routed delete ends it at its home,
-// and its end reaches the other home and stays after the homes reconnect.
+// A routed abandon ends a convoy at its home, and its end reaches the other home and stays after
+// the homes reconnect.
 #[tokio::test]
-async fn convoy_delete_routes_to_the_home_and_its_tombstone_does_not_resurrect() {
+async fn convoy_abandon_routes_to_the_home_and_its_end_does_not_resurrect() {
     let kiwi = empty_daemon_named("kiwi").await;
     let feta = empty_daemon_named("feta").await;
     let namespace = "flotilla";
     let name = admit(&feta, "feta-homed", "feta-homed").await;
 
     let topology = spawn_in_memory_request_topology(Arc::clone(&kiwi), Arc::clone(&feta)).await.expect("connect kiwi and feta");
-    let action = CommandAction::ConvoyDelete { namespace: Some(namespace.to_string()), name: name.clone(), force: true, reason: None };
+    let action =
+        CommandAction::ConvoyAbandon { namespace: Some(namespace.to_string()), name: name.clone(), reason: "operator abandons".into() };
     eventually(Duration::from_secs(5), Duration::from_millis(10), "feta-homed convoy should replicate to kiwi", || async {
         kiwi.resource_reads().keyed::<Convoy>().get_read(namespace, &name).await.is_ok()
     })
@@ -1461,8 +1447,8 @@ async fn convoy_delete_routes_to_the_home_and_its_tombstone_does_not_resurrect()
     );
 
     let mut events = topology.leader.subscribe();
-    let command_id = topology.client.execute(Command::builder().action(action).build()).await.expect("dispatch convoy delete from kiwi");
-    assert_eq!(await_command_result(&mut events, command_id).await, CommandValue::Ok);
+    let command_id = topology.client.execute(Command::builder().action(action).build()).await.expect("dispatch convoy abandon from kiwi");
+    assert!(matches!(await_command_result(&mut events, command_id).await, CommandValue::ConvoyAbandoned { .. }));
 
     let ended_at = |daemon: Arc<InProcessDaemon>, name: String| async move {
         daemon
@@ -1594,10 +1580,7 @@ async fn assert_abandon_attribution(principal_ref: PrincipalRef) {
         })
         .await
         .expect("dispatch abandon");
-    assert_eq!(
-        await_command_result(&mut events, command_id).await,
-        CommandValue::ConvoyAbandoned { name: address.clone(), archives: Vec::new() }
-    );
+    assert_eq!(await_command_result(&mut events, command_id).await, CommandValue::ConvoyAbandoned { name: address.clone() });
 
     let status =
         leader.resource_reads().keyed::<Convoy>().get("flotilla", &launch).await.expect("abandoned convoy").status.expect("status");
@@ -2535,51 +2518,7 @@ async fn definition_mutations_from_another_host_run_at_its_home() {
 }
 
 #[tokio::test]
-async fn hostless_convoy_delete_routes_to_remote_home() {
-    let leader = empty_daemon_named("leader").await;
-    let follower = empty_daemon_named("follower").await;
-    let topology = spawn_in_memory_request_topology_stateful(leader, follower).await.expect("spawn stateful topology");
-    let namespace = "flotilla";
-    let launch = admit(&topology.follower, "remote-only", "remote-only").await;
-    let convoy_name = launch.as_str();
-
-    apply_convoy_replica_feed(&topology.leader, namespace, convoy_name, topology.follower_host.clone()).await;
-
-    let mut rx = topology.leader.subscribe();
-    let command_id = topology
-        .client
-        .execute(
-            Command::builder()
-                .action(CommandAction::ConvoyDelete {
-                    namespace: Some(namespace.to_string()),
-                    name: convoy_name.to_string(),
-                    force: true,
-                    reason: None,
-                })
-                .build(),
-        )
-        .await
-        .expect("dispatch hostless convoy delete");
-
-    assert_eq!(await_command_result(&mut rx, command_id).await, CommandValue::Ok);
-    // A convoy ends on the engine and is never deleted (#3108): the delete ends it at its home.
-    assert_eq!(convoy_phase(&topology.follower, convoy_name).await, Some(ResourceConvoyPhase::Abandoned));
-    assert!(
-        !topology
-            .leader
-            .resource_reads()
-            .keyed::<Convoy>()
-            .get_all(namespace, convoy_name)
-            .await
-            .expect("the dispatch host's reads")
-            .iter()
-            .any(|read| read.provenance == ResourceProvenance::Local),
-        "dispatch host should not create or own the convoy"
-    );
-}
-
-#[tokio::test]
-async fn mistargeted_convoy_delete_routes_to_remote_home() {
+async fn mistargeted_convoy_abandon_routes_to_remote_home() {
     let leader = empty_daemon_named("leader").await;
     let follower = empty_daemon_named("follower").await;
     let topology = spawn_in_memory_request_topology_stateful(leader, follower).await.expect("spawn stateful topology");
@@ -2593,19 +2532,18 @@ async fn mistargeted_convoy_delete_routes_to_remote_home() {
         .client
         .execute(
             Command::builder()
-                .action(CommandAction::ConvoyDelete {
+                .action(CommandAction::ConvoyAbandon {
                     namespace: Some(namespace.to_string()),
                     name: convoy_name.to_string(),
-                    force: true,
-                    reason: None,
+                    reason: "operator abandons".into(),
                 })
                 .node_id(topology.leader.node_id().clone())
                 .build(),
         )
         .await
-        .expect("dispatch mistargeted convoy delete");
+        .expect("dispatch mistargeted convoy abandon");
 
-    assert_eq!(await_command_result(&mut rx, command_id).await, CommandValue::Ok);
+    assert!(matches!(await_command_result(&mut rx, command_id).await, CommandValue::ConvoyAbandoned { .. }));
     assert_eq!(
         convoy_phase(&topology.follower, convoy_name).await,
         Some(ResourceConvoyPhase::Abandoned),
@@ -2660,94 +2598,6 @@ async fn mistargeted_convoy_reconcile_now_wakes_the_remote_home_controller() {
 }
 
 #[tokio::test]
-async fn active_convoy_delete_names_the_host_owning_an_unreachable_checkout_environment() {
-    let leader = empty_daemon_named("leader").await;
-    let follower = empty_daemon_named("follower").await;
-    let topology = spawn_in_memory_request_topology_stateful(leader, follower).await.expect("spawn stateful topology");
-    let namespace = "flotilla";
-    let convoy_name = "remote-checkout";
-    let home = topology.follower.resource_reads();
-    // The convoy's home asks for inspections on the Message path, as its runtime composes it.
-    let (decided, primitives) = message_homes::engine(&topology.follower).await;
-
-    let convoys = home.clone().listed::<Convoy>();
-    let launch = admit_convoy(
-        &topology.follower,
-        engine_convoy(
-            convoy_name,
-            convoy_spec("scratch", convoy_name),
-            ConvoyStatus { phase: ResourceConvoyPhase::Active, ..Default::default() },
-        ),
-    )
-    .await;
-    let convoy_name = launch.as_str();
-    // Host feta is homed at its own daemon, which no peer of this mesh reaches. Its daemon holds
-    // the environment and the convoy's checkout in it, and its log reached the convoy's home.
-    let owner = "01HFETA";
-    let owner_home = format!("node-of-{owner}");
-    flotilla_provisioning_testkit::put_host_at_its_home(
-        &decided,
-        owner,
-        &HostSpec { display_name: "feta".into(), ..HostSpec::default() },
-        None,
-    )
-    .await;
-    let owning_daemon = flotilla_provisioning_testkit::other_home_for(&decided, &owner_home);
-    let checkouts = flotilla_provisioning_testkit::CheckoutFixture::over(owning_daemon.home(), owning_daemon.service().store());
-    // The convoy's launch reaches the owning host as its home's log does, holding its checkout.
-    flotilla_provisioning_testkit::replicate_home(&decided, decided.home(), owning_daemon.service());
-    checkouts.put_ready(
-        "checkout-remote",
-        &CheckoutSpec::Worktree(
-            flotilla_resources::CheckoutWorktreeSpec::builder()
-                .repo_ref(RepositoryKey("repo".into()))
-                .env_ref(flotilla_resources::host_direct_environment_name(owner))
-                .r#ref("topic".into())
-                .target_path("/srv/repos/topic".into())
-                .clone_ref("clone".into())
-                .build(),
-        ),
-        Some(&flotilla_resources::checkout_records::CheckoutHolder::Convoy(launch.clone())),
-    );
-    owning_daemon.replicate_to(&decided);
-    apply_convoy_replica_feed(&topology.leader, namespace, convoy_name, topology.follower_host.clone()).await;
-
-    // The inspection is asked of the owning host, at its front door, which no peer reaches: the
-    // delete is refused, naming it, and nothing is left waiting.
-    let mut events = topology.client.subscribe();
-    let command_id = topology
-        .client
-        .execute(
-            Command::builder()
-                .action(CommandAction::ConvoyDelete {
-                    namespace: Some(namespace.to_string()),
-                    name: convoy_name.to_string(),
-                    force: false,
-                    reason: None,
-                })
-                .build(),
-        )
-        .await
-        .expect("dispatch convoy delete");
-    let result = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            if let DaemonEvent::CommandFinished { command_id: id, result, .. } = events.recv().await.expect("command event") {
-                if id == command_id {
-                    return result;
-                }
-            }
-        }
-    })
-    .await
-    .expect("the delete finishes");
-    let CommandValue::Error { message } = result else { panic!("the delete is refused: {result:?}") };
-    assert!(message.contains(&format!("inspection at {owner_home} failed")), "{message}");
-    let inspector = flotilla_engine_messages::roles::checkout_inspector(&owner_home).expect("inspector inbox");
-    assert!(primitives.pending_in(&inspector).expect("read the inspector's inbox").is_empty(), "nothing was admitted here for it");
-    convoys.get(namespace, convoy_name).await.expect("an unanswered inspection keeps the convoy at its home");
-}
-
-#[tokio::test]
 async fn hostless_convoy_abandon_routes_to_remote_home() {
     let leader = empty_daemon_named("leader").await;
     let follower = empty_daemon_named("follower").await;
@@ -2773,10 +2623,7 @@ async fn hostless_convoy_abandon_routes_to_remote_home() {
         .await
         .expect("dispatch hostless convoy abandon");
 
-    assert_eq!(
-        await_command_result(&mut rx, command_id).await,
-        CommandValue::ConvoyAbandoned { name: convoy_name.to_string(), archives: Vec::new() }
-    );
+    assert_eq!(await_command_result(&mut rx, command_id).await, CommandValue::ConvoyAbandoned { name: convoy_name.to_string() });
     let status = follower_convoys
         .get(namespace, convoy_name)
         .await
@@ -2887,7 +2734,7 @@ async fn hostless_convoy_command_explains_missing_home_route() {
 }
 
 #[tokio::test]
-async fn hostless_convoy_delete_uses_live_peer_route_when_connection_status_is_stale() {
+async fn hostless_convoy_abandon_uses_live_peer_route_when_connection_status_is_stale() {
     let leader = empty_daemon_named("leader").await;
     let follower = empty_daemon_named("follower").await;
     let topology = spawn_in_memory_request_topology_stateful(leader, follower).await.expect("spawn stateful topology");
@@ -2909,18 +2756,17 @@ async fn hostless_convoy_delete_uses_live_peer_route_when_connection_status_is_s
         .client
         .execute(
             Command::builder()
-                .action(CommandAction::ConvoyDelete {
+                .action(CommandAction::ConvoyAbandon {
                     namespace: Some(namespace.to_string()),
                     name: convoy_name.to_string(),
-                    force: true,
-                    reason: None,
+                    reason: "operator abandons".into(),
                 })
                 .build(),
         )
         .await
         .expect("live peer route should take precedence over stale connection status");
 
-    assert_eq!(await_command_result(&mut rx, command_id).await, CommandValue::Ok);
+    assert!(matches!(await_command_result(&mut rx, command_id).await, CommandValue::ConvoyAbandoned { .. }));
     assert_eq!(
         convoy_phase(&topology.follower, convoy_name).await,
         Some(ResourceConvoyPhase::Abandoned),
@@ -3008,18 +2854,10 @@ async fn assert_convoy_start_routes_through_peer_session(caller: Option<CommandC
     let controller_task = tokio::spawn(pass_convoys(placement.listed::<Convoy>(), reconciler));
     // Feta serves the placed host, so its vessel requests launch the work there.
     use flotilla_resources::vessel_records::VesselRecords;
-    struct Kept;
-    #[async_trait]
-    impl flotilla_admission::reconcilers::vessel_requests::VesselReleaseGate for Kept {
-        async fn may_release(&self, convoy: &str, _convoy_home: &str) -> Result<(), String> {
-            Err(format!("convoy {} is kept for the test", convoy))
-        }
-    }
     let requests = |reads: Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>, host: &str| {
         flotilla_admission::reconcilers::vessel_requests::VesselRequests::new(
             std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::EngineConvoyWorks::new(reads.clone(), namespace)),
             reads,
-            Arc::new(Kept),
             flotilla_protocol::CanonicalHostId::resolved(host),
             [],
         )

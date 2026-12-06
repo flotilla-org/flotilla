@@ -161,7 +161,8 @@ pub enum VesselStep {
     Lost { reason: String },
     /// It ended failed after it was ready.
     Broke { reason: String },
-    /// Its convoy no longer needs it.
+    /// Its convoy no longer needs it. While the checkouts held for its convoy are live it is not
+    /// written, and the launch reads as it did.
     Released,
 }
 

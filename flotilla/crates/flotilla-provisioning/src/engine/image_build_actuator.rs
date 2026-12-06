@@ -36,7 +36,7 @@ use flotilla_state_machines::{machines::lifecycle::LifecycleState, Cause, CauseC
 use tokio::sync::Notify;
 
 use super::{
-    controller::{Actuator, Backing, Holding, ProviderFailure, Unreleased, Usability},
+    controller::{Actuator, Backing, Holding, ProviderFailure, Usability},
     environment_actuator::state_of,
     image_builds::{demands_of, spec_of},
     reads::StoreReads,
@@ -340,7 +340,7 @@ impl Actuator<ImageBuildKind> for ImageBuildActuator {
         }
     }
 
-    async fn release(&self, _: &str, _: &ImageBuildRequest, _: Option<&str>) -> Result<(), Unreleased> {
+    async fn release(&self, _: &str, _: &ImageBuildRequest, _: Option<&str>) -> Result<(), Cause> {
         // The image stays in its cache: the image inventory owns removing it.
         Ok(())
     }

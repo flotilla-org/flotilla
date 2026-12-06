@@ -84,7 +84,7 @@ impl crate::project_ops::ProjectOperations for TestProjectOperations {
         self.identity_resolutions.fetch_add(1, Ordering::SeqCst);
         Ok(spec)
     }
-    async fn reap_ensured_convoy(&self, _namespace: &str, _ensure_name: &str, _convoy_name: &str, _force: bool) -> Result<(), String> {
+    async fn reap_ensured_convoy(&self, _namespace: &str, _ensure_name: &str, _convoy_name: &str) -> Result<(), String> {
         Err("unexpected reap_ensured_convoy".into())
     }
 }
