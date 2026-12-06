@@ -79,6 +79,14 @@ impl CallerAuth {
             Self::Host(host) => Some((StatusCode::FORBIDDEN, format!("this route is not available to host:{}", host.name))),
         }
     }
+    /// The refusal for a caller of the read-only table routes: a trusted host reads the fleet
+    /// data it already replicates, so only a host is let in beyond what [`Self::user_refusal`] allows.
+    pub(super) fn table_refusal(&self) -> Option<(StatusCode, String)> {
+        match self {
+            Self::Host(_) => None,
+            _ => self.user_refusal(),
+        }
+    }
     pub(super) fn refusal_unless_user(&self) -> Option<Response> {
         self.user_refusal()
             .map(|(status, message)| if status == StatusCode::UNAUTHORIZED { unauthenticated() } else { refusal(status, &message) })

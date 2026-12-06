@@ -64,7 +64,7 @@ pub(super) async fn upgrade(
 ) -> Response {
     let headers = request.headers();
     let errors = Encoding::for_errors(headers);
-    if let Some((status, message)) = caller.user_refusal() {
+    if let Some((status, message)) = caller.table_refusal() {
         return errors.error_code(status, "unauthorized", message);
     }
     let Some((protocol, encoding)) = subprotocol(headers) else {
@@ -246,6 +246,12 @@ struct Open {
     task: JoinHandle<()>,
     query: Option<QueryId>,
     watcher: Option<uuid::Uuid>,
+}
+
+/// A host reads tables on the surface and nothing else: its other requests are refused, naming it.
+fn host_refusal(caller: &CallerAuth) -> Option<Failure> {
+    let CallerAuth::Host(_) = caller else { return None };
+    caller.user_refusal().map(|(_, message)| Failure::new("unauthorized", message))
 }
 
 struct Connection {
@@ -568,8 +574,11 @@ impl Connection {
     /// A wait subscription under its own watcher; the connection's receiver delivers its fires,
     /// and ending the request releases just it.
     fn wait(&self, watcher: uuid::Uuid, subscription: WaitSubscriptionRequest) -> Work {
-        let feed = self.feed.clone();
+        let (feed, caller) = (self.feed.clone(), self.caller.clone());
         Box::pin(async move {
+            if let Some(refusal) = host_refusal(&caller) {
+                return Err(refusal);
+            }
             let feed = feed.ok_or_else(|| Failure::new("unavailable", "wait subscriptions need the daemon"))?;
             feed.daemon().subscribe_wait(watcher, subscription).await.map_err(|reason| Failure::new("wait", reason))?;
             Ok(futures::stream::pending().boxed())
@@ -579,6 +588,9 @@ impl Connection {
     fn command(&self, command: String) -> Work {
         let (state, caller) = (Arc::clone(&self.state), self.caller.clone());
         Box::pin(async move {
+            if let Some(refusal) = host_refusal(&caller) {
+                return Err(refusal);
+            }
             let (Some(daemon), Some(commands)) = (state.daemon.as_ref(), state.commands.as_ref()) else {
                 return Err(Failure::new("unavailable", "the command service is unavailable"));
             };

@@ -74,7 +74,7 @@ pub(super) async fn list(
         Ok(encoding) => encoding,
         Err(error) => return error.respond(&headers),
     };
-    if let Some((status, message)) = caller.user_refusal() {
+    if let Some((status, message)) = caller.table_refusal() {
         return encoding.error_code(status, "unauthorized", message);
     }
     match TableSource::list(&state.catalog(None)).await {
@@ -113,7 +113,7 @@ async fn respond(
         Err(error) => return failure(error, Encoding::for_errors(&headers)),
     };
     let encoding = if matches!(format, Format::Cbor) { Encoding::Cbor } else { Encoding::Json };
-    if let Some((status, message)) = caller.user_refusal() {
+    if let Some((status, message)) = caller.table_refusal() {
         return encoding.error_code(status, "unauthorized", message);
     }
     let named = params.iter().find(|(key, _)| key == "query").map(|(_, value)| value.as_str());
