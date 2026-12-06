@@ -519,7 +519,7 @@ async fn a_session_that_starts_and_ends_between_two_passes_leaves_no_live_agent_
 
 // Behaviour: a session whose harness's first hook created its AgentSession before its launch
 // reads running keeps a Live AgentSession, as its launch has not ended; it ends once the launch
-// does.
+// does, though the launch never ran and so never held a role.
 #[tokio::test(start_paused = true)]
 async fn a_session_made_before_its_launch_runs_stays_live_until_the_launch_ends() {
     let crew = engine_crew("claude-code", lossy_pool()).await;
@@ -549,8 +549,7 @@ async fn a_session_made_before_its_launch_runs_stays_live_until_the_launch_ends(
     passes(&mut delivery, 5).await;
     assert_eq!(agent_session_live(&crew.daemon, &launch), Some(true), "a launch not yet running has not ended");
 
-    run_crew_session(&crew.daemon, "claude-code", &launch, "early-agent");
-    engine(&crew.daemon).terminals.exited(&launch, "the agent exited");
+    engine(&crew.daemon).terminals.give_up(&launch, "the pool refused the session");
     assert!(passes_until_ended(&crew.daemon, &mut delivery, &launch).await, "the ended launch's AgentSession is ended");
 }
 
