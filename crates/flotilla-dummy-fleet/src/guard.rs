@@ -303,10 +303,6 @@ impl Vcs for NoPushVcs {
     async fn clean_revision(&self) -> Result<String, String> {
         self.0.clean_revision().await
     }
-
-    async fn push_current_branch(&self, _remote: &str) -> Result<CommandOutput, String> {
-        Err(REFUSAL.into())
-    }
 }
 
 /// Sends only safe methods; the shared forge keeps its own client.
@@ -384,10 +380,6 @@ mod tests {
             self.0 .0.lock().expect("recorded").push("current_branch".into());
             Ok("feature".into())
         }
-        async fn push_current_branch(&self, remote: &str) -> Result<CommandOutput, String> {
-            self.0 .0.lock().expect("recorded").push(format!("push {remote}"));
-            Ok(CommandOutput { stdout: String::new(), stderr: String::new(), exit_code: Some(0) })
-        }
     }
 
     struct RecordingVcsFactory(Arc<Recorded>);
@@ -441,7 +433,6 @@ mod tests {
         let vcs =
             real.probe(&EnvironmentBag::new(), &config, &root, Arc::clone(&discovery.runner)).await.unwrap_or_else(|_| panic!("probed"));
         assert_eq!(vcs.current_branch().await.expect("read"), "feature");
-        assert!(matches!(vcs.push_current_branch("origin").await, Err(refusal) if refusal == REFUSAL));
         assert_eq!(recorded.take(), ["current_branch"]);
     }
 }

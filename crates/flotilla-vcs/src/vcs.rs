@@ -428,12 +428,10 @@ pub trait VcsBackend: Send + Sync {
     async fn switch_create(&self, branch: &str, track: Option<&str>) -> Result<(), String>;
     async fn clone_repo(&self, url: &str, target: &str, branch: Option<&str>) -> Result<(), String>;
     async fn head_commit_text(&self) -> Result<String, String>;
-    async fn bundle_head(&self, path: &str) -> Result<(), String>;
     async fn write_patch(&self, path: &str) -> Result<(), String>;
     async fn query(&self, query: VcsQuery<'_>) -> Result<String, String>;
     async fn grep_operational_entries(&self, commit: &str) -> Result<CommandOutput, String>;
     async fn git_path(&self, name: &str) -> Result<CommandOutput, String>;
-    async fn push_head(&self, remote: &str) -> Result<CommandOutput, String>;
 }
 
 /// Registration protection for a managed checkout. Independent clones have no registration.
@@ -773,9 +771,6 @@ pub trait Vcs: Send + Sync {
 
     async fn clean_revision(&self) -> Result<String, String> {
         Err("clean revision inspection is unavailable".into())
-    }
-    async fn push_current_branch(&self, _remote: &str) -> Result<CommandOutput, String> {
-        Err("push is unavailable".into())
     }
 }
 
@@ -1935,9 +1930,6 @@ impl Vcs for FlotillaVcs {
         }
         Ok(head.stdout.trim().to_string())
     }
-    async fn push_current_branch(&self, remote: &str) -> Result<CommandOutput, String> {
-        self.cli().push_head(remote).await
-    }
 }
 
 pub(crate) async fn cleanup_clone_path(runner: &dyn CommandRunner, path: &str, error: String) -> String {
@@ -2556,10 +2548,6 @@ impl VcsBackend for GitCliBackend<'_> {
         self.run(&["rev-parse", "HEAD"]).await
     }
 
-    async fn bundle_head(&self, path: &str) -> Result<(), String> {
-        self.run(&["bundle", "create", path, "HEAD"]).await.map(|_| ())
-    }
-
     async fn write_patch(&self, path: &str) -> Result<(), String> {
         self.run(&["diff", "--binary", &format!("--output={path}"), "HEAD"]).await.map(|_| ())
     }
@@ -2574,10 +2562,6 @@ impl VcsBackend for GitCliBackend<'_> {
 
     async fn git_path(&self, name: &str) -> Result<CommandOutput, String> {
         self.output(&["rev-parse", "--git-path", name]).await
-    }
-
-    async fn push_head(&self, remote: &str) -> Result<CommandOutput, String> {
-        self.output(&["push", "-u", remote, "HEAD"]).await
     }
 }
 
