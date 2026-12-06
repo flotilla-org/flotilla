@@ -661,9 +661,11 @@ impl MessageDelivery {
             // A store read: off the async workers. A session is a terminal's or a feeder's.
             let ended = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
                 if let Some(terminal) = reads.terminals()?.get(&launch, None)? {
+                    // A launch still being realised has not ended: its agent's first hook can make
+                    // its session before the launch reads running.
                     // Stopped, as its view reads: released, or its process exited.
                     let stopped = terminal.exited() || matches!(terminal.reading, LifecycleReading::Released);
-                    return Ok::<_, String>((!terminal.is_running()).then_some(stopped));
+                    return Ok::<_, String>(terminal.ended().then_some(stopped));
                 }
                 Ok(match reads.feeders()?.get(&launch)? {
                     // Its session is made with its request, so it lives from before the feeder runs.

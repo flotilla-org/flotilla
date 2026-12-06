@@ -486,12 +486,11 @@ async fn a_host_that_stops_observing_a_change_request_deletes_its_copy() {
 /// observes that request; its forge merges the request a few minutes in. `a`, whose forge keeps
 /// the request open, observes it alone for its convoy until the hosts peer. A record's copies are
 /// read in their homes' order, the last read as the record, and homes are drawn at random: `a` is
-/// drawn until its home sorts after `b`'s, so its own copy is the one read. Returns `a`, `b`,
-/// `a`'s convoy and the peering.
+/// drawn until its home sorts after `b`'s, so its own copy is the one read. The draw comes before
+/// either convoy, as it can take many tries and the merge's minutes run from `b`'s convoy. Returns
+/// `a`, `b`, `a`'s convoy and the peering.
 async fn observed_elsewhere() -> (TestDaemon, TestDaemon, String, flotilla_daemon_testkit::daemon::Peering) {
     let b = TestDaemon::builder().change_request("merge_after_ms = 300000").settings("host_name = \"observer\"\n").start().await;
-    b.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     let a = loop {
         let a = TestDaemon::builder()
             .change_request("merge_after_ms = 86400000")
@@ -504,6 +503,8 @@ async fn observed_elsewhere() -> (TestDaemon, TestDaemon, String, flotilla_daemo
             break a;
         }
     };
+    b.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     let convoy = a.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
     a.wait("its open change request", |found: &ResourceObject<ChangeRequest>| {
         found.status.as_ref().is_some_and(|status| status.state.value == Some(ObservedChangeRequestState::Open))
