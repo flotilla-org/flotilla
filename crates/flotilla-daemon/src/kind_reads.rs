@@ -45,6 +45,7 @@ pub(crate) fn ensure_reads(reads: &ResourceReads) -> EnsureReads {
         hosts: reads.queried(),
         convoys: reads.queried(),
         cascade: cascade_sources(reads),
+        reached: reads.reached(),
     }
 }
 

@@ -103,8 +103,12 @@ impl Exposition {
             for (shape, value) in [("keyed", counts.keyed), ("index", counts.index), ("whole_kind", counts.whole_kind)] {
                 self.number("flotilla_engine_reads_total", "counter", &format!("{labels},shape=\"{shape}\""), value);
             }
-            for (name, value) in [("read_rows", counts.rows), ("records_decoded", counts.decoded), ("records_converted", counts.converted)]
-            {
+            for (name, value) in [
+                ("read_rows", counts.rows),
+                ("records_decoded", counts.decoded),
+                ("records_converted", counts.converted),
+                ("writes_refused", counts.refused),
+            ] {
                 self.number(&format!("flotilla_engine_{name}_total"), "counter", &labels, value);
             }
         }

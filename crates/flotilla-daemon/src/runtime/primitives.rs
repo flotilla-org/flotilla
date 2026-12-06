@@ -125,6 +125,9 @@ pub(super) struct MessageDelivery {
     held: TurnHolds,
     /// The turns those messages were typed in, until the agent's record confirms one (#3108).
     held_turns: Vec<InFlight>,
+    /// What its passes wrote, receipts and delivers among them: a turn starts on reads at least
+    /// that far.
+    written: flotilla_schema::reads::Written,
     /// Whether any turn is held: only then does a tool call, prompt submit or hook wake a pass.
     holding: Arc<std::sync::atomic::AtomicBool>,
     /// The launches whose observation shows a held turn.
@@ -282,6 +285,7 @@ impl MessageDelivery {
             inflight: BTreeMap::new(),
             held: TurnHolds::default(),
             held_turns: Vec::new(),
+            written: flotilla_schema::reads::Written::new(),
             holding,
             showing_held: BTreeSet::new(),
             open: OpenMessages::default(),
@@ -400,7 +404,8 @@ impl MessageDelivery {
             Causes { all: false, ..Causes::default() },
         );
         let timed = self.deadline.is_some_and(|deadline| deadline <= tokio::time::Instant::now());
-        let result = self.pass_for(causes, timed).await;
+        let written = self.written.clone();
+        let result = written.collecting(self.pass_for(causes, timed)).await;
         match &result {
             Ok(next) => self.deadline = next.map(|wait| tokio::time::Instant::now() + wait),
             Err(_) => self.causes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).all = true,
@@ -772,6 +777,7 @@ impl MessageDelivery {
     async fn start_turns(&mut self) -> Result<(), String> {
         use futures::StreamExt;
         let span = info_span!("message_delivery.start_turns", due = tracing::field::Empty, started = tracing::field::Empty);
+        self.state.daemon.reached().at_least(&self.written.tokens()).await;
         async {
             let due: BTreeSet<&String> = self.open.pending_inboxes().filter_map(|inbox| self.inbox_holders.get(inbox)).flatten().collect();
             let due: Vec<&Holder> = due

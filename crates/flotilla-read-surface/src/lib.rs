@@ -40,6 +40,8 @@ pub(crate) struct Serving {
     /// Held while a write that the project hierarchy turns on is admitted.
     pub(crate) hierarchy: tokio::sync::Mutex<()>,
     kinds: RwLock<BTreeMap<&'static str, Installed>>,
+    /// How far the views the installed ports answer from have reached.
+    reached: std::sync::OnceLock<Arc<dyn flotilla_resources::reached::Reached>>,
 }
 
 struct Installed {
@@ -92,6 +94,7 @@ impl ResourceReads {
                 namespace: RwLock::new(None),
                 hierarchy: tokio::sync::Mutex::new(()),
                 kinds: RwLock::new(BTreeMap::new()),
+                reached: std::sync::OnceLock::new(),
             }),
         }
     }
@@ -151,6 +154,17 @@ impl ResourceReads {
             true => Ok(()),
             false => Err(ResourceError::invalid(format!("{} is not a kind the resource surface serves", port.kind()))),
         }
+    }
+
+    /// Installs how far the views the ports answer from have reached; a surface takes one.
+    pub fn install_reached(&self, reached: Arc<dyn flotilla_resources::reached::Reached>) -> Result<(), ResourceError> {
+        self.serving.reached.set(reached).map_err(|_| ResourceError::other("the surface's views are already installed"))
+    }
+
+    /// How far the views this surface's reads are answered from have reached, resolved at each
+    /// call as [`Self::keyed`]'s ports are.
+    pub fn reached(&self) -> Arc<dyn flotilla_resources::reached::Reached> {
+        Arc::new(LateReached(Arc::downgrade(&self.serving)))
     }
 
     /// `R`'s reads, once its port is installed.
@@ -614,5 +628,17 @@ impl<R: Resource> flotilla_store::ViewSource<R> for KindView<R> {
         let events = self.kind.watch(&self.namespace).await?;
         let items = self.kind.listed(&self.namespace).await?;
         Ok((flotilla_resources::ReadResourceList { items }, events))
+    }
+}
+
+/// [`ResourceReads::reached`]'s handle.
+struct LateReached(std::sync::Weak<Serving>);
+
+#[async_trait::async_trait]
+impl flotilla_resources::reached::Reached for LateReached {
+    async fn at_least(&self, tokens: &flotilla_schema::Tokens) {
+        // A surface with no views installed answers no read, so it has nothing to wait for.
+        let Some(reached) = self.0.upgrade().and_then(|serving| serving.reached.get().cloned()) else { return };
+        reached.at_least(tokens).await
     }
 }

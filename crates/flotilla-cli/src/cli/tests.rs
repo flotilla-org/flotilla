@@ -1208,7 +1208,8 @@ fn finished(result: CommandValue, ran_at: Option<flotilla_protocol::RanAt>) -> D
 // whose home that is.
 #[test]
 fn a_finished_command_says_where_it_ran() {
-    let here = finished(CommandValue::Ok, Some(flotilla_protocol::RanAt { host: "feta".into(), home_of: None }));
+    let here =
+        finished(CommandValue::Ok, Some(flotilla_protocol::RanAt { host: "feta".into(), home_of: None, written: Default::default() }));
     assert!(format_event_human(&here).ends_with("\nran at feta"), "{}", format_event_human(&here));
     let refreshed = CommandValue::ProjectRefreshed {
         name: "wheelhouse".into(),
@@ -1217,7 +1218,10 @@ fn a_finished_command_says_where_it_ran() {
         changes: vec!["repository rigging".into()],
         operational_entries: Vec::new(),
     };
-    let there = finished(refreshed, Some(flotilla_protocol::RanAt { host: "kiwi".into(), home_of: Some("Project wheelhouse".into()) }));
+    let there = finished(
+        refreshed,
+        Some(flotilla_protocol::RanAt { host: "kiwi".into(), home_of: Some("Project wheelhouse".into()), written: Default::default() }),
+    );
     assert_eq!(
         format_event_human(&there),
         "project refreshed: wheelhouse (4 members, changed: repository rigging)\nran at kiwi, the home of Project wheelhouse"
@@ -1233,7 +1237,7 @@ fn an_unreached_command_says_nothing_was_sent_and_no_host_it_ran_at() {
         host: "kiwi".into(),
         reason: "kiwi's front door: no route reaches it".into(),
     };
-    let here = finished(unreached, Some(flotilla_protocol::RanAt { host: "feta".into(), home_of: None }));
+    let here = finished(unreached, Some(flotilla_protocol::RanAt { host: "feta".into(), home_of: None, written: Default::default() }));
     assert_eq!(
         format_event_human(&here),
         "Project wheelhouse runs at its home kiwi, which is unreachable (kiwi's front door: no route reaches it); nothing was sent"

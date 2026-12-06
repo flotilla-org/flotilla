@@ -574,6 +574,9 @@ pub struct RanAt {
     pub host: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home_of: Option<String>,
+    /// Where its writes landed there: a reader that must see them asks for these.
+    #[serde(default, skip_serializing_if = "flotilla_schema::Tokens::is_empty")]
+    pub written: flotilla_schema::Tokens,
 }
 
 /// Events pushed from daemon to subscribed clients.

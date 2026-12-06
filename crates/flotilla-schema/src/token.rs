@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 /// A write's home and the home sequence it took. A view of that home at or past `position` holds
 /// the write.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Token {
     pub home: String,
     pub position: u64,
@@ -46,22 +46,9 @@ impl Tokens {
         self.0.is_empty()
     }
 
-    /// Each home and the position asked for there.
-    pub fn iter(&self) -> impl Iterator<Item = (&str, u64)> {
-        self.0.iter().map(|(home, position)| (home.as_str(), *position))
-    }
-
     /// Whether a view whose position at each home `at` gives has reached every token.
     pub fn reached(&self, mut at: impl FnMut(&str) -> u64) -> bool {
         self.0.iter().all(|(home, position)| at(home) >= *position)
-    }
-}
-
-impl From<Token> for Tokens {
-    fn from(token: Token) -> Self {
-        let mut tokens = Tokens::new();
-        tokens.add(token);
-        tokens
     }
 }
 
@@ -70,11 +57,5 @@ impl FromIterator<Token> for Tokens {
         let mut all = Tokens::new();
         tokens.into_iter().for_each(|token| all.add(token));
         all
-    }
-}
-
-impl Extend<Token> for Tokens {
-    fn extend<I: IntoIterator<Item = Token>>(&mut self, tokens: I) {
-        tokens.into_iter().for_each(|token| self.add(token));
     }
 }

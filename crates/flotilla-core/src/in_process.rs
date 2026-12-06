@@ -758,6 +758,8 @@ const ENVIRONMENT_ADOPTION_DEADLINE: std::time::Duration = std::time::Duration::
 pub struct InProcessDaemon {
     change_stream_rounds: change_stream::Rounds,
     decided_store: Arc<flotilla_schema_sqlite::stream::Service>,
+    /// How far the views this daemon's reads are answered from have reached.
+    reached: Arc<dyn flotilla_resources::reached::Reached>,
     /// The decided store's holds as load metrics: each lock's wait and time held, as a read or a write.
     decided_store_metrics: Arc<flotilla_store::load_metrics::StoreLoadMetrics>,
     change_request_branches: std::sync::OnceLock<Arc<dyn flotilla_resources::engine_records::ChangeRequestBranches>>,
@@ -1163,6 +1165,9 @@ impl InProcessDaemon {
         if !engine.service.with_store(|store| Ok(store.kinds().iter().next().is_some())).map_err(|error| error.to_string())? {
             return Err("decided store has no registered kinds".into());
         }
+        let reached: Arc<dyn flotilla_resources::reached::Reached> =
+            Arc::new(flotilla_provisioning::engine::reached::StoreReached(Arc::clone(&engine.service)));
+        resource_reads.install_reached(Arc::clone(&reached)).map_err(|error| error.to_string())?;
         // The engine's Convoy and Message paths over the decided store, at this daemon's home
         // (#3317, #3587 layer 6). Blocking: restoring the Message path reads the store.
         let (convoys, open_awaiting, messages) = {
@@ -1624,6 +1629,7 @@ impl InProcessDaemon {
             clock: Arc::clone(&clock),
             surfaces: Surfaces::default(),
             decided_store: Arc::clone(&engine.service),
+            reached,
             decided_store_metrics: Default::default(),
             change_request_branches: Default::default(),
             observation_records: Default::default(),
@@ -2670,6 +2676,11 @@ impl InProcessDaemon {
     /// home, with how long it ran.
     pub fn decided_store_metrics(&self) -> Arc<flotilla_store::load_metrics::StoreLoadMetrics> {
         Arc::clone(&self.decided_store_metrics)
+    }
+
+    /// How far the views this daemon's reads are answered from have reached.
+    pub fn reached(&self) -> Arc<dyn flotilla_resources::reached::Reached> {
+        Arc::clone(&self.reached)
     }
 
     /// The decided store composed with this daemon.

@@ -285,6 +285,7 @@ impl StoreLog {
             if now != read.version {
                 let moved = ReadMoved { kind: read.kind.to_string(), name: read.name.clone(), read: read.version, now };
                 tracing::info!(kind, edge, record.kind = %moved.kind, record.name = %moved.name, "write refused: a record its step read moved");
+                flotilla_schema::reads::refused(kind);
                 return Err(LogError::new(moved));
             }
         }

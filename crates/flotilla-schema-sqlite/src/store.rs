@@ -1369,8 +1369,7 @@ impl Write<'_> {
         for (home, position) in &positions {
             flotilla_schema::reads::wrote(home, *position);
         }
-        let committed =
-            crate::stream::Committed { kinds: &kinds, homes: &moved, positions: &positions, written: &written, heard: &heard, rescan };
+        let committed = crate::stream::Committed { kinds: &kinds, homes: &moved, written: &written, heard: &heard, rescan };
         self.runtime.commits.counted(&committed);
         self.runtime.watermarks.write().unwrap_or_else(std::sync::PoisonError::into_inner).extend(watermarks);
         if !applied.is_empty() {

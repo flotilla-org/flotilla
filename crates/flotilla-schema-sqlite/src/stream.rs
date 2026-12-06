@@ -498,8 +498,6 @@ pub struct Committed<'a> {
     pub kinds: &'a std::collections::BTreeSet<KindCode>,
     /// The homes whose sequence it moved.
     pub homes: &'a std::collections::BTreeSet<String>,
-    /// Each moved home's sequence after it: the token a reader of this commit asks for.
-    pub positions: &'a std::collections::BTreeMap<String, u64>,
     /// Each resource it wrote, applied or restored, at its sequence after it.
     pub written: &'a std::collections::BTreeMap<Identity, u64>,
     /// The homes whose watermark it moved: a keepalive moves only this.

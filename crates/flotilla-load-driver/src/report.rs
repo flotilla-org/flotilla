@@ -397,6 +397,18 @@ impl LoadReport {
                 }
             }
         }
+        let refused: Vec<(&String, &String, u64)> = self
+            .reads
+            .iter()
+            .flat_map(|(caller, kinds)| kinds.iter().map(move |(kind, counts)| (caller, kind, counts.refused)))
+            .filter(|(_, _, refused)| *refused > 0)
+            .collect();
+        if !refused.is_empty() {
+            let _ = writeln!(out, "\n| Writer | Kind | Writes refused (a read moved) |\n|---|---|---|");
+            for (caller, kind, refused) in refused {
+                let _ = writeln!(out, "| {caller} | {kind} | {refused} |");
+            }
+        }
         if !self.open_at_end.is_empty() {
             let _ = writeln!(out, "\nOpen at the end of the window:\n\n| Where | Convoys |\n|---|---|");
             let mut open = self.open_at_end.iter().collect::<Vec<_>>();

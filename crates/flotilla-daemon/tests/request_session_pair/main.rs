@@ -217,6 +217,7 @@ async fn daemon_named_without_engine(host_name: &str, free_space_floor_gib: Opti
                         designations: daemon.resource_reads().keyed(),
                         crew_defaults: daemon.resource_reads().queried(),
                     },
+                    reached: daemon.resource_reads().reached(),
                 })
                 .attentions(daemon.attentions())
                 .home(daemon.node_id().clone())

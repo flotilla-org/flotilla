@@ -54,6 +54,8 @@ pub struct KindReadCounts {
     pub decoded: u64,
     /// Records converted to the old store's shape.
     pub converted: u64,
+    /// Writes of this kind refused because a record their step read had moved.
+    pub refused: u64,
 }
 
 impl KindReadCounts {
@@ -65,6 +67,7 @@ impl KindReadCounts {
             rows: self.rows.saturating_sub(earlier.rows),
             decoded: self.decoded.saturating_sub(earlier.decoded),
             converted: self.converted.saturating_sub(earlier.converted),
+            refused: self.refused.saturating_sub(earlier.refused),
         }
     }
 }
@@ -89,6 +92,7 @@ struct KindCounters {
     rows: AtomicU64,
     decoded: AtomicU64,
     converted: AtomicU64,
+    refused: AtomicU64,
 }
 
 impl KindCounters {
@@ -100,6 +104,7 @@ impl KindCounters {
             rows: self.rows.load(Ordering::Relaxed),
             decoded: self.decoded.load(Ordering::Relaxed),
             converted: self.converted.load(Ordering::Relaxed),
+            refused: self.refused.load(Ordering::Relaxed),
         }
     }
 }
@@ -156,6 +161,10 @@ impl CallerReads {
 
     pub fn converted(&self, kind: &str, records: usize) {
         self.kind(kind).converted.fetch_add(records as u64, Ordering::Relaxed);
+    }
+
+    pub fn refused(&self, kind: &str) {
+        self.kind(kind).refused.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn snapshot(&self) -> ReadCounts {
@@ -354,28 +363,47 @@ pub async fn measure<F: Future>(work: F) -> (F::Output, ReadCounts) {
     (output, reads.snapshot())
 }
 
-/// `work`'s output and the tokens of every commit it made, or the work it spawns through
-/// [`inherit`] or carries made: what a reader that must see its writes asks for. Its reads count
-/// for its caller as they would without it.
-pub async fn writing<F: Future>(work: F) -> (F::Output, crate::Tokens) {
-    let current = CURRENT.with(|current| current.borrow().clone());
-    let written = Arc::new(CallerReads {
-        measure: true,
-        name: current.as_ref().and_then(|caller| caller.name.clone()),
-        written: Some(Mutex::default()),
-        ..CallerReads::default()
-    });
-    // The caller's own counts stay with it: the measure only waits on the work, collecting tokens.
-    let output = match current {
-        Some(caller) => {
-            let mut waiting = WAITING.with(|waiting| waiting.borrow().clone());
-            waiting.push(Arc::clone(&written));
-            Attributed { caller, waiting: Some(waiting), work: Box::pin(work) }.await
+/// Collects the tokens of the commits made by the work run in it ([`Written::collecting`]), or by
+/// the work that spawns through [`inherit`] or carries: what a reader that must see those writes
+/// asks for. Collecting changes no caller's counts.
+#[derive(Clone, Debug)]
+pub struct Written(Arc<CallerReads>);
+
+impl Default for Written {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Written {
+    pub fn new() -> Self {
+        Self(Arc::new(CallerReads { measure: true, written: Some(Mutex::default()), ..CallerReads::default() }))
+    }
+
+    /// `work`, its commits' tokens collected here as well as by whatever collects them where it
+    /// is polled.
+    pub fn collecting<F: Future>(&self, work: F) -> Attributed<F> {
+        let caller = CURRENT.with(|current| current.borrow().clone()).unwrap_or_else(|| caller(UNATTRIBUTED));
+        let mut waiting = WAITING.with(|waiting| waiting.borrow().clone());
+        waiting.push(Arc::clone(&self.0));
+        Attributed { caller, waiting: Some(waiting), work: Box::pin(work) }
+    }
+
+    /// Each home's furthest position the collected commits moved it to.
+    pub fn tokens(&self) -> crate::Tokens {
+        self.0.written.as_ref().map(|tokens| tokens.lock().unwrap_or_else(PoisonError::into_inner).clone()).unwrap_or_default()
+    }
+}
+
+/// The tokens every [`Written`] in scope here has collected.
+pub fn written_here() -> crate::Tokens {
+    let mut tokens = crate::Tokens::new();
+    for measure in measures_here() {
+        if let Some(written) = &measure.written {
+            tokens.merge(written.lock().unwrap_or_else(PoisonError::into_inner).clone());
         }
-        None => attributed(Arc::clone(&written), work).await,
-    };
-    let tokens = written.written.as_ref().map(|tokens| std::mem::take(&mut *tokens.lock().unwrap_or_else(PoisonError::into_inner)));
-    (output, tokens.unwrap_or_default())
+    }
+    tokens
 }
 
 /// Records a commit that moved `home` to `position` for every [`writing`] measure in scope here.
@@ -453,6 +481,11 @@ pub fn decoded(kind: &str, records: usize) {
 /// Counts records of `kind` converted to the old store's shape for the current caller.
 pub fn converted(kind: &str, records: usize) {
     counting(|caller| caller.converted(kind, records));
+}
+
+/// Counts a write of `kind` refused because a record its step read had moved, for the current caller.
+pub fn refused(kind: &str) {
+    counting(|caller| caller.refused(kind));
 }
 
 #[cfg(test)]
