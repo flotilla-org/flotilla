@@ -3402,7 +3402,6 @@ dependencies = [
 name = "flotilla-manifest"
 version = "0.1.0"
 dependencies = [
- "async-trait",
  "axum",
  "bon",
  "flotilla-address",
@@ -3418,12 +3417,10 @@ dependencies = [
  "flotilla-protocol",
  "flotilla-resources",
  "flotilla-test-support",
- "hegeltest",
  "reqwest 0.13.2",
  "rigging-tls",
  "serde",
  "serde_json",
- "tempfile",
  "tokio",
  "tracing",
 ]
