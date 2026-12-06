@@ -13,6 +13,7 @@ tender = { workspace = true }
 tender-types = { workspace = true }
 rigging-process = { workspace = true }
 reqwest = { workspace = true }
+flotilla-agent-connector = { path = "../flotilla-agent-connector" }
 flotilla-config = { path = "../flotilla-config" }
 flotilla-daemon-api = { path = "../flotilla-daemon-api" }
 flotilla-discovery = { path = "../flotilla-discovery" }
@@ -31,6 +32,7 @@ flotilla-provisioning-testkit = { path = "../flotilla-provisioning-testkit" }
 flotilla-resources = { path = "../flotilla-resources" }
 flotilla-schema = { path = "../flotilla-schema" }
 flotilla-schema-sqlite = { path = "../flotilla-schema-sqlite" }
+flotilla-session-log-shipper = { path = "../flotilla-session-log-shipper" }
 flotilla-store = { path = "../flotilla-store" }
 flotilla-transport = { path = "../flotilla-transport" }
 tokio = { workspace = true }
@@ -41,6 +43,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }
 toml = "0.8"
+object_store = { version = "0.12", features = ["aws"] }
 chrono = { workspace = true }
 rusqlite = { version = "0.37", features = ["bundled"] }
 uuid = { workspace = true, features = ["v4"] }

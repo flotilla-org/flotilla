@@ -46,3 +46,49 @@ async fn a_terminal_crews_hooks_identify_its_session_with_their_thread() {
         })
         .await;
 }
+
+/// Waits, in virtual time, until `logs` holds a line containing each of `parts`.
+async fn logged(logs: &flotilla_log_testkit::Logs, parts: &[&str]) {
+    for _ in 0..600 {
+        if lines(logs, parts) > 0 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    panic!("no line with {parts:?}: {}", logs.text());
+}
+
+fn lines(logs: &flotilla_log_testkit::Logs, parts: &[&str]) -> usize {
+    logs.lines().iter().filter(|line| parts.iter().all(|part| line.contains(part))).count()
+}
+
+// The shipper says it started, naming its store, and says once that a crew whose AgentSession
+// names no harness or thread yet waits for its first hook: a later pass over the running crews
+// says nothing more of it.
+#[tokio::test(start_paused = true)]
+async fn the_shipper_says_it_started_and_once_that_a_crew_waits_for_its_first_hook() {
+    let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::INFO);
+    let _logs = tracing::dispatcher::set_default(&dispatch);
+    // Claude Code takes a minute to start its session: until then its hooks name no thread.
+    let daemon = TestDaemon::builder().session_log_store(true).agent("session_start_delay_ms = 60_000").start().await;
+    logged(&logs, &["session log shipper started", flotilla_daemon_testkit::daemon::SESSION_LOG_STORE]).await;
+
+    let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    let session = daemon.wait_row("the crew's AgentSession", "agent_session", "", |row| text(row, "convoy") == convoy).await;
+    let launch = text(&session, "resource.name").to_owned();
+    let waiting = ["waiting for the first hook", launch.as_str()];
+    logged(&logs, &waiting).await;
+
+    // Another crew's launch is another pass over the running crews.
+    let other = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    let other = daemon.wait_row("the other crew's AgentSession", "agent_session", "", |row| text(row, "convoy") == other).await;
+    logged(&logs, &["waiting for the first hook", text(&other, "resource.name")]).await;
+    assert_eq!(lines(&logs, &waiting), 1, "{}", logs.text());
+
+    daemon
+        .wait_row("the crew's hooks name its thread", "agent_session", "", |row| {
+            text(row, "resource.name") == launch && !text(row, "thread_id").is_empty()
+        })
+        .await;
+    assert_eq!(lines(&logs, &waiting), 1, "{}", logs.text());
+}

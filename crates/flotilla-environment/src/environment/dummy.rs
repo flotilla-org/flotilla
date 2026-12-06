@@ -678,6 +678,63 @@ impl super::VesselAgent for DummyVesselAgent {
     async fn architecture(&self) -> Result<String, String> {
         Ok("amd64".into())
     }
+    fn follows_files(&self) -> bool {
+        true
+    }
+    async fn list_dir(&self, path: &Path) -> Result<Option<Vec<super::DirEntry>>, String> {
+        if !self.runner.directories().contains(path) {
+            return Ok(None);
+        }
+        let entry = |name: &Path, kind, size| super::DirEntry {
+            name: name.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
+            kind,
+            size,
+            modified_ns: 0,
+        };
+        let mut entries: Vec<_> = self
+            .runner
+            .directories()
+            .iter()
+            .filter(|directory| directory.parent() == Some(path))
+            .map(|directory| entry(directory, super::EntryKind::Directory, 0))
+            .collect();
+        entries.extend(
+            self.runner
+                .files()
+                .iter()
+                .filter(|(file, _)| file.parent() == Some(path))
+                .map(|(file, content)| entry(file, super::EntryKind::File, content.len() as u64)),
+        );
+        Ok(Some(entries))
+    }
+    /// The file's bytes from `start`, then each append as the tree changes; it ends once the
+    /// path holds no file, or one that does not begin with what was sent.
+    async fn follow_file(&self, path: &Path, start: u64) -> Result<super::FileFollow, String> {
+        let content = self.runner.files().get(path).cloned().ok_or_else(|| format!("{} is absent in the dummy vessel", path.display()))?;
+        let start = usize::try_from(start).map_err(|error| error.to_string())?;
+        if content.len() < start {
+            return Err(format!("{} is shorter than {start} bytes", path.display()));
+        }
+        let runner = Arc::clone(&self.runner);
+        let changes = runner.changed.subscribe();
+        let state = (runner, path.to_path_buf(), changes, content.into_bytes(), start);
+        let followed = futures::stream::unfold(state, |(runner, path, mut changes, mut sent, from)| async move {
+            loop {
+                let now = runner.files().get(&path).map(|content| content.clone().into_bytes())?;
+                if !now.starts_with(&sent) {
+                    return None;
+                }
+                if now.len() > from {
+                    let appended = now[from..].to_vec();
+                    let to = now.len();
+                    sent = now;
+                    return Some((Ok(appended), (runner, path, changes, sent, to)));
+                }
+                changes.changed().await.ok()?;
+            }
+        });
+        Ok(Box::pin(followed))
+    }
 }
 
 impl DummyEnvironment {
@@ -777,6 +834,8 @@ pub struct DummyCommandRunner {
     files: Mutex<HashMap<PathBuf, String>>,
     directories: Mutex<BTreeSet<PathBuf>>,
     journal: Option<FileJournal>,
+    /// Bumped at each change to the tree, for the files the vessel's agent follows.
+    changed: tokio::sync::watch::Sender<u64>,
 }
 
 type FileJournal = Box<dyn Fn(DummyFileChange) + Send + Sync>;
@@ -785,6 +844,7 @@ impl DummyCommandRunner {
     /// Make `change` and tell the journal.
     fn change(&self, change: DummyFileChange) {
         self.apply(&change);
+        self.changed.send_modify(|changes| *changes += 1);
         if let Some(journal) = &self.journal {
             journal(change);
         }

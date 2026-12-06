@@ -395,6 +395,7 @@ impl Crew {
     pub(crate) async fn run(mut self, script: CrewScript) {
         // Claude Code starts its session, then takes the launch prompt as the first turn.
         if !self.resuming() {
+            tokio::time::sleep(Duration::from_millis(self.fleet.config.agent.session_start_delay_ms)).await;
             self.hook("session-start").await;
             self.hook("user-prompt-submit").await;
         }

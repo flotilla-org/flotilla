@@ -114,6 +114,9 @@ pub struct RuntimeOptions {
     /// The Tender runtime directory of the account flotillad runs as, or why it has none: this
     /// daemon publishes its vessels' Cleat daemons and its HTTP front door there. In-process runtimes publish nothing.
     pub tender_runtime: Option<Result<PathBuf, String>>,
+    /// The stores session logs ship to, by location, in place of the `[[blob_stores]]` S3
+    /// stores: a harness's in-memory store.
+    pub session_log_stores: Option<Vec<(String, Arc<dyn object_store::ObjectStore>)>>,
     /// Where following other homes' logs is counted (#3206).
     #[builder(default)]
     pub replication_metrics: Arc<flotilla_store::load_metrics::ReplicationLoadMetrics>,
@@ -132,6 +135,7 @@ impl Default for RuntimeOptions {
             environment_sockets: None,
             hook_endpoint: None,
             tender_runtime: None,
+            session_log_stores: None,
             replication_metrics: Arc::default(),
             // Codex only proactively refreshes within 5 minutes of expiry; a
             // central login's access token lives far longer than that, so a
@@ -770,6 +774,7 @@ impl StartupRestoration {
                 &options.namespace,
                 options.controller_supervision.clone(),
                 runtime_health.clone(),
+                options.session_log_stores.clone(),
             )
             .into_iter()
             .map(AbortOnDropHandle::new),
@@ -865,6 +870,7 @@ fn spawn_controller_loops(
     namespace: &str,
     supervision: ControllerSupervision,
     runtime_health: RuntimeHealth,
+    session_log_stores: Option<Vec<(String, Arc<dyn object_store::ObjectStore>)>>,
 ) -> Vec<JoinHandle<()>> {
     let forge_default_branch_resolver = Some(forge_default_branches(&state));
     let namespace_string = namespace.to_string();
@@ -906,7 +912,7 @@ fn spawn_controller_loops(
     let terminal = spawn_terminal_controller(&state, provisioning, &mut controllers);
     let feeders = spawn_feeder_controller(&state, provisioning, &mut controllers);
     controllers.push(feeder_activity::spawn_feeder_activity(Arc::clone(&state)));
-    controllers.extend(session_logs::spawn_session_logs(Arc::clone(&state)));
+    controllers.extend(session_logs::spawn_session_logs(Arc::clone(&state), session_log_stores));
     controllers.extend(terminal);
     controllers.extend(feeders);
     let vessel = spawn_vessel_controller(&state, provisioning, &mut controllers);

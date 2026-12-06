@@ -50,8 +50,11 @@ use super::state::ControllerRuntimeState;
 use crate::blobs::FleetStore;
 
 /// The `session_logs` table, and the task shipping session logs when this host has a fleet store
-/// to ship them to.
-pub(super) fn spawn_session_logs(state: Arc<ControllerRuntimeState>) -> Option<JoinHandle<()>> {
+/// to ship them to: `stores` where given, else its `[[blob_stores]]`.
+pub(super) fn spawn_session_logs(
+    state: Arc<ControllerRuntimeState>,
+    stores: Option<Vec<(String, Arc<dyn ObjectStore>)>>,
+) -> Option<JoinHandle<()>> {
     let config = match state.config.load_daemon_config() {
         Ok(config) => config,
         Err(error) => {
@@ -59,17 +62,17 @@ pub(super) fn spawn_session_logs(state: Arc<ControllerRuntimeState>) -> Option<J
             return None;
         }
     };
-    let stores = config
-        .blob_stores
-        .iter()
-        .map(|store| FleetStore::connect(store).map(|store| (store.location(), store.objects())))
-        .collect::<Result<Vec<_>, _>>();
     let stores = match stores {
-        Ok(stores) => stores,
-        Err(error) => {
-            warn!(%error, "a blob store cannot be reached: no session log is shipped");
-            Vec::new()
-        }
+        Some(stores) => stores,
+        None => config
+            .blob_stores
+            .iter()
+            .map(|store| FleetStore::connect(store).map(|store| (store.location(), store.objects())))
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap_or_else(|error| {
+                warn!(%error, "a blob store cannot be reached: no session log is shipped");
+                Vec::new()
+            }),
     };
     let settings = Settings {
         chunk_bytes: config.session_logs.chunk_bytes,
