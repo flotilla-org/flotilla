@@ -12,7 +12,8 @@ fn realised_by(realisation: &FulfilmentRealisation) -> (&'static str, &'static [
     match realisation {
         FulfilmentRealisation::HostDirect => ("host-direct", HOST_DIRECT, CheckoutStrategy::HostWorktree),
         FulfilmentRealisation::DockerPerVessel { .. } => ("per-vessel", PER_VESSEL, CheckoutStrategy::HostWorktree),
-        FulfilmentRealisation::CloudSandboxPerVessel { .. } => ("cloud sandbox", CLOUD_SANDBOX, CheckoutStrategy::CloneInVessel),
+        FulfilmentRealisation::Drydock { .. } => ("drydock", CLOUD_SANDBOX, CheckoutStrategy::CloneInVessel),
+        FulfilmentRealisation::RetiredCloudSandbox => ("retired cloud sandbox", &[], CheckoutStrategy::CloneInVessel),
     }
 }
 
@@ -21,8 +22,9 @@ pub fn checkout_for(realisation: &FulfilmentRealisation) -> CheckoutStrategy {
     realised_by(realisation).2
 }
 
-/// Resolve the one provider instance that realises a kind on `host`: the frozen instance when
-/// one is given, else the only advertised provider of the realisation's classes.
+/// Resolve the one provider instance that realises a kind on `host`: a drydock kind's named
+/// instance of its drydockd, else the frozen instance when one is given, else the only
+/// advertised provider of the realisation's classes.
 pub fn match_provider<'a>(
     host: &str,
     realisation: &FulfilmentRealisation,
@@ -33,15 +35,21 @@ pub fn match_provider<'a>(
     let class_of = |provider: &ProviderAdvertisement| provider.kind.as_ref().map(|kind| kind.class);
     let identity_matches = advertisements
         .iter()
-        .filter(|provider| match instance {
-            Some(instance) => provider.instance == instance,
-            None => class_of(provider).is_some_and(|class| admits.contains(&class)),
+        .filter(|provider| match (realisation, instance) {
+            (FulfilmentRealisation::Drydock { drydock, provider: named, .. }, _) => {
+                provider.drydock.as_ref() == Some(drydock) && &provider.instance == named
+            }
+            (_, Some(instance)) => provider.instance == instance,
+            (_, None) => class_of(provider).is_some_and(|class| admits.contains(&class)),
         })
         .collect::<Vec<_>>();
     if identity_matches.is_empty() {
-        return Err(match instance {
-            Some(instance) => format!("{host}: no advertised provider is instance `{instance}`"),
-            None => format!("{host}: no advertised provider realises a {strategy} kind"),
+        return Err(match (realisation, instance) {
+            (FulfilmentRealisation::Drydock { drydock, provider, .. }, _) => {
+                format!("{host}: drydockd `{drydock}` advertises no provider `{provider}`")
+            }
+            (_, Some(instance)) => format!("{host}: no advertised provider is instance `{instance}`"),
+            (_, None) => format!("{host}: no advertised provider realises a {strategy} kind"),
         });
     }
     // Duplicates count across the whole slice, including entries of other classes.

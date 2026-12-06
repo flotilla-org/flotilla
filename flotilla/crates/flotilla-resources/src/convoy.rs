@@ -4302,6 +4302,7 @@ mod admission_tests {
         let decision = PlacementDecision {
             provider_instance: None,
             provider_workspace_root: None,
+            provider_storage_host: None,
             kind: format!("policy-{identity}"),
             target_host: PlacementTargetHost {
                 reference: CanonicalHostId::resolved(format!("host-{identity}")),

@@ -298,21 +298,22 @@ impl AdmissionActions<'_> {
                 self.finish_admission(id, empty_identity, CommandValue::Error { message });
                 return Ok(id);
             }
-            let provider_workspace_root = match placement.selected.as_ref() {
-                Some(selected) => match crate::support::provider_workspace_root(&*kinds.hosts, &namespace, selected).await {
-                    Ok(root) => root,
+            let frozen = match placement.selected.as_ref() {
+                Some(selected) => match crate::support::frozen_provider(&*kinds.hosts, &namespace, selected).await {
+                    Ok(frozen) => frozen,
                     Err(message) => {
                         self.finish_admission(id, empty_identity, CommandValue::Error { message });
                         return Ok(id);
                     }
                 },
-                None => None,
+                None => Default::default(),
             };
             let placement_decision = match placement.selected.as_ref() {
                 Some(selected) => match placement_target_host(&*kinds.hosts, &namespace, selected).await {
                     Ok(target_host) => Some(PlacementDecision {
                         provider_instance: crate::support::provider_instance(selected).map(str::to_owned),
-                        provider_workspace_root,
+                        provider_workspace_root: frozen.workspace_root,
+                        provider_storage_host: frozen.storage_host,
                         minimal_alternatives: Vec::new(),
                         escalation_reason: None,
                         kind: selected.metadata.name.clone(),

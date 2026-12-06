@@ -159,7 +159,7 @@ async fn admit(
 
 fn docker_image(spec: &FulfilmentKindSpec) -> Option<PlacementImageSource> {
     match &spec.realisation {
-        FulfilmentRealisation::DockerPerVessel { image } | FulfilmentRealisation::CloudSandboxPerVessel { image, .. } => image.clone(),
+        FulfilmentRealisation::DockerPerVessel { image } | FulfilmentRealisation::Drydock { image, .. } => image.clone(),
         other => panic!("an image-bearing realisation expected: {other:?}"),
     }
 }
@@ -327,12 +327,33 @@ async fn registry_delivery_uses_the_deterministic_builder() {
 const CLOUD_SIZE: flotilla_resources::CloudSandboxSize =
     flotilla_resources::CloudSandboxSize { cpus: 4, memory_bytes: 8 << 30, disk_bytes: Some(20 << 30) };
 
-/// Turn the fixture's kind into a cloud sandbox kind that leaves its image to composition.
-async fn make_cloud(fixture: &Fixture) {
+/// Turn the fixture's kind into a drydock kind that leaves its image to composition.
+async fn make_drydock(fixture: &Fixture) {
     let kinds = fixture.resources.listed::<FulfilmentKind>();
     let mut kind = kinds.get(NS, "crew-policy").await.expect("kind");
-    kind.spec.realisation = FulfilmentRealisation::CloudSandboxPerVessel { image: None, size: Some(CLOUD_SIZE) };
-    kinds.update(NS, &test_meta("crew-policy"), &kind.metadata.resource_version, kind.spec).await.expect("cloud kind");
+    kind.spec.host_ref = String::new();
+    kind.spec.realisation = FulfilmentRealisation::Drydock {
+        drydock: flotilla_resources::PublicationId { scope: "drydock:lab".into(), name: "drydock/api".into() },
+        provider: "docker".into(),
+        image: None,
+        size: CLOUD_SIZE,
+    };
+    kinds.update(NS, &test_meta("crew-policy"), &kind.metadata.resource_version, kind.spec).await.expect("drydock kind");
+    // host-a's flotillad drives the drydockd the kind names.
+    let held = fixture.daemon.resource_reads().keyed::<Host>().get_read(NS, "host-a").await.expect("host-a").object;
+    let mut status = held.status.unwrap_or_default();
+    let provider = flotilla_protocol::provider::ProviderAdvertisement {
+        instance: "docker".into(),
+        kind: Some(flotilla_protocol::provider::ProviderKind::new(
+            flotilla_protocol::provider::EnvironmentClass::CloudSandbox,
+            "docker_engine",
+        )),
+        readiness: flotilla_protocol::provider::ProviderReadiness::Ready,
+        drydock: Some(flotilla_resources::PublicationId { scope: "drydock:lab".into(), name: "drydock/api".into() }),
+        ..Default::default()
+    };
+    status.capabilities.insert(flotilla_resources::ENVIRONMENT_PROVIDERS_CAPABILITY.into(), serde_json::json!([provider]));
+    put_host(&fixture.daemon, "host-a", &held.spec, &status).await;
 }
 
 async fn declare_image_cache(resources: &ResourceReads) {
@@ -355,14 +376,14 @@ async fn declare_image_cache(resources: &ResourceReads) {
         .expect("fleet");
 }
 
-// A cloud kind without an image runs each vessel's composed image: built for the cloud
+// A drydock kind without an image runs each vessel's composed image: built for the drydock
 // platform (amd64), whatever the placement host runs, by a builder that declares amd64
 // (here an arm64 host building emulated), pushed to the image cache, and frozen with the
 // kind's size.
 #[tokio::test(start_paused = true)]
-async fn cloud_composed_image_builds_for_amd64_through_the_image_cache() {
+async fn drydock_composed_image_builds_for_amd64_through_the_image_cache() {
     let fixture = fixture(catalogue(), None).await;
-    make_cloud(&fixture).await;
+    make_drydock(&fixture).await;
     set_architecture(&fixture.daemon, "host-a", "aarch64", None).await;
     let amd64_builder = ImageBuildCapacity::Builder {
         architecture: "amd64".into(),
@@ -384,23 +405,23 @@ async fn cloud_composed_image_builds_for_amd64_through_the_image_cache() {
     assert!(
         matches!(
             placement.selected.expect("selected").spec.realisation,
-            FulfilmentRealisation::CloudSandboxPerVessel { image: Some(PlacementImageSource::Built { .. }), size: Some(size) } if size == CLOUD_SIZE
+            FulfilmentRealisation::Drydock { image: Some(PlacementImageSource::Built { .. }), size, .. } if size == CLOUD_SIZE
         ),
-        "the frozen kind keeps its cloud realisation and size"
+        "the frozen kind keeps its drydock realisation and size"
     );
 }
 
-// Without a fleet image cache a cloud provider cannot read a composed image, so admission
+// Without a fleet image cache a drydock provider cannot read a composed image, so admission
 // refuses the kind, naming the missing `image_cache`, and plans no build.
 #[tokio::test(start_paused = true)]
-async fn cloud_composed_image_without_an_image_cache_is_refused() {
+async fn drydock_composed_image_without_an_image_cache_is_refused() {
     let fixture = fixture(catalogue(), None).await;
-    make_cloud(&fixture).await;
+    make_drydock(&fixture).await;
     let workflow = WorkflowTemplateSpec::builder().vessels(vec![vessel("work", Vec::new(), &[])]).build();
     let refused = match fixture.daemon.admission.resolve_created_convoy_placement(NS, "flotilla", &[], &workflow, Some("crew-policy")).await
     {
         Ok(placement) => {
-            assert!(placement.selected.is_none(), "a cloud kind without an image cache must not be selected");
+            assert!(placement.selected.is_none(), "a drydock kind without an image cache must not be selected");
             placement.refused_candidates.into_iter().map(|candidate| candidate.reason).collect::<Vec<_>>().join("\n")
         }
         Err(error) => error,

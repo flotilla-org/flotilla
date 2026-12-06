@@ -127,6 +127,12 @@ pub struct PublicationId {
     pub name: String,
 }
 
+impl std::fmt::Display for PublicationId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}", self.scope, self.name)
+    }
+}
+
 /// Readiness is observed on the advertising host, including cloud credentials.
 /// ADR 0047: omitted previous-generation readiness stays unknown for one roll.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

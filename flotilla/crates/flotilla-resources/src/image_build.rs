@@ -518,6 +518,11 @@ pub fn is_image_digest(value: &str) -> bool {
         .is_some_and(|hex| hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))
 }
 
+/// `name@sha256:…`: an image reference pinned by its digest.
+pub fn is_digest_pinned_reference(reference: &str) -> bool {
+    reference.rsplit_once('@').is_some_and(|(image, digest)| !image.is_empty() && is_image_digest(digest))
+}
+
 /// Ordered acquisition cost for an exact digest. Availability is an observation,
 /// never permission to substitute a different image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

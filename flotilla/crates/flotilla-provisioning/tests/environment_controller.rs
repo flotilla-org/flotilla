@@ -120,6 +120,7 @@ impl EnvironmentRuntime for RecordingProvider {
                     module_version: Some("1".into()),
                     capabilities: Default::default(),
                     agent_connection: None,
+                    mounted: Vec::new(),
                 }),
             }));
         }
@@ -408,6 +409,8 @@ fn cloud(image: &str, image_build_ref: Option<&str>) -> EnvironmentSpec {
             image_build_ref: image_build_ref.map(str::to_owned),
             size: CloudSandboxSize { cpus: 2, memory_bytes: 1024, disk_bytes: Some(1024) },
             lifetime_cap_seconds: None,
+            mounts: Vec::new(),
+            user: None,
             env: Default::default(),
         }),
         ..EnvironmentSpec::default()

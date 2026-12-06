@@ -880,7 +880,7 @@ impl TestDaemon {
             let applied = self.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document }).await;
             assert!(matches!(applied, CommandValue::ResourceObject(_)), "apply {kind} {name}: {applied:?}");
         }
-        self.apply::<FulfilmentKind>(DUMMY_CLOUD_FULFILMENT_KIND, catalog::cloud_fulfilment_kind(&host)).await;
+        self.apply::<FulfilmentKind>(DUMMY_CLOUD_FULFILMENT_KIND, catalog::cloud_fulfilment_kind()).await;
         let key = catalog::repository(&catalog::forge(&config.forge_service_url)).expect("dummy repository").key().to_string();
         let resolved = |repository: &ResourceObject<Repository>| {
             repository.metadata.name == key && repository.status.as_ref().is_some_and(|status| status.default_branch.is_some())

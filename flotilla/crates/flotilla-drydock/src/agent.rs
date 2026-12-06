@@ -201,13 +201,21 @@ fn deadline_error(last: Option<io::Error>) -> io::Error {
 pub struct DrydockClient(pub drydock_agent::Client);
 
 fn exec(exec: flotilla::Exec) -> drydock_agent::Exec {
-    drydock_agent::Exec { cwd: exec.cwd, ..drydock_agent::Exec::new(exec.program, exec.args) }
+    let user = exec.user.map(|user| drydock_protocol::User { uid: user.uid, gid: user.gid });
+    drydock_agent::Exec { cwd: exec.cwd, user, ..drydock_agent::Exec::new(exec.program, exec.args) }
 }
 fn status(status: drydock_agent::ExitStatus) -> flotilla::ExitStatus {
     flotilla::ExitStatus { code: status.code }
 }
 fn options(options: &flotilla::FileOptions) -> drydock_agent::FileOptions {
-    drydock_agent::FileOptions { mode: options.mode, parents: options.parents, exclusive: options.exclusive, ..Default::default() }
+    drydock_agent::FileOptions {
+        mode: options.mode,
+        parents: options.parents,
+        exclusive: options.exclusive,
+        uid: options.owner.map(|owner| owner.uid),
+        gid: options.owner.map(|owner| owner.gid),
+        ..Default::default()
+    }
 }
 fn fetch(fetch: &flotilla::Fetch) -> drydock_agent::Fetch {
     drydock_agent::Fetch {

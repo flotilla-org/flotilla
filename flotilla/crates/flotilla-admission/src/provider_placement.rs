@@ -21,11 +21,18 @@ mod tests {
     fn realisation(class: EnvironmentClass) -> FulfilmentRealisation {
         match class {
             EnvironmentClass::HostDirect => FulfilmentRealisation::HostDirect,
-            EnvironmentClass::CloudSandbox => {
-                FulfilmentRealisation::CloudSandboxPerVessel { image: Some("image@sha256:digest".into()), size: None }
-            }
+            EnvironmentClass::CloudSandbox => FulfilmentRealisation::Drydock {
+                drydock: lab(),
+                provider: "sandbox".into(),
+                image: None,
+                size: flotilla_resources::CloudSandboxSize { cpus: 1, memory_bytes: 1 << 30, disk_bytes: None },
+            },
             _ => FulfilmentRealisation::DockerPerVessel { image: None },
         }
+    }
+
+    fn lab() -> flotilla_resources::PublicationId {
+        flotilla_resources::PublicationId { scope: "drydock:lab".into(), name: "drydock/api".into() }
     }
 
     fn provider(class: EnvironmentClass) -> ProviderAdvertisement {
@@ -33,7 +40,7 @@ mod tests {
             instance: "sandbox".into(),
             kind: Some(ProviderKind::new(class, "open-implementation-name")),
             readiness: ProviderReadiness::Ready,
-            drydock: None,
+            drydock: (class == EnvironmentClass::CloudSandbox).then(lab),
             capabilities: ProviderCapabilities {
                 workspace_root: "/workspace".into(),
                 material_modes: vec![MaterialMode::Frozen, MaterialMode::Pushed, MaterialMode::Shared],
@@ -44,10 +51,10 @@ mod tests {
         }
     }
 
-    // #3765: cloud admission requires exactly one controller, validates the
+    // A drydock kind places on the one host driving its drydockd, validates the
     // guest's POSIX root, and freezes that root without a metadata label.
     #[hegel::test]
-    fn cloud_controller_selection_is_unique_and_root_is_absolute(tc: hegel::TestCase) {
+    fn drydock_driver_is_unique_and_root_is_absolute(tc: hegel::TestCase) {
         use flotilla_resources::{HostSpec, HostStatus, InputMeta, ENVIRONMENT_PROVIDERS_CAPABILITY};
         let count = tc.draw(gs::integers::<usize>().min_value(0).max_value(2));
         let absolute = tc.draw(gs::booleans());
@@ -83,14 +90,14 @@ mod tests {
             let result = crate::support::resolve_placement_provider(&*engine.listed(), "flotilla", &mut kind).await;
             assert_eq!(result.is_ok(), count == 1 && absolute);
             if count == 1 && absolute {
-                assert_eq!(result.unwrap().as_deref(), Some("/guest/work"));
+                assert_eq!(result.unwrap().workspace_root.as_deref(), Some("/guest/work"));
             }
             assert!(!kind.metadata.labels.contains_key("flotilla.work/provider-workspace-root"));
         });
     }
 
-    // ADR 0058: a frozen instance, or else the realisation's classes, selects
-    // exactly one ready instance. The generated space spans every class, frozen
+    // ADR 0058: a drydock kind's named instance, a frozen instance, or else the
+    // realisation's classes, selects exactly one ready instance. The generated space spans every class, frozen
     // and class selection, empty inventories, duplicates and ambiguous instances.
     #[hegel::test]
     fn selects_exactly_one_matching_instance(tc: hegel::TestCase) {
@@ -108,7 +115,8 @@ mod tests {
             })
             .collect();
         let result = match_provider("feta", &realisation(class), frozen.then_some("sandbox"), &providers);
-        let expected = count == 1 || (frozen && count > 1 && !duplicate);
+        let named = frozen || class == EnvironmentClass::CloudSandbox;
+        let expected = count == 1 || (named && count > 1 && !duplicate);
         assert_eq!(result.is_ok(), expected);
         if let Ok(selected) = result {
             assert_eq!(selected.instance, "sandbox");

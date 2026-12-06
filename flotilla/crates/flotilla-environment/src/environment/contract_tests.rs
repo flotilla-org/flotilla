@@ -169,6 +169,8 @@ fn providers() -> Vec<(Arc<dyn EnvironmentProvider>, flotilla_resources::Environ
                     image_build_ref: None,
                     size: flotilla_resources::CloudSandboxSize { cpus: 1, memory_bytes: 1 << 30, disk_bytes: Some(1 << 30) },
                     lifetime_cap_seconds: None,
+                    mounts: Vec::new(),
+                    user: None,
                     probe_needs: Default::default(),
                     env: Default::default(),
                 }),

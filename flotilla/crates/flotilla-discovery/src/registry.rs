@@ -318,7 +318,7 @@ impl ProviderSet<dyn EnvironmentProvider> {
                 kind: Some(provider.kind()),
                 capabilities,
                 readiness,
-                drydock: None,
+                drydock: provider.drydock(),
             });
         }
         advertisements

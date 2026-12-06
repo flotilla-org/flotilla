@@ -175,17 +175,18 @@ pub fn fulfilment_kind(host_ref: &str) -> FulfilmentKindSpec {
         .build()
 }
 
-/// Per-vessel dummy cloud sandboxes, crews in the dummy pool. The controller
-/// advertising the sandbox vendor realises them; `host_ref` names that host
-/// for the readiness admission reads.
-pub fn cloud_fulfilment_kind(host_ref: &str) -> FulfilmentKindSpec {
+/// Per-vessel dummy cloud sandboxes, crews in the dummy pool, made by the sandbox vendor that
+/// stands in for a drydockd's provider; the host driving it realises them.
+pub fn cloud_fulfilment_kind() -> FulfilmentKindSpec {
     FulfilmentKindSpec::builder()
-        .host_ref(host_ref.into())
+        .host_ref(String::new())
         .pool(DUMMY_TERMINAL_POOL.to_string())
         .grants([FulfilmentGrant::platform(Platform::Linux.to_string()), FulfilmentGrant::network("scoped".into())].into())
-        .realisation(FulfilmentRealisation::CloudSandboxPerVessel {
+        .realisation(FulfilmentRealisation::Drydock {
+            drydock: flotilla_environment::environment::dummy::dummy_drydock(),
+            provider: flotilla_environment::environment::dummy::DUMMY_CLOUD_ENVIRONMENT_INSTANCE.into(),
             image: Some(PlacementImageSource::Literal(DUMMY_CLOUD_IMAGE.into())),
-            size: None,
+            size: flotilla_resources::CloudSandboxSize { cpus: 1, memory_bytes: 1 << 30, disk_bytes: None },
         })
         .build()
 }

@@ -29,6 +29,19 @@ use crate::server::environment_sockets::{directory_name, EnvironmentSocketRegist
 
 const BUILD: &[u8] = b"drydock launch scenario agent";
 
+/// The drydockd the stand-in is, by the publication naming it.
+fn lab() -> flotilla_protocol::provider::PublicationId {
+    flotilla_protocol::provider::PublicationId { scope: "drydock:lab".into(), name: "drydock/api".into() }
+}
+
+/// The size and image the stand-in's vessel is asked for.
+fn stand_in_size() -> flotilla_resources::CloudSandboxSize {
+    flotilla_resources::CloudSandboxSize { cpus: 1, memory_bytes: 1024, disk_bytes: Some(1024) }
+}
+fn stand_in_image() -> String {
+    format!("example.test/crew@sha256:{}", "a".repeat(64))
+}
+
 // Acceptance (#3981 contracts 1 and 2): a cloud-sandbox Environment, as the
 // vessel reconciler writes it, is provisioned by its own provider through the
 // generic environment runtime. Whether the provider's SSH server refuses reverse
@@ -199,13 +212,133 @@ async fn launch_through_the_provider_path(declared_path: Option<&str>, harness_i
     stand_in.clean_up();
 }
 
+// A drydock kind's vessel is made by the provider it names, of the drydockd this flotillad
+// drives: the host advertises that provider under the drydockd's publication, admission places
+// the kind there, and drydock grants the vessel the kind's size and runs its digest image.
+#[tokio::test(start_paused = true)]
+async fn a_drydock_vessel_is_made_by_its_named_provider_at_its_size_and_image() {
+    use flotilla_resources::{
+        FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, HostSpec, HostStatus, InputMeta, PlacementImageSource,
+        ENVIRONMENT_PROVIDERS_CAPABILITY,
+    };
+    let mut stand_in = stand_in(None, true).await;
+    let mut registry = ProviderRegistry::new();
+    let provider: Arc<dyn flotilla_environment::environment::EnvironmentProvider> = stand_in.provider.clone();
+    registry.environment_providers.insert(
+        "stand-in",
+        flotilla_discovery_api::ProviderDescriptor::named(flotilla_discovery_api::ProviderCategory::EnvironmentProvider, "stand-in"),
+        provider,
+    );
+    let advertised = held(registry.environment_providers.advertisements()).await;
+    let [advertisement] = advertised.as_slice() else { panic!("one provider: {advertised:?}") };
+    assert_eq!((advertisement.instance.as_str(), advertisement.drydock.as_ref()), ("stand-in", Some(&lab())));
+
+    let engine = flotilla_provisioning_testkit::EngineReads::open("drydock-launch");
+    let status = HostStatus {
+        capabilities: [(ENVIRONMENT_PROVIDERS_CAPABILITY.into(), serde_json::to_value(&advertised).expect("advertisements"))]
+            .into_iter()
+            .collect(),
+        ..Default::default()
+    };
+    engine.put_host_at_its_home("feta", &HostSpec { display_name: "feta".into(), ..Default::default() }, Some(&status)).await;
+    let size = flotilla_resources::CloudSandboxSize { cpus: 2, memory_bytes: 2048, disk_bytes: Some(4096) };
+    let realisation = FulfilmentRealisation::Drydock {
+        drydock: lab(),
+        provider: "stand-in".into(),
+        image: Some(PlacementImageSource::Literal(stand_in_image())),
+        size: size.clone(),
+    };
+    let kind = engine
+        .keyed::<FulfilmentKind>()
+        .create(
+            "flotilla",
+            &InputMeta::builder().name("drydock".into()).build(),
+            FulfilmentKindSpec::builder().host_ref(String::new()).pool("drydock".into()).realisation(realisation).build(),
+        )
+        .await
+        .expect("drydock kind");
+    let hosts = engine.listed();
+    let target = flotilla_admission::support::placement_target_host(&*hosts, "flotilla", &kind).await.expect("placed");
+    assert_eq!(target.reference.as_str(), "feta", "the host driving the drydockd");
+    let instance = flotilla_admission::support::provider_instance(&kind).expect("named provider");
+    let frozen = flotilla_admission::support::frozen_provider(&*hosts, "flotilla", &kind).await.expect("frozen provider");
+    assert_eq!(frozen.workspace_root, Some(advertisement.capabilities.workspace_root.display().to_string()));
+
+    // The environment the vessel asks for, as the crew writes it from the decision and the kind.
+    stand_in.spec.provider_address = Some(format!("account:{instance}/provider:{instance}").parse().expect("provider address"));
+    let drydock = stand_in.spec.cloud_sandbox.as_mut().expect("drydock spec");
+    drydock.size = size.clone();
+    drydock.image = stand_in_image();
+    let runtime = DockerControllerRuntime { state: Arc::clone(&stand_in.state) };
+    let provisioning = held(runtime.provision_environment(stand_in.env_id.as_str(), &stand_in.spec)).await.expect("provision");
+    let flotilla_provisioning::reconcilers::EnvironmentProvisioning::Cloud(cloud) = provisioning else {
+        panic!("a drydock vessel is provisioned as a cloud sandbox")
+    };
+    assert_eq!(
+        (cloud.provider_descriptor.instance.as_str(), cloud.provider_descriptor.image_digest.as_str()),
+        ("stand-in", stand_in_image().as_str())
+    );
+    let made =
+        held(::drydock::api::ProviderApi::inspect(&*stand_in.drydock, "stand-in", &cloud.backing_id)).await.expect("drydock's vessel");
+    let granted = made.granted_size.expect("granted size");
+    assert_eq!((granted.cpus, granted.memory_bytes, granted.disk_bytes), (f64::from(size.cpus), size.memory_bytes, size.disk_bytes));
+    held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("destroy");
+    stand_in.clean_up();
+}
+
+// A drydock vessel whose provider mounts host paths is given its host worktree and the main
+// repository's Git directory, each at its own path, and runs its processes as the worktree's
+// owner; its launch records what was mounted.
+#[tokio::test(start_paused = true)]
+async fn a_drydock_vessel_mounts_its_host_worktree_and_runs_as_its_owner() {
+    use std::os::unix::fs::MetadataExt;
+    let mut stand_in = stand_in_with(None, true, false, Some("feta")).await;
+    held(stand_in.provider.detect_readiness()).await;
+    let capabilities = stand_in.provider.capabilities().expect("declared");
+    assert_eq!(capabilities.storage_host.as_deref(), Some("feta"), "the provider advertises its storage host");
+    let worktree = stand_in.root().join("worktree");
+    let git = stand_in.root().join("main/.git");
+    fs::create_dir_all(&worktree).expect("worktree");
+    fs::create_dir_all(&git).expect("main git directory");
+    let metadata = fs::metadata(&worktree).expect("worktree metadata");
+    let owner = flotilla_resources::EnvironmentUser { uid: metadata.uid(), gid: metadata.gid() };
+    let at_its_own_path = |path: &Path| flotilla_resources::EnvironmentMount {
+        source_path: path.display().to_string(),
+        target_path: path.display().to_string(),
+        mode: flotilla_resources::EnvironmentMountMode::Rw,
+    };
+    let drydock = stand_in.spec.cloud_sandbox.as_mut().expect("drydock spec");
+    drydock.mounts = vec![at_its_own_path(&worktree), at_its_own_path(&git)];
+    drydock.user = Some(owner);
+    let runtime = DockerControllerRuntime { state: Arc::clone(&stand_in.state) };
+    let provisioning = held(runtime.provision_environment(stand_in.env_id.as_str(), &stand_in.spec)).await.expect("provision");
+    let flotilla_provisioning::reconcilers::EnvironmentProvisioning::Cloud(cloud) = provisioning else {
+        panic!("a drydock vessel is provisioned as a cloud sandbox")
+    };
+    let paths = [worktree.display().to_string(), git.display().to_string()];
+    let made =
+        held(::drydock::api::ProviderApi::inspect(&*stand_in.drydock, "stand-in", &cloud.backing_id)).await.expect("drydock's vessel");
+    let mounted = made.mounts.expect("the reference module reports mounts");
+    let mounted = mounted.iter().map(|mounted| (mounted.mount.target.clone(), mounted.mount.storage.to_string())).collect::<Vec<_>>();
+    assert_eq!(mounted, paths.iter().map(|path| (path.clone(), format!("host_path {path}"))).collect::<Vec<_>>());
+    assert_eq!(
+        flotilla_resources::VesselStorage::of(&cloud.provider_descriptor),
+        flotilla_resources::VesselStorage::HostWorktree { mounted: paths.to_vec() }
+    );
+    let commands = stand_in.handle().await.expect("provisioned handle").agent().commands();
+    let ran = held(commands.run("sh", &["-c", "printf %s:%s \"$(id -u)\" \"$(id -g)\""], &worktree, &ChannelLabel::Default)).await;
+    assert_eq!(ran.expect("a process in the worktree"), format!("{}:{}", owner.uid, owner.gid));
+    held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("destroy");
+    stand_in.clean_up();
+}
+
 // #4165: a provider whose vessels run on the host's own filesystem (drydock's
 // `local` module) cannot take a container's fixed `/opt/flotilla`: the vessel
 // layer lands below the vessel's own writable prefix, with its cleat state, and
 // the vessel's environment names them and the crew socket.
 #[tokio::test(start_paused = true)]
 async fn a_vessel_on_the_host_filesystem_takes_its_layer_below_its_own_prefix() {
-    let stand_in = stand_in_with(None, true, true).await;
+    let stand_in = stand_in_with(None, true, true, None).await;
     let runtime = DockerControllerRuntime { state: Arc::clone(&stand_in.state) };
     held(runtime.provision_environment(stand_in.env_id.as_str(), &stand_in.spec)).await.expect("provision");
     let handle = stand_in.handle().await.expect("provisioned handle");
@@ -840,6 +973,8 @@ struct StandIn {
     host: tokio::task::JoinHandle<()>,
     crew_connections: tokio::sync::mpsc::UnboundedReceiver<(EnvironmentId, SocketReach, tokio::net::UnixStream)>,
     refuse_tools: Arc<AtomicBool>,
+    drydock: Arc<Daemon>,
+    provider: Arc<DrydockEnvironmentProvider>,
 }
 
 impl StandIn {
@@ -887,11 +1022,12 @@ impl ::drydock::launch::ImageResolver for Digests {
 }
 
 async fn stand_in(declared_path: Option<&str>, harness_in_image: bool) -> StandIn {
-    stand_in_with(declared_path, harness_in_image, false).await
+    stand_in_with(declared_path, harness_in_image, false, None).await
 }
 
-/// With the provider declaring, or not, that its vessels run on the host's own filesystem.
-async fn stand_in_with(declared_path: Option<&str>, harness_in_image: bool, host_filesystem: bool) -> StandIn {
+/// With the provider declaring, or not, that its vessels run on the host's own filesystem, and
+/// that it mounts host paths of `storage_host`.
+async fn stand_in_with(declared_path: Option<&str>, harness_in_image: bool, host_filesystem: bool, storage_host: Option<&str>) -> StandIn {
     let temp = tempfile::Builder::new().prefix("dl-").tempdir_in("/tmp").expect("tempdir");
     let root = temp.path();
     {
@@ -912,9 +1048,13 @@ async fn stand_in_with(declared_path: Option<&str>, harness_in_image: bool, host
     .await;
     fs::write(root.join("credential"), "stand-in-key").expect("credential");
     fs::write(root.join("hosts"), "127.0.0.1 localhost\n").expect("hosts file");
+    let (storage_host, storage) = match storage_host {
+        Some(host) => (format!("storage_host='{host}'\n"), ", storage=[{kind='host_path', attach=['provision'], read_only=true}]"),
+        None => (String::new(), ""),
+    };
     let text = format!(
-        "[providers.stand-in]\nmodule='reference'\ncredential={{file='{}'}}\n\
-         settings={{agent=true, poll_interval_ms=10, workspace_root='{}', host_filesystem={host_filesystem}, \
+        "[providers.stand-in]\nmodule='reference'\ncredential={{file='{}'}}\n{storage_host}\
+         settings={{agent=true, poll_interval_ms=10, workspace_root='{}', host_filesystem={host_filesystem}{storage}, \
          reach={{kind='ssh', endpoint='gateway.test:22', user='minted', host_key='ssh-ed25519 AAAA'}}}}\n",
         root.join("credential").display(),
         root.join("workspace").display()
@@ -947,14 +1087,17 @@ async fn stand_in_with(declared_path: Option<&str>, harness_in_image: bool, host
         )
     })
     .await;
-    let provider = DrydockEnvironmentProvider::new(
-        flotilla_drydock::api::provider_api(drydock),
-        flotilla_drydock::agent::link(),
-        "stand-in".into(),
-        "reference".into(),
-    )
-    .with_agent_build(BUILD.to_vec())
-    .with_guest_agent_socket(root.join("vessel/agent.sock"));
+    let provider = Arc::new(
+        DrydockEnvironmentProvider::new(
+            flotilla_drydock::api::provider_api(drydock.clone()),
+            flotilla_drydock::agent::link(),
+            "stand-in".into(),
+            "reference".into(),
+        )
+        .with_publication(Some(lab()))
+        .with_agent_build(BUILD.to_vec())
+        .with_guest_agent_socket(root.join("vessel/agent.sock")),
+    );
 
     // The daemon: interior discovery finds the harness and the terminal pool.
     let config_base = root.join("config");
@@ -998,10 +1141,12 @@ async fn stand_in_with(declared_path: Option<&str>, harness_in_image: bool, host
         provider_address: Some(address.clone()),
         cloud_sandbox: Some(flotilla_resources::CloudSandboxEnvironmentSpec {
             probe_needs: Default::default(),
-            image: format!("example.test/crew@sha256:{}", "a".repeat(64)),
+            image: stand_in_image(),
             image_build_ref: None,
-            size: flotilla_resources::CloudSandboxSize { cpus: 1, memory_bytes: 1024, disk_bytes: Some(1024) },
+            size: stand_in_size(),
             lifetime_cap_seconds: None,
+            mounts: Vec::new(),
+            user: None,
             env,
         }),
         ..Default::default()
@@ -1051,12 +1196,27 @@ async fn stand_in_with(declared_path: Option<&str>, harness_in_image: bool, host
     .with_agent_material(agent_material)
     .with_skill_trees(LocalSkillSource::trees(root))
     .with_environment_sockets(Some(sockets));
-    state.environment_providers.insert(address, Arc::new(provider)).expect("provider address");
+    state.environment_providers.insert(address, provider.clone()).expect("provider address");
     let refuse_tools = Arc::new(AtomicBool::new(false));
     let tools = GenerationCli { root: root.to_path_buf(), refused: Arc::clone(&refuse_tools) };
     state.environment_tools = EnvironmentToolProvisioner::new(vec![Arc::new(tools)]);
     let state = Arc::new(state);
-    StandIn { temp, convoy, vessel, env_id, spec, state, surface, pool, _gateway: gateway, host, crew_connections, refuse_tools }
+    StandIn {
+        temp,
+        convoy,
+        vessel,
+        env_id,
+        spec,
+        state,
+        surface,
+        pool,
+        _gateway: gateway,
+        host,
+        crew_connections,
+        refuse_tools,
+        drydock,
+        provider,
+    }
 }
 
 /// The vessel's image, as interior discovery finds it: with its harness, or without one.

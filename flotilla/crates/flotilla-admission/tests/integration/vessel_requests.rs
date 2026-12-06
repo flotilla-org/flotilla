@@ -34,6 +34,7 @@ fn decision(host: &str) -> PlacementDecision {
     PlacementDecision {
         provider_instance: None,
         provider_workspace_root: None,
+        provider_storage_host: None,
         minimal_alternatives: Vec::new(),
         escalation_reason: None,
         kind: format!("host-direct-{host}"),

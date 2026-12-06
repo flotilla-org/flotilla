@@ -1,4 +1,5 @@
 //! Flotilla-owned settings are split from Drydock's provider configuration.
+use flotilla_protocol::provider::PublicationId;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -13,6 +14,27 @@ pub struct LabReach {
 struct Integration {
     #[serde(default)]
     provider: BTreeMap<String, Provider>,
+    publication: Option<PublicationId>,
+    #[serde(default)]
+    drydockd: Vec<LocalDrydockd>,
+}
+
+/// A drydockd on this machine that this flotillad drives through its API socket.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct LocalDrydockd {
+    pub publication: PublicationId,
+    pub socket: std::path::PathBuf,
+}
+
+/// Flotilla's settings beside drydock's provider configuration.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DrydockSettings {
+    pub lab_reach: BTreeMap<String, LabReach>,
+    /// The publication naming the drydockd this flotillad embeds.
+    pub publication: Option<PublicationId>,
+    /// The other drydockds this flotillad drives.
+    pub drydockds: Vec<LocalDrydockd>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -20,7 +42,7 @@ struct Provider {
     lab_reach: Option<LabReach>,
 }
 
-pub fn split_configuration(text: &str) -> Result<(String, BTreeMap<String, LabReach>), String> {
+pub fn split_configuration(text: &str) -> Result<(String, DrydockSettings), String> {
     let mut document: toml::Table = toml::from_str(text).map_err(|error| format!("invalid drydock TOML configuration: {error}"))?;
     #[derive(Deserialize)]
     struct Settings {
@@ -46,7 +68,8 @@ pub fn split_configuration(text: &str) -> Result<(String, BTreeMap<String, LabRe
             reach.insert(name, lab);
         }
     }
-    Ok((toml::to_string(&document).map_err(|_| "invalid drydock configuration")?, reach))
+    let settings = DrydockSettings { lab_reach: reach, publication: integration.publication, drydockds: integration.drydockd };
+    Ok((toml::to_string(&document).map_err(|_| "invalid drydock configuration")?, settings))
 }
 
 #[cfg(test)]
@@ -73,10 +96,23 @@ mod tests {
         if port == 0 {
             assert!(result.is_err());
         } else {
-            let (provider, reach) = result.unwrap();
+            let (provider, settings) = result.unwrap();
             assert!(!provider.contains("flotilla"));
             assert!(provider.contains("[providers.daytona]"), "{provider}");
-            assert_eq!(reach["daytona"].port, port);
+            assert_eq!(settings.lab_reach["daytona"].port, port);
         }
+    }
+
+    // A flotillad names the drydockd it embeds, and the others it drives by socket, by their
+    // publications; drydock's own configuration never sees them.
+    #[test]
+    fn drydockds_are_named_by_their_publications() {
+        let text = "[providers.feta-docker]\nmodule='docker_engine'\n[flotilla]\npublication={scope='drydock:lab', name='drydock/api'}\n\
+                    [[flotilla.drydockd]]\npublication={scope='drydock:lab', name='drydock/feta-2'}\nsocket='/run/drydock/api.sock'\n";
+        let (provider, settings) = split_configuration(text).unwrap();
+        assert!(!provider.contains("publication") && provider.contains("[providers.feta-docker]"), "{provider}");
+        let lab = |name: &str| PublicationId { scope: "drydock:lab".into(), name: name.into() };
+        assert_eq!(settings.publication, Some(lab("drydock/api")));
+        assert_eq!(settings.drydockds, vec![LocalDrydockd { publication: lab("drydock/feta-2"), socket: "/run/drydock/api.sock".into() }]);
     }
 }

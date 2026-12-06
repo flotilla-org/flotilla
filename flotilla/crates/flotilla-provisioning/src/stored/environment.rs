@@ -118,6 +118,11 @@ pub struct CloudSandboxRecipe {
     /// As [`DockerRecipe::env`]: nothing derived at launch.
     pub env: std::collections::BTreeMap<String, String>,
     pub probe_needs: std::collections::BTreeSet<flotilla_resources::CapabilityNeed>,
+    /// Paths on the provider's storage host, each mounted at its own path.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mounts: Vec<flotilla_resources::EnvironmentMount>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<flotilla_resources::EnvironmentUser>,
 }
 
 impl CloudSandboxRecipe {

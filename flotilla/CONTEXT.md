@@ -486,6 +486,8 @@ grant sets), and cost and availability break ties. Choosing a non-minimal
 one is a recorded escalation (ADR 0046). A kind holds its host, pool, cost
 class, **Grant Set** and realisation (the provider kind and image); how a
 realisation checks out, pulls and sizes memory is fixed in code, not per kind.
+A drydock kind names no host: it names its drydockd, by publication, and that
+drydockd's provider instance, with its image by digest and its size.
 _Avoid_: Placement policy (the retired form), backend.
 
 **Grant Set**:

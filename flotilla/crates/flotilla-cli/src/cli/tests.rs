@@ -517,6 +517,7 @@ fn convoy_explanation_shows_reserved_platform_fallback_without_escalation() {
         placement: Some(PlacementDecision {
             provider_instance: None,
             provider_workspace_root: None,
+            provider_storage_host: None,
             kind: "macos-scarce".into(),
             target_host: PlacementTargetHost { reference: CanonicalHostId::resolved("comte"), display_name: "comte".into() },
             minimal_alternatives: Vec::new(),

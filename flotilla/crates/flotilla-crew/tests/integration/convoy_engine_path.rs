@@ -473,6 +473,7 @@ async fn a_capacity_wait_is_a_note() {
     convoy.status.as_mut().expect("status").placement_decision = Some(PlacementDecision {
         provider_instance: None,
         provider_workspace_root: None,
+        provider_storage_host: None,
         kind: "docker".into(),
         target_host: PlacementTargetHost { reference: CanonicalHostId::resolved("feta"), display_name: "feta".into() },
         minimal_alternatives: Vec::new(),
@@ -527,6 +528,7 @@ fn placement_on(host: &str) -> flotilla_protocol::PlacementDecision {
     PlacementDecision {
         provider_instance: None,
         provider_workspace_root: None,
+        provider_storage_host: None,
         kind: "docker".into(),
         target_host: PlacementTargetHost { reference: CanonicalHostId::resolved(host), display_name: host.into() },
         minimal_alternatives: Vec::new(),

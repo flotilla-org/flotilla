@@ -36,6 +36,8 @@ fn spec() -> flotilla_resources::EnvironmentSpec {
             image_build_ref: None,
             size: flotilla_resources::CloudSandboxSize { cpus: 1, memory_bytes: 1024, disk_bytes: Some(1024) },
             lifetime_cap_seconds: None,
+            mounts: Vec::new(),
+            user: None,
             env: Default::default(),
         }),
         ..Default::default()
@@ -286,7 +288,7 @@ async fn stale_snapshot_absence_is_confirmed_by_inspect() {
     let prepared = provider.prepare(&spec(), &Default::default()).await.unwrap();
     let handle = provider.provision(EnvironmentId::new("snapshot-race"), &prepared, Default::default()).await.unwrap();
     let backing = fixture.api.inspect("memory", handle.backing_id()).await.unwrap();
-    let adopted = provider.handle(backing, spec().cloud_sandbox.unwrap().image, BTreeMap::new(), false).unwrap();
+    let adopted = provider.handle(backing, spec().cloud_sandbox.unwrap().image, BTreeMap::new(), None).unwrap();
     *adopted.watch.state.write().unwrap() = Some(ObservationState::Gone { cause: GoneCause::MissingOnList });
     assert!(matches!(adopted.observe().await.state, ObservationState::Running));
     fixture.api.environments.lock().unwrap().clear();

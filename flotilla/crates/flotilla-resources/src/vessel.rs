@@ -81,6 +81,9 @@ pub struct VesselStatus {
     /// The composed image this vessel runs, kept until relaunch (ADR 0062).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<VesselImage>,
+    /// How a drydock vessel's checkout reached it, as its provision went.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage: Option<VesselStorage>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub checkout_refs: BTreeMap<RepositoryKey, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -99,6 +102,26 @@ pub struct VesselStatus {
     // `credential_delivery_retry` and `credential_refresh_retry`. Retired with the vessel's
     // move onto the engine (#3108): `runtime_observation`, now its environment's home memory.
     // Earlier records carrying them still decode, as the struct accepts and drops unknown fields.
+}
+
+/// How a drydock vessel's checkout reached it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "storage", rename_all = "snake_case")]
+pub enum VesselStorage {
+    /// Its provider mounted these paths of a host worktree, each at its own path.
+    HostWorktree { mounted: Vec<String> },
+    /// It cloned its checkouts inside the vessel.
+    Cloned,
+}
+
+impl VesselStorage {
+    /// What a drydock launch's provider descriptor records of its mounts.
+    pub fn of(descriptor: &crate::EnvironmentProviderDescriptor) -> Self {
+        match descriptor.mounted.is_empty() {
+            true => Self::Cloned,
+            false => Self::HostWorktree { mounted: descriptor.mounted.clone() },
+        }
+    }
 }
 
 /// A vessel's frozen image: the composed identity, then the built digest once

@@ -321,7 +321,13 @@ pub(super) async fn verify_cloud_image_needs(
         pool: "cleat".into(),
         cost_class: Default::default(),
         grants: Default::default(),
-        realisation: flotilla_resources::FulfilmentRealisation::CloudSandboxPerVessel { image: Some(image.into()), size: None },
+        // The probe reads only which realisation this is.
+        realisation: flotilla_resources::FulfilmentRealisation::Drydock {
+            drydock: flotilla_resources::PublicationId { scope: String::new(), name: String::new() },
+            provider: String::new(),
+            image: Some(image.into()),
+            size: flotilla_resources::CloudSandboxSize { cpus: 0, memory_bytes: 0, disk_bytes: None },
+        },
     };
     let facts = crate::fulfilment_probe::probe_kind(
         &kind,

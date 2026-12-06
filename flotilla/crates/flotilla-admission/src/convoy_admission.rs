@@ -1641,7 +1641,7 @@ impl PlacementBuildJoiner<'_> {
         let Some(kind) = placement.selected.as_ref() else { return Ok(Default::default()) };
         let cloud = match &kind.spec.realisation {
             FulfilmentRealisation::DockerPerVessel { image: None } => false,
-            FulfilmentRealisation::CloudSandboxPerVessel { image: None, .. } => true,
+            FulfilmentRealisation::Drydock { image: None, .. } => true,
             _ => return Ok(Default::default()),
         };
         let resolved = resolve_vessel_images(self.kinds, namespace, project_ref, workflow).await?;
@@ -1657,9 +1657,12 @@ impl PlacementBuildJoiner<'_> {
             let built = flotilla_resources::PlacementImageSource::Built { identity: image.identity, image_build_ref: planned.name.clone() };
             let mut spec = kind.spec.clone();
             spec.realisation = match &kind.spec.realisation {
-                FulfilmentRealisation::CloudSandboxPerVessel { size, .. } => {
-                    FulfilmentRealisation::CloudSandboxPerVessel { image: Some(built), size: size.clone() }
-                }
+                FulfilmentRealisation::Drydock { drydock, provider, size, .. } => FulfilmentRealisation::Drydock {
+                    drydock: drydock.clone(),
+                    provider: provider.clone(),
+                    image: Some(built),
+                    size: size.clone(),
+                },
                 _ => FulfilmentRealisation::DockerPerVessel { image: Some(built) },
             };
             images.insert(vessel, spec);
@@ -2525,19 +2528,31 @@ impl AdmissionReadContext<'_> {
         let mut rejected = Vec::new();
         let composed_images = tokio::sync::OnceCell::new();
         for mut kind in kinds {
-            let canonical_kind_host = flotilla_resources::canonical_host_id(hosts.iter(), &kind.spec.host_ref);
-            let target_ref = canonical_kind_host
-                .as_ref()
-                .ok()
-                .and_then(Clone::clone)
-                .unwrap_or_else(|| CanonicalHostId::resolved(kind.spec.host_ref.clone()));
+            // A drydock kind places on the host driving its drydockd; one no host drives is unmet.
+            let host_ref = match &kind.spec.realisation {
+                FulfilmentRealisation::Drydock { drydock, .. } => crate::support::drydock_driver(hosts.iter(), drydock),
+                FulfilmentRealisation::RetiredCloudSandbox => Err("a retired cloud sandbox kind is never selected".to_string()),
+                _ => Ok(kind.spec.host_ref.clone()),
+            };
+            let host_ref = match host_ref {
+                Ok(host_ref) => host_ref,
+                Err(reason) => {
+                    let target_host =
+                        PlacementTargetHost { reference: CanonicalHostId::resolved(String::new()), display_name: String::new() };
+                    rejected.push(PlacementRefusal { kind: kind.metadata.name.clone(), target_host, reason });
+                    continue;
+                }
+            };
+            let canonical_kind_host = flotilla_resources::canonical_host_id(hosts.iter(), &host_ref);
+            let target_ref =
+                canonical_kind_host.as_ref().ok().and_then(Clone::clone).unwrap_or_else(|| CanonicalHostId::resolved(host_ref.clone()));
             let host = hosts.iter().find(|host| host.metadata.name == target_ref.as_str());
             let target_host = PlacementTargetHost {
                 reference: target_ref,
                 display_name: host
                     .map(|host| host.spec.display_name.clone())
                     .filter(|name| !name.is_empty())
-                    .unwrap_or_else(|| kind.spec.host_ref.clone()),
+                    .unwrap_or_else(|| host_ref.clone()),
             };
             let kind_name = kind.metadata.name.clone();
             let refusal = |reason: String| PlacementRefusal { kind: kind_name.clone(), target_host: target_host.clone(), reason };
@@ -2555,8 +2570,9 @@ impl AdmissionReadContext<'_> {
                     continue;
                 }
             };
-            if let Some(canonical_kind_host) = &canonical_kind_host {
-                kind.spec.host_ref = canonical_kind_host.to_string();
+            let host_ref = canonical_kind_host.as_ref().map(ToString::to_string).unwrap_or(host_ref);
+            if !kind.spec.host_ref.is_empty() {
+                kind.spec.host_ref.clone_from(&host_ref);
             }
             let vessel_cap = host.and_then(|host| host.spec.vessel_cap(&kind.spec.realisation));
             let single_tenant = host.is_some_and(|host| host.spec.single_tenant);
@@ -2566,7 +2582,7 @@ impl AdmissionReadContext<'_> {
             }
             // A convoy waits until all its vessels on a host fit, so one
             // that needs more vessels there than the cap could never start.
-            let placed_here = self.placed_here(&kind.spec.host_ref);
+            let placed_here = self.placed_here(&host_ref);
             let needed = workflow.vessels.len().max(1) as u32 + placed_here;
             if let Some(cap) = vessel_cap.filter(|cap| needed > *cap) {
                 rejected.push(refusal(format!("convoy needs {needed} vessels here, more than the host's cap of {cap}")));
@@ -2576,14 +2592,13 @@ impl AdmissionReadContext<'_> {
             // A kind that omits its image realises each vessel's composed
             // image: resolution provides every image need or refuses, naming it.
             let composed = match &kind.spec.realisation {
-                FulfilmentRealisation::CloudSandboxPerVessel { image: None, .. }
+                FulfilmentRealisation::Drydock { image: None, .. }
                     if crate::image_build::fleet_image_cache(&*self.kinds.designations, namespace).await?.is_none() =>
                 {
                     rejected.push(refusal(crate::image_build::CLOUD_IMAGE_CACHE_MISSING.to_string()));
                     continue;
                 }
-                FulfilmentRealisation::DockerPerVessel { image: None }
-                | FulfilmentRealisation::CloudSandboxPerVessel { image: None, .. } => {
+                FulfilmentRealisation::DockerPerVessel { image: None } | FulfilmentRealisation::Drydock { image: None, .. } => {
                     match composed_images.get_or_init(|| resolve_vessel_images(&self.kinds, namespace, project_ref, workflow)).await {
                         Ok(images) => Some(images),
                         Err(error) => {
@@ -2596,7 +2611,7 @@ impl AdmissionReadContext<'_> {
             };
             // Remote image testimony is checked inside the actual sandbox before
             // crew launch. Host privileges and other grants are never deferred.
-            let cloud_probe = matches!(kind.spec.realisation, FulfilmentRealisation::CloudSandboxPerVessel { .. });
+            let cloud_probe = matches!(kind.spec.realisation, FulfilmentRealisation::Drydock { .. });
             let image_covers =
                 |need: &CapabilityNeed| composed.is_some() && need.is_image_need() || cloud_probe && need.requires_guest_probe();
             let structurally_missing = needs
@@ -2677,7 +2692,7 @@ impl AdmissionReadContext<'_> {
                     self.vessel_occupancy(namespace, &host.metadata.name)
                         .await?
                         .free_slots(cap)
-                        .saturating_sub(self.placed_here(&kind.spec.host_ref)),
+                        .saturating_sub(self.placed_here(&host_ref)),
                 ),
                 _ => facts.and_then(|facts| facts.free_vessel_slots),
             };
@@ -2693,7 +2708,7 @@ impl AdmissionReadContext<'_> {
             if purpose == PlacementPurpose::Admission {
                 if let Some(reason) = unready_placement_refusal(
                     &kind.metadata.name,
-                    &kind.spec.host_ref,
+                    &host_ref,
                     host.and_then(|host| host.status.as_ref()),
                     self.runtime.clock.now(),
                 ) {
@@ -2713,6 +2728,7 @@ impl AdmissionReadContext<'_> {
             .await?;
             candidates.push(KindCandidate {
                 kind,
+                host_ref,
                 placement: PlacementResolution::selected(selected),
                 free_slots,
                 vessel_cap,
@@ -2776,7 +2792,7 @@ impl AdmissionReadContext<'_> {
                 .chain(reserved.iter())
                 .map(|candidate| FulfilmentAllocationCandidate {
                     kind: candidate.kind.metadata.name.clone(),
-                    host: candidate.kind.spec.host_ref.clone(),
+                    host: candidate.host_ref.clone(),
                     cost_class: candidate.kind.spec.cost_class.to_string(),
                     host_ready: candidate.host_ready,
                     sleeping_until: candidate.sleeping_until,
@@ -2925,9 +2941,11 @@ impl AdmissionReadContext<'_> {
                 }
                 workflow.vessels[index] = one.vessels.remove(0);
                 if let Some(selected) = resolution.selected.as_ref() {
+                    let frozen = crate::support::frozen_provider(&*self.kinds.hosts, namespace, selected).await?;
                     let decision = PlacementDecision {
                         provider_instance: crate::support::provider_instance(selected).map(str::to_owned),
-                        provider_workspace_root: crate::support::provider_workspace_root(&*self.kinds.hosts, namespace, selected).await?,
+                        provider_workspace_root: frozen.workspace_root,
+                        provider_storage_host: frozen.storage_host,
                         minimal_alternatives: alternatives.clone(),
                         escalation_reason: intent.escalation_reason.clone(),
                         kind: selected.metadata.name.clone(),
@@ -2965,10 +2983,15 @@ impl AdmissionReadContext<'_> {
                 .await?;
                 let (images, builds) = self.runtime.builds.compose_placement_images(namespace, project_ref, workflow, &result.0).await?;
                 image_builds.extend(builds);
+                let frozen = match result.0.selected.as_ref() {
+                    Some(selected) => crate::support::frozen_provider(&*self.kinds.hosts, namespace, selected).await?,
+                    None => Default::default(),
+                };
                 let decision = match result.0.selected.as_ref() {
                     Some(selected) => Some(PlacementDecision {
                         provider_instance: crate::support::provider_instance(selected).map(str::to_owned),
-                        provider_workspace_root: crate::support::provider_workspace_root(&*self.kinds.hosts, namespace, selected).await?,
+                        provider_workspace_root: frozen.workspace_root,
+                        provider_storage_host: frozen.storage_host,
                         minimal_alternatives: result.1.clone(),
                         escalation_reason: intent.escalation_reason.clone(),
                         kind: selected.metadata.name.clone(),
@@ -3204,10 +3227,15 @@ impl AdmissionReadContext<'_> {
         // workflow, which is the snapshot Bootstrap freezes and seeds from.
         let promises = flotilla_resources::promises::resolve_dispatch_promises(&workflow, &authored_owners, &intent.promises)?;
         let placement_policy = placement.selected.as_ref().map(|placement| placement.metadata.name.clone());
+        let frozen = match placement.selected.as_ref() {
+            Some(selected) => crate::support::frozen_provider(&*self.kinds.hosts, namespace, selected).await?,
+            None => Default::default(),
+        };
         let placement_decision = match placement.selected.as_ref() {
             Some(selected) => Some(PlacementDecision {
                 provider_instance: crate::support::provider_instance(selected).map(str::to_owned),
-                provider_workspace_root: crate::support::provider_workspace_root(&*self.kinds.hosts, namespace, selected).await?,
+                provider_workspace_root: frozen.workspace_root,
+                provider_storage_host: frozen.storage_host,
                 minimal_alternatives,
                 escalation_reason: intent.escalation_reason.clone(),
                 kind: selected.metadata.name.clone(),
@@ -3934,6 +3962,8 @@ impl PlacementResolution {
 
 pub struct KindCandidate {
     pub kind: ResourceObject<FulfilmentKind>,
+    /// The canonical host it places on: its own, or the one driving its drydockd.
+    pub host_ref: String,
     pub placement: PlacementResolution,
     pub free_slots: Option<u32>,
     /// The host's declared vessel cap for this kind's realisation (#3793, #4002).
@@ -4133,7 +4163,7 @@ pub async fn validate_workflow_agent_adapters(
     let required_adapters = required_workflow_agent_adapters(workflow)?;
     // Cloud images are verified through interior discovery before crew launch.
     // The controller cannot run an image-local probe for a remote sandbox.
-    if placement.is_some_and(|kind| matches!(kind.spec.realisation, FulfilmentRealisation::CloudSandboxPerVessel { .. })) {
+    if placement.is_some_and(|kind| matches!(kind.spec.realisation, FulfilmentRealisation::Drydock { .. })) {
         return Ok(());
     }
     // A composed image derives its harness layers from these same roles.
@@ -4739,7 +4769,9 @@ async fn image_placement_cost(
         FulfilmentRealisation, ImageAcquisitionCost, PlacementImageSource, FLEET_DESIGNATION_NAME, IMAGE_DIGESTS_CAPABILITY,
     };
     let image = match realisation {
-        FulfilmentRealisation::HostDirect | FulfilmentRealisation::CloudSandboxPerVessel { .. } => return Ok(ImageAcquisitionCost::Held),
+        FulfilmentRealisation::HostDirect | FulfilmentRealisation::Drydock { .. } | FulfilmentRealisation::RetiredCloudSandbox => {
+            return Ok(ImageAcquisitionCost::Held)
+        }
         FulfilmentRealisation::DockerPerVessel { image } => image,
     };
     let held = host
@@ -5323,6 +5355,7 @@ mod tests {
                 .placement_decision(PlacementDecision {
                     provider_instance: None,
                     provider_workspace_root: None,
+                    provider_storage_host: None,
                     kind: "remote-policy".into(),
                     target_host: PlacementTargetHost { reference: CanonicalHostId::resolved("remote"), display_name: "remote".into() },
                     minimal_alternatives: Vec::new(),
@@ -5341,6 +5374,119 @@ mod tests {
 
     // Admission's frozen snapshot kinds live beside the live kinds but are never
     // candidates, even when one would be the minimal choice, nor pinnable.
+    fn lab() -> flotilla_resources::PublicationId {
+        flotilla_resources::PublicationId { scope: "drydock:lab".into(), name: "drydock/api".into() }
+    }
+
+    /// A ready host whose flotillad drives drydockd `lab`, advertising its provider `feta-docker`.
+    async fn register_drydock_host(engine: &flotilla_provisioning_testkit::EngineReads, host: &str) {
+        use flotilla_protocol::provider::{
+            CheckoutStrategy, EnvironmentClass, MaterialMode, ProviderAdvertisement, ProviderCapabilities, ProviderKind, ProviderReadiness,
+        };
+        let hosts = engine.keyed::<ResourceHost>();
+        let created = hosts
+            .create(
+                "flotilla",
+                &InputMeta::builder().name(host.into()).build(),
+                flotilla_resources::HostSpec { display_name: host.into(), ..Default::default() },
+            )
+            .await
+            .expect("host");
+        let providers = vec![ProviderAdvertisement {
+            instance: "feta-docker".into(),
+            kind: Some(ProviderKind::new(EnvironmentClass::CloudSandbox, "docker_engine")),
+            readiness: ProviderReadiness::Ready,
+            drydock: Some(lab()),
+            capabilities: ProviderCapabilities {
+                material_modes: vec![MaterialMode::Frozen, MaterialMode::Pushed],
+                checkout_strategies: vec![CheckoutStrategy::CloneInVessel],
+                workspace_root: "/workspace".into(),
+                storage_host: Some(host.into()),
+                ..Default::default()
+            },
+        }];
+        let status = flotilla_resources::HostStatus {
+            capabilities: [(flotilla_resources::ENVIRONMENT_PROVIDERS_CAPABILITY.into(), serde_json::json!(providers))]
+                .into_iter()
+                .collect(),
+            heartbeat_at: Some(flotilla_resources::clock::now()),
+            ready: true,
+            disk_free_bytes: Some(u64::MAX),
+            admission_free_space_floor_bytes: Some(0),
+            ..Default::default()
+        };
+        hosts.set_status("flotilla", host, &created.metadata.resource_version, &status).await.expect("host status");
+    }
+
+    fn drydock_kind(drydock: flotilla_resources::PublicationId, provider: &str) -> FulfilmentKindSpec {
+        FulfilmentKindSpec::builder()
+            .host_ref(String::new())
+            .pool("cleat".into())
+            .realisation(FulfilmentRealisation::Drydock {
+                drydock,
+                provider: provider.into(),
+                image: Some(format!("registry.test/crew@sha256:{}", "a".repeat(64)).into()),
+                size: flotilla_resources::CloudSandboxSize { cpus: 2, memory_bytes: 4 << 30, disk_bytes: None },
+            })
+            .build()
+    }
+
+    fn tool_workflow() -> WorkflowTemplateSpec {
+        WorkflowTemplateSpec::builder()
+            .vessels(vec![VesselRequirement::builder()
+                .name("work".into())
+                .crew(vec![CrewSpec::builder().role("tool".into()).source(CrewSource::Tool { command: "true".into() }).build()])
+                .build()])
+            .build()
+    }
+
+    // A drydock kind names no host: admission places it on the one host whose flotillad drives
+    // its drydockd, and freezes the provider it names, that provider's guest root and its storage
+    // host.
+    #[tokio::test(start_paused = true)]
+    async fn a_drydock_kind_places_on_the_host_driving_its_drydockd() {
+        let fixture = handler_contract_fixture().await;
+        register_drydock_host(&fixture.engine.engine, "host").await;
+        let kinds = fixture.engine.reads().listed::<FulfilmentKind>();
+        kinds.create("flotilla", &InputMeta::builder().name("drydock".into()).build(), drydock_kind(lab(), "feta-docker")).await.unwrap();
+        let placement =
+            fixture.owner.resolve_created_convoy_placement("flotilla", "flotilla", &[], &tool_workflow(), None).await.expect("placed");
+        let selected = placement.selected.expect("the drydock kind");
+        assert_eq!((selected.metadata.name.as_str(), selected.spec.host_ref.as_str()), ("drydock", ""));
+        let hosts = fixture.engine.reads().listed::<ResourceHost>();
+        let target = crate::support::placement_target_host(&*hosts, "flotilla", &selected).await.expect("target");
+        assert_eq!(target.reference.as_str(), "host");
+        assert_eq!(crate::support::provider_instance(&selected), Some("feta-docker"));
+        let frozen = crate::support::frozen_provider(&*hosts, "flotilla", &selected).await.expect("frozen");
+        assert_eq!(
+            frozen,
+            crate::support::FrozenProvider { workspace_root: Some("/workspace".to_string()), storage_host: Some("host".to_string()) }
+        );
+        assert!(!selected.metadata.labels.contains_key(flotilla_environment::environment::ENVIRONMENT_PROVIDER_INSTANCE_LABEL));
+    }
+
+    // A kind naming a drydockd no flotillad drives, or a provider its drydockd does not list, is
+    // unmet: refused with that reason and never selected.
+    #[tokio::test(start_paused = true)]
+    async fn a_kind_naming_an_unreached_drydockd_or_provider_is_unmet() {
+        let fixture = handler_contract_fixture().await;
+        register_drydock_host(&fixture.engine.engine, "host").await;
+        let kinds = fixture.engine.reads().listed::<FulfilmentKind>();
+        let elsewhere = flotilla_resources::PublicationId { scope: "drydock:lab".into(), name: "drydock/elsewhere".into() };
+        kinds
+            .create("flotilla", &InputMeta::builder().name("elsewhere".into()).build(), drydock_kind(elsewhere, "feta-docker"))
+            .await
+            .unwrap();
+        kinds.create("flotilla", &InputMeta::builder().name("absent".into()).build(), drydock_kind(lab(), "absent")).await.unwrap();
+        kinds.create("flotilla", &InputMeta::builder().name("reached".into()).build(), drydock_kind(lab(), "feta-docker")).await.unwrap();
+        let placement =
+            fixture.owner.resolve_created_convoy_placement("flotilla", "flotilla", &[], &tool_workflow(), None).await.expect("placed");
+        assert_eq!(placement.selected.map(|kind| kind.metadata.name), Some("reached".to_string()));
+        let refused = placement.refused_candidates.into_iter().map(|refusal| (refusal.kind, refusal.reason)).collect::<BTreeMap<_, _>>();
+        assert!(refused["elsewhere"].contains("drydockd `drydock:lab:drydock/elsewhere` is driven by no flotillad"), "{refused:?}");
+        assert!(refused["absent"].contains("drydockd `drydock:lab:drydock/api` advertises no provider `absent`"), "{refused:?}");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn placement_snapshot_kinds_are_never_candidates() {
         let fixture = handler_contract_fixture().await;
@@ -5845,6 +5991,7 @@ mod tests {
             };
             KindCandidate {
                 image_cost: flotilla_resources::ImageAcquisitionCost::Held,
+                host_ref: "host".into(),
                 kind: kind.clone(),
                 placement: PlacementResolution::selected(kind),
                 free_slots: slots,

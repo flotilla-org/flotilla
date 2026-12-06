@@ -59,16 +59,18 @@ async fn contract(reads: &ResourceReads) {
         .await
         .expect("operator's");
 
-    let size = flotilla_resources::CloudSandboxSize { cpus: 4, memory_bytes: 8 << 30, disk_bytes: Some(10 << 30) };
-    // A literal, the composed image a policy leaves to admission, and the build admission froze.
+    let size = flotilla_resources::CloudSandboxSize { cpus: 4, memory_bytes: 8 << 30, disk_bytes: None };
+    let drydock = flotilla_resources::PublicationId { scope: "drydock:lab".into(), name: "drydock/api".into() };
+    // A literal, the composed image a kind leaves to admission, and the build admission froze.
     for (name, image) in [
-        ("cloud-sized", Some(PlacementImageSource::Literal("image@sha256:digest".into()))),
+        ("cloud-sized", Some(PlacementImageSource::Literal(format!("image@sha256:{}", "a".repeat(64))))),
         ("cloud-composed", None),
         ("cloud-built", Some(PlacementImageSource::Built { identity: "identity".into(), image_build_ref: "image-identity-amd64".into() })),
     ] {
-        let cloud = kind("cleat", FulfilmentRealisation::CloudSandboxPerVessel { image, size: Some(size.clone()) });
-        kinds.create(NS, &labelled(name, &[]), cloud.clone()).await.expect("cloud");
-        assert_eq!(kinds.get(NS, name).await.expect("get cloud").spec, cloud, "the image and the policy's size survive storage");
+        let realisation = FulfilmentRealisation::Drydock { drydock: drydock.clone(), provider: "docker".into(), image, size: size.clone() };
+        let cloud = FulfilmentKindSpec { host_ref: String::new(), ..kind("cleat", realisation) };
+        kinds.create(NS, &labelled(name, &[]), cloud.clone()).await.expect("drydock");
+        assert_eq!(kinds.get(NS, name).await.expect("get drydock").spec, cloud, "the drydockd, provider, image and size survive storage");
     }
 
     let read = kinds.get(NS, "placement-snapshot-012345abcdef").await.expect("get snapshot");

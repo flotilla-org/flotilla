@@ -67,6 +67,9 @@ pub struct PlacementViableCandidate {
 pub struct PlacementDecision {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_workspace_root: Option<String>,
+    /// The machine whose filesystem the drydock provider's host paths name, when it mounts them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_storage_host: Option<String>,
     /// The identifier of the environment provider admission resolved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_instance: Option<String>,
