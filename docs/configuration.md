@@ -32,9 +32,8 @@ override can admit review-less workflows:
 
 ## Convoy start attachment
 
-By default, `flotilla convoy start` attaches to the new convoy only when the
-daemon has no presentation-manager connector (`flotilla pm connect`) connected.
-`--attach` and `--no-attach` always override that heuristic.
+By default, `flotilla convoy start` attaches to the new convoy.
+`--attach` and `--no-attach` always override that default.
 
 To override the default for every convoy start that omits those flags, set
 `auto_attach` in `~/.config/flotilla/config.toml`:

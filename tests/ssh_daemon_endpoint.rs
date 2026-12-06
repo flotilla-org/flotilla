@@ -95,7 +95,7 @@ async fn local_and_ssh_share_hello_surface_request_and_teardown_contract() {
         let directory = TestSocketDir::new();
         let socket = directory.socket_path("daemon.sock");
         let listener = UnixListener::bind(&socket).expect("bind contract daemon");
-        let surface = SurfaceDeclaration::ambient_for_namespace("endpoint-contract");
+        let surface = SurfaceDeclaration::focal_for_namespace("endpoint-contract");
         let declared = surface.clone();
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.expect("accept contract client");
@@ -166,7 +166,7 @@ async fn absent_remote_daemon_does_not_touch_local_daemon_state() {
         &config,
         &state,
         false,
-        SurfaceDeclaration::ambient_for_namespace("endpoint-contract"),
+        SurfaceDeclaration::focal_for_namespace("endpoint-contract"),
     )
     .await
     {

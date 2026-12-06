@@ -15,7 +15,7 @@ pub fn cli_surface_from(role: Option<&str>, namespace: Option<&str>) -> flotilla
         Some(role) => flotilla_protocol::PrincipalRef { namespace: namespace.into(), name: format!("{role} agent") },
         None => flotilla_protocol::PrincipalRef::implicit_for_namespace(namespace),
     };
-    flotilla_protocol::SurfaceDeclaration { principal_ref, character: flotilla_protocol::SurfaceCharacter::Focal }
+    flotilla_protocol::SurfaceDeclaration { principal_ref }
 }
 #[cfg(unix)]
 pub fn reset_sigpipe() {
@@ -44,7 +44,7 @@ pub async fn connect_cli_socket(
         config,
         state,
         require,
-        flotilla_protocol::SurfaceDeclaration { principal_ref, character: flotilla_protocol::SurfaceCharacter::Focal },
+        flotilla_protocol::SurfaceDeclaration { principal_ref },
     )
     .await
 }

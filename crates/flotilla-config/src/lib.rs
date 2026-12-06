@@ -76,8 +76,8 @@ pub struct FlotillaConfig {
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct ConvoyConfig {
-    /// Override presence-aware auto-attach for convoy starts without an
-    /// explicit `--attach` or `--no-attach`.
+    /// Whether a convoy start without an explicit `--attach` or `--no-attach`
+    /// attaches; unset attaches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_attach: Option<bool>,
 }
