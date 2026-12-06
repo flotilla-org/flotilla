@@ -81,7 +81,7 @@ struct Pending {
     environments: BTreeSet<String>,
     /// The projects whose membership may have changed.
     projects: BTreeSet<String>,
-    /// A credential definition changed: every environment, and refreshes that gave up, again.
+    /// A credential definition changed: every environment again.
     definitions: bool,
     /// The central Codex login rotated: every crew's copy follows it.
     codex_rotated: bool,
@@ -341,7 +341,7 @@ impl CredentialDelivery {
             Ok(())
         };
         self.follow_codex_login(pending.codex_rotated, now).instrument(info_span!("credential_delivery.codex_login")).await;
-        let wake = GithubAppRefreshWake { projects: pending.projects, retry_given_up: pending.definitions };
+        let wake = GithubAppRefreshWake { projects: pending.projects };
         let refreshed = self.store.refresh_github_app_tokens(&wake).instrument(info_span!("credential_delivery.github_app_refresh")).await;
         for error in &refreshed.errors {
             warn!(error = %error.message, environment = %error.environment_ref, "failed to refresh GitHub App credential delivery");
