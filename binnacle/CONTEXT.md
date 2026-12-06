@@ -70,7 +70,7 @@ _Avoid_: Owner, container
 
 **Facet**:
 One way a Described Table row can be opened, from the description's `facets`: a recipe (`cleat-session`, `agent-session`, `jackstay`, `url`, `command`; open), the columns holding the recipe's fields or a command line of templates, and which states mean it can be reached. It may name the presentation it opens (`terminal`, `conversation`); Facets of one subject that name the same one are routes to it, and one naming none is a presentation of its own (`group_by_presentation`). A row's Facet opens the row its `facet-of` key refers to when that key relates it, else the row's own Subject. A table whose description has Facets is a facet table; one naming a Subject is a subject table, and the listing (`GET /tables`) marks both. `Facet` and `Listing` in `binnacle-described`, read in a row through `DescribedSource::row_facets`.
-_Avoid_: Link, action, view (a Facet opens; starting and resuming are verbs)
+_Avoid_: Link, view (a Facet opens; starting and resuming are verbs, and in a row's menu a Facet is an Open Row Action)
 
 **Described Source Handle**:
 A Described Table source behind the C API (`BinnacleDescribedSource` in `binnacle.h`): it takes the rows stream's messages, pumps and fills the Grid it drives, and gives a native renderer each cell's Typed Value and formatted text, each column's description, and Distinct Values. Like the source it holds, it is used from one thread. A Rust host builds one from its own source with `BinnacleDescribedSource::from_source`.
@@ -316,8 +316,16 @@ In header form, where a group has no Group Item, a match on its label lands on t
 _Avoid_: Collapsed match, buried match
 
 **Row Menu Item**:
-An item a host adds to a row's menu in an adapter: a name and a label, given per row, so a host can leave them off Summary Items (`RowTarget` in ratatui, the row ID on the web). Choosing one reports the name and the row back to the host (`RowChoice` in ratatui, `onRowItem` on the web); there is no Effect, so the C and wasm boundaries do not carry it. A hook until the host-defined row actions of #289 resolve.
+An item a host adds to a row's menu in an adapter: a name and a label, given per row, so a host can leave them off Summary Items (`RowTarget` in ratatui, the row ID on the web). Choosing one reports the name and the row back to the host (`RowChoice` in ratatui, `onRowItem` on the web); there is no Effect, so the C and wasm boundaries do not carry it. A hook, deprecated by Row Actions once they land (#431), and removed in the release after.
 _Avoid_: Row action, context-menu entry
+
+**Row Action**:
+Something a row's menu offers to do with the row, or with the picks the view shows: Invoke (a server's verb for the row's subject kind, or a host's own action) or Open (one of the row's Facets). A Table Source gives a catalogue per table and, asked only for the focused row and the picks, each action's availability: available, inapplicable with the failing condition, or broken with the reason. The Grid owns the menu (`x`), the targets, confirming and the parameter form, and emits an Effect. Activate runs the kind's default verb, else the first reachable Facet. Ruled in #289.
+_Avoid_: Command, operation, Row Menu Item (the hook it replaces), verb (for a host's own action or a Facet)
+
+**Action Mark**:
+A row's state while a Row Action acts on it, set by the source: pending (drawn after about 150 ms, until the subject's outcome comes, a 202's included) or failed with the reason (until the row next changes, the user dismisses it, or it is invoked again). A verb's `done` clears it; work that goes on after shows in the subject's own state.
+_Avoid_: Busy flag, spinner, error row
 
 **Refused Drop**:
 A drop target the source turns down as the user drags, with why: between groups (a Leaf moves only within its own group) or a Summary Item (Group Items and totals never move). The adapters draw the drop line in the error colour with a caption, and nothing moves on release. Editing a Summary Item's figures is refused the same way, the edit cancelled.
