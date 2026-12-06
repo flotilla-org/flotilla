@@ -401,7 +401,7 @@ pub fn fenced(
 }
 
 /// The reads [`live`] makes: a read's, or a write's inside its own transaction.
-trait Pages {
+pub(crate) trait Pages {
     fn page_of<Q>(&mut self, query: &flotilla_schema::IndexQuery<Q>, after: Option<&Cursor>) -> Result<Page, StoreError>;
     fn load_of<K: Kind>(&mut self, id: ResourceId) -> Result<Option<Loaded<K>>, StoreError>;
 }
@@ -427,7 +427,11 @@ impl Pages for Write<'_> {
 }
 
 /// The live resources of kind `K` that `query` selects, as `code` identities, each at its version.
-fn live<K, Q>(reads: &mut impl Pages, query: &flotilla_schema::IndexQuery<Q>, code: KindCode) -> Result<Vec<(Identity, u64)>, StoreError>
+pub(crate) fn live<K, Q>(
+    reads: &mut impl Pages,
+    query: &flotilla_schema::IndexQuery<Q>,
+    code: KindCode,
+) -> Result<Vec<(Identity, u64)>, StoreError>
 where
     K: flotilla_state_machines::machines::lifecycle::LifecycleKind,
     Resource<Lifecycle<K>>: Kind,
