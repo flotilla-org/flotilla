@@ -380,6 +380,7 @@ class Canary:
             (self.root / directory).mkdir(parents=True)
         # Left unnamed, the probe's Host would take this machine's name, which a fleet host has.
         config = self.root / 'config/daemon.toml'
+        # A caller may seed settings first, as the real-daemon contract does; they are kept.
         existing = config.read_text() if config.exists() else ''
         config.write_text(f'host_name = "{CANARY_HOST_NAME}"\n{existing}')
         docker_vessels(self.host_home, self.root / 'config')
