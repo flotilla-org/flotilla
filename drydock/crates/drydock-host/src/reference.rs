@@ -92,6 +92,9 @@ struct ReferenceSettings {
     /// The owner the modelled vendor reports of all storage.
     #[serde(default)]
     storage_owner: Option<Owner>,
+    /// Whether the modelled engine remaps users; unsaid by default.
+    #[serde(default)]
+    remaps_users: Option<bool>,
 }
 fn default_exclusive_label() -> bool {
     true
@@ -238,7 +241,7 @@ impl Provider for Reference {
             semantics: Semantics { settles: true, idempotent: true, owner_scoped: !self.settings.owned, token_is_id: false },
             carries: vec![],
             storage: self.settings.storage.clone(),
-            remaps_users: None,
+            remaps_users: self.settings.remaps_users,
         }
     }
     async fn prepare(&self, r: PrepareRequest, _: &Credentials) -> Result<Prepared> {

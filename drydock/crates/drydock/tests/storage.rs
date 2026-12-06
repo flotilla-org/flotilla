@@ -70,16 +70,23 @@ fn refused(answer: (u16, Value), words: &[&str]) {
     assert!(body.get("left").is_none_or(|left| left["kind"] == "none"), "{body}");
 }
 
-// The operator's storage_host comes back on the declaration, beside the declared storage.
+// The operator's storage_host comes back on the declaration, beside the declared storage
+// and whether the engine remaps users.
 #[tokio::test]
 async fn the_declaration_states_storage_host_and_storage() {
-    let h = Harness::start(json!({"storage": [declared("host_path", &["provision"], false)]}), json!({"storage_host": "feta"})).await;
+    let h = Harness::start(
+        json!({"storage": [declared("host_path", &["provision"], false)], "remaps_users": true}),
+        json!({"storage_host": "feta"}),
+    )
+    .await;
     let declaration = h.client.provider("a").await.unwrap();
     assert_eq!(declaration.storage_host.as_deref(), Some("feta"));
     assert_eq!(declaration.capabilities.storage[0].kind, StorageKind::HostPath);
+    assert_eq!(declaration.capabilities.remaps_users, Some(true));
     let h = Harness::start(json!({}), json!({})).await;
     let declaration = h.client.provider("a").await.unwrap();
     assert_eq!((declaration.storage_host, declaration.capabilities.storage), (None, vec![]));
+    assert_eq!(declaration.capabilities.remaps_users, None);
 }
 
 // A kind the module does not declare is refused, in a provision and on attach.
