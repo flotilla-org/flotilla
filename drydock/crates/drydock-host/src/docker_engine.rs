@@ -92,6 +92,8 @@ struct Made {
 #[serde(rename_all = "PascalCase")]
 struct Container {
     id: kit::api::Text,
+    /// The image's id.
+    image: Option<String>,
     state: State,
     config: Option<Config>,
     host_config: Option<HostConfig>,
@@ -142,6 +144,8 @@ struct HostConfig {
 #[serde(rename_all = "PascalCase")]
 struct Row {
     id: kit::api::Text,
+    #[serde(rename = "ImageID")]
+    image_id: Option<String>,
     state: kit::api::Text,
     labels: Option<BTreeMap<String, String>>,
     host_config: Option<HostConfig>,
@@ -244,6 +248,7 @@ impl Module for DockerEngineModule {
                 platform: None,
                 remaps_users: None,
             }),
+            images: Mutex::default(),
         }))
     }
 }
@@ -255,6 +260,8 @@ pub struct DockerEngine {
     api: Api,
     endpoint: Arc<Endpoint>,
     stated: Mutex<Stated>,
+    /// Each image's platform as the engine stated it, by image id.
+    images: Mutex<BTreeMap<String, Platform>>,
 }
 /// What the engine last said of itself.
 struct Stated {
@@ -368,9 +375,30 @@ impl DockerEngine {
     async fn container(&self, id: &str, c: &Credentials) -> Result<Container> {
         self.api.get(self.container_url(id, &["json"])?, c).await
     }
+    /// The platform the engine states for a container's image, which an id
+    /// names for good; none if the engine no longer holds it.
+    async fn image_platform(&self, image: Option<&str>, c: &Credentials) -> Result<Option<Platform>> {
+        let Some(image) = image.filter(|i| !i.is_empty()) else { return Ok(None) };
+        if let Some(known) = self.images.lock().unwrap_or_else(PoisonError::into_inner).get(image) {
+            return Ok(Some(known.clone()));
+        }
+        let Some(found) = self.api.find::<Image>(self.url(&["images", image, "json"])?, c).await? else { return Ok(None) };
+        let platform = stated_platform(found.os, found.architecture);
+        if let Some(platform) = &platform {
+            self.images.lock().unwrap_or_else(PoisonError::into_inner).insert(image.to_owned(), platform.clone());
+        }
+        Ok(platform)
+    }
     /// A row as the engine states it. Egress is enforced when the container
     /// has no network; the engine states no disk, so no granted size.
-    fn environment(&self, id: String, state: String, labels: Option<BTreeMap<String, String>>, network: Option<String>) -> Environment {
+    fn environment(
+        &self,
+        id: String,
+        state: String,
+        labels: Option<BTreeMap<String, String>>,
+        network: Option<String>,
+        platform: Option<Platform>,
+    ) -> Environment {
         let isolated = network.as_deref() == Some("none");
         Environment {
             id,
@@ -379,7 +407,7 @@ impl DockerEngine {
             state: kit::observe(STATES, &state),
             granted_size: None,
             egress: if isolated { Enforcement::Enforced } else { Enforcement::Advisory },
-            platform: None,
+            platform,
             egress_measured: false,
             egress_policy: network.filter(|_| isolated),
             timestamp: None,
@@ -389,7 +417,8 @@ impl DockerEngine {
     }
     /// Inspect's row: the list row's words, with the exit code, the memory
     /// kill and the engine's error as the reason, and the time of the state.
-    fn inspected(&self, v: Container) -> Environment {
+    async fn inspected(&self, v: Container, c: &Credentials) -> Result<Environment> {
+        let platform = self.image_platform(v.image.as_deref(), c).await?;
         let s = v.state;
         let mut words = Vec::new();
         if matches!(&*s.status, "exited" | "dead") {
@@ -403,13 +432,13 @@ impl DockerEngine {
             _ => None,
         };
         let (network, asked) = v.host_config.map_or((None, None), |h| (h.network_mode, h.mounts));
-        let mut environment = self.environment(v.id.into(), s.status.into(), v.config.and_then(|c| c.labels), network);
+        let mut environment = self.environment(v.id.into(), s.status.into(), v.config.and_then(|c| c.labels), network, platform);
         environment.timestamp = at;
         environment.mounts = v.mounts.map(|reported| mounted(reported, asked.as_deref().unwrap_or_default()));
         if let Some(vendor) = &mut environment.vendor {
             vendor.reason = (!words.is_empty()).then(|| words.join(", "));
         }
-        environment
+        Ok(environment)
     }
     /// A process made by exec, as `user`, with stdin attached or stderr. Root
     /// is uid 0 inside the container, which a user-namespaced engine maps to
@@ -607,8 +636,11 @@ impl Provider for DockerEngine {
         let response =
             self.api.send(Method::POST, url.clone(), Body::json(&body)?, c, true, &[]).await.map_err(ProvisionFailure::creating)?;
         if response.status() == reqwest::StatusCode::CONFLICT {
-            let mut found =
-                self.inspected(self.container(&name, c).await.map_err(|e| e.context("taking up the container the name holds"))?);
+            let found = match self.container(&name, c).await {
+                Ok(container) => self.inspected(container, c).await,
+                Err(e) => Err(e),
+            };
+            let mut found = found.map_err(|e| e.context("taking up the container the name holds"))?;
             if found.label.as_deref() != Some(r.label.as_str()) {
                 return Err(refused(format!("container {name} does not carry label {}", r.label)).into());
             }
@@ -628,10 +660,11 @@ impl Provider for DockerEngine {
         if let Err(e) = self.api.call::<IgnoredAny>(Method::POST, start, Body::None, c).await {
             return Err(left(e, "starting the container"));
         }
-        match self.container(&made.id, c).await {
-            Ok(container) => Ok(Provisioned::Created(self.inspected(container))),
-            Err(e) => Err(left(e, "inspecting the started container")),
-        }
+        let found = match self.container(&made.id, c).await {
+            Ok(container) => self.inspected(container, c).await,
+            Err(e) => Err(e),
+        };
+        found.map(Provisioned::Created).map_err(|e| left(e, "inspecting the started container"))
     }
     /// Every container, stopped ones included; on a shared account only those
     /// carrying this instance's label, by the engine's own filter.
@@ -643,13 +676,16 @@ impl Provider for DockerEngine {
             url.query_pairs_mut().append_pair("filters", &filters.to_string());
         }
         let rows: Vec<Row> = self.api.get(url, c).await?;
-        Ok(rows
-            .into_iter()
-            .map(|v| self.environment(v.id.into(), v.state.into(), v.labels, v.host_config.and_then(|h| h.network_mode)))
-            .collect())
+        let mut environments = Vec::with_capacity(rows.len());
+        for v in rows {
+            let platform = self.image_platform(v.image_id.as_deref(), c).await?;
+            let network = v.host_config.and_then(|h| h.network_mode);
+            environments.push(self.environment(v.id.into(), v.state.into(), v.labels, network, platform));
+        }
+        Ok(environments)
     }
     async fn inspect(&self, id: &str, c: &Credentials) -> Result<Environment> {
-        Ok(self.inspected(self.container(id, c).await?))
+        self.inspected(self.container(id, c).await?, c).await
     }
     /// Removes a running container too, with its anonymous volumes: named
     /// volumes and bound paths stay.

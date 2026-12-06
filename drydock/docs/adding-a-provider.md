@@ -172,9 +172,12 @@ egress, so its routes lack `None`.
   first preferred. A vendor that states its own platform is read rather
   than given a fixed list: Docker Engine asks the engine's version call in
   `refresh_readiness` (drydock-host calls it before every declaration) and
-  declares no platform until the engine has answered. `image_routes` says how an image gets in. Docker takes a
-  public image by digest: `RegistryPull` with `Anonymous` auth, credential
-  registration `NotRequired`, and `tools_layer: Upload`. In `prepare`, call
+  declares no platform until the engine has answered. An environment's
+  platform is the one the vendor states for it: Docker Engine reads its
+  container's image, never the engine's own. `image_routes` says how an
+  image gets in. Docker takes a public image by digest: `RegistryPull`
+  with `Anonymous` auth, credential registration `NotRequired`, and
+  `tools_layer: Upload`. In `prepare`, call
   `kit::image::check_prepare`, which refuses routes the module lacks,
   undigested references and other platforms. In `provision`, call
   `check_prepared`.
