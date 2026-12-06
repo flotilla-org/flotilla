@@ -5368,6 +5368,7 @@ uishell_controlled_split_boundary_ui(UIShell_ControlledSplit *split, Rng2F32 rec
       ui_set_next_hover_cursor(WM_Cursor_LeftRight);
       UI_Box *box = ui_build_box_from_stringf(UI_BoxFlag_Clickable, "###control_split_boundary_%I64u", split->owner_cfg->id);
       UI_Signal sig = ui_signal_from_box(box);
+      rd_boundary_highlight(sig, Axis2_X, boundary_rect);
       if(ui_double_clicked(sig))
       {
         ui_kill_action();
@@ -5821,6 +5822,26 @@ rd_accent_color(void)
   Vec4F32 color = ui_color_from_tags_key_extras(ui_top_tags_key(), extras_array);
   color.w = 1.f;
   return color;
+}
+
+// A resize boundary's line in the accent colour, shown while a press there
+// would start a drag and while it drags. Build it straight after the
+// boundary's box, before what the boundary sits over, so it draws on top.
+internal void
+rd_boundary_highlight(UI_Signal sig, Axis2 split_axis, Rng2F32 hit_rect)
+{
+  F32 t = ui_anim(ui_key_from_stringf(sig.box->key, "highlight_t"), (F32)(ui_hovering(sig) || ui_dragging(sig)),
+                  .rate = rd_state->menu_animation_rate);
+  if(t < 0.01f) { return; }
+  F32 thickness = Max(2.f, floor_f32(ui_top_font_size()*0.15f));
+  F32 mid = (hit_rect.p0.v[split_axis] + hit_rect.p1.v[split_axis])*0.5f;
+  Rng2F32 line = hit_rect;
+  line.p0.v[split_axis] = floor_f32(mid - thickness*0.5f);
+  line.p1.v[split_axis] = line.p0.v[split_axis] + thickness;
+  Vec4F32 color = rd_accent_color();
+  color.w = t;
+  UI_Rect(line) UI_BackgroundColor(color)
+  { ui_build_box_from_key(UI_BoxFlag_DrawBackground, ui_key_zero()); }
 }
 
 internal Vec4F32
@@ -6290,6 +6311,7 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
           ui_set_next_hover_cursor(split_axis == Axis2_X ? WM_Cursor_LeftRight : WM_Cursor_UpDown);
           UI_Box *box = ui_build_box_from_key(UI_BoxFlag_Clickable, ui_key_from_stringf(rd_panel_ui_key(min_child->address), "boundary_%I64u", max_child->address.id));
           UI_Signal sig = ui_signal_from_box(box);
+          rd_boundary_highlight(sig, split_axis, boundary_rect);
           B32 sidebar_boundary = rd_dock_host_kind_from_panel_owner(panel->address.owner) == RD_DockHostKind_Sidebar;
           RD_BoundaryResize *resize = rd_boundary_resize_from_key(box->key);
           if(ui_double_clicked(sig))
@@ -7633,6 +7655,7 @@ rd_view_dock_ui(RD_ViewAddress host, Rng2F32 rect)
         ui_set_next_hover_cursor(WM_Cursor_LeftRight);
         UI_Box *seam = ui_build_box_from_stringf(UI_BoxFlag_Clickable, "###view_dock_seam_%I64x", key.u64[0]);
         UI_Signal sig = ui_signal_from_box(seam);
+        rd_boundary_highlight(sig, Axis2_X, r2f32p(column.x0 - hit, column.y0, column.x0 + hit, column.y1 - strip));
         if(ui_double_clicked(sig)) { ui_kill_action(); rd_view_setting_clear(host, str8_lit("dock_width")); }
         else if(ui_pressed(sig)) { ui_store_drag_struct(&width); }
         else if(ui_dragging(sig))
@@ -8208,9 +8231,11 @@ rd_window_frame(void)
 
       // rjf: begin & push initial stack values
       if(rd_state->frame_replay.suppress_input) { MemoryZeroStruct(&ws->ui_events); }
+      if(rd_state->frame_replay.inject_input) { ws->ui_events = rd_state->frame_replay.events; }
       ui_begin_build(ws->os, &ws->ui_events, &icon_info, ws->theme, &animation_info, rd_state->frame_dt, rd_state->frame_dt);
       ui_state->scroll_bars_reserved = wm_get_system_info()->scroll_bars_always_shown;
       if(rd_state->frame_replay.suppress_input) { ui_state->mouse = v2f32(-10000, -10000); }
+      if(rd_state->frame_replay.inject_input) { ui_state->mouse = rd_state->frame_replay.mouse; }
       ui_push_font(rd_font_from_slot(RD_FontSlot_Main));
       ui_push_font_size(top_level_font_size);
       ui_push_text_padding(floor_f32(ui_top_font_size()*0.3f));
@@ -9976,9 +10001,11 @@ rd_window_frame(void)
                                                                      ws->theme);
     access_close(workspace_theme_access);
 
+    // The boundary first: the first box under the pointer takes a press, and
+    // the sidebar's rows and the tool strip's buttons run under its edges.
+    B32 control_split_is_changing = uishell_controlled_split_boundary_ui(&root_controlled_split, content_rect);
     uishell_control_surface_ui(control_surface_rect, &root_controlled_split);
     uishell_tool_strip_ui(ws, uishell_tool_strip_rect(&root_controlled_split, content_rect), &root_controlled_split);
-    B32 control_split_is_changing = uishell_controlled_split_boundary_ui(&root_controlled_split, content_rect);
     if(control_split_is_changing)
     {
       ws->window_layout_reset = 1;

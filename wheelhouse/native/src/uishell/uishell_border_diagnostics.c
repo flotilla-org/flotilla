@@ -176,6 +176,67 @@ uishell_border_diagnostics(RD_WindowState *ws)
     if(had_show) { cfg_node_new_replace(rd_state->cfg, show, old_show); }
     else { cfg_node_release(rd_state->cfg, show); }
   }
+  // The sidebar's seam takes a press anywhere in its reach, over the
+  // sidebar's rows on one side and the tool strip on the other (the first
+  // box under the pointer takes it), and the drag moves the seam with the
+  // pointer.
+  {
+    F32 font_size = 0;
+    UIShell_RegsScope(.window = ws->cfg_id, .panel = rd_nil_panel_address, .view = rd_nil_view_address, .tab = rd_nil_view_address)
+    { font_size = rd_font_size(); }
+    F32 reach = font_size/3.f;
+    rd_state->frame_replay.suppress_input = 0;
+    rd_state->frame_replay.inject_input = 1;
+    for(U32 probe = 0; probe < 4; probe++)
+    {
+      Temp scratch = scratch_begin(&saved.arena, 1);
+      Rng2F32 client = wm_client_rect_from_window(ws->os);
+      F32 available = dim_2f32(client).x - 2.f*rd_window_edge_inset_px(ws);
+      cfg_node_new_replacef(rd_state->cfg, pct, "%.9f", floor_f32(available*0.2f)/available);
+      rd_state->frame_replay.events = (UI_EventList){0};
+      rd_state->frame_replay.mouse = v2f32(-10000, -10000);
+      fnt_frame(); dr_begin_frame(rd_font_from_slot(RD_FontSlot_Icons)); rd_window_frame();
+      F32 edge = ws->sidebar->rect.x1;
+      Rng2F32 side = ws->sidebar->rect;
+      // Inside the sidebar, then inside the tool strip; near the top, where
+      // the rows are, and halfway down.
+      F32 x = probe & 1 ? edge + 1.f + reach*0.5f : edge - reach*0.5f;
+      F32 y = probe & 2 ? (side.y0 + side.y1)*0.5f : side.y0 + font_size*3.f;
+      Vec2F32 at = v2f32(x, y), to = v2f32(x + 40.f, y);
+      for(U32 step = 0; step < 4; step++)
+      {
+        UI_EventList events = {0};
+        Vec2F32 mouse = step < 2 ? at : to;
+        if(step == 1)
+        {
+          UI_Event press = {.kind = UI_EventKind_Press, .key = WM_Key_LeftMouseButton, .pos = at, .timestamp_us = 1000000 + probe*1000000};
+          ui_event_list_push(scratch.arena, &events, &press);
+        }
+        if(step == 3)
+        {
+          UI_Event release = {.kind = UI_EventKind_Release, .key = WM_Key_LeftMouseButton, .pos = to, .timestamp_us = 1000100 + probe*1000000};
+          ui_event_list_push(scratch.arena, &events, &release);
+        }
+        rd_state->frame_replay.events = events;
+        rd_state->frame_replay.mouse = mouse;
+        fnt_frame(); dr_begin_frame(rd_font_from_slot(RD_FontSlot_Icons)); rd_window_frame();
+      }
+      rd_state->frame_replay.events = (UI_EventList){0};
+      rd_state->frame_replay.mouse = v2f32(-10000, -10000);
+      fnt_frame(); dr_begin_frame(rd_font_from_slot(RD_FontSlot_Icons)); rd_window_frame();
+      F32 moved = ws->sidebar->rect.x1 - edge;
+      if(abs_f32(moved - 40.f) > 1.5f)
+      {
+        fprintf(stderr, "FAIL sidebar seam press %s at y %.0f: the seam moved %.1fpx for a 40px drag\n",
+                probe & 1 ? "over the tool strip" : "over the sidebar", y, moved);
+        ok = 0;
+      }
+      scratch_end(scratch);
+    }
+    rd_state->frame_replay.inject_input = 0;
+    rd_state->frame_replay.events = (UI_EventList){0};
+    rd_state->frame_replay.suppress_input = 1;
+  }
   // A user error's border shows only beside the status bar that says what
   // it was and fades it (#536); without the bar there is no border.
   {

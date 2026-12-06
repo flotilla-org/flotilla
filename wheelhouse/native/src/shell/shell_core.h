@@ -981,6 +981,11 @@ struct RD_FrameReplay
   F32 fixed_dt;
   B32 suppress_input;
   void (*prepare_window)(RD_WindowState *ws);
+  // A diagnostic's pointer: the frame reads `events` and `mouse` instead of
+  // the window's own.
+  B32 inject_input;
+  Vec2F32 mouse;
+  UI_EventList events;
 };
 
 // A panel boundary drag in flight (ADR 0012: an arrangement is committed
@@ -1363,6 +1368,7 @@ internal void rd_panel_drag_drop(RD_PanelAddress destination, Dir2 direction, RD
 #define RD_TitleBarButtonStyle(w, h) RD_RoundButtonStyle((w), (h), Min((w), (h)) - ui_top_font_size()*0.8f)
 internal Vec4F32 rd_accent_color(void);
 internal Vec4F32 rd_drop_accent(F32 alpha);
+internal void rd_boundary_highlight(UI_Signal sig, Axis2 split_axis, Rng2F32 hit_rect);
 internal F32 rd_hover_alpha(Vec4F32 hover, Vec4F32 under, F32 step);
 // How far hover moves the visible (sRGB) brightness of what's under it.
 #define RD_HoverBrightnessStep 0.06f
