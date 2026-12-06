@@ -46,6 +46,8 @@ mod cache;
 mod effect;
 mod error;
 mod handle;
+mod memory;
+pub use memory::Lowering;
 mod query;
 mod shared;
 mod sql;

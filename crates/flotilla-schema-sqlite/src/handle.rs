@@ -23,6 +23,8 @@ pub struct Hold {
     pub wait: Duration,
     /// From taking the lock until releasing it.
     pub held: Duration,
+    /// How many others were waiting for the lock when it asked: zero when it was free.
+    pub queued: u64,
 }
 
 /// Called as each hold is released; must not block or lock the store.
@@ -33,11 +35,13 @@ pub struct StoreHandle {
     store: Mutex<Store>,
     timer: OnceLock<Arc<HoldTimer>>,
     readers: Option<Readers>,
+    /// Those waiting for the lock now.
+    waiting: std::sync::atomic::AtomicU64,
 }
 
 impl StoreHandle {
     pub fn new(store: Store) -> Self {
-        Self { store: Mutex::new(store), timer: OnceLock::new(), readers: None }
+        Self { store: Mutex::new(store), timer: OnceLock::new(), readers: None, waiting: Default::default() }
     }
 
     /// Times every later hold with `timer`; a handle takes one timer.
@@ -54,17 +58,20 @@ impl StoreHandle {
                 Err(poisoned) => Err(PoisonError::new(StoreGuard { guard: poisoned.into_inner(), timed: None })),
             };
         };
-        let (locked, asked) = match self.store.try_lock() {
-            Ok(guard) => (Ok(guard), None),
-            Err(TryLockError::Poisoned(poisoned)) => (Err(poisoned), None),
+        let (locked, asked, queued) = match self.store.try_lock() {
+            Ok(guard) => (Ok(guard), None, 0),
+            Err(TryLockError::Poisoned(poisoned)) => (Err(poisoned), None, 0),
             Err(TryLockError::WouldBlock) => {
                 let asked = Instant::now();
-                (self.store.lock(), Some(asked))
+                let queued = self.waiting.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let locked = self.store.lock();
+                self.waiting.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+                (locked, Some(asked), queued)
             }
         };
         let taken = Instant::now();
         let caller = flotilla_schema::reads::current_name();
-        let timed = Some(Timed { timer: timer.as_ref(), caller, wait: asked.map_or(Duration::ZERO, |asked| taken - asked), taken });
+        let timed = Some(Timed { timer: timer.as_ref(), caller, wait: asked.map_or(Duration::ZERO, |asked| taken - asked), taken, queued });
         match locked {
             Ok(guard) => Ok(StoreGuard { guard, timed }),
             Err(poisoned) => Err(PoisonError::new(StoreGuard { guard: poisoned.into_inner(), timed })),
@@ -121,7 +128,7 @@ impl StoreHandle {
     pub(crate) fn with_readers(store: Store, readers: Vec<Store>) -> Self {
         let readers =
             Readers { connections: readers.into_iter().map(Mutex::new).collect(), looking: Mutex::new(()), freed: Condvar::new() };
-        Self { store: Mutex::new(store), timer: OnceLock::new(), readers: Some(readers) }
+        Self { store: Mutex::new(store), timer: OnceLock::new(), readers: Some(readers), waiting: Default::default() }
     }
 
     /// A connection to read the store on: one of its read-only connections, waiting while every one
@@ -145,6 +152,7 @@ impl StoreHandle {
             caller,
             wait: asked.map_or(Duration::ZERO, |asked| taken - asked),
             taken,
+            queued: 0,
         });
         Ok(Reader { held: Held::Pooled { store: Some(store), readers, timed } })
     }
@@ -155,6 +163,7 @@ struct Timed<'a> {
     caller: Arc<str>,
     wait: Duration,
     taken: Instant,
+    queued: u64,
 }
 
 /// A held [`StoreHandle`]; releasing it reports the hold to the handle's timer.
@@ -181,7 +190,7 @@ impl Drop for StoreGuard<'_> {
     fn drop(&mut self) {
         let write = self.guard.take_wrote();
         if let Some(timed) = self.timed.take() {
-            (timed.timer)(Hold { caller: timed.caller, write, wait: timed.wait, held: timed.taken.elapsed() });
+            (timed.timer)(Hold { caller: timed.caller, write, wait: timed.wait, held: timed.taken.elapsed(), queued: timed.queued });
         }
     }
 }
@@ -224,7 +233,7 @@ impl Drop for Reader<'_> {
             readers.give_back(store);
         }
         if let Some(timed) = timed.take() {
-            (timed.timer)(Hold { caller: timed.caller, write: false, wait: timed.wait, held: timed.taken.elapsed() });
+            (timed.timer)(Hold { caller: timed.caller, write: false, wait: timed.wait, held: timed.taken.elapsed(), queued: timed.queued });
         }
     }
 }

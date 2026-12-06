@@ -17,3 +17,14 @@ impl Reached for StoreReached {
         flotilla_engine_store::watch::at_least(&self.0, tokens).await
     }
 }
+
+/// [`Reached`] at the views' watermark of each home.
+#[derive(Clone)]
+pub struct ViewsReached(pub flotilla_engine_store::views::Views);
+
+#[async_trait::async_trait]
+impl Reached for ViewsReached {
+    async fn at_least(&self, tokens: &Tokens) {
+        self.0.at_least(tokens).await
+    }
+}

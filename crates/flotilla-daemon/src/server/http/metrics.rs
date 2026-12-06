@@ -157,6 +157,15 @@ fn render(metrics: &LoadMetrics, daemon: &flotilla_core::in_process::InProcessDa
     for (result, count) in [("complete", wal.complete), ("starved", wal.starved)] {
         out.number("flotilla_store_wal_checkpoints_total", "counter", &format!("{labels},result=\"{result}\""), count);
     }
+    // Whether the single writer queues: the deepest queue a write has found.
+    out.number("flotilla_store_write_queue_peak", "gauge", labels, decided.write_queue_peak);
+    // The views each home's commits reach readers through (#4662).
+    for (home, lag) in daemon.views_metrics().snapshot() {
+        out.histogram("flotilla_views_lag_seconds", &format!(",home=\"{}\"", escaped(&home)), &lag);
+    }
+    for (home, behind) in daemon.views().behind() {
+        out.number("flotilla_views_behind", "gauge", &format!(",home=\"{}\"", escaped(&home)), behind);
+    }
     if let Some(controllers) = metrics.controllers.get() {
         // Kinds are registered by the compiled controller set, never resource IDs.
         for (kind, snapshot) in controllers.snapshot() {

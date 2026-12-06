@@ -24,7 +24,7 @@ const HOME: &str = "home";
 /// so the schema each one creates is the one the machine under test needs.
 fn store<M: Machine>() -> StoreLog
 where
-    Resource<M>: Kind,
+    Resource<M>: Kind + Send + Sync,
 {
     let mut registry = KindRegistry::new();
     registry.register::<Resource<M>>().expect("stored kind");

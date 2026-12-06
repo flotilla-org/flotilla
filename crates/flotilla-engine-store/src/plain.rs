@@ -161,7 +161,7 @@ fn in_change<T>(
 
 /// Registers plain kind `K`: a stateless `#[derive(Stored)]` kind declaring no edges. It has no
 /// machine, so it has no diagram.
-pub fn register_plain<K: Kind>(kinds: &mut KindRegistry) -> Result<(), RegistryError> {
+pub fn register_plain<K: Kind + Send + Sync + 'static>(kinds: &mut KindRegistry) -> Result<(), RegistryError> {
     kinds.register::<K>()
 }
 

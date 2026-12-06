@@ -46,6 +46,8 @@ pub struct HomeSample {
     pub replication: ReplicationLoadSnapshot,
     /// Time from a convoy's admission at another home until it arrived here.
     pub replication_lag: HistogramSnapshot,
+    /// Time from each home's commit until the views held it, by home.
+    pub views_lag: BTreeMap<String, HistogramSnapshot>,
     /// Time from a Message's creation until its receipt was recorded.
     pub turn_delivery: HistogramSnapshot,
     pub database_bytes: Option<u64>,

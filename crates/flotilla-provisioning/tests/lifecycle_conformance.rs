@@ -60,7 +60,7 @@ impl<K: LifecycleKind> LifecycleKind for Conforming<K> {
 }
 
 /// A kind's request for the probe resource.
-trait Sample: LifecycleKind<Request: PartialEq + std::fmt::Debug> {
+trait Sample: LifecycleKind<Request: PartialEq + std::fmt::Debug + Send + Sync> {
     fn request() -> Self::Request;
 }
 

@@ -110,7 +110,7 @@ pub use layout::{snake_case, DatumColumns, Layout};
 pub use query::{interned_value, key_value, IndexQuery};
 pub use records::{Position, RecordRow, Records, RecordsFull};
 pub use reference::Ref;
-pub use registry::{KindRegistry, RegistryError};
+pub use registry::{AnyValue, KindRegistry, RegistryError, Typed};
 #[doc(hidden)]
 pub use state::StateDelta;
 pub use state::{RowEdit, State};
