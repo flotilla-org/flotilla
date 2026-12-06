@@ -3,46 +3,6 @@
 use super::*;
 use flotilla_resources::attentions::{Attention, Fact};
 
-pub async fn refused_convoy_reclaim_leaves_runtime_children_untouched(factory: &dyn EnsureScenarioController) {
-    let (daemon, reads, _clock, _temp) = standing_ensure_fixture(factory).await;
-    let repository = RepositoryKey("github.com-acme-standing".to_string());
-    let convoys = reads.listed::<ResourceConvoy>();
-    let convoy_name = &launch_convoy(
-        &daemon,
-        "failed-before-checkout",
-        ConvoySpec::builder()
-            .project_ref("flotilla".into())
-            .workflow_ref("quartermaster".to_string())
-            .adopted_checkout_refs(BTreeMap::from([(repository, "checkout-never-provisioned".to_string())]))
-            .build(),
-        ConvoyPhase::Active,
-    )
-    .await;
-    // Its work's vessel is requested while it runs, and holds it once it fails.
-    let launch = engine(&daemon).vessels.request(convoy_name, "work", "local");
-    fail_generation(&daemon, convoy_name, "failed").await;
-
-    let refusal = daemon.reap_convoy_internal("flotilla", convoy_name, false).await.expect_err("unsafe reclaim must be refused");
-
-    assert!(refusal.contains("missing checkout integration evidence"));
-    assert!(convoys.get("flotilla", convoy_name).await.is_ok(), "refusal must retain the convoy");
-    {
-        use flotilla_resources::vessel_records::VesselRecords;
-        let held = engine(&daemon).vessels.vessels.get(&launch, None).expect("read").expect("launch");
-        assert!(!held.ended(), "refusal must retain the vessel");
-    }
-
-    let principal = PrincipalRef::implicit_for_namespace("flotilla");
-    daemon
-        .abandon_convoy_internal("flotilla", convoy_name, "operator accepts the unprovisioned checkout", Some(&principal))
-        .await
-        .expect("the refused shape must remain recoverable through convoy abandon");
-    // On the engine an ended convoy is left as it is: the abandonment succeeds, and the convoy
-    // stays the failure it ended as.
-    let abandoned = convoys.get("flotilla", convoy_name).await.expect("abandon retains the convoy record");
-    assert_eq!(abandoned.status.expect("abandoned status").phase, ConvoyPhase::Failed);
-}
-
 pub async fn concurrent_convoy_phase_change_prevents_operator_abandonment(factory: &dyn EnsureScenarioController) {
     let (daemon, reads, _clock, _temp) = standing_ensure_fixture(factory).await;
     let convoys = reads.listed::<ResourceConvoy>();
@@ -73,52 +33,6 @@ pub async fn concurrent_convoy_phase_change_prevents_operator_abandonment(factor
 
     let current = convoys.get("flotilla", &name).await.expect("convoy after race");
     assert_eq!(current.status.expect("status").phase, ConvoyPhase::Landed);
-}
-
-pub async fn gone_worktree_satisfies_teardown_gate_without_integration_observation(factory: &dyn EnsureScenarioController) {
-    let (daemon, reads, _clock, _temp) = standing_ensure_fixture(factory).await;
-    let name = launch_convoy(
-        &daemon,
-        "gone-worktree",
-        ConvoySpec::builder()
-            .project_ref("flotilla".into())
-            .workflow_ref("quartermaster".to_string())
-            .adopted_checkout_refs(BTreeMap::from([(RepositoryKey("repo".to_string()), "checkout-gone".to_string())]))
-            .build(),
-        ConvoyPhase::Failed,
-    )
-    .await;
-    let convoy = reads.listed::<ResourceConvoy>().get("flotilla", &name).await.expect("failed convoy");
-    // The checkout's latest launch as the engine reads it: its worktree observed gone, with no
-    // inspection written.
-    let gone = flotilla_resources::checkout_records::CheckoutRecord {
-        name: "checkout-gone#1".to_string(),
-        home: "test".to_string(),
-        spec: ResourceCheckoutSpec::Worktree(flotilla_resources::CheckoutWorktreeSpec {
-            repo_ref: RepositoryKey("repo".to_string()),
-            env_ref: "host-direct-test".to_string(),
-            r#ref: "feature/gone".to_string(),
-            base_ref: Some("main".to_string()),
-            target_path: "/missing/worktree".to_string(),
-            clone_ref: "clone".to_string(),
-        }),
-        holder: Some(flotilla_resources::checkout_records::CheckoutHolder::Convoy(name.clone())),
-        requested_at: flotilla_resources::clock::now(),
-        reading: flotilla_protocol::LifecycleReading::Lost { reason: None },
-        degraded: None,
-        integration: None,
-    };
-
-    daemon
-        .verify_convoy_teardown_gate_for_checkouts(&convoy, std::slice::from_ref(&gone), false)
-        .await
-        .expect("host-confirmed Gone checkout is safe to tear down");
-    // Still realised, with no inspection: its integration is unknown.
-    let unknown = flotilla_resources::checkout_records::CheckoutRecord {
-        reading: flotilla_protocol::LifecycleReading::Ready { identity: "/missing/worktree".to_string() },
-        ..gone
-    };
-    assert!(daemon.verify_convoy_teardown_gate_for_checkouts(&convoy, &[unknown], false).await.is_err());
 }
 
 pub async fn reconcile_now_acknowledges_recordless_teardown_and_readmits_the_ensure(factory: &dyn EnsureScenarioController) {
@@ -353,18 +267,15 @@ pub async fn convoy_teardown_removes_its_managed_children(factory: &dyn EnsureSc
     // The convoy ends and is never deleted (#3108).
     let convoy = reads.listed::<ResourceConvoy>().get("flotilla", &convoy_ref).await.expect("an ended convoy is kept");
     assert_eq!(convoy.status.expect("status").phase, ConvoyPhase::Abandoned);
-    let gate = std::sync::Arc::new(Sanctioned::default());
     // The convoys as the daemon reads them, homed at its node, where its launches are held.
     let requests = flotilla_admission::reconcilers::vessel_requests::VesselRequests::new(
         std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::EngineConvoyWorks::new(daemon.lifecycle_reads(), "flotilla")),
         daemon.lifecycle_reads(),
-        gate.clone(),
         flotilla_protocol::CanonicalHostId::resolved("local"),
         [],
     );
     let pass = requests.sync_once(flotilla_resources::clock::now()).await.expect("vessel requests");
     assert_eq!(pass.released, vec![launch], "a reaped convoy's vessel is released");
-    assert_eq!(*gate.asked.lock().expect("asked"), vec![convoy_ref.clone()], "an ended convoy's reclaim is sanctioned first");
 
     // Deleting it again has nothing left to end, and is refused naming what still holds it: its
     // standing role has not counted its end.
@@ -374,20 +285,6 @@ pub async fn convoy_teardown_removes_its_managed_children(factory: &dyn EnsureSc
         reads.listed::<ResourceConvoy>().get("flotilla", &convoy_ref).await.expect("convoy").status.expect("status").phase,
         ConvoyPhase::Abandoned
     );
-}
-
-/// A gate that sanctions every reclaim, recording the convoys it was asked about.
-#[derive(Default)]
-struct Sanctioned {
-    asked: std::sync::Mutex<Vec<String>>,
-}
-
-#[async_trait::async_trait]
-impl flotilla_admission::reconcilers::vessel_requests::VesselReleaseGate for Sanctioned {
-    async fn may_release(&self, convoy: &str, _convoy_home: &str) -> Result<(), String> {
-        self.asked.lock().expect("asked").push(convoy.to_owned());
-        Ok(())
-    }
 }
 
 pub async fn forced_convoy_delete_ends_a_convoy_whose_checkout_is_at_risk(factory: &dyn EnsureScenarioController) {
@@ -410,8 +307,7 @@ pub async fn forced_convoy_delete_ends_a_convoy_whose_checkout_is_at_risk(factor
         Some(&holder),
     );
 
-    // Force skips the gate, which would first ask the checkout's home to inspect it afresh: the
-    // convoy ends, and the checkout is released by its controller.
+    // The convoy ends, and the checkout is released by its controller.
     daemon.reap_convoy_internal("flotilla", &convoy_ref, true).await.expect("force delete");
     let convoys = reads.listed::<ResourceConvoy>();
     assert_eq!(

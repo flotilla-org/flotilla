@@ -67,6 +67,8 @@ impl DummyVcs {
     /// A checkout is an empty directory at its target: its host or environment sees it there.
     async fn record(&self, branch: &str, target: &str) -> Result<(), String> {
         self.run(&["mkdir", "-p", target]).await?;
+        let off_branch = dummy_draw(self.fleet.config.seed, "checkout-off-branch", target) < self.fleet.config.vcs.off_branch_rate;
+        let branch = &if off_branch { format!("{branch}-merged") } else { branch.to_owned() };
         let (environment, path) = (self.environment.clone(), PathBuf::from(target));
         self.fleet.record(&Event::Checkout { environment: environment.clone(), path: path.clone(), branch: branch.into() });
         self.fleet.checkouts.lock().insert((environment, path), branch.to_string());

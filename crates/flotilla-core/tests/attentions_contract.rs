@@ -366,11 +366,7 @@ async fn nothing_open_is_left_within(implementation: Implementation) {
     attentions.clear_within(NAMESPACE, &Subject::convoy(&demo)).await.expect("clear within");
     let left: std::collections::BTreeSet<_> =
         attentions.open(NAMESPACE, None, None).await.expect("open").into_iter().map(|open| open.subject).collect();
-    assert_eq!(
-        left,
-        [key(&demo, 2).1].into(),
-        "only the standing role's drift is not under the convoy"
-    );
+    assert_eq!(left, [key(&demo, 2).1].into(), "only the standing role's drift is not under the convoy");
 }
 
 // Behaviour: clearing within a convoy ends every attention about it and its records, acknowledged

@@ -287,27 +287,27 @@ async fn recheck_launches(state: &super::state::ControllerRuntimeState, path: Op
     true
 }
 
-/// What a gate's inspection request asks of this host: checkout `checkout` inspected afresh, its
+/// What an inspection request asks of this host: checkout `checkout` inspected afresh, its
 /// branch's remote ref read when `remote`, and the inspection recorded on its latest launch. The
 /// launch inspected, or `None` when no launch of it is realised here.
 #[async_trait]
-pub(super) trait GateInspection: Send + Sync {
+pub(super) trait RequestedInspection: Send + Sync {
     async fn inspect(&self, checkout: &str, remote: bool) -> Result<Option<String>, String>;
 }
 
 #[async_trait]
-impl<P: CheckoutProvider> GateInspection for CheckoutActuator<P> {
+impl<P: CheckoutProvider> RequestedInspection for CheckoutActuator<P> {
     async fn inspect(&self, checkout: &str, remote: bool) -> Result<Option<String>, String> {
-        self.inspect_for_gate(checkout, remote).await
+        self.inspect_on_request(checkout, remote).await
     }
 }
 
 /// This host's checkout inspector (#3108), served on its role's inbox
 /// (`host:<h>/role:checkout-inspector`): the subject checkout (`host:<h>/checkout:<name>`) is
-/// inspected and recorded, then the request takes the inspector's receipt, which the gate reads as
-/// its answer.
+/// inspected and recorded, then the request takes the inspector's receipt, which its asker reads
+/// as its answer.
 pub(super) struct CheckoutInspector {
-    pub(super) inspection: Arc<dyn GateInspection>,
+    pub(super) inspection: Arc<dyn RequestedInspection>,
 }
 
 #[async_trait]
@@ -321,7 +321,7 @@ impl RoleRequests for CheckoutInspector {
     }
 
     /// A request for no checkout realised here is answered too: there is nothing newer to record,
-    /// and the gate reads the checkout's record as it stands. A failed inspection is answered as
+    /// and its asker reads the checkout's record as it stands. A failed inspection is answered as
     /// well, since it is recorded as failing on the launch where it could be.
     async fn handle(&self, item: &Pending, home: &str) -> Handled {
         let subject = item.spec.references.iter().find(|reference| reference.subject).map(|reference| &reference.address);
@@ -420,7 +420,7 @@ mod tests {
     }
 
     #[async_trait]
-    impl GateInspection for Realised {
+    impl RequestedInspection for Realised {
         async fn inspect(&self, checkout: &str, remote: bool) -> Result<Option<String>, String> {
             self.asked.lock().expect("asked").push((checkout.to_owned(), remote));
             Ok((checkout == "feature").then(|| format!("{checkout}#1")))

@@ -16,11 +16,3 @@ pub trait WorkCredentialReconciler: Send + Sync {
 /// The engine's Messages ([`flotilla_messaging::EngineMessages`]), which every crew reader and
 /// writer of a message goes through.
 pub type MessagePath = std::sync::Arc<dyn flotilla_messaging::EngineMessages>;
-
-/// Fresh inspection requested by an explicit convoy deletion before its gate reads the evidence
-/// (#3108): the checkout's home inspects it and records the inspection on its launch; this
-/// returns once the request is answered.
-#[async_trait]
-pub trait CheckoutIntegrationInspector: Send + Sync {
-    async fn inspect_now(&self, namespace: &str, checkout: &flotilla_resources::checkout_records::CheckoutRecord) -> Result<(), String>;
-}

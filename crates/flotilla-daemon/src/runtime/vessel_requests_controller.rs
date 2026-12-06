@@ -8,7 +8,7 @@
 //! - every live convoy and the convoy of each live launch here, at the start and at a rescan;
 //! - a convoy, at a commit of its record, its own home's or replicated;
 //! - a launch's convoy, at a commit of a launch here;
-//! - an ended convoy whose release the gate refused, at a commit of a checkout it holds;
+//! - an ended convoy whose launches wait for its checkouts to go, at a commit of a checkout it holds;
 //! - a convoy at the time its waiting replacement falls due, and after a failed pass at a backoff
 //!   that doubles from a second to a minute.
 //!
@@ -31,8 +31,9 @@ pub(super) struct VesselRequestsPolicy {
     here: String,
     vessels: Vec<KindCode>,
     checkouts: Vec<KindCode>,
-    /// The ended convoys whose release the gate refused: judged again as their checkouts change.
-    refused: BTreeSet<ConvoyKey>,
+    /// The ended convoys whose launches wait for their checkouts to go: passed again as those
+    /// checkouts change.
+    waiting: BTreeSet<ConvoyKey>,
     /// Failed passes in a row.
     failures: u32,
 }
@@ -43,7 +44,7 @@ impl VesselRequestsPolicy {
         let vessels = reads.vessels()?;
         let (here, vessel_codes) = (vessels.home().to_owned(), vessels.codes());
         let checkouts = reads.checkouts()?.codes();
-        Ok(Self { requests, reads, here, vessels: vessel_codes, checkouts, refused: BTreeSet::new(), failures: 0 })
+        Ok(Self { requests, reads, here, vessels: vessel_codes, checkouts, waiting: BTreeSet::new(), failures: 0 })
     }
 
     /// The kinds the runner follows beside the convoys.
@@ -60,20 +61,19 @@ impl VesselRequestsPolicy {
         Ok(self.reads.vessels()?.get(name, None)?.map(|record| (record.convoy, record.convoy_home)))
     }
 
-    /// The refused convoys checkout `identity` names: the one holding it; every one when it is
-    /// held by none any more (a ruling released it, so which held it is no longer read) or
-    /// cannot be read.
+    /// The waiting convoys checkout `identity` names: the one holding it; every one when it is
+    /// held by none any more or cannot be read.
     fn holding(&self, identity: &Identity) -> Vec<ConvoyKey> {
         let holder = self.reads.checkouts().and_then(|checkouts| checkouts.get(&identity.name, Some(&identity.home)));
         match holder {
             Ok(Some(record)) => match record.holder {
-                Some(CheckoutHolder::Convoy(convoy)) => self.refused.iter().filter(|(name, _)| *name == convoy).cloned().collect(),
-                None => self.refused.iter().cloned().collect(),
+                Some(CheckoutHolder::Convoy(convoy)) => self.waiting.iter().filter(|(name, _)| *name == convoy).cloned().collect(),
+                None => self.waiting.iter().cloned().collect(),
             },
-            Ok(None) => self.refused.iter().cloned().collect(),
+            Ok(None) => self.waiting.iter().cloned().collect(),
             Err(error) => {
-                warn!(checkout = %identity.name, %error, "a changed checkout could not be read: every refused release is judged again");
-                self.refused.iter().cloned().collect()
+                warn!(checkout = %identity.name, %error, "a changed checkout could not be read: every waiting convoy is passed again");
+                self.waiting.iter().cloned().collect()
             }
         }
     }
@@ -114,7 +114,7 @@ impl Policy for VesselRequestsPolicy {
                     }
                 }
             }
-            Followed::Changed(identity) if self.checkouts.contains(&identity.kind) && !self.refused.is_empty() => self.holding(identity),
+            Followed::Changed(identity) if self.checkouts.contains(&identity.kind) && !self.waiting.is_empty() => self.holding(identity),
             Followed::Changed(_) => Vec::new(),
             // Another home's convoys moved unseen; this home's rescan reads what is live already.
             Followed::Rescan(home) if *home != self.here => self.live().unwrap_or_else(|error| {
@@ -134,8 +134,8 @@ impl Policy for VesselRequestsPolicy {
         match self.requests.sync_convoys(&convoys, runner.clock().now()).instrument(span).await {
             Ok(pass) => {
                 self.failures = 0;
-                self.refused.retain(|convoy| !convoys.contains(convoy));
-                self.refused.extend(pass.refused);
+                self.waiting.retain(|convoy| !convoys.contains(convoy));
+                self.waiting.extend(pass.waiting);
                 for (convoy, due) in pass.due {
                     runner.retry_at(&convoy, Timestamp::from_datetime(&due));
                 }

@@ -1687,7 +1687,6 @@ impl InProcessDaemon {
             .set(engine.change_request_branches)
             .map_err(|_| "the change request branches are already installed".to_owned())?;
         daemon.change_request_observer.install_branch_probe(Arc::new(ForgeBranchProbe(Arc::downgrade(&daemon))))?;
-        crew.set_checkout_inspector(Arc::new(CheckoutInspector(Arc::downgrade(&daemon))));
         crew.set_turn_delivery_actuator(Arc::new(CrewTurnDeliveryActuator { crew: Arc::downgrade(&crew) })).await;
         let publisher: Arc<dyn flotilla_crew::leaf_engine::ResourceIntentPublisher> = Arc::new(HomeMessages(Arc::downgrade(&daemon)));
         crew.set_resource_intent_publisher(Arc::downgrade(&publisher));
@@ -5087,10 +5086,6 @@ impl InProcessDaemon {
         self.crew.stall(requested, reason, proposed_disposition, message).await
     }
 
-    pub async fn verify_convoy_teardown_gate(&self, namespace: &str, name: &str, force: bool) -> Result<(), String> {
-        self.crew.teardown(namespace, name, force).await
-    }
-
     /// A crew's turn ended (its Stop hook, #3108): the checkouts its terminal session works in
     /// here, those ready in its environment whose path holds its working directory, are inspected
     /// afresh through their home's checkout inspector, so their records show what the turn did.
@@ -5131,15 +5126,6 @@ impl InProcessDaemon {
         convoy: &ResourceObject<ResourceConvoy>,
     ) -> Result<Vec<flotilla_resources::checkout_records::CheckoutRecord>, String> {
         self.crew.held_checkouts(convoy).await
-    }
-
-    pub async fn verify_convoy_teardown_gate_for_checkouts(
-        &self,
-        convoy: &ResourceObject<ResourceConvoy>,
-        checkout_list: &[flotilla_resources::checkout_records::CheckoutRecord],
-        force: bool,
-    ) -> Result<(), String> {
-        self.crew.verify_convoy_teardown_gate_for_checkouts(convoy, checkout_list, force).await
     }
 
     pub async fn abandon_convoy_internal(
@@ -6731,18 +6717,6 @@ impl flotilla_observation::change_request_observer::BranchProbe for ForgeBranchP
     async fn probe(&self, repository: &flotilla_address::Address, branch: &str) -> Result<(), String> {
         let daemon = self.0.upgrade().ok_or("branch probe daemon unavailable")?;
         daemon.observe_change_request_branch(repository, branch).await
-    }
-}
-
-struct CheckoutInspector(Weak<InProcessDaemon>);
-
-#[async_trait]
-impl flotilla_crew::ports::CheckoutIntegrationInspector for CheckoutInspector {
-    #[tracing::instrument(name = "checkout_landing_evidence", skip_all, fields(checkout = %checkout.name, home = %checkout.home))]
-    async fn inspect_now(&self, namespace: &str, checkout: &flotilla_resources::checkout_records::CheckoutRecord) -> Result<(), String> {
-        let daemon = self.0.upgrade().ok_or("checkout inspector daemon unavailable")?;
-        let primitives = daemon.message_primitives();
-        primitives.inspect_checkout(namespace, &checkout.home, checkout.checkout_name()).await.map_err(|unanswered| unanswered.to_string())
     }
 }
 

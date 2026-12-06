@@ -665,6 +665,23 @@ async fn a_table_over_an_engine_kind_opens_and_streams_a_later_change() {
     }
 }
 
+// A landed convoy whose worktree its crew moved onto another, already merged branch is torn down
+// with no person: its checkout is removed with no archive, then its vessel and environment are
+// released, and the convoy retires.
+#[tokio::test(start_paused = true)]
+async fn a_landed_convoy_on_another_merged_branch_releases_everything_and_retires() {
+    let fleet = TestDaemon::builder().vcs("off_branch_rate = 1.0").start().await;
+    let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    fleet.wait("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
+    // Its one checkout, the fleet's only one.
+    fleet.wait_row("its checkout removed", "checkout", "", |row| text(row, "state") == "Gone").await;
+    fleet.wait_row("its environment released", "environment", "", of_convoy(&name, "Gone")).await;
+    fleet.wait_logged("convoy", &name, "Retired").await;
+    let counts = fleet.counts();
+    assert_eq!(counts.checkouts_archived, 0, "its commits are on the forge: {counts:?}");
+    assert_eq!(counts.environments_destroyed, 1, "{counts:?}");
+}
+
 // A landed convoy's dirty worktree is archived, then removed: nothing waits for a person.
 #[tokio::test(start_paused = true)]
 async fn a_dirty_worktree_is_archived_then_removed() {

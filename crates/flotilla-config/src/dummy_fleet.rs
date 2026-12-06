@@ -91,6 +91,10 @@ pub struct DummyVcsConfig {
     /// landing cannot be judged when no change request names its branch.
     #[serde(default, deserialize_with = "deserialize_rate")]
     pub unjudged_rate: f64,
+    /// Probability that a checkout's crew moved it onto another branch, one already merged, so
+    /// its commits are on the forge though it is not on the branch it was made on.
+    #[serde(default, deserialize_with = "deserialize_rate")]
+    pub off_branch_rate: f64,
 }
 
 /// How dummy environments are realised.

@@ -564,10 +564,10 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
         self.provider.protect(&request.environment.name, &clone_path, &request.path, &reason).await
     }
 
-    /// Inspects checkout `checkout` of this home for a gate that asked its inspector, reading the
+    /// Inspects checkout `checkout` of this home for whoever asked its inspector, reading the
     /// branch's ref on its remote when `remote`, and records the inspection on its latest launch.
     /// `Ok(None)` when this home holds no realised launch of it: there is nothing to inspect.
-    pub async fn inspect_for_gate(&self, checkout: &str, remote: bool) -> Result<Option<String>, String> {
+    pub async fn inspect_on_request(&self, checkout: &str, remote: bool) -> Result<Option<String>, String> {
         let home = self.home.clone();
         let view = self
             .reads

@@ -677,7 +677,7 @@ async fn a_recheck_reprotects_a_present_worktree_and_records_a_vanished_one() {
     world.until("lost", |world| matches!(world.reading(&launch), Some(LifecycleReading::Lost { .. }))).await;
 }
 
-// Behaviour: a gate's inspection of a checkout reads its branch's ref on the remote and is recorded
+// Behaviour: a requested inspection of a checkout reads its branch's ref on the remote and is recorded
 // on the checkout's latest launch; a checkout with no realised launch here has nothing to inspect.
 #[tokio::test(start_paused = true)]
 async fn a_gate_inspection_is_recorded_on_the_checkouts_latest_launch() {
@@ -687,9 +687,9 @@ async fn a_gate_inspection_is_recorded_on_the_checkouts_latest_launch() {
     world.checkouts.open_convoy("c1");
     let launch = world.ready_worktree("c1", "feature").await;
     let remote_reads = world.provider.asked().remote_reads;
-    assert_eq!(world.actuator.inspect_for_gate("feature", true).await.expect("inspected"), Some(launch.clone()));
+    assert_eq!(world.actuator.inspect_on_request("feature", true).await.expect("inspected"), Some(launch.clone()));
     assert_eq!(world.provider.asked().remote_reads, remote_reads + 1);
     let record = world.checkouts.checkouts.get(&launch, None).expect("read").expect("held");
     assert_eq!(record.integration.map(|integration| integration.inspection.clean), Some(Some(false)));
-    assert_eq!(world.actuator.inspect_for_gate("unknown", true).await.expect("read"), None);
+    assert_eq!(world.actuator.inspect_on_request("unknown", true).await.expect("read"), None);
 }

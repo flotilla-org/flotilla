@@ -1867,7 +1867,6 @@ async fn assert_remote_placement_admission_routes_to_the_actuator(caller: Option
             "flotilla",
         )),
         remote_daemon.lifecycle_reads(),
-        Arc::new(SanctionedRelease),
         flotilla_protocol::CanonicalHostId::resolved(remote_host_id.as_str()),
         [],
     );
@@ -5308,16 +5307,6 @@ async fn a_crew_calling_while_its_session_starts_is_placed_once_realised() {
 
     let none = super::environment_connection::environment_crews(&daemon, &EnvironmentId::new("empty-environment")).await.expect("read");
     assert!(none.is_empty());
-}
-
-/// A release gate that sanctions every ended convoy's reclaim.
-struct SanctionedRelease;
-
-#[async_trait::async_trait]
-impl flotilla_admission::reconcilers::vessel_requests::VesselReleaseGate for SanctionedRelease {
-    async fn may_release(&self, _convoy: &str, _convoy_home: &str) -> Result<(), String> {
-        Ok(())
-    }
 }
 
 /// The facts of a Codex crew's launch that runs trusted.

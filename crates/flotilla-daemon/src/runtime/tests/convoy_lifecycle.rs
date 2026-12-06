@@ -181,50 +181,6 @@ async fn standing_ensure_dependency_changes_emit_wakes() {
     }
 }
 
-/// #1413: pins the cross-controller race itself — the checkout is gone
-/// before the convoy's vessels are released, and the vessel requester must
-/// still release them instead of wedging forever on the deleted evidence.
-#[tokio::test(start_paused = true)]
-async fn convoy_reclaims_vessels_after_checkout_authority_collected_the_checkout_first() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config_base = temp.path().join("config");
-    fs::create_dir_all(&config_base).expect("config directory");
-    fs::write(config_base.join("daemon.toml"), "machine_id = \"checkout-authority-collected-test\"\n").expect("daemon config");
-    let config = Arc::new(ConfigStore::with_base(config_base));
-    let daemon = in_memory_daemon(Vec::new(), config).await;
-    let surface = daemon.resource_reads();
-    let engine = engine(&daemon);
-    // The convoy, admitted and landed.
-    let convoy = admit_convoy(
-        &daemon,
-        flotilla_engine_convoys_testkit::convoy(
-            NAMESPACE,
-            "raced",
-            ConvoySpec::builder().workflow_ref("wf-a".to_string()).project_ref(NAMESPACE.into()).build(),
-            flotilla_engine_convoys_testkit::single_agent("coder"),
-        ),
-    )
-    .await;
-    let admitted = surface.keyed::<Convoy>().get(NAMESPACE, &convoy).await.expect("admitted convoy");
-    flotilla_engine_convoys_testkit::land(&daemon.convoy_engine_path(), &admitted).await;
-    let host = daemon.local_host_id().expect("local host");
-    let launch = engine.vessels.request(&convoy, "work", host.as_str());
-
-    // The checkout authority's `OwnerTerminal` cascade already collected
-    // the managed checkout: the engine holds no checkout for this convoy.
-    let requests = flotilla_admission::reconcilers::vessel_requests::VesselRequests::new(
-        std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::EngineConvoyWorks::new(daemon.lifecycle_reads(), NAMESPACE)),
-        daemon.lifecycle_reads(),
-        Arc::new(super::super::ports::DaemonVesselReleaseGate { daemon: Arc::clone(&daemon), namespace: NAMESPACE.to_owned() }),
-        flotilla_protocol::CanonicalHostId::resolved(host.as_str()),
-        [],
-    );
-    let pass = requests.sync_once(flotilla_resources::clock::now()).await.expect("vessel requests");
-
-    assert_eq!(pass.released, vec![launch.clone()], "the convoy's vessels must still be released after the checkout was collected first");
-    assert_eq!(engine.vessels.vessels.get(&launch, None).expect("read").expect("launch").reading, LifecycleReading::Released);
-}
-
 #[tokio::test(start_paused = true)]
 async fn checkout_removals_queue_across_environments_and_release_capacity() {
     struct GatedRemovalRunner {

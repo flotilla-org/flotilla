@@ -877,7 +877,6 @@ fn spawn_controller_loops(
                     namespace_string.clone(),
                 )),
                 state.daemon.lifecycle_reads(),
-                Arc::new(ports::DaemonVesselReleaseGate { daemon: Arc::clone(&state.daemon), namespace: namespace_string.clone() }),
                 CanonicalHostId::resolved(state.local_host_ref.clone()),
                 state.ssh_host_refs(),
             ),

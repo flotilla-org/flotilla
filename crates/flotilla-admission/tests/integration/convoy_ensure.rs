@@ -194,11 +194,6 @@ async fn generation_allocation_sees_live_and_terminal_replicated_convoys() {
 }
 
 #[tokio::test]
-async fn gone_worktree_satisfies_teardown_gate_without_integration_observation() {
-    ensure_scenarios::gone_worktree_satisfies_teardown_gate_without_integration_observation(&Controller).await;
-}
-
-#[tokio::test]
 async fn off_home_driver_admits_an_ensure_from_replicated_project_definitions() {
     ensure_scenarios::off_home_driver_admits_an_ensure_from_replicated_project_definitions(&Controller).await;
 }
@@ -236,11 +231,6 @@ async fn reconcile_now_resets_backoff_and_admits_the_next_ensure_generation_imme
 #[tokio::test]
 async fn reconcile_now_waits_for_periodic_backing_inspection_and_keeps_one_generation() {
     ensure_scenarios::reconcile_now_waits_for_periodic_backing_inspection_and_keeps_one_generation(&Controller).await;
-}
-
-#[tokio::test]
-async fn refused_convoy_reclaim_leaves_runtime_children_untouched() {
-    ensure_scenarios::refused_convoy_reclaim_leaves_runtime_children_untouched(&Controller).await;
 }
 
 #[tokio::test]

@@ -3008,18 +3008,10 @@ async fn assert_convoy_start_routes_through_peer_session(caller: Option<CommandC
     let controller_task = tokio::spawn(pass_convoys(placement.listed::<Convoy>(), reconciler));
     // Feta serves the placed host, so its vessel requests launch the work there.
     use flotilla_resources::vessel_records::VesselRecords;
-    struct Kept;
-    #[async_trait]
-    impl flotilla_admission::reconcilers::vessel_requests::VesselReleaseGate for Kept {
-        async fn may_release(&self, convoy: &str, _convoy_home: &str) -> Result<(), String> {
-            Err(format!("convoy {} is kept for the test", convoy))
-        }
-    }
     let requests = |reads: Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>, host: &str| {
         flotilla_admission::reconcilers::vessel_requests::VesselRequests::new(
             std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::EngineConvoyWorks::new(reads.clone(), namespace)),
             reads,
-            Arc::new(Kept),
             flotilla_protocol::CanonicalHostId::resolved(host),
             [],
         )
