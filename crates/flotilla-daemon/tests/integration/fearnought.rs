@@ -462,10 +462,11 @@ async fn a_running_feeder_is_no_launch_stall() {
     assert_eq!(launch_attention_after_the_bound(&daemon, "live").await, None);
 }
 
-// A feeder that is not running is a launch stall once the bound passes, which names the feeder
-// launch and how it reads.
+// A feeder seat that ran is past its launch (#4622): once its feeder exits, it is no launch stall
+// however long the bound has passed, but a seat whose agent is gone, Stalled as a terminal seat's
+// is.
 #[tokio::test(start_paused = true)]
-async fn a_feeder_not_running_is_a_launch_stall_naming_it() {
+async fn a_feeder_that_ran_and_exited_stalls_its_seat_and_is_no_launch_stall() {
     let daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).start().await;
     let kind = host_direct_kind(&daemon).await;
     let started = start(&daemon, "down", &kind, "coding=dummy:feeder").await;
@@ -478,6 +479,193 @@ async fn a_feeder_not_running_is_a_launch_stall_naming_it() {
     daemon
         .wait_row("the feeder lost as it exited", "process", "", |row| text(row, "resource.name") == launch && text(row, "state") == "Gone")
         .await;
-    let reason = launch_attention_after_the_bound(&daemon, "down").await.expect("a launch stall");
-    assert!(reason.contains(&format!("feeder {launch}")) && reason.contains("the feeder exited"), "{reason}");
+    assert_eq!(launch_attention_after_the_bound(&daemon, "down").await, None);
+    let convoy = daemon.list::<flotilla_resources::Convoy>().await.into_iter().find(|convoy| convoy.spec.role.starts_with("down"));
+    assert_eq!(convoy.as_ref().and_then(coder_phase), Some(flotilla_resources::CrewWorkPhase::Stalled), "{convoy:?}");
+}
+
+/// The phase of the coder's work in convoy `convoy`.
+fn coder_phase(convoy: &flotilla_resources::ResourceObject<flotilla_resources::Convoy>) -> Option<flotilla_resources::CrewWorkPhase> {
+    let crew = convoy.status.as_ref()?.crew_work.values().find_map(|roles| roles.get("coder"))?;
+    Some(crew.phase)
+}
+
+/// Ends the Fearnought server whose socket is `socket`, as a crashed server ends: its process id
+/// is recorded beside its socket.
+async fn kill_server(socket: &std::path::Path) {
+    let pid = std::fs::read_to_string(socket.with_file_name("pid")).expect("the server's process id");
+    // The kill is another process: the runtime waits on it as its own work.
+    let _busy = rigging_process::busy::busy();
+    let killed = std::process::Command::new("kill").arg(pid.trim()).status().expect("kill runs");
+    assert!(killed.success(), "the server is killed");
+}
+
+// Behaviour (#4622): a seat run as a feeder reads as a terminal seat does: Working once its feeder
+// runs, and Interrupted once its feeder is lost with its vessel's server while it is wanted running.
+#[tokio::test(start_paused = true)]
+async fn a_feeder_seat_reads_working_then_interrupted_when_its_server_is_lost() {
+    use flotilla_resources::{Convoy, CrewWorkPhase};
+    let daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).start().await;
+    let kind = host_direct_kind(&daemon).await;
+    let started = start(&daemon, "seat", &kind, "coding=dummy:feeder").await;
+    assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
+    let ours = |convoy: &flotilla_resources::ResourceObject<Convoy>| convoy.spec.role.starts_with("seat");
+    daemon.wait::<Convoy>("the coder Working", |convoy| ours(convoy) && coder_phase(convoy) == Some(CrewWorkPhase::Working)).await;
+    let socket =
+        servers_until(&daemon, "the vessel's server published", |listed| !listed.is_empty()).await[0].endpoint.clone().expect("a socket");
+
+    let interrupted =
+        daemon.wait::<Convoy>("the coder Interrupted", |convoy| ours(convoy) && coder_phase(convoy) == Some(CrewWorkPhase::Interrupted));
+    tokio::join!(interrupted, kill_server(&socket));
+}
+
+/// `table`'s rows as a binnacle-described client holds them once the daemon's watch of it has
+/// sent every row.
+async fn described(daemon: &TestDaemon, table: &str) -> binnacle_described::DescribedSource {
+    use flotilla_protocol::table::Message;
+    let mut source = binnacle_described::DescribedSource::new(table, binnacle_described::Scope::new("default"));
+    source.poll_request();
+    let mut watch = daemon.watch_table(table).await;
+    loop {
+        let message = watch.next().await;
+        let synced = matches!(message, Message::Synced { .. });
+        source.receive(binnacle_described::decode_json_line(&serde_json::to_vec(&message).expect("encode")).expect("decode"));
+        // As a host does: answer the watch the table asks for.
+        while source.poll_request().is_some() {}
+        if synced {
+            return source;
+        }
+    }
+}
+
+/// Every way a client opens the session at `address`, found by its address in `agents`: its own
+/// facets and those of each row of the facet tables `facets` that is a facet of it, each as its
+/// recipe, label, presentation, whether it is reachable and why not, and what it opens.
+fn openings(agents: &binnacle_described::DescribedSource, facets: &[binnacle_described::DescribedSource], address: &str) -> Vec<String> {
+    let shown = |facet: &binnacle_described::RowFacet<'_>| {
+        let described = facet.facet;
+        format!(
+            "{} {} {:?} reachable={} {:?} {:?}",
+            described.recipe,
+            described.label.as_deref().unwrap_or_default(),
+            described.presentation,
+            facet.reachable,
+            facet.reason,
+            facet.opening
+        )
+    };
+    let row = agents.row_keys().iter().copied().find(|row| agents.row_subject(*row) == Some(address)).expect("the session by address");
+    let mut opened: Vec<String> = agents.row_facets(row).iter().map(shown).collect();
+    for table in facets {
+        for &facet_row in table.row_keys() {
+            let Some(of) = table.row_facet_of(facet_row) else { continue };
+            let values: Vec<binnacle_described::Wire> = of.values.into_iter().cloned().collect();
+            if agents.row_key(&values) == Some(row) {
+                opened.extend(table.row_facets(facet_row).iter().map(shown));
+            }
+        }
+    }
+    opened.sort();
+    opened
+}
+
+/// The addresses of the `agent_session` rows convoy `convoy`'s row parents: the convoy's members.
+fn members(agents: &binnacle_described::DescribedSource, convoy: &str) -> Vec<String> {
+    let key = binnacle_described::Wire::Text(convoy.to_owned());
+    agents
+        .row_keys()
+        .iter()
+        .filter(|row| agents.row_parent(**row).is_some_and(|parent| parent.resource() == Some("convoys") && parent.values == [&key]))
+        .filter_map(|row| agents.row_subject(*row).map(str::to_owned))
+        .collect()
+}
+
+/// The record name of the convoy whose role starts with `role`.
+async fn convoy_named(daemon: &TestDaemon, role: &str) -> String {
+    let convoys = daemon.list::<flotilla_resources::Convoy>().await;
+    convoys.into_iter().find(|convoy| convoy.spec.role.starts_with(role)).expect("convoy").metadata.name
+}
+
+// Behaviour (#4668): a convoy's agents are its sessions. The convoys table describes no way to
+// open a convoy; a client opening one finds its members as the `agent_session` rows its key
+// parents, and each opens through that session's own facets, to the same routes as opening the
+// session by its address: a terminal crew by its Attach and its terminal launch's Terminal facet,
+// a feeder crew by its Process's Conversation facet.
+#[tokio::test(start_paused = true)]
+async fn a_convoys_members_open_as_their_sessions_do() {
+    let daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).start().await;
+    let kind = host_direct_kind(&daemon).await;
+    for (name, choice) in [("term", "coding=dummy"), ("fed", "coding=dummy:feeder")] {
+        let started = start(&daemon, name, &kind, choice).await;
+        assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
+    }
+    daemon.wait_row("the terminal crew running", "terminal_session", "", |row| text(row, "state") == "Realised").await;
+    daemon
+        .wait_row("the feeder running, its thread observed", "process", "", |row| {
+            text(row, "state") == "Realised" && !text(row, "thread").is_empty()
+        })
+        .await;
+
+    let convoys = described(&daemon, "convoys").await;
+    assert!(convoys.schema().expect("a schema").facets.is_empty(), "a convoy has no way to open of its own");
+    let agents = described(&daemon, "agent_session").await;
+    let facets = [described(&daemon, "terminal_session").await, described(&daemon, "process").await];
+    // Opening a session directly: by its address, in reads of its own.
+    let (direct, direct_facets) =
+        (described(&daemon, "agent_session").await, [described(&daemon, "terminal_session").await, described(&daemon, "process").await]);
+    for (role, route) in [("term", "command Attach"), ("fed", "agent-session Conversation")] {
+        let convoy = convoy_named(&daemon, role).await;
+        assert!(convoys.row_key(&[binnacle_described::Wire::Text(convoy.clone())]).is_some(), "{convoy}'s row");
+        let members = members(&agents, &convoy);
+        assert_eq!(members.len(), 1, "{convoy}'s one crew");
+        let through_convoy = openings(&agents, &facets, &members[0]);
+        assert_eq!(through_convoy, openings(&direct, &direct_facets, &members[0]), "{convoy}");
+        let reachable: Vec<&String> = through_convoy.iter().filter(|opening| opening.contains("reachable=true")).collect();
+        assert!(reachable.iter().any(|opening| opening.starts_with(route)), "{convoy}: {through_convoy:?}");
+    }
+}
+
+// Behaviour (#4695): a convoy whose crew runs as a feeder offers that crew's conversation, and no
+// Attach: its session has no terminal, and says so.
+#[tokio::test(start_paused = true)]
+async fn a_feeder_only_convoy_offers_its_conversation_and_no_attach() {
+    let daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).start().await;
+    let kind = host_direct_kind(&daemon).await;
+    let started = start(&daemon, "fed", &kind, "coding=dummy:feeder").await;
+    assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
+    daemon
+        .wait_row("the feeder running, its thread observed", "process", "", |row| {
+            text(row, "state") == "Realised" && !text(row, "thread").is_empty()
+        })
+        .await;
+
+    let agents = described(&daemon, "agent_session").await;
+    let facets = [described(&daemon, "terminal_session").await, described(&daemon, "process").await];
+    let members = members(&agents, &convoy_named(&daemon, "fed").await);
+    let [member] = members.as_slice() else { panic!("one crew: {members:?}") };
+    let opened = openings(&agents, &facets, member);
+    let reachable: Vec<&String> = opened.iter().filter(|opening| opening.contains("reachable=true")).collect();
+    assert!(matches!(reachable.as_slice(), [only] if only.starts_with("agent-session Conversation")), "{opened:?}");
+    let attach = opened.iter().find(|opening| opening.starts_with("command")).expect("its Attach");
+    assert!(attach.contains("reachable=false") && attach.contains("this session has no terminal"), "{attach}");
+}
+
+// Behaviour (#4695): `flotilla attach` on a convoy whose crew runs as a feeder refuses truthfully:
+// it names the host the crew runs on, and that the crew runs as a conversation.
+#[tokio::test(start_paused = true)]
+async fn attaching_a_feeder_only_convoy_names_its_host_and_its_conversation() {
+    use flotilla_protocol::commands::AttachMode;
+    let daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).start().await;
+    let kind = host_direct_kind(&daemon).await;
+    let started = start(&daemon, "fed", &kind, "coding=dummy:feeder").await;
+    assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
+    daemon.wait_row("the feeder running", "process", "", |row| text(row, "state") == "Realised").await;
+    let convoy = convoy_named(&daemon, "fed").await;
+    let vessels = daemon.rows("vessel", "").await;
+    let host = text(vessels.first().expect("its vessel"), "host").to_owned();
+    assert!(!host.is_empty(), "{vessels:?}");
+
+    let refused = daemon.execute(CommandAction::Attach { reference: convoy.clone(), host: None, mode: AttachMode::default() }).await;
+    let CommandValue::Error { message } = refused else { panic!("attach refused: {refused:?}") };
+    assert_eq!(message, format!("{convoy} runs on {host} as a conversation, with no terminal to attach; open its agent view"));
 }

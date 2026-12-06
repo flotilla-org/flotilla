@@ -1470,15 +1470,25 @@ async fn a_described_client_finds_subjects_parents_and_facets() {
     assert_eq!(cleat.presentation, attach.presentation);
 }
 
-// Behaviour (#4598): a session's Attach command is reachable while the session has a terminal
-// launch; a session with none, such as a feeder's, describes its Attach unreachable and says why.
+// Behaviour (#4598, #4695): a session's Attach command is reachable exactly while `flotilla attach`
+// takes its terminal launch, while that launch runs. A session whose launch has not started or has
+// ended describes its Attach unreachable and says why, a failed one with its failure; one with no
+// terminal launch, such as a feeder's, says it has none.
 #[tokio::test(start_paused = true)]
-async fn a_session_without_a_terminal_launch_has_an_unreachable_attach_with_a_reason() {
+async fn a_sessions_attach_is_reachable_only_while_its_terminal_runs() {
     let directory = tempfile::tempdir().unwrap();
     let service =
         Arc::new(Service::open(&directory.path().join("surface.db"), "home", crate::runtime::decided_registry().unwrap()).unwrap());
     let terminals = TerminalsFixture::over_service(&service);
-    let launched = terminals.request(&TerminalsFixture::agent("v1", "coder", "env-a"));
+    let running = terminals.request(&TerminalsFixture::agent("v1", "coder", "env-a"));
+    terminals.ready(&running, "cleat-7", &TerminalLaunchFacts::default());
+    let starting = terminals.request(&TerminalsFixture::agent("v1", "review", "env-a"));
+    let lost = terminals.request(&TerminalsFixture::agent("v1", "watch", "env-a"));
+    terminals.ready(&lost, "cleat-8", &TerminalLaunchFacts::default());
+    terminals.lost(&lost, "pool restarted");
+    let failed = terminals.request(&TerminalsFixture::agent("v1", "tail", "env-a"));
+    terminals.ready(&failed, "cleat-9", &TerminalLaunchFacts::default());
+    terminals.failed(&failed, "pool refused it");
     let reads = ResourceReads::new();
     let engine = flotilla_provisioning_testkit::EngineFixture::over_service(&service);
     let convoys = flotilla_engine_convoys_testkit::EngineConvoysHome::over(&service, "default", &reads, paused_clock(), engine.reads());
@@ -1492,7 +1502,7 @@ async fn a_session_without_a_terminal_launch_has_an_unreachable_attach_with_a_re
         ))
         .await;
     let sessions = Home::<AgentSession, StoreLog>::with_log("home", StoreLog::new(service.store())).unwrap();
-    for name in [launched.as_str(), "feeder-1"] {
+    for name in [running.as_str(), starting.as_str(), lost.as_str(), failed.as_str(), "feeder-1"] {
         let request = AgentSessionRequest { convoy: Ref::new(convoy.as_str(), "home"), role: "coder".into(), vessel: None };
         sessions.create(name, request, &MemoryAgentSessionWorld::default(), Timestamp(1)).unwrap();
     }
@@ -1506,7 +1516,10 @@ async fn a_session_without_a_terminal_launch_has_an_unreachable_attach_with_a_re
         let attach = facets.into_iter().find(|facet| facet.facet.recipe == "command").expect("attach");
         (attach.reachable, attach.reason)
     };
-    assert_eq!(attach(&launched), (true, None), "a session with a terminal attaches");
+    assert_eq!(attach(&running), (true, None), "a session whose terminal runs attaches");
+    assert_eq!(attach(&starting), (false, Some("this session's terminal is not running")));
+    assert_eq!(attach(&lost), (false, Some("this session's terminal is not running")));
+    assert_eq!(attach(&failed), (false, Some("pool refused it")), "a failed terminal says why");
     assert_eq!(attach("feeder-1"), (false, Some("this session has no terminal")));
 }
 
@@ -1620,7 +1633,7 @@ fn assert_caption(source: &DescribedSource, key: &[Wire], caption: &str) {
 // The listing names `projects` a subject table; a convoy's parent key reaches its project's row,
 // so a session reaches the project through its convoy, as does a change request the convoy links,
 // captioned by its address; an ended convoy's card says why; the project's card is captioned by its
-// name and the convoy's by its role; and the project's attach command renders with its address.
+// name and the convoy's by its role; and neither describes a way to open of its own.
 #[tokio::test(start_paused = true)]
 async fn a_described_client_reaches_a_project_through_its_convoys() {
     use flotilla_provisioning::engine::{definitions::EngineDefinitions, projects::EngineProjects};
@@ -1684,12 +1697,9 @@ async fn a_described_client_reaches_a_project_through_its_convoys() {
     assert_eq!(linked, convoy);
     assert_caption(&links, &[text("home"), text(&launched), Wire::Int(0)], "org/repo!5");
     assert_eq!(projects.row_subject(project), Some("project:flotilla"));
-    let attach = projects.row_facets(project).into_iter().find(|facet| facet.facet.recipe == "command").expect("attach");
-    assert_eq!(attach.opening, Opening::Command(vec!["flotilla".into(), "attach".into(), "project:flotilla".into()]));
-    // It opens all the project's terminals, so it is not the `terminal` presentation.
-    assert_eq!(attach.facet.presentation.as_deref(), Some("agents"));
-    let convoy_attach = convoy_rows.schema().expect("a schema").facets.iter().find(|facet| facet.recipe == "command").expect("attach");
-    assert_eq!(convoy_attach.presentation.as_deref(), Some("agents"));
+    // A project and a convoy open only through their sessions' own facets (#4668).
+    assert!(projects.schema().expect("a schema").facets.is_empty());
+    assert!(convoy_rows.schema().expect("a schema").facets.is_empty());
 
     convoys.path().abandon(&convoy_resource, "alice", "superseded by convoy-b").await.unwrap();
     let convoy_rows = described(&router, "convoys").await;

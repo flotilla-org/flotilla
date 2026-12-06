@@ -387,19 +387,18 @@ pub async fn resolve_convoy_record(
 /// Registers the project and convoy subject tables (#4355): `projects` rows, each addressed as
 /// `project:<name>` and captioned by its display name, and `convoys` rows, each addressed as
 /// [`ConvoyName`] selects it ([`ConvoyIdentity::address`]), so a row's address resolves to that
-/// row's convoy. A convoy's parent is its project's row, and its caption is its role. Each opens by
-/// the command facet `flotilla attach {address}` (#4438).
+/// row's convoy. A convoy's parent is its project's row, and its caption is its role. Neither has
+/// a way to open of its own (#4668): a convoy's agents are the `agent_session` rows it parents,
+/// each opened through its own facets, and a project's are its convoys'.
 pub fn register_subjects(registry: &mut flotilla_verbs::VerbRegistry) -> Result<(), flotilla_verbs::Duplicate> {
     use flotilla_resources::Resource;
     use flotilla_schema::Described;
     const PROJECTS: &str = flotilla_resources::Project::API_PATHS.plural;
-    const ATTACH: Described =
-        Described::Command { label: "Attach", argv: &["flotilla", "attach", "{address}"], presentation: Some("agents"), reach: None };
     registry.register_subject(flotilla_verbs::SubjectTable {
         kind: flotilla_address::Kind::Project,
         table: PROJECTS,
         address: |document| flotilla_address::Address::project(document["metadata"]["name"].as_str()?).ok(),
-        described: &[Described::Role { column: "spec.display_name", role: "caption" }, ATTACH],
+        described: &[Described::Role { column: "spec.display_name", role: "caption" }],
     })?;
     registry.register_subject(flotilla_verbs::SubjectTable {
         kind: flotilla_address::Kind::Convoy,
@@ -409,7 +408,6 @@ pub fn register_subjects(registry: &mut flotilla_verbs::VerbRegistry) -> Result<
             Described::Parent { column: "spec.project_ref", table: PROJECTS, key: "metadata.name" },
             Described::Role { column: "spec.role", role: "caption" },
             Described::Role { column: "status.message", role: "badge" },
-            ATTACH,
         ],
     })
 }
