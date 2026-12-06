@@ -192,15 +192,6 @@ pub trait Actuator<K: LifecycleKind>: Send + Sync + 'static {
     /// One try at tearing `name`'s backing down; an absent backing is done. `identity` is the one
     /// it was realised under, if it was. A failure says why the thing is not gone.
     async fn release(&self, name: &str, request: &K::Request, identity: Option<&str>) -> Result<(), Cause>;
-    /// Tears `name`'s backing down as [`Actuator::release`] does, under a person's ruling that it
-    /// may discard what a release would otherwise keep; a kind with no such choice releases it
-    /// plainly.
-    async fn release_ruled(&self, name: &str, request: &K::Request, identity: Option<&str>) -> Result<(), Cause>
-    where
-        K::Request: Sync,
-    {
-        self.release(name, request, identity).await
-    }
     /// The kinds of the records [`Actuator::dependencies`], [`Actuator::usability`] and
     /// [`Actuator::release_blockers`] name.
     fn followed(&self) -> Vec<KindCode>;
@@ -477,11 +468,9 @@ struct LifecyclePolicy<K: LifecycleKind, A: Actuator<K>> {
     /// meanwhile: what that read finds may be stale, so it is read again.
     holding: BTreeSet<String>,
     stale_holdings: BTreeSet<String>,
-    /// The resource a recheck carrying a person's release ruling is evaluating, for that pass only.
-    ruled: Option<String>,
     /// The resources rechecked while a try of theirs was under way, which that try may not have
-    /// seen: each is rechecked once the try has ended, with the ruling one carried, if any did.
-    rechecked_after_flight: BTreeMap<String, bool>,
+    /// seen: each is rechecked once the try has ended.
+    rechecked_after_flight: BTreeSet<String>,
     /// The resources looked at again on [`LOCAL_RETRY_BACKOFF`] after a failure that named no time.
     requeued: BTreeMap<String, Requeued>,
     /// Each resource's failed reads in a row, and its failed observations in a row.
@@ -508,23 +497,6 @@ struct Requeued {
     displaced: Option<Timestamp>,
 }
 
-/// A recheck of one resource: by a host probe that saw its backing change, or by a person, whose
-/// recheck may carry a ruling on its release. The ruling is acted on in that recheck's pass, or,
-/// when a try of the resource is under way, in the recheck that try's end makes; it is kept
-/// nowhere else: one not acted on then is given again.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Recheck {
-    pub name: String,
-    /// A person ruled that its release may discard what a release would otherwise keep.
-    pub ruled_release: bool,
-}
-
-impl From<String> for Recheck {
-    fn from(name: String) -> Self {
-        Recheck { name, ruled_release: false }
-    }
-}
-
 /// Where a release that keeps failing is told to a person.
 #[derive(Clone)]
 struct Told {
@@ -537,7 +509,8 @@ enum LifecycleWake {
     Backing(BackingEvent),
     /// The provider's pushed facts ended: so does the run.
     BackingClosed,
-    Recheck(Recheck),
+    /// A host probe saw the resource's backing change.
+    Recheck(String),
 }
 
 impl<K, A> Controller<K, A>
@@ -584,8 +557,7 @@ where
                 holdings: BTreeMap::new(),
                 holding: BTreeSet::new(),
                 stale_holdings: BTreeSet::new(),
-                ruled: None,
-                rechecked_after_flight: BTreeMap::new(),
+                rechecked_after_flight: BTreeSet::new(),
                 requeued: BTreeMap::new(),
                 read_failures: BTreeMap::new(),
                 flight_failures: BTreeMap::new(),
@@ -602,7 +574,7 @@ where
     /// Runs until `backing` closes, or ends at once if its live resources cannot be read at the
     /// start.
     pub async fn run(self, backing: mpsc::Receiver<BackingEvent>) -> Result<(), ControllerError> {
-        let (_none, rechecks) = mpsc::channel::<Recheck>(1);
+        let (_none, rechecks) = mpsc::channel::<String>(1);
         self.run_with(backing, rechecks).await
     }
 
@@ -611,15 +583,15 @@ where
     /// what it now is, or saw what a failed attempt lacked arrive.
     ///
     /// A start set that cannot be read ends the run with the error.
-    pub async fn run_with<R: Into<Recheck> + Send + 'static>(
+    pub async fn run_with(
         self,
         mut backing: mpsc::Receiver<BackingEvent>,
-        mut rechecks: mpsc::Receiver<R>,
+        mut rechecks: mpsc::Receiver<String>,
     ) -> Result<(), ControllerError> {
         let backing = futures::stream::poll_fn(move |cx| backing.poll_recv(cx))
             .map(LifecycleWake::Backing)
             .chain(futures::stream::once(std::future::ready(LifecycleWake::BackingClosed)));
-        let rechecks = futures::stream::poll_fn(move |cx| rechecks.poll_recv(cx)).map(|recheck| LifecycleWake::Recheck(recheck.into()));
+        let rechecks = futures::stream::poll_fn(move |cx| rechecks.poll_recv(cx)).map(LifecycleWake::Recheck);
         self.runner.run(self.policy, futures::stream::select(backing, rechecks)).await
     }
 }
@@ -685,8 +657,8 @@ where
             Landed::Again => self.evaluate(runner, BTreeMap::from([(name.clone(), Trigger::Recheck)])).await,
             Landed::Waits => {}
         }
-        if let Some(ruled) = self.rechecked_after_flight.remove(&name) {
-            self.recheck(runner, name.clone(), ruled).await;
+        if self.rechecked_after_flight.remove(&name) {
+            self.recheck(runner, name.clone()).await;
         }
         if unseen {
             self.evaluate(runner, BTreeMap::from([(name, Trigger::Dependency)])).await;
@@ -697,11 +669,11 @@ where
         match wake {
             LifecycleWake::Backing(event) => match self.finish(runner, &event.name, Done::Observed(Ok(event.observed), None)).await {
                 // Looked at again once a try under way has ended, if one is.
-                Landed::Again => self.recheck(runner, event.name, false).await,
+                Landed::Again => self.recheck(runner, event.name).await,
                 Landed::Judge | Landed::Waits => self.evaluate(runner, BTreeMap::from([(event.name, Trigger::Own)])).await,
             },
             LifecycleWake::BackingClosed => return ControlFlow::Break(()),
-            LifecycleWake::Recheck(Recheck { name, ruled_release }) => self.recheck(runner, name, ruled_release).await,
+            LifecycleWake::Recheck(name) => self.recheck(runner, name).await,
         }
         ControlFlow::Continue(())
     }
@@ -713,14 +685,12 @@ where
     K::Request: Clone + Send + Sync + 'static,
     A: Actuator<K>,
 {
-    /// Looks at `name` again, under a person's ruling on its release when `ruled_release`.
-    async fn recheck(&mut self, runner: &mut Runner<Done>, name: String, ruled_release: bool) {
+    /// Looks at `name` again.
+    async fn recheck(&mut self, runner: &mut Runner<Done>, name: String) {
         if runner.flying(&name) {
-            *self.rechecked_after_flight.entry(name.clone()).or_default() |= ruled_release;
+            self.rechecked_after_flight.insert(name.clone());
         }
-        self.ruled = ruled_release.then(|| name.clone());
         self.evaluate(runner, BTreeMap::from([(name, Trigger::Recheck)])).await;
-        self.ruled = None;
     }
 
     async fn evaluate_touched(&mut self, runner: &mut Runner<Done>, touched: BTreeMap<String, Trigger>) {
@@ -873,7 +843,7 @@ where
         }
     }
 
-    /// Tears `name` down until it is gone, under the ruling this pass carries for it, if any.
+    /// Tears `name` down until it is gone.
     fn release(&mut self, runner: &mut Runner<Done>, name: &str, request: K::Request, identity: Option<String>, told_before: bool) {
         let teardown = Teardown {
             actuator: Arc::clone(&self.actuator),
@@ -882,7 +852,6 @@ where
             name: name.to_owned(),
             request,
             identity,
-            ruled: self.ruled.as_deref() == Some(name),
         };
         let span = info_span!("engine_controller.release", kind = K::NAME, name);
         runner.spawn(name, teardown.until_gone(told_before).instrument(span));
@@ -1165,7 +1134,6 @@ struct Teardown<K: LifecycleKind, A: Actuator<K>> {
     name: String,
     request: K::Request,
     identity: Option<String>,
-    ruled: bool,
 }
 
 impl<K, A> Teardown<K, A>
@@ -1181,12 +1149,7 @@ where
     async fn until_gone(self, told_before: bool) -> Done {
         let mut failures = 0;
         loop {
-            let tried = if self.ruled {
-                self.actuator.release_ruled(&self.name, &self.request, self.identity.as_deref()).await
-            } else {
-                self.actuator.release(&self.name, &self.request, self.identity.as_deref()).await
-            };
-            match tried {
+            match self.actuator.release(&self.name, &self.request, self.identity.as_deref()).await {
                 Ok(()) => {
                     if told_before || failures >= RELEASE_TOLD_AFTER {
                         self.tell(None).await;

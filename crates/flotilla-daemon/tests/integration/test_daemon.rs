@@ -718,6 +718,20 @@ async fn a_failing_removal_retries_tells_a_person_once_and_ends_only_when_it_suc
     assert_eq!((text(&told[0], "state"), text(&told[0], "reason")), ("Dropped", "Withdrawn"), "{told:?}");
 }
 
+// An abandoned convoy whose checkout holds commits no remote holds has them archived before its
+// checkout is removed: abandoning loses no work, and pushes nothing.
+#[tokio::test(start_paused = true)]
+async fn an_abandoned_convoys_unpushed_work_is_archived() {
+    let fleet = TestDaemon::builder().vcs("unpushed_rate = 1.0").agent("turn_delay_ms = 60000").start().await;
+    let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    fleet.wait_row("its checkout realised", "checkout", "", |row| text(row, "state") == "Realised").await;
+    let abandon = CommandAction::ConvoyAbandon { namespace: None, name: name.clone(), reason: "the work is not needed".into() };
+    assert_eq!(fleet.execute(abandon).await, CommandValue::ConvoyAbandoned { name: name.clone() });
+    fleet.wait_row("its checkout removed", "checkout", "", |row| text(row, "state") == "Gone").await;
+    assert_eq!(fleet.counts().checkouts_archived, 1, "its unpushed commits were archived first");
+    fleet.wait_logged("convoy", &name, "Retired").await;
+}
+
 // A landed convoy's dirty worktree is archived, then removed: nothing waits for a person.
 #[tokio::test(start_paused = true)]
 async fn a_dirty_worktree_is_archived_then_removed() {

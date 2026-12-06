@@ -33,7 +33,7 @@ use flotilla_state_machines::{
 use flotilla_store_testkit::{PausedClock, VirtualClock};
 use tokio::sync::{mpsc, Notify};
 
-use super::{Actuator, Backing, BackingEvent, Controller, DoorChanges, Holding, Holdings, ProviderFailure, Recheck, Usability};
+use super::{Actuator, Backing, BackingEvent, Controller, DoorChanges, Holding, Holdings, ProviderFailure, Usability};
 use crate::{
     engine::{environment_actuator::latest_state_of, LifecycleHome, Lifecycles, Step},
     stored::{
@@ -116,8 +116,6 @@ struct Script {
     release: BTreeMap<String, VecDeque<Result<(), Cause>>>,
     /// Each key's tries at releasing, failed or not.
     release_tries: Vec<String>,
-    /// The keys of those tries made under a person's ruling.
-    ruled_tries: Vec<String>,
     /// How many times the controller has read a holder, as it does for each resource it looks at.
     reads: usize,
     /// `reads` at the latest try at realising: a later read is the look the try's end leads to.
@@ -192,11 +190,6 @@ impl Actuator<EnvironmentKind> for Scripted {
         };
         self.progress.notify_waiters();
         released
-    }
-
-    async fn release_ruled(&self, name: &str, request: &EnvironmentRequest, identity: Option<&str>) -> Result<(), Cause> {
-        self.script().ruled_tries.push(key(request));
-        self.release(name, request, identity).await
     }
 
     fn followed(&self) -> Vec<KindCode> {
@@ -322,7 +315,7 @@ struct World {
     commits: Arc<Notify>,
     _listener: Arc<CommitListener>,
     backing: Option<mpsc::Sender<BackingEvent>>,
-    rechecks: Option<mpsc::Sender<Recheck>>,
+    rechecks: Option<mpsc::Sender<String>>,
 }
 
 impl World {
@@ -810,7 +803,7 @@ async fn a_recheck_during_a_try_is_made_once_it_ends() {
     world.request("a");
     reached.await;
     let looked = world.actuator.script().reads;
-    world.rechecks.as_ref().expect("started").send(Recheck { name: "a".into(), ruled_release: false }).await.expect("send");
+    world.rechecks.as_ref().expect("started").send("a".into()).await.expect("send");
     world.until("the recheck taken", |world| world.actuator.script().reads > looked).await;
     permits.add_permits(2);
     world.until("a realised at its second try", |world| world.state("a").realised()).await;

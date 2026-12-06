@@ -41,7 +41,7 @@ use tracing::warn;
 use super::{
     checkouts::spec_of,
     clone_actuator::{classify, CloneFailure},
-    controller::{Actuator, Backing, Holding, ProviderFailure, Recheck, Usability},
+    controller::{Actuator, Backing, Holding, ProviderFailure, Usability},
     environment_actuator::state_of,
     launch_log::StagedFacts,
     reads::StoreReads,
@@ -347,36 +347,6 @@ fn materialisation_failure(error: CheckoutMaterialisationError) -> ProviderFailu
         // Registration protection is the host's to restore: another try can succeed.
         CheckoutMaterialisationError::Protection(_) => transient(error.to_string()),
         CheckoutMaterialisationError::Creation(message) => creation_failure(message),
-    }
-}
-
-/// The running Checkout controller's rechecks at this home, by which a person's archive ruling
-/// reaches it: the ruling travels in the recheck and is acted on in that pass only. A restarted
-/// controller's channel replaces the last.
-#[derive(Default)]
-pub struct CheckoutRechecks(std::sync::Mutex<Option<tokio::sync::mpsc::Sender<Recheck>>>);
-
-impl CheckoutRechecks {
-    pub fn wake_with(&self, rechecks: tokio::sync::mpsc::Sender<Recheck>) {
-        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(rechecks);
-    }
-
-    /// Checkout launch `launch` is rechecked: a release that failed is tried again, though its
-    /// inspection is unchanged.
-    pub async fn recheck(&self, launch: &str) -> Result<(), String> {
-        self.send(Recheck { name: launch.to_owned(), ruled_release: false }).await
-    }
-
-    async fn send(&self, recheck: Recheck) -> Result<(), String> {
-        let rechecks = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-        let rechecks = rechecks.ok_or("no Checkout controller runs at this home")?;
-        rechecks.send(recheck).await.map_err(|_| "the Checkout controller has stopped".to_owned())
-    }
-
-    /// Checkout launch `launch` is rechecked with its release ruled archived: a release held on
-    /// its work is tried again, archiving it and removing it.
-    pub async fn archive(&self, launch: &str) -> Result<(), String> {
-        self.send(Recheck { name: launch.to_owned(), ruled_release: true }).await
     }
 }
 

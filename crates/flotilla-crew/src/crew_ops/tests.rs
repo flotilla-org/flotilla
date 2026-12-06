@@ -6,7 +6,7 @@ use flotilla_change_request::observation::ChangeRequestKey;
 use flotilla_change_request::observation::ChangeRequestObservationSource;
 use flotilla_config::ConfigStore;
 use flotilla_engine_messages_testkit::{designate_fleet, EngineMessagesHome};
-use flotilla_protocol::{EnvironmentId, HostName};
+use flotilla_protocol::HostName;
 use flotilla_provider_runtime::ObservationError;
 use flotilla_resources::terminal_records::{TerminalLaunchRequest, TerminalLaunchSource};
 use flotilla_resources::{
@@ -17,7 +17,6 @@ use flotilla_resources::{
 use crate::engine_home::EngineHome;
 use flotilla_read_surface::ResourceReads;
 use flotilla_store::kind_ports::KindKeyed;
-use flotilla_vcs::vcs::{CheckoutVcsResolver, Vcs};
 use tokio::sync::RwLock;
 
 use crate::crew_ops::{CrewCatalog, CrewService};
@@ -56,20 +55,6 @@ struct UnusedForge;
 impl ChangeRequestObservationSource for UnusedForge {
     async fn observe(&self, _: &ChangeRequestKey) -> Result<ChangeRequestStatus, ObservationError> {
         panic!("crew delivery must not query the forge")
-    }
-}
-
-// These crew fixtures own no Checkouts, so no scenario resolves a checkout VCS.
-struct NoCheckoutVcs;
-
-#[async_trait]
-impl CheckoutVcsResolver for NoCheckoutVcs {
-    async fn vcs_for(&self, _: Option<&EnvironmentId>, path: &std::path::Path) -> Result<Arc<dyn Vcs>, String> {
-        Err(format!("crew fixture has no checkout VCS for {}", path.display()))
-    }
-
-    async fn vcs_for_env_ref(&self, _: &str, path: &std::path::Path) -> Result<Arc<dyn Vcs>, String> {
-        self.vcs_for(None, path).await
     }
 }
 
@@ -291,7 +276,6 @@ async fn build_fixture(
 ) -> (Arc<CrewService>, ResourceReads, Arc<StagingProbe>, Held) {
     let config_dir = tempfile::tempdir().expect("config directory");
     let config = Arc::new(ConfigStore::with_base(config_dir.path()));
-    let environment = EnvironmentId::new("local");
     let namespace = Arc::new(std::sync::RwLock::new("flotilla".into()));
     let engine = EngineHome::open("flotilla", "host");
     let reads = engine.surface().clone();
@@ -333,8 +317,6 @@ async fn build_fixture(
             .config(config)
             .host_name(HostName::new("host"))
             .brief_artifact_writer(Arc::new(RwLock::new(None)))
-            .checkout_vcs(Arc::new(NoCheckoutVcs))
-            .local_environment_id(environment)
             .capability_cards(crate::crew_capabilities::CapabilityCardTracker::with_message_path(message_path.clone()))
             .message_path(message_path)
             .convoy_engine(engine.path())

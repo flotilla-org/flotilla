@@ -211,24 +211,6 @@ pub enum EvidenceFreshness {
     Missing,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CheckoutArchiveStatus {
-    Archived,
-    NothingToArchive,
-    Failed,
-    /// The checkout lives on another host, whose teardown archives it there.
-    ArchivingOnHost,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
-pub struct CheckoutArchiveOutcome {
-    pub checkout: String,
-    pub status: CheckoutArchiveStatus,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub detail: Option<String>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExplainedCondition {
     pub value: String,
@@ -1013,16 +995,6 @@ pub enum CommandAction {
         checkout_path: Option<PathBuf>,
         change_request_id: Option<String>,
     },
-    /// Inspect checkout `checkout` (its record name) afresh at its home, so a release held on its
-    /// work is tried again (`flotilla checkout <name> recheck`).
-    CheckoutRecheck {
-        checkout: String,
-    },
-    /// Rule checkout `checkout` archived at its home: its release archives it and removes it,
-    /// whatever its integration says (`flotilla checkout <name> archive`).
-    CheckoutArchive {
-        checkout: String,
-    },
     OpenChangeRequest {
         id: String,
     },
@@ -1061,17 +1033,6 @@ pub enum CommandAction {
         promise: String,
         keep: bool,
         reason: String,
-    },
-    ConvoyDelete {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        namespace: Option<String>,
-        name: String,
-        #[serde(default, skip_serializing_if = "is_false")]
-        force: bool,
-        /// The operator's reason for releasing what holds an ended convoy: with `force`, its
-        /// promises that hold it are retracted only with one.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        reason: Option<String>,
     },
     ConvoyLink {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1430,7 +1391,6 @@ impl Command {
         match &self.action {
             CommandAction::ProjectRefresh { name } => about("project refresh", "Project", name),
             CommandAction::ResourceReconcileNow { kind, name, .. } => about("resource reconcile-now", kind, name),
-            CommandAction::CheckoutRecheck { checkout } => about("checkout recheck", "Checkout", checkout),
             CommandAction::ResourceApply { document, .. } => match (
                 document.get("kind").and_then(serde_json::Value::as_str),
                 document.pointer("/metadata/name").and_then(serde_json::Value::as_str),
@@ -1453,8 +1413,6 @@ impl Command {
             },
             CommandAction::RemoveCheckout { .. } => "Removing checkout...",
             CommandAction::FetchCheckoutStatus { .. } => "Fetching checkout status...",
-            CommandAction::CheckoutRecheck { .. } => "Rechecking checkout...",
-            CommandAction::CheckoutArchive { .. } => "Ruling checkout archived...",
             CommandAction::OpenChangeRequest { .. } => "Opening in browser...",
             CommandAction::CloseChangeRequest { .. } => "Closing PR...",
             CommandAction::MergeChangeRequest { .. } => "Merging change request...",
@@ -1465,7 +1423,6 @@ impl Command {
             CommandAction::ConvoyWorkForceComplete { .. } => "Force-completing work...",
             CommandAction::ConvoyPromiseVerdict { keep: true, .. } => "Keeping promise by verdict...",
             CommandAction::ConvoyPromiseVerdict { keep: false, .. } => "Retracting promise by verdict...",
-            CommandAction::ConvoyDelete { .. } => "Deleting convoy...",
             CommandAction::ConvoyLink { .. } => "Linking convoy subject...",
             CommandAction::ConvoyUnlink { .. } => "Unlinking convoy subject...",
             CommandAction::ConvoyAbandon { .. } => "Abandoning convoy...",
@@ -1715,7 +1672,6 @@ pub enum CommandValue {
     },
     ConvoyAbandoned {
         name: String,
-        archives: Vec<CheckoutArchiveOutcome>,
     },
     AccountRebound {
         convoy: String,
@@ -1904,8 +1860,6 @@ mod tests {
                 })
                 .context_repo(RepoSelector::Path(PathBuf::from("/repo")))
                 .build(),
-            Command::builder().action(CommandAction::CheckoutRecheck { checkout: "repo-feat-x".into() }).build(),
-            Command::builder().action(CommandAction::CheckoutArchive { checkout: "repo-feat-x".into() }).build(),
             Command::builder().action(CommandAction::Attach { reference: "convoy-a".into(), host: None, mode: AttachMode::Shared }).build(),
             Command::builder()
                 .action(CommandAction::AttachTransient {
@@ -1958,14 +1912,6 @@ mod tests {
                     promise: "template/pr".into(),
                     keep: true,
                     reason: "merged by hand".into(),
-                })
-                .build(),
-            Command::builder()
-                .action(CommandAction::ConvoyDelete {
-                    namespace: Some("flotilla".into()),
-                    name: "failed-convoy".into(),
-                    force: false,
-                    reason: None,
                 })
                 .build(),
             Command::builder()
@@ -2332,13 +2278,7 @@ mod tests {
             CommandValue::IssuePage(crate::issue_query::IssueResultPage { items: vec![], total: Some(10), has_more: true }),
             CommandValue::IssuesByIds { items: vec![] },
             CommandValue::ConvoyCreated { name: "my-convoy".into() },
-            CommandValue::ConvoyAbandoned {
-                name: "my-convoy".into(),
-                archives: vec![CheckoutArchiveOutcome::builder()
-                    .checkout("work".to_string())
-                    .status(CheckoutArchiveStatus::NothingToArchive)
-                    .build()],
-            },
+            CommandValue::ConvoyAbandoned { name: "my-convoy".into() },
             CommandValue::AccountRebound {
                 convoy: "my-convoy".into(),
                 role: "coder".into(),
@@ -2457,8 +2397,6 @@ mod tests {
             Command::builder()
                 .action(CommandAction::FetchCheckoutStatus { branch: "b".into(), checkout_path: None, change_request_id: None })
                 .build(),
-            Command::builder().action(CommandAction::CheckoutRecheck { checkout: "b".into() }).build(),
-            Command::builder().action(CommandAction::CheckoutArchive { checkout: "b".into() }).build(),
             Command::builder()
                 .action(CommandAction::OpenChangeRequest { id: "1".into() })
                 .context_repo(RepoSelector::Path(PathBuf::from("/tmp")))
@@ -2486,14 +2424,6 @@ mod tests {
             Command::builder()
                 .action(CommandAction::GenerateBranchName { issue_keys: vec![] })
                 .context_repo(RepoSelector::Path(PathBuf::from("/tmp")))
-                .build(),
-            Command::builder()
-                .action(CommandAction::ConvoyDelete {
-                    namespace: Some("flotilla".into()),
-                    name: "failed-convoy".into(),
-                    force: false,
-                    reason: None,
-                })
                 .build(),
             Command::builder().action(CommandAction::TrackRepoPath { path: PathBuf::from("/tmp") }).build(),
             Command::builder().action(CommandAction::UntrackRepo { repo: RepoSelector::Path(PathBuf::from("/tmp")) }).build(),

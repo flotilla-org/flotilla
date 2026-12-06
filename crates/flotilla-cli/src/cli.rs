@@ -1672,25 +1672,7 @@ fn format_command_result(result: &flotilla_protocol::commands::CommandValue) -> 
             let account = account.as_deref().map(|account| format!(" (account {account})")).unwrap_or_default();
             format!("account rebound: {convoy} {role} -> {credential}{account}, {selection}; its harness starts afresh")
         }
-        CommandValue::ConvoyAbandoned { name, archives } => {
-            let mut output = format!("convoy abandoned: {name}");
-            for archive in archives {
-                let result = match archive.status {
-                    flotilla_protocol::CheckoutArchiveStatus::Archived => "archived".to_string(),
-                    flotilla_protocol::CheckoutArchiveStatus::NothingToArchive => "nothing to archive".to_string(),
-                    flotilla_protocol::CheckoutArchiveStatus::ArchivingOnHost => match archive.detail.as_deref() {
-                        Some(detail) if !detail.is_empty() => format!("left to its own host's teardown: {detail}"),
-                        _ => "left to its own host's teardown".to_string(),
-                    },
-                    flotilla_protocol::CheckoutArchiveStatus::Failed => match archive.detail.as_deref() {
-                        Some(detail) if !detail.is_empty() => format!("failed to archive: {detail}"),
-                        _ => "failed to archive".to_string(),
-                    },
-                };
-                output.push_str(&format!("\n  {}: {result}", archive.checkout));
-            }
-            output
-        }
+        CommandValue::ConvoyAbandoned { name } => format!("convoy abandoned: {name}"),
         CommandValue::ConvoyStarted { name, attach_plan, warnings, .. } => {
             let mut output = format!("convoy started: {name}{}", if attach_plan.is_some() { " (crew ready)" } else { "" });
             for warning in warnings {

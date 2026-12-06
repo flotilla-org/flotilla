@@ -221,7 +221,6 @@ pub async fn resolve_command_repositories(daemon: &dyn DaemonHandle, command: &m
 pub fn complete_command_convoy(command: &mut Command) -> Result<(), String> {
     let name = match &mut command.action {
         CommandAction::QueryExplainConvoy { name, .. }
-        | CommandAction::ConvoyDelete { name, .. }
         | CommandAction::ConvoyLink { name, .. }
         | CommandAction::ConvoyUnlink { name, .. }
         | CommandAction::ConvoyAbandon { name, .. }

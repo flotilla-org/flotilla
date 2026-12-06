@@ -701,7 +701,7 @@ async fn in_memory_stage4a_flow_reaches_running_and_completes_convoy() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn deleting_a_live_convoy_ends_it_and_releases_its_vessel_checkout_and_sessions() {
+async fn abandoning_a_live_convoy_ends_it_and_releases_its_vessel_checkout_and_sessions() {
     let temp = TempDir::new().expect("tempdir");
     let repo_default_dir = temp.path().join("flotilla-repos");
     let git_repo =
@@ -709,7 +709,7 @@ async fn deleting_a_live_convoy_ends_it_and_releases_its_vessel_checkout_and_ses
     let repo = git_repo.path().to_path_buf();
     let config_base = temp.path().join("config");
     fs::create_dir_all(&config_base).expect("config directory");
-    fs::write(config_base.join("daemon.toml"), "machine_id = \"delete-live-convoy-test\"\n").expect("daemon config");
+    fs::write(config_base.join("daemon.toml"), "machine_id = \"abandon-live-convoy-test\"\n").expect("daemon config");
     let config = Arc::new(ConfigStore::with_base(config_base));
     config.add_observation_root(&ExecutionEnvironmentPath::new(&repo)).expect("persist observation root");
     let daemon = daemon_with_runner_and_change_requests(
@@ -719,11 +719,11 @@ async fn deleting_a_live_convoy_ends_it_and_releases_its_vessel_checkout_and_ses
         Some(Arc::new(FakeChangeRequest::new())),
     )
     .await;
-    run_stage4a_flow_reaches_running_and_completes_convoy(daemon, config, repo_default_dir, CompletionAction::DeleteLive).await;
+    run_stage4a_flow_reaches_running_and_completes_convoy(daemon, config, repo_default_dir, CompletionAction::AbandonLive).await;
 }
 
 #[tokio::test(start_paused = true)]
-async fn passing_teardown_gate_removes_the_managed_worktree_path() {
+async fn a_landed_convoys_teardown_removes_the_managed_worktree_path() {
     let temp = TempDir::new().expect("tempdir");
     let repo_default_dir = temp.path().join("flotilla-repos");
     let git_repo =
@@ -731,7 +731,7 @@ async fn passing_teardown_gate_removes_the_managed_worktree_path() {
     let repo = git_repo.path().to_path_buf();
     let config_base = temp.path().join("config");
     fs::create_dir_all(&config_base).expect("config directory");
-    fs::write(config_base.join("daemon.toml"), "machine_id = \"passing-teardown-gate-test\"\n").expect("daemon config");
+    fs::write(config_base.join("daemon.toml"), "machine_id = \"landed-teardown-test\"\n").expect("daemon config");
     let config = Arc::new(ConfigStore::with_base(config_base));
     config.add_observation_root(&ExecutionEnvironmentPath::new(&repo)).expect("persist observation root");
     let requests = Arc::new(FakeChangeRequest::new());
@@ -756,7 +756,7 @@ async fn passing_teardown_gate_removes_the_managed_worktree_path() {
     )
     .await;
 
-    run_stage4a_flow_reaches_running_and_completes_convoy(daemon, config, repo_default_dir, CompletionAction::Delete).await;
+    run_stage4a_flow_reaches_running_and_completes_convoy(daemon, config, repo_default_dir, CompletionAction::Land).await;
 }
 
 #[test]

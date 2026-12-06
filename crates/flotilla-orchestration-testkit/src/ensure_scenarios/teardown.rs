@@ -260,7 +260,7 @@ pub async fn convoy_teardown_removes_its_managed_children(factory: &dyn EnsureSc
     }
     assert_eq!(open_attentions(&daemon).await.len(), 3, "one message per attention");
 
-    daemon.reap_convoy_internal("flotilla", &convoy_ref, true).await.expect("convoy teardown");
+    daemon.reap_convoy_internal("flotilla", &convoy_ref).await.expect("convoy teardown");
 
     assert!(open_attentions(&daemon).await.is_empty(), "no attention is left about the reaped convoy");
 
@@ -279,7 +279,7 @@ pub async fn convoy_teardown_removes_its_managed_children(factory: &dyn EnsureSc
 
     // Deleting it again has nothing left to end, and is refused naming what still holds it: its
     // standing role has not counted its end.
-    let held = daemon.reap_convoy_internal("flotilla", &convoy_ref, true).await.expect_err("a held, ended convoy's delete is refused");
+    let held = daemon.reap_convoy_internal("flotilla", &convoy_ref).await.expect_err("a held, ended convoy's delete is refused");
     assert!(held.contains("standing-role:quartermaster"), "the refusal names the hold: {held}");
     assert_eq!(
         reads.listed::<ResourceConvoy>().get("flotilla", &convoy_ref).await.expect("convoy").status.expect("status").phase,
@@ -287,7 +287,7 @@ pub async fn convoy_teardown_removes_its_managed_children(factory: &dyn EnsureSc
     );
 }
 
-pub async fn forced_convoy_delete_ends_a_convoy_whose_checkout_is_at_risk(factory: &dyn EnsureScenarioController) {
+pub async fn a_reap_ends_a_convoy_whose_checkout_is_live(factory: &dyn EnsureScenarioController) {
     let (daemon, reads, _clock, _temp) = standing_ensure_fixture(factory).await;
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("initial ensure");
     let convoy_ref = quartermaster(&daemon).await.convoy_ref.expect("convoy ref");
@@ -308,7 +308,7 @@ pub async fn forced_convoy_delete_ends_a_convoy_whose_checkout_is_at_risk(factor
     );
 
     // The convoy ends, and the checkout is released by its controller.
-    daemon.reap_convoy_internal("flotilla", &convoy_ref, true).await.expect("force delete");
+    daemon.reap_convoy_internal("flotilla", &convoy_ref).await.expect("reap");
     let convoys = reads.listed::<ResourceConvoy>();
     assert_eq!(
         convoys.get("flotilla", &convoy_ref).await.expect("an ended convoy is kept").status.expect("status").phase,

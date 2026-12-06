@@ -146,8 +146,6 @@ pub async fn build_plan(
         | CommandAction::PersonInbox { .. }
         | CommandAction::PersonAcknowledge { .. }
         | CommandAction::PersonAnswer { .. }
-        | CommandAction::CheckoutRecheck { .. }
-        | CommandAction::CheckoutArchive { .. }
         | CommandAction::ResourceStatusPatch { .. }
         | CommandAction::ResourceDelete { .. }
         | CommandAction::ResourceWatch { .. } => {
@@ -249,7 +247,6 @@ pub async fn build_plan(
         // Daemon-level commands should not reach build_plan.
         CommandAction::ConvoyWorkForceComplete { .. }
         | CommandAction::ConvoyPromiseVerdict { .. }
-        | CommandAction::ConvoyDelete { .. }
         | CommandAction::ConvoyLink { .. }
         | CommandAction::ConvoyUnlink { .. }
         | CommandAction::ConvoyAbandon { .. }

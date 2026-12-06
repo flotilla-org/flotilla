@@ -1361,9 +1361,6 @@ fn spawn_checkout_controller(
         engine.checkout_facts.clone(),
     )
     .with_branch_validation(Arc::new(checkouts::ForgeBranchValidation { daemon: Arc::clone(&state.daemon) }));
-    // A held checkout is told to a person; one they rule archived reaches the controller as a
-    // recheck carrying the ruling.
-    state.daemon.checkout_rechecks().wake_with(state.checkout_rechecks.clone());
     let actuator = Arc::new(actuator);
     // This host's checkout inspector answers gates' inspection requests through the same
     // actuator, so an inspection is recorded as the controller records it.

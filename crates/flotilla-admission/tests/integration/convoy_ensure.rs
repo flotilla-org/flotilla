@@ -179,8 +179,8 @@ async fn explicit_ensure_roll_readmits_current_config_and_retains_the_previous_g
 }
 
 #[tokio::test]
-async fn forced_convoy_delete_ends_a_convoy_whose_checkout_is_at_risk() {
-    ensure_scenarios::forced_convoy_delete_ends_a_convoy_whose_checkout_is_at_risk(&Controller).await;
+async fn a_reap_ends_a_convoy_whose_checkout_is_live() {
+    ensure_scenarios::a_reap_ends_a_convoy_whose_checkout_is_live(&Controller).await;
 }
 
 #[tokio::test]

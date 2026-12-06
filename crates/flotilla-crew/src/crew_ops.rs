@@ -1,6 +1,5 @@
 //! Crew outcomes, lifecycle teardown, and serialized crew message delivery.
 use flotilla_resources::attentions::{Sender, Subject};
-use flotilla_resources::LANDING_EVIDENCE_TTL;
 use tracing::Instrument;
 
 use flotilla_agent::brief_artifact::BriefArtifactWriter;
@@ -10,7 +9,7 @@ use flotilla_resources::{feeder_records::FeederLaunchRequest, lifecycle_reads::L
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     future::Future,
-    path::{Path, PathBuf},
+    path::PathBuf,
     pin::Pin,
     sync::{Arc, Weak},
     time::Duration,
@@ -19,8 +18,8 @@ use std::{
 use async_trait::async_trait;
 use flotilla_messaging::Intent;
 use flotilla_protocol::{
-    CheckoutArchiveOutcome, CheckoutArchiveStatus, CommandValue, CrewCommandContext, CrewListMember, CrewListResponse, CrewProject,
-    CrewProjectRepository, EnvironmentId, HostName, PrincipalRef, ResourceRef,
+    CommandValue, CrewCommandContext, CrewListMember, CrewListResponse, CrewProject, CrewProjectRepository, HostName, PrincipalRef,
+    ResourceRef,
 };
 use flotilla_resources::checkout_integration::change_request_subjects_from_claim;
 use flotilla_resources::checkout_records::{latest_launches, CheckoutRecord};
@@ -44,7 +43,6 @@ use tracing::warn;
 use crate::ports::WorkCredentialReconciler;
 use crate::reconcilers::vessel::{feeder_choice, feeder_name};
 use flotilla_agent::adapter::{CrewAssignment, CrewBriefTemplateResolver};
-use flotilla_vcs::vcs::CheckoutVcsResolver;
 
 use crate::crew_capabilities::{credential_references, session_card, CapabilityCardTracker, CardRecords};
 use crate::leaf_engine::{
@@ -204,8 +202,6 @@ pub struct CrewService {
     config: Arc<ConfigStore>,
     host_name: HostName,
     brief_artifact_writer: Arc<RwLock<Option<Arc<dyn BriefArtifactWriter>>>>,
-    checkout_vcs: Arc<dyn CheckoutVcsResolver>,
-    local_environment_id: EnvironmentId,
 }
 
 #[derive(bon::Builder)]
@@ -590,17 +586,6 @@ impl CrewService {
         self.provisioning_namespace.read().expect("provisioning namespace lock poisoned").clone()
     }
 
-    /// Observed checkouts carry no environment and live on the home host.
-    async fn vcs_for_checkout_spec(
-        &self,
-        spec: &flotilla_resources::CheckoutSpec,
-        path: &Path,
-    ) -> Result<Arc<dyn flotilla_vcs::vcs::Vcs>, String> {
-        match spec.env_ref() {
-            Some(env_ref) => self.checkout_vcs.vcs_for_env_ref(env_ref, path).await,
-            None => self.checkout_vcs.vcs_for(Some(&self.local_environment_id), path).await,
-        }
-    }
     /// Resolve enough local identity to route to the convoy authority without
     /// reading its authority-owned Convoy or Vessel.
     pub async fn resolve_crew_routing_context(&self, requested: &CrewCommandContext) -> Result<CrewRoutingContext, String> {
@@ -1523,101 +1508,7 @@ impl CrewService {
         Ok(())
     }
 
-    pub async fn archive_convoy_checkouts_best_effort(&self, namespace: &str, name: &str) -> Result<Vec<CheckoutArchiveOutcome>, String> {
-        let convoy = self.reads.convoys.get(namespace, name).await.map_err(|err| err.to_string())?;
-        let held = self.held_checkouts(&convoy).await?;
-        let reads = Arc::clone(&self.lifecycle_reads);
-        let here = tokio::task::spawn_blocking(carry(move || reads.checkouts()?.here()))
-            .await
-            .map_err(|error| format!("read checkouts held here: {error}"))??
-            .into_iter()
-            .map(|record| record.name)
-            .collect::<BTreeSet<_>>();
-        let mut outcomes = Vec::new();
-        let mut local = Vec::new();
-        for checkout in held.into_iter().filter(|checkout| !checkout.ended()) {
-            if here.contains(&checkout.name) {
-                local.push(checkout);
-                continue;
-            }
-            // Checkouts held on other hosts cannot be inspected here; each host's teardown
-            // archives its own uncommitted work. Name them.
-            let detail = match checkout.path() {
-                Some(path) => format!("{}; its host archives uncommitted work on teardown", checkout_work_location(&checkout.spec, path)),
-                None => format!("on {}; its host archives uncommitted work on teardown", checkout.home),
-            };
-            outcomes.push(
-                CheckoutArchiveOutcome::builder()
-                    .checkout(checkout.checkout_name().to_owned())
-                    .status(CheckoutArchiveStatus::ArchivingOnHost)
-                    .detail(detail)
-                    .build(),
-            );
-        }
-        for checkout in local {
-            let Some(path) = checkout.ready_path().map(str::to_owned) else {
-                continue;
-            };
-            let fresh = checkout.integration.as_ref().is_some_and(|integration| {
-                integration.failing_since.is_none() && integration.inspected_within(self.clock.now(), LANDING_EVIDENCE_TTL)
-            });
-            if fresh && checkout.inspection().is_some_and(|inspection| inspection.pushed == Some(true)) {
-                outcomes.push(
-                    CheckoutArchiveOutcome::builder()
-                        .checkout(checkout.checkout_name().to_owned())
-                        .status(CheckoutArchiveStatus::NothingToArchive)
-                        .build(),
-                );
-                continue;
-            }
-            let name = checkout.checkout_name().to_owned();
-            let left_at = checkout_work_location(&checkout.spec, &path);
-            let failed = |detail: String| {
-                warn!(checkout = %name, %detail, "best-effort abandon archive push failed");
-                CheckoutArchiveOutcome::builder()
-                    .checkout(name.clone())
-                    .status(CheckoutArchiveStatus::Failed)
-                    .detail(format!("{detail}; work not pushed, left {left_at}"))
-                    .build()
-            };
-            let vcs = match self.vcs_for_checkout_spec(&checkout.spec, Path::new(&path)).await {
-                Ok(vcs) => vcs,
-                Err(error) => {
-                    outcomes.push(failed(error));
-                    continue;
-                }
-            };
-            let base_ref = match &checkout.spec {
-                flotilla_resources::CheckoutSpec::Worktree(spec) => spec.base_ref.as_deref(),
-                flotilla_resources::CheckoutSpec::FreshClone(spec) => spec.base_ref.as_deref(),
-                // Observed checkouts declare no base; VCS resolves origin/HEAD.
-                flotilla_resources::CheckoutSpec::Observed(_) => None,
-            };
-            // An untouched checkout has no branch work to archive. If the base
-            // cannot be verified, retain the best-effort push to preserve work.
-            if matches!(vcs.commits_beyond_base(base_ref).await, Ok((_, 0))) {
-                outcomes.push(CheckoutArchiveOutcome::builder().checkout(name).status(CheckoutArchiveStatus::NothingToArchive).build());
-                continue;
-            }
-            let outcome = match vcs.push_current_branch("origin").await {
-                Ok(output) if output.success() => {
-                    CheckoutArchiveOutcome::builder().checkout(name).status(CheckoutArchiveStatus::Archived).build()
-                }
-                Ok(output) => failed(output.stderr.trim().to_string()),
-                Err(error) => failed(error),
-            };
-            outcomes.push(outcome);
-        }
-        Ok(outcomes)
-    }
-
-    pub async fn abandon(
-        &self,
-        namespace: &str,
-        name: &str,
-        reason: &str,
-        principal_ref: Option<&PrincipalRef>,
-    ) -> Result<Vec<CheckoutArchiveOutcome>, String> {
+    pub async fn abandon(&self, namespace: &str, name: &str, reason: &str, principal_ref: Option<&PrincipalRef>) -> Result<(), String> {
         self.abandon_convoy_internal_with_hook(namespace, name, reason, principal_ref, || async {}).await
     }
 
@@ -1628,7 +1519,7 @@ impl CrewService {
         reason: &str,
         principal_ref: Option<&PrincipalRef>,
         before_update: F,
-    ) -> Result<Vec<CheckoutArchiveOutcome>, String>
+    ) -> Result<(), String>
     where
         F: FnOnce() -> Fut,
         Fut: Future<Output = ()>,
@@ -1636,20 +1527,13 @@ impl CrewService {
         if reason.trim().is_empty() {
             return Err("convoy abandon requires a non-empty reason".to_string());
         }
-        // Archive before stamping the phase so the checkout still exists. A
-        // concurrent phase change may reject the stamp after an archive push;
-        // retrying the command is safe because archiving is best-effort.
-        let archives = self.archive_convoy_checkouts_best_effort(namespace, name).await?;
         let current = self.reads.convoys.get(namespace, name).await.map_err(|err| err.to_string())?;
         let engine = flotilla_resources::convoy::engine::deciding(&self.convoy_engine, &current)
             .ok_or_else(|| format!("convoy `{name}` is not held at this home"))?;
         before_update().await;
         let principal = principal_ref.map_or("unattributed", |principal| principal.name.as_str());
-        engine.abandon(&current, principal, reason).await?;
-        // Abandonment is an explicit terminal override: the engine's abandonment is
-        // the teardown gate, after the best-effort archive push has run. The
-        // lifecycle reconciler reclaims children while retaining the convoy.
-        Ok(archives)
+        // Its checkouts' release archives any work no remote holds.
+        engine.abandon(&current, principal, reason).await
     }
 
     /// Traces who changed convoy `name`'s lifecycle, and how: the record of a mutation is its trace
@@ -3337,41 +3221,25 @@ impl CrewService {
         error
     }
 
-    /// A delete of convoy `name`. A convoy ends on the engine and is never deleted (#3108): a live
-    /// convoy is abandoned by `principal`
-    /// ("operator" when the delete carries none) and an ended one has nothing left to end. Either
-    /// retires in the delete when nothing holds it, so a read after the delete does not list it.
-    /// Its vessels, checkouts and sessions are released by their controllers once it has ended,
-    /// and a convoy they still hold retires as they release it. A delete of an ended convoy that
-    /// is still held is refused, naming what holds it. Forced with the operator's `reason`, it
-    /// first retracts each promise that holds the ended convoy as the operator's verdict, and is
-    /// refused naming only what else holds it.
-    pub async fn reap(
-        &self,
-        namespace: &str,
-        name: &str,
-        force: bool,
-        reason: Option<&str>,
-        principal: Option<&PrincipalRef>,
-    ) -> Result<(), String> {
+    /// A standing role's reap of its convoy generation `name`. A convoy ends on the engine and is
+    /// never deleted (#3108): a live one is abandoned, and an ended one has nothing left to end.
+    /// Either retires in the reap when nothing holds it, so a read after the reap does not list
+    /// it. Its vessels, checkouts and sessions are released by their controllers once it has
+    /// ended, and a convoy they still hold retires as they release it. A reap of an ended convoy
+    /// that is still held is refused, naming what holds it.
+    pub async fn reap(&self, namespace: &str, name: &str) -> Result<(), String> {
         let convoy = self.reads.convoys.get(namespace, name).await.map_err(|error| error.to_string())?;
         let ended = convoy.status.as_ref().is_some_and(|status| status.phase.is_terminal());
         self.cascade_convoy_children(namespace, name).await?;
         let Some(engine) = flotilla_resources::convoy::engine::deciding(&self.convoy_engine, &convoy) else {
             return if ended { Ok(()) } else { Err(format!("convoy `{name}` is not held at this home")) };
         };
-        let principal = principal.map_or("operator", |principal| principal.name.as_str());
-        let release = reason.map(str::trim).filter(|reason| force && ended && !reason.is_empty());
-        let holds = engine.delete(&convoy, principal, release).await?;
-        // An open convoy's delete ends it, and its vessels and checkouts release after. An ended
-        // one still held is what the delete could not change, so the holds answer it.
+        let holds = engine.delete(&convoy, "operator").await?;
+        // An open convoy's reap ends it, and its vessels and checkouts release after. An ended
+        // one still held is what the reap could not change, so the holds answer it.
         if ended && !holds.is_empty() {
             let holds = holds.into_iter().collect::<Vec<_>>().join(", ");
-            let hint = match release {
-                None if force => "; --force retracts the promises among them only with the operator's --reason",
-                _ => "",
-            };
-            return Err(format!("convoy `{name}` has ended and is kept until these release it: {holds}{hint}"));
+            return Err(format!("convoy `{name}` has ended and is kept until these release it: {holds}"));
         }
         Ok(())
     }
@@ -3405,17 +3273,6 @@ fn terminal_convoy_refusal(name: &str, cause: &str) -> String {
         "convoy `{name}` {cause}; dispatch a new generation, \
          or use explicit --continue-pr continuation once #2873 is available"
     )
-}
-
-/// Where a checkout's unpushed work stays when the abandon push fails: its
-/// environment (or host, for an observed checkout), path and branch.
-fn checkout_work_location(spec: &flotilla_resources::CheckoutSpec, path: &str) -> String {
-    let (place, branch) = match spec {
-        flotilla_resources::CheckoutSpec::Worktree(spec) => (spec.env_ref.as_str(), spec.r#ref.as_str()),
-        flotilla_resources::CheckoutSpec::FreshClone(spec) => (spec.env_ref.as_str(), spec.r#ref.as_str()),
-        flotilla_resources::CheckoutSpec::Observed(spec) => (spec.host_ref.as_str(), spec.r#ref.as_str()),
-    };
-    format!("on {place} at {path} (branch {branch})")
 }
 
 #[cfg(test)]

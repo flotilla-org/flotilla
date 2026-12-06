@@ -280,7 +280,7 @@ async fn recheck_launches(state: &super::state::ControllerRuntimeState, path: Op
         .filter(|checkout| checkout.is_ready() && path.is_none_or(|path| checkout.ready_path() == Some(path)))
         .map(|checkout| checkout.name);
     for launch in launches {
-        if state.checkout_rechecks.send(launch.into()).await.is_err() {
+        if state.checkout_rechecks.send(launch).await.is_err() {
             return false;
         }
     }
