@@ -1927,6 +1927,7 @@ async fn the_change_request_table_gives_the_url_its_forge_reported() {
         let name = record_name(&spec.address(&[]).unwrap()).unwrap();
         let created = change_requests.create("test", &InputMeta::builder().name(name.clone()).build(), spec).await.unwrap();
         let status = ChangeRequestStatus {
+            failing_checks: Vec::new(),
             web_url: Observation { value: web_url.map(str::to_string), observed_at: at },
             title: Observation::unknown(at),
             author: Observation::unknown(at),

@@ -130,7 +130,7 @@ pub use artifact::{Artifact, ArtifactSpec, ArtifactStatus, ArtifactStatusPatch};
 pub use change_request::{
     change_request_subject, merge_change_request_history, select_change_request_sources, select_change_requests, ChangeRequest,
     ChangeRequestReviewObservation, ChangeRequestSpec, ChangeRequestStatus, ChangeRequestStatusPatch, ChangeRequestSubjectHistory,
-    Observation, ObservedChangeRequestState, ObservedChecks, ObservedMergeability, ObservedReviewDecision,
+    FailingCheck, Observation, ObservedChangeRequestState, ObservedChecks, ObservedMergeability, ObservedReviewDecision,
 };
 pub use checkout::{
     latch_evidence_backed_integration, ChangeRequestMergeability, ChangeRequestObservation, ChangeRequestState, Checkout,

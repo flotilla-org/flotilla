@@ -203,6 +203,15 @@ pub enum ObservedReviewDecision {
     None,
 }
 
+/// One check the forge reports failed: its name, the URL of its run when the forge gives one, and
+/// the forge's id of that run, which a re-run changes even where the URL stays.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailingCheck {
+    pub name: String,
+    pub url: Option<String>,
+    pub run: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangeRequestReviewObservation {
     pub actionable_at_head: Observation<bool>,
@@ -226,6 +235,10 @@ pub struct ChangeRequestStatus {
     pub state: Observation<ObservedChangeRequestState>,
     pub head_sha: Observation<String>,
     pub checks: Observation<ObservedChecks>,
+    /// The checks the forge reports failed at `head_sha`, in the forge's order; empty unless
+    /// `checks` is `Fail`.
+    #[serde(default)]
+    pub failing_checks: Vec<FailingCheck>,
     pub review: ChangeRequestReviewObservation,
     pub mergeable: Observation<ObservedMergeability>,
 }

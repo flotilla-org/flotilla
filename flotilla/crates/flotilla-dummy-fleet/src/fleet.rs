@@ -318,6 +318,12 @@ impl DummyFleet {
         &self.vendor
     }
 
+    /// Re-run the checks of the change request `role`'s crew in convoy `convoy` opened, as a
+    /// person does on the forge. False when it opened none here.
+    pub fn rerun_checks(&self, convoy: &str, role: &str) -> bool {
+        self.forge.rerun_checks(&format!("dummy/{convoy}/{role}"))
+    }
+
     pub fn snapshot(&self) -> DummyFleetSnapshot {
         let read = |counter| self.counters.get(counter).load(Ordering::Relaxed);
         let environments = self.vendor.counts();

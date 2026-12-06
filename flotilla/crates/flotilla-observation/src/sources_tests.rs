@@ -126,6 +126,7 @@ async fn distinct_cooldowns_block_all_observation_reads() {
     };
     let controlling = timed(60);
     let successful = flotilla_resources::ChangeRequestStatus {
+        failing_checks: Vec::new(),
         web_url: Default::default(),
         title: Default::default(),
         author: Default::default(),

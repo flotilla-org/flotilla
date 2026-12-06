@@ -1370,6 +1370,7 @@ fn observed_values_equal(left: &ChangeRequestStatus, right: &ChangeRequestStatus
         state,
         head_sha,
         checks,
+        failing_checks,
         review: ChangeRequestReviewObservation { actionable_at_head },
         mergeable,
     } = left;
@@ -1382,6 +1383,7 @@ fn observed_values_equal(left: &ChangeRequestStatus, right: &ChangeRequestStatus
         state: right_state,
         head_sha: right_head_sha,
         checks: right_checks,
+        failing_checks: right_failing_checks,
         review: ChangeRequestReviewObservation { actionable_at_head: right_actionable_at_head },
         mergeable: right_mergeable,
     } = right;
@@ -1393,6 +1395,7 @@ fn observed_values_equal(left: &ChangeRequestStatus, right: &ChangeRequestStatus
         && state.value == right_state.value
         && head_sha.value == right_head_sha.value
         && checks.value == right_checks.value
+        && failing_checks == right_failing_checks
         && actionable_at_head.value == right_actionable_at_head.value
         && mergeable.value == right_mergeable.value
 }
@@ -1867,6 +1870,7 @@ mod tests {
             self.0.fetch_add(1, Ordering::SeqCst);
             let observed_at = flotilla_resources::clock::now();
             Ok(ChangeRequestStatus {
+                failing_checks: Vec::new(),
                 web_url: Default::default(),
                 title: Default::default(),
                 author: Default::default(),
@@ -2035,6 +2039,7 @@ mod tests {
         let home = home("authority");
         let observed_at = flotilla_resources::clock::now();
         let awaiting_review = ChangeRequestStatus {
+            failing_checks: Vec::new(),
             web_url: Default::default(),
             title: Observation::known("Fix the thing".to_string(), observed_at),
             author: Observation::known("someone".to_string(), observed_at),

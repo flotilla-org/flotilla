@@ -50,6 +50,28 @@ pub enum Checks {
     Pending,
 }
 
+/// One check the forge reports failed: its name, the URL of its run when the forge gives one, and
+/// the forge's id of that run. A re-run is a new id, whether or not its URL changes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Stored)]
+pub struct FailingCheck {
+    pub name: String,
+    pub url: Option<String>,
+    /// The forge's id of the run: a check run's or a commit status's.
+    pub run: String,
+}
+
+impl From<flotilla_resources::FailingCheck> for FailingCheck {
+    fn from(check: flotilla_resources::FailingCheck) -> Self {
+        Self { name: check.name, url: check.url, run: check.run }
+    }
+}
+
+impl From<FailingCheck> for flotilla_resources::FailingCheck {
+    fn from(check: FailingCheck) -> Self {
+        Self { name: check.name, url: check.url, run: check.run }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Stored)]
 pub enum Mergeability {
     #[store(code = "me")]
@@ -198,6 +220,10 @@ pub struct ChangeRequestRecord {
     /// matches `by_branch`. Written only by the forge observer.
     pub head_branch: Option<String>,
     pub checks: Option<Checks>,
+    /// The checks the forge reports failed at `head_sha`, in the forge's order. None while
+    /// `checks` is not `Fail`, and none while `checks` is unobserved.
+    #[store(child)]
+    pub failing_checks: Vec<FailingCheck>,
     pub actionable_at_head: Option<bool>,
     pub mergeable: Option<Mergeability>,
     /// Since when the observer's reads of this subject have failed; the values were last confirmed then.
@@ -220,6 +246,7 @@ impl ChangeRequestRecord {
             head_sha: status.head_sha.value.clone(),
             head_branch: None,
             checks: status.checks.value.map(Into::into),
+            failing_checks: status.failing_checks.iter().cloned().map(Into::into).collect(),
             actionable_at_head: status.review.actionable_at_head.value,
             mergeable: status.mergeable.value.map(Into::into),
             failing_since: None,
@@ -241,6 +268,7 @@ impl ChangeRequestRecord {
             head_sha: None,
             head_branch: None,
             checks: None,
+            failing_checks: Vec::new(),
             actionable_at_head: None,
             mergeable: None,
             failing_since: None,
@@ -269,6 +297,7 @@ impl ChangeRequestRecord {
             state: at(self.state.map(Into::into), observed_at),
             head_sha: at(self.head_sha.clone(), observed_at),
             checks: at(self.checks.map(Into::into), observed_at),
+            failing_checks: self.failing_checks.iter().cloned().map(Into::into).collect(),
             review: ChangeRequestReviewObservation { actionable_at_head: at(self.actionable_at_head, observed_at) },
             mergeable: at(self.mergeable.map(Into::into), observed_at),
         }

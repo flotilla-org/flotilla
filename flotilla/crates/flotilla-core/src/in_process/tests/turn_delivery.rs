@@ -436,7 +436,7 @@ async fn a_checks_failed_turn_after_submission_nudges_the_idle_seat_naming_the_t
 
     let coder = coder().await;
     submit_pr(&coder).await;
-    deliver_rule_turn(&coder, CHECKS_RULE, CHECKS_BRIEF, "head-1@fail", true).await;
+    deliver_rule_turn(&coder, CHECKS_RULE, CHECKS_BRIEF, "head-1@fail:e3b0c44298fc1c14", true).await;
     let Coder { daemon, resources, probe, clock, launch, .. } = coder;
     let convoys = resources.listed::<ResourceConvoy>();
     let before: BTreeSet<String> = crew_messages(&daemon, "flotilla").await.into_iter().map(|message| message.metadata.name).collect();
@@ -454,7 +454,7 @@ async fn a_checks_failed_turn_after_submission_nudges_the_idle_seat_naming_the_t
         .collect();
     assert_eq!(nudges.len(), 1, "{nudges:?}");
     assert!(nudges[0].contains(&format!("the newest turn that asked you to act is `{CHECKS_RULE}`")), "{}", nudges[0]);
-    assert!(nudges[0].contains("for `head-1@fail`"), "{}", nudges[0]);
+    assert!(nudges[0].contains("for `head-1@fail:e3b0c44298fc1c14`"), "{}", nudges[0]);
     assert!(!nudges[0].contains("have not answered"), "{}", nudges[0]);
     assert!(nudges[0].contains(CHECKS_BRIEF.lines().next().expect("first line")), "{}", nudges[0]);
     assert!(!nudges[0].contains("submit your PR"), "{}", nudges[0]);
@@ -471,7 +471,7 @@ async fn a_checks_failed_turn_nudges_the_idle_seat_while_its_pr_is_observed_curr
     let coder = coder().await;
     submit_pr(&coder).await;
     observe_pr(&coder, "head-1", flotilla_resources::ObservedChecks::Fail).await;
-    deliver_rule_turn(&coder, CHECKS_RULE, CHECKS_BRIEF, "head-1@fail", true).await;
+    deliver_rule_turn(&coder, CHECKS_RULE, CHECKS_BRIEF, "head-1@fail:e3b0c44298fc1c14", true).await;
     let Coder { daemon, resources, probe, clock, launch, .. } = coder;
     let convoys = resources.listed::<ResourceConvoy>();
     let before = crew_messages(&daemon, "flotilla").await.len();
@@ -566,7 +566,7 @@ async fn a_turn_owed_at_a_restart_still_nudges_the_idle_seat_after_it() {
     let coder = coder().await;
     submit_pr(&coder).await;
     observe_pr(&coder, "head-1", flotilla_resources::ObservedChecks::Fail).await;
-    deliver_subject_turn(&coder, CHECKS_RULE, CHECKS_BRIEF, "head-1@fail", true, "head-1").await;
+    deliver_subject_turn(&coder, CHECKS_RULE, CHECKS_BRIEF, "head-1@fail:e3b0c44298fc1c14", true, "head-1").await;
     restart(&coder);
     let Coder { daemon, resources, probe, clock, launch, .. } = coder;
     let convoys = resources.listed::<ResourceConvoy>();
@@ -590,7 +590,7 @@ async fn a_turn_answered_before_a_restart_does_not_nudge_after_it() {
     let coder = coder().await;
     let pr = submit_pr(&coder).await;
     observe_pr(&coder, "head-1", flotilla_resources::ObservedChecks::Fail).await;
-    deliver_subject_turn(&coder, CHECKS_RULE, CHECKS_BRIEF, "head-1@fail", true, "head-1").await;
+    deliver_subject_turn(&coder, CHECKS_RULE, CHECKS_BRIEF, "head-1@fail:e3b0c44298fc1c14", true, "head-1").await;
     resubmit_pr(&coder, &pr).await;
     restart(&coder);
     assert_not_nudged(coder).await;
@@ -708,7 +708,7 @@ async fn the_nudge_ladder_continues_after_a_restart() {
     let coder = coder().await;
     submit_pr(&coder).await;
     observe_pr(&coder, "head-1", flotilla_resources::ObservedChecks::Fail).await;
-    deliver_subject_turn(&coder, CHECKS_RULE, CHECKS_BRIEF, "head-1@fail", true, "head-1").await;
+    deliver_subject_turn(&coder, CHECKS_RULE, CHECKS_BRIEF, "head-1@fail:e3b0c44298fc1c14", true, "head-1").await;
     let judge_idle = |coder: &Coder| {
         let (daemon, probe, clock, launch) = (coder.daemon.clone(), coder.probe.clone(), coder.clock.clone(), coder.launch.clone());
         async move {
@@ -766,7 +766,7 @@ async fn owing_coder_resumed_from_its_stall() -> Coder {
     let coder = coder().await;
     submit_pr(&coder).await;
     observe_pr(&coder, "head-1", flotilla_resources::ObservedChecks::Fail).await;
-    deliver_subject_turn(&coder, CHECKS_RULE, CHECKS_BRIEF, "head-1@fail", true, "head-1").await;
+    deliver_subject_turn(&coder, CHECKS_RULE, CHECKS_BRIEF, "head-1@fail:e3b0c44298fc1c14", true, "head-1").await;
     let Coder { daemon, resources, probe, clock, launch, context } = &coder;
     let convoys = resources.listed::<ResourceConvoy>();
     clock.advance(chrono::Duration::seconds(1));
@@ -930,6 +930,7 @@ async fn observe_pr_as(
             &name,
             &record.metadata.resource_version,
             &flotilla_resources::ChangeRequestStatus {
+                failing_checks: Vec::new(),
                 web_url: Default::default(),
                 title: Default::default(),
                 author: Default::default(),

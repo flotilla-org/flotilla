@@ -516,6 +516,7 @@ mod tests {
                 .observing_authority("feta".to_string())
                 .build(),
             status: Some(crate::ChangeRequestStatus {
+                failing_checks: Vec::new(),
                 web_url: Default::default(),
                 title: Default::default(),
                 author: Default::default(),
@@ -595,6 +596,7 @@ mod tests {
                 .observing_authority("feta".to_string())
                 .build(),
             status: Some(crate::ChangeRequestStatus {
+                failing_checks: Vec::new(),
                 web_url: Default::default(),
                 title: Default::default(),
                 author: Default::default(),
