@@ -224,6 +224,8 @@ fn lossy_pool() -> Arc<DeliveryProbePool> {
 /// Runs `count` delivery passes half a virtual second apart.
 async fn passes(delivery: &mut MessageDelivery, count: usize) {
     for _ in 0..count {
+        // A pass reads what the views hold: it reads every write made before it.
+        delivery.state.daemon.views().caught_up().await;
         delivery.pass().await.expect("delivery pass");
         tokio::time::advance(Duration::from_millis(500)).await;
         tokio::task::yield_now().await;
@@ -290,6 +292,7 @@ async fn held_turn_confirmed(adapter: &str, evidence: Evidence) -> bool {
             crew.daemon.crew_progress().hook("agent", after);
         }
     }
+    delivery.state.daemon.views().caught_up().await;
     delivery.pass().await.expect("delivery pass");
     assert_eq!(pool.deliveries.load(Ordering::SeqCst), 1, "a confirmed turn is never retyped");
     let confirmed = crew.delivered("held-turn").await;
@@ -329,6 +332,7 @@ async fn a_sessions_pending_messages_are_typed_as_one_turn() {
     agents
         .observe_screen(&crew.launch, Activity::Working, EngineCrew::at(crew.now() + chrono::Duration::milliseconds(1)))
         .expect("working");
+    delivery.state.daemon.views().caught_up().await;
     delivery.pass().await.expect("delivery pass");
     for (name, ..) in sent {
         assert!(crew.delivered(name).await, "{name} is received with its turn");
@@ -375,6 +379,7 @@ async fn typing_pass_reads(idle: usize) -> flotilla_store::load_metrics::ReadCou
     crew.send("one-turn", "system:turn-rules", MessageRelation::System, "Continue the work.").await;
     // The pass types the turn in a task of its own, which may still be running when the pass
     // returns: the measure ends once the pool has been handed the turn.
+    delivery.state.daemon.views().caught_up().await;
     let (pass, reads) = flotilla_store::load_metrics::measure(async {
         let pass = delivery.pass().await;
         pool.submission_attempted.notified().await;
@@ -402,6 +407,7 @@ async fn a_pass_woken_by_a_commit_it_needs_nothing_from_reads_nothing() {
     let mut delivery = crew.delivery();
     passes(&mut delivery, 10).await;
     crew.primitives.sessions().observe_screen(&crew.launch, Activity::Working, EngineCrew::at(crew.now())).expect("a screen read");
+    delivery.state.daemon.views().caught_up().await;
     let (pass, reads) = flotilla_store::load_metrics::measure(delivery.pass()).await;
     pass.expect("delivery pass");
     assert_eq!(reads, flotilla_store::load_metrics::ReadCounts::default(), "the pass reads nothing");
@@ -719,12 +725,14 @@ async fn native_codex_hooks_confirm_a_held_turn_only_once_the_agent_takes_it_up(
         let store = flotilla_agent::shared_in_memory_agent_state_store();
         for event in ["session-start", "subagent-stop", "stop"] {
             codex_hook(&crew.daemon, &store, event).await;
+            delivery.state.daemon.views().caught_up().await;
             delivery.pass().await.expect("delivery pass");
             assert!(!crew.delivered("held-turn").await, "{event} leaves the turn held");
         }
         for event in taken_up_by {
             codex_hook(&crew.daemon, &store, event).await;
         }
+        delivery.state.daemon.views().caught_up().await;
         delivery.pass().await.expect("delivery pass");
         assert!(crew.delivered("held-turn").await, "{taken_up_by:?} confirms the held turn");
         assert_eq!(pool.deliveries.load(Ordering::SeqCst), 1, "a confirmed turn is never retyped");
