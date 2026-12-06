@@ -2280,6 +2280,7 @@ dependencies = [
  "flotilla-build-features-types",
  "flotilla-session-log-testkit",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -2292,6 +2293,7 @@ dependencies = [
  "flotilla-build-features-types",
  "flotilla-session-log-testkit",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -3987,10 +3989,11 @@ dependencies = [
  "flotilla-build-features",
  "flotilla-build-features-base",
  "flotilla-build-features-types",
+ "flotilla-resources",
  "serde",
  "serde_json",
- "serde_yml",
  "sha2",
+ "tokio",
 ]
 
 [[package]]

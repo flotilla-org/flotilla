@@ -91,25 +91,10 @@ fn fixture(dir: &Path, harness: &str, version: &str, record: impl FnOnce() -> Fi
     fixture
 }
 
-/// The version of `harness` its stdlib image layer (`stdlib/image-layers/harness-<harness>`)
-/// pins: the version crews run, so the one a fixture must be recorded at.
+/// The version of `harness` the stdlib image layers pin: the version crews run, so the one a
+/// fixture must be recorded at.
 pub fn pinned_version(harness: &str) -> String {
-    #[derive(Deserialize)]
-    struct Layer {
-        pins: BTreeMap<String, Pin>,
-    }
-    #[derive(Deserialize)]
-    struct Pin {
-        version: String,
-    }
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../stdlib/image-layers/harness-{harness}/layer.yaml"));
-    let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
-    let layer: Layer = serde_yml::from_str(&text).unwrap_or_else(|error| panic!("parse {}: {error}", path.display()));
-    let mut pins = layer.pins.into_values();
-    match (pins.next(), pins.next()) {
-        (Some(pin), None) => pin.version,
-        _ => panic!("{} does not pin exactly one artifact", path.display()),
-    }
+    flotilla_resources::stdlib::stdlib_harness_pins().get(harness).unwrap_or_else(|| panic!("no stdlib layer pins {harness}")).clone()
 }
 
 /// Every fixture of `harness` in `dir`: the pinned version's first, as [`fixture`] reads or

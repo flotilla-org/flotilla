@@ -20,4 +20,7 @@ flotilla-build-features-types = { path = "../flotilla-build-features-types" }
 
 [dev-dependencies]
 flotilla-session-log-testkit = { path = "../flotilla-session-log-testkit" }
+# No test uses it: flotilla-resources brings tokio in, and the build graph wants its test
+# features selected the same in every dev build.
+tokio = { workspace = true, features = ["test-util"] }
 serde_json = { workspace = true }
