@@ -415,7 +415,6 @@ pub trait VcsBackend: Send + Sync {
         registration_reason: &str,
     ) -> Result<CheckoutMaterialisation, String>;
     async fn worktree_registration(&self, target: &str, operation: CheckoutRegistration<'_>) -> Result<(), String>;
-    async fn worktree_remove(&self, target: &str) -> Result<CommandOutput, String>;
     async fn worktree_prune(&self) -> Result<(), String>;
     async fn worktree_list(&self) -> Result<String, String>;
     async fn read_ref(&self, reference: &str) -> Result<CommandOutput, String>;
@@ -875,6 +874,7 @@ impl FlotillaVcs {
             let _ = self.runner.run("rm", &["-rf", staging_path], Path::new("/"), &flotilla_provider_runtime::ChannelLabel::Default).await;
             return Err(error);
         }
+        warn!(checkout = %target, archive = %archive_path, "checkout work archived before its removal");
         Ok(archive_path.to_string())
     }
 
@@ -1382,6 +1382,8 @@ impl Vcs for FlotillaVcs {
             return self.remove_clone(target).await;
         }
         let path = Path::new(target);
+        // A tree set aside by an earlier attempt was judged before it was moved.
+        let aside = aside_path(target);
         let mut archive_path = None;
         let present = self.runner.path_exists(path).await?;
         if present {
@@ -1411,6 +1413,7 @@ impl Vcs for FlotillaVcs {
                 },
             }
         } else if self.checkout.as_path() == path || !self.runner.path_exists(self.checkout.as_path()).await? {
+            remove_checkout_tree(&*self.runner, &aside).await?;
             return Ok(CheckoutRemoval::Removed);
         }
         // Discovered at the worktree itself, as one whose clone's record is gone is: its clone is
@@ -1425,8 +1428,8 @@ impl Vcs for FlotillaVcs {
         };
         let clone_path = clone.to_str().ok_or_else(|| "clone path is not valid UTF-8".to_string())?;
         let admin = GitCliBackend::explicit_checkout(clone, &*self.runner).with_strategy(&self.strategy);
-        admin.remove_protected_worktree(target).await?;
-        remove_checkout_tree(&*self.runner, target).await?;
+        admin.set_aside_worktree(target, &aside).await?;
+        remove_checkout_tree(&*self.runner, &aside).await?;
         admin.worktree_prune().await?;
         remove_empty_worktree_parents(&*self.runner, clone_path, target).await?;
         // A branch the convoy made, holding nothing beyond the base it was made from, goes with
@@ -1435,10 +1438,7 @@ impl Vcs for FlotillaVcs {
             admin.delete_owned_branch(branch).await?;
         }
         Ok(match archive_path {
-            Some(archive_path) => {
-                warn!(checkout = %target, archive = %archive_path, "checkout work archived before its removal");
-                CheckoutRemoval::ArchivedAndRemoved { archive_path }
-            }
+            Some(archive_path) => CheckoutRemoval::ArchivedAndRemoved { archive_path },
             None => CheckoutRemoval::Removed,
         })
     }
@@ -1577,7 +1577,10 @@ impl Vcs for FlotillaVcs {
 
     async fn remove_clone(&self, target: &str) -> Result<CheckoutRemoval, String> {
         let path = Path::new(target);
+        // A tree set aside by an earlier attempt was judged before it was moved.
+        let aside = aside_path(target);
         if !self.runner.path_exists(path).await? {
+            remove_checkout_tree(&*self.runner, &aside).await?;
             return Ok(CheckoutRemoval::Removed);
         }
         // A clone that never landed in a provider-made workspace root leaves it empty.
@@ -1630,12 +1633,10 @@ impl Vcs for FlotillaVcs {
                 archive_path = Some(self.archive(target, base, &held, &worktrees).await?);
             }
         }
-        remove_checkout_tree(&*self.runner, target).await?;
+        set_aside(&*self.runner, target, &aside).await?;
+        remove_checkout_tree(&*self.runner, &aside).await?;
         Ok(match archive_path {
-            Some(archive_path) => {
-                warn!(clone = %target, archive = %archive_path, "clone work archived before its removal");
-                CheckoutRemoval::ArchivedAndRemoved { archive_path }
-            }
+            Some(archive_path) => CheckoutRemoval::ArchivedAndRemoved { archive_path },
             None => CheckoutRemoval::Removed,
         })
     }
@@ -2108,25 +2109,32 @@ impl<'a> GitCliBackend<'a> {
         }
     }
 
-    async fn remove_protected_worktree(&self, target: &str) -> Result<(), String> {
+    /// Releases the registration of the worktree at `target` and moves its tree to `aside`, for
+    /// the caller to delete and then prune the registration. `git worktree remove` deletes the
+    /// registration even when deleting the tree failed partway, leaving a tree Git can no longer
+    /// read; a move leaves either the worktree as it was or the whole tree aside.
+    async fn set_aside_worktree(&self, target: &str, aside: &str) -> Result<(), String> {
         let reason = match self.registration_state(target).await? {
-            RegistrationState::Missing => return Ok(()),
-            RegistrationState::Locked(reason) => reason,
+            RegistrationState::Missing => None,
+            RegistrationState::Locked(reason) => Some(reason),
             RegistrationState::Unlocked => {
-                format!("flotilla-managed: recovery/{}", Path::new(target).file_name().unwrap_or_default().to_string_lossy())
+                Some(format!("flotilla-managed: recovery/{}", Path::new(target).file_name().unwrap_or_default().to_string_lossy()))
             }
         };
         let target_exists = self.runner.path_exists(Path::new(target)).await?;
-        self.worktree_registration(target, CheckoutRegistration::Release).await?;
+        if reason.is_some() {
+            self.worktree_registration(target, CheckoutRegistration::Release).await?;
+        }
         // An out-of-band directory deletion leaves only the registration;
         // the caller's prune completes that cleanup after releasing it.
         if !target_exists {
             return Ok(());
         }
-        let result = self.worktree_remove(target).await.and_then(|output| if output.success() { Ok(()) } else { Err(output.stderr) });
-        if let Err(error) = result {
-            if let Err(restore) = self.worktree_registration(target, CheckoutRegistration::Protect { reason: &reason }).await {
-                return Err(format!("{error}; registration protection restoration failed: {restore}"));
+        if let Err(error) = set_aside(self.runner, target, aside).await {
+            if let Some(reason) = reason {
+                if let Err(restore) = self.worktree_registration(target, CheckoutRegistration::Protect { reason: &reason }).await {
+                    return Err(format!("{error}; registration protection restoration failed: {restore}"));
+                }
             }
             return Err(error);
         }
@@ -2490,10 +2498,6 @@ impl VcsBackend for GitCliBackend<'_> {
         }
     }
 
-    async fn worktree_remove(&self, target: &str) -> Result<CommandOutput, String> {
-        self.output(&["worktree", "remove", "--force", target]).await
-    }
-
     async fn worktree_prune(&self) -> Result<(), String> {
         self.run(&["worktree", "prune"]).await.map(|_| ())
     }
@@ -2703,6 +2707,18 @@ pub(crate) fn existing_checkout_branch_error(branch: &str, tracking_ref: Option<
 
 fn bootstrap_branch_ref(branch: &str) -> String {
     format!("refs/flotilla/bootstrap/{branch}")
+}
+
+/// Where a judged checkout's tree waits for its deletion, beside the checkout.
+fn aside_path(target: &str) -> String {
+    format!("{target}.flotilla-removing")
+}
+
+/// Moves the tree at `target` to `aside` whole, so a deletion that fails partway leaves the
+/// checkout's own path either as it was or gone.
+async fn set_aside(runner: &dyn CommandRunner, target: &str, aside: &str) -> Result<(), String> {
+    let args = ["--", target, aside];
+    runner.run("mv", &args, Path::new("/"), &command_channel_label("mv", &args)).await.map(|_| ())
 }
 
 /// `$0` of the checkout-removal script, which a dummy environment recognises by it.
@@ -4448,7 +4464,9 @@ mod tests {
         vcs.update_ref("refs/flotilla/bootstrap/convoy/new", commit.trim()).await.expect("bootstrap ref");
         assert!(vcs.read_ref("refs/flotilla/bootstrap/convoy/new").await.expect("read bootstrap ref").success());
         assert!(vcs.worktree_list().await.expect("worktree list").contains("convoy/new"));
-        assert!(vcs.worktree_remove(new_worktree.to_str().expect("new worktree path")).await.expect("remove worktree").success());
+        if live.is_some() {
+            std::fs::remove_dir_all(&new_worktree).expect("remove worktree");
+        }
         vcs.worktree_prune().await.expect("prune worktree");
         vcs.delete_branch("convoy/new").await.expect("delete owned branch");
         vcs.delete_ref("refs/flotilla/bootstrap/convoy/new").await.expect("delete bootstrap ref");
@@ -4926,11 +4944,9 @@ mod tests {
             .expect("protect through path alias");
             assert!(admin.join("locked").exists(), "path aliases preserve protection");
         }
-        // Boundary fake: inject both transport and localized exit-status failures.
-        // All state reads and successful mutations use the real Git process.
-        struct RefuseRemoval {
-            transport: bool,
-        }
+        // Boundary fake: refuse the move that removal starts with, and localize Git's lock
+        // diagnostics. All state reads and successful mutations use the real Git process.
+        struct RefuseRemoval;
         #[async_trait]
         impl CommandRunner for RefuseRemoval {
             async fn run(
@@ -4940,6 +4956,9 @@ mod tests {
                 cwd: &Path,
                 label: &flotilla_provider_runtime::ChannelLabel,
             ) -> Result<String, String> {
+                if cmd == "mv" {
+                    return Err("déplacement refusé".into());
+                }
                 flotilla_provider_runtime::ProcessCommandRunner.run(cmd, args, cwd, label).await
             }
             async fn run_output(
@@ -4949,13 +4968,6 @@ mod tests {
                 cwd: &Path,
                 label: &flotilla_provider_runtime::ChannelLabel,
             ) -> Result<CommandOutput, String> {
-                if cmd == "git" && args.windows(2).any(|pair| pair == ["worktree", "remove"]) {
-                    return if self.transport {
-                        Err("removal transport unavailable".into())
-                    } else {
-                        Ok(CommandOutput { stdout: String::new(), stderr: "suppression refusée".into(), exit_code: Some(1) })
-                    };
-                }
                 let mut output = flotilla_provider_runtime::ProcessCommandRunner.run_output(cmd, args, cwd, label).await?;
                 if !output.success() && args.windows(2).any(|pair| pair == ["worktree", "lock"] || pair == ["worktree", "unlock"]) {
                     output.stderr = "message Git localisé".into();
@@ -4966,27 +4978,24 @@ mod tests {
                 flotilla_provider_runtime::ProcessCommandRunner.exists(cmd, args).await
             }
         }
-        for transport in [true, false] {
-            let refusing = test_fl(&source, Arc::new(RefuseRemoval { transport }), true);
-            refusing
-                .checkout_registration(target_str, CheckoutRegistration::Protect { reason: "flotilla-managed: convoy/work" })
-                .await
-                .expect("idempotence does not depend on localized Git diagnostics");
-            assert!(refusing.remove_materialised_checkout("convoy/work", target_str).await.is_err());
-            assert!(admin.join("locked").exists(), "failed teardown restores registration protection");
-            assert_eq!(std::fs::read_to_string(admin.join("locked")).expect("restored reason").trim(), "flotilla-managed: convoy/work");
-        }
+        let refusing = test_fl(&source, Arc::new(RefuseRemoval), true);
+        refusing
+            .checkout_registration(target_str, CheckoutRegistration::Protect { reason: "flotilla-managed: convoy/work" })
+            .await
+            .expect("idempotence does not depend on localized Git diagnostics");
+        assert!(refusing.remove_materialised_checkout("convoy/work", target_str).await.is_err());
+        assert!(admin.join("locked").exists(), "failed teardown restores registration protection");
+        assert_eq!(std::fs::read_to_string(admin.join("locked")).expect("restored reason").trim(), "flotilla-managed: convoy/work");
 
-        // A locked registration cannot be removed with the single --force used
-        // by teardown; success demonstrates that teardown releases it first. No remote holds its
-        // commits, so they are archived.
+        // A locked registration is released before its tree goes. No remote holds its commits,
+        // so they are archived.
         assert!(matches!(
             vcs.remove_materialised_checkout("convoy/work", target_str).await.expect("teardown"),
             CheckoutRemoval::ArchivedAndRemoved { .. }
         ));
         assert!(!target.exists());
         assert!(!admin.exists());
-        test_fl(&source, Arc::new(RefuseRemoval { transport: false }), true)
+        test_fl(&source, Arc::new(RefuseRemoval), true)
             .checkout_registration(target_str, CheckoutRegistration::Release)
             .await
             .expect("absent release is locale independent");
@@ -5084,6 +5093,102 @@ mod tests {
             "# Ignored paths excluded from checkout snapshot\ntarget/\n"
         );
         assert!(!Path::new(target).exists());
+    }
+
+    // Boundary fake: while `blocked`, the removal step `program` runs on `at` fails. The removal
+    // script first deletes the tree's `.git`, as a deletion that meets a busy file partway does.
+    // Everything else is the real process.
+    struct Blocked {
+        program: &'static str,
+        at: String,
+        blocked: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait]
+    impl CommandRunner for Blocked {
+        async fn run(
+            &self,
+            cmd: &str,
+            args: &[&str],
+            cwd: &Path,
+            label: &flotilla_provider_runtime::ChannelLabel,
+        ) -> Result<String, String> {
+            if self.blocked.load(std::sync::atomic::Ordering::SeqCst) && cmd == self.program {
+                if cmd == "mv" && args.get(1) == Some(&self.at.as_str()) {
+                    return Err(format!("mv: cannot move '{}': Device or resource busy", self.at));
+                }
+                if cmd == "sh" && args.last() == Some(&self.at.as_str()) {
+                    let _ = std::fs::remove_file(Path::new(&self.at).join(".git"));
+                    return Err(format!("rm: cannot remove '{}': Device or resource busy", self.at));
+                }
+            }
+            flotilla_provider_runtime::ProcessCommandRunner.run(cmd, args, cwd, label).await
+        }
+        async fn run_output(
+            &self,
+            cmd: &str,
+            args: &[&str],
+            cwd: &Path,
+            label: &flotilla_provider_runtime::ChannelLabel,
+        ) -> Result<CommandOutput, String> {
+            flotilla_provider_runtime::ProcessCommandRunner.run_output(cmd, args, cwd, label).await
+        }
+        async fn write_file(&self, path: &Path, content: &str) -> Result<(), String> {
+            flotilla_provider_runtime::ProcessCommandRunner.write_file(path, content).await
+        }
+        async fn exists(&self, cmd: &str, args: &[&str]) -> bool {
+            flotilla_provider_runtime::ProcessCommandRunner.exists(cmd, args).await
+        }
+    }
+
+    /// A clone at `root/source` with a pushed `main` and an unpushed worktree at `root/checkout`
+    /// holding uncommitted work, removed through `runner`.
+    async fn checkout_with_work(root: &Path, runner: Arc<dyn CommandRunner>) -> (FlotillaVcs, String) {
+        let remote = root.join("remote.git");
+        let source = root.join("source");
+        git(root, &["init", "--bare", remote.to_str().expect("remote path")]);
+        std::fs::create_dir(&source).expect("source directory");
+        git(&source, &["init", "-b", "main"]);
+        std::fs::write(source.join("README.md"), "initial\n").expect("initial file");
+        git(&source, &["add", "README.md"]);
+        git(&source, &["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "initial"]);
+        git(&source, &["remote", "add", "origin", remote.to_str().expect("remote path")]);
+        git(&source, &["push", "origin", "main"]);
+        let vcs = test_fl(&source, runner, true);
+        let target = root.join("checkout").to_str().expect("target path").to_string();
+        vcs.materialise_checkout("convoy/work", Some("main"), &target, "flotilla-managed: convoy/work").await.expect("worktree");
+        std::fs::write(Path::new(&target).join("README.md"), "uncommitted\n").expect("dirty tracked file");
+        (vcs, target)
+    }
+
+    fn archives(root: &Path) -> Vec<String> {
+        let mut names = std::fs::read_dir(root.join(".flotilla-archives"))
+            .map(|entries| entries.map(|entry| entry.expect("archive entry").file_name().to_string_lossy().into_owned()).collect())
+            .unwrap_or_else(|_| Vec::new());
+        names.sort();
+        names
+    }
+
+    #[tokio::test]
+    async fn a_removal_that_failed_partway_succeeds_once_its_cause_is_gone() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("physical temp root");
+        let at = format!("{}.flotilla-removing", root.join("checkout").display());
+        let runner = Arc::new(Blocked { program: "sh", at, blocked: true.into() });
+        let (vcs, target) = checkout_with_work(&root, runner.clone()).await;
+
+        for _ in 0..2 {
+            let error = vcs.remove_materialised_checkout("convoy/work", &target).await.expect_err("busy");
+            assert!(error.contains("Device or resource busy"), "{error}");
+        }
+        runner.blocked.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(vcs.remove_materialised_checkout("convoy/work", &target).await.expect("retry"), CheckoutRemoval::Removed);
+        assert!(!Path::new(&target).exists());
+        assert!(!Path::new(&runner.at).exists());
+        assert!(!root.join("source/.git/worktrees/checkout").exists(), "its registration is pruned");
+        let [archive] = archives(&root).try_into().expect("one archive");
+        let patch = std::fs::read_to_string(root.join(".flotilla-archives").join(archive).join("changes.patch")).expect("patch");
+        assert!(patch.contains("uncommitted"), "{patch}");
     }
 
     #[tokio::test]

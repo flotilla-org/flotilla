@@ -123,19 +123,6 @@ rounds:
     - '-C'
     - '{root}/repo'
     - worktree
-    - remove
-    - '--force'
-    - '{root}/new-worktree'
-    cwd: /
-    stdout: ''
-    stderr: ''
-    exit_code: 0
-  - channel: command
-    cmd: git
-    args:
-    - '-C'
-    - '{root}/repo'
-    - worktree
     - prune
     cwd: /
     stdout: ''
