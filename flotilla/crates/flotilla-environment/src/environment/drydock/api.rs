@@ -159,6 +159,9 @@ pub struct Capabilities {
     /// The kinds of storage a provision may mount.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub storage: Vec<StorageDeclaration>,
+    /// Whether the engine maps the guest's users to others on its machine; absent where it does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaps_users: Option<bool>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StorageDeclaration {
@@ -276,6 +279,17 @@ pub struct Environment {
     pub state: Observation,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub platform: Option<Platform>,
+    /// What the engine reports mounted; absent where it cannot observe mounts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mounts: Option<Vec<Mounted>>,
+}
+/// A mount as the engine reports it, as far as this adapter reads it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mounted {
+    pub target: String,
+    /// The storage's owner, as the guest sees it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<flotilla_resources::EnvironmentUser>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]

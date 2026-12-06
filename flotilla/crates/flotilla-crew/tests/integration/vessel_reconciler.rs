@@ -61,8 +61,7 @@ impl WorktreeMetadataResolver for TestWorktreeMetadata {
         let admin_dir = common_dir.join("worktrees").join(format!("resolved-{name}"));
         Ok(WorktreeMetadata { common_dir, admin_dir })
     }
-    async fn owner(&self, _env_ref: &str, target: &str) -> Result<flotilla_resources::EnvironmentUser, String> {
-        assert_eq!(target, ADOPTED_WORKTREE);
+    async fn owner(&self, _env_ref: &str, _target: &str) -> Result<flotilla_resources::EnvironmentUser, String> {
         Ok(WORKTREE_OWNER)
     }
 }
@@ -659,6 +658,74 @@ async fn multi_repository_vessel_provisions_every_checkout_and_runs_crew_at_work
     assert_eq!(status.checkout_refs.len(), 2);
 }
 
+/// A convoy over the flotilla and cleat `repositories`, declared at `home`, adopting `adopted`,
+/// with one vessel `implement`.
+async fn multi_repository_convoy(
+    home: &EngineHome,
+    repositories: &[RepositorySpec],
+    adopted: BTreeMap<flotilla_resources::RepositoryKey, String>,
+) -> (ConvoySpec, ConvoyStatus) {
+    for repository in repositories {
+        ensure_repository(&*home.keyed::<Repository>(), NAMESPACE, &repository.key(), repository).await.expect("repository should create");
+    }
+    let spec = ConvoySpec {
+        continuation: None,
+        subjects: Vec::new(),
+        role: String::new(),
+        generation: 1,
+        workflow_ref: "wf".to_string(),
+        dispatching_principal_ref: Default::default(),
+        inputs: BTreeMap::new(),
+        placement_policy: None,
+        repositories: vec![
+            ConvoyRepositorySpec {
+                url: "https://github.com/flotilla-org/flotilla".to_string(),
+                repo_ref: repositories[0].key(),
+                source_ref: "main".to_string(),
+                target_ref: "main".to_string(),
+                workspace_slug: "flotilla".to_string(),
+                subpaths: Vec::new(),
+            },
+            ConvoyRepositorySpec {
+                url: "https://github.com/flotilla-org/cleat".to_string(),
+                repo_ref: repositories[1].key(),
+                source_ref: "main".to_string(),
+                target_ref: "main".to_string(),
+                workspace_slug: "cleat".to_string(),
+                subpaths: Vec::new(),
+            },
+        ],
+        r#ref: Some("feature/multi".to_string()),
+        project_ref: "flotilla-suite".to_string(),
+        adopted_checkout_refs: adopted,
+        issues: Vec::new(),
+        change_request: None,
+        instruction: None,
+        promises: Vec::new(),
+    };
+    let status = ConvoyStatus {
+        workflow_snapshot: Some(WorkflowSnapshot {
+            cascade: None,
+            stall_nudges: Default::default(),
+            supervision: None,
+            exit: None,
+            turn_delivery: Default::default(),
+            vessels: vec![VesselRequirement {
+                needs: Default::default(),
+                name: "implement".to_string(),
+                depends_on: Vec::new(),
+                repository_refs: None,
+                credential_refs: Default::default(),
+                credential_scopes: Default::default(),
+                credential_permissions: Default::default(),
+                crew: vec![owing_tool("coder", "cargo test")],
+            }],
+        }),
+        ..Default::default()
+    };
+    (spec, status)
+}
+
 #[tokio::test(start_paused = true)]
 async fn multi_repository_docker_mounts_the_workspace_and_each_git_common_dir() {
     let home = &open_home();
@@ -673,66 +740,7 @@ async fn multi_repository_docker_mounts_the_workspace_and_each_git_common_dir() 
         repositories: &[RepositorySpec],
         adopted: BTreeMap<flotilla_resources::RepositoryKey, String>,
     ) -> String {
-        for repository in repositories {
-            ensure_repository(&*home.keyed::<Repository>(), NAMESPACE, &repository.key(), repository)
-                .await
-                .expect("repository should create");
-        }
-        let spec = ConvoySpec {
-            continuation: None,
-            subjects: Vec::new(),
-            role: String::new(),
-            generation: 1,
-            workflow_ref: "wf".to_string(),
-            dispatching_principal_ref: Default::default(),
-            inputs: BTreeMap::new(),
-            placement_policy: None,
-            repositories: vec![
-                ConvoyRepositorySpec {
-                    url: "https://github.com/flotilla-org/flotilla".to_string(),
-                    repo_ref: repositories[0].key(),
-                    source_ref: "main".to_string(),
-                    target_ref: "main".to_string(),
-                    workspace_slug: "flotilla".to_string(),
-                    subpaths: Vec::new(),
-                },
-                ConvoyRepositorySpec {
-                    url: "https://github.com/flotilla-org/cleat".to_string(),
-                    repo_ref: repositories[1].key(),
-                    source_ref: "main".to_string(),
-                    target_ref: "main".to_string(),
-                    workspace_slug: "cleat".to_string(),
-                    subpaths: Vec::new(),
-                },
-            ],
-            r#ref: Some("feature/multi".to_string()),
-            project_ref: "flotilla-suite".to_string(),
-            adopted_checkout_refs: adopted,
-            issues: Vec::new(),
-            change_request: None,
-            instruction: None,
-            promises: Vec::new(),
-        };
-        let status = ConvoyStatus {
-            workflow_snapshot: Some(WorkflowSnapshot {
-                cascade: None,
-                stall_nudges: Default::default(),
-                supervision: None,
-                exit: None,
-                turn_delivery: Default::default(),
-                vessels: vec![VesselRequirement {
-                    needs: Default::default(),
-                    name: "implement".to_string(),
-                    depends_on: Vec::new(),
-                    repository_refs: None,
-                    credential_refs: Default::default(),
-                    credential_scopes: Default::default(),
-                    credential_permissions: Default::default(),
-                    crew: vec![owing_tool("coder", "cargo test")],
-                }],
-            }),
-            ..Default::default()
-        };
+        let (spec, status) = multi_repository_convoy(home, repositories, adopted).await;
         create_docker_kind(
             home,
             NAMESPACE,
@@ -1207,17 +1215,19 @@ fn drydock_realisation(image: Option<flotilla_resources::PlacementImageSource>) 
     FulfilmentRealisation::Drydock { drydock, provider: "feta-docker".into(), image, size: drydock_size() }
 }
 
-/// A drydock vessel whose provider stores on this host, adopting [`ADOPTED_WORKTREE`] here or
-/// adopting nothing, after one reconcile.
-async fn drydock_vessel(home: &EngineHome, convoy: &str, adopt: bool) -> ResourceObject<Vessel> {
+/// The vessel of convoy `convoy`, admitted with `spec` and `status` on a drydock kind whose
+/// provider stores on `storage_host`; an adopted checkout is [`ADOPTED_WORKTREE`], ready here.
+async fn drydock_vessel(
+    home: &EngineHome,
+    convoy: &str,
+    (spec, mut status): (ConvoySpec, ConvoyStatus),
+    storage_host: &str,
+) -> ResourceObject<Vessel> {
     let lease_engine = engine(home);
-    let checkout = format!("adopted-checkout-{convoy}");
-    let adopted = if adopt { BTreeMap::from([(repo_ref(), checkout.clone())]) } else { BTreeMap::new() };
-    let (spec, mut status) = adopting(home, "implement", adopted).await;
     status.placement_decision = Some(PlacementDecision {
         provider_instance: Some("feta-docker".to_string()),
         provider_workspace_root: Some("/workspace".to_string()),
-        provider_storage_host: Some(HOST_REF.to_string()),
+        provider_storage_host: Some(storage_host.to_string()),
         minimal_alternatives: Vec::new(),
         escalation_reason: None,
         kind: "kind-drydock".to_string(),
@@ -1226,16 +1236,17 @@ async fn drydock_vessel(home: &EngineHome, convoy: &str, adopt: bool) -> Resourc
         viable_not_selected: Vec::new(),
         allocation: None,
     });
-    let adopted = ObservedCheckoutSpec {
-        r#ref: GIT_REF.to_string(),
-        path: ADOPTED_WORKTREE.to_string(),
-        repo_ref: RepositorySpec::remote(REPO_URL).expect("repository URL").key(),
-        host_ref: HOST_REF.to_string(),
-        is_main: false,
-    };
+    let adopted = spec.adopted_checkout_refs.iter().next().map(|(repo_ref, checkout)| (repo_ref.clone(), checkout.clone()));
     let mut annotations = vec![(PLACEMENT_SNAPSHOT_ANNOTATION, "kind-drydock".to_string())];
-    if adopt {
-        annotations.push((flotilla_resources::ADOPTED_CHECKOUT_ANNOTATION, serde_json::to_string(&adopted).expect("adopted checkout")));
+    if let Some((repo_ref, _)) = &adopted {
+        let worktree = ObservedCheckoutSpec {
+            r#ref: GIT_REF.to_string(),
+            path: ADOPTED_WORKTREE.to_string(),
+            repo_ref: repo_ref.clone(),
+            host_ref: HOST_REF.to_string(),
+            is_main: false,
+        };
+        annotations.push((flotilla_resources::ADOPTED_CHECKOUT_ANNOTATION, serde_json::to_string(&worktree).expect("adopted checkout")));
     }
     let annotations = annotations.iter().map(|(key, value)| (*key, value.as_str())).collect::<Vec<_>>();
     let convoy = admit_annotated(home, convoy, spec, status, &annotations).await;
@@ -1246,61 +1257,156 @@ async fn drydock_vessel(home: &EngineHome, convoy: &str, adopt: bool) -> Resourc
         .realisation(drydock_realisation(Some(image.into())))
         .build();
     create_kind(home, NAMESPACE, "kind-drydock", kind).await;
-    if adopt {
-        create_ready_adopted_checkout(lease_engine, &checkout, ADOPTED_WORKTREE);
+    create_ready_host_direct_environment(&lease_engine.environments, HOST_REF, "/Users/alice/dev/flotilla-repos");
+    if let Some((_, checkout)) = &adopted {
+        create_ready_adopted_checkout(lease_engine, checkout, ADOPTED_WORKTREE);
     }
-    let vessel = launch_workspace(home, &convoy, "implement").await;
-    test_vessel_reconciler(home).prepare(&vessel).await.expect("deps should load");
-    vessel
+    launch_workspace(home, &convoy, "implement").await
 }
 
-// A drydock vessel whose provider mounts host paths of the host its adopted worktree is on
-// mounts that worktree and its main repository's Git directory, each at its own path, and
-// runs its processes as the worktree's owner. It clones nothing.
+/// Plans `vessel` again, as its next wake does.
+async fn replan(home: &EngineHome, vessel: &ResourceObject<Vessel>) {
+    let current = read_vessel(home, &vessel.metadata.name).await;
+    test_vessel_reconciler(home).prepare(&current).await.expect("deps should load");
+}
+
+/// The path of the checkout `vessel` clones in itself, if it clones one.
+fn cloned_path(engine: &EngineFixture) -> Option<String> {
+    requested_checkouts(engine).into_values().find_map(|checkout| match checkout.spec {
+        CheckoutSpec::FreshClone(spec) => Some(spec.target_path),
+        _ => None,
+    })
+}
+
+fn at_its_own_path(path: &str, mode: flotilla_resources::EnvironmentMountMode) -> flotilla_resources::EnvironmentMount {
+    flotilla_resources::EnvironmentMount { source_path: path.to_string(), target_path: path.to_string(), mode }
+}
+
+// A multi-repository drydock vessel whose provider stores on its placement host works in
+// checkouts made there as for a Docker vessel, mounted each at its own path with its main
+// repository's Git directory, and runs as their owner.
+#[tokio::test(start_paused = true)]
+async fn a_drydock_vessel_on_its_providers_storage_host_mounts_host_checkouts() {
+    use flotilla_resources::EnvironmentMountMode::{Ro, Rw};
+    let home = &open_home();
+    let lease_engine = engine(home);
+    let repositories = [
+        RepositorySpec::remote("https://github.com/flotilla-org/flotilla").expect("flotilla repository"),
+        RepositorySpec::remote("https://github.com/flotilla-org/cleat").expect("cleat repository"),
+    ];
+    let convoy = multi_repository_convoy(home, &repositories, BTreeMap::new()).await;
+    let vessel = drydock_vessel(home, "convoy-multi-drydock", convoy, HOST_REF).await;
+    replan(home, &vessel).await;
+    let workspace = format!("/Users/alice/dev/flotilla-repos/{}/feature-multi", slug(&vessel.spec.convoy_ref));
+    let requested = requested_checkouts(lease_engine);
+    let targets = requested
+        .values()
+        .map(|checkout| match &checkout.spec {
+            CheckoutSpec::Worktree(spec) if spec.env_ref == host_direct_env_name() => spec.target_path.clone(),
+            other => panic!("a host worktree: {other:?}"),
+        })
+        .collect::<BTreeSet<_>>();
+    assert_eq!(targets, BTreeSet::from([format!("{workspace}/cleat"), format!("{workspace}/flotilla")]));
+    assert!(requested_environment(lease_engine, &vessel.metadata.name).is_none(), "its checkouts come first");
+
+    for checkout in requested.values() {
+        lease_engine.checkouts.ready(&checkout.name, None);
+    }
+    replan(home, &vessel).await;
+    let environment = requested_environment(lease_engine, &vessel.metadata.name).expect("a drydock environment");
+    let drydock = environment.spec.cloud_sandbox.expect("a drydock environment");
+    let mut expected = vec![at_its_own_path(&workspace, Rw)];
+    for clone in ["cleat", "flotilla"] {
+        let common = format!("/Users/alice/dev/flotilla-repos/{clone}/.git");
+        expected.push(at_its_own_path(&common, Rw));
+        expected.extend(["config", "hooks", "worktrees"].map(|name| at_its_own_path(&format!("{common}/{name}"), Ro)));
+        expected.push(at_its_own_path(&format!("{common}/worktrees/resolved-{clone}"), Rw));
+    }
+    assert_eq!(drydock.mounts, expected);
+    assert_eq!(drydock.user, Some(WORKTREE_OWNER));
+    assert!(cloned_path(lease_engine).is_none());
+}
+
+// A drydock vessel adopting a host worktree on its provider's storage host mounts that worktree
+// and its main repository's Git directory, each at its own path, and runs as the worktree's
+// owner. It clones nothing.
 #[tokio::test(start_paused = true)]
 async fn a_drydock_vessel_mounts_its_adopted_worktree_where_its_provider_stores_on_that_host() {
+    use flotilla_resources::EnvironmentMountMode::{Ro, Rw};
     let home = &open_home();
-    let vessel = drydock_vessel(home, "convoy-mounted", true).await;
+    let adopted = BTreeMap::from([(repo_ref(), "adopted-checkout-convoy-mounted".to_string())]);
+    let vessel = drydock_vessel(home, "convoy-mounted", adopting(home, "implement", adopted).await, HOST_REF).await;
+    replan(home, &vessel).await;
     let environment = requested_environment(engine(home), &vessel.metadata.name).expect("a drydock environment");
     let drydock = environment.spec.cloud_sandbox.expect("a drydock environment");
-    let at_its_own_path = |path: &str| flotilla_resources::EnvironmentMount {
-        source_path: path.to_string(),
-        target_path: path.to_string(),
-        mode: flotilla_resources::EnvironmentMountMode::Rw,
-    };
-    assert_eq!(drydock.mounts, vec![at_its_own_path(ADOPTED_WORKTREE), at_its_own_path(ADOPTED_MAIN_GIT)]);
+    let mut expected = vec![at_its_own_path(ADOPTED_WORKTREE, Rw), at_its_own_path(ADOPTED_MAIN_GIT, Rw)];
+    expected.extend(["config", "hooks", "worktrees"].map(|name| at_its_own_path(&format!("{ADOPTED_MAIN_GIT}/{name}"), Ro)));
+    expected.push(at_its_own_path(&format!("{ADOPTED_MAIN_GIT}/worktrees/flotilla-existing"), Rw));
+    assert_eq!(drydock.mounts, expected);
     assert_eq!(drydock.user, Some(WORKTREE_OWNER));
     assert_eq!(drydock.size, drydock_size());
-    assert!(requested_checkouts(engine(home)).values().all(|checkout| !matches!(checkout.spec, CheckoutSpec::FreshClone(_))));
+    assert!(cloned_path(engine(home)).is_none());
 }
 
-// A drydock vessel with no host worktree on its provider's storage host clones in the vessel,
-// though the provider could mount one: it mounts nothing and runs as its agent does.
-#[tokio::test(start_paused = true)]
-async fn a_drydock_vessel_without_a_worktree_there_clones() {
-    let home = &open_home();
-    let vessel = drydock_vessel(home, "convoy-cloned", false).await;
-    let environment = requested_environment(engine(home), &vessel.metadata.name).expect("a drydock environment");
-    let drydock = environment.spec.cloud_sandbox.clone().expect("a drydock environment");
-    assert!(drydock.mounts.is_empty() && drydock.user.is_none(), "{drydock:?}");
-    let image = drydock.image.clone();
-    engine(home).environments.put_ready(
+/// Marks `vessel`'s requested drydock environment ready, its provider having mounted `mounted`.
+fn drydock_environment_ready(engine: &EngineFixture, vessel: &ResourceObject<Vessel>, mounted: Vec<String>) {
+    let environment = requested_environment(engine, &vessel.metadata.name).expect("a drydock environment");
+    let image = environment.spec.cloud_sandbox.as_ref().expect("a drydock environment").image.clone();
+    let descriptor = flotilla_resources::EnvironmentProviderDescriptor {
+        instance: "feta-docker".to_string(),
+        kind: flotilla_protocol::provider::ProviderKind::new(flotilla_protocol::provider::EnvironmentClass::CloudSandbox, "docker_engine"),
+        image_digest: image.clone(),
+        host_version: "1".to_string(),
+        module_version: None,
+        capabilities: Default::default(),
+        agent_connection: None,
+        mounted,
+    };
+    engine.environments.ready(
         &environment.name,
-        &environment.spec,
-        Some(&vessel.metadata.name),
-        "sandbox-cloned",
+        "sandbox",
         flotilla_resources::environment_records::LaunchFacts {
             image_ref: Some(image),
             local_image_id: Some(format!("sha256:{}", "a".repeat(64))),
+            provider_descriptor: Some(descriptor),
             ..Default::default()
         },
     );
-    test_vessel_reconciler(home).prepare(&vessel).await.expect("deps should load");
-    let cloned = requested_checkouts(engine(home)).into_values().find_map(|checkout| match checkout.spec {
-        CheckoutSpec::FreshClone(spec) => Some(spec),
-        _ => None,
-    });
-    assert_eq!(cloned.map(|spec| spec.target_path), Some(format!("/workspace/{}", vessel.metadata.name.replace('#', "-"))));
+}
+
+// A drydock vessel whose provider stores on another host clones in the vessel, even the
+// repository its convoy adopted a host worktree of: it mounts nothing and runs as its agent does.
+#[tokio::test(start_paused = true)]
+async fn a_drydock_vessel_whose_provider_stores_elsewhere_clones() {
+    let home = &open_home();
+    let adopted = BTreeMap::from([(repo_ref(), "adopted-checkout-convoy-cloned".to_string())]);
+    let vessel = drydock_vessel(home, "convoy-cloned", adopting(home, "implement", adopted).await, "elsewhere").await;
+    replan(home, &vessel).await;
+    let environment = requested_environment(engine(home), &vessel.metadata.name).expect("a drydock environment");
+    let drydock = environment.spec.cloud_sandbox.clone().expect("a drydock environment");
+    assert!(drydock.mounts.is_empty() && drydock.user.is_none(), "{drydock:?}");
+    drydock_environment_ready(engine(home), &vessel, Vec::new());
+    replan(home, &vessel).await;
+    assert_eq!(cloned_path(engine(home)), Some(format!("/workspace/{}", vessel.metadata.name.replace('#', "-"))));
+}
+
+// A drydock vessel whose provider made its environment without the host checkouts it asked to
+// mount, as when it cannot run as their owner, clones in the vessel instead.
+#[tokio::test(start_paused = true)]
+async fn a_drydock_vessel_whose_provider_did_not_mount_its_checkouts_clones() {
+    let home = &open_home();
+    let lease_engine = engine(home);
+    let vessel = drydock_vessel(home, "convoy-unmounted", adopting(home, "implement", BTreeMap::new()).await, HOST_REF).await;
+    replan(home, &vessel).await;
+    for checkout in requested_checkouts(lease_engine).values() {
+        lease_engine.checkouts.ready(&checkout.name, None);
+    }
+    replan(home, &vessel).await;
+    let environment = requested_environment(lease_engine, &vessel.metadata.name).expect("a drydock environment");
+    assert!(!environment.spec.cloud_sandbox.expect("a drydock environment").mounts.is_empty(), "it asks to mount its checkout");
+    drydock_environment_ready(lease_engine, &vessel, Vec::new());
+    replan(home, &vessel).await;
+    assert_eq!(cloned_path(lease_engine), Some(format!("/workspace/{}", vessel.metadata.name.replace('#', "-"))));
 }
 
 // Discovery offers the canary adapter only where a vessel's environment enables it.

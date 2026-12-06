@@ -286,50 +286,122 @@ async fn a_drydock_vessel_is_made_by_its_named_provider_at_its_size_and_image() 
     stand_in.clean_up();
 }
 
-// A drydock vessel whose provider mounts host paths is given its host worktree and the main
-// repository's Git directory, each at its own path, and runs its processes as the worktree's
-// owner; its launch records what was mounted.
-#[tokio::test(start_paused = true)]
-async fn a_drydock_vessel_mounts_its_host_worktree_and_runs_as_its_owner() {
+/// A host worktree and its main repository's Git directory, below the stand-in's root, and
+/// their owner here.
+fn host_worktree(stand_in: &StandIn) -> ([PathBuf; 2], flotilla_resources::EnvironmentUser) {
     use std::os::unix::fs::MetadataExt;
-    let mut stand_in = stand_in_with(None, true, false, Some("feta")).await;
-    held(stand_in.provider.detect_readiness()).await;
-    let capabilities = stand_in.provider.capabilities().expect("declared");
-    assert_eq!(capabilities.storage_host.as_deref(), Some("feta"), "the provider advertises its storage host");
     let worktree = stand_in.root().join("worktree");
     let git = stand_in.root().join("main/.git");
     fs::create_dir_all(&worktree).expect("worktree");
     fs::create_dir_all(&git).expect("main git directory");
     let metadata = fs::metadata(&worktree).expect("worktree metadata");
-    let owner = flotilla_resources::EnvironmentUser { uid: metadata.uid(), gid: metadata.gid() };
-    let at_its_own_path = |path: &Path| flotilla_resources::EnvironmentMount {
+    ([worktree, git], flotilla_resources::EnvironmentUser { uid: metadata.uid(), gid: metadata.gid() })
+}
+
+/// Provisions the stand-in's vessel asking to mount `paths`, each at its own path, as `owner`;
+/// returns the cloud sandbox made and the mounts drydock reports of it.
+async fn provision_mounting(
+    stand_in: &mut StandIn,
+    paths: &[PathBuf],
+    owner: flotilla_resources::EnvironmentUser,
+) -> (flotilla_provisioning::reconcilers::CloudProvisioning, Vec<(String, String)>) {
+    try_provision_mounting(stand_in, paths, owner).await.expect("provision")
+}
+
+async fn try_provision_mounting(
+    stand_in: &mut StandIn,
+    paths: &[PathBuf],
+    owner: flotilla_resources::EnvironmentUser,
+) -> Result<(flotilla_provisioning::reconcilers::CloudProvisioning, Vec<(String, String)>), EnvironmentProvisionError> {
+    let at_its_own_path = |path: &PathBuf| flotilla_resources::EnvironmentMount {
         source_path: path.display().to_string(),
         target_path: path.display().to_string(),
         mode: flotilla_resources::EnvironmentMountMode::Rw,
     };
     let drydock = stand_in.spec.cloud_sandbox.as_mut().expect("drydock spec");
-    drydock.mounts = vec![at_its_own_path(&worktree), at_its_own_path(&git)];
+    drydock.mounts = paths.iter().map(at_its_own_path).collect();
     drydock.user = Some(owner);
     let runtime = DockerControllerRuntime { state: Arc::clone(&stand_in.state) };
-    let provisioning = held(runtime.provision_environment(stand_in.env_id.as_str(), &stand_in.spec)).await.expect("provision");
+    let provisioning = held(runtime.provision_environment(stand_in.env_id.as_str(), &stand_in.spec)).await?;
     let flotilla_provisioning::reconcilers::EnvironmentProvisioning::Cloud(cloud) = provisioning else {
         panic!("a drydock vessel is provisioned as a cloud sandbox")
     };
-    let paths = [worktree.display().to_string(), git.display().to_string()];
     let made =
         held(::drydock::api::ProviderApi::inspect(&*stand_in.drydock, "stand-in", &cloud.backing_id)).await.expect("drydock's vessel");
     let mounted = made.mounts.expect("the reference module reports mounts");
-    let mounted = mounted.iter().map(|mounted| (mounted.mount.target.clone(), mounted.mount.storage.to_string())).collect::<Vec<_>>();
+    let mounted = mounted.iter().map(|mounted| (mounted.mount.target.clone(), mounted.mount.storage.to_string())).collect();
+    Ok((cloud, mounted))
+}
+
+/// What `id -u`:`id -g` prints in the stand-in's vessel, run in `cwd`.
+async fn vessel_user(stand_in: &StandIn, cwd: &Path) -> Result<String, String> {
+    let commands = stand_in.handle().await.expect("provisioned handle").agent().commands();
+    held(commands.run("sh", &["-c", "printf %s:%s \"$(id -u)\" \"$(id -g)\""], cwd, &ChannelLabel::Default)).await
+}
+
+// A drydock vessel whose provider mounts host paths, on an engine that keeps users as they are,
+// is given its host worktree and the main repository's Git directory, each at its own path, and
+// runs its processes as the worktree's owner; its launch records what was mounted.
+#[tokio::test(start_paused = true)]
+async fn a_drydock_vessel_mounts_its_host_worktree_and_runs_as_its_owner() {
+    let mut stand_in = stand_in_with(None, true, false, Some(", remaps_users=false")).await;
+    held(stand_in.provider.detect_readiness()).await;
+    let capabilities = stand_in.provider.capabilities().expect("declared");
+    assert_eq!(capabilities.storage_host.as_deref(), Some("feta"), "the provider advertises its storage host");
+    let (paths, owner) = host_worktree(&stand_in);
+    let (cloud, mounted) = provision_mounting(&mut stand_in, &paths, owner).await;
+    let paths = paths.map(|path| path.display().to_string());
     assert_eq!(mounted, paths.iter().map(|path| (path.clone(), format!("host_path {path}"))).collect::<Vec<_>>());
     assert_eq!(
         flotilla_resources::VesselStorage::of(&cloud.provider_descriptor),
         flotilla_resources::VesselStorage::HostWorktree { mounted: paths.to_vec() }
     );
-    let commands = stand_in.handle().await.expect("provisioned handle").agent().commands();
-    let ran = held(commands.run("sh", &["-c", "printf %s:%s \"$(id -u)\" \"$(id -g)\""], &worktree, &ChannelLabel::Default)).await;
+    let ran = vessel_user(&stand_in, Path::new(&paths[0])).await;
     assert_eq!(ran.expect("a process in the worktree"), format!("{}:{}", owner.uid, owner.gid));
     held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("destroy");
     stand_in.clean_up();
+}
+
+// On an engine that remaps users, whose own user owns the mounts, a drydock vessel's processes
+// run as that user: the guest's root. The stand-in vessel is this host, where an unprivileged
+// test's agent is refused acting as root.
+#[tokio::test(start_paused = true)]
+async fn on_an_engine_that_remaps_users_a_drydock_vessel_runs_as_the_engines_user() {
+    let mut stand_in = stand_in_with(None, true, false, Some(", remaps_users=true, storage_owner={uid=0, gid=0}")).await;
+    let (paths, owner) = host_worktree(&stand_in);
+    match try_provision_mounting(&mut stand_in, &paths, owner).await {
+        Ok((cloud, mounted)) => {
+            assert_eq!(mounted.len(), 2, "{mounted:?}");
+            assert!(matches!(
+                flotilla_resources::VesselStorage::of(&cloud.provider_descriptor),
+                flotilla_resources::VesselStorage::HostWorktree { .. }
+            ));
+            assert_eq!(vessel_user(&stand_in, &paths[0]).await.expect("a process in the worktree"), "0:0");
+            held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("destroy");
+        }
+        Err(refused) => assert!(owner.uid != 0 && refused.to_string().contains("Operation not permitted"), "{refused:?}"),
+    }
+    stand_in.clean_up();
+}
+
+// Where its engine remaps users and its own user is not known to own the mounts, or the engine
+// does not say whether it remaps them, a drydock vessel is made again without its mounts, to
+// clone in, and runs as its agent does.
+#[tokio::test(start_paused = true)]
+async fn a_drydock_vessel_whose_mounts_cannot_be_used_as_their_owner_is_made_without_them() {
+    for engine in [", remaps_users=true, storage_owner={uid=1, gid=1}", ""] {
+        let mut stand_in = stand_in_with(None, true, false, Some(engine)).await;
+        let (paths, owner) = host_worktree(&stand_in);
+        let (cloud, mounted) = provision_mounting(&mut stand_in, &paths, owner).await;
+        assert_eq!(mounted, Vec::new(), "{engine}");
+        assert_eq!(flotilla_resources::VesselStorage::of(&cloud.provider_descriptor), flotilla_resources::VesselStorage::Cloned);
+        let vessels = held(::drydock::api::ProviderApi::list(&*stand_in.drydock, "stand-in")).await.expect("drydock's vessels");
+        assert_eq!(vessels.len(), 1, "the vessel made with its mounts is gone");
+        let ran = vessel_user(&stand_in, stand_in.root()).await;
+        assert_eq!(ran.expect("a process"), format!("{}:{}", owner.uid, owner.gid), "as its agent runs, here this host's user");
+        held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("destroy");
+        stand_in.clean_up();
+    }
 }
 
 // #4165: a provider whose vessels run on the host's own filesystem (drydock's
@@ -1027,7 +1099,8 @@ async fn stand_in(declared_path: Option<&str>, harness_in_image: bool) -> StandI
 
 /// With the provider declaring, or not, that its vessels run on the host's own filesystem, and
 /// that it mounts host paths of `storage_host`.
-async fn stand_in_with(declared_path: Option<&str>, harness_in_image: bool, host_filesystem: bool, storage_host: Option<&str>) -> StandIn {
+/// `storage`, when given, declares host paths stored on `feta`, with these further reference settings.
+async fn stand_in_with(declared_path: Option<&str>, harness_in_image: bool, host_filesystem: bool, storage: Option<&str>) -> StandIn {
     let temp = tempfile::Builder::new().prefix("dl-").tempdir_in("/tmp").expect("tempdir");
     let root = temp.path();
     {
@@ -1048,9 +1121,12 @@ async fn stand_in_with(declared_path: Option<&str>, harness_in_image: bool, host
     .await;
     fs::write(root.join("credential"), "stand-in-key").expect("credential");
     fs::write(root.join("hosts"), "127.0.0.1 localhost\n").expect("hosts file");
-    let (storage_host, storage) = match storage_host {
-        Some(host) => (format!("storage_host='{host}'\n"), ", storage=[{kind='host_path', attach=['provision'], read_only=true}]"),
-        None => (String::new(), ""),
+    let (storage_host, storage) = match storage {
+        Some(settings) => (
+            "storage_host='feta'\n".to_string(),
+            format!(", storage=[{{kind='host_path', attach=['provision'], read_only=true}}]{settings}"),
+        ),
+        None => (String::new(), String::new()),
     };
     let text = format!(
         "[providers.stand-in]\nmodule='reference'\ncredential={{file='{}'}}\n{storage_host}\
