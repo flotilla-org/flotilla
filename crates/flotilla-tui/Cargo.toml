@@ -23,7 +23,6 @@ bon = { workspace = true }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 flotilla-client = { path = "../flotilla-client" }
 flotilla-commands = { path = "../flotilla-commands" }
-flotilla-manifest = { path = "../flotilla-manifest" }
 flotilla-protocol = { path = "../flotilla-protocol" }
 flotilla-resources = { path = "../flotilla-resources" }
 flotilla-provider-runtime = { path = "../flotilla-provider-runtime" }
@@ -56,11 +55,9 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Syste
 libc = { workspace = true }
 
 [dev-dependencies]
-flotilla-address = { path = "../flotilla-address" }
 flotilla-discovery-testkit = { path = "../flotilla-discovery-testkit" }
 flotilla-protocol-testkit = { path = "../flotilla-protocol-testkit" }
 tokio = { workspace = true, features = ["test-util"] }
-tracing-subscriber = { version = "0.3.22", features = ["json"] }
 async-trait = { workspace = true }
 flotilla-core = { path = "../flotilla-core" }
 flotilla-charter = { path = "../flotilla-charter" }
@@ -71,12 +68,7 @@ tempfile = { workspace = true }
 [target.'cfg(unix)'.dev-dependencies]
 flotilla-daemon = { path = "../flotilla-daemon" }
 flotilla-daemon-testkit = { path = "../flotilla-daemon-testkit" }
-flotilla-dummy-fleet = { path = "../flotilla-dummy-fleet" }
 flotilla-engine-convoys-testkit = { path = "../flotilla-engine-convoys-testkit" }
-flotilla-provisioning = { path = "../flotilla-provisioning" }
-flotilla-provisioning-testkit = { path = "../flotilla-provisioning-testkit" }
-flotilla-store-testkit = { path = "../flotilla-store-testkit" }
-flotilla-schema-sqlite = { path = "../flotilla-schema-sqlite" }
 
 [lints]
 workspace = true

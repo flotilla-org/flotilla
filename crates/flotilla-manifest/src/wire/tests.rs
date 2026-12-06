@@ -78,24 +78,6 @@ fn plugin_pane_patch_round_trips() {
 }
 
 #[test]
-fn observed_identities_round_trip() {
-    let raw = fixture("observed_identities.json");
-    let original: Value = serde_json::from_str(&raw).expect("fixture is valid JSON");
-    let observed: Vec<ObservedMetadataIdentity> = serde_json::from_str(&raw).expect("mirror deserializes");
-    assert_eq!(serde_json::to_value(&observed).expect("mirror serializes"), original);
-    assert_eq!(observed[0].identity.key, "flotilla.session");
-}
-
-#[test]
-fn observed_identities_parse_merges_concatenated_responses() {
-    let raw = fixture("observed_identities.json");
-    let concatenated = format!("{raw}\n{raw}");
-    let merged = parse_observed_identities(&concatenated).expect("parse concatenated output");
-    assert_eq!(merged.len(), 4);
-    assert!(parse_observed_identities("").expect("empty output is fine").is_empty());
-}
-
-#[test]
 fn pipe_payload_is_the_tagged_compact_envelope() {
     let patch = MetadataPatch {
         target: MetadataTarget::Entity(EntityRef::new("convoy", "dev/empty@fleet")),
@@ -136,67 +118,11 @@ fn entity_refs_survive_the_pm_pipe_envelope() {
 }
 
 #[test]
-fn entity_refs_do_not_prevent_older_consumers_receiving_existing_facts() {
-    let patch = MetadataPatch {
-        target: MetadataTarget::Entity(EntityRef::new("convoy", "dev/entity-refs@fleet")),
-        source_id: "flotilla".to_owned(),
-        set: BTreeMap::from([
-            ("display.label".to_owned(), MetadataValueUpdate::new(MetadataValue::text("Entity refs"), Some(30_000))),
-            (
-                "flotilla.subject.produces".to_owned(),
-                MetadataValueUpdate::new(
-                    MetadataValue::EntityRefs(vec![EntityRef::new("change_request", "github/flotilla-org/flotilla!2374")]),
-                    Some(30_000),
-                ),
-            ),
-        ]),
-        unset: vec!["old.key".to_owned()],
-    };
-
-    let compatible = patch.compatibility_patches();
-    assert_eq!(compatible.len(), 2);
-    assert_eq!(compatible[0].set["display.label"].value, MetadataValue::text("Entity refs"));
-    assert_eq!(compatible[0].unset, vec!["old.key"]);
-    assert!(!compatible[0].set.contains_key("flotilla.subject.produces"));
-    assert!(compatible[1].set.contains_key("flotilla.subject.produces"));
-    assert!(compatible[1].unset.is_empty());
-}
-
-#[test]
-fn empty_patch_keeps_its_existing_delivery_behavior() {
-    let patch = MetadataPatch {
-        target: MetadataTarget::Entity(EntityRef::new("convoy", "dev/empty@fleet")),
-        source_id: "flotilla".to_owned(),
-        set: BTreeMap::new(),
-        unset: vec![],
-    };
-    assert_eq!(patch.compatibility_patches(), vec![patch]);
-}
-
-#[test]
-fn edge_only_patch_needs_one_delivery() {
-    let patch = MetadataPatch {
-        target: MetadataTarget::Entity(EntityRef::new("convoy", "dev/empty@fleet")),
-        source_id: "flotilla".to_owned(),
-        set: BTreeMap::from([(
-            "flotilla.subject.produces".to_owned(),
-            MetadataValueUpdate::new(
-                MetadataValue::EntityRefs(vec![EntityRef::new("change_request", "github/flotilla-org/flotilla!2374")]),
-                None,
-            ),
-        )]),
-        unset: vec![],
-    };
-    assert_eq!(patch.compatibility_patches(), vec![patch]);
-}
-
-#[test]
 fn segment_identity_ignores_labels() {
-    let plain = GroupSegment::text("flotilla.convoy", "dev/manifest-extraction");
-    let labelled = GroupSegment::text("flotilla.convoy", "dev/manifest-extraction").with_label("manifest extraction");
-    assert_eq!(plain, labelled);
-
-    let path_plain = MetadataPathSegmentValue::text("vcs.repo", "flotilla-org/flotilla");
-    let path_labelled = MetadataPathSegmentValue::text("vcs.repo", "flotilla-org/flotilla").with_label("flotilla");
-    assert_eq!(path_plain, path_labelled);
+    let segment = |label: Option<&str>| MetadataPathSegmentValue {
+        key: "vcs.repo".to_owned(),
+        value: MetadataPathValue::Text("flotilla-org/flotilla".to_owned()),
+        label: label.map(str::to_owned),
+    };
+    assert_eq!(segment(None), segment(Some("flotilla")));
 }

@@ -3,17 +3,13 @@
 //!
 //! This is the only module that knows PM-specific environment spellings
 //! (`WHEELHOUSE_*`) or which transport a PM uses. Producers hold a
-//! [`PmInstance`] and ask it for a [`PatchSink`] and for process-local facts
+//! [`PmInstance`] and ask it for a [`WheelhouseHttpSink`] and for process-local facts
 //! (the enclosing pane); they never branch on PM kind themselves — the
 //! manifest architecture's "producers swap only their send function".
 
-use std::{path::PathBuf, sync::Arc};
+use std::path::PathBuf;
 
-use crate::{
-    sink::{PatchSink, WheelhouseHttpSink},
-    stamp::parse_pane_id,
-    wire::PaneTarget,
-};
+use crate::{sink::WheelhouseHttpSink, stamp::parse_pane_id, wire::PaneTarget};
 
 /// A detected (or explicitly configured) Presentation Manager instance.
 pub enum PmInstance {
@@ -43,14 +39,10 @@ impl PmInstance {
         })
     }
 
-    pub fn wheelhouse(socket: impl Into<PathBuf>) -> PmInstance {
-        PmInstance::Wheelhouse { socket: socket.into(), pane: None }
-    }
-
     /// The transport patches travel over.
-    pub fn sink(&self) -> Arc<dyn PatchSink> {
+    pub fn sink(&self) -> WheelhouseHttpSink {
         match self {
-            PmInstance::Wheelhouse { socket, .. } => Arc::new(WheelhouseHttpSink::new(socket.clone())),
+            PmInstance::Wheelhouse { socket, .. } => WheelhouseHttpSink::new(socket.clone()),
         }
     }
 

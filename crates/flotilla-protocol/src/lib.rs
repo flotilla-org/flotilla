@@ -234,31 +234,15 @@ pub enum ConnectionRole {
     Peer,
 }
 
-/// Whether a connected presentation surface represents a person's active
-/// attention or is only an overview/projection consumer.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SurfaceCharacter {
-    #[default]
-    Focal,
-    Ambient,
-}
-
 /// Attention identity declared by a client surface when it connects.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SurfaceDeclaration {
     pub principal_ref: PrincipalRef,
-    #[serde(default)]
-    pub character: SurfaceCharacter,
 }
 
 impl SurfaceDeclaration {
     pub fn focal_for_namespace(namespace: impl Into<String>) -> Self {
-        Self { principal_ref: PrincipalRef::implicit_for_namespace(namespace), character: SurfaceCharacter::Focal }
-    }
-
-    pub fn ambient_for_namespace(namespace: impl Into<String>) -> Self {
-        Self { principal_ref: PrincipalRef::implicit_for_namespace(namespace), character: SurfaceCharacter::Ambient }
+        Self { principal_ref: PrincipalRef::implicit_for_namespace(namespace) }
     }
 }
 

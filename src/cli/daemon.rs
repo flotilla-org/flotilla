@@ -33,7 +33,7 @@ pub(super) fn cli_surface_from(crew_role: Option<&str>, namespace: Option<&str>)
         Some(role) => flotilla_protocol::PrincipalRef { namespace: namespace.to_string(), name: format!("{role} agent") },
         None => flotilla_protocol::PrincipalRef::implicit_for_namespace(namespace),
     };
-    flotilla_protocol::SurfaceDeclaration { principal_ref, character: flotilla_protocol::SurfaceCharacter::Focal }
+    flotilla_protocol::SurfaceDeclaration { principal_ref }
 }
 
 /// The remote half of `--daemon ssh://...`: copy stdio to this host's daemon
