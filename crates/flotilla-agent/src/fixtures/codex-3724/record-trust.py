@@ -8,9 +8,11 @@ import subprocess
 import tempfile
 
 root = Path(__file__).resolve().parents[2]
+layer = (root.parents[2] / "stdlib/image-layers/harness-codex/layer.yaml").read_text()
+pinned = re.search(r"^version: *([^\s#]+)", layer, re.M).group(1)
 version = subprocess.check_output(["codex", "--version"], text=True).strip()
-if version != "codex-cli 0.174.0":
-    raise RuntimeError(f"Expected codex-cli 0.174.0, got {version}")
+if version != f"codex-cli {pinned}":
+    raise RuntimeError(f"Expected the pinned codex-cli {pinned}, got {version}")
 subscriptions = (root / "hooks.rs").read_text().split("const CODEX_HOOK_SUBSCRIPTIONS:")[1].split("];")[0]
 events = re.findall(r'\("([^"]+)", "([^"]+)",', subscriptions)
 assert events, "No subscriptions found"
@@ -74,5 +76,6 @@ with tempfile.TemporaryDirectory(prefix="codex-hooks-") as home:
     hooks = result["data"][0]["hooks"]
     assert len(hooks) == len(events)
     assert all(hook["trustStatus"] == "trusted" for hook in hooks)
-    (root / "fixtures/codex-hooks-list-0.174.0.json").write_text(json.dumps(result, indent=2) + "\n")
+    recorded = {"codex": pinned, "response": result}
+    (root / "fixtures/codex-hooks-list.json").write_text(json.dumps(recorded, indent=2) + "\n")
     print([(hook["eventName"], hook["timeoutSec"], hook["trustStatus"]) for hook in hooks])

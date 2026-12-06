@@ -10,6 +10,7 @@ description = "Dev-only session-log fixtures recorded against real harnesses, an
 flotilla-agent-connector = { path = "../flotilla-agent-connector" }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
+serde_yml = { workspace = true }
 sha2 = { workspace = true }
 
 [lints]

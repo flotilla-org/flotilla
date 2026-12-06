@@ -750,26 +750,28 @@ enum AdapterFlavor {
 }
 
 /// Names the bash or zsh Claude Code's Bash tool runs in, instead of one it picks
-/// from `SHELL` or the first it finds (#4173). Claude Code 2.1.337 accepts a path
+/// from `SHELL` or the first it finds (#4173). Claude Code [`CLAUDE_CODE_VERIFIED`] accepts a path
 /// containing `bash` or `zsh` that is executable, and otherwise detects one.
 pub const CLAUDE_CODE_SHELL_ENV: &str = "CLAUDE_CODE_SHELL";
 
-/// The Claude Code harness version whose `CLAUDE_CODE_SHELL` handling was read;
-/// `ci/crew-image/test-harness-pins.py` fails when the stdlib pin moves past it.
-pub const CLAUDE_CODE_SHELL_VERIFIED: &str = "2.1.337";
+/// The Claude Code release this crate was read against: its `CLAUDE_CODE_SHELL` handling and
+/// the hook payloads [`crate::hooks`] parses. `ci/crew-image/test-harness-pins.py` fails when
+/// the stdlib pin moves past it.
+pub const CLAUDE_CODE_VERIFIED: &str = "2.1.337";
 
-/// The Codex harness version whose shell configuration was read for
-/// [`CODEX_LAUNCH_ENVIRONMENT_OVERRIDES`]; `ci/crew-image/test-harness-pins.py`
-/// fails when the stdlib pin moves past it.
-pub const CODEX_LAUNCH_ENVIRONMENT_VERIFIED: &str = "0.174.0";
+/// The Codex release whose source every Codex contract in this crate was read against: the
+/// launch overrides below, the composer, footer, prompt and hook-review text the screen
+/// classifiers match, and the hook schemas and trust records in [`crate::hooks`].
+/// `ci/crew-image/test-harness-pins.py` fails when the stdlib pin moves past it.
+pub const CODEX_VERIFIED: &str = "0.174.0";
 
 /// Keep the launch environment, `PATH` included, in Codex's tool commands (#4173).
-/// At openai/codex rust-v0.174.0, `allow_login_shell` (default true,
-/// codex-rs/config/src/config_toml.rs:232) runs model commands as `$shell -lc`, and the
-/// stable `shell_snapshot` feature (codex-rs/features/src/lib.rs:1338) replays the exports of
+/// At [`CODEX_VERIFIED`], `allow_login_shell` (default true,
+/// codex-rs/config/src/config_toml.rs) runs model commands as `$shell -lc`, and the
+/// stable `shell_snapshot` feature (codex-rs/features/src/lib.rs) replays the exports of
 /// a login shell taken from passwd, `PATH` included, over every command. Both are needed:
 /// the snapshot is taken with a login shell whatever `allow_login_shell` says
-/// (codex-rs/core/src/environment_selection.rs:588).
+/// (codex-rs/core/src/environment_selection.rs).
 pub const CODEX_LAUNCH_ENVIRONMENT_OVERRIDES: &[&str] = &["allow_login_shell=false", "features.shell_snapshot=false"];
 
 /// Names the flotilla environment a session runs in. Docker vessels and
@@ -1056,7 +1058,7 @@ fn codex_working_line(line: &str) -> bool {
     line.trim_start().trim_start_matches('•').trim_start().starts_with("Working (") && line.contains("esc to interrupt")
 }
 
-// Codex rust-v0.174.0 tui/src/bottom_pane/chat_composer/passive_hints.rs:332-344: while a
+// Codex [`CODEX_VERIFIED`] tui/src/bottom_pane/chat_composer/passive_hints.rs: while a
 // reply streams with the status indicator hidden, the footer's bottom row names the
 // interrupt key where the shortcuts hint was.
 fn codex_streaming_hint(screen: &str) -> bool {
@@ -1068,7 +1070,7 @@ fn codex_streaming_hint(screen: &str) -> bool {
         .is_some_and(|line| line.starts_with("esc to interrupt") || line.starts_with("esc twice to interrupt"))
 }
 
-// Codex rust-v0.174.0: codex-rs/tui/src/chatwidget.rs:2150-2151, PLACEHOLDER and
+// Codex [`CODEX_VERIFIED`]: codex-rs/tui/src/chatwidget.rs, PLACEHOLDER and
 // SIDE_PLACEHOLDER (selected by chatwidget/side.rs). The cleat capture path
 // supplies plain text, not cells or the dim attribute used for placeholders.
 const CODEX_COMPOSER_PLACEHOLDERS: &[&str] = &["Ask Codex to do anything", "Ask a follow-up question"];
@@ -1101,7 +1103,7 @@ fn codex_composer_visible(screen: &str) -> bool {
     // idle. Exact known placeholders also work on captures cropped above it.
     let idle = (text.is_empty() && footer.is_some()) || CODEX_COMPOSER_PLACEHOLDERS.contains(&text);
     if !idle && !text.is_empty() {
-        tracing::debug!(codex_version = "rust-v0.174.0", "unrecognised Codex composer text; delivery remains blocked");
+        tracing::debug!(codex_verified = CODEX_VERIFIED, "unrecognised Codex composer text; delivery remains blocked");
     }
     idle
 }
@@ -1136,8 +1138,8 @@ fn codex_obstruction(screen: &str) -> Option<flotilla_resources::ScreenObstructi
 }
 
 fn codex_footer_chrome(line: &str) -> bool {
-    // rust-v0.174.0 rows beneath the model footer: the shortcuts hint
-    // (bottom_pane/chat_composer/passive_hints.rs:347), which may
+    // Codex [`CODEX_VERIFIED`] rows beneath the model footer: the shortcuts hint
+    // (bottom_pane/chat_composer/passive_hints.rs), which may
     // share its row with a right-aligned warning, and wrapped warning rows.
     // #2927 captured scrollback footer: keep the complete hint so a draft
     // beginning with "New activity" cannot be mistaken for footer chrome.
@@ -1145,7 +1147,7 @@ fn codex_footer_chrome(line: &str) -> bool {
 }
 
 fn codex_background_terminal_footer(line: &str) -> bool {
-    // rust-v0.174.0: bottom_pane/unified_exec_footer.rs:53. Background sessions
+    // Codex [`CODEX_VERIFIED`]: bottom_pane/unified_exec_footer.rs. Background sessions
     // render above the model footer and do not make the foreground turn busy.
     let Some((count, status)) = line.split_once(' ') else { return false };
     !count.is_empty()
@@ -1153,8 +1155,8 @@ fn codex_background_terminal_footer(line: &str) -> bool {
         && (status.starts_with("background terminal running · /ps") || status.starts_with("background terminals running · /ps"))
 }
 
-// Codex rust-v0.174.0 tui/src/startup_hooks_review.rs:239-275 and
-// tui/src/bottom_pane/hooks_browser_view.rs:264-566. Match visible headings with
+// Codex [`CODEX_VERIFIED`] tui/src/startup_hooks_review.rs and
+// tui/src/bottom_pane/hooks_browser_view.rs. Match visible headings with
 // interactive footer chrome so quoted hook output does not become a prompt.
 fn codex_hook_review(screen: &str) -> bool {
     let lines = screen.lines().map(str::trim).collect::<Vec<_>>();
@@ -1163,8 +1165,8 @@ fn codex_hook_review(screen: &str) -> bool {
             && lines.iter().any(|line| line.contains("enter review · esc close") || line.ends_with("esc back")))
 }
 
-// Codex rust-v0.174.0: tui/src/onboarding/trust_directory.rs:71 and the
-// approval titles in tui/src/bottom_pane/approval_overlay.rs:272-313.
+// Codex [`CODEX_VERIFIED`]: tui/src/onboarding/trust_directory.rs and the
+// approval titles in tui/src/bottom_pane/approval_overlay.rs.
 fn codex_screen_needs_input(screen: &str) -> bool {
     let approval_prompt = [
         "Trust this folder? Codex can read",
@@ -3063,7 +3065,7 @@ mod tests {
 
     // #3823: the combined staged home and invocation must discover each crew
     // hook once, with the trust record reported by real Codex 0.160.0, whose keys and
-    // hashes rust-v0.174.0 reports unchanged (codex-hooks-list-0.174.0.json).
+    // hashes CODEX_VERIFIED reports unchanged (codex-hooks-list.json).
     // Configuration glue: exhaust fresh and previous-generation homes, including
     // an unrelated hook, rather than generating subprocess or concurrency inputs.
     #[tokio::test]
@@ -3128,7 +3130,7 @@ mod tests {
     }
 
     // Issue #3724: hook trust dialogs and each review screen require operator input.
-    // Recorded dialog plus upstream rust-v0.174.0 rendered browser snapshots cover both levels.
+    // Recorded dialog plus CODEX_VERIFIED's rendered browser snapshots cover both levels.
     #[test]
     fn codex_hook_review_needs_input() {
         let registry = discovered_registry();
@@ -3179,7 +3181,7 @@ mod tests {
         assert_eq!(codex.classify_screen_attention(screen), Some(TerminalAttentionState::Working));
     }
 
-    // rust-v0.174.0 streams a reply with the status indicator hidden and names the
+    // CODEX_VERIFIED streams a reply with the status indicator hidden and names the
     // interrupt key in the footer's bottom row (chatwidget/snapshots/
     // codex_tui__chatwidget__tests__streaming_interrupt_hint.snap).
     #[test]
@@ -3220,7 +3222,7 @@ mod tests {
         assert_eq!(codex.classify_screen_attention(&screen), Some(TerminalAttentionState::Idle));
     }
 
-    // #2648: every empty-composer placeholder shipped by rust-v0.174.0 must
+    // #2648: every empty-composer placeholder shipped by CODEX_VERIFIED must
     // remain idle, including a cropped capture without the status footer.
     // Live r531 screen (2026-10-05): the shortcuts hint follows the model footer.
     #[test]

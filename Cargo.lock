@@ -3967,6 +3967,7 @@ dependencies = [
  "flotilla-connector-codex",
  "flotilla-environment",
  "flotilla-provider-runtime",
+ "flotilla-resources",
  "futures",
  "hegeltest",
  "object_store",
@@ -3988,6 +3989,7 @@ dependencies = [
  "flotilla-build-features-types",
  "serde",
  "serde_json",
+ "serde_yml",
  "sha2",
 ]
 

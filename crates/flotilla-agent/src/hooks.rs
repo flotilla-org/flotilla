@@ -391,8 +391,8 @@ pub fn hook_event(
         .build())
 }
 
-/// Native command input schema: openai/codex rust-v0.174.0,
-/// codex-rs/hooks/src/schema.rs:279-628. SubagentStop is deliberately not subscribed:
+/// Native command input schema: openai/codex [`crate::adapter::CODEX_VERIFIED`],
+/// codex-rs/hooks/src/schema.rs. SubagentStop is deliberately not subscribed:
 /// its session_id belongs to the parent, whose turn is still running. It is
 /// still parsed as NoChange in case an external configuration subscribes it.
 const CODEX_HOOK_SUBSCRIPTIONS: &[(&str, &str, AgentEventType)] = &[
@@ -413,7 +413,7 @@ pub fn codex_hook_overrides() -> Vec<String> {
     }
     // Codex splits CLI override paths on dots without unquoting components.
     // Put path-bearing keys inside an inline table rather than the dotted path.
-    // rust-v0.174.0 codex-rs/hooks/src/engine/discovery.rs:456,479:
+    // CODEX_VERIFIED codex-rs/hooks/src/engine/discovery.rs:
     // config_toml_source_path(SessionFlags) and synthetic_layer_path define this.
     let source = if cfg!(windows) { r"C:\<session-flags>\config.toml" } else { "/<session-flags>/config.toml" };
     let states = CODEX_HOOK_SUBSCRIPTIONS
@@ -428,15 +428,14 @@ pub fn codex_hook_overrides() -> Vec<String> {
     overrides
 }
 
-// Codex 0.174.0 sources (pinned to the release tag):
-// https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/hooks/src/engine/discovery.rs
-// normalize_command_hook (:1020): SessionEnd and Interrupt default to 1s; all others 600s.
-// hook_hash (:1053) fingerprints the event label and normalized matcher group, not source/index.
-// https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/protocol/src/hooks.rs
-// HookHandlerConfig::Command (:152) defaults async=false and all optional fields to None.
-// Our matcher and optional fields are absent; TOML serialization omits None fields.
-// https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/config/src/fingerprint.rs
-// version_for_toml (:56) hashes sorted-key JSON with SHA-256.
+// Codex sources at the CODEX_VERIFIED release tag:
+// codex-rs/hooks/src/engine/discovery.rs normalize_command_hook: SessionEnd and Interrupt
+// default to 1s; all others 600s. hook_hash fingerprints the event label and normalized
+// matcher group, not source/index.
+// codex-rs/protocol/src/hooks.rs HookHandlerConfig::Command defaults async=false and all
+// optional fields to None. Our matcher and optional fields are absent; TOML serialization
+// omits None fields.
+// codex-rs/config/src/fingerprint.rs version_for_toml hashes sorted-key JSON with SHA-256.
 fn codex_hook_hash(native: &str, event: &str) -> String {
     use sha2::{Digest, Sha256};
     let identity = serde_json::json!({
@@ -776,7 +775,7 @@ mod tests {
         );
     }
 
-    // Real command input shapes from openai/codex rust-v0.174.0 schema.rs:
+    // Real command input shapes from openai/codex CODEX_VERIFIED schema.rs:
     // SessionStart has no turn_id; transcript paths are nullable. Generate every
     // lifecycle, both model/transcript presence states, and parent/child tools.
     #[hegel::test]
@@ -843,14 +842,15 @@ mod tests {
         assert!(CodexParser.parse_event("stop", br#"{"hook_event_name":"Stop","cwd":"/tmp"}"#).is_err());
     }
 
-    // Recorded via hooks/list on codex-cli 0.174.0, the crew image's pin, with
-    // isolated CODEX_HOME and our session overrides. No model/host work ran.
+    // Recorded via hooks/list on the pinned codex-cli, with isolated CODEX_HOME
+    // and our session overrides. No model/host work ran.
     #[test]
     fn codex_trust_overrides_match_first_party_discovery() {
-        let recorded: serde_json::Value = serde_json::from_str(include_str!("fixtures/codex-hooks-list-0.174.0.json")).unwrap();
+        let recorded: serde_json::Value = serde_json::from_str(include_str!("fixtures/codex-hooks-list.json")).unwrap();
+        assert_eq!(recorded["codex"], crate::adapter::CODEX_VERIFIED, "recorded by the verified Codex");
         let state_override = codex_hook_overrides().pop().unwrap();
         let document = state_override.parse::<toml_edit::DocumentMut>().unwrap();
-        let hooks = recorded["data"][0]["hooks"].as_array().unwrap();
+        let hooks = recorded["response"]["data"][0]["hooks"].as_array().unwrap();
         assert_eq!(hooks.len(), CODEX_HOOK_SUBSCRIPTIONS.len(), "record every subscribed event");
         // Exhaust the subscription space: a new event must have a first-party record.
         for (native, event, _) in CODEX_HOOK_SUBSCRIPTIONS {

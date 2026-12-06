@@ -143,7 +143,7 @@ mod tests {
 
     #[test]
     fn the_app_server_feeder_resumes_a_thread_by_its_id() {
-        let log = Codex.session_log("0.174.0").expect("declared");
+        let log = Codex.session_log(&flotilla_session_log_testkit::pinned_version(HARNESS)).expect("the pinned version is declared");
         let thread = ThreadId::new("01a23340-4f9e-73f3-a89f-a01dd7db0b80").expect("a thread id");
         let request = LaunchRequest { cwd: "/workspace".into(), autonomous: true, ..LaunchRequest::default() };
         let plan = log.resume(&ShapeId::new(APP_SERVER_SHAPE), &thread, &request).expect("app-server resumes");

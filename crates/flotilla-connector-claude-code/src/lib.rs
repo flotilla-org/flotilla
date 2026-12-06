@@ -126,7 +126,7 @@ mod tests {
 
     #[test]
     fn the_sdk_feeder_resumes_a_session_by_its_id() {
-        let log = ClaudeCode.session_log("2.1.337").expect("declared");
+        let log = ClaudeCode.session_log(&flotilla_session_log_testkit::pinned_version(HARNESS)).expect("the pinned version is declared");
         let thread = ThreadId::new("0b9f5d0e-8f5c-4b8e-9a43-2a1c1c7b6f10").expect("a thread id");
         let request = LaunchRequest { cwd: "/workspace".into(), autonomous: true, ..LaunchRequest::default() };
         let plan = log.resume(&ShapeId::new(SDK_SHAPE), &thread, &request).expect("sdk resumes");

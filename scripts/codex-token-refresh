@@ -13,7 +13,8 @@ Endpoint, client id, and the auth.json shape (`tokens.{access_token,
 refresh_token,id_token,oauth_provenance}`, top-level `last_refresh`) are
 verified against `codex-rs/login/src/auth/manager.rs`,
 `codex-rs/login/src/token_data.rs`, `codex-rs/login/src/oauth/client.rs`,
-and `codex-rs/login/src/auth/storage.rs` in openai/codex rust-v0.174.0.
+and `codex-rs/login/src/auth/storage.rs` in openai/codex, at the release
+`CODEX_VERIFIED` names in `crates/flotilla-agent/src/adapter.rs`.
 """
 
 import argparse

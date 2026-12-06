@@ -19,23 +19,15 @@ def layer_version(name: str) -> str:
 
 
 class HarnessPins(unittest.TestCase):
-    def test_codex_pin_keeps_recorded_hook_trust_contract(self):
-        # The stdlib harness pin determines which recorded upstream hook
-        # contract the Rust trust decoder must use.
-        fixture = f"codex-hooks-list-{layer_version('harness-codex')}.json"
-        agents = ROOT / "crates/flotilla-agent/src"
-        self.assertTrue((agents / "fixtures" / fixture).is_file(), fixture)
-        self.assertIn(f'include_str!("fixtures/{fixture}")', (agents / "hooks.rs").read_text(encoding="utf-8"))
-
-    def test_harness_pins_keep_their_recorded_launch_environment_contracts(self):
-        # #4173: each harness keeps the launch environment in its tool shells
-        # through configuration read at one version. A pin bump must re-read it
-        # (Codex's allow_login_shell and shell_snapshot, Claude Code's
-        # CLAUDE_CODE_SHELL) and then move the recorded version.
+    def test_harness_pins_stay_at_the_verified_releases(self):
+        # Each harness's contracts (Codex's screen text, hook schemas, trust
+        # records, launch overrides and ChatGPT auth; Claude Code's
+        # CLAUDE_CODE_SHELL and hook payloads) were read at one release. A pin
+        # bump must re-read them and then move the verified release.
         adapter = (ROOT / "crates/flotilla-agent/src/adapter.rs").read_text(encoding="utf-8")
         for layer, constant in [
-            ("harness-codex", "CODEX_LAUNCH_ENVIRONMENT_VERIFIED"),
-            ("harness-claude-code", "CLAUDE_CODE_SHELL_VERIFIED"),
+            ("harness-codex", "CODEX_VERIFIED"),
+            ("harness-claude-code", "CLAUDE_CODE_VERIFIED"),
         ]:
             match = re.search(rf'^pub const {constant}: &str = "([^"]+)";', adapter, re.M)
             self.assertTrue(match, constant)

@@ -1,6 +1,7 @@
 //! Codex's session log against a recorded run of the real harness. `REPLAY=record` drives
-//! `codex app-server` (or `$CODEX app-server`) at the declared version and rewrites the fixture;
-//! otherwise the fixture is read. The model is a local stand-in serving one canned reply, so
+//! `codex app-server` (or `$CODEX app-server`) at the version the stdlib layer pins and rewrites
+//! that version's fixture; otherwise the fixtures are read, the pinned version's and any earlier
+//! one's still declared. The model is a local stand-in serving one canned reply, so
 //! recording needs no account; it notes whether a request carried the word the first turn held.
 
 use std::{
@@ -21,56 +22,70 @@ use std::{
 use flotilla_agent_connector::{SessionLog, SessionLogs, ThreadId};
 use flotilla_connector_codex::{Codex, HARNESS};
 use flotilla_session_log_testkit::{
-    check_compaction, check_early_identity, check_fork, check_replacements, check_restores, check_resume, check_whole_lines, fixture,
-    restore_into, Fixture, LiveHome, Recorder, Restore, StepKind,
+    check_compaction, check_early_identity, check_fork, check_replacements, check_restores, check_resume, check_whole_lines, fixtures,
+    pinned_version, restore_into, Fixture, LiveHome, Recorder, Restore, StepKind,
 };
 use serde_json::{json, Value};
 
-const VERSION: &str = "0.174.0";
 const WORD: &str = "heron";
 
-fn log() -> &'static dyn SessionLog {
-    Codex.session_log(VERSION).expect("the recorded version is declared")
+fn log(version: &str) -> &'static dyn SessionLog {
+    Codex.session_log(version).expect("every recorded version is declared")
 }
 
-fn recorded() -> &'static Fixture {
-    static FIXTURE: OnceLock<Fixture> = OnceLock::new();
-    FIXTURE.get_or_init(|| fixture(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures"), HARNESS, VERSION, record))
+/// The pinned version's fixture and each earlier version's still kept.
+fn recorded() -> &'static [Fixture] {
+    static FIXTURES: OnceLock<Vec<Fixture>> = OnceLock::new();
+    FIXTURES.get_or_init(|| fixtures(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures"), HARNESS, record))
 }
 
 #[test]
 fn a_thread_is_identified_from_its_rollout_path() {
-    check_early_identity(recorded(), log());
+    for fixture in recorded() {
+        check_early_identity(fixture, log(&fixture.version));
+    }
 }
 
 #[test]
 fn resuming_a_thread_appends_to_its_rollout() {
-    check_resume(recorded(), log());
+    for fixture in recorded() {
+        check_resume(fixture, log(&fixture.version));
+    }
 }
 
 #[test]
 fn compaction_appends_to_the_rollout() {
-    check_compaction(recorded(), log());
+    for fixture in recorded() {
+        check_compaction(fixture, log(&fixture.version));
+    }
 }
 
 #[test]
 fn a_fork_references_its_parents_rollout() {
-    check_fork(recorded(), log());
+    for fixture in recorded() {
+        check_fork(fixture, log(&fixture.version));
+    }
 }
 
 #[test]
 fn a_revert_writes_a_new_rollout_for_the_same_thread() {
-    check_replacements(recorded(), log());
+    for fixture in recorded() {
+        check_replacements(fixture, log(&fixture.version));
+    }
 }
 
 #[test]
 fn rollouts_end_in_whole_lines() {
-    check_whole_lines(recorded(), log());
+    for fixture in recorded() {
+        check_whole_lines(fixture, log(&fixture.version));
+    }
 }
 
 #[test]
 fn a_thread_resumes_from_its_restore_set_alone() {
-    check_restores(recorded(), log());
+    for fixture in recorded() {
+        check_restores(fixture, log(&fixture.version));
+    }
 }
 
 #[test]
@@ -233,9 +248,10 @@ fn fresh(dir: &Path) -> PathBuf {
 }
 
 fn record() -> Fixture {
+    let pinned = pinned_version(HARNESS);
     let program = std::env::var("CODEX").unwrap_or_else(|_| "codex".into());
     let version = Command::new(&program).arg("--version").output().expect("run codex --version");
-    assert_eq!(String::from_utf8_lossy(&version.stdout).trim(), format!("codex-cli {VERSION}"), "record against the declared version");
+    assert_eq!(String::from_utf8_lossy(&version.stdout).trim(), format!("codex-cli {pinned}"), "record against the pinned version");
     let root = Path::new("/tmp/flotilla-session-log-codex");
     let (home, cwd) = (fresh(&root.join("home")), fresh(&root.join("work")));
     let model = Model::start();
@@ -264,7 +280,7 @@ fn record() -> Fixture {
     let restores = [fork, thread]
         .into_iter()
         .map(|resumed| {
-            let files: BTreeSet<String> = log().restore_set(&ThreadId::new(&resumed).expect("a thread id"), &LiveHome(&home));
+            let files: BTreeSet<String> = log(&pinned).restore_set(&ThreadId::new(&resumed).expect("a thread id"), &LiveHome(&home));
             let restored = fresh(&root.join("restored"));
             fs::write(restored.join("config.toml"), model.config()).expect("write config.toml");
             restore_into(&home, &restored, &files);
@@ -276,5 +292,5 @@ fn record() -> Fixture {
             Restore { thread: resumed, files, recalled: model.heard.load(Ordering::SeqCst) }
         })
         .collect();
-    recorder.finish(HARNESS, VERSION, restores)
+    recorder.finish(HARNESS, &pinned, restores)
 }

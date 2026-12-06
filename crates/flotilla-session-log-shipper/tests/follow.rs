@@ -237,7 +237,8 @@ fn rollout(stamp: &str, suffix: &str) -> String {
 }
 
 fn source<V: Vessel>(vessel: &V, files: Arc<Recorded<V>>) -> Follow {
-    let declared = Codex.session_log("0.160.0").expect("Codex 0.160.0's session log").files();
+    let pinned = &flotilla_resources::stdlib::stdlib_harness_pins()["codex"];
+    let declared = Codex.session_log(pinned).expect("the pinned Codex's session log").files();
     Follow::new(files, vessel.home(), declared, ThreadId::new(THREAD).unwrap())
 }
 

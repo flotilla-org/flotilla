@@ -79,7 +79,7 @@ pub struct Restore {
 
 /// Reads the fixture `<harness>-<version>.json` in `dir`, or with `REPLAY=record` records it with
 /// `record` and writes it. A fixture recorded from another harness or version is refused.
-pub fn fixture(dir: &Path, harness: &str, version: &str, record: impl FnOnce() -> Fixture) -> Fixture {
+fn fixture(dir: &Path, harness: &str, version: &str, record: impl FnOnce() -> Fixture) -> Fixture {
     let path = &dir.join(format!("{harness}-{version}.json"));
     let fixture = recorded(path, record);
     assert_eq!(
@@ -89,6 +89,53 @@ pub fn fixture(dir: &Path, harness: &str, version: &str, record: impl FnOnce() -
         path.display()
     );
     fixture
+}
+
+/// The version of `harness` its stdlib image layer (`stdlib/image-layers/harness-<harness>`)
+/// pins: the version crews run, so the one a fixture must be recorded at.
+pub fn pinned_version(harness: &str) -> String {
+    #[derive(Deserialize)]
+    struct Layer {
+        pins: BTreeMap<String, Pin>,
+    }
+    #[derive(Deserialize)]
+    struct Pin {
+        version: String,
+    }
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../stdlib/image-layers/harness-{harness}/layer.yaml"));
+    let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    let layer: Layer = serde_yml::from_str(&text).unwrap_or_else(|error| panic!("parse {}: {error}", path.display()));
+    let mut pins = layer.pins.into_values();
+    match (pins.next(), pins.next()) {
+        (Some(pin), None) => pin.version,
+        _ => panic!("{} does not pin exactly one artifact", path.display()),
+    }
+}
+
+/// Every fixture of `harness` in `dir`: the pinned version's first, as [`fixture`] reads or
+/// records it, then each other version's still kept beside it.
+pub fn fixtures(dir: &Path, harness: &str, record: impl FnOnce() -> Fixture) -> Vec<Fixture> {
+    let pinned = pinned_version(harness);
+    let mut others = fs::read_dir(dir)
+        .unwrap_or_else(|error| panic!("read {}: {error}", dir.display()))
+        .map(|entry| entry.expect("a fixture directory entry").file_name().to_string_lossy().into_owned())
+        .filter_map(|name| name.strip_prefix(&format!("{harness}-"))?.strip_suffix(".json").map(str::to_owned))
+        .filter(|version| *version != pinned)
+        .collect::<Vec<_>>();
+    others.sort();
+    let mut fixtures = vec![fixture(dir, harness, &pinned, record)];
+    for version in others {
+        let path = dir.join(format!("{harness}-{version}.json"));
+        let kept = read(&path);
+        assert_eq!(
+            (kept.harness.as_str(), kept.version.as_str()),
+            (harness, version.as_str()),
+            "{} was recorded from another harness",
+            path.display()
+        );
+        fixtures.push(kept);
+    }
+    fixtures
 }
 
 fn recorded(path: &Path, record: impl FnOnce() -> Fixture) -> Fixture {
@@ -102,11 +149,13 @@ fn recorded(path: &Path, record: impl FnOnce() -> Fixture) -> Fixture {
             fixture
         }
         Ok("passthrough") => record(),
-        _ => {
-            let text = fs::read_to_string(path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
-            serde_json::from_str(&text).unwrap_or_else(|error| panic!("parse {}: {error}", path.display()))
-        }
+        _ => read(path),
     }
+}
+
+fn read(path: &Path) -> Fixture {
+    let text = fs::read_to_string(path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    serde_json::from_str(&text).unwrap_or_else(|error| panic!("parse {}: {error}", path.display()))
 }
 
 /// Files in a harness home that are not logs and only add noise or secrets to a fixture.
