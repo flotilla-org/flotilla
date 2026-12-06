@@ -20,7 +20,8 @@
 //! resource of its kind homed here, or something else a commit names, such as the convoy, at any
 //! home, whose vessels this home requests.
 
-use crate::engine::reached::StoreReached;
+use crate::engine::reached::ViewsReached;
+use flotilla_engine_store::views::Views;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Debug,
@@ -232,7 +233,7 @@ impl<D: Send + 'static, N: Clone + Ord + Debug + Send + Sync + 'static> Runner<D
         clock: Arc<dyn Clock>,
         service: Arc<Service>,
     ) -> Result<Self, StoreError> {
-        let reached = Arc::new(StoreReached(Arc::clone(&service)));
+        let reached = Arc::new(ViewsReached(Views::of(&service)?));
         let watch = EngineWatch::start(service, std::iter::once(code).chain(followed))?;
         Ok(Self {
             watch,

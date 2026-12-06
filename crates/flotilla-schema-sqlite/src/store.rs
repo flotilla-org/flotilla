@@ -857,8 +857,6 @@ struct Pending {
     moved: BTreeSet<String>,
     /// Each moved home's highest sequence this transaction took or raised it to.
     positions: BTreeMap<String, u64>,
-    /// Each resource written, applied or restored, at the sequence of its last entry here.
-    written: BTreeMap<Identity, u64>,
     rescan: bool,
     strings: HashMap<StringKey, i64>,
     identities: HashMap<Identity, ResourceId>,
@@ -877,7 +875,6 @@ enum Journal {
     Kind(KindCode),
     Moved(String),
     Position(String, Option<u64>),
-    Written(Identity, Option<u64>),
     Rescan,
     Staged,
 }
@@ -915,14 +912,7 @@ impl Pending {
                         self.positions.remove(&home);
                     }
                 },
-                Journal::Written(identity, previous) => match previous {
-                    Some(seq) => {
-                        self.written.insert(identity, seq);
-                    }
-                    None => {
-                        self.written.remove(&identity);
-                    }
-                },
+
                 Journal::Rescan => self.rescan = false,
                 Journal::Staged => drop(self.staged.pop()),
             }
@@ -1346,8 +1336,7 @@ impl Write<'_> {
             wal.committing();
         }
         self.tx.commit()?;
-        let Pending { strings, identities, ids, watermarks, applied, kinds, moved, positions, written, rescan, staged, expunged, .. } =
-            self.pending;
+        let Pending { strings, identities, ids, watermarks, applied, kinds, moved, positions, rescan, staged, expunged, .. } = self.pending;
         if expunged {
             self.runtime.expunges.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
@@ -1369,7 +1358,7 @@ impl Write<'_> {
         for (home, position) in &positions {
             flotilla_schema::reads::wrote(home, *position);
         }
-        let committed = crate::stream::Committed { kinds: &kinds, homes: &moved, written: &written, heard: &heard, rescan };
+        let committed = crate::stream::Committed { kinds: &kinds, homes: &moved, heard: &heard, rescan };
         self.runtime.commits.counted(&committed);
         self.runtime.watermarks.write().unwrap_or_else(std::sync::PoisonError::into_inner).extend(watermarks);
         if !applied.is_empty() {
@@ -1524,11 +1513,6 @@ impl Ctx<'_> {
         if let Some(pending) = &mut self.pending {
             if pending.kinds.insert(identity.kind) {
                 pending.journal.push(Journal::Kind(identity.kind));
-            }
-            let previous = pending.written.get(identity).copied();
-            if previous.is_none_or(|previous| previous < seq) {
-                pending.written.insert(identity.clone(), seq);
-                pending.journal.push(Journal::Written(identity.clone(), previous));
             }
         }
     }

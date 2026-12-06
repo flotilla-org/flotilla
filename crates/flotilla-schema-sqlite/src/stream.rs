@@ -476,6 +476,9 @@ pub struct Service {
     checkpoints: Arc<crate::WalCheckpoints>,
     /// The serving rounds reading now, which a starved checkpoint names.
     readers: Arc<crate::wal::Readers>,
+    /// What one layer above keeps once per store, held weakly so it lapses with its holders: the
+    /// views the engine builds from this store's log.
+    attached: Mutex<Option<std::sync::Weak<dyn std::any::Any + Send + Sync>>>,
 }
 /// A completed serving round. Tail success does not prove snapshot servability.
 pub struct ServedRound {
@@ -498,8 +501,6 @@ pub struct Committed<'a> {
     pub kinds: &'a std::collections::BTreeSet<KindCode>,
     /// The homes whose sequence it moved.
     pub homes: &'a std::collections::BTreeSet<String>,
-    /// Each resource it wrote, applied or restored, at its sequence after it.
-    pub written: &'a std::collections::BTreeMap<Identity, u64>,
     /// The homes whose watermark it moved: a keepalive moves only this.
     pub heard: &'a std::collections::BTreeSet<String>,
     /// A home's state moved without entries to read (a snapshot cut, a replica reset), or a home
@@ -699,7 +700,23 @@ impl Service {
             carriers,
             checkpoints,
             readers,
+            attached: Mutex::default(),
         })
+    }
+
+    /// What is attached to this store, while its holders keep it: see [`Service::attach`].
+    pub fn attached(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
+        self.attached.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().and_then(std::sync::Weak::upgrade)
+    }
+
+    /// Attaches `value`, unless something attached is still held: what is attached then.
+    pub fn attach(&self, value: Arc<dyn std::any::Any + Send + Sync>) -> Arc<dyn std::any::Any + Send + Sync> {
+        let mut attached = self.attached.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(held) = attached.as_ref().and_then(std::sync::Weak::upgrade) {
+            return held;
+        }
+        *attached = Some(Arc::downgrade(&value));
+        value
     }
     /// What the writer's write-ahead log checkpoints have found: the log's frames, those a reader
     /// kept the last checkpoint from copying back, and the checkpoints that completed or starved.

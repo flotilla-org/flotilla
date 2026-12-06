@@ -1,99 +1,57 @@
-//! Following the decided log from async code: a watch wakes when the store commits a write of a
-//! followed kind, never on a timer, and the wake carries the resources the commits wrote, each at
-//! the position of its last write: a pass reads no log. A commit of other kinds, or a keepalive,
+//! Following the decided log from async code: a watch wakes once the views hold a write of a
+//! followed kind (#4662), never on a timer, and the wake carries the resources written, each at
+//! the position of its last write: a pass reads no log. A write of other kinds, or a keepalive,
 //! wakes nothing.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex, PoisonError},
-};
+use std::{collections::BTreeSet, sync::Arc};
 
-use crate::follow::Followed;
-use flotilla_schema::{reads::carry, Identity, KindCode, Token, Tokens};
+use crate::{
+    follow::Followed,
+    views::{Returner, Subscription, ViewWake, Views},
+};
+use flotilla_schema::{reads::carry, Identity, KindCode, Tokens};
 use flotilla_schema_sqlite::{
     stream::{CommitListener, Committed, HeardListener, Service},
     Read, StoreError,
 };
 use tokio::sync::Notify;
 
-/// What the commits since a watch last passed wrote of its kinds, coalesced: each resource at the
-/// position of its last write, and whether a home's state moved without entries (a snapshot cut, a
-/// replica reset or a home newly held), which every home is rescanned for.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Wake {
-    pub changed: BTreeMap<Identity, u64>,
-    pub rescan: bool,
-}
-
-impl Wake {
-    /// The tokens a reader of what woke it asks for: each home's furthest written position.
-    pub fn tokens(&self) -> Tokens {
-        self.changed.iter().map(|(identity, position)| Token::new(identity.home.clone(), *position)).collect()
-    }
-
-    fn merge(&mut self, other: Wake) {
-        self.rescan |= other.rescan;
-        for (identity, position) in other.changed {
-            let held = self.changed.entry(identity).or_default();
-            *held = (*held).max(position);
-        }
-    }
-
-    /// The wake as a pass finds it: a rescan of every one of `homes`, then each resource written,
-    /// in each home's order.
-    fn followed(self, homes: &[String]) -> Vec<Followed> {
-        let mut followed: Vec<Followed> = if self.rescan { homes.iter().cloned().map(Followed::Rescan).collect() } else { Vec::new() };
-        let mut changed: Vec<(Identity, u64)> = self.changed.into_iter().collect();
-        changed.sort_by(|(a, at), (b, bt)| (&a.home, at).cmp(&(&b.home, bt)));
-        followed.extend(changed.into_iter().map(|(identity, _)| Followed::Changed(identity)));
-        followed
-    }
-}
-
-/// The commits of some kinds a watch has not yet passed over, told by the store's commits.
-#[derive(Default)]
-struct Pending {
-    wake: Mutex<Wake>,
-    notify: Notify,
-}
-
-impl Pending {
-    fn take(&self) -> Wake {
-        std::mem::take(&mut *self.wake.lock().unwrap_or_else(PoisonError::into_inner))
-    }
-
-    fn put_back(&self, wake: Wake) {
-        self.wake.lock().unwrap_or_else(PoisonError::into_inner).merge(wake);
-    }
+/// The wake as a pass finds it: a rescan of each home reloaded, then each resource written, in
+/// each home's order.
+fn followed(wake: &ViewWake) -> Vec<Followed> {
+    let mut followed: Vec<Followed> = wake.rescanned.iter().cloned().map(Followed::Rescan).collect();
+    let mut changed: Vec<(&Identity, &u64)> = wake.changed.iter().collect();
+    changed.sort_by(|(a, at), (b, bt)| (&a.home, at).cmp(&(&b.home, bt)));
+    followed.extend(changed.into_iter().map(|(identity, _)| Followed::Changed(identity.clone())));
+    followed
 }
 
 /// A wake taken by a pass not yet done: given back if the pass is dropped or fails.
-struct Taken<'a> {
-    pending: &'a Pending,
-    wake: Option<Wake>,
+struct Taken {
+    returner: Returner,
+    wake: Option<ViewWake>,
 }
 
-impl Drop for Taken<'_> {
+impl Drop for Taken {
     fn drop(&mut self) {
         if let Some(wake) = self.wake.take() {
-            self.pending.put_back(wake);
+            self.returner.give_back(wake);
         }
     }
 }
 
-/// A follower of some kinds over every home's log, woken by the store's commits with what they wrote.
+/// A follower of some kinds over every home's log, woken as the views take what they wrote.
 pub struct EngineWatch {
     service: Arc<Service>,
-    pending: Arc<Pending>,
-    /// Each home's furthest position among the wakes passed.
-    passed: Tokens,
+    subscription: Subscription,
+    /// Woken when another home is heard from, for a watch that hears.
+    heard: Option<Arc<Notify>>,
     // The store holds the listeners weakly: they lapse with this watch.
-    _listener: Arc<CommitListener>,
-    _hearing: Option<Arc<HeardListener>>,
+    _hearing: Option<(Arc<CommitListener>, Arc<HeardListener>)>,
 }
 
 impl EngineWatch {
-    /// Follows `kinds` from now, woken by commits that write them.
+    /// Follows `kinds` from now, woken as the views take writes of them.
     pub fn start(service: Arc<Service>, kinds: impl IntoIterator<Item = KindCode>) -> Result<Self, StoreError> {
         Self::start_waking(service, kinds, false)
     }
@@ -105,41 +63,25 @@ impl EngineWatch {
     }
 
     fn start_waking(service: Arc<Service>, kinds: impl IntoIterator<Item = KindCode>, hearing: bool) -> Result<Self, StoreError> {
-        let kinds: BTreeSet<KindCode> = kinds.into_iter().collect();
-        let pending = Arc::new(Pending::default());
-        let listener: Arc<CommitListener> = {
-            let pending = Arc::clone(&pending);
-            Arc::new(move |committed: &Committed<'_>| {
-                let mut woke = hearing && !committed.heard.is_empty();
-                {
-                    let mut wake = pending.wake.lock().unwrap_or_else(PoisonError::into_inner);
-                    if committed.rescan {
-                        wake.rescan = true;
-                        woke = true;
-                    }
-                    for (identity, position) in committed.written.iter().filter(|(identity, _)| kinds.contains(&identity.kind)) {
-                        let held = wake.changed.entry(identity.clone()).or_default();
-                        *held = (*held).max(*position);
-                        woke = true;
-                    }
+        let subscription = Views::of(&service)?.subscribe(kinds);
+        let heard = hearing.then(|| Arc::new(Notify::new()));
+        let hearing = heard.as_ref().map(|heard| {
+            let (on_commit, on_heard) = (Arc::clone(heard), Arc::clone(heard));
+            let commit: Arc<CommitListener> = Arc::new(move |committed: &Committed<'_>| {
+                if !committed.heard.is_empty() {
+                    on_commit.notify_one()
                 }
-                if woke {
-                    pending.notify.notify_one()
-                }
-            })
-        };
-        service.on_commit(Arc::downgrade(&listener));
-        let hearing = hearing.then(|| {
-            let pending = Arc::clone(&pending);
-            let heard: Arc<HeardListener> = Arc::new(move |_: &str| pending.notify.notify_one());
+            });
+            service.on_commit(Arc::downgrade(&commit));
+            let heard: Arc<HeardListener> = Arc::new(move |_: &str| on_heard.notify_one());
             service.on_heard(Arc::downgrade(&heard));
-            heard
+            (commit, heard)
         });
-        Ok(Self { service, pending, passed: Tokens::new(), _listener: listener, _hearing: hearing })
+        Ok(Self { service, subscription, heard, _hearing: hearing })
     }
 
-    /// Waits for the next commit, then passes over what it wrote and hands it to `read`, on one read
-    /// of the store. A pass that fails is tried again at the next commit.
+    /// Waits for the next wake, then passes over what it carries and hands it to `read`, in one
+    /// read of the store. A pass that fails is tried again at the next wake.
     pub async fn next<T: Send + 'static>(
         &mut self,
         read: impl FnOnce(&mut Read<'_>, Vec<Followed>) -> Result<T, StoreError> + Send + 'static,
@@ -148,32 +90,36 @@ impl EngineWatch {
         self.pass(read).await
     }
 
-    /// Resolves once a commit of a followed kind has landed since the last wake. Safe to drop
-    /// unresolved: the wake stays for the next call.
+    /// Resolves once the views have taken a write of a followed kind since the last wake, or,
+    /// for a watch that hears, another home was heard from. Safe to drop unresolved: the wake
+    /// stays for the next call.
     pub async fn woken(&self) {
-        self.pending.notify.notified().await;
+        match &self.heard {
+            Some(heard) => tokio::select! {
+                () = self.subscription.woken() => {}
+                () = heard.notified() => {}
+            },
+            None => self.subscription.woken().await,
+        }
     }
 
-    /// Passes over what the commits since the last pass wrote, now, handing it to `read` on one read
+    /// Passes over what the views took since the last pass, now, handing it to `read` on one read
     /// of the store. Dropped unresolved, or failed, it leaves what it took for the next pass.
     pub async fn pass<T: Send + 'static>(
         &mut self,
         read: impl FnOnce(&mut Read<'_>, Vec<Followed>) -> Result<T, StoreError> + Send + 'static,
     ) -> Result<T, StoreError> {
-        let pending = Arc::clone(&self.pending);
-        let mut taken = Taken { pending: &pending, wake: Some(pending.take()) };
-        let wake = taken.wake.clone().unwrap_or_default();
+        let (wake, returner) = self.subscription.borrow();
+        let followed = followed(&wake);
         let tokens = wake.tokens();
+        let mut taken = Taken { returner, wake: Some(wake) };
         let service = Arc::clone(&self.service);
-        let result = tokio::task::spawn_blocking(carry(move || {
-            let homes = service.homes();
-            service.with_reader(|store| read(&mut store.read()?, wake.followed(&homes)))
-        }))
-        .await
-        .map_err(|error| StoreError::Stream(format!("log pass did not finish: {error}")))?;
+        let result = tokio::task::spawn_blocking(carry(move || service.with_reader(|store| read(&mut store.read()?, followed))))
+            .await
+            .map_err(|error| StoreError::Stream(format!("log pass did not finish: {error}")))?;
         if result.is_ok() {
             taken.wake = None;
-            self.passed.merge(tokens);
+            self.subscription.pass(tokens);
         }
         result
     }
@@ -181,7 +127,7 @@ impl EngineWatch {
     /// Each home's furthest position among the wakes passed: a reader that must see what woke
     /// this watch asks for these.
     pub fn passed(&self) -> &Tokens {
-        &self.passed
+        self.subscription.passed()
     }
 
     /// Reads the store now on a blocking thread, leaving the wake where it is.
@@ -193,23 +139,6 @@ impl EngineWatch {
         tokio::task::spawn_blocking(carry(move || service.with_reader(|store| read(&mut store.read()?))))
             .await
             .map_err(|error| StoreError::Stream(format!("read did not finish: {error}")))?
-    }
-}
-
-/// Waits until this store holds every write `tokens` name: each home's sequence here has reached
-/// the position asked for. Woken by the store's commits, never on a timer.
-pub async fn at_least(service: &Service, tokens: &Tokens) {
-    if tokens.reached(|home| service.position(home)) {
-        return;
-    }
-    let moved = Arc::new(Notify::new());
-    let counter: Arc<CommitListener> = {
-        let moved = Arc::clone(&moved);
-        Arc::new(move |_: &Committed<'_>| moved.notify_one())
-    };
-    service.on_count(Arc::downgrade(&counter));
-    while !tokens.reached(|home| service.position(home)) {
-        moved.notified().await;
     }
 }
 
@@ -393,6 +322,7 @@ mod tests {
         );
         let mut messages = Home::<Message, MessageLog>::with_log(HOME, MessageLog::new(service.store())).expect("message home");
         messages.create(&name, spec, &MemoryMessageWorld::default(), Timestamp(2)).expect("message");
+        watch.woken().await;
         tick(&mut watch, &sender).await.expect("pass");
         assert_eq!(*sender.borrow(), 1, "a pass over a Message's entries ticks");
     }

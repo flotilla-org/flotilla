@@ -125,3 +125,74 @@ async fn another_homes_records_are_held_in_its_own_partition() {
     assert_eq!(held.as_deref(), stored::<AgentSession>(&alpha, "beta", "remote").as_ref());
     assert_eq!(views.partition("alpha").map(|partition| partition.every::<Resource<AgentSession>>().count()).unwrap_or(0), 0);
 }
+
+// Behaviour: a subscriber woken by the views reads what woke it: the wake names the record and
+// its position, and the views it reads then hold the record at that version. A write of a kind it
+// does not follow wakes it with nothing of its own.
+#[tokio::test]
+async fn a_woken_subscriber_reads_the_change_that_woke_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let service = service(&dir, "alpha");
+    let views = views(&service);
+    let mut subscription = views.subscribe([<Resource<AgentSession> as Kind>::CODE]);
+    let mut messages = Home::<Message, MessageLog>::with_log("alpha", MessageLog::new(service.store())).expect("message home");
+    let (name, spec) = message(1);
+    messages.create(&name, spec, &MemoryMessageWorld::default(), Timestamp(1)).expect("message");
+    let mut sessions = Home::<AgentSession, StoreLog>::with_log("alpha", StoreLog::new(service.store())).expect("session home");
+    let version = sessions
+        .create("session", agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(2))
+        .expect("session")
+        .resource
+        .version();
+    subscription.woken().await;
+    let wake = subscription.take();
+    let identity = flotilla_schema::Identity { kind: <Resource<AgentSession> as Kind>::CODE, name: "session".into(), home: "alpha".into() };
+    assert_eq!(
+        wake.changed.into_iter().collect::<Vec<_>>(),
+        [(identity, version.0)],
+        "a Message is no AgentSession: only the session wakes it"
+    );
+    let held = views.read().get::<Resource<AgentSession>>("session", "alpha");
+    assert_eq!(held.map(|session| session.version()), Some(version));
+}
+
+// Behaviour: a declared index read from the views selects and orders what the store's index
+// selects: the messages pending in one inbox, in admission order, none from another inbox.
+#[tokio::test]
+async fn a_declared_query_of_the_views_reads_as_the_store_does() {
+    use flotilla_state_machines::machines::message::MessageLabel;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let service = service(&dir, "alpha");
+    let views = views(&service);
+    let mut messages = Home::<Message, MessageLog>::with_log("alpha", MessageLog::new(service.store())).expect("message home");
+    let other: Address = "project:fleet/convoy:other/role:coder".parse().expect("inbox");
+    let mut last = flotilla_state_machines::Version(0);
+    let mut names = Vec::new();
+    for n in 0..4 {
+        let (name, mut spec) = message(n);
+        if n == 2 {
+            spec.inbox = other.clone();
+        }
+        last = messages.create(&name, spec, &MemoryMessageWorld::default(), Timestamp(n as i64)).expect("message").resource.version();
+        names.push(name);
+    }
+    views.at_least(&Tokens::from_iter([Token::new("alpha", last.0)])).await;
+    let inbox: Address = "project:fleet/convoy:demo/role:coder".parse().expect("inbox");
+    let query = MessageSpec::by_inbox(&inbox, &MessageLabel::Pending);
+    let viewed: Vec<String> =
+        views.read().query::<_, Resource<Message>>(&query).expect("query").into_iter().map(|found| found.name).collect();
+    let stored: Vec<String> = service
+        .with_reader(|store| {
+            let mut read = store.read()?;
+            let page = read.page(&query, None, 100)?;
+            let mut names = Vec::new();
+            for id in page.ids {
+                names.extend(read.identity(id)?.map(|(identity, _)| identity.name));
+            }
+            Ok(names)
+        })
+        .expect("read");
+    assert_eq!(viewed, stored);
+    assert!(!viewed.contains(&names[2]), "another inbox's message is not selected");
+    assert!(!viewed.is_empty());
+}
