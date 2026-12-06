@@ -829,18 +829,29 @@ impl FlotillaVcs {
     /// Archives the work of the checkout at `target` beside it, under `archive_base`: a bundle of
     /// the commits `held` names, and for each of `worktrees` (relative to `target`, the root first)
     /// its tracked changes and untracked files Git does not ignore. Returns the archive's path.
+    ///
+    /// The archive is named by the state of that work, so archiving work that has not changed
+    /// since an earlier attempt returns the archive that attempt wrote.
     async fn archive(&self, target: &str, archive_base: &Path, held: &[&str], worktrees: &[String]) -> Result<String, String> {
         let path = Path::new(target);
         let name = path.file_name().and_then(|name| name.to_str()).ok_or_else(|| format!("checkout has no UTF-8 name: {target}"))?;
         let archive_root = archive_base.join(".flotilla-archives");
         let id = uuid::Uuid::new_v4();
-        let archive = archive_root.join(format!("{name}-{id}"));
-        let archive_path = archive.to_str().ok_or_else(|| "archive path is not UTF-8".to_string())?;
         let staging = archive_root.join(format!(".partial-{name}-{id}"));
         let staging_path = staging.to_str().ok_or_else(|| "staging path is not UTF-8".to_string())?;
         let bundle = staging.join("history.bundle");
         let bundle_path = bundle.to_str().ok_or_else(|| "bundle path is not UTF-8".to_string())?;
         self.runner.run("mkdir", &["-p", staging_path], Path::new("/"), &flotilla_provider_runtime::ChannelLabel::Default).await?;
+        let state = self.work_state(path, &staging.join("index"), held, worktrees).await;
+        let archive = match state {
+            Ok(state) => archive_root.join(format!("{name}-{state}")),
+            Err(error) => return Err(discard_staging(&*self.runner, staging_path, error).await),
+        };
+        let archive_path = archive.to_str().ok_or_else(|| "archive path is not UTF-8".to_string())?;
+        if self.runner.path_exists(&archive).await? {
+            self.runner.run("rm", &["-rf", staging_path], Path::new("/"), &flotilla_provider_runtime::ChannelLabel::Default).await?;
+            return Ok(archive_path.to_string());
+        }
         let archived = async {
             let backend = GitCliBackend::checkout_root(path, &*self.runner);
             let mut args = vec!["bundle", "create", bundle_path];
@@ -861,12 +872,7 @@ impl FlotillaVcs {
         .await;
         if let Err(error) = archived {
             // The checkout stays in place, so a failed archive can be tried again.
-            if let Err(cleanup) =
-                self.runner.run("rm", &["-rf", staging_path], Path::new("/"), &flotilla_provider_runtime::ChannelLabel::Default).await
-            {
-                return Err(format!("{error}; failed to remove partial archive at {staging_path}: {cleanup}"));
-            }
-            return Err(error);
+            return Err(discard_staging(&*self.runner, staging_path, error).await);
         }
         if let Err(error) =
             self.runner.run("mv", &[staging_path, archive_path], Path::new("/"), &flotilla_provider_runtime::ChannelLabel::Default).await
@@ -876,6 +882,23 @@ impl FlotillaVcs {
         }
         warn!(checkout = %target, archive = %archive_path, "checkout work archived before its removal");
         Ok(archive_path.to_string())
+    }
+
+    /// Names the state of the work [`Self::archive`] keeps: the commits `held` names and, for each
+    /// of `worktrees`, the tree of its files Git does not ignore. Those trees are written through
+    /// the scratch index `index`, leaving each worktree's own index as it is.
+    async fn work_state(&self, target: &Path, index: &Path, held: &[&str], worktrees: &[String]) -> Result<String, String> {
+        let index = index.to_str().ok_or_else(|| "scratch index path is not UTF-8".to_string())?;
+        let mut args = vec!["rev-parse"];
+        args.extend(held);
+        let mut state = Sha256::new();
+        state.update(GitCliBackend::checkout_root(target, &*self.runner).run(&args).await?);
+        for worktree in worktrees {
+            let at = target.join(worktree);
+            state.update(format!("\0{worktree}\0{}", GitCliBackend::checkout_root(&at, &*self.runner).working_tree(index).await?));
+        }
+        self.runner.run("rm", &["-f", index], Path::new("/"), &flotilla_provider_runtime::ChannelLabel::Default).await?;
+        Ok(format!("{:x}", state.finalize())[..16].to_string())
     }
 
     /// Writes the worktree at `worktree`'s tracked changes (`changes.patch`), its untracked files
@@ -2141,6 +2164,20 @@ impl<'a> GitCliBackend<'a> {
         Ok(())
     }
 
+    /// The tree of this worktree's files that Git does not ignore, tracked or not, written
+    /// through the scratch index at `index` so the worktree's own index is left as it is.
+    async fn working_tree(&self, index: &str) -> Result<String, String> {
+        let checkout = self.checkout.to_str().ok_or_else(|| "checkout path is not valid UTF-8".to_string())?;
+        let variable = format!("GIT_INDEX_FILE={index}");
+        let mut tree = String::new();
+        for args in [&["read-tree", "HEAD"][..], &["add", "--all"], &["write-tree"]] {
+            let mut command = vec![variable.as_str(), "git", "-C", checkout, "--git-dir=.git"];
+            command.extend_from_slice(args);
+            tree = self.runner.run("env", &command, Path::new("/"), &command_channel_label("env", &command)).await?;
+        }
+        Ok(tree.trim().to_string())
+    }
+
     async fn run(&self, args: &[&str]) -> Result<String, String> {
         if !matches!(self.addressing, GitAddressing::Discover) {
             let checkout = self.checkout.to_str().ok_or_else(|| "checkout path is not valid UTF-8".to_string())?;
@@ -2719,6 +2756,13 @@ fn aside_path(target: &str) -> String {
 async fn set_aside(runner: &dyn CommandRunner, target: &str, aside: &str) -> Result<(), String> {
     let args = ["--", target, aside];
     runner.run("mv", &args, Path::new("/"), &command_channel_label("mv", &args)).await.map(|_| ())
+}
+
+async fn discard_staging(runner: &dyn CommandRunner, staging: &str, error: String) -> String {
+    match runner.run("rm", &["-rf", staging], Path::new("/"), &flotilla_provider_runtime::ChannelLabel::Default).await {
+        Ok(_) => error,
+        Err(cleanup) => format!("{error}; failed to remove partial archive at {staging}: {cleanup}"),
+    }
 }
 
 /// `$0` of the checkout-removal script, which a dummy environment recognises by it.
@@ -5189,6 +5233,33 @@ mod tests {
         let [archive] = archives(&root).try_into().expect("one archive");
         let patch = std::fs::read_to_string(root.join(".flotilla-archives").join(archive).join("changes.patch")).expect("patch");
         assert!(patch.contains("uncommitted"), "{patch}");
+    }
+
+    #[tokio::test]
+    async fn a_retry_over_unchanged_work_reuses_its_archive() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("physical temp root");
+        let at = root.join("checkout").display().to_string();
+        let runner = Arc::new(Blocked { program: "mv", at, blocked: true.into() });
+        let (vcs, target) = checkout_with_work(&root, runner.clone()).await;
+
+        for _ in 0..3 {
+            vcs.remove_materialised_checkout("convoy/work", &target).await.expect_err("busy");
+        }
+        assert_eq!(archives(&root).len(), 1, "unchanged work is archived once");
+        std::fs::write(Path::new(&target).join("later.txt"), "written after\n").expect("more work");
+        vcs.remove_materialised_checkout("convoy/work", &target).await.expect_err("busy");
+        let both = archives(&root);
+        assert_eq!(both.len(), 2, "changed work is archived again");
+        runner.blocked.store(false, std::sync::atomic::Ordering::SeqCst);
+        let CheckoutRemoval::ArchivedAndRemoved { archive_path } =
+            vcs.remove_materialised_checkout("convoy/work", &target).await.expect("removal")
+        else {
+            panic!("work is archived")
+        };
+        assert_eq!(archives(&root), both);
+        assert!(Path::new(&archive_path).join("worktree.tar.gz").exists(), "the later archive holds the later file");
+        assert!(!Path::new(&target).exists());
     }
 
     #[tokio::test]
