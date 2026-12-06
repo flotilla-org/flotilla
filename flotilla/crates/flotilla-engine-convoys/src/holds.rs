@@ -9,9 +9,13 @@
 //! | an open change request it promised | its own pr promise, Submitted until the merge keeps it or the close returns it to Pending | none: the convoy's own record |
 //! | a live Checkout it holds | its holder, `convoy:<name>` | Checkout `by_holder` |
 //! | a live Vessel of its work | its convoy and work | Vessel `by_launch` |
+//! | a live Environment held for one of those vessels | its holder, `vessel:<name>` | Environment `by_holder` |
 //! | an AccessDelivery to its crew | its access, a crew member's role address | AccessDelivery `by_access` |
 //! | an open AccountBinding of its crew | its requester, a seat's role address | AccountBinding `by_requester` |
 //! | a standing generation's end its role has not counted | its ensure, from its admission | StandingRole by name at its home |
+//!
+//! A crew's terminal sessions run in its vessel's environment, which is not released while a
+//! session lives in it, so they hold the convoy through that environment.
 //!
 //! A change request linked with no pr promise holds nothing, and the change request's own record
 //! is never read: the forge observer collects it once nothing demands it. The holds name each
@@ -23,6 +27,7 @@ use flotilla_address::{Address, Kind as AddressKind};
 use flotilla_provisioning::stored::{
     account::{AccountBinding, BindingLabel, BindingSpec},
     checkout::{Checkout, CheckoutRequest},
+    environment::{Environment, EnvironmentRequest},
     standing_role::StandingRoleRecord,
     Holder,
 };
@@ -92,12 +97,24 @@ pub fn holds(read: &mut Read<'_>, convoy: &Resource<Convoy>, home: &str) -> Resu
 
     let admission = AdmissionDocument::decode(name, spec.admission.value().bytes()).map_err(|error| unaddressable(error.to_string()))?;
     let id = ConvoyId::new(name, home);
+    let mut vessels = Vec::new();
     for work in &admission.workflow_snapshot.vessels {
         let launch_of = vessel_resource_name(flotilla_resources::convoy::launch_of(name), &work.name);
         each(read, &VesselSpec::by_launch(&id, &launch_of), |read, vessel| {
             if let Some(vessel) = read.load::<Resource<Vessel>>(vessel)? {
                 if vessel.value.state().live() {
                     holds.insert(format!("vessel:{}", vessel.name));
+                }
+                vessels.push(vessel.name);
+            }
+            Ok(())
+        })?;
+    }
+    for vessel in &vessels {
+        each(read, &EnvironmentRequest::by_holder(&Holder::vessel(vessel)), |read, id| {
+            if let Some(environment) = read.load::<Resource<Environment>>(id)? {
+                if environment.value.state().live() {
+                    holds.insert(format!("environment:{}", environment.name));
                 }
             }
             Ok(())
