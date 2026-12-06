@@ -2324,6 +2324,20 @@ fn generated_fleet_post_install_target(tc: hegel::TestCase) {
         .block_on(fleet_post_install_target_scenario(remote, background_events));
 }
 
+// A host forgets a home only for itself: a forget aimed at another host is refused at dispatch.
+#[tokio::test]
+async fn fleet_forget_home_aimed_at_another_host_is_refused() {
+    let topology = spawn_in_memory_request_topology_stateful(empty_daemon_named("leader").await, empty_daemon_named("follower").await)
+        .await
+        .expect("topology");
+    let command = Command::builder()
+        .node_id(topology.follower.node_id().clone())
+        .action(CommandAction::FleetForgetHome { home: topology.leader.node_id().clone() })
+        .build();
+    let refused = topology.client.execute(command).await;
+    assert!(matches!(&refused, Err(message) if message.contains("forgets a home on the host it runs on")), "{refused:?}");
+}
+
 #[tokio::test]
 async fn in_memory_request_client_routes_remote_command_result() {
     let leader = empty_daemon_named("leader").await;

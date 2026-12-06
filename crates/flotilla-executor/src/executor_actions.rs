@@ -71,6 +71,9 @@ pub trait ExecutorActionPort: Send + Sync {
     async fn local_checkout_for_repository(&self, key: &RepositoryKey) -> Result<Option<PathBuf>, String>;
     async fn reconcile_now(&self, namespace: &str, kind: &str, name: &str) -> Result<String, String>;
     async fn peer_connection_status(&self, node_id: &NodeId) -> PeerConnectionState;
+    /// Removes every record this host holds of `home`, which must be neither this host's own home
+    /// nor one it still follows.
+    async fn forget_home(&self, home: &NodeId) -> Result<(), String>;
     async fn refresh(&self, repo: &RepoSelector) -> Result<Option<RepositoryIdentityChange>, String>;
     async fn remove_repo(&self, path: &Path) -> Result<(), String>;
     async fn repository_for_selector(
@@ -600,5 +603,18 @@ impl ExecutorActions<'_> {
         }
 
         Err("FleetPostInstall action selected the wrong handler".into())
+    }
+
+    pub async fn execute_action_fleet_forget_home(&self, id: u64, command: &Command) -> Result<u64, String> {
+        if let CommandAction::FleetForgetHome { home } = &command.action {
+            let identity = self.events.start(id, command.description().to_string());
+            let result = match self.port.forget_home(home).await {
+                Ok(()) => CommandValue::Ok,
+                Err(message) => CommandValue::Error { message },
+            };
+            self.events.finish(id, identity, result);
+            return Ok(id);
+        }
+        Err("FleetForgetHome action selected the wrong handler".into())
     }
 }

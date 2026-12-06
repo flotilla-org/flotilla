@@ -75,6 +75,10 @@ impl flotilla_engine_messages::ports::HomeReads for StoreReads {
             _ => Err("not a read frame".into()),
         }
     }
+
+    fn followed(&self) -> std::collections::BTreeSet<String> {
+        std::collections::BTreeSet::from([self.home.home().to_owned()])
+    }
 }
 
 /// One round of `from`'s stream applied at `to`, as a follower does.

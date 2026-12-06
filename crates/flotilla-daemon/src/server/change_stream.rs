@@ -217,6 +217,10 @@ impl flotilla_engine_messages::ports::HomeReads for DoorReads {
         }
         Ok(None)
     }
+
+    fn followed(&self) -> BTreeSet<String> {
+        self.followed.upgrade().map(|followed| followed.lock().expect("followed homes").keys().cloned().collect()).unwrap_or_default()
+    }
 }
 
 /// This host's following of every other home's log through the home's front door. Which homes,

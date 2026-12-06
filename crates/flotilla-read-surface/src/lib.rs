@@ -574,7 +574,8 @@ impl<R: Resource> DynamicKind for KindReads<R> {
             return Err(ResourceError::not_found(name));
         }
         Err(ResourceError::invalid(format!(
-            "{} {name} is held by home {origin_root}; it is deleted at its home, not as a replica here",
+            "{} {name} is held by home {origin_root}; it is deleted at its home, not as a replica here, or, once that \
+             home's front door is gone, with every other record of it by `flotilla fleet forget-home {origin_root}`",
             R::API_PATHS.kind
         )))
     }
