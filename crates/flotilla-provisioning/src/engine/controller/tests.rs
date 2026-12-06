@@ -271,12 +271,13 @@ fn torn(detail: &str) -> Cause {
 }
 
 /// What a person was told: each attention raised, by its subject and reason, each cleared, and
-/// the reason of each open.
+/// the reason of each open; `changed` is told at each raise and clear.
 #[derive(Default)]
 struct Told {
     raised: Mutex<Vec<(Subject, String)>>,
     cleared: Mutex<Vec<Subject>>,
     open: Mutex<BTreeMap<Subject, String>>,
+    changed: Notify,
 }
 
 #[async_trait]
@@ -284,6 +285,7 @@ impl Attentions for Told {
     async fn raise(&self, _: &str, attention: &Attention) -> Result<(), String> {
         self.raised.lock().expect("raised").push((attention.fact.subject(), attention.reason.clone()));
         self.open.lock().expect("open").insert(attention.fact.subject(), attention.reason.clone());
+        self.changed.notify_waiters();
         Ok(())
     }
 
@@ -291,6 +293,7 @@ impl Attentions for Told {
         assert_eq!(sender, Sender::Teardown);
         self.cleared.lock().expect("cleared").push(subject.clone());
         self.open.lock().expect("open").remove(subject);
+        self.changed.notify_waiters();
         Ok(())
     }
 
@@ -443,15 +446,18 @@ impl World {
             loop {
                 let committed = self.commits.notified();
                 let progressed = self.actuator.progress.notified();
-                tokio::pin!(committed, progressed);
+                let told = self.told.changed.notified();
+                tokio::pin!(committed, progressed, told);
                 committed.as_mut().enable();
                 progressed.as_mut().enable();
+                told.as_mut().enable();
                 if holds(self) {
                     return;
                 }
                 tokio::select! {
                     () = committed => {}
                     () = progressed => {}
+                    () = told => {}
                 }
             }
         };
@@ -821,7 +827,7 @@ async fn a_release_still_failing_after_another_about_its_subject_succeeds_is_tol
     world.until_within(backoff, "b released at its fourth try", |world| world.state("b").gone()).await;
     let about = Subject::convoy("convoy-shared");
     assert_eq!(*world.told.cleared.lock().expect("cleared"), std::slice::from_ref(&about), "b's release withdrew what a told");
-    world.until_within(backoff, "a told again", |world| world.told.open.lock().expect("open").contains_key(&about)).await;
+    world.until_within(backoff, "a told again", |world| world.told.raised.lock().expect("raised").len() == 2).await;
     let raised = world.told.raised.lock().expect("raised").clone();
     assert_eq!(raised.len(), 2, "told by a, and by a again, never by b: {raised:?}");
     assert!(raised.iter().all(|(subject, reason)| *subject == about && reason.contains("rm: device busy")), "{raised:?}");
