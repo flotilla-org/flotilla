@@ -16,8 +16,9 @@ use ::drydock::{
 };
 use flotilla_discovery_api::HostDetector;
 use flotilla_environment::environment::{
-    drydock::DrydockEnvironmentProvider, EnvironmentProvisionError, EnvironmentTool, EnvironmentToolAsset, EnvironmentToolAssetAccess,
-    EnvironmentToolAssetKind, DAEMON_SOCKET_ENV,
+    drydock::{api as dd, DrydockEnvironmentProvider, ProviderApi},
+    EnvironmentProvisionError, EnvironmentTool, EnvironmentToolAsset, EnvironmentToolAssetAccess, EnvironmentToolAssetKind,
+    DAEMON_SOCKET_ENV,
 };
 use sha2::Digest;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -432,6 +433,68 @@ async fn a_vessel_on_the_host_filesystem_takes_its_layer_below_its_own_prefix() 
     let guest_socket = PathBuf::from(shell(&format!("printf %s \"${DAEMON_SOCKET_ENV}\"")).await);
     tokio::net::UnixStream::connect(&guest_socket).await.expect("guest crew socket");
     held(handle.destroy()).await.expect("destroy");
+    stand_in.clean_up();
+}
+
+// #4703: a vessel's environment that drydock made but the adapter refused a handle for (here, a
+// drydock that records no platform) is kept, failed, rather than given up. Abandoning its convoy
+// ends the vessel, and the environment's own release destroys what drydock made by provider and
+// name alone; the record ends only once the reference module no longer holds the environment.
+#[tokio::test(start_paused = true)]
+async fn an_environment_refused_a_handle_is_destroyed_by_its_release_when_its_convoy_is_abandoned() {
+    use flotilla_admission::reconcilers::vessel_requests::{EngineConvoyWorks, VesselRequests};
+    use flotilla_provisioning::engine::{
+        controller::{Controller, DoorChanges},
+        environment_actuator::{EnvironmentActuator, NoLaunchEnvironment},
+        launch_log::StagedFacts,
+        reads::StoreReads,
+    };
+
+    let stand_in = stand_in_refusing_handles().await;
+    let daemon = &stand_in.state.daemon;
+    let name = stand_in.env_id.as_str();
+    let environments = engine_environments(daemon);
+    let service = daemon.decided_store();
+    let actuator = EnvironmentActuator::new(
+        Arc::new(DockerControllerRuntime { state: Arc::clone(&stand_in.state) }),
+        StoreReads::new(service.store()),
+        service.home().to_owned(),
+        StagedFacts::default(),
+        Arc::new(NoLaunchEnvironment),
+    );
+    let controller = Controller::start(
+        Arc::clone(&environments.lifecycles),
+        Arc::new(actuator),
+        daemon.clock_for_scenarios(),
+        Arc::clone(&service),
+        &DoorChanges::default(),
+    )
+    .expect("the Environment controller")
+    .telling(daemon.attentions(), NAMESPACE);
+    let (_backings, observed) = tokio::sync::mpsc::channel(1);
+    let running = tokio::spawn(controller.run(observed));
+    let reading = || environments.environments.get(name, None).expect("read").map(|record| record.reading);
+    let backings = || async { held(stand_in.provider.list_backings()).await.expect("drydock's inventory") };
+
+    settled("the launch failed", || async { matches!(reading(), Some(LifecycleReading::Exhausted { .. })) }).await;
+    let Some(LifecycleReading::Exhausted { cause }) = reading() else { unreachable!() };
+    assert!(cause.contains("guest platform unknown"), "{cause}");
+    assert_eq!(backings().await.len(), 1, "drydock made the environment before its handle was refused");
+
+    let convoy = daemon.resource_reads().keyed::<Convoy>().get(NAMESPACE, &stand_in.convoy).await.expect("convoy");
+    daemon.convoy_engine_path().abandon(&convoy, "operator", "abandoned").await.expect("abandoned");
+    let requests = VesselRequests::new(
+        Arc::new(EngineConvoyWorks::new(daemon.lifecycle_reads(), NAMESPACE)),
+        daemon.lifecycle_reads(),
+        flotilla_protocol::CanonicalHostId::resolved(daemon.local_host_id().expect("this host").as_str()),
+        [],
+    );
+    let pass = requests.sync_once(flotilla_resources::clock::now()).await.expect("the vessel requester's pass");
+    assert_eq!(pass.released, [stand_in.vessel.clone()], "the abandoned convoy's vessel is released");
+
+    settled("the environment released", || async { reading() == Some(LifecycleReading::Released) }).await;
+    assert!(backings().await.is_empty(), "the environment drydock made is destroyed");
+    running.abort();
     stand_in.clean_up();
 }
 
@@ -1075,6 +1138,66 @@ impl StandIn {
     }
 }
 
+/// Drydock's provider API as a drydock before drydock#379 answered it: the environments it makes
+/// and lists carry no platform.
+struct NoPlatform(Arc<dyn ProviderApi>);
+
+impl NoPlatform {
+    fn unplatformed(mut environment: dd::Environment) -> dd::Environment {
+        environment.platform = None;
+        environment
+    }
+}
+
+#[async_trait]
+impl ProviderApi for NoPlatform {
+    async fn hello(&self) -> dd::ApiResult<dd::Hello> {
+        self.0.hello().await
+    }
+    async fn provider(&self, provider: &str) -> dd::ApiResult<dd::ProviderDeclaration> {
+        self.0.provider(provider).await
+    }
+    async fn prepare(&self, provider: &str, request: &dd::PrepareRequest) -> dd::ApiResult<dd::Prepared> {
+        self.0.prepare(provider, request).await
+    }
+    async fn provision(&self, provider: &str, request: &dd::ProvisionRequest) -> Result<dd::Provisioned, dd::ProvisionError> {
+        Ok(match self.0.provision(provider, request).await? {
+            dd::Provisioned::Created(environment) => dd::Provisioned::Created(Self::unplatformed(environment)),
+            dd::Provisioned::Existing(environment) => dd::Provisioned::Existing(Self::unplatformed(environment)),
+        })
+    }
+    async fn list(&self, provider: &str) -> dd::ApiResult<Vec<dd::Environment>> {
+        Ok(self.0.list(provider).await?.into_iter().map(Self::unplatformed).collect())
+    }
+    async fn inspect(&self, provider: &str, id: &str) -> dd::ApiResult<dd::Environment> {
+        self.0.inspect(provider, id).await.map(Self::unplatformed)
+    }
+    async fn destroy(&self, provider: &str, id: &str) -> dd::ApiResult<()> {
+        self.0.destroy(provider, id).await
+    }
+    async fn observe(&self, since: Option<&str>) -> dd::ApiResult<dd::ObservationStream> {
+        self.0.observe(since).await
+    }
+    async fn put_inward(&self, provider: &str, id: &str, name: &str, request: &dd::InwardRequest) -> dd::ApiResult<dd::Inward> {
+        self.0.put_inward(provider, id, name, request).await
+    }
+    async fn inward(&self, provider: &str, id: &str, name: &str) -> dd::ApiResult<dd::Inward> {
+        self.0.inward(provider, id, name).await
+    }
+    async fn put_outward(&self, provider: &str, id: &str, name: &str, request: &dd::OutwardRequest) -> dd::ApiResult<dd::Outward> {
+        self.0.put_outward(provider, id, name, request).await
+    }
+    async fn outward(&self, provider: &str, id: &str, name: &str) -> dd::ApiResult<dd::Outward> {
+        self.0.outward(provider, id, name).await
+    }
+    async fn reach_kind(&self, provider: &str, id: &str) -> dd::ApiResult<dd::ReachKind> {
+        self.0.reach_kind(provider, id).await
+    }
+    async fn relay(&self, provider: &str, id: &str) -> dd::ApiResult<dd::ByteStream> {
+        self.0.relay(provider, id).await
+    }
+}
+
 /// Drydock's agent build seam, given the provider's own build.
 struct Build;
 #[async_trait]
@@ -1101,6 +1224,23 @@ async fn stand_in(declared_path: Option<&str>, harness_in_image: bool) -> StandI
 /// that it mounts host paths of `storage_host`.
 /// `storage`, when given, declares host paths stored on `feta`, with these further reference settings.
 async fn stand_in_with(declared_path: Option<&str>, harness_in_image: bool, host_filesystem: bool, storage: Option<&str>) -> StandIn {
+    stand_in_built(declared_path, harness_in_image, host_filesystem, storage, false).await
+}
+
+/// A stand-in whose drydock records no platform for the environments it makes, as drydock did
+/// before drydock#379, so the adapter refuses each a handle once it is made. Its environment is
+/// held for the convoy's vessel, as the vessel reconciler requests it.
+async fn stand_in_refusing_handles() -> StandIn {
+    stand_in_built(None, true, false, None, true).await
+}
+
+async fn stand_in_built(
+    declared_path: Option<&str>,
+    harness_in_image: bool,
+    host_filesystem: bool,
+    storage: Option<&str>,
+    refusing_handles: bool,
+) -> StandIn {
     let temp = tempfile::Builder::new().prefix("dl-").tempdir_in("/tmp").expect("tempdir");
     let root = temp.path();
     {
@@ -1163,16 +1303,15 @@ async fn stand_in_with(declared_path: Option<&str>, harness_in_image: bool, host
         )
     })
     .await;
+    let mut api = flotilla_drydock::api::provider_api(drydock.clone());
+    if refusing_handles {
+        api = Arc::new(NoPlatform(api));
+    }
     let provider = Arc::new(
-        DrydockEnvironmentProvider::new(
-            flotilla_drydock::api::provider_api(drydock.clone()),
-            flotilla_drydock::agent::link(),
-            "stand-in".into(),
-            "reference".into(),
-        )
-        .with_publication(Some(lab()))
-        .with_agent_build(BUILD.to_vec())
-        .with_guest_agent_socket(root.join("vessel/agent.sock")),
+        DrydockEnvironmentProvider::new(api, flotilla_drydock::agent::link(), "stand-in".into(), "reference".into())
+            .with_publication(Some(lab()))
+            .with_agent_build(BUILD.to_vec())
+            .with_guest_agent_socket(root.join("vessel/agent.sock")),
     );
 
     // The daemon: interior discovery finds the harness and the terminal pool.
@@ -1227,9 +1366,9 @@ async fn stand_in_with(declared_path: Option<&str>, harness_in_image: bool, host
         }),
         ..Default::default()
     };
-    engine_environments(&daemon).request(env_id.as_str(), &spec, None);
     let source = LocalSkillSource::new(root, "research");
     let (convoy, vessel) = freeze_crew(&daemon, &convoy, "coder", "claude-code", vec![source.selected.clone()]).await;
+    engine_environments(&daemon).request(env_id.as_str(), &spec, refusing_handles.then_some(vessel.as_str()));
     bind_account(&daemon, &convoy, "coder", "claude-max", "test@example.com").await;
 
     let adapters: Arc<dyn CommandRunner> =
