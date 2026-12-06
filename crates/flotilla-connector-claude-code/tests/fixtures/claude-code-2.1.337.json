@@ -1,0 +1,309 @@
+{
+  "harness": "claude-code",
+  "version": "2.1.337",
+  "steps": [
+    {
+      "kind": "start",
+      "thread": "19d5307c-ebfe-45b7-8ac5-a070db4bba10",
+      "home": {
+        ".claude.json": {
+          "size": 158027,
+          "sha256": "5e20cbff6ca6c5793a7a7d88da2c52ce5b2e6658827e417e36146052c7718262",
+          "ends_with_newline": false
+        },
+        "policy-limits.json": {
+          "size": 341,
+          "sha256": "7c723f726868e7bb0cb86aff2ceb491b72c7f8d99903148f55a2858295ff6c74",
+          "ends_with_newline": false
+        },
+        "policy-limits.json.signature.json": {
+          "size": 3006,
+          "sha256": "f665f346549c89878fde36783b456d1f408b9bb2ab6811e583ee8118a9fa9647",
+          "ends_with_newline": false
+        },
+        "policy-limits.json.stamp.json": {
+          "size": 225,
+          "sha256": "a5bc48facb362d3a932bda7c9acc3101b62a74c9ec5de9b5bb89583a954d5336",
+          "ends_with_newline": false
+        },
+        "projects/-tmp-flotilla-session-log-claude-code-work/19d5307c-ebfe-45b7-8ac5-a070db4bba10.jsonl": {
+          "size": 158386,
+          "sha256": "2b08f641213c9ed40d6533a65d74932179de51df1a635f2e38f436ef6c436dc7",
+          "ends_with_newline": true,
+          "first_line": "{\"type\":\"api-request-route\",\"provider\":\"anthropic\",\"credential\":\"login\",\"sessionId\":\"19d5307c-ebfe-45b7-8ac5-a070db4bba10\"}"
+        },
+        "remote-settings.json": {
+          "size": 2,
+          "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+          "ends_with_newline": false
+        },
+        "remote-settings.json.synced-at": {
+          "size": 13,
+          "sha256": "97003e17645fa3846958b7f445b2a1de57045853cf23ced6fac98d5e25255d04",
+          "ends_with_newline": false
+        }
+      }
+    },
+    {
+      "kind": "resume",
+      "thread": "19d5307c-ebfe-45b7-8ac5-a070db4bba10",
+      "home": {
+        ".claude.json": {
+          "size": 158027,
+          "sha256": "5e20cbff6ca6c5793a7a7d88da2c52ce5b2e6658827e417e36146052c7718262",
+          "kept_sha256": "5e20cbff6ca6c5793a7a7d88da2c52ce5b2e6658827e417e36146052c7718262",
+          "ends_with_newline": false
+        },
+        "policy-limits.json": {
+          "size": 341,
+          "sha256": "7c723f726868e7bb0cb86aff2ceb491b72c7f8d99903148f55a2858295ff6c74",
+          "kept_sha256": "7c723f726868e7bb0cb86aff2ceb491b72c7f8d99903148f55a2858295ff6c74",
+          "ends_with_newline": false
+        },
+        "policy-limits.json.signature.json": {
+          "size": 3006,
+          "sha256": "8974358c6249768126b6391e13bdf58c8f267f39c2b70d71b2a38e9b39299a35",
+          "kept_sha256": "8974358c6249768126b6391e13bdf58c8f267f39c2b70d71b2a38e9b39299a35",
+          "ends_with_newline": false
+        },
+        "policy-limits.json.stamp.json": {
+          "size": 225,
+          "sha256": "a5bc48facb362d3a932bda7c9acc3101b62a74c9ec5de9b5bb89583a954d5336",
+          "kept_sha256": "a5bc48facb362d3a932bda7c9acc3101b62a74c9ec5de9b5bb89583a954d5336",
+          "ends_with_newline": false
+        },
+        "projects/-tmp-flotilla-session-log-claude-code-work/19d5307c-ebfe-45b7-8ac5-a070db4bba10.jsonl": {
+          "size": 167109,
+          "sha256": "68e92f4d6c854d6c624f453b16b4c12eb9c8488b178c5d1eb41094a1105299b5",
+          "kept_sha256": "2b08f641213c9ed40d6533a65d74932179de51df1a635f2e38f436ef6c436dc7",
+          "ends_with_newline": true
+        },
+        "remote-settings.json": {
+          "size": 2,
+          "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+          "kept_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+          "ends_with_newline": false
+        },
+        "remote-settings.json.synced-at": {
+          "size": 13,
+          "sha256": "df153cb0c1680b9b0bf7580832590317f8476ed1c6311c9c50176383173ff5cc",
+          "kept_sha256": "df153cb0c1680b9b0bf7580832590317f8476ed1c6311c9c50176383173ff5cc",
+          "ends_with_newline": false
+        }
+      }
+    },
+    {
+      "kind": "subagent",
+      "thread": "19d5307c-ebfe-45b7-8ac5-a070db4bba10",
+      "home": {
+        ".claude.json": {
+          "size": 158027,
+          "sha256": "5e20cbff6ca6c5793a7a7d88da2c52ce5b2e6658827e417e36146052c7718262",
+          "kept_sha256": "5e20cbff6ca6c5793a7a7d88da2c52ce5b2e6658827e417e36146052c7718262",
+          "ends_with_newline": false
+        },
+        "policy-limits.json": {
+          "size": 341,
+          "sha256": "7c723f726868e7bb0cb86aff2ceb491b72c7f8d99903148f55a2858295ff6c74",
+          "kept_sha256": "7c723f726868e7bb0cb86aff2ceb491b72c7f8d99903148f55a2858295ff6c74",
+          "ends_with_newline": false
+        },
+        "policy-limits.json.signature.json": {
+          "size": 3006,
+          "sha256": "0d4adad0b033707efe3d2c479da716e4fe6ac98ba840341c7e14ee3560c97751",
+          "kept_sha256": "0d4adad0b033707efe3d2c479da716e4fe6ac98ba840341c7e14ee3560c97751",
+          "ends_with_newline": false
+        },
+        "policy-limits.json.stamp.json": {
+          "size": 225,
+          "sha256": "a5bc48facb362d3a932bda7c9acc3101b62a74c9ec5de9b5bb89583a954d5336",
+          "kept_sha256": "a5bc48facb362d3a932bda7c9acc3101b62a74c9ec5de9b5bb89583a954d5336",
+          "ends_with_newline": false
+        },
+        "projects/-tmp-flotilla-session-log-claude-code-work/19d5307c-ebfe-45b7-8ac5-a070db4bba10.jsonl": {
+          "size": 181646,
+          "sha256": "3c6c6555f191ce11416fdf9b0bc717cd1c113bcd6b14ac6f943186dfe801d274",
+          "kept_sha256": "68e92f4d6c854d6c624f453b16b4c12eb9c8488b178c5d1eb41094a1105299b5",
+          "ends_with_newline": true
+        },
+        "projects/-tmp-flotilla-session-log-claude-code-work/19d5307c-ebfe-45b7-8ac5-a070db4bba10/subagents/agent-a43b2ffaf286f986f.jsonl": {
+          "size": 104141,
+          "sha256": "50683fc7be73feeff6b2bc7b7c4cd9eadd4337b216f48a6568d3566f7b3db44b",
+          "ends_with_newline": true,
+          "first_line": "{\"parentUuid\":null,\"isSidechain\":true,\"promptId\":\"db0f75d4-8f6d-49a8-9ca5-ac5135596d50\",\"agentId\":\"a43b2ffaf286f986f\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"Reply with the single word PONG and nothing else.\"},\"rowSource\":\"recorded\",\"uuid\":\"d51e957d-a1e5-40b6-b24e-11788381b316\",\"timestamp\":\"2026-12-06T13:35:24.838Z\",\"userType\":\"external\",\"entrypoint\":\"sdk-cli\",\"cwd\":\"/tmp/flotilla-session-log-claude-code/work\",\"sessionId\":\"19d5307c-ebfe-45b7-8ac5-a070db4bba10\",\"version\":\"2.1.337\",\"gitBranch\":\"HEAD\",\"dataFlowOn\":true,\"toolLimits\":{\"tools\":[\"*\"]}}"
+        },
+        "projects/-tmp-flotilla-session-log-claude-code-work/19d5307c-ebfe-45b7-8ac5-a070db4bba10/subagents/agent-a43b2ffaf286f986f.meta.json": {
+          "size": 295,
+          "sha256": "a038e0cec7057977064c6e2dec54dafa2868c8dac034486d7c7aca26e1118093",
+          "ends_with_newline": false
+        },
+        "remote-settings.json": {
+          "size": 2,
+          "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+          "kept_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+          "ends_with_newline": false
+        },
+        "remote-settings.json.synced-at": {
+          "size": 13,
+          "sha256": "036ef812db281877275b32e96af8e8d22cde26f1cf1eff64a5217a1584334fca",
+          "kept_sha256": "036ef812db281877275b32e96af8e8d22cde26f1cf1eff64a5217a1584334fca",
+          "ends_with_newline": false
+        }
+      }
+    },
+    {
+      "kind": "fork",
+      "thread": "722e9d0d-5223-445b-bd2e-1fa69378921d",
+      "parent": "19d5307c-ebfe-45b7-8ac5-a070db4bba10",
+      "home": {
+        ".claude.json": {
+          "size": 158027,
+          "sha256": "5e20cbff6ca6c5793a7a7d88da2c52ce5b2e6658827e417e36146052c7718262",
+          "kept_sha256": "5e20cbff6ca6c5793a7a7d88da2c52ce5b2e6658827e417e36146052c7718262",
+          "ends_with_newline": false
+        },
+        "policy-limits.json": {
+          "size": 341,
+          "sha256": "7c723f726868e7bb0cb86aff2ceb491b72c7f8d99903148f55a2858295ff6c74",
+          "kept_sha256": "7c723f726868e7bb0cb86aff2ceb491b72c7f8d99903148f55a2858295ff6c74",
+          "ends_with_newline": false
+        },
+        "policy-limits.json.signature.json": {
+          "size": 3006,
+          "sha256": "05f993d556a1fd21418f84c339944845f4854eac4a59b4350d6fe5860bf2c70d",
+          "kept_sha256": "05f993d556a1fd21418f84c339944845f4854eac4a59b4350d6fe5860bf2c70d",
+          "ends_with_newline": false
+        },
+        "policy-limits.json.stamp.json": {
+          "size": 225,
+          "sha256": "a5bc48facb362d3a932bda7c9acc3101b62a74c9ec5de9b5bb89583a954d5336",
+          "kept_sha256": "a5bc48facb362d3a932bda7c9acc3101b62a74c9ec5de9b5bb89583a954d5336",
+          "ends_with_newline": false
+        },
+        "projects/-tmp-flotilla-session-log-claude-code-work/19d5307c-ebfe-45b7-8ac5-a070db4bba10.jsonl": {
+          "size": 181646,
+          "sha256": "3c6c6555f191ce11416fdf9b0bc717cd1c113bcd6b14ac6f943186dfe801d274",
+          "kept_sha256": "3c6c6555f191ce11416fdf9b0bc717cd1c113bcd6b14ac6f943186dfe801d274",
+          "ends_with_newline": true
+        },
+        "projects/-tmp-flotilla-session-log-claude-code-work/19d5307c-ebfe-45b7-8ac5-a070db4bba10/subagents/agent-a43b2ffaf286f986f.jsonl": {
+          "size": 104141,
+          "sha256": "50683fc7be73feeff6b2bc7b7c4cd9eadd4337b216f48a6568d3566f7b3db44b",
+          "kept_sha256": "50683fc7be73feeff6b2bc7b7c4cd9eadd4337b216f48a6568d3566f7b3db44b",
+          "ends_with_newline": true
+        },
+        "projects/-tmp-flotilla-session-log-claude-code-work/19d5307c-ebfe-45b7-8ac5-a070db4bba10/subagents/agent-a43b2ffaf286f986f.meta.json": {
+          "size": 295,
+          "sha256": "a038e0cec7057977064c6e2dec54dafa2868c8dac034486d7c7aca26e1118093",
+          "kept_sha256": "a038e0cec7057977064c6e2dec54dafa2868c8dac034486d7c7aca26e1118093",
+          "ends_with_newline": false
+        },
+        "projects/-tmp-flotilla-session-log-claude-code-work/722e9d0d-5223-445b-bd2e-1fa69378921d.jsonl": {
+          "size": 176773,
+          "sha256": "7a34013dc4b78bae6ebdd171af5663d79d58677c75e2ed1f1d88189ae5a44cf3",
+          "ends_with_newline": true,
+          "first_line": "{\"type\":\"mode\",\"mode\":\"normal\",\"sessionId\":\"722e9d0d-5223-445b-bd2e-1fa69378921d\"}"
+        },
+        "remote-settings.json": {
+          "size": 2,
+          "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+          "kept_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+          "ends_with_newline": false
+        },
+        "remote-settings.json.synced-at": {
+          "size": 13,
+          "sha256": "40f0e22577458a51c9f2d5e0e6c32e589e7a019bafa7081bba80794358d22d87",
+          "kept_sha256": "40f0e22577458a51c9f2d5e0e6c32e589e7a019bafa7081bba80794358d22d87",
+          "ends_with_newline": false
+        }
+      }
+    },
+    {
+      "kind": "compact",
+      "thread": "19d5307c-ebfe-45b7-8ac5-a070db4bba10",
+      "home": {
+        ".claude.json": {
+          "size": 158027,
+          "sha256": "5e20cbff6ca6c5793a7a7d88da2c52ce5b2e6658827e417e36146052c7718262",
+          "kept_sha256": "5e20cbff6ca6c5793a7a7d88da2c52ce5b2e6658827e417e36146052c7718262",
+          "ends_with_newline": false
+        },
+        ".last-cleanup": {
+          "size": 24,
+          "sha256": "c2fdd7ed313c9c2374fe559717c4c860f3843021b0056e458fe8a24667169b72",
+          "ends_with_newline": false
+        },
+        "policy-limits.json": {
+          "size": 341,
+          "sha256": "7c723f726868e7bb0cb86aff2ceb491b72c7f8d99903148f55a2858295ff6c74",
+          "kept_sha256": "7c723f726868e7bb0cb86aff2ceb491b72c7f8d99903148f55a2858295ff6c74",
+          "ends_with_newline": false
+        },
+        "policy-limits.json.signature.json": {
+          "size": 3006,
+          "sha256": "7467c3d5bbaa39b77181a1f4f5974746b804a85aa2bad54abf28ee2ec14ced99",
+          "kept_sha256": "7467c3d5bbaa39b77181a1f4f5974746b804a85aa2bad54abf28ee2ec14ced99",
+          "ends_with_newline": false
+        },
+        "policy-limits.json.stamp.json": {
+          "size": 225,
+          "sha256": "a5bc48facb362d3a932bda7c9acc3101b62a74c9ec5de9b5bb89583a954d5336",
+          "kept_sha256": "a5bc48facb362d3a932bda7c9acc3101b62a74c9ec5de9b5bb89583a954d5336",
+          "ends_with_newline": false
+        },
+        "projects/-tmp-flotilla-session-log-claude-code-work/19d5307c-ebfe-45b7-8ac5-a070db4bba10.jsonl": {
+          "size": 214865,
+          "sha256": "667b345c0e9dfa378299ec82f4eba309f8a486fdc6c28c082848e70cf70d7736",
+          "kept_sha256": "3c6c6555f191ce11416fdf9b0bc717cd1c113bcd6b14ac6f943186dfe801d274",
+          "ends_with_newline": true
+        },
+        "projects/-tmp-flotilla-session-log-claude-code-work/19d5307c-ebfe-45b7-8ac5-a070db4bba10/subagents/agent-a43b2ffaf286f986f.jsonl": {
+          "size": 104141,
+          "sha256": "50683fc7be73feeff6b2bc7b7c4cd9eadd4337b216f48a6568d3566f7b3db44b",
+          "kept_sha256": "50683fc7be73feeff6b2bc7b7c4cd9eadd4337b216f48a6568d3566f7b3db44b",
+          "ends_with_newline": true
+        },
+        "projects/-tmp-flotilla-session-log-claude-code-work/19d5307c-ebfe-45b7-8ac5-a070db4bba10/subagents/agent-a43b2ffaf286f986f.meta.json": {
+          "size": 295,
+          "sha256": "a038e0cec7057977064c6e2dec54dafa2868c8dac034486d7c7aca26e1118093",
+          "kept_sha256": "a038e0cec7057977064c6e2dec54dafa2868c8dac034486d7c7aca26e1118093",
+          "ends_with_newline": false
+        },
+        "projects/-tmp-flotilla-session-log-claude-code-work/722e9d0d-5223-445b-bd2e-1fa69378921d.jsonl": {
+          "size": 176773,
+          "sha256": "7a34013dc4b78bae6ebdd171af5663d79d58677c75e2ed1f1d88189ae5a44cf3",
+          "kept_sha256": "7a34013dc4b78bae6ebdd171af5663d79d58677c75e2ed1f1d88189ae5a44cf3",
+          "ends_with_newline": true
+        },
+        "remote-settings.json": {
+          "size": 2,
+          "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+          "kept_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+          "ends_with_newline": false
+        },
+        "remote-settings.json.synced-at": {
+          "size": 13,
+          "sha256": "79500bfe6d7ac56e24c2a393a183bc12f11b93d4bd8a048e340a5b0807e7cf2b",
+          "kept_sha256": "79500bfe6d7ac56e24c2a393a183bc12f11b93d4bd8a048e340a5b0807e7cf2b",
+          "ends_with_newline": false
+        }
+      }
+    }
+  ],
+  "restores": [
+    {
+      "thread": "722e9d0d-5223-445b-bd2e-1fa69378921d",
+      "files": [
+        "projects/-tmp-flotilla-session-log-claude-code-work/722e9d0d-5223-445b-bd2e-1fa69378921d.jsonl"
+      ],
+      "recalled": true
+    },
+    {
+      "thread": "19d5307c-ebfe-45b7-8ac5-a070db4bba10",
+      "files": [
+        "projects/-tmp-flotilla-session-log-claude-code-work/19d5307c-ebfe-45b7-8ac5-a070db4bba10.jsonl"
+      ],
+      "recalled": true
+    }
+  ]
+}

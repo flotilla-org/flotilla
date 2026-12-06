@@ -750,25 +750,28 @@ enum AdapterFlavor {
 }
 
 /// Names the bash or zsh Claude Code's Bash tool runs in, instead of one it picks
-/// from `SHELL` or the first it finds (#4173). Claude Code 2.1.287 accepts a path
+/// from `SHELL` or the first it finds (#4173). Claude Code [`CLAUDE_CODE_VERIFIED`] accepts a path
 /// containing `bash` or `zsh` that is executable, and otherwise detects one.
 pub const CLAUDE_CODE_SHELL_ENV: &str = "CLAUDE_CODE_SHELL";
 
-/// The Claude Code harness version whose `CLAUDE_CODE_SHELL` handling was read;
-/// `ci/crew-image/test-harness-pins.py` fails when the stdlib pin moves past it.
-pub const CLAUDE_CODE_SHELL_VERIFIED: &str = "2.1.287";
+/// The Claude Code release this crate was read against: its `CLAUDE_CODE_SHELL` handling and
+/// the hook payloads [`crate::hooks`] parses. `ci/crew-image/test-harness-pins.py` fails when
+/// the stdlib pin moves past it.
+pub const CLAUDE_CODE_VERIFIED: &str = "2.1.337";
 
-/// The Codex harness version whose shell configuration was read for
-/// [`CODEX_LAUNCH_ENVIRONMENT_OVERRIDES`]; `ci/crew-image/test-harness-pins.py`
-/// fails when the stdlib pin moves past it.
-pub const CODEX_LAUNCH_ENVIRONMENT_VERIFIED: &str = "0.160.0";
+/// The Codex release whose source every Codex contract in this crate was read against: the
+/// launch overrides below, the composer, footer, prompt and hook-review text the screen
+/// classifiers match, and the hook schemas and trust records in [`crate::hooks`].
+/// `ci/crew-image/test-harness-pins.py` fails when the stdlib pin moves past it.
+pub const CODEX_VERIFIED: &str = "0.174.0";
 
 /// Keep the launch environment, `PATH` included, in Codex's tool commands (#4173).
-/// At openai/codex rust-v0.160.0, `allow_login_shell` (default true,
+/// At [`CODEX_VERIFIED`], `allow_login_shell` (default true,
 /// codex-rs/config/src/config_toml.rs) runs model commands as `$shell -lc`, and the
 /// stable `shell_snapshot` feature (codex-rs/features/src/lib.rs) replays the exports of
 /// a login shell taken from passwd, `PATH` included, over every command. Both are needed:
-/// the snapshot is taken whatever `allow_login_shell` says.
+/// the snapshot is taken with a login shell whatever `allow_login_shell` says
+/// (codex-rs/core/src/environment_selection.rs).
 pub const CODEX_LAUNCH_ENVIRONMENT_OVERRIDES: &[&str] = &["allow_login_shell=false", "features.shell_snapshot=false"];
 
 /// Names the flotilla environment a session runs in. Docker vessels and
@@ -900,7 +903,7 @@ impl AgentAdapter for CliAgentAdapter {
             AdapterFlavor::ClaudeCode { .. } => None,
             AdapterFlavor::Codex { .. } => Some(if codex_screen_needs_input(screen) {
                 TerminalAttentionState::NeedsInput
-            } else if screen.lines().any(codex_working_line) {
+            } else if screen.lines().any(codex_working_line) || codex_streaming_hint(screen) {
                 TerminalAttentionState::Working
             } else if codex_composer_visible(screen) {
                 TerminalAttentionState::Idle
@@ -1055,7 +1058,19 @@ fn codex_working_line(line: &str) -> bool {
     line.trim_start().trim_start_matches('•').trim_start().starts_with("Working (") && line.contains("esc to interrupt")
 }
 
-// Codex rust-v0.160.0: codex-rs/tui/src/chatwidget.rs, PLACEHOLDER and
+// Codex [`CODEX_VERIFIED`] tui/src/bottom_pane/chat_composer/passive_hints.rs: while a
+// reply streams with the status indicator hidden, the footer's bottom row names the
+// interrupt key where the shortcuts hint was.
+fn codex_streaming_hint(screen: &str) -> bool {
+    screen
+        .lines()
+        .map(str::trim)
+        .rfind(|line| !line.is_empty())
+        .map(|line| line.strip_prefix("tab to queue message · ").unwrap_or(line))
+        .is_some_and(|line| line.starts_with("esc to interrupt") || line.starts_with("esc twice to interrupt"))
+}
+
+// Codex [`CODEX_VERIFIED`]: codex-rs/tui/src/chatwidget.rs, PLACEHOLDER and
 // SIDE_PLACEHOLDER (selected by chatwidget/side.rs). The cleat capture path
 // supplies plain text, not cells or the dim attribute used for placeholders.
 const CODEX_COMPOSER_PLACEHOLDERS: &[&str] = &["Ask Codex to do anything", "Ask a follow-up question"];
@@ -1088,7 +1103,7 @@ fn codex_composer_visible(screen: &str) -> bool {
     // idle. Exact known placeholders also work on captures cropped above it.
     let idle = (text.is_empty() && footer.is_some()) || CODEX_COMPOSER_PLACEHOLDERS.contains(&text);
     if !idle && !text.is_empty() {
-        tracing::debug!(codex_version = "rust-v0.160.0", "unrecognised Codex composer text; delivery remains blocked");
+        tracing::debug!(codex_verified = CODEX_VERIFIED, "unrecognised Codex composer text; delivery remains blocked");
     }
     idle
 }
@@ -1123,7 +1138,8 @@ fn codex_obstruction(screen: &str) -> Option<flotilla_resources::ScreenObstructi
 }
 
 fn codex_footer_chrome(line: &str) -> bool {
-    // rust-v0.160.0 rows beneath the model footer: the shortcuts hint, which may
+    // Codex [`CODEX_VERIFIED`] rows beneath the model footer: the shortcuts hint
+    // (bottom_pane/chat_composer/passive_hints.rs), which may
     // share its row with a right-aligned warning, and wrapped warning rows.
     // #2927 captured scrollback footer: keep the complete hint so a draft
     // beginning with "New activity" cannot be mistaken for footer chrome.
@@ -1131,7 +1147,7 @@ fn codex_footer_chrome(line: &str) -> bool {
 }
 
 fn codex_background_terminal_footer(line: &str) -> bool {
-    // rust-v0.160.0: bottom_pane/unified_exec_footer.rs. Background sessions
+    // Codex [`CODEX_VERIFIED`]: bottom_pane/unified_exec_footer.rs. Background sessions
     // render above the model footer and do not make the foreground turn busy.
     let Some((count, status)) = line.split_once(' ') else { return false };
     !count.is_empty()
@@ -1139,7 +1155,7 @@ fn codex_background_terminal_footer(line: &str) -> bool {
         && (status.starts_with("background terminal running · /ps") || status.starts_with("background terminals running · /ps"))
 }
 
-// Codex rust-v0.160.0 tui/src/startup_hooks_review.rs and
+// Codex [`CODEX_VERIFIED`] tui/src/startup_hooks_review.rs and
 // tui/src/bottom_pane/hooks_browser_view.rs. Match visible headings with
 // interactive footer chrome so quoted hook output does not become a prompt.
 fn codex_hook_review(screen: &str) -> bool {
@@ -1149,14 +1165,17 @@ fn codex_hook_review(screen: &str) -> bool {
             && lines.iter().any(|line| line.contains("enter review · esc close") || line.ends_with("esc back")))
 }
 
+// Codex [`CODEX_VERIFIED`]: tui/src/onboarding/trust_directory.rs and the
+// approval titles in tui/src/bottom_pane/approval_overlay.rs.
 fn codex_screen_needs_input(screen: &str) -> bool {
     let approval_prompt = [
-        "Do you trust the contents of this directory?",
+        "Trust this folder? Codex can read",
+        "Would you like to send input to ",
         "Would you like to run the following command?",
         "Do you want to approve network access to ",
         "Would you like to grant these permissions?",
         "Would you like to make the following edits?",
-        " needs your approval.",
+        "Codex cannot display this form from ",
     ]
     .iter()
     .any(|prompt| screen.contains(prompt));
@@ -3045,7 +3064,8 @@ mod tests {
     }
 
     // #3823: the combined staged home and invocation must discover each crew
-    // hook once, with the trust record reported by real Codex 0.160.0.
+    // hook once, with the trust record reported by real Codex 0.160.0, whose keys and
+    // hashes CODEX_VERIFIED reports unchanged (codex-hooks-list.json).
     // Configuration glue: exhaust fresh and previous-generation homes, including
     // an unrelated hook, rather than generating subprocess or concurrency inputs.
     #[tokio::test]
@@ -3110,7 +3130,7 @@ mod tests {
     }
 
     // Issue #3724: hook trust dialogs and each review screen require operator input.
-    // Recorded dialog plus upstream 0.160.0 rendered browser snapshots cover both levels.
+    // Recorded dialog plus CODEX_VERIFIED's rendered browser snapshots cover both levels.
     #[test]
     fn codex_hook_review_needs_input() {
         let registry = discovered_registry();
@@ -3139,12 +3159,13 @@ mod tests {
         let codex = registry.get("codex").expect("codex adapter");
 
         for screen in [
-            "Do you trust the contents of this directory?\n› 1. Yes, continue\n  2. No, quit\n\nPress enter to continue",
+            "  Trust this folder? Codex can read, edit, and run files here,\n  subject to your permission settings.\n\n› 1. Trust and continue\n  2. Quit\n\n  enter continue · esc quit",
             "Would you like to run the following command?\n\n$ cargo test\n\n› 1. Yes, proceed\n  2. No, tell Codex what to do differently",
             "Do you want to approve network access to \"github.com\"?\n\n› 1. Approve once\n  2. Deny",
             "Would you like to grant these permissions?\n\n› 1. Yes\n  2. No",
             "Would you like to make the following edits?\n\n› 1. Yes\n  2. No",
-            "github needs your approval.\n\n› 1. Approve\n  2. Deny",
+            "Codex cannot display this form from github.\n\n› 1. Approve\n  2. Deny",
+            "Would you like to send input to terminal 3?\n\n› 1. Yes, proceed\n  2. No",
             "Question 1/2 (2 unanswered)\n\nWhich environment?\n\n› 1. Staging\n  2. Production\n\nenter to submit answer",
         ] {
             assert_eq!(codex.classify_screen_attention(screen), Some(TerminalAttentionState::NeedsInput), "{screen}");
@@ -3158,6 +3179,26 @@ mod tests {
         let screen = "• Working (57s • esc to interrupt)\n\n› Run /review on my current changes\n\ngpt-5.6-sol high · /workspace";
 
         assert_eq!(codex.classify_screen_attention(screen), Some(TerminalAttentionState::Working));
+    }
+
+    // CODEX_VERIFIED streams a reply with the status indicator hidden and names the
+    // interrupt key in the footer's bottom row (chatwidget/snapshots/
+    // codex_tui__chatwidget__tests__streaming_interrupt_hint.snap).
+    #[test]
+    fn codex_streaming_interrupt_hint_is_working() {
+        let registry = discovered_registry();
+        let codex = registry.get("codex").expect("codex adapter");
+        let footer = "\n\n  gpt-6.1-sol default · /workspace\n";
+        for (composer, hint) in [
+            ("› Ask Codex to do anything", "  esc to interrupt"),
+            ("› also check the docs", "  tab to queue message · esc to interrupt"),
+            ("› Ask Codex to do anything", "  esc twice to interrupt                        Vim: Insert"),
+        ] {
+            let screen = format!("• The reply so far\n\n{composer}{footer}{hint}\n");
+            assert_eq!(codex.classify_screen_attention(&screen), Some(TerminalAttentionState::Working), "{screen}");
+        }
+        let quoted = format!("esc to interrupt\n\n› Ask Codex to do anything{footer}  ? for shortcuts\n");
+        assert_eq!(codex.classify_screen_attention(&quoted), Some(TerminalAttentionState::Idle), "{quoted}");
     }
 
     // #2599: previous submitted prompts remain on screen, especially after a
@@ -3181,7 +3222,7 @@ mod tests {
         assert_eq!(codex.classify_screen_attention(&screen), Some(TerminalAttentionState::Idle));
     }
 
-    // #2648: every empty-composer placeholder shipped by rust-v0.160.0 must
+    // #2648: every empty-composer placeholder shipped by CODEX_VERIFIED must
     // remain idle, including a cropped capture without the status footer.
     // Live r531 screen (2026-10-05): the shortcuts hint follows the model footer.
     #[test]
@@ -3235,7 +3276,7 @@ mod tests {
             include_str!("fixtures/codex-2927/scrolled-back.txt").to_string(),
             include_str!("fixtures/codex-2927/working-after-release.txt").to_string(),
             "Select reasoning effort\n› 1. High\n  2. Low".to_string(),
-            "Do you trust the contents of this directory?\n› 1. Yes, continue\n  2. No, quit\n\nPress enter to continue".to_string(),
+            "  Trust this folder? Codex can read, edit, and run files here,\n  subject to your permission settings.\n\n› 1. Trust and continue\n  2. Quit\n\n  enter continue · esc quit".to_string(),
         ] {
             assert_eq!(codex.classify_screen_obstruction(&screen), None, "{screen}");
         }

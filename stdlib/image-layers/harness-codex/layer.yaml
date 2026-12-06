@@ -2,32 +2,32 @@
 # Node. The package is the release's codex-package-<target>.tar.gz, which
 # carries bin/codex plus its bundled resources (rg, bwrap) located through
 # codex-package.json. sha256 values are the release asset digests published
-# by GitHub for openai/codex rust-v0.160.0, confirmed by downloading both.
+# by GitHub for openai/codex rust-v0.174.0, confirmed by downloading both.
 # The artifacts are the x86_64 and aarch64 musl packages.
 #
 # Codex has no self-updater and no environment switch for its update notice
 # (`check_for_update_on_startup` lives in the crew's config.toml); a harness
 # bump is a new version of this layer.
 name: harness-codex
-version: 0.160.0
+version: 0.174.0
 tier: agent_runtime
-provides: [harness:codex, harness:codex@0.160.0]
+provides: [harness:codex, harness:codex@0.174.0]
 requires: []
 pins:
   codex:
-    version: 0.160.0
+    version: 0.174.0
     artifacts:
       amd64:
-        url: https://github.com/openai/codex/releases/download/rust-v0.160.0/codex-package-x86_64-unknown-linux-musl.tar.gz
-        sha256: 4fcc47ab57f52ff75363951a8761146cd10c8288bd86fed45487dbb204a16b71
+        url: https://github.com/openai/codex/releases/download/rust-v0.174.0/codex-package-x86_64-unknown-linux-musl.tar.gz
+        sha256: c354d08714521549f1b7f68de00c1eceab1672ef621f421e803ba056a7a51013
         unpack: tar.gz
       arm64:
-        url: https://github.com/openai/codex/releases/download/rust-v0.160.0/codex-package-aarch64-unknown-linux-musl.tar.gz
-        sha256: 7f0fe42ff22ecfa3a47bc4a34f5b22c4218b431a4ec0aba51c7d98299f07900c
+        url: https://github.com/openai/codex/releases/download/rust-v0.174.0/codex-package-aarch64-unknown-linux-musl.tar.gz
+        sha256: 9f1bb312a958178ac3e08a1cadb39a9f1a7eaa8db49de69108e53c4500a5e90a
         unpack: tar.gz
 probe: |
   set -eu
-  codex --version | grep -E '(^|[^0-9])0\.160\.0([^0-9.]|$)'
-  test "$(command -v codex)" = /opt/flotilla/harnesses/codex/0.160.0/bin/codex
+  codex --version | grep -E '(^|[^0-9])0\.174\.0([^0-9.]|$)'
+  test "$(command -v codex)" = /opt/flotilla/harnesses/codex/0.174.0/bin/codex
 context_files: []
 build_secrets: []
