@@ -137,6 +137,21 @@ async fn serve_feed(mut conn: Box<dyn Stream>, state: Arc<Mutex<Option<BindingSt
         }
         head.push(byte[0]);
     }
+    // As Tender does, serve only the representations it has.
+    let head = String::from_utf8_lossy(&head).to_lowercase();
+    let accepted = head.lines().find_map(|l| l.strip_prefix("accept:")).map_or("", str::trim);
+    if !accepted
+        .split(',')
+        .any(|kind| matches!(kind.split(';').next().unwrap().trim(), "application/jsonl" | "application/cbor-seq" | "*/*"))
+    {
+        let body = r#"{"code":"unsupported_format","message":"no acceptable representation"}"#;
+        let refusal = format!(
+            "HTTP/1.1 406 Not Acceptable\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = conn.write_all(refusal.as_bytes()).await;
+        return;
+    }
     let line = |event: &Event| serde_json::to_string(event).unwrap() + "\n";
     let mut out = String::from("HTTP/1.1 200 OK\r\ncontent-type: application/jsonl\r\nconnection: close\r\n\r\n");
     out += &line(&Event::Epoch { epoch: "1".into() });

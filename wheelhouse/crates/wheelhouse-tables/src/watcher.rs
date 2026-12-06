@@ -198,7 +198,7 @@ async fn read_until_served(endpoint: &Endpoint, path: &str) -> Vec<u8> {
 /// `GET path`'s body, if the server answers 2xx. binnacle's transport asks
 /// only for watches.
 async fn read(endpoint: &Endpoint, path: &str) -> Result<Vec<u8>, String> {
-    let (response, _connection) = get(endpoint, path).await?;
+    let (response, _connection) = get(endpoint, path, "application/json").await?;
     let body = Limited::new(response.into_body(), MOST_READ).collect().await.map_err(|e| e.to_string())?.to_bytes();
     Ok(body.to_vec())
 }
@@ -210,7 +210,7 @@ async fn follow(endpoint: &Endpoint, path: &str, came: impl Fn(Came)) {
     loop {
         // The headers are bounded, so a feed that never answers is lost;
         // its body, which may be quiet for hours, is not.
-        let why = match tokio::time::timeout(READ_TIMEOUT, get(endpoint, path)).await {
+        let why = match tokio::time::timeout(READ_TIMEOUT, get(endpoint, path, FEED_FORMAT)).await {
             Ok(Ok((response, _connection))) => {
                 let opened = tokio::time::Instant::now();
                 let mut body = response.into_body();
@@ -278,12 +278,17 @@ impl Drop for Connection {
     }
 }
 
-/// `GET path` at a local endpoint, asked with `Host: localhost` as binnacle
-/// asks it; the response, if the server answers 2xx, and its connection.
-async fn get(endpoint: &Endpoint, path: &str) -> Result<(Response<Incoming>, Connection), String> {
+/// What Tender's change feed is asked for: it serves only JSON Lines and a
+/// CBOR sequence, and refuses `application/json` with a 406.
+const FEED_FORMAT: &str = "application/jsonl";
+
+/// `GET path` at a local endpoint as `accept`, asked with `Host: localhost`
+/// as binnacle asks it; the response, if the server answers 2xx, and its
+/// connection.
+async fn get(endpoint: &Endpoint, path: &str, accept: &str) -> Result<(Response<Incoming>, Connection), String> {
     let request = Request::get(path)
         .header(header::HOST, "localhost")
-        .header(header::ACCEPT, "application/json")
+        .header(header::ACCEPT, accept)
         .body(Empty::<Bytes>::new())
         .map_err(|e| e.to_string())?;
     let response = match endpoint {
