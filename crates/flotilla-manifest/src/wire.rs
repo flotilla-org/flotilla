@@ -55,17 +55,6 @@ pub struct MetadataPathSegmentValue {
     pub label: Option<String>,
 }
 
-impl MetadataPathSegmentValue {
-    pub fn text(key: impl Into<String>, value: impl Into<String>) -> Self {
-        MetadataPathSegmentValue { key: key.into(), value: MetadataPathValue::Text(value.into()), label: None }
-    }
-
-    pub fn with_label(mut self, label: impl Into<String>) -> Self {
-        self.label = Some(label.into());
-        self
-    }
-}
-
 /// Labels are presentation, not identity — mirror andamento's equality.
 impl PartialEq for MetadataPathSegmentValue {
     fn eq(&self, other: &Self) -> bool {
@@ -103,14 +92,6 @@ pub enum MetadataPathValue {
     StringList(Vec<String>),
 }
 
-/// A key=value identity node in the PM's metadata graph. Facts published
-/// against an identity resolve transitively onto every pane carrying it.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct MetadataIdentity {
-    pub key: String,
-    pub value: MetadataValue,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "id", rename_all = "kebab-case")]
 pub enum PaneTarget {
@@ -139,16 +120,13 @@ impl MetadataValueUpdate {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
-#[builder(on(String, into))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MetadataPatch {
     pub target: MetadataTarget,
     pub source_id: String,
     #[serde(default)]
-    #[builder(default)]
     pub set: BTreeMap<String, MetadataValueUpdate>,
     #[serde(default)]
-    #[builder(default)]
     pub unset: Vec<String>,
 }
 
@@ -168,14 +146,6 @@ impl MetadataPatch {
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum WireMessage {
     MetadataPatch(MetadataPatch),
-}
-
-/// An identity the PM reports as present on at least one pane.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ObservedMetadataIdentity {
-    pub identity: MetadataIdentity,
-    pub target_count: usize,
-    pub nearest_distance: usize,
 }
 
 #[cfg(test)]

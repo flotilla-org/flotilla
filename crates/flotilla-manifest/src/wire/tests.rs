@@ -78,15 +78,6 @@ fn plugin_pane_patch_round_trips() {
 }
 
 #[test]
-fn observed_identities_round_trip() {
-    let raw = fixture("observed_identities.json");
-    let original: Value = serde_json::from_str(&raw).expect("fixture is valid JSON");
-    let observed: Vec<ObservedMetadataIdentity> = serde_json::from_str(&raw).expect("mirror deserializes");
-    assert_eq!(serde_json::to_value(&observed).expect("mirror serializes"), original);
-    assert_eq!(observed[0].identity.key, "flotilla.session");
-}
-
-#[test]
 fn pipe_payload_is_the_tagged_compact_envelope() {
     let patch = MetadataPatch {
         target: MetadataTarget::Entity(EntityRef::new("convoy", "dev/empty@fleet")),
@@ -128,7 +119,10 @@ fn entity_refs_survive_the_pm_pipe_envelope() {
 
 #[test]
 fn segment_identity_ignores_labels() {
-    let path_plain = MetadataPathSegmentValue::text("vcs.repo", "flotilla-org/flotilla");
-    let path_labelled = MetadataPathSegmentValue::text("vcs.repo", "flotilla-org/flotilla").with_label("flotilla");
-    assert_eq!(path_plain, path_labelled);
+    let segment = |label: Option<&str>| MetadataPathSegmentValue {
+        key: "vcs.repo".to_owned(),
+        value: MetadataPathValue::Text("flotilla-org/flotilla".to_owned()),
+        label: label.map(str::to_owned),
+    };
+    assert_eq!(segment(None), segment(Some("flotilla")));
 }

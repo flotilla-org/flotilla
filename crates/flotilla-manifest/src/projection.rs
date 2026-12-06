@@ -8,13 +8,10 @@ use flotilla_resources::{
 
 use crate::{
     keys::{
-        KEY_CHANGE_REQUEST_AUTHOR, KEY_CHANGE_REQUEST_AUTHOR_OBSERVED_AT, KEY_CHANGE_REQUEST_CHECKS, KEY_CHANGE_REQUEST_CHECKS_OBSERVED_AT,
-        KEY_CHANGE_REQUEST_HEAD_SHA, KEY_CHANGE_REQUEST_HEAD_SHA_OBSERVED_AT, KEY_CHANGE_REQUEST_MERGEABLE,
+        KEY_CHANGE_REQUEST_CHECKS, KEY_CHANGE_REQUEST_CHECKS_OBSERVED_AT, KEY_CHANGE_REQUEST_MERGEABLE,
         KEY_CHANGE_REQUEST_MERGEABLE_OBSERVED_AT, KEY_CHANGE_REQUEST_READINESS, KEY_CHANGE_REQUEST_REVIEW_ACTIONABLE_AT_HEAD,
         KEY_CHANGE_REQUEST_REVIEW_ACTIONABLE_AT_HEAD_OBSERVED_AT, KEY_CHANGE_REQUEST_REVIEW_DECISION,
-        KEY_CHANGE_REQUEST_REVIEW_DECISION_OBSERVED_AT, KEY_CHANGE_REQUEST_REVIEW_REQUESTED_FROM_OWNER,
-        KEY_CHANGE_REQUEST_REVIEW_REQUESTED_FROM_OWNER_OBSERVED_AT, KEY_CHANGE_REQUEST_STATE, KEY_CHANGE_REQUEST_STATE_OBSERVED_AT,
-        KEY_CHANGE_REQUEST_TITLE, KEY_CHANGE_REQUEST_TITLE_OBSERVED_AT, KEY_CHANGE_REQUEST_WEB_URL, KEY_CHANGE_REQUEST_WEB_URL_OBSERVED_AT,
+        KEY_CHANGE_REQUEST_REVIEW_DECISION_OBSERVED_AT, KEY_CHANGE_REQUEST_STATE, KEY_CHANGE_REQUEST_STATE_OBSERVED_AT,
     },
     wire::MetadataValue,
 };
@@ -155,11 +152,6 @@ impl ReadinessInputs<'_> {
 trait PresentationValue {
     fn presentation_value(&self) -> MetadataValue;
 }
-impl PresentationValue for String {
-    fn presentation_value(&self) -> MetadataValue {
-        MetadataValue::text(self)
-    }
-}
 impl PresentationValue for bool {
     fn presentation_value(&self) -> MetadataValue {
         MetadataValue::Bool(*self)
@@ -199,13 +191,9 @@ pub fn change_request_facts(status: Option<&ChangeRequestStatus>, landed: bool) 
         ),
     )];
     if let Some(status) = status {
-        observe(&mut facts, KEY_CHANGE_REQUEST_TITLE, KEY_CHANGE_REQUEST_TITLE_OBSERVED_AT, &status.title);
-        observe(&mut facts, KEY_CHANGE_REQUEST_AUTHOR, KEY_CHANGE_REQUEST_AUTHOR_OBSERVED_AT, &status.author);
-        observe(&mut facts, KEY_CHANGE_REQUEST_WEB_URL, KEY_CHANGE_REQUEST_WEB_URL_OBSERVED_AT, &status.web_url);
         observe(&mut facts, KEY_CHANGE_REQUEST_STATE, KEY_CHANGE_REQUEST_STATE_OBSERVED_AT, &status.state);
         observe(&mut facts, KEY_CHANGE_REQUEST_CHECKS, KEY_CHANGE_REQUEST_CHECKS_OBSERVED_AT, &status.checks);
         observe(&mut facts, KEY_CHANGE_REQUEST_MERGEABLE, KEY_CHANGE_REQUEST_MERGEABLE_OBSERVED_AT, &status.mergeable);
-        observe(&mut facts, KEY_CHANGE_REQUEST_HEAD_SHA, KEY_CHANGE_REQUEST_HEAD_SHA_OBSERVED_AT, &status.head_sha);
         observe(
             &mut facts,
             KEY_CHANGE_REQUEST_REVIEW_ACTIONABLE_AT_HEAD,
@@ -213,12 +201,6 @@ pub fn change_request_facts(status: Option<&ChangeRequestStatus>, landed: bool) 
             &status.review.actionable_at_head,
         );
         observe(&mut facts, KEY_CHANGE_REQUEST_REVIEW_DECISION, KEY_CHANGE_REQUEST_REVIEW_DECISION_OBSERVED_AT, &status.review_decision);
-        observe(
-            &mut facts,
-            KEY_CHANGE_REQUEST_REVIEW_REQUESTED_FROM_OWNER,
-            KEY_CHANGE_REQUEST_REVIEW_REQUESTED_FROM_OWNER_OBSERVED_AT,
-            &status.review_requested_from_owner,
-        );
     }
     facts
 }
