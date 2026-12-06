@@ -82,18 +82,16 @@ mod merge_check;
 mod repository_discovery;
 use flotilla_change_request::ChangeRequestTracker;
 use flotilla_projections::ports::ResolvedAttach;
-#[cfg(test)]
-use flotilla_protocol::CheckoutArchiveStatus;
 use flotilla_protocol::{
     commands::{AttachMode, RepositoryIdentityChange},
     qualified_path::QualifiedPath,
     result_set::{ConvoyChangeRequest, Rows},
-    AttachBinding, CanonicalHostId, CheckoutArchiveOutcome, CliListKind, CliListResponse, CliListRow, Command, CommandAction, CommandValue,
-    ConvoyExplanation, CrewCommandContext, CrewListResponse, DaemonEvent, DispatchQueueResponse, EnvironmentId, FleetHealthResponse,
-    FleetListResponse, FulfilmentListResponse, HostListResponse, HostName, HostProviderStatus, HostProvidersResponse, HostStatusResponse,
-    HostSummary, NodeId, NodeInfo, PeerConnectionState, PrincipalRef, ProjectListResponse, ProviderData, ProviderInfo, QueryCursor,
-    RepoIdentity, RepoInfo, RepoProvidersResponse, RepoSummary, ResolvedAttachPlan, ResourceRef, StatusResponse, StreamKey,
-    SurfaceDeclaration, TopologyResponse, TopologyRoute, AGENT_ADAPTER_PROVIDER_CATEGORY, TERMINAL_POOL_PROVIDER_CATEGORY,
+    AttachBinding, CanonicalHostId, CliListKind, CliListResponse, CliListRow, Command, CommandAction, CommandValue, ConvoyExplanation,
+    CrewCommandContext, CrewListResponse, DaemonEvent, DispatchQueueResponse, EnvironmentId, FleetHealthResponse, FleetListResponse,
+    FulfilmentListResponse, HostListResponse, HostName, HostProviderStatus, HostProvidersResponse, HostStatusResponse, HostSummary, NodeId,
+    NodeInfo, PeerConnectionState, PrincipalRef, ProjectListResponse, ProviderData, ProviderInfo, QueryCursor, RepoIdentity, RepoInfo,
+    RepoProvidersResponse, RepoSummary, ResolvedAttachPlan, ResourceRef, StatusResponse, StreamKey, SurfaceDeclaration, TopologyResponse,
+    TopologyRoute, AGENT_ADAPTER_PROVIDER_CATEGORY, TERMINAL_POOL_PROVIDER_CATEGORY,
 };
 use flotilla_resources::{
     host_direct_environment_name, observed_change_request_subjects, ChangeRequest as ResourceChangeRequest,
@@ -858,8 +856,6 @@ pub struct InProcessDaemon {
     surfaces: Surfaces,
     /// The checkouts this host's refresh discovered: local facts, in memory.
     discovered_checkouts: DiscoveredCheckouts,
-    /// This home's Checkout controller's rechecks, which carry a person's archive ruling to it.
-    checkout_rechecks: Arc<flotilla_provisioning::engine::checkout_actuator::CheckoutRechecks>,
     /// Serializes observed Checkout publication with repository removal so a
     /// refresh captured before untracking cannot recreate deleted resources.
     /// Admission cleanup and resource deletion share this lock with adoption.
@@ -1534,8 +1530,6 @@ impl InProcessDaemon {
                 .config(Arc::clone(&config))
                 .host_name(host_name.clone())
                 .brief_artifact_writer(Arc::clone(&brief_artifact_writer))
-                .checkout_vcs(Arc::clone(&checkout_providers) as Arc<dyn flotilla_vcs::vcs::CheckoutVcsResolver>)
-                .local_environment_id(local_environment_id.clone())
                 .build(),
         );
         // Every convoy reader reads the engine's launches, with this home's notes on them; its
@@ -1654,7 +1648,6 @@ impl InProcessDaemon {
             resource_reads,
             attentions,
             discovered_checkouts: discovered_checkouts.clone(),
-            checkout_rechecks: Default::default(),
             observed_checkout_reconciliation: Arc::clone(&observed_checkout_reconciliation),
             aggregator_projection_state: aggregator_projection_state.clone(),
             image_layer_refresh: Default::default(),
@@ -1687,7 +1680,6 @@ impl InProcessDaemon {
             .set(engine.change_request_branches)
             .map_err(|_| "the change request branches are already installed".to_owned())?;
         daemon.change_request_observer.install_branch_probe(Arc::new(ForgeBranchProbe(Arc::downgrade(&daemon))))?;
-        crew.set_checkout_inspector(Arc::new(CheckoutInspector(Arc::downgrade(&daemon))));
         crew.set_turn_delivery_actuator(Arc::new(CrewTurnDeliveryActuator { crew: Arc::downgrade(&crew) })).await;
         let publisher: Arc<dyn flotilla_crew::leaf_engine::ResourceIntentPublisher> = Arc::new(HomeMessages(Arc::downgrade(&daemon)));
         crew.set_resource_intent_publisher(Arc::downgrade(&publisher));
@@ -2817,11 +2809,6 @@ impl InProcessDaemon {
         self.discovered_checkouts.clone()
     }
 
-    /// This home's Checkout controller's rechecks, which its runtime installs as it starts it.
-    pub fn checkout_rechecks(&self) -> Arc<flotilla_provisioning::engine::checkout_actuator::CheckoutRechecks> {
-        Arc::clone(&self.checkout_rechecks)
-    }
-
     /// Returns the current connection status for a peer host.
     pub async fn peer_connection_status(&self, node_id: &NodeId) -> PeerConnectionState {
         self.host_registry.peer_connection_status(node_id).await
@@ -2966,8 +2953,7 @@ impl InProcessDaemon {
         action: &flotilla_protocol::CommandAction,
     ) -> Result<Option<ExistingConvoyTarget>, String> {
         let (namespace, name) = match action {
-            flotilla_protocol::CommandAction::ConvoyDelete { namespace, name, .. }
-            | flotilla_protocol::CommandAction::ConvoyLink { namespace, name, .. }
+            flotilla_protocol::CommandAction::ConvoyLink { namespace, name, .. }
             | flotilla_protocol::CommandAction::ConvoyUnlink { namespace, name, .. }
             | flotilla_protocol::CommandAction::ConvoyAbandon { namespace, name, .. }
             | flotilla_protocol::CommandAction::ConvoyRebind { namespace, name, .. }
@@ -3821,8 +3807,8 @@ impl InProcessDaemon {
     pub async fn roll_convoy_ensure(&self, namespace: &str, name: &str) -> Result<String, String> {
         self.convoy_ensure_reconciler().await?.roll_convoy_ensure(self, namespace, name).await
     }
-    async fn reap_ensured_convoy(&self, namespace: &str, ensure_name: &str, convoy_name: &str, force: bool) -> Result<(), String> {
-        self.convoy_ensure_reconciler().await?.reap_ensured_convoy(self, namespace, ensure_name, convoy_name, force).await
+    async fn reap_ensured_convoy(&self, namespace: &str, ensure_name: &str, convoy_name: &str) -> Result<(), String> {
+        self.convoy_ensure_reconciler().await?.reap_ensured_convoy(self, namespace, ensure_name, convoy_name).await
     }
     /// The daemon's injected wall clock. Placement judges Host heartbeat
     /// freshness against it, so the heartbeat stamps `heartbeat_at` from it too.
@@ -3840,8 +3826,8 @@ impl InProcessDaemon {
         self.admission.prepare_ensured_convoy(self, namespace, ensure).await
     }
 
-    pub async fn reap_convoy_internal(&self, namespace: &str, name: &str, force: bool) -> Result<(), String> {
-        self.crew.reap(namespace, name, force, None, None).await
+    pub async fn reap_convoy_internal(&self, namespace: &str, name: &str) -> Result<(), String> {
+        self.crew.reap(namespace, name).await
     }
 
     pub fn admission_free_space_floor_bytes(&self) -> Result<u64, String> {
@@ -5087,10 +5073,6 @@ impl InProcessDaemon {
         self.crew.stall(requested, reason, proposed_disposition, message).await
     }
 
-    pub async fn verify_convoy_teardown_gate(&self, namespace: &str, name: &str, force: bool) -> Result<(), String> {
-        self.crew.teardown(namespace, name, force).await
-    }
-
     /// A crew's turn ended (its Stop hook, #3108): the checkouts its terminal session works in
     /// here, those ready in its environment whose path holds its working directory, are inspected
     /// afresh through their home's checkout inspector, so their records show what the turn did.
@@ -5133,22 +5115,13 @@ impl InProcessDaemon {
         self.crew.held_checkouts(convoy).await
     }
 
-    pub async fn verify_convoy_teardown_gate_for_checkouts(
-        &self,
-        convoy: &ResourceObject<ResourceConvoy>,
-        checkout_list: &[flotilla_resources::checkout_records::CheckoutRecord],
-        force: bool,
-    ) -> Result<(), String> {
-        self.crew.verify_convoy_teardown_gate_for_checkouts(convoy, checkout_list, force).await
-    }
-
     pub async fn abandon_convoy_internal(
         &self,
         namespace: &str,
         name: &str,
         reason: &str,
         principal_ref: Option<&PrincipalRef>,
-    ) -> Result<Vec<CheckoutArchiveOutcome>, String> {
+    ) -> Result<(), String> {
         self.crew.abandon(namespace, name, reason, principal_ref).await
     }
 
@@ -5159,7 +5132,7 @@ impl InProcessDaemon {
         reason: &str,
         principal_ref: Option<&PrincipalRef>,
         before_update: F,
-    ) -> Result<Vec<CheckoutArchiveOutcome>, String>
+    ) -> Result<(), String>
     where
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = ()>,
@@ -5906,9 +5879,6 @@ impl InProcessDaemon {
             }
             CommandAction::ConvoyLink { .. } => Box::pin(crew.execute_action_convoy_link(id, command)).await,
             CommandAction::ConvoyUnlink { .. } => Box::pin(crew.execute_action_convoy_unlink(id, command)).await,
-            CommandAction::ConvoyDelete { .. } => {
-                Box::pin(crew.execute_action_convoy_delete(id, command, caller, dispatching_principal_ref)).await
-            }
             CommandAction::ConvoyAbandon { .. } => {
                 Box::pin(crew.execute_action_convoy_abandon(id, command, caller, dispatching_principal_ref)).await
             }
@@ -6018,9 +5988,6 @@ impl InProcessDaemon {
             CommandAction::PersonInbox { .. } | CommandAction::PersonAcknowledge { .. } | CommandAction::PersonAnswer { .. } => {
                 return boxed_action!(self.execute_action_person(id, &command))
             }
-            CommandAction::CheckoutRecheck { .. } | CommandAction::CheckoutArchive { .. } => {
-                return boxed_action!(self.execute_action_checkout_hold(id, &command))
-            }
             CommandAction::FleetPostInstall { .. } => return boxed_action!(executor.execute_action_fleet_post_install(id, &command)),
             CommandAction::ResourceStatusPatch { .. } => return boxed_action!(executor.execute_action_resource_status_patch(id, &command)),
             CommandAction::ResourceDelete { .. } => return boxed_action!(executor.execute_action_resource_delete(id, &command)),
@@ -6038,7 +6005,6 @@ impl InProcessDaemon {
             | CommandAction::CrewSupervise { .. }
             | CommandAction::ConvoyLink { .. }
             | CommandAction::ConvoyUnlink { .. }
-            | CommandAction::ConvoyDelete { .. }
             | CommandAction::ConvoyAbandon { .. }
             | CommandAction::ConvoyWorkForceComplete { .. }
             | CommandAction::ConvoyPromiseVerdict { .. } => return self.accept_crew_action(id, command, caller, dispatching_principal_ref),
@@ -6402,7 +6368,6 @@ impl InProcessDaemon {
         &self.environment_manager
     }
 }
-mod checkout_holds;
 mod person_inbox;
 
 #[async_trait]
@@ -6638,8 +6603,8 @@ impl ProjectOperations for InProcessDaemon {
         InProcessDaemon::resolve_forge_identity_in(self, namespace, spec).await
     }
 
-    async fn reap_ensured_convoy(&self, namespace: &str, ensure_name: &str, convoy_name: &str, force: bool) -> Result<(), String> {
-        InProcessDaemon::reap_ensured_convoy(self, namespace, ensure_name, convoy_name, force).await
+    async fn reap_ensured_convoy(&self, namespace: &str, ensure_name: &str, convoy_name: &str) -> Result<(), String> {
+        InProcessDaemon::reap_ensured_convoy(self, namespace, ensure_name, convoy_name).await
     }
 
     async fn project_add(
@@ -6734,18 +6699,6 @@ impl flotilla_observation::change_request_observer::BranchProbe for ForgeBranchP
     }
 }
 
-struct CheckoutInspector(Weak<InProcessDaemon>);
-
-#[async_trait]
-impl flotilla_crew::ports::CheckoutIntegrationInspector for CheckoutInspector {
-    #[tracing::instrument(name = "checkout_landing_evidence", skip_all, fields(checkout = %checkout.name, home = %checkout.home))]
-    async fn inspect_now(&self, namespace: &str, checkout: &flotilla_resources::checkout_records::CheckoutRecord) -> Result<(), String> {
-        let daemon = self.0.upgrade().ok_or("checkout inspector daemon unavailable")?;
-        let primitives = daemon.message_primitives();
-        primitives.inspect_checkout(namespace, &checkout.home, checkout.checkout_name()).await.map_err(|unanswered| unanswered.to_string())
-    }
-}
-
 /// Admission's standing-convoy teardown, served by the crew service.
 struct CrewTeardown(Arc<CrewService>);
 
@@ -6754,8 +6707,8 @@ impl flotilla_admission::ports::ConvoyTeardown for CrewTeardown {
     async fn abandon(&self, namespace: &str, name: &str, reason: &str, principal: Option<&PrincipalRef>) -> Result<(), String> {
         self.0.abandon(namespace, name, reason, principal).await.map(|_| ())
     }
-    async fn reap(&self, namespace: &str, name: &str, force: bool) -> Result<(), String> {
-        self.0.reap(namespace, name, force, None, None).await
+    async fn reap(&self, namespace: &str, name: &str) -> Result<(), String> {
+        self.0.reap(namespace, name).await
     }
 }
 

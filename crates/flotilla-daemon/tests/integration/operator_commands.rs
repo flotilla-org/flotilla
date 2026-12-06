@@ -7,13 +7,7 @@ use std::time::Duration;
 use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
 use flotilla_dummy_fleet::catalog::{self, CrewMix, DUMMY_FULFILMENT_KIND};
 use flotilla_protocol::{commands::CommandValue, CommandAction, ConvoyAutoAttach};
-use flotilla_resources::{
-    Convoy, ConvoyPhase, ConvoyStatus, CrewWorkPhase, Repository, RepositoryRelation, ResourceObject, TerminalSession,
-};
-
-fn in_phase(name: &str, phase: ConvoyPhase) -> impl Fn(&ResourceObject<Convoy>) -> bool + '_ {
-    move |convoy| convoy.metadata.name == name && convoy.status.as_ref().is_some_and(|status: &ConvoyStatus| status.phase == phase)
-}
+use flotilla_resources::{Convoy, ConvoyPhase, CrewWorkPhase, Repository, RepositoryRelation, ResourceObject, TerminalSession};
 
 /// The start command of a convoy of `mix` onto the dummy kind, for a test to change before it runs.
 fn start_of(role: &str, mix: CrewMix) -> Box<flotilla_protocol::ConvoyStartIntent> {
@@ -171,73 +165,4 @@ async fn an_operators_forced_completion_settles_a_crew_that_submitted_nothing() 
         .await;
     let status = convoy.status.expect("status");
     assert_eq!(status.crew_work["coder"]["coder"].phase, CrewWorkPhase::Done);
-}
-
-// A forced delete of an ended convoy whose checkout's work is not shown safe does what it says: the
-// convoy goes, or the delete is refused naming the checkout that needs a ruling. It never answers
-// ok while the reclaim still keeps the convoy.
-#[tokio::test(start_paused = true)]
-async fn a_forced_delete_of_an_ended_convoy_names_the_checkout_its_reclaim_waits_on() {
-    use flotilla_protocol::commands::CrewSupervisionAction;
-    use flotilla_resources::Checkout;
-    // Its crew fails, leaving work in its checkout the reclaim keeps.
-    let fleet = TestDaemon::builder().agent("fail_rate = 1.0").vcs("dirty_rate = 1.0").start().await;
-    let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    let stalled =
-        |convoy: &ResourceObject<Convoy>| convoy.metadata.name == name && convoy.status.as_ref().is_some_and(|s| s.stalled.is_some());
-    fleet.wait("a supervisable stall", stalled).await;
-    let fail = CommandAction::CrewSupervise {
-        namespace: Some(NAMESPACE.into()),
-        convoy: name.clone(),
-        vessel: "coder".into(),
-        role: "coder".into(),
-        operation: CrewSupervisionAction::Fail,
-        message: "Supervisor decision.".into(),
-        actor_crew_id: None,
-    };
-    assert!(!matches!(fleet.execute(fail).await, CommandValue::Error { .. }));
-    fleet.wait("Failed", in_phase(&name, ConvoyPhase::Failed)).await;
-    let checkout = fleet
-        // A checkout is named for the launch it is held for.
-        .wait("its checkout", |checkout: &ResourceObject<Checkout>| checkout.metadata.name.contains(&format!("{name}-")))
-        .await
-        .metadata
-        .name;
-
-    let deleted = fleet
-        .execute(CommandAction::ConvoyDelete { namespace: Some(NAMESPACE.into()), name: name.clone(), force: true, reason: None })
-        .await;
-    match &deleted {
-        CommandValue::Error { message } => assert!(message.contains(&checkout), "the refusal names {checkout}: {message}"),
-        _ => fleet.wait_gone::<Convoy>(&name).await,
-    }
-}
-
-// A checkout that gave up before it was created holds no work: it does not stop its convoy's
-// delete. The second convoy's branch already has the first one's merged change request, so its
-// checkout is refused the branch and gives up.
-#[tokio::test(start_paused = true)]
-async fn a_checkout_that_gave_up_before_it_was_created_does_not_block_a_delete() {
-    use flotilla_resources::{Checkout, CheckoutPhase};
-
-    let fleet = TestDaemon::builder().start().await;
-    let first = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    fleet.wait("Landed", in_phase(&first, ConvoyPhase::Landed)).await;
-    let mut intent = start_of("reuses-the-branch", CrewMix::Coder);
-    // The branch a dummy coder opens its change request from.
-    intent.branch = Some(format!("dummy/{first}/coder"));
-    let started = fleet.execute(CommandAction::ConvoyStart { intent }).await;
-    assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
-    let name =
-        fleet.list::<Convoy>().await.into_iter().find(|convoy| convoy.spec.role == "reuses-the-branch").expect("convoy").metadata.name;
-    fleet
-        .wait("its checkout given up", |checkout: &ResourceObject<Checkout>| {
-            checkout.metadata.name.contains(&format!("{name}-"))
-                && checkout.status.as_ref().is_some_and(|status| status.phase == CheckoutPhase::Failed)
-        })
-        .await;
-    let deleted = fleet
-        .execute(CommandAction::ConvoyDelete { namespace: Some(NAMESPACE.into()), name: name.clone(), force: false, reason: None })
-        .await;
-    assert_eq!(deleted, CommandValue::Ok);
 }

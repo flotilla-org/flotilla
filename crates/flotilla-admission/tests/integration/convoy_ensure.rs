@@ -179,8 +179,8 @@ async fn explicit_ensure_roll_readmits_current_config_and_retains_the_previous_g
 }
 
 #[tokio::test]
-async fn forced_convoy_delete_ends_a_convoy_whose_checkout_is_at_risk() {
-    ensure_scenarios::forced_convoy_delete_ends_a_convoy_whose_checkout_is_at_risk(&Controller).await;
+async fn a_reap_ends_a_convoy_whose_checkout_is_live() {
+    ensure_scenarios::a_reap_ends_a_convoy_whose_checkout_is_live(&Controller).await;
 }
 
 #[tokio::test]
@@ -191,11 +191,6 @@ async fn foreign_statusless_generation_at_ensure_address_blocks_admission_withou
 #[tokio::test]
 async fn generation_allocation_sees_live_and_terminal_replicated_convoys() {
     ensure_scenarios::generation_allocation_sees_live_and_terminal_replicated_convoys(&Controller).await;
-}
-
-#[tokio::test]
-async fn gone_worktree_satisfies_teardown_gate_without_integration_observation() {
-    ensure_scenarios::gone_worktree_satisfies_teardown_gate_without_integration_observation(&Controller).await;
 }
 
 #[tokio::test]
@@ -236,11 +231,6 @@ async fn reconcile_now_resets_backoff_and_admits_the_next_ensure_generation_imme
 #[tokio::test]
 async fn reconcile_now_waits_for_periodic_backing_inspection_and_keeps_one_generation() {
     ensure_scenarios::reconcile_now_waits_for_periodic_backing_inspection_and_keeps_one_generation(&Controller).await;
-}
-
-#[tokio::test]
-async fn refused_convoy_reclaim_leaves_runtime_children_untouched() {
-    ensure_scenarios::refused_convoy_reclaim_leaves_runtime_children_untouched(&Controller).await;
 }
 
 #[tokio::test]

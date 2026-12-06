@@ -15,8 +15,6 @@
 //!   provider's readiness, an input's realisation;
 //! - a record blocking a release changing ([`Actuator::release_blockers`]), such as a checkout
 //!   made in an environment ending;
-//! - a fact a held release waits on changing ([`Actuator::release_waits`]), such as a
-//!   checkout's integration once its work is cleaned up;
 //! - one of its own flights (realise, release, observe) finishing;
 //! - a [`BackingEvent`] its provider pushes, such as a container's death;
 //! - the earliest time a provider said a failed try could succeed ([`ProviderFailure::retry_at`]):
@@ -33,11 +31,11 @@
 //! that could change the outcome, or at the time its provider named, no sooner than the kind's
 //! backoff allows. A non-retryable failure, or a spent failure limit, gives up.
 //!
-//! A release is intent: the resource's record ends once its teardown has been tried, whatever the
-//! teardown left in the world ([`Unreleased::Left`]), which its kind's host-local orphan sweep
-//! reclaims. Only a release its kind holds back for a person ([`Unreleased::Held`]), such as a
-//! checkout whose work is not clean, keeps the record live; it is tried again on a change of a
-//! record it depends on or waits on, or a recheck; never on time.
+//! A release's record ends only once the thing is gone. Its teardown is provider work: a try
+//! that fails (an IO error, a container runtime, a host out of reach) is tried again within the
+//! same flight on [`RELEASE_RETRY_BACKOFF`], without end, and after [`RELEASE_TOLD_AFTER`]
+//! failures in a row a person is told, once, what could not be removed and why
+//! ([`Actuator::told_about`]).
 //!
 //! A resource whose read fails, whose flight's finding cannot be recorded, or whose observation
 //! fails is looked at again on [`LOCAL_RETRY_BACKOFF`], at most [`LOCAL_RETRY_LIMIT`] times in a
@@ -59,7 +57,11 @@ use std::{
 };
 
 use async_trait::async_trait;
-use flotilla_resources::{Clock, LOCAL_RETRY_BACKOFF, LOCAL_RETRY_LIMIT};
+use chrono::{DateTime, Utc};
+use flotilla_resources::{
+    attentions::{Attention, Attentions, Fact, Reclaiming},
+    Clock, LOCAL_RETRY_BACKOFF, LOCAL_RETRY_LIMIT, RELEASE_RETRY_BACKOFF, RELEASE_TOLD_AFTER,
+};
 use flotilla_schema::{reads::carry, Identity, KindCode, Timestamp};
 use flotilla_schema_sqlite::{stream::Service, Read, StoreError};
 use flotilla_state_machines::{
@@ -118,17 +120,6 @@ impl ProviderFailure {
     pub fn unreached(cause: Cause, home: impl Into<String>) -> Self {
         Self { cause, retryable: true, retry_at: None, unreached: Some(home.into()) }
     }
-}
-
-/// What a release did not tear down.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Unreleased {
-    /// The teardown failed for `Cause`: the record ends all the same, and what it left is its
-    /// kind's orphan sweep's to reclaim.
-    Left(Cause),
-    /// The kind holds the release back for `Cause` until a person or a fact it waits on lets it
-    /// go: the record stays live.
-    Held(Cause),
 }
 
 /// A backing fact the provider pushed for a resource.
@@ -199,18 +190,9 @@ pub trait Actuator<K: LifecycleKind>: Send + Sync + 'static {
     /// One try at realising `name`, adopting a backing that already exists; the identity it is
     /// realised under.
     async fn realise(&self, name: &str, request: &K::Request) -> Result<String, ProviderFailure>;
-    /// Tears `name`'s backing down; an absent backing is done. `identity` is the one it was
-    /// realised under, if it was.
-    async fn release(&self, name: &str, request: &K::Request, identity: Option<&str>) -> Result<(), Unreleased>;
-    /// Tears `name`'s backing down as [`Actuator::release`] does, under a person's ruling that it
-    /// may discard what a release would otherwise keep; a kind with no such choice releases it
-    /// plainly.
-    async fn release_ruled(&self, name: &str, request: &K::Request, identity: Option<&str>) -> Result<(), Unreleased>
-    where
-        K::Request: Sync,
-    {
-        self.release(name, request, identity).await
-    }
+    /// One try at tearing `name`'s backing down; an absent backing is done. `identity` is the one
+    /// it was realised under, if it was. A failure says why the thing is not gone.
+    async fn release(&self, name: &str, request: &K::Request, identity: Option<&str>) -> Result<(), Cause>;
     /// The kinds of the records [`Actuator::dependencies`], [`Actuator::usability`] and
     /// [`Actuator::release_blockers`] name.
     fn followed(&self) -> Vec<KindCode>;
@@ -228,10 +210,11 @@ pub trait Actuator<K: LifecycleKind>: Send + Sync + 'static {
     fn release_blockers(&self, _read: &mut Read<'_>, _name: &str, _request: &K::Request) -> Result<Vec<Identity>, StoreError> {
         Ok(Vec::new())
     }
-    /// The facts whose change could let a held release of `name` go, read once its holder has
-    /// ended: each one's change tries the release again.
-    fn release_waits(&self, _read: &mut Read<'_>, _name: &str, _request: &K::Request) -> Result<Vec<Identity>, StoreError> {
-        Ok(Vec::new())
+    /// What a person is told about when `name`'s release keeps failing: the convoy it was held
+    /// for, and what of the convoy's it is. None for a resource no convoy holds, whose failing
+    /// release is logged alone.
+    fn told_about(&self, _read: &mut Read<'_>, _name: &str, _request: &K::Request) -> Result<Option<(String, Reclaiming)>, StoreError> {
+        Ok(None)
     }
     /// Whether this kind holds others: if so, [`Actuator::holdings`] runs before each try.
     fn holds(&self) -> bool {
@@ -287,9 +270,11 @@ enum Action {
     BeginRelease {
         identity: Option<String>,
     },
-    /// Tear down what its release decided.
+    /// Tear down what its release decided; `told_before` when a person may have been told of its
+    /// failing before this controller started.
     Release {
         identity: Option<String>,
+        told_before: bool,
     },
     /// The attempts are spent: record the give-up.
     GiveUp {
@@ -303,7 +288,8 @@ enum Done {
     /// What an observation found, and for a holding kind what it holds, when that could be read.
     Observed(Result<Backing, Cause>, Option<Holdings>),
     Realised(Result<String, ProviderFailure>),
-    Released(Result<(), Unreleased>),
+    /// The thing is gone.
+    Released,
 }
 
 /// What a read found for one resource.
@@ -316,8 +302,6 @@ struct Found {
     holdings_complete: bool,
     /// The records its release waits on, read only once its holder has ended.
     blockers: Vec<Identity>,
-    /// The facts a held release waits on, read only once its holder has ended.
-    release_waits: Vec<Identity>,
 }
 
 impl Found {
@@ -333,14 +317,11 @@ impl Found {
 
 /// The decision for one resource, from its state and what was read for it. Its release is decided
 /// by the `BeginRelease` step, whose gate reads its holders and blockers again; a read here only
-/// says when to try it. A release held back (`release_held`) is tried again only when a record it
-/// depends on changed, or a host probe or a person's ruling rechecks it.
-fn act(state: &LifecycleState, judgement: &Judgement, found: &Found, trigger: Trigger, usable_again: bool, release_held: bool) -> Action {
+/// says when to try it. One releasing is torn down until it is gone.
+fn act(state: &LifecycleState, judgement: &Judgement, found: &Found, trigger: Trigger, usable_again: bool) -> Action {
     let usable = found.usable();
-    let release_again = !release_held || matches!(trigger, Trigger::Dependency | Trigger::Recheck);
     match state {
-        LifecycleState::Releasing { identity } if release_again => Action::Release { identity: identity.clone() },
-        LifecycleState::Releasing { .. } => Action::Nothing,
+        LifecycleState::Releasing { identity } => Action::Release { identity: identity.clone(), told_before: trigger == Trigger::Start },
         LifecycleState::Requested { .. } | LifecycleState::Realised { .. } if found.release() => {
             Action::BeginRelease { identity: state.identity().map(str::to_owned) }
         }
@@ -480,20 +461,17 @@ struct LifecyclePolicy<K: LifecycleKind, A: Actuator<K>> {
     service: Arc<Service>,
     /// Whether each resource's provider was last read usable.
     usable: BTreeMap<String, bool>,
-    /// The resources whose last release was held back: tried again only on a dependency's change
-    /// or a recheck.
-    release_held: BTreeSet<String>,
+    /// Where a release that keeps failing is told to a person, if anywhere.
+    told: Option<Told>,
     /// What each resource of a holding kind held at its last [`Actuator::holdings`].
     holdings: BTreeMap<String, Holdings>,
     /// The resources whose holdings are being read, and those of them a record changed for
     /// meanwhile: what that read finds may be stale, so it is read again.
     holding: BTreeSet<String>,
     stale_holdings: BTreeSet<String>,
-    /// The resource a recheck carrying a person's release ruling is evaluating, for that pass only.
-    ruled: Option<String>,
     /// The resources rechecked while a try of theirs was under way, which that try may not have
-    /// seen: each is rechecked once the try has ended, with the ruling one carried, if any did.
-    rechecked_after_flight: BTreeMap<String, bool>,
+    /// seen: each is rechecked once the try has ended.
+    rechecked_after_flight: BTreeSet<String>,
     /// The resources looked at again on [`LOCAL_RETRY_BACKOFF`] after a failure that named no time.
     requeued: BTreeMap<String, Requeued>,
     /// Each resource's failed reads in a row, and its failed observations in a row.
@@ -507,8 +485,7 @@ enum Landed {
     Judge,
     /// It is looked at again at once: a holding kind's resource just realised, observed for what
     /// it holds once realised; or a realised resource whose backing was found gone or broken after
-    /// its holder ended, whose release owns the ending, so the finding ends nothing and a held
-    /// release is tried again.
+    /// its holder ended, whose release owns the ending, so the finding ends nothing.
     Again,
     /// Its next try waits for the time just scheduled.
     Waits,
@@ -521,21 +498,11 @@ struct Requeued {
     displaced: Option<Timestamp>,
 }
 
-/// A recheck of one resource: by a host probe that saw its backing change, or by a person, whose
-/// recheck may carry a ruling on its release. The ruling is acted on in that recheck's pass, or,
-/// when a try of the resource is under way, in the recheck that try's end makes; it is kept
-/// nowhere else: one not acted on then is given again.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Recheck {
-    pub name: String,
-    /// A person ruled that its release may discard what a release would otherwise keep.
-    pub ruled_release: bool,
-}
-
-impl From<String> for Recheck {
-    fn from(name: String) -> Self {
-        Recheck { name, ruled_release: false }
-    }
+/// Where a release that keeps failing is told to a person.
+#[derive(Clone)]
+struct Told {
+    attentions: Arc<dyn Attentions>,
+    namespace: String,
 }
 
 /// What reaches a lifecycle controller from outside the log.
@@ -543,7 +510,8 @@ enum LifecycleWake {
     Backing(BackingEvent),
     /// The provider's pushed facts ended: so does the run.
     BackingClosed,
-    Recheck(Recheck),
+    /// A host probe saw the resource's backing change.
+    Recheck(String),
 }
 
 impl<K, A> Controller<K, A>
@@ -586,12 +554,11 @@ where
                 actuator,
                 service,
                 usable: BTreeMap::new(),
-                release_held: BTreeSet::new(),
+                told: None,
                 holdings: BTreeMap::new(),
                 holding: BTreeSet::new(),
                 stale_holdings: BTreeSet::new(),
-                ruled: None,
-                rechecked_after_flight: BTreeMap::new(),
+                rechecked_after_flight: BTreeSet::new(),
                 requeued: BTreeMap::new(),
                 read_failures: BTreeMap::new(),
                 flight_failures: BTreeMap::new(),
@@ -599,10 +566,16 @@ where
         })
     }
 
+    /// A release that keeps failing is told to a person through `attentions`, in `namespace`.
+    pub fn telling(mut self, attentions: Arc<dyn Attentions>, namespace: impl Into<String>) -> Self {
+        self.policy.told = Some(Told { attentions, namespace: namespace.into() });
+        self
+    }
+
     /// Runs until `backing` closes, or ends at once if its live resources cannot be read at the
     /// start.
     pub async fn run(self, backing: mpsc::Receiver<BackingEvent>) -> Result<(), ControllerError> {
-        let (_none, rechecks) = mpsc::channel::<Recheck>(1);
+        let (_none, rechecks) = mpsc::channel::<String>(1);
         self.run_with(backing, rechecks).await
     }
 
@@ -611,15 +584,15 @@ where
     /// what it now is, or saw what a failed attempt lacked arrive.
     ///
     /// A start set that cannot be read ends the run with the error.
-    pub async fn run_with<R: Into<Recheck> + Send + 'static>(
+    pub async fn run_with(
         self,
         mut backing: mpsc::Receiver<BackingEvent>,
-        mut rechecks: mpsc::Receiver<R>,
+        mut rechecks: mpsc::Receiver<String>,
     ) -> Result<(), ControllerError> {
         let backing = futures::stream::poll_fn(move |cx| backing.poll_recv(cx))
             .map(LifecycleWake::Backing)
             .chain(futures::stream::once(std::future::ready(LifecycleWake::BackingClosed)));
-        let rechecks = futures::stream::poll_fn(move |cx| rechecks.poll_recv(cx)).map(|recheck| LifecycleWake::Recheck(recheck.into()));
+        let rechecks = futures::stream::poll_fn(move |cx| rechecks.poll_recv(cx)).map(LifecycleWake::Recheck);
         self.runner.run(self.policy, futures::stream::select(backing, rechecks)).await
     }
 }
@@ -685,8 +658,8 @@ where
             Landed::Again => self.evaluate(runner, BTreeMap::from([(name.clone(), Trigger::Recheck)])).await,
             Landed::Waits => {}
         }
-        if let Some(ruled) = self.rechecked_after_flight.remove(&name) {
-            self.recheck(runner, name.clone(), ruled).await;
+        if self.rechecked_after_flight.remove(&name) {
+            self.recheck(runner, name.clone()).await;
         }
         if unseen {
             self.evaluate(runner, BTreeMap::from([(name, Trigger::Dependency)])).await;
@@ -697,11 +670,11 @@ where
         match wake {
             LifecycleWake::Backing(event) => match self.finish(runner, &event.name, Done::Observed(Ok(event.observed), None)).await {
                 // Looked at again once a try under way has ended, if one is.
-                Landed::Again => self.recheck(runner, event.name, false).await,
+                Landed::Again => self.recheck(runner, event.name).await,
                 Landed::Judge | Landed::Waits => self.evaluate(runner, BTreeMap::from([(event.name, Trigger::Own)])).await,
             },
             LifecycleWake::BackingClosed => return ControlFlow::Break(()),
-            LifecycleWake::Recheck(Recheck { name, ruled_release }) => self.recheck(runner, name, ruled_release).await,
+            LifecycleWake::Recheck(name) => self.recheck(runner, name).await,
         }
         ControlFlow::Continue(())
     }
@@ -713,14 +686,12 @@ where
     K::Request: Clone + Send + Sync + 'static,
     A: Actuator<K>,
 {
-    /// Looks at `name` again, under a person's ruling on its release when `ruled_release`.
-    async fn recheck(&mut self, runner: &mut Runner<Done>, name: String, ruled_release: bool) {
+    /// Looks at `name` again.
+    async fn recheck(&mut self, runner: &mut Runner<Done>, name: String) {
         if runner.flying(&name) {
-            *self.rechecked_after_flight.entry(name.clone()).or_default() |= ruled_release;
+            self.rechecked_after_flight.insert(name.clone());
         }
-        self.ruled = ruled_release.then(|| name.clone());
         self.evaluate(runner, BTreeMap::from([(name, Trigger::Recheck)])).await;
-        self.ruled = None;
     }
 
     async fn evaluate_touched(&mut self, runner: &mut Runner<Done>, touched: BTreeMap<String, Trigger>) {
@@ -750,18 +721,13 @@ where
                     .iter()
                     .map(|(name, request)| {
                         let Holding { ended: holder_ended, records: holders } = actuator.holder(read, name, request)?;
-                        let (blockers, release_waits) = if holder_ended {
-                            (actuator.release_blockers(read, name, request)?, actuator.release_waits(read, name, request)?)
-                        } else {
-                            (Vec::new(), Vec::new())
-                        };
+                        let blockers = if holder_ended { actuator.release_blockers(read, name, request)? } else { Vec::new() };
                         Ok(Found {
                             holder_ended,
                             holders,
                             usability: actuator.usability(read, request)?,
                             holdings_complete: true,
                             blockers,
-                            release_waits,
                         })
                     })
                     .collect::<Result<Vec<_>, StoreError>>()
@@ -803,17 +769,16 @@ where
                 self.end_predecessor(runner, &name).await;
             }
             let judgement = judge::<K>(state);
-            let release_held = self.release_held.contains(&name);
             // A holding kind requests and reads its holdings before any try it would make were
             // it usable, then is judged on them.
             if self.actuator.holds() && trigger != Trigger::Held {
                 let unwaited = Found { usability: Vec::new(), holdings_complete: true, ..found.clone() };
-                if act(state, &judgement, &unwaited, trigger, usable_again, release_held) == Action::Realise {
+                if act(state, &judgement, &unwaited, trigger, usable_again) == Action::Realise {
                     self.perform(runner, &name, resource.spec().clone(), Action::Hold).await;
                     continue;
                 }
             }
-            let action = act(state, &judgement, &found, trigger, usable_again, release_held);
+            let action = act(state, &judgement, &found, trigger, usable_again);
             self.perform(runner, &name, resource.spec().clone(), action).await;
         }
     }
@@ -872,31 +837,25 @@ where
             }
             Action::BeginRelease { identity } => {
                 if self.begin_release(runner, name, request.clone()).await {
-                    self.release(runner, name, request, identity);
+                    self.release(runner, name, request, identity, false);
                 }
             }
-            Action::Release { identity } => self.release(runner, name, request, identity),
+            Action::Release { identity, told_before } => self.release(runner, name, request, identity, told_before),
         }
     }
 
-    /// Tears `name` down, under the ruling this pass carries for it, if any.
-    fn release(&mut self, runner: &mut Runner<Done>, name: &str, request: K::Request, identity: Option<String>) {
-        let actuator = Arc::clone(&self.actuator);
-        let owned = name.to_owned();
-        let ruled = self.ruled.as_deref() == Some(name);
+    /// Tears `name` down until it is gone.
+    fn release(&mut self, runner: &mut Runner<Done>, name: &str, request: K::Request, identity: Option<String>, told_before: bool) {
+        let teardown = Teardown {
+            actuator: Arc::clone(&self.actuator),
+            told: self.told.clone(),
+            service: Arc::clone(&self.service),
+            name: name.to_owned(),
+            request,
+            identity,
+        };
         let span = info_span!("engine_controller.release", kind = K::NAME, name);
-        runner.spawn(
-            name,
-            async move {
-                let released = if ruled {
-                    actuator.release_ruled(&owned, &request, identity.as_deref()).await
-                } else {
-                    actuator.release(&owned, &request, identity.as_deref()).await
-                };
-                Done::Released(released)
-            }
-            .instrument(span),
-        );
+        runner.spawn(name, teardown.until_gone(told_before).instrument(span));
     }
 
     /// Writes `name`'s release decision, its holders and blockers read for the step itself; true
@@ -973,26 +932,20 @@ where
                         let request = resource.spec().clone();
                         let actuator = Arc::clone(&self.actuator);
                         let owned = name.to_owned();
-                        runner.spawn(name, async move { Done::Released(actuator.release(&owned, &request, Some(&identity)).await) });
+                        runner.spawn(name, async move {
+                            // No record is left to keep trying it: what this leaves is its kind's orphan sweep's.
+                            if let Err(cause) = actuator.release(&owned, &request, Some(&identity)).await {
+                                warn!(kind = K::NAME, name = owned, cause = %cause.detail, "what an ended request made could not be torn down");
+                            }
+                            Done::Released
+                        });
                     }
                 }
             }
             (Done::Realised(Err(failure)), _) => waits = self.failed(runner, name, &state, failure, scheduled).await,
-            (Done::Released(released), state) if state.live() => match released {
-                Ok(()) => {
-                    self.release_held.remove(name);
-                    self.write(runner, name, Step::Released).await;
-                }
-                Err(Unreleased::Left(cause)) => {
-                    self.release_held.remove(name);
-                    warn!(kind = K::NAME, name, cause = %cause.detail, "released with its teardown unfinished; its orphan sweep reclaims what is left");
-                    self.write(runner, name, Step::Released).await;
-                }
-                Err(Unreleased::Held(cause)) => {
-                    self.release_held.insert(name.to_owned());
-                    warn!(kind = K::NAME, name, cause = %cause.detail, "release held");
-                }
-            },
+            (Done::Released, state) if state.live() => {
+                self.write(runner, name, Step::Released).await;
+            }
             (Done::Observed(Ok(Backing::Present { identity }), _), LifecycleState::Requested { .. }) => {
                 self.write(runner, name, Step::Realised { identity }).await;
             }
@@ -1005,8 +958,7 @@ where
                 warn!(kind = K::NAME, name, ?cause, "observation failed; realised instead, on its backoff");
                 self.schedule(runner, name, Some(runner.now()));
             }
-            // Its release is decided: a backing gone or broken is what releasing it does, not a loss,
-            // and a held release is tried again.
+            // Its release is decided: a backing gone or broken is what releasing it does, not a loss.
             (Done::Observed(Ok(Backing::Absent { .. } | Backing::Failed { .. }), _), LifecycleState::Releasing { .. }) => again = true,
             (Done::Observed(Ok(Backing::Absent { reason }), _), LifecycleState::Realised { .. }) => {
                 again = self.vanish(runner, name, resource.spec(), VanishCause::Lost { reason }).await;
@@ -1126,7 +1078,6 @@ where
         let mut depends = self.actuator.dependencies(request);
         depends.extend(found.usability.iter().map(|usability| usability.fact.clone()));
         depends.extend(found.blockers.iter().cloned());
-        depends.extend(found.release_waits.iter().cloned());
         depends.extend(found.holders.iter().cloned());
         runner.link(name, depends);
     }
@@ -1171,9 +1122,98 @@ where
         self.usable.remove(name);
         self.holdings.remove(name);
         self.stale_holdings.remove(name);
-        self.release_held.remove(name);
         self.rechecked_after_flight.remove(name);
         runner.forget(name);
+    }
+}
+
+/// One release's teardown, tried until the thing is gone.
+struct Teardown<K: LifecycleKind, A: Actuator<K>> {
+    actuator: Arc<A>,
+    told: Option<Told>,
+    service: Arc<Service>,
+    name: String,
+    request: K::Request,
+    identity: Option<String>,
+}
+
+impl<K, A> Teardown<K, A>
+where
+    K: LifecycleKind,
+    K::Request: Clone + Send + Sync + 'static,
+    A: Actuator<K>,
+{
+    /// Tries the teardown on [`RELEASE_RETRY_BACKOFF`] until it succeeds. From
+    /// [`RELEASE_TOLD_AFTER`] failures in a row a person is told what could not be removed and
+    /// why; once it is gone they are told no longer, as they are when `told_before` says a
+    /// controller before this one may have told them.
+    async fn until_gone(self, told_before: bool) -> Done {
+        let mut failures = 0;
+        let mut failing_since = None;
+        loop {
+            match self.actuator.release(&self.name, &self.request, self.identity.as_deref()).await {
+                Ok(()) => {
+                    if told_before || failing_since.is_some() {
+                        self.tell(None).await;
+                    }
+                    return Done::Released;
+                }
+                Err(cause) => {
+                    failures += 1;
+                    warn!(kind = K::NAME, name = self.name, failures, cause = %cause.detail, "release failed; tried again");
+                    if failures >= RELEASE_TOLD_AFTER {
+                        let since = *failing_since.get_or_insert_with(flotilla_resources::clock::now);
+                        self.tell(Some((&cause, since))).await;
+                    }
+                    tokio::time::sleep(RELEASE_RETRY_BACKOFF.delay(failures)).await;
+                }
+            }
+        }
+    }
+
+    /// Tells a person that the release keeps failing for a cause, as it has since a time, or,
+    /// with none, that it no longer does.
+    ///
+    /// Other releases may be about the same subject, as a vessel's resources are, so one that
+    /// succeeds withdraws what another still failing told; that one tells it again at its next
+    /// failure. While one is open it stands for them all, and a person's acknowledgement answers
+    /// each failing since before it.
+    async fn tell(&self, failing: Option<(&Cause, DateTime<Utc>)>) {
+        let Some(told) = &self.told else { return };
+        let (actuator, name, request) = (Arc::clone(&self.actuator), self.name.clone(), self.request.clone());
+        let about = tokio::task::spawn_blocking(carry({
+            let service = Arc::clone(&self.service);
+            move || service.with_reader(|store| actuator.told_about(&mut store.read()?, &name, &request))
+        }))
+        .await
+        .map_err(|error| error.to_string())
+        .and_then(|about| about.map_err(|error| error.to_string()));
+        let (convoy, what) = match about {
+            Ok(Some(about)) => about,
+            Ok(None) => return,
+            Err(error) => {
+                warn!(kind = K::NAME, name = self.name, %error, "what a failing release is about could not be read");
+                return;
+            }
+        };
+        let fact = Fact::ReclaimRefused { convoy, what };
+        let told = match failing {
+            Some((cause, since)) => {
+                let subject = fact.subject();
+                match told.attentions.open(&told.namespace, Some(fact.sender()), Some(&subject)).await {
+                    Ok(open) if open.iter().any(|open| open.subject == subject) => return,
+                    Ok(_) => {
+                        let reason = format!("{} {} could not be removed, and is tried again: {}", K::NAME, self.name, cause.detail);
+                        told.attentions.raise(&told.namespace, &Attention::new(fact, reason, since)).await
+                    }
+                    Err(error) => Err(error),
+                }
+            }
+            None => told.attentions.clear(&told.namespace, fact.sender(), &fact.subject()).await,
+        };
+        if let Err(error) = told {
+            warn!(kind = K::NAME, name = self.name, %error, "a failing release could not be told to a person");
+        }
     }
 }
 

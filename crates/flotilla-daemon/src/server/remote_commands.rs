@@ -33,7 +33,6 @@ use crate::{
 
 fn command_action_name(command: &Command) -> &'static str {
     match &command.action {
-        CommandAction::ConvoyDelete { .. } => "convoy_delete",
         CommandAction::ConvoyLink { .. } => "convoy_link",
         CommandAction::ConvoyUnlink { .. } => "convoy_unlink",
         CommandAction::ConvoyAbandon { .. } => "convoy_abandon",
@@ -54,8 +53,7 @@ fn command_action_name(command: &Command) -> &'static str {
 
 fn command_subject(action: &CommandAction) -> String {
     match action {
-        CommandAction::ConvoyDelete { namespace, name, .. }
-        | CommandAction::ConvoyLink { namespace, name, .. }
+        CommandAction::ConvoyLink { namespace, name, .. }
         | CommandAction::ConvoyUnlink { namespace, name, .. }
         | CommandAction::ConvoyAbandon { namespace, name, .. }
         | CommandAction::ConvoyRebind { namespace, name, .. }

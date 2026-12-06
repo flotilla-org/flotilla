@@ -1,5 +1,4 @@
 pub mod command_palette;
-pub mod convoy_delete_confirm;
 pub mod describe;
 pub mod dispatch_confirm;
 pub mod event_log;

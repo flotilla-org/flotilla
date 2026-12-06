@@ -238,14 +238,14 @@ async fn convoy_parent_cleanup_contract() {
             tracing_subscriber::fmt().with_ansi(false).with_writer(log.reopen().expect("test fixture operation succeeds")).finish();
         let _logging = tracing::dispatcher::set_default(&flotilla_log_testkit::dispatch(subscriber));
         let outcome = runtime
-            .remove_checkout(&CheckoutRemoval::ForcedWorktree {
+            .remove_checkout(&CheckoutRemoval::Worktree {
                 clone_path: clone.path().to_str().expect("test fixture operation succeeds").into(),
                 branch: "feature/cleanup".into(),
                 target_path: target.to_str().expect("test fixture operation succeeds").into(),
             })
             .await
             .expect("test fixture operation succeeds");
-        let CheckoutRemovalOutcome::ArchivedAndRemoved { archive_path, .. } = outcome else { panic!("forced removal must archive first") };
+        let CheckoutRemovalOutcome::Archived { archive_path } = outcome else { panic!("uncommitted work is archived first") };
         assert!(Path::new(&archive_path).join("worktree.tar.gz").exists());
         assert!(!target.exists());
         assert_eq!(parent.exists(), extra.is_some());
@@ -478,7 +478,7 @@ async fn empty_convoy_sweep_contract() {
 #[tokio::test]
 async fn checkout_runtime_removes_zero_commit_worktree_without_git_or_directory_debris() {
     let temp = TempDir::new().expect("tempdir");
-    let clone = TestGitRepo::init(temp.path().join("clone")).with_initial_commit();
+    let clone = TestGitRepo::init(temp.path().join("clone")).with_initial_commit().published();
     let convoy_dir = temp.path().join("checkout-root/convoy-a");
     let target = convoy_dir.join("flotilla.feature-cleanup");
     let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None };
@@ -605,7 +605,7 @@ async fn checkout_runtime_prunes_base_clone_after_removing_worktree() {
     }
 
     let temp = TempDir::new().expect("tempdir");
-    let clone = TestGitRepo::init(temp.path().join("clone")).with_initial_commit();
+    let clone = TestGitRepo::init(temp.path().join("clone")).with_initial_commit().published();
     let target = temp.path().join("checkout-root/convoy-a/flotilla.feature-prune");
     let stale_target = temp.path().join("checkout-root/stale-convoy/flotilla.feature-stale");
     let commands = Arc::new(StdMutex::new(Vec::new()));
@@ -761,7 +761,7 @@ async fn checkout_runtime_removes_unregistered_worktree_path_with_embedded_repos
 }
 
 #[tokio::test]
-async fn checkout_runtime_preserves_and_reports_branch_with_commits() {
+async fn checkout_runtime_keeps_a_branch_with_commits() {
     let temp = TempDir::new().expect("tempdir");
     let clone = TestGitRepo::init(temp.path().join("clone")).with_initial_commit();
     let convoy_dir = temp.path().join("checkout-root/convoy-a");
@@ -796,10 +796,11 @@ async fn checkout_runtime_preserves_and_reports_branch_with_commits() {
         branch: "feature/work".to_string(),
         target_path: target.to_str().expect("utf-8 target path").to_string(),
     };
-    assert_eq!(
+    // No remote holds its commit: it is archived, and its branch stays in the clone.
+    assert!(matches!(
         runtime.remove_checkout(&removal).await.expect("worktree should be removed"),
-        CheckoutRemovalOutcome::PreservedBranch { branch: "feature/work".to_string(), reason: BranchPreservationReason::CommitsPastBase }
-    );
+        CheckoutRemovalOutcome::Archived { .. }
+    ));
     assert!(!convoy_dir.exists(), "empty convoy directory should be removed");
 
     let branch = ProcessCommand::new("git")
@@ -821,68 +822,60 @@ async fn checkout_runtime_preserves_and_reports_branch_with_commits() {
     assert!(!marker.success(), "ownership marker should be removed after preserving committed work");
 }
 
+// A checkout whose crew moved it to another branch, one the remote holds, is removed with no
+// archive and no reach to the remote; work it holds that no remote ref does is archived first.
 #[tokio::test]
-async fn landed_checkout_on_deleted_squash_branch_does_not_hold_teardown() {
-    let temp = TempDir::new().expect("tempdir");
-    let clone = TestGitRepo::init(temp.path().join("clone")).with_initial_commit();
-    let remote = temp.path().join("remote.git");
-    assert!(ProcessCommand::new("git").args(["init", "--bare"]).arg(&remote).status().expect("create bare remote").success());
-    assert!(ProcessCommand::new("git")
-        .arg("-C")
-        .arg(clone.path())
-        .args(["remote", "add", "origin"])
-        .arg(&remote)
-        .status()
-        .expect("add origin")
-        .success());
-    let target = temp.path().join("checkout-root/convoy-a/work");
-    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None };
-    runtime
-        .create_worktree(
-            clone.path().to_str().expect("clone path"),
-            "feature/original",
-            Some("main"),
-            target.to_str().expect("target path"),
-        )
-        .await
-        .expect("create worktree");
-    let switched = ProcessCommand::new("git")
-        .args(["-C", target.to_str().expect("target path"), "switch", "-c", "feature/merged"])
-        .status()
-        .expect("switch branch");
-    assert!(switched.success());
-    fs::write(target.join("result.txt"), "merged work\n").expect("write work");
-    for args in [["add", "result.txt"].as_slice(), ["commit", "-m", "merged work"].as_slice()] {
-        assert!(ProcessCommand::new("git").arg("-C").arg(&target).args(args).status().expect("git operation").success());
-    }
-    for args in [["push", "origin", "feature/merged"].as_slice(), ["push", "origin", ":feature/merged"].as_slice()] {
-        assert!(ProcessCommand::new("git").arg("-C").arg(&target).args(args).status().expect("remote branch lifecycle").success());
-    }
+async fn a_checkout_on_another_published_branch_is_removed_without_an_archive() {
+    for dirty in [false, true] {
+        let temp = TempDir::new().expect("tempdir");
+        let clone = TestGitRepo::init(temp.path().join("clone")).with_initial_commit();
+        let remote = temp.path().join("remote.git");
+        assert!(ProcessCommand::new("git").args(["init", "--bare"]).arg(&remote).status().expect("create bare remote").success());
+        assert!(ProcessCommand::new("git")
+            .arg("-C")
+            .arg(clone.path())
+            .args(["remote", "add", "origin"])
+            .arg(&remote)
+            .status()
+            .expect("add origin")
+            .success());
+        let target = temp.path().join("checkout-root/convoy-a/work");
+        let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None };
+        runtime
+            .create_worktree(
+                clone.path().to_str().expect("clone path"),
+                "feature/original",
+                Some("main"),
+                target.to_str().expect("target path"),
+            )
+            .await
+            .expect("create worktree");
+        fs::write(target.join("result.txt"), "merged work\n").expect("write work");
+        for args in [
+            ["switch", "-c", "feature/merged"].as_slice(),
+            ["add", "result.txt"].as_slice(),
+            ["commit", "-m", "merged work"].as_slice(),
+            ["push", "origin", "feature/merged"].as_slice(),
+        ] {
+            assert!(ProcessCommand::new("git").arg("-C").arg(&target).args(args).status().expect("git operation").success());
+        }
+        if dirty {
+            fs::write(target.join("uncommitted.txt"), "keep this work\n").expect("write local work");
+        }
+        // The remote is gone by teardown: the judgement reads only the clone's refs.
+        fs::rename(&remote, temp.path().join("remote-away.git")).expect("take origin away");
 
-    let removal = CheckoutRemoval::LandedWorktree {
-        clone_path: clone.path().to_str().expect("clone path").to_string(),
-        branch: "feature/original".to_string(),
-        target_path: target.to_str().expect("target path").to_string(),
-    };
-    fs::write(target.join("uncommitted.txt"), "keep this work\n").expect("write local work");
-    let refusal = runtime.remove_checkout(&removal).await.expect_err("dirty landed checkout must be preserved");
-    assert!(refusal.contains("DirtyCheckout"));
-    assert!(target.join("uncommitted.txt").exists());
-    fs::remove_file(target.join("uncommitted.txt")).expect("clear local work");
-    // An origin that cannot be read is not a deleted branch: the checkout stays, and why is said.
-    let unreachable = temp.path().join("remote-away.git");
-    fs::rename(&remote, &unreachable).expect("take origin away");
-    let refusal = runtime.remove_checkout(&removal).await.expect_err("an unread origin holds teardown");
-    assert!(refusal.contains("read origin's refs/heads/feature/merged"), "{refusal}");
-    assert!(target.exists());
-    fs::rename(&unreachable, &remote).expect("bring origin back");
-    assert!(matches!(runtime.remove_checkout(&removal).await.expect("landed removal"), CheckoutRemovalOutcome::ArchivedAndRemoved { .. }));
-    assert!(!target.exists());
-    assert!(!target.parent().expect("checkout parent").exists(), "landed archived checkout must remove its empty convoy parent");
-    let archive_parent = temp.path().join(".flotilla-archives");
-    assert!(fs::read_dir(archive_parent)
-        .expect("archive directory")
-        .any(|entry| { entry.expect("entry").file_name().to_string_lossy().starts_with("work-") }));
+        let removal = CheckoutRemoval::Worktree {
+            clone_path: clone.path().to_str().expect("clone path").to_string(),
+            branch: "feature/original".to_string(),
+            target_path: target.to_str().expect("target path").to_string(),
+        };
+        let outcome = runtime.remove_checkout(&removal).await.expect("removal");
+        assert_eq!(matches!(outcome, CheckoutRemovalOutcome::Archived { .. }), dirty, "{outcome:?}");
+        assert!(!target.exists());
+        assert!(!target.parent().expect("checkout parent").exists(), "the empty convoy parent goes with it");
+        assert_eq!(temp.path().join(".flotilla-archives").exists(), dirty);
+    }
 }
 
 #[tokio::test]
@@ -923,14 +916,9 @@ async fn checkout_runtime_removes_a_shared_bootstrap_branch_in_either_teardown_o
             target_path: target.to_str().expect("utf-8 target path").to_string(),
         });
         let order = if reverse_teardown { [1, 0] } else { [0, 1] };
-        assert_eq!(
-            runtime.remove_checkout(&removals[order[0]]).await.expect("first worktree should be removed"),
-            CheckoutRemovalOutcome::PreservedBranch { branch: branch.clone(), reason: BranchPreservationReason::CheckedOutElsewhere }
-        );
-        assert_eq!(
-            runtime.remove_checkout(&removals[order[1]]).await.expect("last worktree should be removed"),
-            CheckoutRemovalOutcome::Removed
-        );
+        for index in order {
+            runtime.remove_checkout(&removals[index]).await.expect("worktree should be removed");
+        }
         assert!(!workspace.exists(), "empty workspace directory should be removed");
 
         for reference in [format!("refs/heads/{branch}"), bootstrap_branch_ref(&branch)] {
@@ -989,10 +977,7 @@ async fn checkout_runtime_refuses_unverified_base_and_recovers_existing_target()
         branch: "main".to_string(),
         target_path: target.to_str().expect("utf-8 target path").to_string(),
     };
-    assert_eq!(
-        runtime.remove_checkout(&removal).await.expect("worktree should be removed"),
-        CheckoutRemovalOutcome::PreservedBranch { branch: "main".to_string(), reason: BranchPreservationReason::NotCreatedForConvoy }
-    );
+    runtime.remove_checkout(&removal).await.expect("worktree should be removed");
     let branch = ProcessCommand::new("git")
         .args(["-C", clone.path().to_str().expect("utf-8 clone path"), "show-ref", "--verify", "--quiet", "refs/heads/main"])
         .status()
@@ -1234,10 +1219,10 @@ async fn checkout_runtime_removes_an_interrupted_fresh_clone() {
     assert!(!Path::new(&staging_path).exists());
 }
 
-// #3971: a fresh clone is the only copy of its unpublished commits, so teardown
-// holds the finalizer instead of removing them.
+// #3971: a fresh clone is the only copy of its unpublished commits, so teardown archives them
+// before removing it.
 #[tokio::test]
-async fn checkout_runtime_holds_a_fresh_clone_with_an_unpushed_commit() {
+async fn checkout_runtime_archives_a_fresh_clones_unpushed_commit() {
     let temp = TempDir::new().expect("tempdir");
     let origin = TestGitRepo::init(temp.path().join("origin")).with_initial_commit();
     let target = temp.path().join("fresh-clone");
@@ -1249,19 +1234,17 @@ async fn checkout_runtime_holds_a_fresh_clone_with_an_unpushed_commit() {
     git(&["-C", target, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "unpushed"]);
     let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None };
 
-    let error = runtime
-        .remove_checkout(&CheckoutRemoval::FreshClone { target_path: target.to_string() })
-        .await
-        .expect_err("unpushed commits must hold fresh clone removal");
+    let outcome = runtime.remove_checkout(&CheckoutRemoval::FreshClone { target_path: target.to_string() }).await.expect("removal");
 
-    assert!(error.contains("unpublished branch commits"), "{error}");
-    assert!(Path::new(target).join(".git").exists());
+    let CheckoutRemovalOutcome::Archived { archive_path } = outcome else { panic!("unpushed commits are archived: {outcome:?}") };
+    assert!(Path::new(&archive_path).join("history.bundle").exists());
+    assert!(!Path::new(target).exists());
 }
 
-// #2932: teardown terminates with an explicit preservation outcome after the
-// admin directory is pruned, including forced removal and a lost Clone resource.
+// #2932: a worktree whose admin directory was pruned cannot be judged: its removal fails, saying
+// why, and keeps every file, with its Clone resource or without.
 #[tokio::test]
-async fn pruned_worktree_registration_preserves_checkout_without_retry_error() {
+async fn pruned_worktree_registration_keeps_the_checkout_and_says_why() {
     let temp = TempDir::new().expect("tempdir");
     let source = TestGitRepo::init(temp.path().join("source")).with_initial_commit();
     let target = temp.path().join("orphan");
@@ -1289,8 +1272,8 @@ async fn pruned_worktree_registration_preserves_checkout_without_retry_error() {
         }
     }
     let failing = CheckoutControllerRuntime { vcs: None, runner: Arc::new(FailOrphanProbeRunner), change_requests: None };
-    let error =
-        failing.remove_checkout(&CheckoutRemoval::OrphanedWorktree { target_path: path.into() }).await.expect_err("both probes fail");
+    let orphaned = CheckoutRemoval::OrphanedWorktree { branch: "convoy/work".into(), target_path: path.into() };
+    let error = failing.remove_checkout(&orphaned).await.expect_err("both probes fail");
     // Git words a dangling gitdir pointer differently across versions; its failure leads.
     assert!(
         error.split_once("; orphaned worktree probe failed: ").is_some_and(|(git, _)| git.contains("fatal:")),
@@ -1304,19 +1287,12 @@ async fn pruned_worktree_registration_preserves_checkout_without_retry_error() {
             branch: "convoy/work".into(),
             target_path: path.into(),
         },
-        CheckoutRemoval::ForcedWorktree {
-            clone_path: source.path().to_str().expect("source").into(),
-            branch: "convoy/work".into(),
-            target_path: path.into(),
-        },
-        CheckoutRemoval::OrphanedWorktree { target_path: path.into() },
+        orphaned,
     ];
     for removal in removals {
         for _ in 0..2 {
-            assert_eq!(
-                runtime.remove_checkout(&removal).await.expect("terminal preservation"),
-                CheckoutRemovalOutcome::PreservedOrphanedCheckout { path: path.into() }
-            );
+            let error = runtime.remove_checkout(&removal).await.expect_err("an orphan stays");
+            assert!(error.contains("Git admin directory is missing"), "{error}");
             assert_eq!(fs::read_to_string(target.join("untracked")).expect("preserved work"), "recover me");
         }
     }
@@ -1337,10 +1313,14 @@ async fn orphaned_worktree_teardown_releases_registration_before_deleting_path()
     let admin = source.path().join(".git/worktrees/orphan");
     assert!(admin.join("locked").exists());
     let outcome = runtime
-        .remove_checkout(&CheckoutRemoval::OrphanedWorktree { target_path: target.to_str().expect("target").into() })
+        .remove_checkout(&CheckoutRemoval::OrphanedWorktree {
+            branch: "convoy/work".into(),
+            target_path: target.to_str().expect("target").into(),
+        })
         .await
         .expect("remove orphan");
-    assert_eq!(outcome, CheckoutRemovalOutcome::Removed);
+    // No remote holds its commit: it is archived.
+    assert!(matches!(outcome, CheckoutRemovalOutcome::Archived { .. }), "{outcome:?}");
     assert!(!target.exists());
     assert!(!admin.join("locked").exists(), "orphan teardown releases protection before deleting its path");
 }
@@ -1352,7 +1332,10 @@ async fn checkout_runtime_treats_an_already_missing_orphaned_worktree_as_removed
     let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None };
 
     let outcome = runtime
-        .remove_checkout(&CheckoutRemoval::OrphanedWorktree { target_path: target.to_str().expect("utf-8 target path").to_string() })
+        .remove_checkout(&CheckoutRemoval::OrphanedWorktree {
+            branch: "convoy/work".into(),
+            target_path: target.to_str().expect("utf-8 target path").to_string(),
+        })
         .await
         .expect("an absent checkout directory should not wedge finalization");
 
@@ -1412,10 +1395,10 @@ async fn fresh_clone_checkout_refuses_an_existing_convoy_branch() {
     assert!(!target.exists(), "refusal must leave no clone");
 }
 
-// #3090: the clone reclaim check preserves dirty clones, including nested subagent
-// work, and teardown removes the entire clean clone through the runtime/VCS seam.
+// #3090: a clone's removal archives nested subagent work first, and removes the whole clone
+// through the runtime/VCS seam.
 #[tokio::test(start_paused = true)]
-async fn local_clone_teardown_preserves_dirty_work_and_removes_clean_clone() {
+async fn clone_teardown_archives_subagent_work_and_removes_the_clone() {
     let temp = TempDir::new().expect("directory");
     let source = TestGitRepo::init(temp.path().join("source")).with_initial_commit();
     let remote = temp.path().join("remote.git");
@@ -1450,13 +1433,12 @@ async fn local_clone_teardown_preserves_dirty_work_and_removes_clean_clone() {
         .unwrap()
         .success());
     fs::write(agent.join("dirty"), "subagent work").unwrap();
-    // A local clone's own removal runs no host Git (#4567); a fresh clone's applies this reclaim check.
+    // A local clone's own removal runs no host Git (#4567); a fresh clone's judges its work.
     let removal = CheckoutRemoval::FreshClone { target_path: target.to_str().unwrap().into() };
-    assert!(runtime.remove_checkout(&removal).await.unwrap_err().contains("dirty"));
-    assert!(target.join(".git").is_dir());
-    assert!(agent.join("dirty").exists());
-    fs::remove_file(agent.join("dirty")).unwrap();
-    assert_eq!(runtime.remove_checkout(&removal).await.expect("clean teardown"), CheckoutRemovalOutcome::Removed);
+    let CheckoutRemovalOutcome::Archived { archive_path } = runtime.remove_checkout(&removal).await.expect("teardown") else {
+        panic!("subagent work is archived")
+    };
+    assert!(Path::new(&archive_path).join("worktrees/agents/one/worktree.tar.gz").exists());
     assert!(!target.exists());
     assert!(source.path().join(".git").is_dir(), "managed clone remains");
     assert_eq!(runtime.remove_checkout(&removal).await.expect("idempotent teardown"), CheckoutRemovalOutcome::Removed);
@@ -1669,69 +1651,4 @@ async fn checkout_observation_finds_a_declared_forges_change_request() {
     assert_eq!(state("https://forgejo.lab.flotilla.work/robert/engine-trial").await, Some(ObservedChangeRequestState::Merged));
     assert_eq!(state("https://forgejo-manchego/robert/engine-trial.git").await, Some(ObservedChangeRequestState::Merged));
     assert_eq!(state("https://github.com/robert/engine-trial").await, Some(ObservedChangeRequestState::Open));
-}
-
-// #3340: real controller-runtime mapping retains both the archive and every
-// branch-preservation category after forced teardown removes a fixture checkout.
-#[tokio::test]
-async fn forced_checkout_runtime_maps_archive_and_preserved_branch() {
-    for reason in [
-        BranchPreservationReason::CommitsPastBase,
-        BranchPreservationReason::NotCreatedForConvoy,
-        BranchPreservationReason::CheckedOutElsewhere,
-    ] {
-        let temp = TempDir::new().expect("tempdir");
-        let source = TestGitRepo::init(temp.path().join("source")).with_initial_commit();
-        let target = temp.path().join("checkout");
-        let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None };
-        runtime
-            .create_worktree(source.path().to_str().expect("source"), "governor", Some("main"), target.to_str().expect("target"))
-            .await
-            .expect("create");
-        let args: Vec<&str> = match reason {
-            BranchPreservationReason::CommitsPastBase => vec!["commit", "--allow-empty", "-m", "unique work"],
-            BranchPreservationReason::NotCreatedForConvoy => vec!["update-ref", "-d", "refs/flotilla/bootstrap/governor"],
-            BranchPreservationReason::CheckedOutElsewhere => vec![],
-        };
-        if !args.is_empty() {
-            assert!(ProcessCommand::new("git").arg("-C").arg(&target).args(args).status().expect("fixture mutation").success());
-        } else {
-            assert!(ProcessCommand::new("git")
-                .arg("-C")
-                .arg(source.path())
-                .args(["worktree", "add", "--force"])
-                .arg(temp.path().join("holder"))
-                .arg("governor")
-                .status()
-                .expect("holder")
-                .success());
-        }
-        let outcome = runtime
-            .remove_checkout(&CheckoutRemoval::ForcedWorktree {
-                clone_path: source.path().to_str().expect("source").into(),
-                branch: "governor".into(),
-                target_path: target.to_str().expect("target").into(),
-            })
-            .await
-            .expect("force removal");
-        let CheckoutRemovalOutcome::ArchivedAndRemoved { archive_path, preserved_branch } = outcome else { panic!("archive expected") };
-        assert_eq!(preserved_branch, Some(("governor".into(), reason)));
-        assert!(Path::new(&archive_path).join("history.bundle").exists());
-        assert!(!target.exists());
-    }
-}
-
-// Conversion glue: checkout-level preservation reasons cannot be reported as
-// branch-preservation reasons; cover the complete invalid variant set.
-#[test]
-fn branch_preservation_mapping_rejects_checkout_reasons() {
-    for reason in [
-        core_vcs::CheckoutPreservationReason::DifferentBranch,
-        core_vcs::CheckoutPreservationReason::DirtyCheckout,
-        core_vcs::CheckoutPreservationReason::OrphanedCheckout,
-        core_vcs::CheckoutPreservationReason::ProbeFailed("origin unreachable".into()),
-    ] {
-        let error = branch_preservation_reason(reason.clone()).expect_err("checkout reason is not a branch reason");
-        assert!(error.contains(&format!("{reason:?}")), "invalid category is reported: {error}");
-    }
 }

@@ -19,6 +19,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use async_trait::async_trait;
 use flotilla_environment::environment::EnvironmentProvisionError;
+use flotilla_resources::attentions::Reclaiming;
 use flotilla_resources::{DockerImagePullPolicy, EnvironmentSpec};
 use flotilla_schema::{Address, Identity, Kind, KindCode, Ref};
 use flotilla_schema_sqlite::{Cursor, Loaded, Page, Read, ResourceId, StoreError, StoreHandle, Write};
@@ -31,7 +32,7 @@ use flotilla_state_machines::{
 };
 
 use super::{
-    controller::{Actuator, Backing, Holding, ProviderFailure, Unreleased, Usability},
+    controller::{Actuator, Backing, Holding, ProviderFailure, Usability},
     environments::{launch_facts, spec_of},
     launch_log::{Fence, StagedFacts},
     reads::{latest, StoreReads},
@@ -280,9 +281,8 @@ where
         Ok(identity)
     }
 
-    /// A teardown that fails leaves its backing to this host's environment orphan sweep.
-    async fn release(&self, name: &str, request: &EnvironmentRequest, identity: Option<&str>) -> Result<(), Unreleased> {
-        let host_direct = spec_of(request).map_err(|error| Unreleased::Left(failed(error, false).cause))?.host_direct.is_some();
+    async fn release(&self, name: &str, request: &EnvironmentRequest, identity: Option<&str>) -> Result<(), Cause> {
+        let host_direct = spec_of(request).map_err(|error| failed(error, false).cause)?.host_direct.is_some();
         let released = match identity {
             // The host-direct root is not a backing: its provider only cleans up.
             _ if host_direct => self.runtime.cleanup(name).await,
@@ -290,7 +290,7 @@ where
             // A backing whose identity was never recorded.
             None => self.runtime.destroy_unrecorded(name).await,
         };
-        released.map_err(|error| Unreleased::Left(Cause::new(CauseCategory::Transient, format!("environment teardown failed: {error}"))))
+        released.map_err(|error| Cause::new(CauseCategory::Transient, format!("environment teardown failed: {error}")))
     }
 
     fn followed(&self) -> Vec<KindCode> {
@@ -342,6 +342,11 @@ where
             });
         }
         Ok(facts)
+    }
+
+    fn told_about(&self, read: &mut Read<'_>, _: &str, request: &EnvironmentRequest) -> Result<Option<(String, Reclaiming)>, StoreError> {
+        let Some(vessel) = vessel_of(&request.holder) else { return Ok(None) };
+        super::vessel::reclaiming(read, vessel, &self.home)
     }
 
     /// The checkouts made in it and the terminal sessions running in it: each is released

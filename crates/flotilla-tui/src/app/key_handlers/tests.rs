@@ -37,7 +37,7 @@ use crate::{
         test_support::{key, stub_app},
         PeerStatus, TuiHostState,
     },
-    table_view::{ProjectPanelKind, RowId, TableIntent, TableIssueStart},
+    table_view::{RowId, TableIntent, TableIssueStart},
 };
 
 fn issue(id: &str, ready: bool) -> TableIssueStart {
@@ -116,48 +116,6 @@ fn dispatch_confirmation_cancel_queues_nothing() {
 }
 
 #[test]
-fn convoy_delete_confirms_then_routes_to_origin_host() {
-    let mut app = stub_app();
-    insert_peer_host(&mut app.model, "remote-host");
-    app.open_view(ViewAddress::Convoys { namespace: "other-team".into(), scope: None });
-    let row_id = RowId::new("other-team/failed-convoy@remote-host");
-
-    app.execute_table_intent(TableIntent::DeleteConvoy {
-        row_id: row_id.clone(),
-        namespace: "other-team".into(),
-        name: "failed-convoy".into(),
-        host: Some(HostName::new("remote-host")),
-    });
-    assert!(app.proto_commands.take_next().is_none());
-    app.handle_key(key(KeyCode::Enter));
-
-    let (command, pending) = app.proto_commands.take_next().expect("confirmed delete command");
-    assert_eq!(command.node_id, Some(NodeId::new("remote-host")));
-    assert_eq!(
-        command.action,
-        CommandAction::ConvoyDelete { namespace: Some("other-team".into()), name: "failed-convoy".into(), force: false, reason: None }
-    );
-    assert_eq!(pending.expect("pending context").table_row_context().map(|context| &context.row_id), Some(&row_id));
-}
-
-#[test]
-fn project_convoy_delete_targets_the_convoys_panel_state() {
-    let mut app = stub_app();
-    app.open_view(ViewAddress::Project { namespace: "flotilla".into(), name: "roadmap".into() });
-
-    app.execute_table_intent(TableIntent::DeleteConvoy {
-        row_id: RowId::new("flotilla/failed-convoy"),
-        namespace: "flotilla".into(),
-        name: "failed-convoy".into(),
-        host: None,
-    });
-    app.handle_key(key(KeyCode::Enter));
-
-    let (_, pending) = app.proto_commands.take_next().expect("confirmed delete command");
-    assert_eq!(pending.expect("pending context").table_row_context().expect("row context").panel, Some(ProjectPanelKind::Convoys));
-}
-
-#[test]
 fn convoy_open_pr_routes_with_repository_context() {
     let mut app = stub_app();
     let repository = flotilla_protocol::RepositoryKey("repo_flotilla".into());
@@ -181,11 +139,10 @@ fn convoy_open_pr_routes_with_repository_context() {
 fn modal_is_a_focus_barrier_for_tab_switching() {
     let mut app = stub_app();
     let active = app.views.active_index();
-    app.execute_table_intent(TableIntent::DeleteConvoy {
-        row_id: RowId::new("flotilla/roadmap"),
+    app.execute_table_intent(TableIntent::StartConvoy {
         namespace: "flotilla".into(),
-        name: "roadmap".into(),
-        host: None,
+        project: "roadmap".into(),
+        issue: issue("1012", false),
     });
 
     app.handle_key(key(KeyCode::Char(']')));

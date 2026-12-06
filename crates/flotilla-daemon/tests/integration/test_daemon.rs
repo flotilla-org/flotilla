@@ -665,119 +665,82 @@ async fn a_table_over_an_engine_kind_opens_and_streams_a_later_change() {
     }
 }
 
-// d11 finding 1: a convoy with no change request lands by "no commits beyond base", and its
-// checkout is dirty, so teardown holds its removal for a person. After a daemon restart the
-// release inspects it again before the convoy's association is known again, and that unknown
-// is not false: the checkout stays, held, until a person rules or it is clean. Finding 5: the
-// convoy table shows the held convoy needs a person, before and after the restart.
+// A landed convoy whose worktree its crew moved onto another, already merged branch is torn down
+// with no person: its checkout is removed with no archive, then its vessel and environment are
+// released, and the convoy retires.
 #[tokio::test(start_paused = true)]
-async fn a_held_dirty_landed_checkout_stays_held_across_a_restart() {
-    let fleet = TestDaemon::builder().vcs("dirty_rate = 1.0").settings("host_name = \"restart-proof\"\n").start().await;
-    let name = fleet.dispatch(CrewMix::LongRunner, DUMMY_FULFILMENT_KIND).await;
+async fn a_landed_convoy_on_another_merged_branch_releases_everything_and_retires() {
+    let fleet = TestDaemon::builder().vcs("off_branch_rate = 1.0").start().await;
+    let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
     fleet.wait("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
-    let held = "landed, but its removal is held";
-    let needs_you = |set: &ResultSet| {
-        set.rows.as_convoys().is_some_and(|rows| {
-            rows.iter().any(|row| {
-                row.resource.name == name
-                    && row.surface_state == flotilla_protocol::result_set::SurfaceState::NeedsYou
-                    && row.message.as_deref().is_some_and(|message| message.contains(held))
-            })
-        })
-    };
-    fleet.wait_query(QueryId::Convoys { scope: None }, needs_you).await;
-    let checkout = fleet.wait_row("the convoy's checkout landed and dirty", "checkout_integration", "", |row| {
-        row.get("landed") == Some(&serde_json::Value::Bool(true)) && row.get("clean") == Some(&serde_json::Value::Bool(false))
-    });
-    let launch = text(&checkout.await, "resource.name").to_owned();
-
-    let fleet = fleet.restart().await;
-    fleet.wait_query(QueryId::Convoys { scope: None }, needs_you).await;
-    // The restarted daemon's release runs at its start; give it several controller passes.
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-    while tokio::time::Instant::now() < deadline {
-        let rows = fleet.rows("checkout", "").await;
-        let row = rows.iter().find(|row| text(row, "resource.name") == launch).expect("the checkout's launch");
-        assert_eq!(text(row, "state"), "Releasing", "the held checkout stays releasing without a ruling: {row:?}");
-        let integration = fleet.rows("checkout_integration", "").await;
-        let row = integration.iter().find(|row| text(row, "resource.name") == launch).expect("the checkout's integration");
-        assert_eq!(row.get("landed"), Some(&serde_json::Value::Bool(true)), "its landing stays judged: {row:?}");
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    }
-}
-
-// A landed convoy whose checkout is dirty keeps its vessel: the checkout's release is decided and
-// held for a person, so it stays releasing, and its vessel's environment, which the checkout lives
-// in, is not torn down under it. The person's ruling archives the checkout, and once it has gone the
-// vessel's environment is released and destroyed.
-#[tokio::test(start_paused = true)]
-async fn a_ruling_on_a_held_checkout_releases_the_landed_convoys_vessel() {
-    let fleet = TestDaemon::builder().vcs("dirty_rate = 1.0").start().await;
-    let name = fleet.dispatch(CrewMix::LongRunner, DUMMY_FULFILMENT_KIND).await;
-    fleet.wait("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
-    let checkout = fleet
-        .wait_row("the convoy's checkout landed and dirty", "checkout_integration", "", |row| {
-            row.get("landed") == Some(&serde_json::Value::Bool(true)) && row.get("clean") == Some(&serde_json::Value::Bool(false))
-        })
-        .await;
-    let launch = text(&checkout, "resource.name").to_owned();
-    fleet
-        .wait_row("its release decided and held", "checkout", "", |row| {
-            text(row, "resource.name") == launch && text(row, "state") == "Releasing"
-        })
-        .await;
-    fleet.wait_row("its vessel's environment, kept", "environment", "", of_convoy(&name, "Realised")).await;
-    assert_eq!(fleet.counts().environments_destroyed, 0, "the vessel is kept while its checkout is held: {:?}", fleet.counts());
-    fleet.execute(CommandAction::CheckoutArchive { checkout: launch.clone() }).await;
-    fleet
-        .wait_row("the ruled checkout gone", "checkout", "", |row| text(row, "resource.name") == launch && text(row, "state") == "Gone")
-        .await;
-    // Its work's vessels are released, each environment destroyed: one of them shows Gone.
-    fleet.wait_row("its vessel's environment destroyed", "environment", "", of_convoy(&name, "Gone")).await;
-    assert!(fleet.counts().environments_destroyed >= 1, "{:?}", fleet.counts());
-}
-
-// A landed convoy whose checkout is clean and pushed, but whose landing cannot be judged and whose
-// plain removal is refused, is not held silently: a person is told what failed, and when they rule
-// it archived the checkout is archived and removed, the convoy retires and its vessel is freed.
-#[tokio::test(start_paused = true)]
-async fn a_landed_convoy_held_by_a_clean_checkout_with_unjudged_landing_tells_a_person_and_retires_once_ruled() {
-    let fleet = TestDaemon::builder()
-        .vcs("unjudged_rate = 1.0\nrefused_removal_rate = 1.0")
-        .settings("host_name = \"unjudged-landing\"\n")
-        .start()
-        .await;
-    let name = fleet.dispatch(CrewMix::LongRunner, DUMMY_FULFILMENT_KIND).await;
-    fleet.wait("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
-    let told = "ended, but its removal failed";
-    let needs_you = |set: &ResultSet| {
-        set.rows.as_convoys().is_some_and(|rows| {
-            rows.iter().any(|row| {
-                row.resource.name == name
-                    && row.surface_state == flotilla_protocol::result_set::SurfaceState::NeedsYou
-                    && row.message.as_deref().is_some_and(|message| message.contains(told))
-            })
-        })
-    };
-    fleet.wait_query(QueryId::Convoys { scope: None }, needs_you).await;
-    let checkout = fleet.wait_row("the convoy's checkout, clean and unjudged", "checkout_integration", "", |row| {
-        row.get("landed").is_none_or(serde_json::Value::is_null) && row.get("clean") == Some(&serde_json::Value::Bool(true))
-    });
-    let launch = text(&checkout.await, "resource.name").to_owned();
-    let checkout = flotilla_resources::checkout_records::launched(&launch).to_owned();
-
-    let ruled = fleet.execute(CommandAction::CheckoutArchive { checkout }).await;
-    assert_eq!(ruled, CommandValue::Ok);
+    // Its one checkout, the fleet's only one.
+    fleet.wait_row("its checkout removed", "checkout", "", |row| text(row, "state") == "Gone").await;
+    fleet.wait_row("its environment released", "environment", "", of_convoy(&name, "Gone")).await;
     fleet.wait_logged("convoy", &name, "Retired").await;
-    let held = fleet.rows("checkout", "").await.into_iter().filter(|row| text(row, "state") == "Realised").count();
-    assert_eq!(held, 0, "no checkout is left holding the convoy");
-    let prefix = flotilla_resources::convoy::launch_of(&name);
-    let live = fleet
-        .rows("vessel", "")
+    let counts = fleet.counts();
+    assert_eq!(counts.checkouts_archived, 0, "its commits are on the forge: {counts:?}");
+    assert_eq!(counts.environments_destroyed, 1, "{counts:?}");
+}
+
+// A checkout whose removal keeps failing stays releasing and is tried again on its own: after a
+// few failures a person is told, once, what could not be removed and why, and once it is removed
+// its record ends, the person is told no longer and the convoy retires.
+#[tokio::test(start_paused = true)]
+async fn a_failing_removal_retries_tells_a_person_once_and_ends_only_when_it_succeeds() {
+    let fleet = TestDaemon::builder().vcs("failed_removals = 4").start().await;
+    let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    fleet.wait("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
+    let told = |set: &ResultSet| {
+        set.rows.as_convoys().is_some_and(|rows| {
+            rows.iter().any(|row| {
+                row.resource.name == name
+                    && row.surface_state == flotilla_protocol::result_set::SurfaceState::NeedsYou
+                    && row
+                        .message
+                        .as_deref()
+                        .is_some_and(|message| message.contains("could not be removed") && message.contains("host out of reach"))
+            })
+        })
+    };
+    fleet.wait_query(QueryId::Convoys { scope: None }, told).await;
+    let rows = fleet.rows("checkout", "").await;
+    assert!(rows.iter().all(|row| text(row, "state") == "Releasing"), "its record stays while its removal fails: {rows:?}");
+    fleet.wait_row("its checkout removed", "checkout", "", |row| text(row, "state") == "Gone").await;
+    fleet.wait_logged("convoy", &name, "Retired").await;
+    // Teardown's attentions are its messages to a person's role in the convoy's project.
+    let told: Vec<Row> = fleet
+        .rows("message", "")
         .await
         .into_iter()
-        .filter(|row| text(row, "resource.name").starts_with(prefix) && text(row, "state") == "Realised");
-    assert_eq!(live.count(), 0, "its vessel is freed");
+        .filter(|row| text(row, "sender") == "fleet:lab/role:teardown" && text(row, "inbox").starts_with("project:"))
+        .collect();
+    assert_eq!(told.len(), 1, "told once: {told:?}");
+    assert_eq!((text(&told[0], "state"), text(&told[0], "reason")), ("Dropped", "Withdrawn"), "{told:?}");
+}
+
+// An abandoned convoy whose checkout holds commits no remote holds has them archived before its
+// checkout is removed: abandoning loses no work, and pushes nothing.
+#[tokio::test(start_paused = true)]
+async fn an_abandoned_convoys_unpushed_work_is_archived() {
+    let fleet = TestDaemon::builder().vcs("unpushed_rate = 1.0").agent("turn_delay_ms = 60000").start().await;
+    let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    fleet.wait_row("its checkout realised", "checkout", "", |row| text(row, "state") == "Realised").await;
+    let abandon = CommandAction::ConvoyAbandon { namespace: None, name: name.clone(), reason: "the work is not needed".into() };
+    assert_eq!(fleet.execute(abandon).await, CommandValue::ConvoyAbandoned { name: name.clone() });
+    fleet.wait_row("its checkout removed", "checkout", "", |row| text(row, "state") == "Gone").await;
+    assert_eq!(fleet.counts().checkouts_archived, 1, "its unpushed commits were archived first");
+    fleet.wait_logged("convoy", &name, "Retired").await;
+}
+
+// A landed convoy's dirty worktree is archived, then removed: nothing waits for a person.
+#[tokio::test(start_paused = true)]
+async fn a_dirty_worktree_is_archived_then_removed() {
+    let fleet = TestDaemon::builder().vcs("dirty_rate = 1.0").start().await;
+    let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    fleet.wait("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
+    // Its one checkout, the fleet's only one.
+    let checkout = fleet.wait_row("its checkout removed", "checkout", "", |row| text(row, "state") == "Gone").await;
+    assert_eq!(fleet.counts().checkouts_archived, 1, "its work was archived first: {checkout:?}");
 }
 
 // Fleet health counts a capped host's free vessel slots from the vessels the engine holds there:

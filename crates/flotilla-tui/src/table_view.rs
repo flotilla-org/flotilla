@@ -409,7 +409,6 @@ pub struct DetailField {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TableIntent {
     AttachPane { reference: String, host: HostName },
-    DeleteConvoy { row_id: RowId, namespace: String, name: String, host: Option<HostName> },
     OpenChangeRequest { id: String, repository_key: RepositoryKey, host: Option<HostName> },
     ForceCompleteWork { convoy: String, vessel: String, host: HostName },
     StartConvoy { namespace: String, project: String, issue: TableIssueStart },
@@ -1022,10 +1021,8 @@ static CONVOY_COLUMNS: [ColumnSpec<ConvoySummary>; 8] = [
     },
 ];
 
-static CONVOY_ACTIONS: [ActionSpec<ConvoySummary>; 2] = [
-    ActionSpec { id: "open_pr", label: "Open PR", key: 'p', resolve: open_convoy_change_request },
-    ActionSpec { id: "delete", label: "Delete convoy", key: 'd', resolve: delete_convoy },
-];
+static CONVOY_ACTIONS: [ActionSpec<ConvoySummary>; 1] =
+    [ActionSpec { id: "open_pr", label: "Open PR", key: 'p', resolve: open_convoy_change_request }];
 
 static VESSEL_COLUMNS: [ColumnSpec<VesselProjection>; 7] = [
     ColumnSpec {
@@ -1350,15 +1347,6 @@ fn open_convoy_change_request(row: &ConvoySummary) -> Option<TableIntent> {
     Some(TableIntent::OpenChangeRequest {
         id: change_request.subject.id.clone(),
         repository_key: change_request.repository_key.clone()?,
-        host: row.origin_host.clone(),
-    })
-}
-
-fn delete_convoy(row: &ConvoySummary) -> Option<TableIntent> {
-    Some(TableIntent::DeleteConvoy {
-        row_id: convoy_id(row),
-        namespace: row.namespace.clone(),
-        name: row.address(),
         host: row.origin_host.clone(),
     })
 }
@@ -1801,10 +1789,7 @@ mod tests {
         let convoy = convoy(Vec::new());
         let table = project_convoys("convoys/dev", &[&convoy]).expect("project convoy table");
         assert_eq!(table.rows[0].cells[0].text, "tables @ flotilla");
-        assert!(matches!(
-            delete_convoy(&convoy),
-            Some(TableIntent::DeleteConvoy { name, .. }) if name == "tables@flotilla"
-        ));
+        assert_eq!(convoy.address(), "tables@flotilla");
     }
 
     #[test]
@@ -2030,28 +2015,6 @@ mod tests {
         let pr_index = view.columns.iter().position(|column| column.id == "pr").expect("PR column");
         assert_eq!(view.rows[0].cells[pr_index].text, "!2301");
         assert_eq!(project_convoys("convoy/dev/tables", &[&row]).expect("convoy view").title, "Convoy · tables · produces flotilla!2301");
-    }
-
-    #[test]
-    fn convoy_projection_exposes_host_routed_delete_action() {
-        let mut row = convoy(vec![]);
-        row.origin_host = Some(HostName::new("kiwi"));
-        let view = project_convoys("convoys/dev", &[&row]).expect("project table");
-
-        assert!(view.rows[0].actions.iter().any(|action| {
-            action
-                == &AvailableAction {
-                    id: "delete",
-                    label: "Delete convoy",
-                    key: 'd',
-                    intent: TableIntent::DeleteConvoy {
-                        row_id: RowId::new("dev/tables"),
-                        namespace: "dev".into(),
-                        name: "tables@flotilla".into(),
-                        host: Some(HostName::new("kiwi")),
-                    },
-                }
-        }));
     }
 
     #[test]
@@ -2427,7 +2390,7 @@ mod tests {
         let pending = RowId::new("dev/tables");
         let unrelated = RowId::new("dev/other");
 
-        state.begin_pending(QueryId::Convoys { scope: None }, pending.clone(), "Delete convoy".into()).expect("row should become pending");
+        state.begin_pending(QueryId::Convoys { scope: None }, pending.clone(), "Open PR".into()).expect("row should become pending");
         state.reconcile_authoritative(&QueryId::Convoys { scope: None }, &AuthoritativeRowUpdate::Rows(HashSet::from([unrelated])));
 
         assert!(matches!(state.row_state(&pending), Some(RowState::Submitting { .. })));
@@ -2443,9 +2406,7 @@ mod tests {
         let convoy = RowId::new("dev/tables");
         let issue = RowId::new("issue:809");
         let issues_query = QueryId::Issues { scope: QueryScope::new("flotilla", "roadmap"), search: None, label: None };
-        state
-            .begin_pending(QueryId::Convoys { scope: None }, convoy.clone(), "Delete convoy".into())
-            .expect("convoy should become pending");
+        state.begin_pending(QueryId::Convoys { scope: None }, convoy.clone(), "Open PR".into()).expect("convoy should become pending");
         state.begin_pending(issues_query.clone(), issue.clone(), "Start convoy".into()).expect("issue should become pending");
 
         state.reconcile_authoritative(&QueryId::Convoys { scope: None }, &AuthoritativeRowUpdate::Full);
@@ -2459,9 +2420,9 @@ mod tests {
         let mut state = TableState::default();
         let pending = RowId::new("dev/pending");
         let failed = RowId::new("dev/failed");
-        state.begin_pending(QueryId::Convoys { scope: None }, pending.clone(), "Delete convoy".into()).expect("row should submit");
+        state.begin_pending(QueryId::Convoys { scope: None }, pending.clone(), "Open PR".into()).expect("row should submit");
         state.mark_pending(&pending, 1);
-        state.begin_pending(QueryId::Convoys { scope: None }, failed.clone(), "Delete convoy".into()).expect("row should submit");
+        state.begin_pending(QueryId::Convoys { scope: None }, failed.clone(), "Open PR".into()).expect("row should submit");
         state.mark_failed(&failed, "delete failed".into());
 
         state.mark_pending(&pending, 2);

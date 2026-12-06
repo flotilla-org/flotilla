@@ -1,6 +1,5 @@
 //! Crew outcomes, lifecycle teardown, and serialized crew message delivery.
 use flotilla_resources::attentions::{Sender, Subject};
-use flotilla_resources::LANDING_EVIDENCE_TTL;
 use tracing::Instrument;
 
 use flotilla_agent::brief_artifact::BriefArtifactWriter;
@@ -10,7 +9,7 @@ use flotilla_resources::{feeder_records::FeederLaunchRequest, lifecycle_reads::L
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     future::Future,
-    path::{Path, PathBuf},
+    path::PathBuf,
     pin::Pin,
     sync::{Arc, Weak},
     time::Duration,
@@ -19,23 +18,19 @@ use std::{
 use async_trait::async_trait;
 use flotilla_messaging::Intent;
 use flotilla_protocol::{
-    CheckoutArchiveOutcome, CheckoutArchiveStatus, CommandValue, CrewCommandContext, CrewListMember, CrewListResponse, CrewProject,
-    CrewProjectRepository, EnvironmentId, HostName, LeafAddress, PrincipalRef, ResourceRef,
+    CommandValue, CrewCommandContext, CrewListMember, CrewListResponse, CrewProject, CrewProjectRepository, HostName, PrincipalRef,
+    ResourceRef,
 };
-use flotilla_resources::checkout_integration::{change_request_subjects_from_claim, convoy_change_request_id};
+use flotilla_resources::checkout_integration::change_request_subjects_from_claim;
 use flotilla_resources::checkout_records::{latest_launches, CheckoutRecord};
 use flotilla_resources::terminal_records::{TerminalLaunchRequest, TerminalLaunchSource, TerminalRecords};
 use flotilla_resources::{
-    address::{
-        leaf_address, leaf_record_name, record_name, remote_change_request_address, repository_address, subject_address,
-        submission_subject_text, AddressKind,
-    },
-    expected_change_request_leaves, external_patches as convoy_external_patches, ChangeRequest as ResourceChangeRequest, Clock,
-    Convoy as ResourceConvoy, ConvoyPhase, ConvoyStatusPatch, CrewSource, CrewWorkPhase, Forge, HoldAct, ObservedChangeRequestState,
-    Project, Repository, RepositoryKey, ResourceError, ResourceObject, ResourceProvenance, TerminalAttentionState, TerminalBrief,
-    TerminalCrewContext, TerminalSession as ResourceTerminalSession, TerminalSessionIdentity,
-    TerminalSessionPhase as ResourceTerminalSessionPhase, TerminalSessionSource, TurnDeliveryRung, Vessel, CONVOY_LABEL, ROLE_LABEL,
-    VESSEL_LABEL, VESSEL_REF_LABEL,
+    address::{subject_address, submission_subject_text},
+    external_patches as convoy_external_patches, ChangeRequest as ResourceChangeRequest, Clock, Convoy as ResourceConvoy,
+    ConvoyStatusPatch, CrewSource, CrewWorkPhase, Forge, HoldAct, Project, Repository, RepositoryKey, ResourceError, ResourceObject,
+    ResourceProvenance, TerminalAttentionState, TerminalBrief, TerminalCrewContext, TerminalSession as ResourceTerminalSession,
+    TerminalSessionIdentity, TerminalSessionPhase as ResourceTerminalSessionPhase, TerminalSessionSource, TurnDeliveryRung, Vessel,
+    CONVOY_LABEL, ROLE_LABEL, VESSEL_LABEL, VESSEL_REF_LABEL,
 };
 use flotilla_store::{
     kind_ports::{KindKeyed, KindQueried},
@@ -48,7 +43,6 @@ use tracing::warn;
 use crate::ports::WorkCredentialReconciler;
 use crate::reconcilers::vessel::{feeder_choice, feeder_name};
 use flotilla_agent::adapter::{CrewAssignment, CrewBriefTemplateResolver};
-use flotilla_vcs::vcs::CheckoutVcsResolver;
 
 use crate::crew_capabilities::{credential_references, session_card, CapabilityCardTracker, CardRecords};
 use crate::leaf_engine::{
@@ -208,10 +202,6 @@ pub struct CrewService {
     config: Arc<ConfigStore>,
     host_name: HostName,
     brief_artifact_writer: Arc<RwLock<Option<Arc<dyn BriefArtifactWriter>>>>,
-    checkout_vcs: Arc<dyn CheckoutVcsResolver>,
-    #[builder(default)]
-    checkout_inspector: std::sync::RwLock<Option<Arc<dyn crate::ports::CheckoutIntegrationInspector>>>,
-    local_environment_id: EnvironmentId,
 }
 
 #[derive(bon::Builder)]
@@ -347,31 +337,6 @@ fn crew_brief_repo_roots(
         roots.push(PathBuf::from(path));
     }
     roots
-}
-
-fn crew_change_request_query(
-    convoy: &ResourceObject<ResourceConvoy>,
-    forges: &[flotilla_resources::ForgeSpec],
-) -> Result<StoreQuery, String> {
-    let mut names = BTreeSet::new();
-    // Every active change-request subject has a leaf here.
-    for leaf in expected_change_request_leaves(convoy, forges)? {
-        if matches!(leaf.address, LeafAddress::ChangeRequest { .. }) {
-            names.extend(leaf_record_name(&leaf.address, forges).ok());
-        }
-    }
-    if let Some(status) = &convoy.status {
-        for submission in status.promises.values().flat_map(|crew| crew.values()).flatten().flat_map(|promise| &promise.submissions) {
-            if let Some(address) = submission.subject_address(forges).ok().filter(|address| address.kind() == AddressKind::ChangeRequest) {
-                names.extend(record_name(&address));
-            }
-        }
-    }
-    Ok(StoreQuery {
-        field_values: BTreeMap::from([("metadata.name".into(), names.into_iter().collect())]),
-        include_replicas: true,
-        ..Default::default()
-    })
 }
 
 /// The convoy's `role@project` address, as a message names it.
@@ -621,17 +586,6 @@ impl CrewService {
         self.provisioning_namespace.read().expect("provisioning namespace lock poisoned").clone()
     }
 
-    /// Observed checkouts carry no environment and live on the home host.
-    async fn vcs_for_checkout_spec(
-        &self,
-        spec: &flotilla_resources::CheckoutSpec,
-        path: &Path,
-    ) -> Result<Arc<dyn flotilla_vcs::vcs::Vcs>, String> {
-        match spec.env_ref() {
-            Some(env_ref) => self.checkout_vcs.vcs_for_env_ref(env_ref, path).await,
-            None => self.checkout_vcs.vcs_for(Some(&self.local_environment_id), path).await,
-        }
-    }
     /// Resolve enough local identity to route to the convoy authority without
     /// reading its authority-owned Convoy or Vessel.
     pub async fn resolve_crew_routing_context(&self, requested: &CrewCommandContext) -> Result<CrewRoutingContext, String> {
@@ -1534,10 +1488,6 @@ impl CrewService {
         Ok(CommandValue::CrewEscalated { receiver })
     }
 
-    pub fn set_checkout_inspector(&self, inspector: Arc<dyn crate::ports::CheckoutIntegrationInspector>) {
-        *self.checkout_inspector.write().expect("checkout inspector lock") = Some(inspector);
-    }
-
     /// The checkouts held for `convoy`'s engine launch, at any home, each its latest launch.
     pub async fn held_checkouts(&self, convoy: &ResourceObject<ResourceConvoy>) -> Result<Vec<CheckoutRecord>, String> {
         let Some(holder) = flotilla_resources::convoy::engine::checkout_holder(convoy) else { return Ok(Vec::new()) };
@@ -1546,94 +1496,6 @@ impl CrewService {
             .await
             .map_err(|error| format!("read held checkouts: {error}"))??;
         Ok(latest_launches(held).into_values().collect())
-    }
-
-    pub async fn teardown(&self, namespace: &str, name: &str, force: bool) -> Result<(), String> {
-        if force {
-            return Ok(());
-        }
-        let convoy = self.reads.convoys.get(namespace, name).await.map_err(|err| err.to_string())?;
-        if convoy.status.as_ref().is_some_and(|status| status.phase == flotilla_resources::ConvoyPhase::Abandoned) {
-            return Ok(());
-        }
-        let checkout_list = self.held_checkouts(&convoy).await?;
-        if checkout_list.iter().any(|checkout| !checkout.ended())
-            && convoy.status.as_ref().is_some_and(|status| status.phase == ConvoyPhase::Active)
-        {
-            let inspector = self.checkout_inspector.read().expect("checkout inspector lock").clone().ok_or_else(|| {
-                tracing::warn!(convoy = name, "Active convoy checkout inspector is not configured");
-                "fresh checkout inspection is unavailable: inspector not configured".to_string()
-            })?;
-            // Each live checkout is inspected afresh at its home before the gate reads it. Fail
-            // closed: an unavailable inspection must not authorize deletion from an older one.
-            let live = checkout_list.iter().filter(|checkout| !checkout.ended());
-            let (checkout_list, answered) = self.inspect_afresh(&*inspector, &convoy, &checkout_list, live, true).await?;
-            return self.judge_teardown_gate(&convoy, &checkout_list, &answered).await;
-        }
-        // Otherwise a live checkout whose inspection is older than the evidence's lifetime is asked
-        // for afresh when an inspector is wired; without one, the gate refuses the stale evidence.
-        // Only this operator's delete waits on an inspection: an answer has no deadline, and the
-        // gate's reconciler callers must not wait on a home that may not answer.
-        let Some(inspector) = self.checkout_inspector.read().expect("checkout inspector lock").clone() else {
-            return self.judge_teardown_gate(&convoy, &checkout_list, &BTreeSet::new()).await;
-        };
-        let now = self.clock.now();
-        let stale = checkout_list.iter().filter(|checkout| {
-            !checkout.ended()
-                && checkout.integration.as_ref().is_none_or(|integration| !integration.inspected_within(now, LANDING_EVIDENCE_TTL))
-        });
-        let (checkout_list, answered) = self.inspect_afresh(&*inspector, &convoy, &checkout_list, stale, false).await?;
-        self.judge_teardown_gate(&convoy, &checkout_list, &answered).await
-    }
-
-    /// Asks each of `asked`'s homes to inspect it now and returns `checkout_list` reread, with the
-    /// names of the checkouts whose inspection was answered. An answer is the inspection's own
-    /// evidence: a home writes an inspection only when its values change, so an answered one that
-    /// changed nothing is as fresh as the answer, whatever its record's time says. When `required`,
-    /// a failed inspection fails the call; otherwise its checkout stays unanswered, and the gate
-    /// judges the evidence it has, refusing it if it is stale. Either way an unavailable inspection
-    /// never authorizes anything from an older one.
-    async fn inspect_afresh<'a>(
-        &self,
-        inspector: &dyn crate::ports::CheckoutIntegrationInspector,
-        convoy: &ResourceObject<ResourceConvoy>,
-        checkout_list: &[CheckoutRecord],
-        asked: impl Iterator<Item = &'a CheckoutRecord>,
-        required: bool,
-    ) -> Result<(Vec<CheckoutRecord>, BTreeSet<String>), String> {
-        let mut answered = BTreeSet::new();
-        for checkout in asked {
-            match inspector.inspect_now(&convoy.metadata.namespace, checkout).await {
-                Ok(()) => {
-                    answered.insert(checkout.checkout_name().to_owned());
-                }
-                Err(error) if required => {
-                    return Err(format!("fresh inspection failed for checkout {}: {error}", checkout.checkout_name()))
-                }
-                Err(error) => {
-                    tracing::info!(convoy = %convoy.metadata.name, checkout = checkout.checkout_name(), %error, "a stale checkout's inspection failed; the gate judges the evidence it has")
-                }
-            }
-        }
-        if answered.is_empty() {
-            return Ok((checkout_list.to_vec(), answered));
-        }
-        let mut reread = self
-            .held_checkouts(convoy)
-            .await?
-            .into_iter()
-            .map(|checkout| (checkout.checkout_name().to_owned(), checkout))
-            .collect::<BTreeMap<_, _>>();
-        // A checkout the reread does not hold is judged as it was given, unanswered.
-        answered.retain(|name| reread.contains_key(name));
-        let checkout_list = checkout_list
-            .iter()
-            .map(|checkout| match answered.contains(checkout.checkout_name()) {
-                true => reread.remove(checkout.checkout_name()).unwrap_or_else(|| checkout.clone()),
-                false => checkout.clone(),
-            })
-            .collect();
-        Ok((checkout_list, answered))
     }
 
     async fn cascade_convoy_children(&self, namespace: &str, name: &str) -> Result<(), String> {
@@ -1646,249 +1508,7 @@ impl CrewService {
         Ok(())
     }
 
-    /// Gates teardown on the integration evidence of the convoy's checkouts, as the engine holds them.
-    /// It asks for no inspection: evidence inspected longer ago than its lifetime is refused, and a
-    /// checkout's release inspects it afresh before it ends.
-    pub async fn verify_convoy_teardown_gate_for_checkouts(
-        &self,
-        convoy: &ResourceObject<ResourceConvoy>,
-        checkout_list: &[CheckoutRecord],
-        force: bool,
-    ) -> Result<(), String> {
-        if force {
-            return Ok(());
-        }
-        self.judge_teardown_gate(convoy, checkout_list, &BTreeSet::new()).await
-    }
-
-    /// Judges the convoy's checkouts' integration evidence: evidence is fresh when its inspection is
-    /// within the evidence's lifetime, or was `answered` for this judgement.
-    async fn judge_teardown_gate(
-        &self,
-        convoy: &ResourceObject<ResourceConvoy>,
-        checkout_list: &[CheckoutRecord],
-        answered: &BTreeSet<String>,
-    ) -> Result<(), String> {
-        let namespace = &convoy.metadata.namespace;
-        let name = &convoy.metadata.name;
-        if convoy.status.as_ref().is_some_and(|status| status.phase == flotilla_resources::ConvoyPhase::Abandoned) {
-            return Ok(());
-        }
-        let expected = flotilla_resources::expected_checkout_refs(convoy, checkout_list.iter().map(CheckoutRecord::checkout_name));
-        if expected.is_empty() {
-            return Ok(());
-        }
-        // Once the convoy sanctions checkout reclaim (Landed, or the convoy is being deleted), the
-        // Checkout controller may legitimately release an expected checkout before this gate runs.
-        // An absent or ended expected checkout under that sanction is evidence of completed
-        // reclaim, not missing evidence. Outside the sanction, absence stays a hard refusal.
-        let reclaim_sanctioned = flotilla_resources::convoy_sanctions_checkout_reclaim(convoy);
-        let missing = expected
-            .iter()
-            .filter(|checkout_name| !checkout_list.iter().any(|checkout| checkout.checkout_name() == checkout_name.as_str()))
-            .cloned()
-            .collect::<Vec<_>>();
-        if !missing.is_empty() && !reclaim_sanctioned {
-            return Err(format!(
-                "convoy {namespace}/{name} is not safe to delete: missing checkout integration evidence for {}",
-                missing.join(", ")
-            ));
-        }
-
-        // The convoy's addresses resolve through the Forges it names.
-        let forges = flotilla_store::forges_named_by(&*self.reads.forges, namespace, convoy).await.map_err(|error| error.to_string())?;
-        // What the forge observation found of each change request a checkout names, or the
-        // convoy associates with a checkout that has no inspection.
-        let names = checkout_list
-            .iter()
-            .filter(|checkout| expected.contains(checkout.checkout_name()))
-            .filter_map(|checkout| associated_change_request_name(convoy, checkout, &forges).transpose())
-            .collect::<Result<BTreeSet<_>, _>>()?;
-        let merged_change_requests = if names.is_empty() {
-            BTreeSet::new()
-        } else {
-            let mut query = crew_change_request_query(convoy, &forges)?;
-            query.field_values.entry("metadata.name".into()).or_default().extend(names);
-            query.fields.insert("status.state.value".into(), "merged".into());
-            let records = self.reads.change_requests.query(namespace, &query).await.map_err(|error| error.to_string())?;
-            records
-                .iter()
-                .filter(|record| {
-                    record.object.status.as_ref().and_then(|status| status.state.value) == Some(ObservedChangeRequestState::Merged)
-                })
-                .map(|record| record.object.metadata.name.clone())
-                .collect::<BTreeSet<_>>()
-        };
-
-        let now = self.clock.now();
-        let mut refusals = Vec::new();
-        for checkout in checkout_list.iter().filter(|checkout| expected.contains(checkout.checkout_name())) {
-            // Committed Gone endings include Failed after realisation. A launch that gave up was
-            // never realised, so no crew worked in it and there is no work to protect.
-            if matches!(
-                checkout.reading,
-                flotilla_protocol::LifecycleReading::Lost { .. }
-                    | flotilla_protocol::LifecycleReading::Released
-                    | flotilla_protocol::LifecycleReading::Failed { .. }
-                    | flotilla_protocol::LifecycleReading::GaveUp { .. }
-            ) {
-                continue;
-            }
-            let checkout_name = checkout.checkout_name();
-            let is_adopted = matches!(checkout.spec, flotilla_resources::CheckoutSpec::Observed(_));
-            let merged =
-                associated_change_request_name(convoy, checkout, &forges)?.is_some_and(|name| merged_change_requests.contains(&name));
-            let Some(integration) = &checkout.integration else {
-                // A completed convoy can outlive its checkout's inspection: the merged change
-                // request is durable integration evidence for that repository.
-                if merged && convoy.status.as_ref().is_some_and(|status| status.phase == ConvoyPhase::Landed) {
-                    continue;
-                }
-                refusals.push(format!("{checkout_name}: integration evidence is missing"));
-                continue;
-            };
-            let inspection = &integration.inspection;
-            let landed_by_merged_change_request = inspection.landed == Some(true)
-                && merged
-                && inspection
-                    .landed_evidence
-                    .as_ref()
-                    .is_some_and(|evidence| Some(evidence.change_request) == inspection.change_request && evidence.head_in_merged_head);
-            let required: Vec<(&str, Option<bool>)> = if is_adopted {
-                vec![("Landed", inspection.landed)]
-            } else if landed_by_merged_change_request {
-                vec![("Clean", inspection.clean), ("Landed", inspection.landed)]
-            } else {
-                vec![("Clean", inspection.clean), ("Pushed", inspection.pushed), ("Landed", inspection.landed)]
-            };
-            // Judged by when its values were last confirmed, as settlement judges them: an unchanged
-            // inspection is not rewritten, so away from the checkout's home, or after a restart,
-            // when it was inspected reads as when it last changed. Its values are confirmed while
-            // its home's inspections succeed and its records are heard.
-            let fresh = integration.failing_since.is_none()
-                && (answered.contains(checkout_name) || integration.confirmed_within(now, LANDING_EVIDENCE_TTL));
-            let unjudged = required.iter().filter(|(_, judged)| judged.is_none()).map(|(label, _)| *label).collect::<Vec<_>>();
-            if !fresh || !unjudged.is_empty() {
-                let stale = if fresh { unjudged } else { required.iter().map(|(label, _)| *label).collect() };
-                refusals.push(format!("{checkout_name}: {} evidence is missing or stale", stale.join(", ")));
-                continue;
-            }
-            if is_adopted {
-                if inspection.landed != Some(true) {
-                    refusals
-                        .push(checkout_integration_summary(checkout).unwrap_or_else(|| format!("{checkout_name}: Landed is not verified")));
-                }
-                continue;
-            }
-            if !required.iter().all(|(_, judged)| *judged == Some(true)) {
-                if let Some(summary) = checkout_integration_summary(checkout) {
-                    refusals.push(summary);
-                }
-            }
-        }
-        if refusals.is_empty() {
-            Ok(())
-        } else {
-            refusals.sort();
-            Err(format!("convoy {namespace}/{name} is not safe to delete:\n{}", refusals.join("\n")))
-        }
-    }
-
-    pub async fn archive_convoy_checkouts_best_effort(&self, namespace: &str, name: &str) -> Result<Vec<CheckoutArchiveOutcome>, String> {
-        let convoy = self.reads.convoys.get(namespace, name).await.map_err(|err| err.to_string())?;
-        let held = self.held_checkouts(&convoy).await?;
-        let reads = Arc::clone(&self.lifecycle_reads);
-        let here = tokio::task::spawn_blocking(carry(move || reads.checkouts()?.here()))
-            .await
-            .map_err(|error| format!("read checkouts held here: {error}"))??
-            .into_iter()
-            .map(|record| record.name)
-            .collect::<BTreeSet<_>>();
-        let mut outcomes = Vec::new();
-        let mut local = Vec::new();
-        for checkout in held.into_iter().filter(|checkout| !checkout.ended()) {
-            if here.contains(&checkout.name) {
-                local.push(checkout);
-                continue;
-            }
-            // Checkouts held on other hosts cannot be inspected here; each host's teardown
-            // archives its own uncommitted work. Name them.
-            let detail = match checkout.path() {
-                Some(path) => format!("{}; its host archives uncommitted work on teardown", checkout_work_location(&checkout.spec, path)),
-                None => format!("on {}; its host archives uncommitted work on teardown", checkout.home),
-            };
-            outcomes.push(
-                CheckoutArchiveOutcome::builder()
-                    .checkout(checkout.checkout_name().to_owned())
-                    .status(CheckoutArchiveStatus::ArchivingOnHost)
-                    .detail(detail)
-                    .build(),
-            );
-        }
-        for checkout in local {
-            let Some(path) = checkout.ready_path().map(str::to_owned) else {
-                continue;
-            };
-            let fresh = checkout.integration.as_ref().is_some_and(|integration| {
-                integration.failing_since.is_none() && integration.inspected_within(self.clock.now(), LANDING_EVIDENCE_TTL)
-            });
-            if fresh && checkout.inspection().is_some_and(|inspection| inspection.pushed == Some(true)) {
-                outcomes.push(
-                    CheckoutArchiveOutcome::builder()
-                        .checkout(checkout.checkout_name().to_owned())
-                        .status(CheckoutArchiveStatus::NothingToArchive)
-                        .build(),
-                );
-                continue;
-            }
-            let name = checkout.checkout_name().to_owned();
-            let left_at = checkout_work_location(&checkout.spec, &path);
-            let failed = |detail: String| {
-                warn!(checkout = %name, %detail, "best-effort abandon archive push failed");
-                CheckoutArchiveOutcome::builder()
-                    .checkout(name.clone())
-                    .status(CheckoutArchiveStatus::Failed)
-                    .detail(format!("{detail}; work not pushed, left {left_at}"))
-                    .build()
-            };
-            let vcs = match self.vcs_for_checkout_spec(&checkout.spec, Path::new(&path)).await {
-                Ok(vcs) => vcs,
-                Err(error) => {
-                    outcomes.push(failed(error));
-                    continue;
-                }
-            };
-            let base_ref = match &checkout.spec {
-                flotilla_resources::CheckoutSpec::Worktree(spec) => spec.base_ref.as_deref(),
-                flotilla_resources::CheckoutSpec::FreshClone(spec) => spec.base_ref.as_deref(),
-                // Observed checkouts declare no base; VCS resolves origin/HEAD.
-                flotilla_resources::CheckoutSpec::Observed(_) => None,
-            };
-            // An untouched checkout has no branch work to archive. If the base
-            // cannot be verified, retain the best-effort push to preserve work.
-            if matches!(vcs.commits_beyond_base(base_ref).await, Ok((_, 0))) {
-                outcomes.push(CheckoutArchiveOutcome::builder().checkout(name).status(CheckoutArchiveStatus::NothingToArchive).build());
-                continue;
-            }
-            let outcome = match vcs.push_current_branch("origin").await {
-                Ok(output) if output.success() => {
-                    CheckoutArchiveOutcome::builder().checkout(name).status(CheckoutArchiveStatus::Archived).build()
-                }
-                Ok(output) => failed(output.stderr.trim().to_string()),
-                Err(error) => failed(error),
-            };
-            outcomes.push(outcome);
-        }
-        Ok(outcomes)
-    }
-
-    pub async fn abandon(
-        &self,
-        namespace: &str,
-        name: &str,
-        reason: &str,
-        principal_ref: Option<&PrincipalRef>,
-    ) -> Result<Vec<CheckoutArchiveOutcome>, String> {
+    pub async fn abandon(&self, namespace: &str, name: &str, reason: &str, principal_ref: Option<&PrincipalRef>) -> Result<(), String> {
         self.abandon_convoy_internal_with_hook(namespace, name, reason, principal_ref, || async {}).await
     }
 
@@ -1899,7 +1519,7 @@ impl CrewService {
         reason: &str,
         principal_ref: Option<&PrincipalRef>,
         before_update: F,
-    ) -> Result<Vec<CheckoutArchiveOutcome>, String>
+    ) -> Result<(), String>
     where
         F: FnOnce() -> Fut,
         Fut: Future<Output = ()>,
@@ -1907,20 +1527,13 @@ impl CrewService {
         if reason.trim().is_empty() {
             return Err("convoy abandon requires a non-empty reason".to_string());
         }
-        // Archive before stamping the phase so the checkout still exists. A
-        // concurrent phase change may reject the stamp after an archive push;
-        // retrying the command is safe because archiving is best-effort.
-        let archives = self.archive_convoy_checkouts_best_effort(namespace, name).await?;
         let current = self.reads.convoys.get(namespace, name).await.map_err(|err| err.to_string())?;
         let engine = flotilla_resources::convoy::engine::deciding(&self.convoy_engine, &current)
             .ok_or_else(|| format!("convoy `{name}` is not held at this home"))?;
         before_update().await;
         let principal = principal_ref.map_or("unattributed", |principal| principal.name.as_str());
-        engine.abandon(&current, principal, reason).await?;
-        // Abandonment is an explicit terminal override: the engine's abandonment is
-        // the teardown gate, after the best-effort archive push has run. The
-        // lifecycle reconciler reclaims children while retaining the convoy.
-        Ok(archives)
+        // Its checkouts' release archives any work no remote holds.
+        engine.abandon(&current, principal, reason).await
     }
 
     /// Traces who changed convoy `name`'s lifecycle, and how: the record of a mutation is its trace
@@ -3608,124 +3221,27 @@ impl CrewService {
         error
     }
 
-    /// A delete of convoy `name`. A convoy ends on the engine and is never deleted (#3108): once
-    /// its teardown gate passes (force skips it), a live convoy is abandoned by `principal`
-    /// ("operator" when the delete carries none) and an ended one has nothing left to end. Either
-    /// retires in the delete when nothing holds it, so a read after the delete does not list it.
-    /// Its vessels, checkouts and sessions are released by their controllers once it has ended,
-    /// and a convoy they still hold retires as they release it. A delete of an ended convoy that
-    /// is still held is refused, naming what holds it. Forced with the operator's `reason`, it
-    /// first retracts each promise that holds the ended convoy as the operator's verdict, and is
-    /// refused naming only what else holds it.
-    pub async fn reap(
-        &self,
-        namespace: &str,
-        name: &str,
-        force: bool,
-        reason: Option<&str>,
-        principal: Option<&PrincipalRef>,
-    ) -> Result<(), String> {
+    /// A standing role's reap of its convoy generation `name`. A convoy ends on the engine and is
+    /// never deleted (#3108): a live one is abandoned, and an ended one has nothing left to end.
+    /// Either retires in the reap when nothing holds it, so a read after the reap does not list
+    /// it. Its vessels, checkouts and sessions are released by their controllers once it has
+    /// ended, and a convoy they still hold retires as they release it. A reap of an ended convoy
+    /// that is still held is refused, naming what holds it.
+    pub async fn reap(&self, namespace: &str, name: &str) -> Result<(), String> {
         let convoy = self.reads.convoys.get(namespace, name).await.map_err(|error| error.to_string())?;
         let ended = convoy.status.as_ref().is_some_and(|status| status.phase.is_terminal());
-
-        // Forcing ends an open convoy as abandoned, which its reclaim sanctions. An ended convoy
-        // has nothing left to end: its vessels are released once its checkouts' work is safe, as
-        // the gate judges it, so that judgement answers the delete, naming what it waits on.
-        self.teardown(namespace, name, force && !ended).await.map_err(|refusal| match force && ended {
-            true => format!(
-                "convoy `{name}` has ended, so --force ends nothing more; its vessels are released once its checkouts' work is safe: \
-                 {refusal}. Rule a checkout's work archived with `flotilla checkout <name> archive` at its home"
-            ),
-            false => refusal,
-        })?;
         self.cascade_convoy_children(namespace, name).await?;
         let Some(engine) = flotilla_resources::convoy::engine::deciding(&self.convoy_engine, &convoy) else {
             return if ended { Ok(()) } else { Err(format!("convoy `{name}` is not held at this home")) };
         };
-        let principal = principal.map_or("operator", |principal| principal.name.as_str());
-        let release = reason.map(str::trim).filter(|reason| force && ended && !reason.is_empty());
-        let holds = engine.delete(&convoy, principal, release).await?;
-        // An open convoy's delete ends it, and its vessels and checkouts release after. An ended
-        // one still held is what the delete could not change, so the holds answer it.
+        let holds = engine.delete(&convoy, "operator").await?;
+        // An open convoy's reap ends it, and its vessels and checkouts release after. An ended
+        // one still held is what the reap could not change, so the holds answer it.
         if ended && !holds.is_empty() {
             let holds = holds.into_iter().collect::<Vec<_>>().join(", ");
-            let hint = match release {
-                None if force => "; --force retracts the promises among them only with the operator's --reason",
-                _ => "",
-            };
-            return Err(format!("convoy `{name}` has ended and is kept until these release it: {holds}{hint}"));
+            return Err(format!("convoy `{name}` has ended and is kept until these release it: {holds}"));
         }
         Ok(())
-    }
-}
-
-fn judged_problem(label: &str, judged: Option<bool>, details: &[String]) -> Option<String> {
-    let suffix = if details.is_empty() { String::new() } else { format!(" ({})", details.join(", ")) };
-    match judged {
-        Some(true) => None,
-        Some(false) => Some(format!("{label}=False{suffix}")),
-        None => Some(format!("{label}=Unknown{suffix}")),
-    }
-}
-
-fn checkout_integration_summary(checkout: &CheckoutRecord) -> Option<String> {
-    let inspection = checkout.inspection()?;
-    let problems = [
-        judged_problem("Clean", inspection.clean, &inspection.clean_details),
-        judged_problem("Pushed", inspection.pushed, &inspection.pushed_details),
-        judged_problem("Landed", inspection.landed, &inspection.landed_details),
-    ]
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>();
-    if problems.is_empty() {
-        None
-    } else {
-        Some(format!("{} [{}]: {}", checkout.checkout_name(), checkout.path().unwrap_or("<unknown path>"), problems.join("; ")))
-    }
-}
-
-/// The change request record a checkout's branch is associated with: the one its inspection
-/// names, else the one the convoy binds or has as its subject in its repository, else the one
-/// current change request leaf the convoy expects there.
-fn associated_change_request_name(
-    convoy: &ResourceObject<ResourceConvoy>,
-    checkout: &CheckoutRecord,
-    forges: &[flotilla_resources::ForgeSpec],
-) -> Result<Option<String>, String> {
-    let Some(repository) = convoy.spec.repositories.iter().find(|repository| repository.repo_ref == *checkout.spec.repo_ref()) else {
-        return Ok(None);
-    };
-    let number = match checkout.inspection().and_then(|inspection| inspection.change_request) {
-        Some(number) => Some(number),
-        None => convoy_change_request_id(convoy, checkout.spec.repo_ref(), forges)
-            .map(|id| id.parse::<u64>().map_err(|_| format!("change request id `{id}` is not a numeric forge number")))
-            .transpose()?,
-    };
-    if let Some(number) = number {
-        let address = remote_change_request_address(&repository.url, number, forges)?;
-        return record_name(&address).ok_or_else(|| format!("{address} names no record")).map(Some);
-    }
-
-    // A produced subject can retain PR identity after the checkout's inspection is gone.
-    // Require exactly one current PR for the repository if nothing singles one out. A convoy
-    // that expects no change request has none to single out, so its repository needs no forge
-    // (a forge-free `file://` remote, as the fleet canary uses).
-    let leaves = expected_change_request_leaves(convoy, forges)?;
-    if leaves.is_empty() {
-        return Ok(None);
-    }
-    let repository = repository_address(&repository.url, forges)?;
-    let names = leaves
-        .into_iter()
-        .filter_map(|leaf| leaf_address(&leaf.address, forges).ok())
-        .filter(|address| address.kind() == AddressKind::ChangeRequest && address.parent().as_ref() == Some(&repository))
-        .filter_map(|address| record_name(&address))
-        .collect::<BTreeSet<_>>();
-    if names.len() == 1 {
-        Ok(names.into_iter().next())
-    } else {
-        Ok(None)
     }
 }
 
@@ -3757,17 +3273,6 @@ fn terminal_convoy_refusal(name: &str, cause: &str) -> String {
         "convoy `{name}` {cause}; dispatch a new generation, \
          or use explicit --continue-pr continuation once #2873 is available"
     )
-}
-
-/// Where a checkout's unpushed work stays when the abandon push fails: its
-/// environment (or host, for an observed checkout), path and branch.
-fn checkout_work_location(spec: &flotilla_resources::CheckoutSpec, path: &str) -> String {
-    let (place, branch) = match spec {
-        flotilla_resources::CheckoutSpec::Worktree(spec) => (spec.env_ref.as_str(), spec.r#ref.as_str()),
-        flotilla_resources::CheckoutSpec::FreshClone(spec) => (spec.env_ref.as_str(), spec.r#ref.as_str()),
-        flotilla_resources::CheckoutSpec::Observed(spec) => (spec.host_ref.as_str(), spec.r#ref.as_str()),
-    };
-    format!("on {place} at {path} (branch {branch})")
 }
 
 #[cfg(test)]

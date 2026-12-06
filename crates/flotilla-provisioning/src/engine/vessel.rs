@@ -33,11 +33,13 @@ use std::{
 use chrono::DateTime;
 use flotilla_engine_store::follow::Followed;
 use flotilla_resources::{
+    attentions::Reclaiming,
+    checkout_records::CheckoutHolder,
     convoy::admission::AdmissionDocument,
     vessel_records::{VesselChange, VesselLaunchRequest, VesselRecord, VesselRecords, VesselStep},
 };
 use flotilla_schema::{Identity, Kind, Timestamp};
-use flotilla_schema_sqlite::{stream::Service, Read, StoreHandle};
+use flotilla_schema_sqlite::{stream::Service, Read, StoreError, StoreHandle};
 use flotilla_state_machines::{
     machines::{
         convoy::{Convoy, ConvoyId, Priority, VesselClass},
@@ -49,10 +51,12 @@ use flotilla_state_machines::{
 };
 
 use super::{
+    checkouts::holder_of,
     evidence,
     reads::{indexed, keyed, view, ReadError, StoreReads, View},
     record_read, EngineError, Gather, Lifecycles, ReleaseEvidence, Step,
 };
+use crate::stored::checkout::{CheckoutKind, CheckoutRequest};
 
 /// The one class every pinned lease takes: the engine judges no class until a capacity model is
 /// available.
@@ -458,7 +462,9 @@ impl VesselRecords for EngineVessels {
             VesselStep::Lost { reason } => Step::Vanished { cause: VanishCause::Lost { reason: Some(reason.clone()) } },
             VesselStep::Broke { reason } => Step::Vanished { cause: VanishCause::Failed { reason: reason.clone() } },
             VesselStep::Released => {
-                self.begin_release(name)?;
+                if !self.begin_release(name)? {
+                    return self.get(name, None)?.ok_or_else(|| format!("vessel {name} is not held here"));
+                }
                 Step::Released
             }
         };
@@ -469,21 +475,54 @@ impl VesselRecords for EngineVessels {
 
 impl EngineVessels {
     /// Decides `name`'s release, on its convoy's end as its requester judged it: the convoy, read
-    /// where this store holds it, is the evidence, and nothing lives in a vessel but what its
-    /// convoy's end released. A vessel already releasing is left so.
-    fn begin_release(&self, name: &str) -> Result<(), String> {
+    /// where this store holds it, is the evidence, and the checkouts held for the convoy must be
+    /// gone first. A vessel already releasing is left so. False while it waits for those checkouts.
+    fn begin_release(&self, name: &str) -> Result<bool, String> {
         let held = self.lifecycles.get(name).ok_or_else(|| format!("vessel {name} is not held here"))?;
         if held.state().releasing() || !held.state().live() {
-            return Ok(());
+            return Ok(true);
         }
         let convoy = &held.spec().convoy;
         let identity = Identity { kind: Resource::<Convoy>::CODE, name: convoy.name.clone(), home: convoy.home.clone() };
+        let checkouts = CheckoutRequest::by_holder(&holder_of(&CheckoutHolder::Convoy(convoy.name.clone())));
         let home = self.lifecycles.home().to_owned();
-        let read = self.reads.read(|read| Ok(record_read(read, &identity, &home)?)).map_err(|error| format!("vessel {name}: {error}"))?;
-        let evidence =
-            ReleaseEvidence { holders: Gather { reads: vec![read], value: true }, blockers: Gather { reads: Vec::new(), value: 0 } };
-        self.lifecycles.step(name, &Step::BeginRelease(evidence), Self::now()).map(drop).map_err(|error| format!("vessel {name}: {error}"))
+        let (read, blockers) = self
+            .reads
+            .read(|read| {
+                let convoy = record_read(read, &identity, &home)?;
+                let mut blockers = Vec::new();
+                for checkout in indexed::<CheckoutKind, _>(read, &checkouts)?.into_iter().filter(|checkout| checkout.state.live()) {
+                    let checkout = Identity { kind: Resource::<Lifecycle<CheckoutKind>>::CODE, name: checkout.name, home: checkout.home };
+                    blockers.push(record_read(read, &checkout, &home)?);
+                }
+                Ok((convoy, blockers))
+            })
+            .map_err(|error| format!("vessel {name}: {error}"))?;
+        let blocked = !blockers.is_empty();
+        let evidence = ReleaseEvidence {
+            holders: Gather { reads: vec![read], value: true },
+            blockers: Gather { value: blockers.len(), reads: blockers },
+        };
+        match self.lifecycles.step(name, &Step::BeginRelease(evidence), Self::now()) {
+            Ok(_) => Ok(true),
+            Err(EngineError::Refused(_)) if blocked => Ok(false),
+            Err(error) => Err(format!("vessel {name}: {error}")),
+        }
     }
+}
+
+/// What vessel launch `vessel` at `home` serves: its convoy, and its work, as what a person is
+/// told of when the release of something held for it keeps failing. None when this store does not
+/// hold it.
+pub(crate) fn reclaiming(read: &mut Read<'_>, vessel: &str, home: &str) -> Result<Option<(String, Reclaiming)>, StoreError> {
+    let Some(id) = read.resolve(Resource::<Lifecycle<VesselKind>>::CODE, vessel, home)? else { return Ok(None) };
+    let Some(loaded) = read.load::<Resource<Lifecycle<VesselKind>>>(id)? else { return Ok(None) };
+    let spec = loaded.value.spec();
+    let convoy = spec.convoy.name.clone();
+    let of = format!("{}-", flotilla_resources::convoy::launch_of(&convoy));
+    let Some(work) = spec.launch_of.strip_prefix(&of) else { return Ok(None) };
+    let what = Reclaiming::Vessel { vessel: work.to_owned() };
+    Ok(Some((convoy, what)))
 }
 
 /// `view` as a reader sees it.

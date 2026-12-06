@@ -1277,11 +1277,11 @@ pub(crate) fn format_convoy_explanation_human(explanation: &flotilla_protocol::C
                 let _ = writeln!(output, "  {} clone {}: {} ({reason})", checkout.name, clone.name, clone.reading.label());
             }
         }
-        // A checkout whose release is held on its work says why, and since when.
+        // A checkout whose release keeps failing says why, and since when.
         for checkout in &explanation.checkouts {
             let Some(held) = &checkout.held else { continue };
             let reason = held.reason.replace('\n', "\n    ");
-            let _ = writeln!(output, "  {}: Held: {reason} since {}", checkout.name, held.since.to_rfc3339());
+            let _ = writeln!(output, "  {}: Removal failing: {reason} since {}", checkout.name, held.since.to_rfc3339());
         }
     }
 
@@ -1672,25 +1672,7 @@ fn format_command_result(result: &flotilla_protocol::commands::CommandValue) -> 
             let account = account.as_deref().map(|account| format!(" (account {account})")).unwrap_or_default();
             format!("account rebound: {convoy} {role} -> {credential}{account}, {selection}; its harness starts afresh")
         }
-        CommandValue::ConvoyAbandoned { name, archives } => {
-            let mut output = format!("convoy abandoned: {name}");
-            for archive in archives {
-                let result = match archive.status {
-                    flotilla_protocol::CheckoutArchiveStatus::Archived => "archived".to_string(),
-                    flotilla_protocol::CheckoutArchiveStatus::NothingToArchive => "nothing to archive".to_string(),
-                    flotilla_protocol::CheckoutArchiveStatus::ArchivingOnHost => match archive.detail.as_deref() {
-                        Some(detail) if !detail.is_empty() => format!("left to its own host's teardown: {detail}"),
-                        _ => "left to its own host's teardown".to_string(),
-                    },
-                    flotilla_protocol::CheckoutArchiveStatus::Failed => match archive.detail.as_deref() {
-                        Some(detail) if !detail.is_empty() => format!("failed to archive: {detail}"),
-                        _ => "failed to archive".to_string(),
-                    },
-                };
-                output.push_str(&format!("\n  {}: {result}", archive.checkout));
-            }
-            output
-        }
+        CommandValue::ConvoyAbandoned { name } => format!("convoy abandoned: {name}"),
         CommandValue::ConvoyStarted { name, attach_plan, warnings, .. } => {
             let mut output = format!("convoy started: {name}{}", if attach_plan.is_some() { " (crew ready)" } else { "" });
             for warning in warnings {

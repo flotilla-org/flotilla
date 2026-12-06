@@ -1,34 +1,6 @@
 rounds:
 - interactions:
   - channel: command
-    cmd: cat
-    args:
-    - --
-    - '{root}/convoy-new/.git'
-    cwd: /
-    stdout: |
-      gitdir: {root}/repo/.git/worktrees/convoy-new
-    stderr: ''
-    exit_code: 0
-  - channel: command
-    cmd: find
-    args:
-    - .
-    - -path
-    - ./.git
-    - -prune
-    - -o
-    - -mindepth
-    - '2'
-    - -name
-    - .git
-    - -print
-    - -prune
-    cwd: '{root}/convoy-new'
-    stdout: ''
-    stderr: ''
-    exit_code: 0
-  - channel: command
     cmd: git
     args:
     - -C
@@ -116,7 +88,7 @@ rounds:
     - origin/main
     cwd: /
     stdout: |
-      HEAD is now at b0c2a98 initial
+      HEAD is now at 808d830 initial
     exit_code: 0
   - channel: command
     cmd: git
@@ -128,7 +100,7 @@ rounds:
     - HEAD
     cwd: /
     stdout: |
-      b0c2a98a61d72ffb67656915be6620abc43db6ac
+      808d8304d2131cc9e5b3524972bd42ee5e696f43
     exit_code: 0
   - channel: command
     cmd: git
@@ -137,7 +109,7 @@ rounds:
     - '{root}/repo'
     - update-ref
     - refs/flotilla/bootstrap/convoy/new
-    - b0c2a98a61d72ffb67656915be6620abc43db6ac
+    - 808d8304d2131cc9e5b3524972bd42ee5e696f43
     cwd: /
     stdout: ''
     exit_code: 0
@@ -151,7 +123,7 @@ rounds:
     - --porcelain
     - -z
     cwd: /
-    stdout: "worktree {root}/repo\0HEAD b0c2a98a61d72ffb67656915be6620abc43db6ac\0branch refs/heads/main\0\0worktree {root}/convoy-new\0HEAD b0c2a98a61d72ffb67656915be6620abc43db6ac\0branch refs/heads/convoy/new\0locked flotilla-managed: convoy/new\0\0"
+    stdout: "worktree {root}/repo\0HEAD 808d8304d2131cc9e5b3524972bd42ee5e696f43\0branch refs/heads/main\0\0worktree {root}/convoy-new\0HEAD 808d8304d2131cc9e5b3524972bd42ee5e696f43\0branch refs/heads/convoy/new\0locked flotilla-managed: convoy/new\0\0"
     exit_code: 0
   - channel: command
     cmd: git
@@ -174,61 +146,7 @@ rounds:
     - --porcelain
     - -z
     cwd: /
-    stdout: "worktree {root}/repo\0HEAD b0c2a98a61d72ffb67656915be6620abc43db6ac\0branch refs/heads/main\0\0worktree {root}/convoy-new\0HEAD b0c2a98a61d72ffb67656915be6620abc43db6ac\0branch refs/heads/convoy/new\0locked flotilla-managed: convoy/new\0\0"
-    exit_code: 0
-  - channel: command
-    cmd: git
-    args:
-    - -C
-    - '{root}/convoy-new'
-    - --git-dir=.git
-    - symbolic-ref
-    - --quiet
-    - --short
-    - HEAD
-    cwd: /
-    stdout: |
-      convoy/new
-    exit_code: 0
-  - channel: command
-    cmd: git
-    args:
-    - -C
-    - '{root}/convoy-new'
-    - --git-dir=.git
-    - status
-    - --porcelain
-    cwd: /
-    stdout: |
-      ?? untracked.txt
-    stderr: ''
-    exit_code: 0
-  - channel: command
-    cmd: git
-    args:
-    - -C
-    - '{root}/convoy-new'
-    - --git-dir=.git
-    - symbolic-ref
-    - --quiet
-    - --short
-    - HEAD
-    cwd: /
-    stderr: ''
-    exit_code: 1
-  - channel: command
-    cmd: git
-    args:
-    - -C
-    - '{root}/convoy-new'
-    - --git-dir=.git
-    - symbolic-ref
-    - --quiet
-    - --short
-    - HEAD
-    cwd: /
-    stdout: |
-      convoy/new
+    stdout: "worktree {root}/repo\0HEAD 808d8304d2131cc9e5b3524972bd42ee5e696f43\0branch refs/heads/main\0\0worktree {root}/convoy-new\0HEAD 808d8304d2131cc9e5b3524972bd42ee5e696f43\0branch refs/heads/convoy/new\0locked flotilla-managed: convoy/new\0\0"
     exit_code: 0
   - channel: command
     cmd: git
@@ -246,13 +164,16 @@ rounds:
     cmd: git
     args:
     - -C
-    - '{root}/repo'
-    - worktree
-    - list
-    - --porcelain
-    - -z
+    - '{root}/convoy-new'
+    - --git-dir=.git
+    - rev-list
+    - --count
+    - HEAD
+    - --not
+    - --remotes
     cwd: /
-    stdout: "worktree {root}/repo\0HEAD b0c2a98a61d72ffb67656915be6620abc43db6ac\0branch refs/heads/main\0\0worktree {root}/convoy-new\0HEAD b0c2a98a61d72ffb67656915be6620abc43db6ac\0branch refs/heads/convoy/new\0locked flotilla-managed: convoy/new\0\0"
+    stdout: |
+      0
     exit_code: 0
   - channel: command
     cmd: git
@@ -264,7 +185,19 @@ rounds:
     - --porcelain
     - -z
     cwd: /
-    stdout: "worktree {root}/repo\0HEAD b0c2a98a61d72ffb67656915be6620abc43db6ac\0branch refs/heads/main\0\0worktree {root}/convoy-new\0HEAD b0c2a98a61d72ffb67656915be6620abc43db6ac\0branch refs/heads/convoy/new\0locked flotilla-managed: convoy/new\0\0"
+    stdout: "worktree {root}/repo\0HEAD 808d8304d2131cc9e5b3524972bd42ee5e696f43\0branch refs/heads/main\0\0worktree {root}/convoy-new\0HEAD 808d8304d2131cc9e5b3524972bd42ee5e696f43\0detached\0locked flotilla-managed: convoy/new\0\0"
+    exit_code: 0
+  - channel: command
+    cmd: git
+    args:
+    - -C
+    - '{root}/repo'
+    - worktree
+    - list
+    - --porcelain
+    - -z
+    cwd: /
+    stdout: "worktree {root}/repo\0HEAD 808d8304d2131cc9e5b3524972bd42ee5e696f43\0branch refs/heads/main\0\0worktree {root}/convoy-new\0HEAD 808d8304d2131cc9e5b3524972bd42ee5e696f43\0detached\0locked flotilla-managed: convoy/new\0\0"
     exit_code: 0
   - channel: command
     cmd: git
@@ -310,7 +243,7 @@ rounds:
     - refs/heads/convoy/new
     cwd: /
     stdout: |
-      b0c2a98a61d72ffb67656915be6620abc43db6ac
+      808d8304d2131cc9e5b3524972bd42ee5e696f43
     stderr: ''
     exit_code: 0
   - channel: command
@@ -323,7 +256,7 @@ rounds:
     - refs/flotilla/bootstrap/convoy/new
     cwd: /
     stdout: |
-      b0c2a98a61d72ffb67656915be6620abc43db6ac
+      808d8304d2131cc9e5b3524972bd42ee5e696f43
     stderr: ''
     exit_code: 0
   - channel: command
@@ -337,7 +270,7 @@ rounds:
     cwd: /
     stdout: |+
       worktree {root}/repo
-      HEAD b0c2a98a61d72ffb67656915be6620abc43db6ac
+      HEAD 808d8304d2131cc9e5b3524972bd42ee5e696f43
       branch refs/heads/main
 
     exit_code: 0
@@ -352,7 +285,7 @@ rounds:
     - convoy/new
     cwd: /
     stdout: |
-      Deleted branch convoy/new (was b0c2a98).
+      Deleted branch convoy/new (was 808d830).
     exit_code: 0
   - channel: command
     cmd: git
@@ -393,42 +326,6 @@ rounds:
     stdout: ''
     stderr: ''
     exit_code: 1
-  - channel: command
-    cmd: test
-    args:
-    - -e
-    - '{root}/convoy-new'
-    cwd: /
-    stdout: ''
-    stderr: ''
-    exit_code: 0
-  - channel: command
-    cmd: test
-    args:
-    - -e
-    - '{root}/convoy-new'
-    cwd: /
-    stdout: ''
-    stderr: ''
-    exit_code: 0
-  - channel: command
-    cmd: test
-    args:
-    - -e
-    - '{root}/convoy-new'
-    cwd: /
-    stdout: ''
-    stderr: ''
-    exit_code: 0
-  - channel: command
-    cmd: test
-    args:
-    - -e
-    - '{root}/repo/.git/worktrees/convoy-new'
-    cwd: /
-    stdout: ''
-    stderr: ''
-    exit_code: 0
   - channel: command
     cmd: test
     args:

@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use flotilla_admission::reconcilers::vessel_requests::{
-    ConvoyKey, ConvoyStanding, ConvoyWorks, ConvoyWorksRead, VesselReleaseGate, VesselRequests, WorkNeedingVessel,
+    ConvoyKey, ConvoyStanding, ConvoyWorks, ConvoyWorksRead, VesselRequests, WorkNeedingVessel,
 };
 use flotilla_engine_convoys_testkit::EngineHome;
 use flotilla_protocol::{CanonicalHostId, LifecycleReading, PlacementDecision, PlacementTargetHost};
@@ -11,24 +11,6 @@ use flotilla_store::load_metrics::{measure, KindReadCounts};
 use std::collections::BTreeSet;
 
 const NAMESPACE: &str = "flotilla";
-
-/// A gate that sanctions each ended convoy's reclaim, or refuses every one.
-struct Gate(bool);
-
-#[async_trait::async_trait]
-impl VesselReleaseGate for Gate {
-    async fn may_release(&self, convoy: &str, _convoy_home: &str) -> Result<(), String> {
-        if self.0 {
-            Ok(())
-        } else {
-            Err(format!("convoy {} has unlanded work", convoy))
-        }
-    }
-}
-
-fn sanctioned() -> Arc<dyn VesselReleaseGate> {
-    Arc::new(Gate(true))
-}
 
 fn decision(host: &str) -> PlacementDecision {
     PlacementDecision {
@@ -87,7 +69,6 @@ async fn a_placed_work_is_launched_at_the_home_that_serves_its_host() {
             NAMESPACE,
         )),
         kiwi_vessels.reads.clone(),
-        sanctioned(),
         CanonicalHostId::resolved("kiwi-host"),
         [],
     );
@@ -100,7 +81,6 @@ async fn a_placed_work_is_launched_at_the_home_that_serves_its_host() {
             NAMESPACE,
         )),
         feta_vessels.reads.clone(),
-        sanctioned(),
         CanonicalHostId::resolved("feta-host"),
         [],
     );
@@ -130,7 +110,6 @@ async fn a_daemon_launches_the_works_placed_on_its_ssh_hosts() {
             NAMESPACE,
         )),
         vessels.reads.clone(),
-        sanctioned(),
         CanonicalHostId::resolved("owner-host"),
         [CanonicalHostId::resolved("ssh-host")],
     );
@@ -139,36 +118,28 @@ async fn a_daemon_launches_the_works_placed_on_its_ssh_hosts() {
     assert_eq!(launch.host, "ssh-host");
 }
 
-// A convoy admitted here with no placement runs its work on this home's own host. Once the convoy
-// has ended, the live launch is kept while the gate refuses its reclaim, and released once it
-// sanctions it.
+// A convoy admitted here with no placement runs its work on this home's own host, until the convoy
+// has ended.
 #[tokio::test(start_paused = true)]
-async fn an_unplaced_local_work_runs_here_until_its_convoy_is_reclaimed() {
+async fn an_unplaced_local_work_runs_here_until_its_convoy_ends() {
     let home = EngineHome::open("home");
     let convoy = admit(&home, "local", None, WorkPhase::Ready).await;
     let vessels = VesselsFixture::at("home");
-    let requests = |gate: bool| {
-        VesselRequests::new(
-            std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::EngineConvoyWorks::new(
-                Arc::clone(home.convoys.reads()),
-                NAMESPACE,
-            )),
-            Arc::clone(&vessels.reads),
-            Arc::new(Gate(gate)),
-            CanonicalHostId::resolved("home-host"),
-            [],
-        )
-    };
-    let launch = requests(true).sync_once(flotilla_resources::clock::now()).await.expect("pass").requested.pop().expect("requested");
+    let requests = VesselRequests::new(
+        std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::EngineConvoyWorks::new(
+            Arc::clone(home.convoys.reads()),
+            NAMESPACE,
+        )),
+        Arc::clone(&vessels.reads),
+        CanonicalHostId::resolved("home-host"),
+        [],
+    );
+    let launch = requests.sync_once(flotilla_resources::clock::now()).await.expect("pass").requested.pop().expect("requested");
     assert_eq!(vessels.vessels.get(&launch, None).expect("read").expect("launch").host, "home-host");
 
     flotilla_engine_convoys_testkit::land(&home.convoys.path(), &home.convoy(&convoy).await).await;
 
-    let refused = requests(false).sync_once(flotilla_resources::clock::now()).await.expect("refused pass");
-    assert!(refused.released.is_empty());
-    assert_eq!(vessels.vessels.get(&launch, None).expect("read").expect("launch").reading, LifecycleReading::InProgress);
-
-    let pass = requests(true).sync_once(flotilla_resources::clock::now()).await.expect("pass");
+    let pass = requests.sync_once(flotilla_resources::clock::now()).await.expect("pass");
     assert_eq!(pass.released, vec![launch.clone()]);
     assert_eq!(vessels.vessels.get(&launch, None).expect("read").expect("launch").reading, LifecycleReading::Released);
 }
@@ -220,19 +191,9 @@ fn placed(convoy: &str) -> WorkNeedingVessel {
     }
 }
 
-/// A gate that must not be asked.
-struct Unasked;
-
-#[async_trait::async_trait]
-impl VesselReleaseGate for Unasked {
-    async fn may_release(&self, convoy: &str, _convoy_home: &str) -> Result<(), String> {
-        panic!("convoy {convoy} is not ended; its reclaim is not judged")
-    }
-}
-
 // Through the port alone: a work placed here is launched with the convoy's record name, kept while
 // its convoy is live or not read here, and an ended or archived convoy's launch is released, never
-// failed, once the gate sanctions it.
+// failed.
 #[tokio::test(start_paused = true)]
 async fn the_requester_follows_its_convoys_through_the_port() {
     let held = Arc::new(HeldWorks::default());
@@ -246,73 +207,82 @@ async fn the_requester_follows_its_convoys_through_the_port() {
     held.standing.lock().expect("standing").insert(("c#3".into(), "kiwi".into()), ConvoyStanding::Live);
     held.standing.lock().expect("standing").insert(("gone#1".into(), "kiwi".into()), ConvoyStanding::Live);
     let vessels = VesselsFixture::at("home");
-    let requests = |gate: Arc<dyn VesselReleaseGate>| {
-        VesselRequests::new(held.clone(), Arc::clone(&vessels.reads), gate, CanonicalHostId::resolved("home-host"), [])
-    };
-    let mut requested = requests(Arc::new(Unasked)).sync_once(flotilla_resources::clock::now()).await.expect("pass").requested;
+    let requests = VesselRequests::new(held.clone(), Arc::clone(&vessels.reads), CanonicalHostId::resolved("home-host"), []);
+    let mut requested = requests.sync_once(flotilla_resources::clock::now()).await.expect("pass").requested;
     requested.sort();
     assert_eq!(requested.len(), 2);
     let launch = vessels.vessels.get(&requested[0], None).expect("read").expect("launch");
     assert_eq!((launch.convoy.as_str(), launch.launch_of.as_str()), ("c#3", "c-work"), "a work's launches are of the convoy's launch_of");
 
     // Neither work needs a vessel now: the live convoy's launch is kept, and so is the one whose
-    // convoy is not read here, until its tombstone says it is gone and the gate sanctions it.
+    // convoy is not read here, until its tombstone says it is gone.
     held.works.lock().expect("works").clear();
     held.standing.lock().expect("standing").remove(&("gone#1".to_owned(), "kiwi".to_owned()));
-    let pass = requests(Arc::new(Unasked)).sync_once(flotilla_resources::clock::now()).await.expect("pass");
+    let pass = requests.sync_once(flotilla_resources::clock::now()).await.expect("pass");
     assert!(pass.released.is_empty(), "{pass:?}");
     held.standing.lock().expect("standing").insert(("gone#1".into(), "kiwi".into()), ConvoyStanding::Ended);
     let gone = BTreeSet::from([("gone#1".to_owned(), "kiwi".to_owned())]);
-    assert!(requests(Arc::new(Gate(false)))
-        .sync_convoys(&gone, flotilla_resources::clock::now())
-        .await
-        .expect("refused")
-        .released
-        .is_empty());
-    let pass = requests(sanctioned()).sync_convoys(&gone, flotilla_resources::clock::now()).await.expect("sanctioned");
+    let pass = requests.sync_convoys(&gone, flotilla_resources::clock::now()).await.expect("released");
     assert_eq!(pass.released, vec![requested[1].clone()]);
     assert_eq!(vessels.vessels.get(&requested[0], None).expect("read").expect("launch").reading, LifecycleReading::InProgress);
 
     held.standing.lock().expect("standing").insert(("c#3".into(), "kiwi".into()), ConvoyStanding::Ended);
-    assert!(requests(Arc::new(Gate(false))).sync_once(flotilla_resources::clock::now()).await.expect("refused").released.is_empty());
-    let pass = requests(sanctioned()).sync_once(flotilla_resources::clock::now()).await.expect("sanctioned");
+    let pass = requests.sync_once(flotilla_resources::clock::now()).await.expect("released");
     assert_eq!(pass.released, vec![requested[0].clone()]);
     assert_eq!(vessels.vessels.get(&requested[0], None).expect("read").expect("launch").reading, LifecycleReading::Released);
 }
 
 // A pass over the convoys a change names does what a pass over every convoy does for them: it
 // launches a work placed here, keeps a live convoy's launch and one whose convoy is not read here,
-// holds an ended convoy's while the gate refuses (naming it refused), and releases it once the
-// gate sanctions it.
+// keeps an ended convoy's while a checkout held for it is live (naming it waiting), and releases it
+// once that checkout is gone.
 #[tokio::test(start_paused = true)]
 async fn a_pass_over_named_convoys_follows_them_as_a_full_pass_does() {
-    let held = Arc::new(HeldWorks::default());
-    *held.works.lock().expect("works") = vec![placed("c#3"), placed("gone#1")];
-    for convoy in ["c#3", "gone#1"] {
-        held.standing.lock().expect("standing").insert((convoy.into(), "kiwi".into()), ConvoyStanding::Live);
-    }
     let vessels = VesselsFixture::at("home");
-    let requests = |gate: Arc<dyn VesselReleaseGate>| {
-        VesselRequests::new(held.clone(), Arc::clone(&vessels.reads), gate, CanonicalHostId::resolved("home-host"), [])
-    };
-    let both = BTreeSet::from([("c#3".to_owned(), "kiwi".to_owned()), ("gone#1".to_owned(), "kiwi".to_owned())]);
-    let mut requested = requests(Arc::new(Unasked)).sync_convoys(&both, flotilla_resources::clock::now()).await.expect("pass").requested;
-    requested.sort();
+    let convoy = vessels.checkouts.open_convoy("c");
+    let held = Arc::new(HeldWorks::default());
+    *held.works.lock().expect("works") = vec![placed(&convoy), placed("gone#1")];
+    for name in [convoy.as_str(), "gone#1"] {
+        held.standing.lock().expect("standing").insert((name.into(), "kiwi".into()), ConvoyStanding::Live);
+    }
+    let requests = VesselRequests::new(held.clone(), Arc::clone(&vessels.reads), CanonicalHostId::resolved("home-host"), []);
+    let both = BTreeSet::from([(convoy.clone(), "kiwi".to_owned()), ("gone#1".to_owned(), "kiwi".to_owned())]);
+    let requested = requests.sync_convoys(&both, flotilla_resources::clock::now()).await.expect("pass").requested;
     assert_eq!(requested.len(), 2);
-    assert!(requests(Arc::new(Unasked)).sync_convoys(&both, flotilla_resources::clock::now()).await.expect("again").requested.is_empty());
+    let launch_of = |convoy: &str| {
+        requested
+            .iter()
+            .find(|launch| vessels.vessels.get(launch, None).expect("read").expect("launch").convoy == convoy)
+            .expect("its launch")
+    };
+    let (own, gone) = (launch_of(&convoy).clone(), launch_of("gone#1").clone());
+    assert!(requests.sync_convoys(&both, flotilla_resources::clock::now()).await.expect("again").requested.is_empty());
+    let checkout = vessels.checkouts.put_ready(
+        "checkout",
+        &flotilla_resources::CheckoutSpec::Worktree(flotilla_resources::CheckoutWorktreeSpec {
+            repo_ref: flotilla_protocol::RepositoryKey("repo".into()),
+            env_ref: "env".into(),
+            r#ref: "branch".into(),
+            base_ref: None,
+            target_path: "/work".into(),
+            clone_ref: "clone".into(),
+        }),
+        Some(&vessels.checkouts.holder("c")),
+    );
 
     held.works.lock().expect("works").clear();
     held.standing.lock().expect("standing").remove(&("gone#1".to_owned(), "kiwi".to_owned()));
-    let pass = requests(Arc::new(Unasked)).sync_convoys(&both, flotilla_resources::clock::now()).await.expect("pass");
+    let pass = requests.sync_convoys(&both, flotilla_resources::clock::now()).await.expect("pass");
     assert!(pass.released.is_empty(), "{pass:?}");
-    assert_eq!(vessels.vessels.get(&requested[1], None).expect("read").expect("launch").reading, LifecycleReading::InProgress);
+    assert_eq!(vessels.vessels.get(&gone, None).expect("read").expect("launch").reading, LifecycleReading::InProgress);
 
-    held.standing.lock().expect("standing").insert(("c#3".into(), "kiwi".into()), ConvoyStanding::Ended);
-    let refused = requests(Arc::new(Gate(false))).sync_convoys(&both, flotilla_resources::clock::now()).await.expect("refused");
-    assert!(refused.released.is_empty());
-    assert_eq!(refused.refused, BTreeSet::from([("c#3".to_owned(), "kiwi".to_owned())]));
-    let pass = requests(sanctioned()).sync_convoys(&both, flotilla_resources::clock::now()).await.expect("sanctioned");
-    assert_eq!(pass.released, vec![requested[0].clone()]);
+    held.standing.lock().expect("standing").insert((convoy.clone(), "kiwi".into()), ConvoyStanding::Ended);
+    let waiting = requests.sync_convoys(&both, flotilla_resources::clock::now()).await.expect("waiting");
+    assert!(waiting.released.is_empty());
+    assert_eq!(waiting.waiting, BTreeSet::from([(convoy.clone(), "kiwi".to_owned())]));
+    vessels.checkouts.finish(&checkout, flotilla_provisioning_testkit::Ending::Released);
+    let pass = requests.sync_convoys(&both, flotilla_resources::clock::now()).await.expect("released");
+    assert_eq!(pass.released, vec![own]);
 }
 
 // Behaviour (#3108 load run d3): the pass a convoy's change runs reads that convoy's launches by
@@ -327,7 +297,7 @@ async fn a_convoy_pass_reads_as_much_with_twenty_convoys_as_with_two() {
             held.standing.lock().expect("standing").insert((name.clone(), "kiwi".into()), ConvoyStanding::Live);
         }
         let vessels = VesselsFixture::at("home");
-        let requests = VesselRequests::new(held, Arc::clone(&vessels.reads), Arc::new(Unasked), CanonicalHostId::resolved("home-host"), []);
+        let requests = VesselRequests::new(held, Arc::clone(&vessels.reads), CanonicalHostId::resolved("home-host"), []);
         assert_eq!(requests.sync_once(flotilla_resources::clock::now()).await.expect("first pass").requested.len(), convoys);
         let one = BTreeSet::from([("c0#1".to_owned(), "kiwi".to_owned())]);
         let (pass, reads) = measure(requests.sync_convoys(&one, flotilla_resources::clock::now())).await;
@@ -342,7 +312,7 @@ async fn a_convoy_pass_reads_as_much_with_twenty_convoys_as_with_two() {
 // A convoy homed at kiwi and placed on feta's host is launched at feta. A feta whose replica of
 // the convoy is missing (its store restored, or read before replication caught up) keeps the live
 // launch: a convoy it cannot read has not ended. Once the convoy's end replicates there, the launch
-// is released through the gate: kept while it refuses, released once it sanctions the reclaim.
+// is released.
 #[tokio::test(start_paused = true)]
 async fn a_convoy_not_read_here_keeps_its_launches_until_its_end_is() {
     let kiwi = EngineHome::open("kiwi");
@@ -350,33 +320,28 @@ async fn a_convoy_not_read_here_keeps_its_launches_until_its_end_is() {
     let convoy = admit(&kiwi, "remote", Some("feta-host"), WorkPhase::Ready).await;
     kiwi.replicate_to(&launched);
     let vessels = VesselsFixture::at("feta");
-    let requests = |home: &EngineHome, gate: bool| {
+    let requests = |home: &EngineHome| {
         VesselRequests::new(
             std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::EngineConvoyWorks::new(
                 Arc::clone(home.convoys.reads()),
                 NAMESPACE,
             )),
             Arc::clone(&vessels.reads),
-            Arc::new(Gate(gate)),
             CanonicalHostId::resolved("feta-host"),
             [],
         )
     };
-    let launch =
-        requests(&launched, true).sync_once(flotilla_resources::clock::now()).await.expect("pass").requested.pop().expect("requested");
+    let launch = requests(&launched).sync_once(flotilla_resources::clock::now()).await.expect("pass").requested.pop().expect("requested");
 
     let missing = EngineHome::open("feta");
     let key = BTreeSet::from([(convoy.clone(), "kiwi".to_owned())]);
-    let pass = requests(&missing, true).sync_convoys(&key, flotilla_resources::clock::now()).await.expect("pass");
+    let pass = requests(&missing).sync_convoys(&key, flotilla_resources::clock::now()).await.expect("pass");
     assert!(pass.released.is_empty(), "{pass:?}");
     assert_eq!(vessels.vessels.get(&launch, None).expect("read").expect("launch").reading, LifecycleReading::InProgress);
 
     flotilla_engine_convoys_testkit::land(&kiwi.convoys.path(), &kiwi.convoy(&convoy).await).await;
     kiwi.replicate_to(&missing);
-    let refused = requests(&missing, false).sync_convoys(&key, flotilla_resources::clock::now()).await.expect("refused pass");
-    assert!(refused.released.is_empty());
-    assert_eq!(refused.refused, key);
-    let pass = requests(&missing, true).sync_convoys(&key, flotilla_resources::clock::now()).await.expect("pass");
+    let pass = requests(&missing).sync_convoys(&key, flotilla_resources::clock::now()).await.expect("pass");
     assert_eq!(pass.released, vec![launch.clone()]);
     assert_eq!(vessels.vessels.get(&launch, None).expect("read").expect("launch").reading, LifecycleReading::Released);
 }

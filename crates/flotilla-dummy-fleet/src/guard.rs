@@ -225,10 +225,6 @@ impl Vcs for NoPushVcs {
         self.0.remove_materialised_checkout(branch, target).await
     }
 
-    async fn force_remove_materialised_checkout(&self, branch: &str, target: &str) -> Result<CheckoutRemoval, String> {
-        self.0.force_remove_materialised_checkout(branch, target).await
-    }
-
     async fn is_clean(&self) -> VcsCheck {
         self.0.is_clean().await
     }
@@ -266,8 +262,8 @@ impl Vcs for NoPushVcs {
         self.0.local_clone_is_clean(target).await
     }
 
-    async fn verify_local_clone_reclaimable(&self, target: &str) -> Result<(), String> {
-        self.0.verify_local_clone_reclaimable(target).await
+    async fn remove_clone(&self, target: &str) -> Result<CheckoutRemoval, String> {
+        self.0.remove_clone(target).await
     }
 
     async fn materialise_local_clone(&self, request: LocalCloneRequest<'_>) -> Result<(CheckoutMaterialisation, Option<String>), String> {
@@ -306,10 +302,6 @@ impl Vcs for NoPushVcs {
 
     async fn clean_revision(&self) -> Result<String, String> {
         self.0.clean_revision().await
-    }
-
-    async fn push_current_branch(&self, _remote: &str) -> Result<CommandOutput, String> {
-        Err(REFUSAL.into())
     }
 }
 
@@ -388,10 +380,6 @@ mod tests {
             self.0 .0.lock().expect("recorded").push("current_branch".into());
             Ok("feature".into())
         }
-        async fn push_current_branch(&self, remote: &str) -> Result<CommandOutput, String> {
-            self.0 .0.lock().expect("recorded").push(format!("push {remote}"));
-            Ok(CommandOutput { stdout: String::new(), stderr: String::new(), exit_code: Some(0) })
-        }
     }
 
     struct RecordingVcsFactory(Arc<Recorded>);
@@ -445,7 +433,6 @@ mod tests {
         let vcs =
             real.probe(&EnvironmentBag::new(), &config, &root, Arc::clone(&discovery.runner)).await.unwrap_or_else(|_| panic!("probed"));
         assert_eq!(vcs.current_branch().await.expect("read"), "feature");
-        assert!(matches!(vcs.push_current_branch("origin").await, Err(refusal) if refusal == REFUSAL));
         assert_eq!(recorded.take(), ["current_branch"]);
     }
 }

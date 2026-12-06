@@ -105,15 +105,15 @@ add `--reopen`.
 
 ## 4. Settle
 
-After the PR merges, tear the convoy down. The gate checks that the checkout is
-clean, pushed and landed, and names anything outstanding:
+Once the PR merges, the convoy lands and tears itself down: each checkout is
+removed, its work archived first unless it is clean and on a remote; then its
+vessels and environments go, and the convoy retires. Nothing needs a person. A
+removal that keeps failing tells you what could not be removed and why, and
+keeps trying.
 
-```sh
-flotilla convoy delete NAME@PROJECT
-```
-
-To stop work that should not land, abandon it. It pushes what it can, tears the
-convoy down, and leaves the PR and branch on the forge:
+To stop work that should not land, abandon it. Its teardown follows the same
+way, archiving any work its checkouts hold, and leaves the PR and branch on the
+forge:
 
 ```sh
 flotilla convoy abandon NAME@PROJECT --reason REASON

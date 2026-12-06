@@ -14,7 +14,7 @@ use flotilla_provider_runtime::{ChannelLabel, CommandRunner};
 use flotilla_provisioning::{
     engine::{
         access_deliveries::{AccessDeliveries, HeldDelivery},
-        controller::{Actuator, Backing, Holding, ProviderFailure, Unreleased, Usability},
+        controller::{Actuator, Backing, Holding, ProviderFailure, Usability},
         plain_controlled::PlainLifecycle,
     },
     stored::environment::Environment,
@@ -22,6 +22,7 @@ use flotilla_provisioning::{
 use flotilla_resources::{
     access_delivery::{convoy_of_access, record_name, DeliveredNeed, DeliveryMechanism, DeliveryRetry},
     account_access::{requester_convoy_dir, REQUESTER_HOME_DIR, REQUESTER_MATERIAL_DIR},
+    attentions::Reclaiming,
     AccessDeliverySpec,
 };
 use flotilla_schema::{Identity, Kind, KindCode, Timestamp};
@@ -350,11 +351,9 @@ impl Actuator<PlainLifecycle<AccessDeliverySpec>> for AccessDeliveryActuator {
         Ok(name.to_owned())
     }
 
-    /// Requester state that cannot be removed is left to the SSH host's requester-state orphan
-    /// sweep.
-    async fn release(&self, name: &str, delivery: &AccessDeliverySpec, _: Option<&str>) -> Result<(), Unreleased> {
+    async fn release(&self, name: &str, delivery: &AccessDeliverySpec, _: Option<&str>) -> Result<(), Cause> {
         self.hold(name, None);
-        self.release_requester_state(delivery).await.map_err(|error| Unreleased::Left(Cause::new(CauseCategory::External, error)))
+        self.release_requester_state(delivery).await.map_err(|error| Cause::new(CauseCategory::External, error))
     }
 
     fn followed(&self) -> Vec<KindCode> {
@@ -371,6 +370,10 @@ impl Actuator<PlainLifecycle<AccessDeliverySpec>> for AccessDeliveryActuator {
         let ended = ending.ended();
         self.hold(name, (!ended && !ending.unresolved.is_empty()).then(|| ending.unresolved.join("; ")));
         Ok(Holding { ended, records: ending.followed })
+    }
+
+    fn told_about(&self, _: &mut Read<'_>, _: &str, delivery: &AccessDeliverySpec) -> Result<Option<(String, Reclaiming)>, StoreError> {
+        Ok(convoy_of_access(&delivery.access).map(|convoy| (convoy, Reclaiming::Convoy)))
     }
 
     /// Nothing waits: a record is never tried.
