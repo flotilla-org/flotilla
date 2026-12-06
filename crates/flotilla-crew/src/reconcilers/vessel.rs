@@ -244,27 +244,39 @@ impl VesselPlanning {
         self
     }
 
-    async fn contained_git_mounts(&self, checkouts: &[(String, Option<String>)]) -> Result<Vec<EnvironmentMount>, ResourceError> {
+    /// The Git directories `checkouts` need beside them: each main repository's, writable but for
+    /// its config, hooks and worktree registrations, and each checkout's own registration. Only a
+    /// drydock vessel works in an adopted worktree.
+    async fn contained_git_mounts(
+        &self,
+        checkouts: &[(String, CheckoutSpec, String)],
+        mount: CheckoutMount,
+    ) -> Result<Vec<EnvironmentMount>, ResourceError> {
         let mut directories = BTreeMap::<PathBuf, BTreeSet<PathBuf>>::new();
-        for (checkout_name, clone_ref) in checkouts {
-            let clone_ref = clone_ref.as_ref().ok_or_else(|| {
-                ResourceError::invalid(format!("contained worktree placement requires checkout {checkout_name} to be a managed worktree"))
-            })?;
-            if self.clones()?.get(clone_ref, None).map_err(ResourceError::other)?.is_none() {
-                return Err(ResourceError::invalid(format!(
-                    "contained worktree checkout {checkout_name} refers to missing clone {clone_ref}"
-                )));
-            }
-            let checkout = self
-                .checkouts()?
-                .get(checkout_name, None)
-                .map_err(ResourceError::other)?
-                .ok_or_else(|| ResourceError::not_found(format!("checkout {checkout_name}")))?;
-            let CheckoutSpec::Worktree(spec) = &checkout.spec else {
-                return Err(ResourceError::invalid(format!("checkout {checkout_name} is no longer a managed worktree")));
+        for (checkout_name, spec, path) in checkouts {
+            let env_ref = match spec {
+                CheckoutSpec::Worktree(spec) => {
+                    if self.clones()?.get(&spec.clone_ref, None).map_err(ResourceError::other)?.is_none() {
+                        return Err(ResourceError::invalid(format!(
+                            "contained worktree checkout {checkout_name} refers to missing clone {}",
+                            spec.clone_ref
+                        )));
+                    }
+                    spec.env_ref.clone()
+                }
+                CheckoutSpec::Observed(spec) if mount == CheckoutMount::Drydock => host_direct_environment_name(&spec.host_ref),
+                CheckoutSpec::Observed(_) | CheckoutSpec::FreshClone(_) => {
+                    return Err(ResourceError::invalid(format!(
+                        "contained worktree placement requires checkout {checkout_name} to be a managed worktree"
+                    )))
+                }
             };
             let resolver = self.worktree_metadata.as_ref().ok_or_else(|| ResourceError::other("worktree metadata resolver unavailable"))?;
-            let metadata = resolver.worktree_metadata(&spec.env_ref, &spec.target_path).await.map_err(ResourceError::other)?;
+            let metadata = resolver.worktree_metadata(&env_ref, path).await.map_err(ResourceError::other)?;
+            // A main checkout carries its Git directory inside it.
+            if matches!(spec, CheckoutSpec::Observed(_)) && metadata.common_dir.starts_with(path) {
+                continue;
+            }
             // Only direct registration children may override the read-only parent.
             // Reject unrelated paths rather than granting a broader writable mount.
             if !metadata.common_dir.is_absolute()
@@ -292,25 +304,39 @@ impl VesselPlanning {
         Ok(mounts)
     }
 
-    /// A host worktree and its main repository's Git directory, each at its own path, and the
-    /// worktree's owner, whom the vessel's processes run as.
-    async fn host_worktree_mounts(
+    /// Who owns every one of `checkouts`, whom the vessel's processes run as; none without any.
+    async fn checkouts_owner(
         &self,
-        worktree: &ObservedCheckoutSpec,
-    ) -> Result<(Vec<EnvironmentMount>, flotilla_resources::EnvironmentUser), ResourceError> {
+        checkouts: &[(String, CheckoutSpec, String)],
+    ) -> Result<Option<flotilla_resources::EnvironmentUser>, ResourceError> {
         let resolver = self.worktree_metadata.as_ref().ok_or_else(|| ResourceError::other("worktree metadata resolver unavailable"))?;
-        let env_ref = host_direct_environment_name(&worktree.host_ref);
-        let metadata = resolver.worktree_metadata(&env_ref, &worktree.path).await.map_err(ResourceError::other)?;
-        if !metadata.common_dir.is_absolute() {
-            return Err(ResourceError::invalid(format!("host worktree {} has a relative Git directory", worktree.path)));
+        let mut owners = BTreeMap::new();
+        for (checkout_name, spec, path) in checkouts {
+            let env_ref = match spec {
+                CheckoutSpec::Worktree(spec) => spec.env_ref.clone(),
+                CheckoutSpec::Observed(spec) => host_direct_environment_name(&spec.host_ref),
+                CheckoutSpec::FreshClone(_) => continue,
+            };
+            let owner = resolver.owner(&env_ref, path).await.map_err(ResourceError::other)?;
+            owners.insert((owner.uid, owner.gid), checkout_name.as_str());
         }
-        let owner = resolver.owner(&env_ref, &worktree.path).await.map_err(ResourceError::other)?;
-        let mount = |path: String| EnvironmentMount { source_path: path.clone(), target_path: path, mode: EnvironmentMountMode::Rw };
-        let mut mounts = vec![mount(worktree.path.clone())];
-        if !metadata.common_dir.starts_with(&worktree.path) {
-            mounts.push(mount(metadata.common_dir.to_string_lossy().into_owned()));
+        match owners.len() {
+            0 | 1 => Ok(owners.into_keys().next().map(|(uid, gid)| flotilla_resources::EnvironmentUser { uid, gid })),
+            _ => Err(ResourceError::invalid(format!(
+                "checkouts {} have different owners",
+                owners.into_values().collect::<Vec<_>>().join(", ")
+            ))),
         }
-        Ok((mounts, owner))
+    }
+
+    /// Whether `vessel`'s provider made its environment without the host checkouts it asked to mount.
+    fn mounts_refused(&self, vessel: &ResourceObject<Vessel>) -> Result<bool, ResourceError> {
+        let Some(environment) = self.environment(&self.own_environment_name(vessel)?)? else {
+            return Ok(false);
+        };
+        let asked = environment.spec.cloud_sandbox.as_ref().is_some_and(|drydock| !drydock.mounts.is_empty());
+        let mounted = environment.launch.as_ref().and_then(|launch| launch.provider_descriptor.as_ref()).map(|d| !d.mounted.is_empty());
+        Ok(asked && mounted == Some(false))
     }
 
     pub fn with_federated_dependencies(mut self, local_host_ref: CanonicalHostId) -> Self {
@@ -444,10 +470,12 @@ enum PlacementStrategy {
         host_ref: String,
         pool: String,
     },
-    DockerHostCheckoutAndMount {
+    /// Checkouts made on the placement host and mounted into the vessel.
+    HostCheckoutAndMount {
         host_ref: String,
         pool: String,
         image: Option<PlacementImageSource>,
+        mount: CheckoutMount,
     },
     CloneInVessel {
         host_ref: String,
@@ -455,22 +483,23 @@ enum PlacementStrategy {
         image: Option<PlacementImageSource>,
         clone_path: String,
     },
-    /// A drydock vessel working in its adopted host worktree, mounted from its provider's storage host.
-    DrydockHostWorktree {
-        host_ref: String,
-        pool: String,
-        image: Option<PlacementImageSource>,
-        worktree: ObservedCheckoutSpec,
-    },
+}
+
+/// How host checkouts reach the vessel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CheckoutMount {
+    /// Docker bind mounts: the workspace at [`realisation_settings::DOCKER_WORKSPACE`].
+    Docker,
+    /// Drydock `host_path` mounts, each at its own path, run as the checkouts' owner.
+    Drydock,
 }
 
 impl PlacementStrategy {
     fn canonicalize_host_ref(&mut self, host_ref: &str) {
         match self {
             Self::HostDirect { host_ref: strategy_host_ref, .. }
-            | Self::DockerHostCheckoutAndMount { host_ref: strategy_host_ref, .. }
-            | Self::CloneInVessel { host_ref: strategy_host_ref, .. }
-            | Self::DrydockHostWorktree { host_ref: strategy_host_ref, .. } => host_ref.clone_into(strategy_host_ref),
+            | Self::HostCheckoutAndMount { host_ref: strategy_host_ref, .. }
+            | Self::CloneInVessel { host_ref: strategy_host_ref, .. } => host_ref.clone_into(strategy_host_ref),
         }
     }
 }
@@ -643,23 +672,18 @@ impl VesselPlanning {
             Err(err) => return Err(err),
         };
         let mut strategy = placement_strategy(&placement.kind.spec);
-        // A drydock vessel works in its adopted host worktree where its provider mounts that
-        // worktree's host; otherwise it clones.
-        let storage_host = placement_decision.as_ref().and_then(|decision| decision.provider_storage_host.as_ref());
-        if let (PlacementStrategy::CloneInVessel { pool, image, .. }, Some(storage_host)) = (&strategy, storage_host) {
-            if !obj.spec.adopted_checkout_refs.is_empty() {
-                match flotilla_resources::convoy::adopted_checkout(&convoy) {
-                    Ok(Some(CheckoutSpec::Observed(worktree))) if &worktree.host_ref == storage_host => {
-                        strategy = PlacementStrategy::DrydockHostWorktree {
-                            host_ref: String::new(),
-                            pool: pool.clone(),
-                            image: image.clone(),
-                            worktree,
-                        };
-                    }
-                    Ok(_) => {}
-                    Err(message) => return Ok(VesselPrepared::failed(message)),
-                }
+        // A drydock vessel works in host checkouts where its provider stores on its placement host,
+        // unless its provider could not mount them; otherwise it clones.
+        if let (PlacementStrategy::CloneInVessel { pool, image, .. }, FulfilmentRealisation::Drydock { .. }, Some(decision)) =
+            (&strategy, &placement.kind.spec.realisation, placement_decision.as_ref())
+        {
+            if decision.provider_storage_host.as_deref() == Some(decision.target_host.reference.as_str()) && !self.mounts_refused(obj)? {
+                strategy = PlacementStrategy::HostCheckoutAndMount {
+                    host_ref: String::new(),
+                    pool: pool.clone(),
+                    image: image.clone(),
+                    mount: CheckoutMount::Drydock,
+                };
             }
         }
         if let PlacementStrategy::CloneInVessel { clone_path, .. } = &mut strategy {
@@ -716,7 +740,11 @@ impl VesselPlanning {
         };
         let checkout_slug = git_ref.as_deref().map(checkout_path_component);
         let convoy_checkout_slug = checkout_path_component(&convoy.metadata.name);
-        if repository_refs.len() > 1 && !obj.spec.adopted_checkout_refs.is_empty() {
+        // Only checkouts mounted each at its own path can sit apart from the vessel's workspace.
+        if repository_refs.len() > 1
+            && !obj.spec.adopted_checkout_refs.is_empty()
+            && !matches!(strategy, PlacementStrategy::HostCheckoutAndMount { mount: CheckoutMount::Drydock, .. })
+        {
             return Ok(VesselPrepared::failed("adopted checkouts are not supported for multi-repository vessel workspaces".to_string()));
         }
         let mut convoy_repositories = Vec::new();
@@ -766,7 +794,7 @@ impl VesselPlanning {
         };
 
         let precreated_environment = match &strategy {
-            PlacementStrategy::CloneInVessel { image, .. } | PlacementStrategy::DrydockHostWorktree { image, .. } => {
+            PlacementStrategy::CloneInVessel { image, .. } => {
                 let env_name = self.own_environment_name(obj)?;
                 match self.environment(&env_name)? {
                     Some(existing) => {
@@ -784,28 +812,10 @@ impl VesselPlanning {
                         }
                     }
                     None => {
-                        let probe_needs = requirement
-                            .crew
-                            .iter()
-                            .flat_map(|crew| &crew.needs)
-                            .filter(|need| need.requires_guest_probe())
-                            .cloned()
-                            .collect();
-                        let mut spec = match cloud_environment_spec(&placement, image, probe_needs, &required_adapters) {
+                        let spec = match cloud_environment_spec(&placement, image, probe_needs(requirement), &required_adapters) {
                             Ok(spec) => spec,
                             Err(message) => return Ok(VesselPrepared::failed(message)),
                         };
-                        if let PlacementStrategy::DrydockHostWorktree { worktree, .. } = &strategy {
-                            let (mounts, user) = match self.host_worktree_mounts(worktree).await {
-                                Ok(storage) => storage,
-                                Err(ResourceError::Invalid { message }) => return Ok(VesselPrepared::failed(message)),
-                                Err(error) => return Err(error),
-                            };
-                            if let Some(drydock) = spec.cloud_sandbox.as_mut() {
-                                drydock.mounts = mounts;
-                                drydock.user = Some(user);
-                            }
-                        }
                         let waiting_for = self
                             .request_environment(obj, &env_name, &spec)?
                             .unwrap_or_else(|| format!("environment {env_name} to become ready"));
@@ -821,7 +831,7 @@ impl VesselPlanning {
         let workspace_convoy_slug = convoy_checkout_slug.as_str();
         let workspace_root = if multi_repository {
             match &strategy {
-                PlacementStrategy::HostDirect { .. } | PlacementStrategy::DockerHostCheckoutAndMount { .. } => {
+                PlacementStrategy::HostDirect { .. } | PlacementStrategy::HostCheckoutAndMount { .. } => {
                     format!(
                         "{}/{}/{}",
                         shared_clone_root.as_deref().expect("shared-clone placement has a root").trim_end_matches('/'),
@@ -830,7 +840,6 @@ impl VesselPlanning {
                     )
                 }
                 PlacementStrategy::CloneInVessel { clone_path, .. } => clone_path.clone(),
-                PlacementStrategy::DrydockHostWorktree { worktree, .. } => worktree.path.clone(),
             }
         } else {
             String::new()
@@ -887,7 +896,11 @@ impl VesselPlanning {
                 Err(error) => return Ok(VesselPrepared::failed(error)),
             };
             let repository_key = convoy_repository.repo_ref.clone();
-            let adopted_checkout_ref = obj.spec.adopted_checkout_refs.get(&repository_key).cloned();
+            // A vessel cloning in itself clones the repository its convoy adopted a checkout of.
+            let adopted_checkout_ref = match &strategy {
+                PlacementStrategy::CloneInVessel { .. } => None,
+                _ => obj.spec.adopted_checkout_refs.get(&repository_key).cloned(),
+            };
             // The shared clone a worktree checkout is made from: its name and the spec a request
             // for it makes. The checkout names the launch serving that request when it is made.
             let shared_clone = if adopted_checkout_ref.is_none() && strategy.needs_shared_clone() {
@@ -926,13 +939,13 @@ impl VesselPlanning {
                 None
             };
             let checkout_name = adopted_checkout_ref.clone().unwrap_or_else(|| match &strategy {
-                PlacementStrategy::HostDirect { .. } | PlacementStrategy::DockerHostCheckoutAndMount { .. } => checkout_name(
+                PlacementStrategy::HostDirect { .. } | PlacementStrategy::HostCheckoutAndMount { .. } => checkout_name(
                     &convoy.metadata.name,
                     &convoy_repository.workspace_slug,
                     multi_repository,
                     checkout_placement_scope(&convoy, self.local_host_ref.as_ref().map(|_| strategy.host_ref())).as_deref(),
                 ),
-                PlacementStrategy::CloneInVessel { .. } | PlacementStrategy::DrydockHostWorktree { .. } => checkout_name(
+                PlacementStrategy::CloneInVessel { .. } => checkout_name(
                     &vessel_launch_slug(&obj.metadata.name),
                     &convoy_repository.workspace_slug,
                     multi_repository,
@@ -940,7 +953,7 @@ impl VesselPlanning {
                 ),
             });
             let checkout_target_path = match &strategy {
-                PlacementStrategy::HostDirect { .. } | PlacementStrategy::DockerHostCheckoutAndMount { .. } => {
+                PlacementStrategy::HostDirect { .. } | PlacementStrategy::HostCheckoutAndMount { .. } => {
                     if multi_repository {
                         format!("{workspace_root}/{}", convoy_repository.workspace_slug)
                     } else {
@@ -959,7 +972,6 @@ impl VesselPlanning {
                         clone_path.clone()
                     }
                 }
-                PlacementStrategy::DrydockHostWorktree { worktree, .. } => worktree.path.clone(),
             };
             // The checkout's latest launch here, if any: a live one is the checkout, whatever this
             // pass would request; an ended one is followed by the next launch a request starts.
@@ -978,17 +990,13 @@ impl VesselPlanning {
                         if let Some(message) = &existing.degraded {
                             degraded.insert(checkout_name.clone(), message.clone());
                         }
-                        if matches!(&strategy, PlacementStrategy::DockerHostCheckoutAndMount { .. }) {
-                            if let CheckoutSpec::Worktree(spec) = &existing.spec {
-                                contained_branches.insert(spec.r#ref.strip_prefix("refs/heads/").unwrap_or(&spec.r#ref).to_string());
+                        if matches!(&strategy, PlacementStrategy::HostCheckoutAndMount { .. }) {
+                            if let CheckoutSpec::Worktree(CheckoutWorktreeSpec { r#ref, .. })
+                            | CheckoutSpec::Observed(ObservedCheckoutSpec { r#ref, .. }) = &existing.spec
+                            {
+                                contained_branches.insert(r#ref.strip_prefix("refs/heads/").unwrap_or(r#ref).to_string());
                             }
-                            contained_worktree_checkouts.push((
-                                checkout_name.clone(),
-                                match &existing.spec {
-                                    CheckoutSpec::Worktree(spec) => Some(spec.clone_ref.clone()),
-                                    CheckoutSpec::FreshClone(_) | CheckoutSpec::Observed(_) => None,
-                                },
-                            ));
+                            contained_worktree_checkouts.push((checkout_name.clone(), existing.spec.clone(), identity.clone()));
                         }
                         checkout_refs.insert(repository_key.clone(), checkout_name);
                         checkout_paths.insert(repository_key, identity.clone());
@@ -1020,7 +1028,7 @@ impl VesselPlanning {
                 }
             } else {
                 match &strategy {
-                    PlacementStrategy::HostDirect { .. } | PlacementStrategy::DockerHostCheckoutAndMount { .. } => {
+                    PlacementStrategy::HostDirect { .. } | PlacementStrategy::HostCheckoutAndMount { .. } => {
                         let clone_spec = shared_clone.expect("shared-clone strategy requires a clone");
                         let clone_launch = match self.clones()?.request(&repository_spec, &clone_spec, false) {
                             Ok(launch) => launch,
@@ -1041,9 +1049,6 @@ impl VesselPlanning {
                             target_path: checkout_target_path,
                             clone_ref: clone_launch,
                         })
-                    }
-                    PlacementStrategy::DrydockHostWorktree { .. } => {
-                        return Ok(VesselPrepared::failed(format!("host worktree checkout {checkout_name} is not adopted")))
                     }
                     PlacementStrategy::CloneInVessel { .. } => CheckoutSpec::FreshClone(FreshCloneCheckoutSpec {
                         source_clone_ref: None,
@@ -1122,9 +1127,9 @@ impl VesselPlanning {
                 }
                 env_name
             }
-            PlacementStrategy::DockerHostCheckoutAndMount { host_ref, image, .. } => {
+            PlacementStrategy::HostCheckoutAndMount { host_ref, image, mount, .. } => {
                 let mount_path = realisation_settings::DOCKER_WORKSPACE;
-                let git_mounts = match self.contained_git_mounts(&contained_worktree_checkouts).await {
+                let git_mounts = match self.contained_git_mounts(&contained_worktree_checkouts, *mount).await {
                     Ok(mounts) => mounts,
                     Err(ResourceError::Invalid { message }) => return Ok(VesselPrepared::failed(message)),
                     Err(error) => return Err(error),
@@ -1133,14 +1138,15 @@ impl VesselPlanning {
                 match self.environment(&env_name)? {
                     Some(existing) => {
                         held.push(held_environment(&existing));
-                        // Docker bind mounts cannot change in place. Refuse a stale
-                        // grant set until the environment is explicitly recreated.
-                        let existing_git_mounts = existing
-                            .spec
-                            .docker
-                            .as_ref()
-                            .map(|docker| docker.mounts.iter().filter(|mount| mount.target_path != mount_path).cloned().collect::<Vec<_>>())
-                            .unwrap_or_default();
+                        // Mounts cannot change in place. Refuse a stale grant set until the
+                        // environment is explicitly recreated.
+                        let existing_mounts = match (&existing.spec.docker, &existing.spec.cloud_sandbox) {
+                            (Some(docker), _) => docker.mounts.as_slice(),
+                            (None, Some(drydock)) => drydock.mounts.as_slice(),
+                            (None, None) => &[],
+                        };
+                        let existing_git_mounts =
+                            existing_mounts.iter().filter(|mount| mount.target_path != mount_path).cloned().collect::<Vec<_>>();
                         if !git_mounts_match(&existing_git_mounts, &git_mounts) {
                             // Recreation is derived where the vessel is read; it waits here.
                             return Ok(VesselPrepared::provisioning(
@@ -1167,53 +1173,89 @@ impl VesselPlanning {
                         }
                     }
                     None => {
-                        let mut mounts = has_repositories
-                            .then(|| EnvironmentMount {
-                                source_path: workspace_root.clone(),
-                                target_path: mount_path.to_owned(),
-                                mode: EnvironmentMountMode::Rw,
-                            })
-                            .into_iter()
-                            .collect::<Vec<_>>();
-                        // Preserve absolute host paths in both mount domains so
-                        // .git pointers and host registration backlinks remain valid.
-                        mounts.extend(git_mounts);
                         let mut env = enabling_env(&required_adapters);
                         if let Err(message) = configure_contained_tracking(&mut env, &contained_branches) {
                             return Ok(VesselPrepared::failed(message));
                         }
-                        let (image_ref, image_build_ref) = match environment_image(image) {
-                            Ok(image) => image,
-                            Err(message) => return Ok(VesselPrepared::failed(message)),
-                        };
-                        let spec = EnvironmentSpec {
-                            cloud_sandbox: None,
-                            provider_address: Some(
-                                flotilla_address::Address::root(flotilla_address::Kind::Host, host_ref)
-                                    .and_then(|place| {
-                                        place.child(
-                                            flotilla_address::Kind::Provider,
-                                            environment_provider_labels(&placement)
-                                                .get(ENVIRONMENT_PROVIDER_INSTANCE_LABEL)
-                                                .map(String::as_str)
-                                                .unwrap_or("docker"),
-                                        )
+                        let spec = match mount {
+                            CheckoutMount::Docker => {
+                                let mut mounts = has_repositories
+                                    .then(|| EnvironmentMount {
+                                        source_path: workspace_root.clone(),
+                                        target_path: mount_path.to_owned(),
+                                        mode: EnvironmentMountMode::Rw,
                                     })
-                                    .map_err(|error| ResourceError::other(error.to_string()))?,
-                            ),
-                            host_direct: None,
-                            docker: Some(DockerEnvironmentSpec {
-                                image_build_ref,
-                                host_ref: host_ref.clone(),
-                                image: image_ref.clone(),
-                                declared_agent_adapters: declared_agent_adapters.clone(),
-                                required_agent_adapters: required_adapters.clone(),
-                                pull_policy: realisation_settings::DOCKER_PULL_POLICY,
-                                mounts,
-                                // The crew's skills and credential grants are composed at
-                                // launch ([`launch_env`]), never stored.
-                                env,
-                            }),
+                                    .into_iter()
+                                    .collect::<Vec<_>>();
+                                // Preserve absolute host paths in both mount domains so
+                                // .git pointers and host registration backlinks remain valid.
+                                mounts.extend(git_mounts);
+                                let (image_ref, image_build_ref) = match environment_image(image) {
+                                    Ok(image) => image,
+                                    Err(message) => return Ok(VesselPrepared::failed(message)),
+                                };
+                                EnvironmentSpec {
+                                    cloud_sandbox: None,
+                                    provider_address: Some(
+                                        flotilla_address::Address::root(flotilla_address::Kind::Host, host_ref)
+                                            .and_then(|place| {
+                                                place.child(
+                                                    flotilla_address::Kind::Provider,
+                                                    environment_provider_labels(&placement)
+                                                        .get(ENVIRONMENT_PROVIDER_INSTANCE_LABEL)
+                                                        .map(String::as_str)
+                                                        .unwrap_or("docker"),
+                                                )
+                                            })
+                                            .map_err(|error| ResourceError::other(error.to_string()))?,
+                                    ),
+                                    host_direct: None,
+                                    docker: Some(DockerEnvironmentSpec {
+                                        image_build_ref,
+                                        host_ref: host_ref.clone(),
+                                        image: image_ref.clone(),
+                                        declared_agent_adapters: declared_agent_adapters.clone(),
+                                        required_agent_adapters: required_adapters.clone(),
+                                        pull_policy: realisation_settings::DOCKER_PULL_POLICY,
+                                        mounts,
+                                        // The crew's skills and credential grants are composed at
+                                        // launch ([`launch_env`]), never stored.
+                                        env,
+                                    }),
+                                }
+                            }
+                            CheckoutMount::Drydock => {
+                                let user = match self.checkouts_owner(&contained_worktree_checkouts).await {
+                                    Ok(user) => user,
+                                    Err(ResourceError::Invalid { message }) => return Ok(VesselPrepared::failed(message)),
+                                    Err(error) => return Err(error),
+                                };
+                                // The workspace and any checkout outside it, each at its own path.
+                                let at_own_path = |path: &String| EnvironmentMount {
+                                    source_path: path.clone(),
+                                    target_path: path.clone(),
+                                    mode: EnvironmentMountMode::Rw,
+                                };
+                                let mut mounts = has_repositories.then(|| at_own_path(&workspace_root)).into_iter().collect::<Vec<_>>();
+                                mounts.extend(
+                                    contained_worktree_checkouts
+                                        .iter()
+                                        .map(|(_, _, path)| path)
+                                        .filter(|path| !std::path::Path::new(path).starts_with(&workspace_root))
+                                        .map(at_own_path),
+                                );
+                                mounts.extend(git_mounts);
+                                let mut spec = match cloud_environment_spec(&placement, image, probe_needs(requirement), &required_adapters)
+                                {
+                                    Ok(spec) => spec,
+                                    Err(message) => return Ok(VesselPrepared::failed(message)),
+                                };
+                                let drydock = spec.cloud_sandbox.as_mut().expect("a drydock spec");
+                                drydock.env = env;
+                                drydock.mounts = mounts;
+                                drydock.user = user;
+                                spec
+                            }
                         };
                         let waiting_for = self
                             .request_environment(obj, &env_name, &spec)?
@@ -1224,9 +1266,7 @@ impl VesselPlanning {
                 };
                 env_name
             }
-            PlacementStrategy::CloneInVessel { .. } | PlacementStrategy::DrydockHostWorktree { .. } => {
-                precreated_environment.expect("a drydock strategy resolves its environment first")
-            }
+            PlacementStrategy::CloneInVessel { .. } => precreated_environment.expect("a cloning strategy resolves its environment first"),
         };
         let terminal_cwd = strategy.terminal_cwd(&workspace_root, has_repositories);
         let issue_repository_refs = convoy.spec.issues.iter().map(|issue| issue.repository_ref.as_ref()).collect::<Vec<_>>();
@@ -1239,7 +1279,7 @@ impl VesselPlanning {
                     || issue_repository_refs.iter().flatten().any(|relevant| *relevant == *repo_ref)
             })
             .map(|(repo_ref, path)| match &strategy {
-                PlacementStrategy::DockerHostCheckoutAndMount { .. } => {
+                PlacementStrategy::HostCheckoutAndMount { mount: CheckoutMount::Docker, .. } => {
                     let mount_path = realisation_settings::DOCKER_WORKSPACE;
                     if multi_repository {
                         format!("{}/{}", mount_path.trim_end_matches('/'), workspace_slugs[repo_ref])
@@ -1248,8 +1288,8 @@ impl VesselPlanning {
                     }
                 }
                 PlacementStrategy::HostDirect { .. }
-                | PlacementStrategy::CloneInVessel { .. }
-                | PlacementStrategy::DrydockHostWorktree { .. } => path.clone(),
+                | PlacementStrategy::HostCheckoutAndMount { mount: CheckoutMount::Drydock, .. }
+                | PlacementStrategy::CloneInVessel { .. } => path.clone(),
             })
             .collect::<Vec<_>>();
 
@@ -1443,7 +1483,7 @@ fn placement_strategy(spec: &FulfilmentKindSpec) -> PlacementStrategy {
     match &spec.realisation {
         FulfilmentRealisation::HostDirect => PlacementStrategy::HostDirect { host_ref, pool },
         FulfilmentRealisation::DockerPerVessel { image } => {
-            PlacementStrategy::DockerHostCheckoutAndMount { host_ref, pool, image: image.clone() }
+            PlacementStrategy::HostCheckoutAndMount { host_ref, pool, image: image.clone(), mount: CheckoutMount::Docker }
         }
         // The guest's root comes from the frozen decision. A retired kind's vessel fails on its
         // missing provider instead.
@@ -1777,6 +1817,11 @@ fn enabling_env(required_adapters: &BTreeSet<String>) -> BTreeMap<String, String
         .collect()
 }
 
+/// The capability needs of `requirement`'s crews that only a probe in the guest can answer.
+fn probe_needs(requirement: &flotilla_resources::VesselRequirement) -> BTreeSet<flotilla_resources::CapabilityNeed> {
+    requirement.crew.iter().flat_map(|crew| &crew.needs).filter(|need| need.requires_guest_probe()).cloned().collect()
+}
+
 fn cloud_environment_spec(
     placement: &Placement,
     image: &Option<PlacementImageSource>,
@@ -1833,30 +1878,26 @@ fn environment_provider_labels(placement: &Placement) -> BTreeMap<String, String
 impl PlacementStrategy {
     fn host_ref(&self) -> &str {
         match self {
-            Self::HostDirect { host_ref, .. }
-            | Self::DockerHostCheckoutAndMount { host_ref, .. }
-            | Self::CloneInVessel { host_ref, .. }
-            | Self::DrydockHostWorktree { host_ref, .. } => host_ref,
+            Self::HostDirect { host_ref, .. } | Self::HostCheckoutAndMount { host_ref, .. } | Self::CloneInVessel { host_ref, .. } => {
+                host_ref
+            }
         }
     }
 
     fn pool(&self) -> &str {
         match self {
-            Self::HostDirect { pool, .. }
-            | Self::DockerHostCheckoutAndMount { pool, .. }
-            | Self::CloneInVessel { pool, .. }
-            | Self::DrydockHostWorktree { pool, .. } => pool,
+            Self::HostDirect { pool, .. } | Self::HostCheckoutAndMount { pool, .. } | Self::CloneInVessel { pool, .. } => pool,
         }
     }
 
     fn needs_shared_clone(&self) -> bool {
-        !matches!(self, Self::CloneInVessel { .. } | Self::DrydockHostWorktree { .. })
+        !matches!(self, Self::CloneInVessel { .. })
     }
 
     fn terminal_cwd(&self, workspace_root: &str, has_repositories: bool) -> String {
         match self {
-            Self::HostDirect { .. } | Self::DrydockHostWorktree { .. } => workspace_root.to_string(),
-            Self::DockerHostCheckoutAndMount { .. } => realisation_settings::DOCKER_WORKSPACE.to_string(),
+            Self::HostDirect { .. } | Self::HostCheckoutAndMount { mount: CheckoutMount::Drydock, .. } => workspace_root.to_string(),
+            Self::HostCheckoutAndMount { mount: CheckoutMount::Docker, .. } => realisation_settings::DOCKER_WORKSPACE.to_string(),
             // Where the vessel's checkouts are recorded: one checkout's path, or several's parent.
             Self::CloneInVessel { .. } if has_repositories => workspace_root.to_string(),
             Self::CloneInVessel { .. } => "/".to_string(),
@@ -1882,7 +1923,7 @@ mod tests {
 
     use super::{
         configure_contained_tracking, environment_provider_labels, environment_with_credentials, legible_waiting_for, placement_strategy,
-        PlacementStrategy, VesselPlanning,
+        CheckoutMount, PlacementStrategy, VesselPlanning,
     };
 
     /// A planner over `engine`'s kinds in `namespace`, as the composition root hands them.
@@ -1938,26 +1979,23 @@ mod tests {
             Arc::clone(&flotilla_provisioning_testkit::EnvironmentFixture::over("home", Arc::clone(&clones.store)).environments) as _,
             Arc::clone(&clones.clones) as _,
         );
-        checkouts.put_ready(
-            "own",
-            &CheckoutSpec::Worktree(CheckoutWorktreeSpec {
-                repo_ref,
-                env_ref: "host".into(),
-                r#ref: "branch".into(),
-                base_ref: None,
-                target_path: "/own".into(),
-                clone_ref: "clone".into(),
-            }),
-            None,
-        );
+        let spec = CheckoutSpec::Worktree(CheckoutWorktreeSpec {
+            repo_ref,
+            env_ref: "host".into(),
+            r#ref: "branch".into(),
+            base_ref: None,
+            target_path: "/own".into(),
+            clone_ref: "clone".into(),
+        });
+        checkouts.put_ready("own", &spec, None);
         let valid = WorktreeMetadata { common_dir: "/clone/.git".into(), admin_dir: "/clone/.git/worktrees/actual".into() };
         let reconciler = planning(&engine, namespace)
             .with_lifecycle_reads(checkouts.reads.clone())
             .with_worktree_metadata(Arc::new(Metadata(Ok(valid.clone()))));
-        assert!(reconciler.contained_git_mounts(&[]).await.expect("empty").is_empty());
-        let own = ("own".into(), Some("clone".into()));
-        let one = reconciler.contained_git_mounts(std::slice::from_ref(&own)).await.expect("own mounts");
-        let repeated = reconciler.contained_git_mounts(&[own.clone(), own.clone()]).await.expect("duplicate");
+        assert!(reconciler.contained_git_mounts(&[], CheckoutMount::Docker).await.expect("empty").is_empty());
+        let own = ("own".to_string(), spec, "/own".to_string());
+        let one = reconciler.contained_git_mounts(std::slice::from_ref(&own), CheckoutMount::Docker).await.expect("own mounts");
+        let repeated = reconciler.contained_git_mounts(&[own.clone(), own.clone()], CheckoutMount::Docker).await.expect("duplicate");
         assert_eq!(one, repeated, "duplicate checkout membership must not duplicate grants");
         assert_eq!(one.len(), 5);
         assert_eq!(one[3].source_path, "/clone/.git/worktrees");
@@ -1974,11 +2012,14 @@ mod tests {
             let refusing = planning(&engine, namespace)
                 .with_lifecycle_reads(checkouts.reads.clone())
                 .with_worktree_metadata(Arc::new(Metadata(metadata)));
-            assert!(refusing.contained_git_mounts(std::slice::from_ref(&own)).await.is_err(), "invalid metadata must fail closed");
+            assert!(
+                refusing.contained_git_mounts(std::slice::from_ref(&own), CheckoutMount::Docker).await.is_err(),
+                "invalid metadata must fail closed"
+            );
         }
         let unavailable = planning(&engine, namespace).with_lifecycle_reads(checkouts.reads.clone());
         assert!(
-            matches!(unavailable.contained_git_mounts(&[own]).await, Err(ResourceError::Other { .. })),
+            matches!(unavailable.contained_git_mounts(&[own], CheckoutMount::Docker).await, Err(ResourceError::Other { .. })),
             "missing resolver must retry without guessing paths or failing the vessel"
         );
     }
