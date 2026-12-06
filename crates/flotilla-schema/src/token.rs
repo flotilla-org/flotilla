@@ -2,8 +2,6 @@
 
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
-
 /// A write's home and the home sequence it took. A view of that home at or past `position` holds
 /// the write.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -20,8 +18,7 @@ impl Token {
 
 /// The furthest position a reader asks for at each home: a read at least this far along sees
 /// every write the tokens name.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(transparent)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Tokens(BTreeMap<String, u64>);
 
 impl Tokens {

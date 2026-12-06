@@ -354,9 +354,7 @@ impl RemoteCommandRouter {
             async move {
                 let host = daemon.home_named(home.as_str()).await;
                 let (node_id, result, ran_at) = match calls.call(home.as_str(), command.action, ANSWER_DEADLINE).await {
-                    Called::Answered(value) => {
-                        (home, *value, Some(RanAt { host, home_of: Some(about.record()), written: Default::default() }))
-                    }
+                    Called::Answered(value) => (home, *value, Some(RanAt { host, home_of: Some(about.record()) })),
                     Called::Unreachable(reason) => (local, CommandValue::Unreached { record: about.record(), host, reason }, None),
                     Called::Unanswered => {
                         (local, CommandValue::Unanswered { host, command: about.typed(), within_secs: ANSWER_DEADLINE.as_secs() }, None)

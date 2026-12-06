@@ -381,12 +381,11 @@ impl Written {
     }
 
     /// `work`, its commits' tokens collected here as well as by whatever collects them where it
-    /// is polled.
-    pub fn collecting<F: Future>(&self, work: F) -> Attributed<F> {
-        let caller = CURRENT.with(|current| current.borrow().clone()).unwrap_or_else(|| caller(UNATTRIBUTED));
-        let mut waiting = WAITING.with(|waiting| waiting.borrow().clone());
-        waiting.push(Arc::clone(&self.0));
-        Attributed { caller, waiting: Some(waiting), work: Box::pin(work) }
+    /// is polled. Its caller stays the one where it is polled, so build any [`inherit`]ed or
+    /// [`attributed`] future inside it, never around it: one built outside keeps the scope it was
+    /// built in.
+    pub fn collecting<F: Future>(&self, work: F) -> Collecting<F> {
+        Collecting { written: Arc::clone(&self.0), work: Box::pin(work) }
     }
 
     /// Each home's furthest position the collected commits moved it to.
@@ -395,15 +394,21 @@ impl Written {
     }
 }
 
-/// The tokens every [`Written`] in scope here has collected.
-pub fn written_here() -> crate::Tokens {
-    let mut tokens = crate::Tokens::new();
-    for measure in measures_here() {
-        if let Some(written) = &measure.written {
-            tokens.merge(written.lock().unwrap_or_else(PoisonError::into_inner).clone());
-        }
+/// A future collecting its commits' tokens: see [`Written::collecting`].
+pub struct Collecting<F> {
+    written: Arc<CallerReads>,
+    work: Pin<Box<F>>,
+}
+
+impl<F: Future> Future for Collecting<F> {
+    type Output = F::Output;
+
+    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<F::Output> {
+        let this = self.get_mut();
+        let mut waiting = WAITING.with(|waiting| waiting.borrow().clone());
+        waiting.push(Arc::clone(&this.written));
+        waited_on(waiting, || this.work.as_mut().poll(context))
     }
-    tokens
 }
 
 /// Records a commit that moved `home` to `position` for every [`writing`] measure in scope here.
@@ -518,6 +523,30 @@ mod tests {
         assert_eq!(inner.snapshot()["Convoy"], KindReadCounts { keyed: 1, decoded: 1, ..KindReadCounts::default() });
         let since = counts_since(&caller(UNATTRIBUTED).snapshot(), &unattributed);
         assert_eq!(since.get("Vessel").map(|counts| counts.index), Some(1));
+    }
+
+    // Behaviour: a Written collects the commits of the work it runs, of work that work spawns
+    // through `inherit` and of work it carries, keeping each home's furthest position, and leaves
+    // its caller's counts alone; a commit outside it is not collected.
+    #[test]
+    fn a_written_collects_its_works_commits_and_no_others() {
+        let written = Written::new();
+        let caller = Arc::new(CallerReads::named("caller"));
+        let work = attributed(
+            Arc::clone(&caller),
+            written.collecting(async {
+                wrote("alpha", 3);
+                inherit(async { wrote("alpha", 5) }).await;
+                carry(|| wrote("beta", 2))();
+                read("Convoy", ReadShape::Keyed);
+            }),
+        );
+        let mut work = std::pin::pin!(work);
+        assert!(poll_once(work.as_mut()).is_ready());
+        wrote("gamma", 9);
+        let expected: crate::Tokens = [crate::Token::new("alpha", 5), crate::Token::new("beta", 2)].into_iter().collect();
+        assert_eq!(written.tokens(), expected);
+        assert_eq!(caller.snapshot()["Convoy"].keyed, 1);
     }
 
     // Behaviour: an attributed future counts each poll's reads for its caller, and carried work

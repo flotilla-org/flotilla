@@ -93,8 +93,7 @@ impl EventSink for BroadcastEventSink {
     fn emit(&self, mut event: DaemonEvent) {
         if let (DaemonEvent::CommandFinished { node_id, ran_at: ran_at @ None, .. }, Some((here, host))) = (&mut event, self.here.get()) {
             if node_id == here {
-                let written = flotilla_schema::reads::written_here();
-                *ran_at = Some(flotilla_protocol::RanAt { host: host.clone(), home_of: None, written });
+                *ran_at = Some(flotilla_protocol::RanAt { host: host.clone(), home_of: None });
             }
         }
         if let DaemonEvent::CommandFinished { command_id, .. } = &event {

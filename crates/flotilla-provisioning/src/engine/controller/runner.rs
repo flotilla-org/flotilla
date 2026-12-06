@@ -382,9 +382,10 @@ impl<D: Send + 'static, N: Clone + Ord + Debug + Send + Sync + 'static> Runner<D
                 () = self.watch.woken() => {
                     match self.watch.pass(|_, followed| Ok(followed)).await {
                         Ok(followed) => {
+                            // Before `touched`: a policy's `touches` reads what woke it too.
                             self.reach().await;
                             let touched = self.touched(followed, &policy);
-                            self.decide(&mut policy, touched).await;
+                            self.evaluate(&mut policy, touched).await;
                         }
                         // Tried again at the next commit.
                         Err(error) => warn!(kind, %error, "controller log pass failed"),
@@ -432,6 +433,11 @@ impl<D: Send + 'static, N: Clone + Ord + Debug + Send + Sync + 'static> Runner<D
     /// writes and its flights' collected.
     async fn decide<P: Policy<Done = D, Name = N>>(&mut self, policy: &mut P, touched: BTreeMap<N, Trigger>) {
         self.reach().await;
+        self.evaluate(policy, touched).await;
+    }
+
+    /// `policy`'s decision on `touched`, its writes and its flights' collected.
+    async fn evaluate<P: Policy<Done = D, Name = N>>(&mut self, policy: &mut P, touched: BTreeMap<N, Trigger>) {
         let written = self.written.clone();
         written.collecting(policy.evaluate(self, touched)).await;
     }

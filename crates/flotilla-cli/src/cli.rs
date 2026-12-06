@@ -1727,10 +1727,8 @@ pub(crate) fn format_event_human(event: &flotilla_protocol::DaemonEvent) -> Stri
                 let ran = match (result, ran_at) {
                     // It ran nowhere yet.
                     (CommandValue::Unreached { .. } | CommandValue::Unanswered { .. }, _) => return format_command_result(result),
-                    (_, Some(flotilla_protocol::RanAt { host, home_of: Some(record), .. })) => {
-                        format!("ran at {host}, the home of {record}")
-                    }
-                    (_, Some(flotilla_protocol::RanAt { host, home_of: None, .. })) => format!("ran at {host}"),
+                    (_, Some(flotilla_protocol::RanAt { host, home_of: Some(record) })) => format!("ran at {host}, the home of {record}"),
+                    (_, Some(flotilla_protocol::RanAt { host, home_of: None })) => format!("ran at {host}"),
                     (_, None) => format!("ran on {node_id}"),
                 };
                 format!("{}\n{ran}", format_command_result(result))

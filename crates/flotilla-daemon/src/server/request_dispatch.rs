@@ -153,19 +153,22 @@ impl<'a> RequestDispatcher<'a> {
     }
 
     pub(super) fn dispatch(&self, id: u64, request: Request) -> std::pin::Pin<Box<impl Future<Output = Message> + '_>> {
-        Box::pin(self.written.collecting(inherit_or(client_route(&request), async move {
-            if is_interactive_request(&request) {
-                // Attach queries resolve a plan; terminal creation happens after
-                // the client receives that plan, so cancellation cannot leave
-                // a half-created local terminal or session.
-                match tokio::time::timeout(INTERACTIVE_REQUEST_DEADLINE, self.dispatch_inner(id, request)).await {
-                    Ok(response) => response,
-                    Err(_) => Message::error_response(id, "resource store busy: interactive request deadline exceeded"),
+        Box::pin(inherit_or(
+            client_route(&request),
+            self.written.collecting(async move {
+                if is_interactive_request(&request) {
+                    // Attach queries resolve a plan; terminal creation happens after
+                    // the client receives that plan, so cancellation cannot leave
+                    // a half-created local terminal or session.
+                    match tokio::time::timeout(INTERACTIVE_REQUEST_DEADLINE, self.dispatch_inner(id, request)).await {
+                        Ok(response) => response,
+                        Err(_) => Message::error_response(id, "resource store busy: interactive request deadline exceeded"),
+                    }
+                } else {
+                    Box::pin(self.dispatch_inner(id, request)).await
                 }
-            } else {
-                Box::pin(self.dispatch_inner(id, request)).await
-            }
-        })))
+            }),
+        ))
     }
 
     async fn dispatch_request_shutdown(&self, id: u64, request: Request) -> Message {
