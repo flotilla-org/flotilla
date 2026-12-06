@@ -1,6 +1,7 @@
 //! Claude Code's session log against a recorded run of the real harness. `REPLAY=record` drives
-//! `claude` (or `$CLAUDE`) at the declared version with `CLAUDE_CODE_OAUTH_TOKEN` and rewrites
-//! the fixture; otherwise the fixture is read.
+//! `claude` (or `$CLAUDE`) at the version the stdlib layer pins with `CLAUDE_CODE_OAUTH_TOKEN` and
+//! rewrites that version's fixture; otherwise the fixtures are read, the pinned version's and any
+//! earlier one's still declared.
 
 use std::{
     collections::BTreeSet,
@@ -14,58 +15,73 @@ use flotilla_agent_connector::{SessionLog, SessionLogs, ThreadId};
 use flotilla_connector_claude_code::{ClaudeCode, HARNESS};
 use flotilla_session_log_testkit::{
     check_compaction, check_early_identity, check_fork, check_replacements, check_restores, check_resume, check_sidecars,
-    check_whole_lines, fixture, restore_into, Fixture, LiveHome, Recorder, Restore, StepKind,
+    check_whole_lines, fixtures, pinned_version, restore_into, Fixture, LiveHome, Recorder, Restore, StepKind,
 };
 
-const VERSION: &str = "2.1.287";
-
-fn log() -> &'static dyn SessionLog {
-    ClaudeCode.session_log(VERSION).expect("the recorded version is declared")
+fn log(version: &str) -> &'static dyn SessionLog {
+    ClaudeCode.session_log(version).expect("every recorded version is declared")
 }
 
-fn recorded() -> &'static Fixture {
-    static FIXTURE: OnceLock<Fixture> = OnceLock::new();
-    FIXTURE.get_or_init(|| fixture(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures"), HARNESS, VERSION, record))
+/// The pinned version's fixture and each earlier version's still kept.
+fn recorded() -> &'static [Fixture] {
+    static FIXTURES: OnceLock<Vec<Fixture>> = OnceLock::new();
+    FIXTURES.get_or_init(|| fixtures(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures"), HARNESS, record))
 }
 
 #[test]
 fn a_thread_is_identified_from_its_transcript_path() {
-    check_early_identity(recorded(), log());
+    for fixture in recorded() {
+        check_early_identity(fixture, log(&fixture.version));
+    }
 }
 
 #[test]
 fn resuming_a_thread_appends_to_its_transcript() {
-    check_resume(recorded(), log());
+    for fixture in recorded() {
+        check_resume(fixture, log(&fixture.version));
+    }
 }
 
 #[test]
 fn compaction_appends_to_the_transcript() {
-    check_compaction(recorded(), log());
+    for fixture in recorded() {
+        check_compaction(fixture, log(&fixture.version));
+    }
 }
 
 #[test]
 fn a_fork_copies_its_parents_history_into_a_transcript_of_its_own() {
-    check_fork(recorded(), log());
+    for fixture in recorded() {
+        check_fork(fixture, log(&fixture.version));
+    }
 }
 
 #[test]
 fn a_transcript_is_never_replaced() {
-    check_replacements(recorded(), log());
+    for fixture in recorded() {
+        check_replacements(fixture, log(&fixture.version));
+    }
 }
 
 #[test]
 fn a_subagents_files_are_sidecars_of_its_thread() {
-    check_sidecars(recorded(), log());
+    for fixture in recorded() {
+        check_sidecars(fixture, log(&fixture.version));
+    }
 }
 
 #[test]
 fn log_files_end_in_whole_lines() {
-    check_whole_lines(recorded(), log());
+    for fixture in recorded() {
+        check_whole_lines(fixture, log(&fixture.version));
+    }
 }
 
 #[test]
 fn a_thread_resumes_from_its_restore_set_alone() {
-    check_restores(recorded(), log());
+    for fixture in recorded() {
+        check_restores(fixture, log(&fixture.version));
+    }
 }
 
 #[test]
@@ -118,13 +134,14 @@ fn fresh(dir: &Path) -> PathBuf {
 // A fixed working directory keeps the project directory's name, which Claude derives from it,
 // the same in every recording.
 fn record() -> Fixture {
+    let pinned = pinned_version(HARNESS);
     let root = Path::new("/tmp/flotilla-session-log-claude-code");
     let claude = Claude {
         program: std::env::var("CLAUDE").unwrap_or_else(|_| "claude".into()),
         home: fresh(&root.join("home")),
         cwd: fresh(&root.join("work")),
     };
-    assert_eq!(claude.version(), VERSION, "record against the declared version");
+    assert_eq!(claude.version(), pinned, "record against the pinned version");
     let mut recorder = Recorder::new(&claude.home);
 
     let (thread, _) = claude.prompt(&claude.home, &[], "Remember the word heron. Reply with just OK.");
@@ -145,7 +162,7 @@ fn record() -> Fixture {
     let restores = [fork, thread]
         .into_iter()
         .map(|resumed| {
-            let files: BTreeSet<String> = log().restore_set(&ThreadId::new(&resumed).expect("a thread id"), &LiveHome(&claude.home));
+            let files: BTreeSet<String> = log(&pinned).restore_set(&ThreadId::new(&resumed).expect("a thread id"), &LiveHome(&claude.home));
             let home = fresh(&root.join("restored"));
             restore_into(&claude.home, &home, &files);
             let (_, answer) = claude.prompt(
@@ -156,5 +173,5 @@ fn record() -> Fixture {
             Restore { thread: resumed, files, recalled: answer.to_lowercase().contains("heron") }
         })
         .collect();
-    recorder.finish(HARNESS, VERSION, restores)
+    recorder.finish(HARNESS, &pinned, restores)
 }

@@ -56,13 +56,16 @@ fn feeder(start: Vec<String>, request: &LaunchRequest, thread: Option<&ThreadId>
 impl SessionLogs for Codex {
     fn session_log(&self, version: &str) -> Option<&'static dyn SessionLog> {
         match version {
-            "0.160.0" => Some(&V0_160_0),
+            "0.174.0" => Some(&Rollouts),
+            // Goes once no host runs a 0.160.0 image, one roll after 0.174.0 ships.
+            "0.160.0" => Some(&Rollouts),
             _ => None,
         }
     }
 }
 
-/// Codex 0.160.0, recorded in `tests/fixtures/codex-0.160.0.json`. A thread's rollout is created
+/// Codex 0.174.0, recorded in `tests/fixtures/codex-0.174.0.json`, and 0.160.0 before it, recorded
+/// in `tests/fixtures/codex-0.160.0.json`, which wrote the same layout. A thread's rollout is created
 /// at its first write, `session_meta` first, under the local date. A fork and a revert write a
 /// new rollout whose `session_meta.history_base` names the rollout holding its earlier history;
 /// that one is never written again. The SQLite databases beside the rollouts are rebuilt from
@@ -70,11 +73,11 @@ impl SessionLogs for Codex {
 ///
 /// Archiving, compression and the legacy-history migration move or rewrite a rollout. Crews do
 /// not archive, and the other two are off unless a feature enables them, so none is declared.
-struct V0_160_0;
+struct Rollouts;
 
 const ROLLOUT: &str = "rollout-????-??-??T??-??-??-";
 
-impl SessionLog for V0_160_0 {
+impl SessionLog for Rollouts {
     fn files(&self) -> &'static [LogFilePattern] {
         &[
             LogFilePattern { role: LogRole::Transcript, pattern: "sessions/????/??/??/rollout-????-??-??T??-??-??-{thread}.jsonl" },
@@ -140,7 +143,7 @@ mod tests {
 
     #[test]
     fn the_app_server_feeder_resumes_a_thread_by_its_id() {
-        let log = Codex.session_log("0.160.0").expect("declared");
+        let log = Codex.session_log(&flotilla_session_log_testkit::pinned_version(HARNESS)).expect("the pinned version is declared");
         let thread = ThreadId::new("01a23340-4f9e-73f3-a89f-a01dd7db0b80").expect("a thread id");
         let request = LaunchRequest { cwd: "/workspace".into(), autonomous: true, ..LaunchRequest::default() };
         let plan = log.resume(&ShapeId::new(APP_SERVER_SHAPE), &thread, &request).expect("app-server resumes");

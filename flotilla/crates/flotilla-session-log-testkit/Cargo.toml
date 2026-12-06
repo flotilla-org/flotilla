@@ -8,9 +8,15 @@ description = "Dev-only session-log fixtures recorded against real harnesses, an
 
 [dependencies]
 flotilla-agent-connector = { path = "../flotilla-agent-connector" }
+flotilla-resources = { path = "../flotilla-resources" }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
+
+[dev-dependencies]
+# No test uses it: flotilla-resources brings tokio in, and the build graph wants its test
+# features selected the same in every dev build.
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

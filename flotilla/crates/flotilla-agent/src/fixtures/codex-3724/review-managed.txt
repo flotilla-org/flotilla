@@ -2,7 +2,7 @@
   PermissionRequest hooks
   Turn hooks on or off. Your changes are saved automatically.
 
-› [x] Hook 1
+› [x]  1  Unnamed hook
 
   Event     PermissionRequest
   Matcher   Bash

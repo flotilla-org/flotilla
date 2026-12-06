@@ -332,7 +332,7 @@ async fn codex_interactive_prompt_is_observed_as_needing_input() {
     .await;
     pool.set_captured_screen(
         session_name,
-        "Do you trust the contents of this directory?\n› 1. Yes, continue\n  2. No, quit\n\nPress enter to continue",
+        "  Trust this folder? Codex can read, edit, and run files here,\n  subject to your permission settings.\n\n› 1. Trust and continue\n  2. Quit\n\n  enter continue · esc quit",
     )
     .await;
     let spec = flotilla_resources::TerminalSessionSpec {

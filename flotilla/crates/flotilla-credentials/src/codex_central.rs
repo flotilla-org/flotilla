@@ -1,7 +1,7 @@
 //! Central Codex credential refresher.
 //!
 //! Codex only refreshes an `auth.json` on use, and only once its access
-//! token is within 5 minutes of expiry (`should_refresh_proactively` in
+//! token is within 5 minutes of expiry (`proactive_refresh_reason` in
 //! codex-rs). A crew's read-only copy carries no refresh token, so it can
 //! never refresh (`crew_copy` in `agent_material.rs`, #4037). This module runs the same direct OAuth
 //! `grant_type=refresh_token` exchange `scripts/codex-token-refresh`
@@ -34,10 +34,10 @@ use sha2::{Digest, Sha256};
 use tokio::{io::AsyncWriteExt, sync::mpsc};
 use tracing::{info, warn};
 
-/// Same token endpoint codex-rs itself refreshes against
-/// (`codex-rs/login/src/oauth/client.rs`).
+/// Same token endpoint codex-rs itself refreshes against for a login that records no issuer
+/// (`REFRESH_TOKEN_URL` in `codex-rs/login/src/auth/manager.rs`).
 const DEFAULT_TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
-/// Same OAuth client id codex-rs's login manager uses.
+/// Same OAuth client id codex-rs's login manager uses for a login that records none.
 const DEFAULT_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 
 /// The first retry after a transient refresh failure, doubling to the cap.
@@ -112,32 +112,90 @@ pub struct CodexRefreshSuccess {
     pub access_token_expires_at: Option<DateTime<Utc>>,
 }
 
+/// Where one refresh is sent, and as which OAuth client.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TokenEndpoint {
+    url: String,
+    client_id: String,
+}
+
+/// The authority a login recorded when its refresh token was issued (`tokens.oauth_provenance`,
+/// `AccountOAuthProvenance` in `codex-rs/login/src/token_data.rs`). Older logins record none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OAuthProvenance {
+    issuer: String,
+    client_id: String,
+}
+
+impl OAuthProvenance {
+    fn of(auth: &Value) -> Option<Self> {
+        let provenance = auth.get("tokens")?.get("oauth_provenance")?;
+        let field = |name: &str| provenance.get(name).and_then(Value::as_str).map(str::to_string);
+        Some(Self { issuer: field("issuer")?, client_id: field("client_id")? })
+    }
+
+    fn token_url(&self) -> String {
+        format!("{}/oauth/token", self.issuer.trim_end_matches('/'))
+    }
+}
+
+/// The overrides codex-rs honours when choosing a refresh's endpoint, read once from the
+/// environment (`refresh_token_endpoint` and `oauth_client_id` in
+/// `codex-rs/login/src/auth/manager.rs`).
+#[derive(Clone, Debug)]
+struct TokenEndpoints {
+    url_override: Option<String>,
+    client_id: String,
+}
+
+impl TokenEndpoints {
+    fn from_env(env: &dyn EnvVars) -> Self {
+        let url_override = env.get("CODEX_REFRESH_TOKEN_URL_OVERRIDE").filter(|value| !value.is_empty());
+        let client_id = env
+            .get("CODEX_APP_SERVER_LOGIN_CLIENT_ID")
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| DEFAULT_CLIENT_ID.to_string());
+        Self { url_override, client_id }
+    }
+
+    /// The URL override, else the login's recorded issuer, else the default; the login's
+    /// recorded client, else the configured one.
+    fn for_login(&self, provenance: Option<&OAuthProvenance>) -> TokenEndpoint {
+        let url = self
+            .url_override
+            .clone()
+            .or_else(|| provenance.map(OAuthProvenance::token_url))
+            .unwrap_or_else(|| DEFAULT_TOKEN_URL.to_string());
+        let client_id = provenance.map_or_else(|| self.client_id.clone(), |provenance| provenance.client_id.clone());
+        TokenEndpoint { url, client_id }
+    }
+}
+
 #[async_trait]
 trait CodexTokenRefresher: Send + Sync {
-    async fn refresh(&self, refresh_token: &str) -> Result<CodexRefreshResponse, CodexRefreshFailure>;
+    async fn refresh(&self, endpoint: &TokenEndpoint, refresh_token: &str) -> Result<CodexRefreshResponse, CodexRefreshFailure>;
 }
 
 struct RealCodexTokenRefresher {
     http: Arc<dyn HttpClient>,
-    token_url: String,
-    client_id: String,
 }
 
 #[async_trait]
 impl CodexTokenRefresher for RealCodexTokenRefresher {
-    async fn refresh(&self, refresh_token: &str) -> Result<CodexRefreshResponse, CodexRefreshFailure> {
+    async fn refresh(&self, endpoint: &TokenEndpoint, refresh_token: &str) -> Result<CodexRefreshResponse, CodexRefreshFailure> {
         let body = serde_json::json!({
             "grant_type": "refresh_token",
-            "client_id": self.client_id,
+            "client_id": endpoint.client_id,
             "refresh_token": refresh_token,
         });
         let request = rigging_tls::client()
-            .post(&self.token_url)
+            .post(&endpoint.url)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .json(&body)
             .build()
             .map_err(|error| CodexRefreshFailure::Transient(format!("build refresh request: {error}")))?;
-        let label = ChannelLabel::http_from_url(&self.token_url);
+        let label = ChannelLabel::http_from_url(&endpoint.url);
         let response = self
             .http
             .execute(request, &label)
@@ -183,40 +241,43 @@ impl CodexTokenRefresher for RealCodexTokenRefresher {
 /// `grant_type=refresh_token`, the same primitive as `scripts/codex-token-refresh`.
 pub struct CodexCentralRefresher {
     auth_path: PathBuf,
+    endpoints: TokenEndpoints,
     refresher: Arc<dyn CodexTokenRefresher>,
     clock: Arc<dyn Clock>,
 }
 
 impl CodexCentralRefresher {
-    /// Honors the same `CODEX_REFRESH_TOKEN_URL_OVERRIDE` /
-    /// `CODEX_APP_SERVER_LOGIN_CLIENT_ID` overrides codex-rs and
-    /// `scripts/codex-token-refresh` do, so this and a real `codex` CLI
+    /// Chooses each refresh's endpoint as codex-rs does, honouring the same
+    /// `CODEX_REFRESH_TOKEN_URL_OVERRIDE` / `CODEX_APP_SERVER_LOGIN_CLIENT_ID` overrides
+    /// codex-rs and `scripts/codex-token-refresh` do, so this and a real `codex` CLI
     /// agree on where to refresh against without inventing new knobs.
     pub fn new(auth_path: PathBuf, env: &dyn EnvVars) -> Self {
-        let token_url =
-            env.get("CODEX_REFRESH_TOKEN_URL_OVERRIDE").filter(|value| !value.is_empty()).unwrap_or_else(|| DEFAULT_TOKEN_URL.to_string());
-        let client_id = env
-            .get("CODEX_APP_SERVER_LOGIN_CLIENT_ID")
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| DEFAULT_CLIENT_ID.to_string());
         Self::new_with_refresher(
             auth_path,
-            Arc::new(RealCodexTokenRefresher { http: Arc::new(ReqwestHttpClient::new()), token_url, client_id }),
+            env,
+            Arc::new(RealCodexTokenRefresher { http: Arc::new(ReqwestHttpClient::new()) }),
             Arc::new(SystemClock),
         )
     }
 
-    fn new_with_refresher(auth_path: PathBuf, refresher: Arc<dyn CodexTokenRefresher>, clock: Arc<dyn Clock>) -> Self {
-        Self { auth_path, refresher, clock }
+    fn new_with_refresher(auth_path: PathBuf, env: &dyn EnvVars, refresher: Arc<dyn CodexTokenRefresher>, clock: Arc<dyn Clock>) -> Self {
+        Self { auth_path, endpoints: TokenEndpoints::from_env(env), refresher, clock }
     }
 
     pub fn refresh_once(&self) -> BoxFuture<'_, Result<CodexRefreshSuccess, CodexRefreshFailure>> {
         Box::pin(async move {
             let mut auth = load_auth(&self.auth_path).await?;
             let refresh_token = extract_refresh_token(&auth)?;
-            let response = self.refresher.refresh(&refresh_token).await?;
+            let provenance = OAuthProvenance::of(&auth);
+            let endpoint = self.endpoints.for_login(provenance.as_ref());
+            let response = self.refresher.refresh(&endpoint, &refresh_token).await?;
             let rotated_fields = apply_refresh(&mut auth, &response)?;
+            // codex-rs keeps the recorded authority only while the refresh went to it.
+            if provenance.is_some_and(|provenance| provenance.token_url() != endpoint.url) {
+                if let Some(tokens) = auth.get_mut("tokens").and_then(Value::as_object_mut) {
+                    tokens.remove("oauth_provenance");
+                }
+            }
             write_auth_atomic(&self.auth_path, &auth).await?;
             let access_token_expires_at = response.access_token.as_deref().and_then(decode_jwt_exp);
             Ok(CodexRefreshSuccess { rotated_fields, access_token_expires_at })
@@ -465,16 +526,26 @@ mod tests {
 
     struct FakeCodexTokenRefresher {
         responses: StdMutex<VecDeque<Result<CodexRefreshResponse, CodexRefreshFailure>>>,
-        requests: StdMutex<Vec<String>>,
+        requests: StdMutex<Vec<(TokenEndpoint, String)>>,
     }
 
     #[async_trait]
     impl CodexTokenRefresher for FakeCodexTokenRefresher {
-        async fn refresh(&self, refresh_token: &str) -> Result<CodexRefreshResponse, CodexRefreshFailure> {
-            self.requests.lock().expect("requests lock").push(refresh_token.to_string());
+        async fn refresh(&self, endpoint: &TokenEndpoint, refresh_token: &str) -> Result<CodexRefreshResponse, CodexRefreshFailure> {
+            self.requests.lock().expect("requests lock").push((endpoint.clone(), refresh_token.to_string()));
             self.responses.lock().expect("responses lock").pop_front().expect("unexpected refresh call")
         }
     }
+
+    struct TestEnv(&'static [(&'static str, &'static str)]);
+
+    impl EnvVars for TestEnv {
+        fn get(&self, key: &str) -> Option<String> {
+            self.0.iter().find(|(name, _)| *name == key).map(|(_, value)| value.to_string())
+        }
+    }
+
+    const NO_ENV: TestEnv = TestEnv(&[]);
 
     fn jwt_with_exp(exp: DateTime<Utc>) -> String {
         let header = URL_SAFE_NO_PAD.encode(b"{}");
@@ -509,11 +580,12 @@ mod tests {
             })])),
             requests: StdMutex::new(Vec::new()),
         });
-        let central = CodexCentralRefresher::new_with_refresher(path.clone(), refresher.clone(), Arc::new(PausedClock::start()));
+        let central = CodexCentralRefresher::new_with_refresher(path.clone(), &NO_ENV, refresher.clone(), Arc::new(PausedClock::start()));
 
         let success = central.refresh_once().await.expect("refresh succeeds");
 
-        assert_eq!(refresher.requests.lock().expect("requests lock").as_slice(), ["refresh-token-one"]);
+        let default = TokenEndpoint { url: DEFAULT_TOKEN_URL.to_string(), client_id: DEFAULT_CLIENT_ID.to_string() };
+        assert_eq!(refresher.requests.lock().expect("requests lock").as_slice(), [(default, "refresh-token-one".to_string())]);
         assert_eq!(success.rotated_fields, vec!["access_token", "refresh_token"]);
         assert_eq!(success.access_token_expires_at.expect("expiry decoded").timestamp(), new_expiry.timestamp());
 
@@ -525,6 +597,49 @@ mod tests {
         assert_eq!(mode, 0o600, "the rotated file must never be group/other readable, even briefly");
     }
 
+    /// A login as `codex login` writes it, recording the authority that issued its refresh token.
+    fn write_login_with_provenance(dir: &TempDir) -> PathBuf {
+        let path = write_auth_file(dir, "refresh-token-one", &jwt_with_exp(flotilla_resources::clock::now()));
+        let mut auth: Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("read auth")).expect("parse auth");
+        auth["tokens"]["oauth_provenance"] = serde_json::json!({ "issuer": "https://issuer.example/", "client_id": "app_recorded" });
+        auth["tokens"]["login_owner_id"] = serde_json::json!("login-one");
+        std::fs::write(&path, serde_json::to_string_pretty(&auth).expect("serialize auth")).expect("write auth");
+        path
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_login_refreshes_against_the_authority_it_records() {
+        let dir = TempDir::new().expect("tempdir");
+        let path = write_login_with_provenance(&dir);
+        let refresher = fake(vec![rotated_to(flotilla_resources::clock::now() + Duration::hours(1))]);
+        let env = TestEnv(&[("CODEX_APP_SERVER_LOGIN_CLIENT_ID", "app_configured")]);
+        let central = CodexCentralRefresher::new_with_refresher(path.clone(), &env, refresher.clone(), Arc::new(PausedClock::start()));
+
+        central.refresh_once().await.expect("refresh succeeds");
+
+        let recorded = TokenEndpoint { url: "https://issuer.example/oauth/token".to_string(), client_id: "app_recorded".to_string() };
+        assert_eq!(refresher.requests.lock().expect("requests lock")[0].0, recorded);
+        let rotated: Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("read rotated auth")).expect("parse rotated auth");
+        assert_eq!(rotated["tokens"]["oauth_provenance"]["issuer"], "https://issuer.example/");
+        assert_eq!(rotated["tokens"]["login_owner_id"], "login-one", "rotation preserves the login's identity");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_url_override_takes_a_refresh_elsewhere_and_forgets_the_recorded_authority() {
+        let dir = TempDir::new().expect("tempdir");
+        let path = write_login_with_provenance(&dir);
+        let refresher = fake(vec![rotated_to(flotilla_resources::clock::now() + Duration::hours(1))]);
+        let env = TestEnv(&[("CODEX_REFRESH_TOKEN_URL_OVERRIDE", "https://override.example/token")]);
+        let central = CodexCentralRefresher::new_with_refresher(path.clone(), &env, refresher.clone(), Arc::new(PausedClock::start()));
+
+        central.refresh_once().await.expect("refresh succeeds");
+
+        let overridden = TokenEndpoint { url: "https://override.example/token".to_string(), client_id: "app_recorded".to_string() };
+        assert_eq!(refresher.requests.lock().expect("requests lock")[0].0, overridden);
+        let rotated: Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("read rotated auth")).expect("parse rotated auth");
+        assert!(rotated["tokens"].get("oauth_provenance").is_none(), "the new token was not issued by the recorded authority");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn refresh_once_reports_a_dead_refresh_token_without_writing() {
         let dir = TempDir::new().expect("tempdir");
@@ -533,7 +648,7 @@ mod tests {
             responses: StdMutex::new(VecDeque::from([Err(CodexRefreshFailure::DeadRefreshToken("refresh_token_expired".to_string()))])),
             requests: StdMutex::new(Vec::new()),
         });
-        let central = CodexCentralRefresher::new_with_refresher(path.clone(), refresher, Arc::new(PausedClock::start()));
+        let central = CodexCentralRefresher::new_with_refresher(path.clone(), &NO_ENV, refresher, Arc::new(PausedClock::start()));
 
         let failure = central.refresh_once().await.expect_err("refresh fails");
 
@@ -548,7 +663,7 @@ mod tests {
         let path = dir.path().join("missing").join("auth.json");
         let refresher =
             Arc::new(FakeCodexTokenRefresher { responses: StdMutex::new(VecDeque::new()), requests: StdMutex::new(Vec::new()) });
-        let central = CodexCentralRefresher::new_with_refresher(path, refresher.clone(), Arc::new(PausedClock::start()));
+        let central = CodexCentralRefresher::new_with_refresher(path, &NO_ENV, refresher.clone(), Arc::new(PausedClock::start()));
 
         let failure = central.refresh_once().await.expect_err("refresh fails");
 
@@ -581,7 +696,7 @@ mod tests {
         clock: Arc<PausedClock>,
     ) -> (tokio::task::JoinHandle<()>, mpsc::UnboundedReceiver<()>) {
         let (rotations, rotated) = mpsc::unbounded_channel();
-        let central = CodexCentralRefresher::new_with_refresher(path, refresher, clock);
+        let central = CodexCentralRefresher::new_with_refresher(path, &NO_ENV, refresher, clock);
         (
             tokio::spawn(central.run(move || {
                 let _ = rotations.send(());
@@ -685,14 +800,7 @@ mod tests {
 
     #[test]
     fn codex_central_auth_path_is_the_contract_the_adapter_delivers_from() {
-        struct TestEnv;
-        impl EnvVars for TestEnv {
-            fn get(&self, key: &str) -> Option<String> {
-                (key == "HOME").then(|| "/home/crew".to_string())
-            }
-        }
-
-        let path = codex_central_auth_path(&TestEnv);
+        let path = codex_central_auth_path(&TestEnv(&[("HOME", "/home/crew")]));
 
         assert_eq!(path, PathBuf::from("/home/crew/.config/flotilla/credentials/codex-central/auth.json"));
         assert!(
@@ -714,18 +822,18 @@ mod tests {
     }
 
     fn real_refresher(status: u16, body: &str) -> RealCodexTokenRefresher {
-        RealCodexTokenRefresher {
-            http: Arc::new(FixedHttpClient { status, body: body.to_string() }),
-            token_url: DEFAULT_TOKEN_URL.to_string(),
-            client_id: DEFAULT_CLIENT_ID.to_string(),
-        }
+        RealCodexTokenRefresher { http: Arc::new(FixedHttpClient { status, body: body.to_string() }) }
+    }
+
+    fn default_endpoint() -> TokenEndpoint {
+        TokenEndpoints::from_env(&NO_ENV).for_login(None)
     }
 
     #[tokio::test]
     async fn real_refresher_parses_a_successful_token_response() {
         let refresher = real_refresher(200, r#"{"access_token":"new-access","refresh_token":"new-refresh","id_token":"new-id"}"#);
 
-        let response = refresher.refresh("refresh-token").await.expect("refresh succeeds");
+        let response = refresher.refresh(&default_endpoint(), "refresh-token").await.expect("refresh succeeds");
 
         assert_eq!(response.access_token, Some("new-access".to_string()));
         assert_eq!(response.refresh_token, Some("new-refresh".to_string()));
@@ -737,7 +845,7 @@ mod tests {
         for reason in DEAD_REFRESH_TOKEN_REASONS {
             let refresher = real_refresher(400, &serde_json::json!({ "error": reason }).to_string());
 
-            let failure = refresher.refresh("refresh-token").await.expect_err("refresh fails");
+            let failure = refresher.refresh(&default_endpoint(), "refresh-token").await.expect_err("refresh fails");
 
             assert!(matches!(failure, CodexRefreshFailure::DeadRefreshToken(_)), "{reason} must classify as a dead refresh token");
         }
@@ -747,7 +855,7 @@ mod tests {
     async fn real_refresher_classifies_400_invalid_grant_as_dead() {
         let refresher = real_refresher(400, r#"{"error":"invalid_grant"}"#);
 
-        let failure = refresher.refresh("refresh-token").await.expect_err("refresh fails");
+        let failure = refresher.refresh(&default_endpoint(), "refresh-token").await.expect_err("refresh fails");
 
         assert!(matches!(failure, CodexRefreshFailure::DeadRefreshToken(_)));
     }
@@ -756,7 +864,7 @@ mod tests {
     async fn real_refresher_classifies_a_bare_401_as_dead() {
         let refresher = real_refresher(401, "");
 
-        let failure = refresher.refresh("refresh-token").await.expect_err("refresh fails");
+        let failure = refresher.refresh(&default_endpoint(), "refresh-token").await.expect_err("refresh fails");
 
         assert!(matches!(failure, CodexRefreshFailure::DeadRefreshToken(_)));
     }
@@ -765,7 +873,7 @@ mod tests {
     async fn real_refresher_classifies_a_server_error_as_transient() {
         let refresher = real_refresher(500, r#"{"error":"internal_error"}"#);
 
-        let failure = refresher.refresh("refresh-token").await.expect_err("refresh fails");
+        let failure = refresher.refresh(&default_endpoint(), "refresh-token").await.expect_err("refresh fails");
 
         assert!(matches!(failure, CodexRefreshFailure::Transient(_)));
     }
@@ -774,7 +882,7 @@ mod tests {
     async fn real_refresher_treats_an_empty_success_body_as_transient() {
         let refresher = real_refresher(200, "{}");
 
-        let failure = refresher.refresh("refresh-token").await.expect_err("refresh fails");
+        let failure = refresher.refresh(&default_endpoint(), "refresh-token").await.expect_err("refresh fails");
 
         assert!(matches!(failure, CodexRefreshFailure::Transient(_)));
     }
@@ -785,7 +893,7 @@ mod tests {
     async fn reading_the_login_does_not_wake_the_refresher() {
         let dir = TempDir::new().expect("tempdir");
         let path = write_auth_file(&dir, "refresh-token-one", &jwt_with_exp(flotilla_resources::clock::now() + Duration::hours(8)));
-        let central = CodexCentralRefresher::new_with_refresher(path.clone(), fake(vec![]), Arc::new(PausedClock::start()));
+        let central = CodexCentralRefresher::new_with_refresher(path.clone(), &NO_ENV, fake(vec![]), Arc::new(PausedClock::start()));
         let (changes, mut changed) = mpsc::unbounded_channel();
         let _watcher = central.watch(changes).expect("the directory is watched");
 

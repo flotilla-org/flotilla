@@ -23,6 +23,7 @@ tracing = { workspace = true }
 flotilla-connector-codex = { path = "../flotilla-connector-codex" }
 flotilla-environment = { path = "../flotilla-environment" }
 flotilla-provider-runtime = { path = "../flotilla-provider-runtime" }
+flotilla-resources = { path = "../flotilla-resources" }
 hegeltest = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util", "macros", "rt"] }

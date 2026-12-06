@@ -5,26 +5,26 @@
 # downloading the amd64 binary. The artifacts are the glibc builds (linux-x64
 # and linux-arm64), since the base is Ubuntu.
 name: harness-claude-code
-version: 2.1.287
+version: 2.1.337
 tier: agent_runtime
-provides: [harness:claude-code, harness:claude-code@2.1.287]
+provides: [harness:claude-code, harness:claude-code@2.1.337]
 requires: []
 pins:
   claude-code:
-    version: 2.1.287
+    version: 2.1.337
     artifacts:
       amd64:
-        url: https://downloads.claude.ai/claude-code-releases/2.1.287/linux-x64/claude
-        sha256: 3920489a5109cff5786a1a392c25277408ff22bc796d5edb9c16a60e5a1718f0
+        url: https://downloads.claude.ai/claude-code-releases/2.1.337/linux-x64/claude
+        sha256: e102f5752019657477a0f39f9c8eed2bab7bf99e6adbbe4be10f939a8990e282
         unpack: file
       arm64:
-        url: https://downloads.claude.ai/claude-code-releases/2.1.287/linux-arm64/claude
-        sha256: e4daf793d1e74fb0d9874dd09e98690bbfd7be515f78a87fd05b9e2b4bb33b03
+        url: https://downloads.claude.ai/claude-code-releases/2.1.337/linux-arm64/claude
+        sha256: 1159d8c5981163c3c988f8f543f0314ae2decee19d9c97926bad203ce93fb5ca
         unpack: file
 probe: |
   set -eu
-  claude --version | grep -E '(^|[^0-9])2\.1\.287([^0-9.]|$)'
-  test "$(command -v claude)" = /opt/flotilla/harnesses/claude-code/2.1.287/bin/claude
+  claude --version | grep -E '(^|[^0-9])2\.1\.337([^0-9.]|$)'
+  test "$(command -v claude)" = /opt/flotilla/harnesses/claude-code/2.1.337/bin/claude
   test "$DISABLE_AUTOUPDATER" = 1
 context_files: []
 build_secrets: []
