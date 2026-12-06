@@ -30,6 +30,7 @@ pub mod plain_controlled;
 pub mod plain_records;
 pub mod projects;
 pub(crate) mod provenance;
+pub mod reached;
 pub mod reads;
 pub mod repositories;
 pub mod resume;

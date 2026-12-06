@@ -454,6 +454,7 @@ pub const FRAMING: flotilla_cbor::Framing = flotilla_cbor::Framing::new(
 );
 
 pub(crate) type Watermarks = Arc<RwLock<HashMap<String, Watermark>>>;
+pub(crate) type Positions = Arc<RwLock<HashMap<String, u64>>>;
 
 pub(crate) fn watermark(marks: &Watermarks, home: &str) -> Watermark {
     marks.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(home).copied().unwrap_or(Watermark::ZERO)
@@ -465,6 +466,7 @@ pub struct Service {
     store: std::sync::Arc<StoreHandle>,
     source: Source,
     watermarks: Watermarks,
+    positions: Positions,
     applied: AppliedListeners,
     commits: Commits,
     heards: Heards,
@@ -496,6 +498,10 @@ pub struct Committed<'a> {
     pub kinds: &'a std::collections::BTreeSet<KindCode>,
     /// The homes whose sequence it moved.
     pub homes: &'a std::collections::BTreeSet<String>,
+    /// Each moved home's sequence after it: the token a reader of this commit asks for.
+    pub positions: &'a std::collections::BTreeMap<String, u64>,
+    /// Each resource it wrote, applied or restored, at its sequence after it.
+    pub written: &'a std::collections::BTreeMap<Identity, u64>,
     /// The homes whose watermark it moved: a keepalive moves only this.
     pub heard: &'a std::collections::BTreeSet<String>,
     /// A home's state moved without entries to read (a snapshot cut, a replica reset), or a home
@@ -616,6 +622,12 @@ impl Service {
     pub fn on_heard(&self, listener: std::sync::Weak<HeardListener>) {
         self.heards.listen(listener);
     }
+    /// `home`'s last sequence held here, as of the last commit: what a reader on a connection
+    /// taken now sees at least. Told before any [`Service::on_count`] counter of the commit that
+    /// moved it. 0 for a home not held here.
+    pub fn position(&self, home: &str) -> u64 {
+        self.positions.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(home).copied().unwrap_or(0)
+    }
     /// Whether a complete round has committed, including an empty snapshot at zero.
     pub fn has_watermark(&self, home: &str) -> bool {
         self.watermarks.read().unwrap_or_else(std::sync::PoisonError::into_inner).contains_key(home)
@@ -664,6 +676,7 @@ impl Service {
         let readers = Arc::new(crate::wal::Readers::default());
         let checkpoints = store.own_wal(policy, Arc::clone(&readers))?;
         let watermarks = store.watermarks();
+        let positions = store.positions();
         let applied = store.applied_listeners();
         let commits = store.commits();
         let carriers = store.carriers();
@@ -680,6 +693,7 @@ impl Service {
             store: std::sync::Arc::new(handle),
             source,
             watermarks,
+            positions,
             applied,
             commits,
             heards,

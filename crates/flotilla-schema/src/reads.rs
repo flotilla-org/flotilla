@@ -113,6 +113,8 @@ pub struct CallerReads {
     /// A [`measure`]: it also counts the shared work it waits on ([`Waiters`]), which a caller
     /// otherwise leaves to the caller doing it.
     measure: bool,
+    /// A measure of what its work [`wrote`]: the tokens of the commits made in its scope.
+    written: Option<Mutex<crate::Tokens>>,
 }
 
 impl CallerReads {
@@ -350,6 +352,39 @@ pub async fn measure<F: Future>(work: F) -> (F::Output, ReadCounts) {
     });
     let output = attributed(Arc::clone(&reads), work).await;
     (output, reads.snapshot())
+}
+
+/// `work`'s output and the tokens of every commit it made, or the work it spawns through
+/// [`inherit`] or carries made: what a reader that must see its writes asks for. Its reads count
+/// for its caller as they would without it.
+pub async fn writing<F: Future>(work: F) -> (F::Output, crate::Tokens) {
+    let current = CURRENT.with(|current| current.borrow().clone());
+    let written = Arc::new(CallerReads {
+        measure: true,
+        name: current.as_ref().and_then(|caller| caller.name.clone()),
+        written: Some(Mutex::default()),
+        ..CallerReads::default()
+    });
+    // The caller's own counts stay with it: the measure only waits on the work, collecting tokens.
+    let output = match current {
+        Some(caller) => {
+            let mut waiting = WAITING.with(|waiting| waiting.borrow().clone());
+            waiting.push(Arc::clone(&written));
+            Attributed { caller, waiting: Some(waiting), work: Box::pin(work) }.await
+        }
+        None => attributed(Arc::clone(&written), work).await,
+    };
+    let tokens = written.written.as_ref().map(|tokens| std::mem::take(&mut *tokens.lock().unwrap_or_else(PoisonError::into_inner)));
+    (output, tokens.unwrap_or_default())
+}
+
+/// Records a commit that moved `home` to `position` for every [`writing`] measure in scope here.
+pub fn wrote(home: &str, position: u64) {
+    for measure in measures_here() {
+        if let Some(written) = &measure.written {
+            written.lock().unwrap_or_else(PoisonError::into_inner).add(crate::Token::new(home, position));
+        }
+    }
 }
 
 /// `work`'s output and the reads it made on this thread, counted for a caller of its own.
