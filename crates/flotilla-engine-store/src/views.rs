@@ -161,7 +161,7 @@ impl Partition {
     }
 
     /// The rows of declared index `index` of `kind` whose key starts with `eq`, in key order.
-    fn index_rows<'a>(&'a self, kind: KindCode, index: usize, eq: &'a [Value]) -> impl Iterator<Item = &'a IndexRow> + 'a {
+    fn index_rows<'a: 'q, 'q>(&'a self, kind: KindCode, index: usize, eq: &'q [Value]) -> impl Iterator<Item = &'a IndexRow> + 'q {
         let from = IndexRow { index, key: eq.to_vec(), arrival: 0, name: String::new() };
         self.indexes
             .get(&kind)
@@ -395,11 +395,50 @@ impl ViewRead {
         self.query_in(query, self.partitions.get(home))
     }
 
+    /// The resources of kind `K` `query` selects, at every home, handed to `take` in its index's
+    /// order, or from its end when `down`, until `take` answers false: only those handed are read.
+    pub fn walk<Q, K: Kind + Send + Sync + 'static>(
+        &self,
+        query: &IndexQuery<Q>,
+        down: bool,
+        mut take: impl FnMut(Found<K>) -> bool,
+    ) -> Result<(), flotilla_schema_sqlite::StoreError> {
+        let mut rows = self.selected(query, self.partitions.values())?;
+        if down {
+            rows.reverse();
+        }
+        let mut handed = 0;
+        for (row, partition) in rows {
+            let Some(found) = partition.held(query.kind(), &row.name).and_then(|held| found(partition, &row.name, held)) else { continue };
+            handed += 1;
+            if !take(found) {
+                break;
+            }
+        }
+        counted::<K>(ReadShape::Index, handed);
+        Ok(())
+    }
+
     fn query_in<'a, Q, K: Kind + Send + Sync + 'static>(
         &'a self,
         query: &IndexQuery<Q>,
         partitions: impl IntoIterator<Item = &'a Arc<Partition>>,
     ) -> Result<Vec<Found<K>>, flotilla_schema_sqlite::StoreError> {
+        let selected: Vec<Found<K>> = self
+            .selected(query, partitions)?
+            .into_iter()
+            .filter_map(|(row, partition)| found(partition, &row.name, partition.held(query.kind(), &row.name)?))
+            .collect();
+        counted::<K>(ReadShape::Index, selected.len());
+        Ok(selected)
+    }
+
+    /// The index rows `query` selects in `partitions`, in its index's order, each resource once.
+    fn selected<'a, Q>(
+        &'a self,
+        query: &IndexQuery<Q>,
+        partitions: impl IntoIterator<Item = &'a Arc<Partition>>,
+    ) -> Result<Vec<(&'a IndexRow, &'a Arc<Partition>)>, flotilla_schema_sqlite::StoreError> {
         let kind = query.kind();
         let index = self
             .plans
@@ -412,13 +451,8 @@ impl ViewRead {
         }
         rows.sort_by(|(left, _), (right, _)| (&left.key, left.arrival).cmp(&(&right.key, right.arrival)));
         let mut seen = std::collections::BTreeSet::new();
-        let selected: Vec<Found<K>> = rows
-            .into_iter()
-            .filter(|(row, partition)| seen.insert((partition.home.clone(), row.name.clone())))
-            .filter_map(|(row, partition)| found(partition, &row.name, partition.held(kind, &row.name)?))
-            .collect();
-        counted::<K>(ReadShape::Index, selected.len());
-        Ok(selected)
+        rows.retain(|(row, partition)| seen.insert((partition.home.clone(), row.name.clone())));
+        Ok(rows)
     }
 }
 
@@ -1171,28 +1205,5 @@ impl Subscription {
     /// Each home's furthest position among the wakes taken.
     pub fn passed(&self) -> &Tokens {
         &self.passed
-    }
-
-    /// Notes `tokens` as passed: a wake taken and handed back, then passed after all.
-    pub fn pass(&mut self, tokens: Tokens) {
-        self.passed.merge(tokens);
-    }
-
-    /// Takes what woke it without counting it passed: give it back if the pass that takes it
-    /// fails or is dropped, or [`Subscription::pass`] its tokens once it is done.
-    pub fn borrow(&self) -> (ViewWake, Returner) {
-        let wake = std::mem::take(&mut *self.subscribed.wake.lock().unwrap_or_else(PoisonError::into_inner));
-        (wake, Returner(Arc::clone(&self.subscribed)))
-    }
-}
-
-/// Gives a borrowed wake back to its subscription: see [`Subscription::borrow`].
-pub struct Returner(Arc<Subscribed>);
-
-impl Returner {
-    /// Puts `wake` back for the next pass, which the next write of its kinds wakes: a pass that
-    /// failed is not retried until then.
-    pub fn give_back(&self, wake: ViewWake) {
-        self.0.wake.lock().unwrap_or_else(PoisonError::into_inner).merge(wake);
     }
 }

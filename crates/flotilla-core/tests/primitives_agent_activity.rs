@@ -43,8 +43,8 @@ fn current(primitives: &MessagePrimitives, name: &str) -> Option<(Activity, Stri
     Some((observation.activity, observation.activity_cause.into()))
 }
 
-#[test]
-fn a_screen_read_records_activity_on_a_session_no_hook_has_reported() {
+#[tokio::test]
+async fn a_screen_read_records_activity_on_a_session_no_hook_has_reported() {
     let dir = tempfile::tempdir().expect("tempdir");
     let primitives = primitives(&dir, &["codex"]);
     let sessions = primitives.sessions();
@@ -56,8 +56,8 @@ fn a_screen_read_records_activity_on_a_session_no_hook_has_reported() {
     assert!(!sessions.observe_screen("codex", Activity::Idle, at(3)).unwrap(), "an unchanged reading writes nothing");
 }
 
-#[test]
-fn a_fresh_hook_stands_over_a_disagreeing_screen_read_except_input_and_renewed_work() {
+#[tokio::test]
+async fn a_fresh_hook_stands_over_a_disagreeing_screen_read_except_input_and_renewed_work() {
     let dir = tempfile::tempdir().expect("tempdir");
     let primitives = primitives(&dir, &["agent", "other", "late"]);
     let sessions = primitives.sessions();

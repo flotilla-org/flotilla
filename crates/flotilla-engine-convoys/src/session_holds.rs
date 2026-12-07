@@ -16,17 +16,17 @@
 
 use std::collections::BTreeSet;
 
+use flotilla_engine_store::views::ViewRead;
 use flotilla_provisioning::stored::{
     process::{Process, ProcessRequest},
     terminal_session::{TerminalSession, TerminalSessionRequest},
 };
 use flotilla_resources::{convoy::engine::seat_address, promises::PromiseKind};
-use flotilla_schema::Kind;
-use flotilla_schema_sqlite::{Read, StoreError};
+use flotilla_schema_sqlite::StoreError;
 use flotilla_state_machines::{
     machines::{
         agent_session::AgentSession,
-        awaiting_reply::AwaitingReplySpec,
+        awaiting_reply::{AwaitingReply, AwaitingReplySpec},
         consumer::{ConsumerKind, Receiver},
         convoy::{Convoy, Progress},
         message::{Message, MessageLabel, MessageSpec},
@@ -34,19 +34,18 @@ use flotilla_state_machines::{
     Resource,
 };
 
-use super::holds::{each, first};
+use super::holds::first;
 
 /// What holds `session`, homed at `home`: empty when nothing does, `None` when its convoy's record
 /// is not read here, so its seat is unknown.
-pub fn holds(read: &mut Read<'_>, session: &Resource<AgentSession>, home: &str) -> Result<Option<BTreeSet<String>>, StoreError> {
+pub fn holds(read: &ViewRead, session: &Resource<AgentSession>, home: &str) -> Result<Option<BTreeSet<String>>, StoreError> {
     let name = session.name();
     let spec = session.spec();
     let mut holds = BTreeSet::new();
 
     if let (Some(convoy), Some(role)) = (&spec.convoy, &spec.role) {
-        let Some(id) = read.resolve(<Resource<Convoy> as Kind>::CODE, &convoy.name, &convoy.home)? else { return Ok(None) };
-        let Some(loaded) = read.load::<Resource<Convoy>>(id)? else { return Ok(None) };
-        let convoy_spec = loaded.value.spec();
+        let Some(loaded) = read.get::<Resource<Convoy>>(&convoy.name, &convoy.home) else { return Ok(None) };
+        let convoy_spec = loaded.spec();
         let seat = seat_address(&convoy_spec.project, &convoy.name, role)
             .map_err(|error| StoreError::Stream(format!("session {name}'s seat: {error}")))?;
 
@@ -58,34 +57,25 @@ pub fn holds(read: &mut Read<'_>, session: &Resource<AgentSession>, home: &str) 
         }
 
         let receiver = Receiver { kind: ConsumerKind::AgentSession, id: name.into(), host: home.into() };
-        each(read, &MessageSpec::by_inbox(&seat, &MessageLabel::Awaiting), |read, id| {
-            if let Some(message) = read.load::<Resource<Message>>(id)? {
-                if message.value.state().receiver() == Some(&receiver) {
-                    holds.insert(format!("message:{}", message.name));
-                }
+        for message in read.query::<_, Resource<Message>>(&MessageSpec::by_inbox(&seat, &MessageLabel::Awaiting))? {
+            if message.value.state().receiver() == Some(&receiver) {
+                holds.insert(format!("message:{}", message.name));
             }
-            Ok(())
-        })?;
-        first(read, &AwaitingReplySpec::open_by_sender(&seat), &mut holds, "awaiting-reply")?;
-        first(read, &AwaitingReplySpec::open_by_subject(&seat), &mut holds, "awaiting-reply")?;
+        }
+        first::<_, Resource<AwaitingReply>>(read, &AwaitingReplySpec::open_by_sender(&seat), &mut holds, "awaiting-reply")?;
+        first::<_, Resource<AwaitingReply>>(read, &AwaitingReplySpec::open_by_subject(&seat), &mut holds, "awaiting-reply")?;
     }
 
     let reference = flotilla_schema::Ref::new(name, home);
-    each(read, &TerminalSessionRequest::by_agent_session(&reference), |read, id| {
-        if let Some(terminal) = read.load::<Resource<TerminalSession>>(id)? {
-            if terminal.value.state().live() {
-                holds.insert(format!("terminal-session:{}", terminal.name));
-            }
+    for terminal in read.query::<_, Resource<TerminalSession>>(&TerminalSessionRequest::by_agent_session(&reference))? {
+        if terminal.value.state().live() {
+            holds.insert(format!("terminal-session:{}", terminal.name));
         }
-        Ok(())
-    })?;
-    each(read, &ProcessRequest::by_agent_session(&reference), |read, id| {
-        if let Some(process) = read.load::<Resource<Process>>(id)? {
-            if process.value.state().live() {
-                holds.insert(format!("process:{}", process.name));
-            }
+    }
+    for process in read.query::<_, Resource<Process>>(&ProcessRequest::by_agent_session(&reference))? {
+        if process.value.state().live() {
+            holds.insert(format!("process:{}", process.name));
         }
-        Ok(())
-    })?;
+    }
     Ok(Some(holds))
 }

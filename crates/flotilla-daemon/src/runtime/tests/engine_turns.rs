@@ -355,15 +355,17 @@ async fn read_typing_turns(count: usize) -> (u64, u64) {
     }
     let ((), reads) = flotilla_store::load_metrics::measure(passes(&mut delivery, 20)).await;
     assert_eq!(pool.inputs.lock().expect("typed inputs").len(), 1, "the due turns are typed as one turn");
-    reads.get("Message").map_or((0, 0), |counts| (counts.decoded, counts.converted))
+    reads.get("Message").map_or((0, 0), |counts| (counts.rows, counts.converted))
 }
 
 // Behaviour: typing a session's due turns loads each once and frames it as the engine holds it,
-// converting none to the old shape.
+// converting none to the old shape. Each is read once from the views; the other two rows are its
+// key resolved by each of the passes' sweeps for the receipts its log holds, which the views do
+// not.
 #[tokio::test(start_paused = true)]
 async fn typing_a_turn_loads_each_due_message_once_and_converts_none() {
-    assert_eq!(read_typing_turns(5).await, (5, 0), "five due turns");
-    assert_eq!(read_typing_turns(60).await, (60, 0), "sixty due turns");
+    assert_eq!(read_typing_turns(5).await, (15, 0), "five due turns");
+    assert_eq!(read_typing_turns(60).await, (180, 0), "sixty due turns");
 }
 
 /// The store reads of the pass that types one turn to one crew, with `idle` crews running beside

@@ -269,12 +269,9 @@ impl EngineEnvironments {
         let changes = self.changes.clone();
         Ok(tokio::spawn(async move {
             loop {
-                let followed = watch.next(|_, followed| Ok(followed.into_iter().map(environment_change).collect::<Vec<_>>())).await;
-                match followed {
-                    // No follower is no reason to stop: one may subscribe later.
-                    Ok(followed) => followed.into_iter().for_each(|change| drop(changes.send(change))),
-                    Err(error) => tracing::warn!(%error, "the environments' changes could not be read from the log; retrying"),
-                }
+                watch.woken().await;
+                // No follower is no reason to stop: one may subscribe later.
+                watch.take().into_iter().map(environment_change).for_each(|change| drop(changes.send(change)));
             }
         }))
     }

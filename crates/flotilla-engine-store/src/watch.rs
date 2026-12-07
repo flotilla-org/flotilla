@@ -7,12 +7,12 @@ use std::sync::Arc;
 
 use crate::{
     follow::Followed,
-    views::{Returner, Subscription, ViewWake, Views},
+    views::{Subscription, ViewWake, Views},
 };
-use flotilla_schema::{reads::carry, Identity, KindCode, Tokens};
+use flotilla_schema::{Identity, KindCode, Tokens};
 use flotilla_schema_sqlite::{
     stream::{CommitListener, Committed, HeardListener, Service},
-    Read, StoreError,
+    StoreError,
 };
 use tokio::sync::Notify;
 
@@ -26,23 +26,8 @@ fn followed(wake: &ViewWake) -> Vec<Followed> {
     followed
 }
 
-/// A wake taken by a pass not yet done: given back if the pass is dropped or fails.
-struct Taken {
-    returner: Returner,
-    wake: Option<ViewWake>,
-}
-
-impl Drop for Taken {
-    fn drop(&mut self) {
-        if let Some(wake) = self.wake.take() {
-            self.returner.give_back(wake);
-        }
-    }
-}
-
 /// A follower of some kinds over every home's log, woken as the views take what they wrote.
 pub struct EngineWatch {
-    service: Arc<Service>,
     subscription: Subscription,
     /// Woken when another home is heard from, for a watch that hears.
     heard: Option<Arc<Notify>>,
@@ -77,17 +62,7 @@ impl EngineWatch {
             service.on_heard(Arc::downgrade(&heard));
             (commit, heard)
         });
-        Ok(Self { service, subscription, heard, _hearing: hearing })
-    }
-
-    /// Waits for the next wake, then passes over what it carries and hands it to `read`, in one
-    /// read of the store. A pass that fails is tried again at the next wake.
-    pub async fn next<T: Send + 'static>(
-        &mut self,
-        read: impl FnOnce(&mut Read<'_>, Vec<Followed>) -> Result<T, StoreError> + Send + 'static,
-    ) -> Result<T, StoreError> {
-        self.woken().await;
-        self.pass(read).await
+        Ok(Self { subscription, heard, _hearing: hearing })
     }
 
     /// Resolves once the views have taken a write of a followed kind since the last wake, or,
@@ -101,27 +76,6 @@ impl EngineWatch {
             },
             None => self.subscription.woken().await,
         }
-    }
-
-    /// Passes over what the views took since the last pass, now, handing it to `read` on one read
-    /// of the store. Dropped unresolved, or failed, it leaves what it took for the next pass.
-    pub async fn pass<T: Send + 'static>(
-        &mut self,
-        read: impl FnOnce(&mut Read<'_>, Vec<Followed>) -> Result<T, StoreError> + Send + 'static,
-    ) -> Result<T, StoreError> {
-        let (wake, returner) = self.subscription.borrow();
-        let followed = followed(&wake);
-        let tokens = wake.tokens();
-        let mut taken = Taken { returner, wake: Some(wake) };
-        let service = Arc::clone(&self.service);
-        let result = tokio::task::spawn_blocking(carry(move || service.with_reader(|store| read(&mut store.read()?, followed))))
-            .await
-            .map_err(|error| StoreError::Stream(format!("log pass did not finish: {error}")))?;
-        if result.is_ok() {
-            taken.wake = None;
-            self.subscription.pass(tokens);
-        }
-        result
     }
 
     /// Takes what the views took since the last pass, as a pass finds it, reading nothing.

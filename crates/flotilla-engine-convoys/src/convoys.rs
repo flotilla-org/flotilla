@@ -13,7 +13,10 @@ use std::{
 };
 
 use flotilla_address::Address;
-use flotilla_engine_store::StoreLog;
+use flotilla_engine_store::{
+    views::{ViewRead, Views},
+    StoreLog,
+};
 use flotilla_resources::{
     convoy::engine::{Delivery, SettlementEvidence},
     convoy_records::ConvoyMemory,
@@ -109,19 +112,19 @@ impl Convoys {
         &self.memory
     }
 
-    /// Another home's newest launch of `of` in `project` as this home's decided store replicates
-    /// it: one read of the `by_launch` index at that home. Absence means no such replica.
+    /// Another home's newest launch of `of` in `project` as this home's views hold it: one read of
+    /// the `by_launch` index at that home. Absence means no such replica.
     pub fn replica(&self, of: &str, project: &Address, home: &str) -> Result<Option<Resource<Convoy>>, String> {
-        self.service
-            .with_reader(|store| {
-                let mut read = store.read()?;
-                let query = ConvoySpec::by_launch(project, &of.into());
-                let Some((id, _)) = read.integer_index_keys_before(&query, home, i64::MAX, 1)?.first().copied() else {
-                    return Ok(None);
-                };
-                Ok(read.load::<Resource<Convoy>>(id)?.map(|loaded| loaded.value))
-            })
-            .map_err(|error| error.to_string())
+        let query = ConvoySpec::by_launch(project, &of.into());
+        // The index orders a launch's numbers ascending: the newest is the last.
+        let newest = self.views()?.query_at::<_, Resource<Convoy>>(&query, home).map_err(|error| error.to_string())?.pop();
+        Ok(newest.map(|launch| Resource::clone(&launch.value)))
+    }
+
+    /// The store's views as of now, this home's writes in them.
+    fn views(&self) -> Result<ViewRead, String> {
+        let views = Views::of(&self.service.store()).map_err(|error| error.to_string())?;
+        views.read().map_err(|error| error.to_string())
     }
 
     /// The newest launch of `of` homed here: one keyed read. Absence means none is.
@@ -256,7 +259,7 @@ impl Convoys {
     }
 
     /// Retires launch `name` homed here once it has ended and nothing holds it: its holds are
-    /// read from the store ([`holds`]), then Retire applies under the writer lock with what was
+    /// read from the views ([`holds`]), then Retire applies under the writer lock with what was
     /// read, so the log records why it retired. A hold that appears after the read finds the
     /// convoy retired, and its dependent takes it as gone.
     pub fn retire(&self, name: &str, now: Timestamp) -> Result<Retirement, String> {
@@ -266,10 +269,7 @@ impl Convoys {
             ConvoyLabel::Retired => return Ok(Retirement::Retired),
             ConvoyLabel::Delivered | ConvoyLabel::Abandoned => {}
         }
-        let held = self
-            .service
-            .with_reader(|store| holds(&mut store.read()?, &current, &self.home_name))
-            .map_err(|error| format!("convoy `{name}`'s holds: {error}"))?;
+        let held = holds(&self.views()?, &current, &self.home_name).map_err(|error| format!("convoy `{name}`'s holds: {error}"))?;
         if !held.is_empty() {
             return Ok(Retirement::Held(held));
         }

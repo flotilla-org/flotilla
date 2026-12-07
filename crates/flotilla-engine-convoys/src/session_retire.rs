@@ -10,11 +10,15 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use flotilla_address::{Address, Kind as AddressKind};
 use flotilla_engine_messages::{SessionRetirement, Sessions};
-use flotilla_engine_store::{follow::Followed, watch::EngineWatch};
+use flotilla_engine_store::{
+    follow::Followed,
+    views::{ViewRead, Views},
+    watch::EngineWatch,
+};
 use flotilla_provisioning::stored::{process::Process, terminal_session::TerminalSession};
 use flotilla_resources::{convoy::engine::convoy_records, Clock};
 use flotilla_schema::{reads, Identity, Kind, KindCode, Text, Timestamp};
-use flotilla_schema_sqlite::{stream::Service, Read, StoreError};
+use flotilla_schema_sqlite::stream::Service;
 use flotilla_state_machines::{
     machines::{
         agent_session::AgentSession,
@@ -70,15 +74,19 @@ pub fn follow(sessions: Arc<Sessions>, service: Arc<Service>, clock: Arc<dyn Clo
     let ended = sessions.ended().iter().map(|session| session.name().to_owned()).collect();
     // Tried before the follower starts, so what is held at the start is known when it does.
     held.keep(reads::within(&caller, || retire_each(&sessions, &service, Timestamp::from_datetime(&clock.now()), ended)));
+    let views = Views::of(&service.store()).map_err(|error| error.to_string())?;
     Ok(tokio::spawn(reads::attributed(caller, async move {
+        // What a pass took and could not read, read at the next.
+        let mut unread = Vec::new();
         loop {
-            let (home, waiting) = (home.clone(), held.seats.clone());
-            match watch.next(move |read, followed| candidates(read, followed, &home, &waiting)).await {
-                Ok(found) => {
-                    let names = found.names(&held.seats, &sessions);
+            watch.woken().await;
+            unread.extend(watch.take());
+            match views.read() {
+                Ok(read) => {
+                    let names = candidates(&read, std::mem::take(&mut unread), &home, &held.seats).names(&held.seats, &sessions);
                     try_retire(&sessions, &service, &clock, names, &mut held).await
                 }
-                Err(error) => tracing::warn!(%error, "the sessions' holds could not be read from the log; retrying"),
+                Err(error) => tracing::warn!(%error, "the sessions' holds could not be read from the views; retrying at the next write"),
             }
         }
     })))
@@ -171,8 +179,8 @@ fn retire_each(sessions: &Sessions, service: &Service, now: Timestamp, names: Ve
             continue;
         };
         let seat = Seat::of(&session);
-        let outcome = service
-            .with_store(|store| holds(&mut store.read()?, &session, &home))
+        let outcome = Views::of(&service.store())
+            .and_then(|views| holds(&views.read()?, &session, &home))
             .map_err(|error| format!("session `{name}`'s holds: {error}"))
             .and_then(|read| read.map(|held| sessions.retire(&name, held, now)).transpose());
         tried.push(Tried { name, seat, outcome });
@@ -183,12 +191,7 @@ fn retire_each(sessions: &Sessions, service: &Service, now: Timestamp, names: Ve
 /// What `followed` may have retired: each session at this home that was written, and each held
 /// one that a written dependent names. A dependent gone without a trace tries every held one.
 /// Nothing is read for a dependent while nothing is held.
-fn candidates(
-    read: &mut Read<'_>,
-    followed: Vec<Followed>,
-    home: &str,
-    held: &BTreeMap<String, Option<Seat>>,
-) -> Result<Found, StoreError> {
+fn candidates(read: &ViewRead, followed: Vec<Followed>, home: &str, held: &BTreeMap<String, Option<Seat>>) -> Found {
     let session = <Resource<AgentSession> as Kind>::CODE;
     let mut found = Found::default();
     for followed in followed {
@@ -208,36 +211,30 @@ fn candidates(
         if held.is_empty() || found.every_held {
             continue;
         }
-        match named(read, &identity, home, held)? {
+        match named(read, &identity, home, held) {
             Some(names) => found.sessions.extend(names),
             None => found.every_held = true,
         }
     }
-    Ok(found)
+    found
 }
 
 /// The held sessions dependent `identity` names; `None` when it is gone.
-fn named(
-    read: &mut Read<'_>,
-    identity: &Identity,
-    home: &str,
-    held: &BTreeMap<String, Option<Seat>>,
-) -> Result<Option<Vec<String>>, StoreError> {
-    let kind = identity.kind;
+fn named(read: &ViewRead, identity: &Identity, home: &str, held: &BTreeMap<String, Option<Seat>>) -> Option<Vec<String>> {
+    let (kind, name, at) = (identity.kind, identity.name.as_str(), identity.home.as_str());
     if kind == <Resource<Convoy> as Kind>::CODE {
         let seated = |seat: &Seat| seat.convoy.name == identity.name && seat.convoy.home == identity.home;
-        return Ok(Some(held.iter().filter(|(_, seat)| seat.as_ref().is_some_and(seated)).map(|(name, _)| name.clone()).collect()));
+        return Some(held.iter().filter(|(_, seat)| seat.as_ref().is_some_and(seated)).map(|(name, _)| name.clone()).collect());
     }
-    let Some(id) = read.resolve(kind, &identity.name, &identity.home)? else { return Ok(None) };
     let by_seat = |addresses: Vec<&Address>| -> Vec<String> {
         held.iter()
             .filter(|(_, seat)| seat.as_ref().is_some_and(|seat| addresses.iter().any(|address| seat.named_by(address))))
             .map(|(name, _)| name.clone())
             .collect()
     };
-    let names = if kind == <Resource<Message> as Kind>::CODE {
-        read.load::<Resource<Message>>(id)?.map(|loaded| {
-            let receiver = loaded.value.state().receiver();
+    if kind == <Resource<Message> as Kind>::CODE {
+        read.get::<Resource<Message>>(name, at).map(|message| {
+            let receiver = message.state().receiver();
             receiver
                 .filter(|receiver| {
                     receiver.kind == ConsumerKind::AgentSession && receiver.host == home && held.contains_key(receiver.id.as_str())
@@ -247,18 +244,17 @@ fn named(
                 .collect()
         })
     } else if kind == <Resource<AwaitingReply> as Kind>::CODE {
-        read.load::<Resource<AwaitingReply>>(id)?.map(|loaded| {
-            let spec = loaded.value.spec();
+        read.get::<Resource<AwaitingReply>>(name, at).map(|record| {
+            let spec = record.spec();
             by_seat([Some(&spec.sender), spec.subject.as_ref()].into_iter().flatten().collect())
         })
     } else if kind == <Resource<TerminalSession> as Kind>::CODE {
-        read.load::<Resource<TerminalSession>>(id)?.map(|loaded| launched_for(loaded.value.spec().agent_session.as_ref(), home, held))
+        read.get::<Resource<TerminalSession>>(name, at).map(|terminal| launched_for(terminal.spec().agent_session.as_ref(), home, held))
     } else if kind == <Resource<Process> as Kind>::CODE {
-        read.load::<Resource<Process>>(id)?.map(|loaded| launched_for(loaded.value.spec().agent_session.as_ref(), home, held))
+        read.get::<Resource<Process>>(name, at).map(|process| launched_for(process.spec().agent_session.as_ref(), home, held))
     } else {
         Some(Vec::new())
-    };
-    Ok(names)
+    }
 }
 
 /// The held session a launch was made for, when it is homed here.

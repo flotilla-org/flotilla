@@ -4,7 +4,7 @@
 //! Each launch is read keyed, by index or by scan at its home, and mapped into a
 //! [`ConvoyRecord`]: its seats and promises under their old crews `(work, role)` by the one
 //! mapping in [`super::convoy_map`], its admission time and its links' times from the log, and
-//! each seat's stall from the open stall records about it, as the store's [`OpenAwaiting`] holds
+//! each seat's stall from the open stall records about it, as [`OpenAwaiting`] reads
 //! them. This home's launches and other homes' replicas read the same way.
 
 use std::{collections::BTreeMap, sync::Arc};
@@ -243,20 +243,15 @@ impl ConvoyRecords for EngineConvoyRecords {
     }
 
     fn holds(&self, name: &str, home: Option<&str>) -> Result<Option<LaunchHolds>, String> {
-        let home = home.unwrap_or(&self.home).to_owned();
-        self.service
-            .with_reader(|store| {
-                let mut read = store.read()?;
-                let Some(id) = read.resolve(<Resource<Convoy> as Kind>::CODE, name, &home)? else { return Ok(None) };
-                let Some(loaded) = read.load::<Resource<Convoy>>(id)? else { return Ok(None) };
-                let label = loaded.value.label();
-                if label == ConvoyLabel::Retired {
-                    return Ok(Some(LaunchHolds::Retired));
-                }
-                let held = holds(&mut read, &loaded.value, &home)?;
-                Ok(Some(if label == ConvoyLabel::Open { LaunchHolds::Open(held) } else { LaunchHolds::Ended(held) }))
-            })
-            .map_err(|error| format!("engine convoys {name}'s holds at {home}: {error}"))
+        let home = home.unwrap_or(&self.home);
+        let read = self.read()?;
+        let Some(launch) = read.get::<Resource<Convoy>>(name, home) else { return Ok(None) };
+        let label = launch.label();
+        if label == ConvoyLabel::Retired {
+            return Ok(Some(LaunchHolds::Retired));
+        }
+        let held = holds(&read, &launch, home).map_err(|error| format!("engine convoys {name}'s holds at {home}: {error}"))?;
+        Ok(Some(if label == ConvoyLabel::Open { LaunchHolds::Open(held) } else { LaunchHolds::Ended(held) }))
     }
 
     fn newest_holding(&self, role: &str, project: Option<&str>) -> Result<Option<ConvoyRecord>, String> {
@@ -598,7 +593,8 @@ fn entry(
             .filter(|promise| promise.owner == name && promise.progress.value == Progress::Kept)
             .map(|promise| time(promise.progress.since))
             .max();
-        let record = SeatRecord { failed: seat.failed.as_deref().map(String::from), handed_back, stalled: stalls.stall(&subject), kept_at };
+        let record =
+            SeatRecord { failed: seat.failed.as_deref().map(String::from), handed_back, stalled: stalls.stall(&subject)?, kept_at };
         seats.entry(work).or_default().insert(role, record);
     }
 

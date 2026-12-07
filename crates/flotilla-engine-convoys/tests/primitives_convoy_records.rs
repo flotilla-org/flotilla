@@ -353,8 +353,8 @@ async fn a_replica_snapshotted_a_retired_launch_reads_its_end() {
 // Behaviour (#3108): a replica holding a retired launch by snapshot resumes from its own
 // watermark with the home's tail, as any replica does, and the launch's expunge there takes the
 // end entry its snapshot carried with the rest of it.
-#[test]
-fn a_replica_resumes_past_a_carried_end_and_an_expunge_takes_it() {
+#[tokio::test]
+async fn a_replica_resumes_past_a_carried_end_and_an_expunge_takes_it() {
     let (dir_b, dir_a) = (tempfile::tempdir().expect("tempdir"), tempfile::tempdir().expect("tempdir"));
     let home_b = service_at(&dir_b, "home-b");
     let convoys = Convoys::open("home-b", &home_b).expect("open");

@@ -34,7 +34,10 @@ use self::{
     view::{old_view, record_name},
 };
 use flotilla_address::{Address, Kind as AddressKind};
-use flotilla_engine_store::StoreLog;
+use flotilla_engine_store::{
+    views::{ViewRead, Views},
+    StoreLog,
+};
 use flotilla_inbox::{
     sqlite::{BySubject, SqliteInbox, SubjectRule},
     ConsumerLog, ConsumerPort, InboxBackend, Observations, ReceiptScope, Supervision,
@@ -134,7 +137,7 @@ pub const HOOK_STANDS_FOR: std::time::Duration = std::time::Duration::from_secs(
 
 /// The minimal AgentSession records at this home (#3317): one per crew
 /// launch, named by the launch (`<session>#<n>`), holding the receipts. A
-/// retired record leaves memory and is read from the store by name.
+/// retired record leaves memory and is read from the views by name.
 pub struct Sessions {
     home: Mutex<Home<AgentSession, StoreLog>>,
     home_name: String,
@@ -359,14 +362,11 @@ impl Sessions {
         resident.or_else(|| self.stored(name).ok().flatten())
     }
 
-    /// A record homed here as the store holds it: one keyed read.
+    /// A record homed here as the views hold it: one keyed read.
     fn stored(&self, name: &str) -> Result<Option<Resource<AgentSession>>, String> {
-        self.service
-            .with_store(|store| {
-                let mut read = store.read()?;
-                let Some(id) = read.resolve(<Resource<AgentSession> as StoredKind>::CODE, name, &self.home_name)? else { return Ok(None) };
-                Ok(read.load::<Resource<AgentSession>>(id)?.map(|loaded| loaded.value))
-            })
+        Views::of(&self.service.store())
+            .and_then(|views| views.read())
+            .map(|read| read.get::<Resource<AgentSession>>(name, &self.home_name).map(|session| Resource::clone(&session)))
             .map_err(|error| format!("AgentSession `{name}`: {error}"))
     }
 
@@ -831,11 +831,9 @@ impl MessagePrimitives {
             .map_err(|error| ResourceError::other(format!("Message inbox changes: {error}")))?;
         Ok(futures::stream::unfold(watch, |mut watch| async move {
             loop {
-                // A pass that fails is tried again at the next commit.
-                match watch.next(|_, followed| Ok(inbox_change(followed))).await {
-                    Ok(Some(change)) => return Some((change, watch)),
-                    Ok(None) => {}
-                    Err(error) => tracing::warn!(%error, "the Message inbox changes could not read the log; retrying"),
+                watch.woken().await;
+                if let Some(change) = inbox_change(watch.take()) {
+                    return Some((change, watch));
                 }
             }
         })
@@ -939,18 +937,17 @@ impl MessagePrimitives {
 
     /// When each of `messages`, held with its home, was created, read by its identity.
     fn created_of(&self, messages: &[(String, Resource<Message>)]) -> Result<Vec<CreatedAt>, ResourceError> {
-        self.service
-            .with_reader(|store| {
-                let mut read = store.read()?;
-                let mut created = Vec::with_capacity(messages.len());
-                for (home, message) in messages {
+        let read = self.read().map_err(|error| ResourceError::other(error.to_string()))?;
+        messages
+            .iter()
+            .map(|(home, message)| {
+                let held = read.held(Resource::<Message>::CODE, message.name(), home).ok_or_else(|| {
                     let identity = Identity { kind: Resource::<Message>::CODE, name: message.name().to_owned(), home: home.clone() };
-                    let id = read.resolve(identity.kind, &identity.name, home)?.ok_or(StoreError::NotCreated { identity })?;
-                    created.push(read.creation_time(id)?);
-                }
-                Ok(created)
+                    ResourceError::other(StoreError::NotCreated { identity }.to_string())
+                })?;
+                Ok(held.created_at)
             })
-            .map_err(|error| ResourceError::other(error.to_string()))
+            .collect()
     }
 
     /// The message `id` held here: the inbox reads the store only for one it does not hold.
@@ -1165,13 +1162,8 @@ impl MessagePrimitives {
     /// What request `message`, homed at `home`, has come to as this home holds it; none while
     /// this home holds none.
     fn answer_at(&self, home: &str, message: &str) -> Result<Option<RequestAnswer>, String> {
-        self.service
-            .with_reader(|store| {
-                let mut read = store.read()?;
-                let Some(stored) = read.resolve(Resource::<Message>::CODE, message, home)? else { return Ok(None) };
-                Ok(read.load::<Resource<Message>>(stored)?.map(|loaded| RequestAnswer::of(loaded.value.state())))
-            })
-            .map_err(|error| error.to_string())
+        let read = self.read().map_err(|error| error.to_string())?;
+        Ok(read.get::<Resource<Message>>(message, home).map(|message| RequestAnswer::of(message.state())))
     }
 
     /// A service here could not do what request `message` asked, for `reason` (#3108, #4478): it
@@ -1510,32 +1502,18 @@ impl MessagePrimitives {
             replace(&spec)?;
             // A prior attempt may have persisted the record but failed before
             // reconciling its evidence. Retry while open; never reopen an ended record.
-            if !awaiting.has_open_record(&message) {
+            if !awaiting.has_open_record(&message)? {
                 return Ok(recorded);
             }
             // A reply may have landed before the record: replies are indexed by what they answer.
-            let replies = service
-                .with_reader(|store| {
-                    let mut read = store.read()?;
-                    let mut found = Vec::new();
-                    let mut after = None;
-                    loop {
-                        let page =
-                            read.page(&flotilla_state_machines::machines::message::MessageSpec::by_reply(&message), after.as_ref(), 64)?;
-                        for id in page.ids {
-                            if let Some(loaded) = read.load::<Resource<Message>>(id)? {
-                                if loaded.home == here {
-                                    found.push((MessageRef::new(loaded.name, loaded.home), loaded.value.spec().inbox.clone()));
-                                }
-                            }
-                        }
-                        after = page.next;
-                        if after.is_none() {
-                            return Ok(found);
-                        }
-                    }
-                })
-                .map_err(|error| error.to_string())?;
+            let replies: Vec<(MessageRef, Address)> = Views::of(&service.store())
+                .and_then(|views| views.read())
+                .and_then(|read| read.query::<_, Resource<Message>>(&MessageSpec::by_reply(&message)))
+                .map_err(|error| error.to_string())?
+                .into_iter()
+                .filter(|reply| *reply.home == *here)
+                .map(|reply| (MessageRef::new(reply.name, here.clone()), reply.value.spec().inbox.clone()))
+                .collect();
             // Each reply is its own evidence: one that fails does not stop the others.
             let failures: Vec<String> =
                 replies.iter().filter_map(|(reply, inbox)| awaiting.landed(reply, inbox, Some(&message), now).err()).collect();
@@ -1550,9 +1528,9 @@ impl MessagePrimitives {
 
     /// Withdraws this home's open stall records about crew role or convoy
     /// subjects no longer stalled. Subjects shared with `stalled` keep
-    /// their records. With no open stall here it reads nothing.
+    /// their records. With no open stall here it reads no further.
     pub async fn end_stalls(&self, namespace: &str, seats: &[String], stalled: &[String], reason: &str) -> Result<Vec<String>, String> {
-        if seats.is_empty() || !self.awaiting.any_open_stall() {
+        if seats.is_empty() || !self.awaiting.any_open_stall()? {
             return Ok(Vec::new());
         }
         let roles = self.roles(namespace).await?;
@@ -1708,18 +1686,9 @@ impl MessagePrimitives {
     /// [`Self::locate_in`], with the version this replica holds.
     pub fn locate_in_versioned(&self, inbox: &Address, record: &str) -> Result<Option<(String, String, u64)>, String> {
         let id = Address::message(inbox, record).map_err(|error| error.to_string())?.as_str().to_owned();
-        self.service
-            .with_reader(|store| {
-                let mut read = store.read()?;
-                for home in self.service.homes() {
-                    let Some(stored) = read.resolve(Resource::<Message>::CODE, &id, &home)? else { continue };
-                    if let Some((_, version)) = read.identity(stored)?.filter(|(_, version)| held(*version)) {
-                        return Ok(Some((id.clone(), home, version)));
-                    }
-                }
-                Ok(None)
-            })
-            .map_err(|error| error.to_string())
+        let read = self.read().map_err(|error| error.to_string())?;
+        let found = read.homes().find_map(|home| Some((home.to_owned(), read.version(Resource::<Message>::CODE, &id, home)?)));
+        Ok(found.map(|(home, version)| (id, home, version)))
     }
 
     /// The messages of `inbox` in `label`, in admission order, at every followed home, with
@@ -1794,32 +1763,19 @@ impl MessagePrimitives {
     }
 
     /// Walks `query`'s messages, ascending or from the top when `down`, handing each to `take`
-    /// with its home until it answers false or the index ends. Each row it reaches is loaded and
+    /// with its home until it answers false or the index ends. Each one it reaches is read and
     /// counted; none beyond.
     fn walk<K>(&self, query: &IndexQuery<K>, down: bool, mut take: impl FnMut(String, Resource<Message>) -> bool) -> Result<(), String> {
-        const PAGE: u32 = 32;
-        self.service
-            .with_reader(|store| {
-                let mut read = store.read()?;
-                let mut cursor = None;
-                loop {
-                    let page = match down {
-                        false => read.page(query, cursor.as_ref(), PAGE)?,
-                        true => read.page_back(query, cursor.as_ref(), PAGE)?,
-                    };
-                    for id in page.ids {
-                        let Some(loaded) = read.load::<Resource<Message>>(id)? else { continue };
-                        if !take(loaded.home, loaded.value) {
-                            return Ok(());
-                        }
-                    }
-                    match page.next {
-                        Some(next) => cursor = Some(next),
-                        None => return Ok(()),
-                    }
-                }
+        self.read()
+            .and_then(|read| {
+                read.walk::<_, Resource<Message>>(query, down, |message| take(message.home.to_string(), Resource::clone(&message.value)))
             })
             .map_err(|error| error.to_string())
+    }
+
+    /// The store's views as of now, this home's writes in them.
+    fn read(&self) -> Result<ViewRead, StoreError> {
+        Views::of(&self.service.store())?.read()
     }
 
     fn provenance(&self, home: &str) -> ResourceProvenance {
@@ -1860,34 +1816,15 @@ impl MessagePrimitives {
     /// with no lookup ([`view::Stored`]). Walked one home's page at a time and converted page by
     /// page; the one Message read proportional to the table, so it serves only that verb.
     pub(crate) fn verb_listing(&self, namespace: &str) -> Result<Vec<ReadResourceObject<OldMessage>>, ResourceError> {
-        const PAGE: u32 = 64;
+        let read = self.read().map_err(|error| ResourceError::other(error.to_string()))?;
         let mut out = Vec::new();
-        for home in self.service.homes() {
-            let mut after = None;
-            loop {
-                let page = self
-                    .service
-                    .with_reader(|store| {
-                        let mut read = store.read()?;
-                        let page = read.scan::<Resource<Message>>(&home, after, PAGE)?;
-                        let mut loaded = Vec::with_capacity(page.ids.len());
-                        for id in page.ids {
-                            if let Some(message) = read.load::<Resource<Message>>(id)? {
-                                loaded.push((read.creation_time(id)?, message.value));
-                            }
-                        }
-                        Ok((loaded, page.next))
-                    })
-                    .map_err(|error| ResourceError::other(error.to_string()))?;
-                let (messages, next) = page;
-                for (created, resource) in messages {
-                    let object = view::stored_view(&resource, created, namespace).map_err(ResourceError::invalid)?;
-                    out.push(ReadResourceObject { object, provenance: self.provenance(&home) });
-                }
-                match next {
-                    Some(next) => after = Some(next),
-                    None => break,
-                }
+        for home in read.homes() {
+            let mut messages = read.every::<Resource<Message>>(home);
+            // In the order its home wrote them.
+            messages.sort_by_key(|message| message.arrival);
+            for message in messages {
+                let object = view::stored_view(&message.value, message.created_at, namespace).map_err(ResourceError::invalid)?;
+                out.push(ReadResourceObject { object, provenance: self.provenance(home) });
             }
         }
         Ok(out)
@@ -1900,7 +1837,8 @@ impl MessagePrimitives {
         if record_name(name).is_none() {
             return Ok(self.verb_listing(namespace)?.into_iter().find(|read| read.object.metadata.name == name));
         }
-        for home in self.service.homes() {
+        let homes: Vec<String> = self.read().map_err(|error| ResourceError::other(error.to_string()))?.homes().map(str::to_owned).collect();
+        for home in homes {
             if let Some((home, created, resource)) = self.load_at(name.to_owned(), home)? {
                 let object = view::stored_view(&resource, created, namespace).map_err(ResourceError::invalid)?;
                 return Ok(Some(ReadResourceObject { object, provenance: self.provenance(&home) }));
@@ -1927,16 +1865,8 @@ impl MessagePrimitives {
 
     /// The message `id` homed at `home`, with its home and when it was created.
     fn load_at(&self, id: String, home: String) -> Result<Option<(String, CreatedAt, Resource<Message>)>, ResourceError> {
-        let resource = self
-            .service
-            .with_reader(|store| {
-                let mut read = store.read()?;
-                let Some(stored) = read.resolve(Resource::<Message>::CODE, &id, &home)? else { return Ok(None) };
-                let Some(loaded) = read.load::<Resource<Message>>(stored)? else { return Ok(None) };
-                Ok(Some((read.creation_time(stored)?, loaded.value)))
-            })
-            .map_err(|error| ResourceError::other(error.to_string()))?;
-        Ok(resource.map(|(created, resource)| (home, created, resource)))
+        let read = self.read().map_err(|error| ResourceError::other(error.to_string()))?;
+        Ok(read.found::<Resource<Message>>(&id, &home).map(|found| (home, found.created_at, Resource::clone(&found.value))))
     }
 
     /// The message `id` homed at `home`, in the old shape.
@@ -2499,12 +2429,6 @@ fn named_inboxes<'a>(roles: &FleetRoles, named: &'a [(String, String)]) -> Vec<(
 /// A receipt alone leaves a message pending with no receiver, and one dropped is not delivered.
 fn delivered_to(state: &MessageState, receiver: &Receiver) -> bool {
     matches!(state, MessageState::Awaiting { receiver: delivered, .. } | MessageState::Settled { receiver: Some(delivered), .. } if delivered == receiver)
-}
-
-/// Whether a message identity at `version` is held here. Version 0 is a placeholder another
-/// record's reference interned (a reply's `in_reply_to`): no event about the message has arrived.
-fn held(version: u64) -> bool {
-    version > 0
 }
 
 /// The Message document `intent` is admitted from at its receiver's home, named `name`.

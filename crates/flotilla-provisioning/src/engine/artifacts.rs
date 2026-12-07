@@ -56,30 +56,23 @@ impl flotilla_resources::artifact_records::ArtifactChanges for EngineArtifactCha
         use futures::StreamExt;
         let watch = flotilla_engine_store::watch::EngineWatch::start(std::sync::Arc::clone(&self.service), [code()])
             .map_err(|error| error.to_string())?;
-        Ok(futures::stream::unfold(watch, |mut watch| async move {
-            let changed = watch
-                .next(|read, followed| {
-                    let mut changes = Vec::new();
-                    for followed in followed {
-                        match followed {
-                            Followed::Changed(identity) => {
-                                let Some(id) = read.resolve(code(), &identity.name, &identity.home)? else { continue };
-                                if let Some(loaded) = read.load::<ArtifactRecord>(id)? {
-                                    changes.push(ArtifactChange::Convoy(loaded.value.convoy.into()));
-                                }
-                            }
-                            Followed::Rescan(_) => changes.push(ArtifactChange::Rescanned),
-                        }
-                    }
-                    Ok(changes)
-                })
-                .await
-                .map_err(|error| error.to_string());
-            let items: Vec<Result<ArtifactChange, String>> = match changed {
-                Ok(changes) => changes.into_iter().map(Ok).collect(),
-                Err(error) => vec![Err(error)],
+        let views = flotilla_engine_store::views::Views::of(&self.service.store()).map_err(|error| error.to_string())?;
+        Ok(futures::stream::unfold((watch, views), |(mut watch, views)| async move {
+            watch.woken().await;
+            let followed = watch.take();
+            let items: Vec<Result<ArtifactChange, String>> = match views.read() {
+                Ok(read) => followed
+                    .into_iter()
+                    .filter_map(|followed| match followed {
+                        Followed::Changed(identity) => read
+                            .get::<ArtifactRecord>(&identity.name, &identity.home)
+                            .map(|record| Ok(ArtifactChange::Convoy(record.convoy.clone().into()))),
+                        Followed::Rescan(_) => Some(Ok(ArtifactChange::Rescanned)),
+                    })
+                    .collect(),
+                Err(error) => vec![Err(error.to_string())],
             };
-            Some((futures::stream::iter(items), watch))
+            Some((futures::stream::iter(items), (watch, views)))
         })
         .flatten()
         .boxed())

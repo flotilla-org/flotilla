@@ -397,7 +397,7 @@ async fn a_stall_is_open_until_the_supervisors_reply_lands() {
     assert!(primitives.awaiting().stalled(&seat).expect("read"), "the seat is stalled");
     let awaited = MessageRef::new(format!("project:fleet/role:governor/message:{name}"), "home-a");
     assert_eq!(primitives.awaiting().get(&awaited).expect("record").spec().recipient.as_str(), "project:fleet/role:governor");
-    let evidence = primitives.awaiting().open_records().stall(&seat).expect("the seat's stall");
+    let evidence = primitives.awaiting().open_records().stall(&seat).expect("read").expect("the seat's stall");
     assert_eq!(evidence.report.as_deref(), Some("needs scope"));
     assert_eq!(evidence.reason, Some(flotilla_protocol::StallReason::Scope));
     assert_eq!(evidence.proposed_disposition, Some(flotilla_protocol::StallProposedDisposition::ReduceScope));
