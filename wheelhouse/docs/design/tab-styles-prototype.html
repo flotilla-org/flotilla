@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tab Styles Prototype</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@3.19.0/dist/tabler-icons.min.css">
+<style>
+/* Recovered from a claude.ai chat, 2026-10-24: "UI tab styles for docking panels".
+   The four mockups are the chat's widgets, unchanged apart from scoping
+   (prefixed ids, each script in its own function) and the theme tokens below. */
+:root{--surface-1:#f4f3ef;--surface-2:#ffffff;--border:#e2dfd6;--border-strong:#cbc7bc;--border-stronger:#a8a395;--border-accent:#2d6fc0;
+ --text-primary:#1d1d1b;--text-secondary:#5f5e58;--text-muted:#8b897f;--text-accent:#1f5fa8;--text-warning:#9a6200;--text-danger:#b3261e;--text-success:#2f7d4f;
+ --bg-accent:#e3edf9;--bg-danger:#fbe4e1;--fill-success:#2f9d5a;--fill-accent:#2d6fc0;--fill-danger:#d0453a;
+ --font-mono:ui-monospace,SFMono-Regular,Menlo,monospace;--page:#fbfaf7}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--surface-1:#24272b;--surface-2:#1b1d20;--border:#34373c;--border-strong:#474b52;--border-stronger:#6a6f78;--border-accent:#7fb2ec;
+ --text-primary:#e8e6e1;--text-secondary:#a3a19a;--text-muted:#7c7a74;--text-accent:#7fb2ec;--text-warning:#e8bb7d;--text-danger:#f08a80;--text-success:#5cb67f;
+ --bg-accent:#1f3550;--bg-danger:#4a2220;--fill-success:#4cae72;--fill-accent:#5b9be0;--fill-danger:#e0645a;--page:#151618}}
+:root[data-theme="dark"]{--surface-1:#24272b;--surface-2:#1b1d20;--border:#34373c;--border-strong:#474b52;--border-stronger:#6a6f78;--border-accent:#7fb2ec;
+ --text-primary:#e8e6e1;--text-secondary:#a3a19a;--text-muted:#7c7a74;--text-accent:#7fb2ec;--text-warning:#e8bb7d;--text-danger:#f08a80;--text-success:#5cb67f;
+ --bg-accent:#1f3550;--bg-danger:#4a2220;--fill-success:#4cae72;--fill-accent:#5b9be0;--fill-danger:#e0645a;--page:#151618}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--text-primary);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+main{max-width:760px;margin:0 auto;padding:24px 16px 64px}
+h1{font-size:1.5rem;margin:0 0 .3em} h2{font-size:1.05rem;margin:0 0 10px}
+.lede,.note{color:var(--text-secondary)} .note li{margin:.25em 0}
+section.w{margin:28px 0;padding-top:18px;border-top:1px solid var(--border)}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+button{font:inherit;color:var(--text-primary);background:var(--surface-2);border:0.5px solid var(--border-strong);border-radius:6px;cursor:pointer}
+</style></head><body><main>
+<h1>Tab styles for docking panels</h1>
+<p class="lede">Research and ideation from a claude.ai chat (2026-10-24): saving space (single-item groups, hiding and revealing headers), presenting a stack of tabs, and keeping it understandable. Content: terminals, web pages, chats, logs, videos, charts, tables.</p>
+<div class="note"><b>Principles from the chat</b><ul>
+<li>Every content type gets a fixed icon and one live signal (running/exit, error count, unread, progress, sparkline). The signal is what makes collapsing headers safe.</li>
+<li>Never hide without a trace: a hairline, notch or rail stripe, always reachable with the same gesture.</li>
+<li>Keep a non-spatial way back: a searchable switcher with live previews.</li>
+<li>One motion vocabulary: zoom out/in, focus within a stack and header reveal each have one animation.</li>
+<li>Show the count ("3 of 6", dots, deck edges).</li></ul>
+<b>Starting recipe</b><ul>
+<li>Single-item groups: a title line, or no header with an edge hint; video and charts get a floating chip.</li>
+<li>Short, wide groups (logs, terminals): a side rail of icons with status stripes.</li>
+<li>Terminal and log stacks: an accordion with status in each collapsed title.</li>
+<li>Mixed visual stacks: tabs by default, a strip or zoom-out on demand.</li>
+<li>Globally: one zoom-out key with live thumbnails, plus a searchable switcher with previews.</li></ul>
+Next step proposed in the chat: a working docking prototype where the header style switches automatically as panels are resized.</div>
+<section class="w"><h2>Single panel: header treatments</h2>
+<h2 class="sr-only">A single terminal panel shown with six different header treatments and the space each one costs.</h2>
+<div id="w1-m" style="display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px"></div>
+<div id="w1-p" style="position:relative;height:190px;border:0.5px solid var(--border-strong);border-radius:12px;overflow:hidden;background:var(--surface-2)"></div>
+<div style="display:flex;flex-wrap:wrap;gap:4px 8px;align-items:baseline;margin-top:10px;font-size:13px"><span id="w1-c" style="font-weight:500"></span><span id="w1-n" style="color:var(--text-secondary)"></span></div>
+<script>(()=>{
+const M=[['strip','Tab strip','28px tall','Always discoverable, wasteful for one tab'],['title','Title line','20px tall','Identity without tab chrome'],['hover','Edge reveal','2px hint','Tap the top edge to slide the header in'],['notch','Corner notch','0px','Tap the triangle to restore the header'],['rail','Side rail','14px wide','Spends width instead of height'],['chip','Floating chip','0px reserved','Overlays content, suits video and charts']];
+const T='<pre style="margin:0;font:12px/1.6 var(--font-mono);color:var(--text-primary);white-space:pre">$ cargo build --release\n   Compiling dock-ui v0.4.2\n    Finished release in 14.2s\n$ ./dock-ui --layout ide\nlistening on 127.0.0.1:7420\n$ <span style="background:var(--text-primary)"> </span></pre>';
+const ic='<i class="ti ti-terminal-2" aria-hidden="true" style="font-size:14px"></i>';
+const hdr=h=>`<div style="height:${h}px;display:flex;align-items:center;gap:6px;padding:0 10px;font-size:12px;border-bottom:0.5px solid var(--border);background:var(--surface-1)">${ic}<span>zsh</span><span style="color:var(--text-muted)">~/dock-ui</span></div>`;
+const body=(t,l)=>`<div style="position:absolute;top:${t}px;left:${l}px;right:0;bottom:0;padding:8px 12px">${T}</div>`;
+const ov=()=>`<div id="w1-ov" style="position:absolute;top:0;left:0;right:0;transform:translateY(-100%);transition:transform 200ms ease;z-index:2">${hdr(24)}</div>`;
+const p=document.getElementById('w1-p'),mb=document.getElementById('w1-m');
+function render(k){let h='';
+if(k==='strip')h=`<div style="height:28px;display:flex;align-items:flex-end;padding:0 6px;background:var(--surface-1);border-bottom:0.5px solid var(--border)"><div style="height:24px;display:flex;align-items:center;gap:6px;padding:0 10px;font-size:12px;background:var(--surface-2);border:0.5px solid var(--border);border-bottom:none;border-radius:6px 6px 0 0">${ic}zsh<i class="ti ti-x" aria-hidden="true" style="font-size:12px;color:var(--text-muted)"></i></div><i class="ti ti-plus" aria-hidden="true" style="font-size:14px;color:var(--text-muted);margin:0 0 5px 8px"></i></div>`+body(28,0);
+if(k==='title')h=hdr(20)+body(20,0);
+if(k==='hover')h=`<div id="w1-hint" style="position:absolute;top:0;left:0;right:0;height:12px;cursor:pointer;z-index:3"><div style="height:2px;background:var(--border-stronger)"></div></div>`+ov()+body(2,0);
+if(k==='notch')h=`<div id="w1-hint" style="position:absolute;top:0;left:0;width:26px;height:26px;cursor:pointer;z-index:3"><div style="width:0;height:0;border-top:14px solid var(--text-accent);border-right:14px solid transparent"></div></div>`+ov()+body(0,0);
+if(k==='rail')h=`<div style="position:absolute;top:0;bottom:0;left:0;width:14px;background:var(--surface-1);border-right:0.5px solid var(--border);display:flex;flex-direction:column;align-items:center;padding-top:8px"><div style="width:4px;height:16px;border-radius:2px;background:var(--fill-success)"></div></div>`+body(0,14);
+if(k==='chip')h=body(0,0)+`<div style="position:absolute;top:8px;right:8px;display:flex;align-items:center;gap:5px;font-size:11px;padding:2px 8px;border-radius:999px;background:var(--surface-1);border:0.5px solid var(--border)">${ic}zsh<span style="width:6px;height:6px;border-radius:50%;background:var(--fill-success)"></span></div>`;
+p.innerHTML=h;
+const hi=document.getElementById('w1-hint');if(hi){let o=false;const O=document.getElementById('w1-ov');hi.onclick=()=>{o=!o;O.style.transform=o?'translateY(0)':'translateY(-100%)'};O.onclick=()=>{o=false;O.style.transform='translateY(-100%)'}}
+const m=M.find(x=>x[0]===k);document.getElementById('w1-c').textContent=m[2];document.getElementById('w1-n').textContent=m[3];
+mb.querySelectorAll('button').forEach(b=>{const on=b.dataset.k===k;b.setAttribute('aria-pressed',on);b.style.background=on?'var(--bg-accent)':'';b.style.color=on?'var(--text-accent)':'';b.style.borderColor=on?'var(--border-accent)':''})}
+M.forEach(([k,l])=>{const b=document.createElement('button');b.dataset.k=k;b.textContent=l;b.style.cssText='font-size:13px;padding:4px 10px';b.onclick=()=>render(k);mb.appendChild(b)});
+render('strip');
+})();</script>
+</section>
+<section class="w"><h2>Uniform vs shape-adaptive headers</h2>
+<h2 class="sr-only">A docking layout comparing a uniform tab strip on every group with headers adapted to each panel's shape.</h2>
+<div id="w2-b" style="display:flex;gap:6px;margin:0 0 12px"></div>
+<div id="w2-L" style="display:grid;grid-template-columns:26% minmax(0,1fr) 30%;grid-template-rows:minmax(0,1fr) 32%;gap:6px;height:300px"></div>
+<p id="w2-n" style="font-size:13px;color:var(--text-secondary);margin:10px 0 0"></p>
+<script>(()=>{
+const bubble=(w,h,me)=>`<div style="${me?'align-self:flex-end;background:var(--bg-accent)':'background:var(--surface-1);border:0.5px solid var(--border)'};width:${w}%;height:${h}px;border-radius:9px;flex:none"></div>`;
+const C={
+chat:`<div style="display:flex;flex-direction:column;gap:6px;padding:8px">${bubble(70,16,1)}${bubble(85,30)}${bubble(55,16,1)}${bubble(80,44)}${bubble(60,16,1)}</div>`,
+web:`<div style="padding:10px;display:flex;flex-direction:column;gap:6px"><div style="width:55%;height:10px;border-radius:3px;background:var(--border-strong)"></div><div style="width:95%;height:6px;border-radius:3px;background:var(--border)"></div><div style="width:88%;height:6px;border-radius:3px;background:var(--border)"></div><div style="width:92%;height:6px;border-radius:3px;background:var(--border)"></div><div style="height:46px;border-radius:6px;background:var(--surface-1);border:0.5px solid var(--border)"></div><div style="width:80%;height:6px;border-radius:3px;background:var(--border)"></div></div>`,
+chart:`<div style="position:absolute;inset:10px;color:var(--text-accent)"><svg width="100%" height="100%" viewBox="0 0 100 50" preserveAspectRatio="none" aria-hidden="true"><polyline points="0,40 12,34 24,37 36,22 48,26 60,14 72,20 84,9 100,12" fill="none" stroke="currentColor" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg></div>`,
+logs:`<pre style="margin:0;padding:6px 10px;font:11px/1.5 var(--font-mono);color:var(--text-primary);white-space:pre;overflow:hidden">12:04:01 GET /api/layout 200 4ms\n12:04:02 GET /api/panels 200 6ms\n<span style="color:var(--text-warning)">12:04:02 WARN slow query 212ms</span>\n12:04:03 GET /api/layout 200 3ms</pre>`};
+const R=[
+{a:'1 / 1 / 3 / 2',t:[['ti-message-circle','Chat'],['ti-notes','Notes'],['ti-history','History']],ad:'icons',c:'chat'},
+{a:'1 / 2 / 2 / 3',t:[['ti-world','docs.rs']],ad:'hidden',c:'web'},
+{a:'1 / 3 / 2 / 4',t:[['ti-chart-line','latency']],ad:'chip',c:'chart'},
+{a:'2 / 2 / 3 / 4',t:[['ti-list-details','server.log'],['ti-terminal-2','zsh'],['ti-hammer','build']],ad:'rail',c:'logs'}];
+const L=document.getElementById('w2-L'),bb=document.getElementById('w2-b');
+const box='position:relative;border:0.5px solid var(--border-strong);border-radius:8px;overflow:hidden;background:var(--surface-2);min-width:0';
+const body=(t,l,c)=>`<div style="position:absolute;top:${t}px;left:${l}px;right:0;bottom:0">${C[c]}</div>`;
+function naive(r){const tabs=r.t.map((x,i)=>`<div style="flex:0 1 auto;min-width:0;display:flex;align-items:center;gap:4px;padding:0 8px;height:22px;font-size:11px;white-space:nowrap;border-radius:5px 5px 0 0;${i===0?'background:var(--surface-2);border:0.5px solid var(--border);border-bottom:none;color:var(--text-primary)':'color:var(--text-secondary)'}"><i class="ti ${x[0]}" aria-hidden="true" style="font-size:13px;flex:none"></i><span style="overflow:hidden;text-overflow:ellipsis">${x[1]}</span></div>`).join('');return `<div style="height:26px;display:flex;align-items:flex-end;padding:0 4px;background:var(--surface-1);border-bottom:0.5px solid var(--border);overflow:hidden">${tabs}</div>`+body(26,0,r.c)}
+function adapt(r){
+if(r.ad==='icons')return `<div style="height:24px;display:flex;align-items:stretch;justify-content:center;gap:2px;background:var(--surface-1);border-bottom:0.5px solid var(--border)">${r.t.map((x,i)=>`<div style="width:30px;display:flex;align-items:center;justify-content:center;${i===0?'border-bottom:2px solid var(--text-accent);border-radius:0;color:var(--text-primary)':'color:var(--text-secondary)'}"><i class="ti ${x[0]}" aria-hidden="true" style="font-size:14px"></i></div>`).join('')}</div>`+body(24,0,r.c);
+if(r.ad==='hidden')return `<div style="height:2px;background:var(--border-stronger)"></div>`+body(2,0,r.c);
+if(r.ad==='chip')return body(0,0,r.c)+`<div style="position:absolute;top:6px;left:6px;display:flex;align-items:center;gap:4px;font-size:11px;padding:1px 7px;border-radius:999px;background:var(--surface-1);border:0.5px solid var(--border)"><i class="ti ${r.t[0][0]}" aria-hidden="true"></i>${r.t[0][1]}</div>`;
+if(r.ad==='rail')return `<div style="position:absolute;top:0;bottom:0;left:0;width:26px;display:flex;flex-direction:column;align-items:center;gap:3px;padding-top:4px;background:var(--surface-1);border-right:0.5px solid var(--border)">${r.t.map((x,i)=>`<div style="width:20px;height:20px;border-radius:5px;display:flex;align-items:center;justify-content:center;${i===0?'background:var(--bg-accent);color:var(--text-accent)':'color:var(--text-secondary)'}"><i class="ti ${x[0]}" aria-hidden="true" style="font-size:13px"></i></div>`).join('')}</div>`+body(0,26,r.c)}
+const notes={naive:'Every group pays 26px of height, even single-tab ones, and the narrow chat column truncates its labels.',adapt:'The short bottom group spends 0px of height, using spare width for a rail. Single-item groups keep only a hint line or a chip.'};
+function render(k){L.innerHTML=R.map(r=>`<div style="grid-area:${r.a};${box}">${k==='naive'?naive(r):adapt(r)}</div>`).join('');document.getElementById('w2-n').textContent=notes[k];bb.querySelectorAll('button').forEach(b=>{const on=b.dataset.k===k;b.setAttribute('aria-pressed',on);b.style.background=on?'var(--bg-accent)':'';b.style.color=on?'var(--text-accent)':'';b.style.borderColor=on?'var(--border-accent)':''})}
+[['naive','Uniform strips'],['adapt','Shape-adaptive']].forEach(([k,l])=>{const b=document.createElement('button');b.dataset.k=k;b.textContent=l;b.style.cssText='font-size:13px;padding:4px 10px';b.onclick=()=>render(k);bb.appendChild(b)});
+render('naive');
+})();</script>
+</section>
+<section class="w"><h2>Presenting a stack</h2>
+<h2 class="sr-only">Six panels, a terminal, web page, chat, log, video and chart, presented as tabs, an accordion, a deck, a scrolling strip, or a zoomed-out overview.</h2>
+<style>
+.cd{position:absolute;border:0.5px solid var(--border-strong);border-radius:8px;background:var(--surface-2);overflow:hidden;cursor:pointer;box-sizing:border-box}
+@media (prefers-reduced-motion: no-preference){.cd{transition:left 380ms cubic-bezier(.2,.8,.2,1),top 380ms cubic-bezier(.2,.8,.2,1),width 380ms cubic-bezier(.2,.8,.2,1),height 380ms cubic-bezier(.2,.8,.2,1),opacity 280ms ease}}
+.cd.on{box-shadow:0 0 0 1.5px var(--border-accent)}
+.hd{height:24px;box-sizing:border-box;display:flex;align-items:flex-start;gap:6px;padding:4px 8px 0;font-size:12px;line-height:16px;border-bottom:0.5px solid var(--border);background:var(--surface-1);white-space:nowrap}
+.bd{height:calc(100% - 24px);padding:8px;box-sizing:border-box;overflow:hidden}
+#w3-st[data-m=tabs] .hd{display:none}
+#w3-st[data-m=tabs] .bd{height:100%}
+.bg{font-size:11px;padding:0 6px;border-radius:999px;line-height:16px}
+</style>
+<div id="w3-mb" style="display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px"></div>
+<div id="w3-st" style="position:relative;height:280px;overflow:hidden"><div id="w3-ts" style="position:absolute;top:0;left:0;right:0;height:26px;gap:2px;border-bottom:0.5px solid var(--border);z-index:30"></div></div>
+<p id="w3-hn" style="font-size:13px;color:var(--text-secondary);margin:10px 0 0"></p>
+<script>(()=>{
+const bar=(w,h)=>`<div style="width:${w}%;height:${h||6}px;border-radius:3px;background:var(--border);margin-bottom:6px"></div>`;
+const I=[
+{n:'zsh',i:'ti-terminal-2',dot:'var(--fill-success)',x:'<span style="width:6px;height:6px;border-radius:50%;background:var(--fill-success);margin-top:5px"></span>',b:'<pre style="margin:0;font:11px/1.5 var(--font-mono);color:var(--text-primary)">$ cargo test\nrunning 48 tests\ntest dock::split ... ok\ntest dock::stack ... ok\ntest dock::zoom ... ok</pre>'},
+{n:'docs.rs',i:'ti-world',b:`<div style="width:55%;height:10px;border-radius:3px;background:var(--border-strong);margin-bottom:8px"></div>${bar(95)}${bar(88)}${bar(92)}<div style="height:40px;border-radius:6px;background:var(--surface-1);border:0.5px solid var(--border)"></div>`},
+{n:'Chat',i:'ti-message-circle',dot:'var(--fill-accent)',x:'<span class="bg" style="background:var(--bg-accent);color:var(--text-accent)">2</span>',b:'<div style="display:flex;flex-direction:column;gap:6px"><div style="align-self:flex-end;width:60%;height:16px;border-radius:8px;background:var(--bg-accent)"></div><div style="width:80%;height:28px;border-radius:8px;background:var(--surface-1);border:0.5px solid var(--border)"></div><div style="align-self:flex-end;width:45%;height:16px;border-radius:8px;background:var(--bg-accent)"></div></div>'},
+{n:'server.log',i:'ti-list-details',dot:'var(--fill-danger)',x:'<span class="bg" style="background:var(--bg-danger);color:var(--text-danger)">2 err</span>',b:'<pre style="margin:0;font:11px/1.5 var(--font-mono);color:var(--text-primary)">GET /api/layout 200\nGET /api/panels 200\n<span style="color:var(--text-danger)">ERR pool timeout</span>\nGET /api/layout 200\n<span style="color:var(--text-danger)">ERR pool timeout</span></pre>'},
+{n:'demo.mp4',i:'ti-movie',x:'<span style="color:var(--text-muted);font-size:11px">1:12</span>',b:'<div style="height:100%;display:flex;flex-direction:column;gap:6px"><div style="flex:1;min-height:0;border-radius:6px;background:var(--surface-1);display:flex;align-items:center;justify-content:center"><i class="ti ti-player-pause" aria-hidden="true" style="font-size:22px;color:var(--text-secondary)"></i></div><div style="height:3px;border-radius:2px;background:var(--border);flex:none"><div style="width:34%;height:3px;border-radius:2px;background:var(--fill-accent)"></div></div></div>'},
+{n:'latency',i:'ti-chart-line',x:'<span style="color:var(--text-muted);font-size:11px">212ms</span>',b:'<div style="height:100%;color:var(--text-accent)"><svg width="100%" height="100%" viewBox="0 0 100 50" preserveAspectRatio="none" aria-hidden="true"><polyline points="0,40 12,34 24,37 36,22 48,26 60,14 72,20 84,9 100,12" fill="none" stroke="currentColor" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg></div>'}];
+const MODES=[['tabs','Tabs','Only the active panel is visible. The cheapest option, but the others are out of sight.'],['acc','Accordion','Collapsed panels keep a one-line title with live status, like Zellij stacked panes.'],['deck','Deck','The focused panel sits in front, with the others peeking behind it by recency.'],['strip','Strip','A scrolling filmstrip like niri. Neighbors peek in at the edges.'],['over','Zoom out','Everything at thumbnail scale. Tap one to zoom back in.']];
+const st=document.getElementById('w3-st'),ts=document.getElementById('w3-ts'),mb=document.getElementById('w3-mb');
+let mode='tabs',a=0,prev='tabs';
+const cards=I.map((it,i)=>{const d=document.createElement('div');d.className='cd';d.innerHTML=`<div class="hd"><i class="ti ${it.i}" aria-hidden="true" style="font-size:14px;flex:none"></i><span style="overflow:hidden;text-overflow:ellipsis">${it.n}</span><span style="flex:1"></span>${it.x||''}</div><div class="bd">${it.b}</div>`;d.onclick=()=>{a=i;if(mode==='over')mode=prev;lay()};st.appendChild(d);return d});
+function tabs(){ts.innerHTML=I.map((it,i)=>`<button data-i="${i}" style="flex:1 1 0;min-width:0;height:26px;display:flex;align-items:center;gap:4px;padding:0 6px;font-size:12px;border-radius:6px 6px 0 0;border:0.5px solid ${i===a?'var(--border-strong)':'transparent'};border-bottom:none;background:${i===a?'var(--surface-2)':'transparent'};color:${i===a?'var(--text-primary)':'var(--text-secondary)'}"><i class="ti ${it.i}" aria-hidden="true" style="flex:none"></i><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${it.n}</span>${it.dot?`<span style="width:6px;height:6px;border-radius:50%;flex:none;background:${it.dot}"></span>`:''}</button>`).join('');ts.querySelectorAll('button').forEach(b=>b.onclick=()=>{a=+b.dataset.i;lay()})}
+function lay(){const W=st.clientWidth,H=st.clientHeight,n=I.length;st.dataset.m=mode;ts.style.display=mode==='tabs'?'flex':'none';tabs();
+const order=[a,...[...Array(n).keys()].filter(j=>j!==a)];
+cards.forEach((c,i)=>{let r;
+if(mode==='tabs')r=[0,28,W,H-28,i===a?1:0,i===a?2:1];
+else if(mode==='acc'){const h=24,big=H-h*(n-1);let t=0;for(let j=0;j<i;j++)t+=(j===a?big:h);r=[0,t,W,i===a?big:h,1,1]}
+else if(mode==='deck'){const d=order.indexOf(i),pk=18,base=pk*(n-1);r=[d*8,base-d*pk,W-d*16,H-base,1,20-d]}
+else if(mode==='strip'){const cw=Math.min(W*0.72,320),g=10;r=[(W-cw)/2+(i-a)*(cw+g),0,cw,H,i===a?1:0.55,i===a?2:1]}
+else{const cols=W<420?2:3,rows=Math.ceil(n/cols),g=8,cw=(W-g*(cols-1))/cols,ch=(H-g*(rows-1))/rows;r=[(i%cols)*(cw+g),Math.floor(i/cols)*(ch+g),cw,ch,1,1]}
+c.style.left=r[0]+'px';c.style.top=r[1]+'px';c.style.width=r[2]+'px';c.style.height=r[3]+'px';c.style.opacity=r[4];c.style.zIndex=r[5];c.style.pointerEvents=r[4]===0?'none':'auto';c.classList.toggle('on',i===a&&mode!=='tabs')});
+document.getElementById('w3-hn').textContent=MODES.find(m=>m[0]===mode)[2];
+mb.querySelectorAll('button').forEach(b=>{const on=b.dataset.k===mode;b.setAttribute('aria-pressed',on);b.style.background=on?'var(--bg-accent)':'';b.style.color=on?'var(--text-accent)':'';b.style.borderColor=on?'var(--border-accent)':''})}
+MODES.forEach(([k,l])=>{const b=document.createElement('button');b.dataset.k=k;b.textContent=l;b.style.cssText='font-size:13px;padding:4px 10px';b.onclick=()=>{if(k==='over'&&mode!=='over')prev=mode;mode=k;lay()};mb.appendChild(b)});
+window.addEventListener('resize',lay);lay();
+})();</script>
+</section>
+<section class="w"><h2>Identity as a tab shrinks</h2>
+<h2 class="sr-only">How each content type's identity and live status survive as a tab shrinks from a full tab to a chip to a thin rail stripe.</h2>
+<style>@media (prefers-reduced-motion: no-preference){.spin{display:inline-block;animation:sp 1.2s linear infinite}@keyframes sp{to{transform:rotate(360deg)}}}</style>
+<div id="w4-g" style="display:grid;grid-template-columns:minmax(0,1fr) 64px 32px;gap:8px 10px;align-items:center;font-size:12px;padding:0.5rem 0"></div>
+<div style="display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:12px;font-size:12px;color:var(--text-secondary)" id="w4-lg"></div>
+<script>(()=>{
+const tab='position:relative;height:28px;display:flex;align-items:center;gap:6px;padding:0 8px;border:0.5px solid var(--border);border-radius:6px;background:var(--surface-2);overflow:hidden;white-space:nowrap;min-width:0';
+const chip='position:relative;height:28px;display:flex;align-items:center;justify-content:center;gap:4px;border:0.5px solid var(--border);border-radius:6px;background:var(--surface-2);overflow:hidden';
+const ic=n=>`<i class="ti ${n}" aria-hidden="true" style="font-size:14px;flex:none"></i>`;
+const mu=t=>`<span style="color:var(--text-muted);overflow:hidden;text-overflow:ellipsis">${t}</span>`;
+const sp='<i class="ti ti-loader-2 spin" aria-hidden="true" style="font-size:13px;color:var(--text-success)"></i>';
+const bd=(t,k)=>`<span style="font-size:11px;padding:0 6px;border-radius:999px;line-height:16px;flex:none;background:var(--bg-${k});color:var(--text-${k})">${t}</span>`;
+const prog=w=>`<div style="position:absolute;left:0;right:0;bottom:0;height:2px;background:var(--border)"><div style="width:${w}%;height:2px;background:var(--fill-accent)"></div></div>`;
+const spark=w=>`<svg width="${w}" height="14" viewBox="0 0 40 14" aria-hidden="true" style="flex:none;color:var(--text-accent)"><polyline points="0,12 6,9 12,10 18,5 24,7 30,2 40,4" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>`;
+const rail=(c,fill)=>`<div style="justify-self:center;width:6px;height:28px;border-radius:3px;background:${fill!=null?'var(--border)':c};position:relative;overflow:hidden">${fill!=null?`<div style="position:absolute;left:0;right:0;bottom:0;height:${fill}%;background:${c}"></div>`:''}</div>`;
+const rows=[
+[`${ic('ti-terminal-2')}<span>zsh</span>${mu('cargo test')}<span style="flex:1"></span>${sp}`,`${ic('ti-terminal-2')}${sp}`,rail('var(--fill-success)')],
+[`${ic('ti-list-details')}<span>server.log</span><span style="flex:1"></span>${bd('2 errors','danger')}`,`${ic('ti-list-details')}${bd('2','danger')}`,rail('var(--fill-danger)')],
+[`${ic('ti-message-circle')}<span>Chat</span>${mu('typing…')}<span style="flex:1"></span>${bd('2','accent')}`,`${ic('ti-message-circle')}${bd('2','accent')}`,rail('var(--fill-accent)')],
+[`${ic('ti-movie')}<span>demo.mp4</span>${mu('1:12 / 3:40')}${prog(34)}`,`${ic('ti-movie')}${prog(34)}`,rail('var(--fill-accent)',34)],
+[`${ic('ti-chart-line')}<span>latency</span><span style="flex:1"></span>${spark(40)}${mu('212ms')}`,`${spark(34)}`,rail('var(--border-strong)')],
+[`${ic('ti-world')}<span>docs.rs</span>${mu('dockview')}`,`${ic('ti-world')}`,rail('var(--border)')]];
+let h=['Tab','Chip','Rail'].map(t=>`<div style="color:var(--text-secondary)">${t}</div>`).join('');
+rows.forEach(r=>{h+=`<div style="${tab}">${r[0]}</div><div style="${chip}">${r[1]}</div>${r[2]}`});
+document.getElementById('w4-g').innerHTML=h;
+document.getElementById('w4-lg').innerHTML=[['var(--fill-success)','Running'],['var(--fill-danger)','Errors'],['var(--fill-accent)','Unread or progress'],['var(--border-strong)','Idle']].map(([c,t])=>`<span style="display:flex;align-items:center;gap:5px"><span style="width:8px;height:8px;border-radius:2px;background:${c}"></span>${t}</span>`).join('');
+})();</script>
+</section>
+</main></body></html>
