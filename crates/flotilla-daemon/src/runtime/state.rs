@@ -59,6 +59,8 @@ pub(super) struct ControllerRuntimeState {
     /// Where host-direct Claude Code crews post their hooks, when flotillad listens on TCP.
     pub(super) hook_endpoint: Option<HookEndpoint>,
     pub(super) credential_store: Option<Arc<CredentialStore>>,
+    /// The pursers captured vessels' egress goes through.
+    pub(super) purser: Option<Arc<super::purser::Purser>>,
     pub(super) agent_material: Option<Arc<AgentMaterialRegistry>>,
     /// Crews' skill trees, fetched on this daemon's host (#3663).
     pub(super) skill_trees: Arc<flotilla_credentials::SkillTrees>,
@@ -362,6 +364,7 @@ impl ControllerRuntimeState {
             ssh_host_vessels: None,
             hook_endpoint: None,
             credential_store: None,
+            purser: None,
             agent_material: None,
             blob_store: None,
             image_inventory: None,
@@ -391,6 +394,15 @@ impl ControllerRuntimeState {
             door_changes: Default::default(),
             session_logs: Default::default(),
         }
+    }
+
+    /// Captures vessels through `purser`, whose clients' credentials `credential_store` puts there.
+    pub(super) fn with_purser(mut self, purser: Arc<super::purser::Purser>) -> Self {
+        if let Some(store) = &self.credential_store {
+            store.set_captured_egress(purser.clone());
+        }
+        self.purser = Some(purser);
+        self
     }
 
     /// Publishes the remotes this host's clones cannot reach on `health`'s heartbeat.

@@ -1899,6 +1899,7 @@ mod tests {
                     mounts: Vec::new(),
                     user: None,
                     env: Default::default(),
+                    capture: None,
                 }),
                 ..spec.clone()
             },

@@ -20,6 +20,7 @@ mod health;
 mod ports;
 mod primitives;
 mod provider_path;
+mod purser;
 mod remotes;
 mod role_consumer;
 mod seed;
@@ -556,6 +557,11 @@ impl DaemonRuntime {
                         .build(),
                 )
             });
+            let purser = purser::Purser::new(
+                options.tender_runtime.clone().unwrap_or_else(|| Err("this daemon runs without Tender".to_owned())),
+                daemon.node_id().to_string(),
+            );
+            runtime_health.host_observations.set_purser(Arc::clone(&purser));
             let state = Arc::new(
                 ControllerRuntimeState::new(
                     Arc::clone(&daemon),
@@ -572,6 +578,7 @@ impl DaemonRuntime {
                 .with_namespace(options.namespace.clone())
                 .with_ssh_host(ssh_profiles.clone())
                 .with_credential_store(Arc::clone(&credential_store))
+                .with_purser(purser)
                 .with_agent_material(agent_material)
                 .with_blob_store(Arc::clone(&blob_store))
                 .with_image_inventory(image_inventory)
@@ -1830,7 +1837,8 @@ async fn compose_drydock(config: &ConfigStore, registry: &mut ProviderRegistry) 
         // only sockets, which drydock makes again when it starts.
         let daemon =
             drydock::daemon::Daemon::start_with_seams(configuration, &run, state.join("drydock").join("keys"), hosts, seams).await?;
-        register_drydock_providers(registry, daemon, instances, settings.publication.clone(), &settings.lab_reach).await?;
+        register_drydock_providers(registry, daemon, instances, settings.publication.clone(), &settings.lab_reach, &settings.capture)
+            .await?;
     }
     for drydockd in &settings.drydockds {
         let client: Arc<dyn drydock::api::ProviderApi> = Arc::new(
@@ -1845,7 +1853,8 @@ async fn compose_drydock(config: &ConfigStore, registry: &mut ProviderRegistry) 
             }
         };
         let instances = declarations.into_iter().map(|declaration| (declaration.provider, declaration.module)).collect();
-        register_drydock_providers(registry, client, instances, Some(drydockd.publication.clone()), &settings.lab_reach).await?;
+        register_drydock_providers(registry, client, instances, Some(drydockd.publication.clone()), &settings.lab_reach, &settings.capture)
+            .await?;
     }
     Ok(())
 }
@@ -1857,6 +1866,7 @@ async fn register_drydock_providers(
     instances: Vec<(String, String)>,
     publication: Option<flotilla_protocol::provider::PublicationId>,
     lab_reach: &std::collections::BTreeMap<String, flotilla_config::drydock::LabReach>,
+    capture: &std::collections::BTreeMap<String, flotilla_config::drydock::Capture>,
 ) -> Result<(), String> {
     use flotilla_discovery_api::{ProviderCategory, ProviderDescriptor};
     use flotilla_environment::environment::{drydock::DrydockEnvironmentProvider, EnvironmentProvider};
@@ -1872,7 +1882,8 @@ async fn register_drydock_providers(
                 module,
             )
             .with_publication(publication.clone())
-            .with_lab_reach(lab_reach.get(&name).map(|reach| (reach.hostname.clone(), reach.port))),
+            .with_lab_reach(lab_reach.get(&name).map(|reach| (reach.hostname.clone(), reach.port)))
+            .with_capture(capture.get(&name).map(|capture| capture.purser.clone())),
         );
         adapter.detect_readiness().await;
         registry.environment_providers.insert(

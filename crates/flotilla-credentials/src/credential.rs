@@ -30,6 +30,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, OnceCell};
 use url::Url;
 
+use crate::capture::{self, CapturedCredential, CapturedEgress, HeaderForm, InjectedHeader, PLACEHOLDER};
 use crate::vessel_config::agent_environment_fragment;
 use crate::vessel_config::compose;
 use crate::vessel_config::crew_gitconfig_fragments;
@@ -308,6 +309,8 @@ pub struct CredentialStore {
     github_app_adoption_failures: Mutex<BTreeMap<String, usize>>,
     github_app_installations: Mutex<BTreeMap<GithubAppInstallationRequest, u64>>,
     cleaned_delivery_environments: Mutex<BTreeMap<String, Arc<OnceCell<()>>>>,
+    /// The proxy captured vessels' credentials are put to, once the daemon has one.
+    captured_egress: std::sync::OnceLock<Arc<dyn CapturedEgress>>,
 }
 
 #[derive(Clone)]
@@ -750,7 +753,18 @@ impl CredentialStore {
             github_app_adoption_failures: Mutex::new(BTreeMap::new()),
             github_app_installations: Mutex::new(BTreeMap::new()),
             cleaned_delivery_environments: Mutex::new(BTreeMap::new()),
+            captured_egress: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Deliver captured vessels' forge and API credentials to `egress` instead of into the vessel.
+    pub fn set_captured_egress(&self, egress: Arc<dyn CapturedEgress>) {
+        let _ = self.captured_egress.set(egress);
+    }
+
+    /// The proxy `environment`'s egress is captured to, if it is.
+    fn captured(&self, environment: &str) -> Option<&Arc<dyn CapturedEgress>> {
+        self.captured_egress.get().filter(|egress| egress.captured(environment))
     }
 
     pub fn vessel_config_fragments<'a>(
@@ -1061,14 +1075,16 @@ impl CredentialStore {
                     ));
                 }
             }
-            let delivered =
-                match self.prepare_adapter(name, spec, material, Arc::clone(&runner), already_prepared, delivery_paths.as_ref()).await {
-                    Ok(delivered) => delivered,
-                    Err(message) => {
-                        self.materials.lock().await.remove(&cache_key);
-                        return Err(bounded_adapter_error(name, spec.consumer.adapter_name(), &message.replace(material, "[redacted]")));
-                    }
-                };
+            let delivered = match self
+                .prepare_adapter(environment_ref, name, spec, material, Arc::clone(&runner), already_prepared, delivery_paths.as_ref())
+                .await
+            {
+                Ok(delivered) => delivered,
+                Err(message) => {
+                    self.materials.lock().await.remove(&cache_key);
+                    return Err(bounded_adapter_error(name, spec.consumer.adapter_name(), &message.replace(material, "[redacted]")));
+                }
+            };
             ledger_deliveries.insert(
                 name.clone(),
                 delivered
@@ -1686,7 +1702,20 @@ impl CredentialStore {
                 let Some(current) = current else {
                     continue;
                 };
-                if let Err(error) = replace_github_app_token_file(&*current.runner, &current.token_file, token.value.trim_end()).await {
+                let replaced = match self.captured(&key.0) {
+                    Some(egress) => {
+                        let credential = CapturedCredential {
+                            name: &key.1,
+                            shared: false,
+                            headers: capture::github(),
+                            material: token.value.trim_end(),
+                            expires_at: Some(token.expires_at),
+                        };
+                        egress.put(&key.0, credential).await
+                    }
+                    None => replace_github_app_token_file(&*current.runner, &current.token_file, token.value.trim_end()).await,
+                };
+                if let Err(error) = replaced {
                     errors.extend(self.record_refresh_failure(&key, &current, &error).await);
                     continue;
                 }
@@ -2065,8 +2094,10 @@ impl CredentialStore {
         Ok(CredentialDeliveryPaths::new(base))
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn prepare_adapter(
         &self,
+        environment_ref: &str,
         name: &str,
         spec: &CredentialSpecSpec,
         material: &str,
@@ -2074,6 +2105,11 @@ impl CredentialStore {
         already_prepared: bool,
         delivery_paths: Option<&CredentialDeliveryPaths>,
     ) -> Result<AdapterDelivery, String> {
+        if let Some(egress) = self.captured(environment_ref) {
+            if let Some(delivered) = self.prepare_captured(environment_ref, name, spec, material, egress.as_ref()).await? {
+                return Ok(delivered);
+            }
+        }
         let mut env = BTreeMap::new();
         let mut git_credential = None;
         match &spec.consumer {
@@ -2313,6 +2349,66 @@ impl CredentialStore {
             CredentialConsumer::DockerRegistry { .. } | CredentialConsumer::ClaudeOauth { .. } => {}
         }
         Ok(AdapterDelivery { env, git_credential })
+    }
+}
+
+impl CredentialStore {
+    /// A captured vessel's credential: put to the proxy, bound to the vessel's client, with a
+    /// placeholder where a tool wants a value. No token file, wrapper or Git helper lands in the
+    /// vessel, and no preflight runs from it. `None` for a consumer the proxy does not carry.
+    async fn prepare_captured(
+        &self,
+        environment_ref: &str,
+        name: &str,
+        spec: &CredentialSpecSpec,
+        material: &str,
+        egress: &dyn CapturedEgress,
+    ) -> Result<Option<AdapterDelivery>, String> {
+        let mut env = BTreeMap::new();
+        let headers = match &spec.consumer {
+            CredentialConsumer::Gh => {
+                env.insert("GH_TOKEN".to_string(), PLACEHOLDER.to_string());
+                capture::github()
+            }
+            CredentialConsumer::GithubApp { .. } => {
+                env.insert("GH_TOKEN".to_string(), PLACEHOLDER.to_string());
+                if let Some(actor_login) = spec.consumer.github_actor_login() {
+                    env.insert("PR_SHEPHERD_AS".to_string(), actor_login.to_string());
+                }
+                capture::github()
+            }
+            CredentialConsumer::Forgejo { forge_ref, username } => {
+                let forgejo_url = self.forgejo_server_url(forge_ref).await?;
+                let server_url = forgejo_url.trim_end_matches('/');
+                let parsed = Url::parse(server_url).map_err(|error| format!("invalid Forgejo server URL: {error}"))?;
+                if parsed.scheme() != "https" {
+                    return Err("Forgejo server URL must use HTTPS".to_string());
+                }
+                let host = parsed.host_str().ok_or_else(|| "Forgejo server URL has no host".to_string())?;
+                env.insert("FORGEJO_TOKEN".to_string(), PLACEHOLDER.to_string());
+                env.insert("FORGEJO_SERVER_URL".to_string(), server_url.to_string());
+                env.insert("FORGEJO_API_URL".to_string(), format!("{server_url}/api/v1"));
+                env.insert("FORGEJO_USERNAME".to_string(), username.to_string());
+                // Forgejo takes a token as the password of Basic authorization, for Git and its API alike.
+                vec![InjectedHeader {
+                    destination: format!("{host}:{}", parsed.port_or_known_default().unwrap_or(443)),
+                    name: "authorization",
+                    form: HeaderForm::Basic { username: username.to_string() },
+                }]
+            }
+            CredentialConsumer::GitHttpToken { host, username } => {
+                let host = canonical_git_http_host(host)?;
+                let destination = if host.contains(':') { host } else { format!("{host}:443") };
+                vec![InjectedHeader { destination, name: "authorization", form: HeaderForm::Basic { username: username.to_string() } }]
+            }
+            CredentialConsumer::Claude => {
+                env.insert("ANTHROPIC_API_KEY".to_string(), PLACEHOLDER.to_string());
+                vec![InjectedHeader { destination: "api.anthropic.com:443".into(), name: "x-api-key", form: HeaderForm::Raw }]
+            }
+            _ => return Ok(None),
+        };
+        egress.put(environment_ref, CapturedCredential { name, shared: false, headers, material, expires_at: None }).await?;
+        Ok(Some(AdapterDelivery { env, git_credential: None }))
     }
 }
 
@@ -5286,6 +5382,82 @@ interactions:
         }));
         assert!(calls.iter().flat_map(|(_, args, _)| args).all(|arg| !arg.starts_with("/run/flotilla")));
         assert!(calls.iter().flat_map(|(_, args, _)| args).all(|arg| !arg.contains(secret)));
+    }
+
+    /// A put to a captured vessel's proxy: its environment, credential name, headers and material.
+    type CapturedPut = (String, String, Vec<InjectedHeader>, String);
+
+    /// The credentials put to a captured vessel's proxy, by environment.
+    #[derive(Default)]
+    struct RecordingEgress {
+        captured: BTreeSet<String>,
+        puts: StdMutex<Vec<CapturedPut>>,
+    }
+
+    impl CapturedEgress for RecordingEgress {
+        fn captured(&self, environment: &str) -> bool {
+            self.captured.contains(environment)
+        }
+
+        fn put<'a>(
+            &'a self,
+            environment: &'a str,
+            credential: CapturedCredential<'a>,
+        ) -> futures::future::BoxFuture<'a, Result<(), String>> {
+            self.puts.lock().expect("puts lock").push((
+                environment.to_owned(),
+                credential.name.to_owned(),
+                credential.headers,
+                credential.material.to_owned(),
+            ));
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    // Behaviour: a captured vessel's GitHub credential goes to its proxy, which writes it onto
+    // GitHub's requests; the vessel holds a placeholder, and gets no token file, Git helper or
+    // preflight. An open vessel of the same store keeps its direct delivery.
+    #[tokio::test]
+    async fn a_captured_vessel_holds_a_placeholder_while_its_proxy_holds_the_token() {
+        let engine = EngineReads::open("root-a");
+        engine
+            .keyed::<CredentialSpec>()
+            .create(
+                "flotilla",
+                &InputMeta::builder().name("github".to_string()).build(),
+                CredentialSpecSpec {
+                    consumer: CredentialConsumer::Gh,
+                    source: CredentialSource::Env { name: "TEST_GITHUB_TOKEN".into() },
+                    lifecycle: CredentialLifecycle::Static,
+                    placement: CredentialPlacementRequirements::default(),
+                    authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,
+                },
+            )
+            .await
+            .expect("create credential declaration");
+        let secret = "github-test-token";
+        let env = Arc::new(TestEnv(BTreeMap::from([("TEST_GITHUB_TOKEN".to_string(), secret.to_string())])));
+        let runner = Arc::new(RecordingRunner::default());
+        let bag = EnvironmentBag::new().with(EnvironmentAssertion::binary("gh", "/usr/bin/gh"));
+        let store = CredentialStore::new(reads(&engine), "flotilla", env, bag, runner.clone(), PathBuf::from("/tmp/flotilla-test-state"));
+        let egress = Arc::new(RecordingEgress { captured: BTreeSet::from(["env-captured".to_string()]), ..Default::default() });
+        store.set_captured_egress(egress.clone());
+        let github = BTreeSet::from(["github".to_string()]);
+
+        let captured = store.prepare("env-captured", &github, runner.clone()).await.expect("prepare captured GitHub credential");
+        let calls_while_captured = runner.calls.lock().expect("calls lock").len();
+        let writes_while_captured = runner.writes.lock().expect("writes lock").clone();
+        let open = store.prepare("env-open", &github, runner.clone()).await.expect("prepare open GitHub credential");
+
+        assert!(captured.contains(&("GH_TOKEN".to_string(), PLACEHOLDER.to_string())), "{captured:?}");
+        assert!(captured.iter().all(|(_, value)| !value.contains(secret)), "{captured:?}");
+        assert_eq!(calls_while_captured, 0);
+        assert!(writes_while_captured.iter().all(|(_, text)| !text.contains("credential")), "{writes_while_captured:?}");
+        assert_eq!(
+            egress.puts.lock().expect("puts lock").as_slice(),
+            &[("env-captured".to_string(), "github".to_string(), capture::github(), secret.to_string())]
+        );
+        assert!(open.contains(&("GH_TOKEN".to_string(), secret.to_string())), "{open:?}");
     }
 
     #[tokio::test]

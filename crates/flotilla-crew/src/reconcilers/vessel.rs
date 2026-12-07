@@ -412,7 +412,11 @@ impl VesselPlanning {
         decision: Option<&PlacementDecision>,
     ) -> Result<Placement, ResourceError> {
         let kind = Self::snapshot_dependency(&*self.reads.kinds, &self.namespace, self.local_host_ref.is_some(), vessel, name).await?;
-        Ok(Placement { kind, instance: decision.and_then(|decision| decision.provider_instance.clone()) })
+        Ok(Placement {
+            kind,
+            instance: decision.and_then(|decision| decision.provider_instance.clone()),
+            capture: decision.and_then(|decision| decision.provider_capture.clone()),
+        })
     }
 
     /// What `environment` means for `vessel`. A lost one names the vessel's checkouts that are
@@ -462,6 +466,8 @@ impl VesselPlanning {
 struct Placement {
     kind: ResourceObject<FulfilmentKind>,
     instance: Option<String>,
+    /// The purser scope admission froze for a captured instance.
+    capture: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -1851,6 +1857,7 @@ fn cloud_environment_spec(
             env: enabling_env(required_adapters),
             mounts: Vec::new(),
             user: None,
+            capture: placement.capture.clone(),
         }),
         ..EnvironmentSpec::default()
     })
@@ -2061,6 +2068,7 @@ mod tests {
             provider_instance: provider_instance.map(str::to_owned),
             provider_workspace_root: None,
             provider_storage_host: None,
+            provider_capture: None,
             minimal_alternatives: Vec::new(),
             escalation_reason: None,
             kind: "kind".to_string(),
@@ -2169,11 +2177,11 @@ mod tests {
         }))
         .unwrap();
         let needs: BTreeSet<flotilla_resources::CapabilityNeed> = ["toolchain:rust".parse().unwrap()].into_iter().collect();
-        let unfrozen = Placement { kind: kind.clone(), instance: None };
+        let unfrozen = Placement { kind: kind.clone(), instance: None, capture: None };
         assert!(cloud_environment_spec(&unfrozen, &Some(IMAGE.into()), needs.clone(), &BTreeSet::new())
             .unwrap_err()
             .contains("names no provider instance"));
-        let placement = Placement { kind, instance: Some("daytona".into()) };
+        let placement = Placement { kind, instance: Some("daytona".into()), capture: None };
         let spec = cloud_environment_spec(&placement, &Some(IMAGE.into()), needs.clone(), &BTreeSet::new()).expect("a typed spec");
         assert!(spec.docker.is_none() && spec.host_direct.is_none());
         assert_eq!(spec.provider_address.unwrap().to_string(), "account:daytona/provider:daytona");
@@ -2205,7 +2213,7 @@ mod tests {
             "spec": spec
         }))
         .unwrap();
-        let placement = Placement { kind, instance: Some("daytona".into()) };
+        let placement = Placement { kind, instance: Some("daytona".into()), capture: None };
         let cloud = cloud_environment_spec(&placement, &Some(built), BTreeSet::new(), &BTreeSet::new()).unwrap().cloud_sandbox.unwrap();
         assert_eq!((cloud.image.as_str(), cloud.image_build_ref.as_deref()), ("", Some("image-identity-amd64-registry")));
         assert_eq!(composed_image(&placement, None).map(|image| image.identity), Some("identity".to_string()));
@@ -2228,7 +2236,7 @@ mod tests {
             "spec": spec
         }))
         .unwrap();
-        let placement = Placement { kind, instance: Some("daytona".into()) };
+        let placement = Placement { kind, instance: Some("daytona".into()), capture: None };
         let env = |adapters: &[&str]| {
             let adapters = adapters.iter().map(|adapter| adapter.to_string()).collect();
             cloud_environment_spec(&placement, &Some(IMAGE.into()), BTreeSet::new(), &adapters).unwrap().cloud_sandbox.unwrap().env
@@ -2275,6 +2283,7 @@ mod tests {
             provider_instance: None,
             provider_workspace_root: None,
             provider_storage_host: None,
+            provider_capture: None,
             minimal_alternatives: Vec::new(),
             escalation_reason: None,
             kind: "host-direct-test".to_string(),
@@ -2309,6 +2318,7 @@ mod tests {
             provider_instance: None,
             provider_workspace_root: None,
             provider_storage_host: None,
+            provider_capture: None,
             minimal_alternatives: Vec::new(),
             escalation_reason: None,
             kind: "host-direct-udder".to_string(),

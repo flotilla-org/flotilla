@@ -1160,6 +1160,7 @@ mod tests {
                 user: None,
                 probe_needs: Default::default(),
                 env: Default::default(),
+                capture: None,
             }),
             ..Default::default()
         };

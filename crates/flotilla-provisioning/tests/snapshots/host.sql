@@ -146,6 +146,8 @@ CREATE TABLE "host_observation_providers" (
   "drydock_scope" TEXT,
   "drydock_name" TEXT,
   "storage_host" TEXT,
+  "capture" TEXT,
+  "capture_unmet" TEXT,
   PRIMARY KEY ("host_observation", "key"),
   FOREIGN KEY ("host_observation") REFERENCES "host_observation" ("id") ON DELETE CASCADE,
   CHECK (CASE WHEN "readiness" = 'rd'
@@ -270,7 +272,9 @@ CREATE VIEW "host_observation_providers_view" AS SELECT
   "host_observation_providers"."checkout_strategies",
   "host_observation_providers"."drydock_scope",
   "host_observation_providers"."drydock_name",
-  "host_observation_providers"."storage_host"
+  "host_observation_providers"."storage_host",
+  "host_observation_providers"."capture",
+  "host_observation_providers"."capture_unmet"
 FROM "host_observation_providers";
 CREATE VIEW "host_observation_agent_adapters_view" AS SELECT
   "host_observation_agent_adapters"."host_observation",

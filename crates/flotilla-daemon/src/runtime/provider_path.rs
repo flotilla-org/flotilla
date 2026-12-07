@@ -63,6 +63,13 @@ pub(super) async fn provision(
     let prepared = provider.prepare(spec, &PrepareOpts { prepared_auth, ..Default::default() }).await?;
     let id = EnvironmentId::new(name);
     let handle = provider.provision(id.clone(), &prepared, Default::default()).await?;
+    // A captured vessel's egress goes through its purser before anything in it reaches out:
+    // its pre-session clone included. A purser it cannot use fails it; it never runs open.
+    if let Some(scope) = spec.cloud_sandbox.as_ref().and_then(|cloud| cloud.capture.as_deref()) {
+        if let Err(error) = capture(state, name, scope, &handle).await {
+            return Err(discard(state, &handle, name, error).await);
+        }
+    }
     // A cloud backing's Ready status records its provider's facts: a provider
     // that gives none fails here, before the vessel layer, not at Ready.
     let described = match &spec.cloud_sandbox {
@@ -71,14 +78,7 @@ pub(super) async fn provision(
             Some(descriptor) => Some(descriptor),
             None => {
                 let error = format!("cloud provider for {name} reported no provider descriptor");
-                return Err(discard_failed_environment(
-                    &handle,
-                    state.credential_store.as_deref(),
-                    state.agent_material.as_deref(),
-                    name,
-                    error,
-                )
-                .await);
+                return Err(discard(state, &handle, name, error).await);
             }
         },
     };
@@ -113,8 +113,7 @@ pub(super) async fn provision(
         .await;
         if let Err(error) = delivered {
             // A retained backing keeps its socket for the retry; a discarded one does not.
-            let error =
-                discard_failed_environment(&handle, state.credential_store.as_deref(), state.agent_material.as_deref(), name, error).await;
+            let error = discard(state, &handle, name, error).await;
             if let (EnvironmentProvisionError::Failed(_), Some(sockets)) = (&error, &state.environment_sockets) {
                 sockets.remove(&id).await?;
             }
@@ -141,6 +140,53 @@ pub(super) async fn provision(
     };
     state.register_provisioned_environment(handle.backing_id().to_string(), handle).await;
     Ok(facts)
+}
+
+/// Discards a vessel that failed set-up, with its purser client when its backing goes.
+async fn discard(state: &ControllerRuntimeState, handle: &EnvironmentHandle, name: &str, error: String) -> EnvironmentProvisionError {
+    let error = discard_failed_environment(handle, state.credential_store.as_deref(), state.agent_material.as_deref(), name, error).await;
+    if let (EnvironmentProvisionError::Failed(message), Some(purser)) = (&error, &state.purser) {
+        if let Err(released) = purser.release(name).await {
+            return format!("{message}; additionally failed to release its purser client: {released}").into();
+        }
+    }
+    error
+}
+
+/// Where a captured vessel's agent writes the trust bundle it is given.
+const CAPTURE_CA: &str = "/opt/drydock/ca.pem";
+/// Joins the vessel's own trusted roots with the proxy's CA into the file `$1`.
+const TRUST_BUNDLE: &str =
+    "set -e; umask 022; for roots in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem; do \
+    if [ -r \"$roots\" ]; then cat \"$roots\"; break; fi; done > \"$1.partial\"; cat \"$2\" >> \"$1.partial\"; mv \"$1.partial\" \"$1\"";
+
+/// Captures `name`'s egress through `scope`'s purser, under a client of the vessel's convoy, and
+/// points the vessel's tools at roots that trust the proxy's CA beside their own.
+async fn capture(state: &ControllerRuntimeState, name: &str, scope: &str, handle: &EnvironmentHandle) -> Result<(), String> {
+    let purser = state.purser.as_ref().ok_or_else(|| format!("purser scope `{scope}` does not resolve: this daemon controls no purser"))?;
+    purser.capture(name, scope, environment_convoy(state, name).await, async |capture| handle.capture_egress(capture).await).await?;
+    let agent = handle.agent();
+    let bundle = agent.writable_base().await?.join("purser-trust.pem");
+    let bundle = bundle.to_string_lossy().into_owned();
+    agent
+        .commands()
+        .run("sh", &["-c", TRUST_BUNDLE, "sh", &bundle, CAPTURE_CA], Path::new("/"), &ChannelLabel::Default)
+        .await
+        .map_err(|error| format!("join the proxy's CA to the vessel's roots: {error}"))?;
+    let mut environment: BTreeMap<String, String> = ["SSL_CERT_FILE", "GIT_SSL_CAINFO", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE"]
+        .into_iter()
+        .map(|name| (name.to_owned(), bundle.clone()))
+        .collect();
+    environment.insert("NODE_EXTRA_CA_CERTS".to_owned(), CAPTURE_CA.to_owned());
+    agent.extend_environment(environment).await.map_err(|error| format!("configure the captured vessel's trust: {error}"))
+}
+
+/// The convoy whose vessel `environment` holds, which its purser client is grouped by.
+async fn environment_convoy(state: &ControllerRuntimeState, environment: &str) -> Option<String> {
+    let reads = state.daemon.lifecycle_reads();
+    let named = BTreeSet::from([environment.to_owned()]);
+    let read = flotilla_schema::reads::carry(move || flotilla_resources::vessel_records::environment_vessels(reads.as_ref(), Some(&named)));
+    tokio::task::spawn_blocking(read).await.ok()?.ok()?.vessels.into_iter().next().map(|vessel| vessel.convoy)
 }
 
 /// The vessel layer, through the vessel agent: the generation's tools pushed,

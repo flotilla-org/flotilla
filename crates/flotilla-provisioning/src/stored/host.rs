@@ -215,6 +215,10 @@ pub struct Provider {
     pub drydock: Option<Drydock>,
     /// The flotilla host name of the machine the provider's host paths are on; none unless it mounts them.
     pub storage_host: Option<Text>,
+    /// The Tender scope of the proxy a captured instance's vessels use; none for an open instance.
+    pub capture: Option<Text>,
+    /// Why a captured instance's vessels cannot be captured here; none when they can.
+    pub capture_unmet: Option<Text>,
 }
 
 impl Provider {
@@ -232,6 +236,8 @@ impl Provider {
                 .as_ref()
                 .map(|drydock| Drydock { scope: drydock.scope.as_str().into(), name: drydock.name.as_str().into() }),
             storage_host: advertisement.capabilities.storage_host.as_deref().map(Text::from),
+            capture: advertisement.capture.as_ref().map(|capture| capture.purser.as_str().into()),
+            capture_unmet: advertisement.capture.as_ref().and_then(|capture| capture.unmet.as_deref()).map(Text::from),
         })
     }
 }

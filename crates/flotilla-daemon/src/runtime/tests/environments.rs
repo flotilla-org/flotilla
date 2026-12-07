@@ -970,6 +970,7 @@ async fn cloud_backing_without_a_descriptor_is_discarded() {
                 mounts: Vec::new(),
                 user: None,
                 env: Default::default(),
+                capture: None,
             }),
             docker,
             ..Default::default()

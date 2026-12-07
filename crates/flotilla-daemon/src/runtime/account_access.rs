@@ -25,6 +25,7 @@ use std::{
 
 use flotilla_agent::account_access::{AccountProvisioner, AccountProvisioners, EnvironmentKind};
 use flotilla_core::in_process::InProcessDaemon;
+use flotilla_credentials::capture::{CapturedCredential, CapturedEgress, HeaderForm, InjectedHeader, PLACEHOLDER};
 use flotilla_protocol::LifecycleReading;
 use flotilla_provider_runtime::CommandRunner;
 use flotilla_provisioning::engine::controller::{homed_here, Policy, Runner, Trigger};
@@ -158,7 +159,8 @@ impl BoundAccount {
         // record the provision controller would withdraw. A relaunch keeps its existing record,
         // and with it the previous delivery, until this one succeeds.
         accounts.record_provision(launch.namespace, &record, launch.convoy, &provision, false).await?;
-        self.provisioner.deliver(dir, &self.material, runner).await?;
+        let material = placed_material(state, launch.env_ref, &self.binding.spec.credential.0, &self.material).await?;
+        self.provisioner.deliver(dir, material, runner).await?;
         provision.delivered = Some(Delivered {
             epoch: self.epoch.as_str().into(),
             generation: material_generation(&self.material).into(),
@@ -176,6 +178,17 @@ impl BoundAccount {
 /// material is still pushed as a new generation meanwhile.
 fn delivered_at(state: &ControllerRuntimeState, binding: &AccountBindingSpec) -> Timestamp {
     Timestamp::from_datetime(&state.daemon.clock().now()).max(binding.opened_at)
+}
+
+/// What a place's copy of the account holds: its material, or in a captured vessel a placeholder,
+/// while purser holds the material, bound to the vessel's client, and writes it on its requests.
+async fn placed_material<'a>(state: &ControllerRuntimeState, place: &str, credential: &str, material: &'a str) -> Result<&'a str, String> {
+    let Some(purser) = state.purser.as_ref().filter(|purser| purser.captured(place)) else { return Ok(material) };
+    let name = format!("claude-{credential}");
+    let headers = vec![InjectedHeader { destination: "api.anthropic.com:443".into(), name: "authorization", form: HeaderForm::Bearer }];
+    let credential = CapturedCredential { name: &name, shared: true, headers, material: material.trim(), expires_at: None };
+    purser.put(place, credential).await?;
+    Ok(PLACEHOLDER)
 }
 
 /// One provision record per (binding, place).
@@ -335,7 +348,8 @@ async fn push_generation(
     let access = AccessName(implementation.access().to_string().into());
     let sessions = requester_sessions(state, namespace, binding, &access, &spec.place).await?;
     let runner = place_runner(state, &sessions, &spec.place).await?;
-    implementation.deliver(&spec.home, &material, &*runner).await?;
+    let placed = placed_material(state, &spec.place, &binding.spec.credential.0, &material).await?;
+    implementation.deliver(&spec.home, placed, &*runner).await?;
     let mut updated = spec.clone();
     updated.delivered = Some(Delivered { epoch: epoch.into(), generation: generation.into(), at: delivered_at(state, &binding.spec) });
     state

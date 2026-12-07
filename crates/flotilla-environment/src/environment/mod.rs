@@ -503,6 +503,11 @@ pub trait EnvironmentProvider: Send + Sync {
     fn kind(&self) -> ProviderKind;
     /// What the instance declares it can do; `None` until it has declared it.
     fn capabilities(&self) -> Option<ProviderCapabilities>;
+    /// The Tender scope of the purser this instance's vessels' egress is captured to; none for an
+    /// instance whose vessels run open.
+    fn capture(&self) -> Option<String> {
+        None
+    }
     /// The drydockd serving the instance, for a drydock provider.
     fn drydock(&self) -> Option<flotilla_protocol::provider::PublicationId> {
         None
@@ -634,8 +639,31 @@ pub trait ProvisionedEnvironment: Send + Sync {
     fn fallback_shell_plan(&self, _cwd: &Path, _reason: &str) -> Option<flotilla_protocol::ResolvedAttachPlan> {
         None
     }
+    /// Send all the vessel's egress to a proxy, carrying its client credential, and trust the
+    /// given certificates. Succeeds only once the vessel is captured: a capture that is not yet
+    /// working fails, and the vessel's connections fail meanwhile rather than leave uncaptured.
+    async fn capture_egress(&self, _capture: &EgressCapture) -> Result<(), String> {
+        Err("this vessel's provider cannot capture its egress".into())
+    }
 
     async fn destroy(&self) -> Result<(), String>;
+}
+
+/// Where a captured vessel's egress goes.
+#[derive(Clone)]
+pub struct EgressCapture {
+    /// The proxy's Unix socket on the provider's machine.
+    pub upstream: PathBuf,
+    /// The certificates the vessel's tools trust, the proxy's CA among them.
+    pub ca_pem: String,
+    /// The proxy's client credential as `client:secret`.
+    pub proxy_authorization: String,
+}
+
+impl std::fmt::Debug for EgressCapture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EgressCapture").field("upstream", &self.upstream).finish_non_exhaustive()
+    }
 }
 
 /// Provider-owned transport to existing Cleat terminals on one live backing.

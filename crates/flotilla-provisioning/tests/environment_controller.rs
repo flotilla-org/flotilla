@@ -414,6 +414,7 @@ fn cloud(image: &str, image_build_ref: Option<&str>) -> EnvironmentSpec {
             mounts: Vec::new(),
             user: None,
             env: Default::default(),
+            capture: None,
         }),
         ..EnvironmentSpec::default()
     }
@@ -435,6 +436,8 @@ fn provider_readiness(readiness: Readiness) -> HostObservation {
         checkout_strategies: vec![],
         drydock: None,
         storage_host: None,
+        capture: None,
+        capture_unmet: None,
     };
     HostObservation { providers: BTreeMap::from([("docker".into(), provider)]), ..HostObservation::default() }
 }

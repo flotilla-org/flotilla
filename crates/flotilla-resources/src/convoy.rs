@@ -4286,6 +4286,7 @@ mod admission_tests {
             provider_instance: None,
             provider_workspace_root: None,
             provider_storage_host: None,
+            provider_capture: None,
             kind: format!("policy-{identity}"),
             target_host: PlacementTargetHost {
                 reference: CanonicalHostId::resolved(format!("host-{identity}")),

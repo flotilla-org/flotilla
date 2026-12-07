@@ -41,6 +41,7 @@ mod tests {
             kind: Some(ProviderKind::new(class, "open-implementation-name")),
             readiness: ProviderReadiness::Ready,
             drydock: (class == EnvironmentClass::CloudSandbox).then(lab),
+            capture: None,
             capabilities: ProviderCapabilities {
                 workspace_root: "/workspace".into(),
                 material_modes: vec![MaterialMode::Frozen, MaterialMode::Pushed, MaterialMode::Shared],
@@ -49,6 +50,27 @@ mod tests {
                 ..Default::default()
             },
         }
+    }
+
+    // A captured instance that cannot capture is refused with why, never placed as an open one;
+    // the same instance with its purser resolved is placed.
+    #[test]
+    fn a_captured_instance_that_cannot_capture_is_refused() {
+        use flotilla_protocol::provider::ProviderCapture;
+        let capture = |unmet: Option<&str>| ProviderCapture { purser: "fleet".into(), unmet: unmet.map(str::to_owned) };
+        let mut unmet = provider(EnvironmentClass::CloudSandbox);
+        unmet.capture = Some(capture(Some("purser scope `fleet` does not resolve")));
+        let mut met = provider(EnvironmentClass::CloudSandbox);
+        met.capture = Some(capture(None));
+
+        let refused = match_provider("feta", &realisation(EnvironmentClass::CloudSandbox), None, std::slice::from_ref(&unmet));
+        let placed = match_provider("feta", &realisation(EnvironmentClass::CloudSandbox), None, std::slice::from_ref(&met));
+
+        assert_eq!(
+            refused.expect_err("refused"),
+            "feta: sandbox runs its vessels captured, and cannot: purser scope `fleet` does not resolve"
+        );
+        assert_eq!(placed.expect("placed").capture, met.capture);
     }
 
     // A drydock kind places on the one host driving its drydockd, validates the
