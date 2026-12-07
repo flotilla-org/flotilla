@@ -417,6 +417,13 @@ impl<R: Resource> KindQueried<R> for Late<R> {
         self.kind()?.watch_caught(namespace).await
     }
 
+    async fn changed_names(
+        &self,
+        namespace: &str,
+    ) -> Result<futures::stream::BoxStream<'static, Result<String, ResourceError>>, ResourceError> {
+        self.kind()?.changed_names(namespace).await
+    }
+
     async fn query(&self, namespace: &str, query: &StoreQuery) -> Result<Vec<ReadResourceObject<R>>, ResourceError> {
         self.kind()?.query(namespace, query).await
     }

@@ -24,7 +24,7 @@ use flotilla_resources::{
     lifecycle_reads::{ChangeCursor, LifecycleReads},
     terminal_records::{TerminalChange, TerminalRecord},
     vessel_records::{VesselChange, VesselJoins, VesselRecord, VesselRecords},
-    Convoy, ReadResourceObject, ReadWatchEvent, ResourceError, ResourceObject, ResourceProvenance, Vessel, VesselSpec, VesselStatus,
+    Convoy, ReadResourceObject, ResourceError, ResourceObject, ResourceProvenance, Vessel, VesselSpec, VesselStatus,
 };
 
 use flotilla_resources::ownership::{OwnerRule, Ownership};
@@ -737,7 +737,8 @@ impl KindRecords<Vessel> for VesselViews {
     /// checkouts its view is joined with, at any home. The next pass composes again what each
     /// change touched.
     async fn changes(&self) -> Result<BoxStream<'static, ()>, String> {
-        let convoys = self.convoys.watch(&self.namespace).await.map_err(|error| error.to_string())?;
+        // The convoys' names alone: a pass reads the convoys it composes with itself.
+        let convoys = self.convoys.changed_names(&self.namespace).await.map_err(|error| error.to_string())?;
         {
             let mut held = self.dirt.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             held.watching += 1;
@@ -752,15 +753,12 @@ impl KindRecords<Vessel> for VesselViews {
             ticks(self.reads.terminals()?.changes()),
             ticks(self.reads.checkouts()?.changes()),
             convoys
-                .map(move |event| {
+                .map(move |name| {
                     let mut dirt = dirt.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                     dirt.told = dirt.told.saturating_add(1);
-                    match event {
-                        Ok(ReadWatchEvent::Added(read) | ReadWatchEvent::Modified(read) | ReadWatchEvent::Deleted(read)) => {
-                            dirt.convoys.insert(read.object.metadata.name);
-                        }
-                        Ok(ReadWatchEvent::DeletedByName { tombstone, .. }) => {
-                            dirt.convoys.insert(tombstone.name);
+                    match name {
+                        Ok(name) => {
+                            dirt.convoys.insert(name);
                         }
                         Err(_) => dirt.all = true,
                     }

@@ -177,6 +177,47 @@ impl<R: Resource> Follower<R> {
     }
 }
 
+/// A names-only watcher's place in its kind's changes.
+struct Names<R: Resource> {
+    records: std::sync::Arc<dyn flotilla_resources::engine_records::KindRecords<R>>,
+    ticks: BoxStream<'static, ()>,
+    position: LogPosition,
+    pending: VecDeque<Result<String, ResourceError>>,
+}
+
+impl<R: Resource> Names<R> {
+    /// Queues the names changed since the position, and moves it on.
+    async fn advance(&mut self) -> Result<(), ResourceError> {
+        match self.records.changed_since(&self.position).await.map_err(ResourceError::other)? {
+            Since::Changed { names, through } => {
+                let names = names.into_iter().filter(|name| !flotilla_resources::builtins::is_builtin(R::API_PATHS.kind, name));
+                self.pending.extend(names.map(Ok));
+                self.position = through;
+            }
+            Since::Expired(reason) => {
+                self.position = self.records.position().await.map_err(ResourceError::other)?;
+                self.pending.push_back(Err(ResourceError::other(format!("{} changes missed: {reason}", R::API_PATHS.kind))));
+            }
+        }
+        Ok(())
+    }
+
+    fn stream(self) -> BoxStream<'static, Result<String, ResourceError>> {
+        futures::stream::unfold(self, |mut names| async move {
+            loop {
+                if let Some(name) = names.pending.pop_front() {
+                    return Some((name, names));
+                }
+                names.ticks.next().await?;
+                if let Err(error) = flotilla_schema::reads::inherit_or(WATCH, names.advance()).await {
+                    names.pending.push_back(Err(error));
+                }
+            }
+        })
+        .boxed()
+    }
+}
+
 fn clone_read<R: Resource>(read: &ReadResourceObject<R>) -> ReadResourceObject<R> {
     ReadResourceObject {
         object: flotilla_resources::ResourceObject {
@@ -246,6 +287,19 @@ impl<R: Resource> KindReads<R> {
         Ok(events(stream))
     }
 
+    /// The name of each record that may have changed, from now, read from the kind's changes alone:
+    /// no record is read or held. A position the records can no longer be followed from is an
+    /// error, after which the names follow on from where they now read.
+    pub async fn changed_names(&self, namespace: &str) -> Result<BoxStream<'static, Result<String, ResourceError>>, ResourceError> {
+        let ticks = self.records.changes().await.map_err(ResourceError::other)?;
+        if !self.holds_namespace(namespace) {
+            return Ok(ticks.filter_map(|()| std::future::ready(None)).boxed());
+        }
+        let position = self.records.position().await.map_err(ResourceError::other)?;
+        let names = Names { records: std::sync::Arc::clone(&self.records), ticks, position, pending: VecDeque::new() };
+        Ok(detached(names.stream()))
+    }
+
     /// [`Self::watch`], with a catch-up that has it read every change committed before the call.
     pub async fn watch_caught(
         &self,
@@ -270,9 +324,9 @@ impl<R: Resource> KindReads<R> {
 /// `stream`, read on a task of its own as its reader asks for each item: a read the reader stops
 /// waiting on still runs to its end there, and its item is the reader's next. The task ends with
 /// the stream, or once nothing reads it.
-fn detached<R: Resource>(mut stream: FedStream<R>) -> FedStream<R> {
-    type Asked<R> = tokio::sync::oneshot::Sender<Option<Result<Fed<R>, ResourceError>>>;
-    let (ask, mut asked) = tokio::sync::mpsc::channel::<Asked<R>>(1);
+fn detached<T: Send + 'static>(mut stream: BoxStream<'static, T>) -> BoxStream<'static, T> {
+    type Asked<T> = tokio::sync::oneshot::Sender<Option<T>>;
+    let (ask, mut asked) = tokio::sync::mpsc::channel::<Asked<T>>(1);
     tokio::spawn(flotilla_schema::reads::inherit(async move {
         while let Some(answer) = asked.recv().await {
             let item = stream.next().await;
