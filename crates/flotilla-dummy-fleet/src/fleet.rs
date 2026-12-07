@@ -193,7 +193,9 @@ impl DummyFleet {
                 self.checkouts.lock().remove(&(environment, path));
             }
             Event::CheckoutsDestroyed { environment } => self.checkouts.lock().retain(|(owner, _), _| *owner != environment),
-            Event::Launched { session, environment, command, cwd, crew } => self.sessions.restore(session, environment, command, cwd, crew),
+            Event::Launched { session, environment, command, cwd, crew } => {
+                self.sessions.restore(session, environment, command, cwd, crew.map(|crew| *crew))
+            }
             Event::Killed { session } => {
                 self.sessions.lock().remove(&session);
             }

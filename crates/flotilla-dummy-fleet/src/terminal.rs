@@ -241,7 +241,7 @@ impl DummySessions {
                 environment: session.environment.clone(),
                 command: session.command.clone(),
                 cwd: session.cwd.clone(),
-                crew: session.launched.clone(),
+                crew: session.launched.clone().map(Box::new),
             });
             let record = session.record();
             events.extend(record.turns.iter().map(|turn| Event::Turn {
@@ -345,7 +345,7 @@ impl DummyTerminalPool {
             environment: self.environment.clone(),
             command: command.into(),
             cwd: cwd.clone(),
-            crew: launched.clone(),
+            crew: launched.clone().map(Box::new),
         });
         let session = Arc::new(DummySession::new(name, &self.environment, command.into(), cwd.clone(), launched));
         self.fleet.sessions.lock().insert(name.into(), Arc::clone(&session));

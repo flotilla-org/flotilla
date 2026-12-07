@@ -64,7 +64,7 @@ pub(crate) enum Event {
         environment: String,
         command: String,
         cwd: ExecutionEnvironmentPath,
-        crew: Option<LaunchedCrew>,
+        crew: Option<Box<LaunchedCrew>>,
     },
     Killed {
         session: String,
