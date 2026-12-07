@@ -165,6 +165,7 @@ const TRUST_BUNDLE: &str =
 async fn capture(state: &ControllerRuntimeState, name: &str, scope: &str, handle: &EnvironmentHandle) -> Result<(), String> {
     let purser = state.purser.as_ref().ok_or_else(|| format!("purser scope `{scope}` does not resolve: this daemon controls no purser"))?;
     purser.capture(name, scope, environment_convoy(state, name).await, async |capture| handle.capture_egress(capture).await).await?;
+    super::account_access::recapture_accounts(state, name).await?;
     let agent = handle.agent();
     let bundle = agent.writable_base().await?.join("purser-trust.pem");
     let bundle = bundle.to_string_lossy().into_owned();

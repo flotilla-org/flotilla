@@ -20,10 +20,7 @@ use futures::future::BoxFuture;
 use purser_types::{Action, Binding, Client, Control, Credential, Destination, Form, Header, Material};
 use sha2::Digest;
 use tender_types::{api::BindingEntry, BindingState, UnavailableReason};
-use tokio::{
-    sync::{watch, Mutex},
-    task::JoinHandle,
-};
+use tokio::{sync::Mutex, task::JoinHandle};
 use tracing::{info, warn};
 
 use super::tender_link::TenderControl;
@@ -70,8 +67,6 @@ pub(crate) struct Purser {
     /// This daemon's identity at every purser.
     controller: String,
     links: StdMutex<BTreeMap<String, Arc<Link>>>,
-    /// Each scope's count of control streams opened, so far.
-    connects: StdMutex<BTreeMap<String, watch::Sender<u64>>>,
     vessels: StdMutex<BTreeMap<String, Captured>>,
 }
 
@@ -84,23 +79,7 @@ struct Captured {
 
 impl Purser {
     pub(crate) fn new(tender: Result<PathBuf, String>, controller: String) -> Arc<Self> {
-        Arc::new(Self {
-            resolver: Resolver::Tender(tender),
-            controller,
-            links: StdMutex::default(),
-            connects: StdMutex::default(),
-            vessels: StdMutex::default(),
-        })
-    }
-
-    /// Control streams opened to `scope`'s purser so far: a reconnect counts again.
-    #[cfg(test)]
-    fn connects(&self, scope: &str) -> watch::Receiver<u64> {
-        self.connects_sender(scope).subscribe()
-    }
-
-    fn connects_sender(&self, scope: &str) -> watch::Sender<u64> {
-        self.connects.lock().expect("purser connects").entry(scope.to_owned()).or_insert_with(|| watch::Sender::new(0)).clone()
+        Arc::new(Self { resolver: Resolver::Tender(tender), controller, links: StdMutex::default(), vessels: StdMutex::default() })
     }
 
     /// `scope`'s purser as this host's Tender binds it, or why it does not resolve.
@@ -161,7 +140,6 @@ impl Purser {
                     scope: scope.to_owned(),
                     resolver: self.resolver.clone(),
                     controller: self.controller.clone(),
-                    connects: self.connects_sender(scope),
                     state: Mutex::default(),
                 })
             })
@@ -216,7 +194,6 @@ struct Link {
     scope: String,
     resolver: Resolver,
     controller: String,
-    connects: watch::Sender<u64>,
     state: Mutex<LinkState>,
 }
 
@@ -352,7 +329,6 @@ impl Link {
         }) as BoxFuture<'static, ()>));
         state.ca_pem = status.ca_pem;
         state.control = Some(control.clone());
-        self.connects.send_modify(|connects| *connects += 1);
         Ok(control)
     }
 
@@ -442,24 +418,19 @@ fn secret() -> String {
     format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple())
 }
 
+/// A purser of its own, and a controller whose scopes resolve to endpoints a test gives it.
 #[cfg(test)]
-mod tests {
+pub(super) mod testing {
     use std::{os::unix::fs::DirBuilderExt, path::Path};
 
-    use base64::{engine::general_purpose::STANDARD, Engine};
     use purser::{authority, config::Config, Running};
-    use tempfile::TempDir;
-    use tokio::{
-        io::{AsyncReadExt, AsyncWriteExt},
-        net::UnixStream,
-    };
 
     use super::*;
 
-    const SCOPE: &str = "fleet";
+    pub(crate) type Fixed = Arc<StdMutex<BTreeMap<String, Endpoints>>>;
 
-    /// A purser of its own, under a directory a test keeps.
-    async fn start_purser(dir: &Path, name: &str) -> (Running, Endpoints) {
+    /// A purser under `dir`'s directory `name`.
+    pub(crate) async fn start_purser(dir: &Path, name: &str) -> (Running, Endpoints) {
         let private = dir.join(name);
         std::fs::DirBuilder::new().mode(0o700).create(&private).expect("purser directory");
         let (ca_certificate, ca_key) = authority::generate(&private, "Test proxy CA").expect("proxy CA");
@@ -478,15 +449,45 @@ mod tests {
         (Running::start(&config).await.expect("purser starts"), endpoints)
     }
 
-    fn controller(endpoints: &Endpoints) -> (Arc<Purser>, Arc<StdMutex<BTreeMap<String, Endpoints>>>) {
-        let fixed = Arc::new(StdMutex::new(BTreeMap::from([(SCOPE.to_owned(), endpoints.clone())])));
-        let purser = Arc::new(Purser {
-            resolver: Resolver::Fixed(fixed.clone()),
-            controller: "node-a".into(),
-            links: StdMutex::default(),
-            connects: StdMutex::default(),
-            vessels: StdMutex::default(),
-        });
+    impl Purser {
+        pub(crate) fn fixed(controller: &str) -> (Arc<Self>, Fixed) {
+            let fixed = Fixed::default();
+            let purser = Arc::new(Self {
+                resolver: Resolver::Fixed(fixed.clone()),
+                controller: controller.into(),
+                links: StdMutex::default(),
+                vessels: StdMutex::default(),
+            });
+            (purser, fixed)
+        }
+
+        /// The credentials and bindings this controller holds at `scope`'s purser, by id.
+        pub(crate) async fn held(&self, scope: &str) -> (Vec<String>, Vec<String>) {
+            let link = self.link(scope);
+            let state = link.state.lock().await;
+            (state.held.credentials.keys().cloned().collect(), state.held.bindings.keys().cloned().collect())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use tempfile::TempDir;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::UnixStream,
+    };
+
+    use super::{testing::start_purser, *};
+
+    const SCOPE: &str = "fleet";
+
+    fn controller(endpoints: &Endpoints) -> (Arc<Purser>, testing::Fixed) {
+        let (purser, fixed) = Purser::fixed("node-a");
+        fixed.lock().expect("fixed endpoints").insert(SCOPE.to_owned(), endpoints.clone());
         (purser, fixed)
     }
 
@@ -587,15 +588,23 @@ mod tests {
         let (first, endpoints) = start_purser(dir.path(), "one").await;
         let (purser, fixed) = controller(&endpoints);
         let capture = captured(&purser, "env-1").await;
-        let mut connects = purser.connects(SCOPE);
         let (_second, replaced) = start_purser(dir.path(), "two").await;
         let unknown_before = connect(&replaced.proxy, &capture.proxy_authorization).await;
         fixed.lock().expect("fixed endpoints").insert(SCOPE.to_owned(), replaced.clone());
 
         first.stop().await.expect("first purser stops");
-        connects.wait_for(|connects| *connects == 2).await.expect("reconnected");
+        // The reconnect is the controller's own task: wait for its outcome. No timer here, so
+        // paused time never jumps under the reconnect's socket traffic.
+        let mut admitted = false;
+        for _ in 0..1000 {
+            admitted = connect(&replaced.proxy, &capture.proxy_authorization).await == 403;
+            if admitted {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
 
         assert_eq!(unknown_before, 407);
-        assert_eq!(connect(&replaced.proxy, &capture.proxy_authorization).await, 403);
+        assert!(admitted, "the replaced purser never admitted the captured vessel");
     }
 }

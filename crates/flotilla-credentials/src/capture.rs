@@ -2,7 +2,6 @@
 //! credential onto the vessel's requests, so the vessel itself holds none. Tools that want a
 //! value get [`PLACEHOLDER`]; git gets nothing, since the proxy authorises its every request.
 
-use chrono::{DateTime, Utc};
 use futures::future::BoxFuture;
 
 /// What a tool in a captured vessel is given where it expects a token. The proxy replaces the
@@ -27,7 +26,6 @@ pub struct CapturedCredential<'a> {
     pub shared: bool,
     pub headers: Vec<InjectedHeader>,
     pub material: &'a str,
-    pub expires_at: Option<DateTime<Utc>>,
 }
 
 /// A header written on requests to one destination.

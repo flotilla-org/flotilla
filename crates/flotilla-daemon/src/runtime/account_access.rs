@@ -182,13 +182,46 @@ fn delivered_at(state: &ControllerRuntimeState, binding: &AccountBindingSpec) ->
 
 /// What a place's copy of the account holds: its material, or in a captured vessel a placeholder,
 /// while purser holds the material, bound to the vessel's client, and writes it on its requests.
+/// A place whose Environment runs captured and is not captured yet, as after a restart before its
+/// re-adoption, is refused: its copy waits for the capture rather than taking the material.
 async fn placed_material<'a>(state: &ControllerRuntimeState, place: &str, credential: &str, material: &'a str) -> Result<&'a str, String> {
-    let Some(purser) = state.purser.as_ref().filter(|purser| purser.captured(place)) else { return Ok(material) };
+    let Some(purser) = state.purser.as_ref().filter(|purser| purser.captured(place)) else {
+        let captured = state
+            .environment(place)
+            .await?
+            .is_some_and(|environment| environment.spec.cloud_sandbox.as_ref().is_some_and(|cloud| cloud.capture.is_some()));
+        return match captured {
+            true => Err(format!("{place} runs captured and is not captured yet; its account is placed once it is")),
+            false => Ok(material),
+        };
+    };
     let name = format!("claude-{credential}");
     let headers = vec![InjectedHeader { destination: "api.anthropic.com:443".into(), name: "authorization", form: HeaderForm::Bearer }];
-    let credential = CapturedCredential { name: &name, shared: true, headers, material: material.trim(), expires_at: None };
+    let credential = CapturedCredential { name: &name, shared: true, headers, material: material.trim() };
     purser.put(place, credential).await?;
     Ok(PLACEHOLDER)
+}
+
+/// Puts every account copy delivered at `place` back to its purser, once `place` is captured
+/// again: a restart's re-adoption holds a fresh client, and nothing else would bind it the
+/// account. The copies in the vessel already hold the placeholder.
+pub(super) async fn recapture_accounts(state: &ControllerRuntimeState, place: &str) -> Result<(), String> {
+    let Some(store) = state.credential_store.as_ref() else { return Ok(()) };
+    let accounts = state.daemon.account_records();
+    for provision in accounts.local_provisions(&state.namespace).await? {
+        if provision.spec.place != place || provision.spec.delivered.is_none() {
+            continue;
+        }
+        let lock = state.account_delivery_lock(&provision.spec.binding.name);
+        let _delivering = lock.lock().await;
+        let Some(binding) = accounts.binding(&state.namespace, &provision.spec.binding.name).await? else { continue };
+        if !binding.spec.state.value.is_open() {
+            continue;
+        }
+        let (_, material) = store.account_material(&binding.spec.credential.0).await?;
+        placed_material(state, place, &binding.spec.credential.0, &material).await?;
+    }
+    Ok(())
 }
 
 /// One provision record per (binding, place).

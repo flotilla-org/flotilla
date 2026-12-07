@@ -1709,7 +1709,6 @@ impl CredentialStore {
                             shared: false,
                             headers: capture::github(),
                             material: token.value.trim_end(),
-                            expires_at: Some(token.expires_at),
                         };
                         egress.put(&key.0, credential).await
                     }
@@ -2407,7 +2406,7 @@ impl CredentialStore {
             }
             _ => return Ok(None),
         };
-        egress.put(environment_ref, CapturedCredential { name, shared: false, headers, material, expires_at: None }).await?;
+        egress.put(environment_ref, CapturedCredential { name, shared: false, headers, material }).await?;
         Ok(Some(AdapterDelivery { env, git_credential: None }))
     }
 }
