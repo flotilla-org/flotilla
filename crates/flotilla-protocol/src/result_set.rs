@@ -1685,6 +1685,7 @@ mod tests {
                         observed_at: None,
                         provider_name: "linear".into(),
                         provider_display_name: "Linear".into(),
+                        web_url: None,
                     },
                 }],
                 removed: vec![IssueRef { source, id: "WIDGET-OLD".into() }],
@@ -1834,6 +1835,7 @@ mod description_tests {
                 observed_at: None,
                 provider_name: String::new(),
                 provider_display_name: String::new(),
+                web_url: None,
             },
             reference,
         };

@@ -174,6 +174,7 @@ impl TestIssue {
             observed_at: None,
             provider_name: String::new(),
             provider_display_name: String::new(),
+            web_url: None,
         }
     }
 }

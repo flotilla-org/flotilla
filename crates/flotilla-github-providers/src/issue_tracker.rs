@@ -449,6 +449,7 @@ fn parse_issue(source: &IssueSource, v: &serde_json::Value, fetched_at: DateTime
             .assignees(assignees)
             .as_of(as_of)
             .observed_at(fetched_at)
+            .maybe_web_url(v["html_url"].as_str().map(str::to_owned))
             .provider_name("github".into())
             .provider_display_name("GitHub".into())
             .build(),
@@ -688,15 +689,18 @@ mod tests {
     use flotilla_issue_tracker::IssueProvider;
 
     #[test]
-    fn parses_issue_title_and_assignees_from_existing_rest_response() {
+    fn parses_issue_title_assignees_and_web_url_from_existing_rest_response() {
         let source = IssueSource { service: "github.com".into(), scope: "team/repo".into() };
         let observed_at = "2026-10-01T12:00:00Z".parse().expect("time");
-        let raw =
-            serde_json::json!({"number": 7, "title": "Fix refresh", "state": "open", "assignees": [{"login": "alice"}, {"login": "bob"}]});
+        let raw = serde_json::json!({
+            "number": 7, "title": "Fix refresh", "state": "open", "assignees": [{"login": "alice"}, {"login": "bob"}],
+            "html_url": "https://github.com/team/repo/issues/7"
+        });
         let issue = parse_issue(&source, &raw, observed_at).expect("parse issue");
         assert_eq!(issue.title, "Fix refresh");
         assert_eq!(issue.assignees, ["alice", "bob"]);
         assert_eq!(issue.observed_at, Some(observed_at));
+        assert_eq!(issue.web_url.as_deref(), Some("https://github.com/team/repo/issues/7"), "the URL its forge reported");
     }
     struct CountingGhApi {
         inner: Arc<dyn GhApi>,

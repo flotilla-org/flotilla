@@ -106,6 +106,7 @@ fn issue_list_shows_open_issue_details() {
         observed_at: None,
         provider_name: "github".into(),
         provider_display_name: "GitHub".into(),
+        web_url: None,
     };
     let page = IssueResultPage { items: vec![issue], total: Some(1), has_more: false };
     let output = format_command_result(&CommandValue::IssuePage(page));

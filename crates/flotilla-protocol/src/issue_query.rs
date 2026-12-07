@@ -56,6 +56,7 @@ mod tests {
                 observed_at: None,
                 provider_name: "github".into(),
                 provider_display_name: "GitHub".into(),
+                web_url: None,
             }],
             total: Some(42),
             has_more: true,

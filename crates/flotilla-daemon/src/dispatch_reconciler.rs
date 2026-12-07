@@ -795,6 +795,7 @@ mod tests {
             observed_at: Some("2026-08-04T12:01:00Z".parse().expect("timestamp")),
             provider_name: "fake".to_string(),
             provider_display_name: "Fake".to_string(),
+            web_url: None,
         }
     }
 
