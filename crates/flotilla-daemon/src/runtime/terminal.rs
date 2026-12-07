@@ -569,7 +569,7 @@ impl TerminalControllerRuntime {
                     environment: credential_env.clone(),
                     fulfilment_grants,
                 })?;
-                let crew = AgentLaunch { adapter: requirement.adapter, model: requirement.model, stance: plan.stance };
+                let crew = AgentLaunch { adapter: requirement.adapter, model: requirement.model, stance: plan.stance, home: None };
                 let mut env = plan.env;
                 let git_identity = crew_git_identity_environment();
                 env.retain(|(key, _)| !git_identity.iter().any(|(identity_key, _)| identity_key == key));
@@ -581,7 +581,7 @@ impl TerminalControllerRuntime {
                     ("FLOTILLA_NAMESPACE".to_string(), context.namespace.clone()),
                     ("FLOTILLA_TERMINAL_SESSION".to_string(), name.to_string()),
                 ]);
-                (flotilla_agent::process::monitored_command(&plan.command, launch), env, Some(crew))
+                (flotilla_agent::process::monitored_command(&plan.command, launch), env, Some((crew, adapter)))
             }
         };
         // Crews rebuild one checkout across edits, rebases and review fixes. Set this explicitly: Cargo turns
@@ -626,6 +626,10 @@ impl TerminalControllerRuntime {
             pool.kill_session(&session_id).await?;
         }
         let initial_size = is_agent_session.then_some(CREW_SESSION_SIZE);
+        let crew = crew.map(|(crew, adapter)| AgentLaunch {
+            home: self.state.launched_home(&spec.env_ref, &env, |environment| adapter.harness_home(environment)),
+            ..crew
+        });
         if let Some(crew) = &crew {
             if matches!(crew.adapter.as_str(), "codex" | "claude-code") {
                 pool_tags.push(flotilla_terminal::TerminalSessionTag::new("recognizer", &crew.adapter));

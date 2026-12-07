@@ -175,7 +175,12 @@ pub(super) async fn messages_are_homed_at_the_receiver_and_replies_route_by_subj
     let terminals = &flotilla_daemon_testkit::engine::engine(b).terminals;
     let launch = terminals.request(&flotilla_daemon_testkit::engine::session_request("crew-b-session", &crew_session(&crew, &vessel)));
     let facts = flotilla_resources::terminal_records::TerminalLaunchFacts {
-        agent: Some(flotilla_resources::terminal_records::AgentLaunch { adapter: "codex".into(), model: None, stance: "coder".into() }),
+        agent: Some(flotilla_resources::terminal_records::AgentLaunch {
+            adapter: "codex".into(),
+            model: None,
+            stance: "coder".into(),
+            home: None,
+        }),
         ..Default::default()
     };
     terminals.ready(&launch, "sess-b", &facts);

@@ -223,12 +223,18 @@ FROM "process";
 CREATE TABLE "process_launch_facts" (
   "id" INTEGER PRIMARY KEY REFERENCES "resource_identity" ("id"),
   "version" INTEGER NOT NULL,
-  "harness_home" TEXT NOT NULL
+  "agent_adapter" INTEGER NOT NULL REFERENCES "strings" ("id"),
+  "agent_model" TEXT,
+  "agent_stance" TEXT NOT NULL,
+  "agent_home" TEXT
 ) STRICT;
 CREATE VIEW "process_launch_facts_view" AS SELECT
   "process_launch_facts"."id",
   "process_launch_facts"."version",
-  "process_launch_facts"."harness_home"
+  (SELECT "s" FROM "strings" WHERE "id" = "process_launch_facts"."agent_adapter") AS "agent_adapter",
+  "process_launch_facts"."agent_model",
+  "process_launch_facts"."agent_stance",
+  "process_launch_facts"."agent_home"
 FROM "process_launch_facts";
 CREATE TABLE "terminal_launch_facts" (
   "id" INTEGER PRIMARY KEY REFERENCES "resource_identity" ("id"),

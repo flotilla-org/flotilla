@@ -1307,7 +1307,7 @@ fn spawn_feeder_controller(
     let provider =
         Arc::new(fearnought::FearnoughtServers::new(Arc::clone(state), Arc::new(flotilla_provider_runtime::ProcessCommandRunner)));
     let records = Arc::clone(&engine.feeder_records) as Arc<dyn flotilla_resources::feeder_records::FeederRecords>;
-    let actuator = FeederActuator::new(Arc::clone(&provider), Arc::clone(&records), home);
+    let actuator = FeederActuator::new(Arc::clone(&provider), Arc::clone(&records), home, engine.process_facts.clone());
     match Controller::start(
         Arc::clone(&engine.processes),
         Arc::new(actuator),
@@ -1693,8 +1693,10 @@ async fn open_provisioning_lifecycles(
                 move |request: &TerminalSessionRequest| fenced(&request.environment)
             })));
         let terminal_records = Arc::new(EngineTerminals::over(Arc::clone(&terminal_sessions), Arc::clone(&service)));
+        // A feeder launch's facts are written in the transaction that realises it.
+        let process_facts = StagedFacts::default();
         let processes: Arc<dyn flotilla_provisioning::engine::Lifecycles<_>> =
-            Arc::new(LifecycleHome::new(&home, homed(&home, log())?).depending(Arc::new({
+            Arc::new(LifecycleHome::new(&home, homed(&home, LaunchLog::new(log(), process_facts.clone()))?).depending(Arc::new({
                 let fenced = Arc::clone(&fenced);
                 move |request: &ProcessRequest| fenced(&request.environment)
             })));
@@ -1721,6 +1723,7 @@ async fn open_provisioning_lifecycles(
             terminal_facts,
             terminal_records,
             processes,
+            process_facts,
             feeder_records,
             vessels: Arc::new(PlacementLifecycles::new(&home, homed(&home, log())?)?),
         })

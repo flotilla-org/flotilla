@@ -193,6 +193,10 @@ pub(crate) struct CrewIdentity {
     pub(crate) role: String,
     /// Where its Claude Code hooks post over HTTP; without it they run as commands.
     pub(crate) hooks: Option<CrewHooks>,
+    /// The home its environment gives Claude Code, where it writes its session's transcript.
+    pub(crate) home: Option<String>,
+    /// The daemon socket its launch names, as a host-direct launch does.
+    pub(crate) daemon_socket: Option<String>,
 }
 
 impl CrewIdentity {
@@ -206,6 +210,8 @@ impl CrewIdentity {
             vessel: get("FLOTILLA_VESSEL")?,
             role: get("FLOTILLA_CREW_ROLE")?,
             hooks: CrewHooks::from_environment(environment),
+            home: flotilla_protocol::agent_choice::harness_home(flotilla_agent::adapter::CLAUDE_CODE_ADAPTER_ID, &get),
+            daemon_socket: get("FLOTILLA_DAEMON_SOCKET"),
         })
     }
 
@@ -234,6 +240,8 @@ impl CrewIdentity {
             role: self.role,
             script: script.into(),
             hooks: self.hooks,
+            home: self.home,
+            daemon_socket: self.daemon_socket,
         }
     }
 
@@ -268,6 +276,8 @@ impl From<&LaunchedCrew> for CrewIdentity {
             vessel: crew.vessel.clone(),
             role: crew.role.clone(),
             hooks: crew.hooks.clone(),
+            home: crew.home.clone(),
+            daemon_socket: crew.daemon_socket.clone(),
         }
     }
 }
@@ -821,6 +831,10 @@ impl Crew {
     /// Deliver Claude Code's hook `event` for the crew's session. A refused or lost hook is
     /// logged and counted, as Claude Code goes on after a failed hook.
     async fn hook(&self, event: &str) {
+        // Claude Code writes its transcript's line before it runs the hook.
+        if let Err(error) = self.link().transcribe(event).await {
+            tracing::debug!(crew = %self.identity.subject(), event, %error, "dummy crew transcript not written");
+        }
         if let Err(error) = self.fleet.hook(&self.link(), event).await {
             tracing::debug!(crew = %self.identity.subject(), event, %error, "dummy crew hook failed");
         }

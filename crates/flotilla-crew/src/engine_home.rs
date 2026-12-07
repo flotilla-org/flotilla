@@ -258,6 +258,7 @@ impl EngineHome {
                 adapter: adapter.clone().unwrap_or_else(|| "claude-code".to_owned()),
                 model: model.clone(),
                 stance: "trusted-implicit".to_owned(),
+                home: None,
             }),
             TerminalLaunchSource::Tool { .. } => None,
         };

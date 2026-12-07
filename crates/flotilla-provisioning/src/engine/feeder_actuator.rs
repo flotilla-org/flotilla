@@ -17,7 +17,10 @@ use std::{sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use flotilla_resources::attentions::Reclaiming;
-use flotilla_resources::feeder_records::{FeederRecord, FeederRecords, FEEDER_EXITED, SERVER_EXITED};
+use flotilla_resources::{
+    feeder_records::{FeederRecord, FeederRecords, FEEDER_EXITED, SERVER_EXITED},
+    terminal_records::AgentLaunch,
+};
 use flotilla_schema::{reads::carry, Identity, Kind, KindCode, Text};
 use flotilla_state_machines::{
     machines::{
@@ -34,13 +37,15 @@ use tracing::{debug, warn};
 use super::{
     controller::{Actuator, Backing, BackingEvent, Holding, ProviderFailure, Usability},
     environment_actuator::{has_ended, state_of},
+    launch_log::StagedFacts,
     reads::{ReadError, Reading},
     terminal_actuator::LaunchFailure,
-    terminals::holder_vessel,
+    terminals::{holder_vessel, stored_agent},
 };
 use crate::stored::{
     environment::EnvironmentKind,
     process::{ProcessKind, ProcessRequest},
+    process_facts::ProcessLaunchFacts,
 };
 
 /// Whether a launch's feeder runs, as its server reports it.
@@ -57,12 +62,19 @@ pub enum FeederLiveness {
     Unavailable(String),
 }
 
+/// A started feeder: the server's id for it, and the harness it runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FeederLaunched {
+    pub feeder: String,
+    pub agent: AgentLaunch,
+}
+
 /// This host's Fearnought servers, as the Process controller uses them.
 #[async_trait]
 pub trait FeederProvider: Send + Sync {
     /// Starts `record`'s feeder, starting its vessel's server first if none runs, and gives it its
-    /// brief; the server's id for it.
-    async fn launch(&self, record: &FeederRecord) -> Result<String, LaunchFailure>;
+    /// brief.
+    async fn launch(&self, record: &FeederRecord) -> Result<FeederLaunched, LaunchFailure>;
     async fn liveness(&self, record: &FeederRecord, feeder: &str) -> FeederLiveness;
     /// Stops feeder `feeder`, and its server once it was the last.
     async fn stop(&self, record: &FeederRecord, feeder: &str) -> Result<(), String>;
@@ -75,11 +87,18 @@ pub struct FeederActuator<P: ?Sized> {
     provider: Arc<P>,
     records: Arc<dyn FeederRecords>,
     home: String,
+    /// The facts each launch's Realise edge writes.
+    staged: StagedFacts<ProcessLaunchFacts>,
 }
 
 impl<P: ?Sized> FeederActuator<P> {
-    pub fn new(provider: Arc<P>, records: Arc<dyn FeederRecords>, home: impl Into<String>) -> Self {
-        Self { provider, records, home: home.into() }
+    pub fn new(
+        provider: Arc<P>,
+        records: Arc<dyn FeederRecords>,
+        home: impl Into<String>,
+        staged: StagedFacts<ProcessLaunchFacts>,
+    ) -> Self {
+        Self { provider, records, home: home.into(), staged }
     }
 
     fn record(&self, name: &str) -> Result<FeederRecord, Cause> {
@@ -116,7 +135,10 @@ where
     async fn realise(&self, name: &str, _: &ProcessRequest) -> Result<String, ProviderFailure> {
         let record = self.record(name).map_err(|cause| ProviderFailure::new(cause, true))?;
         match self.provider.launch(&record).await {
-            Ok(feeder) => Ok(feeder),
+            Ok(FeederLaunched { feeder, agent }) => {
+                self.staged.stage(name, ProcessLaunchFacts { agent: stored_agent(&agent) });
+                Ok(feeder)
+            }
             Err(LaunchFailure { message, retryable: true }) => Err(ProviderFailure::new(transient(message), true)),
             Err(LaunchFailure { message, retryable: false }) => {
                 Err(ProviderFailure::new(Cause::new(CauseCategory::External, message), false))

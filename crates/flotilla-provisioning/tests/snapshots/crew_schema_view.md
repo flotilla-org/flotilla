@@ -26,6 +26,7 @@ Interned column domains:
 | `process` | `launch_of` | `ln` |
 | `process` | `holder` | `hl` |
 | `process` | `harness` | `ad` |
+| `process_launch_facts` | `agent_adapter` | `ad` |
 | `terminal_launch_facts` | `agent_adapter` | `ad` |
 | `terminal_session` | `launch_of` | `ln` |
 | `terminal_session` | `holder` | `hl` |

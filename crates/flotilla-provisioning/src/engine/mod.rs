@@ -93,6 +93,8 @@ pub struct ProvisioningLifecycles {
     pub terminal_records: Arc<terminals::EngineTerminals>,
     /// Process, each feeder launch a resource of its own.
     pub processes: Arc<dyn Lifecycles<ProcessKind>>,
+    /// The facts the Process controller stages for each launch's Realise edge.
+    pub process_facts: launch_log::StagedFacts<crate::stored::process_facts::ProcessLaunchFacts>,
     /// The feeder port every feeder process reader and requester goes through.
     pub feeder_records: Arc<feeders::EngineFeeders>,
     /// Vessel, its lease placed on its pinned host (layer 7, Q6).

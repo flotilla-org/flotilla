@@ -295,7 +295,7 @@ fn discovery(dir: &HostDir, composition: &Composition) -> flotilla_discovery::Di
             ("FLOTILLA_ENVIRONMENT_ID", "host".to_string()),
         ]));
         let detectors = Arc::get_mut(&mut discovery.host_detectors).expect("unshared detectors");
-        detectors.extend([DUMMY_FLEET_ENV, "FLOTILLA_ENVIRONMENT_ID"].map(|key| Box::new(EnvVarDetector::new(key)) as Box<_>));
+        detectors.extend([DUMMY_FLEET_ENV, "FLOTILLA_ENVIRONMENT_ID", "HOME"].map(|key| Box::new(EnvVarDetector::new(key)) as Box<_>));
     }
     let Some(forges) = composition.forges.as_ref() else { return discovery };
     discovery.runner = Arc::clone(&forges.commands);
@@ -360,14 +360,15 @@ async fn compose(
         ..harness_options(composition.resync)
     };
     // With Tender beside it, the daemon serves its main socket, which its front door publishes
-    // there; the sender ends it with the environment sockets.
-    let main_socket = composition.tender.as_ref().map(|tender| {
+    // there; running crews host-direct, it serves the socket their launches name. The sender
+    // ends it with the environment sockets.
+    let main_socket = (composition.tender.is_some() || composition.host_direct).then(|| {
         let path = dir.path().join("flotilla.sock");
         // A restart binds afresh where the stopped daemon's socket was, as flotillad does.
         let _ = std::fs::remove_file(&path);
         let listener = tokio::net::UnixListener::bind(&path).expect("main socket");
         let (serving, mut ended) = (Arc::clone(&daemon), shutdown.subscribe());
-        let runtime = Ok(tender.runtime.clone());
+        let runtime = composition.tender.as_ref().map(|tender| tender.runtime.clone()).ok_or_else(|| "no Tender runs here".to_owned());
         tokio::spawn(async move {
             tokio::select! {
                 () = super::front_door::serve_socket(listener, serving, runtime, unanswering_rx) => {}

@@ -49,6 +49,9 @@ pub struct AgentLaunch {
     pub model: Option<String>,
     /// The harness's permission stance, as its adapter names it.
     pub stance: String,
+    /// The home the harness ran with, where it keeps its session logs: what the session-log
+    /// shipper follows. Absent where the launch's environment named none.
+    pub home: Option<String>,
 }
 
 /// What one launch was given when it was realised, fixed for the launch.

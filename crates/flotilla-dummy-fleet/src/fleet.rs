@@ -51,6 +51,8 @@ pub struct DummyFleet {
     pub(crate) submissions: AtomicU64,
     /// Moves with each change the fleet records.
     changes: tokio::sync::watch::Sender<u64>,
+    /// The environments its pools found it running in that no vendor made: this host's own.
+    pub(crate) hosts: Mutex<BTreeSet<String>>,
 }
 
 impl DummyFleet {
@@ -125,6 +127,7 @@ impl DummyFleet {
                 command_error_samples: Mutex::default(),
                 submissions: AtomicU64::new(0),
                 changes: tokio::sync::watch::Sender::new(0),
+                hosts: Mutex::default(),
             }
         })
     }
@@ -156,6 +159,11 @@ impl DummyFleet {
             let _ = crew.await;
         }
         self.journal.close();
+    }
+
+    /// Whether `environment` is this host's own, as its pool found it.
+    pub(crate) fn on_host(&self, environment: &str) -> bool {
+        self.hosts.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(environment)
     }
 
     pub(crate) fn record(&self, event: &Event) {
@@ -446,6 +454,12 @@ impl DummyVendor {
     /// daemon has asked for the forward.
     pub fn forward_target(&self, environment: &str) -> Option<PathBuf> {
         self.each().find_map(|vendor| vendor.forward_target(environment))
+    }
+
+    /// A process inside `environment`'s backing appends `content` to the file at `path`. False
+    /// when no vendor holds it.
+    pub(crate) fn append(&self, environment: &str, path: &Path, content: &str) -> bool {
+        self.each().any(|vendor| vendor.append(environment, path, content))
     }
 
     /// The commands and files inside `environment`'s backing.

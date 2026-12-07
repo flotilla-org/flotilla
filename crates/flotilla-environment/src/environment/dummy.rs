@@ -48,6 +48,9 @@ use super::{
     ProvisionedEnvironment, ProvisionedMount, RegistryAuth,
 };
 
+/// The home directory of a dummy environment's user.
+pub const DUMMY_HOME: &str = "/home/crew";
+
 /// Environment variable that marks a dummy environment. Dummy providers inside
 /// an environment activate only when its discovery bag asserts this variable.
 pub const DUMMY_FLEET_ENV: &str = "FLOTILLA_DUMMY_FLEET";
@@ -343,6 +346,16 @@ impl DummyEnvironmentProvider {
         self.backing(environment).map(|handle| Arc::clone(&handle.runner) as Arc<dyn CommandRunner>)
     }
 
+    /// Appends `content` to the file at `path` inside `environment`'s backing, as a process
+    /// running in it does. False when the vendor holds no such backing.
+    pub fn append(&self, environment: &str, path: &Path, content: &str) -> bool {
+        let Some(handle) = self.backing(environment) else { return false };
+        let mut written = handle.runner.files().get(path).cloned().unwrap_or_default();
+        written.push_str(content);
+        handle.runner.change(DummyFileChange::Wrote { path: path.into(), content: written });
+        true
+    }
+
     /// The vendor deletes `environment`'s backing, as a sandbox vendor evicts
     /// one: it leaves the inventory, its handles report it gone, and the
     /// processes inside it end. False when the vendor holds no such backing.
@@ -481,6 +494,7 @@ impl EnvironmentProvider for DummyEnvironmentProvider {
         let mut environment: HashMap<String, String> = opts.tokens.into_iter().collect();
         environment.insert(DUMMY_FLEET_ENV.into(), "1".into());
         environment.insert("FLOTILLA_ENVIRONMENT_ID".into(), id.to_string());
+        environment.insert("HOME".into(), DUMMY_HOME.into());
         let handle = Arc::new(self.backing_of(id.clone(), image, opts.provisioned_mounts, environment));
         let mut handles = self.handles();
         let held = handles.entry(id).or_insert_with(|| {

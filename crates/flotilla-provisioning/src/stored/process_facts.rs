@@ -3,6 +3,8 @@
 
 use flotilla_schema::Stored;
 
+use super::terminal_facts::AgentLaunch;
+
 /// The facts fixed for one launch of a Process: kind code `pf`, a plain record named and homed as
 /// the launch it describes (`name#n` at its environment's host), as a TerminalSession launch's
 /// `tf` is. The Process controller writes it in the transaction of that launch's Realise edge and
@@ -10,7 +12,8 @@ use flotilla_schema::Stored;
 #[derive(Clone, Debug, PartialEq, Eq, Stored)]
 #[store(kind = "ProcessLaunchFacts", code = "pf")]
 pub struct ProcessLaunchFacts {
-    /// The harness home the feeder ran its harness with, where the harness keeps its session
-    /// logs: what the session-log shipper follows.
-    pub harness_home: String,
+    /// The harness the feeder ran, as a terminal launch records its agent's: the session-log
+    /// shipper reads the same shape for both launch kinds.
+    #[store(flatten)]
+    pub agent: AgentLaunch,
 }

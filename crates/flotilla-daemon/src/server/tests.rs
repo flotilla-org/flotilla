@@ -1123,6 +1123,7 @@ async fn managed_hook_turns_update_attention_through_terminal_session() {
                 adapter: harness_name.into(),
                 model: None,
                 stance: "trusted-implicit".into(),
+                home: None,
             }),
             ..Default::default()
         };
@@ -5315,6 +5316,7 @@ fn codex_crew_facts() -> flotilla_resources::terminal_records::TerminalLaunchFac
             adapter: "codex".into(),
             model: None,
             stance: "trusted-implicit".into(),
+            home: None,
         }),
         ..Default::default()
     }

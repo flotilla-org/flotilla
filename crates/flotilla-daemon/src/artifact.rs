@@ -562,7 +562,7 @@ mod tests {
         let engine = &home.engine.engine;
         let vessel = engine.vessels.request(&launch, "work", "home");
         let crew = engine.terminals.request(&TerminalsFixture::agent(&vessel, "coder", "env"));
-        let agent = AgentLaunch { adapter: "codex".into(), model: None, stance: "trusted".into() };
+        let agent = AgentLaunch { adapter: "codex".into(), model: None, stance: "trusted".into(), home: None };
         engine.terminals.ready(&crew, "crew-session", &TerminalLaunchFacts { agent: Some(agent), ..Default::default() });
         let blobs = MemoryBlobStore::default();
         let retention = BTreeMap::from([("review-round".to_string(), 10)]);

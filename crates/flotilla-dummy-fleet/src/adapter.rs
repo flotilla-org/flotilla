@@ -54,6 +54,11 @@ impl AgentAdapter for DummyAgentAdapter {
     fn posts_claude_code_hooks(&self) -> bool {
         true
     }
+
+    /// Its transcript is a Claude Code session's, in Claude Code's home.
+    fn harness_home(&self, environment: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+        flotilla_protocol::agent_choice::harness_home(flotilla_agent::adapter::CLAUDE_CODE_ADAPTER_ID, environment)
+    }
 }
 
 /// Registers the dummy adapter inside dummy environments only.

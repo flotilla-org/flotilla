@@ -54,6 +54,10 @@ fn feeder(start: Vec<String>, request: &LaunchRequest, thread: Option<&ThreadId>
 }
 
 impl SessionLogs for Codex {
+    fn home(&self, environment: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+        environment("CODEX_HOME").or_else(|| environment("HOME").map(|home| format!("{home}/.codex")))
+    }
+
     fn session_log(&self, version: &str) -> Option<&'static dyn SessionLog> {
         match version {
             "0.174.0" => Some(&Rollouts),

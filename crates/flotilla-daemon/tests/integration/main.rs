@@ -40,3 +40,10 @@ async fn logged(logs: &flotilla_log_testkit::Logs, parts: &[&str]) {
 fn lines(logs: &flotilla_log_testkit::Logs, parts: &[&str]) -> usize {
     logs.lines().iter().filter(|line| parts.iter().all(|part| line.contains(part))).count()
 }
+
+/// The host's own host-direct kind.
+async fn host_direct_kind(daemon: &flotilla_daemon_testkit::daemon::TestDaemon) -> String {
+    let kinds = daemon.list::<flotilla_resources::FulfilmentKind>().await;
+    let kind = kinds.iter().find(|kind| kind.spec.realisation == flotilla_resources::FulfilmentRealisation::HostDirect);
+    kind.unwrap_or_else(|| panic!("the host's host-direct kind: {kinds:?}")).metadata.name.clone()
+}

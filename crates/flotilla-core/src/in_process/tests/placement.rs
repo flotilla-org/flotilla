@@ -595,7 +595,7 @@ async fn fleet_list_scopes_rows_to_the_live_convoy_project() {
                 },
             });
             let facts = TerminalLaunchFacts {
-                agent: Some(AgentLaunch { adapter: "codex".to_string(), model: None, stance: "coder".to_string() }),
+                agent: Some(AgentLaunch { adapter: "codex".to_string(), model: None, stance: "coder".to_string(), home: None }),
                 ..Default::default()
             };
             engine.terminals.ready(&launch, "session-one", &facts);
