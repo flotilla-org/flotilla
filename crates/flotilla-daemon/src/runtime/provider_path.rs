@@ -153,9 +153,7 @@ async fn discard(state: &ControllerRuntimeState, handle: &EnvironmentHandle, nam
     error
 }
 
-/// Where a captured vessel's agent writes the trust bundle it is given.
-const CAPTURE_CA: &str = "/opt/drydock/ca.pem";
-/// Joins the vessel's own trusted roots with the proxy's CA into the file `$1`.
+/// Joins the vessel's own trusted roots with the proxy's CA at `$2` into the file `$1`.
 const TRUST_BUNDLE: &str =
     "set -e; umask 022; for roots in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem; do \
     if [ -r \"$roots\" ]; then cat \"$roots\"; break; fi; done > \"$1.partial\"; cat \"$2\" >> \"$1.partial\"; mv \"$1.partial\" \"$1\"";
@@ -164,21 +162,34 @@ const TRUST_BUNDLE: &str =
 /// points the vessel's tools at roots that trust the proxy's CA beside their own.
 async fn capture(state: &ControllerRuntimeState, name: &str, scope: &str, handle: &EnvironmentHandle) -> Result<(), String> {
     let purser = state.purser.as_ref().ok_or_else(|| format!("purser scope `{scope}` does not resolve: this daemon controls no purser"))?;
-    purser.capture(name, scope, environment_convoy(state, name).await, async |capture| handle.capture_egress(capture).await).await?;
+    let mut ca_pem = String::new();
+    let convoy = environment_convoy(state, name).await;
+    purser
+        .capture(name, scope, convoy, async |capture| {
+            ca_pem.clone_from(&capture.ca_pem);
+            handle.capture_egress(capture).await
+        })
+        .await?;
     super::account_access::recapture_accounts(state, name).await?;
+    // Capture runs before the vessel layer, so nothing has made the writable base yet: the
+    // agent makes it, as the vessel layer's own directories are made, owned by the vessel's user.
     let agent = handle.agent();
-    let bundle = agent.writable_base().await?.join("purser-trust.pem");
-    let bundle = bundle.to_string_lossy().into_owned();
+    let directory = agent.writable_base().await?.join("purser");
+    agent.create_dir(&directory, 0o700).await.map_err(|error| format!("make the captured vessel's trust directory: {error}"))?;
+    let ca = directory.join("ca.pem");
+    agent.write(&ca, ca_pem.into_bytes(), 0o644).await.map_err(|error| format!("write the proxy's CA: {error}"))?;
+    let bundle = directory.join("trust.pem").to_string_lossy().into_owned();
+    let ca = ca.to_string_lossy().into_owned();
     agent
         .commands()
-        .run("sh", &["-c", TRUST_BUNDLE, "sh", &bundle, CAPTURE_CA], Path::new("/"), &ChannelLabel::Default)
+        .run("sh", &["-c", TRUST_BUNDLE, "sh", &bundle, &ca], Path::new("/"), &ChannelLabel::Default)
         .await
         .map_err(|error| format!("join the proxy's CA to the vessel's roots: {error}"))?;
     let mut environment: BTreeMap<String, String> = ["SSL_CERT_FILE", "GIT_SSL_CAINFO", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE"]
         .into_iter()
         .map(|name| (name.to_owned(), bundle.clone()))
         .collect();
-    environment.insert("NODE_EXTRA_CA_CERTS".to_owned(), CAPTURE_CA.to_owned());
+    environment.insert("NODE_EXTRA_CA_CERTS".to_owned(), ca);
     agent.extend_environment(environment).await.map_err(|error| format!("configure the captured vessel's trust: {error}"))
 }
 

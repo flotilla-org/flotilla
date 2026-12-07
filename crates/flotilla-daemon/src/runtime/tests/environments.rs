@@ -1,6 +1,7 @@
 use super::*;
 use crate::environment_tools::EnvironmentToolProvisioner;
 use crate::runtime::environments::{mark_unavailable_environment, BackingDisposition};
+use crate::runtime::purser::{testing::start_purser, Purser};
 use crate::testkits::engine::{admit_convoy, engine, runtime_checkouts};
 use flotilla_provisioning::engine::controller::{Backing, BackingEvent};
 
@@ -1029,4 +1030,181 @@ async fn undescribed_cloud_backing_is_discarded(spec: flotilla_resources::Enviro
         "{error:?}"
     );
     assert!(destroyed.load(Ordering::SeqCst), "the backing this provision created is destroyed");
+}
+
+/// A vessel's agent over this host whose writable base does not exist yet, as a cloud vessel's
+/// does right after provision, before its vessel layer; it records the environment it is given.
+struct FreshVesselAgent {
+    files: flotilla_environment::environment::vessel_ops::RunnerVesselAgent,
+    base: PathBuf,
+    environment: Arc<StdMutex<BTreeMap<String, String>>>,
+}
+
+#[async_trait]
+impl flotilla_environment::environment::VesselAgent for FreshVesselAgent {
+    async fn ready(&self) -> Result<(), String> {
+        Ok(())
+    }
+    async fn forward_socket(&self, guest: &Path) -> Result<PathBuf, String> {
+        self.files.forward_socket(guest).await
+    }
+    async fn push_tools(&self, tools: &[flotilla_environment::environment::EnvironmentTool]) -> Result<(), String> {
+        self.files.push_tools(tools).await
+    }
+    async fn extend_environment(&self, environment: BTreeMap<String, String>) -> Result<(), String> {
+        self.environment.lock().expect("environment").extend(environment);
+        Ok(())
+    }
+    fn commands(&self) -> Arc<dyn CommandRunner> {
+        self.files.commands()
+    }
+    async fn writable_base(&self) -> Result<PathBuf, String> {
+        Ok(self.base.clone())
+    }
+    async fn stat(&self, path: &Path) -> Result<Option<flotilla_environment::environment::EntryKind>, String> {
+        self.files.stat(path).await
+    }
+    async fn create_dir(&self, path: &Path, mode: u32) -> Result<(), String> {
+        self.files.create_dir(path, mode).await
+    }
+    async fn read(&self, path: &Path, limit: u64) -> Result<Option<Vec<u8>>, String> {
+        self.files.read(path, limit).await
+    }
+    async fn write(&self, path: &Path, bytes: Vec<u8>, mode: u32) -> Result<(), String> {
+        self.files.write(path, bytes, mode).await
+    }
+    async fn symlink(&self, path: &Path, target: &Path) -> Result<(), String> {
+        self.files.symlink(path, target).await
+    }
+}
+
+/// A cloud backing whose provider captures its egress, with a fresh vessel's agent.
+struct CapturableVessel {
+    inner: TestInteriorEnvironment,
+    agent: Arc<FreshVesselAgent>,
+}
+
+#[async_trait]
+impl ProvisionedEnvironment for CapturableVessel {
+    flotilla_discovery_testkit::injected_environment_handle!(agent);
+
+    fn agent(&self) -> Arc<dyn flotilla_environment::environment::VesselAgent> {
+        self.agent.clone()
+    }
+    async fn capture_egress(&self, _capture: &flotilla_environment::environment::EgressCapture) -> Result<(), String> {
+        Ok(())
+    }
+    fn id(&self) -> &EnvironmentId {
+        self.inner.id()
+    }
+    fn image(&self) -> &ImageId {
+        self.inner.image()
+    }
+    fn container_name(&self) -> Option<&str> {
+        self.inner.container_name()
+    }
+    fn provisioned_mounts(&self) -> Vec<ProvisionedMount> {
+        Vec::new()
+    }
+    async fn observe(&self) -> flotilla_environment::environment::ProviderObservation {
+        self.inner.observe().await
+    }
+    async fn env_vars(&self) -> Result<HashMap<String, String>, String> {
+        self.inner.env_vars().await
+    }
+    fn runner(&self) -> Arc<dyn CommandRunner> {
+        self.inner.runner()
+    }
+    async fn destroy(&self) -> Result<(), String> {
+        self.inner.destroy().await
+    }
+}
+
+// Behaviour: a captured vessel is captured right after provision, before its vessel layer has
+// made its writable base; capture makes it, writes the proxy's CA there and joins it to the
+// vessel's own roots, and points the vessel's tools at both.
+#[tokio::test(start_paused = true)]
+async fn a_vessel_captured_before_its_writable_base_exists_trusts_the_proxy() {
+    let temp = TempDir::new().unwrap();
+    fs::create_dir_all(temp.path().join("config")).unwrap();
+    fs::write(temp.path().join("config/daemon.toml"), r#"machine_id = "capture-test""#).unwrap();
+    let config = Arc::new(ConfigStore::with_base(temp.path().join("config")));
+    let daemon = InProcessDaemon::new(
+        Vec::new(),
+        config.clone(),
+        fake_discovery_with_provider_set(FakeDiscoveryProviders::new()),
+        HostName::new("controller"),
+        Arc::new(crate::peer::HostPeerOverlay::default()),
+    )
+    .await;
+    let base = temp.path().join("vessel").join("flotilla-config");
+    let environment = Arc::new(StdMutex::new(BTreeMap::new()));
+    let runner: Arc<dyn CommandRunner> = Arc::new(ProcessCommandRunner);
+    let handle: EnvironmentHandle = Arc::new(CapturableVessel {
+        inner: TestInteriorEnvironment {
+            id: EnvironmentId::new("captured"),
+            image: ImageId::new(format!("example.test/crew@sha256:{}", "a".repeat(64))),
+            runner: runner.clone(),
+            env_vars: HashMap::new(),
+            destroyed: Arc::new(AtomicBool::new(false)),
+        },
+        agent: Arc::new(FreshVesselAgent {
+            files: flotilla_environment::environment::vessel_ops::RunnerVesselAgent(runner),
+            base: base.clone(),
+            environment: environment.clone(),
+        }),
+    });
+    let (purser, fixed) = Purser::fixed("controller");
+    let (_running, endpoints) = start_purser(temp.path(), "purser").await;
+    fixed.lock().expect("fixed endpoints").insert("fleet".into(), endpoints);
+    let spec = flotilla_resources::EnvironmentSpec {
+        provider_address: Some("account:cloud/provider:cloud".parse().unwrap()),
+        cloud_sandbox: Some(flotilla_resources::CloudSandboxEnvironmentSpec {
+            probe_needs: Default::default(),
+            image: format!("example.test/crew@sha256:{}", "a".repeat(64)),
+            image_build_ref: None,
+            size: flotilla_resources::CloudSandboxSize { cpus: 1, memory_bytes: 1024, disk_bytes: Some(1024) },
+            lifetime_cap_seconds: None,
+            mounts: Vec::new(),
+            user: None,
+            env: Default::default(),
+            capture: Some("fleet".into()),
+        }),
+        ..Default::default()
+    };
+    engine_environments(&daemon);
+    let mut state = ControllerRuntimeState::new(
+        daemon.clone(),
+        config,
+        Arc::new(ProviderRegistry::new()),
+        None,
+        daemon.local_host_id().unwrap().to_string(),
+        "direct".into(),
+    )
+    .with_purser(purser);
+    state
+        .environment_providers
+        .insert(
+            spec.provider_address.clone().unwrap(),
+            Arc::new(TestInteriorEnvironmentProvider { handle: tokio::sync::Mutex::new(Some(handle)) }),
+        )
+        .unwrap();
+    engine_environments(&daemon).request("captured", &spec, None);
+    assert!(!base.exists());
+
+    // This backing gives no descriptor, so its provision fails only after capture.
+    let error =
+        DockerControllerRuntime { state: Arc::new(state) }.provision_environment("captured", &spec).await.expect_err("no descriptor");
+
+    assert!(format!("{error:?}").contains("no provider descriptor"), "capture failed first: {error:?}");
+    let directory = base.join("purser");
+    let ca = fs::read_to_string(directory.join("ca.pem")).expect("the proxy's CA");
+    let bundle = fs::read_to_string(directory.join("trust.pem")).expect("the trust bundle");
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(fs::metadata(&directory).unwrap().permissions().mode() & 0o777, 0o700);
+    assert!(ca.contains("BEGIN CERTIFICATE"), "{ca}");
+    assert!(bundle.ends_with(&ca), "the bundle ends with the proxy's CA");
+    let environment = environment.lock().expect("environment").clone();
+    assert_eq!(environment.get("SSL_CERT_FILE").map(PathBuf::from), Some(directory.join("trust.pem")));
+    assert_eq!(environment.get("NODE_EXTRA_CA_CERTS").map(PathBuf::from), Some(directory.join("ca.pem")));
 }
