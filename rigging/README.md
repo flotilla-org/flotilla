@@ -44,6 +44,7 @@ jackstay, wheelhouse, binnacle and the rest. The rules and their reasons are in
 | `rigging-process` | Command execution, line-by-line reads of never-ending commands, environment variables, bounded filesystem probes, scan cache, binary/version probes and, on Windows, this process's account SID |
 | `rigging-http-client` | Streaming HTTP execution; `restricted` for explicit proxy/CA without redirects, retries or ambient proxy; `local` for a Local Endpoint's socket or named pipe; default `tls` feature (Rustls via `rigging-tls`) gates `new` and `restricted` |
 | `rigging-condition` | One condition language, a strict CEL subset: parser, canonical printer, checker, three-valued evaluator, SQLite translation and conformance corpus; builds for wasm32 |
+| `rigging-verbs` | The shared client model of flotilla's verbs: invoke wire types, the catalogue from the `verbs` and `verbs_params` tables, `when` applicability through `rigging-condition`, confirm text and invocation ids; builds for wasm32 |
 | `rigging-relay-protocol` | Webhook relay wire types: stream frames, the consumer ack, admin bodies and per-source configuration; serde only, builds for wasm32 |
 | `rigging-replay-testkit` | Dev-only record/replay sessions, masks, YAML fixtures, mock runners and axum HTTP stand-ins |
 
