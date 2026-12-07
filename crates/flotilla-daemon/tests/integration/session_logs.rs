@@ -2,6 +2,8 @@
 //! feeder's is with the thread its feeder declares: the key its transcript ships under.
 
 use flotilla_daemon_testkit::daemon::TestDaemon;
+
+use crate::{lines, logged};
 use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FULFILMENT_KIND};
 use flotilla_protocol::{table::Row, AgentEventType, AgentHarness, AgentHookTerminalRef};
 use flotilla_resources::{ResourceObject, TerminalSession, CONVOY_LABEL};
@@ -45,21 +47,6 @@ async fn a_terminal_crews_hooks_identify_its_session_with_their_thread() {
             text(row, "resource.name") == name && text(row, "thread_id") == cleared
         })
         .await;
-}
-
-/// Waits, in virtual time, until `logs` holds a line containing each of `parts`.
-async fn logged(logs: &flotilla_log_testkit::Logs, parts: &[&str]) {
-    for _ in 0..600 {
-        if lines(logs, parts) > 0 {
-            return;
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    }
-    panic!("no line with {parts:?}: {}", logs.text());
-}
-
-fn lines(logs: &flotilla_log_testkit::Logs, parts: &[&str]) -> usize {
-    logs.lines().iter().filter(|line| parts.iter().all(|part| line.contains(part))).count()
 }
 
 // The shipper says it started, naming its store, and says once that a crew whose AgentSession

@@ -709,6 +709,7 @@ impl super::VesselAgent for DummyVesselAgent {
     }
     /// The file's bytes from `start`, then each append as the tree changes; it ends once the
     /// path holds no file, or one that does not begin with what was sent.
+    #[cfg(unix)]
     async fn follow_file(&self, path: &Path, start: u64) -> Result<super::FileFollow, String> {
         let content = self.runner.files().get(path).cloned().ok_or_else(|| format!("{} is absent in the dummy vessel", path.display()))?;
         let start = usize::try_from(start).map_err(|error| error.to_string())?;

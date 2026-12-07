@@ -24,3 +24,19 @@ mod test_daemon;
 mod test_module_registration;
 
 use flotilla_daemon_testkit::engine::{admit_convoy, engine, engine_environments};
+
+/// Waits, in virtual time, until `logs` holds a line containing each of `parts`.
+async fn logged(logs: &flotilla_log_testkit::Logs, parts: &[&str]) {
+    for _ in 0..600 {
+        if lines(logs, parts) > 0 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    panic!("no line with {parts:?}: {}", logs.text());
+}
+
+/// How many of `logs`' lines contain each of `parts`.
+fn lines(logs: &flotilla_log_testkit::Logs, parts: &[&str]) -> usize {
+    logs.lines().iter().filter(|line| parts.iter().all(|part| line.contains(part))).count()
+}
