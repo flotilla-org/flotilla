@@ -1148,6 +1148,20 @@ uishell_check_font_fallbacks(U32 *failures)
                     got->draw_dim.y == want->draw_dim.y && got->draw_dim.x > 0);
     }
   }
+  // Every glyph a macOS shortcut can show has a font that draws it.
+  for EachEnumVal(WM_Key, key)
+  {
+    String8 glyph = wm_mac_key_glyph(key);
+    if(glyph.size == 0) { continue; }
+    U32 codepoint = utf8_decode(glyph.str, glyph.size).codepoint;
+    B32 drawn = fnt_tag_has_codepoint(main, codepoint);
+    for(U64 fallback_idx = 0; !drawn && fallback_idx < fnt_state->fallback_count; fallback_idx += 1)
+    {
+      drawn = fnt_tag_has_codepoint(fnt_state->fallbacks[fallback_idx], codepoint);
+    }
+    if(!drawn) { fprintf(stderr, "FAIL no font draws the shortcut glyph %.*s\n", str8_varg(glyph)); }
+    UIImportCheck(drawn);
+  }
 }
 
 internal void

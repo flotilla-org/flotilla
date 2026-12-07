@@ -2243,6 +2243,8 @@ ui_begin_ctx_menu(UI_Key key)
     ui_state->ctx_menu_root->flags |= UI_BoxFlag_DrawBackgroundBlur;
     ui_state->ctx_menu_root->flags |= UI_BoxFlag_DrawBackground;
     ui_state->ctx_menu_root->flags |= UI_BoxFlag_DisableFocusOverlay;
+    // Keyboard focus shows on the highlighted item, not as a ring round the menu.
+    ui_state->ctx_menu_root->flags |= UI_BoxFlag_DisableFocusBorder;
     ui_state->ctx_menu_root->flags |= UI_BoxFlag_DrawBorder;
     ui_state->ctx_menu_root->flags |= UI_BoxFlag_Clip;
     ui_state->ctx_menu_root->flags |= UI_BoxFlag_Clickable;

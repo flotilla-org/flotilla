@@ -1197,6 +1197,16 @@ uishell_dispatch_panel_command(String8 name)
     }
     scratch_end(scratch);
   }
+  else if(str8_match(name, str8_lit("panel_menu"), 0))
+  {
+    // Opened by the panel's next frame, anchored at its ⋯ (#827).
+    RD_WindowState *ws = rd_window_state_from_cfg(cfg_node_from_id(uishell_regs()->window));
+    if(ws != &rd_nil_window_state && rd_panel_exists(uishell_regs()->panel))
+    {
+      ws->panel_menu_request = uishell_regs()->panel;
+      ws->panel_menu_requested = 1;
+    }
+  }
   else if(str8_match(name, str8_lit("close_panel"), 0))
   {
     Temp scratch = scratch_begin(0, 0);

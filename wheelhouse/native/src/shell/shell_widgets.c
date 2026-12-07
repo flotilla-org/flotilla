@@ -725,7 +725,8 @@ rd_cmd_spec_button(String8 name)
         UI_TagF("weak")
         UI_FastpathCodepoint(0)
       {
-        rd_cmd_binding_buttons(name, str8_zero(), 1);
+        // A menu shows a command's shortcuts; adding one is for the palette.
+        rd_cmd_binding_buttons(name, str8_zero(), 0);
       }
     }
   }

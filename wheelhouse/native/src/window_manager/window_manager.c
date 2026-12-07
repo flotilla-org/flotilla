@@ -93,10 +93,60 @@ wm_string_list_from_modifiers(Arena *arena, WM_Modifiers modifiers)
   return result;
 }
 
+// On macOS a shortcut reads the way the system menus write it: modifier
+// glyphs in the order ⌃⌥⇧⌘, then the key, with no separators (⌥⌘.).
+internal String8
+wm_mac_key_glyph(WM_Key key)
+{
+  String8 result = {0};
+  switch(key)
+  {
+    default:{}break;
+    case WM_Key_Esc:          {result = str8_lit("⎋");}break;
+    case WM_Key_Tick:         {result = str8_lit("`");}break;
+    case WM_Key_Minus:        {result = str8_lit("-");}break;
+    case WM_Key_Equal:        {result = str8_lit("=");}break;
+    case WM_Key_Backspace:    {result = str8_lit("⌫");}break;
+    case WM_Key_Tab:          {result = str8_lit("⇥");}break;
+    case WM_Key_LeftBracket:  {result = str8_lit("[");}break;
+    case WM_Key_RightBracket: {result = str8_lit("]");}break;
+    case WM_Key_BackSlash:    {result = str8_lit("\\");}break;
+    case WM_Key_Semicolon:    {result = str8_lit(";");}break;
+    case WM_Key_Quote:        {result = str8_lit("'");}break;
+    case WM_Key_Return:       {result = str8_lit("↩");}break;
+    case WM_Key_Comma:        {result = str8_lit(",");}break;
+    case WM_Key_Period:       {result = str8_lit(".");}break;
+    case WM_Key_Slash:        {result = str8_lit("/");}break;
+    case WM_Key_Delete:       {result = str8_lit("⌦");}break;
+    case WM_Key_Home:         {result = str8_lit("↖");}break;
+    case WM_Key_End:          {result = str8_lit("↘");}break;
+    case WM_Key_PageUp:       {result = str8_lit("⇞");}break;
+    case WM_Key_PageDown:     {result = str8_lit("⇟");}break;
+    case WM_Key_Up:           {result = str8_lit("↑");}break;
+    case WM_Key_Left:         {result = str8_lit("←");}break;
+    case WM_Key_Down:         {result = str8_lit("↓");}break;
+    case WM_Key_Right:        {result = str8_lit("→");}break;
+  }
+  return result;
+}
+
 internal String8
 wm_string_from_modifiers_key(Arena *arena, WM_Modifiers modifiers, WM_Key key)
 {
   String8 result = {0};
+#if OS_MAC
+  if(key != WM_Key_Null)
+  {
+    String8 key_string = wm_mac_key_glyph(key);
+    if(key_string.size == 0) { key_string = wm_key_display_name_table[key]; }
+    result = push_str8f(arena, "%s%s%s%s%S",
+                        (modifiers & WM_Modifier_Ctrl)  ? "⌃" : "",
+                        (modifiers & WM_Modifier_Alt)   ? "⌥" : "",
+                        (modifiers & WM_Modifier_Shift) ? "⇧" : "",
+                        (modifiers & WM_Modifier_Super) ? "⌘" : "",
+                        key_string);
+  }
+#else
   if(key != WM_Key_Null)
   {
     Temp scratch = scratch_begin(&arena, 1);
@@ -108,6 +158,7 @@ wm_string_from_modifiers_key(Arena *arena, WM_Modifiers modifiers, WM_Key key)
     result = str8_list_join(arena, &mods, &join);
     scratch_end(scratch);
   }
+#endif
   return result;
 }
 

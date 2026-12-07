@@ -81,6 +81,109 @@ uishell_panel_drop_site_overlap_diagnostics(RD_WindowState *ws)
 }
 
 // Exercises production drop-site generation with an isolated workspace and UI state.
+// Builds the panel area until its animations settle.
+internal void
+uishell_panel_header_settle(Temp scratch, RD_WindowState *ws, CFG_Node *window, CFG_Node *owner, Vec2F32 mouse)
+{
+  UI_IconInfo icons = ws->ui->icon_info;
+  UI_AnimationInfo animation = {0};
+  animation.menu_animation_rate = 1.f;
+  UI_EventList events = {0};
+  F32 saved_rate = rd_state->menu_animation_rate;
+  rd_state->menu_animation_rate = 1.f;
+  for(U32 frame = 0; frame < 8; frame++)
+  {
+    UIShell_WorkspaceMount mount = uishell_workspace_mount_from_owner_cfg(scratch.arena, window, owner);
+    ui_begin_build(ws->os, &events, &icons, ws->theme, &animation, 1.f/60, 1.f/60);
+    ui_state->mouse = mouse;
+    UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(12)
+    { rd_panel_area_ui(scratch, r2f32p(0, 0, 1000, 480), r2f32p(0, 0, 1000, 480), ws, &mount, 1, 0, 0, 0, 0); }
+    ui_end_build();
+  }
+  rd_state->menu_animation_rate = saved_rate;
+}
+
+// Each tab's left and right edge, in tab order.
+internal U32
+uishell_panel_header_tab_edges(RD_PanelAddress panel, CFG_Node **views, U32 count, F32 *edges)
+{
+  U32 found = 0;
+  UI_Key bar = ui_key_from_stringf(rd_panel_ui_key(panel), "tab_bar");
+  for(U32 i = 0; i < count; i++)
+  {
+    U64 k = rd_view_ui_key(rd_view_address_from_cfg(views[i])).u64[0];
+    UI_Box *tab = ui_box_from_key(ui_key_from_stringf(ui_key_from_stringf(bar, "tab_column_%I64x", k), "tab_%I64x", k));
+    if(!ui_box_is_nil(tab)) { found++; }
+    edges[2*i] = tab->rect.x0;
+    edges[2*i+1] = tab->rect.x1;
+  }
+  return found;
+}
+
+// Panel focus, tab selection and the panel menu change no tab's place or
+// size (#827): actions live in a fixed trailing slot, not in the selected tab.
+internal U32
+uishell_panel_header_diagnostics(RD_WindowState *ws)
+{
+  Temp scratch = scratch_begin(0, 0);
+  UI_State *saved_ui = ui_state, *test_ui = ui_state_alloc();
+  ui_select_state(test_ui);
+  U32 failures = 0;
+  CFG_Node *window = cfg_node_from_id(ws->cfg_id);
+  CFG_Node *owner = cfg_node_new(rd_state->cfg, window, str8_lit("workspace"));
+  RD_PanelAddress left = rd_fixture_leaf(rd_fixture_owner(owner));
+  RD_PanelAddress right = rd_fixture_split(left, Dir2_Right);
+  CFG_Node *views[3];
+  for(U32 i = 0; i < ArrayCount(views); i++) { views[i] = rd_fixture_view(left, str8_lit("text"), str8_zero(), i == 0); }
+  rd_fixture_view(right, str8_lit("text"), str8_zero(), 1);
+  Vec2F32 away = v2f32(-100, -100);
+  F32 before[6], after[6];
+  struct { char *what; } steps[] = {{"focusing the panel"}, {"selecting another tab"}, {"focusing the other panel"}, {"opening the panel menu by command"}};
+  UI_Key more_key = ui_key_from_stringf(rd_panel_menu_key(left), "button");
+  Rng2F32 more_before = {0};
+  UIShell_RegsScope(.window = ws->cfg_id)
+  {
+    rd_panel_focus_mark(right);
+    uishell_panel_header_settle(scratch, ws, window, owner, away);
+    U32 found = uishell_panel_header_tab_edges(left, views, 3, before);
+    fprintf(stderr, "%s panel header: the fixture's three tabs are built (%u)\n", found == 3 ? "PASS" : "FAIL", found);
+    failures += found != 3;
+    UI_Box *more = ui_box_from_key(more_key);
+    more_before = more->rect;
+    B32 slot = !ui_box_is_nil(more) && !ui_box_is_nil(ui_box_from_key(ui_key_from_stringf(rd_panel_menu_key(right), "button"))) &&
+      more->rect.x0 >= before[5] && ui_box_is_nil(ui_box_from_key(ui_key_from_stringf(rd_panel_ui_key(left), "add_new_tab_button")));
+    fprintf(stderr, "%s panel header: each panel has a trailing ⋯ after its tabs, and no + button\n", slot ? "PASS" : "FAIL");
+    failures += !slot;
+    for(U32 s = 0; s < ArrayCount(steps); s++)
+    {
+      if(s == 0) { rd_panel_focus_mark(left); }
+      if(s == 1) { rd_fixture_select(views[1], 1); }
+      if(s == 2) { rd_panel_focus_mark(right); }
+      if(s == 3) UIShell_RegsScope(.panel = left) { uishell_dispatch_panel_command(str8_lit("panel_menu")); }
+      uishell_panel_header_settle(scratch, ws, window, owner, away);
+      uishell_panel_header_tab_edges(left, views, 3, after);
+      B32 still = 1;
+      for(U32 i = 0; i < 6; i++) { still &= abs_f32(after[i] - before[i]) < 0.5f; }
+      fprintf(stderr, "%s panel header: %s moves no tab (first tab %.1f..%.1f, was %.1f..%.1f)\n", still ? "PASS" : "FAIL", steps[s].what,
+              after[0], after[1], before[0], before[1]);
+      failures += !still;
+      Rng2F32 more_now = ui_box_from_key(more_key)->rect;
+      B32 fixed = more_now.x0 == more_before.x0 && more_now.x1 == more_before.x1;
+      fprintf(stderr, "%s panel header: %s leaves the ⋯ in place\n", fixed ? "PASS" : "FAIL", steps[s].what);
+      failures += !fixed;
+    }
+    B32 open = ui_ctx_menu_is_open(rd_panel_menu_key(left)) && !ws->panel_menu_requested;
+    fprintf(stderr, "%s panel header: panel_menu opens the focused panel's menu\n", open ? "PASS" : "FAIL");
+    failures += !open;
+    ui_ctx_menu_close();
+  }
+  cfg_node_release(rd_state->cfg, owner);
+  ui_select_state(saved_ui);
+  ui_state_release(test_ui);
+  scratch_end(scratch);
+  return failures;
+}
+
 internal B32
 uishell_panel_diagnostics(RD_WindowState *ws)
 {
@@ -351,6 +454,7 @@ uishell_panel_diagnostics(RD_WindowState *ws)
   cfg_node_release(rd_state->cfg, owner);
   scratch_end(scratch);
   failures += uishell_panel_drop_site_overlap_diagnostics(ws);
+  failures += uishell_panel_header_diagnostics(ws);
   failures += !uishell_sidebar_docking_diagnostics(ws);
   failures += !uishell_border_diagnostics(ws);
   fprintf(stderr, "Panel diagnostics: %u failures\n", failures);

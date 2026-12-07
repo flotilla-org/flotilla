@@ -79,6 +79,7 @@ read_only global UIShell_AppCmdInfo uishell_shell_panel_cmd_info_table[] =
   UISHELL_SHELL_CMD("focus_panel_up", "Focus Panel Up", UpArrow, "Focuses the panel above.", "panel", UISHELL_SHELL_CMD_FLAG_UI|UIShell_CmdFlag_GlobalShortcut|UIShell_CmdFlag_Focus, UISHELL_SHELL_Q_NONE),
   UISHELL_SHELL_CMD("focus_panel_down", "Focus Panel Down", DownArrow, "Focuses the panel below.", "panel", UISHELL_SHELL_CMD_FLAG_UI|UIShell_CmdFlag_GlobalShortcut|UIShell_CmdFlag_Focus, UISHELL_SHELL_Q_NONE),
   UISHELL_SHELL_CMD_IN("panel", "close_panel", "Close Panel", ClosePanel, "Closes the current panel.", "panel", UISHELL_SHELL_CMD_FLAG_UI, UISHELL_SHELL_Q_NONE),
+  UISHELL_SHELL_CMD_IN("panel", "panel_menu", "Panel Menu", Null, "Opens the current panel's menu: its View's actions, then the panel's.", "panel,menu,actions", UISHELL_SHELL_CMD_FLAG_UI|UIShell_CmdFlag_Automation, UISHELL_SHELL_Q_NONE),
 };
 
 read_only global UIShell_AppCmdInfo uishell_shell_tab_cmd_info_table[] =
@@ -94,7 +95,7 @@ read_only global UIShell_AppCmdInfo uishell_shell_tab_cmd_info_table[] =
   UISHELL_SHELL_CMD_IN("view", "move_view", "Move View", Null, "Moves the current view.", "tab,panel", UISHELL_SHELL_CMD_FLAG_UI, UISHELL_SHELL_Q_NONE),
   UISHELL_SHELL_CMD_IN("panel", "tab_bar_top", "Anchor Tab Bar To Top", UpArrow, "Moves tab bars to the top.", "tab", UISHELL_SHELL_CMD_FLAG_UI, UISHELL_SHELL_Q_NONE),
   UISHELL_SHELL_CMD_IN("panel", "tab_bar_bottom", "Anchor Tab Bar To Bottom", DownArrow, "Moves tab bars to the bottom.", "tab", UISHELL_SHELL_CMD_FLAG_UI, UISHELL_SHELL_Q_NONE),
-  UISHELL_SHELL_CMD_IN("view", "tab_settings", "Selected Tab Settings", Gear, "Opens settings for a tab.", "tab,view,options", UISHELL_SHELL_CMD_FLAG_UI, UISHELL_SHELL_Q_NONE),
+  UISHELL_SHELL_CMD_IN("view", "tab_settings", "View Settings", Gear, "Opens settings for a View.", "tab,view,options", UISHELL_SHELL_CMD_FLAG_UI, UISHELL_SHELL_Q_NONE),
 };
 
 read_only global UIShell_AppCmdInfo uishell_shell_ui_event_cmd_info_table[] =
@@ -223,6 +224,7 @@ read_only global UIShell_DefaultBinding uishell_shell_panel_default_binding_tabl
   UISHELL_BIND("focus_panel_up", Up, WM_Modifier_Accel|WM_Modifier_Alt),
   UISHELL_BIND("focus_panel_down", Down, WM_Modifier_Accel|WM_Modifier_Alt),
   UISHELL_BIND("close_panel", P, WM_Modifier_Accel|WM_Modifier_Shift|WM_Modifier_Alt),
+  UISHELL_BIND("panel_menu", Period, WM_Modifier_Accel|WM_Modifier_Alt),
 };
 
 read_only global UIShell_DefaultBinding uishell_shell_app_default_binding_table[] =

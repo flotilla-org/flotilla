@@ -5609,6 +5609,13 @@ rd_panel_drag_target(RD_ViewAddress view, RD_PanelAddress destination, F32 width
 
 // A panel's UI key seed: its boxes and animations are keyed from it, so they
 // follow the panel by its address.
+// The panel menu's key: its ⋯ slot and its context menu (#827).
+internal UI_Key
+rd_panel_menu_key(RD_PanelAddress panel)
+{
+  return ui_key_from_stringf(rd_panel_ui_key(panel), "panel_menu");
+}
+
 internal UI_Key
 rd_panel_ui_key(RD_PanelAddress panel)
 {
@@ -6176,6 +6183,8 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
     Rng2F32 panel_rect;
     Rng2F32 settled_panel_rect;
     Rng2F32 tab_bar_rect;
+    Rng2F32 header_rect;   // the tab strip and its trailing slot together
+    Rng2F32 actions_rect;  // the trailing slot: the panel menu's ⋯
     Rng2F32 content_rect;
     Rng2F32 selected_tab_rect;
     B32 selected_tab_visible;
@@ -6498,6 +6507,16 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
           plan->register_title_bar_tab_strip = 1;
         }
 
+        // The trailing slot keeps its width whatever has focus or is
+        // selected, so actions never push tabs along (#827).
+        plan->header_rect = plan->tab_bar_rect;
+        if(plan->presentation != RD_DockPresentation_SectionHeader && plan->tab_bar_vheight > 0)
+        {
+          F32 actions_w = floor_f32(plan->tab_bar_vheight);
+          plan->actions_rect = r2f32p(Max(plan->tab_bar_rect.x0, plan->tab_bar_rect.x1 - actions_w), plan->tab_bar_rect.y0, plan->tab_bar_rect.x1, plan->tab_bar_rect.y1);
+          plan->tab_bar_rect.x1 = plan->actions_rect.x0;
+        }
+
         if(plan->content_rect.x1 > plan->content_rect.x0 && plan->content_rect.y1 > plan->content_rect.y0) UI_TagF("tab")
         {
           B32 reset = (window_layout_reset || ws->frames_alive < 5 || is_changing_panel_boundaries);
@@ -6519,10 +6538,6 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
               t->tab = tab;
               t->fstrs = rd_title_fstrs_from_cfg(scratch.arena, rd_cfg_from_view(tab), 0);
               F32 tab_width_target = dr_dim_from_fstrs(ui_top_tab_size(), &t->fstrs).x + tab_close_width_px + ui_top_font_size()*(1.f+UIShell_GripWidthEM);
-              if(plan->presentation == RD_DockPresentation_Tabs && tab_is_selected && panel_tree.focused == panel)
-              {
-                tab_width_target += tab_close_width_px;
-              }
               tab_width_target = Min(max_tab_width_px, tab_width_target);
               t->tab_width = floor_f32(ui_anim(ui_key_from_stringf(rd_view_ui_key(tab), "tab_width"), tab_width_target, .initial = reset ? tab_width_target : 0, .rate = rd_state->menu_animation_rate));
               SLLQueuePush(plan->first_tab_task, plan->last_tab_task, t);
@@ -6697,7 +6712,7 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
           //- The panel's tab strip: where its tab drops land. A sidebar
           // section has no strip; its header row is one (sidebar-headers.md).
           //
-          Rng2F32 tab_drop_strip = tab_bar_rect;
+          Rng2F32 tab_drop_strip = chrome_plan->header_rect;
           Side tab_drop_side = panel->tab_side;
           if(chrome_plan->presentation == RD_DockPresentation_SectionHeader)
           {
@@ -6987,9 +7002,8 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
           //- rjf: build tab bar container
           //
           UI_Box *tab_bar_box = &ui_nil_box;
-          UI_Box *tab_strip_add_button_box = &ui_nil_box;
-          UI_Key add_menu_key = ui_key_from_stringf(rd_panel_ui_key(panel->address), "add_new_tab_menu");
-          CFG_Node *add_menu_host = panel->address.owner.kind == RD_PanelOwnerKind_Workspace ? rd_cfg_from_panel_owner(panel->address.owner) : &cfg_nil_node;
+          F32 tabs_end_x = tab_bar_rect.x0;
+          UI_Key panel_menu_key = rd_panel_menu_key(panel->address);
           if(build_panel && chrome_plan->presentation != RD_DockPresentation_SectionHeader) UI_CornerRadius(0) UI_Rect(tab_bar_rect)
           {
             tab_bar_box = ui_build_box_from_key(UI_BoxFlag_Clip|
@@ -7063,6 +7077,7 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
           if(build_panel && chrome_plan->presentation != RD_DockPresentation_SectionHeader) UI_Focus(UI_FocusKind_Off) UI_Parent(tab_bar_box) UI_Padding(ui_px(tab_gap_px, 1.f)) UI_PrefHeight(ui_pct(1, 0)) UI_TagF("tab")
           {
             F32 corner_radius = ui_top_font_size()*0.6f;
+            tabs_end_x = tab_bar_rect.x0;
             TabTask start_boundary_tab_task = {first_tab_task};
             UI_CornerRadius00(panel->tab_side == Side_Min ? corner_radius : 0)
               UI_CornerRadius01(panel->tab_side == Side_Min ? 0 : corner_radius)
@@ -7086,6 +7101,7 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
                 ui_set_next_child_layout_axis(Axis2_Y);
                 ui_set_next_pref_width(ui_px(tab_width_px, 1));
                 UI_Box *tab_column_box = ui_build_box_from_stringf(!is_changing_panel_boundaries*UI_BoxFlag_AnimatePosX, "tab_column_%I64x", tab_key);
+                tabs_end_x = Max(tabs_end_x, tab_column_box->rect.x1);
                 
                 // rjf: choose palette
                 B32 omit_name = 0;
@@ -7169,46 +7185,12 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
                         ui_box_equip_display_fstrs(name_box, &tab_fstrs);
                       }
                     }
-                    // The gear and close buttons hover as circles, inset from the
-                    // tab's edges, as upstream's do.
+                    // The close button hovers as a circle, inset from the tab's
+                    // edges, as upstream's does.
                     F32 tab_button_margin_x = ceil_f32(ui_top_font_size()*0.5f);
                     F32 tab_button_inner = Max(0.f, tab_close_width_px - 2*tab_button_margin_x);
                     F32 tab_button_margin_y = Max(0.f, floor_f32((chrome_plan->tab_bar_vheight - tab_button_inner)*0.5f));
                     F32 tab_button_radius = tab_button_inner*0.5f;
-                    if(chrome_plan->presentation == RD_DockPresentation_Tabs && tab_is_selected && panel_tree.focused == panel)
-                    {
-                      UI_PrefWidth(ui_px(tab_close_width_px, 1.f)) UI_TextAlignment(UI_TextAlign_Center)
-                        RD_Font(RD_FontSlot_Icons)
-                        UI_FontSize(ui_top_font_size()*0.75f)
-                        UI_TagF(".") UI_TagF("tab") UI_TagF("weak") UI_TagF("implicit")
-                        UI_VisualMarginX(tab_button_margin_x)
-                        UI_VisualMarginY(tab_button_margin_y)
-                        UI_CornerRadius(tab_button_radius)
-                      {
-                        UI_Box *edit_box = ui_build_box_from_stringf(UI_BoxFlag_Clickable|
-                                                                     UI_BoxFlag_DrawBorder|
-                                                                     UI_BoxFlag_DrawBackground|
-                                                                     UI_BoxFlag_DrawText|
-                                                                     UI_BoxFlag_DrawHotEffects|
-                                                                     UI_BoxFlag_DrawActiveEffects,
-                                                                     "%S###edit_view_%I64x", rd_icon_kind_text_table[RD_IconKind_Gear], tab_key);
-                        UI_Signal sig = ui_signal_from_box(edit_box);
-                        if(ui_pressed(sig))
-                        {
-                          if(ws->query_is_active &&
-                             ui_key_match(sig.box->key, ws->query_regs->ui_key))
-                          {
-                            uishell_cmd("cancel_query");
-                          }
-                          else
-                          {
-                            uishell_cmd("push_query",
-                                   .ui_key       = sig.box->key,
-                                   .expr         = push_str8f(scratch.arena, "query:config.$%I64x", rd_cfg_from_view(tab)->id));
-                          }
-                        }
-                      }
-                    }
                     UI_PrefWidth(ui_px(tab_close_width_px, 1.f)) UI_TextAlignment(UI_TextAlign_Center)
                       RD_Font(RD_FontSlot_Icons)
                       UI_FontSize(ui_top_font_size()*0.75f)
@@ -7246,9 +7228,8 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
                     }
                     else if(ui_right_clicked(sig))
                     {
-                      uishell_cmd("push_query",
-                             .ui_key       = sig.box->key,
-                             .expr         = push_str8f(scratch.arena, "query:config.$%I64x", rd_cfg_from_view(tab)->id));
+                      ws->panel_menu_view = tab;
+                      ui_ctx_menu_open(panel_menu_key, ui_key_zero(), ui_mouse());
                     }
                     else if(ui_middle_clicked(sig))
                     {
@@ -7309,108 +7290,18 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
               }
             }
             
-            // rjf: build add-new-tab button
-            UI_TextAlignment(UI_TextAlign_Center)
-              UI_PrefWidth(ui_px(tab_bar_vheight, 1.f))
-              UI_PrefHeight(ui_px(tab_bar_vheight, 1.f))
-              UI_TagF(".")
+            // rjf: interact with tab bar. Right-click on empty strip space
+            // opens the panel menu for the selected View.
+            if(ui_right_clicked(ui_signal_from_box(tab_bar_box)))
             {
-              ui_set_next_child_layout_axis(Axis2_Y);
-              UI_Box *container = ui_build_box_from_stringf(!is_changing_panel_boundaries*UI_BoxFlag_AnimatePosX, "###add_new_tab");
-              tab_strip_add_button_box = container;
-              UI_Parent(container)
-              {
-                if(panel->tab_side == Side_Max)
-                {
-                  ui_spacer(ui_px(tab_bar_rv_diff-1.f, 1.f));
-                }
-                else
-                {
-                  ui_spacer(ui_px(1.f, 1.f));
-                }
-                UI_CornerRadius00(panel->tab_side == Side_Min ? corner_radius : 0)
-                  UI_CornerRadius10(panel->tab_side == Side_Min ? corner_radius : 0)
-                  UI_CornerRadius01(panel->tab_side == Side_Max ? corner_radius : 0)
-                  UI_CornerRadius11(panel->tab_side == Side_Max ? corner_radius : 0)
-                  RD_Font(RD_FontSlot_Icons)
-                  UI_FontSize(ui_top_font_size())
-                  UI_TagF("implicit")
-                  UI_TagF("weak")
-                {
-                  UI_Box *add_new_box = ui_build_box_from_key(UI_BoxFlag_DrawText|
-                                                              UI_BoxFlag_DrawBorder|
-                                                              UI_BoxFlag_DrawBackground|
-                                                              UI_BoxFlag_DrawHotEffects|
-                                                              UI_BoxFlag_DrawActiveEffects|
-                                                              UI_BoxFlag_Clickable|
-                                                              UI_BoxFlag_DisableTextTrunc,
-                                                              ui_key_from_stringf(rd_panel_ui_key(panel->address), "add_new_tab_button"));
-                  ui_box_equip_display_string(add_new_box, rd_icon_kind_text_table[RD_IconKind_Add]);
-                  UI_Signal sig = ui_signal_from_box(add_new_box);
-                  if(ui_pressed(sig))
-                  {
-                    uishell_cmd("focus_panel", .panel = panel->address);
-                    // A Workspace Layout's unplaced slots: a menu offers them
-                    // beside a new tab.
-                    Temp scratch = scratch_begin(0, 0);
-                    String8Array unplaced = add_menu_host != &cfg_nil_node ? uishell_store_unplaced(scratch.arena, add_menu_host) : (String8Array){0};
-                    scratch_end(scratch);
-                    if(ws->query_is_active &&
-                       ui_key_match(add_new_box->key, ws->query_regs->ui_key))
-                    {
-                      uishell_cmd("cancel_query");
-                    }
-                    else if(unplaced.count)
-                    {
-                      ui_ctx_menu_open(add_menu_key, add_new_box->key, v2f32(0, dim_2f32(add_new_box->rect).y));
-                    }
-                    else
-                    {
-                      uishell_cmd("push_query",
-                             .expr = str8_lit("query:tab_commands"),
-                             .panel = panel->address,
-                             .do_implicit_root = 1,
-                             .do_lister = 1,
-                             .ui_key = add_new_box->key);
-                    }
-                  }
-                }
-              }
+              ws->panel_menu_view = panel->selected_tab;
+              ui_ctx_menu_open(panel_menu_key, ui_key_zero(), ui_mouse());
             }
-            
-            // The add button's menu, when the layout leaves slots out.
-            UI_CtxMenu(add_menu_key) UI_TagF("implicit") UI_PrefWidth(ui_em(18.f, 1)) UI_PrefHeight(ui_em(1.8f, 1))
-            {
-              if(ui_clicked(ui_buttonf("New tab…###add_tab_query")))
-              {
-                uishell_cmd("push_query",
-                       .expr = str8_lit("query:tab_commands"),
-                       .panel = panel->address,
-                       .do_implicit_root = 1,
-                       .do_lister = 1,
-                       .ui_key = ui_key_from_stringf(rd_panel_ui_key(panel->address), "add_new_tab_button"));
-                ui_ctx_menu_close();
-              }
-              Temp scratch = scratch_begin(0, 0);
-              String8Array unplaced = uishell_store_unplaced(scratch.arena, add_menu_host);
-              for(U64 i = 0; i < unplaced.count; i++)
-              {
-                if(ui_clicked(ui_buttonf("Show %S###show_slot_%S", uishell_store_slot_title(unplaced.v[i]), unplaced.v[i])))
-                {
-                  uishell_store_show_slot(add_menu_host, panel->address.id, unplaced.v[i]);
-                  ui_ctx_menu_close();
-                }
-              }
-              scratch_end(scratch);
-            }
-
-            // rjf: interact with tab bar
-            ui_signal_from_box(tab_bar_box);
 
             // register the title-bar tab strip's interactive extent as custom
             // client area: from the strip's left edge out to the right edge of
-            // the add-tab button. the empty space past it stays a window-drag
-            // handle (like a browser tab strip). only the visible workspace (or
+            // the last tab (the panel menu's slot registers its own). the empty
+            // space between stays a window-drag handle (like a browser tab strip). only the visible workspace (or
             // the direct, non-surface render) owns the real title bar — preview
             // children render the same layout but must NOT register on the OS
             // window, or their (differing) strips would blanket the drag space.
@@ -7418,10 +7309,111 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
                                             ws->active_workspace_surface_entry->composite);
             if(register_title_bar_tab_strip && render_is_title_bar_host)
             {
-              F32 occupied_x1 = tab_strip_add_button_box->rect.x1;
+              F32 occupied_x1 = tabs_end_x;
               occupied_x1 = Clamp(tab_bar_rect.x0, occupied_x1, tab_bar_rect.x1);
               Rng2F32 strip_client_rect = r2f32p(tab_bar_rect.x0, tab_bar_rect.y0, occupied_x1, tab_bar_rect.y1);
               wm_window_push_custom_title_bar_client_area(ws->os, strip_client_rect);
+            }
+          }
+          
+          //////////////////////////
+          //- The panel menu (#827). A fixed trailing ⋯ fades in while the
+          // panel has focus or the pointer is over its header; only its opacity
+          // changes, never the strip's layout. One menu: the View's actions,
+          // then the panel's, every item a named command. Right-click on a tab
+          // opens it for that tab's View without selecting it.
+          //
+          if(build_panel)
+          {
+            Rng2F32 actions_rect = chrome_plan->actions_rect;
+            B32 has_slot = chrome_plan->presentation != RD_DockPresentation_SectionHeader && actions_rect.x1 > actions_rect.x0;
+            UI_Box *actions_box = &ui_nil_box;
+            if(has_slot)
+            {
+              B32 always = str8_match(rd_setting_from_name(str8_lit("panel_actions")), str8_lit("always"), StringMatchFlag_CaseInsensitive);
+              B32 shown = always || ui_ctx_menu_is_open(panel_menu_key) || panel_tree.focused == panel || contains_2f32(chrome_plan->header_rect, ui_mouse());
+              F32 shown_t = ui_anim(ui_key_from_stringf(panel_menu_key, "shown_t"), (F32)!!shown, .rate = rd_state->menu_animation_rate);
+              F32 inner = floor_f32(dim_2f32(actions_rect).y*0.7f);
+              F32 margin_x = Max(0.f, floor_f32((dim_2f32(actions_rect).x - inner)*0.5f));
+              F32 margin_y = Max(0.f, floor_f32((dim_2f32(actions_rect).y - inner)*0.5f));
+              UI_Rect(actions_rect) UI_Transparency(1.f - shown_t)
+                UI_TextAlignment(UI_TextAlign_Center)
+                UI_TagF(".") UI_TagF("tab") UI_TagF("weak") UI_TagF("implicit")
+                UI_VisualMarginX(margin_x) UI_VisualMarginY(margin_y)
+                UI_CornerRadius(inner*0.5f)
+              {
+                actions_box = ui_build_box_from_key(UI_BoxFlag_Clickable|
+                                                    UI_BoxFlag_DrawText|
+                                                    UI_BoxFlag_DrawBorder|
+                                                    UI_BoxFlag_DrawBackground|
+                                                    UI_BoxFlag_DrawHotEffects|
+                                                    UI_BoxFlag_DrawActiveEffects|
+                                                    UI_BoxFlag_DisableTextTrunc,
+                                                    ui_key_from_stringf(panel_menu_key, "button"));
+                ui_box_equip_display_string(actions_box, str8_lit("⋯"));
+              }
+              UI_Signal sig = ui_signal_from_box(actions_box);
+              if(ui_pressed(sig))
+              {
+                uishell_cmd("focus_panel", .panel = panel->address);
+                if(ui_ctx_menu_is_open(panel_menu_key)) { ui_ctx_menu_close(); }
+                else
+                {
+                  ws->panel_menu_view = panel->selected_tab;
+                  ui_ctx_menu_open(panel_menu_key, actions_box->key, v2f32(0, dim_2f32(actions_rect).y));
+                }
+              }
+              B32 render_is_title_bar_host = (ws->active_workspace_surface_entry == 0 ||
+                                              ws->active_workspace_surface_entry->composite);
+              if(register_title_bar_tab_strip && render_is_title_bar_host)
+              {
+                wm_window_push_custom_title_bar_client_area(ws->os, actions_rect);
+              }
+            }
+            // `panel_menu`, from a key or Automation, opens it at its ⋯.
+            if(ws->panel_menu_requested && rd_panel_address_match(ws->panel_menu_request, panel->address))
+            {
+              ws->panel_menu_requested = 0;
+              ws->panel_menu_view = panel->selected_tab;
+              if(!ui_box_is_nil(actions_box)) { ui_ctx_menu_open(panel_menu_key, actions_box->key, v2f32(0, dim_2f32(actions_rect).y)); }
+              else { ui_ctx_menu_open(panel_menu_key, ui_key_zero(), panel_rect.p0); }
+            }
+            RD_ViewAddress menu_view = ws->panel_menu_view;
+            B32 view_here = 0;
+            for(RD_ViewAddressNode *n = panel->tabs.first; n != 0; n = n->next) { view_here |= rd_view_address_match(n->v, menu_view); }
+            if(!view_here) { menu_view = panel->selected_tab; }
+            UI_CtxMenu(panel_menu_key) UI_TagF("implicit") UI_PrefWidth(ui_em(22.f, 1)) UI_PrefHeight(ui_em(2.25f, 1))
+              UIShell_RegsScope(.panel = panel->address, .view = menu_view, .tab = menu_view, .ui_key = ui_box_is_nil(actions_box) ? ui_key_zero() : actions_box->key)
+            {
+              if(!rd_view_address_is_nil(menu_view))
+              {
+                String8 view_cmds[] = {str8_lit("tab_settings"), str8_lit("duplicate_tab"), str8_lit("copy_tab_full_path"), str8_lit("close_tab"), {0}};
+                U32 view_codepoints[ArrayCount(view_cmds)] = {'s', 'd', 'c', 'x', 0};
+                rd_cmd_list_menu_buttons(ArrayCount(view_cmds), view_cmds, view_codepoints);
+              }
+              String8 panel_cmds[] = {str8_lit("new_panel_right"), str8_lit("new_panel_down"),
+                                      panel->tab_side == Side_Max ? str8_lit("tab_bar_top") : str8_lit("tab_bar_bottom")};
+              U32 panel_codepoints[ArrayCount(panel_cmds)] = {'r', 'w', 't'};
+              rd_cmd_list_menu_buttons(ArrayCount(panel_cmds), panel_cmds, panel_codepoints);
+              // A Workspace Layout's slots it leaves out: shown in this panel.
+              CFG_Node *layout_host = panel->address.owner.kind == RD_PanelOwnerKind_Workspace ? rd_cfg_from_panel_owner(panel->address.owner) : &cfg_nil_node;
+              if(layout_host != &cfg_nil_node)
+              {
+                Temp slots_scratch = scratch_begin(0, 0);
+                String8Array unplaced = uishell_store_unplaced(slots_scratch.arena, layout_host);
+                for(U64 i = 0; i < unplaced.count; i++)
+                {
+                  if(ui_clicked(ui_buttonf("Show %S###show_slot_%S", uishell_store_slot_title(unplaced.v[i]), unplaced.v[i])))
+                  {
+                    uishell_store_show_slot(layout_host, panel->address.id, unplaced.v[i]);
+                    ui_ctx_menu_close();
+                  }
+                }
+                scratch_end(slots_scratch);
+              }
+              String8 close_cmds[] = {{0}, str8_lit("close_panel")};
+              U32 close_codepoints[ArrayCount(close_cmds)] = {0, 'o'};
+              rd_cmd_list_menu_buttons(ArrayCount(close_cmds), close_cmds, close_codepoints);
             }
           }
           

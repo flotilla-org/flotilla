@@ -833,6 +833,12 @@ struct RD_WindowState
   // rjf: menu bar state
   UIShell_ConsumedChord edit_chord_held[WM_Key_COUNT];
   B32 menu_bar_focused;
+
+  // The panel menu (#827): the View it was opened for, and a request from
+  // the `panel_menu` command for the frame to open it.
+  RD_ViewAddress panel_menu_view;
+  RD_PanelAddress panel_menu_request;
+  B32 panel_menu_requested;
   B32 menu_bar_focused_on_press;
   B32 menu_bar_key_held;
   B32 menu_bar_focus_press_started;
@@ -1711,6 +1717,7 @@ internal RD_PanelAddress rd_panel_from_view(RD_ViewAddress view);
 internal B32 rd_view_is_selected(RD_ViewAddress view);
 // The seed of every UI key of `panel`'s boxes and animations.
 internal UI_Key rd_panel_ui_key(RD_PanelAddress panel);
+internal UI_Key rd_panel_menu_key(RD_PanelAddress panel);
 internal RD_DockHost rd_dock_host_from_panel(RD_PanelAddress panel, F32 width);
 internal RD_DockView rd_dock_view_from_address(RD_ViewAddress view);
 
