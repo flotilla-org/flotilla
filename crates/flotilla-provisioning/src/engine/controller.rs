@@ -63,7 +63,7 @@ use flotilla_resources::{
     Clock, LOCAL_RETRY_BACKOFF, LOCAL_RETRY_LIMIT, RELEASE_RETRY_BACKOFF, RELEASE_TOLD_AFTER,
 };
 use flotilla_schema::{reads::carry, Identity, KindCode, Timestamp};
-use flotilla_schema_sqlite::{stream::Service, Read, StoreError};
+use flotilla_schema_sqlite::{stream::Service, StoreError};
 use flotilla_state_machines::{
     machines::lifecycle::{Lifecycle, LifecycleKind, LifecycleState, VanishCause},
     Cause, Outcome, Resource,
@@ -77,8 +77,8 @@ mod runner;
 pub use runner::{homed_here, DoorChanges, DoorListener, Policy, Runner, Trigger};
 
 use super::{
-    reads::{judge, Judgement},
-    record_read, EngineError, Gather, Lifecycles, ReleaseEvidence, Step,
+    reads::{judge, Judgement, ReadError, Reading, StoreReads},
+    viewed_read, EngineError, Gather, Lifecycles, ReleaseEvidence, Step,
 };
 
 /// What a provider finds for a resource.
@@ -201,19 +201,19 @@ pub trait Actuator<K: LifecycleKind>: Send + Sync + 'static {
     fn dependencies(&self, request: &K::Request) -> Vec<Identity>;
     /// Whether resource `name`'s holder has ended, and the holder's record, whose commits wake
     /// it. A request with no holder is never released here.
-    fn holder(&self, read: &mut Read<'_>, name: &str, request: &K::Request) -> Result<Holding, StoreError>;
+    fn holder(&self, read: &Reading, name: &str, request: &K::Request) -> Result<Holding, ReadError>;
     /// The facts that say whether `request` can be realised now: its provider's readiness, an
     /// input's realisation. It is tried only while every one is usable; none means nothing waits.
-    fn usability(&self, read: &mut Read<'_>, request: &K::Request) -> Result<Vec<Usability>, StoreError>;
+    fn usability(&self, read: &Reading, request: &K::Request) -> Result<Vec<Usability>, ReadError>;
     /// The live records that must end before `name` is released, such as the checkouts made in an
     /// environment; each one's change looks at `name` again.
-    fn release_blockers(&self, _read: &mut Read<'_>, _name: &str, _request: &K::Request) -> Result<Vec<Identity>, StoreError> {
+    fn release_blockers(&self, _read: &Reading, _name: &str, _request: &K::Request) -> Result<Vec<Identity>, ReadError> {
         Ok(Vec::new())
     }
     /// What a person is told about when `name`'s release keeps failing: the convoy it was held
     /// for, and what of the convoy's it is. None for a resource no convoy holds, whose failing
     /// release is logged alone.
-    fn told_about(&self, _read: &mut Read<'_>, _name: &str, _request: &K::Request) -> Result<Option<(String, Reclaiming)>, StoreError> {
+    fn told_about(&self, _read: &Reading, _name: &str, _request: &K::Request) -> Result<Option<(String, Reclaiming)>, ReadError> {
         Ok(None)
     }
     /// Whether this kind holds others: if so, [`Actuator::holdings`] runs before each try.
@@ -239,19 +239,19 @@ pub trait Actuator<K: LifecycleKind>: Send + Sync + 'static {
     }
 }
 
-/// What `name`'s release is decided on, read from the store: its holders, and the live records
+/// What `name`'s release is decided on, read from the views: its holders, and the live records
 /// blocking it, each record read as the step records it.
 fn release_evidence<K: LifecycleKind, A: Actuator<K>>(
-    read: &mut Read<'_>,
+    read: &Reading,
     actuator: &A,
     name: &str,
     request: &K::Request,
     home: &str,
-) -> Result<ReleaseEvidence, StoreError> {
+) -> Result<ReleaseEvidence, ReadError> {
     let holding = actuator.holder(read, name, request)?;
-    let holders = holding.records.iter().map(|record| record_read(read, record, home)).collect::<Result<_, _>>()?;
+    let holders = holding.records.iter().map(|record| viewed_read(read, record, home)).collect();
     let blocking = actuator.release_blockers(read, name, request)?;
-    let blockers = blocking.iter().map(|record| record_read(read, record, home)).collect::<Result<_, _>>()?;
+    let blockers = blocking.iter().map(|record| viewed_read(read, record, home)).collect();
     Ok(ReleaseEvidence {
         holders: Gather { reads: holders, value: holding.ended },
         blockers: Gather { reads: blockers, value: blocking.len() },
@@ -459,8 +459,8 @@ pub struct Controller<K: LifecycleKind, A: Actuator<K>> {
 struct LifecyclePolicy<K: LifecycleKind, A: Actuator<K>> {
     records: Arc<dyn ControlledRecords<K>>,
     actuator: Arc<A>,
-    /// The store a release decision reads its holders and blockers from.
-    service: Arc<Service>,
+    /// The views its decisions read holders, blockers and usability from.
+    reads: StoreReads,
     /// Whether each resource's provider was last read usable.
     usable: BTreeMap<String, bool>,
     /// Where a release that keeps failing is told to a person, if anywhere.
@@ -554,7 +554,7 @@ where
             policy: LifecyclePolicy {
                 records,
                 actuator,
-                service,
+                reads: StoreReads::new(service.store()),
                 usable: BTreeMap::new(),
                 told: None,
                 holdings: BTreeMap::new(),
@@ -714,27 +714,17 @@ where
         if held.is_empty() {
             return;
         }
-        let actuator = Arc::clone(&self.actuator);
-        let requests: Vec<(String, K::Request)> = held.iter().map(|(name, _, resource)| (name.clone(), resource.spec().clone())).collect();
-        let found = runner
-            .watch()
-            .read(move |read| {
-                requests
-                    .iter()
-                    .map(|(name, request)| {
-                        let Holding { ended: holder_ended, records: holders } = actuator.holder(read, name, request)?;
-                        let blockers = if holder_ended { actuator.release_blockers(read, name, request)? } else { Vec::new() };
-                        Ok(Found {
-                            holder_ended,
-                            holders,
-                            usability: actuator.usability(read, request)?,
-                            holdings_complete: true,
-                            blockers,
-                        })
-                    })
-                    .collect::<Result<Vec<_>, StoreError>>()
-            })
-            .await;
+        let actuator = self.actuator.as_ref();
+        let found = self.reads.read(|read| {
+            held.iter()
+                .map(|(name, _, resource)| {
+                    let request = resource.spec();
+                    let Holding { ended: holder_ended, records: holders } = actuator.holder(read, name, request)?;
+                    let blockers = if holder_ended { actuator.release_blockers(read, name, request)? } else { Vec::new() };
+                    Ok(Found { holder_ended, holders, usability: actuator.usability(read, request)?, holdings_complete: true, blockers })
+                })
+                .collect::<Result<Vec<_>, ReadError>>()
+        });
         let found = match found {
             Ok(found) => found,
             Err(error) => {
@@ -851,7 +841,7 @@ where
         let teardown = Teardown {
             actuator: Arc::clone(&self.actuator),
             told: self.told.clone(),
-            service: Arc::clone(&self.service),
+            reads: self.reads.clone(),
             name: name.to_owned(),
             request,
             identity,
@@ -864,11 +854,11 @@ where
     /// once it is releasing. A refusal, as its gate finds a holder live or a blocker, or its log a
     /// record read since moved, waits for the change that wakes it: it is no failure.
     async fn begin_release(&self, runner: &Runner<Done>, name: &str, request: K::Request) -> bool {
-        let (records, actuator, service) = (Arc::clone(&self.records), Arc::clone(&self.actuator), Arc::clone(&self.service));
+        let (records, actuator, reads) = (Arc::clone(&self.records), Arc::clone(&self.actuator), self.reads.clone());
         let (owned, home, at) = (name.to_owned(), self.records.home().to_owned(), runner.now());
         let written = tokio::task::spawn_blocking(carry(move || {
-            let evidence = service
-                .with_reader(|store| release_evidence(&mut store.read()?, actuator.as_ref(), &owned, &request, &home))
+            let evidence = reads
+                .read(|read| release_evidence(read, actuator.as_ref(), &owned, &request, &home))
                 .map_err(|error| EngineError::Failed(format!("release evidence: {error}")))?;
             records.step(&owned, &Step::BeginRelease(evidence), at)
         }))
@@ -990,9 +980,7 @@ where
     /// memory, so a failed release try does not hand the ending back to the next finding. True
     /// when the ending was left to the release.
     async fn vanish(&mut self, runner: &mut Runner<Done>, name: &str, request: &K::Request, cause: VanishCause) -> bool {
-        let actuator = Arc::clone(&self.actuator);
-        let (owned, request) = (name.to_owned(), request.clone());
-        match runner.watch().read(move |read| Ok(actuator.holder(read, &owned, &request)?.ended)).await {
+        match self.reads.read(|read| Ok(self.actuator.holder(read, name, request)?.ended)) {
             Ok(true) => {
                 debug!(kind = K::NAME, name, ?cause, "backing gone after its holder ended: the release ends it");
                 true
@@ -1133,7 +1121,7 @@ where
 struct Teardown<K: LifecycleKind, A: Actuator<K>> {
     actuator: Arc<A>,
     told: Option<Told>,
-    service: Arc<Service>,
+    reads: StoreReads,
     name: String,
     request: K::Request,
     identity: Option<String>,
@@ -1182,14 +1170,7 @@ where
     /// each failing since before it.
     async fn tell(&self, failing: Option<(&Cause, DateTime<Utc>)>) {
         let Some(told) = &self.told else { return };
-        let (actuator, name, request) = (Arc::clone(&self.actuator), self.name.clone(), self.request.clone());
-        let about = tokio::task::spawn_blocking(carry({
-            let service = Arc::clone(&self.service);
-            move || service.with_reader(|store| actuator.told_about(&mut store.read()?, &name, &request))
-        }))
-        .await
-        .map_err(|error| error.to_string())
-        .and_then(|about| about.map_err(|error| error.to_string()));
+        let about = self.reads.read(|read| self.actuator.told_about(read, &self.name, &self.request));
         let (convoy, what) = match about {
             Ok(Some(about)) => about,
             Ok(None) => return,

@@ -38,8 +38,8 @@ use flotilla_resources::{
     convoy::admission::AdmissionDocument,
     vessel_records::{VesselChange, VesselLaunchRequest, VesselRecord, VesselRecords, VesselStep},
 };
-use flotilla_schema::{Kind, Text, Timestamp};
-use flotilla_schema_sqlite::{stream::Service, Read, StoreError, StoreHandle};
+use flotilla_schema::{Identity, Kind, Text, Timestamp};
+use flotilla_schema_sqlite::{stream::Service, StoreHandle};
 use flotilla_state_machines::{
     machines::{
         convoy::{Convoy, ConvoyId, Priority, VesselClass},
@@ -473,10 +473,12 @@ impl EngineVessels {
         let (read, blockers) = self
             .reads
             .read(|read| {
-                let convoy = viewed_read::<Resource<Convoy>>(read, &convoy.name, &convoy.home, &home);
+                let convoy = Identity { kind: Resource::<Convoy>::CODE, name: convoy.name.to_string(), home: convoy.home.to_string() };
+                let convoy = viewed_read(read, &convoy, &home);
                 let mut blockers = Vec::new();
                 for checkout in indexed::<CheckoutKind, _>(read, &checkouts)?.into_iter().filter(|checkout| checkout.state.live()) {
-                    blockers.push(viewed_read::<Resource<Lifecycle<CheckoutKind>>>(read, &checkout.name, &checkout.home, &home));
+                    let checkout = Identity { kind: Resource::<Lifecycle<CheckoutKind>>::CODE, name: checkout.name, home: checkout.home };
+                    blockers.push(viewed_read(read, &checkout, &home));
                 }
                 Ok((convoy, blockers))
             })
@@ -497,15 +499,14 @@ impl EngineVessels {
 /// What vessel launch `vessel` at `home` serves: its convoy, and its work, as what a person is
 /// told of when the release of something held for it keeps failing. None when this store does not
 /// hold it.
-pub(crate) fn reclaiming(read: &mut Read<'_>, vessel: &str, home: &str) -> Result<Option<(String, Reclaiming)>, StoreError> {
-    let Some(id) = read.resolve(Resource::<Lifecycle<VesselKind>>::CODE, vessel, home)? else { return Ok(None) };
-    let Some(loaded) = read.load::<Resource<Lifecycle<VesselKind>>>(id)? else { return Ok(None) };
-    let spec = loaded.value.spec();
+pub(crate) fn reclaiming(read: &Reading, vessel: &str, home: &str) -> Option<(String, Reclaiming)> {
+    let found = read.get::<Resource<Lifecycle<VesselKind>>>(vessel, home)?;
+    let spec = found.value.spec();
     let convoy = spec.convoy.name.clone();
     let of = format!("{}-", flotilla_resources::convoy::launch_of(&convoy));
-    let Some(work) = spec.launch_of.strip_prefix(&of) else { return Ok(None) };
+    let work = spec.launch_of.strip_prefix(&of)?;
     let what = Reclaiming::Vessel { vessel: work.to_owned() };
-    Ok(Some((convoy.into(), what)))
+    Some((convoy.into(), what))
 }
 
 /// `view` as a reader sees it.

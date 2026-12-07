@@ -157,11 +157,12 @@ pub fn record_read(read: &mut Read<'_>, identity: &Identity, here: &str) -> Resu
     Ok(InputRead { kind: kind.into(), name: identity.name.clone(), version })
 }
 
-/// [`record_read`] on a views read: the read of resource `name` of kind `K` homed at `home`.
-pub(crate) fn viewed_read<K: flotilla_schema::Kind>(read: &reads::Reading, name: &str, home: &str, here: &str) -> InputRead {
-    let version = read.views().version(K::CODE, name, home).map(Version);
-    let kind = if home == here { K::KIND.to_owned() } else { format!("{} at {home}", K::KIND) };
-    InputRead { kind: kind.into(), name: name.to_owned(), version }
+/// [`record_read`] on a views read.
+pub(crate) fn viewed_read(read: &reads::Reading, identity: &Identity, here: &str) -> InputRead {
+    let kind = read.kind_name(identity.kind).map_or_else(|| identity.kind.to_string(), str::to_owned);
+    let version = read.views().version(identity.kind, &identity.name, &identity.home).map(Version);
+    let kind = if identity.home == here { kind } else { format!("{kind} at {}", identity.home) };
+    InputRead { kind: kind.into(), name: identity.name.clone(), version }
 }
 
 /// The world a step or an admission reads: the step's own evidence about the resource, and what

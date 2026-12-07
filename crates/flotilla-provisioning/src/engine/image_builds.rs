@@ -125,16 +125,13 @@ fn host_at(read: &Reading, homes: &[String], host: &str) -> Option<String> {
 }
 
 /// Whether any home demands build `name`, and the demands found, for the controller to follow.
-pub(crate) fn demands_of(read: &mut Read<'_>, homes: &[String], name: &str) -> Result<Vec<flotilla_schema::Identity>, StoreError> {
-    let mut found = Vec::new();
-    for home in homes {
-        // A withdrawn demand keeps its identity; only a held one demands.
-        let Some(id) = read.resolve(ImageBuildDemand::CODE, name, home)? else { continue };
-        if read.load::<ImageBuildDemand>(id)?.is_some() {
-            found.push(flotilla_schema::Identity { kind: ImageBuildDemand::CODE, name: name.to_owned(), home: home.clone() });
-        }
-    }
-    Ok(found)
+pub(crate) fn demands_of(read: &Reading, homes: &[String], name: &str) -> Vec<flotilla_schema::Identity> {
+    // A withdrawn demand is not held; only a held one demands.
+    homes
+        .iter()
+        .filter(|home| read.get::<ImageBuildDemand>(name, home).is_some())
+        .map(|home| flotilla_schema::Identity { kind: ImageBuildDemand::CODE, name: name.to_owned(), home: home.clone() })
+        .collect()
 }
 
 /// How far `reading` got, for choosing between two homes' launches of one build.

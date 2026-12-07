@@ -251,11 +251,6 @@ impl<D: Send + 'static, N: Clone + Ord + Debug + Send + Sync + 'static> Runner<D
         })
     }
 
-    /// The log this runner follows, for the reads a decision makes.
-    pub fn watch(&self) -> &EngineWatch {
-        &self.watch
-    }
-
     pub fn clock(&self) -> &Arc<dyn Clock> {
         &self.clock
     }

@@ -719,6 +719,11 @@ impl Views {
         self.inner.partitions.read().unwrap_or_else(PoisonError::into_inner).get(home).cloned()
     }
 
+    /// The name of the registered kind `code`.
+    pub fn kind_name(&self, code: KindCode) -> Option<&str> {
+        self.inner.kinds.get(code).map(|set| set.kind.as_str())
+    }
+
     /// Every partition, read as of one moment, the local home's brought up to its log first: its
     /// writer is in this process, so a reader here sees every write made here before it, as the
     /// one who wrote it expects. Another home's partition is as replication left it; a reader that

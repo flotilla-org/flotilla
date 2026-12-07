@@ -21,10 +21,7 @@ use flotilla_resources::{
     Clock,
 };
 use flotilla_schema::{Frozen, Identity, Kind, KindCode, Timestamp};
-use flotilla_schema_sqlite::{
-    stream::{CommitListener, Service},
-    Read, StoreError,
-};
+use flotilla_schema_sqlite::stream::{CommitListener, Service};
 use flotilla_state_machines::{
     edge_event,
     machines::lifecycle::{Lifecycle, LifecycleEdgeKind, LifecycleState},
@@ -35,7 +32,11 @@ use tokio::sync::{mpsc, Notify};
 
 use super::{Actuator, Backing, BackingEvent, Controller, DoorChanges, Holding, Holdings, ProviderFailure, Usability};
 use crate::{
-    engine::{environment_actuator::latest_state_of, LifecycleHome, Lifecycles, Step},
+    engine::{
+        environment_actuator::latest_state_of,
+        reads::{ReadError, Reading},
+        LifecycleHome, Lifecycles, Step,
+    },
     stored::{
         environment::{EnvironmentKind, EnvironmentRequest, HostDirectRecipe, Recipe},
         image_build::{Architecture, Delivery, ImageBuildKind, ImageBuildRequest, Reservation},
@@ -86,7 +87,7 @@ fn record_request() -> ImageBuildRequest {
     }
 }
 
-fn state_of(read: &mut Read<'_>, name: &str) -> Result<Option<LifecycleState>, StoreError> {
+fn state_of(read: &Reading, name: &str) -> Result<Option<LifecycleState>, ReadError> {
     latest_state_of::<ImageBuildKind>(read, name, HOME)
 }
 
@@ -203,13 +204,13 @@ impl Actuator<EnvironmentKind> for Scripted {
         vec![record(&format!("input-{key}")), record(&format!("holder-{key}"))]
     }
 
-    fn holder(&self, read: &mut Read<'_>, _: &str, request: &EnvironmentRequest) -> Result<Holding, StoreError> {
+    fn holder(&self, read: &Reading, _: &str, request: &EnvironmentRequest) -> Result<Holding, ReadError> {
         self.script().reads += 1;
         self.progress.notify_waiters();
         Ok(Holding::ended(state_of(read, &format!("holder-{}", key(request)))?.is_some_and(|state| state.gone())))
     }
 
-    fn usability(&self, read: &mut Read<'_>, request: &EnvironmentRequest) -> Result<Vec<Usability>, StoreError> {
+    fn usability(&self, read: &Reading, request: &EnvironmentRequest) -> Result<Vec<Usability>, ReadError> {
         let key = key(request);
         if !self.script().with_fact.contains(&key) {
             return Ok(Vec::new());
@@ -219,13 +220,13 @@ impl Actuator<EnvironmentKind> for Scripted {
         Ok(vec![Usability { fact: record(&name), usable }])
     }
 
-    fn told_about(&self, _: &mut Read<'_>, _: &str, request: &EnvironmentRequest) -> Result<Option<(String, Reclaiming)>, StoreError> {
+    fn told_about(&self, _: &Reading, _: &str, request: &EnvironmentRequest) -> Result<Option<(String, Reclaiming)>, ReadError> {
         let key = key(request);
         let convoy = self.script().convoys.get(&key).cloned().unwrap_or_else(|| format!("convoy-{key}"));
         Ok(Some((convoy, Reclaiming::Convoy)))
     }
 
-    fn release_blockers(&self, read: &mut Read<'_>, _: &str, request: &EnvironmentRequest) -> Result<Vec<Identity>, StoreError> {
+    fn release_blockers(&self, read: &Reading, _: &str, request: &EnvironmentRequest) -> Result<Vec<Identity>, ReadError> {
         let name = format!("served-{}", key(request));
         let live = state_of(read, &name)?.is_some_and(|state| state.live());
         Ok(if live { vec![record(&name)] } else { Vec::new() })

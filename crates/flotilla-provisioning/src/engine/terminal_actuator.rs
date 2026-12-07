@@ -40,7 +40,6 @@ use flotilla_resources::{
     ScreenObstruction, TerminalAttention, TerminalAttentionState, TerminalOccupancy,
 };
 use flotilla_schema::{reads::carry, Identity, Kind, KindCode, Text};
-use flotilla_schema_sqlite::{Read, StoreError};
 use flotilla_state_machines::{
     machines::{
         convoy::{Convoy, ConvoyLabel},
@@ -57,7 +56,7 @@ use super::{
     environment_actuator::{has_ended, state_of},
     environments::RecipeOf,
     launch_log::StagedFacts,
-    reads::StoreReads,
+    reads::{ReadError, Reading, StoreReads},
     terminals::{holder_vessel, stored_facts},
 };
 use crate::stored::{
@@ -365,7 +364,7 @@ where
         depends
     }
 
-    fn holder(&self, read: &mut Read<'_>, _: &str, request: &TerminalSessionRequest) -> Result<Holding, StoreError> {
+    fn holder(&self, read: &Reading, _: &str, request: &TerminalSessionRequest) -> Result<Holding, ReadError> {
         let environment = &request.environment;
         // An environment or lease this store does not read has not ended: its commit wakes the
         // session once it does.
@@ -382,33 +381,26 @@ where
         }
         // It ends with its vessel's convoy too: the convoy's checkouts are released only once its
         // crew's sessions are gone, and its vessel only once those checkouts are.
-        let Some(id) = read.resolve(VESSEL, vessel, &self.home)? else { return Ok(Holding::followed(false, lease)) };
-        let Some(loaded) = read.load::<Resource<Lifecycle<VesselKind>>>(id)? else { return Ok(Holding::followed(false, lease)) };
-        let convoy = &loaded.value.spec().convoy;
+        let Some(found) = read.get::<Resource<Lifecycle<VesselKind>>>(vessel, &self.home) else {
+            return Ok(Holding::followed(false, lease));
+        };
+        let convoy = &found.value.spec().convoy;
         let record = Identity { kind: CONVOY, name: convoy.name.to_string(), home: convoy.home.to_string() };
         // A convoy this store does not hold yet has not ended: its entries wake the session once
         // they replicate.
-        let ended = match read.resolve(CONVOY, &convoy.name, &convoy.home)? {
-            Some(id) => read.load::<Resource<Convoy>>(id)?.is_some_and(|loaded| loaded.value.label() != ConvoyLabel::Open),
-            None => false,
-        };
+        let ended = read.get::<Resource<Convoy>>(&convoy.name, &convoy.home).is_some_and(|found| found.value.label() != ConvoyLabel::Open);
         Ok(Holding { ended, records: vec![lease, record] })
     }
 
-    fn told_about(
-        &self,
-        read: &mut Read<'_>,
-        _: &str,
-        request: &TerminalSessionRequest,
-    ) -> Result<Option<(String, Reclaiming)>, StoreError> {
+    fn told_about(&self, read: &Reading, _: &str, request: &TerminalSessionRequest) -> Result<Option<(String, Reclaiming)>, ReadError> {
         let Some(vessel) = request.holder.as_ref().and_then(holder_vessel) else { return Ok(None) };
-        super::vessel::reclaiming(read, vessel, &self.home)
+        Ok(super::vessel::reclaiming(read, vessel, &self.home))
     }
 
-    fn usability(&self, read: &mut Read<'_>, request: &TerminalSessionRequest) -> Result<Vec<Usability>, StoreError> {
+    fn usability(&self, read: &Reading, request: &TerminalSessionRequest) -> Result<Vec<Usability>, ReadError> {
         let environment = &request.environment;
         let realised =
-            matches!(state_of::<EnvironmentKind>(read, &environment.name, &environment.home)?, Some(LifecycleState::Realised { .. }));
+            matches!(state_of::<EnvironmentKind>(read, &environment.name, &environment.home), Some(LifecycleState::Realised { .. }));
         let mut facts = vec![Usability { fact: environment.identity(), usable: realised }];
         facts.extend(self.brief_body(read, request)?);
         Ok(facts)
@@ -419,29 +411,20 @@ impl<P: ?Sized> TerminalActuator<P> {
     /// Whether an agent's brief artifact's body can be read here: the artifact was put here, or its
     /// writer has uploaded it. None for a launch whose brief is no artifact, or whose artifact this
     /// store does not hold: its seat is made only once the artifact has replicated here.
-    fn brief_body(&self, read: &mut Read<'_>, request: &TerminalSessionRequest) -> Result<Option<Usability>, StoreError> {
+    fn brief_body(&self, read: &Reading, request: &TerminalSessionRequest) -> Result<Option<Usability>, ReadError> {
         let Launch::Agent { brief, .. } = &request.source else { return Ok(None) };
         let Some(digest) = brief.value().artifact_digest.as_deref() else { return Ok(None) };
         let Some(vessel) = request.holder.as_ref().and_then(holder_vessel) else { return Ok(None) };
-        let Some(id) = read.resolve(VESSEL, vessel, &self.home)? else { return Ok(None) };
-        let Some(vessel) = read.load::<Resource<Lifecycle<VesselKind>>>(id)? else { return Ok(None) };
+        let Some(vessel) = read.get::<Resource<Lifecycle<VesselKind>>>(vessel, &self.home) else { return Ok(None) };
         let convoy = vessel.value.spec().convoy.name.clone();
-        let query = ArtifactRecord::by_convoy(&convoy);
-        let mut after = None;
-        loop {
-            let page = read.page(&query, after.as_ref(), 256)?;
-            for id in page.ids {
-                let Some(artifact) = read.load::<ArtifactRecord>(id)? else { continue };
-                if artifact.value.artifact_kind == "brief" && artifact.value.digest == digest {
-                    let usable = artifact.home == self.home || artifact.value.uploaded.is_some();
-                    return Ok(Some(Usability { fact: Identity { kind: ARTIFACT, name: artifact.name, home: artifact.home }, usable }));
-                }
-            }
-            match page.next {
-                Some(next) => after = Some(next),
-                None => return Ok(None),
-            }
-        }
+        let artifacts = read.query::<_, ArtifactRecord>(&ArtifactRecord::by_convoy(&convoy))?;
+        let Some(artifact) =
+            artifacts.into_iter().find(|artifact| artifact.value.artifact_kind == "brief" && artifact.value.digest == digest)
+        else {
+            return Ok(None);
+        };
+        let usable = *artifact.home == self.home || artifact.value.uploaded.is_some();
+        Ok(Some(Usability { fact: Identity { kind: ARTIFACT, name: artifact.name, home: artifact.home.to_string() }, usable }))
     }
 }
 

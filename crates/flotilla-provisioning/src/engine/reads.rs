@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use flotilla_engine_store::views::{Found, ResourceLog, ViewRead, Views};
-use flotilla_schema::{Address, Identity, IndexQuery, Kind, Ref, Timestamp};
+use flotilla_schema::{Address, Identity, IndexQuery, Kind, KindCode, Ref, Timestamp};
 use flotilla_schema_sqlite::{Read, ResourceId, StoreError, StoreHandle};
 use flotilla_state_machines::{
     edge_event,
@@ -151,6 +151,7 @@ pub struct StoreReads {
 pub struct Reading {
     views: Views,
     read: ViewRead,
+    store: Arc<StoreHandle>,
 }
 
 impl Reading {
@@ -187,6 +188,24 @@ impl Reading {
     pub fn views(&self) -> &ViewRead {
         &self.read
     }
+
+    /// The name of the registered kind `code`.
+    pub fn kind_name(&self, code: KindCode) -> Option<&str> {
+        self.views.kind_name(code)
+    }
+
+    /// Whether `identity` was archived at its home. The one read of the store a reading makes, and
+    /// only where the views do not hold the record: the archive is kept beside the log, not in the
+    /// views.
+    pub fn archived(&self, identity: &Identity) -> Result<bool, ReadError> {
+        archived(&self.store, identity)
+    }
+}
+
+fn archived(store: &StoreHandle, identity: &Identity) -> Result<bool, ReadError> {
+    let mut store = store.reader()?;
+    let archived = flotilla_engine_store::archive::archived(&mut store.read()?, identity)?;
+    Ok(archived)
 }
 
 /// Resource-facing lifecycle readings backed by the engine's keyed read port.
@@ -361,9 +380,7 @@ impl StoreReads {
     /// Whether `identity` was archived at its home: the archive is kept beside the log, not in
     /// the views.
     pub(crate) fn archived(&self, identity: &Identity) -> Result<bool, ReadError> {
-        let mut store = self.store.reader()?;
-        let archived = flotilla_engine_store::archive::archived(&mut store.read()?, identity)?;
-        Ok(archived)
+        archived(&self.store, identity)
     }
 
     /// When `home` was last heard from, as replication left it: the watermark is kept beside the
@@ -374,9 +391,10 @@ impl StoreReads {
         Ok(watermark.applied_through)
     }
 
-    pub(crate) fn read<T>(&self, read: impl FnOnce(&Reading) -> Result<T, ReadError>) -> Result<T, ReadError> {
+    /// `read` over the views as of one moment.
+    pub fn read<T>(&self, read: impl FnOnce(&Reading) -> Result<T, ReadError>) -> Result<T, ReadError> {
         let views = self.views()?;
-        let reading = Reading { read: views.read()?, views };
+        let reading = Reading { read: views.read()?, views, store: Arc::clone(&self.store) };
         read(&reading)
     }
 }

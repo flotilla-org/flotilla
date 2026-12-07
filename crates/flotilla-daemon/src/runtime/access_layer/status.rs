@@ -10,12 +10,14 @@ use std::{
 };
 
 use async_trait::async_trait;
+use flotilla_engine_store::views::Found;
 use flotilla_provider_runtime::{ChannelLabel, CommandRunner};
 use flotilla_provisioning::{
     engine::{
         access_deliveries::{AccessDeliveries, HeldDelivery},
         controller::{Actuator, Backing, Holding, ProviderFailure, Usability},
         plain_controlled::PlainLifecycle,
+        reads::{ReadError, Reading, StoreReads},
     },
     stored::environment::Environment,
 };
@@ -26,7 +28,6 @@ use flotilla_resources::{
     AccessDeliverySpec,
 };
 use flotilla_schema::{Identity, Kind, KindCode, Timestamp};
-use flotilla_schema_sqlite::{stream::Service, Read, ResourceId, StoreError};
 use flotilla_state_machines::{
     machines::convoy::{Convoy as EngineConvoy, ConvoyLabel},
     Cause, CauseCategory, Resource as EngineResource, StateValue,
@@ -208,42 +209,30 @@ impl Ending {
     }
 }
 
-/// The record of kind `code` named `name`: this home's, else the first other home's.
-fn find(read: &mut Read<'_>, code: KindCode, name: &str, home: &str) -> Result<Option<(ResourceId, Identity)>, StoreError> {
-    let mut found = None;
-    for id in read.resolve_named(code, name)? {
-        let Some((identity, _)) = read.identity(id)? else { continue };
-        let here = identity.home == home;
-        if found.is_none() || here {
-            found = Some((id, identity));
-        }
-        if here {
-            break;
-        }
-    }
-    Ok(found)
+/// The record of kind `K` named `name`: this home's, else the first other home's.
+fn find<K: Kind + Send + Sync + 'static>(read: &Reading, name: &str, home: &str) -> Option<Found<K>> {
+    let named = read.views().named::<K>(name);
+    let here = named.iter().position(|found| *found.home == *home);
+    named.into_iter().nth(here.unwrap_or(0))
 }
 
-/// Judges `delivery` against its place and its convoy, read in `read`. A place that ended is gone:
-/// its environment is not launched again. A convoy that ended is gone too: a launch is ended,
+/// Judges `delivery` against its place and its convoy, as `read` holds them. A place that ended is
+/// gone: its environment is not launched again. A convoy that ended is gone too: a launch is ended,
 /// never deleted, and holds no access. Not finding either is no record that it ended: the delivery
 /// is held, and its requester state stays. Imported ended convoys rely on the start pass (#3108
 /// ruling (x)): one held only by an access delivery the old fleet had not yet removed retires once
 /// this removes it.
-fn ending(read: &mut Read<'_>, delivery: &AccessDeliverySpec, home: &str, host_direct: &str) -> Result<Ending, StoreError> {
+fn ending(read: &Reading, delivery: &AccessDeliverySpec, home: &str, host_direct: &str) -> Ending {
     let environment = <EngineResource<Environment> as Kind>::CODE;
     let convoy_code = <EngineResource<EngineConvoy> as Kind>::CODE;
     let mut ending = Ending::default();
     let place = &delivery.place;
     // The host-direct place never ends.
     if place != host_direct {
-        match find(read, environment, place, home)? {
-            Some((id, identity)) => {
-                match read.load::<EngineResource<Environment>>(id)? {
-                    Some(loaded) => ending.place_gone = !loaded.value.state().live(),
-                    None => ending.unresolved.push(format!("its place `{place}` is not found")),
-                }
-                ending.followed.push(identity);
+        match find::<EngineResource<Environment>>(read, place, home) {
+            Some(found) => {
+                ending.place_gone = !found.value.state().live();
+                ending.followed.push(Identity { kind: environment, name: found.name, home: found.home.to_string() });
             }
             None => {
                 ending.unresolved.push(format!("its place `{place}` is not found"));
@@ -252,13 +241,10 @@ fn ending(read: &mut Read<'_>, delivery: &AccessDeliverySpec, home: &str, host_d
         }
     }
     if let Some(convoy) = convoy_of_access(&delivery.access) {
-        match find(read, convoy_code, &convoy, home)? {
-            Some((id, identity)) => {
-                match read.load::<EngineResource<EngineConvoy>>(id)? {
-                    Some(loaded) => ending.convoy_gone = loaded.value.state().label() != ConvoyLabel::Open,
-                    None => ending.unresolved.push(format!("its convoy `{convoy}` is not found")),
-                }
-                ending.followed.push(identity);
+        match find::<EngineResource<EngineConvoy>>(read, &convoy, home) {
+            Some(found) => {
+                ending.convoy_gone = found.value.state().label() != ConvoyLabel::Open;
+                ending.followed.push(Identity { kind: convoy_code, name: found.name, home: found.home.to_string() });
             }
             None => {
                 ending.unresolved.push(format!("its convoy `{convoy}` is not found"));
@@ -266,7 +252,7 @@ fn ending(read: &mut Read<'_>, delivery: &AccessDeliverySpec, home: &str, host_d
             }
         }
     }
-    Ok(ending)
+    ending
 }
 
 /// AccessDelivery's actuator on the engine [`Controller`] (#3964, #4415): a record is released,
@@ -278,7 +264,7 @@ fn ending(read: &mut Read<'_>, delivery: &AccessDeliverySpec, home: &str, host_d
 /// [`Controller`]: flotilla_provisioning::engine::controller::Controller
 pub(in crate::runtime) struct AccessDeliveryActuator {
     state: Arc<ControllerRuntimeState>,
-    service: Arc<Service>,
+    reads: StoreReads,
     home: String,
     /// Each record held because its place or convoy cannot be found, by name, with the reason
     /// last logged: a hold is logged when it begins or its reason changes, not at every pass.
@@ -289,25 +275,20 @@ impl AccessDeliveryActuator {
     pub(in crate::runtime) fn new(state: Arc<ControllerRuntimeState>) -> Self {
         let service = state.daemon.decided_store();
         let home = service.home().to_owned();
-        Self { state, service, home, held: Mutex::default() }
+        Self { state, reads: StoreReads::new(service.store()), home, held: Mutex::default() }
     }
 
     /// How `delivery` stands against its place and its convoy now.
-    async fn ending(&self, delivery: &AccessDeliverySpec) -> Result<Ending, String> {
-        let (service, delivery) = (Arc::clone(&self.service), delivery.clone());
-        let (home, host_direct) = (self.home.clone(), self.state.host_direct_environment_name.clone());
-        tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
-            service.with_reader(|store| ending(&mut store.read()?, &delivery, &home, &host_direct))
-        }))
-        .await
-        .map_err(|error| format!("read access delivery ending: {error}"))?
-        .map_err(|error| error.to_string())
+    fn ending(&self, delivery: &AccessDeliverySpec) -> Result<Ending, String> {
+        self.reads
+            .read(|read| Ok(ending(read, delivery, &self.home, &self.state.host_direct_environment_name)))
+            .map_err(|error| error.to_string())
     }
 
     /// Removes the requester state of `delivery`'s convoy from its SSH host once the convoy has
     /// ended. With the place gone too the host is no longer ours to drive, so nothing is removed.
     async fn release_requester_state(&self, delivery: &AccessDeliverySpec) -> Result<(), String> {
-        let ending = self.ending(delivery).await?;
+        let ending = self.ending(delivery)?;
         if !ending.convoy_gone || ending.place_gone {
             return Ok(());
         }
@@ -365,19 +346,19 @@ impl Actuator<PlainLifecycle<AccessDeliverySpec>> for AccessDeliveryActuator {
         Vec::new()
     }
 
-    fn holder(&self, read: &mut Read<'_>, name: &str, delivery: &AccessDeliverySpec) -> Result<Holding, StoreError> {
-        let ending = ending(read, delivery, &self.home, &self.state.host_direct_environment_name)?;
+    fn holder(&self, read: &Reading, name: &str, delivery: &AccessDeliverySpec) -> Result<Holding, ReadError> {
+        let ending = ending(read, delivery, &self.home, &self.state.host_direct_environment_name);
         let ended = ending.ended();
         self.hold(name, (!ended && !ending.unresolved.is_empty()).then(|| ending.unresolved.join("; ")));
         Ok(Holding { ended, records: ending.followed })
     }
 
-    fn told_about(&self, _: &mut Read<'_>, _: &str, delivery: &AccessDeliverySpec) -> Result<Option<(String, Reclaiming)>, StoreError> {
+    fn told_about(&self, _: &Reading, _: &str, delivery: &AccessDeliverySpec) -> Result<Option<(String, Reclaiming)>, ReadError> {
         Ok(convoy_of_access(&delivery.access).map(|convoy| (convoy, Reclaiming::Convoy)))
     }
 
     /// Nothing waits: a record is never tried.
-    fn usability(&self, _: &mut Read<'_>, _: &AccessDeliverySpec) -> Result<Vec<Usability>, StoreError> {
+    fn usability(&self, _: &Reading, _: &AccessDeliverySpec) -> Result<Vec<Usability>, ReadError> {
         Ok(Vec::new())
     }
 }

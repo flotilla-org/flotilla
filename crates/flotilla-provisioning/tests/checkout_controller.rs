@@ -480,12 +480,14 @@ fn ended_across_a_snapshot(write: impl FnOnce(&CheckoutFixture)) -> bool {
     alpha.inputs.stage("found", vec![ChangeItem::new(convoy.clone(), Some(read_at.to_string()))]);
     let found = alpha.lifecycles.request("found", request, Timestamp::from_datetime(&flotilla_resources::clock::now())).expect("requested");
 
-    let store = alpha_service.store();
-    let mut store = store.lock().expect("store");
-    let mut read = store.read().expect("read");
-    let held = read.resolve(convoy.kind, &convoy.name, &convoy.home).expect("resolve").expect("the convoy is held at alpha");
-    assert!(read.changes(held, 0, 16).expect("entries").is_empty(), "alpha holds the convoy from a snapshot alone");
-    convoy_holding(&mut read, found.name(), "alpha").expect("judged").ended
+    {
+        let store = alpha_service.store();
+        let mut store = store.lock().expect("store");
+        let mut read = store.read().expect("read");
+        let held = read.resolve(convoy.kind, &convoy.name, &convoy.home).expect("resolve").expect("the convoy is held at alpha");
+        assert!(read.changes(held, 0, 16).expect("entries").is_empty(), "alpha holds the convoy from a snapshot alone");
+    }
+    StoreReads::new(alpha_service.store()).read(|read| convoy_holding(read, found.name(), "alpha")).expect("judged").ended
 }
 
 // Behaviour: where the Convoy's entries after the version read were lost to a snapshot, its end

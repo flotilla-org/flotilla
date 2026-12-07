@@ -35,7 +35,7 @@ use super::{
     controller::{Actuator, Backing, Holding, ProviderFailure, Usability},
     environments::{launch_facts, spec_of},
     launch_log::{Fence, StagedFacts},
-    reads::{latest, StoreReads},
+    reads::{latest, ReadError, Reading, StoreReads},
     record_read, Gather,
 };
 use crate::{
@@ -78,31 +78,26 @@ pub struct EnvironmentActuator<R> {
 }
 
 /// The lifecycle state of the newest launch of `name` at `home`.
-pub(crate) fn latest_state_of<K>(read: &mut Read<'_>, name: &str, home: &str) -> Result<Option<LifecycleState>, StoreError>
+pub(crate) fn latest_state_of<K>(read: &Reading, name: &str, home: &str) -> Result<Option<LifecycleState>, ReadError>
 where
     K: crate::stored::Launches,
-    Resource<Lifecycle<K>>: Kind,
+    Resource<Lifecycle<K>>: Kind + Send + Sync + 'static,
 {
-    let Some((id, _)) = read.integer_index_keys_before(&K::by_launch(name), home, i64::MAX, 1)?.first().copied() else {
-        return Ok(None);
-    };
-    Ok(read.load::<Resource<Lifecycle<K>>>(id)?.map(|loaded| loaded.value.state().clone()))
+    Ok(read.query_at::<_, Resource<Lifecycle<K>>>(&K::by_launch(name), home)?.pop().map(|found| found.value.state().clone()))
 }
 
-/// Whether the `K` resource `name` at `home` has ended, as this store reads it: an end state it
-/// reached, or the tombstone its home's archive left. One this store does not read (never seen
-/// here, or its replica missing or behind) is not known to have ended, and has not.
-pub(crate) fn has_ended<K>(read: &mut Read<'_>, name: &str, home: &str) -> Result<bool, StoreError>
+/// Whether the `K` resource `name` at `home` has ended, as `read` holds it: an end state it
+/// reached, or, where the views do not hold it, the tombstone its home's archive left. One this
+/// store does not read (never seen here, or its replica missing or behind) is not known to have
+/// ended, and has not.
+pub(crate) fn has_ended<K>(read: &Reading, name: &str, home: &str) -> Result<bool, ReadError>
 where
     K: flotilla_state_machines::machines::lifecycle::LifecycleKind,
-    Resource<Lifecycle<K>>: Kind,
+    Resource<Lifecycle<K>>: Kind + Send + Sync + 'static,
 {
-    match state_of::<K>(read, name, home)? {
+    match state_of::<K>(read, name, home) {
         Some(state) => Ok(!state.live()),
-        None => flotilla_engine_store::archive::archived(
-            read,
-            &Identity { kind: Resource::<Lifecycle<K>>::CODE, name: name.to_owned(), home: home.to_owned() },
-        ),
+        None => read.archived(&Identity { kind: Resource::<Lifecycle<K>>::CODE, name: name.to_owned(), home: home.to_owned() }),
     }
 }
 
@@ -146,13 +141,12 @@ pub(crate) fn host_provider(provider: &Address) -> Option<(&str, &str)> {
 }
 
 /// The lifecycle state of the `K` resource `name` at `home`.
-pub(crate) fn state_of<K>(read: &mut Read<'_>, name: &str, home: &str) -> Result<Option<LifecycleState>, StoreError>
+pub(crate) fn state_of<K>(read: &Reading, name: &str, home: &str) -> Option<LifecycleState>
 where
     K: flotilla_state_machines::machines::lifecycle::LifecycleKind,
-    Resource<Lifecycle<K>>: Kind,
+    Resource<Lifecycle<K>>: Kind + Send + Sync + 'static,
 {
-    let Some(id) = read.resolve(Resource::<Lifecycle<K>>::CODE, name, home)? else { return Ok(None) };
-    Ok(read.load::<Resource<Lifecycle<K>>>(id)?.map(|loaded| loaded.value.state().clone()))
+    read.get::<Resource<Lifecycle<K>>>(name, home).map(|found| found.value.state().clone())
 }
 
 impl<R> EnvironmentActuator<R> {
@@ -308,7 +302,7 @@ where
         depends
     }
 
-    fn holder(&self, read: &mut Read<'_>, _: &str, request: &EnvironmentRequest) -> Result<Holding, StoreError> {
+    fn holder(&self, read: &Reading, _: &str, request: &EnvironmentRequest) -> Result<Holding, ReadError> {
         // The vessel's lease is homed here, on its pinned host. A lease this store does not read
         // has not ended: its commit wakes the environment once it does.
         let Some(vessel) = vessel_of(&request.holder) else { return Ok(Holding::open()) };
@@ -316,18 +310,16 @@ where
         Ok(Holding::followed(has_ended::<VesselKind>(read, vessel, &self.home)?, lease))
     }
 
-    fn usability(&self, read: &mut Read<'_>, request: &EnvironmentRequest) -> Result<Vec<Usability>, StoreError> {
+    fn usability(&self, read: &Reading, request: &EnvironmentRequest) -> Result<Vec<Usability>, ReadError> {
         let mut facts = Vec::new();
         if let Some((host, instance)) = host_provider(&request.provider) {
-            if let Some(id) = read.resolve(OBSERVATION, host, &self.home)? {
-                if let Some(observation) = read.load::<HostObservation>(id)? {
-                    // A provider the host has not reported is not judged here: provisioning reports it.
-                    if let Some(provider) = observation.value.providers.get(instance) {
-                        facts.push(Usability {
-                            fact: Identity { kind: OBSERVATION, name: host.to_owned(), home: self.home.clone() },
-                            usable: provider.readiness == Readiness::Ready,
-                        });
-                    }
+            if let Some(observation) = read.get::<HostObservation>(host, &self.home) {
+                // A provider the host has not reported is not judged here: provisioning reports it.
+                if let Some(provider) = observation.value.providers.get(instance) {
+                    facts.push(Usability {
+                        fact: Identity { kind: OBSERVATION, name: host.to_owned(), home: self.home.clone() },
+                        usable: provider.readiness == Readiness::Ready,
+                    });
                 }
             }
         }
@@ -344,19 +336,27 @@ where
         Ok(facts)
     }
 
-    fn told_about(&self, read: &mut Read<'_>, _: &str, request: &EnvironmentRequest) -> Result<Option<(String, Reclaiming)>, StoreError> {
+    fn told_about(&self, read: &Reading, _: &str, request: &EnvironmentRequest) -> Result<Option<(String, Reclaiming)>, ReadError> {
         let Some(vessel) = vessel_of(&request.holder) else { return Ok(None) };
-        super::vessel::reclaiming(read, vessel, &self.home)
+        Ok(super::vessel::reclaiming(read, vessel, &self.home))
     }
 
     /// The checkouts made in it and the terminal sessions running in it: each is released
     /// before the environment it lives in.
-    fn release_blockers(&self, read: &mut Read<'_>, name: &str, _: &EnvironmentRequest) -> Result<Vec<Identity>, StoreError> {
-        Ok(blockers(read, name, &self.home)?.into_iter().map(|(identity, _)| identity).collect())
+    fn release_blockers(&self, read: &Reading, name: &str, _: &EnvironmentRequest) -> Result<Vec<Identity>, ReadError> {
+        let environment = Ref::new(name.to_owned(), self.home.clone());
+        let mut blockers = live_viewed::<CheckoutKind, _>(read, &CheckoutRequest::by_environment(&environment), CHECKOUT)?;
+        blockers.extend(live_viewed::<TerminalSessionKind, _>(
+            read,
+            &TerminalSessionRequest::by_environment(&environment),
+            TERMINAL_SESSION,
+        )?);
+        Ok(blockers)
     }
 }
 
-/// The live checkouts and terminal sessions in environment `name` at `home`, each at its version.
+/// The live checkouts and terminal sessions in environment `name` at `home`, each at its version,
+/// as its release fence reads them in the decision's own transaction.
 fn blockers(reads: &mut impl Pages, name: &str, home: &str) -> Result<Vec<(Identity, u64)>, StoreError> {
     let environment = Ref::new(name.to_owned(), home.to_owned());
     let mut blockers = live::<CheckoutKind, _>(reads, &CheckoutRequest::by_environment(&environment), CHECKOUT)?;
@@ -424,6 +424,21 @@ impl Pages for Write<'_> {
     fn load_of<K: Kind>(&mut self, id: ResourceId) -> Result<Option<Loaded<K>>, StoreError> {
         self.load(id)
     }
+}
+
+/// The live resources of kind `K` that `query` selects, as `code` identities: [`live`] on a views
+/// read.
+pub(crate) fn live_viewed<K, Q>(read: &Reading, query: &flotilla_schema::IndexQuery<Q>, code: KindCode) -> Result<Vec<Identity>, ReadError>
+where
+    K: flotilla_state_machines::machines::lifecycle::LifecycleKind,
+    Resource<Lifecycle<K>>: Kind + Send + Sync + 'static,
+{
+    let found = read.query::<_, Resource<Lifecycle<K>>>(query)?;
+    Ok(found
+        .into_iter()
+        .filter(|found| found.value.state().live())
+        .map(|found| Identity { kind: code, name: found.name, home: found.home.to_string() })
+        .collect())
 }
 
 /// The live resources of kind `K` that `query` selects, as `code` identities, each at its version.
