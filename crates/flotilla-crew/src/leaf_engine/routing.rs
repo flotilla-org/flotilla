@@ -2,14 +2,14 @@
 use std::{
     collections::{hash_map::Entry, HashMap, HashSet},
     future::Future,
-    sync::Weak,
+    sync::{Arc, Weak},
 };
 
 use flotilla_change_request::observation::ChangeRequestKey;
 use flotilla_protocol::LeafAddress;
 use flotilla_resources::{
     address::{leaf_address, record_name},
-    ForgeSpec, ReadWatchEvent, Resource, ResourceError,
+    ForgeSpec, Resource, ResourceError,
 };
 use flotilla_store::kind_ports::KindQueried;
 use futures::{
@@ -117,6 +117,12 @@ struct NamespaceRouting {
 pub(super) struct SubscriptionRouting {
     pub(super) dependencies: HashMap<uuid::Uuid, RowDependencies>,
     namespaces: HashMap<String, NamespaceRouting>,
+    /// Each namespace whose watches are being opened: its later registrants wait on the one open
+    /// in flight, then join the router it starts.
+    opening: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
+    /// Namespace routers started, each from one open of its watches.
+    #[cfg(test)]
+    pub(super) opens: usize,
     #[cfg(test)]
     pub(super) events_processed: usize,
     #[cfg(test)]
@@ -152,25 +158,16 @@ async fn object_watch<T: Resource>(
     namespace: &str,
     kind: ObjectKind,
 ) -> Result<BoxStream<'static, Result<ObjectAddress, ResourceError>>, ResourceError> {
+    // The router wakes rows by name and reads their records itself: it follows names alone.
     Ok(records
-        .watch(namespace)
+        .changed_names(namespace)
         .await?
-        .map(move |event| {
-            event.map(|event| {
-                let name = match event {
-                    ReadWatchEvent::Added(item) | ReadWatchEvent::Modified(item) | ReadWatchEvent::Deleted(item) => {
-                        item.object.metadata.name
-                    }
-                    ReadWatchEvent::DeletedByName { tombstone, .. } => tombstone.name,
-                };
-                ObjectAddress { kind, name }
-            })
-        })
+        .map(move |name| name.map(|name| ObjectAddress { kind, name }))
         .chain(futures::stream::once(async { Err(ResourceError::other("leaf object watch closed")) }))
         .boxed())
 }
 
-async fn open_watches(reads: &LeafReads, namespace: &str) -> Result<ObjectEvents, ResourceError> {
+pub(super) async fn open_watches(reads: &LeafReads, namespace: &str) -> Result<ObjectEvents, ResourceError> {
     let mut streams = SelectAll::new();
     // Watches precede addressed reads, buffering changes across initial load/resync.
     streams.push(object_watch(&*reads.convoys, namespace, ObjectKind::Convoy).await?);
@@ -248,8 +245,8 @@ impl LeafSubscriptionTable {
         .await
     }
 
-    // The watch opener is an internal store-I/O seam. Registration rechecks
-    // namespace ownership after opening; concurrent candidates are discarded.
+    // The watch opener is an internal store-I/O seam. A namespace's watches are opened once: a
+    // registrant finding them being opened waits on that open, then joins the router it started.
     pub(super) async fn register_routing_with(
         &self,
         row: &LeafSubscriptionRow,
@@ -260,36 +257,41 @@ impl LeafSubscriptionTable {
         // host-spelled subject for a declared Forge derives no dependency.
         let dependencies =
             self.inner.routing.lock().await.dependencies.get(&row.id).cloned().unwrap_or_else(|| RowDependencies::derive(row, &[]));
-        tokio::pin!(opening);
-        let mut streams = None;
-        loop {
-            let mut routing = self.inner.routing.lock().await;
-            let namespace = match routing.namespaces.entry(row.namespace.clone()) {
-                Entry::Occupied(entry) => entry.into_mut(),
-                Entry::Vacant(entry) => {
-                    let Some(streams) = streams.take() else {
-                        drop(routing);
-                        // No table lock is held across I/O or recovery backoff.
-                        streams = Some(opening.as_mut().await?);
-                        continue;
-                    };
-                    let task = tokio::spawn(route_events(
-                        std::sync::Arc::downgrade(&self.inner),
-                        self.inner.reads.clone(),
-                        row.namespace.clone(),
-                        streams,
-                    ));
-                    entry.insert(NamespaceRouting { index: HashMap::new(), rows: HashMap::new(), _task: RouterTask(task) })
+        let mut routing = self.inner.routing.lock().await;
+        if !routing.namespaces.contains_key(&row.namespace) {
+            let gate = Arc::clone(routing.opening.entry(row.namespace.clone()).or_default());
+            // No table lock is held across I/O or recovery backoff.
+            drop(routing);
+            let _opener = gate.lock().await;
+            routing = self.inner.routing.lock().await;
+            if !routing.namespaces.contains_key(&row.namespace) {
+                drop(routing);
+                let streams = opening.await?;
+                routing = self.inner.routing.lock().await;
+                let task =
+                    tokio::spawn(route_events(Arc::downgrade(&self.inner), self.inner.reads.clone(), row.namespace.clone(), streams));
+                routing.namespaces.insert(
+                    row.namespace.clone(),
+                    NamespaceRouting { index: HashMap::new(), rows: HashMap::new(), _task: RouterTask(task) },
+                );
+                #[cfg(test)]
+                {
+                    routing.opens += 1;
                 }
-            };
-            let (sender, receiver) = watch::channel(());
-            namespace.rows.insert(row.id, sender.clone());
-            for address in &dependencies.objects {
-                namespace.index.entry(address.clone()).or_default().insert(row.id, sender.clone());
             }
-            routing.dependencies.insert(row.id, dependencies.clone());
-            return Ok((dependencies, receiver));
+            if routing.opening.get(&row.namespace).is_some_and(|held| Arc::ptr_eq(held, &gate)) {
+                routing.opening.remove(&row.namespace);
+            }
         }
+        let routing = &mut *routing;
+        let namespace = routing.namespaces.get_mut(&row.namespace).expect("the namespace's router was started above");
+        let (sender, receiver) = watch::channel(());
+        namespace.rows.insert(row.id, sender.clone());
+        for address in &dependencies.objects {
+            namespace.index.entry(address.clone()).or_default().insert(row.id, sender.clone());
+        }
+        routing.dependencies.insert(row.id, dependencies.clone());
+        Ok((dependencies, receiver))
     }
 
     pub(super) async fn remove_routing(&self, id: uuid::Uuid) {
