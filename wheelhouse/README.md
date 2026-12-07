@@ -23,7 +23,7 @@ limited on some platforms, or covered by CI on only some:
 | [Table View](#table-view) | yes | yes | yes |
 | [Overview](#overview) | yes | yes | yes |
 | [Subject workspaces and the tool strip](#subject-workspaces-and-the-tool-strip) | yes | yes | yes |
-| [Remote crew terminals](#remote-crew-terminals) | yes | yes, not covered by CI | no: Cleat's command transport is Unix only |
+| [Remote crew terminals](#remote-crew-terminals) | yes | yes, not covered by CI | through Tender only, not covered by CI: Cleat's command transport is Unix only |
 | [Shared terminal attachments](#remote-crew-terminals) | yes | yes, not covered by CI | yes, not covered by CI |
 | [Automation Endpoint](#automation-endpoint) | yes | yes | yes, on a named pipe; its route tests run on macOS and Linux only |
 | [Jackstay views](#jackstay-views) | yes | yes | yes |
@@ -170,12 +170,13 @@ provider such as Flotilla. See [subject workspaces](docs/design/subject-workspac
 ## Remote crew terminals
 
 A crew session on another host opens as an ordinary Terminal View on its Cleat
-session over ssh (`cleat proxy`), with no nested `flotilla attach` terminal
-(#104). Turn off **Direct Cleat Attach** to use the attach command instead.
-Views of one session share one Cleat attachment, and sessions on one daemon share
-one connection (#417). Remote Views need Cleat's command transport, which is Unix
-only: on Windows they show its unsupported error. CI runs these checks on macOS
-only. See [remote terminals](docs/design/remote-terminals.md).
+session, with no nested `flotilla attach` terminal (#104): through its Tender
+Binding where the crew's Cleat is published (#792), a Unix socket or, on Windows,
+a named pipe; otherwise over ssh (`cleat proxy`). Turn off **Direct Cleat
+Attach** to use the attach command instead. Views of one session share one Cleat
+attachment, and sessions on one daemon share one connection (#417). The ssh route
+needs Cleat's command transport, which is Unix only: on Windows it shows its
+unsupported error. CI runs these checks on macOS only. See [remote terminals](docs/design/remote-terminals.md).
 
 ## Automation Endpoint
 

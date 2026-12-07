@@ -365,8 +365,8 @@ uishell_managed_content_diagnostics(RD_WindowState *ws)
     for(U64 i = 0; i < ArrayCount(expected); i++)
     { endpoint = endpoint && str8_match(rd_cfg_setting_child(direct_view, str8_cstring(expected[i][0]))->first->string, str8_cstring(expected[i][1]), 0); }
     // The core computes the Binding's socket under this account's Tender
-    // runtime directory (where there is one).
-    endpoint = endpoint && (OS_WINDOWS || rd_cfg_setting_child(direct_view, str8_lit("cleat_socket"))->first->string.size != 0);
+    // runtime directory: a socket path, or a pipe name on Windows.
+    endpoint = endpoint && (rd_cfg_setting_child(direct_view, str8_lit("cleat_socket"))->first->string.size != 0);
     ManagedCheck(endpoint, "its first plan makes the primary a terminal of the endpoint's session");
     UIShell_ViewSpec spec = {0};
     String8 taken[UISHELL_STORE_TAKEN_MAX];
@@ -376,7 +376,7 @@ uishell_managed_content_diagnostics(RD_WindowState *ws)
                  "the endpoint view's spec reads back as a Cleat session");
     UIShell_ViewSpec typo = spec;
     typo.cleat_socket = str8_zero();
-    ManagedCheck((OS_WINDOWS || uishell_store_unshown(scratch.arena, str8_lit("primary"), &spec).size == 0) &&
+    ManagedCheck(uishell_store_unshown(scratch.arena, str8_lit("primary"), &spec).size == 0 &&
                  uishell_store_unshown(scratch.arena, str8_lit("primary"), &typo).size != 0,
                  "an endpoint with no Binding socket on this machine is unshown");
     WheelhouseSlotContent *plan = wheelhouse_slot_plan(opened.core, uishell_sidebar_workspace(uishell_workspace_id_from_cfg(direct_workspace)),

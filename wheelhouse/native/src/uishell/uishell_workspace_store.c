@@ -770,14 +770,14 @@ uishell_store_unshown(Arena *arena, String8 key, UIShell_ViewSpec *spec)
     }
     case WHEELHOUSE_SLOT_AGENT_SESSION:
     {
-      // The Agent View client reaches Unix sockets only, for now, and a
+      // The Agent View client reaches a Local Endpoint here (a Unix socket,
+      // or a named pipe on Windows) or, on Unix, one forwarded over ssh; a
       // transport Wheelhouse doesn't know is never guessed at.
       B32 ssh = str8_match(spec->agent_transport, str8_lit("ssh"), 0);
       if(spec->endpoint.size == 0) { return push_str8f(arena, "agent thread %S has no Tender Binding on this machine", spec->agent_thread); }
       if(!ssh && spec->agent_transport.size)
       { return push_str8f(arena, "agent thread %S over transport \"%S\"", spec->agent_thread, spec->agent_transport); }
       if(OS_WINDOWS && ssh) { return push_str8f(arena, "agent thread %S on %S", spec->agent_thread, spec->agent_host); }
-      if(OS_WINDOWS) { return push_str8f(arena, "agent thread %S at %S", spec->agent_thread, spec->endpoint); }
       return str8_zero();
     }
     case WHEELHOUSE_SLOT_JACKSTAY:

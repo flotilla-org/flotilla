@@ -1,7 +1,7 @@
 //! An agent session published through Tender opens at its Binding socket:
 //! the real `fearnought` server, listening where Tender would bind the
 //! publication, is watched and posted to through the planned slot.
-#![cfg(all(unix, feature = "json"))]
+#![cfg(all(any(unix, windows), feature = "json"))]
 use std::ptr;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -40,11 +40,17 @@ for line in sys.stdin:
 
 fn threads_served(socket: &std::path::Path) -> String {
     use std::io::{Read, Write};
-    let Ok(mut stream) = std::os::unix::net::UnixStream::connect(socket) else { return String::new() };
+    #[cfg(unix)]
+    let stream = std::os::unix::net::UnixStream::connect(socket);
+    // A Binding on Windows is a named pipe, opened as a file.
+    #[cfg(windows)]
+    let stream = std::fs::OpenOptions::new().read(true).write(true).open(socket);
+    let Ok(mut stream) = stream else { return String::new() };
     let _ = stream.write_all(b"GET /threads HTTP/1.0\r\nHost: agent\r\n\r\n");
-    let mut reply = String::new();
-    let _ = stream.read_to_string(&mut reply);
-    reply
+    // A pipe whose server hangs up reads as broken, not as EOF: keep what came.
+    let mut reply = Vec::new();
+    let _ = stream.read_to_end(&mut reply);
+    String::from_utf8_lossy(&reply).into_owned()
 }
 
 unsafe fn conversation_until(watch: *mut WheelhouseAgentWatch, rich: *mut WheelhouseRichText, subscription: u64, wanted: &str) {
@@ -66,8 +72,12 @@ unsafe fn conversation_until(watch: *mut WheelhouseAgentWatch, rich: *mut Wheelh
 #[test]
 fn a_published_agent_session_is_watched_and_answered_at_its_binding_socket() {
     // Under /tmp, not the per-user temp directory: a Binding's socket path must fit sun_path. The root is
-    // process-wide, so this stays the only test in the file.
+    // process-wide, so this stays the only test in the file. On Windows the Binding is a pipe named for this
+    // account, whatever the root.
+    #[cfg(unix)]
     let root = std::path::PathBuf::from(format!("/tmp/wh-pub-{}", std::process::id()));
+    #[cfg(windows)]
+    let root = std::env::temp_dir().join(format!("wh-pub-{}", std::process::id()));
     struct Removed(std::path::PathBuf);
     impl Drop for Removed {
         fn drop(&mut self) {
@@ -79,24 +89,29 @@ fn a_published_agent_session_is_watched_and_answered_at_its_binding_socket() {
     std::env::set_var("TENDER_ROOT", &root);
     let runtime = tender_types::paths::runtime_dir_from_env().unwrap();
     let binding = tender_types::paths::binding_path(&runtime, &tender_types::PublicationId::new("vessel/worker", "agent/p1"));
-    std::fs::create_dir_all(binding.parent().unwrap()).unwrap();
-    for dir in [&runtime, binding.parent().unwrap()] {
-        std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    #[cfg(unix)]
+    {
+        std::fs::create_dir_all(binding.parent().unwrap()).unwrap();
+        for dir in [&runtime, binding.parent().unwrap()] {
+            std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        }
     }
+    let python = if cfg!(windows) { "python" } else { "python3" };
     let server = {
         let binding = binding.clone();
         std::thread::spawn(move || {
             tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap().block_on(fearnought::serve(
                 &binding,
                 fearnought::Options::default(),
-                vec![vec!["python3".into(), "-c".into(), FEEDER.into()]],
+                vec![vec![python.into(), "-c".into(), FEEDER.into()]],
                 || {},
                 std::future::pending(),
             ))
         })
     };
+    // Opening a pipe to see that it exists would take one of its instances.
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !binding.exists() {
+    while cfg!(unix) && !binding.exists() {
         assert!(Instant::now() < deadline, "the server didn't listen at {binding:?}");
         assert!(!server.is_finished(), "the server stopped: {:?}", server.join());
         sleep(Duration::from_millis(20));
@@ -106,6 +121,7 @@ fn a_published_agent_session_is_watched_and_answered_at_its_binding_socket() {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !threads_served(&binding).contains("\"t1\"") {
         assert!(Instant::now() < deadline, "the feeder's thread t1 never appeared");
+        assert!(!server.is_finished(), "the server stopped: {:?}", server.join());
         sleep(Duration::from_millis(20));
     }
 

@@ -6,7 +6,7 @@ format = 1
 [cleat]
 env = "CLEAT_REV"
 repo = "flotilla-org/cleat"
-rev = "ac43c3757c53c311c33d90429b5f996910dac9e0"
+rev = "05d83ea666d3890ee332dd69f3cbbab74b003ba4"
 track = "manual"
 # Views within an attachment (cleat#399, cleat#400): one attachment per
 # session shared by every View of it (#417); packet protocol 16, which only a
@@ -17,6 +17,8 @@ track = "manual"
 # (cleat#406), shown in the View's pill. Provider ABI 12 (cleat#407) adds
 # cleat_session_desc.argv/argc to run a program without a shell; Wheelhouse
 # leaves them zero. The packet protocol is unchanged, so no new rollout.
+# On Windows a Tender Binding's pipe path connects as a pipe (cleat#423), so
+# crew terminals open through Tender there.
 
 [jackstay]
 env = "JACKSTAY_REV"

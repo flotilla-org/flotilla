@@ -224,19 +224,20 @@ pub(crate) struct SpecStorage {
     socket: String,
 }
 
-/// The socket of the Tender Binding of the publication `name` in `scope`: a
-/// path on this machine, whichever host carries the daemon. None where there
-/// is no Tender runtime directory to compute it under.
-#[cfg(unix)]
+/// The Local Endpoint of the Tender Binding of the publication `name` in
+/// `scope`, on this machine whichever host carries the daemon: a socket path,
+/// or a pipe name on Windows. None where there is no Tender runtime directory
+/// to compute it under.
+#[cfg(any(unix, windows))]
 fn binding_socket(scope: &str, name: &str) -> Option<String> {
     let runtime = tender_types::paths::runtime_dir_from_env().ok()?;
     let path = tender_types::paths::binding_path(&runtime, &tender_types::PublicationId::new(scope, name));
-    // Tender hashes a name that would not fit a socket path, but a runtime
+    // Tender hashes a name that would not fit an endpoint, but a runtime
     // directory too long for any Binding leaves nothing to attach through.
-    path.into_os_string().into_string().ok().filter(|path| path.len() <= tender_types::paths::MAX_SOCKET_PATH)
+    path.into_os_string().into_string().ok().filter(|path| path.len() <= tender_types::paths::MAX_ENDPOINT)
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn binding_socket(_scope: &str, _name: &str) -> Option<String> {
     None
 }
