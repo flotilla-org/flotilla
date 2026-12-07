@@ -1053,6 +1053,22 @@ wm_window_is_fullscreen(WM_Window handle)
   return result;
 }
 
+// The radius macOS rounds the window's corners to, in points; 0 when its
+// corners are square (full screen) or AppKit doesn't say. AppKit keeps it
+// private (`_cornerRadius`; 16 on macOS 26 for a titled window), so ask
+// only if the window answers.
+internal F32
+mac_wm_window_corner_radius(WM_Window handle)
+{
+  MAC_WM_Window *window = mac_wm_window_from_handle(handle);
+  if(window == 0 || wm_window_is_fullscreen(handle)) { return 0.f; }
+  SEL selector = NSSelectorFromString(@"_cornerRadius");
+  if(![window->ns_window respondsToSelector:selector]) { return 0.f; }
+  CGFloat (*corner_radius)(id, SEL) = (CGFloat (*)(id, SEL))objc_msgSend;
+  CGFloat radius = corner_radius(window->ns_window, selector);
+  return (radius > 0 && radius < 64) ? (F32)radius : 0.f;
+}
+
 internal void
 wm_window_set_fullscreen(WM_Window handle, B32 fullscreen)
 {

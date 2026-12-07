@@ -9497,7 +9497,13 @@ rd_window_frame(void)
         UI_BoxFlags top_bar_flags = UI_BoxFlag_Clip|UI_BoxFlag_DefaultFocusNav|UI_BoxFlag_DisableFocusOverlay;
         if(!tabs_in_title_bar) { top_bar_flags |= UI_BoxFlag_Clickable|UI_BoxFlag_DrawBorder|UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawDropShadow; }
         ui_set_next_child_layout_axis(Axis2_Y);
-        ui_set_next_rect(top_bar_rect);
+        // Its border is the line under the bar; where the OS rounds the window
+        // and draws its edge, the bar's left and top border sit just off it.
+        Rng2F32 top_bar_box_rect = top_bar_rect;
+#if OS_MAC
+        if(mac_wm_window_corner_radius(ws->os) > 0.f) { top_bar_box_rect.x0 -= 1.f; top_bar_box_rect.y0 -= 1.f; }
+#endif
+        ui_set_next_rect(top_bar_box_rect);
         UI_Box *top_bar_pane = ui_build_box_from_string(top_bar_flags, str8_lit("###top_bar"));
         UI_Parent(top_bar_pane) UI_PrefWidth(ui_pct(1, 0)) UI_WidthFill UI_Row UI_Focus(UI_FocusKind_Null)
       {
@@ -10507,11 +10513,20 @@ rd_window_frame(void)
     }
     
     //- rjf: draw background color
+    // The border follows the corners the OS rounds the window to: square, it
+    // runs off where they curve and the window is clipped.
+    F32 window_corner_radius = 0.f;
+#if OS_MAC
+    window_corner_radius = mac_wm_window_corner_radius(ws->os);
+#endif
     {
-      dr_rect(wm_client_rect_from_window(ws->os), base_background_color, 0, 0, 0);
+      dr_rect(wm_client_rect_from_window(ws->os), base_background_color, window_corner_radius, 0, 0);
     }
     
     //- rjf: draw window border
+    // Where the OS rounds the window it also draws its edge; a border of our
+    // own just inside it doubles the edge.
+    if(window_corner_radius == 0.f)
     {
       dr_rect(wm_client_rect_from_window(ws->os), base_border_color, 0, 1.f, border_softness*0.5f);
     }
