@@ -110,6 +110,13 @@ def check(executable):
     kernel.WaitForSingleObject.argtypes = [W.HANDLE, W.DWORD]
     kernel.CloseHandle.argtypes = [W.HANDLE]
     user = C.WinDLL("user32", use_last_error=True)
+    # Wheelhouse is per-monitor DPI aware. Windows rescales the coordinates of
+    # mouse messages a DPI-unaware process posts to it, so on a scaled display
+    # (150%: 120 pixels apart arrive 180 apart) the posted positions would not
+    # be the ones checked. Post them in the same DPI context as the window.
+    user.SetProcessDpiAwarenessContext.argtypes = [C.c_void_p]
+    if not user.SetProcessDpiAwarenessContext(C.c_void_p(-4)):  # PER_MONITOR_AWARE_V2
+        raise C.WinError(C.get_last_error())
     user.PostMessageW.argtypes = [W.HWND, W.UINT, W.WPARAM, W.LPARAM]
     user.GetWindowThreadProcessId.argtypes = [W.HWND, C.POINTER(W.DWORD)]
     user.IsWindowVisible.argtypes = [W.HWND]

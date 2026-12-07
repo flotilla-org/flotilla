@@ -246,7 +246,12 @@ uishell_overview_diagnostics(CFG_Node *window)
   CFG_Node *a = split.inventory.first ? cfg_node_from_id(split.inventory.first->id) : &cfg_nil_node;
   OverviewCheck(a != &cfg_nil_node && split.inventory.count >= 3, "three open workspaces");
   if(!ok) { scratch_end(scratch); return 0; }
-  Rng2F32 region = r2f32p(320, 0, 1600, 800);
+  // 1280 by 800 points, in this window's pixels: the overview reads tile
+  // widths in points, so a region fixed in pixels would hold a different
+  // grid on a display of another scale (150% fits a third fewer tiles).
+  F32 scale = wm_layout_scale_from_window(ws->os);
+  if(!(scale > 0)) { scale = 1.f; }
+  Rng2F32 region = r2f32p(320*scale, 0, 1600*scale, 800*scale);
   B32 saved_toggle = ws->workspace_zoom_open;
   ws->workspace_zoom_open = 0;
   UIShell_Overview o = {0};
@@ -518,7 +523,7 @@ uishell_overview_diagnostics(CFG_Node *window)
     //- In a region too short for the overview, dragging up or down pans it,
     // over a tile or between rows, and what's let go of while moving glides
     // on. A drag goes the way there's room: down shows what is above.
-    Rng2F32 short_region = r2f32p(region.x0, region.y0, region.x1, region.y0 + 50);
+    Rng2F32 short_region = r2f32p(region.x0, region.y0, region.x1, region.y0 + 50*scale);
     o = uishell_overview_diagnostic_step(ws, 0, b, short_region); uishell_overview_end(&o);
     o = uishell_overview_diagnostic_step(ws, 1000, b, short_region);
     OverviewCheck(uishell_overview_pans(o.frame, Axis2_Y), "an overview taller than its region pans");
