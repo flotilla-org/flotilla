@@ -337,20 +337,28 @@ impl ViewRead {
     /// position, which then names no change before it, or was reset behind the position.
     pub fn changed_since(&self, kinds: &[KindCode], at: &BTreeMap<String, u64>) -> Result<Since, String> {
         let mut changed = Vec::new();
-        for (home, partition) in &self.partitions {
-            let since = at.get(home).copied().unwrap_or(0);
-            if since > partition.watermark {
-                return Err(format!("{home}'s views were reset behind position {since}"));
-            }
-            if since < partition.loaded_at {
-                return Err(format!("{home}'s views were loaded from a checkpoint at {} since position {since}", partition.loaded_at));
-            }
-            for kind in kinds {
-                let written = partition.changes.get(kind).into_iter().flat_map(|changes| changes.range(since + 1..));
-                changed.extend(written.map(|(_, name)| Identity { kind: *kind, name: name.clone(), home: home.clone() }));
-            }
+        for home in self.partitions.keys() {
+            changed.extend(self.changed_at(kinds, home, at.get(home).copied().unwrap_or(0))?);
         }
         Ok(Since { changed, through: self.watermarks() })
+    }
+
+    /// The resources of `kinds` homed at `home` written since its position `since`, as
+    /// [`ViewRead::changed_since`] reads each home.
+    pub fn changed_at(&self, kinds: &[KindCode], home: &str, since: u64) -> Result<Vec<Identity>, String> {
+        let Some(partition) = self.partition(home) else { return Ok(Vec::new()) };
+        if since > partition.watermark {
+            return Err(format!("{home}'s views were reset behind position {since}"));
+        }
+        if since < partition.loaded_at {
+            return Err(format!("{home}'s views were loaded from a checkpoint at {} since position {since}", partition.loaded_at));
+        }
+        let mut changed = Vec::new();
+        for kind in kinds {
+            let written = partition.changes.get(kind).into_iter().flat_map(|changes| changes.range(since + 1..));
+            changed.extend(written.map(|(_, name)| Identity { kind: *kind, name: name.clone(), home: home.to_owned() }));
+        }
+        Ok(changed)
     }
 
     /// Resource `name` of kind `K` homed at `home`.

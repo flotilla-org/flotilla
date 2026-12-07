@@ -184,18 +184,20 @@ impl OpenMessages {
         let read = Views::of(&primitives.service.store()).and_then(|views| views.read()).map_err(|error| error.to_string())?;
         let through = read.watermarks();
         // A home not followed before is seeded from its messages, and followed from its watermark.
-        let mut seeded: Vec<&String> = through.keys().filter(|home| !self.cursors.contains_key(*home)).collect();
-        let at: BTreeMap<String, u64> =
-            through.iter().map(|(home, watermark)| (home.clone(), self.cursors.get(home).copied().unwrap_or(*watermark))).collect();
-        let changed = match read.changed_since(&[Resource::<Message>::CODE, Resource::<AwaitingReply>::CODE], &at) {
-            Ok(since) => since.changed,
-            // A home loaded from a checkpoint since its cursor names no change before it: every
-            // home is seeded again, idempotently.
-            Err(_) => {
-                seeded = through.keys().collect();
-                Vec::new()
+        // A home loaded from a checkpoint since its cursor names no change before it: it is seeded
+        // again, idempotently.
+        let mut seeded: Vec<&String> = Vec::new();
+        let mut changed = Vec::new();
+        for home in through.keys() {
+            let Some(cursor) = self.cursors.get(home) else {
+                seeded.push(home);
+                continue;
+            };
+            match read.changed_at(&[Resource::<Message>::CODE, Resource::<AwaitingReply>::CODE], home, *cursor) {
+                Ok(since) => changed.extend(since),
+                Err(_) => seeded.push(home),
             }
-        };
+        }
         for home in seeded {
             for message in read.every::<Resource<Message>>(home) {
                 self.observe_message(primitives, &own, home, Resource::clone(&message.value))?;

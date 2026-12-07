@@ -642,3 +642,72 @@ async fn an_undelivered_turn_holds_delivery_for_one_hold() {
         .expect("deliver");
     assert_eq!(primitives.delivery_hold(NAMESPACE, other).await.expect("read").until, None, "a delivered turn no longer holds its crew");
 }
+
+// Regression: a home whose views are reloaded from a checkpoint since the sweep's last refresh is
+// seeded again on its own; the other homes are still followed from their cursors, so another
+// home's sender withdrawing its awaiting record in the same refresh still withdraws the message.
+#[tokio::test(start_paused = true)]
+async fn a_home_reloaded_from_a_checkpoint_does_not_lose_another_homes_withdrawal() {
+    use flotilla_engine_messages::{
+        awaiting::{AwaitingReplies, STALL},
+        sweep::OpenMessages,
+    };
+    use flotilla_provisioning_testkit::other_home::{replicate_home, replicate_home_tail};
+    use flotilla_state_machines::machines::{
+        awaiting_reply::{Awaited, AwaitingReplySpec},
+        message::{DropReason, MessageRef},
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let primitives = primitives(&dir).await;
+    let home = |name: &str| {
+        Arc::new(
+            Service::open(&dir.path().join(format!("{name}.sqlite")), name, flotilla_engine_store::registry().expect("registry"))
+                .expect("store"),
+        )
+    };
+    let (b, c) = (home("home-b"), home("home-c"));
+    let record = flotilla_resources::message_record_name(CREW, "system:turn-rules", "m");
+    primitives.admit(&record, &intent("system:turn-rules", CREW)).await.expect("admitted");
+    let message = engine_message(&primitives, CREW, &record).await;
+    // An awaiting record about `about`, homed at `home`, from the message's sender.
+    let awaiting = |about: MessageRef| AwaitingReplySpec {
+        message: about,
+        sender: message.spec().sender.clone(),
+        recipient: message.spec().inbox.clone(),
+        subject: None,
+        kind: STALL.into(),
+        awaited: Awaited::Reply,
+        deadline: None,
+        report: None,
+        stall_reason: None,
+        proposed_disposition: None,
+    };
+    let at_c = AwaitingReplies::open("home-c", &c).expect("home-c's records");
+    let about_m = MessageRef::new(message.name(), "home-a");
+    at_c.record(awaiting(about_m.clone()), flotilla_schema::Timestamp(1)).expect("home-c awaits the message");
+    let at_b = AwaitingReplies::open("home-b", &b).expect("home-b's records");
+    let elsewhere = |id: &str| MessageRef::new(format!("fleet:lab/role:nudge/message:{id}"), "home-b");
+    at_b.record(awaiting(elsewhere("b1")), flotilla_schema::Timestamp(1)).expect("home-b writes");
+    let a = primitives.service();
+    replicate_home(&c, "home-c", a);
+    replicate_home(&b, "home-b", a);
+    let mut open = OpenMessages::default();
+    let now = flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now());
+    assert_eq!(primitives.sweep(NAMESPACE, now, &mut open).await.expect("sweep").sender_withdrew, 0);
+    assert_eq!(open.open().collect::<Vec<_>>(), [message.name()], "the message is open");
+
+    // In one refresh: home-c withdraws, heard as its next entries; home-b is heard as a snapshot,
+    // which reloads its views from a checkpoint past the sweep's cursor.
+    assert!(at_c.withdraw(&about_m, &message.spec().sender, "its stall ended", flotilla_schema::Timestamp(2)).expect("withdrawn"));
+    replicate_home_tail(&c, "home-c", a);
+    at_b.record(awaiting(elsewhere("b2")), flotilla_schema::Timestamp(2)).expect("home-b writes again");
+    replicate_home(&b, "home-b", a);
+    let report = primitives.sweep(NAMESPACE, now, &mut open).await.expect("sweep");
+    assert_eq!(report.sender_withdrew, 1, "{report:?}");
+    let dropped = engine_message(&primitives, CREW, &record).await;
+    assert!(
+        matches!(dropped.state(), MessageState::Dropped { reason: DropReason::Withdrawn { .. }, .. }),
+        "withdrawn by its sender: {:?}",
+        dropped.state()
+    );
+}

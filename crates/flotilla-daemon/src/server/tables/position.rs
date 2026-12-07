@@ -45,8 +45,9 @@ impl Positions {
     pub(crate) async fn read(self: &Arc<Self>, service: &Arc<Service>, kind: &str, codes: Vec<KindCode>) -> Result<Position, String> {
         let (positions, service, kind) = (Arc::clone(self), Arc::clone(service), kind.to_owned());
         let read = move || {
-            let read = Views::of(&service.store()).and_then(|views| views.read()).map_err(|error| error.to_string())?;
+            // Read under the lock, so no pass reads watermarks older than the pass before it's.
             let mut kinds = positions.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let read = Views::of(&service.store()).and_then(|views| views.read()).map_err(|error| error.to_string())?;
             Ok(kinds.entry(kind).or_insert_with(|| KindPosition::start(&read)).pass(&read, &codes))
         };
         tokio::task::spawn_blocking(move || super::decided::within_routes(read)).await.map_err(|error| error.to_string())?
