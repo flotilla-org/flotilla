@@ -6253,7 +6253,7 @@ dependencies = [
 [[package]]
 name = "purser"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#9b813c3903c161cb8b38791bd8d8dedf3054b311"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#6359b302e3e252518e6da3c13288ea928628820d"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -6287,7 +6287,7 @@ dependencies = [
 [[package]]
 name = "purser-types"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#9b813c3903c161cb8b38791bd8d8dedf3054b311"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#6359b302e3e252518e6da3c13288ea928628820d"
 dependencies = [
  "http",
  "reqwest 0.13.2",
@@ -6751,7 +6751,7 @@ dependencies = [
 [[package]]
 name = "rigging-condition"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#9b813c3903c161cb8b38791bd8d8dedf3054b311"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#6359b302e3e252518e6da3c13288ea928628820d"
 dependencies = [
  "serde",
  "thiserror 2.0.18",
@@ -6760,7 +6760,7 @@ dependencies = [
 [[package]]
 name = "rigging-http-client"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#9b813c3903c161cb8b38791bd8d8dedf3054b311"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#6359b302e3e252518e6da3c13288ea928628820d"
 dependencies = [
  "async-trait",
  "bytes",
@@ -6774,7 +6774,7 @@ dependencies = [
 [[package]]
 name = "rigging-http-serve"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#9b813c3903c161cb8b38791bd8d8dedf3054b311"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#6359b302e3e252518e6da3c13288ea928628820d"
 dependencies = [
  "axum",
  "getrandom 0.3.4",
@@ -6791,7 +6791,7 @@ dependencies = [
 [[package]]
 name = "rigging-http-wire"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#9b813c3903c161cb8b38791bd8d8dedf3054b311"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#6359b302e3e252518e6da3c13288ea928628820d"
 dependencies = [
  "axum",
  "flotilla-cbor",
@@ -6802,7 +6802,7 @@ dependencies = [
 [[package]]
 name = "rigging-paths"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#9b813c3903c161cb8b38791bd8d8dedf3054b311"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#6359b302e3e252518e6da3c13288ea928628820d"
 dependencies = [
  "rigging-process",
  "sha2",
@@ -6811,7 +6811,7 @@ dependencies = [
 [[package]]
 name = "rigging-process"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#9b813c3903c161cb8b38791bd8d8dedf3054b311"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#6359b302e3e252518e6da3c13288ea928628820d"
 dependencies = [
  "async-trait",
  "libc",
@@ -6825,7 +6825,7 @@ dependencies = [
 [[package]]
 name = "rigging-relay-protocol"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#9b813c3903c161cb8b38791bd8d8dedf3054b311"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#6359b302e3e252518e6da3c13288ea928628820d"
 dependencies = [
  "serde",
  "serde_json",
@@ -6834,7 +6834,7 @@ dependencies = [
 [[package]]
 name = "rigging-replay-testkit"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#9b813c3903c161cb8b38791bd8d8dedf3054b311"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#6359b302e3e252518e6da3c13288ea928628820d"
 dependencies = [
  "async-trait",
  "axum",
@@ -6855,7 +6855,7 @@ dependencies = [
 [[package]]
 name = "rigging-ssh"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#9b813c3903c161cb8b38791bd8d8dedf3054b311"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#6359b302e3e252518e6da3c13288ea928628820d"
 dependencies = [
  "async-trait",
  "rigging-process",
@@ -6867,7 +6867,7 @@ dependencies = [
 [[package]]
 name = "rigging-stream"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#9b813c3903c161cb8b38791bd8d8dedf3054b311"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#6359b302e3e252518e6da3c13288ea928628820d"
 dependencies = [
  "rigging-process",
  "tokio",
@@ -6877,7 +6877,7 @@ dependencies = [
 [[package]]
 name = "rigging-tls"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#9b813c3903c161cb8b38791bd8d8dedf3054b311"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#6359b302e3e252518e6da3c13288ea928628820d"
 dependencies = [
  "reqwest 0.13.2",
  "rustls",
@@ -7708,7 +7708,7 @@ dependencies = [
 [[package]]
 name = "tender"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#9b813c3903c161cb8b38791bd8d8dedf3054b311"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#6359b302e3e252518e6da3c13288ea928628820d"
 dependencies = [
  "async-trait",
  "axum",
@@ -7739,7 +7739,7 @@ dependencies = [
 [[package]]
 name = "tender-types"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#9b813c3903c161cb8b38791bd8d8dedf3054b311"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#6359b302e3e252518e6da3c13288ea928628820d"
 dependencies = [
  "libc",
  "rigging-paths",

@@ -17,7 +17,7 @@ use std::{
 use flotilla_credentials::capture::{CapturedCredential, CapturedEgress, HeaderForm};
 use flotilla_environment::environment::EgressCapture;
 use futures::future::BoxFuture;
-use purser_types::{Action, Binding, Client, Control, Credential, Destination, Form, Header, Material};
+use purser_types::{Action, Binding, Client, Control, Credential, Destination, Form, Header, Material, Unnamed};
 use sha2::Digest;
 use tender_types::{api::BindingEntry, BindingState, UnavailableReason};
 use tokio::{sync::Mutex, task::JoinHandle};
@@ -30,29 +30,6 @@ pub(crate) const CONTROL: &str = "purser/control";
 pub(crate) const PROXY: &str = "purser/proxy";
 /// Reconnects in a row that may fail after the control stream ends, before waiting for the next put.
 const RECONNECT_LIMIT: u32 = 3;
-
-/// The public destinations a captured vessel reaches, spliced unread, beside those its bound
-/// credentials name, which purser ends TLS for.
-const TUNNELLED: &[&str] = &[
-    "github.com",
-    "api.github.com",
-    "codeload.github.com",
-    "objects.githubusercontent.com",
-    "raw.githubusercontent.com",
-    "release-assets.githubusercontent.com",
-    "uploads.github.com",
-    "api.anthropic.com",
-    "statsig.anthropic.com",
-    "claude.ai",
-    "console.anthropic.com",
-    "crates.io",
-    "index.crates.io",
-    "static.crates.io",
-    "static.rust-lang.org",
-    "registry.npmjs.org",
-    "pypi.org",
-    "files.pythonhosted.org",
-];
 
 /// A purser's two endpoints, as this host's Tender binds them.
 #[derive(Clone)]
@@ -105,8 +82,11 @@ impl Purser {
             controller: self.controller.clone(),
             group,
             credential_sha256: format!("{:x}", sha2::Sha256::digest(secret.as_bytes())),
-            destinations: TUNNELLED.iter().map(|host| Destination { host: (*host).into(), port: 443, action: Action::Tunnel }).collect(),
+            // Bound credentials name their destinations, which purser then ends TLS for.
+            destinations: Vec::new(),
             private: Vec::new(),
+            // Any public HTTPS host is spliced unread; nothing is injected unless bound.
+            unnamed: Some(Unnamed { action: Action::Tunnel, ports: vec![443] }),
             lease_seconds: None,
         };
         let ca_pem = link.put_client(&client, spec).await?;
@@ -530,7 +510,8 @@ mod tests {
     };
 
     const SCOPE: &str = "fleet";
-    const UNNAMED: &str = "unnamed.example:443";
+    // A port the vessel's client neither names nor tunnels unnamed.
+    const UNNAMED: &str = "unnamed.example:80";
 
     fn controller(endpoints: &Endpoints) -> (Arc<Purser>, testing::Fixed) {
         let (purser, fixed) = Purser::fixed("node-a");
@@ -658,5 +639,27 @@ mod tests {
         connect(&endpoints.proxy, "localhost:1", &again.proxy_authorization).await;
 
         assert_eq!(connect_actions(&logs), ["terminate"]);
+    }
+    // Behaviour: a captured vessel reaches a public HTTPS host no credential names through a
+    // tunnel, while a destination a bound credential names is terminated.
+    #[tokio::test(start_paused = true)]
+    async fn an_unnamed_https_host_is_tunnelled_and_a_bound_one_terminated() {
+        let dir = TempDir::new().expect("temporary directory");
+        let (_running, endpoints) = start_purser(dir.path(), "one").await;
+        let (purser, _) = controller(&endpoints);
+        let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::INFO);
+        // The current-thread runtime runs purser's tasks on this thread, under this default.
+        let _logging = tracing::dispatcher::set_default(&dispatch);
+        let capture = captured(&purser, "env-1").await;
+        let header = InjectedHeader { destination: "localhost:1".into(), name: "authorization", form: HeaderForm::Bearer };
+        let credential = CapturedCredential { name: "forge", shared: false, headers: vec![header], material: "token" };
+        purser.put("env-1", credential).await.expect("credential put");
+
+        // localhost stands in for a public host: admitted without dialling anything real, then
+        // refused only by purser's private-address rule.
+        connect(&endpoints.proxy, "localhost:443", &capture.proxy_authorization).await;
+        connect(&endpoints.proxy, "localhost:1", &capture.proxy_authorization).await;
+
+        assert_eq!(connect_actions(&logs), ["tunnel", "terminate"]);
     }
 }
