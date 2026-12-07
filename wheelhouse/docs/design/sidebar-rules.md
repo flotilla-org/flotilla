@@ -1,0 +1,247 @@
+# The sidebar as one tree, drawn by rules
+
+Settled with the operator on 2026-12-06, after the #804 live run showed an
+agent session opening as a workspace with nothing tying it to its convoy.
+This replaces the sidebar's fixed regions (Projects, Sessions, Git,
+Workspaces) and its level-by-level loops. The keywords in the examples are
+illustrative. They show the shape, not the final grammar.
+
+## Why
+
+- **The template spells out each level.** `data/sidebar/daily-driver.kdl`
+  loops projects, then convoys, then chips. Sessions are a separate region
+  that shows only Live sessions. A subject the loops don't reach ends up in
+  "Other workspaces" (`presentation.rs`, `cover_workspaces`). It is
+  labelled by its tab or host, not by where it belongs. That is how the
+  #804 session came up as one of three identical "coder" rows.
+- **Nesting is coming.** Sub-convoys and labelled parts of a large task
+  need any depth. A layout with fixed levels can't hold them.
+- **C decides too much.** `uishell_sidebar.c` caps indentation at three
+  steps. It makes a depth-0 project a card and an inline leaf a chip, and
+  it refuses to nest sections. None of that can be shared with the web
+  sidebar.
+- **The fixed regions split one world in two.** Sessions and Workspaces
+  differ only in where their rows come from (flotilla or Wheelhouse). Git
+  is a section because the git watcher published its repositories as
+  entities of their own.
+
+## Decisions
+
+### The tree
+
+1. **Flotilla's relations own the tree.** The tree is the subjects and
+   their `subject.parent` links. Your personal arrangement of it is a view
+   setting kept in Wheelhouse, and Reset drops it.
+2. **Wheelhouse's own groups and workspaces are nodes in the same tree.**
+   Where a node comes from is just one of its properties. There are no
+   forced top-level sections:
+   - sessions sit under their convoy;
+   - git state is facts on the checkout or project it belongs to;
+   - local groups and workspaces go wherever they are placed.
+3. **Each subject has one home.** Anywhere else it appears is a reference:
+   a lighter row that leads to the same subject and workspace, as today's
+   pins (`.ref` ghosts) do. Expanded state and reveal belong to the home.
+4. **Nesting to any depth comes from a generic parent relation in
+   flotilla.** Any subject may name a parent, and Wheelhouse follows the
+   links as deep as they go. **Addresses stay flat.** An address is an
+   identity and a parent is a mutable field, so re-parenting never renames
+   anything. One relation kind holds child, parent and home for every
+   subject (flotilla#4706).
+   - The forge's own parents and a convoy's "produces" are published as
+     derived relations beside the ones people write.
+   - **Projects nest only through `project.yaml` for now** and are fixed in
+     the tree. Their order in a list is a personal view setting.
+5. **What writes through to flotilla:**
+   - **To flotilla,** so every machine and session sees it: re-parenting or
+     grouping flotilla subjects (projects excepted), and creating a labelled
+     part.
+   - **Kept in Wheelhouse:** local groups and workspaces, and references to
+     flotilla subjects.
+   - **Personal:** view settings (group-by, sort, Show filters, collapse)
+     and sibling order. Sibling order applies only when no sort is chosen.
+6. **An opened subject that is hidden is revealed in place.** Only the
+   subject and the line of parents up to it show, not their other hidden
+   children. A parent hidden by a filter (not just collapsed) shows, marked
+   as shown because something inside is open. When the workspace closes,
+   the tree goes back to the rules. Saved state never changes.
+7. **Flotilla marks which parent link is home.**
+   - By default, for a change request, home is the convoy that produces
+     it. Convoys that only work on it hold references.
+   - **A person's move wins home.** It is written to flotilla like any
+     re-parenting.
+   - A change request moved away from its producing convoy still shows
+     under that convoy as a reference, and the convoy's exit conditions are
+     unchanged.
+   - With no mark, Wheelhouse uses a stable order: the first parent by
+     address.
+
+### Drawing it
+
+8. **The template is a list of rules matched per node.** Each rule matches
+   a node by kind and facts and says:
+   - how the node draws: its role (card, row, chip, group) and its fields;
+   - how its children show by default: shown, collapsed or filtered, and
+     their grouping and order.
+
+   A node's children are always its real children. A `default` rule gives
+   any node a plain row at its home, so no subject is ever left without a
+   place.
+9. **The core lays the tree out, and C only draws it.** The core walks the
+   tree, applies the rules, your view settings and the reveal path. It sends
+   a flat, ordered list of rows, each with:
+   - a stable key, a role and a depth;
+   - an indent, which the core compresses past a few levels with no cap on
+     depth;
+   - its fields.
+
+   C draws rows by role, with no kind checks and no depth cap. The web
+   sidebar consumes the same list.
+
+### Your view of it
+
+10. **Each level has a view menu:** Group by, Sort by, Show and Reset. The
+    settings are personal, kept per parent, with the template as the
+    default. Reset deletes them.
+11. **Group-by adds group nodes** such as "Active" or "Landed":
+    - they can be collapsed, with the state kept per parent, field and
+      value;
+    - they start expanded unless a rule collapses some values by default;
+    - they follow the field's own order, and empty groups don't show;
+    - each has a stable key.
+12. **The global Show toggles go** (the I and F buttons in the Projects
+    header). Show filters (finished, issues, sessions and so on) live in
+    each level's menu. A level that hides things ends with a summary row,
+    such as "3 finished", which expands in place.
+13. **A workspace whose subject has gone stays where it was** (#752).
+    - The row stays at its last home, marked ended, until the workspace
+      closes.
+    - If the home has gone too, the row sits under the nearest ancestor
+      that still exists.
+    - A reference in one of your groups stays, marked gone, until you
+      remove it.
+14. **What expanded state is keyed by:**
+    - a subject at its home: the subject;
+    - a reference: its group plus the subject;
+    - a group node: its parent, field and value;
+    - the reveal path: kept nowhere, since it is temporary.
+
+    This replaces `PlacementKey`, the path through the template's loops,
+    which breaks whenever the template or nesting changes.
+
+### Later, not yet
+
+- A workspace whose subject has ended closes by itself after a while.
+- An ended subject's default workspace content becomes a history of what
+  happened.
+- A "Show archived/settled" filter in the level menu.
+
+## Examples
+
+### Today's sidebar, as rules
+
+```kdl
+roots {
+  kind "project" order="display.label"
+  kind "group" source="local"
+}
+rule "project" kind="project" {
+  role "card"
+  children { kind "convoy" collapsed=true }
+}
+rule "convoy" kind="convoy" {
+  role "row"
+  children {
+    kind "cr"      role="chip" inline=true
+    kind "issue"   role="chip" inline=true show="issues"
+    kind "session" hidden=true      // revealed when opened
+    kind "convoy"  collapsed=true   // sub-convoys
+  }
+}
+rule "session" kind="session" { role "row" }
+rule "local group" kind="group" source="local" {
+  role "card"
+  children { any order="manual" }
+}
+rule "git" has="git.branch" { badge "git.branch"; badge "git.dirty" }
+default { role "row" }
+```
+
+### Sub-convoys and labelled parts
+
+These come from data alone, and the template above doesn't change:
+
+```
+convoy:big-task        parent project:flotilla
+convoy:big-task-api    parent convoy:big-task   label "API"
+convoy:big-task-ui     parent convoy:big-task   label "UI"
+cr:flotilla!4700       parent convoy:big-task-api (home: produces)
+```
+
+```
+flotilla
+  big-task
+    API   [!4700]
+    UI
+```
+
+Dragging "UI" under "API" writes `parent = convoy:big-task-api` to
+flotilla.
+
+### Opening a hidden session
+
+```
+flotilla                        flotilla
+  gov804-sdk         open →       gov804-sdk
+  harness-upgrade-…                 coder ●      the opened session only
+                                  harness-upgrade-…
+```
+
+### Your view settings
+
+These are stored in the dashboard record, not in the template:
+
+```kdl
+view parent="project:flotilla" rule="convoy" {
+  group "subject.state"
+  sort "subject.updated" descending=true
+}
+view parent="convoy:big-task" { show "sessions" }
+```
+
+### What C receives
+
+| key | role | depth | indent | label |
+|---|---|---|---|---|
+| `…/project:flotilla` | card | 0 | 0 | flotilla |
+| `…/project:flotilla/group:subject.state=Active` | group | 1 | 1 | Active |
+| `…/convoy:big-task` | row | 2 | 1 | big-task |
+| `…/convoy:big-task-api` | row | 3 | 2 | API |
+
+## What this supersedes
+
+- **`docs/core/sidebar-design/placement-model.md`:** its open question of
+  where unmatched entities surface. The answer is: at their home, through
+  the default rule.
+- **`sidebar-headers.md`:** fixed top-level sections. Its card, header and
+  "one row, one workspace" rules still apply to the rows the rules produce.
+- **`daily-driver.kdl`:** the `sessions`, `git` and `local` regions, the
+  `show-issues` and `show-finished` display variables, and the
+  `wheelhouse/activity` visibility policy.
+
+## Work this needs
+
+- **Flotilla:**
+  - flotilla#4706: one relation kind for parent and home, with derived
+    relations and a write path from Wheelhouse;
+  - flotilla#4707: `web_url` on the issues table;
+  - flotilla#4695: a convoy offers Attach only when it has a terminal.
+- **Wheelhouse core:**
+  - the rule engine and the flat row list;
+  - reveal, summary rows and group nodes;
+  - view settings in the dashboard record;
+  - expanded state keyed as in decision 14.
+- **Wheelhouse native:** draw rows by role from the list, with the role and
+  depth logic in `uishell_sidebar.c` removed.
+- **Related:** #460 (shared semantic sidebar model), #190 (Overview structure
+  shared with the sidebar), #752 (when a convoy row goes away), #272
+  (workspace membership).
