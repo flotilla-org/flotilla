@@ -29,8 +29,10 @@ impl PathPolicy {
     /// Each absolute, nonempty XDG base gets the application name appended;
     /// empty or relative XDG values are ignored. Missing bases use
     /// HOME and the XDG defaults, including on macOS. HOME is only required
-    /// when a default is needed and must be nonempty. Unlike Flotilla, missing
-    /// HOME is an error rather than falling back to `dirs::home_dir`.
+    /// when a default is needed and must be nonempty. Windows sets no HOME,
+    /// so there an unset or empty HOME falls back to USERPROFILE, the
+    /// directory Git Bash and MSYS also give HOME. Unlike Flotilla, a missing
+    /// home is an error rather than falling back to `dirs::home_dir`.
     /// All path values preserve native OS strings.
     pub fn from_env(app: &str, env: &dyn EnvVars) -> Result<Self, String> {
         check_app(app)?;
@@ -49,13 +51,7 @@ impl PathPolicy {
         let resolve = |key, default| {
             let base = match env.get_os(key).map(PathBuf::from).filter(|path| path.is_absolute()) {
                 Some(value) => value,
-                None => {
-                    let home = env
-                        .get_os("HOME")
-                        .filter(|value| !value.is_empty())
-                        .ok_or("cannot determine home directory: HOME is unset or empty")?;
-                    PathBuf::from(home).join(default)
-                }
+                None => PathBuf::from(home(env)?).join(default),
             };
             Ok::<_, String>(base.join(app))
         };
@@ -66,6 +62,16 @@ impl PathPolicy {
             cache_dir: resolve("XDG_CACHE_HOME", ".cache")?,
         })
     }
+}
+
+fn home(env: &dyn EnvVars) -> Result<std::ffi::OsString, String> {
+    let nonempty = |key| env.get_os(key).filter(|value| !value.is_empty());
+    if env.host_os() == "windows" {
+        return nonempty("HOME")
+            .or_else(|| nonempty("USERPROFILE"))
+            .ok_or_else(|| "cannot determine home directory: HOME and USERPROFILE are unset or empty".into());
+    }
+    nonempty("HOME").ok_or_else(|| "cannot determine home directory: HOME is unset or empty".into())
 }
 
 fn check_app(app: &str) -> Result<(), String> {
@@ -178,6 +184,35 @@ mod tests {
             assert_eq!(paths.data_dir, PathBuf::from("/home/test/.local/share/app"));
             assert_eq!(paths.state_dir, PathBuf::from("/home/test/.local/state/app"));
             assert_eq!(paths.cache_dir, PathBuf::from("/home/test/.cache/app"));
+        }
+    }
+
+    // Windows sets no HOME: there USERPROFILE stands in for an unset or empty
+    // HOME, and a HOME that is set (as Git Bash sets it) still wins. Other
+    // systems never read USERPROFILE.
+    #[test]
+    fn windows_home_falls_back_to_userprofile() {
+        struct OsEnv(&'static str, HashMap<String, String>);
+        impl EnvVars for OsEnv {
+            fn get(&self, key: &str) -> Option<String> {
+                self.1.get(key).cloned()
+            }
+            fn host_os(&self) -> &str {
+                self.0
+            }
+        }
+        let env = |os, vars: &[(&str, &str)]| OsEnv(os, vars.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect());
+        let config = |env: OsEnv| PathPolicy::from_env("app", &env).map(|paths| paths.config_dir);
+        let profile = PathBuf::from("/profile/.config/app");
+        assert_eq!(config(env("windows", &[("USERPROFILE", "/profile")])).unwrap(), profile);
+        assert_eq!(config(env("windows", &[("HOME", ""), ("USERPROFILE", "/profile")])).unwrap(), profile);
+        assert_eq!(
+            config(env("windows", &[("HOME", "/home/test"), ("USERPROFILE", "/profile")])).unwrap(),
+            PathBuf::from("/home/test/.config/app")
+        );
+        assert!(config(env("windows", &[("USERPROFILE", "")])).unwrap_err().contains("USERPROFILE"));
+        for os in ["linux", "macos"] {
+            assert!(config(env(os, &[("USERPROFILE", "/profile")])).is_err());
         }
     }
 
