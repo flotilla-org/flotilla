@@ -7620,10 +7620,16 @@ rd_view_dock_ui(RD_ViewAddress host, Rng2F32 rect)
                          str8_match(n->string, str8_lit("conversation"), 0) ? RD_IconKind_Threads :
                          str8_match(n->string, str8_lit("page"), 0) ? RD_IconKind_Window : RD_IconKind_Dot;
       UI_Signal sig = {0};
-      UI_Rect(at) RD_Font(RD_FontSlot_Icons) UI_TextAlignment(UI_TextAlign_Center) UI_FontSize(em*0.8f) UI_TagF(current ? "" : "weak")
+      // The one shown sits on an accent wash; a border alone was too faint
+      // to find on the strip.
+      Vec4F32 wash = rd_accent_color();
+      wash.w *= 0.3f;
+      F32 inset = floor_f32(strip*0.12f);
+      UI_Rect(pad_2f32(at, -inset)) RD_Font(RD_FontSlot_Icons) UI_TextAlignment(UI_TextAlign_Center) UI_FontSize(em*0.8f)
+        UI_TagF(current ? "" : "weak") UI_BackgroundColor(wash) UI_CornerRadius(floor_f32(strip*0.2f))
       {
         UI_Box *box = ui_build_box_from_stringf(UI_BoxFlag_Clickable|UI_BoxFlag_DrawText|UI_BoxFlag_DrawHotEffects|UI_BoxFlag_DrawActiveEffects|
-                                                (current ? UI_BoxFlag_DrawBorder : 0),
+                                                (current ? UI_BoxFlag_DrawBackground : 0),
                                                 "%S###view_dock_facet_%I64x_%S", rd_icon_kind_text_table[icon], key.u64[0], n->string);
         sig = ui_signal_from_box(box);
       }
