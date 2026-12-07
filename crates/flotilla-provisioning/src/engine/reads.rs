@@ -5,11 +5,12 @@
 //! exhausted, lost) are computed per key at read time from the stored state and the policy, and
 //! never stored. A Gone state carries its ending, including on snapshot-only replicas.
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use flotilla_engine_store::views::{Found, ResourceLog, ViewRead, Views};
+use flotilla_resources::engine_records::{LogPosition, Since};
 use flotilla_schema::{Address, Identity, IndexQuery, Kind, KindCode, Ref, Timestamp};
-use flotilla_schema_sqlite::{Read, ResourceId, StoreError, StoreHandle};
+use flotilla_schema_sqlite::{StoreError, StoreHandle};
 use flotilla_state_machines::{
     edge_event,
     machines::lifecycle::{Ending, Lifecycle, LifecycleEdge, LifecycleKind, LifecycleState, VanishCause},
@@ -23,12 +24,6 @@ use crate::stored::{
     terminal_session::{TerminalSessionKind, TerminalSessionRequest},
     Holder, Launches,
 };
-
-/// When held resource `id` was last created, as an old object's creation time: for the readers
-/// still on the store's records.
-pub(crate) fn created_at(read: &mut Read<'_>, id: ResourceId) -> Result<chrono::DateTime<chrono::Utc>, StoreError> {
-    Ok(read.creation_time(id)?.to_datetime())
-}
 
 /// How a provisioning resource stands now: a judgement over its stored state, never stored.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -396,6 +391,55 @@ impl StoreReads {
         let views = self.views()?;
         let reading = Reading { read: views.read()?, views, store: Arc::clone(&self.store) };
         read(&reading)
+    }
+
+    /// The views as of one moment, this home's writes in them.
+    pub(crate) fn viewed(&self) -> Result<ViewRead, String> {
+        let views = self.views().map_err(|error| error.to_string())?;
+        views.read().map_err(|error| error.to_string())
+    }
+}
+
+/// Every home's resources of kind `K`, by name, then home.
+pub(crate) fn by_name<K: Kind + Send + Sync + 'static>(read: &ViewRead) -> BTreeMap<(String, String), Found<K>> {
+    read.homes().flat_map(|home| read.every::<K>(home)).map(|found| ((found.name.clone(), found.home.to_string()), found)).collect()
+}
+
+/// Record `name` as several homes' resolve at `home`: its own, else the lexically first home's
+/// (the order of `held`, by name, then home).
+pub(crate) fn resolve<'a, V>(held: &'a BTreeMap<(String, String), V>, home: &str, name: &str) -> Option<(&'a str, &'a V)> {
+    let mut copies = held.range((name.to_owned(), String::new())..).take_while(|((held, _), _)| held == name);
+    let first = copies.next()?;
+    let ((_, owner), chosen) = std::iter::once(first).chain(copies).find(|((_, owner), _)| owner == home).unwrap_or(first);
+    Some((owner.as_str(), chosen))
+}
+
+/// Each name of `held` as several homes' resolve at `home` ([`resolve`]), in name order.
+pub(crate) fn resolved<'a, V>(held: &'a BTreeMap<(String, String), V>, home: &str) -> Vec<(&'a str, &'a str, &'a V)> {
+    let mut names: Vec<&String> = held.keys().map(|(name, _)| name).collect();
+    // The map orders by name, then home, so one name's homes are adjacent.
+    names.dedup();
+    names.into_iter().filter_map(|name| resolve(held, home, name).map(|(owner, held)| (name.as_str(), owner, held))).collect()
+}
+
+/// The resources of `kinds` the views changed since `position`, and each home's watermark they
+/// are read through; `Err` holds why they cannot be named.
+pub(crate) fn written_since(
+    read: &ViewRead,
+    kinds: &[KindCode],
+    position: &LogPosition,
+) -> Result<(Vec<Identity>, BTreeMap<String, u64>), String> {
+    read.changed_since(kinds, &position.homes).map(|since| (since.changed, since.through))
+}
+
+/// What changed since `position` for a port whose records are its kinds' resources, each named
+/// as its resource.
+pub(crate) fn logged_since(read: &ViewRead, kinds: &[KindCode], position: &LogPosition) -> Since {
+    match written_since(read, kinds, position) {
+        Ok((changed, through)) => {
+            Since::Changed { names: changed.into_iter().map(|identity| identity.name).collect(), through: LogPosition::logged(through) }
+        }
+        Err(reason) => Since::Expired(reason),
     }
 }
 

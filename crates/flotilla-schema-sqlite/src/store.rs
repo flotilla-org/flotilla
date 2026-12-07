@@ -857,6 +857,9 @@ struct Pending {
     moved: BTreeSet<String>,
     /// Each moved home's highest sequence this transaction took or raised it to.
     positions: BTreeMap<String, u64>,
+    /// The homes a snapshot cut this transaction: each one's position is set to what it was cut
+    /// to, which may be below what it held.
+    cut: BTreeSet<String>,
     rescan: bool,
     strings: HashMap<StringKey, i64>,
     identities: HashMap<Identity, ResourceId>,
@@ -875,6 +878,7 @@ enum Journal {
     Kind(KindCode),
     Moved(String),
     Position(String, Option<u64>),
+    Cut(String),
     Rescan,
     Staged,
 }
@@ -912,6 +916,9 @@ impl Pending {
                         self.positions.remove(&home);
                     }
                 },
+                Journal::Cut(home) => {
+                    self.cut.remove(&home);
+                }
 
                 Journal::Rescan => self.rescan = false,
                 Journal::Staged => drop(self.staged.pop()),
@@ -1057,6 +1064,7 @@ impl Write<'_> {
             // asking to resume below the cut is served a snapshot, not a tail through the earlier
             // entries a snapshot carries ([`Snapshot::entries`]) or changes its causes name.
             ctx.conn.prepare_cached(FLOOR_SET)?.execute(params![home, seq])?;
+            ctx.note_cut(&home_name, home_seq);
             ctx.note_rescan();
             let mark = crate::stream::Watermark { home_seq, ..current };
             ctx.conn.prepare_cached(WATERMARK_PUT)?.execute(params![home, seq, mark.applied_through.micros()])?;
@@ -1336,7 +1344,8 @@ impl Write<'_> {
             wal.committing();
         }
         self.tx.commit()?;
-        let Pending { strings, identities, ids, watermarks, applied, kinds, moved, positions, rescan, staged, expunged, .. } = self.pending;
+        let Pending { strings, identities, ids, watermarks, applied, kinds, moved, positions, cut, rescan, staged, expunged, .. } =
+            self.pending;
         if expunged {
             self.runtime.expunges.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
@@ -1352,7 +1361,7 @@ impl Write<'_> {
             let mut held = self.runtime.positions.write().unwrap_or_else(std::sync::PoisonError::into_inner);
             for (home, position) in &positions {
                 let at = held.entry(home.clone()).or_default();
-                *at = (*at).max(*position);
+                *at = if cut.contains(home) { *position } else { (*at).max(*position) };
             }
         }
         for (home, position) in &positions {
@@ -1530,6 +1539,21 @@ impl Ctx<'_> {
             }
         }
     }
+    /// `home` was cut to `seq` by a snapshot: its position is `seq`, even below what it held.
+    fn note_cut(&mut self, home: &str, seq: u64) {
+        if let Some(pending) = &mut self.pending {
+            if !pending.moved.contains(home) {
+                pending.moved.insert(home.to_owned());
+                pending.journal.push(Journal::Moved(home.to_owned()));
+            }
+            let previous = pending.positions.insert(home.to_owned(), seq);
+            pending.journal.push(Journal::Position(home.to_owned(), previous));
+            if pending.cut.insert(home.to_owned()) {
+                pending.journal.push(Journal::Cut(home.to_owned()));
+            }
+        }
+    }
+
     /// A home's state moved without entries to read: every follower looks.
     fn note_rescan(&mut self) {
         if let Some(pending) = &mut self.pending {

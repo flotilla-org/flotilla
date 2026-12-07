@@ -33,7 +33,6 @@ pub(crate) mod provenance;
 pub mod reached;
 pub mod reads;
 pub mod repositories;
-pub mod resume;
 pub mod standing_roles;
 pub mod terminal_actuator;
 pub mod terminals;
@@ -44,8 +43,6 @@ pub mod vessel_actuator;
 pub use flotilla_engine_store::watch;
 
 use std::sync::{Arc, Mutex};
-
-use flotilla_resources::engine_records::{CommitMark, KindCode};
 
 use flotilla_schema::Identity;
 use flotilla_schema::Timestamp;
@@ -70,12 +67,6 @@ use crate::stored::{
     terminal_facts::TerminalLaunchFacts,
     terminal_session::TerminalSessionKind,
 };
-
-/// A port's [`CommitMark`]: set by each commit to `service` that writes any of `codes`.
-pub(crate) fn commit_mark(service: &flotilla_schema_sqlite::stream::Service, codes: Vec<KindCode>) -> CommitMark {
-    let (set, setter) = watch::CommitsSeen::follow(service, codes).into_parts();
-    CommitMark::new(set, setter)
-}
 
 /// The provisioning kinds' engine homes at this home.
 #[derive(Clone)]

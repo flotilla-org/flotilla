@@ -30,12 +30,6 @@ pub enum Resumed {
     Expired(String),
 }
 
-/// [`since`] over every home `service` holds.
-pub fn since_on(service: &Service, kinds: impl IntoIterator<Item = KindCode>, at: &BTreeMap<String, u64>) -> Result<Resumed, StoreError> {
-    let homes = service.homes();
-    service.with_reader(|store| since(&mut store.read()?, kinds, &homes, at))
-}
-
 /// [`position`] of every home `service` holds.
 pub fn position_on(service: &Service) -> Result<BTreeMap<String, u64>, StoreError> {
     let homes = service.homes();

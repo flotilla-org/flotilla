@@ -28,7 +28,7 @@ impl PlainKind for ArtifactRecord {
     }
 }
 
-/// The artifact port, over the resident map.
+/// The artifact port, over the views.
 #[async_trait::async_trait]
 impl flotilla_resources::artifact_records::ArtifactRecords for EngineArtifacts {
     async fn artifact(&self, name: &str) -> Result<Option<flotilla_resources::engine_records::Record<Artifact>>, String> {

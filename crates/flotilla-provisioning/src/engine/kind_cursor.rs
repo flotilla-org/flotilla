@@ -7,8 +7,6 @@ use flotilla_engine_store::{follow::Followed, views::ViewCursor};
 use flotilla_resources::lifecycle_reads::{CursorSince, Told};
 use flotilla_schema::KindCode;
 
-use super::resume::WrittenSince;
-
 /// A [`ChangeCursor`](flotilla_resources::lifecycle_reads::ChangeCursor) over some kinds at every
 /// home the views hold.
 pub struct KindCursor<C> {
@@ -25,13 +23,6 @@ impl<C> KindCursor<C> {
     ) -> Result<Self, String> {
         let views = reads.views().map_err(|error| error.to_string())?;
         Ok(Self { followed: ViewCursor::start(views, kinds).map_err(|error| error.to_string())?, change })
-    }
-
-    /// The resources of its kinds written since `at`, by identity, and each home's watermark they
-    /// were read through; leaves the cursor where it is.
-    pub fn written_since(&self, at: &BTreeMap<String, u64>) -> Result<WrittenSince, String> {
-        let (_, since) = self.followed.since(at).map_err(|error| error.to_string())?;
-        Ok(since.map(|since| (since.changed, since.through)))
     }
 }
 
@@ -50,10 +41,12 @@ impl<C: Send> flotilla_resources::lifecycle_reads::ChangeCursor<C> for KindCurso
     }
 
     fn since(&self, at: &BTreeMap<String, u64>) -> Result<CursorSince, String> {
-        Ok(match self.written_since(at)? {
-            Ok((changed, through)) => {
-                CursorSince::Changed { written: changed.into_iter().map(|identity| (identity.name, identity.home)).collect(), through }
-            }
+        let (_, since) = self.followed.since(at).map_err(|error| error.to_string())?;
+        Ok(match since {
+            Ok(since) => CursorSince::Changed {
+                written: since.changed.into_iter().map(|identity| (identity.name, identity.home)).collect(),
+                through: since.through,
+            },
             Err(reason) => CursorSince::Expired(reason),
         })
     }

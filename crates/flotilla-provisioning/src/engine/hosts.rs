@@ -3,7 +3,7 @@
 //! [`EngineHosts`] is the [`KindRecords`] port of Host over the decided store. A Host is two plain
 //! records homed at the daemon that writes them: `Host`, the spec, and `HostObservation`, what that
 //! daemon last observed there. This home writes its own host's and each SSH host's it owns; every
-//! home's are read from a resident map kept current by following the log.
+//! home's are read from the store's views.
 //!
 //! The port is the observation's single writer at its home. A status written through it is mapped
 //! onto the observation and compared with the one held: a value that changed is written, and an
@@ -14,15 +14,13 @@
 //! when its home was last heard (now, for this home), `ready` is a fresh home with no condition
 //! blocking readiness, and each observation time is that heartbeat time.
 
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 use chrono::{DateTime, Utc};
 use flotilla_engine_store::{
-    follow::{Followed, Follower},
+    follow::Followed,
     plain::{PendingChange, PlainError, PlainLog},
+    views::ViewRead,
 };
 use flotilla_protocol::{
     provider::{ProviderAdvertisement, ProviderCapabilities, ProviderKind, ProviderReadiness},
@@ -30,7 +28,7 @@ use flotilla_protocol::{
     EnvironmentId, HostSummary, NodeId, NodeInfo, SystemInfo,
 };
 use flotilla_resources::{
-    engine_records::{CommitMark, KindRecords, LogPosition, PatchStatus, Record, Since, Ticks, UnloggedJournal, WriteError},
+    engine_records::{KindRecords, LogPosition, PatchStatus, Record, Since, Ticks, UnloggedJournal, WriteError},
     host_records::{HostChange, HostFacts, HostRecords, HOST_CHANGES},
     ownership::Ownership,
     CredentialExpiry, FulfilmentFacts, HarnessFacts, Host, HostCondition, HostConnection, HostSpec, HostStatus, LocalImageInventories,
@@ -39,15 +37,13 @@ use flotilla_resources::{
     TRANSPORT_CAPABILITY,
 };
 use flotilla_schema::{reads, Kind, KindCode, NewChange, Text, Timestamp};
-use flotilla_schema_sqlite::{stream::Service, Read, StoreError};
+use flotilla_schema_sqlite::stream::Service;
 use futures::stream::BoxStream;
 use serde_json::{json, Value};
 
 use super::host_observation;
-use super::reads::created_at;
-use super::resume::followed_since;
-use super::watch::CommitsSeen;
-use super::watch::SharedChanges;
+use super::reads::{resolve, written_since, StoreReads};
+use super::watch::{EngineWatch, SharedChanges};
 use crate::stored::host::{Class, Condition, HostObservation, HostRecord, Readiness};
 
 const KIND: &str = <HostRecord as Kind>::KIND;
@@ -62,18 +58,18 @@ const SPEC_WRITER: &str = "host-spec";
 /// The writer of a Host's observation: every observer at its home, through this port.
 const OBSERVER: &str = "host-observer";
 
-/// One home's records of one Host, as the resident map holds them.
+/// One home's records of one Host.
 #[derive(Clone, Debug)]
 struct Held {
     /// The Host's spec, its record's version and when it was created.
     host: Option<(HostSpec, u64, DateTime<Utc>)>,
-    observation: Option<(HostObservation, u64)>,
-    /// The capability map the records rebuild, made once each time either is read.
+    observation: Option<(Arc<HostObservation>, u64)>,
+    /// The capability map the records rebuild.
     capabilities: BTreeMap<String, Value>,
 }
 
 impl Held {
-    fn new(host: Option<(HostSpec, u64, DateTime<Utc>)>, observation: Option<(HostObservation, u64)>) -> Self {
+    fn new(host: Option<(HostSpec, u64, DateTime<Utc>)>, observation: Option<(Arc<HostObservation>, u64)>) -> Self {
         let capabilities = match (&host, &observation) {
             (Some((spec, _, _)), Some((observation, _))) => capabilities(&spec.connection, observation),
             _ => BTreeMap::new(),
@@ -93,72 +89,35 @@ impl Held {
 /// Every home's records, by name and home.
 type Records = BTreeMap<(String, String), Held>;
 
-struct Resident {
-    follower: Follower,
-    records: Records,
+/// `home`'s records of Host `name`, as `read` holds them; none while it holds neither.
+fn held(read: &ViewRead, name: &str, home: &str) -> Option<Held> {
+    let host = read.found::<HostRecord>(name, home).map(|found| (found.value.spec(), found.version, found.created_at.to_datetime()));
+    let observation = read.found::<HostObservation>(name, home).map(|found| (found.value, found.version));
+    (host.is_some() || observation.is_some()).then(|| Held::new(host, observation))
 }
 
-fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Reads `name`'s records at `home` again.
-fn reload(read: &mut Read<'_>, records: &mut Records, name: &str, home: &str) -> Result<(), StoreError> {
-    let host = match read.resolve(HOST, name, home)? {
-        Some(id) => match read.load::<HostRecord>(id)? {
-            Some(loaded) => Some((loaded.value.spec(), loaded.version, created_at(read, id)?)),
-            None => None,
-        },
-        None => None,
-    };
-    let observation = match read.resolve(OBSERVATION, name, home)? {
-        Some(id) => read.load::<HostObservation>(id)?.map(|loaded| (loaded.value, loaded.version)),
-        None => None,
-    };
-    let key = (name.to_owned(), home.to_owned());
-    if host.is_none() && observation.is_none() {
-        records.remove(&key);
-    } else {
-        records.insert(key, Held::new(host, observation));
-    }
-    Ok(())
-}
-
-fn rescan(read: &mut Read<'_>, records: &mut Records, home: &str) -> Result<(), StoreError> {
-    records.retain(|(_, owner), _| owner != home);
-    let mut names = Vec::new();
-    for code in [HOST, OBSERVATION] {
-        let mut after = None;
-        loop {
-            let page = match code {
-                HOST => read.scan::<HostRecord>(home, after, 64)?,
-                _ => read.scan::<HostObservation>(home, after, 64)?,
-            };
-            for id in page.ids {
-                let name = match code {
-                    HOST => read.load::<HostRecord>(id)?.map(|loaded| loaded.name),
-                    _ => read.load::<HostObservation>(id)?.map(|loaded| loaded.name),
-                };
-                names.extend(name);
+/// Every home's records, as `read` holds them.
+fn records(read: &ViewRead) -> Records {
+    let mut records = Records::new();
+    for home in read.homes() {
+        let hosts = read.every::<HostRecord>(home).into_iter().map(|found| found.name);
+        let observations = read.every::<HostObservation>(home).into_iter().map(|found| found.name);
+        for name in hosts.chain(observations) {
+            let key = (name, home.to_owned());
+            if records.contains_key(&key) {
+                continue;
             }
-            after = page.next;
-            if after.is_none() {
-                break;
+            if let Some(held) = held(read, &key.0, home) {
+                records.insert(key, held);
             }
         }
     }
-    for name in names {
-        reload(read, records, &name, home)?;
-    }
-    Ok(())
+    records
 }
 
-/// `name`'s records as several homes' resolve at `home`: its own, else the lexically first home's.
-fn resolve<'a>(records: &'a Records, home: &str, name: &str) -> Option<(&'a str, &'a Held)> {
-    let mut held = records.range((name.to_owned(), String::new())..).take_while(|((held, _), _)| held == name);
-    let first = held.next()?;
-    let ((_, owner), chosen) = std::iter::once(first).chain(held).find(|((_, owner), _)| owner == home).unwrap_or(first);
-    Some((owner.as_str(), chosen))
+/// Every home's records of Host `name`, by name and home.
+fn named(read: &ViewRead, name: &str) -> Records {
+    read.homes().filter_map(|home| Some(((name.to_owned(), home.to_owned()), held(read, name, home)?))).collect()
 }
 
 /// The observation `status` maps to, with each condition whose value and flags stand kept as
@@ -342,12 +301,10 @@ pub struct EngineHosts {
     /// The host this home's daemon describes: the Hosts homed here are its own and its SSH hosts'.
     own_host: String,
     log: PlainLog,
-    resident: Mutex<Resident>,
-    /// Whether the store has committed since the resident map was last brought up to it.
-    commits: CommitsSeen,
+    reads: StoreReads,
     // One follower for every watcher of these records on this daemon.
     changes: SharedChanges,
-    /// What each refresh found changed, for the planners' wakes.
+    /// What [`EngineHosts::follow`] finds changed, for the planners' wakes.
     host_changes: tokio::sync::broadcast::Sender<HostChange>,
     /// Held across a write's read and its edit, so the observers at this home write one at a time.
     writing: tokio::sync::Mutex<()>,
@@ -364,97 +321,45 @@ impl std::fmt::Debug for EngineHosts {
 }
 
 impl EngineHosts {
-    /// Opens this home's Host writer over `service`, for the daemon describing `own_host`, and reads
-    /// every home's records.
+    /// Opens this home's Host writer over `service`, for the daemon describing `own_host`.
     pub fn open(service: Arc<Service>, own_host: String, clock: Arc<dyn flotilla_resources::Clock>) -> Result<Self, String> {
         let log = PlainLog::new(service.store());
         let home = log.home().to_owned();
-        let follower = Follower::new([HOST, OBSERVATION]);
-        let opened = Self {
+        Ok(Self {
             changes: SharedChanges::new(Arc::clone(&service), [HOST, OBSERVATION], "hosts"),
             host_changes: tokio::sync::broadcast::channel(HOST_CHANGES).0,
-            commits: CommitsSeen::follow(&service, [HOST, OBSERVATION]),
+            reads: StoreReads::new(service.store()),
             service,
             home,
             own_host,
             log,
-            resident: Mutex::new(Resident { follower, records: Records::new() }),
             writing: tokio::sync::Mutex::new(()),
             unlogged: UnloggedJournal::default(),
             clock,
-        };
-        let homes = opened.service.homes();
-        {
-            let mut resident = locked(&opened.resident);
-            let Resident { follower, records } = &mut *resident;
-            opened
-                .service
-                .with_store(|store| {
-                    let mut read = store.read()?;
-                    follower.start(&mut read, &homes)?;
-                    for home in &homes {
-                        rescan(&mut read, records, home)?;
-                    }
-                    Ok(())
-                })
-                .map_err(|error| error.to_string())?;
-        }
-        Ok(opened)
+        })
     }
 
-    /// A reading through `homes`' sequences, in this run.
+    /// A reading through `homes`' watermarks, in this run.
     fn positioned_at(&self, homes: BTreeMap<String, u64>) -> LogPosition {
         LogPosition { homes, unlogged: Some(self.unlogged.read()) }
     }
 
-    /// Brings the resident map up to the store: every entry written since the last refresh. Each
-    /// change it finds is told to [`HostRecords::changes`].
-    fn refresh(&self) -> Result<MutexGuard<'_, Resident>, String> {
-        let mut resident = locked(&self.resident);
-        if !self.commits.take() {
-            return Ok(resident);
-        }
-        let homes = self.service.homes();
-        let changed = {
-            let Resident { follower, records } = &mut *resident;
-            self.service
-                .with_reader(|store| {
-                    let mut read = store.read()?;
-                    let mut changed = Vec::new();
-                    for followed in follower.pass(&mut read, &homes)? {
-                        changed.push(match followed {
-                            Followed::Changed(identity) => {
-                                reload(&mut read, records, &identity.name, &identity.home)?;
-                                HostChange::Changed { name: identity.name }
-                            }
-                            Followed::Rescan(home) => {
-                                rescan(&mut read, records, &home)?;
-                                HostChange::Rescanned
-                            }
-                        });
-                    }
-                    Ok(changed)
-                })
-                .map_err(|error| error.to_string())
-                .inspect_err(|_| self.commits.give_back())?
-        };
-        // No follower is no reason to keep them: one may subscribe later.
-        changed.into_iter().for_each(|change| drop(self.host_changes.send(change)));
-        Ok(resident)
-    }
-
-    /// Brings the resident map up to the store at each commit of the Host kinds, so
-    /// [`HostRecords::changes`] tells each change as it lands rather than at the next read. It
+    /// Tells [`HostRecords::changes`] of each write of the Host kinds as the views take it. It
     /// ends with the port.
     pub fn follow(self: &Arc<Self>) -> Result<tokio::task::JoinHandle<()>, String> {
-        let mut commits = self.changes.subscribe().map_err(|error| error.to_string())?;
+        let mut watch = EngineWatch::start(Arc::clone(&self.service), [HOST, OBSERVATION]).map_err(|error| error.to_string())?;
         let hosts = Arc::downgrade(self);
         Ok(tokio::spawn(reads::attributed(reads::caller("host follower"), async move {
-            while futures::StreamExt::next(&mut commits).await.is_some() {
+            loop {
+                watch.woken().await;
                 let Some(hosts) = hosts.upgrade() else { return };
-                // A refresh that fails is tried again at the next commit, or the next read.
-                if let Err(error) = hosts.refresh().map(drop) {
-                    tracing::warn!(%error, "the hosts' changes could not be read from the log; retrying");
+                for followed in watch.take() {
+                    let change = match followed {
+                        Followed::Changed(identity) => HostChange::Changed { name: identity.name },
+                        Followed::Rescan(_) => HostChange::Rescanned,
+                    };
+                    // No follower is no reason to keep them: one may subscribe later.
+                    drop(hosts.host_changes.send(change));
                 }
             }
         })))
@@ -469,11 +374,7 @@ impl EngineHosts {
         if home == self.home {
             return Some(self.now());
         }
-        self.service
-            .watermark(home)
-            .ok()
-            .filter(|watermark| watermark.applied_through != Timestamp::ZERO)
-            .and_then(|watermark| watermark.applied_through.to_datetime())
+        self.reads.heard(home).ok().filter(|heard| *heard != Timestamp::ZERO).and_then(Timestamp::to_datetime)
     }
 
     /// `held`, at `home`, as the resource; None for an observation whose Host is gone.
@@ -495,28 +396,10 @@ impl EngineHosts {
         })
     }
 
-    /// This home's records of `name`, read from the store rather than the resident map.
-    fn own(&self, name: &str) -> Result<Held, String> {
-        let host = self.log.get::<HostRecord>(name, &self.home).map_err(|error| error.to_string())?;
-        let observation = self.log.get::<HostObservation>(name, &self.home).map_err(|error| error.to_string())?;
-        let host = match host {
-            Some(host) => {
-                let created = self.log.created::<HostRecord>(name, &self.home).map_err(|error| error.to_string())?;
-                Some((host.spec.spec(), host.version, created.to_datetime()))
-            }
-            None => None,
-        };
-        Ok(Held::new(host, observation.map(|observation| (observation.spec, observation.version))))
-    }
-
-    /// This home's Host `name`, from the resident map: it follows every commit, this home's own
-    /// writes among them, so it holds what the store holds once refreshed.
+    /// This home's Host `name`: the views hold this home's own writes.
     fn own_object(&self, name: &str) -> Result<Record<Host>, String> {
-        let resident = self.refresh()?;
-        resident
-            .records
-            .get(&(name.to_owned(), self.home.clone()))
-            .and_then(|held| self.object(name, &self.home, held))
+        held(&self.reads.viewed()?, name, &self.home)
+            .and_then(|held| self.object(name, &self.home, &held))
             .ok_or_else(|| format!("{KIND} {name} is not held at {}", self.home))
     }
 
@@ -551,15 +434,14 @@ impl EngineHosts {
     }
 
     /// Writes this home's observation of `name` from the status `patch` makes of the one held,
-    /// only where the observation it maps to differs from the resident map's: an unchanged
-    /// status reads nothing from the store and writes nothing. Whether it wrote. Refused as stale
-    /// when an `expected` version is given and the Host has moved from it.
+    /// only where the observation it maps to differs from the views': an unchanged status writes
+    /// nothing. Whether it wrote. Refused as stale when an `expected` version is given and the
+    /// Host has moved from it.
     fn write_status(&self, name: &str, expected: Option<u64>, patch: &PatchStatus<'_, HostStatus>) -> Result<bool, WriteError> {
-        let key = (name.to_owned(), self.home.clone());
         for _ in 0..WRITE_ATTEMPTS {
             let (observation, version) = {
-                let resident = self.refresh()?;
-                let Some((held, spec)) = resident.records.get(&key).and_then(|held| Some((held, &held.host.as_ref()?.0))) else {
+                let held = held(&self.reads.viewed()?, name, &self.home);
+                let Some((held, spec)) = held.as_ref().and_then(|held| Some((held, &held.host.as_ref()?.0))) else {
                     return Err(format!("{KIND} {name} is not held at {}", self.home).into());
                 };
                 if expected.is_some_and(|expected| held.version() != Some(expected)) {
@@ -572,9 +454,9 @@ impl EngineHosts {
                     None => HostStatus::default(),
                 };
                 patch(&mut status);
-                let observation = observed(spec, &status, held.observation.as_ref().map(|(held, _)| held))?;
+                let observation = observed(spec, &status, held.observation.as_ref().map(|(held, _)| &**held))?;
                 match &held.observation {
-                    Some((current, _)) if *current == observation => return Ok(false),
+                    Some((current, _)) if **current == observation => return Ok(false),
                     current => (observation, current.as_ref().map(|(_, version)| *version)),
                 }
             };
@@ -610,11 +492,6 @@ impl KindRecords<Host> for EngineHosts {
         Ticks::Followed
     }
 
-    /// Heard times move outside the log, but no read of what changed names them.
-    fn commit_mark(&self) -> Option<CommitMark> {
-        Some(super::commit_mark(&self.service, self.codes()))
-    }
-
     /// None counted: what moves outside the log is when each home was last heard, from this
     /// home's clock and the change streams' watermarks, which tick no change.
     fn unlogged_changes(&self) -> Option<u64> {
@@ -626,41 +503,37 @@ impl KindRecords<Host> for EngineHosts {
     }
 
     async fn get(&self, name: &str) -> Result<Option<Record<Host>>, String> {
-        let resident = self.refresh()?;
-        Ok(resolve(&resident.records, &self.home, name).and_then(|(home, held)| self.object(name, home, held)))
+        let records = named(&self.reads.viewed()?, name);
+        Ok(resolve(&records, &self.home, name).and_then(|(home, held)| self.object(name, home, held)))
     }
 
     async fn list(&self) -> Result<Vec<Record<Host>>, String> {
-        let resident = self.refresh()?;
-        let mut names: Vec<&String> = resident.records.keys().map(|(name, _)| name).collect();
-        // The map orders by name, then home, so one name's homes are adjacent.
-        names.dedup();
-        Ok(names
+        let records = records(&self.reads.viewed()?);
+        Ok(super::reads::resolved(&records, &self.home)
             .into_iter()
-            .filter_map(|name| resolve(&resident.records, &self.home, name).and_then(|(home, held)| self.object(name, home, held)))
+            .filter_map(|(name, home, held)| self.object(name, home, held))
             .collect())
     }
 
     async fn sources(&self) -> Result<Vec<Record<Host>>, String> {
-        let resident = self.refresh()?;
-        Ok(resident.records.iter().filter_map(|((name, home), held)| self.object(name, home, held)).collect())
+        Ok(self.positioned().await?.0)
     }
 
     async fn positioned(&self) -> Result<(Vec<Record<Host>>, LogPosition), String> {
-        let resident = self.refresh()?;
-        let records = resident.records.iter().filter_map(|((name, home), held)| self.object(name, home, held)).collect();
-        Ok((records, self.positioned_at(resident.follower.cursors().clone())))
+        let read = self.reads.viewed()?;
+        let records = records(&read).iter().filter_map(|((name, home), held)| self.object(name, home, held)).collect();
+        Ok((records, self.positioned_at(read.watermarks())))
     }
 
     async fn position(&self) -> Result<LogPosition, String> {
-        Ok(self.positioned_at(self.refresh()?.follower.cursors().clone()))
+        Ok(self.positioned_at(self.reads.viewed()?.watermarks()))
     }
 
     async fn changed_since(&self, position: &LogPosition) -> Result<Since, String> {
         if let Err(reason) = self.unlogged.since(position.unlogged.as_ref()) {
             return Ok(Since::Expired(reason));
         }
-        Ok(match followed_since(&self.service, [HOST, OBSERVATION], position)? {
+        Ok(match written_since(&self.reads.viewed()?, &[HOST, OBSERVATION], position) {
             Ok((changed, through)) => {
                 Since::Changed { names: changed.into_iter().map(|identity| identity.name).collect(), through: self.positioned_at(through) }
             }
@@ -668,15 +541,9 @@ impl KindRecords<Host> for EngineHosts {
         })
     }
 
-    /// Every home's Host `name`, read from the resident map by name.
+    /// Every home's Host `name`.
     async fn copies(&self, name: &str) -> Result<Vec<Record<Host>>, String> {
-        let resident = self.refresh()?;
-        Ok(resident
-            .records
-            .range((name.to_owned(), String::new())..)
-            .take_while(|((held, _), _)| held == name)
-            .filter_map(|((name, home), held)| self.object(name, home, held))
-            .collect())
+        Ok(named(&self.reads.viewed()?, name).iter().filter_map(|((name, home), held)| self.object(name, home, held)).collect())
     }
 
     async fn apply(
@@ -690,7 +557,7 @@ impl KindRecords<Host> for EngineHosts {
         self.homed_here(name, spec)?;
         let _writing = self.writing.lock().await;
         if version.is_some() {
-            let held = self.refresh()?.records.get(&(name.to_owned(), self.home.clone())).and_then(Held::version);
+            let held = held(&self.reads.viewed()?, name, &self.home).as_ref().and_then(Held::version);
             WriteError::unless_at(version, held)?;
         }
         self.write_spec(name, &HostRecord::new(spec))?;
@@ -703,8 +570,8 @@ impl KindRecords<Host> for EngineHosts {
         Ok(self.own_object(name)?)
     }
 
-    /// Patched under this port's write lock against the resident map, so an unchanged status
-    /// reads nothing from the store.
+    /// Patched under this port's write lock against the views, so an unchanged status writes
+    /// nothing.
     async fn patch_status(&self, name: &str, patch: &PatchStatus<'_, HostStatus>) -> Option<Result<bool, String>> {
         let _writing = self.writing.lock().await;
         Some(self.write_status(name, None, patch).map_err(|error| error.to_string()))
@@ -712,7 +579,7 @@ impl KindRecords<Host> for EngineHosts {
 
     async fn delete(&self, name: &str) -> Result<(), String> {
         let _writing = self.writing.lock().await;
-        let held = self.own(name)?;
+        let Some(held) = held(&self.reads.viewed()?, name, &self.home) else { return Ok(()) };
         let change = self.change(SPEC_WRITER);
         let deleted = |result: Result<(), PlainError>| match result {
             Ok(()) | Err(PlainError::Missing { .. }) => Ok(()),
@@ -732,11 +599,11 @@ impl KindRecords<Host> for EngineHosts {
     }
 }
 
-/// The planners' reads: one Host by name, from the resident map.
+/// The planners' reads: one Host by name, from the views.
 impl HostRecords for EngineHosts {
     fn get(&self, name: &str) -> Result<Option<HostFacts>, String> {
-        let resident = self.refresh()?;
-        Ok(resolve(&resident.records, &self.home, name).and_then(|(home, held)| self.object(name, home, held)).map(|host| HostFacts {
+        let records = named(&self.reads.viewed()?, name);
+        Ok(resolve(&records, &self.home, name).and_then(|(home, held)| self.object(name, home, held)).map(|host| HostFacts {
             connection: host.spec.connection,
             max_vessels: host.spec.max_vessels,
             status: host.status,
@@ -752,10 +619,9 @@ impl HostRecords for EngineHosts {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stored::host;
 
     fn observed_at(version: u64) -> Held {
-        Held::new(None, Some((HostObservation::default(), version)))
+        Held::new(None, Some((Arc::new(HostObservation::default()), version)))
     }
 
     // Behaviour (#3824 layer 4d): a Host several homes hold reads as this home's records, else
@@ -773,36 +639,5 @@ mod tests {
         assert_eq!(read("delta", "b1"), Some(("alpha".to_owned(), Some(2))), "delta holds only b10");
         assert_eq!(read("alpha", "b10"), Some(("delta".to_owned(), Some(4))));
         assert!(read("alpha", "b2").is_none());
-    }
-
-    // Behaviour (#3824 layer 4d): a rescan of a home replaces what the map held for that home with
-    // what the store holds, and leaves every other home's records alone.
-    #[test]
-    fn a_rescan_replaces_only_its_homes_records() {
-        let directory = tempfile::tempdir().expect("temp dir");
-        let mut kinds = flotilla_schema::KindRegistry::new();
-        host::register(&mut kinds).expect("register");
-        let service = Arc::new(Service::open(&directory.path().join("decided.sqlite"), "alpha", kinds).expect("store"));
-        let log = PlainLog::new(service.store());
-        let change = PendingChange::new(NewChange::new(
-            SPEC_WRITER,
-            Timestamp::from_datetime(&DateTime::from_timestamp(1_700_000_000, 0).expect("fixed time")),
-        ));
-        log.create("kiwi", &HostRecord::new(&HostSpec::default()), &change).expect("written");
-
-        let mut records: Records = [("gone", "alpha"), ("kiwi", "beta")]
-            .into_iter()
-            .map(|(name, home)| ((name.to_owned(), home.to_owned()), observed_at(9)))
-            .collect();
-        service
-            .with_store(|store| {
-                let mut read = store.read()?;
-                rescan(&mut read, &mut records, "alpha")
-            })
-            .expect("rescan");
-        let keys: Vec<_> = records.keys().map(|(name, home)| (name.as_str(), home.as_str())).collect();
-        assert_eq!(keys, [("kiwi", "alpha"), ("kiwi", "beta")]);
-        let kiwi = &records[&("kiwi".to_owned(), "alpha".to_owned())];
-        assert!(kiwi.host.is_some() && kiwi.observation.is_none());
     }
 }

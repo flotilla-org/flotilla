@@ -2,7 +2,7 @@
 //!
 //! [`EngineObservations`] is the [`KindRecords`] port of both kinds over the decided store. The
 //! source's observer writes its record at its own home, only when an observed value changes; every
-//! home's are read from a resident map kept current by following the log. A value's age is a
+//! home's are read from the store's views. A value's age is a
 //! judgement made when it is read: a record holds no observation times, so its values were last
 //! confirmed when its home was last heard, unless its reads are failing, in which case they were
 //! last confirmed when they started to fail. At its own home, the observer's last read confirms
@@ -22,25 +22,22 @@ use std::{
 
 use chrono::{DateTime, Utc};
 use flotilla_engine_store::{
-    follow::{Followed, Follower},
     plain::{PendingChange, PlainError, PlainLog},
+    views::{Found, ViewRead},
 };
 use flotilla_resources::{
     address::record_name,
     engine_records::{
-        BranchChangeRequest, ChangeRequestBranches, CommitMark, KindRecords, LogPosition, ObservationFailures, Record, Since, Ticks,
-        WriteError,
+        BranchChangeRequest, ChangeRequestBranches, KindRecords, LogPosition, ObservationFailures, Record, Since, Ticks, WriteError,
     },
     ownership::{Owners, Ownership, Subject},
     ChangeRequest, ChangeRequestSpec, ChangeRequestStatus, Issue, IssueSpec, IssueStatus, Resource,
 };
 use flotilla_schema::{Address, AddressKind, Kind, KindCode, NewChange, Timestamp};
-use flotilla_schema_sqlite::{stream::Service, Read, ResourceId, StoreError};
+use flotilla_schema_sqlite::stream::Service;
 use futures::stream::BoxStream;
 
-use super::reads::created_at;
-use super::resume::logged_since;
-use super::watch::CommitsSeen;
+use super::reads::{logged_since, StoreReads};
 use super::watch::SharedChanges;
 use crate::stored::forge_observation::{ChangeRequestRecord, IssueRecord};
 
@@ -54,38 +51,31 @@ pub fn change_request_code() -> KindCode {
 }
 const ISSUE_CODE: KindCode = <IssueRecord as Kind>::CODE;
 
-/// How many index rows one page of a branch read holds.
-const BRANCH_PAGE: u32 = 64;
-
 /// The writer the plain-kind port records for the observer's writes.
 const WRITER: &str = "forge-observer";
 
-/// One home's record of either kind, at its version, with when it was created and last written.
-#[derive(Clone)]
-struct Held {
+/// One home's record, at its version, with when it was created and last written.
+struct Held<K> {
+    name: String,
+    home: String,
     version: u64,
     created: DateTime<Utc>,
     written: Timestamp,
-    record: HeldRecord,
+    record: Arc<K>,
 }
 
-#[derive(Clone)]
-enum HeldRecord {
-    ChangeRequest(ChangeRequestRecord),
-    Issue(IssueRecord),
-}
-
-impl Held {
-    fn failing_since(&self) -> Option<Timestamp> {
-        match &self.record {
-            HeldRecord::ChangeRequest(record) => record.failing_since,
-            HeldRecord::Issue(record) => record.failing_since,
-        }
-    }
+/// `found` as held, last written by `read`'s cause of it, else at its creation.
+fn held<K: Observed>(read: &ViewRead, found: Found<K>) -> Held<K> {
+    let created = found.created_at.to_datetime();
+    let written = read
+        .held(K::CODE, &found.name, &found.home)
+        .and_then(|held| held.cause.as_ref().map(|change| change.at))
+        .unwrap_or_else(|| Timestamp::from_datetime(&created));
+    Held { home: found.home.to_string(), name: found.name, version: found.version, created, written, record: found.value }
 }
 
 /// One of the two observation records, as the port writes it.
-trait Observed: Kind + PartialEq + Clone {
+trait Observed: Kind + PartialEq + Clone + Send + Sync + 'static {
     type Spec;
     type Status;
     /// The resource kind it is served as.
@@ -93,8 +83,6 @@ trait Observed: Kind + PartialEq + Clone {
     /// The resource kind's name.
     const NAME: &'static str;
 
-    /// The record `held` holds, when it is of this kind.
-    fn of_held(held: &Held) -> Option<&Self>;
     /// The spec the record reads as at `home`.
     fn spec_at(&self, home: &str) -> Self::Spec;
     /// The status the record reads as, its values last confirmed at `confirmed`.
@@ -122,13 +110,6 @@ impl Observed for ChangeRequestRecord {
     type Status = ChangeRequestStatus;
     type Resource = ChangeRequest;
     const NAME: &'static str = CHANGE_REQUEST;
-
-    fn of_held(held: &Held) -> Option<&Self> {
-        match &held.record {
-            HeldRecord::ChangeRequest(record) => Some(record),
-            HeldRecord::Issue(..) => None,
-        }
-    }
 
     fn spec_at(&self, home: &str) -> ChangeRequestSpec {
         self.old_spec(home)
@@ -189,13 +170,6 @@ impl Observed for IssueRecord {
     type Status = IssueStatus;
     type Resource = Issue;
     const NAME: &'static str = ISSUE;
-
-    fn of_held(held: &Held) -> Option<&Self> {
-        match &held.record {
-            HeldRecord::Issue(record) => Some(record),
-            HeldRecord::ChangeRequest(..) => None,
-        }
-    }
 
     fn spec_at(&self, home: &str) -> IssueSpec {
         self.old_spec(home)
@@ -265,18 +239,8 @@ impl ObservedAs for Issue {
 /// A record with when its values were last confirmed.
 type Confirmed<R> = (DateTime<Utc>, Record<R>);
 
-/// Copies with the sequences the resident map was read through.
+/// Copies with the watermarks the views were read through.
 type PositionedCopies<R> = (Vec<Confirmed<R>>, BTreeMap<String, u64>);
-
-/// Every home's records, by kind, name and home.
-type Records = BTreeMap<(&'static str, String, String), Held>;
-
-struct Resident {
-    follower: Follower,
-    records: Records,
-    /// Records already reported as not encoding, by kind, name, home and version: each is reported once.
-    warned: BTreeSet<(&'static str, String, String, u64)>,
-}
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -290,70 +254,13 @@ fn kind_of(kind: &str) -> Result<&'static str, String> {
     }
 }
 
-fn load(read: &mut Read<'_>, kind: &'static str, id: ResourceId) -> Result<Option<(String, String, Held)>, StoreError> {
-    let loaded = match kind {
-        CHANGE_REQUEST => read
-            .load::<ChangeRequestRecord>(id)?
-            .map(|loaded| (loaded.name, loaded.home, loaded.version, HeldRecord::ChangeRequest(loaded.value))),
-        _ => read.load::<IssueRecord>(id)?.map(|loaded| (loaded.name, loaded.home, loaded.version, HeldRecord::Issue(loaded.value))),
-    };
-    let Some((name, home, version, record)) = loaded else { return Ok(None) };
-    let created = created_at(read, id)?;
-    let written = read.last_change(id)?.map_or_else(|| Timestamp::from_datetime(&created), |change| change.at);
-    Ok(Some((name, home, Held { version, created, written, record })))
-}
-
-fn code_kind(code: KindCode) -> Option<&'static str> {
-    if code == CHANGE_REQUEST_CODE {
-        Some(CHANGE_REQUEST)
-    } else if code == ISSUE_CODE {
-        Some(ISSUE)
-    } else {
-        None
-    }
-}
-
-fn reload(read: &mut Read<'_>, records: &mut Records, kind: &'static str, name: &str, home: &str) -> Result<(), StoreError> {
-    let code = if kind == CHANGE_REQUEST { CHANGE_REQUEST_CODE } else { ISSUE_CODE };
-    let key = (kind, name.to_owned(), home.to_owned());
-    match read.resolve(code, name, home)?.map(|id| load(read, kind, id)).transpose()?.flatten() {
-        Some((_, _, held)) => records.insert(key, held),
-        None => records.remove(&key),
-    };
-    Ok(())
-}
-
-fn rescan(read: &mut Read<'_>, records: &mut Records, home: &str) -> Result<(), StoreError> {
-    records.retain(|(_, _, owner), _| owner != home);
-    for kind in [CHANGE_REQUEST, ISSUE] {
-        let mut after = None;
-        loop {
-            let page = match kind {
-                CHANGE_REQUEST => read.scan::<ChangeRequestRecord>(home, after, 64)?,
-                _ => read.scan::<IssueRecord>(home, after, 64)?,
-            };
-            for id in page.ids {
-                if let Some((name, owner, held)) = load(read, kind, id)? {
-                    records.insert((kind, name, owner), held);
-                }
-            }
-            after = page.next;
-            if after.is_none() {
-                break;
-            }
-        }
-    }
-    Ok(())
-}
-
 /// The forge observation records of the decided store at one home.
 pub struct EngineObservations {
-    service: Arc<Service>,
     home: String,
     log: PlainLog,
-    resident: Mutex<Resident>,
-    /// Whether the store has committed since the resident map was last brought up to it.
-    commits: CommitsSeen,
+    reads: StoreReads,
+    /// Records already reported as not encoding, by kind, name, home and version: each is reported once.
+    warned: Mutex<BTreeSet<(&'static str, String, String, u64)>>,
     // One follower for every watcher of these records on this daemon.
     changes: SharedChanges,
     clock: Arc<dyn flotilla_resources::Clock>,
@@ -371,41 +278,22 @@ impl std::fmt::Debug for EngineObservations {
 }
 
 impl EngineObservations {
-    /// Opens this home's observation writer over `service`, and reads every home's records.
+    /// Opens this home's observation writer over `service`.
     pub fn open(service: Arc<Service>, clock: Arc<dyn flotilla_resources::Clock>) -> Result<Self, String> {
         let log = PlainLog::new(service.store());
         let home = log.home().to_owned();
-        let follower = Follower::new([CHANGE_REQUEST_CODE, ISSUE_CODE]);
-        let resident = Resident { follower, records: Records::new(), warned: Default::default() };
         let opened = Self {
             changes: SharedChanges::new(Arc::clone(&service), [CHANGE_REQUEST_CODE, ISSUE_CODE], "forge observations"),
-            commits: CommitsSeen::follow(&service, [CHANGE_REQUEST_CODE, ISSUE_CODE]),
-            service,
+            reads: StoreReads::new(service.store()),
+            warned: Mutex::default(),
             home,
             log,
-            resident: Mutex::new(resident),
             clock,
             owners: None,
             observed: Mutex::default(),
         };
         opened.drop_misnamed::<ChangeRequestRecord>()?;
         opened.drop_misnamed::<IssueRecord>()?;
-        let homes = opened.service.homes();
-        {
-            let mut resident = locked(&opened.resident);
-            let Resident { follower, records, .. } = &mut *resident;
-            opened
-                .service
-                .with_store(|store| {
-                    let mut read = store.read()?;
-                    follower.start(&mut read, &homes)?;
-                    for home in &homes {
-                        rescan(&mut read, records, home)?;
-                    }
-                    Ok(())
-                })
-                .map_err(|error| error.to_string())?;
-        }
         Ok(opened)
     }
 
@@ -472,36 +360,6 @@ impl EngineObservations {
         self.apply_as::<K>(name, version, spec)
     }
 
-    /// Brings the resident map up to the store: every entry written since the last refresh.
-    fn refresh(&self) -> Result<MutexGuard<'_, Resident>, String> {
-        let mut resident = locked(&self.resident);
-        if !self.commits.take() {
-            return Ok(resident);
-        }
-        let homes = self.service.homes();
-        {
-            let Resident { follower, records, .. } = &mut *resident;
-            self.service
-                .with_reader(|store| {
-                    let mut read = store.read()?;
-                    for followed in follower.pass(&mut read, &homes)? {
-                        match followed {
-                            Followed::Changed(identity) => {
-                                if let Some(kind) = code_kind(identity.kind) {
-                                    reload(&mut read, records, kind, &identity.name, &identity.home)?;
-                                }
-                            }
-                            Followed::Rescan(home) => rescan(&mut read, records, &home)?,
-                        }
-                    }
-                    Ok(())
-                })
-                .map_err(|error| error.to_string())
-                .inspect_err(|_| self.commits.give_back())?;
-        }
-        Ok(resident)
-    }
-
     fn now(&self) -> Timestamp {
         Timestamp::from_datetime(&self.clock.now())
     }
@@ -514,28 +372,28 @@ impl EngineObservations {
     /// failing; else, at this home, when its observer last read it, or when it was last written
     /// when the observer has not read it since this daemon started; else when its home was last
     /// heard.
-    fn confirmed_at<K: Observed>(&self, name: &str, home: &str, held: &Held) -> DateTime<Utc> {
-        let at = match held.failing_since() {
+    fn confirmed_at<K: Observed>(&self, held: &Held<K>) -> DateTime<Utc> {
+        let at = match held.record.failing_since() {
             Some(since) => since,
-            None if home == self.home => locked(&self.observed).get(&(K::NAME, name.to_owned())).copied().unwrap_or(held.written),
-            None => self.service.watermark(home).map(|watermark| watermark.applied_through).unwrap_or(Timestamp::ZERO),
+            None if held.home == self.home => locked(&self.observed).get(&(K::NAME, held.name.clone())).copied().unwrap_or(held.written),
+            None => self.reads.heard(&held.home).unwrap_or(Timestamp::ZERO),
         };
         at.to_datetime().unwrap_or(DateTime::UNIX_EPOCH)
     }
 
     /// `held` as the resource, and when its values were last confirmed.
-    fn object<K: Observed>(&self, name: &str, home: &str, held: &Held) -> Result<Confirmed<K::Resource>, String> {
-        let record = K::of_held(held).ok_or_else(|| format!("{name} at {home} is not a {}", K::NAME))?;
-        let confirmed = self.confirmed_at::<K>(name, home, held);
-        let status = record.status_at(confirmed).map_err(|error| format!("{name} at {home}: {error}"))?;
+    fn object<K: Observed>(&self, held: &Held<K>) -> Result<Confirmed<K::Resource>, String> {
+        let (name, home) = (&held.name, &held.home);
+        let confirmed = self.confirmed_at(held);
+        let status = held.record.status_at(confirmed).map_err(|error| format!("{name} at {home}: {error}"))?;
         let object = Record {
-            name: name.to_owned(),
-            home: home.to_owned(),
+            name: name.clone(),
+            home: home.clone(),
             version: held.version,
             created_at: held.created,
             labels: BTreeMap::new(),
             annotations: BTreeMap::new(),
-            spec: record.spec_at(home),
+            spec: held.record.spec_at(home),
             status: Some(status),
         };
         Ok((confirmed, object))
@@ -547,34 +405,31 @@ impl EngineObservations {
         Ok(self.positioned_copies::<K>(name)?.0)
     }
 
-    /// [`Self::copies_of`], and the sequences the resident map was read through.
+    /// [`Self::copies_of`], and the watermarks the views were read through.
     fn positioned_copies<K: Observed>(&self, name: Option<&str>) -> Result<PositionedCopies<K::Resource>, String> {
-        let kind = K::NAME;
-        let mut resident = self.refresh()?;
-        let position = resident.follower.cursors().clone();
-        let Resident { records, warned, .. } = &mut *resident;
-        let held = match name {
-            Some(name) => {
-                let from = (kind, name.to_owned(), String::new());
-                records
-                    .range(from..)
-                    .take_while(|((held_kind, held_name, _), _)| *held_kind == kind && held_name == name)
-                    .collect::<Vec<_>>()
+        let read = self.reads.viewed()?;
+        let found = match name {
+            Some(name) => read.named::<K>(name),
+            // By name, then home.
+            None => {
+                let mut every: Vec<Found<K>> = read.homes().flat_map(|home| read.every::<K>(home)).collect();
+                every.sort_by(|a, b| (&a.name, &a.home).cmp(&(&b.name, &b.home)));
+                every
             }
-            None => records.iter().filter(|((held_kind, _, _), _)| *held_kind == kind).collect(),
         };
-        let mut copies = Vec::with_capacity(held.len());
-        for ((_, name, home), held) in held {
-            match self.object::<K>(name, home, held) {
+        let mut copies = Vec::with_capacity(found.len());
+        for found in found {
+            let held = held(&read, found);
+            match self.object(&held) {
                 Ok(copy) => copies.push(copy),
                 Err(error) => {
-                    if warned.insert((kind, name.clone(), home.clone(), held.version)) {
+                    if locked(&self.warned).insert((K::NAME, held.name, held.home, held.version)) {
                         tracing::warn!(%error, "an observation record does not encode; it is not read");
                     }
                 }
             }
         }
-        Ok((copies, position))
+        Ok((copies, read.watermarks()))
     }
 
     /// Each name's copy as several homes' resolve: the most recently confirmed, this home's on a tie.
@@ -656,12 +511,9 @@ impl EngineObservations {
     }
 
     fn written<K: Observed>(&self, name: &str) -> Result<Record<K::Resource>, String> {
-        let resident = self.refresh()?;
-        let held = resident
-            .records
-            .get(&(K::NAME, name.to_owned(), self.home.clone()))
-            .ok_or_else(|| format!("{} {name} was not written", K::NAME))?;
-        self.object::<K>(name, &self.home, held).map(|(_, object)| object)
+        let read = self.reads.viewed()?;
+        let found = read.found::<K>(name, &self.home).ok_or_else(|| format!("{} {name} was not written", K::NAME))?;
+        self.object(&held(&read, found)).map(|(_, object)| object)
     }
 }
 
@@ -689,10 +541,6 @@ impl<R: ObservedAs> KindRecords<R> for EngineObservations {
         Ticks::Followed
     }
 
-    fn commit_mark(&self) -> Option<CommitMark> {
-        Some(super::commit_mark(&self.service, KindRecords::<R>::codes(self)))
-    }
-
     fn home(&self) -> String {
         self.home.clone()
     }
@@ -715,11 +563,11 @@ impl<R: ObservedAs> KindRecords<R> for EngineObservations {
     }
 
     async fn position(&self) -> Result<LogPosition, String> {
-        Ok(LogPosition::logged(self.refresh()?.follower.cursors().clone()))
+        Ok(LogPosition::logged(self.reads.viewed()?.watermarks()))
     }
 
     async fn changed_since(&self, position: &LogPosition) -> Result<Since, String> {
-        logged_since(&self.service, [R::Record::CODE], position)
+        Ok(logged_since(&self.reads.viewed()?, &[R::Record::CODE], position))
     }
 
     async fn copies(&self, name: &str) -> Result<Vec<Record<R>>, String> {
@@ -751,7 +599,7 @@ impl<R: ObservedAs> KindRecords<R> for EngineObservations {
     }
 }
 
-/// The observation port, over the resident records.
+/// The observation port, over the views.
 #[async_trait::async_trait]
 impl flotilla_resources::observation_records::ObservationRecords for EngineObservations {
     async fn change_request(&self, name: &str) -> Result<Option<Record<ChangeRequest>>, String> {
@@ -814,33 +662,25 @@ impl ChangeRequestBranches for EngineObservations {
 
     async fn on_branch(&self, service: &str, scope: &str, branch: &str) -> Result<Vec<BranchChangeRequest>, String> {
         let query = ChangeRequestRecord::by_branch(&service.into(), &scope.into(), &branch.into());
-        self.service
-            .with_reader(|store| {
-                let mut read = store.read()?;
-                let mut found = Vec::new();
-                let mut after = None;
-                loop {
-                    let page = read.page(&query, after.as_ref(), BRANCH_PAGE)?;
-                    for id in page.ids {
-                        if let Some(loaded) = read.load::<ChangeRequestRecord>(id)? {
-                            let record = loaded.value;
-                            found.push(BranchChangeRequest {
-                                name: loaded.name,
-                                home: loaded.home,
-                                service: record.service.into(),
-                                scope: record.scope.into(),
-                                number: record.number,
-                                branch: record.head_branch.unwrap_or_default().into(),
-                                state: record.state.map(Into::into),
-                            });
-                        }
-                    }
-                    match page.next {
-                        Some(next) => after = Some(next),
-                        None => return Ok(found),
-                    }
+        let found = self
+            .reads
+            .viewed()?
+            .query::<_, ChangeRequestRecord>(&query)
+            .map_err(|error| format!("change requests from branch {branch} of {service} {scope}: {error}"))?;
+        Ok(found
+            .into_iter()
+            .map(|found| {
+                let record = &found.value;
+                BranchChangeRequest {
+                    name: found.name,
+                    home: found.home.to_string(),
+                    service: record.service.to_string(),
+                    scope: record.scope.to_string(),
+                    number: record.number,
+                    branch: record.head_branch.as_deref().unwrap_or_default().to_owned(),
+                    state: record.state.map(Into::into),
                 }
             })
-            .map_err(|error| format!("change requests from branch {branch} of {service} {scope}: {error}"))
+            .collect())
     }
 }

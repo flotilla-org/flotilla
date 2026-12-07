@@ -3,7 +3,7 @@
 //! the position of its last write: a pass reads no log. A write of other kinds, or a keepalive,
 //! wakes nothing.
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::sync::Arc;
 
 use crate::{
     follow::Followed,
@@ -134,60 +134,6 @@ impl EngineWatch {
     pub fn passed(&self) -> &Tokens {
         self.subscription.passed()
     }
-
-    /// Reads the store now on a blocking thread, leaving the wake where it is.
-    pub async fn read<T: Send + 'static>(
-        &self,
-        read: impl FnOnce(&mut Read<'_>) -> Result<T, StoreError> + Send + 'static,
-    ) -> Result<T, StoreError> {
-        let service = Arc::clone(&self.service);
-        tokio::task::spawn_blocking(carry(move || service.with_reader(|store| read(&mut store.read()?))))
-            .await
-            .map_err(|error| StoreError::Stream(format!("read did not finish: {error}")))?
-    }
-}
-
-/// Whether the store has committed a write of some kinds since a reader of them last brought
-/// itself up to the log: a reader that finds nothing new skips its pass, and so the store,
-/// entirely.
-pub struct CommitsSeen {
-    dirty: Arc<std::sync::atomic::AtomicBool>,
-    // The store holds the listener weakly: it lapses with this value.
-    _listener: Arc<CommitListener>,
-}
-
-impl CommitsSeen {
-    /// Follows commits that write `kinds`. Starts as seen, so the first pass always runs.
-    pub fn follow(service: &Service, kinds: impl IntoIterator<Item = KindCode>) -> Self {
-        let kinds: BTreeSet<KindCode> = kinds.into_iter().collect();
-        let dirty = Arc::new(std::sync::atomic::AtomicBool::new(true));
-        let listener: Arc<CommitListener> = {
-            let dirty = Arc::clone(&dirty);
-            Arc::new(move |committed: &Committed<'_>| {
-                if committed.touches(&kinds) {
-                    dirty.store(true, std::sync::atomic::Ordering::SeqCst)
-                }
-            })
-        };
-        service.on_commit(Arc::downgrade(&listener));
-        Self { dirty, _listener: listener }
-    }
-
-    /// Whether a commit of the kinds has landed since the last take. A commit landing after this call sets it
-    /// again, so the pass that follows never misses one.
-    pub fn take(&self) -> bool {
-        self.dirty.swap(false, std::sync::atomic::Ordering::SeqCst)
-    }
-
-    /// Puts back a commit taken by a pass that failed, so the next pass runs.
-    pub fn give_back(&self) {
-        self.dirty.store(true, std::sync::atomic::Ordering::SeqCst);
-    }
-
-    /// The flag and the listener that sets it, for a reader that holds them itself.
-    pub fn into_parts(self) -> (Arc<std::sync::atomic::AtomicBool>, Arc<CommitListener>) {
-        (self.dirty, self._listener)
-    }
 }
 
 /// One follower of some kinds shared by every watcher of them on this store: each watcher gets a
@@ -261,22 +207,6 @@ fn tick(watch: &mut EngineWatch, sender: &tokio::sync::watch::Sender<u64>) {
     if !watch.take().is_empty() {
         sender.send_modify(|passes| *passes += 1);
     }
-}
-
-/// The pass of `follower` over `homes`, or, where a home was `reset` since it last passed (a
-/// snapshot cut or a replica reset, which can leave the home's sequence where it was), a rescan of
-/// every home, followed from now.
-pub fn reset_or_pass(
-    follower: &mut crate::follow::Follower,
-    read: &mut Read<'_>,
-    homes: &[String],
-    reset: bool,
-) -> Result<Vec<Followed>, StoreError> {
-    if !reset {
-        return follower.pass(read, homes);
-    }
-    follower.start(read, homes)?;
-    Ok(homes.iter().cloned().map(Followed::Rescan).collect())
 }
 
 #[cfg(test)]

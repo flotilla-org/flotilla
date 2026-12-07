@@ -1,8 +1,8 @@
 //! ManifestRoot on the engine, its only path (#3824 layer 2c).
 //!
 //! [`EngineManifestRoots`] is the [`ManifestRoots`] port over the decided store. This home writes
-//! its own roots through the ManifestRoot machine; every home's are read from a resident map kept
-//! current by following the log. No old-store record is written or read.
+//! its own roots through the ManifestRoot machine; every home's are read from the store's views. No
+//! old-store record is written or read.
 //!
 //! A root is never revived (ADR 0064), so a source declared again after its root retired gets the
 //! next generation of the name (`<name>.<n>`). Callers address roots by the name they declare
@@ -19,25 +19,22 @@ use std::{
 };
 
 use flotilla_engine_store::{
-    follow::{Followed, Follower},
-    open_home, StoreLog,
+    open_home,
+    views::{Found, ViewRead},
+    StoreLog,
 };
 use flotilla_resources::{
     engine_records::{LogPosition, Since, UnloggedJournal},
     manifest_roots::{refusal_evidence, refusals, removals, root_stall, ManifestRoots, PassReport, RootDeclaration, RootView},
     DocumentKey, DocumentPhase, DocumentState, ManifestRootSpec, ManifestRootStatus, Resolution, ResolutionAction, ResolutionOutcome,
 };
-use flotilla_schema::{Identity, Kind, KindCode, Text, Timestamp};
-use flotilla_schema_sqlite::{stream::Service, Read, StoreError};
+use flotilla_schema::{Kind, KindCode, Text, Timestamp};
+use flotilla_schema_sqlite::stream::Service;
 use flotilla_state_machines::{Home, Resource, WriteError};
-
-use chrono::{DateTime, Utc};
 
 use flotilla_resources::ownership::{OwnerRule, Ownership};
 
-use super::reads::created_at;
-use super::resume::followed_since;
-use super::watch::CommitsSeen;
+use super::reads::{written_since, StoreReads};
 use crate::stored::manifest_root::{
     Act, Applied, DocumentName, ManifestRoot, Outcome, Rebind, RequestResolution, Resolve, Retire, RootEdge, RootRefusal, RootRequest,
     RootState, SourceFailed, Suspend, Unsuspend,
@@ -78,24 +75,14 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-type Roots = BTreeMap<(String, String), Resource<ManifestRoot>>;
-
-/// Every home's roots, as this store holds them.
-struct Resident {
-    follower: Follower,
-    roots: Roots,
-    /// When each held root was created, by home and engine name.
-    created: BTreeMap<(String, String), DateTime<Utc>>,
-}
+type Root = Found<Resource<ManifestRoot>>;
 
 /// The ManifestRoots of the decided store at one home.
 pub struct EngineManifestRoots {
     service: Arc<Service>,
     home: String,
     roots: Mutex<Home<ManifestRoot, StoreLog>>,
-    resident: Mutex<Resident>,
-    /// Whether the store has committed since the resident map was last brought up to it.
-    commits: CommitsSeen,
+    reads: StoreReads,
     /// The last pass's judgement of each document of each root homed here, by engine name.
     judged: Mutex<BTreeMap<String, BTreeMap<DocumentKey, DocumentState>>>,
     /// How many times a judgement changed since this home started; each change ticks watchers.
@@ -106,63 +93,21 @@ pub struct EngineManifestRoots {
 }
 
 impl EngineManifestRoots {
-    /// Opens this home's root writer over `service`, restored from the store, and reads every
-    /// home's roots.
+    /// Opens this home's root writer over `service`, restored from the store.
     pub fn open(service: Arc<Service>, clock: Arc<dyn flotilla_resources::Clock>) -> Result<Self, String> {
         let log = StoreLog::new(service.store());
         let home = log.home().to_owned();
         let roots = open_home::<ManifestRoot>(log)?;
-        let resident = Resident { follower: Follower::new([ROOT]), roots: BTreeMap::new(), created: BTreeMap::new() };
-        let opened = Self {
-            commits: CommitsSeen::follow(&service, [ROOT]),
+        Ok(Self {
+            reads: StoreReads::new(service.store()),
             service,
             home,
             roots: Mutex::new(roots),
-            resident: Mutex::new(resident),
             judged: Mutex::new(BTreeMap::new()),
             judged_changes: tokio::sync::watch::Sender::new(0),
             unlogged: Mutex::default(),
             clock,
-        };
-        let homes = opened.service.homes();
-        {
-            let mut resident = locked(&opened.resident);
-            opened
-                .service
-                .with_store(|store| {
-                    let mut read = store.read()?;
-                    resident.follower.start(&mut read, &homes)?;
-                    for home in &homes {
-                        rescan(&mut read, &mut resident, home)?;
-                    }
-                    Ok(())
-                })
-                .map_err(|error| error.to_string())?;
-        }
-        Ok(opened)
-    }
-
-    /// Brings the resident map up to the store: every entry written since the last refresh.
-    fn refresh(&self) -> Result<MutexGuard<'_, Resident>, String> {
-        let mut resident = locked(&self.resident);
-        if !self.commits.take() {
-            return Ok(resident);
-        }
-        let homes = self.service.homes();
-        self.service
-            .with_reader(|store| {
-                let mut read = store.read()?;
-                for followed in resident.follower.pass(&mut read, &homes)? {
-                    match followed {
-                        Followed::Changed(identity) => reload(&mut read, &mut resident, &identity)?,
-                        Followed::Rescan(home) => rescan(&mut read, &mut resident, &home)?,
-                    }
-                }
-                Ok(())
-            })
-            .map_err(|error| error.to_string())
-            .inspect_err(|_| self.commits.give_back())?;
-        Ok(resident)
+        })
     }
 
     fn now(&self) -> Timestamp {
@@ -196,24 +141,26 @@ impl EngineManifestRoots {
 
     /// Root `name`'s live generation at each home. A retired generation keeps its records for
     /// attribution but is no longer declared, so no view shows it, as the old store's deleted root.
-    fn views(&self, resident: &Resident, name: Option<&str>) -> Vec<RootView> {
-        live_roots(resident, name).into_iter().map(|(home, root)| self.view(&home, root)).collect()
+    fn views(&self, name: Option<&str>) -> Result<Vec<RootView>, String> {
+        Ok(live_roots(&self.reads.viewed()?, name).into_iter().map(|root| self.view(&root.home, &root.value)).collect())
     }
 }
 
-/// Root `name`'s (or every root's) live generation at each home, with its home.
-fn live_roots<'a>(resident: &'a Resident, name: Option<&str>) -> Vec<(String, &'a Resource<ManifestRoot>)> {
-    let mut chosen = BTreeMap::<(String, String), &Resource<ManifestRoot>>::new();
-    for ((home, engine), root) in &resident.roots {
-        if name.is_some_and(|name| base(engine) != name) || !matches!(root.state(), RootState::Bound { .. }) {
-            continue;
-        }
-        let slot = chosen.entry((home.clone(), base(engine).to_owned())).or_insert(root);
-        if generation(root.name()) > generation(slot.name()) {
-            *slot = root;
+/// Root `name`'s (or every root's) live generation at each home, by home, then name.
+fn live_roots(read: &ViewRead, name: Option<&str>) -> Vec<Root> {
+    let mut chosen = BTreeMap::<(String, String), Root>::new();
+    for home in read.homes() {
+        for root in read.every::<Resource<ManifestRoot>>(home) {
+            if name.is_some_and(|name| base(&root.name) != name) || !matches!(root.value.state(), RootState::Bound { .. }) {
+                continue;
+            }
+            let key = (home.to_owned(), base(&root.name).to_owned());
+            if chosen.get(&key).is_none_or(|slot| generation(&root.name) > generation(&slot.name)) {
+                chosen.insert(key, root);
+            }
         }
     }
-    chosen.into_iter().map(|((home, _), root)| (home, root)).collect()
+    chosen.into_values().collect()
 }
 
 /// Applies `edge` to root `engine` of `roots`; a write that changes nothing is done.
@@ -236,45 +183,6 @@ fn refused(refusal: &RootRefusal) -> &'static str {
         RootRefusal::Unclaimed => "the resolution has not been started",
         RootRefusal::Settled => "the resolution is settled already; request it again",
         RootRefusal::Ended => "the root is retired",
-    }
-}
-
-/// Reads `identity` again into the resident map: its current rows, or none once deleted.
-fn reload(read: &mut Read<'_>, resident: &mut Resident, identity: &Identity) -> Result<(), StoreError> {
-    if identity.kind != ROOT {
-        return Ok(());
-    }
-    let key = (identity.home.clone(), identity.name.clone());
-    match read.resolve(ROOT, &identity.name, &identity.home)?.map(|id| read.load::<Resource<ManifestRoot>>(id)).transpose()?.flatten() {
-        Some(loaded) => {
-            resident.created.insert(key.clone(), created_at(read, loaded.id)?);
-            resident.roots.insert(key, loaded.value.with_identity(&loaded.name, loaded.version));
-        }
-        None => {
-            resident.created.remove(&key);
-            resident.roots.remove(&key);
-        }
-    }
-    Ok(())
-}
-
-/// Reads every root homed at `home` into the resident map, in place of what it held.
-fn rescan(read: &mut Read<'_>, resident: &mut Resident, home: &str) -> Result<(), StoreError> {
-    resident.roots.retain(|(owner, _), _| owner != home);
-    resident.created.retain(|(owner, _), _| owner != home);
-    let mut after = None;
-    loop {
-        let page = read.scan::<Resource<ManifestRoot>>(home, after, 64)?;
-        for id in page.ids {
-            if let Some(loaded) = read.load::<Resource<ManifestRoot>>(id)? {
-                resident.created.insert((home.to_owned(), loaded.name.clone()), created_at(read, id)?);
-                resident.roots.insert((home.to_owned(), loaded.name.clone()), loaded.value.with_identity(&loaded.name, loaded.version));
-            }
-        }
-        after = page.next;
-        if after.is_none() {
-            return Ok(());
-        }
     }
 }
 
@@ -402,16 +310,14 @@ fn names(keys: impl IntoIterator<Item = DocumentKey>) -> Result<BTreeSet<String>
 #[async_trait::async_trait]
 impl ManifestRoots for EngineManifestRoots {
     async fn root(&self, _namespace: &str, name: &str) -> Result<Option<RootView>, String> {
-        let resident = self.refresh()?;
-        let mut views = self.views(&resident, Some(name));
+        let mut views = self.views(Some(name))?;
         // A root is declared by one host; prefer this home's copy where two hosts hold one.
         views.sort_by_key(|view| !view.local);
         Ok(views.into_iter().next())
     }
 
     async fn roots(&self, _namespace: &str) -> Result<Vec<RootView>, String> {
-        let resident = self.refresh()?;
-        Ok(self.views(&resident, None))
+        self.views(None)
     }
 
     async fn declare(&self, namespace: &str, name: &str, declaration: RootDeclaration) -> Result<RootView, String> {
@@ -599,28 +505,22 @@ type RootRecord = flotilla_resources::engine_records::Record<flotilla_resources:
 
 impl EngineManifestRoots {
     /// Every home's live root (named `name`, when given) as the resource.
-    fn objects(&self, name: Option<&str>) -> Result<Vec<RootRecord>, String> {
-        let resident = self.refresh()?;
-        live_roots(&resident, name)
+    fn objects(&self, read: &ViewRead, name: Option<&str>) -> Vec<RootRecord> {
+        live_roots(read, name)
             .into_iter()
-            .map(|(home, root)| {
-                let view = self.view(&home, root);
-                // The live generation's creation: a rebind opens the next generation as a new record.
-                let created_at = resident
-                    .created
-                    .get(&(home.clone(), root.name().to_owned()))
-                    .copied()
-                    .ok_or_else(|| format!("{ROOT_KIND} {} at {home} has no creation time", root.name()))?;
-                Ok(RootRecord {
+            .map(|root| {
+                let view = self.view(&root.home, &root.value);
+                RootRecord {
                     name: view.name,
-                    home,
-                    version: root.version().0,
-                    created_at,
+                    home: root.home.to_string(),
+                    version: root.version,
+                    // The live generation's creation: a rebind opens the next generation as a new record.
+                    created_at: root.created_at.to_datetime(),
                     labels: BTreeMap::new(),
                     annotations: BTreeMap::new(),
                     spec: view.spec,
                     status: Some(view.status),
-                })
+                }
             })
             .collect()
     }
@@ -645,11 +545,6 @@ impl flotilla_resources::engine_records::KindRecords<flotilla_resources::Manifes
         flotilla_resources::engine_records::Ticks::Followed
     }
 
-    /// A judgement ticks as it changes.
-    fn commit_mark(&self) -> Option<flotilla_resources::engine_records::CommitMark> {
-        Some(super::commit_mark(&self.service, self.codes()))
-    }
-
     /// This home's judgements of its roots' documents.
     fn unlogged_changes(&self) -> Option<u64> {
         Some(locked(&self.unlogged).count())
@@ -664,14 +559,14 @@ impl flotilla_resources::engine_records::KindRecords<flotilla_resources::Manifes
     }
 
     async fn get(&self, name: &str) -> Result<Option<RootRecord>, String> {
-        let mut held = self.objects(Some(name))?;
+        let mut held = self.objects(&self.reads.viewed()?, Some(name));
         held.sort_by_key(|object| (object.home != self.home, object.home.clone()));
         Ok(held.into_iter().next())
     }
 
     async fn list(&self) -> Result<Vec<RootRecord>, String> {
         let mut by_name = BTreeMap::new();
-        let mut objects = self.objects(None)?;
+        let mut objects = self.objects(&self.reads.viewed()?, None);
         objects.sort_by_key(|object| (object.home != self.home, object.home.clone()));
         for object in objects {
             by_name.entry(object.name.clone()).or_insert(object);
@@ -680,23 +575,25 @@ impl flotilla_resources::engine_records::KindRecords<flotilla_resources::Manifes
     }
 
     async fn sources(&self) -> Result<Vec<RootRecord>, String> {
-        self.objects(None)
+        Ok(self.objects(&self.reads.viewed()?, None))
     }
 
-    /// Positioned before the roots are read, so a change among them is named again, never missed.
+    /// Positioned before the judgements are read, so a change among them is named again, never
+    /// missed.
     async fn positioned(&self) -> Result<(Vec<RootRecord>, LogPosition), String> {
-        let position = self.position().await?;
-        Ok((self.objects(None)?, position))
+        let read = self.reads.viewed()?;
+        let position = LogPosition { homes: read.watermarks(), unlogged: Some(locked(&self.unlogged).read()) };
+        Ok((self.objects(&read, None), position))
     }
 
     async fn position(&self) -> Result<LogPosition, String> {
-        let homes = self.refresh()?.follower.cursors().clone();
+        let homes = self.reads.viewed()?.watermarks();
         Ok(LogPosition { homes, unlogged: Some(locked(&self.unlogged).read()) })
     }
 
     async fn changed_since(&self, position: &LogPosition) -> Result<Since, String> {
-        let (changed, homes) = match followed_since(&self.service, [ROOT], position)? {
-            Ok(followed) => followed,
+        let (changed, homes) = match written_since(&self.reads.viewed()?, &[ROOT], position) {
+            Ok(written) => written,
             Err(reason) => return Ok(Since::Expired(reason)),
         };
         let unlogged = locked(&self.unlogged);
@@ -709,7 +606,7 @@ impl flotilla_resources::engine_records::KindRecords<flotilla_resources::Manifes
     }
 
     async fn copies(&self, name: &str) -> Result<Vec<RootRecord>, String> {
-        self.objects(Some(name))
+        Ok(self.objects(&self.reads.viewed()?, Some(name)))
     }
 
     async fn apply(
@@ -739,13 +636,9 @@ impl flotilla_resources::engine_records::KindRecords<flotilla_resources::Manifes
     async fn changes(&self) -> Result<futures::stream::BoxStream<'static, ()>, String> {
         let watch = super::watch::EngineWatch::start(Arc::clone(&self.service), [ROOT]).map_err(|error| error.to_string())?;
         let logged = futures::stream::unfold(watch, |mut watch| async move {
-            match watch.next(|_, _| Ok(())).await {
-                Ok(()) => Some(((), watch)),
-                Err(error) => {
-                    tracing::warn!(%error, "ManifestRoot records watch ended");
-                    None
-                }
-            }
+            watch.woken().await;
+            watch.take();
+            Some(((), watch))
         });
         let mut judged = self.judged_changes.subscribe();
         judged.mark_unchanged();
