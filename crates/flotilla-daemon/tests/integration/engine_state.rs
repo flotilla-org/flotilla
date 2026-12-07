@@ -7,7 +7,7 @@ use std::time::Duration;
 use flotilla_daemon::runtime::RuntimeOptions;
 use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE, OPERATOR};
 use flotilla_dummy_fleet::catalog::{self, CrewMix, DUMMY_FULFILMENT_KIND};
-use flotilla_protocol::{commands::CommandValue, CommandAction, CrewCommandContext, SubjectKind};
+use flotilla_protocol::{commands::CommandValue, AgentActivity, CommandAction, CrewCommandContext, QueryId, ResultSet, SubjectKind};
 use flotilla_resources::{Convoy, ConvoyPhase, FulfilmentKind, ResourceObject, Vessel};
 
 // Behaviour (#4662): a read that asks for a write's token sees that write, even where the views
@@ -84,7 +84,6 @@ async fn a_woken_controller_decides_from_what_woke_it() {
 async fn concurrent_writes_of_one_kind_refuse_the_moved_one_then_both_land() {
     let daemon = TestDaemon::builder().agent("turn_delay_ms = 86400000").start().await;
     let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    daemon.wait("a launched coder", |_: &ResourceObject<Convoy>| daemon.counts().sessions_launched == 1).await;
     let link = |issue: u32| {
         daemon.execute(CommandAction::ConvoyLink {
             namespace: Some(NAMESPACE.into()),
@@ -92,11 +91,17 @@ async fn concurrent_writes_of_one_kind_refuse_the_moved_one_then_both_land() {
             reference: format!("{}:{}#{issue}", catalog::DUMMY_FORGE_ID, catalog::DUMMY_REPOSITORY),
         })
     };
-    // What the launch set going settles first, so the writers that wait on the hold are the links.
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    // The crew's turn has begun, and runs for a day: its launch writes nothing more, so the
+    // writers that wait on the hold are the links.
+    let working = |set: &ResultSet| {
+        let row = set.rows.as_convoys().and_then(|rows| rows.iter().find(|row| row.resource.name == convoy));
+        let mut crew = row.into_iter().flat_map(|row| &row.vessels).flat_map(|vessel| &vessel.crew);
+        crew.any(|crew| crew.agent_session.as_ref().is_some_and(|session| session.activity == Some(AgentActivity::Working)))
+    };
+    daemon.wait_query(QueryId::Convoys { scope: None }, working).await;
     let (reads, holds) = (daemon.operator_reads(), daemon.store_load());
-    let held = daemon.hold_store(Duration::from_secs(20));
-    let (first, second, ()) = tokio::join!(link(4701), link(4702), held.release_once_waiting(2, Duration::from_secs(10)));
+    let held = daemon.hold_store();
+    let (first, second, ()) = tokio::join!(link(4701), link(4702), held.release_once_waiting(2));
     assert_eq!((first, second), (CommandValue::Ok, CommandValue::Ok));
 
     let refused = flotilla_store::load_metrics::counts_since(&daemon.operator_reads(), &reads);

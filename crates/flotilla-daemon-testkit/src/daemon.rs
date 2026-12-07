@@ -527,10 +527,8 @@ impl TestDaemon {
     }
 
     /// Hold the decided store's lock, as a long write does, until the hold is released: every
-    /// write waits for it, having read what it writes under. It is held on a thread of its own,
-    /// and let go after `at_most` of real time whatever happens, so a runtime a waiting writer
-    /// blocks moves on.
-    pub fn hold_store(&self, at_most: Duration) -> StoreHold {
+    /// write waits for it, having read what it writes under. It is held on a thread of its own.
+    pub fn hold_store(&self) -> StoreHold {
         let service = self.daemon.decided_store();
         let store = service.store();
         let (release, released) = std::sync::mpsc::channel::<()>();
@@ -538,7 +536,8 @@ impl TestDaemon {
         let thread = std::thread::spawn(move || {
             let _ = service.with_store(|_| {
                 let _ = held.send(());
-                let _ = released.recv_timeout(at_most);
+                // A sender dropped is a release too.
+                let _ = released.recv();
                 Ok(())
             });
         });
@@ -1011,15 +1010,10 @@ pub struct StoreHold {
 }
 
 impl StoreHold {
-    /// Let the lock go once `writers` wait for it, as the store counts them, the runtime running
-    /// meanwhile so what it runs reaches the lock; virtual time stands still while it does. After
-    /// `guard` of real time it is let go however many wait.
-    pub async fn release_once_waiting(self, writers: u64, guard: Duration) {
-        let until = std::time::Instant::now() + guard;
-        while self.store.waiting() < writers && std::time::Instant::now() < until {
-            tokio::task::yield_now().await;
-            std::thread::sleep(Duration::from_millis(1));
-        }
+    /// Let the lock go once `writers` wait for it at once, as the store tells each arriving:
+    /// what the runtime runs meanwhile reaches the lock and waits there.
+    pub async fn release_once_waiting(self, writers: u64) {
+        self.store.waiting_for(writers).await;
     }
 }
 

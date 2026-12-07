@@ -5,8 +5,14 @@
 //! held it ([`flotilla_schema::reads::current_name`]).
 
 use std::{
+    future::Future,
     ops::{Deref, DerefMut},
-    sync::{Arc, Condvar, LockResult, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError},
+    pin::Pin,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Condvar, LockResult, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError,
+    },
+    task::{Context, Poll, Waker},
     time::{Duration, Instant},
 };
 
@@ -36,12 +42,49 @@ pub struct StoreHandle {
     timer: OnceLock<Arc<HoldTimer>>,
     readers: Option<Readers>,
     /// Those waiting for the lock now.
-    waiting: std::sync::atomic::AtomicU64,
+    waiting: Waiting,
     /// What the store keeps in memory beside its connection, read without its lock.
     shared: Shared,
     /// What one layer above keeps once per store, held weakly so it lapses with its holders: the
     /// views the engine builds from this store's log.
     attached: Mutex<Option<std::sync::Weak<dyn std::any::Any + Send + Sync>>>,
+}
+
+/// Those waiting for a store's lock, and the tasks waiting for that count to reach theirs.
+#[derive(Default)]
+struct Waiting {
+    count: AtomicU64,
+    wakers: Mutex<Vec<Waker>>,
+}
+
+impl Waiting {
+    /// One more waits; how many waited before it.
+    fn arrive(&self) -> u64 {
+        let before = self.count.fetch_add(1, Ordering::SeqCst);
+        // Taken after the count moves, so a task that looked before it is woken here.
+        let woken = std::mem::take(&mut *self.wakers.lock().unwrap_or_else(PoisonError::into_inner));
+        woken.into_iter().for_each(Waker::wake);
+        before
+    }
+}
+
+/// See [`StoreHandle::waiting_for`].
+pub struct WaitingFor<'a> {
+    waiting: &'a Waiting,
+    at_least: u64,
+}
+
+impl Future for WaitingFor<'_> {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<()> {
+        let mut wakers = self.waiting.wakers.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.waiting.count.load(Ordering::SeqCst) >= self.at_least {
+            return Poll::Ready(());
+        }
+        wakers.push(context.waker().clone());
+        Poll::Pending
+    }
 }
 
 /// The store's home and what it keeps in memory of every home, shared with its handle.
@@ -118,7 +161,13 @@ impl StoreHandle {
     /// How many are waiting for the lock now. Counted while holds are timed
     /// ([`StoreHandle::time_holds`]), as a daemon's store's are.
     pub fn waiting(&self) -> u64 {
-        self.waiting.load(std::sync::atomic::Ordering::Relaxed)
+        self.waiting.count.load(Ordering::SeqCst)
+    }
+
+    /// Resolves once `at_least` wait for the lock at once: woken as each one starts waiting, on
+    /// whatever runtime polls it.
+    pub fn waiting_for(&self, at_least: u64) -> WaitingFor<'_> {
+        WaitingFor { waiting: &self.waiting, at_least }
     }
 
     /// Locks the store, as [`Mutex::lock`] does. A timed lock reads the clock as it takes the
@@ -135,9 +184,9 @@ impl StoreHandle {
             Err(TryLockError::Poisoned(poisoned)) => (Err(poisoned), None, 0),
             Err(TryLockError::WouldBlock) => {
                 let asked = Instant::now();
-                let queued = self.waiting.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let queued = self.waiting.arrive();
                 let locked = self.store.lock();
-                self.waiting.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+                self.waiting.count.fetch_sub(1, Ordering::SeqCst);
                 (locked, Some(asked), queued)
             }
         };
