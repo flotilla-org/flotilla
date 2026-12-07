@@ -46,7 +46,13 @@ pub(crate) struct MemoryAgent {
 }
 impl MemoryAgent {
     pub(crate) fn new(mismatched: bool) -> Arc<Self> {
+        Self::with_capture(mismatched, None)
+    }
+    /// An agent whose egress capture runs `nft` and writes its CA to `ca`, both stand-ins. Without
+    /// them it names an `nft` that does not exist, so it never runs the host's own.
+    pub(crate) fn with_capture(mismatched: bool, capture: Option<(PathBuf, PathBuf)>) -> Arc<Self> {
         let directory = tempfile::tempdir().unwrap();
+        let (nft, ca) = capture.unwrap_or_else(|| (directory.path().join("no-nft"), directory.path().join("ca.pem")));
         let installed = directory.path().join("agent");
         let current = b"current drydock executable".to_vec();
         std::fs::write(&installed, b"previous drydock executable").unwrap();
@@ -60,7 +66,8 @@ impl MemoryAgent {
         let task = tokio::spawn(async move {
             loop {
                 started.fetch_add(1, Ordering::SeqCst);
-                if let Ok(path) = Agent::new(listener, fingerprint.clone(), installed.clone()).run().await {
+                let agent = Agent::new(listener, fingerprint.clone(), installed.clone()).with_capture_system(nft.clone(), ca.clone());
+                if let Ok(path) = agent.run().await {
                     let bytes = tokio::fs::read(&path).await.unwrap();
                     fingerprint = format!("{:x}", Sha256::digest(&bytes));
                     upgraded.fetch_add(1, Ordering::SeqCst);
@@ -140,13 +147,17 @@ impl SocketAgent {
         let starts = Arc::new(AtomicUsize::new(0));
         let upgrades = Arc::new(AtomicUsize::new(0));
         let (started, upgraded, path) = (starts.clone(), upgrades.clone(), socket.clone());
+        let directory_path = directory.path().to_owned();
         let mut fingerprint = if mismatched { "previous-build".to_string() } else { format!("{:x}", Sha256::digest(current)) };
         let task = tokio::spawn(async move {
             loop {
                 let _ = std::fs::remove_file(&path);
                 let listener = UnixListener::bind(&path).unwrap();
                 started.fetch_add(1, Ordering::SeqCst);
-                let mut agent = Agent::new(listener, fingerprint.clone(), installed.clone());
+                // An `nft` that does not exist, so the agent never runs the host's own.
+                let nft = directory_path.join("no-nft");
+                let mut agent =
+                    Agent::new(listener, fingerprint.clone(), installed.clone()).with_capture_system(nft, directory_path.join("ca.pem"));
                 if let Some(store) = &store {
                     agent = agent.with_store(store.clone()).with_holder(path.to_string_lossy().into_owned());
                 }
