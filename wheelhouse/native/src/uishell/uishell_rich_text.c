@@ -1863,6 +1863,12 @@ struct UIShell_RichTextState
   U64 running_since_us;
   // An answer on its way: one another window gave first is refused.
   U64 answer_ticket;
+  // The composer's `/` and `@` completion (#701), and what it last showed.
+  WheelhouseComposer *completion;
+  WheelhouseComposerPopup *popup;
+  // A row clicked, plus one, among those shown: chosen on the next build,
+  // before the field lays out its text.
+  U64 completion_click;
 };
 
 internal void
@@ -1893,6 +1899,8 @@ uishell_rt_release(void *user_data)
   if(s->match_arena) { arena_release(s->match_arena); s->match_arena = 0; }
   if(s->doc) { wheelhouse_rich_text_free(s->doc); s->doc = 0; }
   if(s->watch) { wheelhouse_agent_watch_free(s->watch); s->watch = 0; }
+  if(s->popup) { wheelhouse_composer_popup_free(s->popup); s->popup = 0; }
+  if(s->completion) { wheelhouse_composer_free(s->completion); s->completion = 0; }
   if(s->arena) { arena_release(s->arena); s->arena = 0; }
   for(U64 i = 0; i < s->pending_count; i += 1) { wheelhouse_agent_input_forget(s->pending[i].ticket); }
   s->pending_count = 0;
@@ -5531,6 +5539,11 @@ uishell_rt_agent_follow(UIShell_RichTextState *s, String8 transport, String8 hos
     s->agent_host = push_str8_copy(s->arena, host);
     s->agent_version += 1;
   }
+  if(s->completion == 0)
+  {
+    s->completion = wheelhouse_composer_new(uishell_rt_wt(transport), uishell_rt_wt(host), uishell_rt_wt(endpoint), uishell_rt_agent_wake, &error);
+    uishell_rt_error(&error);
+  }
   // The composer shows while the thread takes input, and posts to its routes.
   s->input_size = 0;
   if(s->doc && wheelhouse_rich_text_conversation_takes_input(s->doc, &error))
@@ -5874,6 +5887,57 @@ internal UI_BOX_CUSTOM_DRAW(uishell_rt_compose_draw)
   }
 }
 
+// Bytes [start, end) of the draft become `text`, cut to the room left, and
+// the cursor goes after it.
+internal void
+uishell_rt_compose_replace(UIShell_RichTextState *s, U64 start, U64 end, String8 text)
+{
+  end = Min(end, s->compose_size);
+  start = Min(start, end);
+  U64 tail = s->compose_size - end;
+  U64 size = Min(text.size, sizeof(s->compose) - start - tail);
+  MemoryCopy(s->compose + start + size, s->compose + end, tail);
+  MemoryCopy(s->compose + start, text.str, size);
+  s->compose_size = start + size + tail;
+  s->compose_cursor = s->compose_mark = txt_pt(1, 1 + start + size);
+}
+
+// The completion reads the draft again; `moved` after a key it took, whose
+// selection the draft doesn't show.
+internal void
+uishell_rt_compose_complete(UIShell_RichTextState *s, B32 moved)
+{
+  if(s->completion == 0) { return; }
+  char *error = 0;
+  U32 changed = wheelhouse_composer_update(s->completion, s->doc, uishell_rt_wt(str8(s->compose, s->compose_size)),
+                                           (U64)(s->compose_cursor.column - 1), &error);
+  uishell_rt_error(&error);
+  if(changed || moved || s->popup == 0)
+  {
+    if(s->popup) { wheelhouse_composer_popup_free(s->popup); }
+    s->popup = wheelhouse_composer_popup(s->completion, &error);
+    uishell_rt_error(&error);
+  }
+}
+
+// Offers a key to the completion, and applies the row it accepts. Returns
+// whether it took the key.
+internal B32
+uishell_rt_compose_complete_key(UIShell_RichTextState *s, U32 key)
+{
+  if(s->completion == 0) { return 0; }
+  char *error = 0;
+  WheelhouseComposerEdit edit = {0};
+  U32 took = wheelhouse_composer_key(s->completion, key, &edit, &error);
+  uishell_rt_error(&error);
+  if(took == 2)
+  {
+    uishell_rt_compose_replace(s, edit.start, edit.end, uishell_rt_s8(edit.text));
+  }
+  if(took) { uishell_rt_compose_complete(s, 1); }
+  return took != 0;
+}
+
 #define UISHELL_RT_COMPOSE_LINES 8
 
 // The composer, when the producer takes input: a card at the foot of the
@@ -5940,6 +6004,20 @@ uishell_rt_composer(UIShell_RichTextState *s, UI_Box *root, F32 bottom, F32 colu
   B32 active = (last_card->flags & UI_BoxFlag_FocusActive) && ui_key_match(last_card->default_nav_focus_active_key, key) &&
                !ui_key_match(last_card->default_nav_focus_next_active_key, ui_key_zero()) && s->edit_surface == 0;
 
+  //- A clicked row is the keys that would choose it.
+  if(s->completion_click && s->popup && s->popup->selected < s->popup->row_count)
+  {
+    U64 clicked = s->completion_click - 1, selected = s->popup->selected;
+    U32 step = clicked > selected ? WHEELHOUSE_COMPOSER_KEY_DOWN : WHEELHOUSE_COMPOSER_KEY_UP;
+    U64 steps = clicked > selected ? clicked - selected : selected - clicked;
+    for(U64 i = 0; i < steps; i += 1) { uishell_rt_compose_complete_key(s, step); }
+    uishell_rt_compose_complete_key(s, WHEELHOUSE_COMPOSER_KEY_ACCEPT);
+    s->compose_moved_us = now;
+    uishell_cmd("focus_panel");
+    ui_set_auto_focus_active_key(key);
+  }
+  s->completion_click = 0;
+
   //- Keys, while the field has them.
   B32 send = 0, stop = 0;
   UIShell_RtComposeLines lines = uishell_rt_compose_lines(scratch, str8(s->compose, s->compose_size), font, size, text_w);
@@ -5950,10 +6028,36 @@ uishell_rt_composer(UIShell_RichTextState *s, UI_Box *root, F32 bottom, F32 colu
       String8 text = str8(s->compose, s->compose_size);
       U64 cursor = (U64)(s->compose_cursor.column - 1);
       B32 taken = 1, vertical = 0, edited = 0;
+      // The completion's keys come first, while it shows something to take
+      // them: Up and Down, Tab or Enter, Esc.
+      U32 complete_key = 0;
+      B32 completes = 1;
+      B32 plain_press = evt->kind == UI_EventKind_Press && !(evt->modifiers & (WM_Modifier_Shift|WM_Modifier_Ctrl|WM_Modifier_Alt));
+      if(evt->kind == UI_EventKind_Navigate && evt->delta_unit == UI_EventDeltaUnit_Char && evt->delta_2s32.x == 0 &&
+         evt->delta_2s32.y != 0 && !(evt->flags & UI_EventFlag_KeepMark))
+      {
+        complete_key = evt->delta_2s32.y < 0 ? WHEELHOUSE_COMPOSER_KEY_UP : WHEELHOUSE_COMPOSER_KEY_DOWN;
+      }
+      else if(plain_press && (evt->key == WM_Key_Tab || evt->key == WM_Key_Return || evt->slot == UI_EventActionSlot_Accept))
+      {
+        complete_key = WHEELHOUSE_COMPOSER_KEY_ACCEPT;
+      }
+      else if(evt->kind == UI_EventKind_Press && (evt->slot == UI_EventActionSlot_Cancel || evt->key == WM_Key_Esc))
+      {
+        complete_key = WHEELHOUSE_COMPOSER_KEY_ESCAPE;
+      }
+      else
+      {
+        completes = 0;
+      }
       B32 newline = evt->kind == UI_EventKind_Press &&
                     ((evt->key == WM_Key_Return && (evt->modifiers & WM_Modifier_Shift)) ||
                      (evt->key == WM_Key_J && evt->modifiers == WM_Modifier_Ctrl));
-      if(newline)
+      if(completes && uishell_rt_compose_complete_key(s, complete_key))
+      {
+        edited = 1;
+      }
+      else if(newline)
       {
         UI_Event insert = {.kind = UI_EventKind_Text, .string = str8_lit("\n")};
         UI_TxtOp op = ui_single_line_txt_op_from_event(scratch, &insert, text, s->compose_cursor, s->compose_mark);
@@ -6018,10 +6122,16 @@ uishell_rt_composer(UIShell_RichTextState *s, UI_Box *root, F32 bottom, F32 colu
         s->compose_moved_us = now;
         if(!vertical) { s->compose_goal_x = -1; }
       }
-      if(edited) { lines = uishell_rt_compose_lines(scratch, str8(s->compose, s->compose_size), font, size, text_w); }
+      if(edited)
+      {
+        uishell_rt_compose_complete(s, 0);
+        lines = uishell_rt_compose_lines(scratch, str8(s->compose, s->compose_size), font, size, text_w);
+      }
     }
     ui_register_text_edit_owner(key, s->compose_cursor, s->compose_mark);
   }
+  // File results arrive on their own, and the cursor moves without an edit.
+  uishell_rt_compose_complete(s, 0);
 
   //- Geometry: the card at the foot of the column, its status row above.
   String8 text = str8(s->compose, s->compose_size);
@@ -6036,6 +6146,77 @@ uishell_rt_composer(UIShell_RichTextState *s, UI_Box *root, F32 bottom, F32 colu
   if(cursor_line < s->compose_first_line) { s->compose_first_line = cursor_line; }
   if(cursor_line >= s->compose_first_line + shown) { s->compose_first_line = cursor_line + 1 - shown; }
   s->compose_first_line = Min(s->compose_first_line, lines.count - shown);
+
+  //- The completion's popup, over the status row, as wide as the card
+  // (#701 D5): built first so it draws over the content and takes its
+  // presses.
+  WheelhouseComposerPopup *popup = s->popup;
+  if(popup && popup->kind != WHEELHOUSE_COMPOSER_POPUP_NONE && popup->row_count)
+  {
+    F32 item_h = floor_f32(size*1.9f), inset = floor_f32(size*0.3f), divider = ClampBot(1.f, floor_f32(size/14.f));
+    // A mention's files follow its `@` commands, past a thin rule.
+    U64 files_at = popup->row_count;
+    for(U64 i = 0; i < popup->row_count; i += 1)
+    {
+      if(popup->rows[i].kind != WHEELHOUSE_COMPOSER_ROW_COMMAND) { files_at = i; break; }
+    }
+    B32 rule = files_at > 0 && files_at < popup->row_count;
+    F32 popup_h = popup->row_count*item_h + 2*inset + (rule ? 2*inset : 0);
+    F32 popup_y1 = card_rect.y0 - inset;
+    UI_Box *list = &ui_nil_box;
+    UI_Parent(root) UI_Rect(r2f32p(column_x, popup_y1 - popup_h, column_x + column_w, popup_y1)) UI_CornerRadius(floor_f32(size*0.6f))
+      UI_TagF("floating")
+    {
+      list = ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_Clickable|UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawBorder|
+                                       UI_BoxFlag_DrawDropShadow|UI_BoxFlag_Clip, "###rich_text_completion");
+    }
+    U64 clicked = popup->row_count;
+    UI_Parent(list) UI_TextPadding(floor_f32(size*0.4f))
+    {
+      F32 y = inset;
+      for(U64 i = 0; i < popup->row_count; i += 1)
+      {
+        const WheelhouseComposerRow *row = &popup->rows[i];
+        if(rule && i == files_at)
+        {
+          UI_Rect(r2f32p(inset, y + inset - divider/2, column_w - inset, y + inset - divider/2 + divider)) UI_BackgroundColor(s->theme.rule)
+          {
+            ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawBackground, "###rt_completion_rule");
+          }
+          y += 2*inset;
+        }
+        B32 selected = i == popup->selected;
+        UI_Box *item = &ui_nil_box;
+        UI_Rect(r2f32p(inset, y, column_w - inset, y + item_h)) UI_CornerRadius(floor_f32(size*0.4f)) UI_ChildLayoutAxis(Axis2_X)
+          UI_BackgroundColor(selected ? s->theme.selection : v4f32(0, 0, 0, 0))
+        {
+          item = ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_Clickable|UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawHotEffects,
+                                           "###rt_completion_%llu", (unsigned long long)(popup->first + i));
+        }
+        if(ui_clicked(ui_signal_from_box(item))) { clicked = i; }
+        UI_Parent(item) UI_PrefHeight(ui_px(item_h, 1))
+        {
+          if(row->kind != WHEELHOUSE_COMPOSER_ROW_COMMAND)
+          {
+            RD_IconKind icon = row->kind == WHEELHOUSE_COMPOSER_ROW_DIR ? RD_IconKind_FolderClosedOutline : RD_IconKind_FileOutline;
+            UI_PrefWidth(ui_em(1.8f, 1)) RD_Font(RD_FontSlot_Icons) UI_TextAlignment(UI_TextAlign_Center) UI_TagF("weak")
+            {
+              ui_build_box_from_stringf(UI_BoxFlag_DrawText, "%S###rt_completion_icon", rd_icon_kind_text_table[icon]);
+            }
+          }
+          UI_PrefWidth(ui_text_dim(1, 1)) ui_label(uishell_rt_s8(row->name));
+          UI_PrefWidth(ui_pct(1, 0)) UI_TagF("weak") ui_label(uishell_rt_s8(row->description));
+          if(row->group.len) { UI_PrefWidth(ui_text_dim(1, 1)) UI_TagF("weak") ui_label(uishell_rt_s8(row->group)); }
+        }
+        y += item_h;
+      }
+    }
+    if(clicked < popup->row_count)
+    {
+      s->completion_click = clicked + 1;
+      rd_request_frame();
+    }
+  }
 
   //- The status row.
   if(status)
@@ -6144,6 +6325,21 @@ uishell_rt_composer(UIShell_RichTextState *s, UI_Box *root, F32 bottom, F32 colu
           F32 x1 = uishell_rt_compose_x(text, line, hi, font, size);
           if(hi > line.max && line.max < text.size && text.str[line.max] == '\n') { x1 += floor_f32(size*0.4f); }
           if(x1 > x0) { d->selection[d->selection_count++] = r2f32p(x0, y + line_h*0.1f, x1, y + line_h*0.9f); }
+        }
+      }
+      // An inserted command's hint, ghosted after it until the user types.
+      if(s->popup && s->popup->has_hint && s->popup->hint_at <= text.size)
+      {
+        U64 at = uishell_rt_compose_line_of(&lines, s->popup->hint_at);
+        if(at >= s->compose_first_line && at < s->compose_first_line + shown)
+        {
+          F32 x = uishell_rt_compose_x(text, lines.v[at], s->popup->hint_at, font, size);
+          F32 y = at*line_h - scroll;
+          UI_Rect(r2f32p(x, y, text_w, y + line_h)) UI_TagF("weak")
+          {
+            UI_Box *hint = ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawText, "###rt_compose_hint");
+            ui_box_equip_display_string(hint, uishell_rt_s8(s->popup->hint));
+          }
         }
       }
     }

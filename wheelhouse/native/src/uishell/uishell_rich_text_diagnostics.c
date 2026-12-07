@@ -2110,6 +2110,94 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
     scratch_end(scratch);
   }
 
+  //- The composer's completion (#701): `/` opens the producer's commands
+  // above the card, Down and Tab insert one with its hint ghosted after it,
+  // typing clears the hint, Esc closes the popup and keeps the draft, a
+  // click chooses a row, and `@` lists the `@` entries alone.
+  {
+    Temp scratch = scratch_begin(&arena, 1);
+    String8 path = push_str8f(arena, "%S/commands.events.jsonl", dir);
+    write_data_to_file_path(path, push_str8f(scratch.arena, "%S%S",
+      str8_lit("{\"type\":\"Hello\",\"contract\":2}\n"
+               "{\"type\":\"StateSnapshot\",\"threadId\":\"g\",\"seq\":1,\"key\":\"commands\",\"mediaType\":\"application/vnd.flotilla.commands+json\",\"snapshot\":["
+               "{\"name\":\"compact\",\"description\":\"Summarise the log\",\"insert\":\"/compact \"},"
+               "{\"name\":\"review\",\"description\":\"Review the changes\",\"hint\":\"[instructions]\",\"insert\":\"/review \",\"group\":\"Built in\"},"
+               "{\"name\":\"charts\",\"description\":\"The chart table\",\"insert\":\"@charts \"}]}\n"),
+      uishell_rt_diag_message(scratch.arena, 1)));
+    d->rect = r2f32p(0, 0, 700, 600);
+    s = uishell_rt_diag_open(d, path);
+    if(s)
+    {
+      // As a watched thread that takes input has it, with no root to search.
+      WheelhouseText none = {(const uint8_t *)"", 0};
+      char *error = 0;
+      s->input_size = 1;
+      s->completion = wheelhouse_composer_new(none, none, none, 0, &error);
+      uishell_rt_error(&error);
+      s = uishell_rt_diag_frames(d, 2);
+    }
+    UI_Box *field = &ui_nil_box;
+    for(UI_Box *b = ui_state->root; !ui_box_is_nil(b); b = ui_box_rec_df_pre(b, ui_state->root).next)
+    {
+      if(b->custom_draw == uishell_rt_compose_draw) { field = b; }
+    }
+    RichCheck(s && s->completion && !ui_box_is_nil(field), "the composer shows for a thread that takes input");
+    if(s && s->completion && !ui_box_is_nil(field))
+    {
+      Rng2F32 card = field->parent->rect;
+      s = uishell_rt_diag_click(d, center_2f32(field->rect), 0, 1);
+      s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Text, .string = str8_lit("/")});
+      s = uishell_rt_diag_frames(d, 2);
+      // Rows hold their labels, and the popup holds its rows.
+      UI_Box *review = uishell_rt_diag_named(ui_state->root, str8_lit("Review the changes"));
+      UI_Box *list = ui_box_is_nil(review) ? &ui_nil_box : review->parent->parent;
+      B32 commands = s->popup && s->popup->kind == WHEELHOUSE_COMPOSER_POPUP_COMMAND && s->popup->row_count == 2;
+      RichCheck(commands && !ui_box_is_nil(list) && list->rect.y1 <= card.y0 && abs_f32(dim_2f32(list->rect).x - dim_2f32(card).x) < 0.5f,
+                "`/` lists the commands above the card, as wide as it");
+      RichCheck(uishell_rt_diag_label_with(str8_lit("Review the changes")) && uishell_rt_diag_label_with(str8_lit("Built in")),
+                "a row shows its description and its group");
+
+      s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Navigate, .delta_unit = UI_EventDeltaUnit_Char, .delta_2s32 = v2s32(0, 1)});
+      s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Press, .key = WM_Key_Tab});
+      s = uishell_rt_diag_frames(d, 2);
+      String8 draft = str8(s->compose, s->compose_size);
+      RichCheck(str8_match(draft, str8_lit("/review "), 0) && s->compose_cursor.column == 1 + draft.size, "Down and Tab insert the second command");
+      RichCheck(uishell_rt_diag_label_with(str8_lit("[instructions]")), "its hint is ghosted after it");
+      RichCheck(!uishell_rt_diag_label_with(str8_lit("Review the changes")), "the popup closes on the insert");
+      s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Text, .string = str8_lit("x")});
+      s = uishell_rt_diag_frames(d, 2);
+      RichCheck(!uishell_rt_diag_label_with(str8_lit("[instructions]")), "typing clears the hint");
+
+      s->compose_size = 0;
+      s->compose_cursor = s->compose_mark = txt_pt(1, 1);
+      s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Text, .string = str8_lit("/")});
+      s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Press, .key = WM_Key_Esc});
+      s = uishell_rt_diag_frames(d, 2);
+      RichCheck(!uishell_rt_diag_label_with(str8_lit("Review the changes")) && str8_match(str8(s->compose, s->compose_size), str8_lit("/"), 0),
+                "Esc closes the popup and keeps the draft");
+
+      s->compose_size = 0;
+      s->compose_cursor = s->compose_mark = txt_pt(1, 1);
+      s = uishell_rt_diag_frames(d, 1);
+      s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Text, .string = str8_lit("/")});
+      s = uishell_rt_diag_frames(d, 2);
+      UI_Box *second = uishell_rt_diag_named(ui_state->root, str8_lit("Review the changes"))->parent;
+      if(!ui_box_is_nil(second)) { s = uishell_rt_diag_click(d, center_2f32(second->rect), 0, 1); }
+      RichCheck(!ui_box_is_nil(second) && str8_match(str8(s->compose, s->compose_size), str8_lit("/review "), 0), "a click chooses its row");
+
+      s->compose_size = 0;
+      s->compose_cursor = s->compose_mark = txt_pt(1, 1);
+      s = uishell_rt_diag_frames(d, 1);
+      s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Text, .string = str8_lit("@")});
+      s = uishell_rt_diag_frames(d, 2);
+      B32 mention = s->popup && s->popup->kind == WHEELHOUSE_COMPOSER_POPUP_MENTION && s->popup->row_count == 1;
+      RichCheck(mention && uishell_rt_diag_label_with(str8_lit("The chart table")) && !uishell_rt_diag_label_with(str8_lit("Review the changes")),
+                "`@` lists the `@` entries alone, with no root to search");
+    }
+    d->rect = r2f32p(0, 0, 900, 600);
+    scratch_end(scratch);
+  }
+
   //- Following a growing conversation (#617): only what is appended is
   // read; a following View stays pinned to the end, a reader who scrolled
   // up stays put and sees "N new", and jumping to the end follows again.
