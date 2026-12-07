@@ -626,7 +626,7 @@ async fn a_feeders_transcript_is_followed_in_its_vessel_and_shipped() {
         vec![("memory".into(), store.clone()), ("outage".into(), outage.clone())];
     let settings = Settings { flush_interval: Duration::from_secs(24 * 60 * 60), ..Settings::default() };
     let mut logs = Shippers::new(Arc::clone(&stand_in.state), stores, settings);
-    held(logs.follow(vec![CrewLaunch::feeder(&feeder).expect("a crew's feeder")])).await;
+    held(logs.follow(vec![CrewLaunch::feeder(&feeder).expect("a crew's feeder")], Vec::new())).await;
     logs.turn_ended(&session).await;
     let shipped = read(store.as_ref(), &key).await.expect("a stream");
     assert_eq!(shipped[0].bytes, b"{\"type\":\"session_meta\"}\n", "the torn line waits");
@@ -664,7 +664,7 @@ async fn a_feeders_transcript_is_followed_in_its_vessel_and_shipped() {
     );
 
     append(b"{\"type\":\"turn\",\"n\":2}\n");
-    held(logs.follow(Vec::new())).await;
+    held(logs.follow(Vec::new(), Vec::new())).await;
     settled("the stopped feeder's generation closed", || async {
         read(store.as_ref(), &key).await.is_ok_and(|shipped| shipped.len() == 1 && shipped[0].closed)
     })
@@ -692,7 +692,7 @@ async fn a_vessels_teardown_closes_its_feeders_session_log_first() {
     let store = Arc::new(object_store::memory::InMemory::new());
     let settings = Settings { flush_interval: Duration::from_secs(24 * 60 * 60), ..Settings::default() };
     let mut logs = Shippers::new(Arc::clone(&stand_in.state), vec![("memory".into(), store.clone())], settings);
-    held(logs.follow(vec![CrewLaunch::feeder(&feeder).expect("a crew's feeder")])).await;
+    held(logs.follow(vec![CrewLaunch::feeder(&feeder).expect("a crew's feeder")], Vec::new())).await;
     logs.turn_ended(&session).await;
     append_to(&rollout, b"{\"type\":\"turn\",\"n\":1}\n");
     // The agent finds the append on a timer of its own; nothing ships it before the teardown.
@@ -728,11 +728,11 @@ async fn a_killed_vessels_session_log_stays_open() {
     let store = Arc::new(object_store::memory::InMemory::new());
     let settings = Settings { flush_interval: Duration::from_secs(24 * 60 * 60), ..Settings::default() };
     let mut logs = Shippers::new(Arc::clone(&stand_in.state), vec![("memory".into(), store.clone())], settings);
-    held(logs.follow(vec![CrewLaunch::feeder(&feeder).expect("a crew's feeder")])).await;
+    held(logs.follow(vec![CrewLaunch::feeder(&feeder).expect("a crew's feeder")], Vec::new())).await;
     logs.turn_ended(&session).await;
 
     held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("killed");
-    held(logs.follow(Vec::new())).await;
+    held(logs.follow(Vec::new(), Vec::new())).await;
     settled("the close failed", || async {
         table_rows(&stand_in.state.daemon, "session_logs").await.iter().any(|row| row["store"] == "memory" && row["error"].is_string())
     })
@@ -809,18 +809,18 @@ async fn a_terminal_crews_threads_are_each_followed_and_shipped() {
     let store = Arc::new(object_store::memory::InMemory::new());
     let settings = Settings { flush_interval: Duration::from_secs(24 * 60 * 60), ..Settings::default() };
     let mut logs = Shippers::new(Arc::clone(&stand_in.state), vec![("memory".into(), store.clone())], settings);
-    held(logs.follow(vec![launch.clone()])).await;
+    held(logs.follow(vec![launch.clone()], Vec::new())).await;
     assert!(table_rows(&stand_in.state.daemon, "session_logs").await.is_empty(), "no thread named, no stream");
 
     sessions.identify(&session, "claude-code", THREAD, now()).expect("its hooks name its thread");
-    held(logs.follow(vec![launch.clone()])).await;
+    held(logs.follow(vec![launch.clone()], Vec::new())).await;
     logs.turn_ended(&session).await;
     assert_eq!(read(store.as_ref(), &key(THREAD)).await.expect("a stream")[0].bytes, fs::read(transcript(THREAD)).unwrap());
 
     append_to(&transcript(THREAD), b"{\"type\":\"assistant\"}\n");
     append_to(&transcript(CLEARED), b"{\"type\":\"user\",\"n\":2}\n");
     sessions.identify(&session, "claude-code", CLEARED, now()).expect("a cleared session's new thread");
-    held(logs.follow(vec![launch])).await;
+    held(logs.follow(vec![launch], Vec::new())).await;
     // Whatever the shipper does meanwhile, the line lands later than the new thread is named.
     tokio::time::sleep(Duration::from_secs(1)).await;
     append_to(&transcript(THREAD), b"{\"type\":\"cost-state\"}\n");
@@ -871,7 +871,7 @@ async fn this_hosts_crews_are_shipped_from_under_the_daemons_state_directory() {
     let store = Arc::new(object_store::memory::InMemory::new());
     let settings = Settings { flush_interval: Duration::from_secs(24 * 60 * 60), ..Settings::default() };
     let mut logs = Shippers::new(Arc::clone(&stand_in.state), vec![("memory".into(), store.clone())], settings);
-    held(logs.follow(vec![shipped, homeless])).await;
+    held(logs.follow(vec![shipped, homeless], Vec::new())).await;
     logs.turn_ended(&session).await;
     let key = StreamKey::new("claude-code", flotilla_agent_connector::ThreadId::new(THREAD).unwrap()).unwrap();
     let rows = table_rows(&stand_in.state.daemon, "session_logs").await;

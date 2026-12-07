@@ -314,7 +314,7 @@ impl Shippers {
             Ok(live) => {
                 let (running, waiting): (Vec<_>, Vec<_>) = live.into_iter().partition(Result::is_ok);
                 let waiting: Vec<_> = waiting.into_iter().filter_map(Result::err).collect();
-                self.follow_waiting(running.into_iter().filter_map(Result::ok).collect(), waiting).await;
+                self.follow(running.into_iter().filter_map(Result::ok).collect(), waiting).await;
             }
             Err(error) => warn!(%error, "this home's crews could not be read; their logs wait for the next change"),
         }
@@ -323,13 +323,9 @@ impl Shippers {
     /// Ships each of `running` to each store it is not yet shipped to, and closes the logs of
     /// crews no longer among them. A store a crew's stream did not open in is tried again at the
     /// next launch change, session identified, environment registered or end of its turn.
-    #[cfg(test)]
-    pub(super) async fn follow(&mut self, running: Vec<CrewLaunch>) {
-        self.follow_waiting(running, Vec::new()).await;
-    }
-
-    /// [`Self::follow`], with the running launches that are not crews' yet, by name and why.
-    async fn follow_waiting(&mut self, running: Vec<CrewLaunch>, waiting: Vec<(String, Waiting)>) {
+    /// `waiting` are the running launches that are not crews' yet, by name and why: each is
+    /// logged once.
+    pub(super) async fn follow(&mut self, running: Vec<CrewLaunch>, waiting: Vec<(String, Waiting)>) {
         self.waiting.retain(|name, _| running.iter().any(|launch| &launch.name == name) || waiting.iter().any(|(at, _)| at == name));
         for (name, why) in waiting {
             self.wait(&name, why);
