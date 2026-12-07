@@ -51,6 +51,7 @@ pub struct WindowsAdapter {
     property: Vec<u16>,
     cookies: Mutex<HashMap<usize, usize>>,
     input: tokio::sync::Mutex<()>,
+    held: Mutex<HashMap<(SurfaceId, ClickButton), HeldButton>>,
     capture_slot: Arc<tokio::sync::Semaphore>,
 }
 
@@ -65,6 +66,7 @@ impl WindowsAdapter {
             property: wide(&format!("work.flotilla.porthole.{}", uuid::Uuid::new_v4())),
             cookies: Mutex::new(HashMap::new()),
             input: tokio::sync::Mutex::new(()),
+            held: Mutex::new(HashMap::new()),
             capture_slot: Arc::new(tokio::sync::Semaphore::new(1)),
         }
     }
@@ -264,6 +266,30 @@ impl WindowsAdapter {
         ))
     }
 
+    /// Where a press at window-local (x, y) lands. A press must reach the
+    /// target's own process: a window of another process covering the point
+    /// would take it instead.
+    fn press_point(&self, surface: &SurfaceInfo, x: f64, y: f64) -> Result<ScreenPoint> {
+        let hwnd = self.resolve(surface)?;
+        let point = screen_point(hwnd, x, y)?;
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        match process_at(point) {
+            Some(owner) if owner == pid => Ok(point),
+            owner => Err(PortholeError::new(
+                ErrorCode::InvalidCoordinate,
+                format!(
+                    "({x}, {y}) is covered by {}",
+                    owner.and_then(process_name).unwrap_or_else(|| "no window of the target".into())
+                ),
+            )),
+        }
+    }
+
+    fn holds_button(&self, surface: &SurfaceInfo) -> bool {
+        self.held.lock().unwrap().keys().any(|(id, _)| *id == surface.id)
+    }
+
     fn send(&self, surface: &SurfaceInfo, inputs: &[INPUT]) -> Result<()> {
         let hwnd = self.resolve(surface)?;
         unsafe {
@@ -273,13 +299,11 @@ impl WindowsAdapter {
                     "target lost foreground before input",
                 ));
             }
+            // Windows maps an absolute move by the sending thread's awareness.
+            let _dpi = DpiContext(SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2));
             if !inputs.is_empty() && SendInput(inputs.len() as u32, inputs.as_ptr(), size_of::<INPUT>() as i32) != inputs.len() as u32 {
-                // Release our keys after a partial insertion; do not leave modifiers stuck.
-                let releases: Vec<_> = inputs
-                    .iter()
-                    .copied()
-                    .filter(|i| i.Anonymous.ki.dwFlags & KEYEVENTF_KEYUP != 0)
-                    .collect();
+                // Release our keys and buttons after a partial insertion; do not leave them stuck.
+                let releases: Vec<_> = inputs.iter().copied().filter(is_release).collect();
                 SendInput(releases.len() as u32, releases.as_ptr(), size_of::<INPUT>() as i32);
                 return Err(failure(
                     ErrorCode::SystemPermissionNeeded,
@@ -364,6 +388,144 @@ fn keyboard(vk: u16, scan: u16, flags: u32) -> INPUT {
             },
         },
     }
+}
+
+fn modifier_key(modifier: &Modifier) -> u16 {
+    match modifier {
+        Modifier::Cmd => VK_LWIN,
+        Modifier::Ctrl => VK_CONTROL,
+        Modifier::Alt => VK_MENU,
+        Modifier::Shift => VK_SHIFT,
+    }
+}
+
+fn modifier_input(vk: u16, up: bool) -> INPUT {
+    let extended = if vk == VK_LWIN { KEYEVENTF_EXTENDEDKEY } else { 0 };
+    keyboard(vk, 0, extended | if up { KEYEVENTF_KEYUP } else { 0 })
+}
+
+/// Whether an input lets go of something: a key up or a button up.
+fn is_release(input: &INPUT) -> bool {
+    const BUTTON_UPS: u32 = MOUSEEVENTF_LEFTUP | MOUSEEVENTF_RIGHTUP | MOUSEEVENTF_MIDDLEUP;
+    unsafe {
+        match input.r#type {
+            INPUT_KEYBOARD => input.Anonymous.ki.dwFlags & KEYEVENTF_KEYUP != 0,
+            INPUT_MOUSE => input.Anonymous.mi.dwFlags & BUTTON_UPS != 0,
+            _ => false,
+        }
+    }
+}
+
+fn mouse(flags: u32, data: i32, dx: i32, dy: i32) -> INPUT {
+    INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx,
+                dy,
+                mouseData: data as u32,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
+fn button_flags(button: ClickButton) -> (u32, u32) {
+    match button {
+        ClickButton::Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+        ClickButton::Right => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+        ClickButton::Middle => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+    }
+}
+
+/// A screen point in physical pixels, the frame screenshots are taken in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ScreenPoint {
+    x: i32,
+    y: i32,
+}
+
+/// Window-local logical points to a physical screen point. The origin is the
+/// window rect's top-left and the scale the window's DPI, as for screenshots,
+/// so a point read off a screenshot and divided by its scale lands where shown.
+fn screen_point(hwnd: HWND, x: f64, y: f64) -> Result<ScreenPoint> {
+    unsafe {
+        let _dpi = DpiContext(SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2));
+        let mut rect: RECT = zeroed();
+        let dpi = GetDpiForWindow(hwnd);
+        if GetWindowRect(hwnd, &mut rect) == 0 || dpi == 0 {
+            return Err(PortholeError::new(ErrorCode::SurfaceDead, "window disappeared"));
+        }
+        window_point(rect, dpi as f64 / 96.0, x, y)
+    }
+}
+
+fn window_point(rect: RECT, scale: f64, x: f64, y: f64) -> Result<ScreenPoint> {
+    const TOLERANCE: f64 = 1.0;
+    let (w, h) = ((rect.right - rect.left) as f64 / scale, (rect.bottom - rect.top) as f64 / scale);
+    if !(x.is_finite() && y.is_finite()) || x < -TOLERANCE || x > w + TOLERANCE || y < -TOLERANCE || y > h + TOLERANCE {
+        return Err(PortholeError::new(
+            ErrorCode::InvalidCoordinate,
+            format!("coordinate ({x}, {y}) is outside window bounds (w={w}, h={h})"),
+        ));
+    }
+    Ok(ScreenPoint {
+        x: rect.left + (x * scale).round() as i32,
+        y: rect.top + (y * scale).round() as i32,
+    })
+}
+
+/// An absolute move to `point`. SendInput takes 0..=65535 across the virtual
+/// desktop; rounding up makes Windows' floor of the scaled value land on the
+/// pixel itself. Send it from a per-monitor aware thread: Windows maps it by
+/// the sending thread's awareness, and the virtual desktop here is physical.
+fn move_to(point: ScreenPoint) -> INPUT {
+    let (left, top, width, height) = unsafe {
+        let _dpi = DpiContext(SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2));
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+            GetSystemMetrics(SM_CXVIRTUALSCREEN),
+            GetSystemMetrics(SM_CYVIRTUALSCREEN),
+        )
+    };
+    let (dx, dy) = (normalized(point.x - left, width), normalized(point.y - top, height));
+    mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, 0, dx, dy)
+}
+
+fn normalized(offset: i32, extent: i32) -> i32 {
+    let extent = extent.max(1) as i64;
+    ((offset as i64 * 65536 + extent - 1) / extent).clamp(0, 65535) as i32
+}
+
+/// The process owning the top-level window under `point`.
+fn process_at(point: ScreenPoint) -> Option<u32> {
+    unsafe {
+        let _dpi = DpiContext(SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2));
+        let window = GetAncestor(WindowFromPoint(POINT { x: point.x, y: point.y }), GA_ROOT);
+        let mut pid = 0;
+        (!window.is_null() && GetWindowThreadProcessId(window, &mut pid) != 0).then_some(pid)
+    }
+}
+
+/// Sends inputs that let go of held buttons and keys, with no foreground check.
+fn send_releases(inputs: &[INPUT]) -> Result<()> {
+    let _dpi = unsafe { DpiContext(SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) };
+    if !inputs.is_empty() && unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), size_of::<INPUT>() as i32) } != inputs.len() as u32 {
+        return Err(failure(
+            ErrorCode::SystemPermissionNeeded,
+            "SendInput could not release held buttons",
+        ));
+    }
+    Ok(())
+}
+
+/// A button held by `button` until its up: the modifiers it went down with
+/// are held with it.
+struct HeldButton {
+    modifiers: Vec<u16>,
 }
 
 // Keep every verified process object alive for the entire launch observation.
@@ -646,28 +808,11 @@ impl Adapter for WindowsAdapter {
         let _guard = self.input.lock().await;
         self.focus_window(surface).await?;
         for (event, (vk, extended)) in events.iter().zip(mapped) {
-            let modifiers: Vec<_> = event
-                .modifiers
-                .iter()
-                .map(|m| match m {
-                    Modifier::Cmd => VK_LWIN,
-                    Modifier::Ctrl => VK_CONTROL,
-                    Modifier::Alt => VK_MENU,
-                    Modifier::Shift => VK_SHIFT,
-                })
-                .collect();
-            let mut inputs: Vec<_> = modifiers
-                .iter()
-                .map(|&vk| keyboard(vk, 0, if vk == VK_LWIN { KEYEVENTF_EXTENDEDKEY } else { 0 }))
-                .collect();
+            let modifiers: Vec<_> = event.modifiers.iter().map(modifier_key).collect();
+            let mut inputs: Vec<_> = modifiers.iter().map(|&vk| modifier_input(vk, false)).collect();
             let flags = if extended { KEYEVENTF_EXTENDEDKEY } else { 0 };
             inputs.extend([keyboard(vk, 0, flags), keyboard(vk, 0, flags | KEYEVENTF_KEYUP)]);
-            inputs.extend(
-                modifiers
-                    .iter()
-                    .rev()
-                    .map(|&vk| keyboard(vk, 0, KEYEVENTF_KEYUP | if vk == VK_LWIN { KEYEVENTF_EXTENDEDKEY } else { 0 })),
-            );
+            inputs.extend(modifiers.iter().rev().map(|&vk| modifier_input(vk, true)));
             self.send(surface, &inputs)?;
         }
         Ok(())
@@ -722,14 +867,99 @@ impl Adapter for WindowsAdapter {
             Ok(self.identify(hwnd)?.platform_ref)
         }
     }
-    async fn click(&self, _: &SurfaceInfo, _: &ClickSpec) -> Result<()> {
-        Err(unsupported("pointer click"))
+    async fn click(&self, surface: &SurfaceInfo, spec: &ClickSpec) -> Result<()> {
+        let _guard = self.input.lock().await;
+        self.focus_window(surface).await?;
+        let point = self.press_point(surface, spec.x, spec.y)?;
+        let (down, up) = button_flags(spec.button);
+        let modifiers: Vec<_> = spec.modifiers.iter().map(modifier_key).collect();
+        // One batch: nothing else's input lands between the presses, so
+        // repeated presses at one point read as a double or triple click.
+        let mut inputs: Vec<_> = modifiers.iter().map(|&vk| modifier_input(vk, false)).collect();
+        inputs.push(move_to(point));
+        for _ in 0..spec.count.max(1) {
+            inputs.extend([mouse(down, 0, 0, 0), mouse(up, 0, 0, 0)]);
+        }
+        inputs.extend(modifiers.iter().rev().map(|&vk| modifier_input(vk, true)));
+        self.send(surface, &inputs)
     }
-    async fn scroll(&self, _: &SurfaceInfo, _: &ScrollSpec) -> Result<()> {
-        Err(unsupported("pointer scroll"))
+    async fn scroll(&self, surface: &SurfaceInfo, spec: &ScrollSpec) -> Result<()> {
+        let _guard = self.input.lock().await;
+        self.focus_window(surface).await?;
+        let point = self.press_point(surface, spec.x, spec.y)?;
+        // Deltas are wheel lines, positive down and right. Windows' wheel is
+        // positive away from the user (up), its horizontal wheel positive right.
+        let mut inputs = vec![move_to(point)];
+        if spec.delta_y != 0.0 {
+            inputs.push(mouse(MOUSEEVENTF_WHEEL, (-spec.delta_y * WHEEL_DELTA as f64).round() as i32, 0, 0));
+        }
+        if spec.delta_x != 0.0 {
+            inputs.push(mouse(MOUSEEVENTF_HWHEEL, (spec.delta_x * WHEEL_DELTA as f64).round() as i32, 0, 0));
+        }
+        self.send(surface, &inputs)
     }
-    async fn pointer_move(&self, _: &SurfaceInfo, _: &PointerMoveSpec) -> Result<()> {
-        Err(unsupported("pointer movement"))
+    async fn pointer_move(&self, surface: &SurfaceInfo, spec: &PointerMoveSpec) -> Result<()> {
+        let _guard = self.input.lock().await;
+        // While a button is held this is a drag: the window must not be
+        // raised again, and the pointer may cross other windows.
+        if !self.holds_button(surface) {
+            self.focus_window(surface).await?;
+        }
+        let point = screen_point(self.resolve(surface)?, spec.x, spec.y)?;
+        self.send(surface, &[move_to(point)])
+    }
+    /// A down focuses the window and holds the button, with its modifiers,
+    /// until the matching up; moves in between drag. The up is posted at its
+    /// own point, so a drop lands where the up says.
+    async fn button(&self, surface: &SurfaceInfo, spec: &ButtonSpec) -> Result<()> {
+        let _guard = self.input.lock().await;
+        let (down, up) = button_flags(spec.button);
+        let key = (surface.id.clone(), spec.button);
+        match spec.action {
+            PressAction::Down => {
+                if self.held.lock().unwrap().contains_key(&key) {
+                    return Err(PortholeError::new(ErrorCode::InvalidArgument, "that button is already held"));
+                }
+                if !self.holds_button(surface) {
+                    self.focus_window(surface).await?;
+                }
+                let point = self.press_point(surface, spec.x, spec.y)?;
+                let modifiers: Vec<_> = spec.modifiers.iter().map(modifier_key).collect();
+                let mut inputs: Vec<_> = modifiers.iter().map(|&vk| modifier_input(vk, false)).collect();
+                inputs.extend([move_to(point), mouse(down, 0, 0, 0)]);
+                self.send(surface, &inputs)?;
+                self.held.lock().unwrap().insert(key, HeldButton { modifiers });
+                Ok(())
+            }
+            PressAction::Up => {
+                let point = screen_point(self.resolve(surface)?, spec.x, spec.y)?;
+                let held = self.held.lock().unwrap().remove(&key);
+                let modifiers = held.map(|h| h.modifiers).unwrap_or_default();
+                let mut inputs = vec![move_to(point), mouse(up, 0, 0, 0)];
+                inputs.extend(modifiers.iter().rev().map(|&vk| modifier_input(vk, true)));
+                // A release goes out even if the window lost the foreground:
+                // a button left down is worse than an up elsewhere.
+                send_releases(&inputs)
+            }
+            PressAction::Repeat => Err(PortholeError::new(ErrorCode::InvalidArgument, "a button transition is down or up")),
+        }
+    }
+    /// Lets go of every button held on `surface`, and the modifiers held with
+    /// them, wherever the pointer is. This runs even when the window has lost
+    /// the foreground: a held button must not outlive its controller.
+    async fn release_held(&self, surface: &SurfaceInfo) -> Result<()> {
+        let _guard = self.input.lock().await;
+        let released: Vec<_> = {
+            let mut held = self.held.lock().unwrap();
+            let keys: Vec<_> = held.keys().filter(|(id, _)| *id == surface.id).cloned().collect();
+            keys.into_iter().filter_map(|key| held.remove(&key).map(|h| (key.1, h))).collect()
+        };
+        let mut inputs = Vec::new();
+        for (button, held) in released {
+            inputs.push(mouse(button_flags(button).1, 0, 0, 0));
+            inputs.extend(held.modifiers.iter().rev().map(|&vk| modifier_input(vk, true)));
+        }
+        send_releases(&inputs)
     }
     async fn attention(&self) -> Result<AttentionInfo> {
         Err(unsupported("attention"))
@@ -807,6 +1037,9 @@ impl Adapter for WindowsAdapter {
             "focus",
             "input_key",
             "input_text",
+            "input_click",
+            "input_scroll",
+            "input_pointer_move",
             "screenshot",
             "close",
         ]
@@ -930,6 +1163,52 @@ fn capture(hwnd: HWND) -> Result<Screenshot> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_local_points_scale_from_the_window_rect() {
+        let rect = RECT {
+            left: -1920,
+            top: 100,
+            right: -1920 + 1500,
+            bottom: 100 + 900,
+        };
+        assert_eq!(window_point(rect, 1.5, 0.0, 0.0).unwrap(), ScreenPoint { x: -1920, y: 100 });
+        assert_eq!(window_point(rect, 1.5, 100.0, 10.5).unwrap(), ScreenPoint { x: -1770, y: 116 });
+        assert_eq!(window_point(rect, 1.5, 1000.0, 600.0).unwrap(), ScreenPoint { x: -420, y: 1000 });
+        for (x, y) in [(-2.0, 0.0), (0.0, 601.5), (1001.5, 0.0), (f64::NAN, 0.0)] {
+            assert_eq!(
+                window_point(rect, 1.5, x, y).unwrap_err().code,
+                ErrorCode::InvalidCoordinate,
+                "({x}, {y})"
+            );
+        }
+    }
+
+    #[test]
+    fn a_normalized_coordinate_maps_back_to_its_pixel() {
+        // Windows maps an absolute coordinate n to floor(n * extent / 65536).
+        for extent in [1, 1080, 1440, 2560, 3840, 7680] {
+            for offset in (0..extent).step_by(7).chain([extent - 1]) {
+                let n = normalized(offset, extent);
+                assert!((0..=65535).contains(&n));
+                assert_eq!(n as i64 * extent as i64 / 65536, offset as i64, "offset {offset} of {extent}");
+            }
+        }
+        assert_eq!(normalized(-5, 1920), 0);
+        assert_eq!(normalized(5000, 1920), 65535);
+    }
+
+    #[test]
+    fn releases_are_key_ups_and_button_ups() {
+        assert!(is_release(&modifier_input(VK_SHIFT, true)));
+        assert!(!is_release(&modifier_input(VK_SHIFT, false)));
+        for button in [ClickButton::Left, ClickButton::Right, ClickButton::Middle] {
+            let (down, up) = button_flags(button);
+            assert!(is_release(&mouse(up, 0, 0, 0)));
+            assert!(!is_release(&mouse(down, 0, 0, 0)));
+        }
+        assert!(!is_release(&mouse(MOUSEEVENTF_WHEEL, -120, 0, 0)));
+    }
 
     #[test]
     fn nonexistent_executable_returns_launch_failure_without_desktop_dependency() {

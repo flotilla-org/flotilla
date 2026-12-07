@@ -1,4 +1,4 @@
-use porthole_core::input::{ClickButton, ClickSpec, CoordUnits, KeyEvent, Modifier, PointerMoveSpec, ScrollSpec};
+use porthole_core::input::{ButtonSpec, ClickButton, ClickSpec, CoordUnits, KeyEvent, Modifier, PointerMoveSpec, PressAction, ScrollSpec};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -120,6 +120,43 @@ impl From<&PointerMoveRequest> for PointerMoveSpec {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PointerMoveResponse {
+    pub surface_id: String,
+}
+
+/// Press or release one button at a window-local point. A button pressed
+/// with `down` stays held, so `pointer/move` requests drag, until its `up`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PointerButtonRequest {
+    pub x: f64,
+    pub y: f64,
+    #[serde(default)]
+    pub button: ClickButton,
+    /// `down` or `up`.
+    pub action: PressAction,
+    /// Held with a `down` until its `up`.
+    #[serde(default)]
+    pub modifiers: Vec<Modifier>,
+    /// Coordinate units for `x`, `y`. Default `logical`.
+    #[serde(default)]
+    pub units: CoordUnits,
+    #[serde(default)]
+    pub session: Option<String>,
+}
+
+impl From<&PointerButtonRequest> for ButtonSpec {
+    fn from(r: &PointerButtonRequest) -> Self {
+        ButtonSpec {
+            x: r.x,
+            y: r.y,
+            button: r.button,
+            action: r.action,
+            modifiers: r.modifiers.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PointerButtonResponse {
     pub surface_id: String,
 }
 

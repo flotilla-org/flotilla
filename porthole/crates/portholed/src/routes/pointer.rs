@@ -4,7 +4,7 @@ use axum::{
     http::HeaderMap,
 };
 use porthole_core::{agent_policy::ActionClass, surface::SurfaceId};
-use porthole_protocol::input::{PointerMoveRequest, PointerMoveResponse};
+use porthole_protocol::input::{PointerButtonRequest, PointerButtonResponse, PointerMoveRequest, PointerMoveResponse};
 
 use crate::{
     routes::{
@@ -27,6 +27,30 @@ pub async fn post_pointer_move(
     state.input.pointer_move(&surface_id, &spec, units).await?;
     complete_route_execution(&state, execution, "/surfaces/{id}/pointer/move").await?;
     Ok(Json(PointerMoveResponse {
+        surface_id: surface_id.to_string(),
+    }))
+}
+
+pub async fn post_pointer_button(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(req): Json<PointerButtonRequest>,
+) -> Result<Json<PointerButtonResponse>, ApiError> {
+    let surface_id = SurfaceId::from(id);
+    let execution = authorize_surface_actions(
+        &state,
+        &headers,
+        surface_id.as_str(),
+        &[ActionClass::Drive],
+        Some("press pointer button"),
+    )
+    .await?;
+    let units = req.units;
+    let spec = (&req).into();
+    state.input.button(&surface_id, &spec, units).await?;
+    complete_route_execution(&state, execution, "/surfaces/{id}/pointer/button").await?;
+    Ok(Json(PointerButtonResponse {
         surface_id: surface_id.to_string(),
     }))
 }
@@ -109,6 +133,40 @@ mod tests {
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].1.x, 12.0);
         assert_eq!(calls[0].1.y, 34.0);
+    }
+
+    #[tokio::test]
+    async fn post_pointer_button_holds_and_releases_through_the_adapter() {
+        let (router, id, adapter, token) = router_with_alive_surface().await;
+        for (action, x) in [("down", 10.0), ("up", 90.0)] {
+            let (status, body) = post(
+                router.clone(),
+                &format!("/surfaces/{id}/pointer/button"),
+                Some(&token),
+                serde_json::json!({ "x": x, "y": 20.0, "action": action, "modifiers": ["Shift"] }),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        }
+        let calls = adapter.button_calls().await;
+        assert_eq!(calls.len(), 2);
+        assert_eq!((calls[0].1.action, calls[0].1.x), (porthole_core::input::PressAction::Down, 10.0));
+        assert_eq!((calls[1].1.action, calls[1].1.x), (porthole_core::input::PressAction::Up, 90.0));
+        assert_eq!(calls[0].1.modifiers, vec![porthole_core::input::Modifier::Shift]);
+    }
+
+    #[tokio::test]
+    async fn post_pointer_button_refuses_a_repeat() {
+        let (router, id, adapter, token) = router_with_alive_surface().await;
+        let (status, _) = post(
+            router,
+            &format!("/surfaces/{id}/pointer/button"),
+            Some(&token),
+            serde_json::json!({ "x": 1.0, "y": 2.0, "action": "repeat" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(adapter.button_calls().await.is_empty());
     }
 
     #[tokio::test]
