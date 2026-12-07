@@ -5419,9 +5419,15 @@ impl InProcessDaemon {
     async fn message_creation_origin(&self, namespace: &str, document: &serde_json::Value) -> Result<Option<NodeId>, String> {
         let namespace = document.pointer("/metadata/namespace").and_then(serde_json::Value::as_str).unwrap_or(namespace);
         let intent = message_intent(document).map_err(|error| error.to_string())?;
+        let primitives = self.message_primitives();
+        // A person's inbox (#4720) is held at the home that sends to it, as the engine's
+        // attentions to a person are admitted where they are raised: the person consumer reads
+        // the person inboxes at every home it follows. A reply goes to its original's home.
+        if intent.in_reply_to.is_none() && off_frame(|| primitives.is_person_inbox(namespace, &intent.inbox)).await? {
+            return Ok(Some(self.node_id.clone()));
+        }
         if intent.inbox.get(flotilla_address::Kind::Fleet).is_some() {
             let original_id = intent.in_reply_to.as_deref().ok_or("a fleet role's inbox takes only a correlated reply")?;
-            let primitives = self.message_primitives();
             return off_frame(|| self.fleet_role_reply_origin(&primitives, namespace, &intent, original_id)).await.map(Some);
         }
         let inbox = &intent.inbox;
