@@ -1332,7 +1332,7 @@ impl MessagePrimitives {
         }
         let Some(project) = inbox.get(AddressKind::Project) else {
             let roles = self.roles(namespace).await?;
-            return Ok(inbox.parent().is_some_and(|parent| parent.kind() == AddressKind::Fleet) && roles.person_role_of(inbox).is_some());
+            return Ok(roles.person_role_of(inbox).is_some());
         };
         let declared = self.keyed_reads().project(namespace, project).await.map_err(|error| error.to_string())?;
         Ok(declared.is_some_and(|project| project.spec.role_definitions.get(inbox.name()).is_some_and(|role| role.principal.is_some())))
