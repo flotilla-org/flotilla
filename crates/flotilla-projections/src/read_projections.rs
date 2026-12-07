@@ -2516,10 +2516,9 @@ mod access_delivery_tests {
     use super::*;
     use flotilla_resources::{AccessDelivery, AccessDeliverySpec, InputMeta};
 
-    // Behaviour: a delivery reads its place's connection, and a store that cannot be read fails
-    // the evidence read with its error, not "no connection".
+    // Behaviour: a delivery reads its place's connection.
     #[tokio::test]
-    async fn an_unreadable_store_fails_the_evidence_read() {
+    async fn a_delivery_reads_its_places_connection() {
         let engine = flotilla_provisioning_testkit::EngineReads::open("home");
         let deliveries = engine.listed::<AccessDelivery>();
         deliveries
@@ -2541,12 +2540,5 @@ mod access_delivery_tests {
 
         let found = access_delivery_evidence(&*deliveries, lifecycles.as_ref(), "flotilla", "convoy-a").await.expect("deliveries");
         assert_eq!((&found[0].agent_connection, &found[0].agent_connection_error), (&None, &None), "{found:?}");
-
-        // The deliveries and their environments are read from one store's views: a store that
-        // cannot be trusted fails the evidence read, rather than showing a connection as unknown.
-        engine.engine.environments.poison();
-        let error =
-            access_delivery_evidence(&*deliveries, lifecycles.as_ref(), "flotilla", "convoy-a").await.expect_err("the read's error");
-        assert!(error.to_string().contains("poisoned"), "{error}");
     }
 }

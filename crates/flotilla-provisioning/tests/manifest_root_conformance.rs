@@ -112,7 +112,7 @@ impl Conformance for RootConformance {
     type Subject = Home<ManifestRoot>;
 
     fn create(_: &Value) -> Home<ManifestRoot> {
-        let mut home = Home::<ManifestRoot>::new("home").expect("valid declaration");
+        let home = Home::<ManifestRoot>::new("home").expect("valid declaration");
         let request = RootRequest { host: "feta".into(), path: "/manifests".into(), source: "project-map".into(), binding: None };
         home.create(NAME, request, &(), tick(0)).expect("declared");
         home
@@ -163,7 +163,7 @@ impl Conformance for RootConformance {
     }
 
     fn encode(home: &Home<ManifestRoot>) -> Value {
-        let root = home.get(NAME).expect("exists");
+        let root = home.get(NAME).expect("the log reads").expect("exists");
         let (spec, state) = (root.spec(), root.state());
         let name = |document: &DocumentName| json!(document.0);
         let key = |document: &DocumentName| document.0.to_string();
@@ -190,7 +190,7 @@ impl Conformance for RootConformance {
     }
 
     fn version(home: &Home<ManifestRoot>) -> u64 {
-        home.get(NAME).expect("exists").version().0
+        home.get(NAME).expect("the log reads").expect("exists").version().0
     }
 }
 

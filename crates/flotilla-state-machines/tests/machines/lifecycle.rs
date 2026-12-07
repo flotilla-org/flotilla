@@ -39,13 +39,13 @@ fn cause(detail: &str) -> Cause {
 }
 
 fn home() -> Home<P> {
-    let mut home = Home::<P>::new("kiwi").expect("valid declaration");
+    let home = Home::<P>::new("kiwi").expect("valid declaration");
     home.create("r", "opaque request".to_string(), &MemoryLifecycleWorld::default(), Timestamp(0)).expect("created");
     home
 }
 
-fn state(h: &Home<P>) -> &LifecycleState {
-    h.get("r").expect("exists").state()
+fn state(h: &Home<P>) -> LifecycleState {
+    h.get("r").expect("the log reads").expect("exists").state().clone()
 }
 
 fn realise(identity: &str) -> Realise {
@@ -150,7 +150,7 @@ stateDiagram-v2
 #[test]
 fn admission_starts_requested() {
     let h = home();
-    let r = h.get("r").expect("exists");
+    let r = h.get("r").expect("the log reads").expect("exists");
     assert_eq!((r.spec().as_str(), r.state()), ("opaque request", &LifecycleState::requested()));
     assert!(r.state().live() && !r.state().realised() && !r.state().gone());
 }
@@ -159,12 +159,12 @@ fn admission_starts_requested() {
 // state then carries that identity.
 #[test]
 fn realise_needs_a_matching_observation() {
-    let mut h = home();
+    let h = home();
     assert_eq!(h.apply("r", realise("a"), &MemoryLifecycleWorld::default(), at(1)).err(), refused(LifecycleRefusal::MissingEvidence));
     assert_eq!(h.apply("r", realise("a"), &observed("b"), at(1)).err(), refused(LifecycleRefusal::MissingEvidence));
     let event = h.apply("r", realise("a"), &observed("a"), at(2)).expect("realised");
     assert_eq!(event.arguments.reads, [InputRead { kind: "realisation".into(), name: "r".into(), version: Some(Version(1)) }]);
-    assert_eq!(state(&h), &LifecycleState::Realised { identity: "a".into() });
+    assert_eq!(state(&h), LifecycleState::Realised { identity: "a".into() });
     assert_eq!(state(&h).identity(), Some("a"));
     assert!(state(&h).live() && state(&h).realised() && !state(&h).gone());
     // Realise leaves only Requested.
@@ -175,7 +175,7 @@ fn realise_needs_a_matching_observation() {
 #[test]
 fn release_needs_a_complete_teardown() {
     for realise_first in [false, true] {
-        let mut h = home();
+        let h = home();
         if realise_first {
             h.apply("r", realise("a"), &observed("a"), at(1)).expect("realised");
         }
@@ -185,7 +185,7 @@ fn release_needs_a_complete_teardown() {
         assert_eq!(h.apply("r", release(), &world, at(2)).err(), refused(LifecycleRefusal::MissingEvidence));
         world.teardowns.put(&Ref::<Teardown>::new("r"), true);
         h.apply("r", release(), &world, at(3)).expect("released");
-        assert_eq!(state(&h), &LifecycleState::Gone { ending: flotilla_state_machines::machines::lifecycle::Ending::Released });
+        assert_eq!(state(&h), LifecycleState::Gone { ending: flotilla_state_machines::machines::lifecycle::Ending::Released });
         assert!(state(&h).gone() && !state(&h).live());
     }
 }
@@ -209,7 +209,7 @@ fn going_records_the_ending_and_leaves_identity_behind() {
 // Vanish leaves only Realised, and needs the thing observed absent.
 #[test]
 fn vanish_needs_an_observed_absence_from_realised() {
-    let mut h = home();
+    let h = home();
     let mut world = MemoryLifecycleWorld::default();
     world.absences.put(&Ref::<Absence>::new("r"), true);
     assert_eq!(h.apply("r", vanish(), &world, at(1)).err(), refused(LifecycleRefusal::WrongState));
@@ -219,7 +219,7 @@ fn vanish_needs_an_observed_absence_from_realised() {
     assert_eq!(h.apply("r", vanish(), &present, at(2)).err(), refused(LifecycleRefusal::MissingEvidence));
     assert_eq!(h.apply("r", vanish(), &MemoryLifecycleWorld::default(), at(2)).err(), refused(LifecycleRefusal::MissingEvidence));
     h.apply("r", vanish(), &world, at(3)).expect("vanished");
-    assert_eq!(state(&h), &LifecycleState::Gone { ending: flotilla_state_machines::machines::lifecycle::Ending::Lost });
+    assert_eq!(state(&h), LifecycleState::Gone { ending: flotilla_state_machines::machines::lifecycle::Ending::Lost });
 }
 
 // Give up needs the retry judgement exhausted with the edge's cause as the
@@ -227,22 +227,22 @@ fn vanish_needs_an_observed_absence_from_realised() {
 #[test]
 fn give_up_needs_exhausted_attempts_with_that_cause() {
     let world = MemoryLifecycleWorld::default();
-    let mut h = home();
+    let h = home();
     let give_up = GiveUp { cause: cause("boom") };
     assert_eq!(h.apply("r", give_up.clone(), &world, at(1)).err(), refused(LifecycleRefusal::MissingEvidence));
     h.apply("r", failed("other"), &world, at(1)).expect("attempted");
     assert_eq!(h.apply("r", give_up.clone(), &world, at(2)).err(), refused(LifecycleRefusal::MissingEvidence));
     h.apply("r", succeeded(), &world, at(2)).expect("attempted");
-    assert_eq!(state(&h), &LifecycleState::requested(), "a success clears the tally");
+    assert_eq!(state(&h), LifecycleState::requested(), "a success clears the tally");
     assert_eq!(h.apply("r", give_up.clone(), &world, at(3)).err(), refused(LifecycleRefusal::MissingEvidence));
     h.apply("r", failed("boom"), &world, at(3)).expect("attempted");
     let failure = Failure { at: at(3), cause: cause("boom"), retryable: true };
-    assert_eq!(state(&h), &LifecycleState::Requested { failures: 1, last_failure: Some(failure) });
+    assert_eq!(state(&h), LifecycleState::Requested { failures: 1, last_failure: Some(failure) });
     h.apply("r", give_up, &world, at(4)).expect("gave up");
-    assert_eq!(state(&h), &LifecycleState::GaveUp { cause: cause("boom") });
+    assert_eq!(state(&h), LifecycleState::GaveUp { cause: cause("boom") });
     assert_eq!(state(&h).cause(), Some(&cause("boom")));
     // Give up leaves only Requested.
-    let mut h = home();
+    let h = home();
     h.apply("r", realise("a"), &observed("a"), at(1)).expect("realised");
     assert_eq!(h.apply("r", GiveUp { cause: cause("boom") }, &world, at(2)).err(), refused(LifecycleRefusal::WrongState));
 }
@@ -252,7 +252,7 @@ fn give_up_needs_exhausted_attempts_with_that_cause() {
 #[test]
 fn the_default_policy_gives_up_after_three_failures() {
     let world = MemoryLifecycleWorld::default();
-    let mut h: Home<Lifecycle<Other>> = Home::new("kiwi").expect("valid declaration");
+    let h: Home<Lifecycle<Other>> = Home::new("kiwi").expect("valid declaration");
     h.create("r", (1, 2), &world, Timestamp(0)).expect("created");
     for n in 1..=3 {
         let refusal = h.apply("r", GiveUp { cause: cause("boom") }, &world, at(n)).err();
@@ -268,12 +268,12 @@ fn ends_refuse_everything() {
     let mut world = observed("a");
     world.teardowns.put(&Ref::<Teardown>::new("r"), true);
     world.absences.put(&Ref::<Absence>::new("r"), true);
-    let mut gone_home = home();
+    let gone_home = home();
     gone_home.apply("r", release(), &world, at(1)).expect("released");
-    let mut gave_up = home();
+    let gave_up = home();
     gave_up.apply("r", failed("boom"), &world, at(1)).expect("attempted");
     gave_up.apply("r", GiveUp { cause: cause("boom") }, &world, at(1)).expect("gave up");
-    for (mut h, reason) in [(gone_home, "the thing is gone"), (gave_up, "the request gave up")] {
+    for (h, reason) in [(gone_home, "the thing is gone"), (gave_up, "the request gave up")] {
         let ended = refused(LifecycleRefusal::Ended(reason));
         assert_eq!(h.apply("r", realise("a"), &world, at(2)).err(), ended);
         assert_eq!(h.apply("r", release(), &world, at(2)).err(), ended);
@@ -294,9 +294,9 @@ fn early(detail: &str, retryable: bool) -> FailedEarly {
 #[test]
 fn an_early_failure_replaces_the_pending_one_without_counting() {
     let world = MemoryLifecycleWorld::default();
-    let mut h: Home<Lifecycle<Other>> = Home::new("kiwi").expect("valid declaration");
+    let h: Home<Lifecycle<Other>> = Home::new("kiwi").expect("valid declaration");
     h.create("r", (1, 2), &world, Timestamp(0)).expect("created");
-    let state = |h: &Home<Lifecycle<Other>>| h.get("r").expect("exists").state().clone();
+    let state = |h: &Home<Lifecycle<Other>>| h.get("r").expect("the log reads").expect("exists").state().clone();
     let pending = |failures, detail, retryable| LifecycleState::Requested {
         failures,
         last_failure: Some(Failure { at: at(1), cause: cause(detail), retryable }),
@@ -312,11 +312,11 @@ fn an_early_failure_replaces_the_pending_one_without_counting() {
     h.apply("r", GiveUp { cause: cause("broken") }, &world, at(104)).expect("a final early failure gives up");
 
     // Spent attempts leave nothing pending.
-    let mut h = home();
+    let h = home();
     h.apply("r", failed("boom"), &world, at(1)).expect("attempted");
     assert_eq!(h.apply("r", early("boom", true), &world, at(2)).err(), refused(LifecycleRefusal::MissingEvidence));
     // Only Requested.
-    let mut h = home();
+    let h = home();
     h.apply("r", realise("a"), &observed("a"), at(1)).expect("realised");
     assert_eq!(h.apply("r", early("boom", true), &world, at(2)).err(), refused(LifecycleRefusal::WrongState));
 }
@@ -326,20 +326,20 @@ fn an_early_failure_replaces_the_pending_one_without_counting() {
 #[test]
 fn a_try_that_is_not_counted_records_its_cause_with_the_tally_none() {
     let world = MemoryLifecycleWorld::default();
-    let mut h = home();
+    let h = home();
     h.apply("r", early("unreached", true), &world, at(1)).expect("recorded");
     let recorded =
         LifecycleState::Requested { failures: 0, last_failure: Some(Failure { at: at(1), cause: cause("unreached"), retryable: true }) };
-    assert_eq!(h.get("r").expect("exists").state(), &recorded);
+    assert_eq!(h.get("r").expect("the log reads").expect("exists").state(), &recorded);
     h.apply("r", early("still unreached", true), &world, at(2)).expect("recorded again");
     h.apply("r", failed("boom"), &world, at(3)).expect("attempted");
-    assert!(matches!(h.get("r").expect("exists").state(), LifecycleState::Requested { failures: 1, .. }));
+    assert!(matches!(h.get("r").expect("the log reads").expect("exists").state(), LifecycleState::Requested { failures: 1, .. }));
 }
 
 // Attempts are edges that leave only Requested.
 #[test]
 fn attempts_only_while_requested() {
-    let mut h = home();
+    let h = home();
     h.apply("r", realise("a"), &observed("a"), at(1)).expect("realised");
     assert_eq!(h.apply("r", succeeded(), &MemoryLifecycleWorld::default(), at(2)).err(), refused(LifecycleRefusal::WrongState));
 }

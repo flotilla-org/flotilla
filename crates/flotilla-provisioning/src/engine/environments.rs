@@ -333,7 +333,13 @@ impl EnvironmentRecords for EngineEnvironments {
     }
 
     fn live(&self) -> Result<Vec<EnvironmentRecord>, String> {
-        let names = self.lifecycles.live().into_iter().map(|resource| resource.name().to_owned()).collect::<Vec<_>>();
+        let names = self
+            .lifecycles
+            .live()
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .map(|resource| resource.name().to_owned())
+            .collect::<Vec<_>>();
         let home = self.home().to_owned();
         self.reads
             .read(|read| {
@@ -380,7 +386,7 @@ impl EnvironmentRecords for EngineEnvironments {
     }
 
     fn request(&self, name: &str, spec: &EnvironmentSpec, vessel: Option<&str>) -> Result<bool, String> {
-        if self.lifecycles.get(name).is_some() {
+        if self.lifecycles.get(name).map_err(|error| error.to_string())?.is_some() {
             return Ok(false);
         }
         let homes = (self.homes)();

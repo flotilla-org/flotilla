@@ -80,6 +80,8 @@ pub type Vessel = Lifecycle<VesselKind>;
     code = "ve",
     state = LifecycleState,
     index(name = "live_by_host", eq(host), when(state in [Requested, Realised, Releasing])),
+    // Live launches, oldest state first: a home's live set.
+    index(name = "live", order(state_since), when(state in [Requested, Realised, Releasing])),
     // A convoy's vessels, a work's launches together in launch order: the newest is the last.
     index(name = "by_launch", eq(convoy, launch_of), order(launch))
 )]

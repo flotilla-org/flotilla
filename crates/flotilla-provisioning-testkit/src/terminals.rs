@@ -4,7 +4,7 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use flotilla_engine_store::{open_home_with, StoreLog};
+use flotilla_engine_store::StoreLog;
 use flotilla_provisioning::{
     engine::{
         launch_log::{LaunchLog, StagedFacts},
@@ -67,7 +67,7 @@ impl TerminalsFixture {
         let log = StoreLog::new(Arc::clone(&store));
         let lifecycles: Arc<dyn Lifecycles<TerminalSessionKind>> = Arc::new(LifecycleHome::new(
             home,
-            open_home_with(&log, LaunchLog::new(log.clone(), staged.clone())).expect("terminal sessions"),
+            flotilla_state_machines::Home::with_log(log.home(), LaunchLog::new(log.clone(), staged.clone())).expect("terminal sessions"),
         ));
         let terminals = Arc::new(EngineTerminals::new(Arc::clone(&lifecycles), Arc::clone(&store), homes));
         let reads = Arc::new(

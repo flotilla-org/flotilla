@@ -133,8 +133,8 @@ fn a_store_whose_drop_reasons_predate_failed_is_widened_at_open() {
 // Behaviour (#3108, TL-3 `br`): a decided store created before LinkSource::Branch keeps the old
 // CHECK on `convoy_subjects.source`. Opening rebuilds the table with `br` rather than letting a
 // convoy's first branch link fail later, and a Branch link is then written.
-#[test]
-fn a_store_whose_link_sources_predate_branch_is_widened_at_open() {
+#[tokio::test]
+async fn a_store_whose_link_sources_predate_branch_is_widened_at_open() {
     use flotilla_engine_store::StoreLog;
     use flotilla_schema::{Frozen, Timestamp};
     use flotilla_schema_sqlite::{Store, StoreHandle};
@@ -160,7 +160,7 @@ fn a_store_whose_link_sources_predate_branch_is_widened_at_open() {
         .expect("subjects table");
     assert!(sql.contains(r#"CHECK ("source" IN ('br', 'cl', 'op', 'rl'))"#), "widened to Branch: {sql}");
 
-    let mut home = Home::<Convoy, _>::with_log("home", StoreLog::new(Arc::clone(&store))).expect("home");
+    let home = Home::<Convoy, _>::with_log("home", StoreLog::new(Arc::clone(&store))).expect("home");
     let project: flotilla_schema::Address = "project:flotilla".parse().expect("project");
     let authority = Ref::new("ensure");
     let mut world = MemoryConvoyWorld::default().with_project(&project).with_limits(3, 1);
@@ -199,6 +199,6 @@ fn a_store_whose_link_sources_predate_branch_is_widened_at_open() {
         .to_owned();
     let link = Link { subject: "project:change".parse().expect("subject"), source: LinkSource::Branch, by, authority };
     home.apply(&launch, link, &world, Timestamp(1)).expect("a branch link is written");
-    let held = home.get(&launch).expect("held");
+    let held = home.get(&launch).expect("the log reads").expect("held");
     assert_eq!(held.spec().subjects.iter().map(|row| row.record.source).collect::<Vec<_>>(), [LinkSource::Branch]);
 }

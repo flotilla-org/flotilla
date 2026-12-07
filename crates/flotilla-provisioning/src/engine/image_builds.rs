@@ -319,7 +319,11 @@ impl ImageBuildRecords for EngineImageBuilds {
     }
 
     fn retry(&self, name: &str) -> Result<String, String> {
-        let held = self.lifecycles.newest_launch(name).ok_or_else(|| format!("image build {name} is not launched here"))?;
+        let held = self
+            .lifecycles
+            .newest_launch(name)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("image build {name} is not launched here"))?;
         if !matches!(held.state(), LifecycleState::GaveUp { .. }) {
             return Err(format!("image build {} has not given up", held.name()));
         }
@@ -395,13 +399,14 @@ fn launch(lifecycles: &dyn Lifecycles<ImageBuildKind>, demanded: BTreeMap<String
     let at = Timestamp::from_datetime(&flotilla_resources::clock::now());
     for (name, demand) in demanded {
         let launched = match lifecycles.newest_launch(&name) {
-            None => lifecycles.request(&name, launch_of(&name, &demand), at).map(|created| created.name().to_owned()),
+            Ok(None) => lifecycles.request(&name, launch_of(&name, &demand), at).map(|created| created.name().to_owned()),
             // Released once nothing demanded it: demanded again, it is launched again.
-            Some(held) if matches!(held.state(), LifecycleState::Gone { .. }) => {
+            Ok(Some(held)) if matches!(held.state(), LifecycleState::Gone { .. }) => {
                 lifecycles.replace_launch(&name, held.name(), launch_of(&name, &demand), at)
             }
             // Live, or given up until the operator's retry.
-            Some(_) => continue,
+            Ok(Some(_)) => continue,
+            Err(error) => Err(error),
         };
         match launched {
             Ok(launch) => tracing::info!(image_build = %name, %launch, "image build launched"),

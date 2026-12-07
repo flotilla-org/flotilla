@@ -3,7 +3,7 @@
 //! store whose table predates a column (ADR 0047 N→N+1): one the table lacks.
 
 use flotilla_engine_store::registry;
-use flotilla_schema::{Address, ColumnType, KindRegistry, NewChange, State, Timestamp, When};
+use flotilla_schema::{Address, ColumnType, Condition, KindRegistry, NewChange, State, Timestamp, When};
 use flotilla_schema_sqlite::{schema_ddl, DdlMode, Store, StoreError, StoreHandle};
 use flotilla_state_machines::{
     machines::{
@@ -17,8 +17,8 @@ use rusqlite::Connection;
 const HOME: &str = "alpha";
 
 /// `kinds` as an older build rendered it: each `(table, column, code)` without that code, in the
-/// column's codes and its categories, and without the row guard conditioned on it, which a new
-/// state brings with its code.
+/// column's codes and its categories and in the partial indexes that name it, and without the row
+/// guard conditioned on it, which a new state brings with its code.
 fn narrowed(kinds: KindRegistry, without: &[(&str, &str, &str)]) -> KindRegistry {
     let mut older = KindRegistry::new();
     for set in kinds.iter() {
@@ -30,6 +30,17 @@ fn narrowed(kinds: KindRegistry, without: &[(&str, &str, &str)]) -> KindRegistry
                 codes.retain(|kept| kept != code);
                 def.categories.retain(|(kept, _)| kept != code);
                 table.guards.retain(|guard| !(guard.column == *column && guard.when == When::Is((*code).to_owned())));
+            }
+        }
+        for index in &mut set.indexes {
+            for (_, column, code) in without.iter().filter(|(name, _, _)| *name == index.table) {
+                for condition in &mut index.predicate {
+                    if let Condition::In { column: named, codes } = condition {
+                        if named == column {
+                            codes.retain(|kept| kept != code);
+                        }
+                    }
+                }
             }
         }
         older.register_table_set(set).expect("narrowed registry");
@@ -235,8 +246,8 @@ fn widening_a_table_with_a_dangling_row_is_refused() {
 // lacks a code is widened, not refused: the rebuild adds the column with its default. Here the
 // Convoy table predates the `ab` code (its guard is kept, see [`narrowed`]) and a root column
 // given a previous-generation default, since Convoy no longer declares a defaulted root column.
-#[test]
-fn a_table_missing_a_defaulted_column_and_a_code_is_widened() {
+#[tokio::test]
+async fn a_table_missing_a_defaulted_column_and_a_code_is_widened() {
     use flotilla_engine_store::{convoy_registry, StoreLog};
     use flotilla_schema::Frozen;
     use flotilla_state_machines::{machines::convoy::*, Home};
@@ -245,7 +256,7 @@ fn a_table_missing_a_defaulted_column_and_a_code_is_widened() {
     let current = defaulted(convoy_registry().expect("registry"), "convoy", "priority");
     let older = narrowed(current.clone(), &[("convoy", "state", "ab")]);
     let store = Arc::new(StoreHandle::new(Store::open(Connection::open_in_memory().expect("SQLite"), HOME, older).expect("old store")));
-    let mut home = Home::<Convoy, _>::with_log(HOME, StoreLog::new(Arc::clone(&store))).expect("convoy home");
+    let home = Home::<Convoy, _>::with_log(HOME, StoreLog::new(Arc::clone(&store))).expect("convoy home");
     let project: Address = "project:fleet".parse().expect("project");
     let owner = SeatName::new("governor", "");
     let seat = Seat {
@@ -293,8 +304,8 @@ fn a_table_missing_a_defaulted_column_and_a_code_is_widened() {
 // quota row, opens under this build, which reads the convoy without it; dropping the retired
 // tables discards the rows, and the store reopens to this build's schema. Remove this test with
 // `drop_retired_tables`, one fleet roll after the quota's removal ships.
-#[test]
-fn a_store_holding_convoy_quotas_opens_and_drops_them() {
+#[tokio::test]
+async fn a_store_holding_convoy_quotas_opens_and_drops_them() {
     use flotilla_engine_store::{drop_retired_tables, StoreLog};
     use flotilla_schema::{Frozen, Kind};
     use flotilla_state_machines::{machines::convoy::*, Home};
@@ -303,7 +314,7 @@ fn a_store_holding_convoy_quotas_opens_and_drops_them() {
     let store = Arc::new(StoreHandle::new(
         Store::open(Connection::open_in_memory().expect("SQLite"), HOME, registry().expect("registry")).expect("store"),
     ));
-    let mut home = Home::<Convoy, _>::with_log(HOME, StoreLog::new(Arc::clone(&store))).expect("convoy home");
+    let home = Home::<Convoy, _>::with_log(HOME, StoreLog::new(Arc::clone(&store))).expect("convoy home");
     let project: Address = "project:fleet".parse().expect("project");
     let owner = SeatName::new("governor", "");
     let seat = Seat {
@@ -489,25 +500,26 @@ fn a_store_missing_a_required_column_is_refused() {
 // vessel and role, and its observed harness and thread id, opens under this build, which adds
 // them: the session the earlier build wrote reads back with none of them, and a new session is
 // written with its convoy, vessel and role.
-#[test]
-fn a_session_table_predating_its_convoy_and_harness_gains_them_at_open() {
+#[tokio::test]
+async fn a_session_table_predating_its_convoy_and_harness_gains_them_at_open() {
     use std::sync::Arc;
 
-    use flotilla_engine_store::{open_home, StoreLog};
+    use flotilla_engine_store::StoreLog;
     use flotilla_quint_testkit::agent_session::agent_session_request;
     use flotilla_schema::Ref;
     use flotilla_state_machines::{
         machines::agent_session::{
             AgentSession, AgentSessionRequest, AgentSessionSpec, AgentSessionState, Channel, MemoryAgentSessionWorld,
         },
-        Home,
+        Home, Log,
     };
 
     let open = |conn: Connection| Arc::new(StoreHandle::new(Store::open(conn, HOME, registry().expect("registry")).expect("store")));
     let store = open(Connection::open_in_memory().expect("SQLite"));
-    let mut sessions = Home::<AgentSession, _>::with_log(HOME, StoreLog::new(Arc::clone(&store))).expect("session home");
-    sessions.create("earlier", agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(1)).expect("session");
-    drop(sessions);
+    // Written through the log alone: a home reads the store's views, which would hold the store open.
+    let earlier = Home::<AgentSession>::new(HOME).expect("scratch home");
+    let earlier = earlier.create("earlier", agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(1)).expect("session");
+    Log::<AgentSession>::create_resource(&StoreLog::new(Arc::clone(&store)), HOME, Timestamp(1), earlier.resource, &[]).expect("stored");
     let conn = Arc::try_unwrap(store).unwrap_or_else(|_| panic!("store still held")).into_inner().into_connection();
     // SQLite drops no referencing column, so the earlier table is rebuilt without them.
     let before: String = rendered(&registry().expect("registry"), "agent_session")
@@ -531,12 +543,12 @@ fn a_session_table_predating_its_convoy_and_harness_gains_them_at_open() {
     ))
     .expect("the earlier build's table");
 
-    let mut sessions = open_home::<AgentSession>(StoreLog::new(open(conn))).expect("restored sessions");
-    let earlier = sessions.get("earlier").expect("kept");
+    let sessions = Home::<AgentSession, _>::with_log(HOME, StoreLog::new(open(conn))).expect("session home");
+    let earlier = sessions.get("earlier").expect("the log reads").expect("kept");
     assert_eq!(earlier.spec(), &AgentSessionSpec::default(), "an earlier session names no convoy");
     assert_eq!(earlier.state(), &AgentSessionState::live(Channel::Detached), "an earlier session observed no harness");
     let request = AgentSessionRequest { vessel: Some(Ref::new("convoy-work#2", HOME)), ..agent_session_request() };
     sessions.create("later", request.clone(), &MemoryAgentSessionWorld::default(), Timestamp(2)).expect("a session with its convoy");
-    let spec = sessions.get("later").expect("written").spec().clone();
+    let spec = sessions.get("later").expect("the log reads").expect("written").spec().clone();
     assert_eq!((spec.convoy, spec.vessel, spec.role), (Some(request.convoy), request.vessel, Some(request.role.into())));
 }

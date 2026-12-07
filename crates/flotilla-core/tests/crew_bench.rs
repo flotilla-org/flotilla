@@ -27,7 +27,7 @@
 // The real clock: a bench reports what the work costs in wall time, which virtual time cannot.
 use std::{collections::BTreeMap, env, fs, path::PathBuf, process, sync::Arc, time::Instant};
 
-use flotilla_engine_store::{open_home, register_crew, StoreLog};
+use flotilla_engine_store::{register_crew, StoreLog};
 use flotilla_provisioning::{
     engine::{
         terminals::EngineTerminals,
@@ -50,7 +50,7 @@ use flotilla_state_machines::{
     machines::{
         convoy::{ConvoyId, Priority, VesselClass},
         lifecycle::{MemoryLifecycleWorld, Observed, Realise, VanishCause},
-        vessel::{Vessel, VesselKind},
+        vessel::VesselKind,
     },
     placement::{Dimension, Host, Placements, Request, VesselId},
     Home, Ref,
@@ -369,7 +369,11 @@ fn crew_load() {
     let started = Instant::now();
     for request in &requests {
         let view = terminals.get(&request.session, None).expect("read").expect("held");
-        assert_eq!(Some(view.name), launches.newest_launch(&request.session).map(|held| held.name().to_owned()), "the current launch");
+        assert_eq!(
+            Some(view.name),
+            launches.newest_launch(&request.session).expect("the engine reads").map(|held| held.name().to_owned()),
+            "the current launch"
+        );
     }
     eprintln!(
         "{:>40}: {:>8.1} µs/query",
@@ -385,8 +389,9 @@ fn crew_load() {
     // The Vessel write path (#3629 layer 7, Q6): each local convoy's pinned vessel requested (its
     // lease granted), realised, then lost, through the engine's vessel port. Its lease is freed,
     // so the restart below holds only the seeded leases.
-    let pinned_vessels: Arc<dyn Lifecycles<VesselKind>> =
-        Arc::new(PlacementLifecycles::new("local", open_home::<Vessel>(StoreLog::new(local.clone())).expect("home")).expect("placements"));
+    let pinned_vessels: Arc<dyn Lifecycles<VesselKind>> = Arc::new(
+        PlacementLifecycles::new("local", Home::with_log("local", StoreLog::new(local.clone())).expect("home")).expect("placements"),
+    );
     let records = EngineVessels::new(pinned_vessels, local.clone(), || vec!["local".to_owned()]);
     let started = Instant::now();
     for n in &locals {
@@ -417,8 +422,8 @@ fn crew_load() {
 
     // A restart: the vessels' home and the ledger's leases rebuilt from the store.
     let started = Instant::now();
-    let home = open_home::<Vessel>(StoreLog::new(local.clone())).expect("home");
-    let restored = home.resources().count();
+    let home = Home::with_log("local", StoreLog::new(local.clone())).expect("home");
+    let restored = home.resources().expect("the log reads").len();
     let (placements, unplaced) = Placements::new(home, hosts()).expect("hosts");
     assert!(unplaced.is_empty());
     assert_eq!(placements.ledger().leases().count(), 2 * locals.len(), "every live local vessel holds its lease again");

@@ -94,7 +94,7 @@ async fn a_bound_service_answers_a_request_with_its_receipt() {
     assert_eq!(inspector.kind, ConsumerKind::Service);
     assert_eq!(inspector.host, HOME);
     assert_eq!(primitives.register_service(CHECKOUT_INSPECTOR, now()).await.expect("again"), inspector);
-    let record = primitives.services().get(CHECKOUT_INSPECTOR).expect("record");
+    let record = primitives.services().get(CHECKOUT_INSPECTOR).expect("the log reads").expect("record");
     assert_eq!(*record.state(), ServiceState::Running);
 
     let request = inspection(&primitives, HOME).await;

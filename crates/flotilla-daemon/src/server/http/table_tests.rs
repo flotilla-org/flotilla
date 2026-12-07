@@ -638,7 +638,7 @@ async fn primitive_diagrams_describe_declared_and_observed_transitions() {
         )
         .unwrap(),
     );
-    let mut sessions =
+    let sessions =
         Home::<AgentSession, flotilla_engine_store::StoreLog>::with_log("home", flotilla_engine_store::StoreLog::new(service.store()))
             .unwrap();
     let mut world = MemoryAgentSessionWorld::default();
@@ -700,7 +700,7 @@ async fn served_tables_type_addresses_and_carry_enum_names() {
     let registry = crate::runtime::decided_registry().unwrap();
     let service =
         Arc::new(flotilla_schema_sqlite::stream::Service::open(&directory.path().join("served.db"), "home", registry.clone()).unwrap());
-    let mut sessions =
+    let sessions =
         Home::<AgentSession, flotilla_engine_store::StoreLog>::with_log("home", flotilla_engine_store::StoreLog::new(service.store()))
             .unwrap();
     let mut world = MemoryAgentSessionWorld::default();
@@ -1106,7 +1106,7 @@ async fn messages_filter_under_a_convoy_address() {
     let directory = tempfile::tempdir().unwrap();
     let registry = crate::runtime::decided_registry().unwrap();
     let service = Arc::new(flotilla_schema_sqlite::stream::Service::open(&directory.path().join("messages.db"), "home", registry).unwrap());
-    let mut mail = Home::<Mail, MessageLog>::with_log("home", MessageLog::new(service.store())).unwrap();
+    let mail = Home::<Mail, MessageLog>::with_log("home", MessageLog::new(service.store())).unwrap();
     let world = MemoryMessageWorld::default();
     let inboxes = [
         "project:flotilla/convoy:fix-3774/role:coder",
@@ -1402,7 +1402,7 @@ async fn a_described_client_finds_subjects_parents_and_facets() {
         ..TerminalsFixture::agent("v1", "watch", "env-a")
     };
     let held = terminals.request(&held);
-    let mut sessions = Home::<AgentSession, StoreLog>::with_log("home", StoreLog::new(service.store())).unwrap();
+    let sessions = Home::<AgentSession, StoreLog>::with_log("home", StoreLog::new(service.store())).unwrap();
     let convoy = Ref::new(launched.as_str(), "home");
     for (name, role) in [(&running, "coder"), (&ended, "review")] {
         let request = AgentSessionRequest { convoy: convoy.clone(), role: role.into(), vessel: None };
@@ -1491,7 +1491,7 @@ async fn a_session_without_a_terminal_launch_has_an_unreachable_attach_with_a_re
             flotilla_engine_convoys_testkit::single_agent("coder"),
         ))
         .await;
-    let mut sessions = Home::<AgentSession, StoreLog>::with_log("home", StoreLog::new(service.store())).unwrap();
+    let sessions = Home::<AgentSession, StoreLog>::with_log("home", StoreLog::new(service.store())).unwrap();
     for name in [launched.as_str(), "feeder-1"] {
         let request = AgentSessionRequest { convoy: Ref::new(convoy.as_str(), "home"), role: "coder".into(), vessel: None };
         sessions.create(name, request, &MemoryAgentSessionWorld::default(), Timestamp(1)).unwrap();
@@ -1534,7 +1534,7 @@ async fn a_retired_session_is_not_listed_and_still_reads_by_its_address() {
             flotilla_engine_convoys_testkit::single_agent("coder"),
         ))
         .await;
-    let mut sessions = Home::<AgentSession, StoreLog>::with_log("home", StoreLog::new(service.store())).unwrap();
+    let sessions = Home::<AgentSession, StoreLog>::with_log("home", StoreLog::new(service.store())).unwrap();
     for name in ["live", "retired"] {
         let request = AgentSessionRequest { convoy: Ref::new(launched.as_str(), "home"), role: "coder".into(), vessel: None };
         sessions.create(name, request, &MemoryAgentSessionWorld::default(), Timestamp(1)).unwrap();
@@ -1652,7 +1652,7 @@ async fn a_described_client_reaches_a_project_through_its_convoys() {
     };
     let convoy_resource = reads.keyed::<flotilla_resources::Convoy>().get("default", &launched).await.unwrap();
     convoys.path().link(&convoy_resource, &change_request, flotilla_resources::SubjectDiscoverySource::Operator, "alice").await.unwrap();
-    let mut sessions = Home::<AgentSession, StoreLog>::with_log("home", StoreLog::new(service.store())).unwrap();
+    let sessions = Home::<AgentSession, StoreLog>::with_log("home", StoreLog::new(service.store())).unwrap();
     let request = AgentSessionRequest { convoy: Ref::new(launched.as_str(), "home"), role: "coder".into(), vessel: None };
     sessions.create("session-a", request, &MemoryAgentSessionWorld::default(), Timestamp(1)).unwrap();
     let router =

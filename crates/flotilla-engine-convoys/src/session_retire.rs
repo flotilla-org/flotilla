@@ -71,7 +71,7 @@ pub fn follow(sessions: Arc<Sessions>, service: Arc<Service>, clock: Arc<dyn Clo
     let mut watch = EngineWatch::start(Arc::clone(&service), followed_kinds()).map_err(|error| error.to_string())?;
     let home = service.home().to_owned();
     let mut held = Held::new();
-    let ended = sessions.ended().iter().map(|session| session.name().to_owned()).collect();
+    let ended = sessions.ended()?.iter().map(|session| session.name().to_owned()).collect();
     // Tried before the follower starts, so what is held at the start is known when it does.
     held.keep(reads::within(&caller, || retire_each(&sessions, &service, Timestamp::from_datetime(&clock.now()), ended)));
     let views = Views::of(&service.store()).map_err(|error| error.to_string())?;
@@ -150,7 +150,11 @@ impl Found {
             names.extend(held.keys().cloned());
         }
         if self.every_ended {
-            names.extend(sessions.ended().iter().map(|session| session.name().to_owned()));
+            match sessions.ended() {
+                Ok(ended) => names.extend(ended.iter().map(|session| session.name().to_owned())),
+                // Read again at the next pass that finds every ended session to try.
+                Err(error) => tracing::warn!(%error, "the ended sessions were not read"),
+            }
         }
         names.sort();
         names.dedup();
@@ -174,9 +178,16 @@ fn retire_each(sessions: &Sessions, service: &Service, now: Timestamp, names: Ve
     let home = service.home().to_owned();
     let mut tried = Vec::new();
     for name in names {
-        let Some(session) = sessions.ended_one(&name) else {
-            tried.push(Tried { name, seat: None, outcome: Ok(Some(SessionRetirement::NotEnded)) });
-            continue;
+        let session = match sessions.ended_one(&name) {
+            Ok(Some(session)) => session,
+            Ok(None) => {
+                tried.push(Tried { name, seat: None, outcome: Ok(Some(SessionRetirement::NotEnded)) });
+                continue;
+            }
+            Err(error) => {
+                tried.push(Tried { name, seat: None, outcome: Err(error) });
+                continue;
+            }
         };
         let seat = Seat::of(&session);
         let outcome = Views::of(&service.store())

@@ -13,7 +13,7 @@
 //! each lease as their spec, so a restarted ledger is rebuilt from them
 //! ([`Ledger::restore`]). Every failure is an explicit error; nothing panics.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use flotilla_schema::{Stored, Text, Timestamp};
 
@@ -318,13 +318,14 @@ impl<L: Log<VesselMachine>> Placements<L> {
     pub fn new(
         home: Home<VesselMachine, L>,
         hosts: impl IntoIterator<Item = (Host, Units)>,
-    ) -> Result<(Self, Vec<(VesselId, LedgerError)>), LedgerError> {
+    ) -> Result<(Self, Vec<(VesselId, LedgerError)>), PlacementError> {
         let mut ledger = Ledger::new();
         for (host, capacity) in hosts {
-            ledger.add_host(host, capacity)?;
+            ledger.add_host(host, capacity).map_err(PlacementError::Ledger)?;
         }
         let mut unplaced = Vec::new();
-        for (id, lease) in live_leases(home.resources()) {
+        let vessels = home.resources().map_err(|error| PlacementError::Write(WriteError::Log(error)))?;
+        for (id, lease) in live_leases(vessels.iter().map(Arc::as_ref)) {
             if let Err(error) = ledger.restore(id.clone(), lease) {
                 unplaced.push((id, error));
             }
@@ -341,8 +342,8 @@ impl<L: Log<VesselMachine>> Placements<L> {
     }
 
     /// The vessel resource `id` names, once its lease is granted.
-    pub fn get(&self, id: &VesselId) -> Option<&Resource<VesselMachine>> {
-        self.home.get(&id.0)
+    pub fn get(&self, id: &VesselId) -> Result<Option<Arc<Resource<VesselMachine>>>, PlacementError> {
+        self.home.get(&id.0).map_err(|error| PlacementError::Write(WriteError::Log(error)))
     }
 
     /// Adds a host with its capacity by dimension, as it joins after the ledger was built.
@@ -359,11 +360,11 @@ impl<L: Log<VesselMachine>> Placements<L> {
     /// Requested, as a launch of `id`: its log names it `<id>#<n>`, and the ledger holds the lease
     /// under that name from then on. A refusal leaves the ledger as it was; a log that does not
     /// take the create returns the lease and queues the request again, as it waited before.
-    pub fn place(&mut self, id: &VesselId, host: Host, now: Timestamp) -> Result<&Resource<VesselMachine>, PlacementError> {
+    pub fn place(&mut self, id: &VesselId, host: Host, now: Timestamp) -> Result<Resource<VesselMachine>, PlacementError> {
         let lease = self.ledger.place(id, host).map_err(PlacementError::Ledger)?.clone();
         let world = MemoryLifecycleWorld::default();
-        let name = match self.home.create(id.0.clone(), VesselSpec::of(id.0.clone(), lease.clone()), &world, now) {
-            Ok(created) => created.resource.name().to_owned(),
+        let created = match self.home.create(id.0.clone(), VesselSpec::of(id.0.clone(), lease.clone()), &world, now) {
+            Ok(created) => created.resource,
             Err(error) => {
                 // Undo the grant: the lease returns and the request waits again, where it waited.
                 self.ledger.release(id).map_err(PlacementError::Ledger)?;
@@ -371,9 +372,8 @@ impl<L: Log<VesselMachine>> Placements<L> {
                 return Err(PlacementError::Write(error));
             }
         };
-        let launch = VesselId::new(name);
-        self.ledger.rename(id, launch.clone()).map_err(PlacementError::Ledger)?;
-        self.home.get(&launch.0).ok_or_else(|| PlacementError::Ledger(LedgerError::UnknownVessel(launch)))
+        self.ledger.rename(id, VesselId::new(created.name())).map_err(PlacementError::Ledger)?;
+        Ok(created)
     }
 
     /// A lifecycle edge on a leased vessel. Every terminal state frees its lease; a failed
@@ -384,16 +384,17 @@ impl<L: Log<VesselMachine>> Placements<L> {
         edge: LifecycleEdge,
         world: &(dyn LifecycleWorld + 'static),
         now: Timestamp,
-    ) -> Result<&Resource<VesselMachine>, PlacementError> {
-        self.home.apply(&id.0, edge, world, now).map_err(PlacementError::Write)?;
-        if self.home.get(&id.0).is_some_and(|vessel| !vessel.state().live()) {
+    ) -> Result<Resource<VesselMachine>, PlacementError> {
+        let vessel = self.get(id)?.ok_or_else(|| PlacementError::Write(WriteError::Unknown(id.0.to_string())))?;
+        let (vessel, _) = self.home.apply_to(&vessel, edge, world, now).map_err(PlacementError::Write)?;
+        if !vessel.state().live() {
             // The edge is written; a lease the ledger never held (an unplaced vessel) is no error.
             match self.ledger.release(id) {
                 Ok(_) | Err(LedgerError::UnknownVessel(_)) => {}
                 Err(error) => return Err(PlacementError::Ledger(error)),
             }
         }
-        self.home.get(&id.0).ok_or_else(|| PlacementError::Ledger(LedgerError::UnknownVessel(id.clone())))
+        Ok(vessel)
     }
 }
 
@@ -433,7 +434,7 @@ mod placements_tests {
         let mut placements = placements(Home::new("home").expect("declaration"));
         let (a, b) = (VesselId::new("a"), VesselId::new("b"));
         placements.request(a.clone(), request("c", 3)).expect("request");
-        assert!(placements.get(&a).is_none(), "a waiting request is not stored");
+        assert!(placements.get(&a).expect("the log reads").is_none(), "a waiting request is not stored");
         let vessel = placements.place(&a, host(), Timestamp(1)).expect("granted");
         assert_eq!(*vessel.state(), LifecycleState::requested());
         assert_eq!(vessel.spec().lease(), Lease { request: request("c", 3), host: host() });
@@ -443,7 +444,7 @@ mod placements_tests {
 
         placements.request(b.clone(), request("c", 3)).expect("request");
         assert_eq!(placements.place(&b, host(), Timestamp(2)).expect_err("no room").refusal(), Some(PlacementRefusal::DoesNotFit));
-        assert!(placements.get(&b).is_none());
+        assert!(placements.get(&b).expect("the log reads").is_none());
         assert!(matches!(placements.ledger().vessel(&b), Some(Vessel::Waiting(_))), "still waiting");
 
         let mut world = MemoryLifecycleWorld::default();
@@ -482,8 +483,8 @@ mod placements_tests {
         let mut placements = placements(Home::new("home").expect("declaration"));
         placements.request(VesselId::new("a"), request("c", 3)).expect("request");
         let a = VesselId::new(placements.place(&VesselId::new("a"), host(), Timestamp(1)).expect("granted").name());
-        let mut home = Home::<VesselMachine>::new("home").expect("declaration");
-        home.restore(placements.get(&a).expect("held").clone()).expect("restored");
+        let home = Home::<VesselMachine>::new("home").expect("declaration");
+        home.log().restore(Resource::clone(&placements.get(&a).expect("the log reads").expect("held"))).expect("restored");
         // The host now offers two cores: the three-core lease no longer fits.
         let (mut restarted, unplaced) = Placements::new(home, [(host(), [(Dimension(0), 2)].into())]).expect("host");
         assert_eq!(unplaced.len(), 1);
@@ -500,15 +501,15 @@ mod placements_tests {
         let mut first = placements(Home::new("home").expect("declaration"));
         let a = VesselId::new("a");
         first.request(a.clone(), request("c", 3)).expect("request");
-        let held = first.place(&a, host(), Timestamp(1)).expect("granted").clone();
-        // A home restored with launch a#1 over a log whose sequence starts again numbers the next
-        // launch of `a` #1 too: the log takes the create, and the home refuses the taken name.
-        let mut home = Home::<VesselMachine>::new("home").expect("declaration");
-        home.restore(held).expect("restored");
+        let held = first.place(&a, host(), Timestamp(1)).expect("granted");
+        // A log holding launch a#1 whose sequence starts again numbers the next launch of `a` #1
+        // too, and refuses the taken name.
+        let home = Home::<VesselMachine>::new("home").expect("declaration");
+        home.log().restore(held).expect("restored");
         let mut placements = self::placements(home);
         placements.request(a.clone(), request("c", 1)).expect("request again");
         let refused = placements.place(&a, host(), Timestamp(3)).expect_err("the launch's name is taken");
-        assert!(matches!(refused, PlacementError::Write(WriteError::Exists(name)) if name == "a#1"));
+        assert!(matches!(refused, PlacementError::Write(WriteError::Log(_))), "{refused:?}");
         assert!(matches!(placements.ledger().vessel(&a), Some(Vessel::Waiting(_))), "waiting again");
         assert_eq!(placements.ledger().available(host()), Ok([(Dimension(0), 1)].into()), "the lease was returned");
     }
@@ -523,8 +524,8 @@ mod placements_tests {
         world.realisations.put(&Ref::new("a"), Observed { identity: "a".into() });
         placements.apply(&a, Realise { identity: "a".into(), observed: Ref::new("a") }.into(), &world, Timestamp(2)).expect("realised");
 
-        let mut home = Home::<VesselMachine>::new("home").expect("declaration");
-        home.restore(placements.get(&a).expect("held").clone()).expect("restored");
+        let home = Home::<VesselMachine>::new("home").expect("declaration");
+        home.log().restore(Resource::clone(&placements.get(&a).expect("the log reads").expect("held"))).expect("restored");
         let restarted = self::placements(home);
         assert_eq!(restarted.ledger().available(host()), Ok([(Dimension(0), 1)].into()), "the lease holds its shape again");
         assert!(matches!(restarted.ledger().vessel(&a), Some(Vessel::Leased(_))), "under the launch's name");

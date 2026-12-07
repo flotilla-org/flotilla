@@ -43,7 +43,7 @@ use flotilla_schema_sqlite::{stream::Service, StoreHandle};
 use flotilla_state_machines::{
     machines::{
         convoy::{Convoy, ConvoyId, Priority, VesselClass},
-        lifecycle::{BeginRelease, Lifecycle, Realise, Release, Vanish, VanishCause},
+        lifecycle::{BeginRelease, Lifecycle, LifecycleEdge, Realise, Release, Vanish, VanishCause},
         vessel::{live_leases, Vessel, VesselKind, VesselSpec},
     },
     placement::{Host, LedgerError, PlacementError, Placements, Units, VesselId},
@@ -75,7 +75,8 @@ impl<L: Log<Vessel>> PlacementLifecycles<L> {
     /// fits again: the engine judges no capacity, whatever shape a lease was granted with.
     pub fn new(name: impl Into<String>, home: Home<Vessel, L>) -> Result<Self, String> {
         let mut hosts: BTreeMap<Host, Units> = BTreeMap::new();
-        for (_, lease) in live_leases(home.resources()) {
+        let vessels = home.resources().map_err(|error| format!("vessel placements: {error}"))?;
+        for (_, lease) in live_leases(vessels.iter().map(Arc::as_ref)) {
             let capacity = hosts.entry(lease.host).or_default();
             for (dimension, units) in lease.request.shape {
                 let held = capacity.entry(dimension).or_default();
@@ -107,18 +108,20 @@ impl From<PlacementError> for EngineError {
 
 impl<L> Lifecycles<VesselKind> for PlacementLifecycles<L>
 where
-    L: Log<Vessel> + Send,
+    L: super::LiveLog<VesselKind> + Send,
 {
     fn home(&self) -> &str {
         &self.name
     }
 
-    fn get(&self, name: &str) -> Option<Resource<Lifecycle<VesselKind>>> {
-        self.with_placements(|placements| placements.get(&VesselId::new(name)).cloned())
+    fn get(&self, name: &str) -> Result<Option<Resource<Lifecycle<VesselKind>>>, EngineError> {
+        let held = self.with_placements(|placements| placements.get(&VesselId::new(name)))?;
+        Ok(held.map(|vessel| Resource::clone(&vessel)))
     }
 
-    fn live(&self) -> Vec<Resource<Lifecycle<VesselKind>>> {
-        self.with_placements(|placements| placements.home().resources().filter(|resource| resource.state().live()).cloned().collect())
+    fn live(&self) -> Result<Vec<Resource<Lifecycle<VesselKind>>>, EngineError> {
+        let vessels = self.with_placements(|placements| placements.home().log().live())?;
+        Ok(vessels.iter().map(|resource| Resource::clone(resource)).collect())
     }
 
     fn request(&self, name: &str, spec: VesselSpec, at: Timestamp) -> Result<Resource<Lifecycle<VesselKind>>, EngineError> {
@@ -135,12 +138,13 @@ where
                 Ok(()) | Err(PlacementError::Ledger(LedgerError::DuplicateRequest(_))) => {}
                 Err(error) => return Err(error.into()),
             }
-            Ok(placements.place(&id, lease.host, at)?.clone())
+            Ok(placements.place(&id, lease.host, at)?)
         })
     }
 
-    fn newest_launch(&self, of: &str) -> Option<Resource<Lifecycle<VesselKind>>> {
-        self.with_placements(|placements| placements.home().newest_launch(of, None).cloned())
+    fn newest_launch(&self, of: &str) -> Result<Option<Resource<Lifecycle<VesselKind>>>, EngineError> {
+        let newest = self.with_placements(|placements| placements.home().newest_launch(of, None))?;
+        Ok(newest.map(|vessel| Resource::clone(&vessel)))
     }
 
     fn replace_launch(&self, _: &str, _: &str, _: VesselSpec, _: Timestamp) -> Result<String, EngineError> {
@@ -155,36 +159,24 @@ where
         let world = evidence(name, step);
         self.with_placements(|placements| {
             let id = VesselId::new(name);
+            let current = placements.get(&id)?.ok_or(EngineError::Unknown)?;
+            let mut apply = |edge: LifecycleEdge| placements.apply(&id, edge, &world, at).map_err(EngineError::from);
             match step {
-                Step::Attempted(outcome) | Step::Kept(outcome) => super::apply_attempt::<VesselKind, _, _>(
-                    placements,
+                Step::Attempted(outcome) | Step::Kept(outcome) => super::apply_attempt::<VesselKind, _>(
+                    Resource::clone(&current),
                     outcome,
                     matches!(step, Step::Attempted(_)),
-                    |placements| placements.get(&id).map(|resource| resource.state().clone()),
-                    |placements, edge| placements.apply(&id, edge, &world, at).map(|_| ()),
-                )?,
-                Step::FailedEarly { cause, retryable } => {
-                    if let Some(edge) = super::failed_early(placements.get(&id).map(Resource::state), cause, *retryable) {
-                        placements.apply(&id, edge.into(), &world, at)?;
-                    }
-                }
-                Step::Realised { identity } => {
-                    placements.apply(&id, Realise { identity: identity.clone(), observed: Ref::new(name) }.into(), &world, at)?;
-                }
-                Step::BeginRelease(_) => {
-                    placements.apply(&id, BeginRelease { holders: Ref::new(name), blockers: Ref::new(name) }.into(), &world, at)?;
-                }
-                Step::Released => {
-                    placements.apply(&id, Release { teardown: Ref::new(name) }.into(), &world, at)?;
-                }
-                Step::Vanished { cause } => {
-                    placements.apply(&id, Vanish { cause: cause.clone(), observed: Ref::new(name) }.into(), &world, at)?;
-                }
+                    |_, edge| apply(edge),
+                ),
+                Step::FailedEarly { cause, retryable } => match super::failed_early(current.state(), cause, *retryable) {
+                    Some(edge) => apply(edge.into()),
+                    None => Ok(Resource::clone(&current)),
+                },
+                Step::Realised { identity } => apply(Realise { identity: identity.clone(), observed: Ref::new(name) }.into()),
+                Step::BeginRelease(_) => apply(BeginRelease { holders: Ref::new(name), blockers: Ref::new(name) }.into()),
+                Step::Released => apply(Release { teardown: Ref::new(name) }.into()),
+                Step::Vanished { cause } => apply(Vanish { cause: cause.clone(), observed: Ref::new(name) }.into()),
             }
-            placements
-                .get(&id)
-                .cloned()
-                .ok_or_else(|| EngineError::Failed(format!("vessel `{name}` is missing after applying its lifecycle step")))
         })
     }
 }
@@ -461,7 +453,8 @@ impl EngineVessels {
     /// where this store holds it, is the evidence, and the checkouts held for the convoy must be
     /// gone first. A vessel already releasing is left so. False while it waits for those checkouts.
     fn begin_release(&self, name: &str) -> Result<bool, String> {
-        let held = self.lifecycles.get(name).ok_or_else(|| format!("vessel {name} is not held here"))?;
+        let held =
+            self.lifecycles.get(name).map_err(|error| error.to_string())?.ok_or_else(|| format!("vessel {name} is not held here"))?;
         if held.state().releasing() || !held.state().live() {
             return Ok(true);
         }

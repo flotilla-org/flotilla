@@ -1,7 +1,8 @@
 //! The ADR 0064 engine's storage port over `flotilla-schema-sqlite` (#3317).
 //!
 //! [`StoreLog`] is the engine's [`Log`] over one [`Store`]: a create is one
-//! `insert` and an edge one `apply_edge`, each in its own write transaction.
+//! `insert` and an edge one `apply_edge`, each in its own write transaction,
+//! and a home reads its resources from the store's [`views`].
 //! [`MessageLog`] adds Message admission, assigned inside the create's
 //! transaction. Receipts are served as a [`ReceiptLog`] from `Read::about`.
 
@@ -173,53 +174,6 @@ impl StoreLog {
     }
 }
 
-/// A home over `log` holding every resource of `M`'s kind homed at the log's home, as the store
-/// holds them, so a restart keeps writing where it left off.
-pub fn open_home<M>(log: StoreLog) -> Result<flotilla_state_machines::Home<M, StoreLog>, String>
-where
-    M: Machine,
-    Resource<M>: Kind,
-    StoreLog: Log<M>,
-{
-    let store = log.clone();
-    open_home_with(&store, log)
-}
-
-/// [`open_home`] writing through `log`, a log built over `store` for a kind whose writes take
-/// more than the store log's (an Environment's Realise and its launch's facts).
-pub fn open_home_with<M, L>(store: &StoreLog, log: L) -> Result<flotilla_state_machines::Home<M, L>, String>
-where
-    M: Machine,
-    Resource<M>: Kind,
-    L: Log<M>,
-{
-    let home = store.home().to_owned();
-    let stored = {
-        let mut store = lock_store(store.store());
-        let mut read = store.read().map_err(|error| error.to_string())?;
-        let mut stored = Vec::new();
-        let mut after = None;
-        loop {
-            let page = read.scan::<Resource<M>>(&home, after, 64).map_err(|error| error.to_string())?;
-            for id in page.ids {
-                if let Some(loaded) = read.load::<Resource<M>>(id).map_err(|error| error.to_string())? {
-                    stored.push(loaded.value.with_identity(&loaded.name, loaded.version));
-                }
-            }
-            after = page.next;
-            if after.is_none() {
-                break stored;
-            }
-        }
-    };
-    let mut opened =
-        flotilla_state_machines::Home::with_log(home.clone(), log).map_err(|errors| format!("{} home: {errors:?}", M::NAME))?;
-    for resource in stored {
-        opened.restore(resource).map_err(|error| format!("{} home: {error:?}", M::NAME))?;
-    }
-    Ok(opened)
-}
-
 /// Every entry about resource `id`, paged through `Read::about`.
 pub fn about(read: &mut Read<'_>, id: flotilla_schema_sqlite::ResourceId) -> Result<Vec<Event>, StoreError> {
     let mut entries = Vec::new();
@@ -344,6 +298,47 @@ impl StoreLog {
     }
 }
 
+/// This home's resources of `M` as the store's views hold them, this home's writes in them: what
+/// every log over the store reads.
+impl StoreLog {
+    fn viewed(&self) -> Result<views::ViewRead, LogError> {
+        views::Views::of(&self.store).and_then(|views| views.read()).map_err(refused)
+    }
+
+    /// Resource `name` of `M` at this home.
+    pub fn get<M>(&self, name: &str) -> Result<Option<Arc<Resource<M>>>, LogError>
+    where
+        M: Machine,
+        Resource<M>: Kind + Send + Sync,
+    {
+        Ok(self.viewed()?.get::<Resource<M>>(name, &self.home))
+    }
+
+    /// The newest launch of `of` of `M` at this home, below `before` when given: the launches of
+    /// `of` are the names it prefixes, each numbered as [`Machine::launch`] reads it.
+    pub fn newest_launch<M>(&self, of: &str, before: Option<u64>) -> Result<Option<Arc<Resource<M>>>, LogError>
+    where
+        M: Machine,
+        Resource<M>: Kind + Send + Sync,
+    {
+        let launches = self.viewed()?.prefixed::<Resource<M>>(&format!("{of}#"), &self.home);
+        let numbered = launches.into_iter().filter_map(|launch| match M::launch(launch.value.spec()) {
+            Some((launched, n)) if launched == of && before.is_none_or(|before| n < before) => Some((n, launch.value)),
+            _ => None,
+        });
+        Ok(numbered.max_by_key(|(n, _)| *n).map(|(_, launch)| launch))
+    }
+
+    /// Every resource of `M` at this home.
+    pub fn resources<M>(&self) -> Result<Vec<Arc<Resource<M>>>, LogError>
+    where
+        M: Machine,
+        Resource<M>: Kind + Send + Sync,
+    {
+        Ok(self.viewed()?.every::<Resource<M>>(&self.home).into_iter().map(|found| found.value).collect())
+    }
+}
+
 impl<M> Log<M> for StoreLog
 where
     M: Machine,
@@ -352,8 +347,21 @@ where
     M::Write: StoredWrite<Resource<M>>,
     EdgePayload<M::Edge>: Cbor,
     M::Edge: Cbor,
+    Resource<M>: Send + Sync,
 {
-    fn create(&mut self, writer: &str, at: Timestamp, resource: &Resource<M>, reads: &[InputRead]) -> Result<Version, LogError> {
+    fn get(&self, name: &str) -> Result<Option<Arc<Resource<M>>>, LogError> {
+        StoreLog::get(self, name)
+    }
+
+    fn newest_launch(&self, of: &str, before: Option<u64>) -> Result<Option<Arc<Resource<M>>>, LogError> {
+        StoreLog::newest_launch(self, of, before)
+    }
+
+    fn resources(&self) -> Result<Vec<Arc<Resource<M>>>, LogError> {
+        StoreLog::resources(self)
+    }
+
+    fn create(&self, writer: &str, at: Timestamp, resource: &Resource<M>, reads: &[InputRead]) -> Result<Version, LogError> {
         if M::launch(resource.spec()).is_some() {
             return Err(LogError::new("a launch is created through Log::create_resource, which numbers it"));
         }
@@ -361,20 +369,14 @@ where
         Ok(self.insert_created(&change, resource.clone(), reads)?.version())
     }
 
-    fn create_resource(
-        &mut self,
-        writer: &str,
-        at: Timestamp,
-        resource: Resource<M>,
-        reads: &[InputRead],
-    ) -> Result<Resource<M>, LogError> {
+    fn create_resource(&self, writer: &str, at: Timestamp, resource: Resource<M>, reads: &[InputRead]) -> Result<Resource<M>, LogError> {
         let change = self.change(writer, at, reads);
         self.insert_created(&change, resource, reads)
     }
 
     /// An empty change: it takes the next home sequence, and replicas receive it as a change
     /// with no entries, so the home's prefix stays whole.
-    fn reserve(&mut self, writer: &str, at: Timestamp) -> Result<u64, LogError> {
+    fn reserve(&self, writer: &str, at: Timestamp) -> Result<u64, LogError> {
         let mut store = lock_store(&self.store);
         let mut write = store.write().map_err(refused)?;
         let change = write.open_change(&NewChange::new(writer, at)).map_err(refused)?;
@@ -385,7 +387,7 @@ where
     /// Refuses a number that is not an empty change at this home: one never given, or given to
     /// another write.
     fn create_reserved(
-        &mut self,
+        &self,
         writer: &str,
         at: Timestamp,
         resource: Resource<M>,
@@ -410,12 +412,12 @@ where
         Ok(stored.value)
     }
 
-    fn edge(&mut self, writer: &str, previous: &StoredState<M>, next: &Resource<M>, event: &EdgeEventOf<M>) -> Result<Version, LogError> {
+    fn edge(&self, writer: &str, previous: &StoredState<M>, next: &Resource<M>, event: &EdgeEventOf<M>) -> Result<Version, LogError> {
         self.edge_with_writes(writer, previous, next, event, &[])
     }
 
     fn edge_with_writes(
-        &mut self,
+        &self,
         writer: &str,
         previous: &StoredState<M>,
         next: &Resource<M>,
@@ -432,7 +434,7 @@ impl StoreLog {
     /// edge creates a record beside it (an Environment's Realise and its launch's facts) is built
     /// on this.
     pub fn edge_and<M>(
-        &mut self,
+        &self,
         writer: &str,
         previous: &StoredState<M>,
         next: &Resource<M>,
@@ -456,9 +458,22 @@ impl StoreLog {
         let mut write = store.write().map_err(refused)?;
         let id =
             write.resolve(Resource::<M>::CODE, next.name(), &self.home).map_err(refused)?.ok_or_else(|| LogError::new("not stored"))?;
-        self.validate(&mut write, M::NAME, &format!("{:?}", event.edge), &event.arguments.reads)?;
+        let edge_name = format!("{:?}", event.edge);
+        self.validate(&mut write, M::NAME, &edge_name, &event.arguments.reads)?;
         let change = write.open_change(&self.change(writer, event.at, &event.arguments.reads)).map_err(refused)?;
-        let stamp = write.apply_edge(Stamp { id, version: next.version().0 }, edge, change).map_err(refused)?;
+        let stamp = match write.apply_edge(Stamp { id, version: next.version().0 }, edge, change) {
+            Ok(stamp) => stamp,
+            // The resource itself moved since the step read it: refused as a moved read of it, so
+            // its writer takes the step again as it would for any other record it read.
+            Err(StoreError::Conflict { .. }) => {
+                let now = write.version(Resource::<M>::CODE, id).map_err(refused)?.map(Version);
+                let moved = ReadMoved { kind: M::NAME.to_owned(), name: next.name().to_owned(), read: Some(next.version()), now };
+                tracing::info!(kind = M::NAME, edge = edge_name, record.kind = %moved.kind, record.name = %moved.name, "write refused: a record its step read moved");
+                flotilla_schema::reads::refused(M::NAME);
+                return Err(LogError::new(moved));
+            }
+            Err(error) => return Err(refused(error)),
+        };
         also(&mut write, change)?;
         write.commit().map_err(refused)?;
         Ok(Version(stamp.version))
@@ -467,13 +482,23 @@ impl StoreLog {
 
 /// The Message log: admission is assigned in its create transaction, as the
 /// home sequence that create takes, so Pending order is the home's order.
-#[derive(Clone)]
 pub struct MessageLog {
     inner: StoreLog,
+    subject: std::sync::Mutex<Subject>,
+}
+
+#[derive(Clone, Default)]
+struct Subject {
     /// How the next create decides its subject's supersession in its own transaction, if it does.
     by_subject: Option<SubjectRule>,
     /// What it decided.
     decided: Option<MessageRef>,
+}
+
+impl Clone for MessageLog {
+    fn clone(&self) -> Self {
+        Self { inner: self.inner.clone(), subject: std::sync::Mutex::new(self.subject().clone()) }
+    }
 }
 
 /// How a create decides what it supersedes by its subject: see [`MessageLog::decide_by_subject`].
@@ -512,22 +537,26 @@ impl std::ops::Deref for MessageLog {
 
 impl MessageLog {
     pub fn new(store: Arc<StoreHandle>) -> Self {
-        Self { inner: StoreLog::new(store), by_subject: None, decided: None }
+        Self { inner: StoreLog::new(store), subject: std::sync::Mutex::default() }
+    }
+
+    fn subject(&self) -> std::sync::MutexGuard<'_, Subject> {
+        self.subject.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Makes the next create, of a message about a subject that names nothing it supersedes,
     /// decide what it supersedes under `rule` in its own transaction, keyed by its sender, inbox and
     /// subject ([`MessageLog::decided`]).
-    pub fn decide_by_subject(&mut self, rule: SubjectRule) {
-        self.by_subject = Some(rule);
-        self.decided = None;
+    pub fn decide_by_subject(&self, rule: SubjectRule) {
+        *self.subject() = Subject { by_subject: Some(rule), decided: None };
     }
 
     /// The message the last create deciding by subject superseded, if any. Disarms the rule, so a
     /// create refused before the log took it decides nothing for the next.
-    pub fn decided(&mut self) -> Option<MessageRef> {
-        self.by_subject = None;
-        self.decided.take()
+    pub fn decided(&self) -> Option<MessageRef> {
+        let mut subject = self.subject();
+        subject.by_subject = None;
+        subject.decided.take()
     }
 
     /// The consumer log sharing this Message log's store and home.
@@ -537,12 +566,24 @@ impl MessageLog {
 }
 
 impl Log<Message> for MessageLog {
-    fn create(&mut self, _: &str, _: Timestamp, _: &Resource<Message>, _: &[InputRead]) -> Result<Version, LogError> {
+    fn get(&self, name: &str) -> Result<Option<Arc<Resource<Message>>>, LogError> {
+        self.inner.get(name)
+    }
+
+    fn newest_launch(&self, of: &str, before: Option<u64>) -> Result<Option<Arc<Resource<Message>>>, LogError> {
+        self.inner.newest_launch(of, before)
+    }
+
+    fn resources(&self) -> Result<Vec<Arc<Resource<Message>>>, LogError> {
+        self.inner.resources()
+    }
+
+    fn create(&self, _: &str, _: Timestamp, _: &Resource<Message>, _: &[InputRead]) -> Result<Version, LogError> {
         Err(LogError::new("Message creation requires engine Home to call Log::create_resource"))
     }
 
     fn create_resource(
-        &mut self,
+        &self,
         writer: &str,
         at: Timestamp,
         resource: Resource<Message>,
@@ -553,12 +594,13 @@ impl Log<Message> for MessageLog {
         let mut write = store.write().map_err(refused)?;
         self.inner.validate(&mut write, Message::NAME, CREATE, reads)?;
         let mut spec = resource.spec().clone();
-        if let Some(rule) = self.by_subject.take().filter(|_| spec.supersedes.is_none()) {
+        let mut subject = self.subject();
+        if let Some(rule) = subject.by_subject.take().filter(|_| spec.supersedes.is_none()) {
             spec.supersedes = match rule {
                 SubjectRule::Revision => same_subject(&mut write, &spec, &self.inner.home)?,
                 SubjectRule::Succession => newest_about(&mut write, &spec)?,
             };
-            self.decided = spec.supersedes.clone();
+            subject.decided = spec.supersedes.clone();
         }
         let change = write.open_change(&change).map_err(refused)?;
         spec.admitted_seq = write.last_sequence(&self.inner.home).map_err(refused)? + 1;
@@ -569,13 +611,13 @@ impl Log<Message> for MessageLog {
     }
 
     fn edge(
-        &mut self,
+        &self,
         writer: &str,
         previous: &StoredState<Message>,
         next: &Resource<Message>,
         event: &EdgeEventOf<Message>,
     ) -> Result<Version, LogError> {
-        <StoreLog as Log<Message>>::edge(&mut self.inner, writer, previous, next, event)
+        <StoreLog as Log<Message>>::edge(&self.inner, writer, previous, next, event)
     }
 }
 

@@ -16,7 +16,7 @@ fn at(micros: i64) -> Timestamp {
 }
 
 fn home() -> Home<AgentSession> {
-    let mut home = Home::<AgentSession>::new("kiwi").expect("valid declaration");
+    let home = Home::<AgentSession>::new("kiwi").expect("valid declaration");
     home.create("s", agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(0)).expect("created");
     home
 }
@@ -53,8 +53,8 @@ fn refused(refusal: AgentSessionRefusal) -> Option<WriteError<AgentSession>> {
     Some(WriteError::Refused(refusal))
 }
 
-fn state(home: &Home<AgentSession>) -> &AgentSessionState {
-    home.get("s").expect("exists").state()
+fn state(home: &Home<AgentSession>) -> AgentSessionState {
+    home.get("s").expect("the log reads").expect("exists").state().clone()
 }
 
 fn live(channel: Channel) -> AgentSessionState {
@@ -96,7 +96,7 @@ fn mermaid_is_pinned() {
 // and its master the message, so the message's gates find the entries about it.
 #[test]
 fn a_receipt_is_a_receive_edge_about_its_message() {
-    let mut h = home();
+    let h = home();
     let receive = || Receive { message: "m".into(), transport: Transport::Notify };
     let event = h.apply("s", receive(), &channel(None), at(1)).expect("received while detached");
     assert_eq!((event.from, event.to), (AgentSessionLabel::Live, AgentSessionLabel::Live));
@@ -105,15 +105,15 @@ fn a_receipt_is_a_receive_edge_about_its_message() {
     assert_eq!(h.definition().master(&attach().into()), None);
     h.apply("s", attach(), &channel(Some(true)), at(2)).expect("attached");
     h.apply("s", receive(), &channel(None), at(3)).expect("received while attached");
-    assert_eq!(*state(&h), live(Channel::Attached), "a receipt keeps the channel");
+    assert_eq!(state(&h), live(Channel::Attached), "a receipt keeps the channel");
     assert_eq!(h.log().history("s", Version(0), usize::MAX).len(), 3);
 }
 
 // A new session is Live and Detached; a name is created once.
 #[test]
 fn create_makes_a_live_detached_session_once() {
-    let mut h = home();
-    assert_eq!(*state(&h), live(Channel::Detached));
+    let h = home();
+    assert_eq!(state(&h), live(Channel::Detached));
     assert_eq!(
         h.create("s", agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(0)).err(),
         Some(WriteError::Exists("s".into()))
@@ -127,12 +127,12 @@ fn create_makes_a_live_detached_session_once() {
 fn end_needs_an_observed_end_with_that_reason() {
     for reason in [EndReason::Completed, EndReason::Lost] {
         let other = if reason == EndReason::Completed { EndReason::Lost } else { EndReason::Completed };
-        let mut h = home();
+        let h = home();
         assert_eq!(h.apply("s", end(reason), &ended_with(None), at(1)).err(), refused(AgentSessionRefusal::MissingEvidence));
         assert_eq!(h.apply("s", end(reason), &ended_with(Some(other)), at(1)).err(), refused(AgentSessionRefusal::MissingEvidence));
         let event = h.apply("s", end(reason), &ended_with(Some(reason)), at(2)).expect("ended");
         assert_eq!(event.arguments.reads, [InputRead { kind: "session_end".into(), name: "s".into(), version: Some(Version(1)) }]);
-        assert_eq!(*state(&h), AgentSessionState::ended(reason));
+        assert_eq!(state(&h), AgentSessionState::ended(reason));
     }
 }
 
@@ -141,26 +141,26 @@ fn end_needs_an_observed_end_with_that_reason() {
 // absence). Both change only the channel and keep the session Live.
 #[test]
 fn channel_edges_need_the_right_channel_then_an_observation() {
-    let mut h = home();
+    let h = home();
     assert_eq!(h.apply("s", detach(), &channel(Some(false)), at(1)).err(), refused(AgentSessionRefusal::WrongChannel));
     assert_eq!(h.apply("s", attach(), &channel(None), at(1)).err(), refused(AgentSessionRefusal::MissingEvidence));
     assert_eq!(h.apply("s", attach(), &channel(Some(false)), at(1)).err(), refused(AgentSessionRefusal::MissingEvidence));
     let event = h.apply("s", attach(), &channel(Some(true)), at(2)).expect("attached");
     assert_eq!((event.from, event.to), (AgentSessionLabel::Live, AgentSessionLabel::Live));
-    assert_eq!(*state(&h), live(Channel::Attached));
+    assert_eq!(state(&h), live(Channel::Attached));
     // The wrong channel refuses before the observation is read.
     assert_eq!(h.apply("s", attach(), &channel(None), at(3)).err(), refused(AgentSessionRefusal::WrongChannel));
     assert_eq!(h.apply("s", detach(), &channel(None), at(3)).err(), refused(AgentSessionRefusal::MissingEvidence));
     assert_eq!(h.apply("s", detach(), &channel(Some(true)), at(3)).err(), refused(AgentSessionRefusal::MissingEvidence));
     h.apply("s", detach(), &channel(Some(false)), at(4)).expect("detached");
-    assert_eq!(*state(&h), live(Channel::Detached));
+    assert_eq!(state(&h), live(Channel::Detached));
 }
 
 // Once ended, every edge refuses AlreadyEnded before any channel check,
 // receipts too.
 #[test]
 fn an_ended_session_refuses_everything_with_already_ended() {
-    let mut h = home();
+    let h = home();
     h.apply("s", attach(), &channel(Some(true)), at(1)).expect("attached");
     let receipt = Receive { message: "m".into(), transport: Transport::Turn };
     h.apply("s", receipt.clone(), &channel(None), at(1)).expect("received while live");
@@ -171,7 +171,7 @@ fn an_ended_session_refuses_everything_with_already_ended() {
     assert_eq!(h.apply("s", detach(), &channel(Some(false)), at(3)).err(), already);
     assert_eq!(h.apply("s", end(EndReason::Lost), &ended_with(Some(EndReason::Lost)), at(3)).err(), already);
     assert_eq!(h.apply("s", receipt, &channel(None), at(3)).err(), already);
-    assert_eq!(*state(&h), AgentSessionState::ended(EndReason::Lost));
+    assert_eq!(state(&h), AgentSessionState::ended(EndReason::Lost));
 }
 
 // Retire takes an ended session whose holds were read and are empty, and only one: a Live session
@@ -185,7 +185,7 @@ fn retire_needs_an_ended_session_that_nothing_holds() {
         world.holds.put(&Ref::<Holds>::new("s"), held.iter().map(|hold| hold.to_string()).collect());
         world
     };
-    let mut h = home();
+    let h = home();
     assert_eq!(h.apply("s", retire(), &holds(&[]), at(1)).err(), refused(AgentSessionRefusal::NotEnded));
     h.apply("s", Identify { harness: "claude-code".into(), thread_id: "t1".into() }, &channel(None), at(1)).expect("identified");
     h.apply("s", end(EndReason::Completed), &ended_with(Some(EndReason::Completed)), at(2)).expect("ended");
@@ -209,7 +209,7 @@ fn retire_needs_an_ended_session_that_nothing_holds() {
 // thread replaces it, and it is kept through later edges and the end, which refuses another.
 #[test]
 fn the_harness_and_thread_are_those_last_identified() {
-    let mut h = home();
+    let h = home();
     let identify = |thread: &str| Identify { harness: "claude-code".into(), thread_id: thread.into() };
     assert_eq!(state(&h).identity(), None);
     h.apply("s", identify("t1"), &channel(None), at(1)).expect("identified");
@@ -229,27 +229,27 @@ fn the_harness_and_thread_are_those_last_identified() {
 #[hegel::test]
 fn activity_observations_change_only_on_a_real_change(tc: hegel::TestCase) {
     use hegel::generators as gs;
-    let mut h = home();
+    let h = home();
     assert_eq!(state(&h).observation(), None);
     let world = MemoryAgentSessionWorld::default();
     for tick in 1..=tc.draw(gs::integers::<i64>().min_value(4).max_value(30)) {
         let activity = [Activity::Working, Activity::NeedsInput, Activity::Idle, Activity::Interrupted]
             [tc.draw(gs::integers::<usize>().min_value(0).max_value(3))];
         let cause = format!("event-{}", tc.draw(gs::integers::<u8>().min_value(0).max_value(3)));
-        let before = h.get("s").unwrap().clone();
+        let before = h.get("s").expect("the log reads").unwrap().clone();
         let result = h.apply("s", Observe { activity, cause: cause.clone() }, &world, at(tick));
         if before.state().observation().is_some_and(|old| old.activity == activity) {
             assert_eq!(result.err(), refused(AgentSessionRefusal::UnchangedActivity));
-            assert_eq!(h.get("s").unwrap(), &before);
+            assert_eq!(h.get("s").expect("the log reads").unwrap(), before);
         } else {
             result.expect("activity changed");
             assert_eq!(
                 state(&h).observation(),
                 Some(ActivityObservation { activity, activity_since: at(tick), activity_cause: cause.into() })
             );
-            assert!(h.get("s").unwrap().version() > before.version());
+            assert!(h.get("s").expect("the log reads").unwrap().version() > before.version());
         }
-        assert_eq!(h.get("s").unwrap().since(), at(0));
+        assert_eq!(h.get("s").expect("the log reads").unwrap().since(), at(0));
     }
     let observation = state(&h).observation();
     h.apply("s", attach(), &channel(Some(true)), at(40)).unwrap();
@@ -259,10 +259,10 @@ fn activity_observations_change_only_on_a_real_change(tc: hegel::TestCase) {
     let reason = if tc.draw(gs::booleans()) { EndReason::Lost } else { EndReason::Completed };
     h.apply("s", end(reason), &ended_with(Some(reason)), at(42)).unwrap();
     assert_eq!(state(&h).observation(), observation);
-    let before = h.get("s").unwrap().clone();
+    let before = h.get("s").expect("the log reads").unwrap().clone();
     assert_eq!(
         h.apply("s", Observe { activity: Activity::Working, cause: "late".into() }, &world, at(43)).err(),
         refused(AgentSessionRefusal::AlreadyEnded)
     );
-    assert_eq!(h.get("s").unwrap(), &before);
+    assert_eq!(h.get("s").expect("the log reads").unwrap(), before);
 }

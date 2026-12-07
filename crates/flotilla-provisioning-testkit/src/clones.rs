@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use flotilla_engine_store::{open_home_with, StoreLog};
+use flotilla_engine_store::StoreLog;
 use flotilla_provisioning::{
     engine::{
         clones::EngineClones,
@@ -54,8 +54,10 @@ impl CloneFixture {
     pub fn over(home: &str, store: Arc<StoreHandle>) -> Self {
         let staged = StagedFacts::default();
         let log = StoreLog::new(Arc::clone(&store));
-        let lifecycles: Arc<dyn Lifecycles<CloneKind>> =
-            Arc::new(LifecycleHome::new(home, open_home_with(&log, LaunchLog::new(log.clone(), staged.clone())).expect("clones")));
+        let lifecycles: Arc<dyn Lifecycles<CloneKind>> = Arc::new(LifecycleHome::new(
+            home,
+            flotilla_state_machines::Home::with_log(home, LaunchLog::new(log.clone(), staged.clone())).expect("clones"),
+        ));
         let only = home.to_owned();
         let clones = Arc::new(EngineClones::new(Arc::clone(&lifecycles), Arc::clone(&store), move || vec![only.clone()]));
         let reads = Arc::new(
@@ -72,7 +74,7 @@ impl CloneFixture {
 
     /// Realises launch `launch` under its path, having found `default_branch`.
     pub fn ready(&self, launch: &str, default_branch: Option<&str>) {
-        let path = self.lifecycles.get(launch).expect("held").spec().path.clone();
+        let path = self.lifecycles.get(launch).expect("the engine reads").expect("held").spec().path.clone();
         self.staged.stage(launch, CloneFacts { default_branch: default_branch.map(Text::from) });
         self.step(launch, Step::Realised { identity: path.into() });
     }
@@ -108,7 +110,11 @@ impl CloneFixture {
     /// Ends `launch` as `ending` says, realising it first where the ending needs a realised launch.
     /// A clone is realised under its path, whatever identity the ending names.
     pub fn finish(&self, launch: &str, ending: Ending<'_>) {
-        let realised = self.lifecycles.get(launch).is_some_and(|resource| matches!(resource.state(), LifecycleState::Realised { .. }));
+        let realised = self
+            .lifecycles
+            .get(launch)
+            .expect("the engine reads")
+            .is_some_and(|resource| matches!(resource.state(), LifecycleState::Realised { .. }));
         match ending {
             Ending::Ready(_) => self.ready(launch, None),
             Ending::Lost(_) => {
@@ -133,11 +139,6 @@ impl CloneFixture {
     /// One retryable failed try of `launch`.
     pub fn retry(&self, launch: &str, cause: &str) {
         self.step(launch, Step::Attempted(Outcome::Failed { cause: Cause::new(CauseCategory::Transient, cause), retryable: true }));
-    }
-
-    /// Poisons the store's lock, so every read through it fails.
-    pub fn poison(&self) {
-        crate::poison_store(Arc::clone(&self.store));
     }
 
     fn step(&self, launch: &str, step: Step) {
@@ -235,8 +236,10 @@ impl RunningClones {
         );
         let log = StoreLog::new(service.store());
         let staged = StagedFacts::default();
-        let lifecycles: Arc<dyn Lifecycles<CloneKind>> =
-            Arc::new(LifecycleHome::new(home, open_home_with(&log, LaunchLog::new(log.clone(), staged.clone())).expect("clones")));
+        let lifecycles: Arc<dyn Lifecycles<CloneKind>> = Arc::new(LifecycleHome::new(
+            home,
+            flotilla_state_machines::Home::with_log(home, LaunchLog::new(log.clone(), staged.clone())).expect("clones"),
+        ));
         let environments = crate::EnvironmentFixture::over(home, service.store());
         let clones = Arc::new(EngineClones::over(Arc::clone(&lifecycles), Arc::clone(&service)));
         let follower = clones.follow(Arc::clone(&service)).expect("follow the clones");

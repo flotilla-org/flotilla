@@ -57,6 +57,8 @@ pub type Clone = Lifecycle<CloneKind>;
     kind = "Clone",
     code = "cl",
     state = LifecycleState,
+    // Live launches (Requested, Realised or Releasing), oldest state first: a home's live set.
+    index(name = "live", order(state_since), when(state in [Requested, Realised, Releasing])),
     index(name = "by_environment", eq(environment, repository)),
     index(name = "by_repository", eq(repository)),
     // A name's launches in launch order: the newest is the last.

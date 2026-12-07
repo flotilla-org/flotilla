@@ -128,7 +128,7 @@ impl EngineClones {
 
     /// One try at the launch that serves `request` for `clone`.
     fn serve(&self, clone: &str, request: &CloneRequest) -> Result<String, EngineError> {
-        match self.lifecycles.newest_launch(clone) {
+        match self.lifecycles.newest_launch(clone)? {
             Some(held) if held.spec().repository != request.repository || held.spec().environment != request.environment => {
                 Err(EngineError::Failed(format!(
                     "clone {clone} is held for repository {} in environment {}",
@@ -219,7 +219,11 @@ impl CloneRecords for EngineClones {
     }
 
     fn renew(&self, clone: &str) -> Result<CloneRenewal, String> {
-        let held = self.lifecycles.newest_launch(clone).ok_or_else(|| format!("clone {clone} is not held here"))?;
+        let held = self
+            .lifecycles
+            .newest_launch(clone)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("clone {clone} is not held here"))?;
         let latest = held.name().to_owned();
         if held.state().accepting() {
             let record = self.get(&latest, None)?.ok_or_else(|| format!("clone {latest} is not held here"))?;

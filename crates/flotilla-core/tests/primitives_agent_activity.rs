@@ -39,7 +39,7 @@ fn at(seconds: i64) -> Timestamp {
 
 /// The session's current activity and its cause.
 fn current(primitives: &MessagePrimitives, name: &str) -> Option<(Activity, String)> {
-    let observation = primitives.sessions().get(name)?.state().observation()?;
+    let observation = primitives.sessions().get(name).expect("the log reads")?.state().observation()?;
     Some((observation.activity, observation.activity_cause.into()))
 }
 

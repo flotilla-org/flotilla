@@ -539,8 +539,8 @@ fn a_messages_delivery_gate_reads_the_receipts_about_it() {
         .expect("edge");
     write.commit().expect("commit");
 
-    let mut home = Home::<Message>::new(LOCAL).expect("valid");
-    home.restore(message::sample().with_identity("m", stored.version)).unwrap_or_else(|_| panic!("an empty home"));
+    let home = Home::<Message>::new(LOCAL).expect("valid");
+    home.log().restore(message::sample().with_identity("m", stored.version)).unwrap_or_else(|_| panic!("an empty home"));
     let deliver = |session: &str, transport| Deliver { receiver: message::agent(session, LOCAL), transport };
     let world = log_world(&mut store, stored.id);
     assert_eq!(world.receipts.lookup(&Ref::new("m")), None, "no receipt yet: the dossier's entry is not one");
@@ -562,8 +562,8 @@ fn a_messages_delivery_gate_reads_the_receipts_about_it() {
     assert_eq!((read.name.as_str(), read.version), ("m", Some(Version(1))));
 
     let host = Deliver { receiver: message::agent("s", "elsewhere"), transport: Transport::Turn };
-    let mut other = Home::<Message>::new(LOCAL).expect("valid");
-    other.restore(message::sample().with_identity("m", stored.version)).unwrap_or_else(|_| panic!("an empty home"));
+    let other = Home::<Message>::new(LOCAL).expect("valid");
+    other.log().restore(message::sample().with_identity("m", stored.version)).unwrap_or_else(|_| panic!("an empty home"));
     assert_eq!(
         other.apply("m", host, &world, Timestamp(4)).err(),
         Some(WriteError::Refused(MessageRefusal::IncorrectReceipt)),

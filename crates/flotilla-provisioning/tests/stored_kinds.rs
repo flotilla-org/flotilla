@@ -332,7 +332,7 @@ fn failures_before_give_up<K: LifecycleKind>(spec: K::Request) -> Option<u32> {
         Home, Outcome,
     };
     let world = MemoryLifecycleWorld::default();
-    let mut home = Home::<Lifecycle<K>>::new("home").expect("declaration");
+    let home = Home::<Lifecycle<K>>::new("home").expect("declaration");
     // A launch kind's resource is named for its launch.
     let name = home.create("r", spec, &world, Timestamp::from_micros(0)).expect("created").resource.name().to_owned();
     let cause = Cause::new(CauseCategory::Transient, "unreachable");
@@ -409,14 +409,14 @@ fn policies_give_up_as_the_old_retries_did() {
     assert_eq!(failures_before_give_up::<CheckoutKind>(checkout), Some(3));
 
     let world = MemoryLifecycleWorld::default();
-    let mut home = Home::<Lifecycle<ImageBuildKind>>::new("home").expect("declaration");
+    let home = Home::<Lifecycle<ImageBuildKind>>::new("home").expect("declaration");
     let b = home.create("b", image_build_request(), &world, Timestamp::from_micros(0)).expect("created").resource.name().to_owned();
     let recipe = Cause::new(CauseCategory::Refused, "probe failed");
     home.apply(&b, Attempted { outcome: Outcome::Failed { cause: recipe.clone(), retryable: false } }, &world, Timestamp::from_micros(1))
         .expect("attempt");
     home.apply(&b, GiveUp { cause: recipe }, &world, Timestamp::from_micros(1)).expect("a recipe failure gives up at once");
 
-    let mut clones = Home::<Lifecycle<CloneKind>>::new("home").expect("declaration");
+    let clones = Home::<Lifecycle<CloneKind>>::new("home").expect("declaration");
     let c = clones.create("r", clone(), &world, Timestamp::from_micros(0)).expect("created").resource.name().to_owned();
     let wrong = Cause::new(CauseCategory::Misconfigured, "repository not found");
     clones

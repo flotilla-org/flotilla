@@ -192,7 +192,7 @@ mod tests {
         let mut watch = EngineWatch::start(Arc::clone(&service), [Resource::<Message>::CODE]).expect("watch");
         let sender = tokio::sync::watch::channel(0u64).0;
 
-        let mut sessions = Home::<AgentSession, StoreLog>::with_log(HOME, StoreLog::new(service.store())).expect("session home");
+        let sessions = Home::<AgentSession, StoreLog>::with_log(HOME, StoreLog::new(service.store())).expect("session home");
         sessions.create("session", agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(1)).expect("session");
         // The views take the session's entries first, so the pass below is over them.
         crate::views::Views::of(&service.store()).expect("views").caught_up().await;
@@ -207,7 +207,7 @@ mod tests {
             Relation::System,
             MessageBody::text("take a turn").expect("small body"),
         );
-        let mut messages = Home::<Message, MessageLog>::with_log(HOME, MessageLog::new(service.store())).expect("message home");
+        let messages = Home::<Message, MessageLog>::with_log(HOME, MessageLog::new(service.store())).expect("message home");
         messages.create(&name, spec, &MemoryMessageWorld::default(), Timestamp(2)).expect("message");
         watch.woken().await;
         tick(&mut watch, &sender);

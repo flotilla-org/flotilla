@@ -3,6 +3,8 @@
 //!
 //! A [`Home`](crate::Home) decides; its [`Log`] persists each create and edge
 //! and gives the write its sequence, which the resource adopts as its version.
+//! The log is also where the home reads its resources: a store's log answers
+//! from the store's views, so a step reads what every earlier write left.
 //! Over the store, the log is `apply_edge` and `insert`, and the sequence is
 //! the store's `home_seq`; the storage port that adapts one is a later layer.
 //! [`MemoryLog`] keeps the same contract in memory, for tests, replay and
@@ -18,21 +20,31 @@ use std::{
     error::Error,
     fmt,
     ops::Bound::{Excluded, Included},
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use flotilla_schema::{Cause, Cbor, Code, Event, EventError, Timestamp};
 
-use crate::{Coded, EdgeEventOf, EdgeKind, InputRead, Label, Machine, Resource, StoredState, Version};
+use crate::{Coded, EdgeEventOf, EdgeKind, InputRead, Label, Machine, RecordWrite, Resource, StoredState, Version};
 
-/// Persists a home's writes and gives each its sequence.
+/// Persists a home's writes, gives each its sequence, and reads what they left.
 pub trait Log<M: Machine> {
+    /// Resource `name` at this home, as its last write left it.
+    fn get(&self, name: &str) -> Result<Option<Arc<Resource<M>>>, LogError>;
+
+    /// The newest launch of `of` at this home ([`Machine::launch`]), or with `before`, the newest
+    /// numbered below it: a launch's predecessor.
+    fn newest_launch(&self, of: &str, before: Option<u64>) -> Result<Option<Arc<Resource<M>>>, LogError>;
+
+    /// Every resource at this home.
+    fn resources(&self) -> Result<Vec<Arc<Resource<M>>>, LogError>;
+
     /// Persists the creation of `resource` by `writer` at `at`, as one change
     /// whose inputs are the reads its admission relied on (#4024), and returns
     /// its version. The change never copies the spec: the create's effect holds
     /// it, so a frozen body is stored at most twice (#3424 ruling 4). The
     /// resource's own version is not yet set.
-    fn create(&mut self, writer: &str, at: Timestamp, resource: &Resource<M>, reads: &[InputRead]) -> Result<Version, LogError>;
+    fn create(&self, writer: &str, at: Timestamp, resource: &Resource<M>, reads: &[InputRead]) -> Result<Version, LogError>;
 
     /// Storage-assigned creation metadata seam. The log may assign
     /// persistence metadata in its create transaction and returns the exact
@@ -45,7 +57,7 @@ pub trait Log<M: Machine> {
     /// create takes ([`Resource::numbered`], [`Machine::launch`]); a log
     /// wrapping another forwards this call so its inner log can.
     fn create_resource(
-        &mut self,
+        &self,
         writer: &str,
         at: Timestamp,
         mut resource: Resource<M>,
@@ -60,14 +72,14 @@ pub trait Log<M: Machine> {
     /// stays gapless to replicas): a launch's name is then known before it is created, and a
     /// launch never created leaves its number unused, as launch numbers allow. A log that gives
     /// no sequences refuses.
-    fn reserve(&mut self, _writer: &str, _at: Timestamp) -> Result<u64, LogError> {
+    fn reserve(&self, _writer: &str, _at: Timestamp) -> Result<u64, LogError> {
         Err(LogError::new("this log does not reserve launch numbers"))
     }
 
     /// Creates launch `resource` numbered `n`, a number [`Log::reserve`] gave this log, under the
     /// create's own later version. Refused for a number the log never gave as a reservation.
     fn create_reserved(
-        &mut self,
+        &self,
         _writer: &str,
         _at: Timestamp,
         _resource: Resource<M>,
@@ -83,7 +95,7 @@ pub trait Log<M: Machine> {
     /// holds its next state at the version the write must find stored, so a log
     /// over the store applies the edge under that stamp
     /// ([`Resource::stored_edge`]).
-    fn edge(&mut self, writer: &str, previous: &StoredState<M>, next: &Resource<M>, event: &EdgeEventOf<M>) -> Result<Version, LogError>;
+    fn edge(&self, writer: &str, previous: &StoredState<M>, next: &Resource<M>, event: &EdgeEventOf<M>) -> Result<Version, LogError>;
 
     /// [`Log::edge`] for an edge that also wrote the resource's records:
     /// `next` holds its next state and its records as they were before the
@@ -91,7 +103,7 @@ pub trait Log<M: Machine> {
     /// machines whose specs hold no records keeps this default, which refuses
     /// any write rather than drop it.
     fn edge_with_writes(
-        &mut self,
+        &self,
         writer: &str,
         previous: &StoredState<M>,
         next: &Resource<M>,
@@ -168,36 +180,68 @@ impl PartialEq for LogError {
     }
 }
 
-/// An in-memory log: one home's sequence, and its resources' edge events by
-/// (name, sequence).
+/// An in-memory log: one home's sequence, its resources as their last writes left them, and their
+/// edge events by (name, sequence).
 pub struct MemoryLog<M: Machine> {
+    held: Mutex<Held<M>>,
+}
+
+struct Held<M: Machine> {
     sequence: u64,
+    resources: BTreeMap<String, Arc<Resource<M>>>,
+    /// The launches among `resources` by the name each is a launch of and its number
+    /// ([`Machine::launch`]): a name's newest launch is its last.
+    launches: BTreeMap<(String, u64), String>,
     edges: BTreeMap<(String, u64), EdgeEventOf<M>>,
 }
 
-impl<M: Machine> MemoryLog<M> {
-    pub fn new() -> Self {
-        MemoryLog { sequence: 0, edges: BTreeMap::new() }
-    }
-
-    /// The highest sequence this log has given; 0 when none.
-    pub fn last_sequence(&self) -> u64 {
-        self.sequence
-    }
-
-    /// Up to `limit` edge events of `name` after version `after`, in sequence
-    /// order, each with the version its write gave: the resource's history
-    /// from `Version(0)`, paged by passing the last version back.
-    pub fn history(&self, name: &str, after: Version, limit: usize) -> Vec<(Version, &EdgeEventOf<M>)> {
-        let range = (Excluded((name.to_owned(), after.0)), Included((name.to_owned(), u64::MAX)));
-        self.edges.range(range).take(limit).map(|((_, sequence), event)| (Version(*sequence), event)).collect()
-    }
-
+impl<M: Machine> Held<M> {
     /// The next sequence: above every one given, and above `version`, the
     /// version of a resource restored from a store that had already given it.
     fn next(&mut self, version: Version) -> Version {
         self.sequence = self.sequence.max(version.0).saturating_add(1);
         Version(self.sequence)
+    }
+
+    /// Holds `resource` under its name, refused when one is held there.
+    fn insert(&mut self, resource: Resource<M>) -> Result<(), LogError> {
+        if self.resources.contains_key(resource.name()) {
+            return Err(LogError::new(format!("a resource named {} already exists here", resource.name())));
+        }
+        if let Some((of, n)) = M::launch(resource.spec()) {
+            self.launches.insert((of.to_owned(), n), resource.name().to_owned());
+        }
+        self.resources.insert(resource.name().to_owned(), Arc::new(resource));
+        Ok(())
+    }
+}
+
+impl<M: Machine> MemoryLog<M> {
+    pub fn new() -> Self {
+        MemoryLog { held: Mutex::new(Held { sequence: 0, resources: BTreeMap::new(), launches: BTreeMap::new(), edges: BTreeMap::new() }) }
+    }
+
+    fn held(&self) -> std::sync::MutexGuard<'_, Held<M>> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The highest sequence this log has given; 0 when none.
+    pub fn last_sequence(&self) -> u64 {
+        self.held().sequence
+    }
+
+    /// Holds a resource as storage holds it, at its version: what a test places before applying
+    /// an edge to a stored resource. Refused for a name held here.
+    pub fn restore(&self, resource: Resource<M>) -> Result<(), LogError> {
+        self.held().insert(resource)
+    }
+
+    /// Up to `limit` edge events of `name` after version `after`, in sequence
+    /// order, each with the version its write gave: the resource's history
+    /// from `Version(0)`, paged by passing the last version back.
+    pub fn history(&self, name: &str, after: Version, limit: usize) -> Vec<(Version, EdgeEventOf<M>)> {
+        let range = (Excluded((name.to_owned(), after.0)), Included((name.to_owned(), u64::MAX)));
+        self.held().edges.range(range).take(limit).map(|((_, sequence), event)| (Version(*sequence), event.clone())).collect()
     }
 }
 
@@ -208,61 +252,89 @@ impl<M: Machine> Default for MemoryLog<M> {
 }
 
 impl<M: Machine> Log<M> for MemoryLog<M> {
-    fn create(&mut self, _: &str, _: Timestamp, _: &Resource<M>, _: &[InputRead]) -> Result<Version, LogError> {
-        Ok(self.next(Version(0)))
+    fn get(&self, name: &str) -> Result<Option<Arc<Resource<M>>>, LogError> {
+        Ok(self.held().resources.get(name).cloned())
+    }
+
+    fn newest_launch(&self, of: &str, before: Option<u64>) -> Result<Option<Arc<Resource<M>>>, LogError> {
+        let held = self.held();
+        let end = match before {
+            Some(n) => Excluded((of.to_owned(), n)),
+            None => Included((of.to_owned(), u64::MAX)),
+        };
+        let newest = held.launches.range((Included((of.to_owned(), 0)), end)).next_back();
+        Ok(newest.and_then(|(_, name)| held.resources.get(name).cloned()))
+    }
+
+    fn resources(&self) -> Result<Vec<Arc<Resource<M>>>, LogError> {
+        Ok(self.held().resources.values().cloned().collect())
+    }
+
+    fn create(&self, writer: &str, at: Timestamp, resource: &Resource<M>, reads: &[InputRead]) -> Result<Version, LogError> {
+        Ok(self.create_resource(writer, at, resource.clone(), reads)?.version)
     }
 
     /// A launch is numbered by the sequence its create takes ([`Machine::launch`]).
-    fn create_resource(
-        &mut self,
-        writer: &str,
-        at: Timestamp,
-        resource: Resource<M>,
-        reads: &[InputRead],
-    ) -> Result<Resource<M>, LogError> {
-        let version = self.create(writer, at, &resource, reads)?;
+    fn create_resource(&self, _: &str, _: Timestamp, resource: Resource<M>, _: &[InputRead]) -> Result<Resource<M>, LogError> {
+        let mut held = self.held();
+        let version = Version(held.sequence.saturating_add(1));
         let mut resource = resource.numbered(version.0);
         resource.version = version;
+        held.insert(resource.clone())?;
+        held.sequence = version.0;
         Ok(resource)
     }
 
-    fn reserve(&mut self, _: &str, _: Timestamp) -> Result<u64, LogError> {
-        Ok(self.next(Version(0)).0)
+    fn reserve(&self, _: &str, _: Timestamp) -> Result<u64, LogError> {
+        Ok(self.held().next(Version(0)).0)
     }
 
-    fn create_reserved(
-        &mut self,
-        writer: &str,
-        at: Timestamp,
-        resource: Resource<M>,
-        n: u64,
-        reads: &[InputRead],
-    ) -> Result<Resource<M>, LogError> {
-        if n > self.sequence {
+    fn create_reserved(&self, _: &str, _: Timestamp, resource: Resource<M>, n: u64, _: &[InputRead]) -> Result<Resource<M>, LogError> {
+        let mut held = self.held();
+        if n > held.sequence {
             return Err(LogError::new(format!("launch number {n} was not given by this log")));
         }
-        let version = self.create(writer, at, &resource, reads)?;
+        let version = Version(held.sequence.saturating_add(1));
         let mut resource = resource.numbered(n);
         resource.version = version;
+        held.insert(resource.clone())?;
+        held.sequence = version.0;
         Ok(resource)
     }
 
-    fn edge(&mut self, _: &str, _: &StoredState<M>, next: &Resource<M>, event: &EdgeEventOf<M>) -> Result<Version, LogError> {
-        let version = self.next(next.version());
-        self.edges.insert((next.name().to_owned(), version.0), event.clone());
-        Ok(version)
+    fn edge(&self, writer: &str, previous: &StoredState<M>, next: &Resource<M>, event: &EdgeEventOf<M>) -> Result<Version, LogError> {
+        self.edge_with_writes(writer, previous, next, event, &[])
     }
 
-    /// The memory log keeps events only; the home holds the records the writes change.
+    /// Taken under the version `next` carries, as a store takes it: refused once another write
+    /// has moved the resource.
     fn edge_with_writes(
-        &mut self,
-        writer: &str,
-        previous: &StoredState<M>,
+        &self,
+        _: &str,
+        _: &StoredState<M>,
         next: &Resource<M>,
         event: &EdgeEventOf<M>,
-        _: &[M::Write],
+        writes: &[M::Write],
     ) -> Result<Version, LogError> {
-        self.edge(writer, previous, next, event)
+        let mut held = self.held();
+        let stored = held.resources.get(next.name()).map(|resource| resource.version);
+        if stored != Some(next.version) {
+            return Err(LogError::new(ReadMoved {
+                kind: M::NAME.to_owned(),
+                name: next.name().to_owned(),
+                read: Some(next.version()),
+                now: stored,
+            }));
+        }
+        let version = held.next(next.version());
+        let mut written = next.clone();
+        written.version = version;
+        for write in writes {
+            write.apply(&mut written.spec, version.0).map_err(LogError::new)?;
+        }
+        held.edges.insert((next.name().to_owned(), version.0), event.clone());
+        held.resources.insert(next.name().to_owned(), Arc::new(written));
+        Ok(version)
     }
 }
 

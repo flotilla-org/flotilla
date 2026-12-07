@@ -393,7 +393,7 @@ impl EngineCheckouts {
             self.inputs.take(checkout);
             created
         };
-        match self.lifecycles.newest_launch(checkout) {
+        match self.lifecycles.newest_launch(checkout)? {
             Some(held) if held.state().live() && CheckoutRequest { launch: request.launch, ..held.spec().clone() } != *request => {
                 Err(EngineError::Failed(format!("checkout {checkout} is held for another request ({})", held.name())))
             }
@@ -415,7 +415,7 @@ impl EngineCheckouts {
 
     /// This home's held inspection of `launch`, at its version.
     fn held_integration(&self, launch: &str) -> Result<Option<(u64, CheckoutIntegration)>, String> {
-        if self.lifecycles.get(launch).is_none() {
+        if self.lifecycles.get(launch).map_err(|error| error.to_string())?.is_none() {
             return Err(format!("checkout {launch} is not held at {}", self.home()));
         }
         let held = self.log.get::<CheckoutIntegration>(launch, self.home()).map_err(|error| error.to_string())?;

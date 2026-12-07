@@ -27,16 +27,6 @@ use flotilla_provisioning::engine::reads::{LifecycleReadPort, StoreReads};
 use flotilla_resources::{environment_records::EnvironmentRecords, lifecycle_reads::LifecycleReads, ResourceObject};
 use flotilla_schema_sqlite::StoreHandle;
 
-/// Poisons `store`'s lock, so every read through it fails, while keeping the real store.
-pub fn poison_store(store: Arc<StoreHandle>) {
-    assert!(std::thread::spawn(move || {
-        let _guard = store.lock().expect("healthy test store");
-        panic!("injected store poisoning");
-    })
-    .join()
-    .is_err());
-}
-
 /// The engine's environments, image builds, clones, checkouts, terminal sessions and vessels homed
 /// at one home on one store, each fixture's `reads` serving them all, as a daemon's lifecycle reads do.
 pub struct EngineFixture {

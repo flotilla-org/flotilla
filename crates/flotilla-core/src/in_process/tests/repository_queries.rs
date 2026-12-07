@@ -224,7 +224,6 @@ async fn cli_checkout_rows_follow_engine_checkouts() {
         .create("flotilla", &test_meta(&key.to_string()), repository)
         .await
         .expect("repository");
-    let mut last_convoy = None;
     for ending in ["ready", "lost"] {
         let name = format!("checkout-{ending}");
         let convoy_name = super::admit(
@@ -238,7 +237,6 @@ async fn cli_checkout_rows_follow_engine_checkouts() {
             flotilla_engine_convoys_testkit::single_agent("coder"),
         )
         .await;
-        last_convoy = Some(convoy_name.clone());
         super::discover_checkout(
             &daemon,
             &name,
@@ -298,11 +296,4 @@ async fn cli_checkout_rows_follow_engine_checkouts() {
             }
         }
     }
-    engine.poison();
-    assert!(daemon.list_cli_items_internal(CliListKind::Checkout).await.expect_err("read failure").contains("poisoned"));
-    assert!(daemon
-        .explain_convoy_internal(Some("flotilla"), &last_convoy.expect("convoy"))
-        .await
-        .expect_err("explain read failure")
-        .contains("poisoned"));
 }

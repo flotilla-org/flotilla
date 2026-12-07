@@ -16,7 +16,6 @@ use std::{
 
 use flotilla_engine_store::{
     follow::Followed,
-    open_home_with,
     plain::{PendingChange, PlainError, PlainLog},
     views::{Found, ViewRead},
     StoreLog,
@@ -56,14 +55,14 @@ type Provision = Found<ProvisionSpec>;
 pub struct EngineAccounts {
     service: Arc<Service>,
     home: String,
-    bindings: Mutex<Home<AccountBinding, BindingLog>>,
+    log: StoreLog,
+    bindings: Home<AccountBinding, StoreLog>,
+    /// Held across opening a requester's binding, by its create or a rebind: each reads which
+    /// binding of the requirement is open before it writes, and no stored record refuses a second.
+    opening: Mutex<()>,
     provisions: PlainLog,
     reads: StoreReads,
     clock: Arc<dyn flotilla_resources::Clock>,
-}
-
-fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn store_error(error: flotilla_schema_sqlite::StoreError) -> String {
@@ -81,28 +80,41 @@ fn provisions_in(read: &ViewRead) -> Vec<Provision> {
 }
 
 impl EngineAccounts {
-    /// Opens this home's binding writer over `service`, restored from the store.
+    /// Opens this home's binding writer over `service`.
     pub fn open(service: Arc<Service>, clock: Arc<dyn flotilla_resources::Clock>) -> Result<Self, String> {
         let log = StoreLog::new(service.store());
         let home = log.home().to_owned();
-        let bindings = open_home_with(&log, BindingLog { inner: log.clone(), opening: None, opened: None })?;
+        let bindings = Home::with_log(home.clone(), log.clone()).map_err(|errors| format!("AccountBinding home: {errors:?}"))?;
         let provisions = PlainLog::new(service.store());
-        Ok(Self { reads: StoreReads::new(service.store()), service, home, bindings: Mutex::new(bindings), provisions, clock })
+        Ok(Self { reads: StoreReads::new(service.store()), service, home, log, bindings, opening: Mutex::new(()), provisions, clock })
     }
 
     fn now(&self) -> Timestamp {
         Timestamp::from_datetime(&self.clock.now())
     }
 
-    /// The requester's open binding homed here, if any.
-    fn open_binding(&self, requester: &flotilla_schema::Address, access: &AccessName) -> Option<String> {
-        open_binding_in(&locked(&self.bindings), requester, access)
+    /// The requester's open binding of `access` homed here, if any: one read of the requester's
+    /// bindings.
+    fn open_binding(&self, requester: &flotilla_schema::Address, access: &AccessName) -> Result<Option<String>, String> {
+        let bindings = self
+            .reads
+            .viewed()?
+            .query_at::<_, Resource<AccountBinding>>(&BindingSpec::by_requester(requester), &self.home)
+            .map_err(store_error)?;
+        Ok(bindings
+            .into_iter()
+            .find(|binding| binding.value.spec().requirement == *access && matches!(binding.value.state(), BindingState::Open))
+            .map(|binding| binding.name))
+    }
+
+    fn opening(&self) -> MutexGuard<'_, ()> {
+        self.opening.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn create(&self, pending: &PendingBinding) -> Result<(), String> {
         let spec = binding_spec(&pending.spec);
         let name = engine_binding_name(&pending.name, spec.opened_at);
-        locked(&self.bindings)
+        self.bindings
             .create(name.clone(), spec, &(), pending.spec.opened_at)
             .map(drop)
             .map_err(|error| format!("open account binding `{name}`: {error:?}"))
@@ -112,51 +124,49 @@ impl EngineAccounts {
         if binding.home != self.home {
             return Err(BINDING_OWNERSHIP.refusal(&binding.name, &[&binding.home]));
         }
-        let mut home = locked(&self.bindings);
-        match home.get(&binding.name) {
-            Some(current) if current.version().0.to_string() == binding.version => {}
+        let held = self.bindings.get(&binding.name).map_err(|error| format!("account binding `{}`: {error}", binding.name))?;
+        let current = match held {
+            Some(current) if current.version().0.to_string() == binding.version => current,
             Some(_) => return Err(format!("account binding `{}` moved since it was read", binding.name)),
             None => return Err(format!("account binding `{}` is not held here", binding.name)),
-        }
-        home.apply(&binding.name, edge, &(), now).map(drop).map_err(|error| match error {
+        };
+        self.bindings.apply_to(&current, edge, &(), now).map(drop).map_err(|error| match error {
             WriteError::Refused(refusal) => format!("account binding `{}` refused: {refusal:?}", binding.name),
             other => format!("account binding `{}`: {other:?}", binding.name),
         })
     }
 }
 
-/// The requester's open binding of `access` that `home` holds, if any.
-fn open_binding_in(home: &Home<AccountBinding, BindingLog>, requester: &flotilla_schema::Address, access: &AccessName) -> Option<String> {
-    home.resources()
-        .find(|binding| {
-            binding.spec().requester == *requester && binding.spec().requirement == *access && matches!(binding.state(), BindingState::Open)
-        })
-        .map(|binding| binding.name().to_owned())
-}
-
-/// The binding log: the store log's writes, and a rebind's close writing the next binding in its
-/// own transaction, so the requester is never left with none open, or with two.
+/// A rebind's log: the store log's writes, its edge, the open binding's close, writing the next
+/// binding in its own transaction, so the requester is never left with none open, or with two.
+/// Each rebind writes through a home of its own over one.
 struct BindingLog {
     inner: StoreLog,
-    /// The binding the next edge, a rebind's close, opens beside it.
-    opening: Option<Resource<AccountBinding>>,
+    /// The binding the close opens beside it.
+    opening: Resource<AccountBinding>,
     /// The binding that close opened, as committed.
-    opened: Option<Resource<AccountBinding>>,
+    opened: Mutex<Option<Resource<AccountBinding>>>,
 }
 
 impl Log<AccountBinding> for BindingLog {
-    fn create(
-        &mut self,
-        writer: &str,
-        at: Timestamp,
-        resource: &Resource<AccountBinding>,
-        reads: &[InputRead],
-    ) -> Result<Version, LogError> {
+    fn get(&self, name: &str) -> Result<Option<Arc<Resource<AccountBinding>>>, LogError> {
+        Log::<AccountBinding>::get(&self.inner, name)
+    }
+
+    fn newest_launch(&self, of: &str, before: Option<u64>) -> Result<Option<Arc<Resource<AccountBinding>>>, LogError> {
+        Log::<AccountBinding>::newest_launch(&self.inner, of, before)
+    }
+
+    fn resources(&self) -> Result<Vec<Arc<Resource<AccountBinding>>>, LogError> {
+        Log::<AccountBinding>::resources(&self.inner)
+    }
+
+    fn create(&self, writer: &str, at: Timestamp, resource: &Resource<AccountBinding>, reads: &[InputRead]) -> Result<Version, LogError> {
         self.inner.create(writer, at, resource, reads)
     }
 
     fn edge(
-        &mut self,
+        &self,
         writer: &str,
         previous: &StoredState<AccountBinding>,
         next: &Resource<AccountBinding>,
@@ -166,26 +176,26 @@ impl Log<AccountBinding> for BindingLog {
     }
 
     fn edge_with_writes(
-        &mut self,
+        &self,
         writer: &str,
         previous: &StoredState<AccountBinding>,
         next: &Resource<AccountBinding>,
         event: &EdgeEventOf<AccountBinding>,
         writes: &[<AccountBinding as Machine>::Write],
     ) -> Result<Version, LogError> {
-        let Some(opening) = self.opening.take() else { return self.inner.edge_with_writes(writer, previous, next, event, writes) };
+        let opening = &self.opening;
         let mut opened = None;
         let version = self.inner.edge_and(writer, previous, next, event, writes, |write, change| {
             // The closed binding is closed by now: any other open one makes two.
-            if let Some(other) = open_binding_written(write, &opening)? {
+            if let Some(other) = open_binding_written(write, opening)? {
                 return Err(LogError::new(format!("account binding `{other}` is open for the requirement too")));
             }
-            let stamp = write.insert(opening.name(), &opening, change).map_err(LogError::new)?;
+            let stamp = write.insert(opening.name(), opening, change).map_err(LogError::new)?;
             let stored = write.load::<Resource<AccountBinding>>(stamp.id).map_err(LogError::new)?;
             opened = Some(stored.ok_or_else(|| LogError::new("opened binding not found"))?.value);
             Ok(())
         })?;
-        self.opened = opened;
+        *self.opened.lock().unwrap_or_else(PoisonError::into_inner) = opened;
         Ok(version)
     }
 }
@@ -364,8 +374,9 @@ impl AccountRecords for EngineAccounts {
     }
 
     async fn open(&self, _namespace: &str, bindings: Vec<PendingBinding>) -> Result<(), String> {
+        let _opening = self.opening();
         for pending in bindings {
-            if self.open_binding(&pending.spec.requester, &pending.spec.requirement).is_some() {
+            if self.open_binding(&pending.spec.requester, &pending.spec.requirement)?.is_some() {
                 continue;
             }
             self.create(&pending)?;
@@ -401,20 +412,22 @@ impl AccountRecords for EngineAccounts {
     ) -> Result<(), String> {
         let spec = binding_spec(&opened.spec);
         let name = engine_binding_name(&opened.name, spec.opened_at);
-        let mut home = locked(&self.bindings);
-        let Some(current) = open_binding_in(&home, &spec.requester, &spec.requirement) else {
-            return home
+        let _opening = self.opening();
+        let Some(current) = self.open_binding(&spec.requester, &spec.requirement)? else {
+            return self
+                .bindings
                 .create(name.clone(), spec, &(), opened.spec.opened_at)
                 .map(drop)
                 .map_err(|error| format!("open account binding `{name}`: {error:?}"));
         };
         let next = Resource::stored(name.clone(), spec, State::new(BindingState::Open, opened.spec.opened_at), Version(0));
-        home.log_mut().opening = Some(next);
-        let closed = home.apply(&current, Close { reason: "rebind".to_string(), delivered_until }, &(), now);
-        home.log_mut().opening = None;
-        closed.map_err(|error| format!("rebind account binding `{current}` to `{name}`: {error:?}"))?;
-        let opened = home.log_mut().opened.take().ok_or_else(|| format!("account binding `{name}` was not opened by its rebind"))?;
-        home.restore(opened).map(drop).map_err(|error| format!("account binding `{name}`: {error:?}"))
+        let log = BindingLog { inner: self.log.clone(), opening: next, opened: Mutex::default() };
+        let rebind = Home::with_log(self.home.clone(), log).map_err(|errors| format!("AccountBinding home: {errors:?}"))?;
+        rebind
+            .apply(&current, Close { reason: "rebind".to_string(), delivered_until }, &(), now)
+            .map_err(|error| format!("rebind account binding `{current}` to `{name}`: {error:?}"))?;
+        let opened = rebind.log().opened.lock().unwrap_or_else(PoisonError::into_inner).take();
+        opened.map(drop).ok_or_else(|| format!("account binding `{name}` was not opened by its rebind"))
     }
 
     async fn provision(&self, _namespace: &str, name: &str) -> Result<Option<ProvisionRecord>, String> {

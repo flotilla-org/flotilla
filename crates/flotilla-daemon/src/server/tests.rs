@@ -5993,7 +5993,7 @@ async fn agent_activity_hooks_record_only_changes_for_each_harness_and_transport
     let home = daemon.node_id().as_str().to_owned();
     let primitives = daemon.message_primitives();
     primitives.sessions().ensure("other-session", agent_session_request(), flotilla_schema::Timestamp(0)).unwrap();
-    let other = primitives.sessions().get("other-session").unwrap();
+    let other = primitives.sessions().get("other-session").expect("the log reads").unwrap();
     for harness_name in ["claude-code", "codex"] {
         for http in [false, true] {
             let name = format!("{harness_name}-{http}");
@@ -6071,8 +6071,8 @@ async fn agent_activity_hooks_record_only_changes_for_each_harness_and_transport
                     assert!(matches!(ok_response(response, 1), Response::AgentHook));
                 }
                 // A single name lookup returns this launch's session, and another session stays unchanged.
-                assert_eq!(primitives.sessions().get("other-session").unwrap(), other);
-                let current = primitives.sessions().get(&launch).unwrap();
+                assert_eq!(primitives.sessions().get("other-session").expect("the log reads").unwrap(), other);
+                let current = primitives.sessions().get(&launch).expect("the log reads").unwrap();
                 let observation = current.state().observation().unwrap();
                 assert_eq!(observation.activity, activity);
                 if argument == "pre-tool-use" {
@@ -6096,10 +6096,10 @@ async fn agent_activity_hooks_record_only_changes_for_each_harness_and_transport
     for harness in ["claude-code", "codex"] {
         for http in [false, true] {
             let name = format!("{harness}-{http}");
-            assert_eq!(reopened.sessions().get(&name), primitives.sessions().get(&name));
+            assert_eq!(reopened.sessions().get(&name).expect("the log reads"), primitives.sessions().get(&name).expect("the log reads"));
         }
     }
-    assert!(primitives.sessions().get("missing").is_none());
+    assert!(primitives.sessions().get("missing").expect("the log reads").is_none());
 }
 
 /// A daemon whose session `agent` runs, and the launch its AgentSession is named by.
@@ -6167,10 +6167,7 @@ async fn agent_activity_store_failure_preserves_legacy_attention() {
         assert!(matches!(ok_response(response, 1), Response::AgentHook));
         let terminal = daemon.resource_reads().keyed::<TerminalSession>().get("flotilla", "agent").await.unwrap();
         assert_eq!(terminal.status.unwrap().attention.unwrap().state, TerminalAttentionState::Working);
-        assert!(
-            primitives.sessions().get(&launch).unwrap().state().observation().is_none(),
-            "failed activity writes leave the cached value unchanged"
-        );
+        assert!(primitives.sessions().get(&launch).expect("the log reads").is_none(), "failed activity writes write nothing");
     }
 }
 
@@ -6184,7 +6181,7 @@ async fn agent_activity_duplicates_skip_the_writer() {
     let (_tmp, daemon, primitives, launch) = activity_failure_test_daemon().await;
     primitives.sessions().ensure(&launch, agent_session_request(), Timestamp(0)).unwrap();
     primitives.sessions().observe(&launch, Activity::Working, "UserPromptSubmit".into(), Timestamp(1)).unwrap();
-    let before = primitives.sessions().get(&launch).unwrap();
+    let before = primitives.sessions().get(&launch).expect("the log reads").unwrap();
     let mut event = AgentHookEvent::builder()
         .attachable_id(AttachableId::new("candidate"))
         .harness(AgentHarness::ClaudeCode)
@@ -6193,14 +6190,14 @@ async fn agent_activity_duplicates_skip_the_writer() {
         .terminal(flotilla_protocol::AgentHookTerminalRef { namespace: "flotilla".into(), session_name: "agent".into() })
         .build();
     super::request_dispatch::record_hook_observation(Some(daemon.lifecycle_reads()), &primitives, &event).await.unwrap();
-    assert_eq!(primitives.sessions().get(&launch).unwrap(), before);
+    assert_eq!(primitives.sessions().get(&launch).expect("the log reads").unwrap(), before);
     event.event_type = AgentEventType::Idle;
     event.terminal = Some(flotilla_protocol::AgentHookTerminalRef { namespace: "flotilla".into(), session_name: "gone".into() });
     assert!(
         super::request_dispatch::record_hook_observation(Some(daemon.lifecycle_reads()), &primitives, &event).await.is_err(),
         "changed activity still validates the session's launch"
     );
-    assert_eq!(primitives.sessions().get(&launch).unwrap(), before);
+    assert_eq!(primitives.sessions().get(&launch).expect("the log reads").unwrap(), before);
     drop(daemon);
 }
 

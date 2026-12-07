@@ -42,10 +42,10 @@ pub mod vessel;
 pub mod vessel_actuator;
 pub use flotilla_engine_store::watch;
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use flotilla_schema::Identity;
-use flotilla_schema::Timestamp;
+use flotilla_engine_store::{views::Views, StoreLog};
+use flotilla_schema::{Identity, IndexQuery, Kind, Timestamp};
 use flotilla_schema_sqlite::{Read, StoreError};
 use flotilla_state_machines::{
     machines::{
@@ -55,7 +55,7 @@ use flotilla_state_machines::{
         },
         vessel::VesselKind,
     },
-    Cause, Gathered, Home, InputRead, Log, Outcome, Ref, Resource, Source, Version, WriteError,
+    Cause, Gathered, Home, InputRead, Log, LogError, MemoryLog, Outcome, Ref, Resource, Source, Version, WriteError,
 };
 
 use crate::stored::{
@@ -246,6 +246,15 @@ impl std::fmt::Display for EngineError {
     }
 }
 
+impl From<LogError> for EngineError {
+    fn from(error: LogError) -> Self {
+        match error.moved() {
+            Some(_) => EngineError::Moved(error.to_string()),
+            None => EngineError::Failed(error.to_string()),
+        }
+    }
+}
+
 impl<K: LifecycleKind> From<WriteError<Lifecycle<K>>> for EngineError {
     fn from(error: WriteError<Lifecycle<K>>) -> Self {
         match error {
@@ -263,14 +272,14 @@ pub trait Lifecycles<K: LifecycleKind>: Send + Sync {
     fn home(&self) -> &str;
 
     /// The resource as the engine holds it.
-    fn get(&self, name: &str) -> Option<Resource<Lifecycle<K>>>;
+    fn get(&self, name: &str) -> Result<Option<Resource<Lifecycle<K>>>, EngineError>;
 
     /// This home's live resources (Requested, Realised or Releasing), as the engine holds them.
-    fn live(&self) -> Vec<Resource<Lifecycle<K>>>;
+    fn live(&self) -> Result<Vec<Resource<Lifecycle<K>>>, EngineError>;
 
     /// This home's newest launch of `of`, for a kind whose resources are launches
     /// ([`crate::stored::Launches`]); none for any other kind.
-    fn newest_launch(&self, of: &str) -> Option<Resource<Lifecycle<K>>>;
+    fn newest_launch(&self, of: &str) -> Result<Option<Resource<Lifecycle<K>>>, EngineError>;
 
     /// Requests `name`; it starts Requested. For a kind whose resources are launches, `name` is
     /// the name the request is a launch of, its log numbers the launch, and the resource returned
@@ -279,7 +288,7 @@ pub trait Lifecycles<K: LifecycleKind>: Send + Sync {
     fn request(&self, name: &str, request: K::Request, at: Timestamp) -> Result<Resource<Lifecycle<K>>, EngineError>;
 
     /// Requests the launch of `name` that succeeds launch `replaces`, serialized with this home's
-    /// writes, and returns its name. A retry after the successor was requested returns that
+    /// other launch requests, and returns its name. A retry after the successor was requested returns that
     /// successor.
     fn replace_launch(&self, name: &str, replaces: &str, request: K::Request, at: Timestamp) -> Result<String, EngineError>;
 
@@ -291,17 +300,65 @@ pub trait Lifecycles<K: LifecycleKind>: Send + Sync {
     fn step(&self, name: &str, step: &Step, at: Timestamp) -> Result<Resource<Lifecycle<K>>, EngineError>;
 }
 
-/// A [`Home`] over a log as the kind's [`Lifecycles`].
+/// A lifecycle kind whose live resources (Requested, Realised or Releasing) a declared partial
+/// index holds: its home reads them there, never the whole kind.
+pub trait LiveKind: LifecycleKind {
+    fn live() -> IndexQuery<Self::Request>;
+}
+
+macro_rules! live_kind {
+    ($($kind:ty),*) => {$(
+        impl LiveKind for $kind {
+            fn live() -> IndexQuery<Self::Request> {
+                <Self as LifecycleKind>::Request::live()
+            }
+        }
+    )*};
+}
+
+live_kind!(EnvironmentKind, ImageBuildKind, CloneKind, CheckoutKind, TerminalSessionKind, ProcessKind, VesselKind);
+
+/// A log that reads its home's live resources of kind `K`.
+pub trait LiveLog<K: LifecycleKind>: Log<Lifecycle<K>> {
+    fn live(&self) -> Result<Vec<Arc<Resource<Lifecycle<K>>>>, LogError>;
+}
+
+/// The store's views read through the kind's `live` index at the log's home.
+impl<K> LiveLog<K> for StoreLog
+where
+    K: LiveKind,
+    StoreLog: Log<Lifecycle<K>>,
+    Resource<Lifecycle<K>>: Kind + Send + Sync,
+{
+    fn live(&self) -> Result<Vec<Arc<Resource<Lifecycle<K>>>>, LogError> {
+        let read = Views::of(self.store()).and_then(|views| views.read()).map_err(LogError::new)?;
+        let live = read.query_at::<_, Resource<Lifecycle<K>>>(&K::live(), self.home()).map_err(LogError::new)?;
+        Ok(live.into_iter().map(|found| found.value).collect())
+    }
+}
+
+/// The in-memory log reads the live resources it holds.
+impl<K: LifecycleKind> LiveLog<K> for MemoryLog<Lifecycle<K>> {
+    fn live(&self) -> Result<Vec<Arc<Resource<Lifecycle<K>>>>, LogError> {
+        Ok(self.resources()?.into_iter().filter(|resource| resource.state().live()).collect())
+    }
+}
+
+/// A [`Home`] over a log as the kind's [`Lifecycles`]. Its steps run at once: each writes under
+/// the version it read, and the log refuses one whose resource another step moved first.
 pub struct LifecycleHome<K: LifecycleKind, L: Log<Lifecycle<K>>> {
     name: String,
-    home: Mutex<Home<Lifecycle<K>, L>>,
+    home: Home<Lifecycle<K>, L>,
+    /// Held across a launch's request, replacement or predecessor's end: each reads which launch
+    /// of the name is newest before it writes, and no stored record refuses a second launch.
+    launching: Mutex<()>,
     dependencies: Option<Dependencies<K::Request>>,
 }
 
 impl<K: LifecycleKind, L: Log<Lifecycle<K>>> LifecycleHome<K, L> {
     /// `home` writing at the home it is named by.
     pub fn new(name: impl Into<String>, home: Home<Lifecycle<K>, L>) -> Self {
-        Self { name: name.into(), home: Mutex::new(home), dependencies: None }
+        Self { name: name.into(), home, launching: Mutex::new(()), dependencies: None }
     }
 
     /// This home, refusing a request while what `dependencies` reads it depends on is releasing:
@@ -320,9 +377,13 @@ impl<K: LifecycleKind, L: Log<Lifecycle<K>>> LifecycleHome<K, L> {
         Ok(StepWorld { fence, ..StepWorld::default() })
     }
 
-    /// The home, for a restore or a read of its log.
-    pub fn with_home<T>(&self, read: impl FnOnce(&mut Home<Lifecycle<K>, L>) -> T) -> T {
-        read(&mut self.home.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    /// The home, for a read of its log.
+    pub fn home(&self) -> &Home<Lifecycle<K>, L> {
+        &self.home
+    }
+
+    fn launching(&self) -> MutexGuard<'_, ()> {
+        self.launching.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -351,9 +412,9 @@ fn evidence(name: &str, step: &Step) -> StepWorld {
 
 /// The edge an early failure writes over `state`: none when its pending failure already has
 /// this cause, so a burst of early tries failing alike writes nothing.
-fn failed_early(state: Option<&LifecycleState>, cause: &Cause, retryable: bool) -> Option<FailedEarly> {
+fn failed_early(state: &LifecycleState, cause: &Cause, retryable: bool) -> Option<FailedEarly> {
     match state {
-        Some(LifecycleState::Requested { last_failure: Some(last), .. }) if last.cause == *cause && last.retryable == retryable => None,
+        LifecycleState::Requested { last_failure: Some(last), .. } if last.cause == *cause && last.retryable == retryable => None,
         _ => Some(FailedEarly { cause: cause.clone(), retryable }),
     }
 }
@@ -362,19 +423,19 @@ fn failed_early(state: Option<&LifecycleState>, cause: &Cause, retryable: bool) 
 /// still realised: a successor's request authorizes it. A launch with no predecessor, or one
 /// already ended, needs nothing.
 fn finish_predecessor<K: LifecycleKind, L: Log<Lifecycle<K>>>(
-    home: &mut Home<Lifecycle<K>, L>,
+    home: &Home<Lifecycle<K>, L>,
     name: &str,
     at: Timestamp,
 ) -> Result<(), EngineError> {
-    let held = home.get(name).ok_or(EngineError::Unknown)?;
+    let held = home.get(name)?.ok_or(EngineError::Unknown)?;
     let Some((of, n)) = K::launch(held.spec()) else { return Ok(()) };
-    let Some(previous) = home.newest_launch(of, Some(n)) else { return Ok(()) };
-    let previous_name = previous.name().to_owned();
+    let Some(previous) = home.newest_launch(of, Some(n))? else { return Ok(()) };
     match previous.state() {
         LifecycleState::Realised { .. } | LifecycleState::Releasing { .. } => {
+            let previous_name = previous.name();
             let cause = flotilla_state_machines::machines::lifecycle::VanishCause::lost();
             let step = Step::Vanished { cause: cause.clone() };
-            home.apply(&previous_name, Vanish { cause, observed: Ref::new(&previous_name) }, &evidence(&previous_name, &step), at)?;
+            home.apply_to(&previous, Vanish { cause, observed: Ref::new(previous_name) }, &evidence(previous_name, &step), at)?;
             Ok(())
         }
         LifecycleState::Gone { .. } | LifecycleState::GaveUp { .. } => Ok(()),
@@ -383,64 +444,67 @@ fn finish_predecessor<K: LifecycleKind, L: Log<Lifecycle<K>>>(
 }
 
 /// The launch numbered just below launch `resource` of its name, at `home`.
-fn predecessor<'h, K: LifecycleKind, L: Log<Lifecycle<K>>>(
-    home: &'h Home<Lifecycle<K>, L>,
+fn predecessor<K: LifecycleKind, L: Log<Lifecycle<K>>>(
+    home: &Home<Lifecycle<K>, L>,
     resource: &Resource<Lifecycle<K>>,
-) -> Option<&'h Resource<Lifecycle<K>>> {
-    let (of, n) = K::launch(resource.spec())?;
-    home.newest_launch(of, Some(n))
+) -> Result<Option<Arc<Resource<Lifecycle<K>>>>, EngineError> {
+    let Some((of, n)) = K::launch(resource.spec()) else { return Ok(None) };
+    Ok(home.newest_launch(of, Some(n))?)
 }
 
 impl<K, L> Lifecycles<K> for LifecycleHome<K, L>
 where
     K: LifecycleKind,
     K::Request: Send + Sync,
-    L: Log<Lifecycle<K>> + Send,
+    L: LiveLog<K> + Send + Sync,
 {
     fn home(&self) -> &str {
         &self.name
     }
 
-    fn get(&self, name: &str) -> Option<Resource<Lifecycle<K>>> {
-        self.home.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(name).cloned()
+    fn get(&self, name: &str) -> Result<Option<Resource<Lifecycle<K>>>, EngineError> {
+        Ok(self.home.get(name)?.map(|resource| Resource::clone(&resource)))
     }
 
-    fn live(&self) -> Vec<Resource<Lifecycle<K>>> {
-        let home = self.home.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        home.resources().filter(|resource| resource.state().live()).cloned().collect()
+    fn live(&self) -> Result<Vec<Resource<Lifecycle<K>>>, EngineError> {
+        Ok(self.home.log().live()?.iter().map(|resource| Resource::clone(resource)).collect())
     }
 
-    fn newest_launch(&self, of: &str) -> Option<Resource<Lifecycle<K>>> {
-        self.home.lock().unwrap_or_else(std::sync::PoisonError::into_inner).newest_launch(of, None).cloned()
+    fn newest_launch(&self, of: &str) -> Result<Option<Resource<Lifecycle<K>>>, EngineError> {
+        Ok(self.home.newest_launch(of, None)?.map(|resource| Resource::clone(&resource)))
     }
 
     fn request(&self, name: &str, request: K::Request, at: Timestamp) -> Result<Resource<Lifecycle<K>>, EngineError> {
-        let mut home = self.home.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((of, _)) = K::launch(&request) {
-            if of != name {
-                return Err(EngineError::Failed(format!("a request for {name} is a launch of {of}")));
+        let _launching = match K::launch(&request) {
+            Some((of, _)) => {
+                if of != name {
+                    return Err(EngineError::Failed(format!("a request for {name} is a launch of {of}")));
+                }
+                let launching = self.launching();
+                if let Some(held) = self.home.newest_launch(of, None)? {
+                    return Err(EngineError::Raced { latest: held.name().to_owned() });
+                }
+                Some(launching)
             }
-            if let Some(held) = home.newest_launch(of, None) {
-                return Err(EngineError::Raced { latest: held.name().to_owned() });
-            }
-        }
+            None => None,
+        };
         let world = self.admission(&request)?;
-        Ok(home.create(name, request, &world, at)?.resource.clone())
+        Ok(self.home.create(name, request, &world, at)?.resource)
     }
 
     fn replace_launch(&self, name: &str, replaces: &str, request: K::Request, at: Timestamp) -> Result<String, EngineError> {
-        let mut home = self.home.lock().map_err(|_| EngineError::Failed("lifecycle home lock poisoned".into()))?;
+        let _launching = self.launching();
         if K::launch(&request).is_none_or(|(of, _)| of != name) {
             return Err(EngineError::Failed(format!("a replacement of {replaces} is no launch of {name}")));
         }
-        let latest = home.newest_launch(name, None).ok_or(EngineError::Unknown)?;
+        let latest = self.home.newest_launch(name, None)?.ok_or(EngineError::Unknown)?;
         let latest_name = latest.name().to_owned();
         if latest_name != replaces {
             // A retry after the successor was requested: it ends its predecessor and serves.
             let retried = matches!(latest.state(), LifecycleState::Requested { .. })
-                && predecessor(&home, latest).is_some_and(|previous| previous.name() == replaces);
+                && predecessor(&self.home, &latest)?.is_some_and(|previous| previous.name() == replaces);
             if retried {
-                finish_predecessor(&mut home, &latest_name, at)?;
+                finish_predecessor(&self.home, &latest_name, at)?;
                 return Ok(latest_name);
             }
             return Err(EngineError::Failed(format!("launch {replaces} is no longer latest ({latest_name})")));
@@ -450,78 +514,65 @@ where
         }
         // Only the durable Requested record authorizes ending its predecessor.
         let world = self.admission(&request)?;
-        let next = home.create(name, request, &world, at)?.resource.name().to_owned();
-        finish_predecessor(&mut home, &next, at)?;
+        let next = self.home.create(name, request, &world, at)?.resource.name().to_owned();
+        finish_predecessor(&self.home, &next, at)?;
         Ok(next)
     }
 
     fn finish_launch_request(&self, name: &str, at: Timestamp) -> Result<(), EngineError> {
-        let mut home = self.home.lock().map_err(|_| EngineError::Failed("lifecycle home lock poisoned".into()))?;
-        finish_predecessor(&mut home, name, at)
+        let _launching = self.launching();
+        finish_predecessor(&self.home, name, at)
     }
 
     fn step(&self, name: &str, step: &Step, at: Timestamp) -> Result<Resource<Lifecycle<K>>, EngineError> {
-        let mut home = self.home.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let world = evidence(name, step);
+        let current = self.home.get(name)?.ok_or(EngineError::Unknown)?;
+        let current = Resource::clone(&current);
+        let apply = |resource: &Resource<Lifecycle<K>>, edge: LifecycleEdge| {
+            self.home.apply_to(resource, edge, &world, at).map(|(next, _)| next).map_err(EngineError::from)
+        };
         match step {
             Step::Attempted(outcome) | Step::Kept(outcome) => {
-                apply_attempt::<K, _, _>(
-                    &mut *home,
-                    outcome,
-                    matches!(step, Step::Attempted(_)),
-                    |home| home.get(name).map(|resource| resource.state().clone()),
-                    |home, edge| home.apply(name, edge, &world, at).map(|_| ()),
-                )?;
+                apply_attempt::<K, _>(current, outcome, matches!(step, Step::Attempted(_)), apply)
             }
-            Step::FailedEarly { cause, retryable } => {
-                if let Some(edge) = failed_early(home.get(name).map(Resource::state), cause, *retryable) {
-                    home.apply(name, edge, &world, at)?;
-                }
-            }
-            Step::Realised { identity } => {
-                home.apply(name, Realise { identity: identity.clone(), observed: Ref::new(name) }, &world, at)?;
-            }
-            Step::BeginRelease(_) => {
-                home.apply(name, BeginRelease { holders: Ref::new(name), blockers: Ref::new(name) }, &world, at)?;
-            }
-            Step::Released => {
-                home.apply(name, Release { teardown: Ref::new(name) }, &world, at)?;
-            }
-            Step::Vanished { cause } => {
-                home.apply(name, Vanish { cause: cause.clone(), observed: Ref::new(name) }, &world, at)?;
-            }
+            Step::FailedEarly { cause, retryable } => match failed_early(current.state(), cause, *retryable) {
+                Some(edge) => apply(&current, edge.into()),
+                None => Ok(current),
+            },
+            Step::Realised { identity } => apply(&current, Realise { identity: identity.clone(), observed: Ref::new(name) }.into()),
+            Step::BeginRelease(_) => apply(&current, BeginRelease { holders: Ref::new(name), blockers: Ref::new(name) }.into()),
+            Step::Released => apply(&current, Release { teardown: Ref::new(name) }.into()),
+            Step::Vanished { cause } => apply(&current, Vanish { cause: cause.clone(), observed: Ref::new(name) }.into()),
         }
-        Ok(home.get(name).cloned().expect("stepped"))
     }
 }
 
 /// Finish a durable exhausted attempt before accepting another report of the same failure.
-/// Read and write use the same home lock; a failed GiveUp therefore resumes without retallying.
-/// One that `gives_up` not is only recorded.
-fn apply_attempt<K: LifecycleKind, H, E>(
-    home: &mut H,
+/// Each edge is written under the version its decision read, so a step that read the resource
+/// before another moved it is refused rather than tallied twice; a failed GiveUp therefore
+/// resumes without retallying. One that `gives_up` not is only recorded.
+fn apply_attempt<K: LifecycleKind, E>(
+    current: Resource<Lifecycle<K>>,
     outcome: &Outcome,
     gives_up: bool,
-    state: impl Fn(&H) -> Option<LifecycleState>,
-    mut apply: impl FnMut(&mut H, LifecycleEdge) -> Result<(), E>,
-) -> Result<(), E> {
+    mut apply: impl FnMut(&Resource<Lifecycle<K>>, LifecycleEdge) -> Result<Resource<Lifecycle<K>>, E>,
+) -> Result<Resource<Lifecycle<K>>, E> {
     let cause = match outcome {
         Outcome::Failed { cause, .. } => Some(cause),
         _ => None,
     };
-    let exhausted = |home: &H| {
-        state(home).and_then(|state| match reads::judge::<K>(&state) {
-            reads::Judgement::Exhausted { last } => Some(last),
-            _ => None,
-        })
+    let exhausted = |resource: &Resource<Lifecycle<K>>| match reads::judge::<K>(resource.state()) {
+        reads::Judgement::Exhausted { last } => Some(last),
+        _ => None,
     };
-    if exhausted(home).as_ref().is_none_or(|last| Some(last) != cause) {
-        apply(home, Attempted { outcome: outcome.clone() }.into())?;
+    let mut current = current;
+    if exhausted(&current).as_ref().is_none_or(|last| Some(last) != cause) {
+        current = apply(&current, Attempted { outcome: outcome.clone() }.into())?;
     }
-    if let Some(cause) = cause.filter(|_| gives_up && exhausted(home).is_some()) {
-        apply(home, GiveUp { cause: cause.clone() }.into())?;
+    if let Some(cause) = cause.filter(|_| gives_up && exhausted(&current).is_some()) {
+        current = apply(&current, GiveUp { cause: cause.clone() }.into())?;
     }
-    Ok(())
+    Ok(current)
 }
 
 /// The old object a launch key (`<old>#<n>`) is of, split at the last `#`, so an old name

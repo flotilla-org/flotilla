@@ -89,6 +89,8 @@ pub type Process = Lifecycle<ProcessKind>;
     kind = "Process",
     code = "pc",
     state = LifecycleState,
+    // Live launches (Requested, Realised or Releasing), oldest state first: a home's live set.
+    index(name = "live", order(state_since), when(state in [Requested, Realised, Releasing])),
     index(name = "by_environment", eq(environment)),
     index(name = "by_holder", eq(holder)),
     // A name's launches in launch order: the newest is the last.

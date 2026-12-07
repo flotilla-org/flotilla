@@ -79,12 +79,12 @@ pub struct SessionPort<L: Log<AgentSession>> {
 }
 impl<L: Log<AgentSession>> SessionPort<L> {
     pub fn new(name: &str, log: L) -> Self {
-        let mut home = Home::with_log("test", log).expect("session declaration");
+        let home = Home::with_log("test", log).expect("session declaration");
         home.create(name, agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(0)).expect("create consumer");
         Self { home, name: name.into() }
     }
-    pub fn resource(&self) -> &Resource<AgentSession> {
-        self.home.get(&self.name).expect("session")
+    pub fn resource(&self) -> std::sync::Arc<Resource<AgentSession>> {
+        self.home.get(&self.name).expect("the log reads").expect("session")
     }
 }
 impl<L: Log<AgentSession> + Send + flotilla_inbox::ConsumerLog> ConsumerPort for SessionPort<L> {

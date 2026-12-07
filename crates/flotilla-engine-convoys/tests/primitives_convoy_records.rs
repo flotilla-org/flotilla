@@ -138,7 +138,7 @@ async fn a_launch_reads_its_seats_links_stalls_and_end() {
     convoys.world(|world| world.projects.put(&Ref::new(project().as_str()), ()));
     let reserved = convoys.reserve("fix-it", Timestamp(1_000_000)).expect("reserved");
     convoys.create_reserved(&reserved, request(), Timestamp(1_000_000)).expect("admitted");
-    let launch = convoys.get("fix-it").expect("launch").name().to_owned();
+    let launch = convoys.get("fix-it").expect("the log reads").expect("launch").name().to_owned();
 
     settled(&service).await;
     let record = records.get(&launch, None).expect("read").expect("held");
@@ -231,7 +231,7 @@ async fn an_undecodable_launch_is_listed_as_unreadable_beside_the_others() {
     convoys.world(|world| world.projects.put(&Ref::new(project().as_str()), ()));
     let reserved = convoys.reserve("fix-it", Timestamp(1_000_000)).expect("reserved");
     convoys.create_reserved(&reserved, request(), Timestamp(1_000_000)).expect("admitted");
-    let readable = convoys.get("fix-it").expect("launch").name().to_owned();
+    let readable = convoys.get("fix-it").expect("the log reads").expect("launch").name().to_owned();
     let broken = ConvoyRequest {
         role: String::new(),
         launch_of: "broken".into(),
@@ -240,7 +240,7 @@ async fn an_undecodable_launch_is_listed_as_unreadable_beside_the_others() {
     };
     let reserved = convoys.reserve("broken", Timestamp(2_000_000)).expect("reserved");
     convoys.create_reserved(&reserved, broken, Timestamp(2_000_000)).expect("admitted");
-    let unreadable = convoys.get("broken").expect("launch").name().to_owned();
+    let unreadable = convoys.get("broken").expect("the log reads").expect("launch").name().to_owned();
 
     settled(&service).await;
     for listing in [records.at(HOME).expect("at home"), records.every().expect("every")] {
@@ -294,7 +294,7 @@ fn admitted(convoys: &Convoys) -> String {
     convoys.world(|world| world.authority.put(&Ref::new("granted"), true));
     let reserved = convoys.reserve("fix-it", Timestamp(1_000_000)).expect("reserved");
     convoys.create_reserved(&reserved, request(), Timestamp(1_000_000)).expect("admitted");
-    convoys.get("fix-it").expect("launch").name().to_owned()
+    convoys.get("fix-it").expect("the log reads").expect("launch").name().to_owned()
 }
 
 /// Ends `launch` as failed at two seconds and retires it at three; the version of its end.
@@ -456,7 +456,7 @@ async fn a_handoff_reads_as_handed_back() {
     let reassign = Reassign { promise: PromiseId(0), to: reviewer, by: coder, authority: Authority::Owner };
     convoys.apply("fix-it", reassign, Timestamp(3_000_000)).expect("reassigned");
 
-    let launch = convoys.get("fix-it").expect("launch").name().to_owned();
+    let launch = convoys.get("fix-it").expect("the log reads").expect("launch").name().to_owned();
     settled(&service).await;
     let record = records.get(&launch, None).expect("read").expect("held");
     assert!(record.seats["work"]["coder"].handed_back);

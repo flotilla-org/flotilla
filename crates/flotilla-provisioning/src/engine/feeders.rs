@@ -113,7 +113,7 @@ impl EngineFeeders {
     /// One try at the launch that serves `request` for its process.
     fn serve(&self, request: &ProcessRequest) -> Result<String, EngineError> {
         let process = &request.launch_of;
-        match self.lifecycles.newest_launch(process) {
+        match self.lifecycles.newest_launch(process)? {
             Some(held) if held.spec().environment != request.environment || held.spec().holder != request.holder => {
                 Err(EngineError::Failed(format!(
                     "feeder {process} is held in environment {} for {:?}",
@@ -167,7 +167,8 @@ impl FeederRecords for EngineFeeders {
     }
 
     fn live(&self) -> Result<Vec<FeederRecord>, String> {
-        let names: Vec<String> = self.lifecycles.live().iter().map(|launch| launch.name().to_owned()).collect();
+        let names: Vec<String> =
+            self.lifecycles.live().map_err(|error| error.to_string())?.iter().map(|launch| launch.name().to_owned()).collect();
         let home = self.home().to_owned();
         self.records("live here", |read| {
             let mut views = Vec::with_capacity(names.len());

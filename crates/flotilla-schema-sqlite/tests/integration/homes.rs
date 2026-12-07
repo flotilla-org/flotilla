@@ -3,7 +3,10 @@
 //! the store gave its write, and its history is the store's log, read in pages as a range over
 //! (resource, sequence) and decoded back into the events the home returned.
 
-use std::fmt::Debug;
+use std::{
+    fmt::Debug,
+    sync::{Arc, Mutex},
+};
 
 use flotilla_schema::{Cbor, EdgeEvent, Identity, Kind, KindSpec, Labelled, NewChange, StateData, Timestamp};
 use flotilla_schema_sqlite::{Stamp, Store};
@@ -20,7 +23,7 @@ use crate::fixtures::{addr, message, store, LOCAL};
 /// `insert` and each edge an `apply_edge` under the stamp the home holds, each in its own
 /// transaction, and the store's stamp is the version the home adopts.
 struct StoreLog {
-    store: Store,
+    store: Mutex<Store>,
 }
 
 fn refused(error: impl std::error::Error + Send + Sync + 'static) -> LogError {
@@ -35,18 +38,54 @@ where
     EdgePayload<M::Edge>: Cbor,
     M::Edge: Cbor,
 {
-    fn create(&mut self, writer: &str, at: Timestamp, resource: &Resource<M>, _: &[InputRead]) -> Result<Version, LogError> {
-        let mut write = self.store.write().map_err(refused)?;
+    fn get(&self, name: &str) -> Result<Option<Arc<Resource<M>>>, LogError> {
+        let mut store = self.store.lock().expect("store");
+        let mut read = store.read().map_err(refused)?;
+        let Some(id) = read.resolve(Resource::<M>::CODE, name, LOCAL).map_err(refused)? else { return Ok(None) };
+        let loaded = read.load::<Resource<M>>(id).map_err(refused)?;
+        Ok(loaded.map(|loaded| Arc::new(loaded.value.with_identity(&loaded.name, loaded.version))))
+    }
+
+    fn newest_launch(&self, of: &str, before: Option<u64>) -> Result<Option<Arc<Resource<M>>>, LogError> {
+        let launches = Log::<M>::resources(self)?.into_iter().filter_map(|resource| match M::launch(resource.spec()) {
+            Some((launched, n)) if launched == of && before.is_none_or(|before| n < before) => Some((n, resource)),
+            _ => None,
+        });
+        Ok(launches.max_by_key(|(n, _)| *n).map(|(_, launch)| launch))
+    }
+
+    fn resources(&self) -> Result<Vec<Arc<Resource<M>>>, LogError> {
+        let mut store = self.store.lock().expect("store");
+        let mut read = store.read().map_err(refused)?;
+        let (mut resources, mut after) = (Vec::new(), None);
+        loop {
+            let page = read.scan::<Resource<M>>(LOCAL, after, 64).map_err(refused)?;
+            for id in page.ids {
+                if let Some(loaded) = read.load::<Resource<M>>(id).map_err(refused)? {
+                    resources.push(Arc::new(loaded.value.with_identity(&loaded.name, loaded.version)));
+                }
+            }
+            after = page.next;
+            if after.is_none() {
+                return Ok(resources);
+            }
+        }
+    }
+
+    fn create(&self, writer: &str, at: Timestamp, resource: &Resource<M>, _: &[InputRead]) -> Result<Version, LogError> {
+        let mut store = self.store.lock().expect("store");
+        let mut write = store.write().map_err(refused)?;
         let stamp = write.insert(resource.name(), resource, &NewChange::new(writer, at)).map_err(refused)?;
         write.commit().map_err(refused)?;
         Ok(Version(stamp.version))
     }
 
-    fn edge(&mut self, writer: &str, previous: &StoredState<M>, next: &Resource<M>, event: &EdgeEventOf<M>) -> Result<Version, LogError> {
+    fn edge(&self, writer: &str, previous: &StoredState<M>, next: &Resource<M>, event: &EdgeEventOf<M>) -> Result<Version, LogError> {
         // Every master a message's edge could name is a session at this home; none of these does.
         let master = |name: &str| Identity { kind: Resource::<Message>::CODE, name: name.to_owned(), home: LOCAL.to_owned() };
         let edge = next.stored_edge_about(previous, event, master).map_err(refused)?;
-        let mut write = self.store.write().map_err(refused)?;
+        let mut store = self.store.lock().expect("store");
+        let mut write = store.write().map_err(refused)?;
         let id = write.resolve(Resource::<M>::CODE, next.name(), LOCAL).map_err(refused)?.ok_or_else(|| LogError::new("not stored"))?;
         let stamp = write.apply_edge(Stamp { id, version: next.version().0 }, edge, &NewChange::new(writer, event.at)).map_err(refused)?;
         write.commit().map_err(refused)?;
@@ -55,7 +94,7 @@ where
 }
 
 fn home() -> Home<Message, StoreLog> {
-    Home::with_log("kiwi", StoreLog { store: store() }).expect("valid declaration")
+    Home::with_log("kiwi", StoreLog { store: Mutex::new(store()) }).expect("valid declaration")
 }
 
 fn at(micros: i64) -> Timestamp {
@@ -86,7 +125,7 @@ where
     EdgePayload<M::Edge>: Cbor,
     M::Edge: Cbor,
 {
-    let mut read = home.log_mut().store.read().expect("read");
+    let mut read = home.log_mut().store.get_mut().expect("store").read().expect("read");
     let id = read.resolve(Resource::<M>::CODE, name, LOCAL).expect("resolve").expect("stored");
     read.load::<Resource<M>>(id).expect("load").expect("present").value
 }
@@ -105,13 +144,14 @@ fn a_home_over_the_store_adopts_each_writes_home_seq() {
     home.apply("a", deliver(), &world, at(2)).expect("delivered");
     home.apply("b", deliver(), &world, at(3)).expect("delivered");
     home.apply("a", Settle { by: Settlement::Answered }, &world, at(4)).expect("settled");
-    let versions = [home.get("a").expect("a").version(), home.get("b").expect("b").version()];
+    let versions =
+        [home.get("a").expect("the log reads").expect("a").version(), home.get("b").expect("the log reads").expect("b").version()];
     assert_eq!(versions, [Version(10), Version(8)], "a's writes took 2, 6 and 10, b's 4 and 8; their changes the odd ones");
     for name in ["a", "b"] {
-        let held = home.get(name).expect("held").clone();
+        let held = Resource::clone(&home.get(name).expect("the log reads").expect("held"));
         assert_eq!(loaded(&mut home, name), held, "the home holds what the store holds, at its version");
     }
-    assert_eq!(home.log_mut().store.read().expect("read").last_sequence(LOCAL).expect("sequence"), 10);
+    assert_eq!(home.log_mut().store.get_mut().expect("store").read().expect("read").last_sequence(LOCAL).expect("sequence"), 10);
 }
 
 // Behaviour (R1): history is no part of the resource the home decides on: loading the current state
@@ -128,7 +168,7 @@ fn history_is_a_paged_range_over_the_log_that_decodes_to_the_homes_events() {
     home.apply("b", deliver(), &world, at(3)).expect("delivered");
     events.push(home.apply("a", Settle { by: Settlement::Answered }, &world, at(4)).expect("settled"));
 
-    let mut read = home.log_mut().store.read().expect("read");
+    let mut read = home.log_mut().store.get_mut().expect("store").read().expect("read");
     let id = read.resolve(Resource::<Message>::CODE, "a", LOCAL).expect("resolve").expect("stored");
     let (mut pages, mut after, mut entries) = (0, 0, Vec::new());
     loop {
@@ -159,16 +199,16 @@ fn history_is_a_paged_range_over_the_log_that_decodes_to_the_homes_events() {
 }
 
 // Behaviour (R2): the log's refusal is the write's. A write the store refuses (here, the stored
-// version moved under the home: a spec edit by another writer) is `WriteError::Log`, and the home's
-// resource keeps its state and version.
+// version moved under the step: a spec edit by another writer after the step read it) is
+// `WriteError::Log`, and the resource stays as the other writer left it.
 #[test]
 fn a_write_the_store_refuses_leaves_the_homes_resource_as_it_was() {
     let mut home = home();
     let world = world(&["a"]);
     home.create("a", message::sample_spec(), &world, at(1)).expect("created");
-    let before = home.get("a").expect("a").clone();
+    let read = home.get("a").expect("the log reads").expect("a");
     {
-        let mut write = home.log_mut().store.write().expect("write");
+        let mut write = home.log_mut().store.get_mut().expect("store").write().expect("write");
         let id = write.resolve(Resource::<Message>::CODE, "a", LOCAL).expect("resolve").expect("stored");
         let current = write.load::<Resource<Message>>(id).expect("load").expect("present");
         let spec = MessageSpec { inbox: addr("elsewhere"), ..current.value.spec().clone() };
@@ -176,9 +216,10 @@ fn a_write_the_store_refuses_leaves_the_homes_resource_as_it_was() {
         write.update(&current, &edited, &NewChange::new("other", at(2))).expect("edit");
         write.commit().expect("commit");
     }
-    let refused = home.apply("a", deliver(), &world, at(3));
+    let edited = loaded::<Message>(&mut home, "a");
+    let refused = home.apply_to(&read, deliver(), &world, at(3));
     assert!(matches!(refused, Err(WriteError::Log(_))), "{refused:?}");
-    assert_eq!(home.get("a"), Some(&before), "the refused write left the resource as it was");
+    assert_eq!(loaded::<Message>(&mut home, "a"), edited, "the refused write left the resource as it was");
 }
 
 /// How many times `needle` occurs in `bytes`.
@@ -197,7 +238,7 @@ fn a_messages_body_is_stored_at_most_twice() {
     home.create("m", spec, &MemoryMessageWorld::default(), at(1)).expect("created");
     let needle = text.as_bytes();
 
-    let mut store = std::mem::replace(&mut home.log_mut().store, store());
+    let mut store = std::mem::replace(home.log_mut().store.get_mut().expect("store"), store());
     let entries = store.read().expect("read").changes_since(LOCAL, 0, 10).expect("log");
     let [create] = entries.as_slice() else { panic!("one entry: {entries:?}") };
     assert_eq!(create.arguments, None, "a create has no arguments");

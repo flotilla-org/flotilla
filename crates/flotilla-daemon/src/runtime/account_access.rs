@@ -418,7 +418,7 @@ impl Policy for BindingPolicy {
     }
 
     fn live(&self) -> Result<Vec<String>, String> {
-        Ok(self.home.unretired_launches())
+        self.home.unretired_launches()
     }
 
     fn own(&self, identity: &Identity, home: &str) -> Option<String> {
@@ -450,7 +450,7 @@ impl Policy for BindingPolicy {
 
     async fn woken(&mut self, runner: &mut Runner<BindingPass>, names: Vec<String>) -> ControlFlow<()> {
         // Another home's convoy is its home's to bind.
-        let held: Vec<String> = names.into_iter().filter(|name| self.home.launch(name).is_some()).collect();
+        let held: Vec<String> = names.into_iter().filter(|name| !matches!(self.home.launch(name), Ok(None))).collect();
         self.pass(runner, held);
         ControlFlow::Continue(())
     }

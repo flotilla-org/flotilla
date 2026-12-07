@@ -164,7 +164,7 @@ impl SqliteInbox {
     pub async fn enqueue_by_subject(&self, spec: MessageSpec, id: &str, rule: SubjectRule) -> Result<BySubject, Error> {
         let name = crate::message_address(&spec.inbox, id)?;
         self.access(move |backend, state| {
-            if state.home.get(&name).is_some() || state.home.log_mut().exists(&name)? {
+            if state.resident.contains_key(&name) || state.home.log_mut().exists(&name)? {
                 return Ok(BySubject::Admitted { name, supersedes: None });
             }
             state.home.log_mut().decide_by_subject(rule);

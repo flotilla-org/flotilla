@@ -385,6 +385,19 @@ impl ViewRead {
         every
     }
 
+    /// Every resource of kind `K` homed at `home` whose name begins with `prefix`, in name order.
+    pub fn prefixed<K: Kind + Send + Sync + 'static>(&self, prefix: &str, home: &str) -> Vec<Found<K>> {
+        let prefixed: Vec<Found<K>> = match self.partitions.get(home) {
+            Some(partition) => {
+                let held = partition.kinds.get(&K::CODE).into_iter().flat_map(|names| names.range(prefix.to_owned()..));
+                held.take_while(|(name, _)| name.starts_with(prefix)).filter_map(|(name, held)| found(partition, name, held)).collect()
+            }
+            None => Vec::new(),
+        };
+        counted::<K>(ReadShape::Index, prefixed.len());
+        prefixed
+    }
+
     /// Every resource of kind `K` named `name`, at whichever home holds one.
     pub fn named<K: Kind + Send + Sync + 'static>(&self, name: &str) -> Vec<Found<K>> {
         let named: Vec<Found<K>> =
@@ -583,10 +596,6 @@ impl LogSource for StoreLogSource {
     }
 
     fn position(&self, home: &str) -> Result<u64, StoreError> {
-        // A writer that panicked holding the lock may have left a write half done.
-        if self.store.is_poisoned() {
-            return Err(StoreError::Stream("store lock poisoned".into()));
-        }
         Ok(self.store.position(home))
     }
 

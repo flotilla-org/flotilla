@@ -407,8 +407,8 @@ fn projects(request: &ConvoyRequest, known: bool) -> MemoryConvoyWorld {
 }
 
 /// The convoy under test: a create names it as a launch of [`LAUNCH_OF`].
-fn convoy(home: &Home<Convoy>) -> &Resource<Convoy> {
-    home.newest_launch(LAUNCH_OF, None).expect("exists")
+fn convoy(home: &Home<Convoy>) -> std::sync::Arc<Resource<Convoy>> {
+    home.newest_launch(LAUNCH_OF, None).expect("the log reads").expect("exists")
 }
 
 struct ConvoyConformance;
@@ -418,7 +418,7 @@ impl Conformance for ConvoyConformance {
     type Subject = Home<Convoy>;
 
     fn create(state: &Value) -> Home<Convoy> {
-        let mut home = Home::<Convoy>::new("home").expect("valid declaration");
+        let home = Home::<Convoy>::new("home").expect("valid declaration");
         let request = admitted_request(state);
         // An admitted convoy's project was known.
         home.create(LAUNCH_OF, request.clone(), &projects(&request, true), Timestamp(0)).expect("admitted");
@@ -542,7 +542,7 @@ fn check_admissions(nodes: &[Value], report: &mut Report) {
     for node in nodes.iter().filter(|node| tag(&node["probe"]) == "Admitted") {
         let probe = payload(&node["probe"]);
         let (request, result) = (&probe["request"], &probe["result"]);
-        let mut home = Home::<Convoy>::new("home").expect("valid declaration");
+        let home = Home::<Convoy>::new("home").expect("valid declaration");
         let request_value = request;
         let request = request_of(request_value);
         let world = projects(&request, boolean(&request_value["projectKnown"]));

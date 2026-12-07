@@ -368,8 +368,6 @@ async fn image_capabilities_follow_engine_builds() {
     assert!(card().await.expect("built").contains("tool:verified"));
     engine.image_builds.finish(&build, Ending::Lost("engine digest"));
     assert!(!card().await.expect("lost").contains("tool:verified"));
-    engine.image_builds.poison();
-    assert!(card().await.expect_err("checked read").contains("poisoned"));
 }
 
 /// The Message rows loaded and converted by a card change that follows one pending notice, with

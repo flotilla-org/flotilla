@@ -4,7 +4,7 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use chrono::DateTime;
-use flotilla_engine_store::{open_home, StoreLog};
+use flotilla_engine_store::StoreLog;
 use flotilla_provisioning::{
     engine::{clones::request_of, LifecycleHome, Lifecycles, Step},
     stored::{self, clone::CloneKind},
@@ -24,7 +24,7 @@ fn store() -> Arc<StoreHandle> {
 }
 
 fn clones(store: &Arc<StoreHandle>) -> Arc<dyn Lifecycles<CloneKind>> {
-    Arc::new(LifecycleHome::new(HOME, open_home(StoreLog::new(Arc::clone(store))).expect("home")))
+    Arc::new(LifecycleHome::new(HOME, flotilla_state_machines::Home::with_log(HOME, StoreLog::new(Arc::clone(store))).expect("home")))
 }
 
 fn clone_object() -> ResourceObject<OldClone> {
@@ -66,16 +66,16 @@ fn realise_clone(home: &dyn Lifecycles<CloneKind>, failing: bool) {
 // Behaviour (#3629 layer 3): a clone's failed try and its realisation are written to the decided
 // store; a home reopened over the store holds the realised clone, so a restarted daemon keeps
 // writing where it left off and refuses a second request of the name.
-#[test]
-fn engine_writes_survive_a_reopened_home() {
+#[tokio::test]
+async fn engine_writes_survive_a_reopened_home() {
     let store = store();
     let home = clones(&store);
     realise_clone(home.as_ref(), true);
 
     let reopened = clones(&store);
-    let restored = reopened.newest_launch("clone-a").expect("restored from the store");
+    let restored = reopened.newest_launch("clone-a").expect("the engine reads").expect("restored from the store");
     assert_eq!(restored.state(), &LifecycleState::Realised { identity: "/clones/repo".into() });
-    assert_eq!(restored, home.newest_launch("clone-a").expect("held"));
+    assert_eq!(restored, home.newest_launch("clone-a").expect("the engine reads").expect("held"));
     let request = restored.spec().clone();
     assert!(reopened.request("clone-a", request, flotilla_schema::Timestamp(9)).is_err(), "one clone per name");
 }
@@ -84,8 +84,8 @@ fn engine_writes_survive_a_reopened_home() {
 // requested and realised over the store (an Environment and a Checkout through their ports, as
 // their controllers realise them), and a home reopened over the store holds it realised under the
 // same identity.
-#[test]
-fn every_kind_survives_a_reopened_home() {
+#[tokio::test]
+async fn every_kind_survives_a_reopened_home() {
     use flotilla_provisioning::{
         engine::image_builds::{demand_of, launch_of},
         stored::image_build::ImageBuildKind,
@@ -104,9 +104,9 @@ fn every_kind_survives_a_reopened_home() {
     };
     let environments = EnvironmentFixture::over(HOME, Arc::clone(&store));
     environments.put_ready("env-a", &environment, None, "/work", LaunchFacts::default());
-    let restored = EnvironmentFixture::over(HOME, Arc::clone(&store)).lifecycles.get("env-a").expect("restored");
+    let restored = EnvironmentFixture::over(HOME, Arc::clone(&store)).lifecycles.get("env-a").expect("the engine reads").expect("restored");
     assert_eq!(restored.state(), &LifecycleState::Realised { identity: "/work".into() });
-    assert_eq!(restored.spec(), environments.lifecycles.get("env-a").expect("held").spec());
+    assert_eq!(restored.spec(), environments.lifecycles.get("env-a").expect("the engine reads").expect("held").spec());
     let spec = ImageBuildSpec {
         identity: "sha256:feed".into(),
         architecture: "arm64".into(),
@@ -116,15 +116,18 @@ fn every_kind_survives_a_reopened_home() {
         reservation: ImageBuildReservation { cpu: 1, disk_bytes: 1 },
     };
     let builds = || -> Arc<dyn Lifecycles<ImageBuildKind>> {
-        Arc::new(LifecycleHome::new(HOME, open_home(StoreLog::new(Arc::clone(&store))).expect("image builds")))
+        Arc::new(LifecycleHome::new(
+            HOME,
+            flotilla_state_machines::Home::with_log(HOME, StoreLog::new(Arc::clone(&store))).expect("image builds"),
+        ))
     };
     let held = builds();
     let request = launch_of("image-a", &demand_of(&spec, flotilla_schema::Ref::new("feta", HOME)).expect("demand"));
     let launch = held.request("image-a", request, Timestamp(1)).expect("launched").name().to_owned();
     held.step(&launch, &Step::Realised { identity: "sha256:beef".into() }, Timestamp(2)).expect("built");
-    let restored = builds().newest_launch("image-a").expect("restored");
+    let restored = builds().newest_launch("image-a").expect("the engine reads").expect("restored");
     assert_eq!(restored.state(), &LifecycleState::Realised { identity: "sha256:beef".into() });
-    assert_eq!(restored.spec(), held.get(&launch).expect("held").spec());
+    assert_eq!(restored.spec(), held.get(&launch).expect("the engine reads").expect("held").spec());
     // A checkout is requested and realised through its port, as its controller realises it (#3108).
     let checkouts = CheckoutFixture::over(HOME, Arc::clone(&store));
     let spec = CheckoutSpec::Worktree(CheckoutWorktreeSpec {
@@ -136,21 +139,21 @@ fn every_kind_survives_a_reopened_home() {
         clone_ref: "clone-a".into(),
     });
     let launch = checkouts.put_ready("checkout-a", &spec, None);
-    let restored = CheckoutFixture::over(HOME, Arc::clone(&store)).lifecycles.get(&launch).expect("restored");
+    let restored = CheckoutFixture::over(HOME, Arc::clone(&store)).lifecycles.get(&launch).expect("the engine reads").expect("restored");
     assert_eq!(restored.state(), &LifecycleState::Realised { identity: "/work/feature".into() });
-    assert_eq!(restored.spec(), checkouts.lifecycles.get(&launch).expect("held").spec());
+    assert_eq!(restored.spec(), checkouts.lifecycles.get(&launch).expect("the engine reads").expect("held").spec());
     let held = clones(&store);
     realise_clone(held.as_ref(), false);
-    let restored = clones(&store).newest_launch("clone-a").expect("restored");
+    let restored = clones(&store).newest_launch("clone-a").expect("the engine reads").expect("restored");
     assert_eq!(restored.state(), &LifecycleState::Realised { identity: "/clones/repo".into() });
-    assert_eq!(restored.spec(), held.newest_launch("clone-a").expect("held").spec());
+    assert_eq!(restored.spec(), held.newest_launch("clone-a").expect("the engine reads").expect("held").spec());
 }
 
 // Behaviour (ADR 0047, look-over B): a clone stored before `discovered` existed opens as not
 // discovered, its column added in place, so a clone the previous generation cloned is never
 // treated as found.
-#[test]
-fn a_clone_stored_before_discovered_reads_as_not_discovered() {
+#[tokio::test]
+async fn a_clone_stored_before_discovered_reads_as_not_discovered() {
     let store = store();
     let home = clones(&store);
     realise_clone(home.as_ref(), false);
@@ -161,7 +164,7 @@ fn a_clone_stored_before_discovered_reads_as_not_discovered() {
     let mut registry = KindRegistry::new();
     stored::register(&mut registry).expect("registry");
     let reopened = Arc::new(StoreHandle::new(Store::open(connection, HOME, registry).expect("the old shape opens")));
-    let restored = clones(&reopened).newest_launch("clone-a").expect("restored");
+    let restored = clones(&reopened).newest_launch("clone-a").expect("the engine reads").expect("restored");
     assert!(!restored.spec().discovered);
     assert_eq!(restored.state(), &LifecycleState::Realised { identity: "/clones/repo".into() });
 }

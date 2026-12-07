@@ -207,14 +207,11 @@ impl StoreHandle {
 
     /// A connection to read the store on: one of its read-only connections, waiting while every one
     /// is in use. A store with no file of its own, held in memory, has no other connection, so its
-    /// reads take its lock. Either way a read fails once a write panicked holding the lock, as a
-    /// read under it did. A read made here sees every commit made before it began.
+    /// reads take its lock, poisoned or not: a write that panicked holding it rolled its
+    /// transaction back (#3755). A read made here sees every commit made before it began.
     pub fn reader(&self) -> Result<Reader<'_>, StoreError> {
-        if self.store.is_poisoned() {
-            return Err(StoreError::Stream("store lock poisoned".into()));
-        }
         let Some(readers) = &self.readers else {
-            let guard = self.lock().map_err(|_| StoreError::Stream("store lock poisoned".into()))?;
+            let guard = self.lock().unwrap_or_else(PoisonError::into_inner);
             return Ok(Reader { held: Held::Locked(guard) });
         };
         let caller = self.timer.get().map(|_| flotilla_schema::reads::current_name());

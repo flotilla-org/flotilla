@@ -19,7 +19,6 @@ use std::{
 };
 
 use flotilla_engine_store::{
-    open_home,
     views::{Found, ViewRead},
     StoreLog,
 };
@@ -81,7 +80,10 @@ type Root = Found<Resource<ManifestRoot>>;
 pub struct EngineManifestRoots {
     service: Arc<Service>,
     home: String,
-    roots: Mutex<Home<ManifestRoot, StoreLog>>,
+    roots: Home<ManifestRoot, StoreLog>,
+    /// Held across a declaration, from reading a root's live generation to opening the next:
+    /// two declarations of one name must not both open a generation, or retire one and open none.
+    declaring: Mutex<()>,
     reads: StoreReads,
     /// The last pass's judgement of each document of each root homed here, by engine name.
     judged: Mutex<BTreeMap<String, BTreeMap<DocumentKey, DocumentState>>>,
@@ -93,16 +95,17 @@ pub struct EngineManifestRoots {
 }
 
 impl EngineManifestRoots {
-    /// Opens this home's root writer over `service`, restored from the store.
+    /// Opens this home's root writer over `service`.
     pub fn open(service: Arc<Service>, clock: Arc<dyn flotilla_resources::Clock>) -> Result<Self, String> {
         let log = StoreLog::new(service.store());
         let home = log.home().to_owned();
-        let roots = open_home::<ManifestRoot>(log)?;
+        let roots = Home::with_log(home.clone(), log).map_err(|errors| format!("ManifestRoot home: {errors:?}"))?;
         Ok(Self {
             reads: StoreReads::new(service.store()),
             service,
             home,
-            roots: Mutex::new(roots),
+            roots,
+            declaring: Mutex::new(()),
             judged: Mutex::new(BTreeMap::new()),
             judged_changes: tokio::sync::watch::Sender::new(0),
             unlogged: Mutex::default(),
@@ -114,23 +117,27 @@ impl EngineManifestRoots {
         Timestamp::from_datetime(&self.clock.now())
     }
 
-    /// The engine name of root `name`'s live generation homed here, if any.
-    fn live(&self, name: &str) -> Option<String> {
-        let roots = locked(&self.roots);
-        roots
-            .resources()
+    /// Every root homed here, each generation of each.
+    fn generations(&self) -> Result<Vec<Arc<Resource<ManifestRoot>>>, String> {
+        self.roots.resources().map_err(|error| format!("ManifestRoot home: {error}"))
+    }
+
+    /// Root `name`'s live generation homed here, if any.
+    fn live(&self, name: &str) -> Result<Option<Arc<Resource<ManifestRoot>>>, String> {
+        Ok(self
+            .generations()?
+            .into_iter()
             .filter(|root| base(root.name()) == name && matches!(root.state(), RootState::Bound { .. }))
-            .map(|root| root.name().to_owned())
-            .max_by_key(|engine| generation(engine))
+            .max_by_key(|root| generation(root.name())))
     }
 
     fn live_or_missing(&self, name: &str) -> Result<String, String> {
-        self.live(name).ok_or_else(|| format!("ManifestRoot {name} is not declared here"))
+        Ok(self.live(name)?.ok_or_else(|| format!("ManifestRoot {name} is not declared here"))?.name().to_owned())
     }
 
     /// Applies `edge` to this home's root `engine`; a write that changes nothing is done.
     fn apply(&self, engine: &str, edge: impl Into<RootEdge>) -> Result<bool, String> {
-        apply_to(&mut locked(&self.roots), engine, edge, self.now())
+        apply_to(&self.roots, engine, edge, self.now())
     }
 
     /// The view of `root`, homed at `home`.
@@ -164,7 +171,7 @@ fn live_roots(read: &ViewRead, name: Option<&str>) -> Vec<Root> {
 }
 
 /// Applies `edge` to root `engine` of `roots`; a write that changes nothing is done.
-fn apply_to(roots: &mut Home<ManifestRoot, StoreLog>, engine: &str, edge: impl Into<RootEdge>, now: Timestamp) -> Result<bool, String> {
+fn apply_to(roots: &Home<ManifestRoot, StoreLog>, engine: &str, edge: impl Into<RootEdge>, now: Timestamp) -> Result<bool, String> {
     match roots.apply(engine, edge, &(), now) {
         Ok(_) => Ok(true),
         Err(WriteError::Refused(RootRefusal::Unchanged)) => Ok(false),
@@ -327,14 +334,8 @@ impl ManifestRoots for EngineManifestRoots {
         }
         let now = self.now();
         {
-            // One lock from reading the live generation to creating the next, so two declarations
-            // of one name cannot both open the same generation, or retire one and open none.
-            let mut roots = locked(&self.roots);
-            let live = roots
-                .resources()
-                .filter(|root| base(root.name()) == name && matches!(root.state(), RootState::Bound { .. }))
-                .max_by_key(|root| generation(root.name()))
-                .map(|root| (root.name().to_owned(), root.spec().clone()));
+            let _declaring = locked(&self.declaring);
+            let live = self.live(name)?.map(|root| (root.name().to_owned(), root.spec().clone()));
             let mut open = true;
             if let Some((engine, spec)) = live {
                 let moved = spec.host != declaration.host || spec.path != declaration.path || spec.source != declaration.source;
@@ -348,14 +349,14 @@ impl ManifestRoots for EngineManifestRoots {
                 if moved {
                     // An ops binding that moved its path or source is a new declaration: the request
                     // is fixed, so the old root retires and the next generation opens.
-                    apply_to(&mut roots, &engine, Retire {}, now)?;
+                    apply_to(&self.roots, &engine, Retire {}, now)?;
                 } else {
-                    apply_to(&mut roots, &engine, Rebind { binding: declaration.binding.clone() }, now)?;
+                    apply_to(&self.roots, &engine, Rebind { binding: declaration.binding.clone() }, now)?;
                     open = false;
                 }
             }
             if open {
-                let last = roots.resources().filter(|root| base(root.name()) == name).map(|root| generation(root.name())).max();
+                let last = self.generations()?.iter().filter(|root| base(root.name()) == name).map(|root| generation(root.name())).max();
                 let next = generation_name(name, last.map_or(0, |last| last + 1));
                 let request = RootRequest {
                     host: declaration.host.clone(),
@@ -363,15 +364,15 @@ impl ManifestRoots for EngineManifestRoots {
                     source: declaration.source.clone(),
                     binding: declaration.binding.clone(),
                 };
-                roots.create(next, request, &(), now).map_err(|error| format!("declare ManifestRoot {name}: {error:?}"))?;
+                self.roots.create(next, request, &(), now).map_err(|error| format!("declare ManifestRoot {name}: {error:?}"))?;
             }
         }
         self.root(namespace, name).await?.ok_or_else(|| format!("ManifestRoot {name} vanished"))
     }
 
     async fn retire(&self, _namespace: &str, name: &str) -> Result<(), String> {
-        match self.live(name) {
-            Some(engine) => self.apply(&engine, Retire {}).map(drop),
+        match self.live(name)? {
+            Some(engine) => self.apply(engine.name(), Retire {}).map(drop),
             None => Ok(()),
         }
     }
@@ -411,7 +412,8 @@ impl ManifestRoots for EngineManifestRoots {
             }
         }
         // Settle each resolution the pass claimed and finished.
-        let resolutions = locked(&self.roots).get(&engine).map(|root| root.spec().resolutions.clone()).unwrap_or_default();
+        let held = self.roots.get(&engine).map_err(|error| format!("ManifestRoot {name}: {error}"))?;
+        let resolutions = held.map(|root| root.spec().resolutions.clone()).unwrap_or_default();
         for (key, document) in &pass.documents {
             let (Some(token), Some(finished)) = (&document.resolved_token, &document.resolution_outcome) else { continue };
             let settled = match finished {
@@ -454,7 +456,7 @@ impl ManifestRoots for EngineManifestRoots {
     async fn claim_resolution(&self, _namespace: &str, name: &str, key: &DocumentKey, token: &str) -> Result<bool, String> {
         let engine = self.live_or_missing(name)?;
         let edge = Resolve { document: document_name(key)?.0.into(), token: token.to_owned(), outcome: Outcome::Started };
-        match locked(&self.roots).apply(&engine, edge, &(), self.now()) {
+        match self.roots.apply(&engine, edge, &(), self.now()) {
             Ok(_) => Ok(true),
             Err(WriteError::Refused(RootRefusal::NoRequest | RootRefusal::Settled | RootRefusal::Unchanged)) => Ok(false),
             Err(WriteError::Refused(refusal)) => Err(format!("ManifestRoot {name}: {}", refused(&refusal))),

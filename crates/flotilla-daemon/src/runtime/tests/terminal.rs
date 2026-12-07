@@ -362,8 +362,14 @@ async fn codex_interactive_prompt_is_observed_as_needing_input() {
     let primitives = daemon.message_primitives();
     let record = "codex-crew#1";
     primitives.sessions().ensure(record, agent_session_request(), flotilla_schema::Timestamp(0)).expect("session");
-    let agent_activity =
-        || primitives.sessions().get(record).and_then(|session| session.state().observation()).map(|observation| observation.activity);
+    let agent_activity = || {
+        primitives
+            .sessions()
+            .get(record)
+            .expect("the log reads")
+            .and_then(|session| session.state().observation())
+            .map(|observation| observation.activity)
+    };
     let target = || {
         let mut target = flotilla_resources::TerminalSessionTarget::from(&spec);
         target.agent_session = Some(record);

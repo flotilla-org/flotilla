@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use flotilla_engine_store::{
     archive::{ArchiveKinds, Archiver, Due, Prepared, ARCHIVE_AFTER_MICROS},
-    open_home_with, StoreLog,
+    StoreLog,
 };
 use flotilla_provisioning::{
     engine::{
@@ -32,7 +32,7 @@ fn store() -> Arc<StoreHandle> {
 
 fn environments(store: &Arc<StoreHandle>, staged: &StagedFacts) -> Arc<dyn Lifecycles<EnvironmentKind>> {
     let log = StoreLog::new(Arc::clone(store));
-    let home = open_home_with(&log, LaunchLog::new(log.clone(), staged.clone())).expect("home");
+    let home = flotilla_state_machines::Home::with_log(HOME, LaunchLog::new(log.clone(), staged.clone())).expect("home");
     Arc::new(LifecycleHome::new(HOME, home))
 }
 
@@ -77,8 +77,8 @@ fn last_change(store: &Arc<StoreHandle>, name: &str) -> u64 {
 // Behaviour: a launch is realised with the facts its provider work reported, in the Realise
 // edge's own change; a Realise with nothing staged is refused and leaves the launch requested,
 // with no facts written.
-#[test]
-fn a_launch_is_realised_with_its_facts_in_one_change() {
+#[tokio::test]
+async fn a_launch_is_realised_with_its_facts_in_one_change() {
     let store = store();
     let staged = StagedFacts::default();
     let home = environments(&store, &staged);
@@ -86,7 +86,7 @@ fn a_launch_is_realised_with_its_facts_in_one_change() {
 
     let refused = home.step("env#1", &Step::Realised { identity: "container-1".into() }, Timestamp(2));
     assert!(refused.is_err(), "a Realise with no facts is refused");
-    assert!(matches!(home.get("env#1").expect("held").state(), LifecycleState::Requested { .. }));
+    assert!(matches!(home.get("env#1").expect("the engine reads").expect("held").state(), LifecycleState::Requested { .. }));
     assert!(stored_facts(&store, "env#1").is_none());
 
     staged.stage("env#1", facts());
@@ -97,14 +97,17 @@ fn a_launch_is_realised_with_its_facts_in_one_change() {
 
     // A reopened home (a restart) holds the launch realised; its facts are still the ones written.
     let reopened = environments(&store, &StagedFacts::default());
-    assert_eq!(reopened.get("env#1").expect("restored").state(), &LifecycleState::Realised { identity: "container-1".into() });
+    assert_eq!(
+        reopened.get("env#1").expect("the engine reads").expect("restored").state(),
+        &LifecycleState::Realised { identity: "container-1".into() }
+    );
     assert_eq!(stored_facts(&store, "env#1").expect("facts").0, facts());
 }
 
 // Behaviour: a launch's facts archive with it: its bundle ships beside the launch's, both are
 // deleted in the archive's one change, and both are expunged in the same pass.
-#[test]
-fn a_launch_s_facts_archive_with_it() {
+#[tokio::test]
+async fn a_launch_s_facts_archive_with_it() {
     let store = store();
     let staged = StagedFacts::default();
     let home = environments(&store, &staged);

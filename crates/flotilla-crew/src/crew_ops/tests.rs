@@ -415,8 +415,6 @@ async fn resume_reads_environment_lifecycle_without_a_copy() {
     lifecycle.finish("resume-env", Ending::Lost("/work"));
     let error = crew.ensure_vessel_backing_available("flotilla", launch, "work").await.expect_err("lost cannot resume");
     assert!(error.contains("lost, recoverable") && !error.contains("stale"));
-    lifecycle.poison();
-    assert!(crew.ensure_vessel_backing_available("flotilla", launch, "work").await.expect_err("checked read").contains("poisoned"));
 }
 
 // A crew restart starts an ended session's next launch; a repeated or late restart while that

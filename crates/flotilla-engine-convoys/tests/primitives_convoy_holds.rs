@@ -189,12 +189,12 @@ impl Fixture {
         });
         let reserved = convoys.reserve("fix-it", Timestamp(1_000_000)).expect("reserved");
         convoys.create_reserved(&reserved, request(document), Timestamp(1_000_000)).expect("admitted");
-        let launch = convoys.get("fix-it").expect("launch").name().to_owned();
+        let launch = convoys.get("fix-it").expect("the log reads").expect("launch").name().to_owned();
         Fixture { service, convoys, launch }
     }
 
     fn holds(&self) -> BTreeSet<String> {
-        let convoy = self.convoys.get("fix-it").expect("launch");
+        let convoy = self.convoys.get("fix-it").expect("the log reads").expect("launch");
         let read = Views::of(&self.service.store()).and_then(|views| views.read()).expect("views");
         holds(&read, &convoy, HOME).expect("holds")
     }
@@ -440,7 +440,7 @@ impl Fixture {
     }
 
     fn label(&self) -> ConvoyLabel {
-        self.convoys.launch(&self.launch).expect("launch").label()
+        self.convoys.launch(&self.launch).expect("the log reads").expect("launch").label()
     }
 }
 
@@ -607,7 +607,7 @@ async fn an_abandoned_convoys_submitted_pr_holds_it_until_the_pr_closes_or_merge
             }
         };
         tokio::time::timeout(std::time::Duration::from_secs(30), retired).await.expect("retired once its PR resolved");
-        let launch = fixture.convoys.launch(&fixture.launch).expect("launch");
+        let launch = fixture.convoys.launch(&fixture.launch).expect("the log reads").expect("launch");
         assert_eq!(launch.spec().promise(promise).expect("pr promise").1.progress.value, resolved, "{state:?}");
         follower.abort();
     }
@@ -679,7 +679,7 @@ async fn the_home_retires_a_standing_generation_once_its_role_counts_it() {
     let follower = retire::follow(Arc::clone(&fixture.convoys), clock()).expect("follow");
     assert_eq!(fixture.label(), ConvoyLabel::Abandoned);
 
-    let launch = fixture.convoys.launch(&fixture.launch).expect("launch").spec().launch;
+    let launch = fixture.convoys.launch(&fixture.launch).expect("the log reads").expect("launch").spec().launch;
     let roles = EngineStandingRoles::open(Arc::clone(&fixture.service), clock());
     roles.put("ensure-coder", &RunningValues { counted: Some(launch), ..Default::default() }).await.expect("counted");
     let retired = async {

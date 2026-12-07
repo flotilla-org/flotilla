@@ -2747,7 +2747,10 @@ impl InProcessDaemon {
     /// Wakes the Convoy controller for this home's launch `name`, writing nothing; a launch
     /// this home does not hold is refused as not found.
     async fn wake_convoy(&self, name: &str) -> Result<String, String> {
-        let launch = self.engine_convoys.launch(name).or_else(|| self.engine_convoys.get(name));
+        let launch = match self.engine_convoys.launch(name)? {
+            Some(launch) => Some(launch),
+            None => self.engine_convoys.get(name)?,
+        };
         let Some(launch) = launch else { return Err(format!("Convoy/{name} not found")) };
         if self.convoy_wakes.send(launch.name().to_owned()).is_err() {
             return Err(format!("Convoy/{name}: the Convoy controller is not running on this daemon"));

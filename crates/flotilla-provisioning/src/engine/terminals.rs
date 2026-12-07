@@ -305,7 +305,7 @@ impl EngineTerminals {
     /// One try at the launch that serves `request` for its session.
     fn serve(&self, request: &TerminalSessionRequest) -> Result<String, EngineError> {
         let session = &request.launch_of;
-        match self.lifecycles.newest_launch(session) {
+        match self.lifecycles.newest_launch(session)? {
             Some(held) if held.spec().environment != request.environment || held.spec().holder != request.holder => {
                 Err(EngineError::Failed(format!(
                     "terminal session {session} is held in environment {} for {:?}",
@@ -394,7 +394,8 @@ impl TerminalRecords for EngineTerminals {
     fn live(&self) -> Result<Vec<TerminalRecord>, String> {
         // The writer holds this home's live launches; each is read by key, so the read follows
         // the launches that can still change, not the history retained beside them.
-        let names: Vec<String> = self.lifecycles.live().iter().map(|launch| launch.name().to_owned()).collect();
+        let names: Vec<String> =
+            self.lifecycles.live().map_err(|error| error.to_string())?.iter().map(|launch| launch.name().to_owned()).collect();
         let home = self.home().to_owned();
         self.scanned("live here", |read| {
             let mut records = Vec::with_capacity(names.len());
@@ -454,7 +455,11 @@ impl TerminalRecords for EngineTerminals {
     }
 
     fn renew(&self, session: &str) -> Result<TerminalRenewal, String> {
-        let held = self.lifecycles.newest_launch(session).ok_or_else(|| format!("terminal session {session} is not held here"))?;
+        let held = self
+            .lifecycles
+            .newest_launch(session)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("terminal session {session} is not held here"))?;
         let newest = held.name().to_owned();
         if held.state().accepting() {
             let record = self.get(&newest, None)?.ok_or_else(|| format!("terminal session {newest} is not held here"))?;

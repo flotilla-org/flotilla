@@ -9,7 +9,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use flotilla_engine_store::{open_home_with, StoreLog};
+use flotilla_engine_store::StoreLog;
 use flotilla_protocol::LifecycleReading;
 use flotilla_provisioning::{
     engine::{
@@ -151,8 +151,10 @@ impl World {
             Arc::new(Service::open(&directory.path().join("decided.sqlite"), HOME, decided_registry().expect("registry")).expect("store"));
         let log = StoreLog::new(service.store());
         let staged = StagedFacts::default();
-        let lifecycles: Arc<dyn Lifecycles<CloneKind>> =
-            Arc::new(LifecycleHome::new(HOME, open_home_with(&log, LaunchLog::new(log.clone(), staged.clone())).expect("clones")));
+        let lifecycles: Arc<dyn Lifecycles<CloneKind>> = Arc::new(LifecycleHome::new(
+            HOME,
+            flotilla_state_machines::Home::with_log(HOME, LaunchLog::new(log.clone(), staged.clone())).expect("clones"),
+        ));
         let commits = Arc::new(Notify::new());
         let listener: Arc<CommitListener> = {
             let commits = Arc::clone(&commits);
@@ -279,7 +281,7 @@ impl World {
     /// says nothing, is realised.
     async fn passed(&self, marker: &str) {
         let environment = format!("host-direct-{marker}");
-        if self.environments.lifecycles.get(&environment).is_none() {
+        if self.environments.lifecycles.get(&environment).expect("the engine reads").is_none() {
             let spec = EnvironmentSpec {
                 host_direct: Some(HostDirectEnvironmentSpec { host_ref: marker.into(), repo_default_dir: "/elsewhere".into() }),
                 ..EnvironmentSpec::default()

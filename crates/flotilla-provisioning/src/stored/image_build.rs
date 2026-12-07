@@ -59,6 +59,8 @@ pub type ImageBuild = Lifecycle<ImageBuildKind>;
     kind = "ImageBuild",
     code = "ib",
     state = LifecycleState,
+    // Live launches (Requested, Realised or Releasing), oldest state first: a home's live set.
+    index(name = "live", order(state_since), when(state in [Requested, Realised, Releasing])),
     index(name = "by_composition", eq(composition)),
     // A build's launches in launch order: the newest is the last.
     index(name = "by_launch", eq(launch_of), order(launch))

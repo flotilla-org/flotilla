@@ -620,9 +620,10 @@ impl Service {
     pub fn with_reader<T>(&self, op: impl FnOnce(&mut Store) -> Result<T, StoreError>) -> Result<T, StoreError> {
         op(&mut *self.store.reader()?)
     }
-    /// Only synchronous local work belongs here; never wait on a network inside this closure.
+    /// Only synchronous local work belongs here; never wait on a network inside this closure. A
+    /// poisoned lock is taken as it is: the write that panicked holding it rolled back (#3755).
     pub fn with_store<T>(&self, op: impl FnOnce(&mut Store) -> Result<T, StoreError>) -> Result<T, StoreError> {
-        let mut store = self.store.lock().map_err(|_| StoreError::Stream("store lock poisoned".into()))?;
+        let mut store = self.store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         op(&mut store)
     }
     /// The store's shared handle, for engine logs that write through the same

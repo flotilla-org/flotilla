@@ -39,6 +39,8 @@ pub type Environment = Lifecycle<EnvironmentKind>;
     kind = "Environment",
     code = "ev",
     state = LifecycleState,
+    // Live launches (Requested, Realised or Releasing), oldest state first: a home's live set.
+    index(name = "live", order(state_since), when(state in [Requested, Realised, Releasing])),
     index(name = "live_by_provider", eq(provider), when(state in [Requested, Realised, Releasing])),
     index(name = "by_image_build", eq(image_build), when(image_build is_some)),
     index(name = "by_holder", eq(holder), when(holder is_some))

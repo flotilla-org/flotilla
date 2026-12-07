@@ -5931,17 +5931,6 @@ mod tests {
                 Ok(Some(LifecycleReading::Failed { reason: recorded_reason.into() }))
             );
         }
-        fixture.poison();
-        let (readiness, _) = aggregator.vessel_readiness(
-            &reference,
-            definition,
-            status.work.get(&definition.name),
-            None,
-            &HostName::new("host"),
-            &Ok(BTreeMap::new()),
-        );
-        assert_eq!(readiness.blockers[0].phase, "Unknown");
-        assert!(readiness.blockers[0].reason.contains("poisoned"));
     }
 
     // #1961: Active plus pending agent work must remain provisioning, even

@@ -40,12 +40,13 @@ where
     Resource<M>: Kind,
     StoreLog: flotilla_state_machines::Log<M>,
 {
+    let resources = home.resources().expect("the log reads");
     let mut store = home.log().store().lock().expect("store");
     let mut read = store.read().expect("read");
-    for held in home.resources() {
+    for held in resources {
         let id = read.resolve(Resource::<M>::CODE, held.name(), HOME).expect("resolve").expect("stored");
         let loaded = read.load::<Resource<M>>(id).expect("load").expect("current row");
-        assert_eq!(&loaded.value.with_identity(&loaded.name, loaded.version), held, "the store holds the resource the home holds");
+        assert_eq!(loaded.value.with_identity(&loaded.name, loaded.version), *held, "the store holds the resource the home holds");
     }
 }
 
@@ -101,8 +102,8 @@ mod walk {
     // Behaviour (#3629 layer 6): through the store, a vessel waits, is refused for no fit without a
     // write, is leased and created Requested, is realised and released, and is then Gone with its
     // lease freed.
-    #[test]
-    fn a_vessel_waits_is_leased_realised_and_released_through_the_store() {
+    #[tokio::test]
+    async fn a_vessel_waits_is_leased_realised_and_released_through_the_store() {
         type V = VesselConformance<StoreLogs>;
         let mut vessel = V::create(&variant("Waiting", request()));
         assert_eq!(V::encode(&vessel), variant("Waiting", request()));

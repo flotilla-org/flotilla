@@ -290,7 +290,12 @@ impl World {
     fn clone(&self, realised: bool) -> String {
         let spec = CloneSpec { repo_ref: repository().key(), url: URL.into(), env_ref: ENVIRONMENT.into(), path: CLONE_PATH.into() };
         let launch = self.clones.request(&repository(), &spec, false);
-        let requested = self.clones.lifecycles.get(&launch).is_some_and(|clone| !matches!(clone.state(), LifecycleState::Realised { .. }));
+        let requested = self
+            .clones
+            .lifecycles
+            .get(&launch)
+            .expect("the engine reads")
+            .is_some_and(|clone| !matches!(clone.state(), LifecycleState::Realised { .. }));
         if realised && requested {
             self.clones.ready(&launch, Some("main"));
         }
@@ -600,7 +605,7 @@ async fn a_lookup_that_never_reached_its_owner_is_asked_again_when_its_front_doo
     tokio::time::sleep(Duration::from_secs(24 * 3600)).await;
     assert_eq!(world.validation.asked.lock().expect("asked").len(), 1, "not asked again on time");
     let LifecycleState::Requested { failures: 0, last_failure: Some(waiting_for) } =
-        world.checkouts.lifecycles.get(&waiting).expect("held").state().clone()
+        world.checkouts.lifecycles.get(&waiting).expect("the engine reads").expect("held").state().clone()
     else {
         panic!("not counted, its cause recorded")
     };
@@ -609,7 +614,7 @@ async fn a_lookup_that_never_reached_its_owner_is_asked_again_when_its_front_doo
         "validate checkout branch waiting: waiting for feta, which observes change requests of forge.example o/widgets and is unreachable (feta's front door: its publisher is unavailable); asking again when feta's front door changes"
     );
 
-    let recorded = world.checkouts.lifecycles.get(&waiting).expect("held").version();
+    let recorded = world.checkouts.lifecycles.get(&waiting).expect("the engine reads").expect("held").version();
 
     // Heard, and another home's door changed: not asked again.
     clock.advance(chrono::Duration::seconds(30));
@@ -627,7 +632,11 @@ async fn a_lookup_that_never_reached_its_owner_is_asked_again_when_its_front_doo
         "the wake names feta's door and the request it asks again: {woke:?}"
     );
     tokio::time::sleep(Duration::from_secs(1)).await;
-    assert_eq!(world.checkouts.lifecycles.get(&waiting).expect("held").version(), recorded, "the same cause is no news");
+    assert_eq!(
+        world.checkouts.lifecycles.get(&waiting).expect("the engine reads").expect("held").version(),
+        recorded,
+        "the same cause is no news"
+    );
 
     world.doors.changed("feta");
     world.until("made", |world| world.ready(&waiting)).await;

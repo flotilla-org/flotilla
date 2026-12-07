@@ -52,7 +52,7 @@ impl Harness {
         let clock: Arc<dyn Clock> = Arc::new(flotilla_store_testkit::PausedClock::start());
         let now = Timestamp::from_datetime(&clock.now());
         let name = Address::message(&inbox(), "notice").expect("address").as_str().to_owned();
-        let mut messages = Home::<Message, MessageLog>::with_log(HOME, MessageLog::new(Arc::clone(&store))).expect("home");
+        let messages = Home::<Message, MessageLog>::with_log(HOME, MessageLog::new(Arc::clone(&store))).expect("home");
         let mut world = MemoryMessageWorld::default();
         world.binding.put(&Ref::new(inbox().as_str()), InboxBinding::Unbound { since: Timestamp(0) });
         let spec = MessageSpec {

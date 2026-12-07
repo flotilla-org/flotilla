@@ -309,6 +309,9 @@ struct InboxState {
 
 struct State<L: InboxLog> {
     home: Home<Message, L>,
+    /// The messages this home holds open in memory, and those a read loaded until it is trimmed:
+    /// the bounded replica the budget below accounts for.
+    resident: BTreeMap<String, Resource<Message>>,
     bindings: BTreeMap<Address, InboxState>,
     receipts: BTreeMap<String, BTreeMap<Receiver, Transport>>,
     consumers: BTreeMap<Receiver, Box<dyn ConsumerPort>>,
@@ -386,6 +389,7 @@ impl<L: InboxLog + 'static> EngineInbox<L> {
         let sequence = log.sequence()?;
         let state = State {
             home: Home::with_log(writer, log).expect("Message declaration validates"),
+            resident: BTreeMap::new(),
             bindings: BTreeMap::new(),
             receipts: BTreeMap::new(),
             consumers: BTreeMap::new(),
@@ -430,13 +434,11 @@ impl<L: InboxLog + 'static> EngineInbox<L> {
                     }
                     // A repaired reaction can append a dead letter that appears
                     // in a later startup page; it is already resident.
-                    if state.home.get(&name).is_none() {
-                        state.home.restore(resource)?;
-                    }
+                    state.resident.entry(name.clone()).or_insert(resource);
                     state.touched.insert(name);
                 } else if recover_reaction {
                     // One terminal resource transiently, never all dropped history.
-                    state.home.restore(resource)?;
+                    Self::restore(&mut state, resource)?;
                     state.touched.insert(name.clone());
                     backend.dead_letter(&mut state, &name)?;
                 }
@@ -472,7 +474,7 @@ impl<L: InboxLog + 'static> EngineInbox<L> {
     // load and its last use. Trim runs after the decision/result is owned.
     fn load(state: &mut State<L>, name: &str) -> Result<bool, Error> {
         state.touched.insert(name.to_owned());
-        if state.home.get(name).is_some() {
+        if state.resident.contains_key(name) {
             return Ok(true);
         }
         let Some(resource) = state.home.log_mut().load(name)? else { return Ok(false) };
@@ -483,8 +485,17 @@ impl<L: InboxLog + 'static> EngineInbox<L> {
                 state.receipts.insert(name.to_owned(), receipts);
             }
         }
-        state.home.restore(resource)?;
+        Self::restore(state, resource)?;
         Ok(true)
+    }
+
+    /// Holds `resource` resident, as storage holds it; refused for a name held already.
+    fn restore(state: &mut State<L>, resource: Resource<Message>) -> Result<(), Error> {
+        if state.resident.contains_key(resource.name()) {
+            return Err(Error::Message(WriteError::Exists(resource.name().to_owned())));
+        }
+        state.resident.insert(resource.name().to_owned(), resource);
+        Ok(())
     }
 
     fn forget(state: &mut State<L>, name: &str) {
@@ -492,7 +503,7 @@ impl<L: InboxLog + 'static> EngineInbox<L> {
             state.resident_bytes -= bytes;
             state.lru.remove(&tick);
         }
-        state.home.evict(name);
+        state.resident.remove(name);
         state.receipts.remove(name);
     }
 
@@ -502,7 +513,7 @@ impl<L: InboxLog + 'static> EngineInbox<L> {
                 state.resident_bytes -= bytes;
                 state.lru.remove(&tick);
             }
-            if let Some(resource) = state.home.get(&name) {
+            if let Some(resource) = state.resident.get(&name) {
                 if matches!(resource.state(), MessageState::Pending | MessageState::Awaiting { .. }) {
                     let bytes = resident::resource(resource, state.receipts.get(&name));
                     state.tick += 1;
@@ -532,8 +543,8 @@ impl<L: InboxLog + 'static> EngineInbox<L> {
             pending_bytes: state.pending_bytes,
             pending_budget_bytes: state.pending_budget,
             pending_messages: state.inboxes.values().map(BTreeMap::len).sum(),
-            oldest_state_since: state.home.resources().map(Resource::since).min(),
-            newest_state_since: state.home.resources().map(Resource::since).max(),
+            oldest_state_since: state.resident.values().map(Resource::since).min(),
+            newest_state_since: state.resident.values().map(Resource::since).max(),
         }
     }
 
@@ -690,12 +701,12 @@ impl<L: InboxLog + 'static> EngineInbox<L> {
         Self::validate_admission(&resource)?;
         query.after = resource.spec().admitted_seq;
         let name = resource.name().to_owned();
-        if state.home.get(&name).is_none() {
+        if !state.resident.contains_key(&name) {
             let receipts = state.home.log_mut().receipts(&name)?;
             if !receipts.is_empty() {
                 state.receipts.insert(name.clone(), receipts);
             }
-            state.home.restore(resource)?;
+            Self::restore(state, resource)?;
         }
         state.touched.insert(name.clone());
         Ok(Some(name))
@@ -704,7 +715,7 @@ impl<L: InboxLog + 'static> EngineInbox<L> {
     fn binding_blocked(&self, state: &mut State<L>, inbox: &Address) -> Result<bool, Error> {
         let mut query = PendingRead::default();
         while let Some(name) = Self::next_pending(state, inbox, &mut query)? {
-            let blocked = state.home.get(&name).is_some_and(|resource| *resource.state() == MessageState::Pending)
+            let blocked = state.resident.get(&name).is_some_and(|resource| *resource.state() == MessageState::Pending)
                 && self.world(state, Some(&name))?.run(self.observations.as_ref(), |world| {
                     world.lookup(&Ref::<Receipts>::new(&name)).is_some_and(|(_, rows)| !rows.is_empty())
                 })?;
@@ -724,7 +735,8 @@ impl<L: InboxLog + 'static> EngineInbox<L> {
     /// stored admission/restore data. Use get_async for returned read errors.
     pub fn get_blocking(&self, message: &str) -> Option<Resource<Message>> {
         let mut state = self.state.lock().expect("inbox writer");
-        let result = if Self::load(&mut state, message).expect("diagnostic store read") { state.home.get(message).cloned() } else { None };
+        let result =
+            if Self::load(&mut state, message).expect("diagnostic store read") { state.resident.get(message).cloned() } else { None };
         Self::trim(&mut state);
         result
     }
@@ -737,7 +749,7 @@ impl<L: InboxLog + 'static> EngineInbox<L> {
         let message = message.to_owned();
         self.access(move |_, state| {
             Self::load(state, &message)?;
-            Ok(state.home.get(&message).cloned())
+            Ok(state.resident.get(&message).cloned())
         })
         .await
     }
@@ -749,7 +761,7 @@ impl<L: InboxLog + 'static> EngineInbox<L> {
     fn world(&self, state: &State<L>, message: Option<&str>) -> Result<GateInputs, Error> {
         let mut world = GateInputs { names: BTreeSet::new(), receipts: None, binding: None, sent: BTreeSet::new() };
         if let Some(name) = message {
-            if let Some(resource) = state.home.get(name) {
+            if let Some(resource) = state.resident.get(name) {
                 let inbox = &resource.spec().inbox;
                 world.names.insert(name.to_owned());
                 world.names.insert(inbox.to_string());
@@ -791,7 +803,7 @@ impl<L: InboxLog + 'static> EngineInbox<L> {
         for reference in [&spec.in_reply_to, &spec.supersedes].into_iter().flatten() {
             world.names.insert(sent(reference).name().to_owned());
             if reference.home == state.home.writer()
-                && (state.home.get(&reference.name).is_some() || state.home.log_mut().exists(&reference.name)?)
+                && (state.resident.contains_key(reference.name.as_str()) || state.home.log_mut().exists(&reference.name)?)
             {
                 world.sent.insert(sent(reference).name().to_owned());
             }
@@ -804,7 +816,8 @@ impl<L: InboxLog + 'static> EngineInbox<L> {
         let _entered = span.enter();
         tracing::info!("message admission");
         let empty = state.bindings.get(&inbox).is_none_or(|value| value.open == 0);
-        world.run(self.observations.as_ref(), |world| state.home.create(&name, spec, world, now).map(|_| ()))??;
+        let created = world.run(self.observations.as_ref(), |world| state.home.create(&name, spec, world, now))??;
+        state.resident.insert(name.clone(), created.resource);
         Self::open_inbox(state, &inbox, now);
         if empty && !state.inboxes.contains_key(&inbox) {
             let charge = resident::pending(&inbox, "", true) - resident::pending(&inbox, "", false);
@@ -816,8 +829,12 @@ impl<L: InboxLog + 'static> EngineInbox<L> {
         state.touched.insert(name.clone());
         // Pending has no self edge: its version remains its admission sequence
         // until it leaves this index. Numeric keys preserve arrival order.
-        let admitted =
-            state.home.get(&name).ok_or_else(|| Error::Storage("committed admission missing from Home".into()))?.spec().admitted_seq;
+        let admitted = state
+            .resident
+            .get(&name)
+            .ok_or_else(|| Error::Storage("committed admission missing from the replica".into()))?
+            .spec()
+            .admitted_seq;
         Self::index_pending(state, &inbox, admitted, &name);
         Self::publish(state)?;
         // Pending is a state entry, not an event on every reader scan.
@@ -830,7 +847,7 @@ impl<L: InboxLog + 'static> EngineInbox<L> {
         let _entered = span.enter();
         tracing::info!("message receipt attempt");
         Self::load(state, message)?;
-        let resource = state.home.get(message).ok_or_else(|| Error::Message(WriteError::Unknown(message.into())))?;
+        let resource = state.resident.get(message).ok_or_else(|| Error::Message(WriteError::Unknown(message.into())))?;
         match resource.state() {
             MessageState::Pending => {}
             MessageState::Awaiting { .. } => return Err(Error::Message(WriteError::Refused(MessageRefusal::WrongState))),
@@ -863,8 +880,9 @@ impl<L: InboxLog + 'static> EngineInbox<L> {
 
     fn apply_locked(&self, state: &mut State<L>, message: &str, edge: impl Into<MessageEdge>) -> Result<(), Error> {
         Self::load(state, message)?;
-        let was_open = state.home.get(message).is_some_and(|r| matches!(r.state(), MessageState::Pending | MessageState::Awaiting { .. }));
-        let previous = state.home.get(message).map(|resource| resource.spec().admitted_seq);
+        let was_open =
+            state.resident.get(message).is_some_and(|r| matches!(r.state(), MessageState::Pending | MessageState::Awaiting { .. }));
+        let previous = state.resident.get(message).map(|resource| resource.spec().admitted_seq);
         let mut world = self.world(state, Some(message))?;
         let edge = edge.into();
         if let MessageEdge::Drop(drop) = &edge {
@@ -878,8 +896,11 @@ impl<L: InboxLog + 'static> EngineInbox<L> {
                 _ => {}
             }
         }
-        world.run(self.observations.as_ref(), |world| state.home.apply(message, edge, world, self.observations.now()))??;
-        let resource = state.home.get(message).expect("applied resource");
+        let held = state.resident.get(message).ok_or_else(|| Error::Message(WriteError::Unknown(message.into())))?;
+        let (written, _) =
+            world.run(self.observations.as_ref(), |world| state.home.apply_to(held, edge, world, self.observations.now()))??;
+        state.resident.insert(message.to_owned(), written);
+        let resource = state.resident.get(message).expect("applied resource");
         let inbox = resource.spec().inbox.clone();
         let next = resource.state().clone();
         if next != MessageState::Pending {
@@ -906,14 +927,14 @@ impl<L: InboxLog + 'static> EngineInbox<L> {
         Ok(())
     }
     fn dead_letter(&self, state: &mut State<L>, message: &str) -> Result<(), Error> {
-        let resource = state.home.get(message).expect("dropped");
+        let resource = state.resident.get(message).expect("dropped");
         let sender = &resource.spec().sender;
         if let Some(supervisor) = self.supervision.supervisor(sender).filter(|supervisor| supervisor != sender) {
             let name = dead_letter_name(&supervisor, message)?;
-            if state.home.get(&name).is_some() || state.home.log_mut().exists(&name)? {
+            if state.resident.contains_key(&name) || state.home.log_mut().exists(&name)? {
                 return Ok(());
             }
-            let resource = state.home.get(message).expect("dropped");
+            let resource = state.resident.get(message).expect("dropped");
             let mut spec = MessageSpec::new(
                 self.supervision.system_sender(),
                 supervisor,
@@ -939,11 +960,12 @@ impl<L: InboxLog + 'static> InboxBackend for EngineInbox<L> {
     async fn enqueue_as(&self, spec: MessageSpec, id: &str) -> Result<String, Error> {
         let name = message_address(&spec.inbox, id)?;
         self.access(move |backend, state| {
-            if state.home.get(&name).is_some() || state.home.log_mut().exists(&name)? {
+            if state.resident.contains_key(&name) || state.home.log_mut().exists(&name)? {
                 // The same intent again is the message already admitted; another intent under its
                 // name is refused. One no longer held here (archived) is taken as admitted.
                 if Self::load(state, &name)? {
-                    let held = state.home.get(&name).ok_or_else(|| Error::Storage("loaded message missing from Home".into()))?.spec();
+                    let held =
+                        state.resident.get(&name).ok_or_else(|| Error::Storage("loaded message missing from the replica".into()))?.spec();
                     let mut again = spec;
                     again.admitted_seq = held.admitted_seq;
                     if *held != again {
@@ -1029,7 +1051,7 @@ impl<L: InboxLog + 'static> InboxBackend for EngineInbox<L> {
                 let result = backend
                     .access(move |backend, state| {
                         while let Some(name) = Self::next_pending(state, &query_inbox, &mut query)? {
-                            let resource = state.home.get(&name).expect("pending candidate");
+                            let resource = state.resident.get(&name).expect("pending candidate");
                             let allowed = backend.world(state, Some(&name))?.run(backend.observations.as_ref(), |world| {
                                 resource.judge(world, backend.observations.now(), |h| pending_for(h, &query_consumer)).value
                             })?;
@@ -1079,8 +1101,8 @@ impl<L: InboxLog + 'static> InboxBackend for EngineInbox<L> {
             // A retry after the Message commit but a failed reaction completes
             // the same deterministic dead letter without dropping twice.
             Self::load(state, &message)?;
-            let retry =
-                reason.dead_letters() && state.home.get(&message).is_some_and(|resource| resource.state().drop_reason() == Some(&reason));
+            let retry = reason.dead_letters()
+                && state.resident.get(&message).is_some_and(|resource| resource.state().drop_reason() == Some(&reason));
             if retry {
                 backend.dead_letter(state, &message)?;
                 return Err(Error::Message(WriteError::Refused(MessageRefusal::Ended)));

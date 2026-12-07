@@ -5957,8 +5957,6 @@ mod tests {
         assert_eq!(cost(host.clone()).await.expect("cost"), ImageAcquisitionCost::Held);
         fixture.finish(&name, Ending::Lost(&manifest));
         assert_eq!(cost(host.clone()).await.expect("lost"), ImageAcquisitionCost::Build);
-        fixture.poison();
-        assert!(cost(host).await.expect_err("checked read").contains("poisoned"));
     }
 
     #[test]

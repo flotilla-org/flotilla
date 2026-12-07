@@ -376,6 +376,8 @@ impl ConvoySpec {
     kind = "Convoy",
     code = "cv",
     state = ConvoyState,
+    // Launches not retired, oldest state first: a home's controller start set.
+    index(name = "unretired", order(state_since), when(state in [Open, Delivered, Abandoned])),
     index(name = "open_by_project", eq(project), when(state in [Open])),
     // A project's open convoys of a role: admission's identity guard reads them by key.
     index(name = "open_by_role", eq(project, role), when(state in [Open])),
@@ -993,7 +995,7 @@ pub trait ConvoyWorld: Source<Authorisation> + Source<Durable> + Source<Project>
 impl<T: Source<Authorisation> + Source<Durable> + Source<Project> + Source<ConvoyLimits> + Source<Holds> + ?Sized> ConvoyWorld for T {}
 
 /// An in-memory convoy world, for tests, replay and conformance.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct MemoryConvoyWorld {
     pub authority: Table<Authorisation>,
     pub durable: Table<Durable>,

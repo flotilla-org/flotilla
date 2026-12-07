@@ -136,13 +136,11 @@ pub use flotilla_resources::agent_activity::SCREEN_CAUSE;
 pub const HOOK_STANDS_FOR: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// The minimal AgentSession records at this home (#3317): one per crew
-/// launch, named by the launch (`<session>#<n>`), holding the receipts. A
-/// retired record leaves memory and is read from the views by name.
+/// launch, named by the launch (`<session>#<n>`), holding the receipts, read
+/// from the store's views.
 pub struct Sessions {
-    home: Mutex<Home<AgentSession, StoreLog>>,
-    home_name: String,
-    service: Arc<Service>,
-    /// The names of the Live records at this home, kept by its one writer: taken from the store
+    home: Home<AgentSession, StoreLog>,
+    /// The names of the Live records at this home, kept by its one writer: taken from the views
     /// when the home opens, then by each create and end. Who ends sessions reads this, not the
     /// whole kind.
     live: Mutex<LiveSessions>,
@@ -166,33 +164,20 @@ struct LiveSessions {
 }
 
 impl Sessions {
-    fn over(home: Home<AgentSession, StoreLog>, service: Arc<Service>) -> Self {
-        Self {
-            home_name: home.writer().to_owned(),
-            home: Mutex::new(home),
-            service,
-            live: Mutex::default(),
+    /// The sessions `home` holds, their Live names read from it.
+    fn over(home: Home<AgentSession, StoreLog>) -> Result<Self, String> {
+        let sessions = home.resources().map_err(|error| format!("AgentSession home: {error}"))?;
+        let names = sessions.iter().filter(|session| session.state().end_reason().is_none()).map(|session| session.name().to_owned());
+        Ok(Self {
+            home,
+            live: Mutex::new(LiveSessions { names: names.collect(), created: 0 }),
             observed: tokio::sync::broadcast::channel(256).0,
-        }
+        })
     }
 
     /// What this home records of its sessions' identities and activity from now on.
     pub fn observed(&self) -> tokio::sync::broadcast::Receiver<SessionObserved> {
         self.observed.subscribe()
-    }
-
-    /// Takes a stored record into the home, and into the Live names while it is Live; a retired
-    /// record stays in the store only.
-    fn restore(&self, session: Resource<AgentSession>) -> Result<(), String> {
-        if session.label() == AgentSessionLabel::Retired {
-            return Ok(());
-        }
-        let mut home = self.home.lock().expect("session home");
-        let restored = home.restore(session).map_err(|error| format!("{error:?}"))?;
-        if restored.state().end_reason().is_none() {
-            self.live.lock().expect("live sessions").names.insert(restored.name().to_owned());
-        }
-        Ok(())
     }
 
     /// The Live records at this home, and how many records it had created when they were read:
@@ -209,11 +194,11 @@ impl Sessions {
 
     /// Creates the session's record from `request`, Live and detached, unless it exists.
     pub fn ensure(&self, name: &str, request: AgentSessionRequest, now: Timestamp) -> Result<bool, String> {
-        let mut home = self.home.lock().expect("session home");
-        if home.get(name).is_some() || self.stored(name)?.is_some() {
+        if self.get(name)?.is_some() {
             return Ok(false);
         }
-        home.create(name, request, &MemoryAgentSessionWorld::default(), now)
+        self.home
+            .create(name, request, &MemoryAgentSessionWorld::default(), now)
             .map_err(|error| format!("AgentSession `{name}`: {error:?}"))?;
         let mut live = self.live.lock().expect("live sessions");
         live.names.insert(name.to_owned());
@@ -231,7 +216,7 @@ impl Sessions {
         role: &str,
         now: Timestamp,
     ) -> Result<(), String> {
-        if self.get(name).is_none() {
+        if self.get(name)?.is_none() {
             self.ensure(name, session_request(vessels, vessel, role)?, now)?;
         }
         Ok(())
@@ -245,27 +230,26 @@ impl Sessions {
         now: Timestamp,
     ) -> Result<(), String> {
         use flotilla_state_machines::machines::agent_session::{End, SessionEnd};
-        let mut home = self.home.lock().expect("session home");
-        if home.get(name).is_none_or(|session| session.state().end_reason().is_some()) {
+        let Some(session) = self.home.get(name).map_err(|error| format!("AgentSession `{name}`: {error}"))? else { return Ok(()) };
+        if session.state().end_reason().is_some() {
             return Ok(());
         }
         let mut world = MemoryAgentSessionWorld::default();
         let observed = flotilla_state_machines::Ref::<SessionEnd>::new(name);
         world.ends.put(&observed, reason);
-        home.apply(name, End { reason, observed }, &world, now).map_err(|error| format!("AgentSession `{name}`: {error:?}"))?;
+        self.home.apply_to(&session, End { reason, observed }, &world, now).map_err(|error| format!("AgentSession `{name}`: {error:?}"))?;
         self.live.lock().expect("live sessions").names.remove(name);
         Ok(())
     }
 
-    /// A keyed, in-memory hint for avoiding duplicate hook I/O. Observe rechecks
-    /// under the writer lock, since another hook can win after this read.
+    /// A keyed hint for avoiding duplicate hook I/O. Observe's gate checks again, since another
+    /// hook can win after this read.
     pub fn needs_observation(
         &self,
         name: &str,
         activity: flotilla_state_machines::machines::agent_session::Activity,
     ) -> Result<bool, String> {
-        let home = self.home.lock().map_err(|_| "session home lock poisoned".to_string())?;
-        Ok(home.get(name).is_none_or(|session| {
+        Ok(self.get(name)?.is_none_or(|session| {
             session.state().end_reason().is_none() && session.state().observation().is_none_or(|old| old.activity != activity)
         }))
     }
@@ -283,25 +267,22 @@ impl Sessions {
             machines::agent_session::{AgentSessionRefusal, Observe},
             WriteError,
         };
-        let mut home = self.home.lock().map_err(|_| "session home lock poisoned".to_string())?;
-        match home.apply(name, Observe { activity, cause }, &MemoryAgentSessionWorld::default(), now) {
+        match self.home.apply(name, Observe { activity, cause }, &MemoryAgentSessionWorld::default(), now) {
             Ok(_) => {
                 let _ = self.observed.send(SessionObserved::Activity(name.to_owned(), activity));
                 Ok(true)
             }
             Err(WriteError::Refused(AgentSessionRefusal::UnchangedActivity | AgentSessionRefusal::AlreadyEnded)) => Ok(false),
-            Err(WriteError::Unknown(_)) if self.stored(name)?.is_some() => Ok(false),
             Err(error) => Err(format!("AgentSession `{name}`: {error:?}")),
         }
     }
 
-    /// Whether `harness` and `thread_id` are not what the session's record holds: a keyed,
-    /// in-memory hint for keeping hooks' repeated identities off the writer, as
-    /// [`Self::needs_observation`] is for their activity.
+    /// Whether `harness` and `thread_id` are not what the session's record holds: a keyed hint
+    /// for keeping hooks' repeated identities off the writer, as [`Self::needs_observation`] is
+    /// for their activity.
     pub fn needs_identity(&self, name: &str, harness: &str, thread_id: &str) -> Result<bool, String> {
-        let home = self.home.lock().map_err(|_| "session home lock poisoned".to_string())?;
-        Ok(home
-            .get(name)
+        Ok(self
+            .get(name)?
             .is_none_or(|session| session.state().end_reason().is_none() && session.state().identity() != Some((harness, thread_id))))
     }
 
@@ -312,15 +293,13 @@ impl Sessions {
             machines::agent_session::{AgentSessionRefusal, Identify},
             WriteError,
         };
-        let mut home = self.home.lock().map_err(|_| "session home lock poisoned".to_string())?;
         let edge = Identify { harness: harness.to_owned(), thread_id: thread_id.to_owned() };
-        match home.apply(name, edge, &MemoryAgentSessionWorld::default(), now) {
+        match self.home.apply(name, edge, &MemoryAgentSessionWorld::default(), now) {
             Ok(_) => {
                 let _ = self.observed.send(SessionObserved::Identified);
                 Ok(true)
             }
             Err(WriteError::Refused(AgentSessionRefusal::AlreadyIdentified | AgentSessionRefusal::AlreadyEnded)) => Ok(false),
-            Err(WriteError::Unknown(_)) if self.stored(name)?.is_some() => Ok(false),
             Err(error) => Err(format!("AgentSession `{name}`: {error:?}")),
         }
     }
@@ -337,9 +316,8 @@ impl Sessions {
         now: Timestamp,
     ) -> Result<bool, String> {
         use flotilla_state_machines::machines::agent_session::Activity;
-        {
-            let home = self.home.lock().map_err(|_| "session home lock poisoned".to_string())?;
-            if let Some(old) = home.get(name).and_then(|session| session.state().observation()) {
+        if let Some(session) = self.get(name)? {
+            if let Some(old) = session.state().observation() {
                 let from_hook = old.activity_cause != SCREEN_CAUSE;
                 let fresh = now.since(old.activity_since) < HOOK_STANDS_FOR.as_micros() as i64;
                 let screen_wins = activity == Activity::NeedsInput || (old.activity == Activity::Idle && activity == Activity::Working);
@@ -352,58 +330,42 @@ impl Sessions {
     }
 
     /// One keyed read of a session; absence means no such record.
-    ///
-    /// # Panics
-    /// A poisoned home is an invalid writer invariant, not an absent record.
-    /// This existing read API fails fast; hook observers instead use the fallible
-    /// `needs_observation` and `observe` methods so attention handling can continue.
-    pub fn get(&self, name: &str) -> Option<Resource<AgentSession>> {
-        let resident = self.home.lock().expect("session home").get(name).cloned();
-        resident.or_else(|| self.stored(name).ok().flatten())
-    }
-
-    /// A record homed here as the views hold it: one keyed read.
-    fn stored(&self, name: &str) -> Result<Option<Resource<AgentSession>>, String> {
-        Views::of(&self.service.store())
-            .and_then(|views| views.read())
-            .map(|read| read.get::<Resource<AgentSession>>(name, &self.home_name).map(|session| Resource::clone(&session)))
-            .map_err(|error| format!("AgentSession `{name}`: {error}"))
+    pub fn get(&self, name: &str) -> Result<Option<Resource<AgentSession>>, String> {
+        let held = self.home.get(name).map_err(|error| format!("AgentSession `{name}`: {error}"))?;
+        Ok(held.map(|session| Resource::clone(&session)))
     }
 
     /// The Ended records at this home: the ones retirement waits on.
-    pub fn ended(&self) -> Vec<Resource<AgentSession>> {
-        let home = self.home.lock().expect("session home");
-        home.resources().filter(|session| session.label() == AgentSessionLabel::Ended).cloned().collect()
+    pub fn ended(&self) -> Result<Vec<Resource<AgentSession>>, String> {
+        let sessions = self.home.resources().map_err(|error| format!("AgentSession home: {error}"))?;
+        Ok(sessions.iter().filter(|session| session.label() == AgentSessionLabel::Ended).map(|session| Resource::clone(session)).collect())
     }
 
     /// The Ended record `name`, if this home holds one.
-    pub fn ended_one(&self, name: &str) -> Option<Resource<AgentSession>> {
-        let home = self.home.lock().expect("session home");
-        home.get(name).filter(|session| session.label() == AgentSessionLabel::Ended).cloned()
+    pub fn ended_one(&self, name: &str) -> Result<Option<Resource<AgentSession>>, String> {
+        Ok(self.get(name)?.filter(|session| session.label() == AgentSessionLabel::Ended))
     }
 
-    /// Retires ended session `name` with the holds its home read, under the writer lock, and
-    /// takes it out of memory: the log records why it retired, and the store keeps it.
+    /// Retires ended session `name` with the holds its home read: the log records why it retired,
+    /// and the store keeps it.
     pub fn retire(&self, name: &str, holds: BTreeSet<String>, now: Timestamp) -> Result<SessionRetirement, String> {
         use flotilla_state_machines::{
             machines::agent_session::{AgentSessionRefusal, Holds, Retire},
             WriteError,
         };
-        let mut home = self.home.lock().expect("session home");
-        match home.get(name).map(|session| session.label()) {
-            Some(AgentSessionLabel::Ended) => {}
-            Some(AgentSessionLabel::Live) => return Ok(SessionRetirement::NotEnded),
-            // Not held here: retiring a session evicts it, and restoring skips a retired one.
-            _ => return Ok(SessionRetirement::Retired),
+        let Some(session) = self.home.get(name).map_err(|error| format!("AgentSession `{name}`: {error}"))? else {
+            return Ok(SessionRetirement::Retired);
+        };
+        match session.label() {
+            AgentSessionLabel::Ended => {}
+            AgentSessionLabel::Live => return Ok(SessionRetirement::NotEnded),
+            AgentSessionLabel::Retired => return Ok(SessionRetirement::Retired),
         }
         let reference = format!("{name}/holds");
         let mut world = MemoryAgentSessionWorld::default();
         world.holds.put(&flotilla_state_machines::Ref::<Holds>::new(reference.as_str()), holds);
-        match home.apply(name, Retire { holds: flotilla_state_machines::Ref::new(reference) }, &world, now) {
-            Ok(_) => {
-                home.evict(name);
-                Ok(SessionRetirement::Retired)
-            }
+        match self.home.apply_to(&session, Retire { holds: flotilla_state_machines::Ref::new(reference) }, &world, now) {
+            Ok(_) => Ok(SessionRetirement::Retired),
             Err(WriteError::Refused(AgentSessionRefusal::Held(held))) => Ok(SessionRetirement::Held(held)),
             Err(error) => Err(format!("AgentSession `{name}`: {error:?}")),
         }
@@ -469,8 +431,9 @@ impl ConsumerPort for SessionReceipts {
         self.scope.clone()
     }
     fn receive(&mut self, message: &str, transport: Transport, now: Timestamp) -> Result<(), flotilla_inbox::Error> {
-        let mut home = self.sessions.home.lock().expect("session home");
-        home.apply(&self.name, Receive { message: message.into(), transport }, &MemoryAgentSessionWorld::default(), now)
+        self.sessions
+            .home
+            .apply(&self.name, Receive { message: message.into(), transport }, &MemoryAgentSessionWorld::default(), now)
             .map(|_| ())
             .map_err(|error| flotilla_inbox::Error::Consumer(format!("{error:?}")))
     }
@@ -484,23 +447,23 @@ pub const PERSON: &str = "operator";
 /// The person consumers' records at this home (#3938), holding their receipts:
 /// an acknowledgement or an answer, never a surface loading the message.
 pub struct People {
-    home: Mutex<Home<Person, StoreLog>>,
+    home: Home<Person, StoreLog>,
 }
 
 impl People {
     /// Creates the person's record, Active, unless it exists.
     pub fn ensure(&self, name: &str, now: Timestamp) -> Result<bool, String> {
-        let mut home = self.home.lock().expect("person home");
-        if home.get(name).is_some() {
+        if self.get(name)?.is_some() {
             return Ok(false);
         }
-        home.create(name, (), &(), now).map_err(|error| format!("Person `{name}`: {error:?}"))?;
+        self.home.create(name, (), &(), now).map_err(|error| format!("Person `{name}`: {error:?}"))?;
         Ok(true)
     }
 
     /// One keyed read of a person's record; absence means no such record.
-    pub fn get(&self, name: &str) -> Option<Resource<Person>> {
-        self.home.lock().expect("person home").get(name).cloned()
+    pub fn get(&self, name: &str) -> Result<Option<Resource<Person>>, String> {
+        let held = self.home.get(name).map_err(|error| format!("Person `{name}`: {error}"))?;
+        Ok(held.map(|person| Resource::clone(&person)))
     }
 }
 
@@ -516,8 +479,9 @@ impl ConsumerPort for PersonReceipts {
         self.scope.clone()
     }
     fn receive(&mut self, message: &str, transport: Transport, now: Timestamp) -> Result<(), flotilla_inbox::Error> {
-        let mut home = self.people.home.lock().expect("person home");
-        home.apply(&self.name, person::Receive { message: message.into(), transport }, &(), now)
+        self.people
+            .home
+            .apply(&self.name, person::Receive { message: message.into(), transport }, &(), now)
             .map(|_| ())
             .map_err(|error| flotilla_inbox::Error::Consumer(format!("{error:?}")))
     }
@@ -527,23 +491,23 @@ impl ConsumerPort for PersonReceipts {
 /// inbox, holding their receipts: one per service, created when it first registers and kept
 /// across restarts. Daemon code that consumes no inbox has none.
 pub struct Services {
-    home: Mutex<Home<ServiceMachine, StoreLog>>,
+    home: Home<ServiceMachine, StoreLog>,
 }
 
 impl Services {
     /// Creates the service's record, Running, unless it exists.
     pub fn ensure(&self, name: &str, now: Timestamp) -> Result<bool, String> {
-        let mut home = self.home.lock().expect("service home");
-        if home.get(name).is_some() {
+        if self.get(name)?.is_some() {
             return Ok(false);
         }
-        home.create(name, (), &(), now).map_err(|error| format!("Service `{name}`: {error:?}"))?;
+        self.home.create(name, (), &(), now).map_err(|error| format!("Service `{name}`: {error:?}"))?;
         Ok(true)
     }
 
     /// One keyed read of a service's record; absence means no such record.
-    pub fn get(&self, name: &str) -> Option<Resource<ServiceMachine>> {
-        self.home.lock().expect("service home").get(name).cloned()
+    pub fn get(&self, name: &str) -> Result<Option<Resource<ServiceMachine>>, String> {
+        let held = self.home.get(name).map_err(|error| format!("Service `{name}`: {error}"))?;
+        Ok(held.map(|record| Resource::clone(&record)))
     }
 }
 
@@ -633,38 +597,12 @@ impl ConsumerPort for ServiceReceipts {
         self.scope.clone()
     }
     fn receive(&mut self, message: &str, transport: Transport, now: Timestamp) -> Result<(), flotilla_inbox::Error> {
-        let mut home = self.services.home.lock().expect("service home");
-        home.apply(&self.name, service_machine::Receive { message: message.into(), transport }, &(), now)
+        self.services
+            .home
+            .apply(&self.name, service_machine::Receive { message: message.into(), transport }, &(), now)
             .map(|_| ())
             .map_err(|error| flotilla_inbox::Error::Consumer(format!("{error:?}")))
     }
-}
-
-/// Every stored record of machine `M` homed at `home`.
-fn stored<M>(service: &Service, home: &str) -> Result<Vec<Resource<M>>, String>
-where
-    M: flotilla_state_machines::Machine,
-    Resource<M>: StoredKind,
-{
-    service
-        .with_store(|store| {
-            let mut read = store.read()?;
-            let mut records = Vec::new();
-            let mut after = None;
-            loop {
-                let page = read.scan::<Resource<M>>(home, after, 64)?;
-                for id in page.ids {
-                    if let Some(loaded) = read.load::<Resource<M>>(id)? {
-                        records.push(loaded.value);
-                    }
-                }
-                after = page.next;
-                if after.is_none() {
-                    return Ok(records);
-                }
-            }
-        })
-        .map_err(|error| error.to_string())
 }
 
 /// The new path at one home.
@@ -729,26 +667,11 @@ impl MessagePrimitives {
         let dead_letters = Arc::new(DeadLetters::default());
         let inbox = SqliteInbox::open(home, log, world.clone(), Arc::clone(&dead_letters) as Arc<dyn Supervision>)
             .map_err(|error| error.to_string())?;
-        let sessions = Arc::new(Sessions::over(
-            Home::with_log(home, receipts.clone()).map_err(|error| format!("AgentSession home: {error:?}"))?,
-            Arc::clone(&service),
-        ));
-        let people = Arc::new(People {
-            home: Mutex::new(Home::with_log(home, receipts.clone()).map_err(|error| format!("Person home: {error:?}"))?),
-        });
-        let services = Arc::new(Services {
-            home: Mutex::new(Home::with_log(home, receipts.clone()).map_err(|error| format!("Service home: {error:?}"))?),
-        });
-        // Consumer records persist; reopen them so a restart keeps their receipts.
-        for session in stored::<AgentSession>(&service, home)? {
-            sessions.restore(session)?;
-        }
-        for person in stored::<Person>(&service, home)? {
-            people.home.lock().expect("person home").restore(person).map_err(|error| format!("{error:?}"))?;
-        }
-        for record in stored::<ServiceMachine>(&service, home)? {
-            services.home.lock().expect("service home").restore(record).map_err(|error| format!("{error:?}"))?;
-        }
+        let sessions =
+            Arc::new(Sessions::over(Home::with_log(home, receipts.clone()).map_err(|error| format!("AgentSession home: {error:?}"))?)?);
+        let people = Arc::new(People { home: Home::with_log(home, receipts.clone()).map_err(|error| format!("Person home: {error:?}"))? });
+        let services =
+            Arc::new(Services { home: Home::with_log(home, receipts.clone()).map_err(|error| format!("Service home: {error:?}"))? });
         let awaiting = Arc::new(awaiting::AwaitingReplies::over(home, &service, open)?);
         // Attentions homed elsewhere arrive with their homes' entries; their readers read again then.
         let attention_changes = tokio::sync::broadcast::channel(16).0;

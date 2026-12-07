@@ -255,7 +255,7 @@ where
         registry.register::<Resource<Machine<K>>>().expect("registry");
         let connection = rusqlite::Connection::open_in_memory().expect("memory");
         let store = Arc::new(StoreHandle::new(Store::open(connection, HOME, registry).expect("store")));
-        let mut home = Home::<Machine<K>, StoreLog>::with_log(HOME, StoreLog::new(store.clone())).expect("valid declaration");
+        let home = Home::<Machine<K>, StoreLog>::with_log(HOME, StoreLog::new(store.clone())).expect("valid declaration");
         home.create(NAME, K::request(), &MemoryLifecycleWorld::default(), Timestamp(0)).expect("created");
         Stored { home, store }
     }
@@ -311,7 +311,7 @@ where
 
     fn encode(subject: &Stored<K>) -> Value {
         let (stored, _, attempts) = subject.read_back();
-        assert_eq!(Some(&stored), subject.home.get(NAME), "the store holds the resource the home holds");
+        assert_eq!(Some(&stored), subject.home.get(NAME).expect("the log reads").as_deref(), "the store holds the resource the home holds");
         encode_state(stored.state(), &attempts)
     }
 
@@ -398,8 +398,8 @@ where
 
 // Behaviour (#3629 layer 2): without the exported graph, the adaptor itself drives each kind
 // through the decided store, reading the state back from its row and its attempts from its log.
-#[test]
-fn each_kind_walks_the_lifecycle_through_the_store() {
+#[tokio::test]
+async fn each_kind_walks_the_lifecycle_through_the_store() {
     walk::<EnvironmentKind>();
     walk::<ImageBuildKind>();
     walk::<CloneKind>();

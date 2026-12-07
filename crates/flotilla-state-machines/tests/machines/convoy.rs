@@ -76,7 +76,7 @@ fn world() -> MemoryConvoyWorld {
 }
 
 fn convoy(request: ConvoyRequest) -> Home<Convoy> {
-    let mut home = Home::new("home").expect("valid declaration");
+    let home = Home::new("home").expect("valid declaration");
     let world: &<Convoy as Machine>::World = &world();
     home.create("c", request, world, Timestamp(0)).expect("admitted");
     home
@@ -90,7 +90,7 @@ fn apply(
     home: &mut Home<Convoy>,
     edge: impl Into<flotilla_state_machines::machines::convoy::ConvoyEdge>,
 ) -> Result<(), WriteError<Convoy>> {
-    let launch = home.newest_launch("c", None).expect("admitted").name().to_owned();
+    let launch = home.newest_launch("c", None).expect("the log reads").expect("admitted").name().to_owned();
     home.apply(&launch, edge, &world(), at()).map(drop)
 }
 
@@ -99,7 +99,7 @@ fn refused(refusal: ConvoyRefusal) -> Result<(), WriteError<Convoy>> {
 }
 
 fn progress(home: &Home<Convoy>, id: u32) -> Progress {
-    home.newest_launch("c", None).expect("exists").spec().promise(PromiseId(id)).expect("promise").1.progress.value
+    home.newest_launch("c", None).expect("the log reads").expect("exists").spec().promise(PromiseId(id)).expect("promise").1.progress.value
 }
 
 fn submit(id: u32, by: &str, durable: &str) -> Submit {
@@ -194,7 +194,7 @@ fn the_diagram_is_pinned() {
 // A duty while promises are open is not one.
 #[test]
 fn admission_requires_an_obligation() {
-    let mut home = Home::<Convoy>::new("home").expect("valid declaration");
+    let home = Home::<Convoy>::new("home").expect("valid declaration");
     let mut empty = request(&[]);
     assert_eq!(home.create("a", empty.clone(), &world(), Timestamp(0)).err(), Some(WriteError::Refused(ConvoyRefusal::NoObligations)));
     empty.duties = [(DutyId(0), Duty { scope: DutyScope::WhileOpen { promises: BTreeSet::new() }, ..lifetime("coder") })].into();
@@ -208,11 +208,11 @@ fn admission_requires_an_obligation() {
 // carries the version it saw; an unknown project creates nothing.
 #[test]
 fn admission_reads_the_project_by_address() {
-    let mut home = Home::<Convoy>::new("home").expect("valid declaration");
+    let home = Home::<Convoy>::new("home").expect("valid declaration");
     let unknown = MemoryConvoyWorld::default();
     let refusal = home.create("c", request(&[(0, PromiseSource::Template)]), &unknown, Timestamp(0)).err();
     assert_eq!(refusal, Some(WriteError::Refused(ConvoyRefusal::UnknownProject)));
-    assert!(home.newest_launch("c", None).is_none());
+    assert!(home.newest_launch("c", None).expect("the log reads").is_none());
     let mut known = MemoryConvoyWorld::default();
     let version = known.projects.put(&Ref::new(project().as_str()), ());
     let created = home.create("c", request(&[(0, PromiseSource::Template)]), &known, Timestamp(0)).expect("admitted");
@@ -228,7 +228,7 @@ fn admission_reads_the_project_by_address() {
 // Every owner and every parent is an admitted seat, and seat names are unique.
 #[test]
 fn admission_refuses_an_owner_that_is_no_seat() {
-    let mut home = Home::<Convoy>::new("home").expect("valid declaration");
+    let home = Home::<Convoy>::new("home").expect("valid declaration");
     let mut orphan = request(&[(0, PromiseSource::Template)]);
     orphan.promises.insert(PromiseId(1), admitted(1, PromiseSource::Template, "nobody"));
     let mut unparented = request(&[(0, PromiseSource::Template)]);
@@ -246,7 +246,7 @@ fn admission_refuses_an_owner_that_is_no_seat() {
 // are refused, where a chain of parents is admitted in any order.
 #[test]
 fn admission_refuses_a_seat_cycle() {
-    let mut home = Home::<Convoy>::new("home").expect("valid declaration");
+    let home = Home::<Convoy>::new("home").expect("valid declaration");
     let cycle = |seats: Vec<Seat>| ConvoyRequest { seats, ..request(&[(0, PromiseSource::Template)]) };
     let own = cycle(vec![seat_row("coder", Some("coder"))]);
     let pair = cycle(vec![seat_row("lead", Some("coder")), seat_row("coder", Some("lead"))]);
@@ -271,7 +271,8 @@ fn declare_adds_a_crew_promise_once() {
     };
     assert_eq!(apply(&mut home, declare(1, "nobody")), refused(ConvoyRefusal::UnknownSeat));
     apply(&mut home, declare(1, "coder")).expect("declared");
-    let promise = home.newest_launch("c", None).expect("exists").spec().promise(PromiseId(1)).expect("row").1.clone();
+    let promise =
+        home.newest_launch("c", None).expect("the log reads").expect("exists").spec().promise(PromiseId(1)).expect("row").1.clone();
     assert_eq!((promise.source, promise.progress.value, promise.progress.since), (PromiseSource::Crew, Progress::Pending, at()));
     assert_eq!(apply(&mut home, declare(1, "coder")), refused(ConvoyRefusal::PromiseExists));
     apply(&mut home, retract(1, "coder", Authority::Owner)).expect("the owner retracts before submitting");
@@ -289,9 +290,10 @@ fn the_owner_submits_durable_references() {
     assert_eq!(apply(&mut home, submit(0, "coder", "absent")), refused(ConvoyRefusal::NotDurable));
     assert_eq!(apply(&mut home, submit(9, "coder", YES)), refused(ConvoyRefusal::UnknownPromise));
     apply(&mut home, submit(0, "coder", YES)).expect("submitted");
-    let launch = home.newest_launch("c", None).expect("admitted").name().to_owned();
+    let launch = home.newest_launch("c", None).expect("the log reads").expect("admitted").name().to_owned();
     home.apply(&launch, submit(0, "coder", YES), &world(), Timestamp(9)).expect("submitted again");
-    let promise = home.newest_launch("c", None).expect("exists").spec().promise(PromiseId(0)).expect("row").1.clone();
+    let promise =
+        home.newest_launch("c", None).expect("the log reads").expect("exists").spec().promise(PromiseId(0)).expect("row").1.clone();
     assert_eq!(promise.submissions.len(), 2);
     assert_eq!(promise.submissions.get(flotilla_schema::Position(1)).expect("second").version, 3, "stamped with the write's version");
     assert_eq!((promise.progress.value, promise.progress.since), (Progress::Submitted, at()));
@@ -305,7 +307,18 @@ fn reject_returns_a_submission() {
     apply(&mut home, submit(0, "coder", YES)).expect("submitted");
     apply(&mut home, Reject { promise: PromiseId(0) }).expect("rejected");
     assert_eq!(progress(&home, 0), Progress::Pending);
-    assert_eq!(home.newest_launch("c", None).expect("exists").spec().promise(PromiseId(0)).expect("row").1.submissions.len(), 1);
+    assert_eq!(
+        home.newest_launch("c", None)
+            .expect("the log reads")
+            .expect("exists")
+            .spec()
+            .promise(PromiseId(0))
+            .expect("row")
+            .1
+            .submissions
+            .len(),
+        1
+    );
 }
 
 // Observed keeping names the current submission of a Submitted promise; a
@@ -355,11 +368,16 @@ fn reassign_moves_an_open_promise_to_a_seat() {
     assert_eq!(apply(&mut home, reassign("lead", "x", Authority::Dispatcher)), refused(ConvoyRefusal::Unauthorised));
     assert_eq!(apply(&mut home, reassign("nobody", "coder", Authority::Owner)), refused(ConvoyRefusal::UnknownSeat));
     apply(&mut home, reassign("lead", "coder", Authority::Owner)).expect("handed off");
-    let promise = home.newest_launch("c", None).expect("exists").spec().promise(PromiseId(0)).expect("row").1.clone();
+    let promise =
+        home.newest_launch("c", None).expect("the log reads").expect("exists").spec().promise(PromiseId(0)).expect("row").1.clone();
     assert_eq!((promise.owner, promise.progress.value, promise.submissions.len()), (seat("lead"), Progress::Submitted, 1));
-    let version = home.newest_launch("c", None).expect("exists").version();
+    let version = home.newest_launch("c", None).expect("the log reads").expect("exists").version();
     apply(&mut home, reassign("lead", "lead", Authority::Owner)).expect("to the current owner");
-    assert_eq!(home.newest_launch("c", None).expect("exists").version(), Version(version.0 + 1), "an accepted edge that writes nothing");
+    assert_eq!(
+        home.newest_launch("c", None).expect("the log reads").expect("exists").version(),
+        Version(version.0 + 1),
+        "an accepted edge that writes nothing"
+    );
 }
 
 // Fan-out adds a seat under an existing one; a name is never reused; a
@@ -382,7 +400,7 @@ fn seats_are_added_and_resupervised() {
         |name: &str| Resupervise { seat: seat(name), supervised_by: address("operator"), by: seat("lead"), authority: Ref::new(YES) };
     assert_eq!(apply(&mut home, change("nobody")), refused(ConvoyRefusal::UnknownSeat));
     apply(&mut home, change("reviewer")).expect("re-pointed");
-    let spec = home.newest_launch("c", None).expect("exists").spec().clone();
+    let spec = home.newest_launch("c", None).expect("the log reads").expect("exists").spec().clone();
     let reviewer = spec.seat(&seat("reviewer")).expect("row").1;
     assert_eq!((reviewer.parent.clone(), reviewer.supervised_by.clone()), (Some(seat("lead")), address("operator")));
     assert_eq!(spec.seats.len(), 3);
@@ -405,7 +423,7 @@ fn deliver_waits_for_promises_then_duties() {
     apply(&mut home, retire(0, YES)).expect("retired");
     assert_eq!(apply(&mut home, retire(0, YES)), refused(ConvoyRefusal::UnknownDuty), "already retired");
     apply(&mut home, merged()).expect("delivered");
-    let state = home.newest_launch("c", None).expect("exists").state().clone();
+    let state = home.newest_launch("c", None).expect("the log reads").expect("exists").state().clone();
     let delivered = ConvoyState::Delivered { retired_duties: [DutyId(0)].into(), disposition: "merged".into() };
     assert_eq!(state, delivered);
     assert_eq!(apply(&mut home, submit(0, "coder", YES)), refused(ConvoyRefusal::NotOpen));
@@ -424,7 +442,7 @@ fn abandon_is_an_authorised_decision() {
     assert_eq!(apply(&mut home, abandon("vessel failed", NO)), refused(ConvoyRefusal::Unauthorised));
     assert_eq!(apply(&mut home, abandon("", YES)), refused(ConvoyRefusal::Unauthorised));
     apply(&mut home, abandon("vessel failed", YES)).expect("abandoned");
-    let state = home.newest_launch("c", None).expect("exists").state().clone();
+    let state = home.newest_launch("c", None).expect("the log reads").expect("exists").state().clone();
     assert_eq!((state.cause(), state.reason()), (Some(AbandonCause::Failed), Some("vessel failed")));
 }
 
@@ -438,7 +456,7 @@ fn an_ended_convoy_retires_once_nothing_holds_it() {
     world.holds.put(&Ref::new("held"), ["message:m1".to_owned()].into());
     world.holds.put(&Ref::new("free"), BTreeSet::new());
     let retire = |home: &mut Home<Convoy>, holds: &str| {
-        let launch = home.newest_launch("c", None).expect("admitted").name().to_owned();
+        let launch = home.newest_launch("c", None).expect("the log reads").expect("admitted").name().to_owned();
         home.apply(&launch, Retire { holds: Ref::new(holds) }, &world, at()).map(drop)
     };
     assert_eq!(retire(&mut home, "free"), refused(ConvoyRefusal::NotEnded));
@@ -447,7 +465,7 @@ fn an_ended_convoy_retires_once_nothing_holds_it() {
     assert_eq!(retire(&mut home, "unread"), refused(ConvoyRefusal::HoldsUnread));
     assert_eq!(retire(&mut home, "held"), refused(ConvoyRefusal::Held(["message:m1".to_owned()].into())));
     retire(&mut home, "free").expect("retired");
-    assert_eq!(home.newest_launch("c", None).expect("exists").state(), &ConvoyState::Retired);
+    assert_eq!(home.newest_launch("c", None).expect("the log reads").expect("exists").state(), &ConvoyState::Retired);
     assert_eq!(retire(&mut home, "free"), refused(ConvoyRefusal::NotOpen));
     assert_eq!(apply(&mut home, merged()), refused(ConvoyRefusal::NotOpen));
 }
@@ -484,7 +502,7 @@ fn an_abandoned_convoys_submission_resolves_by_the_world_alone() {
     apply(&mut home, Keep::Observed { promise: PromiseId(0), submission: 1 }).expect("merged");
     apply(&mut home, Reject { promise: PromiseId(1) }).expect("closed");
     assert_eq!((progress(&home, 0), progress(&home, 1)), (Progress::Kept, Progress::Pending));
-    let state = home.newest_launch("c", None).expect("exists").state().clone();
+    let state = home.newest_launch("c", None).expect("the log reads").expect("exists").state().clone();
     assert_eq!((state.label(), state.reason()), (ConvoyLabel::Abandoned, Some("stop")));
     assert_eq!(apply(&mut home, Reject { promise: PromiseId(1) }), refused(ConvoyRefusal::NotSubmitted));
     decides_nothing(&mut home);
@@ -507,7 +525,7 @@ fn an_operator_decides_an_abandoned_convoys_promises() {
     apply(&mut home, retract(0, "operator", Authority::Operator)).expect("the submitted promise retracted");
     apply(&mut home, verdict(1, Authority::Operator)).expect("the pending promise kept");
     assert_eq!((progress(&home, 0), progress(&home, 1)), (Progress::Retracted, Progress::Kept));
-    assert_eq!(home.newest_launch("c", None).expect("exists").state().label(), ConvoyLabel::Abandoned);
+    assert_eq!(home.newest_launch("c", None).expect("the log reads").expect("exists").state().label(), ConvoyLabel::Abandoned);
     assert_eq!(apply(&mut home, retract(0, "operator", Authority::Operator)), refused(ConvoyRefusal::PromiseSettled));
 }
 
@@ -527,7 +545,7 @@ fn a_seat_fails_once_with_a_reason() {
     assert_eq!(apply(&mut home, fail("nobody", "crashed", YES)), refused(ConvoyRefusal::UnknownSeat));
     apply(&mut home, fail("coder", "crashed", YES)).expect("failed");
     assert_eq!(apply(&mut home, fail("coder", "again", YES)), refused(ConvoyRefusal::SeatFailed));
-    let convoy = home.newest_launch("c", None).expect("exists");
+    let convoy = home.newest_launch("c", None).expect("the log reads").expect("exists");
     let (_, coder) = convoy.spec().seat(&seat("coder")).expect("seat");
     assert_eq!(coder.failed.as_deref(), Some("crashed"));
     assert_eq!(convoy.state(), &ConvoyState::Open { retired_duties: BTreeSet::new() });
@@ -549,9 +567,9 @@ fn subjects_link_unlink_and_relink() {
     assert_eq!(apply(&mut home, link(LinkSource::Relay, YES)), refused(ConvoyRefusal::SubjectLinked));
     assert_eq!(apply(&mut home, unlink(NO)), refused(ConvoyRefusal::Unauthorised));
     apply(&mut home, unlink(YES)).expect("unlinked");
-    assert!(home.newest_launch("c", None).expect("exists").spec().linked().is_empty());
+    assert!(home.newest_launch("c", None).expect("the log reads").expect("exists").spec().linked().is_empty());
     apply(&mut home, link(LinkSource::Operator, YES)).expect("relinked");
-    let spec = home.newest_launch("c", None).expect("exists").spec().clone();
+    let spec = home.newest_launch("c", None).expect("the log reads").expect("exists").spec().clone();
     assert_eq!(spec.linked(), BTreeSet::from([&change]));
     let rows: Vec<_> = spec.subjects.iter().map(|row| (row.record.source, row.record.unlinked)).collect();
     assert_eq!(rows, [(LinkSource::Claim, true), (LinkSource::Operator, false)]);
@@ -565,7 +583,14 @@ fn admission_starts_fresh_seat_lifetimes() {
         seat.replacements = u32::MAX;
     }
     let home = convoy(req);
-    assert!(home.newest_launch("c", None).unwrap().spec().seats.iter().all(|r| !r.record.retired && r.record.replacements == 0));
+    assert!(home
+        .newest_launch("c", None)
+        .expect("the log reads")
+        .expect("exists")
+        .spec()
+        .seats
+        .iter()
+        .all(|r| !r.record.retired && r.record.replacements == 0));
 }
 
 // Behaviour (ADR 0047 N→N+1): a convoy request document the previous generation froze (a convoy

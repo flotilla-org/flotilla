@@ -115,6 +115,8 @@ pub type TerminalSession = Lifecycle<TerminalSessionKind>;
     kind = "TerminalSession",
     code = "ts",
     state = LifecycleState,
+    // Live launches (Requested, Realised or Releasing), oldest state first: a home's live set.
+    index(name = "live", order(state_since), when(state in [Requested, Realised, Releasing])),
     index(name = "by_environment", eq(environment)),
     index(name = "by_holder", eq(holder), when(holder is_some)),
     // A name's launches in launch order: the newest is the last.

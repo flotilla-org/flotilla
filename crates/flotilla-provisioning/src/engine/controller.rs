@@ -419,7 +419,7 @@ where
     }
 
     fn get(&self, name: &str) -> Result<Option<Controlled<K::Request>>, String> {
-        Ok(self.0.get(name).map(|resource| Controlled {
+        Ok(self.0.get(name).map_err(|error| error.to_string())?.map(|resource| Controlled {
             name: resource.name().to_owned(),
             request: resource.spec().clone(),
             state: resource.state().clone(),
@@ -427,7 +427,7 @@ where
     }
 
     fn live(&self) -> Result<Vec<String>, String> {
-        Ok(self.0.live().iter().map(|resource| resource.name().to_owned()).collect())
+        Ok(self.0.live().map_err(|error| error.to_string())?.iter().map(|resource| resource.name().to_owned()).collect())
     }
 
     fn step(&self, name: &str, step: &Step, at: Timestamp) -> Result<(), EngineError> {

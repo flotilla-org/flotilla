@@ -57,7 +57,7 @@ where
 async fn a_read_at_a_writes_token_sees_that_write() {
     let dir = tempfile::tempdir().expect("tempdir");
     let service = service(&dir, "alpha");
-    let mut sessions = Home::<AgentSession, StoreLog>::with_log("alpha", StoreLog::new(service.store())).expect("session home");
+    let sessions = Home::<AgentSession, StoreLog>::with_log("alpha", StoreLog::new(service.store())).expect("session home");
     sessions.create("before", agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(1)).expect("session");
     let views = views(&service);
     let partition = views.partition("alpha").expect("alpha's partition");
@@ -72,7 +72,7 @@ async fn a_read_at_a_writes_token_sees_that_write() {
     let held = views.partition("alpha").expect("partition").get::<Resource<AgentSession>>("session");
     assert_eq!(held.as_deref(), stored::<AgentSession>(&service, "alpha", "session").as_ref());
 
-    let mut messages = Home::<Message, MessageLog>::with_log("alpha", MessageLog::new(service.store())).expect("message home");
+    let messages = Home::<Message, MessageLog>::with_log("alpha", MessageLog::new(service.store())).expect("message home");
     let (name, spec) = message(1);
     let version = messages.create(&name, spec, &MemoryMessageWorld::default(), Timestamp(3)).expect("message").resource.version();
     views.at_least(&Tokens::from_iter([Token::new("alpha", version.0)])).await;
@@ -108,7 +108,7 @@ async fn another_homes_records_are_held_in_its_own_partition() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (alpha, beta) = (service(&dir, "alpha"), service(&dir, "beta"));
     let views = views(&alpha);
-    let mut sessions = Home::<AgentSession, StoreLog>::with_log("beta", StoreLog::new(beta.store())).expect("session home");
+    let sessions = Home::<AgentSession, StoreLog>::with_log("beta", StoreLog::new(beta.store())).expect("session home");
     let version = sessions
         .create("remote", agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(1))
         .expect("session")
@@ -130,10 +130,10 @@ async fn a_woken_subscriber_reads_the_change_that_woke_it() {
     let service = service(&dir, "alpha");
     let views = views(&service);
     let mut subscription = views.subscribe([<Resource<AgentSession> as Kind>::CODE]);
-    let mut messages = Home::<Message, MessageLog>::with_log("alpha", MessageLog::new(service.store())).expect("message home");
+    let messages = Home::<Message, MessageLog>::with_log("alpha", MessageLog::new(service.store())).expect("message home");
     let (name, spec) = message(1);
     messages.create(&name, spec, &MemoryMessageWorld::default(), Timestamp(1)).expect("message");
-    let mut sessions = Home::<AgentSession, StoreLog>::with_log("alpha", StoreLog::new(service.store())).expect("session home");
+    let sessions = Home::<AgentSession, StoreLog>::with_log("alpha", StoreLog::new(service.store())).expect("session home");
     let version = sessions
         .create("session", agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(2))
         .expect("session")
@@ -159,7 +159,7 @@ async fn a_declared_query_of_the_views_reads_as_the_store_does() {
     let dir = tempfile::tempdir().expect("tempdir");
     let service = service(&dir, "alpha");
     let views = views(&service);
-    let mut messages = Home::<Message, MessageLog>::with_log("alpha", MessageLog::new(service.store())).expect("message home");
+    let messages = Home::<Message, MessageLog>::with_log("alpha", MessageLog::new(service.store())).expect("message home");
     let other: Address = "project:fleet/convoy:other/role:coder".parse().expect("inbox");
     let mut last = flotilla_state_machines::Version(0);
     let mut names = Vec::new();

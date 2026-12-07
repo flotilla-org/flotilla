@@ -142,7 +142,7 @@ fn transport(name: &str) -> Transport {
 /// the receipts the message's gates read (G11), with each one's transport.
 fn receipts_about(sessions: &Home<AgentSession>, message: &str) -> BTreeMap<String, Vec<Transport>> {
     let mut about = BTreeMap::new();
-    for session in sessions.resources() {
+    for session in sessions.resources().expect("the log reads") {
         for (_, event) in sessions.log().history(session.name(), Version(0), usize::MAX) {
             let edge = &event.arguments.edge;
             if sessions.definition().master(edge).as_deref() == Some(message) {
@@ -177,9 +177,10 @@ fn slots(model: &Value, render: impl Fn(i64) -> Option<Value>) -> Value {
 /// value in each slot, and no resource outside the model's ids.
 fn check_store<M: Machine>(home: &Home<M>, model: &Value, render: impl Fn(&Home<M>, &Resource<M>) -> Value, step: &Step, what: &str) {
     let ids: BTreeSet<i64> = pairs(model).iter().map(|pair| number(&pair[0])).collect();
-    let stray: Vec<&str> = home.resources().map(Resource::name).filter(|name| !ids.contains(&id_of(name))).collect();
+    let resources = home.resources().expect("the log reads");
+    let stray: Vec<&str> = resources.iter().map(|resource| resource.name()).filter(|name| !ids.contains(&id_of(name))).collect();
     assert!(stray.is_empty(), "{step}: {what} {stray:?} exist in Rust only");
-    let held = |id: i64| home.resources().find(|resource| id_of(resource.name()) == id);
+    let held = |id: i64| resources.iter().find(|resource| id_of(resource.name()) == id);
     same(&slots(model, |id| held(id).map(|resource| render(home, resource))), model, step, what);
 }
 
@@ -253,17 +254,17 @@ fn would_accept<M: Machine>(
     tally: &mut Tally,
 ) -> bool {
     tally.probes += 1;
-    let resource = home.get(name).expect("probed resource");
-    home.definition().step(&mut Handle::on(resource, world, now), &edge.into()).is_ok()
+    let resource = home.get(name).expect("the log reads").expect("probed resource");
+    home.definition().step(&mut Handle::on(&resource, world, now), &edge.into()).is_ok()
 }
 
 /// Whether `name` exists at `home` and is in an end.
 fn ended<M: Machine>(home: &Home<M>, name: &str) -> bool {
-    home.get(name).is_some_and(|resource| home.definition().end_reason(resource.label()).is_some())
+    home.get(name).expect("the log reads").is_some_and(|resource| home.definition().end_reason(resource.label()).is_some())
 }
 
 fn shape<M: Machine>(home: &Home<M>, name: &str) -> (M::State, u64, usize) {
-    let resource = home.get(name).expect("ended resource");
+    let resource = home.get(name).expect("the log reads").expect("ended resource");
     (resource.state().clone(), resource.version().0, home.log().history(name, Version(0), usize::MAX).len())
 }
 
@@ -278,7 +279,7 @@ fn assert_end_refuses<M: Machine>(
     step: &Step,
     tally: &mut Tally,
 ) {
-    let resource = home.get(name).expect("ended resource");
+    let resource = home.get(name).expect("the log reads").expect("ended resource");
     let state = resource.label();
     let reason = home.definition().end_reason(state).unwrap_or_else(|| panic!("{step}: {} {name} is not in an end", M::NAME));
     let ended: M::Refusal = Ended { state, reason }.into();
@@ -331,7 +332,7 @@ fn lifecycle_value<K: LifecycleKind>(home: &Home<Lifecycle<K>>, resource: &Resou
     match resource.state() {
         LifecycleState::Requested { failures, last_failure } => {
             let attempts = lifecycle::attempt_history(
-                home.log().history(resource.name(), Version(0), usize::MAX).into_iter().map(|(_, event)| &event.arguments.edge),
+                home.log().history(resource.name(), Version(0), usize::MAX).iter().map(|(_, event)| &event.arguments.edge),
             );
             let since_success = attempts.iter().rev().take_while(|o| matches!(o, Outcome::Failed { .. })).count();
             assert_eq!(*failures as usize, since_success, "{}: the tally counts the failures since the last success", resource.name());
@@ -450,7 +451,13 @@ fn sessions_end_refuse(sessions: &mut Home<AgentSession>, now: Timestamp, step: 
     world.ends.put(&Ref::new("lost"), EndReason::Lost);
     world.channels.put(&Ref::new("present"), true);
     world.channels.put(&Ref::new("absent"), false);
-    let names: Vec<String> = sessions.resources().map(|session| session.name().to_string()).filter(|name| ended(sessions, name)).collect();
+    let names: Vec<String> = sessions
+        .resources()
+        .expect("the log reads")
+        .iter()
+        .map(|session| session.name().to_string())
+        .filter(|name| ended(sessions, name))
+        .collect();
     for name in &names {
         let probes = vec![
             Attach { observed: Ref::new("present") }.into(),
@@ -561,7 +568,7 @@ fn refuse_without_evidence(
     let none = MemoryLifecycleWorld::default();
     let mut stranger = MemoryLifecycleWorld::default();
     stranger.realisations.put(&Ref::new(ONE), Observed { identity: "other".into() });
-    if things.get(ONE).is_some() && !ended(things, ONE) {
+    if things.get(ONE).expect("the log reads").is_some() && !ended(things, ONE) {
         let realise = || lifecycle::Realise { identity: "model".into(), observed: Ref::new(ONE) };
         let probes: [(LifecycleEdge, &MemoryLifecycleWorld); 5] = [
             (realise().into(), &none),
@@ -580,7 +587,7 @@ fn refuse_without_evidence(
             assert!(!would_accept(things, ONE, edge, world, now, tally), "{step}: {kind:?} without its evidence");
         }
     }
-    if sessions.get(ONE).is_some() && !ended(sessions, ONE) {
+    if sessions.get(ONE).expect("the log reads").is_some() && !ended(sessions, ONE) {
         let mut present = MemoryAgentSessionWorld::default();
         present.channels.put(&Ref::new(ONE), true);
         let mut absent = MemoryAgentSessionWorld::default();
@@ -829,11 +836,14 @@ fn convoy_value(resource: &Resource<Convoy>) -> Value {
 /// agrees with the model's.
 fn check_convoys(home: &Home<Convoy>, state: &Value, step: &Step) {
     let ids = convoy_ids(state);
-    let stray: Vec<&str> = home.resources().map(Resource::name).filter(|name| !ids.contains(&id_of(name))).collect();
+    let resources = home.resources().expect("the log reads");
+    let stray: Vec<&str> = resources.iter().map(|resource| resource.name()).filter(|name| !ids.contains(&id_of(name))).collect();
     assert!(stray.is_empty(), "{step}: convoys {stray:?} exist in Rust only");
     for id in ids {
         let name = convoy_name(home, id);
-        let rust = convoy_value(home.get(&name).unwrap_or_else(|| panic!("{step}: the model admitted convoy {id}; Rust holds none")));
+        let rust = convoy_value(
+            &home.get(&name).expect("the log reads").unwrap_or_else(|| panic!("{step}: the model admitted convoy {id}; Rust holds none")),
+        );
         let model = convoy_parts(state, id);
         for part in CONVOY_PARTS {
             same(&rust[part], &model[part], step, &format!("convoy {id} {part}"));
@@ -879,7 +889,10 @@ fn admit(home: &mut Home<Convoy>, step: &Step, id: i64, tally: &mut Tally) {
 
 /// Model convoy `id`'s resource name: its newest launch, once admitted.
 fn convoy_name(home: &Home<Convoy>, id: i64) -> String {
-    home.newest_launch(&id.to_string(), None).map(|convoy| convoy.name().to_owned()).unwrap_or_else(|| id.to_string())
+    home.newest_launch(&id.to_string(), None)
+        .expect("the log reads")
+        .map(|convoy| convoy.name().to_owned())
+        .unwrap_or_else(|| id.to_string())
 }
 
 /// From the reached state: an Open convoy delivers only with nothing open
@@ -1189,14 +1202,14 @@ impl Fleet {
     /// from the ledger, the vessel's lifecycle resource and a returned lease.
     fn vessel_value(&self, id: i64, step: &Step) -> Option<Value> {
         let name = id.to_string();
-        let resource = self.vessels.get(&name);
-        let life = resource.map(Resource::state);
+        let resource = self.vessels.get(&name).expect("the log reads");
+        let life = resource.as_ref().map(|resource| resource.state());
         match (self.ledger.vessel(&VesselId::new(name)), self.returned.get(&id), life) {
             (None, None, None) => None,
             (Some(placement::Vessel::Waiting(request)), None, None) => Some(variant("Waiting", request_value(request))),
             (Some(placement::Vessel::Leased(lease)), None, Some(life)) if !life.gone() => Some(variant(
                 "Leased",
-                json!({ "placement": lease_value(lease), "lifecycle": lifecycle_value(&self.vessels, resource.expect("a leased vessel's lifecycle")) }),
+                json!({ "placement": lease_value(lease), "lifecycle": lifecycle_value(&self.vessels, resource.as_deref().expect("a leased vessel's lifecycle")) }),
             )),
             (None, Some(lease), Some(LifecycleState::Gone { .. })) => Some(variant("Gone", lease_value(lease))),
             (held, returned, life) => {
@@ -1404,10 +1417,10 @@ impl<'a> MessageReplay<'a> {
         let expectation = tag(&envelope["expectation"]);
         let deadline = boolean(&envelope["hasDeadline"]).then(|| number(&envelope["deadline"]));
         let spec = spec_from_envelope(envelope);
-        let mut home = Home::<Message>::new("home").expect("declaration");
+        let home = Home::<Message>::new("home").expect("declaration");
         home.create(ONE, spec, &MemoryMessageWorld::default(), Timestamp(0)).expect("message");
         let sessions = feed.sessions().then(|| {
-            let mut sessions = Home::<AgentSession>::new("consumer").expect("declaration");
+            let sessions = Home::<AgentSession>::new("consumer").expect("declaration");
             for (id, _) in entries(&trace.states[0], "::sessions") {
                 sessions
                     .create(id.to_string(), agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(0))
@@ -1559,7 +1572,7 @@ impl<'a> MessageReplay<'a> {
             assert_end_refuses(&mut self.home, ONE, probes, &witness, now, step, tally);
             return;
         }
-        let current = self.home.get(ONE).expect("message").state().clone();
+        let current = self.home.get(ONE).expect("the log reads").expect("message").state().clone();
         let world = self.world(state, false);
         let stream = Stream::of(self.feed.stream(state));
         // `noUndeliverableReceipt`, `undeliverableHasNoReceiver`.
@@ -1712,7 +1725,7 @@ fn withdraw(reason: &str) -> awaiting_reply::Withdraw {
 /// an answer, an unauthorised withdrawal and an empty reason.
 fn probe_awaiting(home: &mut Home<AwaitingReply>, state: &Value, step: &Step, tally: &mut Tally) {
     let Some(record) = slot_at(state, "::records", 1) else { return };
-    let spec = home.get(ONE).expect("record").spec().clone();
+    let spec = home.get(ONE).expect("the log reads").expect("record").spec().clone();
     let now = moment(number(&state["now"]));
     let world = inbox_world(state, &spec.sender, true);
     let inbox: BTreeSet<(i64, i64)> = set(&state["inbox"]).iter().map(|m| (number(&m["id"]), number(&m["inReplyTo"]))).collect();
@@ -1744,7 +1757,7 @@ fn reply_exchange(trace: &Trace, tally: &mut Tally) {
     for step in trace.steps() {
         tally.steps += 1;
         let now = moment(number(&step.before["now"]));
-        let sender = || home.get(ONE).expect("record").spec().sender.clone();
+        let sender = || home.get(ONE).expect("the log reads").expect("record").spec().sender.clone();
         match step.action() {
             "send" => {
                 let record = slot_at(step.after, "::records", 1).expect("sent record");
@@ -1840,7 +1853,7 @@ struct BareMessage {
 }
 impl MessageSubject for BareMessage {
     fn create(spec: MessageSpec) -> Self {
-        let mut home = Home::<Message>::new("home").expect("declaration");
+        let home = Home::<Message>::new("home").expect("declaration");
         home.create("1", spec, &MemoryMessageWorld::default(), Timestamp(0)).expect("admission");
         Self { home, world: MemoryMessageWorld::default(), now: Timestamp(0) }
     }
@@ -1865,6 +1878,6 @@ impl MessageSubject for BareMessage {
         self.home.apply("1", message::DropMessage { reason: DropReason::Expired }, &self.world, self.now).is_ok()
     }
     fn resource(&self) -> Resource<Message> {
-        self.home.get("1").expect("message").clone()
+        Resource::clone(&self.home.get("1").expect("the log reads").expect("message"))
     }
 }

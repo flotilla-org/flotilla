@@ -29,69 +29,47 @@ const INTEGRATION: KindCode = <CheckoutIntegration as Kind>::CODE;
 const CHANGE_REQUEST: KindCode = <ChangeRequestRecord as Kind>::CODE;
 const MESSAGE: KindCode = <Resource<Message> as Kind>::CODE;
 
-/// The check the next edge's transaction makes, and why it refused, once it has.
-#[derive(Default)]
-struct Pending {
-    evidence: Option<(Vec<String>, SettlementEvidence)>,
-    moved: Option<String>,
-}
-
-/// The Convoy home's log: the store's, with the evidence a Deliver edge rests on checked in that
-/// edge's transaction.
-#[derive(Clone)]
+/// The log a Deliver edge is written through: the store's, with the evidence it rests on checked
+/// in the edge's transaction. Each delivery writes through a home of its own over one.
 pub struct ConvoyLog {
     log: StoreLog,
-    pending: Arc<Mutex<Pending>>,
+    homes: Vec<String>,
+    evidence: SettlementEvidence,
+    /// Why the edge was not written, once its evidence moved.
+    moved: Mutex<Option<String>>,
 }
 
 impl ConvoyLog {
-    pub fn new(log: StoreLog) -> Self {
-        Self { log, pending: Arc::default() }
+    /// Checks `evidence` at each of `homes` in its edge's transaction.
+    pub(crate) fn checking(log: StoreLog, homes: Vec<String>, evidence: SettlementEvidence) -> Self {
+        Self { log, homes, evidence, moved: Mutex::default() }
     }
 
-    /// Checks `evidence` at each of `homes` in the next edge's transaction.
-    pub(crate) fn check_next(&self, homes: Vec<String>, evidence: SettlementEvidence) {
-        *self.pending.lock().unwrap_or_else(PoisonError::into_inner) = Pending { evidence: Some((homes, evidence)), moved: None };
-    }
-
-    /// Why the checked edge was not written, if its evidence moved; the check is cleared.
-    pub(crate) fn take_moved(&self) -> Option<String> {
-        std::mem::take(&mut *self.pending.lock().unwrap_or_else(PoisonError::into_inner)).moved
+    /// Why the checked edge was not written, if its evidence moved.
+    pub(crate) fn moved(&self) -> Option<String> {
+        self.moved.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 }
 
 impl Log<Convoy> for ConvoyLog {
-    fn create(&mut self, writer: &str, at: Timestamp, resource: &Resource<Convoy>, reads: &[InputRead]) -> Result<Version, LogError> {
-        Log::<Convoy>::create(&mut self.log, writer, at, resource, reads)
+    fn get(&self, name: &str) -> Result<Option<Arc<Resource<Convoy>>>, LogError> {
+        Log::<Convoy>::get(&self.log, name)
     }
 
-    fn create_resource(
-        &mut self,
-        writer: &str,
-        at: Timestamp,
-        resource: Resource<Convoy>,
-        reads: &[InputRead],
-    ) -> Result<Resource<Convoy>, LogError> {
-        Log::<Convoy>::create_resource(&mut self.log, writer, at, resource, reads)
+    fn newest_launch(&self, of: &str, before: Option<u64>) -> Result<Option<Arc<Resource<Convoy>>>, LogError> {
+        Log::<Convoy>::newest_launch(&self.log, of, before)
     }
 
-    fn reserve(&mut self, writer: &str, at: Timestamp) -> Result<u64, LogError> {
-        Log::<Convoy>::reserve(&mut self.log, writer, at)
+    fn resources(&self) -> Result<Vec<Arc<Resource<Convoy>>>, LogError> {
+        Log::<Convoy>::resources(&self.log)
     }
 
-    fn create_reserved(
-        &mut self,
-        writer: &str,
-        at: Timestamp,
-        resource: Resource<Convoy>,
-        n: u64,
-        reads: &[InputRead],
-    ) -> Result<Resource<Convoy>, LogError> {
-        Log::<Convoy>::create_reserved(&mut self.log, writer, at, resource, n, reads)
+    fn create(&self, writer: &str, at: Timestamp, resource: &Resource<Convoy>, reads: &[InputRead]) -> Result<Version, LogError> {
+        Log::<Convoy>::create(&self.log, writer, at, resource, reads)
     }
 
     fn edge(
-        &mut self,
+        &self,
         writer: &str,
         previous: &StoredState<Convoy>,
         next: &Resource<Convoy>,
@@ -101,21 +79,18 @@ impl Log<Convoy> for ConvoyLog {
     }
 
     fn edge_with_writes(
-        &mut self,
+        &self,
         writer: &str,
         previous: &StoredState<Convoy>,
         next: &Resource<Convoy>,
         event: &EdgeEventOf<Convoy>,
         writes: &[<Convoy as flotilla_state_machines::Machine>::Write],
     ) -> Result<Version, LogError> {
-        let check = self.pending.lock().unwrap_or_else(PoisonError::into_inner).evidence.take();
-        let pending = Arc::clone(&self.pending);
-        self.log.edge_and(writer, previous, next, event, writes, move |write, _| {
-            let Some((homes, evidence)) = check else { return Ok(()) };
-            match moved(write, &homes, &evidence).map_err(LogError::new)? {
+        self.log.edge_and(writer, previous, next, event, writes, |write, _| {
+            match moved(write, &self.homes, &self.evidence).map_err(LogError::new)? {
                 None => Ok(()),
                 Some(why) => {
-                    pending.lock().unwrap_or_else(PoisonError::into_inner).moved = Some(why.clone());
+                    *self.moved.lock().unwrap_or_else(PoisonError::into_inner) = Some(why.clone());
                     Err(LogError::new(StoreError::Stream(why)))
                 }
             }
