@@ -194,12 +194,9 @@ impl Sessions {
 
     /// Creates the session's record from `request`, Live and detached, unless it exists.
     pub fn ensure(&self, name: &str, request: AgentSessionRequest, now: Timestamp) -> Result<bool, String> {
-        if self.get(name)?.is_some() {
-            return Ok(false);
-        }
         match self.home.create(name, request, &MemoryAgentSessionWorld::default(), now) {
             Ok(_) => {}
-            // Another writer created it after the read above.
+            // It exists: created before this create read it, or by another writer after.
             Err(flotilla_state_machines::WriteError::Exists(_)) => return Ok(false),
             Err(error) => return Err(format!("AgentSession `{name}`: {error:?}")),
         }
