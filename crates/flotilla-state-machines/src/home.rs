@@ -301,12 +301,19 @@ impl<M: Machine, L: Log<M>> Home<M, L> {
         if state.label() != self.definition.initial() {
             return Err(WriteError::Fault(Fault::Initial { state: state.label() }));
         }
-        let resource = Resource::stored(name, spec, State::new(state, now), Version(0));
+        let resource = Resource::stored(name.clone(), spec, State::new(state, now), Version(0));
         let reads = admission.into_reads();
         // A launch's log names it in the create's transaction ([`Machine::launch`]); any other
         // resource keeps `name`.
-        let resource = self.log.create_resource(&self.writer, now, resource, &reads).map_err(WriteError::Log)?;
-        Ok(Created { resource, reads })
+        match self.log.create_resource(&self.writer, now, resource, &reads) {
+            Ok(resource) => Ok(Created { resource, reads }),
+            // Another write created the name after this read found it absent: it exists, as this
+            // create would have found had it read after that write.
+            Err(error) if error.moved().is_some_and(|moved| moved.kind == M::NAME && moved.name == name && moved.read.is_none()) => {
+                Err(WriteError::Exists(name))
+            }
+            Err(error) => Err(WriteError::Log(error)),
+        }
     }
 
     /// Reserves the next launch number of `of` from this home's log, so the launch's name

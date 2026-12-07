@@ -197,9 +197,12 @@ impl Sessions {
         if self.get(name)?.is_some() {
             return Ok(false);
         }
-        self.home
-            .create(name, request, &MemoryAgentSessionWorld::default(), now)
-            .map_err(|error| format!("AgentSession `{name}`: {error:?}"))?;
+        match self.home.create(name, request, &MemoryAgentSessionWorld::default(), now) {
+            Ok(_) => {}
+            // Another writer created it after the read above.
+            Err(flotilla_state_machines::WriteError::Exists(_)) => return Ok(false),
+            Err(error) => return Err(format!("AgentSession `{name}`: {error:?}")),
+        }
         let mut live = self.live.lock().expect("live sessions");
         live.names.insert(name.to_owned());
         live.created += 1;

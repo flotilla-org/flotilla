@@ -135,3 +135,19 @@ fn an_edge_whose_read_of_another_record_moved_is_refused() {
     assert_eq!(writer.log().edges.load(Ordering::SeqCst), 1, "written once");
     assert!(log.history("s", Version(0), 10).is_empty());
 }
+
+// Behaviour (#4662): a create whose name another writer creates between its read and its write
+// finds the record there, as it would have read after that write; the other writer's record stays.
+#[test]
+fn a_create_another_writer_makes_first_finds_the_record_there() {
+    let log = Arc::new(MemoryLog::new());
+    let other = Home::with_log("other", Racing::over(&log)).expect("valid declaration");
+    let racing = Racing::over(&log);
+    *racing.race.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(move || {
+        other.create("s", agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(1)).expect("the other writer's create");
+    }));
+    let writer = Home::with_log("writer", racing).expect("valid declaration");
+    let created = writer.create("s", agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(2));
+    assert_eq!(created.err(), Some(WriteError::Exists("s".into())));
+    assert_eq!(log.get("s").expect("the log reads").expect("the session").since(), Timestamp(1), "the first create stays");
+}

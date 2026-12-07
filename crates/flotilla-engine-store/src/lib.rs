@@ -102,6 +102,28 @@ fn refused(error: impl std::error::Error + Send + Sync + 'static) -> LogError {
     LogError::new(error)
 }
 
+/// Inserts `resource` at `home` in `change`. A name another write created after the step read it
+/// absent is refused as that read moved, so the step is decided again against the record now there.
+fn insert<M>(write: &mut Write<'_>, home: &str, resource: &Resource<M>, change: ChangeId) -> Result<Stamp, LogError>
+where
+    M: Machine,
+    Resource<M>: Kind,
+{
+    match write.insert(resource.name(), resource, change) {
+        Err(StoreError::Exists { kind, name }) => {
+            let now = match write.resolve(kind, &name, home).map_err(refused)? {
+                Some(id) => write.version(kind, id).map_err(refused)?.map(Version),
+                None => None,
+            };
+            let moved = ReadMoved { kind: M::NAME.to_owned(), name, read: None, now };
+            tracing::info!(kind = M::NAME, edge = CREATE, record.kind = %moved.kind, record.name = %moved.name, "write refused: a record its step read moved");
+            flotilla_schema::reads::refused(M::NAME);
+            Err(LogError::new(moved))
+        }
+        stamped => stamped.map_err(refused),
+    }
+}
+
 // A panicking write drops rusqlite's rollback-on-drop transaction and its
 // Pending overlay (IDs and watermarks). Shared caches contain only committed
 // IDs; a partially promoted commit leaves valid entries or cache misses. Reads
@@ -289,7 +311,7 @@ impl StoreLog {
         // The insert below takes the next home sequence: the launch's number and its version.
         let next = write.last_sequence(&self.home).map_err(refused)? + 1;
         let resource = resource.numbered(next);
-        let stamp = write.insert(resource.name(), &resource, change).map_err(refused)?;
+        let stamp = insert(&mut write, &self.home, &resource, change)?;
         // The resource as committed: the insert stamps every records row with the create's
         // version, so the home's copy must carry those stamps or it differs from what storage holds.
         let stored = write.load::<Resource<M>>(stamp.id).map_err(refused)?.ok_or_else(|| LogError::new("created resource not found"))?;
@@ -406,7 +428,7 @@ where
         self.validate(&mut write, M::NAME, CREATE, reads)?;
         let change = write.open_change(&change).map_err(refused)?;
         let resource = resource.numbered(n);
-        let stamp = write.insert(resource.name(), &resource, change).map_err(refused)?;
+        let stamp = insert(&mut write, &self.home, &resource, change)?;
         let stored = write.load::<Resource<M>>(stamp.id).map_err(refused)?.ok_or_else(|| LogError::new("created resource not found"))?;
         write.commit().map_err(refused)?;
         Ok(stored.value)
@@ -605,7 +627,7 @@ impl Log<Message> for MessageLog {
         let change = write.open_change(&change).map_err(refused)?;
         spec.admitted_seq = write.last_sequence(&self.inner.home).map_err(refused)? + 1;
         let resource = resource.with_spec(spec);
-        let stamp = write.insert(resource.name(), &resource, change).map_err(refused)?;
+        let stamp = insert(&mut write, &self.inner.home, &resource, change)?;
         write.commit().map_err(refused)?;
         Ok(Resource::stored(resource.name(), resource.spec().clone(), resource.stored_state().clone(), Version(stamp.version)))
     }

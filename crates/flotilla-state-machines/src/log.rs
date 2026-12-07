@@ -206,7 +206,8 @@ impl<M: Machine> Held<M> {
     /// Holds `resource` under its name, refused when one is held there.
     fn insert(&mut self, resource: Resource<M>) -> Result<(), LogError> {
         if self.resources.contains_key(resource.name()) {
-            return Err(LogError::new(format!("a resource named {} already exists here", resource.name())));
+            let now = self.resources.get(resource.name()).map(|held| held.version());
+            return Err(LogError::new(ReadMoved { kind: M::NAME.to_owned(), name: resource.name().to_owned(), read: None, now }));
         }
         if let Some((of, n)) = M::launch(resource.spec()) {
             self.launches.insert((of.to_owned(), n), resource.name().to_owned());
