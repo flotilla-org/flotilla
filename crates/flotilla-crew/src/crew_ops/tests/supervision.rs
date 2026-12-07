@@ -257,8 +257,9 @@ async fn operator_supervision_messages_working_crew() {
     .expect("operator guidance");
     let messages = surface.listed::<flotilla_resources::Message>().local("flotilla").await.expect("inbox");
     assert_eq!(messages.len(), 1);
-    // The engine stores a person as the role they send in; the principal goes to the trace.
-    assert_eq!(messages[0].spec.sender, "project:flotilla/role:operator");
+    // The engine stores a person as the role they send in; the principal goes to the trace. The
+    // project's charter declares no role they hold, so it is their own fleet role (#4720).
+    assert_eq!(messages[0].spec.sender, "fleet:lab/role:operator");
     let viewed = held.messages().views().await.expect("inbox");
     assert_eq!(viewed[0].object.spec.receiver, held.receiver("work", "coder"));
     assert_eq!(messages[0].spec.relation, flotilla_resources::MessageRelation::Supervisor);
