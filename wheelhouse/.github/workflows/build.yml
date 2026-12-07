@@ -51,6 +51,8 @@ jobs:
           node-version: 24
       - run: node tools/test-codex-agent-host.mjs
         if: runner.os != 'Windows'
+      - run: python3 tools/test-check-shader-reflection.py
+        if: runner.os != 'Windows'
       - run: python3 ci/test_pins.py
         if: runner.os != 'Windows'
       - run: python3 ci/test_run_ui_diagnostics.py
