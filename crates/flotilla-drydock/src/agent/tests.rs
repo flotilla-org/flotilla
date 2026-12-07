@@ -1199,3 +1199,28 @@ fn an_agent_refusal_of_the_request_is_final_and_a_starting_vessel_is_not() {
         assert!(is_transient(&refused(kind)), "{kind:?}");
     }
 }
+
+// drydockd owns the agent's egress capture and its CA; flotilla configuring the vessel's
+// environment after capture leaves both in place.
+#[tokio::test]
+async fn configuring_the_environment_keeps_drydocks_egress_capture() {
+    let directory = tempfile::Builder::new().prefix("egr-").tempdir_in("/tmp").unwrap();
+    // The agent's nft is a stand-in that accepts every ruleset; only the configuration is read.
+    let nft = directory.path().join("nft");
+    std::fs::write(&nft, "#!/bin/sh\ncat > /dev/null\n").unwrap();
+    std::fs::set_permissions(&nft, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let agent: Arc<dyn TestAgent> = MemoryAgent::with_capture(false, Some((nft, directory.path().join("ca.pem"))));
+    let drydock = agent.drydock().await.unwrap();
+    drydock.register_shared_host_endpoint("egress".into(), drydock_agent::Endpoint::Unix(directory.path().join("upstream.sock"))).unwrap();
+    let egress = drydock_agent::Egress { upstream: "egress".into(), authorization: None };
+    let ca = "-----BEGIN CERTIFICATE-----\nproxy\n-----END CERTIFICATE-----\n".to_owned();
+    drydock.configure(drydock_agent::Configuration { egress: Some(egress.clone()), ca: ca.clone(), ..Default::default() }).await.unwrap();
+
+    let runner = runner_for(&agent, directory.path());
+    runner.configure_environment(BTreeMap::from([("VESSEL".into(), "captured".into())])).await.unwrap();
+
+    let after = drydock.configuration().await.unwrap().value;
+    assert_eq!(after.egress, Some(egress));
+    assert_eq!(after.ca, ca);
+    assert_eq!(after.environment, BTreeMap::from([("VESSEL".into(), "captured".into())]));
+}
