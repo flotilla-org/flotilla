@@ -80,6 +80,7 @@ use flotilla_resources::{
 };
 use flotilla_store::kind_ports::{ApplyMeta, KindListed};
 use flotilla_store::off_frame;
+use futures::StreamExt;
 use hegel::generators as gs;
 
 // A convoy's checkouts are the engine's, released at their home when the convoy ends (#3108):
@@ -548,6 +549,8 @@ async fn paired_world_trace(home_index: usize, issuer_index: usize) -> Vec<Strin
         };
         trace.push(format!("{}: {}", if nudge { "nudge" } else { "resume" }, message.replace(&name, "<convoy>")));
     }
+    // Opened before the abandon, so its convoy's retirement at its home is not missed.
+    let mut convoys = home.resource_reads().listed::<Convoy>().watch("flotilla").await.expect("watch the home's convoys");
     let mut events = mesh.hosts[issuer_index].subscribe();
     let id = mesh.clients[issuer_index]
         .execute(
@@ -594,11 +597,18 @@ async fn paired_world_trace(home_index: usize, issuer_index: usize) -> Vec<Strin
     trace.push(format!("resource-deleted:{}:{}:{}", deleted.kind, deleted.namespace, deleted.value["metadata"]["name"]));
     // The abandoned convoy's retirement follows its end at its home, nothing holding it; the
     // count is read once it has.
-    eventually(Duration::from_secs(5), Duration::from_millis(10), "the abandoned convoy retired at its home", || async {
-        let held = home.resource_reads().listed::<Convoy>().local("flotilla").await.expect("convoys at the home");
-        held.iter().all(|convoy| convoy.metadata.name != name)
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(event) = convoys.next().await {
+            match event.expect("the home's convoy watch") {
+                flotilla_resources::ReadWatchEvent::Deleted(deleted) if deleted.object.metadata.name == name => return,
+                flotilla_resources::ReadWatchEvent::DeletedByName { tombstone, .. } if tombstone.name == name => return,
+                _ => {}
+            }
+        }
+        panic!("the home's convoy watch ended");
     })
-    .await;
+    .await
+    .expect("the abandoned convoy retired at its home");
     for host in &mesh.hosts {
         let remaining = host.resource_reads().listed::<Convoy>().local("flotilla").await.expect("remaining convoys");
         trace.push(format!("remaining-convoys={}", remaining.len()));
