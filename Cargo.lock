@@ -1144,7 +1144,7 @@ dependencies = [
 [[package]]
 name = "drydock"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/drydock?branch=main#60c57480088269f699ac3d8640bee0ac0ee41516"
+source = "git+https://github.com/flotilla-org/drydock?branch=main#8acec51965b14a1c10fc450e1ae15467bf077b92"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -1187,7 +1187,7 @@ dependencies = [
 [[package]]
 name = "drydock-agent"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/drydock?branch=main#60c57480088269f699ac3d8640bee0ac0ee41516"
+source = "git+https://github.com/flotilla-org/drydock?branch=main#8acec51965b14a1c10fc450e1ae15467bf077b92"
 dependencies = [
  "async-trait",
  "axum",
@@ -1232,7 +1232,7 @@ dependencies = [
 [[package]]
 name = "drydock-client"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/drydock?branch=main#60c57480088269f699ac3d8640bee0ac0ee41516"
+source = "git+https://github.com/flotilla-org/drydock?branch=main#8acec51965b14a1c10fc450e1ae15467bf077b92"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -1261,7 +1261,7 @@ dependencies = [
 [[package]]
 name = "drydock-host"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/drydock?branch=main#60c57480088269f699ac3d8640bee0ac0ee41516"
+source = "git+https://github.com/flotilla-org/drydock?branch=main#8acec51965b14a1c10fc450e1ae15467bf077b92"
 dependencies = [
  "async-trait",
  "axum",
@@ -1302,7 +1302,7 @@ dependencies = [
 [[package]]
 name = "drydock-oci"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/drydock?branch=main#60c57480088269f699ac3d8640bee0ac0ee41516"
+source = "git+https://github.com/flotilla-org/drydock?branch=main#8acec51965b14a1c10fc450e1ae15467bf077b92"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -1318,7 +1318,7 @@ dependencies = [
 [[package]]
 name = "drydock-protocol"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/drydock?branch=main#60c57480088269f699ac3d8640bee0ac0ee41516"
+source = "git+https://github.com/flotilla-org/drydock?branch=main#8acec51965b14a1c10fc450e1ae15467bf077b92"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -1332,7 +1332,7 @@ dependencies = [
 [[package]]
 name = "drydock-provider"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/drydock?branch=main#60c57480088269f699ac3d8640bee0ac0ee41516"
+source = "git+https://github.com/flotilla-org/drydock?branch=main#8acec51965b14a1c10fc450e1ae15467bf077b92"
 dependencies = [
  "async-trait",
  "axum",
@@ -1353,7 +1353,7 @@ dependencies = [
 [[package]]
 name = "drydock-transport"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/drydock?branch=main#60c57480088269f699ac3d8640bee0ac0ee41516"
+source = "git+https://github.com/flotilla-org/drydock?branch=main#8acec51965b14a1c10fc450e1ae15467bf077b92"
 dependencies = [
  "async-trait",
  "axum",
