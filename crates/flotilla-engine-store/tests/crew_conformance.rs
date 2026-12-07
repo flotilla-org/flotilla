@@ -64,9 +64,9 @@ impl VesselLogs for StoreLogs {
 
 // Every reachable vessel state is reached through the store by the spec's path, and every probe
 // agrees, writing nothing when refused.
-#[test]
+#[tokio::test]
 #[ignore = "export graphs with specs/primitives/check.sh"]
-fn vessel_follows_the_full_graph_through_the_store() {
+async fn vessel_follows_the_full_graph_through_the_store() {
     let mut report = Report::new("vessel (store)");
     graph::check::<VesselConformance<StoreLogs>>(&graph::load(VesselConformance::<StoreLogs>::MACHINE), &mut report);
     report.finish();

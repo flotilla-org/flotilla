@@ -196,9 +196,9 @@ impl Conformance for RootConformance {
 
 // Behaviour (ADR 0064, #3824 layer 2c): the engine's ManifestRoot accepts, reaches and refuses
 // exactly as the spec does, over its full reachable graph.
-#[test]
+#[tokio::test]
 #[ignore = "needs QUINT_GRAPH_DIR from specs/primitives/conformance/export.sh"]
-fn manifest_root_conforms_to_its_spec() {
+async fn manifest_root_conforms_to_its_spec() {
     let mut report = Report::new(RootConformance::MACHINE);
     graph::check::<RootConformance>(&graph::load(RootConformance::MACHINE), &mut report);
     report.finish();

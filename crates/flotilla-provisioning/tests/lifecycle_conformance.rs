@@ -333,34 +333,34 @@ where
 // Every reachable lifecycle state is reached by each kind through its stored kind, and every
 // (state, event) probe moves to the same state value or refuses with the same variant, writing
 // nothing to the store.
-#[test]
+#[tokio::test]
 #[ignore = "export graphs with specs/primitives/check.sh"]
-fn environment_follows_the_full_graph_through_the_store() {
+async fn environment_follows_the_full_graph_through_the_store() {
     check::<EnvironmentKind>();
 }
 
-#[test]
+#[tokio::test]
 #[ignore = "export graphs with specs/primitives/check.sh"]
-fn image_build_follows_the_full_graph_through_the_store() {
+async fn image_build_follows_the_full_graph_through_the_store() {
     check::<ImageBuildKind>();
 }
 
-#[test]
+#[tokio::test]
 #[ignore = "export graphs with specs/primitives/check.sh"]
-fn clone_follows_the_full_graph_through_the_store() {
+async fn clone_follows_the_full_graph_through_the_store() {
     check::<CloneKind>();
 }
 
-#[test]
+#[tokio::test]
 #[ignore = "export graphs with specs/primitives/check.sh"]
-fn checkout_follows_the_full_graph_through_the_store() {
+async fn checkout_follows_the_full_graph_through_the_store() {
     check::<CheckoutKind>();
 }
 
 // TerminalSession (Track B, #3629 layer 6) shares the lifecycle.
-#[test]
+#[tokio::test]
 #[ignore = "export graphs with specs/primitives/check.sh"]
-fn terminal_session_follows_the_full_graph_through_the_store() {
+async fn terminal_session_follows_the_full_graph_through_the_store() {
     check::<TerminalSessionKind>();
 }
 

@@ -2,5 +2,6 @@
 
 mod declaration;
 mod latch;
+mod moved;
 mod records;
 mod writer;

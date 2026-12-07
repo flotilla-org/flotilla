@@ -246,8 +246,8 @@ impl Convoys {
 
     /// Delivers launch `name`, or the newest launch of `name`, as `disposition`, unless any of
     /// `evidence` was written after the position it was read from: that is checked in the Deliver
-    /// edge's own transaction, so nothing written before the edge commits goes unseen. A convoy
-    /// already delivered or retired is left as it is.
+    /// edge's own transaction, so nothing written before the edge commits goes unseen, and unless the
+    /// convoy itself moved since it was read. A convoy already delivered or retired is left as it is.
     pub fn deliver(&self, name: &str, now: Timestamp, disposition: &str, evidence: SettlementEvidence) -> Result<Delivery, EditError> {
         let homes = self.service.homes();
         let current = self.newest(name).map_err(|error| EditError::Write { error: format!("{error:?}"), applied: 0 })?;
@@ -263,6 +263,7 @@ impl Convoys {
         match (applied, moved) {
             (Ok(_), _) => Ok(Delivery::Delivered),
             (Err(_), Some(why)) => Ok(Delivery::Moved(why)),
+            (Err(WriteError::Log(error)), None) if error.moved().is_some() => Ok(Delivery::Moved(error.to_string())),
             (Err(WriteError::Refused(refusal)), None) => Err(EditError::Refused { edge: "Deliver".into(), refusal, applied: 0 }),
             (Err(other), None) => Err(EditError::Write { error: format!("{other:?}"), applied: 0 }),
         }

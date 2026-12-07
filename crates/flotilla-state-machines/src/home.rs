@@ -349,10 +349,18 @@ impl<M: Machine, L: Log<M>> Home<M, L> {
     }
 
     /// Applies `edge` to resource `name` as the log holds it now: [`Home::apply_to`] on a read
-    /// of it. Returns the event.
+    /// of it, read again while another write moves the resource in between. Returns the event.
     pub fn apply(&self, name: &str, edge: impl Into<M::Edge>, world: &M::World, now: Timestamp) -> Result<EdgeEventOf<M>, WriteError<M>> {
-        let resource = self.log.get(name).map_err(WriteError::Log)?.ok_or_else(|| WriteError::Unknown(name.to_string()))?;
-        Ok(self.apply_to(&resource, edge, world, now)?.1)
+        let edge = edge.into();
+        loop {
+            let resource = self.log.get(name).map_err(WriteError::Log)?.ok_or_else(|| WriteError::Unknown(name.to_string()))?;
+            match self.apply_to(&resource, edge.clone(), world, now) {
+                // Another write moved the resource after this read: the edge is decided again
+                // against what it is now, as it would have been had it waited for that write.
+                Err(WriteError::Log(error)) if error.moved().is_some_and(|moved| moved.kind == M::NAME && moved.name == name) => continue,
+                applied => return Ok(applied?.1),
+            }
+        }
     }
 
     /// Applies `edge` at `now` to `resource`, as it was read, reading `world` through the
