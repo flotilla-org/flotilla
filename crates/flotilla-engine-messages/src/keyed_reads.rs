@@ -10,7 +10,7 @@ use std::{
 };
 
 use flotilla_resources::{
-    artifact_records::ArtifactRecords, feeder_records::FeederRecord, forge_records::ForgeRecords, lifecycle_reads::LifecycleReads,
+    artifact_records::ArtifactRecords, forge_records::ForgeRecords, lifecycle_reads::LifecycleReads,
     observation_records::ObservationRecords, project_records::ProjectRecords, repository_records::RepositoryRecords,
     terminal_records::newest_launches, vessel_records::VesselRecord, Convoy, ConvoyEnsure, FleetDesignation, Project, ResourceError,
     ResourceObject, ResourceProvenance,
@@ -259,20 +259,13 @@ pub(crate) fn seat_launches(
         name: launch.name,
         home: launch.home,
     });
-    let mut newest = std::collections::BTreeMap::<String, FeederRecord>::new();
-    for launch in fed {
-        let process = flotilla_resources::feeder_records::launched(&launch.name).to_owned();
-        if newest.get(&process).is_none_or(|held| held.launch_number() < launch.launch_number()) {
-            newest.insert(process, launch);
-        }
-    }
-    let feeders = newest.into_iter().map(|(session, launch)| SeatLaunch {
-        session,
+    let feeders = flotilla_resources::vessel_records::newest_feeder_launches(&fed).into_iter().map(|launch| SeatLaunch {
+        session: flotilla_resources::feeder_records::launched(&launch.name).to_owned(),
         live: !launch.has_ended(),
         role: role.to_owned(),
-        vessel: launch.vessel,
-        name: launch.name,
-        home: launch.home,
+        vessel: launch.vessel.clone(),
+        name: launch.name.clone(),
+        home: launch.home.clone(),
     });
     Ok(terminals.chain(feeders).collect())
 }

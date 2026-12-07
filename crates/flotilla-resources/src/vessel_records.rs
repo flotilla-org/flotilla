@@ -90,8 +90,8 @@ impl VesselRecord {
     /// stopped, by role, each with what stopped. A terminal seat's newest launch among `terminals`
     /// (every launch of each session held for this launch) exited, failed, was lost by its pool or
     /// was released, or is relaunching. A feeder seat's newest launch among `feeders` was lost
-    /// with its server, or is relaunching: a feeder that exited or was released is not relaunched,
-    /// so it interrupts nothing. While this launch is ready, any one interrupts it until the next
+    /// with its server, or is a relaunch not yet running: a feeder that exited or was released is
+    /// not relaunched, so it interrupts nothing, whatever launches came before it. While this launch is ready, any one interrupts it until the next
     /// session runs.
     pub fn interrupted_roles(
         &self,
@@ -109,6 +109,7 @@ impl VesselRecord {
             }
             if let Some(feeder) = newest_feeders.iter().find(|feeder| feeder.role() == Some(member.role.as_str())) {
                 let relaunching = !feeder.is_running()
+                    && !feeder.has_ended()
                     && feeders.iter().any(|earlier| {
                         earlier.home == feeder.home && launched(&earlier.name) == launched(&feeder.name) && earlier.name != feeder.name
                     });
@@ -778,6 +779,46 @@ mod tests {
             let status = ready.read_view("flotilla", joins).status.expect("status");
             assert_eq!(status.phase, phase);
             assert_eq!(status.terminal_session_refs, vec!["terminal-c-work#2-coder".to_owned()]);
+        }
+    }
+
+    fn feeder(launch: u64, reading: LifecycleReading) -> FeederRecord {
+        FeederRecord {
+            name: format!("feeder-c-work#2-coder#{launch}"),
+            home: "kiwi".into(),
+            environment: "env-c-work-2".into(),
+            vessel: "c-work#2".into(),
+            cwd: "/work".into(),
+            agent_session: None,
+            harness: "dummy".into(),
+            model: None,
+            shape: "feeder".into(),
+            brief: crate::TerminalBrief { path: "BRIEF.md".into(), content: String::new(), artifact_digest: None, copies: Vec::new() },
+            reading,
+        }
+    }
+
+    // Behaviour (#4622): a ready vessel whose wanted feeder seat was lost with its server reads
+    // Interrupted until its relaunch runs. A launch that exited on its own or was released is not
+    // relaunched, so it interrupts nothing, even after an earlier loss.
+    #[test]
+    fn a_feeder_lost_with_its_server_interrupts_until_its_relaunch_runs() {
+        use crate::feeder_records::{FEEDER_EXITED, SERVER_EXITED};
+        let ready = record("kiwi", LifecycleReading::Ready { identity: "env-c-work-2".into() });
+        let convoy = convoy(WorkPhase::Running, Some(CrewWorkPhase::Working));
+        let lost = feeder(1, LifecycleReading::Lost { reason: Some(SERVER_EXITED.into()) });
+        let cases = [
+            (vec![lost.clone()], VesselPhase::Interrupted),
+            (vec![lost.clone(), feeder(2, LifecycleReading::InProgress)], VesselPhase::Interrupted),
+            (vec![lost.clone(), feeder(2, LifecycleReading::Ready { identity: "f-2".into() })], VesselPhase::Ready),
+            (vec![lost.clone(), feeder(2, LifecycleReading::Lost { reason: Some(FEEDER_EXITED.into()) })], VesselPhase::Ready),
+            (vec![lost, feeder(2, LifecycleReading::Released)], VesselPhase::Ready),
+        ];
+        for (feeders, phase) in cases {
+            let joins = VesselJoins { convoy: Some(&convoy), environment: None, terminals: &[], feeders: &feeders, checkouts: &[] };
+            let status = ready.read_view("flotilla", joins).status.expect("status");
+            assert_eq!(status.phase, phase, "{:?}", feeders.last().map(|feeder| &feeder.reading));
+            assert_eq!(status.interrupted_roles.contains("coder"), phase == VesselPhase::Interrupted);
         }
     }
 

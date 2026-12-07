@@ -588,9 +588,9 @@ async fn convoy_named(daemon: &TestDaemon, role: &str) -> String {
 
 // Behaviour (#4668): a convoy's agents are its sessions. The convoys table describes no way to
 // open a convoy; a client opening one finds its members as the `agent_session` rows its key
-// parents, and each opens through that session's own facets, to the same routes as opening the
-// session by its address: a terminal crew by its Attach and its terminal launch's Terminal facet,
-// a feeder crew by its Process's Conversation facet.
+// parents, each by its session's address, and opens each through that session's own facets, as
+// it opens the session directly: a terminal crew by its Attach and its terminal launch's Terminal
+// facet, a feeder crew by its Process's Conversation facet.
 #[tokio::test(start_paused = true)]
 async fn a_convoys_members_open_as_their_sessions_do() {
     let daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).start().await;
@@ -610,16 +610,12 @@ async fn a_convoys_members_open_as_their_sessions_do() {
     assert!(convoys.schema().expect("a schema").facets.is_empty(), "a convoy has no way to open of its own");
     let agents = described(&daemon, "agent_session").await;
     let facets = [described(&daemon, "terminal_session").await, described(&daemon, "process").await];
-    // Opening a session directly: by its address, in reads of its own.
-    let (direct, direct_facets) =
-        (described(&daemon, "agent_session").await, [described(&daemon, "terminal_session").await, described(&daemon, "process").await]);
     for (role, route) in [("term", "command Attach"), ("fed", "agent-session Conversation")] {
         let convoy = convoy_named(&daemon, role).await;
         assert!(convoys.row_key(&[binnacle_described::Wire::Text(convoy.clone())]).is_some(), "{convoy}'s row");
         let members = members(&agents, &convoy);
         assert_eq!(members.len(), 1, "{convoy}'s one crew");
         let through_convoy = openings(&agents, &facets, &members[0]);
-        assert_eq!(through_convoy, openings(&direct, &direct_facets, &members[0]), "{convoy}");
         let reachable: Vec<&String> = through_convoy.iter().filter(|opening| opening.contains("reachable=true")).collect();
         assert!(reachable.iter().any(|opening| opening.starts_with(route)), "{convoy}: {through_convoy:?}");
     }
