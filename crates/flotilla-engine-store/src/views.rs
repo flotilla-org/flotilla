@@ -293,6 +293,7 @@ pub struct Found<K> {
 pub struct ViewRead {
     partitions: BTreeMap<String, Arc<Partition>>,
     plans: Arc<Plans>,
+    kinds: Arc<KindRegistry>,
 }
 
 impl ViewRead {
@@ -309,6 +310,20 @@ impl ViewRead {
     /// Resource `name` of `kind` homed at `home`, as held.
     pub fn held(&self, kind: KindCode, name: &str, home: &str) -> Option<&Held> {
         self.partition(home)?.held(kind, name)
+    }
+
+    /// Every resource of `kind` held, at every home: its home, its name and how it is held.
+    pub fn every_held(&self, kind: KindCode) -> impl Iterator<Item = (&str, &str, &Held)> {
+        self.partitions.values().flat_map(move |partition| {
+            partition.kinds.get(&kind).into_iter().flatten().map(move |(name, held)| (partition.home(), name.as_str(), held))
+        })
+    }
+
+    /// `held`, a resource of `kind`, laid out as its kind's rows: how a reader of no one kind
+    /// reads a record.
+    pub fn rows(&self, kind: KindCode, held: &Held) -> Result<Rows, StoreError> {
+        let typed = self.kinds.typed(kind).ok_or_else(|| StoreError::Stream(format!("kind {kind} is not registered by its type")))?;
+        (typed.encode)(held.value.as_ref() as &(dyn Any + Send + Sync)).map_err(encode_error)
     }
 
     /// Each home's watermark as read: the position these reads hold the log through.
@@ -648,7 +663,7 @@ struct Moved {
 
 struct Inner {
     source: Arc<dyn LogSource>,
-    kinds: KindRegistry,
+    kinds: Arc<KindRegistry>,
     lowering: Lowering,
     plans: Arc<Plans>,
     /// Each home's strings: a record's text is its home's, shared by every record holding it.
@@ -689,9 +704,9 @@ impl Views {
         let plans = Arc::new(Plans::of(&kinds));
         let inner = Arc::new(Inner {
             source,
-            kinds,
             lowering,
             plans,
+            kinds: Arc::new(kinds),
             interners: Mutex::default(),
             arrivals: Default::default(),
             partitions: RwLock::default(),
@@ -753,6 +768,11 @@ impl Views {
         self.inner.partitions.read().unwrap_or_else(PoisonError::into_inner).get(home).cloned()
     }
 
+    /// The kinds the views hold.
+    pub fn kinds(&self) -> &KindRegistry {
+        &self.inner.kinds
+    }
+
     /// The name of the registered kind `code`.
     pub fn kind_name(&self, code: KindCode) -> Option<&str> {
         self.inner.kinds.get(code).map(|set| set.kind.as_str())
@@ -765,7 +785,7 @@ impl Views {
     pub fn read(&self) -> Result<ViewRead, StoreError> {
         self.bring_up(self.inner.source.home())?;
         let partitions = self.inner.partitions.read().unwrap_or_else(PoisonError::into_inner).clone();
-        Ok(ViewRead { partitions, plans: Arc::clone(&self.inner.plans) })
+        Ok(ViewRead { partitions, plans: Arc::clone(&self.inner.plans), kinds: Arc::clone(&self.inner.kinds) })
     }
 
     /// Every home's partition as it is now.

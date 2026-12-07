@@ -18,6 +18,7 @@ members = [
     "crates/flotilla-connector-codex",
     "crates/flotilla-connector-dummy",
     "crates/flotilla-session-log-testkit",
+    "crates/flotilla-schema-sqlite-testkit",
     "crates/flotilla-session-log-shipper",
     "crates/flotilla-projections",
     "crates/flotilla-read-surface",

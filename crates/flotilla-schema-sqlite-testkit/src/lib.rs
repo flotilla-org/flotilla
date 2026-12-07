@@ -1,4 +1,4 @@
-//! Fixture kinds and helpers.
+//! Fixture kinds and helpers, for the store's tests and the table reads' (dev-only).
 //!
 //! The stored kinds are the engine's machine declarations (#3319, #3373 ruling 4): Message,
 //! AgentSession, Person, Convoy, Vessel and AwaitingReply from

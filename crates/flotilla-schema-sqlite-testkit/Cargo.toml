@@ -1,0 +1,31 @@
+[package]
+name = "flotilla-schema-sqlite-testkit"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+description = "Dev-only stored-kind fixtures: the engine kinds and synthetic kinds, generated to cover every variant, for the store's and the table reads' tests"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+flotilla-address = { path = "../flotilla-address" }
+flotilla-schema = { path = "../flotilla-schema" }
+flotilla-schema-sqlite = { path = "../flotilla-schema-sqlite" }
+flotilla-state-machines = { path = "../flotilla-state-machines" }
+hegeltest = { workspace = true }
+rusqlite = { version = "0.37", features = ["bundled", "functions", "hooks"] }
+serde = { workspace = true }
+
+[lints]
+workspace = true
+
+# The anchors of the store's schema layer, as flotilla-schema-sqlite's.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+flotilla-build-features = { path = "../flotilla-build-features" }
+flotilla-build-features-base = { path = "../flotilla-build-features-base" }
+flotilla-build-features-hmac = { path = "../flotilla-build-features-hmac" }
+flotilla-build-features-os = { path = "../flotilla-build-features-os" }
+flotilla-build-features-sqlite = { path = "../flotilla-build-features-sqlite" }
+flotilla-build-features-tracing = { path = "../flotilla-build-features-tracing" }
+flotilla-build-features-types = { path = "../flotilla-build-features-types" }
+# Hegel reaches libc; match the workspace test feature context.
+libc.workspace = true

@@ -274,35 +274,19 @@ impl Store {
     pub(crate) fn share_carriers(&mut self, carriers: Carriers) {
         self.runtime.carriers = carriers;
     }
-    /// Read one described table, every home's rows this store holds, with `filter` applied in
-    /// SQLite. The filter is checked against the table's readable description
-    /// ([`flotilla_schema::Table::filterable`]). Natural identities replace owner ids; interned
-    /// strings and object bytes are resolved in the query. The sequence is every home's summed.
-    /// `retired` says whether a retired record's rows are read; a log holds every record's entries.
-    pub fn table_read(
+    /// Read the log projection `name` (`<root>.log`) of every home this store holds, with `filter`
+    /// applied in SQLite, up to `limit` entries in each home's order. The filter is checked against
+    /// the projection's readable description ([`flotilla_schema::Table::filterable`]). The
+    /// sequence is every home's summed.
+    pub fn log_read(
         &self,
         name: &str,
         filter: Option<&rigging_condition::Checked<rigging_condition::Condition>>,
-        retired: crate::Retired,
-        log_limit: usize,
+        limit: usize,
     ) -> Result<crate::TableRead, StoreError> {
-        if name.ends_with(".log") {
-            crate::table_read::read_log(&self.conn, &self.runtime.kinds, name, filter, log_limit)
-        } else {
-            crate::table_read::read(&self.conn, &self.runtime.kinds, name, filter, retired)
-        }
+        crate::table_read::read_log(&self.conn, &self.runtime.kinds, name, filter, limit)
     }
 
-    /// The statement and arguments [`Store::table_read`] prepares for a table other than a log,
-    /// for tests that pin its query plan.
-    #[doc(hidden)]
-    pub fn table_read_statement(
-        &self,
-        name: &str,
-        filter: Option<&rigging_condition::Checked<rigging_condition::Condition>>,
-    ) -> Result<(String, Vec<rusqlite::types::Value>), StoreError> {
-        crate::table_read::statement(&self.runtime.kinds, name, filter, crate::Retired::Skip).map(|(sql, arguments, _)| (sql, arguments))
-    }
     /// Counts of observed state transitions, scoped to one registered kind and home.
     pub fn observed_edges(&self, kind: &str, home: Option<&str>, name: Option<&str>) -> Result<Vec<(String, String, u64)>, StoreError> {
         crate::table_read::observed(&self.conn, kind, home, name)
