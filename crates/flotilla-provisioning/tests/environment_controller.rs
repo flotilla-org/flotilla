@@ -256,10 +256,11 @@ impl World {
         self.reading(name) == Some(LifecycleReading::Released)
     }
 
-    /// The cause `name` gave up with, once it has.
-    fn gave_up(&self, name: &str) -> Option<String> {
+    /// The cause `name`'s launch failed with, once its attempts are spent: it is kept for its
+    /// vessel's end to release it.
+    fn failed(&self, name: &str) -> Option<String> {
         match self.reading(name) {
-            Some(LifecycleReading::GaveUp { cause }) => Some(cause),
+            Some(LifecycleReading::Exhausted { cause }) => Some(cause),
             _ => None,
         }
     }
@@ -600,19 +601,20 @@ async fn a_vessel_s_end_releases_its_environment_after_its_terminal_sessions() {
     assert_eq!(world.provider.asked().destroyed, [("env-v1".to_owned(), "ctr-env-v1".to_owned())]);
 }
 
-// Behaviour: a provider's refusal gives the environment up with the provider's reason, for a
-// container and for the host's own root alike; it is not tried again.
+// Behaviour: a provider's refusal fails the environment with the provider's reason, for a
+// container and for the host's own root alike; it is not tried again, and is kept for its
+// vessel's end to release it.
 #[rstest::rstest]
 #[case::container(docker("crew@sha256:pinned", None))]
 #[case::host_direct(host_direct("/repos"))]
 #[tokio::test(start_paused = true)]
-async fn a_provider_refusal_gives_the_environment_up(#[case] spec: EnvironmentSpec) {
+async fn a_provider_refusal_fails_the_environment(#[case] spec: EnvironmentSpec) {
     let refusal = "central Codex credential is not provisioned on this host";
     let world = World::with(RecordingProvider::failing(EnvironmentProvisionError::Failed(refusal.into())), None);
     let v1 = world.vessel("v1");
     world.environments.request("env-v1", &spec, Some(&v1)).expect("request");
-    world.until("env-v1 given up", |world| world.gave_up("env-v1").is_some()).await;
-    assert!(world.gave_up("env-v1").expect("cause").contains(refusal));
+    world.until("env-v1 failed", |world| world.failed("env-v1").is_some()).await;
+    assert!(world.failed("env-v1").expect("cause").contains(refusal));
     world.passed("v2").await;
     assert_eq!(world.provider.provisioned("env-v1").len(), 1, "a refusal is not tried again");
 }
@@ -671,7 +673,7 @@ async fn a_lost_environment_is_not_launched_again() {
 // Behaviour: a build that ends without an image fails its environment with the build's ending; it
 // never falls back to another image.
 #[tokio::test(start_paused = true)]
-async fn a_build_that_gave_up_gives_its_environment_up() {
+async fn a_build_that_gave_up_fails_its_environment() {
     let world = World::start(None);
     let v1 = world.vessel("v1");
     let b1 = world.build("b1");
@@ -687,8 +689,8 @@ async fn a_build_that_gave_up_gives_its_environment_up() {
             now(),
         )
         .expect("build gave up");
-    world.until("env-v1 given up", |world| world.gave_up("env-v1").is_some()).await;
-    assert!(world.gave_up("env-v1").expect("cause").contains("ImageBuild b1 ended without an image"));
+    world.until("env-v1 failed", |world| world.failed("env-v1").is_some()).await;
+    assert!(world.failed("env-v1").expect("cause").contains("ImageBuild b1 ended without an image"));
     assert!(world.provider.provisioned("env-v1").is_empty());
 }
 
@@ -726,7 +728,7 @@ async fn a_cloud_sandbox_is_realised_and_destroyed_under_its_backing() {
 }
 
 // Behaviour: a built cloud sandbox waits for its build, then launches on the build's registry
-// digest; a build delivered only to its builder's store gives it up, since a cloud provider reads
+// digest; a build delivered only to its builder's store fails it, since a cloud provider reads
 // images from the fleet image cache alone.
 #[rstest::rstest]
 #[case::registry(Delivery::Registry { repository: "registry.test/crew".into() })]
@@ -745,15 +747,15 @@ async fn a_built_cloud_sandbox_launches_on_the_registry_digest(#[case] delivery:
             assert_eq!(world.provider.provisioned("cloud")[0].cloud_sandbox.as_ref().expect("cloud").image, digest);
         }
         Delivery::Local => {
-            world.until("cloud given up", |world| world.gave_up("cloud").is_some()).await;
-            assert!(world.gave_up("cloud").expect("cause").contains("fleet image cache"));
+            world.until("cloud failed", |world| world.failed("cloud").is_some()).await;
+            assert!(world.failed("cloud").expect("cause").contains("fleet image cache"));
             assert!(world.provider.provisioned("cloud").is_empty());
         }
     }
 }
 
 // Behaviour (#3765 B1): a launch that may have left a backing it could not adopt is retryable and
-// keeps the environment requested; any other failure gives it up, whatever its wording.
+// keeps the environment requested; any other failure fails it, whatever its wording.
 #[hegel::test(test_cases = 20)]
 fn an_unadopted_backing_is_retried_and_other_failures_are_not(tc: hegel::TestCase) {
     use hegel::generators as gs;
@@ -775,14 +777,14 @@ fn an_unadopted_backing_is_retried_and_other_failures_are_not(tc: hegel::TestCas
         world.environments.request("cloud", &cloud("image@sha256:digest", None), Some(&v1)).expect("request");
         world
             .until("a settled attempt", |world| {
-                matches!(world.reading("cloud"), Some(LifecycleReading::Retrying { .. } | LifecycleReading::GaveUp { .. }))
+                matches!(world.reading("cloud"), Some(LifecycleReading::Retrying { .. } | LifecycleReading::Exhausted { .. }))
             })
             .await;
         match world.reading("cloud").expect("held") {
             LifecycleReading::Retrying { failures: 1, cause, .. } if retry => {
                 assert!(cause.contains(&format!("adoption failed; backing retained for retry: {diagnostic}")), "{cause}")
             }
-            LifecycleReading::GaveUp { cause } if !retry => assert!(cause.contains(&diagnostic), "{cause}"),
+            LifecycleReading::Exhausted { cause } if !retry => assert!(cause.contains(&diagnostic), "{cause}"),
             other => panic!("retry {retry}: {other:?}"),
         }
         assert!(world.provider.asked().destroyed.is_empty(), "a failed adoption keeps its backing");

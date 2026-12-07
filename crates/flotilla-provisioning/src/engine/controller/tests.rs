@@ -116,6 +116,8 @@ struct Script {
     release: BTreeMap<String, VecDeque<Result<(), Cause>>>,
     /// Each key's tries at releasing, failed or not.
     release_tries: Vec<String>,
+    /// The keys kept for their release once their attempts are spent.
+    kept: BTreeSet<String>,
     /// The convoy each key's release is about; `convoy-<key>` when unset.
     convoys: BTreeMap<String, String>,
     /// How many times the controller has read a holder, as it does for each resource it looks at.
@@ -229,6 +231,10 @@ impl Actuator<EnvironmentKind> for Scripted {
         let name = format!("served-{}", key(request));
         let live = state_of(read, &name)?.is_some_and(|state| state.live());
         Ok(if live { vec![record(&name)] } else { Vec::new() })
+    }
+
+    fn kept_for_release(&self, request: &EnvironmentRequest) -> bool {
+        self.script().kept.contains(&key(request))
     }
 
     fn holds(&self) -> bool {
@@ -777,6 +783,36 @@ async fn a_failing_release_is_tried_until_the_thing_is_gone_and_told_once() {
     assert_eq!(raised[0].0, about);
     assert!(raised[0].1.contains("could not be removed") && raised[0].1.contains("rm: device busy"), "{raised:?}");
     assert_eq!(*world.told.cleared.lock().expect("cleared"), [about]);
+}
+
+// A request kept for its release whose try failed (#4703: its provider made a backing, then the
+// launch was refused) is not given up: its holder's end releases it with no identity, which tears
+// down what the try left. While that teardown fails the record is kept and the teardown is tried
+// again on its backoff; a person is told once, and the record ends only once the thing is gone.
+#[tokio::test(start_paused = true)]
+async fn a_failed_try_kept_for_its_release_ends_only_once_its_teardown_succeeds() {
+    let mut world = World::open();
+    world.actuator.script().kept.insert("a".into());
+    world.actuator.script().realise.insert("a".into(), VecDeque::from([Err(failure("guest platform unknown", false))]));
+    let failing = (0..3).map(|_| Err(torn("drydock unreachable"))).collect();
+    world.actuator.script().release.insert("a".into(), failing);
+    world.record("holder-a");
+    world.start();
+    world.request("a");
+    world.until("a's try failed and was looked at again", |world| failures(&world.state("a")) == Some(1) && world.actuator.settled()).await;
+    assert!(world.state("a").live(), "kept, not given up, while its holder lives");
+    assert!(world.actuator.script().release_tries.is_empty());
+
+    world.record_step("holder-a", Step::Released);
+    world.until("a's third teardown", |world| world.actuator.script().release_tries.len() == 3).await;
+    assert!(world.state("a").releasing(), "a failing teardown keeps its record");
+    world.until("a released", |world| world.state("a").gone()).await;
+    let LifecycleState::Gone { ending } = world.state("a") else { unreachable!() };
+    assert_eq!(ending, flotilla_state_machines::machines::lifecycle::Ending::Released);
+    assert_eq!(world.actuator.script().released, [("a".to_owned(), None)], "torn down with no identity, after the failures");
+    let raised = world.told.raised.lock().expect("raised").clone();
+    assert_eq!(raised.len(), 1, "told once: {raised:?}");
+    assert!(raised[0].1.contains("could not be removed") && raised[0].1.contains("drydock unreachable"), "{raised:?}");
 }
 
 // A person told of a failing release before the controller stopped is told no longer once a

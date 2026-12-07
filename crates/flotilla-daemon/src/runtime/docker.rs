@@ -665,7 +665,7 @@ impl EnvironmentRuntime for DockerControllerRuntime {
             // The environment's holder is its vessel, whose convoy archives it.
             if let Some(vessel) = environment.as_ref().and_then(|environment| environment.vessel.as_ref()) {
                 match vessels.get(&namespace, vessel).await {
-                    Ok(vessel) => convoy_ref = vessel.spec.convoy_ref,
+                    Ok(vessel) => convoy_ref = flotilla_resources::account_access::path_component(&vessel.spec.convoy_ref),
                     Err(ResourceError::NotFound { .. }) => {}
                     Err(error) => cleanup_errors.push(error.to_string()),
                 }

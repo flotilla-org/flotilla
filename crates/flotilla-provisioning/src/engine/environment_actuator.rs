@@ -9,7 +9,9 @@
 //! - **Waits**: it is tried only while its provider is ready at its host
 //!   (`HostObservation.providers[instance].readiness`) and its ImageBuild, if any, has finished.
 //! - **Release** is held while a live Checkout is made in it (`checkout.by_environment`): the
-//!   checkout's teardown runs commands there. Each checkout's commit looks again.
+//!   checkout's teardown runs commands there. Each checkout's commit looks again. A vessel's
+//!   environment whose launch failed is not given up but kept for its release, which destroys any
+//!   backing the failed launch left.
 //! - **Loss** is pushed by the host's environment probe as a [`super::controller::BackingEvent`];
 //!   at start a realised environment is taken as present, and the probe reports it if not.
 //!
@@ -291,6 +293,13 @@ where
             None => self.runtime.destroy_unrecorded(name).await,
         };
         released.map_err(|error| Cause::new(CauseCategory::Transient, format!("environment teardown failed: {error}")))
+    }
+
+    /// A vessel's environment whose launch failed is kept for its release: its provider may have
+    /// made the backing before the failure (#4703), and the release destroys that by provider and
+    /// name alone once the vessel ends.
+    fn kept_for_release(&self, request: &EnvironmentRequest) -> bool {
+        vessel_of(&request.holder).is_some()
     }
 
     fn followed(&self) -> Vec<KindCode> {
