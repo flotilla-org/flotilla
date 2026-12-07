@@ -128,7 +128,10 @@ pub fn validate_session_socket_path(_socket_path: &Path) -> Result<(), String> {
 }
 
 pub fn try_connect_session_stream(socket_path: &Path) -> io::Result<SessionStream> {
-    let pipe_name = pipe_name_from_marker_file(socket_path)?;
+    let pipe_name = match pipe_path(socket_path) {
+        Some(pipe_name) => pipe_name,
+        None => pipe_name_from_marker_file(socket_path)?,
+    };
     let handle = open_pipe(&pipe_name)?;
     Ok(SessionStream::new(handle))
 }
@@ -521,6 +524,15 @@ fn pipe_name_for_socket_path(socket_path: &Path) -> Vec<u16> {
     format!(r"\\.\pipe\cleat-{:016x}", hasher.finish()).encode_utf16().chain(Some(0)).collect()
 }
 
+/// A path that names a pipe itself (`\\.\pipe\...`), as a Tender Binding's
+/// Local Endpoint does, rather than a marker file holding a pipe's name.
+fn pipe_path(socket_path: &Path) -> Option<Vec<u16>> {
+    let path = socket_path.to_str()?;
+    let prefix = path.get(..9)?;
+    (prefix.eq_ignore_ascii_case(r"\\.\pipe\") || prefix.eq_ignore_ascii_case(r"\\?\pipe\"))
+        .then(|| path.encode_utf16().chain(Some(0)).collect())
+}
+
 fn pipe_name_from_marker_file(socket_path: &Path) -> io::Result<Vec<u16>> {
     let pipe_name = fs::read_to_string(socket_path)?;
     let pipe_name = pipe_name.trim_end_matches(['\r', '\n']);
@@ -544,7 +556,7 @@ fn io_error_from_code(code: u32) -> io::Error {
 
 #[cfg(test)]
 mod tests {
-    use std::{io::Read, thread};
+    use std::{io::Read, path::PathBuf, thread};
 
     use super::*;
 
@@ -635,6 +647,32 @@ mod tests {
         // Keep the peer open long enough for the client's next read to pend.
         thread::sleep(Duration::from_millis(50));
         drop(stream);
+        client.join().expect("client thread");
+    }
+
+    #[test]
+    fn a_pipe_path_connects_to_that_pipe() {
+        let temp = tempfile::tempdir().unwrap();
+        let socket_path = temp.path().join("socket");
+        let listener = bind_session_listener(&socket_path).expect("bind listener");
+        set_listener_nonblocking(&listener, true).expect("listener nonblocking");
+        let pipe = PathBuf::from(fs::read_to_string(&socket_path).unwrap());
+        assert!(pipe.to_str().unwrap().starts_with(r"\\.\pipe\"), "{pipe:?}");
+
+        let client = thread::spawn(move || {
+            let mut stream = connect_session_stream(&pipe).expect("connect by pipe name");
+            stream.write_all(b"ping").expect("write ping");
+        });
+        let (mut stream, _) = loop {
+            match listener.accept() {
+                Ok(value) => break value,
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(10)),
+                Err(err) => panic!("accept: {err}"),
+            }
+        };
+        let mut buf = [0u8; 4];
+        stream.read_exact(&mut buf).expect("read ping");
+        assert_eq!(&buf, b"ping");
         client.join().expect("client thread");
     }
 
