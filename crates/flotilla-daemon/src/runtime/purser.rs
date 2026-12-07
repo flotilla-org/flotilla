@@ -182,6 +182,7 @@ impl CapturedEgress for Purser {
                     expires_at: None,
                 };
                 link.put_bound(&captured.client, &id, spec, credential.shared).await?;
+                info!(%environment, credential = %id, destination = %header.destination, "credential put and bound at purser");
             }
             Ok(())
         })
@@ -225,9 +226,21 @@ impl Drop for Link {
 }
 
 impl Link {
-    /// Puts `client` and returns the CA its vessel trusts.
-    async fn put_client(&self, id: &str, client: Client) -> Result<String, String> {
+    /// Puts `client` and returns the CA its vessel trusts. A client put again (a re-capture) keeps
+    /// ending TLS for the destinations of the credentials still bound to it.
+    async fn put_client(&self, id: &str, mut client: Client) -> Result<String, String> {
         let mut state = self.state.lock().await;
+        let held = &state.held;
+        let bound =
+            held.bindings.values().filter(|binding| binding.client == id).filter_map(|binding| held.credentials.get(&binding.credential));
+        for (host, port) in
+            bound.flat_map(|credential| credential.destinations.iter().filter_map(|destination| purser_types::destination(destination)))
+        {
+            match client.destinations.iter_mut().find(|named| named.host == host && named.port == port) {
+                Some(named) => named.action = Action::Terminate,
+                None => client.destinations.push(Destination { host, port, action: Action::Terminate }),
+            }
+        }
         state.held.clients.insert(id.to_owned(), client.clone());
         let control = self.connected(&mut state).await?;
         control.put_client(id, &client).await.map_err(|error| self.refused("client", error))?;
@@ -423,7 +436,12 @@ fn secret() -> String {
 pub(super) mod testing {
     use std::{os::unix::fs::DirBuilderExt, path::Path};
 
+    use base64::{engine::general_purpose::STANDARD, Engine};
     use purser::{authority, config::Config, Running};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::UnixStream,
+    };
 
     use super::*;
 
@@ -449,6 +467,35 @@ pub(super) mod testing {
         (Running::start(&config).await.expect("purser starts"), endpoints)
     }
 
+    /// The status purser answers a `CONNECT` to `destination` sent as `authorization`.
+    pub(crate) async fn connect(proxy: &Path, destination: &str, authorization: &str) -> u16 {
+        let mut stream = UnixStream::connect(proxy).await.expect("proxy socket");
+        let request = format!(
+            "CONNECT {destination} HTTP/1.1\r\nHost: {destination}\r\nProxy-Authorization: Basic {}\r\n\r\n",
+            STANDARD.encode(authorization)
+        );
+        stream.write_all(request.as_bytes()).await.expect("CONNECT sent");
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(stream.read_u8().await.expect("response head"));
+        }
+        String::from_utf8(head).expect("ASCII head").split(' ').nth(1).and_then(|status| status.parse().ok()).expect("status")
+    }
+
+    /// The action purser's log gives the CONNECTs it answered, in order.
+    pub(crate) fn connect_actions(logs: &flotilla_log_testkit::Logs) -> Vec<String> {
+        logs.lines()
+            .iter()
+            .filter(|line| line.contains("CONNECT answered"))
+            .filter_map(|line| {
+                line.split("action=")
+                    .nth(1)
+                    .and_then(|rest| rest.split([' ', '}', ':']).next())
+                    .map(|action| action.trim_matches('"').to_owned())
+            })
+            .collect()
+    }
+
     impl Purser {
         pub(crate) fn fixed(controller: &str) -> (Arc<Self>, Fixed) {
             let fixed = Fixed::default();
@@ -472,38 +519,21 @@ pub(super) mod testing {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
-    use base64::{engine::general_purpose::STANDARD, Engine};
+    use flotilla_credentials::capture::InjectedHeader;
     use tempfile::TempDir;
-    use tokio::{
-        io::{AsyncReadExt, AsyncWriteExt},
-        net::UnixStream,
+
+    use super::{
+        testing::{connect, connect_actions, start_purser},
+        *,
     };
 
-    use super::{testing::start_purser, *};
-
     const SCOPE: &str = "fleet";
+    const UNNAMED: &str = "unnamed.example:443";
 
     fn controller(endpoints: &Endpoints) -> (Arc<Purser>, testing::Fixed) {
         let (purser, fixed) = Purser::fixed("node-a");
         fixed.lock().expect("fixed endpoints").insert(SCOPE.to_owned(), endpoints.clone());
         (purser, fixed)
-    }
-
-    /// The status purser answers a `CONNECT` to a destination no client names, as `authorization`.
-    async fn connect(proxy: &Path, authorization: &str) -> u16 {
-        let mut stream = UnixStream::connect(proxy).await.expect("proxy socket");
-        let request = format!(
-            "CONNECT unnamed.example:443 HTTP/1.1\r\nHost: unnamed.example:443\r\nProxy-Authorization: Basic {}\r\n\r\n",
-            STANDARD.encode(authorization)
-        );
-        stream.write_all(request.as_bytes()).await.expect("CONNECT sent");
-        let mut head = Vec::new();
-        while !head.ends_with(b"\r\n\r\n") {
-            head.push(stream.read_u8().await.expect("response head"));
-        }
-        String::from_utf8(head).expect("ASCII head").split(' ').nth(1).and_then(|status| status.parse().ok()).expect("status")
     }
 
     /// Captures `environment`, returning what its vessel was handed.
@@ -528,9 +558,9 @@ mod tests {
         let (purser, _) = controller(&endpoints);
 
         let capture = captured(&purser, "env-1").await;
-        let admitted = connect(&endpoints.proxy, &capture.proxy_authorization).await;
+        let admitted = connect(&endpoints.proxy, UNNAMED, &capture.proxy_authorization).await;
         purser.release("env-1").await.expect("released");
-        let released = connect(&endpoints.proxy, &capture.proxy_authorization).await;
+        let released = connect(&endpoints.proxy, UNNAMED, &capture.proxy_authorization).await;
 
         assert_eq!(capture.upstream, endpoints.proxy);
         assert!(capture.ca_pem.contains("BEGIN CERTIFICATE"), "{}", capture.ca_pem);
@@ -557,7 +587,7 @@ mod tests {
         let authorization = handed.expect("the vessel was offered its capture");
         assert!(refused.expect_err("refused").contains("no transparent proxy"));
         assert!(!purser.captured("env-1"));
-        assert_eq!(connect(&endpoints.proxy, &authorization).await, 407);
+        assert_eq!(connect(&endpoints.proxy, UNNAMED, &authorization).await, 407);
     }
 
     // Behaviour: a scope that does not resolve refuses the capture before the vessel is handed anything.
@@ -589,7 +619,7 @@ mod tests {
         let (purser, fixed) = controller(&endpoints);
         let capture = captured(&purser, "env-1").await;
         let (_second, replaced) = start_purser(dir.path(), "two").await;
-        let unknown_before = connect(&replaced.proxy, &capture.proxy_authorization).await;
+        let unknown_before = connect(&replaced.proxy, UNNAMED, &capture.proxy_authorization).await;
         fixed.lock().expect("fixed endpoints").insert(SCOPE.to_owned(), replaced.clone());
 
         first.stop().await.expect("first purser stops");
@@ -597,7 +627,7 @@ mod tests {
         // paused time never jumps under the reconnect's socket traffic.
         let mut admitted = false;
         for _ in 0..1000 {
-            admitted = connect(&replaced.proxy, &capture.proxy_authorization).await == 403;
+            admitted = connect(&replaced.proxy, UNNAMED, &capture.proxy_authorization).await == 403;
             if admitted {
                 break;
             }
@@ -606,5 +636,25 @@ mod tests {
 
         assert_eq!(unknown_before, 407);
         assert!(admitted, "the replaced purser never admitted the captured vessel");
+    }
+    // Behaviour: a vessel captured again (re-adoption) keeps purser ending TLS for the
+    // destinations of the credentials still bound to it, rather than tunnelling them unsigned.
+    #[tokio::test(start_paused = true)]
+    async fn a_recaptured_vessel_keeps_its_bound_destinations_terminated() {
+        let dir = TempDir::new().expect("temporary directory");
+        let (_running, endpoints) = start_purser(dir.path(), "one").await;
+        let (purser, _) = controller(&endpoints);
+        let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::INFO);
+        // The current-thread runtime runs purser's tasks on this thread, under this default.
+        let _logging = tracing::dispatcher::set_default(&dispatch);
+        captured(&purser, "env-1").await;
+        let header = InjectedHeader { destination: "localhost:1".into(), name: "authorization", form: HeaderForm::Bearer };
+        let credential = CapturedCredential { name: "forge", shared: false, headers: vec![header], material: "token" };
+        purser.put("env-1", credential).await.expect("credential put");
+
+        let again = captured(&purser, "env-1").await;
+        connect(&endpoints.proxy, "localhost:1", &again.proxy_authorization).await;
+
+        assert_eq!(connect_actions(&logs), ["terminate"]);
     }
 }

@@ -5,6 +5,11 @@ use flotilla_orchestration_testkit::InProcessDiscoveryExt;
 use flotilla_provisioning::checkout_runtime::PreparedCheckout;
 use flotilla_resources::CloneCredentials;
 
+use crate::runtime::purser::{
+    testing::{connect, connect_actions, start_purser},
+    Purser,
+};
+
 const FORGE_URL: &str = "https://forge.test/acme/widgets";
 const FORGE_TOKEN: &str = "forge-secret-material";
 
@@ -87,6 +92,11 @@ struct CloudVessel {
 }
 
 async fn cloud_vessel() -> CloudVessel {
+    cloud_vessel_with(None).await
+}
+
+/// As [`cloud_vessel`], with `purser` as this daemon's purser controller.
+async fn cloud_vessel_with(purser: Option<Arc<Purser>>) -> CloudVessel {
     let temp = TempDir::new().expect("tempdir");
     fs::write(temp.path().join("daemon.toml"), "machine_id = \"clone-credentials-test\"\n").expect("daemon config");
     let source = temp.path().join("source");
@@ -137,6 +147,10 @@ async fn cloud_vessel() -> CloudVessel {
         .expect("register vessel environment");
     let state = ControllerRuntimeState::new(daemon, config, pooled_registry(), None, "local".into(), "local-env".into())
         .with_credential_store(credential_store);
+    let state = match purser {
+        Some(purser) => state.with_purser(purser),
+        None => state,
+    };
     CloudVessel { temp, runner, runtime: RoutingCheckoutRuntime { state: Arc::new(state), change_requests: None } }
 }
 
@@ -207,4 +221,38 @@ async fn a_cloud_clone_without_a_usable_grant_names_the_repository_forge_and_gra
         assert!(error.starts_with(&format!("cannot clone {FORGE_URL}: ")), "{error}");
         assert!(error.contains(reason), "{error}");
     }
+}
+
+// Behaviour: a captured vessel's clone takes its repository grant through its purser: the
+// credential is put and bound to the vessel's client, whose forge destination purser then
+// terminates, writing the header on the clone's requests. Nothing lands in the vessel.
+#[tokio::test(start_paused = true)]
+async fn a_captured_vessels_clone_has_its_grant_put_to_its_purser() {
+    let (purser, fixed) = Purser::fixed("node-a");
+    let vessel = cloud_vessel_with(Some(purser.clone())).await;
+    let (_running, endpoints) = start_purser(vessel.temp.path(), "purser").await;
+    fixed.lock().expect("fixed endpoints").insert("fleet".into(), endpoints.clone());
+    let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::INFO);
+    // The current-thread runtime runs purser's tasks on this thread, under this default.
+    let _logging = tracing::dispatcher::set_default(&dispatch);
+    let mut authorization = String::new();
+    purser
+        .capture("cloud-vessel", "fleet", None, async |capture| {
+            authorization.clone_from(&capture.proxy_authorization);
+            Ok(())
+        })
+        .await
+        .expect("captured");
+
+    // The stand-in forge refuses Git without a sign-in; only purser would sign this clone in.
+    let _ = vessel.clone(&checkout_grants(&["lab-forge"])).await;
+    // The vessel's Git reaching the forge through purser.
+    connect(&endpoints.proxy, "forge.test:443", &authorization).await;
+
+    let (credentials, bindings) = purser.held("fleet").await;
+    let credential = "node-a/cloud-vessel/lab-forge@forge.test:443".to_owned();
+    assert_eq!(connect_actions(&logs), ["terminate"]);
+    assert_eq!(credentials, std::slice::from_ref(&credential));
+    assert_eq!(bindings, [format!("node-a/cloud-vessel+{credential}")]);
+    assert!(vessel.runner.signed_in.lock().expect("sign-ins").is_empty(), "no Git helper answers in the vessel");
 }
