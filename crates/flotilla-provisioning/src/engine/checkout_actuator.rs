@@ -46,7 +46,7 @@ use super::{
     checkouts::spec_of,
     clone_actuator::{classify, CloneFailure},
     controller::{Actuator, Backing, Holding, ProviderFailure, Usability},
-    environment_actuator::{live_viewed, state_of},
+    environment_actuator::{live, state_of},
     launch_log::StagedFacts,
     reads::{ReadError, Reading, StoreReads},
 };
@@ -253,9 +253,9 @@ fn crew_sessions(read: &Reading, convoy: &Identity) -> Result<Vec<Identity>, Rea
     let mut sessions = Vec::new();
     for work in &admission.workflow_snapshot.vessels {
         let launch_of = vessel_resource_name(flotilla_resources::convoy::launch_of(&convoy.name), &work.name);
-        for vessel in live_viewed::<VesselKind, _>(read, &VesselSpec::by_launch(&of, &launch_of.into()), VESSEL)? {
+        for vessel in live::<VesselKind, _>(read, &VesselSpec::by_launch(&of, &launch_of.into()), VESSEL)? {
             let held = TerminalSessionRequest::by_holder(&Holder::vessel(&vessel.name));
-            sessions.extend(live_viewed::<TerminalSessionKind, _>(read, &held, TERMINAL_SESSION)?);
+            sessions.extend(live::<TerminalSessionKind, _>(read, &held, TERMINAL_SESSION)?);
         }
     }
     Ok(sessions)

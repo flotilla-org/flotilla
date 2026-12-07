@@ -24,7 +24,7 @@ use flotilla_environment::environment::EnvironmentProvisionError;
 use flotilla_resources::attentions::Reclaiming;
 use flotilla_resources::{DockerImagePullPolicy, EnvironmentSpec};
 use flotilla_schema::{Address, Identity, Kind, KindCode, Ref};
-use flotilla_schema_sqlite::{Cursor, Loaded, Page, Read, ResourceId, StoreError, StoreHandle, Write};
+use flotilla_schema_sqlite::{StoreError, StoreHandle, Write};
 use flotilla_state_machines::{
     machines::{
         lifecycle::{Lifecycle, LifecycleState},
@@ -354,22 +354,22 @@ where
     /// before the environment it lives in.
     fn release_blockers(&self, read: &Reading, name: &str, _: &EnvironmentRequest) -> Result<Vec<Identity>, ReadError> {
         let environment = Ref::new(name.to_owned(), self.home.clone());
-        let mut blockers = live_viewed::<CheckoutKind, _>(read, &CheckoutRequest::by_environment(&environment), CHECKOUT)?;
-        blockers.extend(live_viewed::<TerminalSessionKind, _>(
-            read,
-            &TerminalSessionRequest::by_environment(&environment),
-            TERMINAL_SESSION,
-        )?);
+        let mut blockers = live::<CheckoutKind, _>(read, &CheckoutRequest::by_environment(&environment), CHECKOUT)?;
+        blockers.extend(live::<TerminalSessionKind, _>(read, &TerminalSessionRequest::by_environment(&environment), TERMINAL_SESSION)?);
         Ok(blockers)
     }
 }
 
 /// The live checkouts and terminal sessions in environment `name` at `home`, each at its version,
 /// as its release fence reads them in the decision's own transaction.
-fn blockers(reads: &mut impl Pages, name: &str, home: &str) -> Result<Vec<(Identity, u64)>, StoreError> {
+fn blockers(write: &mut Write<'_>, name: &str, home: &str) -> Result<Vec<(Identity, u64)>, StoreError> {
     let environment = Ref::new(name.to_owned(), home.to_owned());
-    let mut blockers = live::<CheckoutKind, _>(reads, &CheckoutRequest::by_environment(&environment), CHECKOUT)?;
-    blockers.extend(live::<TerminalSessionKind, _>(reads, &TerminalSessionRequest::by_environment(&environment), TERMINAL_SESSION)?);
+    let mut blockers = live_written::<CheckoutKind, _>(write, &CheckoutRequest::by_environment(&environment), CHECKOUT)?;
+    blockers.extend(live_written::<TerminalSessionKind, _>(
+        write,
+        &TerminalSessionRequest::by_environment(&environment),
+        TERMINAL_SESSION,
+    )?);
     Ok(blockers)
 }
 
@@ -409,35 +409,9 @@ pub fn fenced(
     Ok(Some(Gather { reads, value: loaded.value.state().releasing() }))
 }
 
-/// The reads [`live`] makes: a read's, or a write's inside its own transaction.
-pub(crate) trait Pages {
-    fn page_of<Q>(&mut self, query: &flotilla_schema::IndexQuery<Q>, after: Option<&Cursor>) -> Result<Page, StoreError>;
-    fn load_of<K: Kind>(&mut self, id: ResourceId) -> Result<Option<Loaded<K>>, StoreError>;
-}
-
-impl Pages for Read<'_> {
-    fn page_of<Q>(&mut self, query: &flotilla_schema::IndexQuery<Q>, after: Option<&Cursor>) -> Result<Page, StoreError> {
-        self.page(query, after, 256)
-    }
-
-    fn load_of<K: Kind>(&mut self, id: ResourceId) -> Result<Option<Loaded<K>>, StoreError> {
-        self.load(id)
-    }
-}
-
-impl Pages for Write<'_> {
-    fn page_of<Q>(&mut self, query: &flotilla_schema::IndexQuery<Q>, after: Option<&Cursor>) -> Result<Page, StoreError> {
-        self.page(query, after, 256)
-    }
-
-    fn load_of<K: Kind>(&mut self, id: ResourceId) -> Result<Option<Loaded<K>>, StoreError> {
-        self.load(id)
-    }
-}
-
-/// The live resources of kind `K` that `query` selects, as `code` identities: [`live`] on a views
-/// read.
-pub(crate) fn live_viewed<K, Q>(read: &Reading, query: &flotilla_schema::IndexQuery<Q>, code: KindCode) -> Result<Vec<Identity>, ReadError>
+/// The live resources of kind `K` that `query` selects, as `code` identities, as the views hold
+/// them.
+pub(crate) fn live<K, Q>(read: &Reading, query: &flotilla_schema::IndexQuery<Q>, code: KindCode) -> Result<Vec<Identity>, ReadError>
 where
     K: flotilla_state_machines::machines::lifecycle::LifecycleKind,
     Resource<Lifecycle<K>>: Kind + Send + Sync + 'static,
@@ -450,9 +424,10 @@ where
         .collect())
 }
 
-/// The live resources of kind `K` that `query` selects, as `code` identities, each at its version.
-pub(crate) fn live<K, Q>(
-    reads: &mut impl Pages,
+/// The live resources of kind `K` that `query` selects, as `code` identities, each at its version,
+/// read in `write`'s own transaction.
+fn live_written<K, Q>(
+    write: &mut Write<'_>,
     query: &flotilla_schema::IndexQuery<Q>,
     code: KindCode,
 ) -> Result<Vec<(Identity, u64)>, StoreError>
@@ -463,9 +438,9 @@ where
     let mut live = Vec::new();
     let mut after = None;
     loop {
-        let page = reads.page_of(query, after.as_ref())?;
+        let page = write.page(query, after.as_ref(), 256)?;
         for id in page.ids {
-            let Some(loaded) = reads.load_of::<Resource<Lifecycle<K>>>(id)? else { continue };
+            let Some(loaded) = write.load::<Resource<Lifecycle<K>>>(id)? else { continue };
             if loaded.value.state().live() {
                 live.push((Identity { kind: code, name: loaded.name, home: loaded.home }, loaded.version));
             }
