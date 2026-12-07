@@ -18,9 +18,8 @@ use std::{
 };
 
 use flotilla_schema::{
-    reads::{carry, ReadShape},
-    AnyValue, ChangeHeader, Code, Condition, CreatedAt, Event, Identity, IndexQuery, Kind, KindCode, KindRegistry, Rows, TableSet, Tokens,
-    Value,
+    reads::ReadShape, AnyValue, ChangeHeader, Code, Condition, CreatedAt, Event, Identity, IndexQuery, Kind, KindCode, KindRegistry, Rows,
+    TableSet, Tokens, Value,
 };
 use flotilla_schema_sqlite::{
     stream::{CommitListener, Committed},
@@ -676,6 +675,8 @@ pub type LagObserver = dyn Fn(&str, Duration) + Send + Sync;
 struct Moved {
     homes: BTreeMap<String, Instant>,
     rescan: bool,
+    /// Whether the materialiser is scheduled: it reads what moved before it ends.
+    following: bool,
 }
 
 struct Inner {
@@ -688,8 +689,8 @@ struct Inner {
     /// The next resource's arrival.
     arrivals: std::sync::atomic::AtomicU64,
     partitions: RwLock<BTreeMap<String, Arc<Partition>>>,
-    /// Wakes the materialiser.
-    wake: Arc<Notify>,
+    /// Where the materialiser runs: its blocking threads.
+    runtime: tokio::runtime::Handle,
     moved: Mutex<Moved>,
     /// Held while a partition is loaded or brought up to its log.
     applying: Mutex<()>,
@@ -700,13 +701,6 @@ struct Inner {
     _listener: Mutex<Option<Arc<CommitListener>>>,
 }
 
-impl Drop for Inner {
-    fn drop(&mut self) {
-        // The materialiser holds the views weakly: woken, it finds them gone and ends.
-        self.wake.notify_one();
-    }
-}
-
 /// The views over a [`LogSource`]: cloned freely, every clone the same.
 #[derive(Clone)]
 pub struct Views {
@@ -715,7 +709,7 @@ pub struct Views {
 
 impl Views {
     /// Views of every home `source` holds, each loaded from its checkpoint, kept current by a
-    /// materialiser on the runtime from now on. Blocking: it reads every home's records.
+    /// materialiser on the runtime's blocking threads from now on. Blocking: it reads every home's records.
     pub fn open(source: Arc<dyn LogSource>, kinds: KindRegistry) -> Result<Self, StoreError> {
         let lowering = Lowering::new(&kinds);
         let plans = Arc::new(Plans::of(&kinds));
@@ -727,7 +721,8 @@ impl Views {
             interners: Mutex::default(),
             arrivals: Default::default(),
             partitions: RwLock::default(),
-            wake: Arc::new(Notify::new()),
+            runtime: tokio::runtime::Handle::try_current()
+                .map_err(|error| StoreError::Stream(format!("the views' materialiser has no runtime: {error}")))?,
             moved: Mutex::default(),
             applying: Mutex::default(),
             reached: Notify::new(),
@@ -740,15 +735,20 @@ impl Views {
             let weak = Arc::downgrade(&inner);
             Arc::new(move |committed: &Committed<'_>| {
                 let Some(inner) = weak.upgrade() else { return };
-                {
+                let schedule = {
                     let mut moved = inner.moved.lock().unwrap_or_else(PoisonError::into_inner);
                     let now = Instant::now();
                     for home in committed.homes {
                         moved.homes.entry(home.clone()).or_insert(now);
                     }
                     moved.rescan |= committed.rescan;
+                    let moved = &mut *moved;
+                    (!moved.homes.is_empty() || moved.rescan) && !std::mem::replace(&mut moved.following, true)
+                };
+                if schedule {
+                    let views = Arc::downgrade(&inner);
+                    inner.runtime.spawn_blocking(move || views.upgrade().inspect(Inner::follow));
                 }
-                inner.wake.notify_one();
             })
         };
         inner.source.on_commit(Arc::downgrade(&listener));
@@ -757,7 +757,6 @@ impl Views {
             let partition = inner.interned(&home, || inner.load(&home))?;
             inner.publish(partition, &ViewWake::default());
         }
-        tokio::spawn(follow(Arc::downgrade(&inner), Arc::clone(&inner.wake)));
         Ok(Self { inner })
     }
 
@@ -892,45 +891,41 @@ impl Views {
     }
 }
 
-/// The materialiser: woken by each commit, it brings every home that moved up to its log.
-async fn follow(inner: Weak<Inner>, wake: Arc<Notify>) {
-    loop {
-        wake.notified().await;
-        let Some(views) = inner.upgrade() else { return };
-        let passed = tokio::task::spawn_blocking(carry(move || views.pass())).await;
-        match passed {
-            Ok(Ok(())) => {}
-            // Tried again at the next commit.
-            Ok(Err(error)) => tracing::warn!(%error, "the views could not read the log; retrying at the next commit"),
-            Err(error) => tracing::warn!(%error, "the views' pass did not finish"),
+impl Inner {
+    /// The materialiser, scheduled by the commit that finds none running: passes on a blocking
+    /// thread, straight from the commit, until no home has moved since. A pass that cannot read
+    /// the log ends it, and the next commit schedules it again.
+    fn follow(self: &Arc<Self>) {
+        loop {
+            {
+                let mut moved = self.moved.lock().unwrap_or_else(PoisonError::into_inner);
+                if moved.homes.is_empty() && !moved.rescan {
+                    moved.following = false;
+                    return;
+                }
+            }
+            if let Err(error) = self.pass() {
+                tracing::warn!(%error, "the views could not read the log; retrying at the next commit");
+                self.moved.lock().unwrap_or_else(PoisonError::into_inner).following = false;
+                return;
+            }
         }
     }
-}
 
-impl Inner {
     /// Brings every home that moved since the last pass up to its log.
     fn pass(self: &Arc<Self>) -> Result<(), StoreError> {
-        let moved = std::mem::take(&mut *self.moved.lock().unwrap_or_else(PoisonError::into_inner));
-        let homes: BTreeMap<String, Option<Instant>> = match moved.rescan {
-            // A home's state moved without entries, or a home is newly held: every home looks.
-            true => self.source.homes().into_iter().map(|home| (home.clone(), moved.homes.get(&home).copied())).collect(),
-            false => moved.homes.into_iter().map(|(home, since)| (home, Some(since))).collect(),
+        let homes: Vec<String> = {
+            let mut moved = self.moved.lock().unwrap_or_else(PoisonError::into_inner);
+            match std::mem::take(&mut moved.rescan) {
+                // A home's state moved without entries, or a home is newly held: every home looks.
+                true => self.source.homes(),
+                false => moved.homes.keys().cloned().collect(),
+            }
         };
         let mut failed = None;
-        for (home, since) in homes {
-            match self.interned(&home, || self.catch_up(&home)) {
-                Ok(()) => {
-                    let observer = self.lag.lock().unwrap_or_else(PoisonError::into_inner).clone();
-                    if let (Some(observer), Some(since)) = (observer, since) {
-                        observer(&home, since.elapsed());
-                    }
-                }
-                Err(error) => {
-                    // Put back, so the next commit reads it again.
-                    let mut moved = self.moved.lock().unwrap_or_else(PoisonError::into_inner);
-                    moved.homes.entry(home).or_insert_with(|| since.unwrap_or_else(Instant::now));
-                    failed = Some(error);
-                }
+        for home in homes {
+            if let Err(error) = self.interned(&home, || self.catch_up(&home)) {
+                failed = Some(error);
             }
         }
         failed.map_or(Ok(()), Err)
@@ -948,9 +943,35 @@ impl Inner {
         done
     }
 
+    /// Brings `home`'s partition up to its log's position, the materialiser or a reader, and tells
+    /// the lag observer how long the commits it published waited: from the first commit to `home`
+    /// not yet read to this catch-up's end. Each commit after the read starts is left to the next.
+    fn catch_up(&self, home: &str) -> Result<(), StoreError> {
+        let since = self.moved.lock().unwrap_or_else(PoisonError::into_inner).homes.remove(home);
+        match self.read_log(home) {
+            Ok(()) => {
+                let observer = self.lag.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                if let (Some(observer), Some(since)) = (observer, since) {
+                    observer(home, since.elapsed());
+                }
+                Ok(())
+            }
+            Err(error) => {
+                // Put back, so the next commit reads it again.
+                self.moved
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .homes
+                    .entry(home.to_owned())
+                    .or_insert_with(|| since.unwrap_or_else(Instant::now));
+                Err(error)
+            }
+        }
+    }
+
     /// Brings `home`'s partition up to its log's position, page by page, each page published as
     /// it is read.
-    fn catch_up(&self, home: &str) -> Result<(), StoreError> {
+    fn read_log(&self, home: &str) -> Result<(), StoreError> {
         let held = self.partitions.read().unwrap_or_else(PoisonError::into_inner).get(home).cloned();
         // Whether the partition is a checkpoint just loaded: it holds the home's whole state at its
         // position, so a log that does not continue from there has nothing newer to read.

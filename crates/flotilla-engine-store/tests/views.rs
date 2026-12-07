@@ -191,3 +191,23 @@ async fn a_declared_query_of_the_views_reads_as_the_store_does() {
     assert!(!viewed.contains(&names[2]), "another inbox's message is not selected");
     assert!(!viewed.is_empty());
 }
+
+// Behaviour (#4662): a commit reaches the views while every worker of the runtime is busy: the
+// materialiser runs from the commit on a blocking thread, not behind the runtime's tasks. Here the
+// test holds the runtime's only worker until the views have taken the write.
+#[tokio::test]
+async fn a_commit_reaches_the_views_while_the_runtime_is_busy() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let service = service(&dir, "alpha");
+    let views = views(&service);
+    let (taken, take) = std::sync::mpsc::channel();
+    let taken = std::sync::Mutex::new(taken);
+    views.observe_lag(Arc::new(move |home: &str, _| {
+        let _ = taken.lock().expect("observer").send(home.to_owned());
+    }));
+    let sessions = Home::<AgentSession, StoreLog>::with_log("alpha", StoreLog::new(service.store())).expect("session home");
+    let created = sessions.create("session", agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(1)).expect("session");
+    // Blocks the only worker: a materialiser that waited for it would never run.
+    assert_eq!(take.recv_timeout(std::time::Duration::from_secs(10)).as_deref(), Ok("alpha"), "the views took the write");
+    assert!(views.partition("alpha").expect("partition").watermark() >= created.resource.version().0);
+}
