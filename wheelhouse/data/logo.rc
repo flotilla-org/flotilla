@@ -1,1 +1,23 @@
 1 ICON DISCARDABLE "logo.ico"
+
+// Names Windows shows for the executable: Task Manager, the taskbar's app
+// list, file properties. No version numbers: those live in uishell_main.c.
+1 VERSIONINFO
+FILEOS 0x40004L
+FILETYPE 0x1L
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "FileDescription", "Wheelhouse"
+      VALUE "ProductName", "Wheelhouse"
+      VALUE "InternalName", "wheelhouse"
+      VALUE "OriginalFilename", "wheelhouse.exe"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
