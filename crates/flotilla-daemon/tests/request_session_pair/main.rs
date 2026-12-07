@@ -592,6 +592,13 @@ async fn paired_world_trace(home_index: usize, issuer_index: usize) -> Vec<Strin
         other => panic!("resource deletion failed: {other:?}"),
     };
     trace.push(format!("resource-deleted:{}:{}:{}", deleted.kind, deleted.namespace, deleted.value["metadata"]["name"]));
+    // The abandoned convoy's retirement follows its end at its home, nothing holding it; the
+    // count is read once it has.
+    eventually(Duration::from_secs(5), Duration::from_millis(10), "the abandoned convoy retired at its home", || async {
+        let held = home.resource_reads().listed::<Convoy>().local("flotilla").await.expect("convoys at the home");
+        held.iter().all(|convoy| convoy.metadata.name != name)
+    })
+    .await;
     for host in &mesh.hosts {
         let remaining = host.resource_reads().listed::<Convoy>().local("flotilla").await.expect("remaining convoys");
         trace.push(format!("remaining-convoys={}", remaining.len()));
