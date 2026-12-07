@@ -491,8 +491,8 @@ fn ended_across_a_snapshot(write: impl FnOnce(&CheckoutFixture)) -> bool {
 // Behaviour: where the Convoy's entries after the version read were lost to a snapshot, its end
 // is judged from the snapshot: a delivery or an abandonment since the read ends the checkout's
 // holder, and a write that ends nothing does not.
-#[test]
-fn a_holder_ending_lost_to_a_snapshot_is_judged_from_the_snapshot() {
+#[tokio::test]
+async fn a_holder_ending_lost_to_a_snapshot_is_judged_from_the_snapshot() {
     assert!(ended_across_a_snapshot(|beta| beta.abandon_convoy("c1", "deleted")), "abandoned");
     assert!(ended_across_a_snapshot(|beta| beta.deliver_convoy("c1")), "delivered");
     assert!(!ended_across_a_snapshot(|beta| beta.resupervise_convoy("c1")), "resupervised, still open");

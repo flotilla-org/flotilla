@@ -23,7 +23,7 @@ use flotilla_resources::{
     promises::{PromiseKind as OldKind, PromiseOperation, PromiseSource as OldSource},
     Convoy as OldConvoy, Forge, ForgeSpec, ResourceObject, SubjectDiscoverySource,
 };
-use flotilla_schema::{reads::carry, Kind, Timestamp};
+use flotilla_schema::{reads::carry, Identity, Kind, Timestamp};
 use flotilla_state_machines::{
     machines::convoy::{
         AbandonCause, AddSeat, Authority, Convoy, ConvoyEdge, ConvoyLabel, ConvoyState, Declare, FailSeat, Keep, Link, LinkSource,
@@ -592,16 +592,10 @@ impl EngineConvoys for ConvoyEngine {
     fn recorded_promises(&self, convoy: &ResourceObject<OldConvoy>, home: Option<&str>) -> Result<Option<OldPromises>, String> {
         let Some(engine) = self.engine_record(convoy, home)? else { return Ok(None) };
         let at = home.unwrap_or(self.convoys.home()).to_owned();
-        let history = self
-            .convoys
-            .service()
-            .with_reader(|store| {
-                let mut read = store.read()?;
-                match read.resolve(<Resource<Convoy> as Kind>::CODE, engine.name(), &at)? {
-                    Some(id) => crate::convoy_records::promise_history(&mut read, id, &at, &engine).map(Some),
-                    None => Ok(None),
-                }
-            })
+        let identity = Identity { kind: <Resource<Convoy> as Kind>::CODE, name: engine.name().to_owned(), home: at.clone() };
+        let history = flotilla_engine_store::views::Views::of(&self.convoys.service().store())
+            .and_then(|views| views.history(&identity, |log| crate::convoy_records::promise_history(log, &engine)))
+            .map(Some)
             .map_err(|error| format!("convoy `{}` at {at}: its promises' log entries did not read: {error}", convoy.metadata.name))?;
         Ok(Some(map::old_promises(&engine, &crews(convoy), history.as_ref())))
     }

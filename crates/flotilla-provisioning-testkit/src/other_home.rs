@@ -176,6 +176,8 @@ pub fn replicate_home_at(from: &Service, home: &str, target: &Service, at: DateT
     target
         .with_store(|store| Follower::new(store).receive(home, |sink| frames.iter().try_for_each(|frame| sink(frame))))
         .expect("receive home");
+    // As the daemon's replication does, it writes the home's view.
+    flotilla_engine_store::views::Views::of(&target.store()).and_then(|views| views.bring_up(home)).expect("the home's view");
 }
 
 /// Sends `target` the entries `from`, homed at `home`, has written since `target` last heard it,
@@ -192,6 +194,8 @@ pub fn replicate_home_tail(from: &Service, home: &str, target: &Service) {
     target
         .with_store(|store| Follower::new(store).receive(home, |sink| frames.iter().try_for_each(|frame| sink(frame))))
         .expect("receive home");
+    // As the daemon's replication does, it writes the home's view.
+    flotilla_engine_store::views::Views::of(&target.store()).and_then(|views| views.bring_up(home)).expect("the home's view");
 }
 
 /// The other homes each target has been sent, by the target and the home: a home keeps its log, so

@@ -12,6 +12,7 @@ use flotilla_engine_convoys::{
     convoys::{declare_carried, Convoys, Retirement},
 };
 use flotilla_engine_messages::awaiting::{AwaitingReplies, OpenAwaiting, STALL};
+use flotilla_engine_store::views::Views;
 use flotilla_protocol::{PrincipalRef, Relationship};
 use flotilla_resources::{
     address::{stored_change_request_address, subject_for},
@@ -115,23 +116,31 @@ fn request() -> ConvoyRequest {
     }
 }
 
+/// Once the views hold every write made so far: a read after a write waits for them, as a reader
+/// asking for the write's token does.
+async fn settled(service: &Service) {
+    Views::of(&service.store()).expect("views").caught_up().await;
+}
+
 fn time(seconds: i64) -> chrono::DateTime<Utc> {
     Utc.timestamp_opt(seconds, 0).single().expect("time")
 }
 
 // Behaviour: a launch reads under its old crews, with its admission, its seat's verdict and stall,
 // the subjects linked to it with when and how, and how and when it ended.
-#[test]
-fn a_launch_reads_its_seats_links_stalls_and_end() {
+#[tokio::test]
+async fn a_launch_reads_its_seats_links_stalls_and_end() {
     let dir = tempfile::tempdir().expect("tempdir");
     let service = service(&dir);
     let convoys = Convoys::open(HOME, &service).expect("open");
-    let records = EngineConvoyRecords::new(HOME, Arc::clone(&service), Arc::default(), OpenAwaiting::open(&service).expect("open records"));
+    let records = EngineConvoyRecords::new(HOME, Arc::clone(&service), Arc::default(), OpenAwaiting::open(&service).expect("open records"))
+        .expect("records");
     convoys.world(|world| world.projects.put(&Ref::new(project().as_str()), ()));
     let reserved = convoys.reserve("fix-it", Timestamp(1_000_000)).expect("reserved");
     convoys.create_reserved(&reserved, request(), Timestamp(1_000_000)).expect("admitted");
     let launch = convoys.get("fix-it").expect("launch").name().to_owned();
 
+    settled(&service).await;
     let record = records.get(&launch, None).expect("read").expect("held");
     assert_eq!((record.launch_of.as_str(), record.project.as_str(), record.workflow_ref.as_str()), ("fix-it", "fleet", "single"));
     assert_eq!(record.admission, document());
@@ -184,6 +193,7 @@ fn a_launch_reads_its_seats_links_stalls_and_end() {
         )
         .expect("abandoned");
 
+    settled(&service).await;
     let record = records.get(&launch, None).expect("read").expect("held");
     assert_eq!(
         record.seats["work"]["coder"],
@@ -211,12 +221,13 @@ fn a_launch_reads_its_seats_links_stalls_and_end() {
 
 // Behaviour: a launch whose admission document does not decode is listed as unreadable, by name
 // and with why, beside the launches that read; asked for by name, it is an error naming it.
-#[test]
-fn an_undecodable_launch_is_listed_as_unreadable_beside_the_others() {
+#[tokio::test]
+async fn an_undecodable_launch_is_listed_as_unreadable_beside_the_others() {
     let dir = tempfile::tempdir().expect("tempdir");
     let service = service(&dir);
     let convoys = Convoys::open(HOME, &service).expect("open");
-    let records = EngineConvoyRecords::new(HOME, Arc::clone(&service), Arc::default(), OpenAwaiting::open(&service).expect("open records"));
+    let records = EngineConvoyRecords::new(HOME, Arc::clone(&service), Arc::default(), OpenAwaiting::open(&service).expect("open records"))
+        .expect("records");
     convoys.world(|world| world.projects.put(&Ref::new(project().as_str()), ()));
     let reserved = convoys.reserve("fix-it", Timestamp(1_000_000)).expect("reserved");
     convoys.create_reserved(&reserved, request(), Timestamp(1_000_000)).expect("admitted");
@@ -231,6 +242,7 @@ fn an_undecodable_launch_is_listed_as_unreadable_beside_the_others() {
     convoys.create_reserved(&reserved, broken, Timestamp(2_000_000)).expect("admitted");
     let unreadable = convoys.get("broken").expect("launch").name().to_owned();
 
+    settled(&service).await;
     for listing in [records.at(HOME).expect("at home"), records.every().expect("every")] {
         assert_eq!(listing.records.iter().map(|record| record.name.clone()).collect::<Vec<_>>(), vec![readable.clone()]);
         let [launch] = listing.unreadable.as_slice() else { panic!("one unreadable launch: {:?}", listing.unreadable) };
@@ -301,8 +313,8 @@ fn failed_and_retired(convoys: &Convoys, launch: &str) -> u64 {
 // Behaviour (#3108): a replica given a retired launch by a snapshot reads how it ended, and when,
 // as its home does, from the end entry the snapshot carries; the home's end event, sent to the
 // replica afterwards, is a duplicate there and changes nothing.
-#[test]
-fn a_replica_snapshotted_a_retired_launch_reads_its_end() {
+#[tokio::test]
+async fn a_replica_snapshotted_a_retired_launch_reads_its_end() {
     let (dir_b, dir_a) = (tempfile::tempdir().expect("tempdir"), tempfile::tempdir().expect("tempdir"));
     let home_b = service_at(&dir_b, "home-b");
     let convoys = Convoys::open("home-b", &home_b).expect("open");
@@ -311,7 +323,9 @@ fn a_replica_snapshotted_a_retired_launch_reads_its_end() {
 
     let home_a = service_at(&dir_a, HOME);
     assert!(round(&home_b, None, &home_a).snapshot);
-    let records = EngineConvoyRecords::new(HOME, Arc::clone(&home_a), Arc::default(), OpenAwaiting::open(&home_a).expect("open records"));
+    let records = EngineConvoyRecords::new(HOME, Arc::clone(&home_a), Arc::default(), OpenAwaiting::open(&home_a).expect("open records"))
+        .expect("records");
+    settled(&home_a).await;
     let record = records.get(&launch, Some("home-b")).expect("read").expect("the replica");
     assert!(record.retired);
     assert_eq!(record.ended, Some(Ending::Held(ConvoyEnd::Failed { reason: "coder failed".into() }, time(2))));
@@ -331,6 +345,7 @@ fn a_replica_snapshotted_a_retired_launch_reads_its_end() {
         })
         .expect("apply");
     assert!(matches!(applied, Applied::Duplicate(_)), "{applied:?}");
+    settled(&home_a).await;
     let record = records.get(&launch, Some("home-b")).expect("read").expect("the replica");
     assert_eq!(record.ended, Some(Ending::Held(ConvoyEnd::Failed { reason: "coder failed".into() }, time(2))));
 }
@@ -386,8 +401,8 @@ fn a_replica_resumes_past_a_carried_end_and_an_expunge_takes_it() {
 // generation served) holds a retired launch without the entry saying how it ended. Retired is
 // ended: the launch reads as ended, how not held here, in a read by name and in its old-shape
 // view, whose phase is terminal, so nothing counts it as live.
-#[test]
-fn a_retired_launch_whose_end_is_not_held_reads_as_ended() {
+#[tokio::test]
+async fn a_retired_launch_whose_end_is_not_held_reads_as_ended() {
     let (dir_b, dir_a) = (tempfile::tempdir().expect("tempdir"), tempfile::tempdir().expect("tempdir"));
     let registry = flotilla_provisioning::stored::decided_registry().expect("registry");
     // A home whose store declares nothing a Convoy snapshot carries.
@@ -398,7 +413,9 @@ fn a_retired_launch_whose_end_is_not_held_reads_as_ended() {
 
     let home_a = service_at(&dir_a, HOME);
     assert!(round(&home_b, None, &home_a).snapshot);
-    let records = EngineConvoyRecords::new(HOME, Arc::clone(&home_a), Arc::default(), OpenAwaiting::open(&home_a).expect("open records"));
+    let records = EngineConvoyRecords::new(HOME, Arc::clone(&home_a), Arc::default(), OpenAwaiting::open(&home_a).expect("open records"))
+        .expect("records");
+    settled(&home_a).await;
     let record = records.get(&launch, Some("home-b")).expect("a retired launch reads").expect("the replica");
     assert!(record.retired);
     assert_eq!(record.ended, Some(Ending::NotHeld));
@@ -416,12 +433,13 @@ fn a_retired_launch_whose_end_is_not_held_reads_as_ended() {
 
 // Behaviour: a crew that hands its work to a crew it fans out reads as handed back, under its old
 // crew; the new crew reads under its vessel and owns the work.
-#[test]
-fn a_handoff_reads_as_handed_back() {
+#[tokio::test]
+async fn a_handoff_reads_as_handed_back() {
     let dir = tempfile::tempdir().expect("tempdir");
     let service = service(&dir);
     let convoys = Convoys::open(HOME, &service).expect("open");
-    let records = EngineConvoyRecords::new(HOME, Arc::clone(&service), Arc::default(), OpenAwaiting::open(&service).expect("open records"));
+    let records = EngineConvoyRecords::new(HOME, Arc::clone(&service), Arc::default(), OpenAwaiting::open(&service).expect("open records"))
+        .expect("records");
     convoys.world(|world| world.projects.put(&Ref::new(project().as_str()), ()));
     let reserved = convoys.reserve("fix-it", Timestamp(1_000_000)).expect("reserved");
     convoys.create_reserved(&reserved, request(), Timestamp(1_000_000)).expect("admitted");
@@ -439,6 +457,7 @@ fn a_handoff_reads_as_handed_back() {
     convoys.apply("fix-it", reassign, Timestamp(3_000_000)).expect("reassigned");
 
     let launch = convoys.get("fix-it").expect("launch").name().to_owned();
+    settled(&service).await;
     let record = records.get(&launch, None).expect("read").expect("held");
     assert!(record.seats["work"]["coder"].handed_back);
     assert!(!record.seats["work"]["reviewer"].handed_back);

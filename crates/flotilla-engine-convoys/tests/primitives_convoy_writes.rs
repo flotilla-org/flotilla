@@ -497,12 +497,16 @@ async fn a_delete_retires_a_convoy_nothing_holds() {
         Arc::clone(&fixture.service),
         Arc::default(),
         OpenAwaiting::open(&fixture.service).expect("open awaiting"),
-    );
+    )
+    .expect("records");
+    let views = flotilla_engine_store::views::Views::of(&fixture.service.store()).expect("views");
+    views.caught_up().await;
     assert_eq!(records.at("home-a").expect("listing").records.len(), 1);
     let launch = fixture.convoys.get("c").expect("held").name().to_owned();
 
     fixture.engine.delete(&convoy, "alice").await.expect("deleted");
     assert_eq!(fixture.convoys.get("c").expect("held").label(), ConvoyLabel::Retired);
+    views.caught_up().await;
     assert_eq!(records.at("home-a").expect("listing").records.len(), 0, "a deleted convoy is not listed");
     let ended = records.get(&launch, None).expect("read").expect("a retired convoy reads by name");
     assert_eq!(

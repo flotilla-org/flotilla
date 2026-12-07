@@ -445,14 +445,15 @@ impl Fixture {
 
 // Behaviour: an open convoy does not retire; an ended one waits for its holds, then retires, and
 // reads as absent to its readers.
-#[test]
-fn an_ended_convoy_retires_once_its_holds_release() {
+#[tokio::test]
+async fn an_ended_convoy_retires_once_its_holds_release() {
     let dir = tempfile::tempdir().expect("tempdir");
     let fixture = Fixture::new(&dir);
     let checkouts = fixture.checkouts();
     let checkout = fixture.checkout(&checkouts, "ck");
     let records =
-        EngineConvoyRecords::new(HOME, Arc::clone(&fixture.service), Arc::default(), OpenAwaiting::open(&fixture.service).expect("open"));
+        EngineConvoyRecords::new(HOME, Arc::clone(&fixture.service), Arc::default(), OpenAwaiting::open(&fixture.service).expect("open"))
+            .expect("records");
 
     assert_eq!(fixture.convoys.retire(&fixture.launch, Timestamp(3_000_000)), Ok(Retirement::NotEnded));
     fixture.abandon();
@@ -461,6 +462,7 @@ fn an_ended_convoy_retires_once_its_holds_release() {
         Ok(Retirement::Held([format!("checkout:{checkout}")].into()))
     );
     assert_eq!(fixture.label(), ConvoyLabel::Abandoned);
+    flotilla_engine_store::views::Views::of(&fixture.service.store()).expect("views").caught_up().await;
     assert!(records.get(&fixture.launch, None).expect("read").is_some(), "an ended, held convoy still reads");
 
     checkouts.step(&checkout, &Step::Released, Timestamp(6_000_000)).expect("released");
@@ -468,6 +470,7 @@ fn an_ended_convoy_retires_once_its_holds_release() {
     assert_eq!(fixture.label(), ConvoyLabel::Retired);
     // Read by name, a retired convoy still says how and when it ended, from its end's log entry;
     // a listing leaves it out.
+    flotilla_engine_store::views::Views::of(&fixture.service.store()).expect("views").caught_up().await;
     let retired = records.get(&fixture.launch, None).expect("read").expect("a retired convoy reads by name");
     let abandoned_at = Timestamp(4_000_000).to_datetime().expect("a time");
     assert_eq!(retired.ended, Some(Ending::Held(ConvoyEnd::Abandoned { reason: "stopped".into() }, abandoned_at)));

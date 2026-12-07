@@ -472,6 +472,8 @@ async fn install_spool(service: Arc<Service>, home: &str, mut spool: std::fs::Fi
                 })
             })
         })?;
+        // Replication writes the home's view: a reader after the round reads what it brought.
+        flotilla_engine_store::views::Views::of(&service.store())?.bring_up(&home)?;
         Ok::<_, StoreError>(Round { received })
     })
     .await

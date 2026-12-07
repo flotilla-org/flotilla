@@ -1561,7 +1561,7 @@ impl InProcessDaemon {
             Arc::clone(&engine.service),
             Arc::clone(convoys.memory()),
             Arc::clone(&open_awaiting),
-        ));
+        )?);
         drop(convoy_records.follow()?);
         // The planners' wakes hear each Host change as it lands.
         let hosts = Arc::clone(&engine.hosts);
