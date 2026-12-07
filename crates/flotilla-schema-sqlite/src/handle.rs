@@ -115,6 +115,12 @@ impl StoreHandle {
         self.timer.set(timer).map_err(|_| "store holds are already timed".to_owned())
     }
 
+    /// How many are waiting for the lock now. Counted while holds are timed
+    /// ([`StoreHandle::time_holds`]), as a daemon's store's are.
+    pub fn waiting(&self) -> u64 {
+        self.waiting.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Locks the store, as [`Mutex::lock`] does. A timed lock reads the clock as it takes the
     /// lock and as it releases it, and once more before waiting for a held lock.
     pub fn lock(&self) -> LockResult<StoreGuard<'_>> {

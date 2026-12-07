@@ -56,6 +56,7 @@ impl Exposition {
                 "Store read or write execution time, excluding queue wait (the decided store: its lock held), in seconds."
             }
             "flotilla_store_wal_frames" => "Frames in the store's write-ahead log at its writer's last checkpoint.",
+            "flotilla_store_write_queue_depth" => "Writers waiting for the decided store's lock now.",
             "flotilla_store_wal_uncheckpointed_frames" => {
                 "Write-ahead log frames the writer's last checkpoint could not copy back, because a reader holds them."
             }
@@ -159,6 +160,7 @@ fn render(metrics: &LoadMetrics, daemon: &flotilla_core::in_process::InProcessDa
     }
     // Whether the single writer queues: the deepest queue a write has found.
     out.number("flotilla_store_write_queue_peak", "gauge", labels, decided.write_queue_peak);
+    out.number("flotilla_store_write_queue_depth", "gauge", labels, daemon.decided_store().store().waiting());
     // The views each home's commits reach readers through (#4662).
     for (home, lag) in daemon.views_metrics().snapshot() {
         out.histogram("flotilla_views_lag_seconds", &format!(",home=\"{}\"", escaped(&home)), &lag);
@@ -420,6 +422,7 @@ mod tests {
             "flotilla_store_wal_frames",
             "flotilla_store_wal_uncheckpointed_frames",
             "flotilla_store_wal_checkpoints_total",
+            "flotilla_store_write_queue_depth",
         ] {
             assert!(text.contains(&format!("# TYPE {family} ")), "missing {family}");
         }

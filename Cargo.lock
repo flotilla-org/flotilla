@@ -2711,6 +2711,7 @@ dependencies = [
  "flotilla-provider-runtime",
  "flotilla-provisioning-testkit",
  "flotilla-resources",
+ "flotilla-schema",
  "flotilla-schema-sqlite",
  "flotilla-store",
  "flotilla-transport",

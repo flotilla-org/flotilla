@@ -62,6 +62,11 @@ use flotilla_provider_runtime::{CommandRunner, HttpClient};
 use flotilla_resources::{
     Clock, Convoy, FulfilmentKind, Host, K8sResourceObject, Repository, RepositoryKey, Resource, ResourceObject, SystemClock,
 };
+use flotilla_schema::{
+    reads::{attributed, CallerReads, ReadCounts, Written},
+    Tokens,
+};
+use flotilla_store::load_metrics::StoreLoadSnapshot;
 use flotilla_transport::traffic::Tracked;
 use futures::{FutureExt, StreamExt};
 use tokio::sync::watch;
@@ -499,6 +504,48 @@ impl TestDaemon {
         value
     }
 
+    /// The tokens of what the operator's commands wrote: each home's furthest position their
+    /// commits moved it to. A read that must see those writes asks for them.
+    pub fn written(&self) -> Tokens {
+        self.operator.written.tokens()
+    }
+
+    /// Resolves once the views this daemon's reads are answered from hold every write `tokens`
+    /// name, as a read asking for them waits.
+    pub async fn at_least(&self, tokens: &Tokens) {
+        self.daemon.reached().at_least(tokens).await
+    }
+
+    /// What the operator's requests read here, and the writes refused them, by kind.
+    pub fn operator_reads(&self) -> ReadCounts {
+        self.operator.reads.snapshot()
+    }
+
+    /// The decided store's load: its lock's holds by caller, the operator's as [`OPERATOR`].
+    pub fn store_load(&self) -> StoreLoadSnapshot {
+        self.daemon.decided_store_metrics().snapshot()
+    }
+
+    /// Hold the decided store's lock, as a long write does, until the hold is released: every
+    /// write waits for it, having read what it writes under. It is held on a thread of its own,
+    /// and let go after `at_most` of real time whatever happens, so a runtime a waiting writer
+    /// blocks moves on.
+    pub fn hold_store(&self, at_most: Duration) -> StoreHold {
+        let service = self.daemon.decided_store();
+        let store = service.store();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let (held, holding) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            let _ = service.with_store(|_| {
+                let _ = held.send(());
+                let _ = released.recv_timeout(at_most);
+                Ok(())
+            });
+        });
+        holding.recv().expect("the store's lock is held");
+        StoreHold { store, release: Some(release), thread: Some(thread) }
+    }
+
     /// Deliver a harness hook event, as `flotilla hook` does from inside a crew's terminal.
     pub async fn agent_hook(&self, event: flotilla_protocol::AgentHookEvent) {
         self.operator.client.send_agent_hook(event).await.expect("the daemon accepts the hook event");
@@ -698,7 +745,7 @@ impl TestDaemon {
         let topology = super::server::spawn_in_memory_request_topology_stateful(Arc::clone(&a.daemon), Arc::clone(&b.daemon))
             .await
             .expect("peer runtimes");
-        Peering { _topology: topology }
+        Peering { topology }
     }
 
     /// The rows of the table `table` that satisfy `condition` (the tables
@@ -941,7 +988,48 @@ impl Drop for MainSocket {
 
 /// Two peered daemons; dropping it disconnects them.
 pub struct Peering {
-    _topology: super::server::InMemoryRequestTopology,
+    topology: super::server::InMemoryRequestTopology,
+}
+
+impl Peering {
+    /// Hold back, at the second daemon [`TestDaemon::peer`] was given, what `home` commits from
+    /// now on: its change stream's rounds are fetched but not installed until [`Peering::release`].
+    pub fn hold(&self, home: &str) {
+        self.topology.follower_stream_holds.hold(home);
+    }
+
+    pub fn release(&self, home: &str) {
+        self.topology.follower_stream_holds.release(home);
+    }
+}
+
+/// The decided store's lock, held by [`TestDaemon::hold_store`] until released or dropped.
+pub struct StoreHold {
+    store: Arc<flotilla_schema_sqlite::StoreHandle>,
+    release: Option<std::sync::mpsc::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl StoreHold {
+    /// Let the lock go once `writers` wait for it, as the store counts them, the runtime running
+    /// meanwhile so what it runs reaches the lock; virtual time stands still while it does. After
+    /// `guard` of real time it is let go however many wait.
+    pub async fn release_once_waiting(self, writers: u64, guard: Duration) {
+        let until = std::time::Instant::now() + guard;
+        while self.store.waiting() < writers && std::time::Instant::now() < until {
+            tokio::task::yield_now().await;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+impl Drop for StoreHold {
+    fn drop(&mut self) {
+        drop(self.release.take());
+        if let Some(thread) = self.thread.take() {
+            thread.join().expect("the store's holder");
+        }
+    }
 }
 
 /// A table watch over the daemon's local HTTP surface; dropping it disconnects.
@@ -1104,6 +1192,9 @@ impl<'a, T: 'a> std::future::IntoFuture for Wait<'a, T> {
     }
 }
 
+/// The caller the operator's requests are counted for, here and in the store's holds.
+pub const OPERATOR: &str = "test operator";
+
 /// The operator's connection: a framed client session served by the
 /// daemon's request dispatcher, as its socket serves one, with the principal
 /// the socket resolves for an operator's process.
@@ -1112,6 +1203,10 @@ struct Operator {
     resources: ResourceClient,
     _shutdown: watch::Sender<bool>,
     session: tokio::task::JoinHandle<()>,
+    /// What the session's requests read, and the writes refused them, by kind.
+    reads: Arc<CallerReads>,
+    /// The tokens of the commits the session's requests made.
+    written: Written,
     /// Every Convoy the operator's watch has read, by name.
     convoys_seen: Arc<Mutex<BTreeSet<String>>>,
     seeing: tokio::task::JoinHandle<()>,
@@ -1142,12 +1237,16 @@ impl Operator {
     async fn connect(daemon: &Arc<InProcessDaemon>) -> Self {
         let (client_session, server_session) = flotilla_transport::message::message_session_pair();
         let (shutdown, _) = watch::channel(false);
-        let session = tokio::spawn(super::front_door::serve_session(server_session, Arc::clone(daemon)));
+        // The session is served as the operator's own caller, so what its requests read and
+        // write, and the work they spawn, is told apart from the daemon's other callers.
+        let (reads, written) = (Arc::new(CallerReads::named(OPERATOR)), Written::new());
+        let serving = written.collecting(super::front_door::serve_session(server_session, Arc::clone(daemon)));
+        let session = tokio::spawn(attributed(Arc::clone(&reads), serving));
         let client = SocketDaemon::from_session_stateful(client_session).await.expect("client handshake");
         let resources = ResourceClient::new(Arc::clone(&client) as Arc<dyn DaemonHandle>);
         let convoys_seen = Arc::default();
         let seeing = tokio::spawn(see_convoys(resources.clone(), Arc::clone(&convoys_seen)));
-        Self { client, resources, _shutdown: shutdown, session, convoys_seen, seeing }
+        Self { client, resources, _shutdown: shutdown, session, reads, written, convoys_seen, seeing }
     }
 
     /// Send `action` and return its value, as `flotilla` does for each command.
