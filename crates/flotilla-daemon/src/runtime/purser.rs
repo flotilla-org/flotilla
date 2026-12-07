@@ -236,10 +236,7 @@ impl Link {
         for (host, port) in
             bound.flat_map(|credential| credential.destinations.iter().filter_map(|destination| purser_types::destination(destination)))
         {
-            match client.destinations.iter_mut().find(|named| named.host == host && named.port == port) {
-                Some(named) => named.action = Action::Terminate,
-                None => client.destinations.push(Destination { host, port, action: Action::Terminate }),
-            }
+            terminate(&mut client, host, port);
         }
         state.held.clients.insert(id.to_owned(), client.clone());
         let control = self.connected(&mut state).await?;
@@ -256,17 +253,7 @@ impl Link {
         for destination in &credential.destinations {
             let (host, port) =
                 purser_types::destination(destination).ok_or_else(|| format!("credential destination {destination} is not host:port"))?;
-            match spec.destinations.iter_mut().find(|named| named.host == host && named.port == port) {
-                Some(named) if named.action == Action::Terminate => {}
-                Some(named) => {
-                    named.action = Action::Terminate;
-                    widened = true;
-                }
-                None => {
-                    spec.destinations.push(Destination { host, port, action: Action::Terminate });
-                    widened = true;
-                }
-            }
+            widened |= terminate(&mut spec, host, port);
         }
         held.clients.insert(client.to_owned(), spec.clone());
         held.credentials.insert(id.to_owned(), credential.clone());
@@ -423,6 +410,21 @@ fn bound(bindings: &[BindingEntry], scope: &str, name: &str) -> Result<PathBuf, 
         }),
         Some((BindingState::Revoked, _)) => Err("its audience no longer admits this machine".into()),
         None => Err("this host holds no Binding of it".into()),
+    }
+}
+
+/// Has `client` end TLS for `host:port`, returning whether that widened it.
+fn terminate(client: &mut Client, host: String, port: u16) -> bool {
+    match client.destinations.iter_mut().find(|named| named.host == host && named.port == port) {
+        Some(named) if named.action == Action::Terminate => false,
+        Some(named) => {
+            named.action = Action::Terminate;
+            true
+        }
+        None => {
+            client.destinations.push(Destination { host, port, action: Action::Terminate });
+            true
+        }
     }
 }
 
