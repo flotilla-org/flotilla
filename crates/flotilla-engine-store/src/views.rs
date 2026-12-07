@@ -881,12 +881,14 @@ impl Inner {
     /// it is read.
     fn catch_up(&self, home: &str) -> Result<(), StoreError> {
         let held = self.partitions.read().unwrap_or_else(PoisonError::into_inner).get(home).cloned();
-        let mut partition = match held {
-            Some(partition) => Partition::clone(&partition),
+        // Whether the partition is a checkpoint just loaded: it holds the home's whole state at its
+        // position, so a log that does not continue from there has nothing newer to read.
+        let (mut partition, mut loaded) = match held {
+            Some(partition) => (Partition::clone(&partition), false),
             None => {
                 let loaded = self.load(home)?;
                 self.publish(loaded.clone(), &ViewWake { rescanned: [home.to_owned()].into(), ..ViewWake::default() });
-                loaded
+                (loaded, true)
             }
         };
         loop {
@@ -900,14 +902,19 @@ impl Inner {
                         wake.changed.insert(identity, entry.home_seq);
                     }
                     self.publish(partition.clone(), &wake);
+                    loaded = false;
                 }
                 Tail::Skipped(to) => {
                     partition.watermark = to;
                     self.publish(partition.clone(), &ViewWake::default());
+                    loaded = false;
                 }
+                // A home whose records were forgotten keeps no log to continue from.
+                Tail::Cut if loaded => return Ok(()),
                 Tail::Cut => {
                     partition = self.load(home)?;
                     self.publish(partition.clone(), &ViewWake { rescanned: [home.to_owned()].into(), ..ViewWake::default() });
+                    loaded = true;
                 }
             }
         }
