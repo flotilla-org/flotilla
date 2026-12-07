@@ -145,7 +145,7 @@ impl DrydockEnvironmentProvider {
         environment: wire::Environment,
         image: String,
         env: BTreeMap<String, String>,
-        provisioned: Option<&flotilla_resources::CloudSandboxEnvironmentSpec>,
+        provisioned: Option<Storage>,
     ) -> Result<Arc<DrydockEnvironment>, String> {
         let label = environment.label.as_ref().ok_or("unlabelled backing cannot be adopted")?;
         let declared = self.declared.read().expect("declaration lock").clone().ok_or("drydock has not declared this instance")?;
@@ -154,7 +154,7 @@ impl DrydockEnvironmentProvider {
         let platform = environment.platform.ok_or("guest platform unknown in recorded drydock environment")?;
         let report = Arc::new(std::sync::Mutex::new(None));
         let exposures = exposures::Exposures { api: self.api.clone(), instance: self.instance.clone(), backing: environment.id.clone() };
-        let agent = provisioned.map(|spec| {
+        let agent = provisioned.as_ref().map(|storage| {
             let connector = connector::DrydockAgentConnector {
                 link: self.link.clone(),
                 exposures: exposures.clone(),
@@ -167,9 +167,9 @@ impl DrydockEnvironmentProvider {
                 relayed: Default::default(),
             };
             // Attach sockets are drydock's exposures, never this runner's forwards.
-            Arc::new(AgentRunner::without_attach_forwards(Arc::new(connector)).with_user(spec.user))
+            Arc::new(AgentRunner::without_attach_forwards(Arc::new(connector)).with_user(storage.user))
         });
-        let mounted = provisioned.map(|spec| spec.mounts.iter().map(|mount| mount.target_path.clone()).collect()).unwrap_or_default();
+        let mounted = provisioned.map(|storage| storage.mounted).unwrap_or_default();
         Ok(Arc::new(DrydockEnvironment {
             api: self.api.clone(),
             instance: self.instance.clone(),
@@ -197,6 +197,26 @@ impl DrydockEnvironmentProvider {
             agent,
             report,
         }))
+    }
+
+    /// The backing `request` provisions for `id`, and whether it created it.
+    async fn provision_backing(
+        &self,
+        id: &EnvironmentId,
+        request: &wire::ProvisionRequest,
+    ) -> Result<(bool, wire::Environment), EnvironmentProvisionError> {
+        match self.api.provision(&self.instance, request).await {
+            Ok(wire::Provisioned::Created(environment)) => Ok((true, environment)),
+            Ok(wire::Provisioned::Existing(environment)) => Ok((false, environment)),
+            // A backing this label names, whose key drydock does not hold (one an
+            // earlier generation provisioned with its own key), keeps its work.
+            Err(wire::ProvisionError { error: ApiError::Protocol { kind: wire::ProtocolErrorKind::Refused, reason, .. }, .. })
+                if self.list_backings().await.is_ok_and(|backings| backings.iter().any(|b| &b.environment_id == id)) =>
+            {
+                Err(EnvironmentProvisionError::RetryAdoption(format!("drydock refused to adopt the existing backing: {reason}")))
+            }
+            Err(error) => Err(error.to_string().into()),
+        }
     }
 
     /// Bring the vessel to what this provision asks: its environment, through
@@ -237,6 +257,39 @@ async fn ensure_directory(agent: &Arc<AgentRunner>, path: &Path) -> Result<(), S
 struct Prepared {
     prepared: wire::Prepared,
     spec: flotilla_resources::CloudSandboxEnvironmentSpec,
+}
+/// What a provisioned vessel was given of its storage host: the paths mounted, and whom its
+/// processes run as.
+struct Storage {
+    mounted: Vec<String>,
+    user: Option<flotilla_resources::EnvironmentUser>,
+}
+/// Whom a vessel given `mounts` runs as, where it can work in them: their owner `user` on an
+/// engine that keeps users as they are; on one that remaps them, the engine's own user, the
+/// guest's root, where the engine reports it owning every mount.
+fn mount_user(
+    remaps_users: Option<bool>,
+    user: Option<flotilla_resources::EnvironmentUser>,
+    mounts: &[wire::Mount],
+    environment: &wire::Environment,
+) -> Result<Option<flotilla_resources::EnvironmentUser>, String> {
+    const ENGINE_USER: flotilla_resources::EnvironmentUser = flotilla_resources::EnvironmentUser { uid: 0, gid: 0 };
+    if mounts.is_empty() {
+        return Ok(user);
+    }
+    match remaps_users {
+        Some(false) => Ok(user),
+        Some(true) => {
+            let reported = environment.mounts.as_deref().unwrap_or_default();
+            let engine_owns =
+                |mount: &wire::Mount| reported.iter().any(|mounted| mounted.target == mount.target && mounted.owner == Some(ENGINE_USER));
+            match mounts.iter().all(engine_owns) {
+                true => Ok(Some(ENGINE_USER)),
+                false => Err("the engine remaps users and does not report its own user owning every mount".into()),
+            }
+        }
+        None => Err("the engine does not say whether it remaps users".into()),
+    }
 }
 #[async_trait]
 impl EnvironmentProvider for DrydockEnvironmentProvider {
@@ -331,10 +384,10 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
         }
         // The handle carries drydock's declaration (its capabilities and versions): read it for
         // this vessel rather than lean on an earlier readiness read.
-        self.declaration().await?;
+        let remaps_users = self.declaration().await?.capabilities.remaps_users;
         // Preserve HTTP's creation result: label-idempotent POST may adopt a
         // live backing after a restart. Only 201 grants setup rollback.
-        let request = wire::ProvisionRequest {
+        let mut request = wire::ProvisionRequest {
             label: id.to_string(),
             prepared: prepared.prepared.clone(),
             size: size(&prepared.spec.size),
@@ -352,21 +405,22 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
                 })
                 .collect(),
         };
-        let provisioned = match self.api.provision(&self.instance, &request).await {
-            Ok(provisioned) => provisioned,
-            // A backing this label names, whose key drydock does not hold (one an
-            // earlier generation provisioned with its own key), keeps its work.
-            Err(wire::ProvisionError { error: ApiError::Protocol { kind: wire::ProtocolErrorKind::Refused, reason, .. }, .. })
-                if self.list_backings().await.is_ok_and(|backings| backings.iter().any(|b| b.environment_id == id)) =>
-            {
-                return Err(EnvironmentProvisionError::RetryAdoption(format!("drydock refused to adopt the existing backing: {reason}")));
+        let (mut created, mut environment) = self.provision_backing(&id, &request).await?;
+        let user = match mount_user(remaps_users, prepared.spec.user, &request.mounts, &environment) {
+            Ok(user) => user,
+            // A vessel it cannot work in its mounts as their owner is made without them, and clones.
+            Err(unmet) => {
+                tracing::warn!(instance = %self.instance, environment = %id, %unmet, "host checkouts unmet; the vessel clones");
+                request.mounts.clear();
+                // A vessel made earlier keeps its work, whatever it was given.
+                if created {
+                    self.api.destroy(&self.instance, &environment.id).await.map_err(api_error)?;
+                    (created, environment) = self.provision_backing(&id, &request).await?;
+                }
+                None
             }
-            Err(error) => return Err(error.to_string().into()),
         };
-        let (created, environment) = match provisioned {
-            wire::Provisioned::Created(environment) => (true, environment),
-            wire::Provisioned::Existing(environment) => (false, environment),
-        };
+        let storage = Storage { mounted: request.mounts.iter().map(|mount| mount.target.clone()).collect(), user };
         let mut env = prepared.spec.env.clone();
         env.extend(opts.tokens);
         let active = self.active.lock().await.get(&id).and_then(std::sync::Weak::upgrade);
@@ -379,7 +433,7 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
                 return Ok(handle);
             }
         }
-        let handle = self.handle(environment, prepared.spec.image.clone(), env, Some(&prepared.spec))?;
+        let handle = self.handle(environment, prepared.spec.image.clone(), env, Some(storage))?;
         handle.created_for_setup.store(created, std::sync::atomic::Ordering::Release);
         let setup = async {
             self.set_up(&handle).await?;
@@ -426,7 +480,14 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
                 return handle.destroy().await;
             }
         }
-        self.api.destroy(&self.instance, backing_id).await.map_err(api_error)
+        destroyed(self.api.destroy(&self.instance, backing_id).await)
+    }
+}
+/// A destroy drydock answers with not found finds the environment already gone.
+fn destroyed(result: Result<(), ApiError>) -> Result<(), String> {
+    match result {
+        Err(error) if error.is_not_found() => Ok(()),
+        result => result.map_err(api_error),
     }
 }
 fn size(s: &flotilla_resources::CloudSandboxSize) -> wire::Size {
@@ -574,7 +635,7 @@ impl ProvisionedEnvironment for DrydockEnvironment {
         }
     }
     async fn destroy(&self) -> Result<(), String> {
-        self.api.destroy(&self.instance, &self.backing).await.map_err(api_error)?;
+        destroyed(self.api.destroy(&self.instance, &self.backing).await)?;
         if let Some(agent) = &self.agent {
             agent.close().await;
         }

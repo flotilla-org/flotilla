@@ -423,4 +423,6 @@ pub trait HomeReads: Send + Sync {
     /// `name` of `kind` at the first reachable home other than this one that holds it.
     async fn find(&self, kind: flotilla_schema::KindCode, name: &str)
         -> Result<Option<flotilla_schema_sqlite::stream::ReadResult>, String>;
+    /// The homes a read is asked at: those this host follows.
+    fn followed(&self) -> std::collections::BTreeSet<String>;
 }

@@ -96,7 +96,7 @@ impl<S: Kind + Clone + Send + Sync + 'static> ControlledRecords<PlainLifecycle<S
             // A record held is realised already, and has no state to decide its release in: it
             // goes once released.
             Step::Realised { .. } | Step::BeginRelease(_) => Ok(()),
-            Step::Attempted(_) | Step::FailedEarly { .. } => {
+            Step::Attempted(_) | Step::Kept(_) | Step::FailedEarly { .. } => {
                 Err(EngineError::Failed(format!("{} {name} is never requested, so it records no attempt", S::KIND)))
             }
         }

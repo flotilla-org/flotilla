@@ -149,6 +149,11 @@ impl EnvironmentFixture {
         self.step(name, Step::Attempted(Outcome::Failed { cause: Cause::new(CauseCategory::Transient, cause), retryable: true }));
     }
 
+    /// A failed attempt of `name` that tries no more, kept for its release as a vessel's is.
+    pub fn keep_failed(&self, name: &str, cause: &str) {
+        self.step(name, Step::Kept(Outcome::Failed { cause: Cause::new(CauseCategory::Refused, cause), retryable: false }));
+    }
+
     /// Poisons the store's lock, so every read through it fails.
     pub fn poison(&self) {
         crate::poison_store(Arc::clone(&self.store));

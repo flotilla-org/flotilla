@@ -32,7 +32,8 @@ pub enum Judgement {
     InProgress,
     /// Requested after `failures` consecutive failures; the next try is due at `next`.
     Retrying { failures: u32, next: Timestamp, last: Cause },
-    /// Requested, its attempts spent: it gives up on the next reconcile.
+    /// Requested, its attempts spent: it gives up on the next reconcile, or, for a kind kept for
+    /// its release, waits for that.
     Exhausted { last: Cause },
     /// Realised under `identity`.
     Ready { identity: String },

@@ -855,6 +855,11 @@ impl MessagePrimitives {
         self.home_reads.set(reads).map_err(|_| "home reads are already installed".to_owned())
     }
 
+    /// The homes this host follows, as the installed home reads know them; none before they are.
+    pub fn followed_homes(&self) -> std::collections::BTreeSet<String> {
+        self.home_reads.get().map(|reads| reads.followed()).unwrap_or_default()
+    }
+
     /// Installs the delivery of messages to other homes; the daemon's server owns the way there.
     pub fn install_delivery(&self, delivery: Arc<dyn ports::Delivery>) -> Result<(), String> {
         self.delivery.set(delivery).map_err(|_| "the delivery is already installed".to_owned())

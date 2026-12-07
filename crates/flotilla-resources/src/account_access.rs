@@ -309,17 +309,20 @@ pub fn requester_convoy_dir(base: &std::path::Path, tree: &str, convoy: &str) ->
 /// Where a place's requester home directories live under its durable base.
 pub const REQUESTER_HOME_DIR: &str = "agent-homes";
 
-fn requester_path(base: &std::path::Path, tree: &str, convoy: &str, role: &str, harness: &str) -> std::path::PathBuf {
-    fn component(name: &str) -> String {
-        use sha2::{Digest, Sha256};
-        let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
-        if !name.is_empty() && name.chars().all(plain) {
-            return name.to_string();
-        }
-        let sanitized = name.chars().map(|c| if plain(c) { c } else { '-' }).collect::<String>();
-        format!("{sanitized}.{}", &format!("{:x}", Sha256::digest(name.as_bytes()))[..12])
+/// `name` as one directory name: itself when it is plain, else its plain characters and a short
+/// digest of it, so a convoy address such as a standing role's names a directory of its own.
+pub fn path_component(name: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    if !name.is_empty() && name.chars().all(plain) {
+        return name.to_string();
     }
-    base.join(tree).join("requesters").join(component(convoy)).join(component(role)).join(harness)
+    let sanitized = name.chars().map(|c| if plain(c) { c } else { '-' }).collect::<String>();
+    format!("{sanitized}.{}", &format!("{:x}", Sha256::digest(name.as_bytes()))[..12])
+}
+
+fn requester_path(base: &std::path::Path, tree: &str, convoy: &str, role: &str, harness: &str) -> std::path::PathBuf {
+    base.join(tree).join("requesters").join(path_component(convoy)).join(path_component(role)).join(harness)
 }
 
 /// The material generation a delivery records (#3910 owner ruling 3): a short digest of the

@@ -29,7 +29,9 @@
 //!
 //! A retryable failure is recorded and nothing else: the resource is tried again on an event
 //! that could change the outcome, or at the time its provider named, no sooner than the kind's
-//! backoff allows. A non-retryable failure, or a spent failure limit, gives up.
+//! backoff allows. A non-retryable failure, or a spent failure limit, gives up, unless its
+//! failed try may have left what it made ([`Actuator::kept_for_release`]): then the record is kept,
+//! and ends through its release once its holder ends.
 //!
 //! A release's record ends only once the thing is gone. Its teardown is provider work: a try
 //! that fails (an IO error, a container runtime, a host out of reach) is tried again within the
@@ -216,6 +218,11 @@ pub trait Actuator<K: LifecycleKind>: Send + Sync + 'static {
     fn told_about(&self, _read: &Reading, _name: &str, _request: &K::Request) -> Result<Option<(String, Reclaiming)>, ReadError> {
         Ok(None)
     }
+    /// Whether `request`, its attempts spent, is kept rather than given up: a failed try may have
+    /// left what it made, which only its release, once its holder ends, tears down.
+    fn kept_for_release(&self, _request: &K::Request) -> bool {
+        false
+    }
     /// Whether this kind holds others: if so, [`Actuator::holdings`] runs before each try.
     fn holds(&self) -> bool {
         false
@@ -318,7 +325,7 @@ impl Found {
 /// The decision for one resource, from its state and what was read for it. Its release is decided
 /// by the `BeginRelease` step, whose gate reads its holders and blockers again; a read here only
 /// says when to try it. One releasing is torn down until it is gone.
-fn act(state: &LifecycleState, judgement: &Judgement, found: &Found, trigger: Trigger, usable_again: bool) -> Action {
+fn act(state: &LifecycleState, judgement: &Judgement, found: &Found, trigger: Trigger, usable_again: bool, kept: bool) -> Action {
     let usable = found.usable();
     match state {
         LifecycleState::Releasing { identity } => {
@@ -331,6 +338,7 @@ fn act(state: &LifecycleState, judgement: &Judgement, found: &Found, trigger: Tr
         _ if found.holder_ended => Action::Nothing,
         LifecycleState::Requested { .. } if trigger == Trigger::Start => Action::Observe,
         LifecycleState::Requested { last_failure, .. } => match judgement {
+            Judgement::Exhausted { .. } if kept => Action::Nothing,
             Judgement::Exhausted { last } => {
                 Action::GiveUp { cause: last.clone(), retryable: last_failure.as_ref().is_some_and(|failure| failure.retryable) }
             }
@@ -761,16 +769,17 @@ where
                 self.end_predecessor(runner, &name).await;
             }
             let judgement = judge::<K>(state);
+            let kept = self.actuator.kept_for_release(resource.spec());
             // A holding kind requests and reads its holdings before any try it would make were
             // it usable, then is judged on them.
             if self.actuator.holds() && trigger != Trigger::Held {
                 let unwaited = Found { usability: Vec::new(), holdings_complete: true, ..found.clone() };
-                if act(state, &judgement, &unwaited, trigger, usable_again) == Action::Realise {
+                if act(state, &judgement, &unwaited, trigger, usable_again, kept) == Action::Realise {
                     self.perform(runner, &name, resource.spec().clone(), Action::Hold).await;
                     continue;
                 }
             }
-            let action = act(state, &judgement, &found, trigger, usable_again);
+            let action = act(state, &judgement, &found, trigger, usable_again, kept);
             self.perform(runner, &name, resource.spec().clone(), action).await;
         }
     }
@@ -891,6 +900,7 @@ where
             }
         };
         let state = resource.state().clone();
+        let kept = self.actuator.kept_for_release(resource.spec());
         let mut again = false;
         let mut waits = false;
         let observed = matches!(done, Done::Observed(Ok(_), _));
@@ -904,7 +914,7 @@ where
                 self.holdings.insert(name.to_owned(), holdings);
             }
             (Done::Held(Err(failure)), LifecycleState::Requested { .. }) => {
-                waits = self.failed(runner, name, &state, failure, scheduled).await;
+                waits = self.failed(runner, name, &state, failure, scheduled, kept).await;
             }
             // A realised resource's holdings read again: its observation, not this read, ends it.
             (Done::Held(Err(failure)), _) => warn!(kind = K::NAME, name, cause = ?failure.cause, "holdings could not be read"),
@@ -934,7 +944,7 @@ where
                     }
                 }
             }
-            (Done::Realised(Err(failure)), _) => waits = self.failed(runner, name, &state, failure, scheduled).await,
+            (Done::Realised(Err(failure)), _) => waits = self.failed(runner, name, &state, failure, scheduled, kept).await,
             (Done::Released, state) if state.live() => {
                 self.write(runner, name, Step::Released).await;
             }
@@ -1002,7 +1012,8 @@ where
     /// made before the pending retry was due, as a wake makes, is not counted and leaves that
     /// retry where it was (`scheduled`): the failure limit counts the kind's retry schedule, not
     /// how often something woke the resource. True when the next try waits: a request that never
-    /// reached its home is tried again once that home's front door changes, not at once.
+    /// reached its home is tried again once that home's front door changes, not at once. A
+    /// request `kept` for its release is not given up when its attempts are spent.
     async fn failed(
         &mut self,
         runner: &mut Runner<Done>,
@@ -1010,6 +1021,7 @@ where
         state: &LifecycleState,
         failure: ProviderFailure,
         scheduled: Option<Timestamp>,
+        kept: bool,
     ) -> bool {
         let retry_at = failure.retry_at.filter(|_| failure.retryable);
         let (cause, retryable) = (failure.cause, failure.retryable);
@@ -1031,7 +1043,8 @@ where
                 self.schedule(runner, name, retry_at.or(scheduled));
             }
             _ => {
-                self.write(runner, name, Step::Attempted(Outcome::Failed { cause, retryable })).await;
+                let outcome = Outcome::Failed { cause, retryable };
+                self.write(runner, name, if kept { Step::Kept(outcome) } else { Step::Attempted(outcome) }).await;
                 self.schedule(runner, name, retry_at);
             }
         }

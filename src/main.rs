@@ -140,6 +140,19 @@ async fn run_command(cli: Cli, command: Option<SubCommand>, format: OutputFormat
             )
             .await
         }
+        Some(SubCommand::Fleet { command: Some(FleetSubCommand::ForgetHome { home }) }) => {
+            run_control_command(
+                &cli,
+                Command {
+                    node_id: None,
+                    provisioning_target: None,
+                    context_repo: None,
+                    action: CommandAction::FleetForgetHome { home: flotilla_protocol::NodeId::new(home) },
+                },
+                format,
+            )
+            .await
+        }
         Some(SubCommand::Ls(LsArgs { project, all })) => run_fleet_list(&cli, format, project, all).await,
         Some(SubCommand::Attach(AttachArgs { reference, watch, strict, take, transient, host })) => {
             run_attach(&cli, &reference, attach_mode(watch, strict, take), transient, host.as_deref(), format).await
