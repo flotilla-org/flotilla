@@ -18,7 +18,7 @@ use flotilla_issue_tracker::IssueProvider;
 use flotilla_protocol::{
     issue_query::{IssueQuery, IssueResultPage},
     DaemonEvent, DemandBackedMetadata, IssueChangeset, IssueRef, IssueRow, IssueSource, IssueState, QueryId, QueryScope,
-    ResultSetCondition, ResultSetState,
+    ResultSetCondition, ResultSetState, Subject, SubjectKind,
 };
 use flotilla_resources::{ConditionValue, HostCondition, ResolvedIssueSourceBinding};
 use futures::{stream, StreamExt};
@@ -46,6 +46,9 @@ fn is_github_source(source: &IssueSource) -> bool {
 pub trait IssueMaterializationResolver: Send + Sync {
     async fn resolve_issue_sources(&self, scope: &QueryScope) -> Result<Vec<ResolvedIssueSourceBinding>, String>;
     async fn issue_provider_for(&self, source: &IssueSource) -> Result<Arc<dyn IssueProvider>, String>;
+    /// The forge root (`https_url`) of the Forge declared at `source`'s service; `None` when no
+    /// Forge is.
+    async fn forge_root(&self, source: &IssueSource) -> Result<Option<String>, String>;
 }
 
 enum MaterializationIntent {
@@ -507,6 +510,8 @@ struct IssueSourceWindow {
     has_more: bool,
     refresh_cursor: String,
     loaded_count: usize,
+    /// The source's Forge root, from which each row's `web_url` is made.
+    forge_root: Option<String>,
     rows: HashMap<IssueRef, IssueRow>,
 }
 
@@ -637,7 +642,8 @@ async fn load_window(
                 .page(&source, &params, 1, &provider, state)
                 .await
                 .map_err(|message| unavailable(Some(source.clone()), message))?;
-            let rows = page.items.into_iter().map(issue_row).collect::<Vec<_>>();
+            let forge_root = resolver.forge_root(&source).await.map_err(|message| unavailable(Some(source.clone()), message))?;
+            let rows = page.items.into_iter().map(|issue| issue_row(issue, forge_root.as_deref())).collect::<Vec<_>>();
             let source_rows = rows.iter().cloned().map(|row| (row.reference.clone(), row)).collect::<HashMap<_, _>>();
             let loaded_count = source_rows.len();
             Ok::<_, ResultSetCondition>((
@@ -648,6 +654,7 @@ async fn load_window(
                     has_more: page.has_more,
                     refresh_cursor,
                     loaded_count,
+                    forge_root,
                     rows: source_rows,
                 },
                 rows,
@@ -720,7 +727,7 @@ async fn fetch_more(
         match result {
             Ok(page) => {
                 let loaded = page.items.len();
-                for row in page.items.into_iter().map(issue_row) {
+                for row in page.items.into_iter().map(|issue| issue_row(issue, source.forge_root.as_deref())) {
                     source.rows.insert(row.reference.clone(), row.clone());
                     changed.push(row);
                 }
@@ -811,7 +818,7 @@ async fn refresh_window(
                 for issue in changes.updated {
                     let reference = issue.reference.clone();
                     if issue.state == IssueState::Open && issue_matches_query(&issue, query) {
-                        source.rows.insert(reference.clone(), IssueRow { reference, issue });
+                        source.rows.insert(reference, issue_row(issue, source.forge_root.as_deref()));
                     } else {
                         source.rows.remove(&reference);
                     }
@@ -919,8 +926,9 @@ fn unavailable(source: Option<IssueSource>, message: impl Into<String>) -> Resul
     ResultSetCondition::IssueSourceUnavailable { source, message: message.into() }
 }
 
-fn issue_row(issue: flotilla_protocol::Issue) -> IssueRow {
-    IssueRow { reference: issue.reference.clone(), issue }
+fn issue_row(issue: flotilla_protocol::Issue, forge_root: Option<&str>) -> IssueRow {
+    let subject = Subject { kind: SubjectKind::Issue, source: issue.reference.source.clone(), id: issue.reference.id.clone() };
+    IssueRow { reference: issue.reference.clone(), web_url: forge_root.map(|root| subject.url_at(root)), issue }
 }
 
 fn sort_rows(rows: &mut [IssueRow]) {
@@ -1106,6 +1114,10 @@ mod tests {
     struct ActivityResolver(Arc<ActivityProvider>);
     #[async_trait]
     impl IssueMaterializationResolver for ActivityResolver {
+        async fn forge_root(&self, _source: &IssueSource) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+
         async fn resolve_issue_sources(&self, scope: &QueryScope) -> Result<Vec<ResolvedIssueSourceBinding>, String> {
             Ok(vec![resolved_binding(IssueSource { service: "fake".into(), scope: scope.name.split('-').next().expect("source").into() })])
         }
@@ -1121,6 +1133,10 @@ mod tests {
 
     #[async_trait]
     impl IssueMaterializationResolver for FilteredResolver {
+        async fn forge_root(&self, _source: &IssueSource) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+
         async fn resolve_issue_sources(&self, scope: &QueryScope) -> Result<Vec<ResolvedIssueSourceBinding>, String> {
             let mut binding = resolved_binding(self.source.clone());
             if scope.name == "filtered" {
@@ -1140,6 +1156,10 @@ mod tests {
 
     #[async_trait]
     impl IssueMaterializationResolver for TurnoverResolver {
+        async fn forge_root(&self, _source: &IssueSource) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+
         async fn resolve_issue_sources(&self, _scope: &QueryScope) -> Result<Vec<ResolvedIssueSourceBinding>, String> {
             Ok(vec![resolved_binding(self.source.clone())])
         }
@@ -1219,6 +1239,10 @@ mod tests {
 
     #[async_trait]
     impl IssueMaterializationResolver for ScopeResolver {
+        async fn forge_root(&self, _source: &IssueSource) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+
         async fn resolve_issue_sources(&self, scope: &QueryScope) -> Result<Vec<ResolvedIssueSourceBinding>, String> {
             Ok(vec![resolved_binding(IssueSource { service: "https://issues.example".into(), scope: scope.name.clone() })])
         }
@@ -1280,6 +1304,10 @@ mod tests {
 
     #[async_trait]
     impl IssueMaterializationResolver for FixedResolver {
+        async fn forge_root(&self, _source: &IssueSource) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+
         async fn resolve_issue_sources(&self, _scope: &QueryScope) -> Result<Vec<ResolvedIssueSourceBinding>, String> {
             Ok(self.sources.iter().cloned().map(resolved_binding).collect())
         }

@@ -79,7 +79,6 @@ fn parse_issue(source: &IssueSource, value: &serde_json::Value, fetched_at: Date
             .assignees(assignees)
             .as_of(as_of)
             .observed_at(fetched_at)
-            .maybe_web_url(value["html_url"].as_str().map(str::to_owned))
             .provider_name("forgejo".into())
             .provider_display_name("Forgejo".into())
             .build(),
@@ -348,11 +347,6 @@ mod tests {
         let issue = provider.fetch_by_id(&IssueRef { source: source.clone(), id: "9".into() }).await.expect("copied issue");
         assert_eq!(issue.reference.source, source);
         assert_eq!(provider.html_url(&issue.reference), format!("https://github.com/{}/issues/9", source.scope));
-        // The observed URL is the one the forge serving it reported.
-        assert!(
-            issue.web_url.as_deref().is_some_and(|url| url.ends_with("/issues/9") && url.starts_with(&fake.service_url("lab"))),
-            "{issue:?}"
-        );
         assert_no_refusals(&fake);
     }
 

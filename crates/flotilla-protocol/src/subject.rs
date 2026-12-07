@@ -73,19 +73,20 @@ pub struct ReferenceContext {
 }
 
 impl Subject {
+    /// The subject's page under its repository's forge root. Absent when no repository in
+    /// `context` matches its source: a URL is never guessed.
     pub fn url(&self, context: &ReferenceContext) -> Option<String> {
-        let base = context
-            .repositories
-            .iter()
-            .find(|repo| repo.source == self.source)
-            .map(|repo| repo.web_base.as_str())
-            .or_else(|| (self.source.service == "github.com").then_some("https://github.com"))?;
+        context.repositories.iter().find(|repo| repo.source == self.source).map(|repo| self.url_at(&repo.web_base))
+    }
+
+    /// The subject's page under the forge root `web_base`, its Forge record's `https_url`.
+    pub fn url_at(&self, web_base: &str) -> String {
         let path = match self.kind {
             SubjectKind::ChangeRequest if self.source.service == "github.com" => "pull",
             SubjectKind::ChangeRequest => "pulls",
             SubjectKind::Issue => "issues",
         };
-        Some(format!("{}/{}/{}/{}", base.trim_end_matches('/'), self.source.scope, path, self.id))
+        format!("{}/{}/{}/{}", web_base.trim_end_matches('/'), self.source.scope, path, self.id)
     }
 
     pub fn short(&self, context: &ReferenceContext) -> String {
@@ -247,6 +248,7 @@ mod tests {
         }
         let owner_repo = ReferenceContext::default().parse("flotilla-org/cleat#281").expect("owner/repo issue");
         assert_eq!(owner_repo.short(&ReferenceContext::default()), "flotilla-org/cleat#281");
+        assert_eq!(owner_repo.url(&ReferenceContext::default()), None, "no Forge matches, so no URL is guessed");
         assert_eq!(
             context.parse("cleat!281").expect("GitHub PR").url(&context).as_deref(),
             Some("https://github.com/flotilla-org/cleat/pull/281")

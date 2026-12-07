@@ -126,9 +126,6 @@ pub struct Issue {
     pub provider_name: String,
     #[serde(default)]
     pub provider_display_name: String,
-    /// The issue's page on its forge, as the forge reports it; never built from its reference.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub web_url: Option<String>,
 }
 
 /// Native tracker facts required by the daemon's dispatch predicate.
