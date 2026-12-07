@@ -38,7 +38,7 @@ use flotilla_resources::{
     convoy::admission::AdmissionDocument,
     vessel_records::{VesselChange, VesselLaunchRequest, VesselRecord, VesselRecords, VesselStep},
 };
-use flotilla_schema::{Identity, Kind, Text, Timestamp};
+use flotilla_schema::{Kind, Text, Timestamp};
 use flotilla_schema_sqlite::{stream::Service, Read, StoreError, StoreHandle};
 use flotilla_state_machines::{
     machines::{
@@ -53,8 +53,8 @@ use flotilla_state_machines::{
 use super::{
     checkouts::holder_of,
     evidence,
-    reads::{indexed, keyed, view, ReadError, StoreReads, View},
-    record_read, EngineError, Gather, Lifecycles, ReleaseEvidence, Step,
+    reads::{indexed, keyed, view, ReadError, Reading, StoreReads, View},
+    viewed_read, EngineError, Gather, Lifecycles, ReleaseEvidence, Step,
 };
 use crate::stored::checkout::{CheckoutKind, CheckoutRequest};
 
@@ -262,7 +262,7 @@ impl EngineVessels {
     fn records(
         &self,
         what: &str,
-        views: impl FnOnce(&mut Read<'_>) -> Result<Vec<View<VesselKind>>, ReadError>,
+        views: impl FnOnce(&Reading) -> Result<Vec<View<VesselKind>>, ReadError>,
     ) -> Result<Vec<VesselRecord>, String> {
         let records: Vec<VesselRecord> = self
             .reads
@@ -272,19 +272,10 @@ impl EngineVessels {
         Ok(records)
     }
 
-    fn scan(read: &mut Read<'_>, home: &str) -> Result<Vec<View<VesselKind>>, ReadError> {
-        let mut views = Vec::new();
-        let mut after = None;
-        loop {
-            let page = read.scan::<Resource<Vessel>>(home, after, 64)?;
-            for id in page.ids {
-                views.extend(view::<VesselKind>(read, id)?);
-            }
-            after = page.next;
-            if after.is_none() {
-                return Ok(views);
-            }
-        }
+    fn scan(read: &Reading, home: &str) -> Result<Vec<View<VesselKind>>, ReadError> {
+        let mut found = read.every::<Resource<Vessel>>(home);
+        found.sort_by_key(|found| found.arrival);
+        found.into_iter().map(|found| view::<VesselKind>(read, found)).collect()
     }
 }
 
@@ -294,12 +285,7 @@ impl VesselRecords for EngineVessels {
     }
 
     fn cursor(&self) -> Option<Box<dyn flotilla_resources::lifecycle_reads::ChangeCursor<VesselChange>>> {
-        let cursor = super::log_cursor::LogCursor::start(
-            self.reads.clone(),
-            Arc::clone(&self.homes),
-            [<Resource<Vessel> as Kind>::CODE],
-            vessel_change,
-        );
+        let cursor = super::kind_cursor::KindCursor::start(&self.reads, [<Resource<Vessel> as Kind>::CODE], vessel_change);
         match cursor {
             Ok(cursor) => Some(Box::new(cursor)),
             Err(error) => {
@@ -348,17 +334,16 @@ impl VesselRecords for EngineVessels {
         let launches = self
             .reads
             .read(|read| {
-                let convoys = read.resolve_named(<Resource<Convoy> as Kind>::CODE, convoy)?;
+                let convoys = read.views().named::<Resource<Convoy>>(convoy);
                 if convoys.is_empty() {
                     return Ok(None);
                 }
                 let mut launches = Vec::new();
-                for id in convoys {
+                for found in convoys {
                     self.convoys_read.fetch_add(1, Ordering::Relaxed);
-                    let Some(loaded) = read.load::<Resource<Convoy>>(id)? else { return Ok(None) };
-                    let admission = AdmissionDocument::decode(convoy, loaded.value.spec().admission.value().bytes())
+                    let admission = AdmissionDocument::decode(convoy, found.value.spec().admission.value().bytes())
                         .map_err(|error| ReadError(format!("convoy {convoy}'s admission: {error}")))?;
-                    let id = ConvoyId::new(convoy, &loaded.home);
+                    let id = ConvoyId::new(convoy, &*found.home);
                     for work in &admission.workflow_snapshot.vessels {
                         let launch_of = flotilla_resources::vessel_resource_name(flotilla_resources::convoy::launch_of(convoy), &work.name);
                         for view in indexed::<VesselKind, _>(read, &VesselSpec::by_launch(&id, &launch_of.into()))? {
@@ -396,8 +381,8 @@ impl VesselRecords for EngineVessels {
                 for (convoy_home, launch_of) in launches {
                     let query = VesselSpec::by_launch(&ConvoyId::new(convoy, convoy_home), &Text::from(launch_of));
                     for home in &homes {
-                        if let Some((id, _)) = read.integer_index_keys_before(&query, home, i64::MAX, 1)?.first() {
-                            records.extend(view::<VesselKind>(read, *id)?.map(record));
+                        if let Some(found) = read.query_at::<_, Resource<Vessel>>(&query, home)?.pop() {
+                            records.push(record(view::<VesselKind>(read, found)?));
                         }
                     }
                 }
@@ -410,8 +395,8 @@ impl VesselRecords for EngineVessels {
         let home = home.unwrap_or(self.home());
         let query = VesselSpec::by_launch(&ConvoyId::new(convoy, convoy_home), &Text::from(launch_of));
         self.reads
-            .read(|read| match read.integer_index_keys_before(&query, home, i64::MAX, 1)?.first() {
-                Some((id, _)) => Ok(view::<VesselKind>(read, *id)?.map(record)),
+            .read(|read| match read.query_at::<_, Resource<Vessel>>(&query, home)?.pop() {
+                Some(found) => Ok(Some(record(view::<VesselKind>(read, found)?))),
                 None => Ok(None),
             })
             .map_err(|error| format!("engine Vessel {launch_of} of convoy {convoy}@{convoy_home}: {error}"))
@@ -483,17 +468,15 @@ impl EngineVessels {
             return Ok(true);
         }
         let convoy = &held.spec().convoy;
-        let identity = Identity { kind: Resource::<Convoy>::CODE, name: convoy.name.to_string(), home: convoy.home.to_string() };
         let checkouts = CheckoutRequest::by_holder(&holder_of(&CheckoutHolder::Convoy(convoy.name.to_string())));
         let home = self.lifecycles.home().to_owned();
         let (read, blockers) = self
             .reads
             .read(|read| {
-                let convoy = record_read(read, &identity, &home)?;
+                let convoy = viewed_read::<Resource<Convoy>>(read, &convoy.name, &convoy.home, &home);
                 let mut blockers = Vec::new();
                 for checkout in indexed::<CheckoutKind, _>(read, &checkouts)?.into_iter().filter(|checkout| checkout.state.live()) {
-                    let checkout = Identity { kind: Resource::<Lifecycle<CheckoutKind>>::CODE, name: checkout.name, home: checkout.home };
-                    blockers.push(record_read(read, &checkout, &home)?);
+                    blockers.push(viewed_read::<Resource<Lifecycle<CheckoutKind>>>(read, &checkout.name, &checkout.home, &home));
                 }
                 Ok((convoy, blockers))
             })

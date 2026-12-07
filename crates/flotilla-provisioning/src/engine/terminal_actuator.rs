@@ -260,20 +260,15 @@ impl<P: ?Sized> TerminalActuator<P> {
         let loaded = self
             .reads
             .read(|read| {
-                let Some(id) = read.resolve(Resource::<Lifecycle<EnvironmentKind>>::CODE, &environment.name, &environment.home)? else {
-                    return Ok(None);
-                };
-                Ok(read.load::<Resource<Lifecycle<EnvironmentKind>>>(id)?.map(|loaded| loaded.value))
+                Ok(read.get::<Resource<Lifecycle<EnvironmentKind>>>(&environment.name, &environment.home).map(|found| found.value))
             })
             .map_err(|error| transient(format!("read environment {}: {error}", environment.name)))?;
         let Some(loaded) = loaded else {
             // An environment archived at its home took its processes with it; one this store does
             // not read is not known to have ended, and is read again.
             let identity = environment.identity();
-            let archived = self
-                .reads
-                .read(|read| Ok(flotilla_engine_store::archive::archived(read, &identity)?))
-                .map_err(|error| transient(format!("read environment {}: {error}", environment.name)))?;
+            let archived =
+                self.reads.archived(&identity).map_err(|error| transient(format!("read environment {}: {error}", environment.name)))?;
             return match archived {
                 true => Ok(EnvironmentTeardown { ended: true, ends_processes: true }),
                 false => Err(transient(format!("environment {} at {} is not read here", environment.name, environment.home))),

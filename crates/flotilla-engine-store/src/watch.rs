@@ -300,8 +300,8 @@ mod tests {
     const HOME: &str = "alpha";
 
     // Behaviour: a change stream counts a pass only when it finds its kinds changed. Each pass is
-    // driven here by hand, so whether a pass over another kind's entries ticks is read directly,
-    // with no wait on the follower task.
+    // driven here by hand, once the views hold the entries, so whether a pass over another kind's
+    // entries ticks is read directly.
     #[tokio::test]
     async fn a_pass_over_another_kinds_entries_does_not_tick() {
         let service = Arc::new(Service::open(std::path::Path::new(":memory:"), HOME, registry().expect("registry")).expect("service"));
@@ -310,6 +310,8 @@ mod tests {
 
         let mut sessions = Home::<AgentSession, StoreLog>::with_log(HOME, StoreLog::new(service.store())).expect("session home");
         sessions.create("session", agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(1)).expect("session");
+        // The views take the session's entries first, so the pass below is over them.
+        crate::views::Views::of(&service.store()).expect("views").caught_up().await;
         tick(&mut watch, &sender);
         assert_eq!(*sender.borrow(), 0, "an AgentSession's entries are no Message: the pass does not tick");
 

@@ -23,11 +23,11 @@ use flotilla_resources::{
     TerminalSession as OldTerminalSession, TerminalSessionSource,
 };
 use flotilla_schema::{Frozen, Kind, Ref, Text, Timestamp};
-use flotilla_schema_sqlite::{stream::Service, Read, StoreHandle};
+use flotilla_schema_sqlite::{stream::Service, StoreHandle};
 use flotilla_state_machines::Resource;
 
 use super::{
-    reads::{indexed, keyed, latest, view, ReadError, StoreReads, View},
+    reads::{indexed, keyed, latest, view, ReadError, Reading, StoreReads, View},
     EngineError, Lifecycles,
 };
 use crate::stored::{
@@ -159,30 +159,14 @@ fn time(at: Timestamp) -> DateTime<Utc> {
 }
 
 /// `view` as a reader sees it, with the facts its launch was realised with.
-pub(crate) fn record(read: &mut Read<'_>, view: View<TerminalSessionKind>) -> Result<TerminalRecord, ReadError> {
-    let facts = match read.resolve(TerminalLaunchFacts::CODE, &view.name, &view.home)? {
-        Some(id) => read.load::<TerminalLaunchFacts>(id)?.map(|loaded| facts_view(&loaded.value)),
-        None => None,
-    };
+pub(crate) fn record(read: &Reading, view: View<TerminalSessionKind>) -> Result<TerminalRecord, ReadError> {
+    let facts = read.get::<TerminalLaunchFacts>(&view.name, &view.home).map(|found| facts_view(&found.value));
     Ok(record_with(view, facts))
 }
 
 /// The facts of every launch realised at `home`, by launch: one scan, joined by the caller.
-fn facts_at(read: &mut Read<'_>, home: &str) -> Result<HashMap<String, FactsView>, ReadError> {
-    let mut facts = HashMap::new();
-    let mut after = None;
-    loop {
-        let page = read.scan::<TerminalLaunchFacts>(home, after, 64)?;
-        for id in page.ids {
-            if let Some(loaded) = read.load::<TerminalLaunchFacts>(id)? {
-                facts.insert(loaded.name, facts_view(&loaded.value));
-            }
-        }
-        after = page.next;
-        if after.is_none() {
-            return Ok(facts);
-        }
-    }
+fn facts_at(read: &Reading, home: &str) -> Result<HashMap<String, FactsView>, ReadError> {
+    Ok(read.every::<TerminalLaunchFacts>(home).into_iter().map(|found| (found.name, facts_view(&found.value))).collect())
 }
 
 /// `view` as a reader sees it, with `facts`, those its launch was realised with.
@@ -285,7 +269,7 @@ impl EngineTerminals {
     fn records(
         &self,
         what: &str,
-        views: impl FnOnce(&mut Read<'_>) -> Result<Vec<View<TerminalSessionKind>>, ReadError>,
+        views: impl FnOnce(&Reading) -> Result<Vec<View<TerminalSessionKind>>, ReadError>,
     ) -> Result<Vec<TerminalRecord>, String> {
         let records: Vec<TerminalRecord> = self
             .reads
@@ -296,19 +280,10 @@ impl EngineTerminals {
     }
 
     /// Every launch at `home`, joined with the facts of that home's launches read in one scan.
-    fn scan(read: &mut Read<'_>, home: &str) -> Result<Vec<TerminalRecord>, ReadError> {
-        let mut views = Vec::new();
-        let mut after = None;
-        loop {
-            let page = read.scan::<Resource<TerminalSession>>(home, after, 64)?;
-            for id in page.ids {
-                views.extend(view::<TerminalSessionKind>(read, id)?);
-            }
-            after = page.next;
-            if after.is_none() {
-                break;
-            }
-        }
+    fn scan(read: &Reading, home: &str) -> Result<Vec<TerminalRecord>, ReadError> {
+        let mut held = read.every::<Resource<TerminalSession>>(home);
+        held.sort_by_key(|found| found.arrival);
+        let views = held.into_iter().map(|found| view::<TerminalSessionKind>(read, found)).collect::<Result<Vec<_>, _>>()?;
         let mut facts = facts_at(read, home)?;
         Ok(views
             .into_iter()
@@ -323,7 +298,7 @@ impl EngineTerminals {
     fn scanned(
         &self,
         what: &str,
-        scanned: impl FnOnce(&mut Read<'_>) -> Result<Vec<TerminalRecord>, ReadError>,
+        scanned: impl FnOnce(&Reading) -> Result<Vec<TerminalRecord>, ReadError>,
     ) -> Result<Vec<TerminalRecord>, String> {
         let records = self.reads.read(scanned).map_err(|error| format!("engine terminal sessions {what}: {error}"))?;
         self.launches_read.fetch_add(records.len() as u64, Ordering::Relaxed);
@@ -355,9 +330,8 @@ impl TerminalRecords for EngineTerminals {
     }
 
     fn cursor(&self) -> Option<Box<dyn flotilla_resources::lifecycle_reads::ChangeCursor<TerminalChange>>> {
-        let cursor = super::log_cursor::LogCursor::start(
-            self.reads.clone(),
-            Arc::clone(&self.homes),
+        let cursor = super::kind_cursor::KindCursor::start(
+            &self.reads,
             [<Resource<TerminalSession> as Kind>::CODE, TerminalLaunchFacts::CODE],
             terminal_change,
         );

@@ -3311,8 +3311,8 @@ mod vessel_ending_tests {
     }
 
     // Crew listing and resume share one checked reading; stale Lost cannot hide a live launch.
-    #[test]
-    fn crew_services_read_the_lease_ending_without_a_copy() {
+    #[tokio::test]
+    async fn crew_services_read_the_lease_ending_without_a_copy() {
         let fixture = VesselsFixture::default();
         let vessel = stale(&fixture.request("convoy", "work", "host"));
         assert!(vessel_ending_reason(fixture.reads.as_ref(), &vessel, "legacy").expect("live").is_none());

@@ -18,8 +18,9 @@ use std::{
 };
 
 use flotilla_schema::{
-    reads::carry, AnyValue, ChangeHeader, Code, Condition, CreatedAt, Event, Identity, IndexQuery, Kind, KindCode, KindRegistry, Rows,
-    TableSet, Tokens, Value,
+    reads::{carry, ReadShape},
+    AnyValue, ChangeHeader, Code, Condition, CreatedAt, Event, Identity, IndexQuery, Kind, KindCode, KindRegistry, Rows, TableSet, Tokens,
+    Value,
 };
 use flotilla_schema_sqlite::{
     stream::{CommitListener, Committed},
@@ -339,7 +340,16 @@ impl ViewRead {
 
     /// Resource `name` of kind `K` homed at `home`.
     pub fn get<K: Kind + Send + Sync + 'static>(&self, name: &str, home: &str) -> Option<Arc<K>> {
-        self.partition(home)?.get::<K>(name)
+        let value = self.partition(home).and_then(|partition| partition.get::<K>(name));
+        counted::<K>(ReadShape::Keyed, usize::from(value.is_some()));
+        value
+    }
+
+    /// Resource `name` of kind `K` homed at `home`, with its version and when it was created.
+    pub fn found<K: Kind + Send + Sync + 'static>(&self, name: &str, home: &str) -> Option<Found<K>> {
+        let value = self.partitions.get(home).and_then(|partition| found(partition, name, partition.held(K::CODE, name)?));
+        counted::<K>(ReadShape::Keyed, usize::from(value.is_some()));
+        value
     }
 
     /// The version of resource `name` of `kind` homed at `home`.
@@ -349,14 +359,23 @@ impl ViewRead {
 
     /// Every resource of kind `K` homed at `home`.
     pub fn every<K: Kind + Send + Sync + 'static>(&self, home: &str) -> Vec<Found<K>> {
-        let Some(partition) = self.partitions.get(home) else { return Vec::new() };
-        let held = partition.kinds.get(&K::CODE).into_iter().flatten();
-        held.filter_map(|(name, held)| found(partition, name, held)).collect()
+        let every: Vec<Found<K>> = match self.partitions.get(home) {
+            Some(partition) => {
+                let held = partition.kinds.get(&K::CODE).into_iter().flatten();
+                held.filter_map(|(name, held)| found(partition, name, held)).collect()
+            }
+            None => Vec::new(),
+        };
+        counted::<K>(ReadShape::WholeKind, every.len());
+        every
     }
 
     /// Every resource of kind `K` named `name`, at whichever home holds one.
     pub fn named<K: Kind + Send + Sync + 'static>(&self, name: &str) -> Vec<Found<K>> {
-        self.partitions.values().filter_map(|partition| found(partition, name, partition.held(K::CODE, name)?)).collect()
+        let named: Vec<Found<K>> =
+            self.partitions.values().filter_map(|partition| found(partition, name, partition.held(K::CODE, name)?)).collect();
+        counted::<K>(ReadShape::Keyed, named.len());
+        named
     }
 
     /// The resources of kind `K` `query` selects, at every home, in its index's order.
@@ -393,12 +412,21 @@ impl ViewRead {
         }
         rows.sort_by(|(left, _), (right, _)| (&left.key, left.arrival).cmp(&(&right.key, right.arrival)));
         let mut seen = std::collections::BTreeSet::new();
-        Ok(rows
+        let selected: Vec<Found<K>> = rows
             .into_iter()
             .filter(|(row, partition)| seen.insert((partition.home.clone(), row.name.clone())))
             .filter_map(|(row, partition)| found(partition, &row.name, partition.held(kind, &row.name)?))
-            .collect())
+            .collect();
+        counted::<K>(ReadShape::Index, selected.len());
+        Ok(selected)
     }
+}
+
+/// Counts a read of kind `K` for the caller that made it, as a read of the store is counted: the
+/// read and the records it returned.
+fn counted<K: Kind>(shape: ReadShape, records: usize) {
+    flotilla_schema::reads::read(K::KIND, shape);
+    flotilla_schema::reads::rows(K::KIND, records);
 }
 
 fn found<K: Kind + Send + Sync + 'static>(partition: &Partition, name: &str, held: &Held) -> Option<Found<K>> {
@@ -434,7 +462,8 @@ pub trait LogSource: Send + Sync {
     /// The homes the log holds.
     fn homes(&self) -> Vec<String>;
     /// `home`'s position: its last sequence held.
-    fn position(&self, home: &str) -> u64;
+    /// Fails while the log cannot be trusted: a writer failed partway through a write.
+    fn position(&self, home: &str) -> Result<u64, StoreError>;
     /// Up to `limit` of `home`'s entries after `after`.
     fn tail(&self, home: &str, after: u64, limit: u32) -> Result<Tail, StoreError>;
     /// Every record `home` holds now, and the position they are as of.
@@ -504,8 +533,12 @@ impl LogSource for StoreLogSource {
         self.store.homes()
     }
 
-    fn position(&self, home: &str) -> u64 {
-        self.store.position(home)
+    fn position(&self, home: &str) -> Result<u64, StoreError> {
+        // A writer that panicked holding the lock may have left a write half done.
+        if self.store.is_poisoned() {
+            return Err(StoreError::Stream("store lock poisoned".into()));
+        }
+        Ok(self.store.position(home))
     }
 
     fn tail(&self, home: &str, after: u64, limit: u32) -> Result<Tail, StoreError> {
@@ -690,12 +723,10 @@ impl Views {
     /// writer is in this process, so a reader here sees every write made here before it, as the
     /// one who wrote it expects. Another home's partition is as replication left it; a reader that
     /// must see one of its writes asks [`Views::at_least`].
-    pub fn read(&self) -> ViewRead {
-        if let Err(error) = self.bring_up(self.inner.source.home()) {
-            tracing::warn!(%error, "the views could not read this home's log; the materialiser reads it at the next commit");
-        }
+    pub fn read(&self) -> Result<ViewRead, StoreError> {
+        self.bring_up(self.inner.source.home())?;
         let partitions = self.inner.partitions.read().unwrap_or_else(PoisonError::into_inner).clone();
-        ViewRead { partitions, plans: Arc::clone(&self.inner.plans) }
+        Ok(ViewRead { partitions, plans: Arc::clone(&self.inner.plans) })
     }
 
     /// Every home's partition as it is now.
@@ -703,13 +734,14 @@ impl Views {
         self.inner.partitions.read().unwrap_or_else(PoisonError::into_inner).values().cloned().collect()
     }
 
-    /// How far each home's log is ahead of its view: its position less the view's watermark.
+    /// How far each home's log is ahead of its view: its position less the view's watermark. A
+    /// log that cannot be trusted is left out.
     pub fn behind(&self) -> BTreeMap<String, u64> {
         self.partitions()
             .into_iter()
-            .map(|partition| {
-                let behind = self.inner.source.position(partition.home()).saturating_sub(partition.watermark());
-                (partition.home().to_owned(), behind)
+            .filter_map(|partition| {
+                let behind = self.inner.source.position(partition.home()).ok()?.saturating_sub(partition.watermark());
+                Some((partition.home().to_owned(), behind))
             })
             .collect()
     }
@@ -733,7 +765,8 @@ impl Views {
     /// replication does once it has applied a round of `home`'s entries, so a reader after the
     /// round reads them. Blocking.
     pub fn bring_up(&self, home: &str) -> Result<(), StoreError> {
-        if self.partition(home).is_some_and(|partition| partition.watermark() >= self.inner.source.position(home)) {
+        let position = self.inner.source.position(home)?;
+        if self.partition(home).is_some_and(|partition| partition.watermark() >= position) {
             return Ok(());
         }
         self.inner.interned(home, || self.inner.catch_up(home))
@@ -756,11 +789,15 @@ impl Views {
         done.ok_or_else(|| StoreError::Stream("the log was not read".into()))
     }
 
-    /// Resolves once the views hold every write the log holds now, at every home.
+    /// Resolves once the views hold every write the log holds now, at every home whose position
+    /// reads.
     pub async fn caught_up(&self) {
         let source = &self.inner.source;
-        let now: Tokens =
-            source.homes().into_iter().map(|home| flotilla_schema::Token { position: source.position(&home), home }).collect();
+        let now: Tokens = source
+            .homes()
+            .into_iter()
+            .filter_map(|home| Some(flotilla_schema::Token { position: source.position(&home).ok()?, home }))
+            .collect();
         self.at_least(&now).await
     }
 
@@ -1017,6 +1054,7 @@ impl Subscribed {
 }
 
 /// How many batches the views published of some kinds: see [`Views::count`].
+#[derive(Clone)]
 pub struct Counted {
     subscribed: Arc<Subscribed>,
     // As a subscription does, it keeps open the views it counts.
@@ -1024,14 +1062,13 @@ pub struct Counted {
 }
 
 impl Counted {
-    /// The count, moved as each batch is published, before any reader waiting at_least wakes.
-    pub fn count(&self) -> Arc<std::sync::atomic::AtomicU64> {
-        Arc::clone(&self.subscribed.count)
-    }
-
-    /// What moves the count, to keep it moving while held.
-    pub fn source(&self) -> Arc<dyn Any + Send + Sync> {
-        Arc::new((Arc::clone(&self.subscribed), Arc::clone(&self._views)))
+    /// The count once this home's partition is brought up to its log: by then it has counted
+    /// every write made here before the call, as a read would see them. A failure to bring it up
+    /// leaves the count where it is; the read that follows meets the failure.
+    pub fn current(&self) -> u64 {
+        let views = Views { inner: Arc::clone(&self._views) };
+        drop(views.bring_up(views.inner.source.home()));
+        self.subscribed.count.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -1048,17 +1085,17 @@ pub struct ViewCursor {
 
 impl ViewCursor {
     /// Follows `kinds` from where the views stand now.
-    pub fn start(views: Views, kinds: impl IntoIterator<Item = KindCode>) -> Self {
+    pub fn start(views: Views, kinds: impl IntoIterator<Item = KindCode>) -> Result<Self, StoreError> {
         let kinds: Vec<KindCode> = kinds.into_iter().collect();
         let counted = views.count(kinds.iter().copied());
-        let through = views.read().watermarks();
-        Self { views, kinds, through, counted }
+        let through = views.read()?.watermarks();
+        Ok(Self { views, kinds, through, counted })
     }
 
     /// What its kinds changed since the last pass, on the read it was taken from. A home loaded
     /// afresh since names no change before it: every home is rescanned from here.
-    pub fn pass(&mut self) -> (ViewRead, Vec<crate::follow::Followed>) {
-        let read = self.views.read();
+    pub fn pass(&mut self) -> Result<(ViewRead, Vec<crate::follow::Followed>), StoreError> {
+        let read = self.views.read()?;
         let followed = match read.changed_since(&self.kinds, &self.through) {
             Ok(since) => {
                 self.through = since.through;
@@ -1069,7 +1106,7 @@ impl ViewCursor {
                 read.homes().map(|home| crate::follow::Followed::Rescan(home.to_owned())).collect()
             }
         };
-        (read, followed)
+        Ok((read, followed))
     }
 
     /// How far its passes have read, summed over the homes: moves with each pass that read more.
@@ -1084,15 +1121,16 @@ impl ViewCursor {
 
     /// What its kinds changed since `at`, on the read it was taken from; leaves the cursor where
     /// it is.
-    pub fn since(&self, at: &BTreeMap<String, u64>) -> (ViewRead, Result<Since, String>) {
-        let read = self.views.read();
+    pub fn since(&self, at: &BTreeMap<String, u64>) -> Result<(ViewRead, Result<Since, String>), StoreError> {
+        let read = self.views.read()?;
         let since = read.changed_since(&self.kinds, at);
-        (read, since)
+        Ok((read, since))
     }
 
-    /// The batches of its kinds the views published.
-    pub fn counted(&self) -> &Counted {
-        &self.counted
+    /// The batches of its kinds the views published, this home's brought up first: see
+    /// [`Counted::current`].
+    pub fn counted(&self) -> Counted {
+        self.counted.clone()
     }
 }
 

@@ -15,7 +15,10 @@
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use flotilla_engine_store::plain::{PendingChange, PlainLog};
+use flotilla_engine_store::{
+    plain::{PendingChange, PlainLog},
+    views::Found,
+};
 use flotilla_resources::{
     checkout_records::{
         launched, CheckoutChange, CheckoutHolder, CheckoutLaunch, CheckoutRecord, CheckoutRecords, Inspection, Integration, Landed,
@@ -25,7 +28,7 @@ use flotilla_resources::{
     HOST_DIRECT_NAME_PREFIX,
 };
 use flotilla_schema::{ChangeItem, Identity, Kind, NewChange, Ref, Text, Timestamp};
-use flotilla_schema_sqlite::{Read, StoreHandle};
+use flotilla_schema_sqlite::StoreHandle;
 use flotilla_state_machines::{
     machines::convoy::{Convoy as EngineConvoy, ConvoyLabel},
     Resource, StateValue,
@@ -33,7 +36,7 @@ use flotilla_state_machines::{
 
 use super::{
     launch_log::StagedFacts,
-    reads::{indexed, keyed, latest, view, ReadError, StoreReads, View},
+    reads::{indexed, keyed, latest, view, ReadError, Reading, StoreReads, View},
     EngineError, Lifecycles,
 };
 use crate::stored::{
@@ -58,13 +61,12 @@ pub fn holder_of(holder: &CheckoutHolder) -> Holder {
 
 /// The engine Convoy `name` a checkout held for it is requested under: the one that is open, with
 /// the version read. A convoy not held here, or one that has ended, holds no new checkout.
-fn open_convoy(read: &mut Read<'_>, name: &str) -> Result<Result<(Identity, u64), String>, ReadError> {
+fn open_convoy(read: &Reading, name: &str) -> Result<Result<(Identity, u64), String>, ReadError> {
     let code = <Resource<EngineConvoy> as Kind>::CODE;
     let mut ended = false;
-    for id in read.resolve_named(code, name)? {
-        let Some(loaded) = read.load::<Resource<EngineConvoy>>(id)? else { continue };
-        if loaded.value.state().label() == ConvoyLabel::Open {
-            return Ok(Ok((Identity { kind: code, name: loaded.name, home: loaded.home }, loaded.version)));
+    for found in read.views().named::<Resource<EngineConvoy>>(name) {
+        if found.value.state().label() == ConvoyLabel::Open {
+            return Ok(Ok((Identity { kind: code, name: found.name, home: found.home.to_string() }, found.version)));
         }
         ended = true;
     }
@@ -252,19 +254,10 @@ impl EngineCheckouts {
     }
 
     /// Every launch `home` holds.
-    fn scan(read: &mut Read<'_>, home: &str) -> Result<Vec<View<CheckoutKind>>, ReadError> {
-        let mut views = Vec::new();
-        let mut after = None;
-        loop {
-            let page = read.scan::<Resource<Checkout>>(home, after, 64)?;
-            for id in page.ids {
-                views.extend(view::<CheckoutKind>(read, id)?);
-            }
-            after = page.next;
-            if after.is_none() {
-                return Ok(views);
-            }
-        }
+    fn scan(read: &Reading, home: &str) -> Result<Vec<View<CheckoutKind>>, ReadError> {
+        let mut found = read.every::<Resource<Checkout>>(home);
+        found.sort_by_key(|found| found.arrival);
+        found.into_iter().map(|found| view::<CheckoutKind>(read, found)).collect()
     }
 
     /// Follows the checkouts' records in `service`'s log, at every home, telling
@@ -295,23 +288,17 @@ impl EngineCheckouts {
     }
 
     /// `view` as a reader sees it, with its launch's facts and its home's inspection.
-    fn record(&self, read: &mut Read<'_>, view: View<CheckoutKind>) -> Result<CheckoutRecord, ReadError> {
-        let integration = match read.resolve(CheckoutIntegration::CODE, &view.name, &view.home)? {
-            Some(id) => match read.load::<CheckoutIntegration>(id)? {
-                Some(loaded) => Some(self.integration(read, &view.name, &view.home, &loaded)?),
-                None => None,
-            },
+    fn record(&self, read: &Reading, view: View<CheckoutKind>) -> Result<CheckoutRecord, ReadError> {
+        let integration = match read.get::<CheckoutIntegration>(&view.name, &view.home) {
+            Some(found) => Some(self.integration(read, &view.name, &view.home, &found)?),
             None => None,
         };
         Ok(self.launch(read, view)?.with_integration(integration))
     }
 
     /// `view` as a reader sees it, with its launch's facts; its inspection is not read.
-    fn launch(&self, read: &mut Read<'_>, view: View<CheckoutKind>) -> Result<CheckoutLaunch, ReadError> {
-        let degraded = match read.resolve(CheckoutFacts::CODE, &view.name, &view.home)? {
-            Some(id) => read.load::<CheckoutFacts>(id)?.and_then(|loaded| loaded.value.degraded),
-            None => None,
-        };
+    fn launch(&self, read: &Reading, view: View<CheckoutKind>) -> Result<CheckoutLaunch, ReadError> {
+        let degraded = read.get::<CheckoutFacts>(&view.name, &view.home).and_then(|found| found.value.degraded.clone());
         Ok(CheckoutLaunch {
             requested_at: view.created,
             reading: view.judgement.reading(),
@@ -324,27 +311,25 @@ impl EngineCheckouts {
         })
     }
 
-    /// Launch `name`'s `loaded` integration homed at `home`, with when its values were last
+    /// Launch `name`'s `found` integration homed at `home`, with when its values were last
     /// confirmed (since its home's inspections started failing, else when its home was last
     /// heard, which for this home is now) and when they were last inspected (this home's last
     /// successful inspection, else since they started failing, else the record's last write).
-    fn integration(
-        &self,
-        read: &mut Read<'_>,
-        name: &str,
-        home: &str,
-        loaded: &flotilla_schema_sqlite::Loaded<CheckoutIntegration>,
-    ) -> Result<Integration, ReadError> {
-        let integration = &loaded.value;
+    fn integration(&self, read: &Reading, name: &str, home: &str, found: &Found<CheckoutIntegration>) -> Result<Integration, ReadError> {
+        let integration = &*found.value;
         let confirmed = match integration.failing_since {
             Some(since) => since,
             None if home == self.home() => Self::now(),
-            None => read.watermark(home)?.applied_through,
+            None => self.reads.heard(home)?,
         };
         let inspected_here = (home == self.home()).then(|| self.inspections.lock().expect("inspections lock").get(name).copied()).flatten();
         let inspected = match inspected_here.or(integration.failing_since) {
             Some(at) => at,
-            None => read.last_change(loaded.id)?.map_or(confirmed, |change| change.at),
+            None => read
+                .views()
+                .held(CheckoutIntegration::CODE, name, home)
+                .and_then(|held| held.cause.as_ref())
+                .map_or(confirmed, |change| change.at),
         };
         Ok(Integration {
             inspection: inspection_of(integration),
@@ -357,7 +342,7 @@ impl EngineCheckouts {
     fn records(
         &self,
         what: &str,
-        views: impl FnOnce(&mut Read<'_>) -> Result<Vec<View<CheckoutKind>>, ReadError>,
+        views: impl FnOnce(&Reading) -> Result<Vec<View<CheckoutKind>>, ReadError>,
     ) -> Result<Vec<CheckoutRecord>, String> {
         self.reads
             .read(|read| views(read)?.into_iter().map(|view| self.record(read, view)).collect())
@@ -368,7 +353,7 @@ impl EngineCheckouts {
     fn selected<T>(
         &self,
         which: Launches<'_>,
-        each: fn(&Self, &mut Read<'_>, View<CheckoutKind>) -> Result<T, ReadError>,
+        each: fn(&Self, &Reading, View<CheckoutKind>) -> Result<T, ReadError>,
     ) -> Result<Vec<T>, String> {
         let (what, homes) = match which {
             Launches::Named { name, home } => (format!("engine Checkout/{name}"), vec![home.unwrap_or(self.home()).to_owned()]),
@@ -447,9 +432,8 @@ impl CheckoutRecords for EngineCheckouts {
     }
 
     fn cursor(&self) -> Option<Box<dyn flotilla_resources::lifecycle_reads::ChangeCursor<CheckoutChange>>> {
-        let cursor = super::log_cursor::LogCursor::start(
-            self.reads.clone(),
-            Arc::clone(&self.homes),
+        let cursor = super::kind_cursor::KindCursor::start(
+            &self.reads,
             [<Resource<Checkout> as Kind>::CODE, CheckoutFacts::CODE, CheckoutIntegration::CODE],
             checkout_change,
         );

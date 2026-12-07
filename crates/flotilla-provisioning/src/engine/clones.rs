@@ -12,11 +12,11 @@ use flotilla_resources::{
     CloneSpec, RepositoryKey, RepositorySpec,
 };
 use flotilla_schema::{Kind, Ref, Timestamp};
-use flotilla_schema_sqlite::{Read, StoreHandle};
+use flotilla_schema_sqlite::StoreHandle;
 use flotilla_state_machines::Resource;
 
 use super::{
-    reads::{indexed, keyed, latest, view, ReadError, StoreReads, View},
+    reads::{indexed, keyed, latest, view, ReadError, Reading, StoreReads, View},
     EngineError, Lifecycles,
 };
 use crate::stored::clone::{Clone, CloneFacts, CloneKind, CloneRequest};
@@ -45,11 +45,8 @@ pub fn spec_of(request: &CloneRequest) -> CloneSpec {
 }
 
 /// `view` as a reader sees it, with the default branch its launch found.
-fn record(read: &mut Read<'_>, view: View<CloneKind>) -> Result<CloneRecord, ReadError> {
-    let default_branch = match read.resolve(CloneFacts::CODE, &view.name, &view.home)? {
-        Some(id) => read.load::<CloneFacts>(id)?.and_then(|loaded| loaded.value.default_branch),
-        None => None,
-    };
+fn record(read: &Reading, view: View<CloneKind>) -> Result<CloneRecord, ReadError> {
+    let default_branch = read.get::<CloneFacts>(&view.name, &view.home).and_then(|found| found.value.default_branch.clone());
     Ok(CloneRecord {
         reading: view.judgement.reading(),
         spec: spec_of(&view.request),
@@ -100,21 +97,10 @@ impl EngineClones {
     }
 
     /// Every launch `home` holds.
-    fn scan(read: &mut Read<'_>, home: &str) -> Result<Vec<CloneRecord>, ReadError> {
-        let mut records = Vec::new();
-        let mut after = None;
-        loop {
-            let page = read.scan::<Resource<Clone>>(home, after, 64)?;
-            for id in page.ids {
-                if let Some(view) = view::<CloneKind>(read, id)? {
-                    records.push(record(read, view)?);
-                }
-            }
-            after = page.next;
-            if after.is_none() {
-                return Ok(records);
-            }
-        }
+    fn scan(read: &Reading, home: &str) -> Result<Vec<CloneRecord>, ReadError> {
+        let mut found = read.every::<Resource<Clone>>(home);
+        found.sort_by_key(|found| found.arrival);
+        found.into_iter().map(|found| record(read, view::<CloneKind>(read, found)?)).collect()
     }
 
     /// Follows the clones' records in `service`'s log, at every home, telling
@@ -171,7 +157,7 @@ impl CloneRecords for EngineClones {
     }
 
     fn cursor(&self) -> Option<Box<dyn flotilla_resources::lifecycle_reads::ChangeCursor<CloneChange>>> {
-        let cursor = super::log_cursor::LogCursor::start(self.reads.clone(), Arc::clone(&self.homes), self.codes(), clone_change);
+        let cursor = super::kind_cursor::KindCursor::start(&self.reads, self.codes(), clone_change);
         match cursor {
             Ok(cursor) => Some(Box::new(cursor)),
             Err(error) => {

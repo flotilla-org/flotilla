@@ -13,11 +13,11 @@ use flotilla_resources::{
     CloudSandboxEnvironmentSpec, DockerEnvironmentSpec, EnvironmentSpec, HostDirectEnvironmentSpec,
 };
 use flotilla_schema::{Frozen, Kind, Ref, Text, Timestamp};
-use flotilla_schema_sqlite::{Read, StoreHandle};
+use flotilla_schema_sqlite::StoreHandle;
 use flotilla_state_machines::Resource;
 
 use super::{
-    reads::{indexed, keyed, view, ReadError, StoreReads, View},
+    reads::{indexed, keyed, view, ReadError, Reading, StoreReads, View},
     Lifecycles,
 };
 use crate::stored::{
@@ -203,31 +203,17 @@ pub fn facts_of(facts: &EnvironmentLaunchFacts) -> LaunchFacts {
 }
 
 /// The facts of launch `name` at `home`, if it was realised.
-fn stored_facts(read: &mut Read<'_>, name: &str, home: &str) -> Result<Option<LaunchFacts>, ReadError> {
-    let Some(id) = read.resolve(EnvironmentLaunchFacts::CODE, name, home)? else { return Ok(None) };
-    Ok(read.load::<EnvironmentLaunchFacts>(id)?.map(|loaded| facts_of(&loaded.value)))
+fn stored_facts(read: &Reading, name: &str, home: &str) -> Result<Option<LaunchFacts>, ReadError> {
+    Ok(read.get::<EnvironmentLaunchFacts>(name, home).map(|found| facts_of(&found.value)))
 }
 
 /// The facts of every launch realised at `home`, by launch: one scan, joined by the caller.
-fn facts_at(read: &mut Read<'_>, home: &str) -> Result<HashMap<String, LaunchFacts>, ReadError> {
-    let mut facts = HashMap::new();
-    let mut after = None;
-    loop {
-        let page = read.scan::<EnvironmentLaunchFacts>(home, after, 64)?;
-        for id in page.ids {
-            if let Some(loaded) = read.load::<EnvironmentLaunchFacts>(id)? {
-                facts.insert(loaded.name, facts_of(&loaded.value));
-            }
-        }
-        after = page.next;
-        if after.is_none() {
-            return Ok(facts);
-        }
-    }
+fn facts_at(read: &Reading, home: &str) -> Result<HashMap<String, LaunchFacts>, ReadError> {
+    Ok(read.every::<EnvironmentLaunchFacts>(home).into_iter().map(|found| (found.name, facts_of(&found.value))).collect())
 }
 
 /// `view` as a reader sees it, with its launch's facts.
-fn record(read: &mut Read<'_>, view: View<EnvironmentKind>) -> Result<EnvironmentRecord, ReadError> {
+fn record(read: &Reading, view: View<EnvironmentKind>) -> Result<EnvironmentRecord, ReadError> {
     let launch = stored_facts(read, &view.name, &view.home)?;
     record_with(view, launch)
 }
@@ -304,12 +290,7 @@ impl EnvironmentRecords for EngineEnvironments {
     }
 
     fn cursor(&self) -> Option<Box<dyn flotilla_resources::lifecycle_reads::ChangeCursor<EnvironmentChange>>> {
-        let cursor = super::log_cursor::LogCursor::start(
-            self.reads.clone(),
-            Arc::clone(&self.homes),
-            [<Resource<Environment> as Kind>::CODE],
-            environment_change,
-        );
+        let cursor = super::kind_cursor::KindCursor::start(&self.reads, [<Resource<Environment> as Kind>::CODE], environment_change);
         match cursor {
             Ok(cursor) => Some(Box::new(cursor)),
             Err(error) => {
@@ -339,8 +320,8 @@ impl EnvironmentRecords for EngineEnvironments {
         self.reads
             .read(|read| {
                 let mut found = None;
-                for id in read.resolve_named(Resource::<Environment>::CODE, name)? {
-                    let Some(view) = view::<EnvironmentKind>(read, id)? else { continue };
+                for candidate in read.views().named::<Resource<Environment>>(name) {
+                    let view = view::<EnvironmentKind>(read, candidate)?;
                     let here = view.home == local;
                     if found.is_none() || here {
                         found = Some(view);
@@ -376,18 +357,9 @@ impl EnvironmentRecords for EngineEnvironments {
             .read(|read| {
                 let mut records = Vec::new();
                 for home in &homes {
-                    let mut views = Vec::new();
-                    let mut after = None;
-                    loop {
-                        let page = read.scan::<Resource<Environment>>(home, after, 64)?;
-                        for id in page.ids {
-                            views.extend(view::<EnvironmentKind>(read, id)?);
-                        }
-                        after = page.next;
-                        if after.is_none() {
-                            break;
-                        }
-                    }
+                    let mut held = read.every::<Resource<Environment>>(home);
+                    held.sort_by_key(|found| found.arrival);
+                    let views = held.into_iter().map(|found| view::<EnvironmentKind>(read, found)).collect::<Result<Vec<_>, _>>()?;
                     // The home's launch facts in one scan, joined here.
                     let mut facts = facts_at(read, home)?;
                     for view in views {
@@ -417,7 +389,7 @@ impl EnvironmentRecords for EngineEnvironments {
         let homes = (self.homes)();
         let builder_home = |build: &str| {
             self.reads
-                .read(|read| Ok(super::image_builds::builder_home(read, &homes, build)?))
+                .read(|read| Ok(super::image_builds::builder_home(read, &homes, build)))
                 .map_err(|error| format!("find the builder of {build}: {error}"))?
                 .ok_or_else(|| format!("image build {build} is demanded at no home this one follows"))
         };

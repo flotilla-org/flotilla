@@ -7,7 +7,8 @@
 
 use std::sync::Arc;
 
-use flotilla_schema::{Address, IndexQuery, Kind, Ref, Timestamp};
+use flotilla_engine_store::views::{Found, ResourceLog, ViewRead, Views};
+use flotilla_schema::{Address, Identity, IndexQuery, Kind, Ref, Timestamp};
 use flotilla_schema_sqlite::{Read, ResourceId, StoreError, StoreHandle};
 use flotilla_state_machines::{
     edge_event,
@@ -23,7 +24,8 @@ use crate::stored::{
     Holder, Launches,
 };
 
-/// When held resource `id` was last created, as an old object's creation time.
+/// When held resource `id` was last created, as an old object's creation time: for the readers
+/// still on the store's records.
 pub(crate) fn created_at(read: &mut Read<'_>, id: ResourceId) -> Result<chrono::DateTime<chrono::Utc>, StoreError> {
     Ok(read.creation_time(id)?.to_datetime())
 }
@@ -135,14 +137,56 @@ pub trait ProvisioningReads: Send + Sync {
     fn held_environments(&self, holder: &Holder) -> Result<Vec<View<EnvironmentKind>>, ReadError>;
 }
 
-/// The read port over one decided store.
-///
-/// Each read takes one of the store's read-only connections for one keyed load or one index page:
-/// 3 to 30 µs at the 10,000-convoy ceiling (`provisioning_bench`), so a view that reads per
-/// checkout stays well inside a frame. It waits for no write.
+/// The read port over one decided store's views: each read is one keyed or indexed read of
+/// them, as of one moment. It waits for no write and takes no store lock.
 #[derive(Clone)]
 pub struct StoreReads {
     store: Arc<StoreHandle>,
+    /// The store's views, opened at the first read and held from then on.
+    views: Arc<std::sync::OnceLock<Views>>,
+}
+
+/// One read of the views, as of one moment, and the log they are built from: what a record
+/// does not hold (why it was lost) is read from its own entries.
+pub struct Reading {
+    views: Views,
+    read: ViewRead,
+}
+
+impl Reading {
+    /// Resource `name` of kind `K` homed at `home`.
+    pub fn get<K: Kind + Send + Sync + 'static>(&self, name: &str, home: &str) -> Option<Found<K>> {
+        self.read.found(name, home)
+    }
+
+    /// Every resource of kind `K` homed at `home`.
+    pub fn every<K: Kind + Send + Sync + 'static>(&self, home: &str) -> Vec<Found<K>> {
+        self.read.every(home)
+    }
+
+    /// The resources of kind `K` `query` selects, at every home, in its index's order.
+    pub fn query<Q, K: Kind + Send + Sync + 'static>(&self, query: &IndexQuery<Q>) -> Result<Vec<Found<K>>, ReadError> {
+        Ok(self.read.query(query)?)
+    }
+
+    /// The resources of kind `K` `query` selects homed at `home`, in its index's order.
+    pub fn query_at<Q, K: Kind + Send + Sync + 'static>(&self, query: &IndexQuery<Q>, home: &str) -> Result<Vec<Found<K>>, ReadError> {
+        Ok(self.read.query_at(query, home)?)
+    }
+
+    /// `read` over resource `identity`'s own log.
+    pub fn history<T>(
+        &self,
+        identity: &Identity,
+        read: impl FnOnce(&mut dyn ResourceLog) -> Result<T, StoreError>,
+    ) -> Result<T, ReadError> {
+        Ok(self.views.history(identity, read)?)
+    }
+
+    /// The views as read.
+    pub fn views(&self) -> &ViewRead {
+        &self.read
+    }
 }
 
 /// Resource-facing lifecycle readings backed by the engine's keyed read port.
@@ -300,68 +344,84 @@ impl flotilla_resources::lifecycle_reads::LifecycleReads for LifecycleReadPort {
     }
 }
 
-/// One page of a declared index, at most this many resources: a provider's live environments
-/// are the largest set read, about 100 at the ceiling.
-const PAGE: u32 = 256;
-
 impl StoreReads {
     pub fn new(store: Arc<StoreHandle>) -> Self {
-        Self { store }
+        Self { store, views: Arc::default() }
     }
 
-    /// Calls `listener` after each commit to the store, while the caller keeps it alive.
-    /// Calls `counter` after each commit to the store, before anything is woken by it, while the
-    /// caller keeps it alive.
-    pub(crate) fn on_count(&self, counter: std::sync::Weak<flotilla_schema_sqlite::stream::CommitListener>) -> Result<(), ReadError> {
-        self.store.lock().map_err(|_| ReadError("decided store lock poisoned".into()))?.on_count(counter);
-        Ok(())
+    /// The store's views. Blocking when it opens them.
+    pub fn views(&self) -> Result<Views, ReadError> {
+        if let Some(views) = self.views.get() {
+            return Ok(views.clone());
+        }
+        let views = Views::of(&self.store)?;
+        Ok(self.views.get_or_init(|| views).clone())
     }
 
-    pub(crate) fn read<T>(&self, read: impl FnOnce(&mut Read<'_>) -> Result<T, ReadError>) -> Result<T, ReadError> {
+    /// Whether `identity` was archived at its home: the archive is kept beside the log, not in
+    /// the views.
+    pub(crate) fn archived(&self, identity: &Identity) -> Result<bool, ReadError> {
         let mut store = self.store.reader()?;
-        let mut reader = store.read()?;
-        read(&mut reader)
+        let archived = flotilla_engine_store::archive::archived(&mut store.read()?, identity)?;
+        Ok(archived)
+    }
+
+    /// When `home` was last heard from, as replication left it: the watermark is kept beside the
+    /// log, not in the views.
+    pub(crate) fn heard(&self, home: &str) -> Result<Timestamp, ReadError> {
+        let mut store = self.store.reader()?;
+        let watermark = store.read()?.watermark(home)?;
+        Ok(watermark.applied_through)
+    }
+
+    pub(crate) fn read<T>(&self, read: impl FnOnce(&Reading) -> Result<T, ReadError>) -> Result<T, ReadError> {
+        let views = self.views()?;
+        let reading = Reading { read: views.read()?, views };
+        read(&reading)
     }
 }
 
-pub(crate) fn view<K>(read: &mut Read<'_>, id: ResourceId) -> Result<Option<View<K>>, ReadError>
+pub(crate) fn view<K>(read: &Reading, found: Found<Resource<Lifecycle<K>>>) -> Result<View<K>, ReadError>
 where
     K: LifecycleKind,
-    Resource<Lifecycle<K>>: Kind,
+    Resource<Lifecycle<K>>: Kind + Send + Sync + 'static,
     K::Request: Clone,
 {
-    let Some(loaded) = read.load::<Resource<Lifecycle<K>>>(id)? else { return Ok(None) };
-    let state = loaded.value.state().clone();
+    let state = found.value.state().clone();
     let judgement = match judge::<K>(&state) {
-        Judgement::Lost { .. } => Judgement::Lost { reason: lost_reason::<K>(read, id)? },
+        Judgement::Lost { .. } => {
+            let identity = Identity { kind: Resource::<Lifecycle<K>>::CODE, name: found.name.clone(), home: found.home.to_string() };
+            Judgement::Lost { reason: read.history(&identity, lost_reason::<K>)? }
+        }
         judgement => judgement,
     };
-    Ok(Some(View {
+    Ok(View {
         judgement,
-        created: created_at(read, id)?,
-        name: loaded.name,
-        home: loaded.home,
-        request: loaded.value.spec().clone(),
-        since: loaded.value.since(),
+        created: found.created_at.to_datetime(),
+        name: found.name,
+        home: found.home.to_string(),
+        request: found.value.spec().clone(),
+        since: found.value.since(),
         state,
-    }))
+    })
 }
 
-/// Why `id` was lost, when its home said: the reason its `Vanish` entry carries. The few
-/// entries of one lifecycle resource are read in order; the latest `Vanish` is the one that
-/// ended it. A replica holding the record from a snapshot has no entry yet, and no reason.
-fn lost_reason<K>(read: &mut Read<'_>, id: ResourceId) -> Result<Option<String>, ReadError>
+/// Why a lifecycle resource was lost, when its home said, as its own `log` holds it: the reason
+/// its `Vanish` entry carries. The few entries of one lifecycle resource are read in order; the
+/// latest `Vanish` is the one that ended it. A replica holding the record from a snapshot has no
+/// entry yet, and no reason.
+fn lost_reason<K>(log: &mut dyn ResourceLog) -> Result<Option<String>, StoreError>
 where
     K: LifecycleKind,
 {
     let mut reason = None;
     let mut after = 0;
     loop {
-        let entries = read.changes(id, after, 64)?;
+        let entries = log.entries(after, 64)?;
         let Some(last) = entries.last() else { return Ok(reason) };
         after = last.home_seq;
         for entry in &entries {
-            let edge = edge_event::<Lifecycle<K>>(entry, Timestamp(0)).map_err(|error| ReadError(error.to_string()))?;
+            let edge = edge_event::<Lifecycle<K>>(entry, Timestamp(0)).map_err(|error| StoreError::Stream(error.to_string()))?;
             if let Some(LifecycleEdge::Vanish(vanish)) = edge.map(|edge| edge.arguments) {
                 reason = match vanish.cause {
                     VanishCause::Lost { reason } => reason,
@@ -372,47 +432,30 @@ where
     }
 }
 
-pub(crate) fn keyed<K>(read: &mut Read<'_>, name: &str, home: &str) -> Result<Option<View<K>>, ReadError>
+pub(crate) fn keyed<K>(read: &Reading, name: &str, home: &str) -> Result<Option<View<K>>, ReadError>
 where
     K: LifecycleKind,
-    Resource<Lifecycle<K>>: Kind,
+    Resource<Lifecycle<K>>: Kind + Send + Sync + 'static,
 {
-    match read.resolve(Resource::<Lifecycle<K>>::CODE, name, home)? {
-        Some(id) => view(read, id),
-        None => Ok(None),
-    }
+    read.get::<Resource<Lifecycle<K>>>(name, home).map(|found| view(read, found)).transpose()
 }
 
-/// The newest launch (`<name>#<n>`) of `name` at `home`: the last row of the kind's `by_launch`
+/// The newest launch (`<name>#<n>`) of `name` at `home`: the last of the kind's `by_launch`
 /// index for `name` at that home. Launch numbers are ordered within one home only.
-pub(crate) fn latest<K>(read: &mut Read<'_>, name: &str, home: &str) -> Result<Option<View<K>>, ReadError>
+pub(crate) fn latest<K>(read: &Reading, name: &str, home: &str) -> Result<Option<View<K>>, ReadError>
 where
     K: Launches,
-    Resource<Lifecycle<K>>: Kind,
+    Resource<Lifecycle<K>>: Kind + Send + Sync + 'static,
 {
-    match read.integer_index_keys_before(&K::by_launch(name), home, i64::MAX, 1)?.first() {
-        Some((id, _)) => view(read, *id),
-        None => Ok(None),
-    }
+    read.query_at::<_, Resource<Lifecycle<K>>>(&K::by_launch(name), home)?.pop().map(|found| view(read, found)).transpose()
 }
 
-pub(crate) fn indexed<K, Q>(read: &mut Read<'_>, query: &IndexQuery<Q>) -> Result<Vec<View<K>>, ReadError>
+pub(crate) fn indexed<K, Q>(read: &Reading, query: &IndexQuery<Q>) -> Result<Vec<View<K>>, ReadError>
 where
     K: LifecycleKind,
-    Resource<Lifecycle<K>>: Kind,
+    Resource<Lifecycle<K>>: Kind + Send + Sync + 'static,
 {
-    let mut views = Vec::new();
-    let mut after = None;
-    loop {
-        let page = read.page(query, after.as_ref(), PAGE)?;
-        for id in page.ids {
-            views.extend(view(read, id)?);
-        }
-        match page.next {
-            Some(next) => after = Some(next),
-            None => return Ok(views),
-        }
-    }
+    read.query::<_, Resource<Lifecycle<K>>>(query)?.into_iter().map(|found| view(read, found)).collect()
 }
 
 impl ProvisioningReads for StoreReads {

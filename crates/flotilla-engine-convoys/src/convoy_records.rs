@@ -71,11 +71,12 @@ type Launch = Found<Resource<Convoy>>;
 
 impl EngineConvoyRecords {
     /// The port at `home` over `service`'s views, with the home's notes in `memory`, which its
-    /// writers share, and the store's open AwaitingReply records in `stalls`. Blocking when it
-    /// opens the views.
+    /// writers share, and the store's open AwaitingReply records in `stalls`. Whether the views
+    /// hold an open launch without a stored role is read here, at startup (ADR 0047 N->N+1;
+    /// remove with the `Option` on the spec's role). Blocking when it opens the views.
     pub fn new(home: &str, service: Arc<Service>, memory: Arc<ConvoyMemory>, stalls: Arc<OpenAwaiting>) -> Result<Self, String> {
         let views = Views::of(&service.store()).map_err(|error| format!("engine convoys' views: {error}"))?;
-        Ok(Self {
+        let records = Self {
             home: home.to_owned(),
             service,
             views,
@@ -83,7 +84,10 @@ impl EngineConvoyRecords {
             stalls,
             changes: tokio::sync::broadcast::channel(CHANGES).0,
             unstored_roles: Arc::default(),
-        })
+        };
+        // Read here, at startup, so no role read pays for the scan.
+        records.unstored_roles(&records.read()?);
+        Ok(records)
     }
 
     /// Follows the convoys' records and the stall records about their seats in the store's log,
@@ -95,8 +99,11 @@ impl EngineConvoyRecords {
             loop {
                 watch.woken().await;
                 let followed = watch.take();
-                // No follower is no reason to stop: one may subscribe later.
-                changes_of(&views.read(), followed).into_iter().for_each(|change| drop(changes.send(change)));
+                match views.read() {
+                    // No follower is no reason to stop: one may subscribe later.
+                    Ok(read) => changes_of(&read, followed).into_iter().for_each(|change| drop(changes.send(change))),
+                    Err(error) => tracing::warn!(%error, "the convoys' changes could not be read; a reader rereads at its next pass"),
+                }
             }
         }))
     }
@@ -115,7 +122,7 @@ impl EngineConvoyRecords {
 
     /// The launches `query` selects at every home, retired ones left out. One whose record cannot
     /// be read is listed as unreadable, so it neither hides the others nor reads as absent.
-    fn listed(&self, launches: Vec<Launch>) -> Result<ConvoyListing, String> {
+    fn listing_of(&self, launches: Vec<Launch>) -> Result<ConvoyListing, String> {
         let mut listing = ConvoyListing::default();
         for launch in launches {
             match entry(&self.views, &self.stalls, launch, Retired::Skip).map_err(|error| format!("engine convoys: {error}"))? {
@@ -127,8 +134,13 @@ impl EngineConvoyRecords {
         Ok(listing)
     }
 
+    /// The views as of now, this home's writes in them.
+    fn read(&self) -> Result<ViewRead, String> {
+        self.views.read().map_err(|error| format!("engine convoys: {error}"))
+    }
+
     fn indexed(&self, what: &str, query: &IndexQuery<ConvoySpec>) -> Result<Vec<Launch>, String> {
-        self.views.read().query(query).map_err(|error| format!("engine convoys {what}: {error}"))
+        self.read()?.query(query).map_err(|error| format!("engine convoys {what}: {error}"))
     }
 
     fn record(&self, launch: Launch) -> Result<Option<ConvoyRecord>, String> {
@@ -151,7 +163,7 @@ impl ConvoyRecords for EngineConvoyRecords {
 
     fn get(&self, name: &str, home: Option<&str>) -> Result<Option<ConvoyRecord>, String> {
         let home = home.unwrap_or(&self.home);
-        let Some(launch) = self.views.read().named::<Resource<Convoy>>(name).into_iter().find(|launch| &*launch.home == home) else {
+        let Some(launch) = self.read()?.named::<Resource<Convoy>>(name).into_iter().find(|launch| &*launch.home == home) else {
             return Ok(None);
         };
         self.record(launch)
@@ -159,7 +171,7 @@ impl ConvoyRecords for EngineConvoyRecords {
 
     fn named(&self, name: &str, home: Option<&str>) -> Result<ConvoyListing, String> {
         let mut listing = ConvoyListing::default();
-        for launch in self.views.read().named::<Resource<Convoy>>(name) {
+        for launch in self.read()?.named::<Resource<Convoy>>(name) {
             if home.is_some_and(|home| home != &*launch.home) {
                 continue;
             }
@@ -184,39 +196,35 @@ impl ConvoyRecords for EngineConvoyRecords {
         let project = Address::project(project).map_err(|error| format!("project `{project}`: {error}"))?;
         let query = ConvoySpec::by_launch(&project, &of.into());
         // The index orders a launch's numbers ascending: the newest is the last.
-        let newest = self
-            .views
-            .read()
-            .query_at(&query, home)
-            .map_err(|error| format!("engine convoys newest launch of {of} at {home}: {error}"))?
-            .pop();
+        let newest =
+            self.read()?.query_at(&query, home).map_err(|error| format!("engine convoys newest launch of {of} at {home}: {error}"))?.pop();
         newest.map_or(Ok(None), |launch| self.record(launch))
     }
 
     fn open_in(&self, project: &str) -> Result<ConvoyListing, String> {
         let address = Address::project(project).map_err(|error| format!("project `{project}`: {error}"))?;
-        self.listed(self.indexed(&format!("open launches in {project}"), &ConvoySpec::open_by_project(&address))?)
+        self.listing_of(self.indexed(&format!("open launches in {project}"), &ConvoySpec::open_by_project(&address))?)
     }
 
     fn of_project(&self, project: &str) -> Result<ConvoyListing, String> {
         let address = Address::project(project).map_err(|error| format!("project `{project}`: {error}"))?;
-        self.listed(self.indexed(&format!("launches in {project}"), &ConvoySpec::of_project(&address))?)
+        self.listing_of(self.indexed(&format!("launches in {project}"), &ConvoySpec::of_project(&address))?)
     }
 
     fn linked_to(&self, subject: &Address) -> Result<ConvoyListing, String> {
-        self.listed(self.indexed(&format!("launches linked to {subject}"), &ConvoySpec::linked_to(subject))?)
+        self.listing_of(self.indexed(&format!("launches linked to {subject}"), &ConvoySpec::linked_to(subject))?)
     }
 
     fn launches_of(&self, of: &str, project: &str) -> Result<ConvoyListing, String> {
         let address = Address::project(project).map_err(|error| format!("project `{project}`: {error}"))?;
-        self.listed(self.indexed(&format!("launches of {of} in {project}"), &ConvoySpec::by_launch(&address, &of.into()))?)
+        self.listing_of(self.indexed(&format!("launches of {of} in {project}"), &ConvoySpec::by_launch(&address, &of.into()))?)
     }
 
     fn open_of_role(&self, project: &str, role: &str) -> Result<ConvoyListing, String> {
         let address = Address::project(project).map_err(|error| format!("project `{project}`: {error}"))?;
-        let read = self.views.read();
+        let read = self.read()?;
         let what = format!("open {role} launches in {project}");
-        let mut listing = self.listed(
+        let mut listing = self.listing_of(
             read.query(&ConvoySpec::open_by_role(&address, &role.into())).map_err(|error| format!("engine convoys {what}: {error}"))?,
         )?;
         // ADR 0047 N->N+1: a launch admitted before its role was stored has none in the index.
@@ -228,7 +236,7 @@ impl ConvoyRecords for EngineConvoyRecords {
         }
         let open: Vec<Launch> =
             read.query(&ConvoySpec::open_by_project(&address)).map_err(|error| format!("engine convoys {what}: {error}"))?;
-        let unstored = self.listed(open.into_iter().filter(|launch| launch.value.spec().role.is_none()).collect())?;
+        let unstored = self.listing_of(open.into_iter().filter(|launch| launch.value.spec().role.is_none()).collect())?;
         listing.records.extend(unstored.records.into_iter().filter(|record| record.role() == role));
         listing.unreadable.extend(unstored.unreadable);
         Ok(listing)
@@ -252,7 +260,7 @@ impl ConvoyRecords for EngineConvoyRecords {
     }
 
     fn newest_holding(&self, role: &str, project: Option<&str>) -> Result<Option<ConvoyRecord>, String> {
-        let read = self.views.read();
+        let read = self.read()?;
         // No index names a launch by its role: each launch's admission is read, and only the
         // one chosen is read whole.
         let mut newest_in: BTreeMap<String, (CreatedAt, u64, Launch)> = BTreeMap::new();
@@ -290,16 +298,12 @@ impl ConvoyRecords for EngineConvoyRecords {
     }
 
     fn at(&self, home: &str) -> Result<ConvoyListing, String> {
-        self.listed(self.views.read().every::<Resource<Convoy>>(home))
+        self.listing_of(self.read()?.every::<Resource<Convoy>>(home))
     }
 
     fn every(&self) -> Result<ConvoyListing, String> {
-        let read = self.views.read();
-        let mut listing = ConvoyListing::default();
-        for home in read.homes() {
-            listing.extend(self.listed(read.every::<Resource<Convoy>>(home))?);
-        }
-        Ok(listing)
+        let read = self.read()?;
+        self.listing_of(read.homes().flat_map(|home| read.every::<Resource<Convoy>>(home)).collect())
     }
 
     fn changes(&self) -> tokio::sync::broadcast::Receiver<ConvoyChange> {
@@ -307,7 +311,13 @@ impl ConvoyRecords for EngineConvoyRecords {
     }
 
     fn cursor(&self) -> Option<Box<dyn ChangeCursor<ConvoyChange>>> {
-        Some(Box::new(ConvoyCursor { followed: ViewCursor::start(self.views.clone(), followed_kinds()) }))
+        match ViewCursor::start(self.views.clone(), followed_kinds()) {
+            Ok(followed) => Some(Box::new(ConvoyCursor { followed })),
+            Err(error) => {
+                tracing::warn!(%error, "the views could not be followed from here; readers read afresh");
+                None
+            }
+        }
     }
 
     fn memory(&self) -> &ConvoyMemory {
@@ -323,7 +333,7 @@ struct ConvoyCursor {
 
 impl ChangeCursor<ConvoyChange> for ConvoyCursor {
     fn pass(&mut self) -> Result<Vec<ConvoyChange>, String> {
-        let (read, followed) = self.followed.pass();
+        let (read, followed) = self.followed.pass().map_err(|error| format!("engine convoys' changes: {error}"))?;
         Ok(changes_of(&read, followed))
     }
 
@@ -333,7 +343,7 @@ impl ChangeCursor<ConvoyChange> for ConvoyCursor {
 
     fn told(&self) -> Option<flotilla_resources::lifecycle_reads::Told> {
         let counted = self.followed.counted();
-        Some(flotilla_resources::lifecycle_reads::Told::new(counted.count(), counted.source()))
+        Some(flotilla_resources::lifecycle_reads::Told::new(move || counted.current()))
     }
 
     fn read_through(&self) -> BTreeMap<String, u64> {
@@ -342,7 +352,7 @@ impl ChangeCursor<ConvoyChange> for ConvoyCursor {
 
     /// Each stall record written is read as the launch it is about.
     fn since(&self, at: &BTreeMap<String, u64>) -> Result<CursorSince, String> {
-        let (read, since) = self.followed.since(at);
+        let (read, since) = self.followed.since(at).map_err(|error| format!("engine convoys' changes: {error}"))?;
         let since = match since {
             Ok(since) => since,
             Err(reason) => return Ok(CursorSince::Expired(reason)),

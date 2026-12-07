@@ -21,9 +21,9 @@ pub mod host_observation;
 pub mod hosts;
 pub mod image_build_actuator;
 pub mod image_builds;
+pub mod kind_cursor;
 pub mod kinds;
 pub mod launch_log;
-pub mod log_cursor;
 pub mod manifest_root;
 pub mod observations;
 pub mod plain_controlled;
@@ -155,6 +155,13 @@ pub fn record_read(read: &mut Read<'_>, identity: &Identity, here: &str) -> Resu
     };
     let kind = if identity.home == here { kind } else { format!("{kind} at {}", identity.home) };
     Ok(InputRead { kind: kind.into(), name: identity.name.clone(), version })
+}
+
+/// [`record_read`] on a views read: the read of resource `name` of kind `K` homed at `home`.
+pub(crate) fn viewed_read<K: flotilla_schema::Kind>(read: &reads::Reading, name: &str, home: &str, here: &str) -> InputRead {
+    let version = read.views().version(K::CODE, name, home).map(Version);
+    let kind = if home == here { K::KIND.to_owned() } else { format!("{} at {home}", K::KIND) };
+    InputRead { kind: kind.into(), name: name.to_owned(), version }
 }
 
 /// The world a step or an admission reads: the step's own evidence about the resource, and what

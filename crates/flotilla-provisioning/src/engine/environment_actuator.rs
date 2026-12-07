@@ -254,7 +254,7 @@ where
         // one is realised again, which adopts a backing that is already there.
         let state = self
             .reads
-            .read(|read| Ok(state_of::<EnvironmentKind>(read, name, &self.home)?))
+            .read(|read| Ok(read.get::<Resource<Lifecycle<EnvironmentKind>>>(name, &self.home).map(|found| found.value.state().clone())))
             .map_err(|error| Cause::new(CauseCategory::Transient, format!("read environment {name}: {error}")))?;
         Ok(match state {
             Some(LifecycleState::Realised { identity }) => Backing::Present { identity: identity.into() },

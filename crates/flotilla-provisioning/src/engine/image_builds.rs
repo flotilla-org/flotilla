@@ -23,7 +23,7 @@ use flotilla_schema_sqlite::{stream::Service, Read, StoreError, StoreHandle};
 use flotilla_state_machines::{machines::lifecycle::LifecycleState, Resource};
 
 use super::{
-    reads::{latest, ReadError, StoreReads, View},
+    reads::{latest, ReadError, Reading, StoreReads, View},
     watch::EngineWatch,
     EngineError, Lifecycles,
 };
@@ -115,25 +115,13 @@ pub fn spec_of(request: &ImageBuildRequest, builder: &str) -> ImageBuildSpec {
 }
 
 /// The home of the builder build `name` is demanded of, as the first home's demand names it.
-pub(crate) fn builder_home(read: &mut Read<'_>, homes: &[String], name: &str) -> Result<Option<String>, StoreError> {
-    for home in homes {
-        let Some(id) = read.resolve(ImageBuildDemand::CODE, name, home)? else { continue };
-        if let Some(loaded) = read.load::<ImageBuildDemand>(id)? {
-            return Ok(Some(loaded.value.builder.home.into()));
-        }
-    }
-    Ok(None)
+pub(crate) fn builder_home(read: &Reading, homes: &[String], name: &str) -> Option<String> {
+    homes.iter().find_map(|home| read.get::<ImageBuildDemand>(name, home).map(|found| found.value.builder.home.to_string()))
 }
 
 /// The host whose daemon is `home`: the one Host record homed there that the daemon connects as.
-fn host_at(read: &mut Read<'_>, homes: &[String], host: &str) -> Result<Option<String>, StoreError> {
-    for home in homes {
-        let Some(id) = read.resolve(HostRecord::CODE, host, home)? else { continue };
-        if read.load::<HostRecord>(id)?.is_some() {
-            return Ok(Some(home.clone()));
-        }
-    }
-    Ok(None)
+fn host_at(read: &Reading, homes: &[String], host: &str) -> Option<String> {
+    homes.iter().find(|home| read.get::<HostRecord>(host, home).is_some()).cloned()
 }
 
 /// Whether any home demands build `name`, and the demands found, for the controller to follow.
@@ -176,31 +164,18 @@ fn record(view: View<ImageBuildKind>, builder: &str) -> ImageBuildRecord {
 
 /// The builder host of the launches at `home`: the Host record homed there that its demands
 /// name, read from any demand of `name`.
-fn builder_host(read: &mut Read<'_>, homes: &[String], name: &str, home: &str) -> Result<String, StoreError> {
+fn builder_host(read: &Reading, homes: &[String], name: &str, home: &str) -> String {
     for demand_home in homes {
-        let Some(id) = read.resolve(ImageBuildDemand::CODE, name, demand_home)? else { continue };
-        if let Some(loaded) = read.load::<ImageBuildDemand>(id)? {
-            if loaded.value.builder.home == home {
-                return Ok(loaded.value.builder.name.into());
+        if let Some(found) = read.get::<ImageBuildDemand>(name, demand_home) {
+            if found.value.builder.home == home {
+                return found.value.builder.name.to_string();
             }
         }
     }
     // Every demand withdrawn: the builder is the daemon of its home.
-    let mut after = None;
-    loop {
-        let page = read.scan::<HostRecord>(home, after, 16)?;
-        for id in page.ids {
-            if let Some(loaded) = read.load::<HostRecord>(id)? {
-                if loaded.value.connection == Connection::Daemon {
-                    return Ok(loaded.name);
-                }
-            }
-        }
-        after = page.next;
-        if after.is_none() {
-            return Ok(String::new());
-        }
-    }
+    let mut hosts = read.every::<HostRecord>(home);
+    hosts.sort_by_key(|found| found.arrival);
+    hosts.into_iter().find(|found| found.value.connection == Connection::Daemon).map_or_else(String::new, |found| found.name)
 }
 
 /// The [`ImageBuildRecords`] port over one decided store: this home's demands and, at a builder,
@@ -288,7 +263,7 @@ impl ImageBuildRecords for EngineImageBuilds {
                 let mut chosen: Option<ImageBuildRecord> = None;
                 for home in &homes {
                     let Some(view) = latest::<ImageBuildKind>(read, name, home)? else { continue };
-                    let builder = builder_host(read, &homes, name, home)?;
+                    let builder = builder_host(read, &homes, name, home);
                     let found = record(view, &builder);
                     if chosen.as_ref().is_none_or(|held| rank(&found.reading) > rank(&held.reading)) {
                         chosen = Some(found);
@@ -311,7 +286,7 @@ impl ImageBuildRecords for EngineImageBuilds {
         let homes = (self.homes)();
         let builder = self
             .reads
-            .read(|read| Ok(host_at(read, &homes, &spec.host_ref)?))
+            .read(|read| Ok(host_at(read, &homes, &spec.host_ref)))
             .map_err(|error| format!("find builder host {}: {error}", spec.host_ref))?
             .ok_or_else(|| format!("builder host `{}` has no Host record here", spec.host_ref))?;
         let demand = demand_of(spec, Ref::new(spec.host_ref.clone(), builder))?;
@@ -346,7 +321,7 @@ impl ImageBuildRecords for EngineImageBuilds {
 
     fn builder_home(&self, name: &str) -> Result<Option<String>, String> {
         let homes = (self.homes)();
-        self.reads.read(|read| Ok(builder_home(read, &homes, name)?)).map_err(|error| format!("find the builder of {name}: {error}"))
+        self.reads.read(|read| Ok(builder_home(read, &homes, name))).map_err(|error| format!("find the builder of {name}: {error}"))
     }
 
     fn retry(&self, name: &str) -> Result<String, String> {

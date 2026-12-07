@@ -21,6 +21,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use flotilla_engine_store::views::{Held, ResourceLog};
 use flotilla_resources::attentions::Reclaiming;
 use flotilla_resources::{
     checkout_records::{launched, CheckoutHolder, CheckoutRecords, Inspection},
@@ -47,7 +48,7 @@ use super::{
     controller::{Actuator, Backing, Holding, ProviderFailure, Usability},
     environment_actuator::{live, state_of},
     launch_log::StagedFacts,
-    reads::StoreReads,
+    reads::{ReadError, Reading, StoreReads},
 };
 use crate::{
     checkout_runtime::{managed_checkout_reason, CheckoutRemoval, CheckoutRemovalOutcome, PreparedCheckout},
@@ -310,6 +311,59 @@ fn ended_in_snapshot(read: &mut Read<'_>, id: ResourceId, read_at: u64) -> Resul
     Ok(convoy.state().label() != ConvoyLabel::Open)
 }
 
+/// [`convoy_holding`] on a views read: the Convoy's record as the views hold it stands for its
+/// snapshot.
+fn viewed_holding(read: &Reading, name: &str, home: &str) -> Result<Holding, ReadError> {
+    let checkout = Identity { kind: CHECKOUT, name: name.to_owned(), home: home.to_owned() };
+    let created = read.history(&checkout, |log| match log.entries(0, 1)?.into_iter().next() {
+        Some(created) => log.change(created.change),
+        None => Ok(None),
+    })?;
+    let Some(change) = created else { return Ok(Holding::open()) };
+    let Some(item) = change.items.into_iter().find(|item| item.record.kind == CONVOY) else { return Ok(Holding::open()) };
+    let record = item.record;
+    let Some(read_at) = item.revision.as_deref().and_then(|version| version.parse::<u64>().ok()) else {
+        warn!(checkout = name, convoy = %record.name, revision = ?item.revision, "a checkout's holder has no version read; it is held open");
+        return Ok(Holding::followed(false, record));
+    };
+    let held = read.views().held(CONVOY, &record.name, &record.home);
+    let ended = read.history(&record, |log| viewed_ended_since(log, held, read_at))?;
+    Ok(Holding::followed(ended, record))
+}
+
+/// [`ended_since`] over the Convoy's `log`, with `held`, its record as the views hold it, for its
+/// snapshot.
+fn viewed_ended_since(log: &mut dyn ResourceLog, held: Option<&Held>, read_at: u64) -> Result<bool, StoreError> {
+    let mut after = read_at;
+    let mut first = true;
+    loop {
+        let entries = log.entries(after, PAGE)?;
+        let missing = match entries.first() {
+            Some(entry) if first => entry.prev_seq > read_at,
+            Some(_) => false,
+            None if first => held.is_some_and(|held| held.version > read_at),
+            None => return Ok(false),
+        };
+        if missing && held.is_some_and(|held| viewed_ended_in_snapshot(held, read_at)) {
+            return Ok(true);
+        }
+        first = false;
+        let Some(last) = entries.last() else { return Ok(false) };
+        after = last.home_seq;
+        if entries.iter().any(ends_convoy) {
+            return Ok(true);
+        }
+    }
+}
+
+/// [`ended_in_snapshot`], of the Convoy's record `held` as the views hold it.
+fn viewed_ended_in_snapshot(held: &Held, read_at: u64) -> bool {
+    if held.cause.as_ref().is_some_and(|cause| cause.seq <= read_at) {
+        return false;
+    }
+    held.value.downcast_ref::<Resource<EngineConvoy>>().is_some_and(|convoy| convoy.state().label() != ConvoyLabel::Open)
+}
+
 /// How a checkout is removed, with its clone at `clone_path` when it is a worktree's and the clone
 /// is held. An adopted checkout is not removed.
 pub fn removal_for(request: &CheckoutRequest, clone_path: Option<String>) -> Option<CheckoutRemoval> {
@@ -341,11 +395,21 @@ fn clone_launch(read: &mut Read<'_>, name: &str, home: &str) -> Result<Option<(S
         .map(|loaded| (loaded.name, loaded.value.state().clone(), loaded.value.spec().clone())))
 }
 
+/// [`clone_launch`] on a views read.
+fn viewed_clone_launch(read: &Reading, name: &str, home: &str) -> Result<Option<(String, LifecycleState, CloneRequest)>, ReadError> {
+    let found = if launched(name) != name {
+        read.get::<Resource<Lifecycle<CloneKind>>>(name, home)
+    } else {
+        read.query_at::<_, Resource<Lifecycle<CloneKind>>>(&CloneKind::by_launch(name), home)?.pop()
+    };
+    Ok(found.map(|found| (found.name, found.value.state().clone(), found.value.spec().clone())))
+}
+
 /// The home sequence of the change that created checkout launch `name` at `home`: its request
 /// order there. One not held reads as the latest.
-fn created_at(read: &mut Read<'_>, name: &str, home: &str) -> Result<u64, StoreError> {
-    let Some(id) = read.resolve(CHECKOUT, name, home)? else { return Ok(u64::MAX) };
-    Ok(read.changes(id, 0, 1)?.first().map_or(u64::MAX, |entry| entry.home_seq))
+fn created_at(read: &Reading, name: &str, home: &str) -> Result<u64, ReadError> {
+    let checkout = Identity { kind: CHECKOUT, name: name.to_owned(), home: home.to_owned() };
+    read.history(&checkout, |log| Ok(log.entries(0, 1)?.first().map_or(u64::MAX, |entry| entry.home_seq)))
 }
 
 fn transient_cause(message: impl Into<Text>) -> Cause {
@@ -412,7 +476,7 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
         let Some(clone) = &request.clone else { return Ok(None) };
         let found = self
             .reads
-            .read(|read| Ok(clone_launch(read, &clone.name, &clone.home)?))
+            .read(|read| viewed_clone_launch(read, &clone.name, &clone.home))
             .map_err(|error| transient(format!("read clone {}: {error}", clone.name)))?;
         match found {
             Some((_, LifecycleState::Realised { .. }, clone_request)) if clone_request.environment == request.environment => {
@@ -434,7 +498,7 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
         let Some(clone) = &request.clone else { return Ok(None) };
         let found = self
             .reads
-            .read(|read| Ok(clone_launch(read, &clone.name, &clone.home)?))
+            .read(|read| viewed_clone_launch(read, &clone.name, &clone.home))
             .map_err(|error| transient(format!("read clone {}: {error}", clone.name)))?;
         match found {
             Some((_, state, _)) if !state.live() => Ok(None),
@@ -494,7 +558,7 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
                         LifecycleState::Requested { .. } => other.name.as_str() < name,
                         _ => false,
                     };
-                    if holds && !convoy_holding(read, &other.name, &other.home)?.ended {
+                    if holds && !viewed_holding(read, &other.name, &other.home)?.ended {
                         return Ok(Some(launched(&other.name).to_owned()));
                     }
                 }

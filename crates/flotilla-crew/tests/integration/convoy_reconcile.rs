@@ -1358,8 +1358,8 @@ fn three_pr_promises_hold_completion_and_landing() {
 // Behaviour: a repository whose change request landed on a target other than the one it
 // declared is a target mismatch; one that landed on its declared target, or has no landing
 // evidence, is not.
-#[test]
-fn a_landing_on_another_target_is_a_target_mismatch() {
+#[tokio::test]
+async fn a_landing_on_another_target_is_a_target_mismatch() {
     let mut spec = valid_convoy_spec();
     spec.repositories = vec![flotilla_resources::ConvoyRepositorySpec::builder()
         .url("https://github.com/example/repo-a".to_string())

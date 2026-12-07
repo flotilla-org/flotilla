@@ -69,8 +69,8 @@ mod tests {
 
     // An agent whose process exited reads as Stopped with its command exited, and explains as
     // ProcessExited, resumable in its checkout (#3108).
-    #[test]
-    fn an_exited_agent_explains_as_process_exited() {
+    #[tokio::test]
+    async fn an_exited_agent_explains_as_process_exited() {
         use flotilla_provisioning_testkit::TerminalsFixture;
         let terminals = TerminalsFixture::at("home");
         let launch = terminals.request(&TerminalsFixture::agent("crew-vessel", "coder", "env"));

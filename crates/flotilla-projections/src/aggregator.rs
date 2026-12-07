@@ -5823,6 +5823,9 @@ mod tests {
         use flotilla_protocol::{CanonicalHostId, LifecycleReading, PlacementDecision, PlacementTargetHost};
         use flotilla_provisioning_testkit::{object, VesselsFixture};
         use flotilla_resources::{vessel_records::VesselStep, VesselSpec, VesselStatus};
+        // Opening the engine's views starts their follower on a runtime.
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let _entered = runtime.enter();
         let recorded_reason = reason;
         let ready = |environment: &str| VesselStep::Realised { environment: environment.into() };
         let (steps, expected, reason) = match mode {

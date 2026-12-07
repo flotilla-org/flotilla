@@ -147,7 +147,7 @@ async fn a_woken_subscriber_reads_the_change_that_woke_it() {
         [(identity, version.0)],
         "a Message is no AgentSession: only the session wakes it"
     );
-    let held = views.read().get::<Resource<AgentSession>>("session", "alpha");
+    let held = views.read().expect("read").get::<Resource<AgentSession>>("session", "alpha");
     assert_eq!(held.map(|session| session.version()), Some(version));
 }
 
@@ -175,7 +175,7 @@ async fn a_declared_query_of_the_views_reads_as_the_store_does() {
     let inbox: Address = "project:fleet/convoy:demo/role:coder".parse().expect("inbox");
     let query = MessageSpec::by_inbox(&inbox, &MessageLabel::Pending);
     let viewed: Vec<String> =
-        views.read().query::<_, Resource<Message>>(&query).expect("query").into_iter().map(|found| found.name).collect();
+        views.read().expect("read").query::<_, Resource<Message>>(&query).expect("query").into_iter().map(|found| found.name).collect();
     let stored: Vec<String> = service
         .with_reader(|store| {
             let mut read = store.read()?;

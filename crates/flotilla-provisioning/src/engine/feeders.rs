@@ -13,7 +13,7 @@ use flotilla_schema_sqlite::stream::Service;
 use flotilla_state_machines::Resource;
 
 use super::{
-    reads::{indexed, keyed, latest, ReadError, StoreReads, View},
+    reads::{indexed, keyed, latest, ReadError, Reading, StoreReads, View},
     terminals::holder_vessel,
     EngineError, Lifecycles,
 };
@@ -65,7 +65,6 @@ pub(crate) fn record(view: View<ProcessKind>) -> FeederRecord {
 pub struct EngineFeeders {
     lifecycles: Arc<dyn Lifecycles<ProcessKind>>,
     reads: StoreReads,
-    homes: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
     sessions: SessionMaker,
     changes: tokio::sync::broadcast::Sender<FeederChange>,
 }
@@ -80,8 +79,7 @@ impl EngineFeeders {
     /// The port over `service`'s store, making each new launch's AgentSession with `sessions`.
     pub fn over(lifecycles: Arc<dyn Lifecycles<ProcessKind>>, service: Arc<Service>, sessions: SessionMaker) -> Self {
         let reads = StoreReads::new(service.store());
-        let homes = Arc::new(move || service.homes());
-        Self { lifecycles, reads, homes, sessions, changes: tokio::sync::broadcast::channel(CHANGES).0 }
+        Self { lifecycles, reads, sessions, changes: tokio::sync::broadcast::channel(CHANGES).0 }
     }
 
     /// Follows the launches in `service`'s log, telling [`FeederRecords::changes`] of each.
@@ -107,7 +105,7 @@ impl EngineFeeders {
     fn records(
         &self,
         what: &str,
-        views: impl FnOnce(&mut flotilla_schema_sqlite::Read<'_>) -> Result<Vec<View<ProcessKind>>, ReadError>,
+        views: impl FnOnce(&Reading) -> Result<Vec<View<ProcessKind>>, ReadError>,
     ) -> Result<Vec<FeederRecord>, String> {
         self.reads
             .read(|read| Ok(views(read)?.into_iter().map(record).collect()))
@@ -143,7 +141,7 @@ impl FeederRecords for EngineFeeders {
     }
 
     fn cursor(&self) -> Option<Box<dyn flotilla_resources::lifecycle_reads::ChangeCursor<FeederChange>>> {
-        match super::log_cursor::LogCursor::start(self.reads.clone(), Arc::clone(&self.homes), self.codes(), feeder_change) {
+        match super::kind_cursor::KindCursor::start(&self.reads, self.codes(), feeder_change) {
             Ok(cursor) => Some(Box::new(cursor)),
             Err(error) => {
                 tracing::warn!(%error, "the log could not be followed from here; readers read afresh");
