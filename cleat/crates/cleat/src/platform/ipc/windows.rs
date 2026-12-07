@@ -677,6 +677,17 @@ mod tests {
     }
 
     #[test]
+    fn only_a_pipe_namespace_path_is_taken_as_a_pipe() {
+        let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+        for pipe in [r"\\.\pipe\tender\b\x", r"\\?\pipe\tender\b\x", r"\\.\PIPE\tender\b\x"] {
+            assert_eq!(pipe_path(Path::new(pipe)), Some(wide(pipe)), "{pipe}");
+        }
+        for marker in [r"C:\Users\x\socket", r"\\server\pipe\x", r"\\.\pipe", "socket", "\\\\.\\pipe\u{e9}x"] {
+            assert_eq!(pipe_path(Path::new(marker)), None, "{marker}");
+        }
+    }
+
+    #[test]
     fn named_pipe_stream_round_trips_bytes() {
         let temp = tempfile::tempdir().unwrap();
         let socket_path = temp.path().join("socket");
