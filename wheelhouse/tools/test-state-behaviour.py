@@ -188,6 +188,10 @@ if 'lives_in' in saved or 'lives_with' in saved:
 # keeps its label, whether it ended, and the facts placement reads; a status
 # it had is not among them (andamento#151, "Decisions").
 STATUS = re.compile(r'^(\s*row \S+ .*) status="[^"]*"$')
+# A subject's primary tab is titled live, by its entity's name, which its
+# provider gives again after a restart; later also by its program's title
+# (OSC 0/2, wheelhouse#288). A restart with no provider yet shows no title.
+LIVE_TITLE = re.compile(r'^(\s*tab \S+) "[^"]*"( view=workspace:"primary" .*)$')
 
 
 def changed_pair(old, new):
@@ -196,6 +200,10 @@ def changed_pair(old, new):
     if match and match.group(1) == new:
         return ('the status of a subject no producer reports is not recorded (its record keeps the facts placement '
                 'reads, andamento#151); was %s' % old.strip())
+    match = LIVE_TITLE.match(old)
+    if match and match.group(1) + match.group(2) == new:
+        return ('a primary tab\'s title is live, its entity\'s name until its program titles it (wheelhouse#288), '
+                'and comes back when its provider reports; was %s' % old.strip())
     return None
 
 

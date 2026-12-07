@@ -33,11 +33,11 @@ window 1
     workspace "coder" subject=session/host:h/convoy:multi/role:coder/session:s1 kept
       panel split=x
         panel weight=1.00
-          tab terminal "Terminal" view=workspace:"primary" command="/bin/sh -c 'printf '\\''Session fixture\\n'\\''; exec /bin/sh'" selected
+          tab terminal "coder" view=workspace:"primary" command="/bin/sh -c 'printf '\\''Session fixture\\n'\\''; exec /bin/sh'" selected
         panel weight=0.00
     workspace "reviewer" subject=session/host:h/convoy:build/role:reviewer/session:s2
       panel
-        tab terminal "Terminal" view=workspace:"primary" command="/bin/sh -c 'printf '\\''Session fixture\\n'\\''; exec /bin/sh'" selected
+        tab terminal view=workspace:"primary" command="/bin/sh -c 'printf '\\''Session fixture\\n'\\''; exec /bin/sh'" selected
         tab terminal view=workspace:"t:shell" command="exec \"$SHELL\" -l"
     workspace "Build logs" local group="Builds"
       panel split=x

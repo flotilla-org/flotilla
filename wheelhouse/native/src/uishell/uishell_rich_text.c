@@ -3407,8 +3407,8 @@ internal UI_BOX_CUSTOM_DRAW(uishell_rt_header_draw)
 }
 
 // A header's mark for its kind, in the font it is drawn in. Never a caret,
-// which is the chevron's (#667). The icon font has no terminal, so a shell
-// call's is a prompt in the code font.
+// which is the chevron's (#667). A shell call's is the Machine icon that
+// Terminal tabs use; a ">_" prompt beside the chevron read as a doubled caret.
 internal String8
 uishell_rt_tool_icon(UIShell_RtNode *n, RD_FontSlot *slot_out)
 {
@@ -3421,7 +3421,7 @@ uishell_rt_tool_icon(UIShell_RtNode *n, RD_FontSlot *slot_out)
   {
     default:
     case WHEELHOUSE_RICH_TOOL_OTHER: icon = RD_IconKind_Gear; break;
-    case WHEELHOUSE_RICH_TOOL_SHELL: { *slot_out = RD_FontSlot_Code; return str8_lit(">_"); }
+    case WHEELHOUSE_RICH_TOOL_SHELL: icon = RD_IconKind_Machine; break;
     case WHEELHOUSE_RICH_TOOL_EDIT: icon = RD_IconKind_Pencil; break;
     case WHEELHOUSE_RICH_TOOL_READ: icon = RD_IconKind_FileOutline; break;
     case WHEELHOUSE_RICH_TOOL_SEARCH: icon = RD_IconKind_Find; break;

@@ -2169,8 +2169,14 @@ uishell_sidebar_populate(CFG_Node *workspace, const UIShell_SidebarResource *res
   if(overflow_tab != &cfg_nil_node) { rd_arrangement_select(arrangement, overflow, rd_view_address_from_cfg(overflow_tab)); }
   rd_arrangement_set(arrangement);
   // Each resource's label is its View's Presentation State, kept by its
-  // address.
-  for(U64 i = 0; i < count; i++) { rd_view_setting_set(rd_view_address_from_cfg(tabs[i]), str8_lit("label"), str8_cstring(resources[i].label)); }
+  // address. A resource with none lets its View name itself: a replacing
+  // View carries a label it finds, so a subject's primary, which may become
+  // a conversation, isn't labelled "Terminal".
+  for(U64 i = 0; i < count; i++)
+  {
+    if(resources[i].label == 0 || resources[i].label[0] == 0) { continue; }
+    rd_view_setting_set(rd_view_address_from_cfg(tabs[i]), str8_lit("label"), str8_cstring(resources[i].label));
+  }
   // The primary panel has focus (its Presentation State).
   rd_panel_focus_mark(rd_panel_address(owner, primary));
   scratch_end(scratch);
@@ -2262,7 +2268,7 @@ uishell_sidebar_effects(UIShell_SidebarState *state, UIShell_ControlledSplit *sp
           String8 command = uishell_sidebar_string(effect.recipe);
           U8 *command_z = push_array(scratch.arena, U8, command.size+1);
           MemoryCopy(command_z, command.str, command.size);
-          UIShell_SidebarResource resource = {"primary", "Terminal", (char *)command_z, (char *)command_z};
+          UIShell_SidebarResource resource = {"primary", "", (char *)command_z, (char *)command_z};
           CFG_Node *tab = uishell_sidebar_populate(workspace, &resource, 1, cwd);
           // Content opened from the current managed resolution is already
           // current; recording its target stops the first plan restarting it.

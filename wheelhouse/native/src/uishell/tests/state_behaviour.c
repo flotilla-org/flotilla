@@ -1795,7 +1795,7 @@ entry_point(CmdLine *cmdline)
     String8 expected = str8_lit("workspace \"critic\" subject=session/" StateCritic "\n"
                                 "      panel split=x\n"
                                 "        panel weight=0.50\n"
-                                "          tab terminal \"Terminal\" view=workspace:\"primary\" command=\"exec /bin/sh\" selected\n"
+                                "          tab terminal \"critic\" view=workspace:\"primary\" command=\"exec /bin/sh\" selected\n"
                                 "          tab terminal view=workspace:\"partner\" command=\"attach partner 1\"\n"
                                 "          tab terminal view=workspace:\"watch\" command=\"attach watch 1\"\n"
                                 "          tab terminal \"critic\" view=workspace:\"t:shell\" command=\"exec \\\"$SHELL\\\" -l\"\n"

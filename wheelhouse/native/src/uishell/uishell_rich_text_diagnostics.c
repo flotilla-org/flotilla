@@ -1749,12 +1749,12 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
       // after the chevron.
       {
         UI_Box *icon = uishell_rt_diag_named(header, str8_lit("###rt_icon"));
-        FNT_Tag code_font = rd_font_from_slot(RD_FontSlot_Code);
+        FNT_Tag icon_font = rd_font_from_slot(RD_FontSlot_Icons);
         B32 named = 0;
         for(UI_Box *b = header; !ui_box_is_nil(b); b = ui_box_rec_df_pre(b, header).next) { named |= uishell_rt_diag_contains(b->string, str8_lit("Bash")); }
         RichCheck(str8_match(uishell_rt_diag_text(uishell_rt_diag_named(header, str8_lit("###rt_label"))), str8_lit("cargo test harbour"), 0) && !named &&
-                  str8_match(uishell_rt_diag_text(icon), str8_lit(">_"), 0) && MemoryMatchStruct(&icon->font, &code_font),
-                  "a call's header shows its title, not its name, and a shell call's icon is a prompt");
+                  str8_match(uishell_rt_diag_text(icon), rd_icon_kind_text_table[RD_IconKind_Machine], 0) && MemoryMatchStruct(&icon->font, &icon_font),
+                  "a call's header shows its title, not its name, and a shell call's icon is the terminal's");
         UIShell_RtNode node = {0};
         String8 caret = rd_icon_kind_text_table[RD_IconKind_RightCaret], open_caret = rd_icon_kind_text_table[RD_IconKind_DownCaret];
         B32 no_caret = 1;
