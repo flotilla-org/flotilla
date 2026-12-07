@@ -114,6 +114,9 @@ pub enum Step {
     /// One try at realising it ended so. A failure is followed by a give-up with its cause,
     /// which the engine accepts once the kind's policy is spent.
     Attempted(Outcome),
+    /// One try ended so, as [`Step::Attempted`], but its request is kept once its attempts are
+    /// spent, not given up: its release tears down what a failed try may have left.
+    Kept(Outcome),
     /// A try made before its pending retry was due failed so; it is not counted. Nothing is
     /// written when the pending failure already says this.
     FailedEarly { cause: Cause, retryable: bool },
@@ -341,7 +344,7 @@ fn evidence(name: &str, step: &Step) -> StepWorld {
             world.holders = Some(holders.clone());
             world.blockers = Some(blockers.clone());
         }
-        Step::Attempted(_) | Step::FailedEarly { .. } => {}
+        Step::Attempted(_) | Step::Kept(_) | Step::FailedEarly { .. } => {}
     }
     world
 }
@@ -461,10 +464,11 @@ where
         let mut home = self.home.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let world = evidence(name, step);
         match step {
-            Step::Attempted(outcome) => {
+            Step::Attempted(outcome) | Step::Kept(outcome) => {
                 apply_attempt::<K, _, _>(
                     &mut *home,
                     outcome,
+                    matches!(step, Step::Attempted(_)),
                     |home| home.get(name).map(|resource| resource.state().clone()),
                     |home, edge| home.apply(name, edge, &world, at).map(|_| ()),
                 )?;
@@ -493,9 +497,11 @@ where
 
 /// Finish a durable exhausted attempt before accepting another report of the same failure.
 /// Read and write use the same home lock; a failed GiveUp therefore resumes without retallying.
+/// One that `gives_up` not is only recorded.
 fn apply_attempt<K: LifecycleKind, H, E>(
     home: &mut H,
     outcome: &Outcome,
+    gives_up: bool,
     state: impl Fn(&H) -> Option<LifecycleState>,
     mut apply: impl FnMut(&mut H, LifecycleEdge) -> Result<(), E>,
 ) -> Result<(), E> {
@@ -512,7 +518,7 @@ fn apply_attempt<K: LifecycleKind, H, E>(
     if exhausted(home).as_ref().is_none_or(|last| Some(last) != cause) {
         apply(home, Attempted { outcome: outcome.clone() }.into())?;
     }
-    if let Some(cause) = cause.filter(|_| exhausted(home).is_some()) {
+    if let Some(cause) = cause.filter(|_| gives_up && exhausted(home).is_some()) {
         apply(home, GiveUp { cause: cause.clone() }.into())?;
     }
     Ok(())

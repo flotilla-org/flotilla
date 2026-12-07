@@ -438,12 +438,12 @@ fn clone_object(record: CloneRecord) -> Option<Record<flotilla_resources::Clone>
 fn environment_object(record: EnvironmentRecord) -> Option<Record<Environment>> {
     let phase = match &record.reading {
         LifecycleReading::Released => return None,
-        LifecycleReading::InProgress | LifecycleReading::Retrying { .. } | LifecycleReading::Exhausted { .. } => {
-            EnvironmentPhase::Provisioning
-        }
+        LifecycleReading::InProgress | LifecycleReading::Retrying { .. } => EnvironmentPhase::Provisioning,
         LifecycleReading::Ready { .. } => EnvironmentPhase::Ready,
         LifecycleReading::Lost { .. } => EnvironmentPhase::Lost,
-        LifecycleReading::Failed { .. } | LifecycleReading::GaveUp { .. } => EnvironmentPhase::Failed,
+        // A vessel's environment whose attempts are spent is kept, not given up, until its vessel's
+        // end releases it: it is tried no more.
+        LifecycleReading::Failed { .. } | LifecycleReading::Exhausted { .. } | LifecycleReading::GaveUp { .. } => EnvironmentPhase::Failed,
     };
     let launch = record.launch.clone().unwrap_or_default();
     let status = EnvironmentStatus {

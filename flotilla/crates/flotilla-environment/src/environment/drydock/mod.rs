@@ -480,7 +480,14 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
                 return handle.destroy().await;
             }
         }
-        self.api.destroy(&self.instance, backing_id).await.map_err(api_error)
+        destroyed(self.api.destroy(&self.instance, backing_id).await)
+    }
+}
+/// A destroy drydock answers with not found finds the environment already gone.
+fn destroyed(result: Result<(), ApiError>) -> Result<(), String> {
+    match result {
+        Err(error) if error.is_not_found() => Ok(()),
+        result => result.map_err(api_error),
     }
 }
 fn size(s: &flotilla_resources::CloudSandboxSize) -> wire::Size {
@@ -628,7 +635,7 @@ impl ProvisionedEnvironment for DrydockEnvironment {
         }
     }
     async fn destroy(&self) -> Result<(), String> {
-        self.api.destroy(&self.instance, &self.backing).await.map_err(api_error)?;
+        destroyed(self.api.destroy(&self.instance, &self.backing).await)?;
         if let Some(agent) = &self.agent {
             agent.close().await;
         }
