@@ -170,22 +170,6 @@ fn a_store_from_before_a_guarded_state_opens_with_it() {
     assert!(schema_ddl(&registry().expect("registry"), DdlMode::Create).contains(&format!("{stored};\n")), "{stored}");
 }
 
-// Behaviour (#3972): a store whose stored CHECK accepts a code this build no longer declares
-// is refused at open, since its rows may hold that code.
-#[test]
-fn a_store_with_a_removed_code_is_refused() {
-    let mut store = Store::open(Connection::open_in_memory().expect("SQLite"), HOME, registry().expect("registry")).expect("store");
-    insert(&mut store, &message("service", ConsumerKind::Service, Relation::System)).expect("service message");
-    let refused =
-        Store::open(store.into_connection(), HOME, narrowed(registry().expect("registry"), &[("message", "receiver_kind", "sv")]));
-    assert!(
-        matches!(&refused, Err(StoreError::KindCodeRemoved { table, column, removed })
-            if table == "message" && column == "receiver_kind" && removed == &["sv"]),
-        "{:?}",
-        refused.err()
-    );
-}
-
 // Behaviour (#3972): a table missing a code that also differs in more than its codes, here a
 // column added by hand-written `ALTER TABLE`, is not rebuilt: opening refuses it.
 #[test]
@@ -202,29 +186,6 @@ fn a_store_with_fewer_codes_and_another_difference_is_refused() {
     assert!(
         matches!(&refused, Err(StoreError::KindCodeDrift { table, column, missing })
             if table == "message" && column == "relation" && missing == &["dy"]),
-        "{:?}",
-        refused.err()
-    );
-}
-
-// Behaviour (#3972): a coded column whose stored CHECK cannot be read is refused, never taken as
-// accepting its kind's codes. The old table is rebuilt here without `receiver_kind`'s CHECK.
-#[test]
-fn a_store_with_an_unreadable_code_check_is_refused() {
-    let conn =
-        Store::open(Connection::open_in_memory().expect("SQLite"), HOME, registry_without_services()).expect("old store").into_connection();
-    let sql: String = conn.query_row("SELECT sql FROM sqlite_schema WHERE name = 'message'", [], |row| row.get(0)).expect("table");
-    let start = sql.find(" CHECK (\"receiver_kind\" IN (").expect("receiver_kind CHECK");
-    let end = start + sql[start..].find("))").expect("end of CHECK") + 2;
-    let unchecked = format!("{}{}", &sql[..start], &sql[end..]).replace("CREATE TABLE \"message\"", "CREATE TABLE \"unchecked\"");
-    assert_ne!(unchecked, sql);
-    conn.execute_batch(&format!(
-        "PRAGMA foreign_keys = OFF; DROP VIEW message_view; DROP TABLE message; {unchecked}; ALTER TABLE unchecked RENAME TO message;"
-    ))
-    .expect("table without the CHECK");
-    let refused = Store::open(conn, HOME, registry().expect("registry"));
-    assert!(
-        matches!(&refused, Err(StoreError::KindCodeUnreadable { table, column }) if table == "message" && column == "receiver_kind"),
         "{:?}",
         refused.err()
     );

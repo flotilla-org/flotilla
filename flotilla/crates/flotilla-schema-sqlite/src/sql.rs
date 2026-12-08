@@ -23,9 +23,6 @@ pub(crate) struct TableSql {
     pub field_aliases: Vec<String>,
     /// Earlier column names, old to current, which log entries may use.
     pub aliases: BTreeMap<String, String>,
-    /// Columns a previous generation stored and this one dropped: a log entry naming one is read,
-    /// and the value dropped.
-    pub retired: Vec<String>,
     pub insert: String,
     /// A `child` or state-data table: the row inserted, or its values replaced, by key. Empty for
     /// other tables.
@@ -438,7 +435,6 @@ impl TableSql {
             own_key: table.own_key,
             field_aliases: table.field_aliases.clone(),
             aliases: table.aliases.iter().cloned().collect(),
-            retired: table.retired.clone(),
             columns: columns.into(),
             insert,
             upsert,

@@ -15,6 +15,7 @@ mod handle;
 mod history;
 mod homes;
 mod interning;
+mod later_build;
 mod log;
 mod observers;
 mod ownership;
