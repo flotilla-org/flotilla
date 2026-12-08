@@ -256,11 +256,12 @@ impl AgentClient for DrydockClient {
     fn platform(&self) -> Option<flotilla::Platform> {
         self.0.hello().platform.as_ref().map(|platform| flotilla::Platform::new(&platform.os, &platform.architecture))
     }
+    // flotilla owns only the environment; drydockd writes egress capture and its CA apart.
     async fn configure(&self, configuration: flotilla::Configuration) -> io::Result<String> {
-        self.0.configure(drydock_agent::Configuration { environment: configuration.environment, ..Default::default() }).await
+        self.0.configure_environment(&configuration.environment).await
     }
     async fn configuration_tag(&self) -> io::Result<String> {
-        self.0.configuration().await.map(|current| current.etag)
+        self.0.environment().await.map(|current| current.etag)
     }
     async fn run(&self, request: flotilla::Exec, limit: usize) -> io::Result<Output> {
         self.0.run(exec(request), limit).await.map(collected)

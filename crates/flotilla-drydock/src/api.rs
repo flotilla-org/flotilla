@@ -131,4 +131,41 @@ impl flotilla::ProviderApi for DrydockApi {
     async fn relay(&self, provider: &str, id: &str) -> ApiResult<flotilla::ByteStream> {
         self.0.relay(provider, id).await.map_err(api_error)
     }
+    async fn put_egress(&self, provider: &str, id: &str, request: &flotilla::EgressCaptureRequest) -> ApiResult<flotilla::EgressCapture> {
+        convert(&self.0.put_egress(provider, id, &to_drydock(request)?).await.map_err(api_error)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use drydock_protocol as wire;
+
+    use super::*;
+
+    // An egress capture crosses to drydock's own shapes whole, its authorization included, and
+    // drydock's answer, with what only drydock reads, comes back.
+    #[test]
+    fn an_egress_capture_crosses_to_drydock_whole() {
+        let request = flotilla::EgressCaptureRequest {
+            upstream: flotilla::EgressUpstream::Unix("/run/purser/proxy.sock".into()),
+            ca_pem: "-----BEGIN CERTIFICATE-----".into(),
+            proxy_authorization: "client:secret".into(),
+        };
+        let answer = wire::EgressCapture {
+            upstream: wire::EgressUpstream::Unix("/run/purser/proxy.sock".into()),
+            resolved: Some("127.0.0.1:1".parse().expect("address")),
+            ready: false,
+            error: Some(wire::ExposureError { code: wire::ExposureErrorCode::VesselUnreachable, reason: "agent gone".into() }),
+        };
+
+        let sent: wire::EgressCaptureRequest = to_drydock(&request).expect("drydock's request");
+        let received: flotilla::EgressCapture = convert(&answer).expect("flotilla's capture");
+
+        assert_eq!(sent.upstream, wire::EgressUpstream::Unix("/run/purser/proxy.sock".into()));
+        assert_eq!(sent.ca_pem, request.ca_pem);
+        assert_eq!(sent.proxy_authorization.expose(), "client:secret");
+        assert_eq!(received.upstream, request.upstream);
+        assert!(!received.ready);
+        assert_eq!(received.error.map(|error| error.reason), Some("agent gone".into()));
+    }
 }

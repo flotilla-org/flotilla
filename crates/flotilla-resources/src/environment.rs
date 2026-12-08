@@ -174,6 +174,9 @@ pub struct CloudSandboxEnvironmentSpec {
     /// Who the vessel's processes run as; absent, as its agent runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user: Option<EnvironmentUser>,
+    /// The Tender scope of the purser all the vessel's egress goes through; none for an open vessel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture: Option<String>,
 }
 
 /// A user and group by number, as the vessel's processes run.
@@ -200,6 +203,8 @@ impl<'de> Deserialize<'de> for CloudSandboxEnvironmentSpec {
             mounts: Vec<EnvironmentMount>,
             #[serde(default)]
             user: Option<EnvironmentUser>,
+            #[serde(default)]
+            capture: Option<String>,
         }
         let mut stored = Stored::deserialize(deserializer)?;
         // ADR 0047: remove one fleet roll after #3765. Lift preceding-generation
@@ -231,6 +236,7 @@ impl<'de> Deserialize<'de> for CloudSandboxEnvironmentSpec {
             probe_needs,
             mounts: stored.mounts,
             user: stored.user,
+            capture: stored.capture,
         })
     }
 }
@@ -749,6 +755,7 @@ mod cloud_schema_tests {
                 mounts: Vec::new(),
                 user: None,
                 env: BTreeMap::from([("VALUE".into(), value)]),
+                capture: None,
             }),
             ..Default::default()
         };

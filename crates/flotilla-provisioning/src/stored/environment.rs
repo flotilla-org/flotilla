@@ -125,6 +125,9 @@ pub struct CloudSandboxRecipe {
     pub mounts: Vec<flotilla_resources::EnvironmentMount>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user: Option<flotilla_resources::EnvironmentUser>,
+    /// The Tender scope of the purser the vessel's egress is captured to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture: Option<String>,
 }
 
 impl CloudSandboxRecipe {

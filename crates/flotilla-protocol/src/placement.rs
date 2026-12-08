@@ -70,6 +70,10 @@ pub struct PlacementDecision {
     /// The machine whose filesystem the drydock provider's host paths name, when it mounts them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_storage_host: Option<String>,
+    /// The Tender scope of the proxy the vessel's egress is captured to, when its provider
+    /// instance runs vessels captured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_capture: Option<String>,
     /// The identifier of the environment provider admission resolved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_instance: Option<String>,

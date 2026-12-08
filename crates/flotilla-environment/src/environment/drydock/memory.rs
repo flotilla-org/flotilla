@@ -12,6 +12,7 @@ pub(crate) struct MemoryApi {
     pub environments: Mutex<BTreeMap<String, Environment>>,
     pub inwards: Mutex<BTreeMap<(String, String), Inward>>,
     pub outwards: Mutex<BTreeMap<(String, String), Outward>>,
+    pub egress: Mutex<BTreeMap<String, EgressCaptureRequest>>,
     /// Each observe call's cursor.
     pub cursors: Mutex<Vec<Option<String>>>,
     /// What each observe call returns; an empty queue answers a closed stream error.
@@ -38,6 +39,7 @@ impl MemoryApi {
                     host_filesystem: false,
                     storage: Vec::new(),
                     remaps_users: None,
+                    egress: None,
                 },
                 readiness: Readiness::Ready,
                 storage_host: None,
@@ -45,6 +47,7 @@ impl MemoryApi {
             environments: Default::default(),
             inwards: Default::default(),
             outwards: Default::default(),
+            egress: Default::default(),
             cursors: Default::default(),
             streams: tokio::sync::Mutex::new(receiver),
             refuse_provision: Default::default(),
@@ -163,6 +166,19 @@ impl ProviderApi for MemoryApi {
     async fn outward(&self, provider: &str, id: &str, name: &str) -> ApiResult<Outward> {
         self.environment(provider, id)?;
         self.outwards.lock().expect("outwards").get(&(id.into(), name.into())).cloned().ok_or_else(|| ApiError::not_found(name.to_owned()))
+    }
+    async fn put_egress(&self, provider: &str, id: &str, request: &EgressCaptureRequest) -> ApiResult<EgressCapture> {
+        self.environment(provider, id)?;
+        let declared = self.declaration.lock().expect("declaration").capabilities.egress.clone();
+        if !declared.is_some_and(|egress| egress.routes.contains(&EgressRoute::TransparentProxy)) {
+            return Err(ApiError::protocol(
+                ProtocolErrorKind::Refused,
+                "refused",
+                "the provider does not declare the transparent_proxy route",
+            ));
+        }
+        self.egress.lock().expect("egress").insert(id.into(), request.clone());
+        Ok(EgressCapture { upstream: request.upstream.clone(), ready: true, error: None })
     }
     async fn reach_kind(&self, provider: &str, id: &str) -> ApiResult<ReachKind> {
         self.environment(provider, id)?;

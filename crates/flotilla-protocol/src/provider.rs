@@ -117,6 +117,20 @@ pub struct ProviderAdvertisement {
     /// The drydockd serving the instance, for a drydock provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drydock: Option<PublicationId>,
+    /// For an instance whose vessels run captured: the proxy they use, and why it cannot be used.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capture: Option<ProviderCapture>,
+}
+
+/// A captured instance's proxy, as its host found it when it advertised.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderCapture {
+    /// The Tender scope the proxy publishes `purser/proxy` and `purser/control` under.
+    pub purser: String,
+    /// Why no vessel can be captured here: its provider cannot capture, or the scope does not
+    /// resolve. Absent when it can.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unmet: Option<String>,
 }
 
 /// A Tender publication's identity: a drydockd is named by the one it serves its API under.

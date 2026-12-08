@@ -173,6 +173,7 @@ fn providers() -> Vec<(Arc<dyn EnvironmentProvider>, flotilla_resources::Environ
                     user: None,
                     probe_needs: Default::default(),
                     env: Default::default(),
+                    capture: None,
                 }),
                 ..Default::default()
             },
@@ -313,6 +314,7 @@ fn advertisement_fields_default_when_omitted(tc: hegel::TestCase) {
         capabilities: provider.capabilities().unwrap(),
         readiness: ProviderReadiness::Ready,
         drydock: None,
+        capture: None,
     };
     let mut value = serde_json::to_value(&advertisement).unwrap();
     let nested = tc.draw(gs::booleans());

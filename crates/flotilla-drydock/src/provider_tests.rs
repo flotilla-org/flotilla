@@ -155,7 +155,11 @@ impl HostFixture {
         let seams = Seams {
             dialer: self.dialer.clone(),
             builds: Arc::new(Build),
-            guest: ::drydock::exposures::GuestLayout { hosts: self.root.join("hosts"), sockets: self.root.join("guest") },
+            guest: ::drydock::exposures::GuestLayout {
+                hosts: self.root.join("hosts"),
+                sockets: self.root.join("guest"),
+                authorization: self.root.join("proxy-authorization"),
+            },
             timing: ::drydock::exposures::Timing {
                 connect: Duration::from_secs(3),
                 retry: Duration::from_millis(100),
@@ -243,6 +247,7 @@ pub(super) fn spec() -> flotilla_resources::EnvironmentSpec {
             mounts: Vec::new(),
             user: None,
             env: Default::default(),
+            capture: None,
         }),
         ..Default::default()
     }

@@ -39,6 +39,7 @@ fn spec() -> flotilla_resources::EnvironmentSpec {
             mounts: Vec::new(),
             user: None,
             env: Default::default(),
+            capture: None,
         }),
         ..Default::default()
     }
@@ -158,6 +159,42 @@ async fn lifecycle_through_environment_provider() {
     provider.destroy(first.backing_id()).await.unwrap();
     provider.destroy(first.backing_id()).await.unwrap();
     assert!(provider.list_backings().await.unwrap().is_empty());
+}
+
+// A provider that declares a transparent proxy route can capture its vessels, whose egress is
+// then put to drydock as the proxy's socket, its CA and the client's authorization; one that
+// does not is refused, and never left running open.
+#[tokio::test]
+async fn a_vessel_is_captured_only_by_a_provider_that_declares_its_route() {
+    let fixture = Fixture::new();
+    let provider = fixture.provider();
+    let prepared = provider.prepare(&spec(), &Default::default()).await.unwrap();
+    let vessel = provider.provision(EnvironmentId::new("crew"), &prepared, Default::default()).await.unwrap();
+    let capture = EgressCapture {
+        upstream: PathBuf::from("/run/purser/proxy.sock"),
+        ca_pem: "-----BEGIN CERTIFICATE-----".into(),
+        proxy_authorization: "client:secret".into(),
+    };
+
+    let undeclared = vessel.capture_egress(&capture).await;
+    let undeclared_route = provider.capabilities().expect("declared").egress_route;
+    fixture.api.declaration.lock().unwrap().capabilities.egress =
+        Some(wire::EgressCapability { routes: vec![wire::EgressRoute::TransparentProxy] });
+    provider.detect_readiness().await;
+    let declared = vessel.capture_egress(&capture).await;
+
+    assert!(undeclared.is_err());
+    assert_ne!(undeclared_route, flotilla_protocol::provider::EgressRoute::TransparentProxy);
+    assert_eq!(provider.capabilities().expect("declared").egress_route, flotilla_protocol::provider::EgressRoute::TransparentProxy);
+    assert_eq!(declared, Ok(()));
+    assert_eq!(
+        fixture.api.egress.lock().unwrap().get(vessel.backing_id()),
+        Some(&wire::EgressCaptureRequest {
+            upstream: wire::EgressUpstream::Unix("/run/purser/proxy.sock".into()),
+            ca_pem: "-----BEGIN CERTIFICATE-----".into(),
+            proxy_authorization: "client:secret".into(),
+        })
+    );
 }
 
 // The agent is reached through the inward exposure of its socket, which the

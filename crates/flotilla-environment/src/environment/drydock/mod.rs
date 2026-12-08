@@ -59,6 +59,7 @@ pub struct DrydockEnvironmentProvider {
     module: String,
     publication: Option<flotilla_protocol::provider::PublicationId>,
     lab_reach: Option<(String, u16)>,
+    capture: Option<String>,
     guest: GuestLayout,
     agent_timeout: Duration,
     owner: Arc<()>,
@@ -78,6 +79,7 @@ impl DrydockEnvironmentProvider {
             module,
             publication: None,
             lab_reach: None,
+            capture: None,
             guest: GuestLayout::default(),
             agent_timeout: AGENT_CONNECT_TIMEOUT,
             owner: Arc::new(()),
@@ -115,6 +117,11 @@ impl DrydockEnvironmentProvider {
     /// The drydockd serving this instance, by the publication its API is named by.
     pub fn with_publication(mut self, publication: Option<flotilla_protocol::provider::PublicationId>) -> Self {
         self.publication = publication;
+        self
+    }
+    /// Runs this instance's vessels captured, through the purser Tender publishes under `scope`.
+    pub fn with_capture(mut self, scope: Option<String>) -> Self {
+        self.capture = scope;
         self
     }
     pub fn with_lab_reach(mut self, reach: Option<(String, u16)>) -> Self {
@@ -301,6 +308,9 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
     }
     fn drydock(&self) -> Option<flotilla_protocol::provider::PublicationId> {
         self.publication.clone()
+    }
+    fn capture(&self) -> Option<String> {
+        self.capture.clone()
     }
     async fn detect_readiness(&self) -> ProviderReadiness {
         match self.declaration().await {
@@ -517,7 +527,10 @@ fn capabilities(declaration: &wire::ProviderDeclaration) -> ProviderCapabilities
         reference_root: None,
         suspend_resume: false,
         export: false,
-        egress_route: EgressRoute::Open,
+        egress_route: match c.egress.as_ref().is_some_and(|egress| egress.routes.contains(&wire::EgressRoute::TransparentProxy)) {
+            true => EgressRoute::TransparentProxy,
+            false => EgressRoute::Open,
+        },
         egress_enforcement: EgressEnforcement::Advisory,
         fallback_runner: c.fallback_runner,
         receives_host_tools: true,
@@ -632,6 +645,20 @@ impl ProvisionedEnvironment for DrydockEnvironment {
         match &self.agent {
             Some(agent) => Arc::new(vessel_agent::DrydockVesselAgent { runner: agent.clone(), exposures: self.exposures.clone() }),
             None => Arc::new(UnavailableAgent("inventory handle requires provision before guest access".into())),
+        }
+    }
+    async fn capture_egress(&self, capture: &EgressCapture) -> Result<(), String> {
+        let upstream = capture.upstream.to_str().ok_or("the proxy's socket path is not UTF-8")?.to_owned();
+        let request = wire::EgressCaptureRequest {
+            upstream: wire::EgressUpstream::Unix(upstream),
+            ca_pem: capture.ca_pem.clone(),
+            proxy_authorization: capture.proxy_authorization.clone(),
+        };
+        let captured = self.api.put_egress(&self.instance, &self.backing, &request).await.map_err(api_error)?;
+        match (captured.ready, captured.error) {
+            (true, _) => Ok(()),
+            (false, Some(error)) => Err(format!("egress capture is not working: {}", error.reason)),
+            (false, None) => Err("egress capture is not working yet".into()),
         }
     }
     async fn destroy(&self) -> Result<(), String> {

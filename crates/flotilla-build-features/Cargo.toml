@@ -11,6 +11,8 @@ publish = false
 proc-macro2 = "1"
 quote = "1"
 # #4263: flotilla-tui's crokey proc macro takes crossterm on the host, and through parking_lot these.
+# Purser's certificate parsing (x509-parser, through rcgen) takes displaydoc with `std`.
+displaydoc = "0.2"
 libc = { workspace = true }
 log = { version = "0.4", default-features = false, features = ["std"] }
 smallvec = { version = "1", default-features = false, features = ["const_generics", "const_new"] }
