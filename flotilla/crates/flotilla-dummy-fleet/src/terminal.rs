@@ -241,7 +241,7 @@ impl DummySessions {
                 environment: session.environment.clone(),
                 command: session.command.clone(),
                 cwd: session.cwd.clone(),
-                crew: session.launched.clone(),
+                crew: session.launched.clone().map(Box::new),
             });
             let record = session.record();
             events.extend(record.turns.iter().map(|turn| Event::Turn {
@@ -309,6 +309,9 @@ pub const DUMMY_CLEAT_DAEMON: &str = "default";
 pub struct DummyTerminalPool {
     fleet: Arc<DummyFleet>,
     environment: String,
+    /// The environment's home directory, which a session's own environment may override, as
+    /// cleat's sessions take theirs.
+    home: Option<String>,
 }
 
 impl DummyTerminalPool {
@@ -322,6 +325,9 @@ impl DummyTerminalPool {
         if self.fleet.sessions.is_destroyed(&self.environment) {
             return Err(format!("session {name} cannot start: environment {} is gone", self.environment));
         }
+        let environment: TerminalEnvVars =
+            self.home.iter().map(|home| ("HOME".to_owned(), home.clone())).chain(environment.iter().cloned()).collect();
+        let environment = &environment;
         let identity = CrewIdentity::from_environment(environment);
         let script = environment.iter().rev().find(|(key, _)| key == DUMMY_SCRIPT_ENV).map(|(_, script)| script.as_str());
         let launched = match (identity, script) {
@@ -339,7 +345,7 @@ impl DummyTerminalPool {
             environment: self.environment.clone(),
             command: command.into(),
             cwd: cwd.clone(),
-            crew: launched.clone(),
+            crew: launched.clone().map(Box::new),
         });
         let session = Arc::new(DummySession::new(name, &self.environment, command.into(), cwd.clone(), launched));
         self.fleet.sessions.lock().insert(name.into(), Arc::clone(&session));
@@ -534,7 +540,11 @@ impl Factory for DummyTerminalPoolFactory {
             .find_env_var("FLOTILLA_ENVIRONMENT_ID")
             .filter(|id| !id.is_empty())
             .ok_or_else(|| vec![UnmetRequirement::MissingEnvVar("FLOTILLA_ENVIRONMENT_ID".into())])?;
-        Ok(Arc::new(DummyTerminalPool { fleet: Arc::clone(&self.fleet), environment: environment.into() }))
+        if self.fleet.vendor.runner(environment).is_none() {
+            self.fleet.hosts.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(environment.to_owned());
+        }
+        let home = env.find_env_var("HOME").map(str::to_owned);
+        Ok(Arc::new(DummyTerminalPool { fleet: Arc::clone(&self.fleet), environment: environment.into(), home }))
     }
 }
 
@@ -560,7 +570,7 @@ mod tests {
     async fn a_supervisor_resumes_each_stalled_crew_its_turns_name() {
         let fleet = DummyFleet::new(DummyFleetConfig { agent: quick_crews(), ..DummyFleetConfig::default() });
         let (_daemon, mut recorded) = FakeDaemon::serve(&fleet, "env-a", "", 0).await;
-        let pool = DummyTerminalPool { fleet: Arc::clone(&fleet), environment: "env-a".into() };
+        let pool = DummyTerminalPool { fleet: Arc::clone(&fleet), environment: "env-a".into(), home: None };
         let path = ExecutionEnvironmentPath::new("/workspace");
         pool.ensure_session(SESSION, "flotilla-dummy-crew", &path, &launch_environment(&CrewScript::Supervisor), &[])
             .await
@@ -585,8 +595,8 @@ mod tests {
     #[tokio::test]
     async fn environment_destruction_removes_only_its_sessions() {
         let fleet = DummyFleet::new(DummyFleetConfig::default());
-        let one = DummyTerminalPool { fleet: Arc::clone(&fleet), environment: "one".into() };
-        let two = DummyTerminalPool { fleet: Arc::clone(&fleet), environment: "two".into() };
+        let one = DummyTerminalPool { fleet: Arc::clone(&fleet), environment: "one".into(), home: None };
+        let two = DummyTerminalPool { fleet: Arc::clone(&fleet), environment: "two".into(), home: None };
         let path = ExecutionEnvironmentPath::new("/workspace");
         one.launch("one-session", "shell", &path, &vec![]).expect("one");
         two.launch("two-session", "shell", &path, &vec![]).expect("two");
@@ -603,8 +613,8 @@ mod tests {
     #[tokio::test]
     async fn a_destroyed_environment_starts_no_session() {
         let fleet = DummyFleet::new(DummyFleetConfig::default());
-        let one = DummyTerminalPool { fleet: Arc::clone(&fleet), environment: "one".into() };
-        let two = DummyTerminalPool { fleet: Arc::clone(&fleet), environment: "two".into() };
+        let one = DummyTerminalPool { fleet: Arc::clone(&fleet), environment: "one".into(), home: None };
+        let two = DummyTerminalPool { fleet: Arc::clone(&fleet), environment: "two".into(), home: None };
         let path = ExecutionEnvironmentPath::new("/workspace");
         one.ensure_session("before", "shell", &path, &vec![], &[]).await.expect("launched before");
         fleet.sessions.destroy_environment(&fleet, "one");
@@ -620,8 +630,8 @@ mod tests {
     #[tokio::test]
     async fn a_pool_reaches_only_its_own_environments_sessions() {
         let fleet = DummyFleet::new(DummyFleetConfig::default());
-        let one = DummyTerminalPool { fleet: Arc::clone(&fleet), environment: "one".into() };
-        let two = DummyTerminalPool { fleet: Arc::clone(&fleet), environment: "two".into() };
+        let one = DummyTerminalPool { fleet: Arc::clone(&fleet), environment: "one".into(), home: None };
+        let two = DummyTerminalPool { fleet: Arc::clone(&fleet), environment: "two".into(), home: None };
         let path = ExecutionEnvironmentPath::new("/workspace");
         one.ensure_session("one-session", "shell", &path, &vec![], &[]).await.expect("one");
         two.ensure_session(SESSION, "flotilla-dummy-crew", &path, &launch_environment(&CrewScript::Supervisor), &[]).await.expect("two");
@@ -646,7 +656,7 @@ mod tests {
         let mut config = DummyFleetConfig::default();
         config.terminal.refusal_rate = 1.0;
         let fleet = DummyFleet::new(config);
-        let pool = DummyTerminalPool { fleet: Arc::clone(&fleet), environment: "env-a".into() };
+        let pool = DummyTerminalPool { fleet: Arc::clone(&fleet), environment: "env-a".into(), home: None };
         let path = ExecutionEnvironmentPath::new("/workspace");
         pool.ensure_session(SESSION, "flotilla-dummy-crew", &path, &launch_environment(&CrewScript::Supervisor), &[])
             .await
@@ -663,7 +673,7 @@ mod tests {
         let mut config = DummyFleetConfig::default();
         config.terminal.refusal_rate = 0.5;
         let fleet = DummyFleet::new(config);
-        let pool = DummyTerminalPool { fleet: Arc::clone(&fleet), environment: "env-a".into() };
+        let pool = DummyTerminalPool { fleet: Arc::clone(&fleet), environment: "env-a".into(), home: None };
         pool.ensure_session(SESSION, "flotilla-dummy-crew", &path, &launch_environment(&CrewScript::Supervisor), &[])
             .await
             .expect("launch");
@@ -792,7 +802,7 @@ mod tests {
             let fleet = DummyFleet::new(DummyFleetConfig { agent, ..DummyFleetConfig::default() });
             let (daemon, mut recorded) =
                 FakeDaemon::serve(&fleet, "env-a", "https://forge.dummy.invalid/dummy/fleet/pulls/", handoff_refusals).await;
-            let pool = DummyTerminalPool { fleet: Arc::clone(&fleet), environment: "env-a".into() };
+            let pool = DummyTerminalPool { fleet: Arc::clone(&fleet), environment: "env-a".into(), home: None };
             let working = || fleet.sessions.get(SESSION).expect("session").working();
             pool.ensure_session(
                 SESSION,
@@ -903,7 +913,7 @@ mod tests {
         let fleet = DummyFleet::with_http(config, Arc::new(InProcessClient::new(Arc::clone(&fake))));
         let (_daemon, mut recorded) =
             FakeDaemon::serve(&fleet, "env-a", "https://fake-forge.test:3443/github/flotilla-org/flotilla/pulls/", 0).await;
-        let pool = DummyTerminalPool { fleet: Arc::clone(&fleet), environment: "env-a".into() };
+        let pool = DummyTerminalPool { fleet: Arc::clone(&fleet), environment: "env-a".into(), home: None };
         let script = CrewScript::coder(None, "flotilla-org/flotilla".into());
         pool.ensure_session(
             SESSION,
@@ -944,7 +954,7 @@ mod tests {
 
         let fleet = DummyFleet::open(config.clone(), state.path()).expect("open");
         let (_first, mut recorded) = FakeDaemon::serve(&fleet, "env-a", PULLS, 0).await;
-        let pool = DummyTerminalPool { fleet: Arc::clone(&fleet), environment: "env-a".into() };
+        let pool = DummyTerminalPool { fleet: Arc::clone(&fleet), environment: "env-a".into(), home: None };
         let path = ExecutionEnvironmentPath::new("/workspace");
         pool.ensure_session(SESSION, "flotilla-dummy-crew", &path, &launch_environment(&script), &[]).await.expect("launch");
         assert_eq!(next(&mut recorded).await, "submit");

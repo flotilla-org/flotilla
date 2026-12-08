@@ -4,7 +4,8 @@
 //! `FLOTILLA_DAEMON_SOCKET`, and Claude Code posts its hooks to `FLOTILLA_HOOK_URL`, which the
 //! vessel's agent forwards to the daemon's socket for that environment. A dummy crew has no
 //! process inside a container, so it connects to the controller socket the vessel's agent
-//! forwards to (the vendor's forward target) for both. The difference is in what the daemon
+//! forwards to (the vendor's forward target) for both. A crew on this host itself connects to the
+//! daemon socket its launch names, as a host-direct crew's `flotilla` does. The difference is in what the daemon
 //! sees: a mounted socket lets it read the calling process's environment for kernel-peer
 //! claims, while a forwarded connection carries only the claims the client's Hello states.
 //! Here the Hello states the same claims a real crew's `flotilla` reads from its environment.
@@ -93,6 +94,33 @@ impl CrewLink<'_> {
         Ok(address)
     }
 
+    /// Appends Claude Code's transcript line for hook `event` to the crew's session log, under the
+    /// home its environment gives Claude Code: in its vendor's backing, or, in an environment no
+    /// vendor made, on this host.
+    pub(crate) async fn transcribe(&self, event: &str) -> Result<(), String> {
+        let Some(home) = &self.identity.home else { return Ok(()) };
+        let session = self.identity.harness_session_id();
+        // Claude Code names a project's directory from its working directory.
+        let project: String = self.cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+        let path = Path::new(home).join("projects").join(project).join(format!("{session}.jsonl"));
+        let line = format!("{}\n", serde_json::json!({ "type": event, "sessionId": session, "cwd": self.cwd }));
+        if !self.fleet.on_host(self.environment) {
+            return match self.fleet.vendor.append(self.environment, &path, &line) {
+                true => Ok(()),
+                false => Err(format!("environment {} is gone", self.environment)),
+            };
+        }
+        let directory = path.parent().expect("a project directory");
+        tokio::fs::create_dir_all(directory).await.map_err(|error| format!("create {}: {error}", directory.display()))?;
+        let mut file = tokio::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .await
+            .map_err(|error| format!("open {}: {error}", path.display()))?;
+        tokio::io::AsyncWriteExt::write_all(&mut file, line.as_bytes()).await.map_err(|error| format!("write {}: {error}", path.display()))
+    }
+
     /// Deliver Claude Code's hook `event`, as Claude Code does for the crew's session.
     pub(crate) async fn hook(&self, event: &str) -> Result<(), String> {
         let Some(session_name) = &self.identity.session else { return Ok(()) };
@@ -126,11 +154,16 @@ impl CrewLink<'_> {
         let deadline = tokio::time::Instant::now() + UNREACHABLE_PATIENCE;
         let mut backoff = Duration::from_millis(50);
         loop {
-            let error = match self.fleet.vendor.forward_target(self.environment) {
+            let socket = match self.fleet.on_host(self.environment) {
+                true => self.identity.daemon_socket.as_ref().map(PathBuf::from),
+                false => self.fleet.vendor.forward_target(self.environment),
+            };
+            let error = match socket {
                 Some(socket) => match attempt(socket).await {
                     Ok(done) => return Ok(done),
                     Err(error) => error,
                 },
+                None if self.fleet.on_host(self.environment) => "the crew's launch names no daemon socket".to_owned(),
                 None => format!("environment {} forwards no daemon endpoint", self.environment),
             };
             if tokio::time::Instant::now() >= deadline {

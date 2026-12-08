@@ -2301,6 +2301,7 @@ dependencies = [
  "flotilla-build-features",
  "flotilla-build-features-base",
  "flotilla-build-features-types",
+ "flotilla-connector-claude-code",
 ]
 
 [[package]]
@@ -2695,6 +2696,7 @@ dependencies = [
  "chrono",
  "fearnought",
  "flotilla-agent",
+ "flotilla-agent-connector",
  "flotilla-client",
  "flotilla-config",
  "flotilla-core",
@@ -2713,9 +2715,11 @@ dependencies = [
  "flotilla-resources",
  "flotilla-schema",
  "flotilla-schema-sqlite",
+ "flotilla-session-log-shipper",
  "flotilla-store",
  "flotilla-transport",
  "futures",
+ "object_store",
  "reqwest 0.13.2",
  "rigging-process",
  "rusqlite",

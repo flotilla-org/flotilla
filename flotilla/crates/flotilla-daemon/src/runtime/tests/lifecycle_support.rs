@@ -126,8 +126,14 @@ pub(super) async fn run_stage4a_flow_reaches_running_and_completes_convoy(
         profile.host_id.clone(),
         profile.host_direct_environment_name(),
     ));
-    let mut controller_handles =
-        spawn_controller_loops(Arc::clone(&state), &provisioning, NAMESPACE, ControllerSupervision::default(), RuntimeHealth::default());
+    let mut controller_handles = spawn_controller_loops(
+        Arc::clone(&state),
+        &provisioning,
+        NAMESPACE,
+        ControllerSupervision::default(),
+        RuntimeHealth::default(),
+        None,
+    );
     // The convoys' change request demand, as the runtime keeps it beside its controllers.
     let observation_daemon = Arc::clone(&daemon);
     controller_handles.push(tokio::spawn(attributed(caller("change request demands"), async move {

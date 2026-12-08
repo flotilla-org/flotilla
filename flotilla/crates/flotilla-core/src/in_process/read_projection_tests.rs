@@ -1827,7 +1827,7 @@ mod tests {
                 let session =
                     engine.terminals.request(&flotilla_provisioning_testkit::TerminalsFixture::agent(&vessel, "coder", "host-direct"));
                 let facts = TerminalLaunchFacts {
-                    agent: Some(AgentLaunch { adapter: "codex".into(), model: None, stance: "test".into() }),
+                    agent: Some(AgentLaunch { adapter: "codex".into(), model: None, stance: "test".into(), home: None, version: None }),
                     ..Default::default()
                 };
                 engine.terminals.ready(&session, &format!("pool-{index}"), &facts);

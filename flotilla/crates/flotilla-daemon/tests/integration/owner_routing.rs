@@ -11,6 +11,8 @@ use flotilla_protocol::{commands::CommandValue, result_set::front_door_publicati
 use flotilla_resources::{Convoy, Host, ResourceObject, WorkflowTemplate};
 use tender_types::{api::PublicationEntry, Availability};
 
+use crate::logged;
+
 /// Two hosts whose daemons follow each other's records, each with its own Tender instance: the
 /// second's convoy, and its name. Trusted, each follows the other through the other's front door;
 /// untrusted, neither holds a Binding of the other's door, and a peering carries the records.
@@ -90,7 +92,7 @@ async fn a_home_is_followed_through_its_front_door_while_it_is_published() {
 
     let stopped = there.stop().await;
     let unfollowed = format!("stopped following a home: its front door is gone home={home}");
-    logged(&logs, &unfollowed).await;
+    logged(&logs, &[&unfollowed]).await;
 
     let there = stopped.start().await;
     let after = there.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
@@ -116,7 +118,7 @@ async fn a_home_that_stops_answering_behind_its_published_door_is_followed_once_
 
     there.stop_answering();
     let retried = format!("change stream round failed; asking its front door again home={home}");
-    logged(&logs, &retried).await;
+    logged(&logs, &[&retried]).await;
     let stopped = tokio::time::Instant::now();
     // A template, unlike a convoy, is still there however long the outage lasts.
     there.apply::<WorkflowTemplate>("written-while-unanswered", CrewMix::Coder.workflow(0)).await;
@@ -132,20 +134,9 @@ async fn a_home_that_stops_answering_behind_its_published_door_is_followed_once_
     })
     .await;
     assert!(resumed.elapsed() <= Duration::from_secs(60), "followed again {:?} after the home answered", resumed.elapsed());
-    logged(&logs, &format!("change stream resumed home={home}")).await;
+    logged(&logs, &[&format!("change stream resumed home={home}")]).await;
     let unfollowed = format!("stopped following a home: its front door is gone home={home}");
     assert!(!logs.text().contains(&unfollowed), "the door stayed published: {}", logs.text());
-}
-
-/// Waits, in virtual time, until `logs` holds a line containing `line`.
-async fn logged(logs: &flotilla_log_testkit::Logs, line: &str) {
-    for _ in 0..600 {
-        if logs.lines().iter().any(|logged| logged.contains(line)) {
-            return;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    panic!("no line with {line:?}: {}", logs.text());
 }
 
 // A call arriving through a Binding of the home's front door is the calling host's, by the name the

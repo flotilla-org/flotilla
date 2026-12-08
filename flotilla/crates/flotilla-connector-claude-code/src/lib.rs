@@ -52,6 +52,10 @@ fn feeder(mut args: Vec<String>, request: &LaunchRequest, thread: &str) -> Launc
 }
 
 impl SessionLogs for ClaudeCode {
+    fn home(&self, environment: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+        environment("CLAUDE_CONFIG_DIR").or_else(|| environment("HOME").map(|home| format!("{home}/.claude")))
+    }
+
     fn session_log(&self, version: &str) -> Option<&'static dyn SessionLog> {
         match version {
             "2.1.337" => Some(&Transcripts),

@@ -51,6 +51,8 @@ pub struct FeederRecord {
     pub shape: String,
     pub brief: TerminalBrief,
     pub reading: LifecycleReading,
+    /// The harness it ran, fixed when it was realised: absent before.
+    pub agent: Option<crate::terminal_records::AgentLaunch>,
 }
 
 impl FeederRecord {

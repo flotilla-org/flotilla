@@ -24,3 +24,26 @@ mod test_daemon;
 mod test_module_registration;
 
 use flotilla_daemon_testkit::engine::{admit_convoy, engine, engine_environments};
+
+/// Waits, in virtual time, until `logs` holds a line containing each of `parts`.
+async fn logged(logs: &flotilla_log_testkit::Logs, parts: &[&str]) {
+    for _ in 0..600 {
+        if lines(logs, parts) > 0 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    panic!("no line with {parts:?}: {}", logs.text());
+}
+
+/// How many of `logs`' lines contain each of `parts`.
+fn lines(logs: &flotilla_log_testkit::Logs, parts: &[&str]) -> usize {
+    logs.lines().iter().filter(|line| parts.iter().all(|part| line.contains(part))).count()
+}
+
+/// The host's own host-direct kind.
+async fn host_direct_kind(daemon: &flotilla_daemon_testkit::daemon::TestDaemon) -> String {
+    let kinds = daemon.list::<flotilla_resources::FulfilmentKind>().await;
+    let kind = kinds.iter().find(|kind| kind.spec.realisation == flotilla_resources::FulfilmentRealisation::HostDirect);
+    kind.unwrap_or_else(|| panic!("the host's host-direct kind: {kinds:?}")).metadata.name.clone()
+}

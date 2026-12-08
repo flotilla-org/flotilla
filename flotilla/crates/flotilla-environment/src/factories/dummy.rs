@@ -64,6 +64,11 @@ impl DummyEnvironmentFactory {
         self.provider.runner(environment)
     }
 
+    /// A process inside the backing appends to a file: see [`DummyEnvironmentProvider::append`].
+    pub fn append(&self, environment: &str, path: &std::path::Path, content: &str) -> bool {
+        self.provider.append(environment, path, content)
+    }
+
     /// Act as the vendor: see [`DummyEnvironmentProvider::vanish`].
     pub fn vanish(&self, environment: &str) -> bool {
         self.provider.vanish(environment)

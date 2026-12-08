@@ -17,6 +17,8 @@ use flotilla_resources::{
     ResourceObject, TerminalSession, TerminalSessionPhase,
 };
 
+use crate::host_direct_kind;
+
 fn text<'a>(row: &'a Row, column: &str) -> &'a str {
     row.get(column).and_then(serde_json::Value::as_str).unwrap_or_default()
 }
@@ -772,18 +774,6 @@ async fn assert_told_once_and_withdrawn(fleet: &TestDaemon) {
         .collect();
     assert_eq!(told.len(), 1, "told once: {told:?}");
     assert_eq!((text(&told[0], "state"), text(&told[0], "reason")), ("Dropped", "Withdrawn"), "{told:?}");
-}
-
-/// The host's own host-direct kind.
-async fn host_direct_kind(daemon: &TestDaemon) -> String {
-    let kinds = daemon.list::<flotilla_resources::FulfilmentKind>().await;
-    kinds
-        .iter()
-        .find(|kind| matches!(kind.spec.realisation, flotilla_resources::FulfilmentRealisation::HostDirect))
-        .unwrap_or_else(|| panic!("the host's host-direct kind: {kinds:?}"))
-        .metadata
-        .name
-        .clone()
 }
 
 /// Abandons a convoy dispatched on `daemon`'s host-direct kind once its checkout is realised, and

@@ -14,11 +14,12 @@ use flotilla_state_machines::Resource;
 
 use super::{
     reads::{indexed, keyed, latest, ReadError, Reading, StoreReads, View},
-    terminals::holder_vessel,
+    terminals::{agent_view, holder_vessel},
     EngineError, Lifecycles,
 };
 use crate::stored::{
     process::{Process, ProcessKind, ProcessKindTag, ProcessRequest},
+    process_facts::ProcessLaunchFacts,
     Holder,
 };
 
@@ -43,10 +44,11 @@ pub fn request_of(request: &FeederLaunchRequest, home: &str) -> Result<ProcessRe
     })
 }
 
-/// `view` as a reader sees it.
-pub(crate) fn record(view: View<ProcessKind>) -> FeederRecord {
+/// `view` as a reader sees it, with the harness its launch was realised with.
+pub(crate) fn record(read: &Reading, view: View<ProcessKind>) -> Result<FeederRecord, ReadError> {
+    let agent = read.get::<ProcessLaunchFacts>(&view.name, &view.home).map(|found| agent_view(&found.value.agent));
     let request = view.request;
-    FeederRecord {
+    Ok(FeederRecord {
         environment: request.environment.name.to_string(),
         vessel: holder_vessel(&request.holder).unwrap_or_default().to_owned(),
         cwd: request.cwd.into(),
@@ -58,7 +60,8 @@ pub(crate) fn record(view: View<ProcessKind>) -> FeederRecord {
         reading: view.judgement.reading(),
         name: view.name,
         home: view.home,
-    }
+        agent,
+    })
 }
 
 /// The [`FeederRecords`] port over one decided store, at its home.
@@ -84,8 +87,8 @@ impl EngineFeeders {
 
     /// Follows the launches in `service`'s log, telling [`FeederRecords::changes`] of each.
     pub fn follow(&self, service: Arc<Service>) -> Result<tokio::task::JoinHandle<()>, String> {
-        let mut watch =
-            super::watch::EngineWatch::start(service, [<Resource<Process> as Kind>::CODE]).map_err(|error| error.to_string())?;
+        let mut watch = super::watch::EngineWatch::start(service, [<Resource<Process> as Kind>::CODE, ProcessLaunchFacts::CODE])
+            .map_err(|error| error.to_string())?;
         let changes = self.changes.clone();
         Ok(tokio::spawn(async move {
             loop {
@@ -106,7 +109,7 @@ impl EngineFeeders {
         views: impl FnOnce(&Reading) -> Result<Vec<View<ProcessKind>>, ReadError>,
     ) -> Result<Vec<FeederRecord>, String> {
         self.reads
-            .read(|read| Ok(views(read)?.into_iter().map(record).collect()))
+            .read(|read| views(read)?.into_iter().map(|view| record(read, view)).collect())
             .map_err(|error| format!("engine feeders {what}: {error}"))
     }
 
@@ -135,7 +138,7 @@ impl FeederRecords for EngineFeeders {
     }
 
     fn codes(&self) -> Vec<flotilla_schema::KindCode> {
-        vec![<Resource<Process> as Kind>::CODE]
+        vec![<Resource<Process> as Kind>::CODE, ProcessLaunchFacts::CODE]
     }
 
     fn cursor(&self) -> Option<Box<dyn flotilla_resources::lifecycle_reads::ChangeCursor<FeederChange>>> {
@@ -157,7 +160,7 @@ impl FeederRecords for EngineFeeders {
                 } else {
                     latest::<ProcessKind>(read, name, &home)?
                 };
-                Ok(view.map(record))
+                view.map(|view| record(read, view)).transpose()
             })
             .map_err(|error| format!("engine Process/{name}: {error}"))
     }

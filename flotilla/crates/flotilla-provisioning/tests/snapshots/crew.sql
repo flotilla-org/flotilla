@@ -220,6 +220,24 @@ CREATE VIEW "process_view" AS SELECT
   (SELECT "name" FROM "codes" WHERE "kind" = 'pc' AND "field" = 'cause_category' AND "code" = "process"."cause_category") AS "cause_category",
   "process"."cause_detail"
 FROM "process";
+CREATE TABLE "process_launch_facts" (
+  "id" INTEGER PRIMARY KEY REFERENCES "resource_identity" ("id"),
+  "version" INTEGER NOT NULL,
+  "agent_adapter" INTEGER NOT NULL REFERENCES "strings" ("id"),
+  "agent_model" TEXT,
+  "agent_stance" TEXT NOT NULL,
+  "agent_home" TEXT,
+  "agent_version" TEXT
+) STRICT;
+CREATE VIEW "process_launch_facts_view" AS SELECT
+  "process_launch_facts"."id",
+  "process_launch_facts"."version",
+  (SELECT "s" FROM "strings" WHERE "id" = "process_launch_facts"."agent_adapter") AS "agent_adapter",
+  "process_launch_facts"."agent_model",
+  "process_launch_facts"."agent_stance",
+  "process_launch_facts"."agent_home",
+  "process_launch_facts"."agent_version"
+FROM "process_launch_facts";
 CREATE TABLE "terminal_launch_facts" (
   "id" INTEGER PRIMARY KEY REFERENCES "resource_identity" ("id"),
   "version" INTEGER NOT NULL,
@@ -228,6 +246,8 @@ CREATE TABLE "terminal_launch_facts" (
   "agent_adapter" INTEGER REFERENCES "strings" ("id"),
   "agent_model" TEXT,
   "agent_stance" TEXT,
+  "agent_home" TEXT,
+  "agent_version" TEXT,
   "build_jobs" INTEGER,
   CHECK (CASE WHEN "endpoint_runtime_root" IS NOT NULL
       THEN "endpoint_daemon" IS NOT NULL
@@ -237,6 +257,8 @@ CREATE TABLE "terminal_launch_facts" (
       THEN "agent_stance" IS NOT NULL
       ELSE "agent_model" IS NULL
       AND "agent_stance" IS NULL
+      AND "agent_home" IS NULL
+      AND "agent_version" IS NULL
       END)
 ) STRICT;
 CREATE VIEW "terminal_launch_facts_view" AS SELECT
@@ -247,6 +269,8 @@ CREATE VIEW "terminal_launch_facts_view" AS SELECT
   (SELECT "s" FROM "strings" WHERE "id" = "terminal_launch_facts"."agent_adapter") AS "agent_adapter",
   "terminal_launch_facts"."agent_model",
   "terminal_launch_facts"."agent_stance",
+  "terminal_launch_facts"."agent_home",
+  "terminal_launch_facts"."agent_version",
   "terminal_launch_facts"."build_jobs"
 FROM "terminal_launch_facts";
 CREATE TABLE "terminal_session" (

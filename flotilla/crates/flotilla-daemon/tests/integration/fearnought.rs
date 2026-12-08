@@ -6,17 +6,12 @@ use std::time::Duration;
 use flotilla_daemon_testkit::daemon::TestDaemon;
 use flotilla_dummy_fleet::catalog::CrewMix;
 use flotilla_protocol::{commands::CommandValue, table::Row, CommandAction};
-use flotilla_resources::{FulfilmentKind, FulfilmentRealisation};
 use tender_types::{api::PublicationEntry, Availability};
+
+use crate::host_direct_kind;
 
 fn text<'a>(row: &'a Row, column: &str) -> &'a str {
     row.get(column).and_then(serde_json::Value::as_str).unwrap_or_default()
-}
-
-async fn host_direct_kind(daemon: &TestDaemon) -> String {
-    let kinds = daemon.list::<FulfilmentKind>().await;
-    let kind = kinds.iter().find(|kind| kind.spec.realisation == FulfilmentRealisation::HostDirect);
-    kind.unwrap_or_else(|| panic!("the host's host-direct kind: {kinds:?}")).metadata.name.clone()
 }
 
 /// Starts a convoy of the coder mix on `kind`, its coder chosen as `choice`.

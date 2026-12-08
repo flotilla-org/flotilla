@@ -29,8 +29,14 @@ async fn sqlite_adopted_checkout_flow_reaches_running_and_preserves_checkout_on_
         profile.host_id.clone(),
         profile.host_direct_environment_name(),
     ));
-    let controller_handles =
-        spawn_controller_loops(Arc::clone(&state), &provisioning, NAMESPACE, ControllerSupervision::default(), RuntimeHealth::default());
+    let controller_handles = spawn_controller_loops(
+        Arc::clone(&state),
+        &provisioning,
+        NAMESPACE,
+        ControllerSupervision::default(),
+        RuntimeHealth::default(),
+        None,
+    );
 
     surface
         .keyed::<WorkflowTemplate>()

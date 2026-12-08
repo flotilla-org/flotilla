@@ -126,6 +126,9 @@ pub struct DummyAgentConfig {
     /// its timings say nothing about a real agent's.
     #[serde(default)]
     pub turn_delay_spread_ms: u64,
+    /// How long a crew's Claude Code takes from its launch to starting its session, its first hook.
+    #[serde(default)]
+    pub session_start_delay_ms: u64,
     /// How long a crew waits before retrying a refused command, doubling per attempt within
     /// the turn, as an agent retrying a command does.
     #[serde(default = "default_retry_backoff_ms")]
@@ -160,6 +163,7 @@ impl Default for DummyAgentConfig {
         Self {
             turn_delay_ms: default_turn_delay_ms(),
             turn_delay_spread_ms: 0,
+            session_start_delay_ms: 0,
             retry_backoff_ms: default_retry_backoff_ms(),
             stall_rate: 0.0,
             fail_rate: 0.0,

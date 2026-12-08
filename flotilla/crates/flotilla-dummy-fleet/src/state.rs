@@ -64,7 +64,7 @@ pub(crate) enum Event {
         environment: String,
         command: String,
         cwd: ExecutionEnvironmentPath,
-        crew: Option<LaunchedCrew>,
+        crew: Option<Box<LaunchedCrew>>,
     },
     Killed {
         session: String,
@@ -114,6 +114,12 @@ pub(crate) struct LaunchedCrew {
     /// the URL, not the token.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) hooks: Option<crate::link::CrewHooks>,
+    /// The home its environment gives Claude Code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) home: Option<String>,
+    /// The daemon socket its launch names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) daemon_socket: Option<String>,
 }
 
 /// What a crew's command came to, as the crew saw it.

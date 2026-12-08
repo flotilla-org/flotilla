@@ -29,9 +29,8 @@ use flotilla_engine_messages::SessionObserved;
 use flotilla_environment::environment::{EntryKind, VesselAgent};
 use flotilla_protocol::table::Row;
 use flotilla_resources::{
-    account_access::requester_home,
     feeder_records::{FeederChange, FeederRecord},
-    terminal_records::{TerminalChange, TerminalRecord},
+    terminal_records::{AgentLaunch, TerminalChange, TerminalRecord},
 };
 use flotilla_schema::{Describe, RowWriter, TableSet};
 use flotilla_session_log_shipper::{
@@ -50,8 +49,11 @@ use super::state::ControllerRuntimeState;
 use crate::blobs::FleetStore;
 
 /// The `session_logs` table, and the task shipping session logs when this host has a fleet store
-/// to ship them to.
-pub(super) fn spawn_session_logs(state: Arc<ControllerRuntimeState>) -> Option<JoinHandle<()>> {
+/// to ship them to: `stores` where given, else its `[[blob_stores]]`.
+pub(super) fn spawn_session_logs(
+    state: Arc<ControllerRuntimeState>,
+    stores: Option<Vec<(String, Arc<dyn ObjectStore>)>>,
+) -> Option<JoinHandle<()>> {
     let config = match state.config.load_daemon_config() {
         Ok(config) => config,
         Err(error) => {
@@ -59,17 +61,17 @@ pub(super) fn spawn_session_logs(state: Arc<ControllerRuntimeState>) -> Option<J
             return None;
         }
     };
-    let stores = config
-        .blob_stores
-        .iter()
-        .map(|store| FleetStore::connect(store).map(|store| (store.location(), store.objects())))
-        .collect::<Result<Vec<_>, _>>();
     let stores = match stores {
-        Ok(stores) => stores,
-        Err(error) => {
-            warn!(%error, "a blob store cannot be reached: no session log is shipped");
-            Vec::new()
-        }
+        Some(stores) => stores,
+        None => config
+            .blob_stores
+            .iter()
+            .map(|store| FleetStore::connect(store).map(|store| (store.location(), store.objects())))
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap_or_else(|error| {
+                warn!(%error, "a blob store cannot be reached: no session log is shipped");
+                Vec::new()
+            }),
     };
     let settings = Settings {
         chunk_bytes: config.session_logs.chunk_bytes,
@@ -82,6 +84,8 @@ pub(super) fn spawn_session_logs(state: Arc<ControllerRuntimeState>) -> Option<J
         info!("no [[blob_stores]] to ship to: session logs stay in their vessels");
         return None;
     }
+    let stores: Vec<&str> = logs.stores.iter().map(|(location, _)| location.as_str()).collect();
+    info!(stores = %stores.join(", "), "session log shipper started");
     Some(tokio::spawn(ship(logs)))
 }
 
@@ -124,38 +128,61 @@ pub(super) const CLOSE_BOUND: Duration = Duration::from_secs(30);
 
 /// A running crew's launch, whose AgentSession's log is shipped: a feeder, or an agent's
 /// terminal.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(super) struct CrewLaunch {
     /// The launch's name.
     name: String,
     environment: String,
     vessel: String,
-    role: String,
     agent_session: String,
+    /// The home its harness ran with, as the launch recorded it.
+    home: PathBuf,
+    /// The session log of the harness version it ran, as the launch recorded it.
+    log: &'static dyn SessionLog,
 }
+
+/// Why a running launch's log is not shipped yet.
+pub(super) type Waiting = &'static str;
+
+const NO_VESSEL: Waiting = "its launch names no vessel";
+const NO_SESSION: Waiting = "its launch names no AgentSession";
+const SESSION_ABSENT: Waiting = "its AgentSession is not held here";
+const NOT_IDENTIFIED: Waiting = "waiting for the first hook: its AgentSession names no harness or thread yet";
+const NO_CONVOY: Waiting = "its AgentSession names no convoy or role";
+const NO_HOME: Waiting = "its launch recorded no harness home";
+const NO_VERSION: Waiting = "its launch recorded no harness version";
+const NO_LOG: Waiting = "its launch's harness version has no recorded session log";
 
 impl CrewLaunch {
     /// A feeder's launch, when it is a crew's.
-    pub(super) fn feeder(record: &FeederRecord) -> Option<Self> {
-        Some(Self {
+    pub(super) fn feeder(record: &FeederRecord) -> Result<Self, Waiting> {
+        let agent_session = record.agent_session.clone().ok_or(NO_SESSION)?;
+        let (home, log) = ran(record.agent.as_ref())?;
+        Ok(Self {
             name: record.name.clone(),
             environment: record.environment.clone(),
             vessel: record.vessel.clone(),
-            role: record.role()?.to_owned(),
-            agent_session: record.agent_session.clone()?,
+            agent_session,
+            home,
+            log,
         })
     }
 
     /// An agent's terminal launch, when it is a crew's.
-    pub(super) fn terminal(record: &TerminalRecord) -> Option<Self> {
-        Some(Self {
-            name: record.name.clone(),
-            environment: record.environment.clone(),
-            vessel: record.vessel.clone()?,
-            role: record.role.clone(),
-            agent_session: record.agent_session.clone()?,
-        })
+    pub(super) fn terminal(record: &TerminalRecord) -> Result<Self, Waiting> {
+        let vessel = record.vessel.clone().ok_or(NO_VESSEL)?;
+        let agent_session = record.agent_session.clone().ok_or(NO_SESSION)?;
+        let (home, log) = ran(record.facts.as_ref().and_then(|facts| facts.agent.as_ref()))?;
+        Ok(Self { name: record.name.clone(), environment: record.environment.clone(), vessel, agent_session, home, log })
     }
+}
+
+/// The home and the session log of the harness `agent` recorded a launch ran.
+fn ran(agent: Option<&AgentLaunch>) -> Result<(PathBuf, &'static dyn SessionLog), Waiting> {
+    let home = agent.and_then(|agent| agent.home.as_ref()).ok_or(NO_HOME)?;
+    let (adapter, version) = agent.and_then(|agent| Some((&agent.adapter, agent.version.as_ref()?))).ok_or(NO_VERSION)?;
+    let log = flotilla_protocol::agent_choice::session_log(adapter, version).ok_or(NO_LOG)?;
+    Ok((home.into(), log))
 }
 
 /// One running crew's log being shipped, to each store by its location.
@@ -266,6 +293,9 @@ pub(super) struct Shippers {
     /// Running crews, by launch name, whose stream is not yet open in every store, with their
     /// AgentSession.
     unopened: BTreeMap<String, (String, CrewLaunch)>,
+    /// Running launches not shipped yet, by name, with why, as last logged: each is logged once,
+    /// not at every pass.
+    waiting: BTreeMap<String, Waiting>,
     table: Arc<SessionLogTable>,
 }
 
@@ -276,7 +306,7 @@ impl Shippers {
         let table = Arc::new(SessionLogTable::default());
         state.daemon.install_memory_table(Arc::clone(&table) as Arc<dyn MemoryTable>);
         let shipments = Arc::clone(state.session_logs.get_or_init(Arc::default));
-        Self { state, stores, settings, shipments, unopened: BTreeMap::new(), table }
+        Self { state, stores, settings, shipments, unopened: BTreeMap::new(), waiting: BTreeMap::new(), table }
     }
 
     /// Follows this home's running crews as they are now: its feeders and its agents' terminals.
@@ -286,13 +316,18 @@ impl Shippers {
         let live = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
             let feeders = reads.feeders()?.live()?.into_iter().filter(FeederRecord::is_running);
             let terminals = reads.terminals()?.live()?.into_iter().filter(|record| record.is_running() && record.is_agent());
-            let feeders = feeders.filter_map(|record| CrewLaunch::feeder(&record));
-            Ok::<_, String>(feeders.chain(terminals.filter_map(|record| CrewLaunch::terminal(&record))).collect())
+            let feeders = feeders.map(|record| CrewLaunch::feeder(&record).map_err(|why| (record.name, why)));
+            let terminals = terminals.map(|record| CrewLaunch::terminal(&record).map_err(|why| (record.name, why)));
+            Ok::<Vec<_>, String>(feeders.chain(terminals).collect())
         }))
         .await
         .unwrap_or_else(|error| Err(error.to_string()));
         match live {
-            Ok(live) => self.follow(live).await,
+            Ok(live) => {
+                let (running, waiting): (Vec<_>, Vec<_>) = live.into_iter().partition(Result::is_ok);
+                let waiting: Vec<_> = waiting.into_iter().filter_map(Result::err).collect();
+                self.follow(running.into_iter().filter_map(Result::ok).collect(), waiting).await;
+            }
             Err(error) => warn!(%error, "this home's crews could not be read; their logs wait for the next change"),
         }
     }
@@ -300,7 +335,13 @@ impl Shippers {
     /// Ships each of `running` to each store it is not yet shipped to, and closes the logs of
     /// crews no longer among them. A store a crew's stream did not open in is tried again at the
     /// next launch change, session identified, environment registered or end of its turn.
-    pub(super) async fn follow(&mut self, running: Vec<CrewLaunch>) {
+    /// `waiting` are the running launches that are not crews' yet, by name and why: each is
+    /// logged once.
+    pub(super) async fn follow(&mut self, running: Vec<CrewLaunch>, waiting: Vec<(String, Waiting)>) {
+        self.waiting.retain(|name, _| running.iter().any(|launch| &launch.name == name) || waiting.iter().any(|(at, _)| at == name));
+        for (name, why) in waiting {
+            self.wait(&name, why);
+        }
         {
             let mut streams = self.shipments.streams.lock().await;
             let stopped: Vec<String> =
@@ -321,10 +362,11 @@ impl Shippers {
     /// unopened is kept, so its turn's end tries again.
     async fn open(&mut self, launch: CrewLaunch) {
         let crew = match self.crew(&launch) {
-            Ok(Some(crew)) => crew,
-            Ok(None) => return,
+            Ok(Ok(crew)) => crew,
+            Ok(Err(why)) => return self.wait(&launch.name, why),
             Err(error) => return warn!(launch = %launch.name, %error, "session log: not shipped"),
         };
+        self.waiting.remove(&launch.name);
         let missing: Vec<_> = {
             let mut streams = self.shipments.streams.lock().await;
             if streams.closed.contains(&launch.name) {
@@ -342,7 +384,7 @@ impl Shippers {
         if missing.is_empty() {
             return;
         }
-        let source = match self.source(&launch, &crew).await {
+        let source = match self.source(&launch).await {
             Ok(Some(source)) => source,
             Ok(None) => return,
             Err(error) => {
@@ -428,37 +470,31 @@ impl Shippers {
         }
     }
 
-    /// `launch`'s crew, once its AgentSession has named its thread: no thread observed, no
-    /// stream key assumed.
-    fn crew(&self, launch: &CrewLaunch) -> Result<Option<Crew>, String> {
-        let session = launch.agent_session.clone();
-        let Some(found) = self.state.daemon.message_primitives().sessions().get(&session)? else { return Ok(None) };
-        let Some((harness, thread)) = found.state().identity() else { return Ok(None) };
-        let spec = found.spec();
-        let (Some(convoy), Some(role)) = (&spec.convoy, &spec.role) else { return Ok(None) };
-        let address = flotilla_engine_messages::session_address(&convoy.home, &convoy.name, role, &session)
-            .ok_or_else(|| format!("session {session} has no address"))?;
-        Ok(Some(Crew { session, address, harness: harness.to_owned(), thread: ThreadId::new(thread)? }))
+    /// Logs that launch `name` is not shipped yet, and why, unless that is what was last logged
+    /// of it.
+    fn wait(&mut self, name: &str, why: Waiting) {
+        if self.waiting.insert(name.to_owned(), why) != Some(why) {
+            info!(launch = %name, "session log: not shipped yet; {why}");
+        }
     }
 
-    /// Where `launch`'s transcript is read, or none where it is not shipped: a harness version
-    /// with no recorded log, or a vessel whose agent cannot follow a file.
-    async fn source(&self, launch: &CrewLaunch, crew: &Crew) -> Result<Option<Source>, String> {
+    /// `launch`'s crew, once its AgentSession has named its thread: no thread observed, no
+    /// stream key assumed.
+    fn crew(&self, launch: &CrewLaunch) -> Result<Result<Crew, Waiting>, String> {
+        let session = launch.agent_session.clone();
+        let Some(found) = self.state.daemon.message_primitives().sessions().get(&session)? else { return Ok(Err(SESSION_ABSENT)) };
+        let Some((harness, thread)) = found.state().identity() else { return Ok(Err(NOT_IDENTIFIED)) };
+        let spec = found.spec();
+        let (Some(convoy), Some(role)) = (&spec.convoy, &spec.role) else { return Ok(Err(NO_CONVOY)) };
+        let address = flotilla_engine_messages::session_address(&convoy.home, &convoy.name, role, &session)
+            .ok_or_else(|| format!("session {session} has no address"))?;
+        Ok(Ok(Crew { session, address, harness: harness.to_owned(), thread: ThreadId::new(thread)? }))
+    }
+
+    /// Where `launch`'s transcript is read, or none where it is not shipped: a vessel whose agent
+    /// cannot follow a file.
+    async fn source(&self, launch: &CrewLaunch) -> Result<Option<Source>, String> {
         let state = &self.state;
-        let harness = &crew.harness;
-        // The pinned harness is the one a crew is given.
-        let Some(version) = flotilla_resources::stdlib::stdlib_harness_pins().get(harness) else {
-            debug!(launch = %launch.name, %harness, "session log: no pinned harness version");
-            return Ok(None);
-        };
-        let Some(log) = flotilla_protocol::agent_choice::session_log(harness, version) else {
-            debug!(launch = %launch.name, %harness, %version, "session log: no recorded log for this harness version");
-            return Ok(None);
-        };
-        let Some(home) = state.agent_material.as_ref().and_then(|material| material.harness_home(harness)) else {
-            debug!(launch = %launch.name, %harness, "session log: no harness home for this harness");
-            return Ok(None);
-        };
         let access = match state.ssh_host.get(&launch.environment) {
             Some(profile) => Some(state.vessel_access(profile, &launch.vessel).await?),
             None => None,
@@ -468,19 +504,7 @@ impl Shippers {
             debug!(launch = %launch.name, "session log: the vessel's agent cannot follow a file");
             return Ok(None);
         }
-        let reads = state.daemon.lifecycle_reads();
-        let vessel = launch.vessel.clone();
-        let vessel = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || reads.vessels()?.get(&vessel, None)))
-            .await
-            .map_err(|error| error.to_string())??
-            .ok_or_else(|| format!("vessel {} is not held", launch.vessel))?;
-        let base = if launch.environment == state.host_direct_environment_name {
-            state.host_home_base().to_path_buf()
-        } else {
-            agent.home_base().await?
-        };
-        let home = requester_home(&base, &vessel.convoy, &launch.role, home.name);
-        Ok(Some(Source { files: Arc::new(AgentFiles(agent)), home, log }))
+        Ok(Some(Source { files: Arc::new(AgentFiles(agent)), home: launch.home.clone(), log: launch.log }))
     }
 }
 

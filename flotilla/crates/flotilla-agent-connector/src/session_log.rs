@@ -229,6 +229,9 @@ pub fn log_set(files: &[LogFilePattern], thread: &ThreadId, paths: &[String]) ->
 
 /// A connector's session logs, declared per harness version.
 pub trait SessionLogs: Send + Sync {
+    /// The harness home a process of this harness keeps its logs under, as the variables of the
+    /// environment it runs in (`environment`) point it there; none where they name no home.
+    fn home(&self, environment: &dyn Fn(&str) -> Option<String>) -> Option<String>;
     /// The log of a harness version recorded against the real harness. Another version has
     /// none: its files are not assumed to keep a recorded shape.
     fn session_log(&self, version: &str) -> Option<&'static dyn SessionLog>;

@@ -1538,7 +1538,7 @@ fn pending_launch_progress_is_bounded_and_recovers(tc: hegel::TestCase) {
         view_heard(&views.sessions, &coder_session().await).await;
         assert!(judge(1901).await.attention.expect("retry stays overdue").reason.contains("launcher retry failed"));
         // The session runs: the coder works, and the launch's attention clears.
-        let agent = AgentLaunch { adapter: "claude".into(), model: None, stance: "trusted-implicit".into() };
+        let agent = AgentLaunch { adapter: "claude".into(), model: None, stance: "trusted-implicit".into(), home: None, version: None };
         case.home.fixture().terminals.ready(
             &session,
             "resumed-coder-runtime",
