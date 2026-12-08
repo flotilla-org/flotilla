@@ -465,7 +465,7 @@ async fn racing_leaf_registrants_open_the_namespace_once_and_remove_only_their_a
         table.register_routing_with(row, async {
             opened.fetch_add(1, Ordering::SeqCst);
             let _permit = permit.acquire().await.expect("permit");
-            crate::leaf_engine::routing::open_watches(&table.inner.reads, &row.namespace).await
+            super::super::routing::open_watches(&table.inner.reads, &row.namespace).await
         })
     })));
     assert!(registering.as_mut().now_or_never().is_none());
