@@ -240,7 +240,10 @@ vessel until removed, and is set, read back and removed under
   `run/exposures/` on drydock's machine that reaches the target.
 - **Outward:** `PUT …/outward/crew` with
   `{"guest":{"unix":"/run/flotilla/crew.sock"},"destination":{"unix":"/path/crew.sock"}}`
-  makes a socket in the vessel that reaches the destination. A guest
+  makes a socket in the vessel that reaches the destination. The agent makes
+  the socket's directory, refusing one that exists as another user's. A guest
+  `"user":"uid:gid"` beside `unix` makes the socket connectable by that user and
+  by no other but root; without one, only the agent's user can connect. A guest
   `{"name":"forgejo.lab.flotilla.work","port":443}` gets a free loopback address
   in the vessel (from 127.77.0.0/16, reported as `address`) and a marked line in
   its `/etc/hosts`; a `{"tcp":"host:port"}` destination is resolved once, when

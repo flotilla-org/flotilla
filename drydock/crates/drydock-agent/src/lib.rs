@@ -136,6 +136,10 @@ pub struct OutwardForward {
     pub unix: PathBuf,
     /// Concrete loopback bind address; wildcard and non-loopback binds are refused.
     pub tcp: Option<SocketAddr>,
+    /// Who may connect to `unix`, `uid:gid`, besides root; absent, only the
+    /// agent's user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<drydock_protocol::User>,
 }
 /// A target in the vessel the host may open byte streams to under this ID.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

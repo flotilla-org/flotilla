@@ -49,7 +49,7 @@ async fn agent_serves_hello_and_outward_connections_through_a_local_forward() {
     assert_eq!(stdout, b"ready");
     let target = dir.path().join("target");
     let target_listener = UnixListener::bind(&target).unwrap();
-    let forward = OutwardForward { id: "service".into(), unix: dir.path().join("forward"), tcp: None };
+    let forward = OutwardForward { id: "service".into(), unix: dir.path().join("forward"), tcp: None, user: None };
     client.put_outward_forward(forward.clone(), Endpoint::Unix(target)).await.unwrap();
     for round in 0..3u8 {
         let mut guest = UnixStream::connect(&forward.unix).await.unwrap();

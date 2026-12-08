@@ -353,16 +353,23 @@ async fn a_label_drydock_holds_no_key_for_is_refused() {
 }
 
 // Flotilla case 2, crew talks back: an outward exposure gives a Unix socket in
-// the vessel that reaches a socket on drydock's machine.
+// the vessel that reaches a socket on drydock's machine. The agent makes the
+// socket's directory, and the socket is the user the exposure names.
 #[tokio::test]
 async fn an_outward_exposure_reaches_a_socket_on_drydocks_machine() {
+    use std::os::unix::fs::MetadataExt;
     let h = Harness::start().await;
     let crew = h.path("crew.sock");
     let destination = UnixListener::bind(&crew).unwrap();
-    let guest = h.path("guest-crew.sock");
-    let request = OutwardRequest { guest: Guest::Unix { unix: unix(&guest) }, destination: OutwardDestination::Unix(unix(&crew)) };
+    let guest = h.path("crew-sockets").join("crew.sock");
+    let user = drydock_protocol::User { uid: rustix::process::geteuid().as_raw(), gid: rustix::process::getegid().as_raw() };
+    let request =
+        OutwardRequest { guest: Guest::Unix { unix: unix(&guest), user: Some(user) }, destination: OutwardDestination::Unix(unix(&crew)) };
     let set = h.api.put_outward(PROVIDER, &h.id, "crew", &request).await.unwrap().into_inner();
     assert!(set.ready && set.address.is_none() && set.resolved.is_none(), "{set:?}");
+    assert_eq!(set.guest, request.guest);
+    let directory = std::fs::symlink_metadata(guest.parent().unwrap()).unwrap();
+    assert_eq!((directory.gid(), directory.mode() & 0o7777), (user.gid, 0o710));
     round_trip(UnixStream::connect(&guest).await.unwrap(), async { destination.accept().await.unwrap().0 }).await;
 }
 
@@ -549,7 +556,8 @@ async fn exposures_come_back_after_drydock_restarts() {
     let guest = h.path("guest-crew.sock");
     let inward =
         h.api.put_inward(PROVIDER, &h.id, "cleat", &InwardRequest { target: InwardTarget::Unix(unix(&cleat)) }).await.unwrap().into_inner();
-    let outward = OutwardRequest { guest: Guest::Unix { unix: unix(&guest) }, destination: OutwardDestination::Unix(unix(&crew)) };
+    let outward =
+        OutwardRequest { guest: Guest::Unix { unix: unix(&guest), user: None }, destination: OutwardDestination::Unix(unix(&crew)) };
     h.api.put_outward(PROVIDER, &h.id, "crew", &outward).await.unwrap();
     h.restart_daemon().await;
     let (api, id) = (h.api.clone(), h.id.clone());
@@ -598,7 +606,7 @@ async fn invalid_exposures_are_refused() {
     assert!(refused(h.api.put_inward(PROVIDER, &h.id, ".hidden", &inward("/run/cleat.sock")).await.map(drop)));
     assert!(refused(h.api.put_inward(PROVIDER, &h.id, "cleat", &inward("run/cleat.sock")).await.map(drop)));
     let outward = |guest: Guest, destination: &str| OutwardRequest { guest, destination: OutwardDestination::Tcp(destination.into()) };
-    let crew = Guest::Unix { unix: "/run/crew.sock".into() };
+    let crew = Guest::Unix { unix: "/run/crew.sock".into(), user: None };
     assert!(refused(h.api.put_outward(PROVIDER, &h.id, "lab", &outward(crew.clone(), "no-port")).await.map(drop)));
     let address = Guest::Name { name: HostAddress::try_from("10.0.0.5".to_owned()).unwrap(), port: Port::new(443).unwrap() };
     assert!(refused(h.api.put_outward(PROVIDER, &h.id, "lab", &outward(address, "lab.test:443")).await.map(drop)));

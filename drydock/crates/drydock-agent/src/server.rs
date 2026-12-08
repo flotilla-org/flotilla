@@ -532,9 +532,18 @@ async fn listen(forward: &OutwardForward, s: &Arc<Shared>, old: Option<&Listener
         None
     };
     let unix = if let Some(old) = old.filter(|old| old.unix.path == forward.unix) {
+        if old.forward.user != forward.user
+            && let Err(error) = crate::socket::admit(&forward.unix, forward.user)
+        {
+            // The listener stays as it was, so its socket and directory do too.
+            if let Err(rollback) = crate::socket::admit(&forward.unix, old.forward.user) {
+                tracing::warn!(%rollback, forward = %forward.id, "socket's previous user was not restored");
+            }
+            return Err(error);
+        }
         old.unix.clone()
     } else {
-        crate::socket::private_directory(forward.unix.parent().ok_or_else(|| invalid("socket requires a run directory"))?)?;
+        crate::socket::socket_directory(forward.unix.parent().ok_or_else(|| invalid("socket requires a run directory"))?, forward.user)?;
         let unix = match UnixListener::bind(&forward.unix) {
             Ok(listener) => listener,
             Err(error) => {
@@ -549,8 +558,13 @@ async fn listen(forward: &OutwardForward, s: &Arc<Shared>, old: Option<&Listener
                 UnixListener::bind(&forward.unix)?
             }
         };
-        crate::socket::protect(&forward.unix)?;
-        Arc::new(GuestSocket { listener: unix, path: forward.unix.clone() })
+        // Held first, so a refusal below removes the socket it bound.
+        let socket = GuestSocket { listener: unix, path: forward.unix.clone() };
+        crate::socket::protect(&socket.path)?;
+        if forward.user.is_some() {
+            crate::socket::admit(&socket.path, forward.user)?;
+        }
+        Arc::new(socket)
     };
     let owned_unix = unix.clone();
     let owned_tcp = tcp.clone();
@@ -630,6 +644,22 @@ async fn put_outward(State(s): State<Arc<Shared>>, Path(id): Path<String>, Json(
     let old = settings.outward.get(&id);
     if old.is_some_and(|old| old.forward == forward && !old.task.is_finished()) {
         return Ok(StatusCode::OK);
+    }
+    // The directory's group and mode admit one user, so every forward in it
+    // names the same one. Directories compare by inode, whatever the spelling.
+    let directory = |unix: &std::path::Path| {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(unix.parent()?).ok().map(|m| (m.dev(), m.ino()))
+    };
+    // A directory that does not exist yet holds no forward, so cannot conflict.
+    let here = directory(&forward.unix);
+    if let Some(other) = settings
+        .outward
+        .iter()
+        .find(|(other, l)| **other != id && here.is_some() && directory(&l.forward.unix) == here && l.forward.user != forward.user)
+    {
+        let message = format!("forward {:?} in the same directory names another user", other.0);
+        return Err(AgentError::new(OP, &id, ErrorKind::Conflict, message));
     }
     let capture = settings.capture.is_some();
     if capture && forward.tcp.is_some_and(|a| crate::egress::RESERVED_PORTS.contains(&a.port())) {
@@ -963,7 +993,7 @@ mod tests {
         (dialer, Agent::new(listener, "build".into(), dir.join("agent")))
     }
     fn forward(id: &str, unix: PathBuf) -> OutwardForward {
-        OutwardForward { id: id.into(), unix, tcp: None }
+        OutwardForward { id: id.into(), unix, tcp: None, user: None }
     }
     // A finished listener is rebuilt even when the desired forward is identical.
     // Aborting the task stands in for a fatal listener boundary failure.
@@ -1173,7 +1203,12 @@ printf '\n--transaction--\n' >> "$0.log"
             Arc::get_mut(&mut agent.shared).unwrap().egress_system = crate::egress::System { nft, ca };
             if !fail_persist {
                 // Refused before any listener is prepared: a forward holds a capture port.
-                let f = OutwardForward { id: "dns".into(), unix: dir.path().join("forward"), tcp: Some("127.0.0.1:1053".parse().unwrap()) };
+                let f = OutwardForward {
+                    id: "dns".into(),
+                    unix: dir.path().join("forward"),
+                    tcp: Some("127.0.0.1:1053".parse().unwrap()),
+                    user: None,
+                };
                 put_outward(State(agent.shared.clone()), Path(f.id.clone()), Json(f)).await.unwrap();
             }
             let previous = Configuration { environment: [("OLD".into(), "kept".into())].into(), ..Configuration::default() };

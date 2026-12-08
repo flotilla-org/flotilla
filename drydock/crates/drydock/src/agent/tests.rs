@@ -48,7 +48,7 @@ fn ssh_reach(reverse_forwards: bool) -> Reach {
 async fn guest_reaches_host(client: &drydock_agent::Client, directory: &Path) {
     let target = directory.join("target");
     let target_listener = tokio::net::UnixListener::bind(&target).unwrap();
-    let forward = OutwardForward { id: "service".into(), unix: directory.join("forward"), tcp: None };
+    let forward = OutwardForward { id: "service".into(), unix: directory.join("forward"), tcp: None, user: None };
     client.put_outward_forward(forward.clone(), Endpoint::Unix(target)).await.unwrap();
     let mut guest = tokio::net::UnixStream::connect(&forward.unix).await.unwrap();
     guest.write_all(b"guest to host").await.unwrap();

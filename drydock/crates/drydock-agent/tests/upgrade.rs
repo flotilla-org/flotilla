@@ -47,7 +47,7 @@ async fn binary_upgrade_preserves_children_and_gates_mismatched_client() {
     let _listener = tokio::net::UnixListener::bind(&endpoint).unwrap();
     client
         .put_outward_forward(
-            OutwardForward { id: "restart-forward".into(), unix: guest_socket.clone(), tcp: None },
+            OutwardForward { id: "restart-forward".into(), unix: guest_socket.clone(), tcp: None, user: None },
             Endpoint::Unix(endpoint),
         )
         .await
@@ -91,7 +91,9 @@ async fn binary_upgrade_preserves_children_and_gates_mismatched_client() {
     assert_mismatch(mismatch.put_inward_forward(InwardForward { id: "x".into(), endpoint: Endpoint::Unix(file.clone()) }).await);
     assert_mismatch(mismatch.remove_inward_forward("x").await);
     assert_mismatch(
-        mismatch.put_outward_forward(OutwardForward { id: "x".into(), unix: file.clone(), tcp: None }, Endpoint::Unix(file.clone())).await,
+        mismatch
+            .put_outward_forward(OutwardForward { id: "x".into(), unix: file.clone(), tcp: None, user: None }, Endpoint::Unix(file.clone()))
+            .await,
     );
     assert_mismatch(mismatch.remove_outward_forward("x").await);
     assert_mismatch(mismatch.register_host_endpoint("x".into(), Endpoint::Unix(file.clone())));
@@ -141,7 +143,10 @@ async fn binary_upgrade_preserves_children_and_gates_mismatched_client() {
     let crash_target = dir.path().join("crash-target");
     let _crash_listener = tokio::net::UnixListener::bind(&crash_target).unwrap();
     upgraded
-        .put_outward_forward(OutwardForward { id: "crash".into(), unix: crash_socket.clone(), tcp: None }, Endpoint::Unix(crash_target))
+        .put_outward_forward(
+            OutwardForward { id: "crash".into(), unix: crash_socket.clone(), tcp: None, user: None },
+            Endpoint::Unix(crash_target),
+        )
         .await
         .unwrap();
     child.kill().await.unwrap();
@@ -153,7 +158,10 @@ async fn binary_upgrade_preserves_children_and_gates_mismatched_client() {
     let recovered_target = dir.path().join("recovered-target");
     let _recovered_listener = tokio::net::UnixListener::bind(&recovered_target).unwrap();
     recovered
-        .put_outward_forward(OutwardForward { id: "crash".into(), unix: crash_socket, tcp: None }, Endpoint::Unix(recovered_target))
+        .put_outward_forward(
+            OutwardForward { id: "crash".into(), unix: crash_socket, tcp: None, user: None },
+            Endpoint::Unix(recovered_target),
+        )
         .await
         .unwrap();
     replacement.kill().await.unwrap();

@@ -292,7 +292,7 @@ impl Exposures {
     ) -> Result<(bool, Outward), Error> {
         check_name(name)?;
         match &request.guest {
-            Guest::Unix { unix } => check_absolute("guest", unix)?,
+            Guest::Unix { unix, .. } => check_absolute("guest", unix)?,
             Guest::Name { name, .. } => {
                 if name.as_str().parse::<IpAddr>().is_ok() || name.as_str().starts_with('[') {
                     return Err(Error::InvalidRequest("guest name must be a DNS name, not an address".into()));
@@ -1000,11 +1000,12 @@ async fn apply(client: &drydock_agent::Client, state: &State, guest: &GuestLayou
                 }
             };
             let forward = match (&entry.request.guest, entry.address) {
-                (Guest::Unix { unix }, _) => OutwardForward { id: agent_id(key), unix: unix.into(), tcp: None },
+                (Guest::Unix { unix, user }, _) => OutwardForward { id: agent_id(key), unix: unix.into(), tcp: None, user: *user },
                 (Guest::Name { port, .. }, Some(address)) => OutwardForward {
                     id: agent_id(key),
                     unix: guest.sockets.join(format!("{}.sock", key.1)),
                     tcp: Some(SocketAddr::new(address, port.get())),
+                    user: None,
                 },
                 (Guest::Name { .. }, None) => return Err(error(ExposureErrorCode::Refused, "guest name has no address")),
             };

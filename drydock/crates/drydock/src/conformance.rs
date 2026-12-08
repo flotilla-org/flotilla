@@ -649,7 +649,7 @@ pub async fn reach_way<A: ProviderApi + ?Sized>(
             }
             ReachWay::OutwardExposure => {
                 let request = OutwardRequest {
-                    guest: Guest::Unix { unix: socket.clone() },
+                    guest: Guest::Unix { unix: socket.clone(), user: None },
                     destination: OutwardDestination::Tcp(address.to_string()),
                 };
                 api.put_outward(provider, &environment.id, &name, &request).await.map_err(SafeError::category)?;

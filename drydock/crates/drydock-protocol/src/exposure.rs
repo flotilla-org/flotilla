@@ -58,10 +58,18 @@ pub struct Inward {
 
 /// The endpoint an outward exposure makes in the vessel.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 pub enum Guest {
-    /// An absolute Unix socket path in the vessel.
-    Unix { unix: String },
+    /// An absolute Unix socket path in the vessel. The agent makes its
+    /// directory, which must not exist as anyone else's.
+    Unix {
+        unix: String,
+        /// Who may connect to it, `uid:gid`, besides root in the vessel;
+        /// absent, only the agent's user.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(value_type = Option<String>, pattern = "^[0-9]+:[0-9]+$")]
+        user: Option<crate::User>,
+    },
     /// A DNS name in the vessel: drydock gives it a free loopback address and
     /// its hosts-file line, and listens there on `port`.
     Name { name: HostAddress, port: Port },
@@ -178,4 +186,18 @@ pub enum ExposureErrorCode {
     Refused,
     /// The destination's name did not resolve when set. Set it again to retry.
     Unresolved,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Only a Unix guest takes a user; a guest name given one is refused, not
+    // taken with the user silently dropped.
+    #[test]
+    fn only_a_unix_guest_takes_a_user() {
+        let unix: Guest = serde_json::from_value(serde_json::json!({ "unix": "/run/crew.sock", "user": "1:2" })).unwrap();
+        assert_eq!(unix, Guest::Unix { unix: "/run/crew.sock".into(), user: Some(crate::User { uid: 1, gid: 2 }) });
+        assert!(serde_json::from_value::<Guest>(serde_json::json!({ "name": "forge.test", "port": 443, "user": "1:2" })).is_err());
+    }
 }

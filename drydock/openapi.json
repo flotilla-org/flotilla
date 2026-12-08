@@ -4592,13 +4592,21 @@
         "oneOf": [
           {
             "type": "object",
-            "description": "An absolute Unix socket path in the vessel.",
+            "description": "An absolute Unix socket path in the vessel. The agent makes its\ndirectory, which must not exist as anyone else's.",
             "required": [
               "unix"
             ],
             "properties": {
               "unix": {
                 "type": "string"
+              },
+              "user": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Who may connect to it, `uid:gid`, besides root in the vessel;\nabsent, only the agent's user.",
+                "pattern": "^[0-9]+:[0-9]+$"
               }
             }
           },
