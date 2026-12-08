@@ -266,6 +266,14 @@ impl AgentClient for Agent {
         let Endpoint::Unix(host) = endpoint else {
             return Err(io::Error::new(io::ErrorKind::Unsupported, "the memory agent reaches Unix endpoints only"));
         };
+        // As drydock's agent does, it makes the socket's directory itself.
+        if let Some(directory) = forward.unix.parent() {
+            use std::os::unix::fs::DirBuilderExt;
+            match std::fs::DirBuilder::new().mode(0o700).create(directory) {
+                Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
+                _ => {}
+            }
+        }
         let _ = std::fs::remove_file(&forward.unix);
         let listener = tokio::net::UnixListener::bind(&forward.unix)?;
         let task = tokio::spawn(async move {

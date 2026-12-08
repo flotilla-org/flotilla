@@ -702,7 +702,8 @@ impl ForwardedVessel {
         let link = dialer.connect().await.expect("agent link");
         let client = drydock_agent::Client::connect(link, "vessel agent").await.expect("agent hello");
         let tcp = std::net::TcpListener::bind("127.0.0.1:0").and_then(|probe| probe.local_addr()).expect("free port");
-        let forward = drydock_agent::OutwardForward { id: "flotillad".into(), unix: directory.path().join("guest.sock"), tcp: Some(tcp) };
+        let forward =
+            drydock_agent::OutwardForward { id: "flotillad".into(), unix: directory.path().join("guest.sock"), tcp: Some(tcp), user: None };
         client.put_outward_forward(forward, drydock_agent::Endpoint::Unix(socket)).await.expect("outward forward");
         Self { tcp, seen, _client: client, tasks: vec![serving, agent], _directory: directory }
     }

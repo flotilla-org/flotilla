@@ -44,13 +44,14 @@ impl VesselAgent for DrydockVesselAgent {
         VesselAgent::push_tools(&self.runner, tools).await
     }
     /// The socket `guest` in the vessel, reaching `controller` through an outward
-    /// exposure. Drydock makes no guest TCP listener beside a guest socket.
+    /// exposure, connectable by the user the vessel's processes run as. Drydock
+    /// makes no guest TCP listener beside a guest socket.
     async fn forward_controller_socket(&self, guest: &Path, tcp: Option<SocketAddr>, controller: &Path) -> Result<(), String> {
         if let Some(tcp) = tcp {
             return Err(format!("drydock exposes no guest TCP listener {tcp} beside {}", guest.display()));
         }
         let name = exposures::path_name("socket", guest);
-        self.exposures.outward(&name, exposures::outward_unix(guest, controller)).await.map(drop)
+        self.exposures.outward(&name, exposures::outward_unix(guest, self.runner.user(), controller)).await.map(drop)
     }
     async fn extend_environment(&self, environment: BTreeMap<String, String>) -> Result<(), String> {
         VesselAgent::extend_environment(&self.runner, environment).await

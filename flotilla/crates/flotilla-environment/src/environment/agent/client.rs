@@ -113,6 +113,8 @@ pub struct OutwardForward {
     pub unix: PathBuf,
     /// A loopback address the vessel also listens on.
     pub tcp: Option<SocketAddr>,
+    /// Who may connect to `unix`, besides root; absent, only the agent's user.
+    pub user: Option<flotilla_resources::EnvironmentUser>,
 }
 /// A target in the vessel the host may open byte streams to under its ID.
 #[derive(Clone, Debug, PartialEq, Eq)]

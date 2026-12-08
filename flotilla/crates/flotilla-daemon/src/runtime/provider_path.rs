@@ -218,9 +218,10 @@ async fn deliver_vessel_layer(
     // The crew socket lives with the vessel's other writable state, wherever its agent keeps that.
     let digest = format!("{:x}", sha2::Sha256::digest(id.as_str().as_bytes()));
     let base = agent.writable_base().await?;
-    let directory = base.join("crew-sockets").join(&digest[..16]);
-    agent.create_dir(&directory, 0o700).await?;
-    let guest = directory.join(CREW_SOCKET);
+    // The agent makes and owns the socket's own directory, so only its parent is made here.
+    let sockets_root = base.join("crew-sockets");
+    agent.create_dir(&sockets_root, 0o700).await?;
+    let guest = sockets_root.join(&digest[..16]).join(CREW_SOCKET);
     let cpus = spec.cloud_sandbox.as_ref().map(|cloud| cloud.size.cpus as usize);
     let mut environment = BTreeMap::new();
     let host_filesystem = handle.provider_descriptor().is_some_and(|descriptor| descriptor.capabilities.host_filesystem);
