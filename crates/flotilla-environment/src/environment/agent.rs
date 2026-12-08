@@ -254,6 +254,11 @@ impl AgentRunner {
         }
     }
 
+    /// Whom the vessel's processes run as, where the vessel names one.
+    pub fn user(&self) -> Option<flotilla_resources::EnvironmentUser> {
+        self.user
+    }
+
     /// Run every process as `user`, and give it what this runner creates.
     pub fn with_user(mut self, user: Option<flotilla_resources::EnvironmentUser>) -> Self {
         self.user = user;
@@ -354,7 +359,7 @@ impl AgentRunner {
     /// forward serves nothing while no controller is connected. It survives
     /// reconnects, and its endpoint stays claimed by this vessel alone.
     pub async fn add_outward_forward(&self, id: &str, guest: &Path, host: &Path) -> Result<(), String> {
-        let forward = OutwardForward { id: id.into(), unix: guest.into(), tcp: None };
+        let forward = OutwardForward { id: id.into(), unix: guest.into(), tcp: None, user: None };
         self.put_outward_forward(forward, Endpoint::Unix(host.into())).await.map_err(|failure| failure.to_string())
     }
 
@@ -663,7 +668,7 @@ impl VesselAgent for Arc<AgentRunner> {
     }
     async fn forward_controller_socket(&self, guest: &Path, tcp: Option<SocketAddr>, controller: &Path) -> Result<(), String> {
         let id = format!("socket-{}", &format!("{:x}", Sha256::digest(guest.as_os_str().as_encoded_bytes()))[..16]);
-        let forward = OutwardForward { id, unix: guest.into(), tcp };
+        let forward = OutwardForward { id, unix: guest.into(), tcp, user: self.user };
         self.put_outward_forward(forward, Endpoint::Unix(controller.into())).await.map_err(|failure| failure.to_string())
     }
     async fn extend_environment(&self, environment: BTreeMap<String, String>) -> Result<(), String> {

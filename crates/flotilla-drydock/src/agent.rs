@@ -362,7 +362,8 @@ impl AgentClient for DrydockClient {
         }
     }
     async fn put_outward_forward(&self, forward: flotilla::OutwardForward, host: flotilla::Endpoint) -> io::Result<()> {
-        let forward = drydock_agent::OutwardForward { id: forward.id, unix: forward.unix, tcp: forward.tcp };
+        let user = forward.user.map(|user| drydock_protocol::User { uid: user.uid, gid: user.gid });
+        let forward = drydock_agent::OutwardForward { id: forward.id, unix: forward.unix, tcp: forward.tcp, user };
         self.0.put_outward_forward(forward, endpoint(host)).await
     }
     async fn remove_outward_forward(&self, id: &str) -> io::Result<()> {

@@ -90,13 +90,17 @@ pub(super) fn unix(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-pub(super) fn outward_unix(guest: &Path, destination: &Path) -> OutwardRequest {
-    OutwardRequest { guest: Guest::Unix { unix: unix(guest) }, destination: OutwardDestination::Unix(unix(destination)) }
+/// The socket `guest`, connectable by `user`, reaching `destination`.
+pub(super) fn outward_unix(guest: &Path, user: Option<flotilla_resources::EnvironmentUser>, destination: &Path) -> OutwardRequest {
+    OutwardRequest {
+        guest: Guest::Unix { unix: unix(guest), user: user.map(Into::into) },
+        destination: OutwardDestination::Unix(unix(destination)),
+    }
 }
 
 fn guest(guest: &Guest) -> String {
     match guest {
-        Guest::Unix { unix } => unix.clone(),
+        Guest::Unix { unix, .. } => unix.clone(),
         Guest::Name { name, port } => format!("{name}:{port}"),
     }
 }
