@@ -2110,6 +2110,22 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
     scratch_end(scratch);
   }
 
+  //- A conversation's tab carries the Conversation icon; a document's
+  // doesn't.
+  {
+    Temp scratch = scratch_begin(&arena, 1);
+    String8 conversation_icon = rd_icon_kind_text_table[RD_IconKind_Conversation];
+    uishell_rt_diag_view(d, push_str8f(scratch.arena, "%S/conversation-tab.md", dir));
+    DR_FStrList document = rd_title_fstrs_from_cfg(scratch.arena, d->view, 0);
+    CFG_Node *thread = cfg_node_new(rd_state->cfg, d->view, str8_lit("agent_thread"));
+    cfg_node_new(rd_state->cfg, thread, str8_lit("thread-1"));
+    DR_FStrList conversation = rd_title_fstrs_from_cfg(scratch.arena, d->view, 0);
+    RichCheck(conversation.first && str8_match(conversation.first->v.string, conversation_icon, 0) &&
+              !(document.first && str8_match(document.first->v.string, conversation_icon, 0)),
+              "A conversation's tab shows the Conversation icon and a document's tab doesn't");
+    scratch_end(scratch);
+  }
+
   //- The composer's completion (#701): `/` opens the producer's commands
   // above the card, Down and Tab insert one with its hint ghosted after it,
   // typing clears the hint, Esc closes the popup and keeps the draft, a

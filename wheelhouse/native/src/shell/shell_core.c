@@ -7617,7 +7617,7 @@ rd_view_dock_ui(RD_ViewAddress host, Rng2F32 rect)
                              : r2f32p(column.x0 + strip*index, column.y1 - strip, column.x0 + strip*(index+1), column.y1);
       B32 current = str8_match(n->string, shown, 0);
       RD_IconKind icon = str8_match(n->string, str8_lit("terminal"), 0) ? RD_IconKind_Machine :
-                         str8_match(n->string, str8_lit("conversation"), 0) ? RD_IconKind_Threads :
+                         str8_match(n->string, str8_lit("conversation"), 0) ? RD_IconKind_Conversation :
                          str8_match(n->string, str8_lit("page"), 0) ? RD_IconKind_Window : RD_IconKind_Dot;
       UI_Signal sig = {0};
       // The one shown sits on an accent wash; a border alone was too faint

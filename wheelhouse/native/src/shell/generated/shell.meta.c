@@ -4,7 +4,7 @@
 //- GENERATED CODE
 
 C_LINKAGE_BEGIN
-String8 rd_icon_kind_text_table[75] =
+String8 rd_icon_kind_text_table[76] =
 {
 str8_lit_comp(""),
 str8_lit_comp("b"),
@@ -81,6 +81,7 @@ str8_lit_comp("*"),
 str8_lit_comp("("),
 str8_lit_comp(")"),
 str8_lit_comp("#"),
+str8_lit_comp("t"),
 };
 
 String8 rd_code_color_slot_name_table[14] =

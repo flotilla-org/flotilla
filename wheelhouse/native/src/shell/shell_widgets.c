@@ -88,6 +88,10 @@ rd_title_fstrs_from_cfg(Arena *arena, CFG_Node *cfg, B32 include_extras)
         }
       }
     }
+    if(str8_match(cfg->string, str8_lit("rich_text"), 0) && rd_cfg_setting_child(cfg, str8_lit("agent_thread")) != &cfg_nil_node)
+    {
+      icon_kind = RD_IconKind_Conversation;
+    }
     
     //- rjf: set up color/size for all parts of the title
     //
