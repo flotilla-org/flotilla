@@ -36,6 +36,8 @@ jackstay, wheelhouse, binnacle and the rest. The rules and their reasons are in
 | `rigging-ssh` | SSH session port with ambient/pinned OpenSSH Unix forwards and exec; on Windows, ambient exec and `ssh -W` streams without a master |
 | `tender` | Publication (scope + name), discovery, Binding and raw-stream contracts, with in-memory and SSH adapters and authenticated relays, and the per-account `tender` daemon with its control API |
 | `tender-types` | Tender's client types: publication identity, Binding state, control API bodies and the identity-to-Local-Endpoint rule; serde and sha2 only |
+| `purser` | The vessel egress proxy: `CONNECT` with per-client destination policy, TLS ended under minted leaves for named destinations, credentials injected from outside the harness; and its driver. Unix only |
+| `purser-types` | Purser's control API bodies and a client for its socket |
 | `rigging-http-serve` | Local axum serving on Unix sockets, loopback TCP and Windows named pipes with typed callers and authentication |
 | `rigging-http-wire` | HTTP wire rules for axum routes: `Accept` negotiation, JSON and CBOR bodies, limits, 406/413/415 |
 | `flotilla-cbor` | The stack's CBOR profile: deterministic writers, safe readers, limits and framing |

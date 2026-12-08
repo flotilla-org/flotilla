@@ -1,0 +1,47 @@
+[package]
+name = "purser"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+purser-types = { path = "../purser-types" }
+rigging-http-serve = { path = "../rigging-http-serve" }
+rigging-http-wire = { path = "../rigging-http-wire" }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+clap = { workspace = true }
+toml = { workspace = true }
+sha2 = { workspace = true }
+axum = { workspace = true }
+http = { workspace = true }
+bytes = { workspace = true }
+uuid = { workspace = true, features = ["v4"] }
+rustls = { workspace = true, features = ["std", "tls12"] }
+hyper = { workspace = true, features = ["server", "client", "http1", "http2"] }
+hyper-util = { workspace = true, features = ["tokio"] }
+http-body-util = { workspace = true }
+tokio-rustls = { workspace = true }
+rcgen = { workspace = true }
+webpki-roots = { workspace = true }
+time = { workspace = true }
+base64 = { workspace = true }
+subtle = { workspace = true }
+getrandom = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+hyper-util = { workspace = true, features = ["tokio", "server-auto", "http1", "http2"] }
+tracing-subscriber = { workspace = true }
+
+[[bin]]
+name = "purser"
+path = "src/main.rs"
+
+[lints]
+workspace = true
