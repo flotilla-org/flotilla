@@ -31,6 +31,8 @@ probe: |
   for tool in curl git bash cc make pkg-config unzip xz tini; do
       command -v "$tool" >/dev/null || { echo "missing $tool" >&2; exit 1; }
   done
+  # drydock-agent sets a captured vessel's egress rules with nft.
+  test -x /usr/sbin/nft
   locale -a | grep -qx 'en_US.utf8'
   test "$SHELL" = /bin/bash
   test "$LANG" = en_US.UTF-8
