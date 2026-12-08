@@ -167,7 +167,7 @@ impl FeederRecords for EngineFeeders {
 
     fn at(&self, name: &str, home: &str) -> Result<Option<FeederRecord>, String> {
         self.reads
-            .read(|read| Ok(keyed::<ProcessKind>(read, name, home)?.map(record)))
+            .read(|read| keyed::<ProcessKind>(read, name, home)?.map(|view| record(read, view)).transpose())
             .map_err(|error| format!("engine Process/{name}: {error}"))
     }
 
