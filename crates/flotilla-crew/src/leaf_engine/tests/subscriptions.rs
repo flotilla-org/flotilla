@@ -472,7 +472,6 @@ async fn racing_leaf_registrants_open_the_namespace_once_and_remove_only_their_a
     permit.add_permits(rows.len());
     let registered = registering.await;
     assert_eq!(opened.load(Ordering::SeqCst), 1, "one registrant opened the namespace's watches");
-    assert_eq!(table.inner.routing.lock().await.opens, 1);
     let mut changes: Vec<_> = registered.into_iter().map(|registered| registered.expect("registered").1).collect();
     home.admit_reserved(&busy, convoy_spec(), ledger_owed()).await;
     tokio::time::timeout(Duration::from_secs(2), async {

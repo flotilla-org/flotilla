@@ -120,9 +120,6 @@ pub(super) struct SubscriptionRouting {
     /// Each namespace whose watches are being opened: its later registrants wait on the one open
     /// in flight, then join the router it starts.
     opening: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
-    /// Namespace routers started, each from one open of its watches.
-    #[cfg(test)]
-    pub(super) opens: usize,
     #[cfg(test)]
     pub(super) events_processed: usize,
     #[cfg(test)]
@@ -274,10 +271,6 @@ impl LeafSubscriptionTable {
                     row.namespace.clone(),
                     NamespaceRouting { index: HashMap::new(), rows: HashMap::new(), _task: RouterTask(task) },
                 );
-                #[cfg(test)]
-                {
-                    routing.opens += 1;
-                }
             }
             if routing.opening.get(&row.namespace).is_some_and(|held| Arc::ptr_eq(held, &gate)) {
                 routing.opening.remove(&row.namespace);
