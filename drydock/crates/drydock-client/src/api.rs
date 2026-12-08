@@ -167,6 +167,18 @@ pub trait ProviderApi: Send + Sync {
     async fn remove_outward(&self, _provider: &str, _id: &str, _name: &str) -> Result<(), Error> {
         Err(ProtocolError::not_found("unknown route").into())
     }
+    /// Server only: capture the vessel's egress to an upstream proxy.
+    async fn put_egress(&self, _provider: &str, _id: &str, _request: &EgressCaptureRequest) -> Result<EgressCapture, Error> {
+        Err(ProtocolError::not_found("unknown route").into())
+    }
+    /// Server only: NotFound when the vessel's egress is not captured.
+    async fn egress(&self, _provider: &str, _id: &str) -> Result<EgressCapture, Error> {
+        Err(ProtocolError::not_found("unknown route").into())
+    }
+    /// Server only: turn capture off; when it is already off this succeeds.
+    async fn remove_egress(&self, _provider: &str, _id: &str) -> Result<(), Error> {
+        Err(ProtocolError::not_found("unknown route").into())
+    }
 }
 #[async_trait::async_trait]
 impl ProviderApi for Client {
@@ -335,6 +347,15 @@ impl ProviderApi for Client {
     async fn remove_outward(&self, provider: &str, id: &str, name: &str) -> Result<(), Error> {
         self.call::<_, ()>(Method::DELETE, &["v1", "providers", provider, "environments", id, "exposures", "outward", name], None).await
     }
+    async fn put_egress(&self, provider: &str, id: &str, request: &EgressCaptureRequest) -> Result<EgressCapture, Error> {
+        self.call(Method::PUT, &["v1", "providers", provider, "environments", id, "egress"], Some(request)).await
+    }
+    async fn egress(&self, provider: &str, id: &str) -> Result<EgressCapture, Error> {
+        self.call::<_, ()>(Method::GET, &["v1", "providers", provider, "environments", id, "egress"], None).await
+    }
+    async fn remove_egress(&self, provider: &str, id: &str) -> Result<(), Error> {
+        self.call::<_, ()>(Method::DELETE, &["v1", "providers", provider, "environments", id, "egress"], None).await
+    }
     fn with_credential(&self, credential: Secret) -> Arc<dyn ProviderApi> {
         Arc::new(self.clone().credentialed(Some(credential)))
     }
@@ -424,6 +445,7 @@ fn server_routes() -> OpenApiRouter<Surface> {
         .routes(routes!(inward, put_inward, remove_inward))
         .routes(routes!(outwards))
         .routes(routes!(outward, put_outward, remove_outward))
+        .routes(routes!(egress, put_egress, remove_egress))
 }
 /// Canonical shared API, with only the credential/events extensions server-only.
 pub fn openapi() -> utoipa::openapi::OpenApi {
@@ -756,6 +778,33 @@ responses((status = 204, description = "Success; removing an absent exposure suc
 )]
 async fn remove_outward(Api(api): Api, ApiPath((p, id, name)): ApiPath<(String, String, String)>) -> ApiResult<StatusCode> {
     api.remove_outward(&p, &id, &name).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+#[utoipa::path(put, tag = "server", path = "/v1/providers/{provider}/environments/{id}/egress",
+params(("provider" = String, Path, description = "Opaque provider"),("id" = String, Path, description = "Opaque id")),
+request_body = EgressCaptureRequest,
+responses((status = 200, description = "Set; the outcome is in ready and error. The credential is never echoed", body = EgressCapture), ErrorResponses)
+)]
+async fn put_egress(
+    Api(api): Api,
+    ApiPath((p, id)): ApiPath<(String, String)>,
+    ApiJson(r): ApiJson<EgressCaptureRequest>,
+) -> ApiResult<Json<EgressCapture>> {
+    Ok(Json(api.put_egress(&p, &id, &r).await?))
+}
+#[utoipa::path(get, tag = "server", path = "/v1/providers/{provider}/environments/{id}/egress",
+params(("provider" = String, Path, description = "Opaque provider"),("id" = String, Path, description = "Opaque id")),
+responses((status = 200, description = "The vessel's egress capture as it stands; NotFound when it is not captured", body = EgressCapture), ErrorResponses)
+)]
+async fn egress(Api(api): Api, ApiPath((p, id)): ApiPath<(String, String)>) -> ApiResult<Json<EgressCapture>> {
+    Ok(Json(api.egress(&p, &id).await?))
+}
+#[utoipa::path(delete, tag = "server", path = "/v1/providers/{provider}/environments/{id}/egress",
+params(("provider" = String, Path, description = "Opaque provider"),("id" = String, Path, description = "Opaque id")),
+responses((status = 204, description = "Capture is off; turning it off when it is off succeeds"), ErrorResponses)
+)]
+async fn remove_egress(Api(api): Api, ApiPath((p, id)): ApiPath<(String, String)>) -> ApiResult<StatusCode> {
+    api.remove_egress(&p, &id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 #[utoipa::path(get, tag = "host", path = "/v1/providers/{provider}/environments/{id}/relay",

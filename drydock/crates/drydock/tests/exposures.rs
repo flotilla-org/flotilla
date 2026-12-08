@@ -106,7 +106,11 @@ impl Harness {
         let seams = Seams {
             dialer: self.gateway.clone(),
             builds: Arc::new(Build),
-            guest: GuestLayout { hosts: self.path("hosts"), sockets: self.path("guest") },
+            guest: GuestLayout {
+                hosts: self.path("hosts"),
+                sockets: self.path("guest"),
+                authorization: self.path("vessel/proxy-authorization"),
+            },
             timing: Timing { connect: Duration::from_secs(3), retry: Duration::from_millis(100), heartbeat: Duration::from_millis(200) },
             ..Seams::new(Arc::new(Digests))
         };

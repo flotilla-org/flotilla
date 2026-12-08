@@ -1337,6 +1337,16 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         removed: bool,
     },
+    /// Server only: egress capture was set or turned off, or its `ready`
+    /// changed, as after the agent restarted and was configured again. Live
+    /// only, as an exposure's is: read `…/egress` for the current state.
+    Egress {
+        ready: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<ExposureError>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        removed: bool,
+    },
 }
 /// Hosts unable to replay emit a snapshot marking the gap. Inventory is complete
 /// only for providers absent from `unavailable_providers`.

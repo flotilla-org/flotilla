@@ -1039,6 +1039,15 @@ impl ProviderApi for Daemon {
     async fn remove_outward(&self, p: &str, id: &str, name: &str) -> Result<(), Error> {
         self.exposures.remove(self, p, id, Direction::Outward, name).await
     }
+    async fn put_egress(&self, p: &str, id: &str, request: &EgressCaptureRequest) -> Result<EgressCapture, Error> {
+        self.exposures.put_egress(self, p, id, request).await
+    }
+    async fn egress(&self, p: &str, id: &str) -> Result<EgressCapture, Error> {
+        self.exposures.egress(self, p, id).await
+    }
+    async fn remove_egress(&self, p: &str, id: &str) -> Result<(), Error> {
+        self.exposures.remove_egress(self, p, id).await
+    }
 }
 /// A `not_found` from an environment's route, its provider found, is the environment's.
 fn environment<T>(result: Result<T, Error>) -> Result<T, Error> {

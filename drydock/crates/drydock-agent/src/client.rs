@@ -9,7 +9,7 @@ use drydock_transport::http::{self as link, BYTE_STREAM};
 use http_body_util::{BodyExt, Empty, Full, StreamBody, combinators::UnsyncBoxBody};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::Path,
     sync::{Arc, Mutex, OnceLock},
 };
@@ -272,6 +272,8 @@ pub struct Client {
     expected: String,
     targets: Targets,
     driver: tokio::task::AbortHandle,
+    /// Becomes true once the connection to the agent has ended.
+    closed: tokio::sync::watch::Receiver<bool>,
     /// Follows `/events` and claims outward connections, from the first
     /// host endpoint registered on.
     follower: OnceLock<tokio::task::AbortHandle>,
@@ -384,12 +386,19 @@ impl Client {
     /// `stream` is a fresh connection to the agent's socket.
     pub async fn connect(stream: ByteStream, expected: impl Into<String>) -> io::Result<Self> {
         let (sender, driver) = link::connect::<RequestBody>(stream).await?;
+        let (ended, closed) = tokio::sync::watch::channel(false);
+        let abort = driver.abort_handle();
+        tokio::spawn(async move {
+            let _ = driver.await;
+            ended.send_replace(true);
+        });
         let mut client = Self {
             link: Control { sender, compatible: false },
             hello: Hello { fingerprint: String::new(), features: vec![], platform: None, boot_id: String::new(), probation: false },
             expected: String::new(),
             targets: Arc::default(),
-            driver: driver.abort_handle(),
+            driver: abort,
+            closed,
             follower: OnceLock::new(),
         };
         client.hello = client.link.json("GET", "/hello", empty()).await?;
@@ -409,6 +418,12 @@ impl Client {
     }
     pub fn hello(&self) -> &Hello {
         &self.hello
+    }
+    /// Resolves once the connection to the agent has ended, as it does when
+    /// the agent process exits or re-execs. A new connection's hello then
+    /// tells whether it is another agent process (a new boot ID).
+    pub async fn closed(&self) {
+        let _ = self.closed.clone().wait_for(|closed| *closed).await;
     }
     pub fn is_compatible(&self) -> bool {
         self.link.compatible
@@ -430,7 +445,32 @@ impl Client {
         self.put_configuration(config, Some(etag)).await
     }
     async fn put_configuration(&self, config: Configuration, etag: Option<&str>) -> io::Result<String> {
-        if let Some(egress) = &config.egress {
+        self.check_egress(config.egress.as_ref())?;
+        self.put_tagged("/configuration", json_body(&config)?, etag).await
+    }
+    /// Replace the environment alone; capture is left as it is.
+    pub async fn configure_environment(&self, environment: &BTreeMap<String, String>) -> io::Result<String> {
+        self.put_tagged("/configuration/environment", json_body(environment)?, None).await
+    }
+    /// Replace the environment only if it still has `etag`.
+    pub async fn configure_environment_if(&self, environment: &BTreeMap<String, String>, etag: &str) -> io::Result<String> {
+        self.put_tagged("/configuration/environment", json_body(environment)?, Some(etag)).await
+    }
+    pub async fn environment(&self) -> io::Result<Tagged<BTreeMap<String, String>>> {
+        let response = self.link.send("GET", "/configuration/environment", &[], empty()).await?;
+        let etag = header(&response, "etag").unwrap_or_default();
+        Ok(Tagged { value: decode(response, "GET", "/configuration/environment").await?, etag })
+    }
+    /// Replace capture and its trust bundle alone; the environment is kept.
+    pub async fn configure_egress(&self, part: &crate::EgressConfiguration) -> io::Result<()> {
+        self.check_egress(part.egress.as_ref())?;
+        let headers = [("content-type", "application/json".to_owned())];
+        self.link.send("PUT", "/configuration/egress", &headers, json_body(part)?).await.map(drop)
+    }
+    /// Only this client follows captured connections, so it captures only to
+    /// an upstream registered on it.
+    fn check_egress(&self, egress: Option<&crate::Egress>) -> io::Result<()> {
+        if let Some(egress) = egress {
             check_id(&egress.upstream)?;
             if !self.targets.lock().unwrap().contains_key(&egress.upstream) {
                 return Err(crate::error::context(
@@ -440,12 +480,15 @@ impl Client {
                 ));
             }
         }
+        Ok(())
+    }
+    async fn put_tagged(&self, path: &str, body: RequestBody, etag: Option<&str>) -> io::Result<String> {
         let mut headers = vec![("content-type", "application/json".to_owned())];
         if let Some(etag) = etag {
             headers.push(("if-match", etag.to_owned()));
         }
-        let response = self.link.send("PUT", "/configuration", &headers, json_body(&config)?).await?;
-        header(&response, "etag").ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "configuration reply lacks an ETag"))
+        let response = self.link.send("PUT", path, &headers, body).await?;
+        header(&response, "etag").ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("{path} reply lacks an ETag")))
     }
     pub async fn configuration(&self) -> io::Result<Tagged<Configuration>> {
         let response = self.link.send("GET", "/configuration", &[], empty()).await?;
@@ -824,6 +867,20 @@ impl Client {
             }
             targets.insert(id, Arc::new(claim(endpoint)?));
         }
+        self.follow();
+        Ok(())
+    }
+    /// As [`Self::register_host_endpoint`], for an endpoint the caller chose
+    /// that is not drydock's own: it is not claimed, so other vessels may
+    /// reach it too, and a TCP endpoint need not be loopback. It is dialled
+    /// as given for each guest connection. Registering it again replaces it.
+    pub fn register_shared_host_endpoint(&self, id: String, endpoint: Endpoint) -> io::Result<()> {
+        self.require_compatible()?;
+        check_id(&id)?;
+        if matches!(&endpoint, Endpoint::Tcp(address) if address.port() == 0) {
+            return Err(invalid("host endpoint TCP port must be nonzero"));
+        }
+        self.targets.lock().unwrap().insert(id, Arc::new(unclaimed(endpoint)));
         self.follow();
         Ok(())
     }

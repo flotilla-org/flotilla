@@ -98,6 +98,8 @@ parent = { instance = "b1", endpoint = { unix = "/run/user/1002/docker.sock" } }
 - Making the client certificate: Docker's [Protect the Docker daemon socket](https://docs.docker.com/engine/security/protect-access/) shows the CA, the server certificate and the client certificate (`extendedKeyUsage = clientAuth`). Any client the CA signs has full control of the engine, so use a CA of the engine's own, signing nothing else.
 - The socket: the user drydock-host runs as needs read and write on it, usually by membership of the `docker` group, which is root on that machine.
 
+- Egress capture ([README](../README.md#egress-capture)): the module declares the `transparent_proxy` route, and creates every container with `CapAdd: ["NET_ADMIN"]` for the agent's capture table. Only root's processes hold it: the engine starts a process of any other user, as a crew's are, with no capabilities. Guest root can alter the table, so capture is not enforcement. The agent runs the image's own `nft` (`/usr/sbin/nft`, from the `nftables` package), so a container that captures needs an image that has it; without it `PUT …/egress` answers `ready: false`, naming the missing `nft`. A container made before this module declared capture has no `NET_ADMIN`, and capture there fails the same way, naming the error nft gave.
+
 The module speaks Engine API v1.44 (Engine 25 and later): every request path starts `/v1.44/`, so a newer engine answers as v1.44 does. An older engine refuses each call with its own message, and the module reports that.
 
 | Call | Used for |

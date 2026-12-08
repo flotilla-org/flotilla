@@ -277,6 +277,60 @@ address. An environment destroyed while drydock was down is forgotten when
 drydock next finds it gone. Re-establishing a vessel holds its exposures, so
 reading them waits for at most the connect budget (20s).
 
+### Egress capture
+
+A client can send everything a running vessel's agent can capture to a CONNECT
+proxy of its own, with the proxy's client credential attached:
+
+```
+PUT    /v1/providers/{p}/environments/{id}/egress
+       {"upstream":{"unix":"/run/purser/proxy.sock"},   (or {"tcp":"host:port"})
+        "ca_pem":"<PEM>","proxy_authorization":"client-id:secret"}
+GET    …/egress     the capture as it stands, NotFound when there is none
+DELETE …/egress     capture off; when it is off this succeeds
+```
+
+The upstream is on drydock's machine, as an outward destination is: any
+absolute socket path or address the caller names, with nothing else checked,
+because the caller is trusted to name destinations there. Drydock
+sets the agent's egress, which redirects the vessel's TCP and DNS (capture is
+Linux-only; loopback, `127.0.0.0/8` and `::1`, is left alone, but DNS to a
+loopback resolver is still captured), and splices each of the agent's upstream connections to
+`upstream`. `ca_pem` (PEM certificates, at most 1 MiB) is added to the
+vessel's public roots, not put in their place, since a proxy that tunnels a
+destination passes on its real certificate: the agent's own fetches trust
+both, and `/opt/drydock/ca.pem` in the vessel holds `ca_pem` followed by the
+public roots. The credential is written to `/run/drydock/proxy-authorization`, in the
+agent's private directory, and the agent sends it as Basic
+`Proxy-Authorization` on every upstream CONNECT: captured connections, the
+explicit proxy at `http://127.0.0.1:15002` (whose clients' own credential it
+replaces, and which then carries only CONNECT) and the agent's own fetches.
+Drydock holds the credential in memory only: no reply, read, event or record
+carries it. The reply has `ready` and an `error` as an exposure's does, and
+`/v1/events` carries a live-only `egress` event when capture is set, turned
+off (`"removed": true`), put on a new agent process, or its `ready` changes.
+
+The capture is recorded beside the vessel's exposures and re-established as
+they are. A new agent process (an upgrade, a crash and restart) has no capture
+and the vessel's connections fail until drydock configures it again, which it
+does as soon as the old process's connection ends and the new one says hello
+with a new boot ID. After drydock itself restarts it configures the agent from
+the record, and the agent uses the credential file already in the vessel. A
+provider must declare the `transparent_proxy` egress route; others are refused,
+naming the reason, as is a vessel whose platform is not Linux.
+
+Drydock writes only the agent's capture and trust bundle
+(`PUT /configuration/egress`). The vessel's environment belongs to whoever
+launched it, who writes it alone with `PUT /configuration/environment`
+(`Client::configure_environment`), so neither write undoes the other. The
+environment write honours `If-Match`; the egress write does not, since
+drydockd is its only writer.
+
+Capture routes the vessel's traffic; it is not enforcement. Root in the
+vessel holds `NET_ADMIN` (on `docker_engine`, every container gets it, since
+a container is made before anyone asks it to capture) and can remove the
+capture table. Enforcement is the provider's and the upstream's.
+
 ### Carried instances
 
 A provider instance can also be made while drydockd runs, for an engine that

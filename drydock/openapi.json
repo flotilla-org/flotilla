@@ -903,6 +903,242 @@
         }
       }
     },
+    "/v1/providers/{provider}/environments/{id}/egress": {
+      "get": {
+        "tags": [
+          "server"
+        ],
+        "operationId": "egress",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "description": "Opaque provider",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Opaque id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Drydock-Credential",
+            "in": "header",
+            "description": "Opaque provider credential for this request only, passed as-is; never stored or logged",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The vessel's egress capture as it stands; NotFound when it is not captured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EgressCapture"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Loopback bearer authentication required; not used on managed UDS"
+          },
+          "402": {
+            "$ref": "#/components/responses/Error402"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "424": {
+            "$ref": "#/components/responses/Error424"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "server"
+        ],
+        "operationId": "put_egress",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "description": "Opaque provider",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Opaque id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Drydock-Credential",
+            "in": "header",
+            "description": "Opaque provider credential for this request only, passed as-is; never stored or logged",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EgressCaptureRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Set; the outcome is in ready and error. The credential is never echoed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EgressCapture"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Loopback bearer authentication required; not used on managed UDS"
+          },
+          "402": {
+            "$ref": "#/components/responses/Error402"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "424": {
+            "$ref": "#/components/responses/Error424"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "server"
+        ],
+        "operationId": "remove_egress",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "description": "Opaque provider",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Opaque id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Drydock-Credential",
+            "in": "header",
+            "description": "Opaque provider credential for this request only, passed as-is; never stored or logged",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Capture is off; turning it off when it is off succeeds"
+          },
+          "401": {
+            "description": "Loopback bearer authentication required; not used on managed UDS"
+          },
+          "402": {
+            "$ref": "#/components/responses/Error402"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "424": {
+            "$ref": "#/components/responses/Error424"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        }
+      }
+    },
     "/v1/providers/{provider}/environments/{id}/exec": {
       "post": {
         "tags": [
@@ -3456,6 +3692,63 @@
           }
         }
       },
+      "EgressCapture": {
+        "type": "object",
+        "description": "A vessel's egress capture as it stands.",
+        "required": [
+          "upstream",
+          "ready"
+        ],
+        "properties": {
+          "error": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ExposureError",
+                "description": "Why capture is not working, when `ready` is false."
+              }
+            ]
+          },
+          "ready": {
+            "type": "boolean",
+            "description": "Whether the vessel's agent is capturing to `upstream` now. Until it\nis, the vessel's connections fail rather than leave uncaptured. The\nagent reads the credential file when configured and again for every\nconnection, so a file lost since (`/run` cleared) fails connections\nwhile this stays true."
+          },
+          "resolved": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For a TCP upstream: the address it resolved to when set."
+          },
+          "upstream": {
+            "$ref": "#/components/schemas/EgressUpstream"
+          }
+        }
+      },
+      "EgressCaptureRequest": {
+        "type": "object",
+        "description": "`PUT …/egress`: capture the vessel's egress and send it to `upstream`.\nIts TCP goes there as `CONNECT host:port`, DNS answers with addresses that\nstand for names, and its explicit proxy (`http://127.0.0.1:15002`) leads\nthere too. Linux vessels only.",
+        "required": [
+          "upstream",
+          "ca_pem",
+          "proxy_authorization"
+        ],
+        "properties": {
+          "ca_pem": {
+            "type": "string",
+            "description": "The proxy's CA, which the vessel trusts beside its public roots, not\nin their place: the agent's fetches trust both, and\n`/opt/drydock/ca.pem` holds this followed by those roots."
+          },
+          "proxy_authorization": {
+            "$ref": "#/components/schemas/Secret",
+            "description": "The client credential as `user:secret`, sent as Basic\n`Proxy-Authorization` on every CONNECT, replacing any a client in the\nvessel sends. drydock keeps it in memory and in a file in the vessel\nonly the agent can read; it is never echoed or logged."
+          },
+          "upstream": {
+            "$ref": "#/components/schemas/EgressUpstream"
+          }
+        }
+      },
       "EgressModel": {
         "type": "object",
         "description": "What a module states about its vendor's egress control, from the vendor's\ndocumentation. A claim, never a verification: drydockd owns the verdict.",
@@ -3578,6 +3871,37 @@
             }
           }
         }
+      },
+      "EgressUpstream": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "An absolute Unix socket path on drydock's machine.",
+            "required": [
+              "unix"
+            ],
+            "properties": {
+              "unix": {
+                "type": "string",
+                "description": "An absolute Unix socket path on drydock's machine."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "`host:port`, where host is a DNS name or IP literal (IPv6 in brackets).\nA name is resolved once, when capture is set.",
+            "required": [
+              "tcp"
+            ],
+            "properties": {
+              "tcp": {
+                "type": "string",
+                "description": "`host:port`, where host is a DNS name or IP literal (IPv6 in brackets).\nA name is resolved once, when capture is set."
+              }
+            }
+          }
+        ],
+        "description": "Where a vessel's captured egress goes, on drydock's machine: a CONNECT\nproxy."
       },
       "Enforcement": {
         "type": "string",
@@ -3940,6 +4264,38 @@
               },
               "name": {
                 "type": "string"
+              },
+              "ready": {
+                "type": "boolean"
+              },
+              "removed": {
+                "type": "boolean"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Server only: egress capture was set or turned off, or its `ready`\nchanged, as after the agent restarted and was configured again. Live\nonly, as an exposure's is: read `…/egress` for the current state.",
+            "required": [
+              "ready",
+              "kind"
+            ],
+            "properties": {
+              "error": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ExposureError"
+                  }
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "egress"
+                ]
               },
               "ready": {
                 "type": "boolean"

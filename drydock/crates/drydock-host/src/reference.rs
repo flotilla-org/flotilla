@@ -95,6 +95,10 @@ struct ReferenceSettings {
     /// Whether the modelled engine remaps users; unsaid by default.
     #[serde(default)]
     remaps_users: Option<bool>,
+    /// Declare that vessels can capture their egress to a proxy (the
+    /// transparent proxy route), for tests whose stand-in agent captures.
+    #[serde(default)]
+    captures: bool,
 }
 fn default_exclusive_label() -> bool {
     true
@@ -211,7 +215,10 @@ impl Provider for Reference {
             export: true,
             // A fixture with no guest network: it accepts deny-all and open, and enforces neither.
             egress: EgressCapability {
-                routes: vec![EgressRoute::None, EgressRoute::Open],
+                routes: [EgressRoute::None, EgressRoute::Open]
+                    .into_iter()
+                    .chain(self.settings.captures.then_some(EgressRoute::TransparentProxy))
+                    .collect(),
                 model: EgressModel {
                     shapes: vec![EgressShape::Open, EgressShape::DenyAll],
                     enforced: EnforcementSite::None,

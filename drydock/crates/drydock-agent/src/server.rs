@@ -113,6 +113,7 @@ impl Shared {
                 outward: self.outward.clone(),
                 id: egress.upstream.clone(),
                 ca: settings.config.ca.clone(),
+                authorization: egress.authorization.clone(),
             },
             None => crate::fetch::Network::Direct,
         }
@@ -198,6 +199,14 @@ impl Agent {
     /// was prepared for: a real agent reports the platform it runs on.
     pub fn with_platform(mut self, platform: Platform) -> Self {
         Arc::get_mut(&mut self.shared).expect("the platform is chosen before the agent runs").hello.platform = Some(platform);
+        self
+    }
+    /// Install capture redirects with `nft` and write the trust bundle to
+    /// `ca`, instead of the vessel's own. Only stand-in vessels use it, whose
+    /// guest is the test host.
+    pub fn with_capture_system(mut self, nft: PathBuf, ca: PathBuf) -> Self {
+        Arc::get_mut(&mut self.shared).expect("the capture system is chosen before the agent runs").egress_system =
+            crate::egress::System { nft, ca };
         self
     }
     /// Serve another listener (e.g. vsock). All listeners share state.
@@ -300,6 +309,8 @@ fn router(shared: Arc<Shared>) -> Router {
         .route("/upgrade", post(activate_upgrade))
         .route("/upgrade/confirm", post(confirm_upgrade))
         .route("/configuration", get(configuration).put(configure))
+        .route("/configuration/environment", get(environment).put(configure_environment))
+        .route("/configuration/egress", put(configure_egress))
         .route("/processes", get(list_processes).post(spawn))
         .route("/processes/{id}", get(process).delete(remove_process))
         .route("/processes/{id}/output", get(attach))
@@ -358,44 +369,95 @@ async fn hello(State(s): State<Arc<Shared>>) -> Json<Hello> {
     Json(Hello { probation: crate::upgrade::on_probation(&s.executable), ..s.hello.clone() })
 }
 
-fn configuration_tag(s: &Shared, config: &Configuration) -> String {
+fn entity_tag(s: &Shared, value: &impl Serialize) -> String {
     use sha2::{Digest, Sha256};
-    let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(config).expect("configuration serializes")));
+    let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(value).expect("configuration serializes")));
     format!("\"{}-{}\"", s.hello.boot_id, &digest[..16])
 }
-async fn configuration(State(s): State<Arc<Shared>>) -> Response {
-    let config = s.settings.lock().await.config.clone();
-    ([(header::ETAG, header_value(configuration_tag(&s, &config)))], Json(config)).into_response()
+fn no_content(tag: String) -> Response {
+    (StatusCode::NO_CONTENT, [(header::ETAG, header_value(tag))]).into_response()
 }
-async fn configure(State(s): State<Arc<Shared>>, headers: HeaderMap, Json(config): Json<Configuration>) -> Refusal<Response> {
-    const OP: &str = "configuration.replace";
-    if config.environment.iter().any(|(k, v)| k.is_empty() || k.contains(['=', '\0']) || v.contains('\0')) {
+fn precondition(op: &str, resource: &str, headers: &HeaderMap, current: &str) -> Refusal<()> {
+    if crate::rest::if_match(op, resource, headers, Some(current))? {
+        return Ok(());
+    }
+    let expected: Vec<_> = headers.get_all(header::IF_MATCH).iter().filter_map(|v| v.to_str().ok()).collect();
+    let expected = expected.join(", ");
+    Err(AgentError::new(op, resource, ErrorKind::PreconditionFailed, format!("{resource} is now {current}, not {expected}")))
+}
+fn check_environment(op: &str, environment: &BTreeMap<String, String>) -> Refusal<()> {
+    if environment.iter().any(|(k, v)| k.is_empty() || k.contains(['=', '\0']) || v.contains('\0')) {
         return Err(AgentError::new(
-            OP,
+            op,
             "environment",
             ErrorKind::InvalidInput,
             "variable names must be nonempty without = or NUL; values without NUL",
         ));
     }
+    Ok(())
+}
+async fn configuration(State(s): State<Arc<Shared>>) -> Response {
+    let config = s.settings.lock().await.config.clone();
+    ([(header::ETAG, header_value(entity_tag(&s, &config)))], Json(config)).into_response()
+}
+async fn configure(State(s): State<Arc<Shared>>, headers: HeaderMap, Json(config): Json<Configuration>) -> Refusal<Response> {
+    const OP: &str = "configuration.replace";
+    check_environment(OP, &config.environment)?;
     let mut settings = s.settings.lock().await;
-    let current = configuration_tag(&s, &settings.config);
-    if !crate::rest::if_match(OP, "configuration", &headers, Some(&current))? {
-        let expected: Vec<_> = headers.get_all(header::IF_MATCH).iter().filter_map(|v| v.to_str().ok()).collect();
-        let expected = expected.join(", ");
-        return Err(AgentError::new(
-            OP,
-            "configuration",
-            ErrorKind::PreconditionFailed,
-            format!("configuration is now {current}, not {expected}"),
-        ));
-    }
+    precondition(OP, "configuration", &headers, &entity_tag(&s, &settings.config))?;
+    let tag = entity_tag(&s, &config);
+    apply(OP, &s, &mut settings, config).await?;
+    Ok(no_content(tag))
+}
+async fn environment(State(s): State<Arc<Shared>>) -> Response {
+    let environment = s.settings.lock().await.config.environment.clone();
+    ([(header::ETAG, header_value(entity_tag(&s, &environment)))], Json(environment)).into_response()
+}
+/// Replace the environment alone; capture is left exactly as it is.
+async fn configure_environment(
+    State(s): State<Arc<Shared>>,
+    headers: HeaderMap,
+    Json(environment): Json<BTreeMap<String, String>>,
+) -> Refusal<Response> {
+    const OP: &str = "configuration.environment.replace";
+    check_environment(OP, &environment)?;
+    let mut settings = s.settings.lock().await;
+    precondition(OP, "environment", &headers, &entity_tag(&s, &settings.config.environment))?;
+    let tag = entity_tag(&s, &environment);
+    settings.config.environment = environment;
+    Ok(no_content(tag))
+}
+/// Replace capture and its trust bundle alone; the environment is kept.
+/// Without If-Match: drydockd is its only writer. A second writer would need
+/// one, as the environment has.
+async fn configure_egress(State(s): State<Arc<Shared>>, Json(part): Json<EgressConfiguration>) -> Refusal<Response> {
+    const OP: &str = "configuration.egress.replace";
+    let mut settings = s.settings.lock().await;
+    let config = Configuration { egress: part.egress, ca: part.ca, ..settings.config.clone() };
+    apply(OP, &s, &mut settings, config).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+/// Install `config`'s capture and make it the configuration, or leave both
+/// as they were.
+async fn apply(op: &str, s: &Shared, settings: &mut Settings, config: Configuration) -> Refusal<()> {
     if let Some(egress) = &config.egress {
-        check_id(&egress.upstream).map_err(|e| AgentError::io(OP, "egress.upstream", e))?;
+        check_id(&egress.upstream).map_err(|e| AgentError::io(op, "egress.upstream", e))?;
+        if let Some(path) = &egress.authorization {
+            if !path.is_absolute() {
+                return Err(AgentError::new(
+                    op,
+                    "egress.authorization",
+                    ErrorKind::InvalidInput,
+                    "the credential file must be an absolute path",
+                ));
+            }
+            crate::egress::Credential::read(path).await.map_err(|e| AgentError::io(op, "egress.authorization", e))?;
+        }
         if let Some(conflict) =
             settings.outward.values().find(|l| l.forward.tcp.is_some_and(|a| crate::egress::RESERVED_PORTS.contains(&a.port())))
         {
             return Err(AgentError::new(
-                OP,
+                op,
                 "egress",
                 ErrorKind::Conflict,
                 format!("outward forward {} listens on a port egress capture needs", conflict.forward.id),
@@ -404,7 +466,7 @@ async fn configure(State(s): State<Arc<Shared>>, headers: HeaderMap, Json(config
     }
     let mut prepared_capture = match (&settings.capture, &config.egress) {
         (None, Some(egress)) => Some(
-            crate::egress::Capture::prepare(s.outward.clone(), egress.upstream.clone())
+            crate::egress::Capture::prepare(s.outward.clone(), egress.clone())
                 .await
                 .map_err(|e| AgentError::io("egress.prepare", "listeners", e))?,
         ),
@@ -416,14 +478,14 @@ async fn configure(State(s): State<Arc<Shared>>, headers: HeaderMap, Json(config
         }
         let exempt = settings.exemptions("", None);
         s.egress_system.install(config.egress.is_some(), &exempt).await.map_err(|e| AgentError::io("egress.redirect", "nftables", e))?;
-        // Configuration.ca is the complete combined trust bundle supplied by
-        // the controller; the agent does not fetch host trust material. A
+        // Configuration.ca is what capture adds to the vessel's own public
+        // roots; the file holds both. A
         // bundle that cannot be replaced leaves the old one; reinstall the
         // previous nft transaction before reporting the refusal, and report a
         // failed rollback separately.
         let ca_path = &s.egress_system.ca;
         if config.egress.is_some()
-            && let Err(error) = crate::durable::replace(ca_path, config.ca.as_bytes(), 0o644)
+            && let Err(error) = crate::durable::replace(ca_path, crate::egress::trust_bundle(&config.ca).as_bytes(), 0o644)
         {
             s.egress_system
                 .install(settings.config.egress.is_some(), &exempt)
@@ -444,14 +506,13 @@ async fn configure(State(s): State<Arc<Shared>>, headers: HeaderMap, Json(config
         if let Some(capture) = prepared_capture.take() {
             settings.capture = Some(capture);
         }
-        settings.capture.as_ref().unwrap().set_upstream(egress.upstream.clone());
+        settings.capture.as_ref().unwrap().set_upstream(egress.clone());
     } else if let Some(capture) = settings.capture.take() {
         capture.stop().await;
     }
     settings.inherited = false;
-    let tag = configuration_tag(&s, &config);
     settings.config = config;
-    Ok((StatusCode::NO_CONTENT, [(header::ETAG, header_value(tag))]).into_response())
+    Ok(())
 }
 
 async fn listen(forward: &OutwardForward, s: &Arc<Shared>, old: Option<&Listener>) -> io::Result<Listener> {
@@ -1118,7 +1179,7 @@ printf '\n--transaction--\n' >> "$0.log"
             let previous = Configuration { environment: [("OLD".into(), "kept".into())].into(), ..Configuration::default() };
             configure(State(agent.shared.clone()), HeaderMap::new(), Json(previous.clone())).await.unwrap();
             let rejected = Configuration {
-                egress: Some(crate::Egress { upstream: "proxy".into() }),
+                egress: Some(crate::Egress { upstream: "proxy".into(), authorization: None }),
                 ca: "new bundle".into(),
                 ..Configuration::default()
             };

@@ -13,7 +13,13 @@ sudo unshare --net --mount --fork bash -euc '
     mkdir -p /opt/drydock/bin
     ln -s "$(command -v nft)" /opt/drydock/bin/nft
     ip link set lo up
-    ip route add default dev lo
+    # A container-like interface, so traffic has a non-loopback source.
+    ip link add vessel0 type dummy
+    ip addr add 10.0.0.2/24 dev vessel0
+    ip link set vessel0 up
+    ip route add default dev vessel0
     export DRYDOCK_EGRESS_NETNS=1
-    timeout 60 "$1" egress::tests::kernel_redirect --exact --ignored --nocapture
+    timeout 60 "$1" egress::tests::kernel_redirect egress::tests::a_connected_dns_query_through_the_redirect_is_answered \
+        egress::tests::loopback_is_reached_directly_and_outside_is_captured \
+        --exact --ignored --nocapture --test-threads=1
 ' bash "$executable"

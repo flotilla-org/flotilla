@@ -24,6 +24,11 @@ use tokio::{
 pub struct Gateway {
     agent_socket: PathBuf,
     executable: PathBuf,
+    /// Stands in for nft: it takes the capture table and installs nothing,
+    /// so captured connections reach the agent only through its explicit
+    /// proxy port. Capture binds that port and the others on this host. The
+    /// last table it was given is left in `nft.rules` beside it.
+    nft: PathBuf,
     fingerprint: String,
     platform: Platform,
     dials: AtomicUsize,
@@ -51,12 +56,18 @@ impl Gateway {
         let gateway = Arc::new(Self {
             agent_socket: directory.join("agent.sock"),
             executable: directory.join("drydock-agent"),
+            nft: directory.join("nft"),
             fingerprint: format!("{:x}", Sha256::digest(build)),
             platform,
             dials: AtomicUsize::new(0),
             agent: Mutex::default(),
             cut: tokio::sync::watch::channel(0).0,
         });
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(&gateway.nft, "#!/bin/sh\n[ \"$1\" = list ] && exit 1\ncat > \"$0.rules\"\n")?;
+            std::fs::set_permissions(&gateway.nft, std::fs::Permissions::from_mode(0o755))?;
+        }
         gateway.restart()?;
         Ok(gateway)
     }
@@ -78,8 +89,9 @@ impl Gateway {
             _ => {}
         }
         let listener = UnixListener::bind(&self.agent_socket)?;
-        let agent =
-            drydock_agent::Agent::new(listener, self.fingerprint.clone(), self.executable.clone()).with_platform(self.platform.clone());
+        let agent = drydock_agent::Agent::new(listener, self.fingerprint.clone(), self.executable.clone())
+            .with_platform(self.platform.clone())
+            .with_capture_system(self.nft.clone(), self.agent_socket.with_file_name("ca.pem"));
         *self.agent.lock().unwrap() = Some(tokio::spawn(async move {
             let _ = agent.run().await;
         }));

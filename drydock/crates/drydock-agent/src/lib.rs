@@ -6,7 +6,7 @@ mod client;
 mod durable;
 mod egress;
 mod error;
-pub use egress::{CA_PATH, Egress, PROXY_PORT};
+pub use egress::{AUTHORIZATION_PATH, CA_PATH, Egress, PROXY_PORT};
 pub mod events;
 mod fetch;
 mod files;
@@ -111,6 +111,14 @@ pub struct Configuration {
     pub ca: String,
     pub features: Vec<String>,
     pub environment: BTreeMap<String, String>,
+}
+/// The part of [`Configuration`] that capture owns, written at
+/// `/configuration/egress` without touching the environment.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct EgressConfiguration {
+    pub egress: Option<Egress>,
+    pub ca: String,
 }
 /// A configuration together with the entity tag the agent gave it. The tag
 /// changes whenever the configuration does and whenever the agent restarts.

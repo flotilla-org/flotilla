@@ -523,7 +523,8 @@ fn assert_refused(result: std::io::Result<()>) {
 async fn egress_requires_registered_vessel_upstream() {
     let h = harness(false, "test-build").await;
     for id in ["", "unregistered-proxy"] {
-        let config = Configuration { egress: Some(drydock_agent::Egress { upstream: id.into() }), ..Configuration::default() };
+        let config =
+            Configuration { egress: Some(drydock_agent::Egress { upstream: id.into(), authorization: None }), ..Configuration::default() };
         assert_eq!(h.client.configure(config).await.unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
         assert_eq!(h.client.configuration().await.unwrap().value, Configuration::default());
     }

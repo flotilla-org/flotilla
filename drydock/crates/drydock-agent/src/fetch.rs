@@ -1,9 +1,9 @@
 //! Downloads by digest into the digest-named staging: an upstream URL or an
 //! OCI registry blob. Requests leave through the agent's configured egress
 //! like any other guest traffic: with egress, each connection is a CONNECT on
-//! a fresh outward connection of the egress upstream forward, trusting the configured CA
-//! bundle; without it, the agent connects directly and trusts the system's
-//! roots. Bytes stream to disk as they arrive and are hashed on the way; an
+//! a fresh outward connection of the egress upstream forward, trusting the
+//! system's roots and the configured CA; without it, the agent connects
+//! directly and trusts the system's roots. Bytes stream to disk as they arrive and are hashed on the way; an
 //! interrupted body resumes from the staged length with `Range` when the
 //! source honours it, and restarts otherwise.
 use crate::{ErrorKind, RegistryCredential, egress, store::free_space};
@@ -30,11 +30,13 @@ const REDIRECTS: usize = 10;
 pub(crate) enum Network {
     Direct,
     /// Through the configured egress upstream forward, as captured guest
-    /// traffic goes; `ca` is the configured trust bundle.
+    /// traffic goes; `ca` is the capture CA, trusted beside the public roots.
     Upstream {
         outward: Arc<crate::streams::Outward>,
         id: String,
         ca: String,
+        /// The file holding the upstream's client credential.
+        authorization: Option<std::path::PathBuf>,
     },
 }
 
@@ -141,10 +143,12 @@ impl Remote {
 pub(crate) struct Fetcher {
     network: Network,
     tls: Option<Arc<rustls::ClientConfig>>,
+    /// The vessel's public roots; tests name their own.
+    public: Option<Vec<rustls::pki_types::CertificateDer<'static>>>,
 }
 impl Fetcher {
     pub(crate) fn new(network: Network) -> Self {
-        Self { network, tls: None }
+        Self { network, tls: None, public: None }
     }
     fn tls(&mut self) -> Result<Arc<rustls::ClientConfig>, Failure> {
         if let Some(config) = &self.tls {
@@ -152,23 +156,12 @@ impl Fetcher {
         }
         use rustls::pki_types::{CertificateDer, pem::PemObject};
         let mut roots = rustls::RootCertStore::empty();
-        match &self.network {
-            Network::Upstream { ca, .. } => {
-                for certificate in CertificateDer::pem_slice_iter(ca.as_bytes()) {
-                    let certificate = certificate
-                        .map_err(|e| Failure::new("tls", ErrorKind::InvalidData, format!("unreadable egress CA bundle: {e}")))?;
-                    let _ = roots.add(certificate);
-                }
-                if roots.is_empty() {
-                    return Err(Failure::new("tls", ErrorKind::InvalidData, "the egress configuration carries no CA certificate"));
-                }
-            }
-            Network::Direct => {
-                roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
-                // A guest without a system trust store still verifies.
-                if roots.is_empty() {
-                    roots.add_parsable_certificates(webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().cloned());
-                }
+        roots.add_parsable_certificates(self.public.clone().unwrap_or_else(egress::public_roots));
+        if let Network::Upstream { ca, .. } = &self.network {
+            for certificate in CertificateDer::pem_slice_iter(ca.as_bytes()) {
+                let certificate =
+                    certificate.map_err(|e| Failure::new("tls", ErrorKind::InvalidData, format!("unreadable egress CA bundle: {e}")))?;
+                let _ = roots.add(certificate);
             }
         }
         let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
@@ -193,11 +186,17 @@ impl Fetcher {
                     .map_err(|e| Failure::new("connect", e.kind().into(), format!("{authority}: {e}")))?;
                 Box::new(stream)
             }
-            Network::Upstream { outward, id, .. } => {
+            Network::Upstream { outward, id, authorization, .. } => {
+                let credential = match authorization {
+                    Some(path) => Some(
+                        egress::Credential::read(path).await.map_err(|e| Failure { message: e.to_string(), ..Failure::io("egress", e) })?,
+                    ),
+                    None => None,
+                };
                 let mut remote = egress::upstream(outward, id.clone())
                     .await
                     .map_err(|e| Failure { message: format!("egress upstream {id} unavailable: {e}"), ..Failure::io("egress", e) })?;
-                match egress::connect(&mut remote, &authority).await {
+                match egress::connect(&mut remote, &authority, credential.as_ref()).await {
                     Ok(()) => remote,
                     Err(error) if error.get_ref().is_some_and(|inner| inner.is::<egress::Refused>()) => {
                         let refused = error.get_ref().map(ToString::to_string).unwrap_or_default();
@@ -589,19 +588,14 @@ mod tests {
     use crate::Endpoint;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    /// The egress upstream's policy: a CONNECT proxy (the host side of the
-    /// vessel's egress forward) that refuses `blocked.test` with an RFC 9209
-    /// Proxy-Status naming the policy, and tunnels `origin.test:443` to a TLS
-    /// origin whose certificate only the test CA vouches for.
-    async fn egress(dir: &Path) -> Network {
-        let proxy = dir.join("proxy");
-        let listener = tokio::net::UnixListener::bind(&proxy).unwrap();
+    /// An HTTPS origin serving `/harness` with `certificate`.
+    async fn origin(certificate: &'static [u8], key: &'static [u8]) -> std::net::SocketAddr {
         let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let origin_address = origin.local_addr().unwrap();
+        let address = origin.local_addr().unwrap();
         tokio::spawn(async move {
             use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
-            let chain = vec![CertificateDer::from_pem_slice(include_bytes!("../tests/fixtures/origin.pem")).unwrap()];
-            let key = PrivateKeyDer::from_pem_slice(include_bytes!("../tests/fixtures/origin-key.pem")).unwrap();
+            let chain = vec![CertificateDer::from_pem_slice(certificate).unwrap()];
+            let key = PrivateKeyDer::from_pem_slice(key).unwrap();
             let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
                 .with_safe_default_protocol_versions()
                 .unwrap()
@@ -621,6 +615,21 @@ mod tests {
                 tls.shutdown().await.unwrap();
             }
         });
+        address
+    }
+
+    /// The egress upstream's policy: a CONNECT proxy (the host side of the
+    /// vessel's egress forward) that refuses `blocked.test` with an RFC 9209
+    /// Proxy-Status naming the policy, and tunnels `origin.test:443` to a TLS
+    /// origin whose certificate only the test (capture) CA vouches for and
+    /// `public.test:443` to one a public-style root vouches for.
+    async fn egress(dir: &Path) -> Network {
+        let proxy = dir.join("proxy");
+        let listener = tokio::net::UnixListener::bind(&proxy).unwrap();
+        let origin_address =
+            origin(include_bytes!("../tests/fixtures/origin.pem"), include_bytes!("../tests/fixtures/origin-key.pem")).await;
+        let public_address =
+            origin(include_bytes!("../tests/fixtures/public-origin.pem"), include_bytes!("../tests/fixtures/public-origin-key.pem")).await;
         tokio::spawn(async move {
             loop {
                 let (mut stream, _) = listener.accept().await.unwrap();
@@ -630,9 +639,16 @@ mod tests {
                         head.push(stream.read_u8().await.unwrap());
                     }
                     let head = String::from_utf8(head).unwrap();
-                    if head.starts_with("CONNECT origin.test:443 ") {
+                    let tunnelled = if head.starts_with("CONNECT origin.test:443 ") {
+                        Some(origin_address)
+                    } else if head.starts_with("CONNECT public.test:443 ") {
+                        Some(public_address)
+                    } else {
+                        None
+                    };
+                    if let Some(address) = tunnelled {
                         stream.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n").await.unwrap();
-                        let mut upstream = tokio::net::TcpStream::connect(origin_address).await.unwrap();
+                        let mut upstream = tokio::net::TcpStream::connect(address).await.unwrap();
                         let _ = tokio::io::copy_bidirectional(&mut stream, &mut upstream).await;
                     } else {
                         let refusal = "HTTP/1.1 403 Forbidden\r\nProxy-Status: flotilla; error=destination_ip_prohibited; \
@@ -646,7 +662,7 @@ mod tests {
         // it to the proxy, as `Client` does.
         let outward = crate::streams::tests::claimed(Endpoint::Unix(proxy));
         let ca = String::from_utf8(include_bytes!("../tests/fixtures/egress-ca.pem").to_vec()).unwrap();
-        Network::Upstream { outward, id: "egress".into(), ca }
+        Network::Upstream { outward, id: "egress".into(), ca, authorization: None }
     }
 
     // With egress configured, a fetch goes out through the egress upstream
@@ -670,5 +686,24 @@ mod tests {
         let mut allowed = Remote::upstream("https://origin.test/harness").unwrap();
         assert_eq!(fetcher.download(&mut allowed, &staging, &digest).await.unwrap(), 7);
         assert_eq!(std::fs::read(&staging).unwrap(), b"harness");
+    }
+
+    // Capture's CA is added to the vessel's public roots, not put in their
+    // place: through an upstream that tunnels, a fetch from a destination
+    // with a public root's certificate succeeds, as does one whose
+    // certificate the capture CA issued.
+    #[tokio::test]
+    async fn with_capture_a_fetch_trusts_the_public_roots_and_the_capture_ca() {
+        use rustls::pki_types::{CertificateDer, pem::PemObject};
+        let dir = tempfile::tempdir().unwrap();
+        let mut fetcher = Fetcher::new(egress(dir.path()).await);
+        fetcher.public = Some(vec![CertificateDer::from_pem_slice(include_bytes!("../tests/fixtures/public-ca.pem")).unwrap()]);
+        let digest = format!("{:x}", Sha256::digest(b"harness"));
+        for source in ["https://public.test/harness", "https://origin.test/harness"] {
+            let staging = dir.path().join("staging");
+            let mut remote = Remote::upstream(source).unwrap();
+            assert_eq!(fetcher.download(&mut remote, &staging, &digest).await.unwrap(), 7, "{source}");
+            std::fs::remove_file(&staging).unwrap();
+        }
     }
 }

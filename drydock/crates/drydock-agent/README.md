@@ -181,6 +181,8 @@ refused. Forward IDs are one percent-encoded route segment.
 | GET | `/control` | HTTP/1.1 `Upgrade: drydock-control`: 101, then the connection serves every route, HTTP/1.1 or HTTP/2 |
 | GET | `/events?since=<cursor>` | NDJSON `{ cursor, event }` lines from after `since`, held open for new ones |
 | GET / PUT | `/configuration` | Read / replace `Configuration`, with an `ETag`; PUT honours `If-Match` |
+| GET / PUT | `/configuration/environment` | Read / replace only `Configuration.environment`, with its own `ETag`; PUT honours `If-Match` and leaves capture alone |
+| PUT | `/configuration/egress` | Replace only `EgressConfiguration { egress, ca }`, leaving the environment |
 | GET / PUT / DELETE | `/forwards/inward/{id}` | Read / upsert / remove one `InwardForward { id, endpoint }`; GET `/forwards/inward` lists them |
 | CONNECT | `/forwards/inward/{id}/stream` | One byte stream to the forward's target; 200 once it is reached |
 | GET / PUT / DELETE | `/forwards/outward/{id}` | Read / upsert / remove one `OutwardForward { id, unix, tcp }`; GET `/forwards/outward` lists them |
@@ -658,9 +660,15 @@ ordinary files are preserved.
 ## Egress and guest requirements
 
 The agent binds dual-stack TCP capture on port 15001, fake DNS over UDP/TCP on
-1053, and an explicit HTTP proxy listener on `127.0.0.1:15002`. These ports are
+1053, and an explicit HTTP proxy listener on `127.0.0.1:15002`. UDP DNS is
+bound to `127.0.0.1` and `::1`, where the redirect delivers queries, so each
+reply leaves from the address its query was redirected to and conntrack maps
+it back to the resolver the client asked; a connected socket, as glibc uses,
+drops a reply from any other address. TCP needs no such care: an accepted
+connection always answers from its own local address. These ports are
 reserved while capture is enabled. Set `HTTPS_PROXY=http://127.0.0.1:15002` in
-`Configuration.environment`; explicit proxy bytes pass through unchanged.
+`Configuration.environment`; explicit proxy bytes pass through unchanged, but
+for the credential below.
 Other TCP connections recover the conntrack original destination and become
 ordinary `CONNECT hostname:port` requests on the registered upstream forward.
 The agent waits for a successful CONNECT response before relaying application
@@ -682,10 +690,28 @@ A/AAAA queries never yield real DNS answers: A gets a fake IPv4 address, AAAA an
 other types get NODATA. DNS-over-TCP is also captured. Existing TCP sessions
 survive lease expiry.
 
-On an enabled configuration, the controller-supplied `ca` is atomically written
-as `/opt/drydock/ca.pem` (`CA_PATH`), readable by guest processes. Supply the
-**complete combined PEM trust bundle**, including any public roots needed by
-the vessel. Name this path in the CA environment variables appropriate to each
+`Egress.authorization` names a file holding the upstream's client credential
+as one `user:secret` line; drydockd puts it at `/run/drydock/proxy-authorization`
+(`AUTHORIZATION_PATH`), in the agent's private socket directory, mode 0600. The
+agent reads it for every upstream CONNECT (so a replaced file applies to the
+next connection) and adds `Proxy-Authorization: Basic <base64(user:secret)>`:
+on captured connections, on its own fetches, and on the explicit proxy, where
+it replaces any `Proxy-Authorization` the client sent. With a credential the
+explicit proxy reads the client's request head, refuses anything but CONNECT
+with 405 so that no request reaches the upstream without it, and passes the
+rest of the connection through unchanged; without one it passes every byte
+through as before. A configuration naming a file the agent cannot read is
+refused, and a connection made while the file cannot be read fails.
+
+`ca` is what capture adds to the vessel's trust: the upstream's CA, for the
+destinations it terminates. It never replaces the public roots, because an
+upstream that tunnels a destination passes on that destination's own
+certificate. The public roots are the vessel's system store, or the agent's
+bundled ones where the vessel has none. The agent's own fetches trust both.
+On an enabled configuration, `ca` followed by those public roots is
+atomically written as `/opt/drydock/ca.pem` (`CA_PATH`), readable by guest
+processes, so the file serves tools that take it as their whole trust store.
+Name this path in the CA environment variables appropriate to each
 tool (`SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`, etc.). The
 agent never depends on these variables for capture. Without proxy/CA variables,
 a process still reaches the upstream and fails TLS if it lacks the required CA.
@@ -695,9 +721,13 @@ The guest/provider must supply:
 
 - Linux with nftables inet NAT/redirect, conntrack original-destination support
   for IPv4 and IPv6, IPv6 sockets, and loopback up.
-- An nft executable with its runtime libraries at `/opt/drydock/bin/nft`. Any
-  drydock-supplied binary/libraries belong under `/opt/drydock` in the tools
-  layer; tools-image packaging is #53. The agent does not install packages.
+- An nft executable with its runtime libraries at `/opt/drydock/bin/nft`, or
+  the image's own at `/usr/sbin/nft`, `/sbin/nft` or `/usr/bin/nft` (the first
+  found, in that order, when the agent starts). Any drydock-supplied
+  binary/libraries belong under `/opt/drydock` in the tools layer;
+  tools-image packaging is #53. The agent does not install packages.
+- Linux: elsewhere a configuration with egress is refused, saying capture is
+  Linux-only.
 - `CAP_NET_ADMIN` for the agent to install its vessel-local nft table and mark
   its own outbound TCP sockets. Only the agent holds it: every process and
   service it starts has it removed from all its capability sets, bounding set
@@ -722,11 +752,13 @@ The agent only replaces its `inet drydock_egress` table, in one nft transaction.
 Agent-marked sockets, the local explicit proxy, and configured loopback forward
 listeners are exempt to avoid recursion. Forward TCP bind addresses must be
 concrete loopback addresses; unspecified (`0.0.0.0`/`::`) and non-loopback binds
-are rejected before their configuration is published. All other TCP is captured, including
-loopback, RFC1918 destinations and guest-local services such as PostgreSQL.
-A local service needing direct access must be arranged as a configured loopback
-forward; there is no blanket loopback/private-network exemption. Direct access
-to capture/DNS service ports is also captured; use port 53 for fake DNS.
+are rejected before their configuration is published. Loopback (`127.0.0.0/8`,
+`::1`) is never captured: it does not leave the vessel, so a test, dev or
+language server on localhost is reached directly. DNS to port 53 is the
+exception, redirected to fake DNS whatever resolver address it names, loopback
+ones such as `127.0.0.11` included. All other TCP is captured, including RFC1918
+destinations and the vessel's own non-loopback addresses; there is no
+private-network exemption.
 Other guest TCP is captured regardless of environment. Refused configuration cleans up prepared listeners; unchanged
 egress listeners, DNS leases and active streams survive configuration pushes.
 Disabling capture removes redirects before stopping listeners. Redirects
@@ -752,7 +784,8 @@ delimiters and DNS label escapes cannot become CONNECT authorities.
 
 `cargo test -p drydock-agent` covers DNS allocation/expiry and wire replies,
 real UDP/TCP DNS listeners, CONNECT forwarding through claimed outward connections,
-explicit proxy transparency, refused/truncated CONNECT responses and half-closes.
+explicit proxy transparency, the credential on every CONNECT (replacing an
+explicit client's own), refused/truncated CONNECT responses and half-closes.
 `tools/test-agent-egress.sh` additionally exercises nftables and SO_ORIGINAL_DST,
 a launched process without proxy variables, the same-UID capture invariant, CA
 installation, the agent socket exemption, and redirects that stay enforced
@@ -791,7 +824,10 @@ Cleat attach is an ordinary inward forward to a Unix socket.
   endpoint it cannot reach closes the connection at once. The vessel sends
   only IDs; it never names a host target.
 * `register_host_endpoint` reserves an endpoint without a vessel listener, as
-  for the egress upstream. `remove_*_forward` removes a route at runtime,
+  for the egress upstream; `register_shared_host_endpoint` registers one the
+  caller chose without claiming it (drydockd's egress upstream, a proxy other
+  vessels share). `Client::closed` resolves when the connection ends, as it
+  does when the agent process exits or re-execs. `remove_*_forward` removes a route at runtime,
   closing its live streams in both directions and its vessel listeners;
   unknown IDs return NotFound. Unrelated forwards continue.
 * Host Unix endpoints are claimed by stable path and device/inode, including symlink/hardlink

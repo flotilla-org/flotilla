@@ -488,7 +488,9 @@ impl DockerEngine {
 #[async_trait]
 impl Provider for DockerEngine {
     fn capabilities(&self) -> Capabilities {
-        let remote = kit::remote_sandbox(egress_model());
+        let mut remote = kit::remote_sandbox(egress_model());
+        // Every container may capture: its agent holds CAP_NET_ADMIN.
+        remote.egress.routes.push(EgressRoute::TransparentProxy);
         Capabilities {
             bootstrap: BootstrapRoute::Upload,
             platforms: self.platform().into_iter().collect(),
@@ -599,7 +601,10 @@ impl Provider for DockerEngine {
             labels.insert(OWNER_TAG, &self.name);
         }
         let memory = i64::try_from(r.size.memory_bytes).map_err(|_| refused("memory size too large for Docker Engine"))?;
-        let mut host = json!({"NanoCpus": (r.size.cpus * 1e9).round() as i64, "Memory": memory, "Init": true});
+        // NET_ADMIN is for the agent's capture table. Only root holds it:
+        // the engine starts a process of another user with no capabilities,
+        // and capture uses the image's own nft.
+        let mut host = json!({"NanoCpus": (r.size.cpus * 1e9).round() as i64, "Memory": memory, "Init": true, "CapAdd": ["NET_ADMIN"]});
         if info.swap_limit == Some(true) {
             host["MemorySwap"] = json!(memory);
         }

@@ -1,0 +1,298 @@
+//! Egress capture through the HTTP API, against the reference module. The
+//! vessel is the test host: the stand-in gateway serves a real agent here,
+//! whose nft installs nothing, so a vessel's connections reach the agent
+//! through its explicit proxy port (127.0.0.1:15002). Capture binds that port
+//! and the agent's other capture ports on this host, so tests that capture
+//! take turns. The captured path (a redirected connection becoming a CONNECT)
+//! is the agent's own test; the kernel's redirect is `tools/test-agent-egress.sh`.
+use drydock::{
+    HostConnection,
+    agent::stand_in::Gateway,
+    config::Config,
+    daemon::{Daemon, HostOption, ProviderApi, Seams},
+    exposures::{GuestLayout, Timing},
+};
+use drydock_protocol::*;
+use std::{
+    os::unix::fs::{MetadataExt, PermissionsExt},
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpStream, UnixListener},
+};
+
+const BUILD: &[u8] = b"egress test agent";
+/// Runs the agent and declares capture.
+const PROVIDER: &str = "captures";
+/// Runs the agent and does not declare capture.
+const PLAIN: &str = "plain";
+const CREDENTIAL: &str = "client-id:s3cret";
+/// What the upstream must receive for [`CREDENTIAL`].
+const AUTHORIZATION: &str = "Proxy-Authorization: Basic Y2xpZW50LWlkOnMzY3JldA==";
+
+/// Capture binds fixed ports on this host: one capturing vessel at a time.
+static PORTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+struct Digests;
+#[async_trait::async_trait]
+impl drydock::launch::ImageResolver for Digests {
+    async fn resolve(&self, image: &str) -> Result<String, drydock::client::Error> {
+        Ok(image.into())
+    }
+}
+
+struct Build;
+#[async_trait::async_trait]
+impl drydock::daemon::AgentBuilds for Build {
+    async fn build(&self, _: &Platform) -> Result<Vec<u8>, String> {
+        Ok(BUILD.to_vec())
+    }
+}
+
+struct Harness {
+    // Under /tmp, so socket paths stay within SUN_LEN.
+    dir: tempfile::TempDir,
+    gateway: Arc<Gateway>,
+    host: tokio::task::JoinHandle<()>,
+    api: Arc<Daemon>,
+    id: String,
+    _ports: tokio::sync::MutexGuard<'static, ()>,
+}
+impl Drop for Harness {
+    fn drop(&mut self) {
+        self.host.abort();
+        self.gateway.stop();
+    }
+}
+impl Harness {
+    async fn start() -> Self {
+        let ports = PORTS.lock().await;
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let vessel = dir.path().join("vessel");
+        std::fs::create_dir(&vessel).unwrap();
+        let gateway = Gateway::start_as(&vessel, BUILD, Platform::new("linux", "amd64")).unwrap();
+        // Bound before drydockd starts, so it is listening when drydockd connects.
+        let token = dir.path().join("token");
+        let server = rigging_http_serve::TcpServer::bind("127.0.0.1:0".parse().unwrap(), &token).await.unwrap();
+        let url = format!("http://{}", server.local_addr().unwrap());
+        let host = tokio::spawn(async move {
+            drydock_host::Host::new(drydock_host::reference::registry()).serve_bound_tcp(server, std::future::pending()).await.unwrap();
+        });
+        let text = format!(
+            "[providers.{PROVIDER}]\nmodule='reference'\ncredential={{env='PATH'}}\nimage='image@sha256:{a}'\n\
+             settings={{agent=true, captures=true, poll_interval_ms=10, reach={{kind='ssh', endpoint='gateway.test:22', user='minted', host_key='ssh-ed25519 AAAA'}}}}\n\
+             [providers.{PLAIN}]\nmodule='reference'\ncredential={{env='PATH'}}\nimage='image@sha256:{a}'\nsettings={{poll_interval_ms=10}}\n",
+            a = "a".repeat(64),
+        );
+        let run = dir.path().join("run");
+        let seams = Seams {
+            dialer: gateway.clone(),
+            builds: Arc::new(Build),
+            guest: GuestLayout {
+                hosts: dir.path().join("hosts"),
+                sockets: dir.path().join("guest"),
+                authorization: vessel.join("proxy-authorization"),
+            },
+            // No heartbeat within a test: a new agent process is noticed only
+            // because its predecessor's connection ended.
+            timing: Timing { connect: Duration::from_secs(3), retry: Duration::from_millis(100), heartbeat: Duration::from_secs(3600) },
+            ..Seams::new(Arc::new(Digests))
+        };
+        let option = HostOption { optional: false, name: "rust".into(), connection: HostConnection::External { url, token_file: token } };
+        // drydockd's own API, called in process: the routes are thin over it.
+        let api = Daemon::start_with_seams(Config::parse(&text).unwrap(), &run, run.join("keys"), vec![option], seams).await.unwrap();
+        let id = api.launch(PROVIDER, &Default::default()).await.unwrap().id;
+        Self { dir, gateway, host, api, id, _ports: ports }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    /// An upstream CONNECT proxy on drydock's machine, and capture to it.
+    /// A connection of the vessel's own to its agent, beside drydock's.
+    async fn vessel_agent(&self) -> drydock_agent::Client {
+        let stream = tokio::net::UnixStream::connect(self.path("vessel/agent.sock")).await.unwrap();
+        drydock_agent::Client::connect(Box::new(stream), format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(BUILD))).await.unwrap()
+    }
+
+    async fn capture(&self) -> (UnixListener, EgressCapture) {
+        let upstream = self.path("proxy.sock");
+        let listener = UnixListener::bind(&upstream).unwrap();
+        let request = EgressCaptureRequest {
+            upstream: EgressUpstream::Unix(upstream.to_string_lossy().into_owned()),
+            ca_pem: "-----BEGIN CERTIFICATE-----\nproxy\n-----END CERTIFICATE-----\n".into(),
+            proxy_authorization: Secret::new(CREDENTIAL),
+        };
+        (listener, self.api.put_egress(PROVIDER, &self.id, &request).await.unwrap())
+    }
+}
+
+/// A client in the vessel using the agent's explicit proxy, as `HTTPS_PROXY`
+/// does, with a credential of its own, reaches `upstream`, which receives the
+/// credential drydock was given instead, and then the tunnel's bytes.
+async fn proxied_connection_reaches(upstream: &UnixListener) {
+    let mut client = TcpStream::connect(("127.0.0.1", drydock_agent::PROXY_PORT)).await.unwrap();
+    client
+        .write_all(b"CONNECT example.org:443 HTTP/1.1\r\nHost: example.org:443\r\nProxy-Authorization: Basic b3du\r\n\r\n")
+        .await
+        .unwrap();
+    let (mut proxy, _) = tokio::time::timeout(Duration::from_secs(10), upstream.accept()).await.expect("the upstream is reached").unwrap();
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        head.push(proxy.read_u8().await.unwrap());
+    }
+    assert_eq!(
+        String::from_utf8(head).unwrap(),
+        format!("CONNECT example.org:443 HTTP/1.1\r\nHost: example.org:443\r\n{AUTHORIZATION}\r\n\r\n")
+    );
+    proxy.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n").await.unwrap();
+    let mut reply = [0; 39];
+    client.read_exact(&mut reply).await.unwrap();
+    assert_eq!(&reply, b"HTTP/1.1 200 Connection established\r\n\r\n");
+    client.write_all(b"ping").await.unwrap();
+    let mut ping = [0; 4];
+    proxy.read_exact(&mut ping).await.unwrap();
+    assert_eq!(&ping, b"ping");
+}
+
+// A vessel with capture on reaches the upstream with the credential drydock
+// was given, which no reply, read or record of drydock's carries.
+#[tokio::test]
+async fn a_captured_vessel_reaches_the_upstream_with_the_given_credential() {
+    let h = Harness::start().await;
+    let (upstream, set) = h.capture().await;
+    assert!(set.ready, "{set:?}");
+    assert_eq!(h.api.egress(PROVIDER, &h.id).await.unwrap(), set);
+    // The proxy's CA, then the vessel's public roots, which it adds to.
+    let bundle = std::fs::read_to_string(h.path("vessel/ca.pem")).unwrap();
+    assert!(bundle.starts_with("-----BEGIN CERTIFICATE-----\nproxy\n-----END CERTIFICATE-----\n-----BEGIN CERTIFICATE-----\n"), "{bundle}");
+    proxied_connection_reaches(&upstream).await;
+    let shown = serde_json::to_string(&set).unwrap();
+    assert!(!shown.contains("s3cret"), "{shown}");
+    let records: Vec<_> =
+        walk(&h.path("run")).into_iter().filter(|file| std::fs::read(file).is_ok_and(|b| contains(&b, b"s3cret"))).collect();
+    assert!(records.is_empty(), "drydock stored the credential in {records:?}");
+
+    h.api.remove_egress(PROVIDER, &h.id).await.unwrap();
+    assert!(matches!(h.api.egress(PROVIDER, &h.id).await, Err(drydock::client::Error::Protocol(ProtocolError::NotFound { .. }))));
+    assert!(!h.path("vessel/proxy-authorization").exists());
+}
+
+// The credential's file in the vessel is the agent's user's alone: a crew
+// process of another user cannot read it.
+#[tokio::test]
+async fn a_crew_process_cannot_read_the_credential() {
+    let h = Harness::start().await;
+    let (_upstream, set) = h.capture().await;
+    assert!(set.ready, "{set:?}");
+    let file = h.path("vessel/proxy-authorization");
+    let metadata = std::fs::metadata(&file).unwrap();
+    assert_eq!(metadata.mode() & 0o777, 0o600);
+    assert_eq!(metadata.uid(), rustix::process::geteuid().as_raw());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), CREDENTIAL);
+    // Only a root agent can start a process as another user.
+    if rustix::process::geteuid().is_root() {
+        let agent = h.vessel_agent().await;
+        let crew = drydock_agent::Exec {
+            user: Some(User { uid: 65534, gid: 65534 }),
+            ..drydock_agent::Exec::new("cat", vec![file.to_string_lossy().into_owned()])
+        };
+        let (stdout, _, status) = agent.run(crew, 4096).await.unwrap();
+        assert!(!status.success());
+        assert!(stdout.is_empty());
+    }
+}
+
+// After the agent restarts, it has no capture until drydock puts it again,
+// which drydock does on learning of the new agent process, unasked.
+#[tokio::test]
+async fn capture_is_put_again_after_the_agent_restarts() {
+    let h = Harness::start().await;
+    let (upstream, set) = h.capture().await;
+    assert!(set.ready, "{set:?}");
+    // The supervisor's first pass is queued on the vessel's state behind
+    // the put, so this read waits for it: only the restart can bring the
+    // supervisor round again.
+    h.api.egress(PROVIDER, &h.id).await.unwrap();
+    let mut events = ProviderApi::observe(&*h.api, None).await.unwrap();
+    h.gateway.restart().unwrap();
+    assert_eq!(next_egress(&mut events).await, (true, None, false), "capture is put again");
+    assert!(h.api.egress(PROVIDER, &h.id).await.unwrap().ready);
+    proxied_connection_reaches(&upstream).await;
+}
+
+// The vessel's environment has another owner, which writes it through its own
+// connection to the agent: that write leaves capture's rules and upstream as
+// drydock put them.
+#[tokio::test]
+async fn an_environment_write_leaves_capture_in_place() {
+    let h = Harness::start().await;
+    let (upstream, set) = h.capture().await;
+    assert!(set.ready, "{set:?}");
+    let rules = std::fs::read_to_string(h.path("vessel/nft.rules")).unwrap();
+    assert!(rules.contains("redirect"), "{rules}");
+    let environment = [("GIT_TERMINAL_PROMPT".to_owned(), "0".to_owned())].into();
+    h.vessel_agent().await.configure_environment(&environment).await.unwrap();
+    assert_eq!(std::fs::read_to_string(h.path("vessel/nft.rules")).unwrap(), rules);
+    proxied_connection_reaches(&upstream).await;
+}
+
+// Capture put after the environment was written leaves the environment.
+#[tokio::test]
+async fn an_egress_put_leaves_the_environment_in_place() {
+    let h = Harness::start().await;
+    let agent = h.vessel_agent().await;
+    let environment = [("GIT_TERMINAL_PROMPT".to_owned(), "0".to_owned())].into();
+    let tag = agent.configure_environment(&environment).await.unwrap();
+    let (_upstream, set) = h.capture().await;
+    assert!(set.ready, "{set:?}");
+    assert_eq!(agent.environment().await.unwrap(), drydock_agent::Tagged { value: environment, etag: tag });
+}
+
+// A provider that does not declare the transparent proxy route cannot capture.
+#[tokio::test]
+async fn a_provider_that_does_not_declare_capture_is_refused() {
+    let h = Harness::start().await;
+    let request = EgressCaptureRequest {
+        upstream: EgressUpstream::Unix(h.path("proxy.sock").to_string_lossy().into_owned()),
+        ca_pem: "-----BEGIN CERTIFICATE-----\nproxy\n-----END CERTIFICATE-----\n".into(),
+        proxy_authorization: Secret::new(CREDENTIAL),
+    };
+    let refused = h.api.put_egress(PLAIN, &h.id, &request).await;
+    let Err(drydock::client::Error::Protocol(ProtocolError::Refused { reason })) = refused else { panic!("{refused:?}") };
+    assert!(reason.contains("transparent_proxy"), "{reason}");
+}
+
+/// The next egress event on the stream.
+async fn next_egress(events: &mut drydock::api::ObservationStream) -> (bool, Option<ExposureError>, bool) {
+    use futures::StreamExt;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let ObserveRecord::Event { event } = events.next().await.unwrap().unwrap()
+                && let EventKind::Egress { ready, error, removed } = event.event
+            {
+                return (ready, error, removed);
+            }
+        }
+    })
+    .await
+    .expect("an egress event")
+}
+
+fn walk(directory: &std::path::Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(directory).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() { files.extend(walk(&path)) } else { files.push(path) }
+    }
+    files
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|window| window == needle)
+}
