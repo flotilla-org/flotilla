@@ -760,14 +760,15 @@ fn told_could_not_be_removed(name: &str) -> impl Fn(&ResultSet) -> bool + '_ {
     }
 }
 
-/// Teardown's attentions are its messages to a person's role in the convoy's project: there was
-/// one, and it was withdrawn.
+/// Teardown's attentions are its messages to the convoy's dispatching person, in their own fleet
+/// inbox as the project's charter declares no role they hold (#4720): there was one, and it was
+/// withdrawn.
 async fn assert_told_once_and_withdrawn(fleet: &TestDaemon) {
     let told: Vec<Row> = fleet
         .rows("message", "")
         .await
         .into_iter()
-        .filter(|row| text(row, "sender") == "fleet:lab/role:teardown" && text(row, "inbox").starts_with("project:"))
+        .filter(|row| text(row, "sender") == "fleet:lab/role:teardown" && text(row, "inbox") == "fleet:lab/role:operator")
         .collect();
     assert_eq!(told.len(), 1, "told once: {told:?}");
     assert_eq!((text(&told[0], "state"), text(&told[0], "reason")), ("Dropped", "Withdrawn"), "{told:?}");

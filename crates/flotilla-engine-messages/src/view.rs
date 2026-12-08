@@ -447,9 +447,9 @@ mod tests {
         }
     }
 
-    // Behaviour (#3938): a person role is spelled as the principal its charter
-    // declares, else as `principal:<role>`, which converts back to the same
-    // role in the same context.
+    // Behaviour (#3938, #4720): a person role is spelled as the principal its
+    // charter declares, else as `principal:<role>`, which converts back to the
+    // role that person holds in the context, else their own fleet person role.
     #[test]
     fn person_roles_spell_as_principals_that_convert_back() {
         let roles = FleetRoles::declared("fleet").expect("roles");
@@ -458,7 +458,9 @@ mod tests {
         assert_eq!(spell("project:flotilla/role:operator"), "principal:operator");
         assert_eq!(spell("fleet:fleet/role:operator"), "principal:operator");
         assert_eq!(spell("project:flotilla/role:gui-approver"), "flotilla/gui-approver");
+        // A person role nobody holds in the project converts back to the person's own fleet
+        // inbox (#4720).
         let operator = roles.principal_role(&spell("project:flotilla/role:operator"), Some("flotilla"), Vec::new());
-        assert_eq!(operator.expect("operator").as_str(), "project:flotilla/role:operator");
+        assert_eq!(operator.expect("operator").as_str(), "fleet:fleet/role:operator");
     }
 }

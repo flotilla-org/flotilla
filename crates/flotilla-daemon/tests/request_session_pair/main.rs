@@ -4069,8 +4069,9 @@ async fn exited_crew_resume_scenario(remote_home: bool, interrupted: bool) {
     let inbox = backend.listed::<flotilla_resources::Message>().local("flotilla").await.unwrap();
     assert_eq!(inbox.len(), 1);
     assert!(inbox[0].spec.body.contains("finish the review"));
-    // A person sends as the role they hold (#3938): the record names the role, not the principal.
-    assert_eq!(inbox[0].spec.sender, "project:flotilla/role:operator");
+    // A person sends as the role they hold (#3938), else as their own fleet role (#4720): the
+    // record names the role, not the principal.
+    assert_eq!(inbox[0].spec.sender, "fleet:lab/role:operator");
     assert!(inbox[0].status.as_ref().unwrap().resolved_receiver.is_none());
 }
 
