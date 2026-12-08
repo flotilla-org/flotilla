@@ -189,21 +189,23 @@ impl FleetRoles {
         self.inbox(subject)
     }
 
-    /// A person's role in `project`, or under the fleet with no project (#3938). `held` are the
+    /// A person's inbox in `project`, or under the fleet with no project (#3938). `held` are the
     /// roles `project`'s own charter declares `principal` holds: one is theirs, and several are
-    /// refused rather than guessed between. With none declared, `principal:<role>` names that
+    /// refused rather than guessed between. With none declared, the message goes to the person's
+    /// own fleet inbox, never a project role nobody holds (#4720): `principal:<role>` names that
     /// person role and anyone else holds the operator role, as one person consumer holds every
     /// person role at the roll.
     pub fn principal_role(&self, principal: &str, project: Option<&str>, mut held: Vec<String>) -> Result<Address, String> {
         let name =
             principal.strip_prefix("principal:").filter(|name| !name.is_empty()).ok_or_else(|| format!("`{principal}` is no person"))?;
         let default = PERSON_ROLES.iter().find(|role| role.name == name).unwrap_or(&OPERATOR).name;
+        let own = || self.person(default).expect("a declared person role");
         let Some(project) = project else {
-            return Ok(self.person(default).expect("a declared person role"));
+            return Ok(own());
         };
         held.sort();
         let role = match held.as_slice() {
-            [] => default,
+            [] => return Ok(own()),
             [role] => role.as_str(),
             several => {
                 return Err(format!(
@@ -288,16 +290,17 @@ mod tests {
         assert_eq!(roles.inbox(&receiver).expect("standing launch role").as_str(), expected.as_str());
     }
 
-    // Behaviour (#3938): a person is the role they hold in a project, the fleet's with no
-    // project; a role the charter declares for them is theirs, and several are refused.
+    // Behaviour (#3938, #4720): a person is the role they hold in a project; a role the charter
+    // declares for them is theirs, and several are refused. With no project, or none declared in
+    // it, they are their own fleet person role, never a project role nobody holds.
     #[test]
     fn a_person_is_the_role_they_hold_in_a_project() {
         let roles = FleetRoles::declared("fleet").expect("roles");
         let role = |principal: &str, project: Option<&str>, held: &[&str]| {
             roles.principal_role(principal, project, held.iter().map(|role| (*role).to_owned()).collect())
         };
-        assert_eq!(role("principal:alice", Some("flotilla"), &[]).expect("operator").as_str(), "project:flotilla/role:operator");
-        assert_eq!(role("principal:operator", Some("flotilla"), &[]).expect("operator").as_str(), "project:flotilla/role:operator");
+        assert_eq!(role("principal:alice", Some("flotilla"), &[]).expect("operator").as_str(), "fleet:fleet/role:operator");
+        assert_eq!(role("principal:operator", Some("flotilla"), &[]).expect("operator").as_str(), "fleet:fleet/role:operator");
         assert_eq!(role("principal:bob", Some("flotilla"), &["owner"]).expect("owner").as_str(), "project:flotilla/role:owner");
         let ambiguous = role("principal:eve", Some("flotilla"), &["owner", "lead"]).expect_err("ambiguous");
         assert!(ambiguous.contains("`lead`, `owner`"), "{ambiguous}");

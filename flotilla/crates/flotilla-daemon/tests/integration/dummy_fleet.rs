@@ -700,27 +700,6 @@ async fn convoy_named(fleet: &TestDaemon, role: &str) -> String {
         .name
 }
 
-async fn create_named(fleet: &TestDaemon, name: &str, workflow: &str) {
-    let forge = catalog::forge(&catalog_forge_url(fleet).await);
-    let repository = catalog::repository(&forge).expect("repository");
-    let spec = flotilla_resources::ConvoySpec::builder()
-        .workflow_ref(workflow.into())
-        .role(name.into())
-        .r#ref("main".into())
-        .project_ref("fleet".into())
-        .placement_policy(DUMMY_FULFILMENT_KIND.into())
-        .repositories(vec![flotilla_resources::ConvoyRepositorySpec {
-            url: catalog::repository_url(&forge),
-            repo_ref: repository.key(),
-            source_ref: "main".into(),
-            target_ref: "main".into(),
-            workspace_slug: "dummy".into(),
-            subpaths: Vec::new(),
-        }])
-        .build();
-    fleet.apply::<Convoy>(name, spec).await;
-}
-
 // A real governor must resume a stalled coder and deliver its convoy.
 #[tokio::test(start_paused = true)]
 async fn crew_supervision_resumes_a_stalled_coder() {
@@ -1373,7 +1352,8 @@ async fn acknowledging_a_standing_convoys_hold_admits_its_next_generation() {
         assert!(tokio::time::Instant::now() < deadline, "the hold never reached a person");
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
-    assert_eq!(item.inbox, "project:standing/role:operator");
+    // The charter declares no role the person holds, so the hold is in their own inbox (#4720).
+    assert_eq!(item.inbox, "fleet:lab/role:operator");
     assert_eq!(item.expects, "nothing");
     // Past the backoff the next generation would have waited.
     tokio::time::sleep(Duration::from_secs(10 * 60)).await;
@@ -1391,67 +1371,103 @@ async fn acknowledging_a_standing_convoys_hold_admits_its_next_generation() {
     assert!(listing.items.iter().all(|left| left.message != item.message), "an acknowledged hold waits no more");
 }
 
-// Behaviour (#3938): a crew stall escalated past every supervisor reaches the
-// operator role of the convoy's project, where the person consumer is bound.
-// Listing it takes nothing; the person's acknowledgement is the receipt, and
-// it settles the escalation, which expects nothing more.
-#[tokio::test(start_paused = true)]
-#[ignore = "#4323: an escalation to principal:operator is lost while an operator client is connected"]
-async fn a_stall_past_every_supervisor_reaches_the_projects_operator_and_the_person() {
-    use flotilla_resources::SupervisionTarget;
+/// Applies Project `project` over the catalog repository, whose charter declares `held` roles
+/// held by `principal:operator`, and creates convoy `name` in it, whose ladder ends at
+/// `principal:operator`: its record name.
+async fn stalling_convoy_in(fleet: &TestDaemon, project: &str, held: &[&str], name: &str) -> String {
+    use flotilla_resources::{Project, ProjectRepositoryRole, ProjectRepositorySpec, RoleDefinition, SupervisionTarget};
 
-    let fleet = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
+    let forge = catalog::forge(&catalog_forge_url(fleet).await);
+    let repository = catalog::repository(&forge).expect("repository");
+    let declared = flotilla_resources::ProjectSpec::builder()
+        .display_name(project.to_string())
+        .default_workflow_ref(CrewMix::Coder.workflow_name().to_string())
+        .repositories(vec![ProjectRepositorySpec {
+            charter_store: None,
+            repo: repository.key(),
+            alias: Some("app".into()),
+            roles: std::collections::BTreeSet::from([ProjectRepositoryRole::Code]),
+            subpath: None,
+            default_branch: Some("main".into()),
+        }])
+        .role_definitions(
+            held.iter()
+                .map(|role| ((*role).to_owned(), RoleDefinition { principal: Some("principal:operator".into()), ..Default::default() }))
+                .collect(),
+        )
+        .build();
+    fleet.apply::<Project>(project, declared).await;
     let mut workflow = CrewMix::Coder.workflow(LONG_RUNNER_TURNS);
     workflow.supervision = Some(vec![
-        SupervisionTarget::ConvoyCrew { vessel: String::new(), role: "bosun".into() },
         SupervisionTarget::ProjectCrew { convoy_role: "governor".into(), vessel: String::new(), role: "governor".into() },
         SupervisionTarget::Address { address: "principal:operator".into() },
     ]);
-    fleet.apply::<WorkflowTemplate>("engine-escalated", workflow).await;
-    create_named(&fleet, "engine-escalated", "engine-escalated").await;
-    fleet.wait("a supervisable stall", stalled("engine-escalated")).await;
-    let inbox = CommandAction::PersonInbox { namespace: Some(NAMESPACE.into()) };
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-    let item = loop {
-        let CommandValue::PersonInbox(listing) = fleet.execute(inbox.clone()).await else { panic!("a person inbox") };
-        if let Some(item) = listing.items.into_iter().find(|item| item.inbox == "project:fleet/role:operator") {
-            break item;
-        }
-        assert!(tokio::time::Instant::now() < deadline, "the escalation never reached the operator role");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    };
-    assert_eq!(item.sender, "project:fleet/convoy:engine-escalated/role:coder");
-    assert!(item.body.starts_with("Escalated from coder@implement"), "{item:?}");
-    let CommandValue::PersonInbox(listing) = fleet.execute(inbox.clone()).await else { panic!("a person inbox") };
-    assert!(listing.items.iter().any(|left| left.message == item.message), "listing it is no receipt: {listing:?}");
+    fleet.apply::<WorkflowTemplate>(name, workflow).await;
+    let mut start = catalog::dispatch(name, name, DUMMY_FULFILMENT_KIND);
+    let CommandAction::ConvoyStart { intent } = &mut start else { unreachable!("a convoy start") };
+    intent.project_ref = project.into();
+    let created = fleet.execute(start).await;
+    assert!(matches!(created, CommandValue::ConvoyStarted { .. }), "create {name}: {created:?}");
+    convoy_named(fleet, name).await
+}
 
-    fleet.vendor().refuse_provisioning(false);
+/// The stall from convoy `name`'s coder waiting in the operator's `message inbox`, which lists only
+/// the messages still waiting, once it is there.
+async fn stall_in_person_inbox(fleet: &TestDaemon, project: &str, name: &str) -> flotilla_protocol::PersonInboxItem {
+    let inbox = CommandAction::PersonInbox { namespace: Some(NAMESPACE.into()) };
+    let prefix = format!("project:{project}/convoy:");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let CommandValue::PersonInbox(listing) = fleet.execute(inbox.clone()).await else { panic!("a person inbox") };
+        if let Some(item) = listing.items.into_iter().find(|item| item.sender.starts_with(&prefix) && item.sender.ends_with("/role:coder"))
+        {
+            return item;
+        }
+        let stall = fleet.get::<Convoy>(name).await.and_then(|convoy| convoy.status).and_then(|status| status.stalled);
+        assert!(tokio::time::Instant::now() < deadline, "the stall never reached the operator: {stall:?}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+// Behaviour (#4720): a crew stall whose ladder ends at a person, in a project whose
+// charter declares no role that person holds, reaches the person's own inbox, the
+// fleet's operator role, where `message inbox` lists it waiting with its evidence;
+// the convoy's stall records no failed delivery. Was #4323's lost escalation.
+#[tokio::test(start_paused = true)]
+async fn a_stall_ending_at_a_person_who_holds_no_project_role_reaches_their_own_inbox() {
+    let fleet = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
+    let name = stalling_convoy_in(&fleet, "unheld", &[], "to-the-person").await;
+    fleet.wait("a stall", stalled(&name)).await;
+
+    let item = stall_in_person_inbox(&fleet, "unheld", &name).await;
+    assert_eq!(item.inbox, "fleet:lab/role:operator", "{item:?}");
+    assert!(item.body.contains("Evidence: dummy crew stalled at its configured rate"), "the stall's evidence: {item:?}");
+    let stall = fleet.get::<Convoy>(&name).await.and_then(|convoy| convoy.status).and_then(|status| status.stalled);
+    let stall = stall.expect("still stalled");
+    assert!(!stall.evidence.contains("delivery failed"), "{stall:?}");
+    // The person acts on it there: acknowledged, it waits no more.
     let acknowledged =
         fleet.execute(CommandAction::PersonAcknowledge { namespace: Some(NAMESPACE.into()), message: item.message.clone() }).await;
     assert_eq!(acknowledged, CommandValue::Ok);
-    let CommandValue::PersonInbox(listing) = fleet.execute(inbox).await else { panic!("a person inbox") };
-    assert!(listing.items.iter().all(|left| left.message != item.message), "an acknowledged message waits no more: {listing:?}");
+    let CommandValue::PersonInbox(listing) = fleet.execute(CommandAction::PersonInbox { namespace: Some(NAMESPACE.into()) }).await else {
+        panic!("a person inbox")
+    };
+    assert!(listing.items.iter().all(|left| left.message != item.message), "{listing:?}");
+}
 
-    // Answering it after acknowledging takes nothing more and replies to the
-    // crew as the role it was addressed to.
-    let answer = CommandAction::PersonAnswer {
-        namespace: Some(NAMESPACE.into()),
-        message: item.message.clone(),
-        body: "Carry on with the stable API.".into(),
-    };
-    assert_eq!(fleet.execute(answer.clone()).await, CommandValue::Ok);
-    assert_eq!(fleet.execute(answer).await, CommandValue::Ok, "the same answer again is the reply already sent");
-    let CommandValue::Error { message } = fleet
-        .execute(CommandAction::PersonAnswer {
-            namespace: Some(NAMESPACE.into()),
-            message: item.message.clone(),
-            body: "A different answer.".into(),
-        })
-        .await
-    else {
-        panic!("a different answer to the same message is refused")
-    };
-    assert!(message.contains("already answered"), "{message}");
+// Behaviour (#3938, kept by #4720): when the project's charter declares the person holds a
+// role there, a stall ending at that person reaches that role's inbox.
+#[tokio::test(start_paused = true)]
+async fn a_stall_ending_at_a_person_reaches_the_role_their_charter_declares() {
+    let fleet = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
+    let name = stalling_convoy_in(&fleet, "held", &["owner"], "to-the-owner").await;
+    fleet.wait("a stall", stalled(&name)).await;
+
+    let item = stall_in_person_inbox(&fleet, "held", &name).await;
+    assert_eq!(item.inbox, "project:held/role:owner", "{item:?}");
+    assert!(item.body.contains("Evidence: dummy crew stalled at its configured rate"), "the stall's evidence: {item:?}");
+    let stall = fleet.get::<Convoy>(&name).await.and_then(|convoy| convoy.status).and_then(|status| status.stalled);
+    assert!(!stall.expect("still stalled").evidence.contains("delivery failed"));
 }
 
 // A lone coder delivers its convoy after the daemon runtime realises its

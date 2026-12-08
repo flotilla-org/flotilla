@@ -1239,6 +1239,21 @@ impl MessagePrimitives {
         self.person_inbox(namespace, &roles, &format!("principal:{principal}"), project).await.map_err(ResourceError::invalid)
     }
 
+    /// Whether `inbox` is a person's own inbox as [`FleetRoles::principal_role`] names one (#4720):
+    /// a person role under the fleet, or a project role its project's own charter declares a
+    /// principal holds. A project role nobody is declared to hold is none.
+    pub async fn is_person_inbox(&self, namespace: &str, inbox: &Address) -> Result<bool, String> {
+        if inbox.kind() != AddressKind::Role || inbox.get(AddressKind::Convoy).is_some() {
+            return Ok(false);
+        }
+        let Some(project) = inbox.get(AddressKind::Project) else {
+            let roles = self.roles(namespace).await?;
+            return Ok(roles.person_role_of(inbox).is_some());
+        };
+        let declared = self.keyed_reads().project(namespace, project).await.map_err(|error| error.to_string())?;
+        Ok(declared.is_some_and(|project| project.spec.role_definitions.get(inbox.name()).is_some_and(|role| role.principal.is_some())))
+    }
+
     /// The person who holds person role `inbox`, when it is one: the principal its project's
     /// charter declares for the role, else the role's own name. Read on the project's declaration
     /// by its name.
