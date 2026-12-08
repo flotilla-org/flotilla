@@ -31,14 +31,21 @@ pub(super) struct Servers {
 }
 
 struct Server {
-    socket: PathBuf,
     serving: JoinHandle<()>,
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
         self.serving.abort();
-        let _ = std::fs::remove_file(&self.socket);
+    }
+}
+
+/// Removes a server's socket once its serving ends, by being stopped or by its runtime ending.
+struct Bound(PathBuf);
+
+impl Drop for Bound {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
     }
 }
 
@@ -53,12 +60,14 @@ impl Servers {
         let socket = self.socket(dir);
         let listener = UnixListener::bind(&socket).map_err(|error| format!("bind {}: {error}", socket.display()))?;
         let feeders = Arc::new(Feeders { runner, environment, entries: Mutex::default() });
+        let bound = Bound(socket);
         let serving = tokio::spawn(async move {
+            let _bound = bound;
             while let Ok((stream, _)) = listener.accept().await {
                 tokio::spawn(serve(Arc::clone(&feeders), stream));
             }
         });
-        self.servers().insert(dir.to_path_buf(), Server { socket, serving });
+        self.servers().insert(dir.to_path_buf(), Server { serving });
         Ok(())
     }
 
