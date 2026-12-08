@@ -268,7 +268,6 @@ async fn landing_done_crew_with_idle_session_has_no_actor_stall() {
             &record.metadata.resource_version,
             &flotilla_resources::ChangeRequestStatus {
                 failing_checks: Vec::new(),
-                web_url: Default::default(),
                 title: Default::default(),
                 author: Default::default(),
                 review_decision: Default::default(),
@@ -373,7 +372,6 @@ async fn stale_change_request_observation_stalls_landing_convoy() {
             &record.metadata.resource_version,
             &flotilla_resources::ChangeRequestStatus {
                 failing_checks: Vec::new(),
-                web_url: Default::default(),
                 title: Default::default(),
                 author: Default::default(),
                 review_decision: Default::default(),

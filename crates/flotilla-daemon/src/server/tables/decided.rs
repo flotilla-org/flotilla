@@ -158,7 +158,7 @@ fn read_records(service: &Service, name: &str, query: &Query) -> Result<(u64, Ve
         Retired::Skip => retired(set)?,
         Retired::Read => None,
     };
-    let reader = Reader { read: &read, kinds, source, table: &table };
+    let reader = Reader { read: &read, here: service.home(), kinds, source, table: &table };
     let mut rows = Vec::new();
     let mut records = 0;
     for (home, record, held) in read.every_held(set.code) {
@@ -229,6 +229,8 @@ fn retired(set: &TableSet) -> Result<Option<(usize, String)>, String> {
 /// One table's rows, as a read serves them.
 struct Reader<'a> {
     read: &'a ViewRead,
+    /// The home reading, whose own copy of a joined record it takes.
+    here: &'a str,
     kinds: &'a KindRegistry,
     source: &'a Table,
     /// The source as [`described`].
@@ -294,33 +296,39 @@ impl Reader<'_> {
             match *mark {
                 Described::Joined { table, on, columns } => {
                     let Some((_, column)) = columns.iter().find(|(joined, _)| *joined == field) else { continue };
-                    let (set, at, ty) = self
+                    let (set, at, stored) = self
                         .kinds
                         .iter()
                         .find_map(|set| {
                             let joined = set.tables.iter().find(|candidate| candidate.name == table && candidate.parent.is_none())?;
                             let at = joined.columns.iter().position(|stored| stored.name == *column)?;
-                            Some((set, at, &joined.columns[at].ty))
+                            Some((set, at, &joined.columns[at]))
                         })
                         .ok_or_else(|| unknown("joined column"))?;
-                    if !matches!(ty, ColumnType::Text | ColumnType::Ref) {
-                        return Err(unknown("joined text or reference column"));
+                    if !matches!(stored.ty, ColumnType::Text | ColumnType::Ref | ColumnType::Code(_)) {
+                        return Err(unknown("joined text, reference or enum column"));
                     }
                     let records: Vec<_> = match on {
                         None => self.read.held(set.code, name, home).into_iter().collect(),
                         Some(on) => match cells.get(on).ok_or_else(|| unknown("earlier field"))? {
-                            Cell::Text(on) | Cell::Str(on) => {
-                                self.read.homes().filter_map(|home| self.read.held(set.code, on, home)).collect()
-                            }
+                            Cell::Text(on) | Cell::Str(on) => match self.read.held(set.code, on, self.here) {
+                                Some(own) => vec![own],
+                                None => self.read.homes().filter_map(|home| self.read.held(set.code, on, home)).collect(),
+                            },
                             _ => Vec::new(),
                         },
                     };
-                    // A fact of a record the row names is absent unless exactly one home holds one.
+                    // A fact of a record the row names is absent while several other homes hold one.
                     let [held] = records.as_slice() else { return Ok(Some(Cell::Null)) };
                     let rows = self.read.rows(set.code, held).map_err(|error| error.to_string())?;
                     let value = rows.tables[0].first().map_or(Cell::Null, |root| root.values[at].clone());
                     return Ok(Some(match value {
                         Cell::Ref(target) => Cell::Text(target.name),
+                        Cell::Text(code) if !stored.categories.is_empty() => stored
+                            .categories
+                            .iter()
+                            .find(|(value, _)| *value == code)
+                            .map_or(Cell::Null, |(_, named)| Cell::Text(named.clone())),
                         value => value,
                     }));
                 }
@@ -347,6 +355,10 @@ fn computed(parts: &[Part], cells: &BTreeMap<String, Cell>) -> Result<Cell, Stri
                 None => textual(&computed(parts, cells)?),
             },
             Part::Reference(from) => textual(field(from)?).map(|address| reference(&address)),
+            Part::Case { field: from, cases } => {
+                textual(field(from)?).and_then(|value| cases.iter().find(|(case, _)| *case == value).map(|(_, piece)| (*piece).to_owned()))
+            }
+            Part::TrimEnd { field: from, suffix } => textual(field(from)?).map(|value| value.trim_end_matches(suffix).to_owned()),
             Part::Field { field: from, after, until } => textual(field(from)?).and_then(|value| {
                 let value = value.strip_prefix(after)?;
                 Some(until.and_then(|until| value.split_once(until)).map_or(value, |(before, _)| before).to_owned())

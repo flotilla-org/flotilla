@@ -2112,7 +2112,7 @@ mod tests {
             .authority(LifecycleAuthority::Observed)
             .build();
         let issue = TestIssue::new("Composite project issue").id("ENG-42").build();
-        let issue_row = IssueRow { reference: issue.reference.clone(), issue };
+        let issue_row = IssueRow { reference: issue.reference.clone(), issue, web_url: None };
         let independent = independent("governor", "feta", Some("terminal-governor"));
         let issue_query = QueryId::Issues { scope: scope.clone(), search: None, label: None };
         let checkout_query = QueryId::Checkouts { scope: Some(scope.clone()) };
@@ -2229,7 +2229,7 @@ mod tests {
     #[test]
     fn scoped_issue_table_projects_rows_freshness_conditions_and_actions() {
         let issue = TestIssue::new("Start convoy from scoped issue").id("ENG-42").build();
-        let row = IssueRow { reference: issue.reference.clone(), issue };
+        let row = IssueRow { reference: issue.reference.clone(), issue, web_url: None };
         let scope = QueryScope::new("flotilla", "roadmap");
         let query = QueryId::Issues { scope: scope.clone(), search: None, label: None };
         let state = ResultSetState {

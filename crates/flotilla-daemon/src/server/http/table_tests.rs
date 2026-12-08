@@ -1470,15 +1470,25 @@ async fn a_described_client_finds_subjects_parents_and_facets() {
     assert_eq!(cleat.presentation, attach.presentation);
 }
 
-// Behaviour (#4598): a session's Attach command is reachable while the session has a terminal
-// launch; a session with none, such as a feeder's, describes its Attach unreachable and says why.
+// Behaviour (#4598, #4695): a session's Attach command is reachable exactly while `flotilla attach`
+// takes its terminal launch, while that launch runs. A session whose launch has not started or has
+// ended describes its Attach unreachable and says why, a failed one with its failure; one with no
+// terminal launch, such as a feeder's, says it has none.
 #[tokio::test(start_paused = true)]
-async fn a_session_without_a_terminal_launch_has_an_unreachable_attach_with_a_reason() {
+async fn a_sessions_attach_is_reachable_only_while_its_terminal_runs() {
     let directory = tempfile::tempdir().unwrap();
     let service =
         Arc::new(Service::open(&directory.path().join("surface.db"), "home", crate::runtime::decided_registry().unwrap()).unwrap());
     let terminals = TerminalsFixture::over_service(&service);
-    let launched = terminals.request(&TerminalsFixture::agent("v1", "coder", "env-a"));
+    let running = terminals.request(&TerminalsFixture::agent("v1", "coder", "env-a"));
+    terminals.ready(&running, "cleat-7", &TerminalLaunchFacts::default());
+    let starting = terminals.request(&TerminalsFixture::agent("v1", "review", "env-a"));
+    let lost = terminals.request(&TerminalsFixture::agent("v1", "watch", "env-a"));
+    terminals.ready(&lost, "cleat-8", &TerminalLaunchFacts::default());
+    terminals.lost(&lost, "pool restarted");
+    let failed = terminals.request(&TerminalsFixture::agent("v1", "tail", "env-a"));
+    terminals.ready(&failed, "cleat-9", &TerminalLaunchFacts::default());
+    terminals.failed(&failed, "pool refused it");
     let reads = ResourceReads::new();
     let engine = flotilla_provisioning_testkit::EngineFixture::over_service(&service);
     let convoys = flotilla_engine_convoys_testkit::EngineConvoysHome::over(&service, "default", &reads, paused_clock(), engine.reads());
@@ -1492,7 +1502,7 @@ async fn a_session_without_a_terminal_launch_has_an_unreachable_attach_with_a_re
         ))
         .await;
     let sessions = Home::<AgentSession, StoreLog>::with_log("home", StoreLog::new(service.store())).unwrap();
-    for name in [launched.as_str(), "feeder-1"] {
+    for name in [running.as_str(), starting.as_str(), lost.as_str(), failed.as_str(), "feeder-1"] {
         let request = AgentSessionRequest { convoy: Ref::new(convoy.as_str(), "home"), role: "coder".into(), vessel: None };
         sessions.create(name, request, &MemoryAgentSessionWorld::default(), Timestamp(1)).unwrap();
     }
@@ -1506,7 +1516,10 @@ async fn a_session_without_a_terminal_launch_has_an_unreachable_attach_with_a_re
         let attach = facets.into_iter().find(|facet| facet.facet.recipe == "command").expect("attach");
         (attach.reachable, attach.reason)
     };
-    assert_eq!(attach(&launched), (true, None), "a session with a terminal attaches");
+    assert_eq!(attach(&running), (true, None), "a session whose terminal runs attaches");
+    assert_eq!(attach(&starting), (false, Some("this session's terminal is not running")));
+    assert_eq!(attach(&lost), (false, Some("this session's terminal is not running")));
+    assert_eq!(attach(&failed), (false, Some("pool refused it")), "a failed terminal says why");
     assert_eq!(attach("feeder-1"), (false, Some("this session has no terminal")));
 }
 
@@ -1620,7 +1633,7 @@ fn assert_caption(source: &DescribedSource, key: &[Wire], caption: &str) {
 // The listing names `projects` a subject table; a convoy's parent key reaches its project's row,
 // so a session reaches the project through its convoy, as does a change request the convoy links,
 // captioned by its address; an ended convoy's card says why; the project's card is captioned by its
-// name and the convoy's by its role; and the project's attach command renders with its address.
+// name and the convoy's by its role; and neither describes a way to open of its own.
 #[tokio::test(start_paused = true)]
 async fn a_described_client_reaches_a_project_through_its_convoys() {
     use flotilla_provisioning::engine::{definitions::EngineDefinitions, projects::EngineProjects};
@@ -1684,12 +1697,9 @@ async fn a_described_client_reaches_a_project_through_its_convoys() {
     assert_eq!(linked, convoy);
     assert_caption(&links, &[text("home"), text(&launched), Wire::Int(0)], "org/repo!5");
     assert_eq!(projects.row_subject(project), Some("project:flotilla"));
-    let attach = projects.row_facets(project).into_iter().find(|facet| facet.facet.recipe == "command").expect("attach");
-    assert_eq!(attach.opening, Opening::Command(vec!["flotilla".into(), "attach".into(), "project:flotilla".into()]));
-    // It opens all the project's terminals, so it is not the `terminal` presentation.
-    assert_eq!(attach.facet.presentation.as_deref(), Some("agents"));
-    let convoy_attach = convoy_rows.schema().expect("a schema").facets.iter().find(|facet| facet.recipe == "command").expect("attach");
-    assert_eq!(convoy_attach.presentation.as_deref(), Some("agents"));
+    // A project and a convoy open only through their sessions' own facets (#4668).
+    assert!(projects.schema().expect("a schema").facets.is_empty());
+    assert!(convoy_rows.schema().expect("a schema").facets.is_empty());
 
     convoys.path().abandon(&convoy_resource, "alice", "superseded by convoy-b").await.unwrap();
     let convoy_rows = described(&router, "convoys").await;
@@ -1907,13 +1917,15 @@ async fn the_listing_names_each_kind_once() {
     assert_eq!(call(&router, "/tables/accessdeliveries", false).await.status(), StatusCode::NOT_FOUND);
 }
 
-// #4587: the `change_request` table gives a change request's web URL as its forge reported it; a
-// request whose forge has reported none gives a null cell, not an empty string or a built guess.
+// #4707: the `change_request` table derives a change request's web URL on read: the root of the
+// Forge its address names, as this home reads it, then the forge kind's path. A forge with no
+// Forge declared, public GitHub's included, gives a null cell, never a guess.
 #[tokio::test(start_paused = true)]
-async fn the_change_request_table_gives_the_url_its_forge_reported() {
-    use flotilla_provisioning::engine::observations::EngineObservations;
+async fn a_change_requests_url_is_its_forges_root_and_the_kinds_path() {
+    use flotilla_provisioning::engine::{definitions::EngineDefinitions, observations::EngineObservations};
+    use flotilla_provisioning_testkit::other_home::OtherHome;
     use flotilla_resources::{
-        address::record_name, ChangeRequest, ChangeRequestReviewObservation, ChangeRequestSpec, ChangeRequestStatus, Observation,
+        address::record_name, engine_records::KindRecords, ChangeRequest, ChangeRequestSpec, Forge, ForgeKind, ForgeSpec,
     };
     let directory = tempfile::tempdir().unwrap();
     let service = Arc::new(
@@ -1924,33 +1936,35 @@ async fn the_change_request_table_gives_the_url_its_forge_reported() {
         )
         .unwrap(),
     );
+    let forge = |id: &str, kind: ForgeKind, https_url: &str| {
+        ForgeSpec::builder()
+            .forge_id(id.to_owned())
+            .kind(kind)
+            .hosts([format!("{id}.example")].into())
+            .https_url(https_url.to_owned())
+            .git_ssh_host(format!("{id}.example"))
+            .build()
+    };
+    let definitions = EngineDefinitions::open(Arc::clone(&service), paused_clock()).unwrap();
+    let lab = forge("lab", ForgeKind::Forgejo, "https://lab.example/lab/");
+    KindRecords::<Forge>::apply(&definitions, "lab", None, &Default::default(), &Default::default(), &lab).await.unwrap();
+    // Another home declares `lab` elsewhere, and is alone in declaring `github`.
+    let beta = OtherHome::open("beta");
+    beta.definition::<Forge>("lab", &forge("lab", ForgeKind::Forgejo, "https://elsewhere.example")).await;
+    beta.definition::<Forge>("github", &forge("github", ForgeKind::Github, "https://github.com")).await;
+    beta.replicate_to(&service);
     let reads = surface_in("test");
     serve(&reads, Arc::new(EngineObservations::open(Arc::clone(&service), paused_clock()).unwrap()));
-    let at = flotilla_resources::clock::now();
     let change_requests = reads.listed::<ChangeRequest>();
-    for (number, web_url) in [(1, Some("https://forgejo.example/team/repo/pulls/1")), (2, None)] {
+    for (service, number) in [("lab", 1), ("github.com", 2), ("undeclared", 3)] {
         let spec = ChangeRequestSpec::builder()
-            .service("github.com".into())
+            .service(service.into())
             .scope("team/repo".into())
             .number(number)
             .observing_authority("home".into())
             .build();
         let name = record_name(&spec.address(&[]).unwrap()).unwrap();
-        let created = change_requests.create("test", &InputMeta::builder().name(name.clone()).build(), spec).await.unwrap();
-        let status = ChangeRequestStatus {
-            failing_checks: Vec::new(),
-            web_url: Observation { value: web_url.map(str::to_string), observed_at: at },
-            title: Observation::unknown(at),
-            author: Observation::unknown(at),
-            review_decision: Observation::unknown(at),
-            review_requested_from_owner: Observation::unknown(at),
-            state: Observation::unknown(at),
-            head_sha: Observation::unknown(at),
-            checks: Observation::unknown(at),
-            review: ChangeRequestReviewObservation { actionable_at_head: Observation::unknown(at) },
-            mergeable: Observation::unknown(at),
-        };
-        change_requests.set_status("test", &name, &created.metadata.resource_version, &status).await.unwrap();
+        change_requests.create("test", &InputMeta::builder().name(name).build(), spec).await.unwrap();
     }
     let router = router(reads, &EngineStore { service, _directory: directory });
     let rows = messages(&router, "/tables/change_request/rows", false).await;
@@ -1963,5 +1977,12 @@ async fn the_change_request_table_gives_the_url_its_forge_reported() {
         .flatten()
         .map(|row| (row["number"].as_u64().unwrap(), row["web_url"].clone()))
         .collect();
-    assert_eq!(urls, BTreeMap::from([(1, json!("https://forgejo.example/team/repo/pulls/1")), (2, serde_json::Value::Null)]));
+    assert_eq!(
+        urls,
+        BTreeMap::from([
+            (1, json!("https://lab.example/lab/team/repo/pulls/1")),
+            (2, json!("https://github.com/team/repo/pull/2")),
+            (3, serde_json::Value::Null),
+        ])
+    );
 }

@@ -156,10 +156,12 @@ pub enum Described {
     /// says, and always without one.
     Command { label: &'static str, argv: &'static [&'static str], presentation: Option<&'static str>, reach: Option<Reach> },
     /// Columns a read takes from one `table` record, each as `(field, column)`: a text column as
-    /// it is, a reference as the name of the record it references. With `on` absent, the record
-    /// named and homed as the row: a fact the kind keeps in a record of its own. With `on`, the
-    /// record named by the row's earlier field `on`, at whichever home holds it, and absent
-    /// unless exactly one does: a fact of a record the row names.
+    /// it is, a reference as the name of the record it references, and an enum column as its
+    /// readable name. With `on` absent, the record named and homed as the row: a fact the kind
+    /// keeps in a record of its own. With `on`, the record named by the row's earlier field `on`:
+    /// the reading home's when it holds one, else the one other home's, and absent when several
+    /// others do: a fact of a record the row names. A definition, such as a Forge, is declared at
+    /// every home, and each home reads its own.
     Joined { table: &'static str, on: Option<&'static str>, columns: &'static [(&'static str, &'static str)] },
     /// A text field a read derives from the row's fields, absent when any part is.
     Computed { column: &'static str, parts: &'static [Part] },
@@ -209,6 +211,17 @@ pub enum Part {
     /// (`…/issue:N`); any other address as it is. A forge repository's path is unreserved bytes
     /// and `/`, so only `%2F` is decoded.
     Reference(&'static str),
+    /// The text `cases` pairs with `field`'s value, as `(value, text)`; absent when no case
+    /// names it.
+    Case {
+        field: &'static str,
+        cases: &'static [(&'static str, &'static str)],
+    },
+    /// `field`'s text without any trailing `suffix`.
+    TrimEnd {
+        field: &'static str,
+        suffix: char,
+    },
 }
 
 /// The subject of a table's rows (#4182 ruling 1): the ADR 0066 address kind of each row's

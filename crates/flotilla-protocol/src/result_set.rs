@@ -775,6 +775,9 @@ pub struct IssueRow {
     #[shape(key)]
     pub reference: IssueRef,
     pub issue: Issue,
+    /// The issue's page, under the forge root its source's Forge record declares; absent when no
+    /// Forge is declared at the source.
+    pub web_url: Option<String>,
 }
 
 /// One concrete checkout observation in a scoped result set.
@@ -1686,6 +1689,7 @@ mod tests {
                         provider_name: "linear".into(),
                         provider_display_name: "Linear".into(),
                     },
+                    web_url: None,
                 }],
                 removed: vec![IssueRef { source, id: "WIDGET-OLD".into() }],
             },
@@ -1836,6 +1840,7 @@ mod description_tests {
                 provider_display_name: String::new(),
             },
             reference,
+            web_url: None,
         };
         let labels = || gs::vecs(text()).min_size(1).max_size(3);
         let keys: Vec<_> =

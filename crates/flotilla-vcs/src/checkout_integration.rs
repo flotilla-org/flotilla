@@ -558,7 +558,6 @@ mod tests {
         let observed_at = "2026-08-04T12:00:00Z".parse().expect("valid timestamp");
         ChangeRequestStatus {
             failing_checks: Vec::new(),
-            web_url: Default::default(),
             title: Default::default(),
             author: Default::default(),
             review_decision: Default::default(),

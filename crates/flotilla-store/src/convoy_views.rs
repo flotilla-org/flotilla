@@ -28,6 +28,7 @@ use flotilla_resources::{
     convoy_compose::{compose_listing, compose_named, Composed},
     convoy_records::{ConvoyChange, ConvoyListing, ConvoyRecords},
     engine_records::{IndexCover, KindRecords, LogPosition, Record, Since, WriteError},
+    feeder_records::FeederChange,
     lifecycle_reads::{ChangeCursor, CursorSince, LifecycleReads},
     terminal_records::TerminalChange,
     vessel_records::VesselChange,
@@ -62,6 +63,8 @@ struct LogCursors {
     convoys: Box<dyn ChangeCursor<ConvoyChange>>,
     vessels: Box<dyn ChangeCursor<VesselChange>>,
     terminals: Box<dyn ChangeCursor<TerminalChange>>,
+    /// The feeders, where they are served.
+    feeders: Option<Box<dyn ChangeCursor<FeederChange>>>,
     /// The latest each home's sequence a read was named through: where the next position is
     /// read from.
     heads: BTreeMap<String, u64>,
@@ -134,15 +137,19 @@ impl ConvoyViews {
         self.log.get_or_init(|| self.open_cursors().map(Mutex::new)).as_ref()
     }
 
-    /// Cursors over the log, each starting at the log's end: the heads are where all three stand.
+    /// Cursors over the log, each starting at the log's end: the heads are where all of them stand.
     fn open_cursors(&self) -> Option<LogCursors> {
         let mut cursors = LogCursors {
             convoys: self.convoys().ok()?.cursor()?,
             vessels: self.reads.vessels().ok()?.cursor()?,
             terminals: self.reads.terminals().ok()?.cursor()?,
+            feeders: self.reads.feeders().ok().and_then(|feeders| feeders.cursor()),
             heads: BTreeMap::new(),
         };
-        cursors.heads = least([cursors.convoys.read_through(), cursors.vessels.read_through(), cursors.terminals.read_through()]);
+        let feeders = cursors.feeders.as_ref().map(|feeders| feeders.read_through());
+        cursors.heads = least(
+            [cursors.convoys.read_through(), cursors.vessels.read_through(), cursors.terminals.read_through()].into_iter().chain(feeders),
+        );
         Some(cursors)
     }
 
@@ -193,6 +200,13 @@ impl ConvoyViews {
                 vessels_written.insert((vessel, home));
             }
         }
+        if let Ok(feeders) = self.reads.feeders() {
+            for (feeder, home) in written.feeders {
+                if let Some(feeder) = feeders.at(&feeder, &home)? {
+                    vessels_written.insert((feeder.vessel, home));
+                }
+            }
+        }
         for (vessel, home) in vessels_written {
             if let Some(vessel) = vessels.get(&vessel, Some(&home))? {
                 names.insert(vessel.convoy);
@@ -217,16 +231,18 @@ struct Written {
     convoys: BTreeSet<(String, String)>,
     vessels: BTreeSet<(String, String)>,
     terminals: BTreeSet<(String, String)>,
+    feeders: BTreeSet<(String, String)>,
 }
 
 impl LogCursors {
-    /// The launches, Vessel launches and sessions written since each home's sequence in `at`, and
-    /// each home's sequence all three were read through; `Err` holds why the log no longer holds
+    /// The launches, Vessel launches, sessions and feeders written since each home's sequence in
+    /// `at`, and each home's sequence all were read through; `Err` holds why the log no longer holds
     /// them.
     fn written_since(&self, at: &BTreeMap<String, u64>) -> Result<Result<WrittenThrough, String>, String> {
-        let mut throughs = Vec::with_capacity(3);
-        let mut written = Vec::with_capacity(3);
-        for since in [self.convoys.since(at)?, self.vessels.since(at)?, self.terminals.since(at)?] {
+        let mut throughs = Vec::with_capacity(4);
+        let mut written = Vec::with_capacity(4);
+        let feeders = self.feeders.as_ref().map(|feeders| feeders.since(at)).transpose()?;
+        for since in [self.convoys.since(at)?, self.vessels.since(at)?, self.terminals.since(at)?].into_iter().chain(feeders) {
             match since {
                 CursorSince::Changed { written: read, through } => {
                     written.push(read.into_iter().collect::<BTreeSet<_>>());
@@ -235,10 +251,12 @@ impl LogCursors {
                 CursorSince::Expired(reason) => return Ok(Err(reason)),
             }
         }
-        let [convoys, vessels, terminals]: [BTreeSet<(String, String)>; 3] = written.try_into().expect("three cursors read");
-        // Each cursor reads in its own transaction: the three are read through the least of each
+        let mut written = written.into_iter();
+        let mut next = || written.next().unwrap_or_default();
+        let (convoys, vessels, terminals, feeders) = (next(), next(), next(), next());
+        // Each cursor reads in its own transaction: they are read through the least of each
         // home's sequence they read, so nothing past it is missed.
-        Ok(Ok((Written { convoys, vessels, terminals }, least(throughs))))
+        Ok(Ok((Written { convoys, vessels, terminals, feeders }, least(throughs))))
     }
 
     /// Moves the heads to `through` where it is further.
@@ -250,7 +268,7 @@ impl LogCursors {
     }
 }
 
-/// Each home's least sequence among the `throughs` that name it. The three cursors read each
+/// Each home's least sequence among the `throughs` that name it. The cursors read each
 /// home's one log, so a cursor that names no sequence of a home has read nothing of its kind
 /// there; leaving the home out would read its log from the start, which a home caught up from a
 /// snapshot no longer holds.
@@ -477,10 +495,10 @@ impl crate::ServesKinds for ConvoyViews {
 impl KindRecords<Convoy> for ConvoyViews {
     fn codes(&self) -> Vec<flotilla_resources::engine_records::KindCode> {
         use flotilla_resources::lifecycle_reads::{record_codes, RecordSet};
-        record_codes(self.reads.as_ref(), &[RecordSet::Convoys, RecordSet::Vessels, RecordSet::Terminals])
+        record_codes(self.reads.as_ref(), &[RecordSet::Convoys, RecordSet::Vessels, RecordSet::Terminals, RecordSet::Feeders])
     }
 
-    /// From the followers of the launches, the Vessel launches and the sessions, and this home's
+    /// From the followers of the launches, the Vessel launches, the sessions and feeders, and this home's
     /// notes.
     fn ticks(&self) -> flotilla_resources::engine_records::Ticks {
         flotilla_resources::engine_records::Ticks::Followed
@@ -590,17 +608,17 @@ impl KindRecords<Convoy> for ConvoyViews {
     }
 
     /// A tick at each change of a launch's record at any home, of what this home observes of one,
-    /// or of a Vessel launch or a session at any home.
+    /// or of a Vessel launch, a session or a feeder at any home.
     async fn changes(&self) -> Result<BoxStream<'static, ()>, String> {
         let convoys = self.convoys()?;
         let vessels = self.reads.vessels()?;
         let terminals = self.reads.terminals()?;
-        Ok(futures::stream::select_all([
-            ticks(convoys.changes()),
-            ticks(convoys.memory().subscribe()),
-            ticks(vessels.changes()),
-            ticks(terminals.changes()),
-        ])
+        let feeders = self.reads.feeders().ok().map(|feeders| ticks(feeders.changes()));
+        Ok(futures::stream::select_all(
+            [ticks(convoys.changes()), ticks(convoys.memory().subscribe()), ticks(vessels.changes()), ticks(terminals.changes())]
+                .into_iter()
+                .chain(feeders),
+        )
         .boxed())
     }
 }

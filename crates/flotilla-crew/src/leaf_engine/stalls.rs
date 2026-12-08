@@ -118,9 +118,8 @@ impl ReconcilerWake {
                     let session =
                         sessions.values().find(|item| item.spec.role == *role && item.metadata.labels.get(VESSEL_LABEL) == Some(vessel));
                     let member = requirement.and_then(|requirement| requirement.crew.iter().find(|member| member.role == *role));
-                    // A crew fed to its vessel's Fearnought server runs in no terminal and stays
-                    // Pending as the convoy reads crew from terminals: its launch is its feeder's,
-                    // Ready only once its AgentSession is identified with the thread it declared.
+                    // A crew fed to its vessel's Fearnought server runs in no terminal: its launch
+                    // is its feeder's, and its seat Working once that runs.
                     let fed = member.is_some_and(|member| matches!(feeder_choice(member), Ok(Some(_))));
                     let feeder = match vessel_record.filter(|_| fed) {
                         Some(record) => {

@@ -119,7 +119,9 @@ pub trait FeederRecords: Send + Sync {
     fn cursor(&self) -> Option<Box<dyn crate::lifecycle_reads::ChangeCursor<FeederChange>>>;
     /// Launch `name` at this home, or a name's newest launch there.
     fn get(&self, name: &str) -> Result<Option<FeederRecord>, String>;
-    /// This home's launches held for `vessel`.
+    /// Launch `name` held at `home`.
+    fn at(&self, name: &str, home: &str) -> Result<Option<FeederRecord>, String>;
+    /// The launches held for `vessel`, across homes.
     fn of_vessel(&self, vessel: &str) -> Result<Vec<FeederRecord>, String>;
     /// This home's live launches.
     fn live(&self) -> Result<Vec<FeederRecord>, String>;

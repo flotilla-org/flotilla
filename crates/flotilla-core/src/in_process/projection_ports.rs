@@ -7,7 +7,7 @@ use flotilla_issue_tracker::IssueProvider;
 use flotilla_projections::{ports::EnvironmentSummaries, read_projections::LeafSubscriptionRead, IssueMaterializationResolver};
 use flotilla_protocol::{EnvironmentInfo, IssueSource, QueryScope, ToolInventory};
 use flotilla_provider_runtime::ObservationError;
-use flotilla_resources::{LeafFiringRecord, LeafSubscriptionRow, ResolvedIssueSourceBinding};
+use flotilla_resources::{normalize_issue_source, LeafFiringRecord, LeafSubscriptionRow, ResolvedIssueSourceBinding};
 
 use super::InProcessDaemon;
 use flotilla_crew::leaf_engine::LeafSubscriptionTable;
@@ -20,6 +20,13 @@ impl IssueMaterializationResolver for InProcessDaemon {
 
     async fn issue_provider_for(&self, source: &IssueSource) -> Result<Arc<dyn IssueProvider>, String> {
         self.issue_provider_for_source(source).await
+    }
+
+    async fn forge_root(&self, source: &IssueSource) -> Result<Option<String>, String> {
+        // A normalised service with no scheme is a forge's id; any other is its service URL.
+        let service = normalize_issue_source(source).service;
+        let forge = if service.contains("://") { self.forges.at_service_url(&service).await? } else { self.forges.forge(&service).await? };
+        Ok(forge.map(|forge| forge.https_url.trim_end_matches('/').to_owned()))
     }
 }
 

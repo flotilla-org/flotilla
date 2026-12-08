@@ -12,7 +12,7 @@ use flotilla_resources::{
     ChangeRequestReviewObservation, ChangeRequestSpec, ChangeRequestStatus, IssueSpec, IssueStatus, Observation,
     ObservedChangeRequestState, ObservedChecks, ObservedIssueState, ObservedMergeability, ObservedReviewDecision,
 };
-use flotilla_schema::{KindRegistry, RegistryError, Stored, Text, Timestamp};
+use flotilla_schema::{Described, Kind, KindRegistry, Part, RegistryError, Stored, Text, Timestamp};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Stored)]
@@ -212,8 +212,6 @@ pub struct ChangeRequestRecord {
     pub state: Option<ChangeRequestState>,
     pub review_decision: Option<ReviewDecision>,
     pub review_requested_from_owner: Option<bool>,
-    /// The URL the forge reports for the change request's web page; null until reported.
-    pub web_url: Option<Text>,
     pub head_sha: Option<Text>,
     /// The branch the change request merges from, when that branch is in the change request's
     /// own repository. A request from a fork has none, so a fork's branch of the same name never
@@ -242,7 +240,6 @@ impl ChangeRequestRecord {
             state: status.state.value.map(Into::into),
             review_decision: status.review_decision.value.map(Into::into),
             review_requested_from_owner: status.review_requested_from_owner.value,
-            web_url: status.web_url.value.as_deref().map(Text::from),
             head_sha: status.head_sha.value.as_deref().map(Text::from),
             head_branch: None,
             checks: status.checks.value.map(Into::into),
@@ -264,7 +261,6 @@ impl ChangeRequestRecord {
             state: None,
             review_decision: None,
             review_requested_from_owner: None,
-            web_url: None,
             head_sha: None,
             head_branch: None,
             checks: None,
@@ -293,7 +289,6 @@ impl ChangeRequestRecord {
             author: at(self.author.as_deref().map(String::from), observed_at),
             review_decision: at(self.review_decision.map(Into::into), observed_at),
             review_requested_from_owner: at(self.review_requested_from_owner, observed_at),
-            web_url: at(self.web_url.as_deref().map(String::from), observed_at),
             state: at(self.state.map(Into::into), observed_at),
             head_sha: at(self.head_sha.as_deref().map(String::from), observed_at),
             checks: at(self.checks.map(Into::into), observed_at),
@@ -381,8 +376,33 @@ impl IssueRecord {
 /// Registers the two kinds into `registry` under their codes, `cq` and `iu`: plain kinds.
 pub fn register(registry: &mut KindRegistry) -> Result<(), RegistryError> {
     registry.register::<ChangeRequestRecord>()?;
+    // #4707 retired `web_url`: a change request's page is derived on read, never observed. A store
+    // the previous generation wrote still holds the column; opening rebuilds the table without it.
+    // Remove this one fleet roll after no store holds it.
+    registry.retire_columns(ChangeRequestRecord::CODE, "change_request", &["web_url"]);
+    registry.describe(ChangeRequestRecord::CODE, "change_request", CHANGE_REQUEST_PAGE);
     registry.register::<IssueRecord>()
 }
+
+/// A change request's `web_url`: its page under the forge root (`https_url`) of the Forge its
+/// address names, at the forge kind's path. Absent when no Forge of that id is declared: public
+/// GitHub too has a page only where its `github` Forge is.
+const CHANGE_REQUEST_PAGE: &[Described] = &[
+    Described::Computed { column: "forge", parts: &[Part::Field { field: "address", after: "forge:", until: Some('/') }] },
+    Described::Joined { table: "forge", on: Some("forge"), columns: &[("forge_kind", "forge_kind"), ("forge_root", "https_url")] },
+    Described::Computed {
+        column: "web_url",
+        parts: &[
+            Part::TrimEnd { field: "forge_root", suffix: '/' },
+            Part::Text("/"),
+            Part::Field { field: "scope", after: "", until: None },
+            Part::Text("/"),
+            Part::Case { field: "forge_kind", cases: &[("Github", "pull"), ("Forgejo", "pulls")] },
+            Part::Text("/"),
+            Part::Field { field: "number", after: "", until: None },
+        ],
+    },
+];
 
 /// The forge observation kinds alone, for their DDL snapshot.
 pub fn registry() -> Result<KindRegistry, RegistryError> {
