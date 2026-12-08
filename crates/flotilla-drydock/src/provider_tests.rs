@@ -645,6 +645,36 @@ async fn crew_talks_back_through_an_outward_exposure() {
     handle.destroy().await.unwrap();
 }
 
+// The crew socket is connectable by the user the vessel's processes run as:
+// the agent makes the socket's directory, and the exposure names that user.
+// This test runs unprivileged and cannot take another uid, so the vessel names
+// the test's own user, which is also the agent's.
+#[tokio::test]
+async fn the_crew_socket_admits_the_vessels_user() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let host = HostFixture::start().await;
+    host.ready().await;
+    let provider = host.provider();
+    // SAFETY: getuid and getgid cannot fail and touch no memory.
+    let user = unsafe { flotilla_resources::EnvironmentUser { uid: libc::getuid(), gid: libc::getgid() } };
+    let mut input = spec();
+    input.cloud_sandbox.as_mut().expect("cloud sandbox").user = Some(user);
+    let prepared = fixture_prepared_spec(&provider, input).await;
+    let handle = provider.provision(EnvironmentId::new("crew-user"), &prepared, host.opts()).await.unwrap();
+    let (controller, directory) = (host.root.join("daemon.sock"), host.root.join("vessel/crew"));
+    let guest = directory.join("flotilla.sock");
+    let daemon = UnixListener::bind(&controller).unwrap();
+    handle.agent().forward_controller_socket(&guest, None, &controller).await.unwrap();
+    let outwards = host.daemon().outwards("reference", handle.backing_id()).await.unwrap();
+    let named = wire::Guest::Unix { unix: guest.display().to_string(), user: Some(wire::User { uid: user.uid, gid: user.gid }) };
+    assert!(outwards.iter().any(|outward| outward.guest == named), "{outwards:?}");
+    let (socket, made) = (std::fs::metadata(&guest).unwrap(), std::fs::metadata(&directory).unwrap());
+    assert_eq!((socket.uid(), socket.gid()), (user.uid, user.gid));
+    assert_eq!((made.gid(), made.permissions().mode() & 0o7777), (user.gid, 0o710));
+    round_trip(UnixStream::connect(&guest).await.unwrap(), async { daemon.accept().await.unwrap().0 }).await;
+    handle.destroy().await.unwrap();
+}
+
 // drydock#132 case 3, lab service: the lab's name in the guest is an outward
 // exposure drydock gives an address and a hosts line, reaching the lab from
 // drydock's machine. Re-adoption leaves the standing exposure as it is.

@@ -426,12 +426,37 @@ pub struct Inward {
 pub enum Guest {
     Unix {
         unix: String,
+        /// Who may connect to it besides root; absent, only the agent's user.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        user: Option<User>,
     },
     /// A name the vessel resolves to an address drydock gives it.
-    Name {
-        name: String,
-        port: u16,
-    },
+    Name { name: String, port: u16 },
+}
+/// A user in the vessel, as drydock spells it: `uid:gid`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct User {
+    pub uid: u32,
+    pub gid: u32,
+}
+impl TryFrom<String> for User {
+    type Error = &'static str;
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        let number = |s: &str| s.bytes().all(|b| b.is_ascii_digit()).then(|| s.parse().ok()).flatten();
+        let (uid, gid) = text.split_once(':').ok_or("a user is uid:gid in numbers")?;
+        number(uid).zip(number(gid)).map(|(uid, gid)| Self { uid, gid }).ok_or("a user is uid:gid in numbers")
+    }
+}
+impl From<User> for String {
+    fn from(user: User) -> Self {
+        format!("{}:{}", user.uid, user.gid)
+    }
+}
+impl From<flotilla_resources::EnvironmentUser> for User {
+    fn from(user: flotilla_resources::EnvironmentUser) -> Self {
+        Self { uid: user.uid, gid: user.gid }
+    }
 }
 /// Where an outward exposure's connections go, on drydock's machine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
