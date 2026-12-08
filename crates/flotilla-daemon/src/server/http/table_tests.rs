@@ -1917,13 +1917,15 @@ async fn the_listing_names_each_kind_once() {
     assert_eq!(call(&router, "/tables/accessdeliveries", false).await.status(), StatusCode::NOT_FOUND);
 }
 
-// #4587: the `change_request` table gives a change request's web URL as its forge reported it; a
-// request whose forge has reported none gives a null cell, not an empty string or a built guess.
+// #4707: the `change_request` table derives a change request's web URL on read: the root of the
+// Forge its address names, as this home reads it, then the forge kind's path. A forge with no
+// Forge declared, public GitHub's included, gives a null cell, never a guess.
 #[tokio::test(start_paused = true)]
-async fn the_change_request_table_gives_the_url_its_forge_reported() {
-    use flotilla_provisioning::engine::observations::EngineObservations;
+async fn a_change_requests_url_is_its_forges_root_and_the_kinds_path() {
+    use flotilla_provisioning::engine::{definitions::EngineDefinitions, observations::EngineObservations};
+    use flotilla_provisioning_testkit::other_home::OtherHome;
     use flotilla_resources::{
-        address::record_name, ChangeRequest, ChangeRequestReviewObservation, ChangeRequestSpec, ChangeRequestStatus, Observation,
+        address::record_name, engine_records::KindRecords, ChangeRequest, ChangeRequestSpec, Forge, ForgeKind, ForgeSpec,
     };
     let directory = tempfile::tempdir().unwrap();
     let service = Arc::new(
@@ -1934,33 +1936,35 @@ async fn the_change_request_table_gives_the_url_its_forge_reported() {
         )
         .unwrap(),
     );
+    let forge = |id: &str, kind: ForgeKind, https_url: &str| {
+        ForgeSpec::builder()
+            .forge_id(id.to_owned())
+            .kind(kind)
+            .hosts([format!("{id}.example")].into())
+            .https_url(https_url.to_owned())
+            .git_ssh_host(format!("{id}.example"))
+            .build()
+    };
+    let definitions = EngineDefinitions::open(Arc::clone(&service), paused_clock()).unwrap();
+    let lab = forge("lab", ForgeKind::Forgejo, "https://lab.example/lab/");
+    KindRecords::<Forge>::apply(&definitions, "lab", None, &Default::default(), &Default::default(), &lab).await.unwrap();
+    // Another home declares `lab` elsewhere, and is alone in declaring `github`.
+    let beta = OtherHome::open("beta");
+    beta.definition::<Forge>("lab", &forge("lab", ForgeKind::Forgejo, "https://elsewhere.example")).await;
+    beta.definition::<Forge>("github", &forge("github", ForgeKind::Github, "https://github.com")).await;
+    beta.replicate_to(&service);
     let reads = surface_in("test");
     serve(&reads, Arc::new(EngineObservations::open(Arc::clone(&service), paused_clock()).unwrap()));
-    let at = flotilla_resources::clock::now();
     let change_requests = reads.listed::<ChangeRequest>();
-    for (number, web_url) in [(1, Some("https://forgejo.example/team/repo/pulls/1")), (2, None)] {
+    for (service, number) in [("lab", 1), ("github.com", 2), ("undeclared", 3)] {
         let spec = ChangeRequestSpec::builder()
-            .service("github.com".into())
+            .service(service.into())
             .scope("team/repo".into())
             .number(number)
             .observing_authority("home".into())
             .build();
         let name = record_name(&spec.address(&[]).unwrap()).unwrap();
-        let created = change_requests.create("test", &InputMeta::builder().name(name.clone()).build(), spec).await.unwrap();
-        let status = ChangeRequestStatus {
-            failing_checks: Vec::new(),
-            web_url: Observation { value: web_url.map(str::to_string), observed_at: at },
-            title: Observation::unknown(at),
-            author: Observation::unknown(at),
-            review_decision: Observation::unknown(at),
-            review_requested_from_owner: Observation::unknown(at),
-            state: Observation::unknown(at),
-            head_sha: Observation::unknown(at),
-            checks: Observation::unknown(at),
-            review: ChangeRequestReviewObservation { actionable_at_head: Observation::unknown(at) },
-            mergeable: Observation::unknown(at),
-        };
-        change_requests.set_status("test", &name, &created.metadata.resource_version, &status).await.unwrap();
+        change_requests.create("test", &InputMeta::builder().name(name).build(), spec).await.unwrap();
     }
     let router = router(reads, &EngineStore { service, _directory: directory });
     let rows = messages(&router, "/tables/change_request/rows", false).await;
@@ -1973,5 +1977,12 @@ async fn the_change_request_table_gives_the_url_its_forge_reported() {
         .flatten()
         .map(|row| (row["number"].as_u64().unwrap(), row["web_url"].clone()))
         .collect();
-    assert_eq!(urls, BTreeMap::from([(1, json!("https://forgejo.example/team/repo/pulls/1")), (2, serde_json::Value::Null)]));
+    assert_eq!(
+        urls,
+        BTreeMap::from([
+            (1, json!("https://lab.example/lab/team/repo/pulls/1")),
+            (2, json!("https://github.com/team/repo/pull/2")),
+            (3, serde_json::Value::Null),
+        ])
+    );
 }

@@ -117,7 +117,6 @@ impl observation::ChangeRequestObservationSource for ControlledChangeRequests {
         };
         Ok(flotilla_resources::ChangeRequestStatus {
             failing_checks: Vec::new(),
-            web_url: Default::default(),
             title: Default::default(),
             author: Default::default(),
             review_decision: Default::default(),
@@ -140,7 +139,6 @@ impl observation::ChangeRequestObservationSource for CountingChangeRequests {
         let observed_at = flotilla_resources::clock::now();
         Ok(flotilla_resources::ChangeRequestStatus {
             failing_checks: Vec::new(),
-            web_url: Default::default(),
             title: Default::default(),
             author: Default::default(),
             review_decision: Default::default(),
@@ -947,7 +945,6 @@ async fn merged_unclaimed_scenario(repeats: usize, unknown_head: bool, stalled: 
     }
     let observed = flotilla_resources::ChangeRequestStatus {
         failing_checks: Vec::new(),
-        web_url: Default::default(),
         state: Observation::known(ObservedChangeRequestState::Merged, flotilla_resources::clock::now()),
         head_sha: if unknown_head {
             Observation::unknown(flotilla_resources::clock::now())
@@ -1498,7 +1495,6 @@ async fn active_checks_scenario(outcomes: &[bool], watch_events: bool, role: &st
         for checks in [None, Some(ObservedChecks::Pending), Some(if *pass { ObservedChecks::Pass } else { ObservedChecks::Fail })] {
             let observed = flotilla_resources::ChangeRequestStatus {
                 failing_checks: Vec::new(),
-                web_url: Default::default(),
                 title: Default::default(),
                 author: Default::default(),
                 review_decision: Default::default(),
@@ -1712,7 +1708,6 @@ async fn assert_turn_delivery_enforces_head_identity_and_records_rungs(
     let stale_at = flotilla_resources::clock::now();
     let stale_status = flotilla_resources::ChangeRequestStatus {
         failing_checks: Vec::new(),
-        web_url: Default::default(),
         title: Default::default(),
         author: Default::default(),
         review_decision: Default::default(),
@@ -1778,7 +1773,6 @@ async fn assert_turn_delivery_enforces_head_identity_and_records_rungs(
         let observed_at = flotilla_resources::clock::now();
         let cr_status = flotilla_resources::ChangeRequestStatus {
             failing_checks: Vec::new(),
-            web_url: Default::default(),
             title: Default::default(),
             author: Default::default(),
             review_decision: Default::default(),

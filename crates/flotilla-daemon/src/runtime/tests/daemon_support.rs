@@ -43,7 +43,6 @@ pub(super) async fn publish_change_request(
             &record.metadata.resource_version,
             &flotilla_resources::ChangeRequestStatus {
                 failing_checks: Vec::new(),
-                web_url: Default::default(),
                 title: Default::default(),
                 author: Default::default(),
                 review_decision: Default::default(),

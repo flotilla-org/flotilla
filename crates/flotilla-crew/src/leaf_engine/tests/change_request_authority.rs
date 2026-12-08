@@ -80,7 +80,6 @@ async fn authority_reconciler_wakes_from_replicated_checkout_and_change_request(
                     &current.metadata.resource_version,
                     &flotilla_resources::ChangeRequestStatus {
                         failing_checks: Vec::new(),
-                        web_url: Default::default(),
                         title: Default::default(),
                         author: Default::default(),
                         review_decision: Default::default(),
@@ -246,7 +245,6 @@ async fn replica_reading_evaluator_fires_from_authority_change_request_record() 
             &created.metadata.resource_version,
             &flotilla_resources::ChangeRequestStatus {
                 failing_checks: Vec::new(),
-                web_url: Default::default(),
                 title: Default::default(),
                 author: Default::default(),
                 review_decision: Default::default(),
