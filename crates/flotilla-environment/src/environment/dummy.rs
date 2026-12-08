@@ -38,6 +38,8 @@ use std::{
     time::Duration,
 };
 
+mod fearnought;
+
 use async_trait::async_trait;
 use flotilla_protocol::{EnvironmentId, ImageId};
 use flotilla_provider_runtime::{ChannelLabel, CommandOutput, CommandRunner};
@@ -245,8 +247,13 @@ impl DummyEnvironmentProvider {
             descriptor: self.descriptor(&image),
             image: ImageId::new(image),
             mounts,
+            runner: Arc::new_cyclic(|this| DummyCommandRunner {
+                journal,
+                environment: environment.clone(),
+                this: this.clone(),
+                ..DummyCommandRunner::default()
+            }),
             environment,
-            runner: Arc::new(DummyCommandRunner { journal, ..DummyCommandRunner::default() }),
             agent: Arc::default(),
             id,
             destroyed: AtomicBool::new(false),
@@ -619,6 +626,9 @@ impl super::VesselAgent for DummyVesselAgent {
     async fn forward_socket(&self, guest: &Path) -> Result<PathBuf, String> {
         Err(format!("nothing serves {} inside a dummy vessel", guest.display()))
     }
+    async fn fearnought_socket(&self, guest: &Path) -> Result<PathBuf, String> {
+        Ok(self.runner.fearnought.socket(guest.parent().unwrap_or(guest)))
+    }
     async fn push_tools(&self, tools: &[super::EnvironmentTool]) -> Result<(), String> {
         for tool in tools {
             for asset in &tool.assets {
@@ -812,6 +822,7 @@ impl ProvisionedEnvironment for DummyEnvironment {
         Arc::new(DummyVesselAgent { runner: Arc::clone(&self.runner), state: Arc::clone(&self.agent) })
     }
     async fn destroy(&self) -> Result<(), String> {
+        self.runner.fearnought.stop_all();
         if !self.destroyed.swap(true, Ordering::AcqRel) && self.vendor.load(Ordering::Acquire) != VANISHED {
             self.destroyed_count.fetch_add(1, Ordering::Relaxed);
             if let Some(journal) = &self.journal {
@@ -851,6 +862,11 @@ pub struct DummyCommandRunner {
     journal: Option<FileJournal>,
     /// Bumped at each change to the tree, for the files the vessel's agent follows.
     changed: tokio::sync::watch::Sender<u64>,
+    /// What every process in the backing runs with.
+    environment: HashMap<String, String>,
+    /// The runner itself, for the Fearnought servers it starts, which write to its tree.
+    this: std::sync::Weak<DummyCommandRunner>,
+    fearnought: fearnought::Servers,
 }
 
 type FileJournal = Box<dyn Fn(DummyFileChange) + Send + Sync>;
@@ -976,6 +992,7 @@ impl DummyCommandRunner {
                     });
                     succeeded(lines.collect::<String>())
                 }
+                ["-c", script, "fearnought", dir, _program] => self.fearnought(script, Path::new(dir)),
                 ["-c", _, REMOVE_CHECKOUT_TREE, path] => {
                     self.change(DummyFileChange::Removed { path: (*path).into() });
                     succeeded("")
@@ -985,6 +1002,32 @@ impl DummyCommandRunner {
             },
             program => absent(program),
         }
+    }
+
+    /// One of the scripts the daemon runs a vessel's Fearnought server in `dir` by: start it,
+    /// ask whether it runs, read its log's end, or stop it.
+    fn fearnought(&self, script: &str, dir: &Path) -> CommandOutput {
+        if script.contains(" serve --socket ") {
+            self.change(DummyFileChange::Made { paths: dir.ancestors().map(Path::to_path_buf).collect() });
+            return match self.fearnought.start(self.this.clone(), self.environment.clone(), dir) {
+                Ok(()) => {
+                    for file in ["s", "log"] {
+                        self.change(DummyFileChange::Wrote { path: dir.join(file), content: String::new() });
+                    }
+                    succeeded("")
+                }
+                Err(error) => failed(error),
+            };
+        }
+        if script.contains("kill -0") {
+            return if self.fearnought.running(dir) { succeeded("") } else { failed("") };
+        }
+        if script.contains("tail -n") {
+            return succeeded(self.files().get(&dir.join("log")).cloned().unwrap_or_default());
+        }
+        self.fearnought.stop(dir);
+        self.change(DummyFileChange::Removed { path: dir.to_path_buf() });
+        succeeded("")
     }
 
     /// A `sh -c` script, `positional` being `$0` and its arguments. A shell answers the

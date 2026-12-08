@@ -29,6 +29,9 @@ pub const DUMMY_FORGE_ID: &str = "dummy-forge";
 pub const DUMMY_REPOSITORY: &str = "dummy/fleet";
 /// FulfilmentKind name selecting dummy environments.
 pub const DUMMY_FULFILMENT_KIND: &str = "dummy-crews";
+/// FulfilmentKind name selecting dummy environments whose vessels run their feeders' Fearnought
+/// server.
+pub const DUMMY_FEEDER_FULFILMENT_KIND: &str = "dummy-feeders";
 /// FulfilmentKind name selecting dummy cloud sandboxes.
 pub const DUMMY_CLOUD_FULFILMENT_KIND: &str = "dummy-cloud-crews";
 /// The Fleet project's standing governor: its convoy role, crew role and ConvoyEnsure name.
@@ -175,6 +178,15 @@ pub fn fulfilment_kind(host_ref: &str) -> FulfilmentKindSpec {
         .build()
 }
 
+/// [`fulfilment_kind`]'s dummy environments, each vessel able to run its feeders' Fearnought
+/// server. A kind of its own: a kind granting more than a convoy needs is not one admission
+/// places that convoy on unasked.
+pub fn feeder_fulfilment_kind(host_ref: &str) -> FulfilmentKindSpec {
+    let mut kind = fulfilment_kind(host_ref);
+    kind.grants.insert(FulfilmentGrant(flotilla_protocol::agent_choice::FEARNOUGHT_NEED.to_owned()));
+    kind
+}
+
 /// Per-vessel dummy cloud sandboxes, crews in the dummy pool, made by the sandbox vendor that
 /// stands in for a drydockd's provider; the host driving it realises them.
 pub fn cloud_fulfilment_kind() -> FulfilmentKindSpec {
@@ -238,6 +250,7 @@ pub fn documents(forge_service_url: &str, host_ref: &str, long_runner_turns: u32
         CatalogDocument::of::<Forge>(&forge.forge_id, &forge)?,
         CatalogDocument::of::<Repository>(&repository.key().to_string(), &repository)?,
         CatalogDocument::of::<FulfilmentKind>(DUMMY_FULFILMENT_KIND, &fulfilment_kind(host_ref))?,
+        CatalogDocument::of::<FulfilmentKind>(DUMMY_FEEDER_FULFILMENT_KIND, &feeder_fulfilment_kind(host_ref))?,
     ];
     for mix in CrewMix::ALL {
         documents.push(CatalogDocument::of::<WorkflowTemplate>(mix.workflow_name(), &mix.workflow(long_runner_turns))?);
@@ -335,6 +348,7 @@ mod tests {
                 ("Forge", "dummy-forge"),
                 ("Repository", key.as_str()),
                 ("FulfilmentKind", "dummy-crews"),
+                ("FulfilmentKind", "dummy-feeders"),
                 ("WorkflowTemplate", "dummy-coder"),
                 ("WorkflowTemplate", "dummy-coder-reviewer"),
                 ("WorkflowTemplate", "dummy-long-runner"),
@@ -346,7 +360,8 @@ mod tests {
         assert_eq!(decoded::<Forge>(&read[2]), forge);
         assert_eq!(decoded::<Repository>(&read[3]), repository);
         assert_eq!(decoded::<FulfilmentKind>(&read[4]), fulfilment_kind("host-a"));
-        for (document, mix) in read[5..].iter().zip(CrewMix::ALL) {
+        assert_eq!(decoded::<FulfilmentKind>(&read[5]), feeder_fulfilment_kind("host-a"));
+        for (document, mix) in read[6..].iter().zip(CrewMix::ALL) {
             assert_eq!(decoded::<WorkflowTemplate>(document), mix.workflow(7));
         }
     }

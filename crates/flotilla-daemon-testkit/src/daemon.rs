@@ -48,7 +48,7 @@ use tender_types::api::PublicationEntry;
 
 use super::{dummy_crew::DummyCrewInstalled, fearnought::OnPath, tender::TestTender};
 use flotilla_dummy_fleet::{
-    catalog::{self, CrewMix, DUMMY_CLOUD_FULFILMENT_KIND, DUMMY_FULFILMENT_KIND},
+    catalog::{self, CrewMix, DUMMY_CLOUD_FULFILMENT_KIND, DUMMY_FEEDER_FULFILMENT_KIND, DUMMY_FULFILMENT_KIND},
     DummyFleet, DummyFleetSnapshot, DummyVendor, DUMMY_AGENT_ADAPTER, DUMMY_FLEET_ENV, DUMMY_TERMINAL_POOL,
 };
 use flotilla_forgejo_providers::factories::{change_request::ForgejoChangeRequestFactory, issue_tracker::ForgejoIssueProviderFactory};
@@ -972,10 +972,12 @@ impl TestDaemon {
         // Admission places a literal image only once its host has probed the image's harnesses.
         let probed = |host: &ResourceObject<Host>| {
             host.status.as_ref().is_some_and(|status| {
-                status.fulfilment_facts.get(DUMMY_FULFILMENT_KIND).is_some_and(|facts| facts.harnesses.contains_key(DUMMY_AGENT_ADAPTER))
+                [DUMMY_FULFILMENT_KIND, DUMMY_FEEDER_FULFILMENT_KIND]
+                    .iter()
+                    .all(|kind| status.fulfilment_facts.get(*kind).is_some_and(|facts| facts.harnesses.contains_key(DUMMY_AGENT_ADAPTER)))
             })
         };
-        self.wait("the dummy kind's harness", probed).await;
+        self.wait("the dummy kinds' harness", probed).await;
     }
 }
 

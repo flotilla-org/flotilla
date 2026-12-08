@@ -4,26 +4,26 @@
 use flotilla_daemon_testkit::daemon::TestDaemon;
 
 use crate::{host_direct_kind, lines, logged};
-use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FULFILMENT_KIND};
-use flotilla_protocol::{table::Row, AgentEventType, AgentHarness, AgentHookTerminalRef};
+use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FEEDER_FULFILMENT_KIND, DUMMY_FULFILMENT_KIND};
+use flotilla_protocol::{commands::CommandValue, table::Row, AgentEventType, AgentHarness, AgentHookTerminalRef, CommandAction};
 use flotilla_resources::{ResourceObject, TerminalSession, CONVOY_LABEL};
 
 fn text<'a>(row: &'a Row, column: &str) -> &'a str {
     row.get(column).and_then(serde_json::Value::as_str).unwrap_or_default()
 }
 
-/// The Claude Code transcript of `thread` as the store holds it, once some of it has shipped:
+/// The transcript of `harness`'s `thread` as the store holds it, once some of it has shipped:
 /// waited for in virtual time.
-async fn shipped(daemon: &TestDaemon, thread: &str) -> String {
+async fn shipped(daemon: &TestDaemon, harness: &str, thread: &str) -> String {
     for _ in 0..600 {
-        if let Ok(generations) = daemon.session_log("claude-code", thread).await {
+        if let Ok(generations) = daemon.session_log(harness, thread).await {
             if let Some(generation) = generations.first().filter(|generation| !generation.bytes.is_empty()) {
                 return String::from_utf8(generation.bytes.clone()).expect("a transcript is text");
             }
         }
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     }
-    panic!("nothing of {thread} shipped: {:?}", daemon.session_log("claude-code", thread).await);
+    panic!("nothing of {thread} shipped: {:?}", daemon.session_log(harness, thread).await);
 }
 
 // A terminal crew's Claude Code hooks report its session id: its AgentSession is identified with
@@ -91,7 +91,7 @@ async fn the_shipper_says_it_started_and_once_that_a_crew_waits_for_its_first_ho
             text(row, "resource.name") == launch && !text(row, "thread_id").is_empty()
         })
         .await;
-    let transcript = shipped(&daemon, text(&identified, "thread_id")).await;
+    let transcript = shipped(&daemon, "claude-code", text(&identified, "thread_id")).await;
     assert!(transcript.contains(r#""type":"session-start""#), "{transcript}");
     assert_eq!(lines(&logs, &waiting), 1, "{}", logs.text());
 }
@@ -108,7 +108,33 @@ async fn a_host_direct_crew_ships_its_transcript_from_the_home_it_ran_with() {
         })
         .await;
     let thread = text(&identified, "thread_id");
-    let transcript = shipped(&daemon, thread).await;
+    let transcript = shipped(&daemon, "claude-code", thread).await;
     let first: serde_json::Value = serde_json::from_str(transcript.lines().next().expect("a line")).expect("a JSON line");
     assert_eq!((first["type"].as_str(), first["sessionId"].as_str()), (Some("session-start"), Some(thread)));
+}
+
+// A feeder on a dummy vessel (#4632) ships its thread's transcript from the home its launch
+// recorded, by the session log of the harness version its placement observed: the stream is listed
+// in `session_logs`, and the store holds the transcript from its start through the brief's run.
+#[tokio::test(start_paused = true)]
+async fn a_feeder_on_a_dummy_vessel_ships_its_transcript() {
+    let daemon = TestDaemon::builder().session_log_store(true).start().await;
+    let mut start = flotilla_dummy_fleet::catalog::dispatch("fed", CrewMix::Coder.workflow_name(), DUMMY_FEEDER_FULFILMENT_KIND);
+    let CommandAction::ConvoyStart { intent } = &mut start else { unreachable!("a convoy start") };
+    intent.agent_overrides = vec!["coding=dummy:feeder".parse().expect("the dummy harness declares it")];
+    let started = daemon.execute(start).await;
+    assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "the feeder convoy was refused: {started:?}");
+    let identified = daemon
+        .wait_row("the feeder's session identified with its thread", "agent_session", "", |row| {
+            text(row, "harness") == "dummy" && !text(row, "thread_id").is_empty()
+        })
+        .await;
+    let thread = text(&identified, "thread_id").to_owned();
+
+    let listed = daemon.wait_row("the feeder's stream listed", "session_logs", "", |row| text(row, "thread") == thread).await;
+    assert_eq!(text(&listed, "harness"), "dummy");
+    let transcript = shipped(&daemon, "dummy", &thread).await;
+    let entries: Vec<serde_json::Value> = transcript.lines().map(|line| serde_json::from_str(line).expect("a JSON line")).collect();
+    assert_eq!(entries[0]["type"], "session-start", "{transcript}");
+    assert!(entries.iter().any(|line| line["type"] == "user"), "the brief's run: {transcript}");
 }
