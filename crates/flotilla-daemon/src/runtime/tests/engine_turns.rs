@@ -119,6 +119,7 @@ fn run_crew_session(daemon: &Arc<InProcessDaemon>, adapter: &str, launch: &str, 
         model: None,
         stance: "trusted-implicit".into(),
         home: None,
+        version: None,
     };
     engine(daemon).terminals.ready(
         launch,

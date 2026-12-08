@@ -158,7 +158,7 @@ fn test_config_store_with_floor(config_dir: std::path::PathBuf, free_space_floor
 /// What a crew's terminal reports once its agent runs, as `adapter` with `stance`.
 fn crew_facts(adapter: &str, stance: &str) -> TerminalLaunchFacts {
     TerminalLaunchFacts {
-        agent: Some(AgentLaunch { adapter: adapter.into(), model: None, stance: stance.into(), home: None }),
+        agent: Some(AgentLaunch { adapter: adapter.into(), model: None, stance: stance.into(), home: None, version: None }),
         ..Default::default()
     }
 }

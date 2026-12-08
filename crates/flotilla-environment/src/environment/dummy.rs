@@ -1100,6 +1100,7 @@ impl super::EnvironmentDetection for DummyEnvironmentProvider {
         _scratch: &Path,
     ) -> Result<CommandOutput, String> {
         Ok(match binary {
+            // The version the dummy connector declares its session log at.
             DUMMY_CREW_BINARY => succeeded(format!("{DUMMY_CREW_BINARY} 1.0.0")),
             _ => absent(binary),
         })

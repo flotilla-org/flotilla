@@ -534,7 +534,7 @@ async fn crewed_convoys(others: usize, own_environments: bool) -> CrewedConvoys 
         engine.vessels.ready(&vessel, &environment);
         let session = engine.terminals.request(&TerminalsFixture::agent(&vessel, "coder", &environment));
         let facts = TerminalLaunchFacts {
-            agent: Some(AgentLaunch { adapter: "codex".into(), model: None, stance: "test".into(), home: None }),
+            agent: Some(AgentLaunch { adapter: "codex".into(), model: None, stance: "test".into(), home: None, version: None }),
             ..TerminalLaunchFacts::default()
         };
         engine.terminals.ready(&session, &format!("pool-{n}"), &facts);

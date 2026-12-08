@@ -20,10 +20,11 @@ use flotilla_provider_runtime::{ChannelLabel, CommandRunner};
 use flotilla_provisioning::engine::terminal_actuator::{
     LaunchFailure, ScreenReading, TerminalLaunched, TerminalLiveness, TerminalProvider,
 };
+use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
     terminal_records::{AgentLaunch, TerminalLaunchFacts, TerminalRecord},
-    Convoy, ResourceObject, TerminalAttentionSource, TerminalAttentionState, TerminalOccupancy, TerminalSession, TerminalSessionSource,
-    TerminalSessionTarget, Vessel, CONVOY_LABEL, CREDENTIAL_PERMISSIONS_SESSION_TAG, CREDENTIAL_REF_SESSION_TAG,
+    Convoy, FulfilmentKind, Host, ResourceObject, TerminalAttentionSource, TerminalAttentionState, TerminalOccupancy, TerminalSession,
+    TerminalSessionSource, TerminalSessionTarget, Vessel, CONVOY_LABEL, CREDENTIAL_PERMISSIONS_SESSION_TAG, CREDENTIAL_REF_SESSION_TAG,
     CREDENTIAL_SCOPES_SESSION_TAG, VESSEL_REF_LABEL,
 };
 use flotilla_state_machines::machines::agent_session::Activity;
@@ -286,14 +287,34 @@ pub(super) async fn fulfilment_grants_for_terminal(
     cards: &CardRecords,
     context: &flotilla_resources::TerminalCrewContext,
 ) -> Option<BTreeSet<flotilla_resources::FulfilmentGrant>> {
-    let convoy = cards.convoys.get_read(&context.namespace, &context.convoy).await.ok()?.object;
-    let vessel_name = vessel_name_of(&*cards.vessels, context).await;
-    let selected_kind = vessel_name
-        .as_deref()
-        .and_then(|name| flotilla_resources::vessel_placement_pin(&convoy, name))
-        .map(|pin| pin.decision.kind)
-        .or_else(|| convoy.status.and_then(|status| status.placement_decision.map(|decision| decision.kind)))?;
-    cards.fulfilment_kinds.get_read(&context.namespace, &selected_kind).await.ok().map(|source| source.object.spec.grants)
+    let vessel = vessel_name_of(&*cards.vessels, context).await;
+    placed_kind(cards, &context.namespace, &context.convoy, vessel.as_deref()).await.map(|kind| kind.spec.grants)
+}
+
+/// The fulfilment kind convoy `convoy`'s vessel `vessel`, by its within-convoy name, was placed
+/// on: its pin's, else the convoy's.
+async fn placed_kind(cards: &CardRecords, namespace: &str, convoy: &str, vessel: Option<&str>) -> Option<ResourceObject<FulfilmentKind>> {
+    let convoy = cards.convoys.get_read(namespace, convoy).await.ok()?.object;
+    let decision = match vessel {
+        Some(vessel) => flotilla_resources::vessel_placement_decision(&convoy, vessel),
+        None => convoy.status.and_then(|status| status.placement_decision),
+    };
+    cards.fulfilment_kinds.get_read(namespace, &decision?.kind).await.ok().map(|source| source.object)
+}
+
+/// The version of `harness` where convoy `convoy`'s vessel `vessel` was placed: the harness
+/// facts its fulfilment kind has on that kind's host, the stdlib pin delivered there or what the
+/// harness reported. None where they observed none.
+pub(super) async fn placed_harness_version(
+    reads: &ResourceReads,
+    namespace: &str,
+    convoy: &str,
+    vessel: Option<&str>,
+    harness: &str,
+) -> Option<String> {
+    let kind = placed_kind(&card_records(reads), namespace, convoy, vessel).await?;
+    let host = reads.keyed::<Host>().get_read(namespace, &kind.spec.host_ref).await.ok()?.object;
+    host.status?.fulfilment_facts.remove(&kind.metadata.name)?.harnesses.remove(harness).map(|facts| facts.version)
 }
 
 /// The within-convoy name of the vessel a terminal context names by its Vessel resource.
@@ -556,7 +577,9 @@ impl TerminalControllerRuntime {
                         adapter.prepare_with_vcs(&copy_root, &materialized_brief, &credential_env, vcs.as_ref()).await?;
                     }
                 }
-                let fulfilment_grants = fulfilment_grants_for_terminal(&card_records(&self.state.daemon.resource_reads()), context).await;
+                let reads = self.state.daemon.resource_reads();
+                let cards = card_records(&reads);
+                let fulfilment_grants = fulfilment_grants_for_terminal(&cards, context).await;
                 // A crew's id is its launch name, unique and ordered within this home; a lookup
                 // of the crew by it also takes the home (owner's ruling, #3108).
                 let crew_id = launch.to_owned();
@@ -569,7 +592,10 @@ impl TerminalControllerRuntime {
                     environment: credential_env.clone(),
                     fulfilment_grants,
                 })?;
-                let crew = AgentLaunch { adapter: requirement.adapter, model: requirement.model, stance: plan.stance, home: None };
+                let vessel_name = vessel_name_of(&*cards.vessels, context).await;
+                let version =
+                    placed_harness_version(&reads, &context.namespace, &context.convoy, vessel_name.as_deref(), &requirement.adapter).await;
+                let crew = AgentLaunch { adapter: requirement.adapter, model: requirement.model, stance: plan.stance, home: None, version };
                 let mut env = plan.env;
                 let git_identity = crew_git_identity_environment();
                 env.retain(|(key, _)| !git_identity.iter().any(|(identity_key, _)| identity_key == key));

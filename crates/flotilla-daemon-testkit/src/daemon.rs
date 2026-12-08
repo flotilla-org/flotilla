@@ -46,7 +46,7 @@ use flotilla_discovery_api::detectors::{parse_first_dotted_version, CommandDetec
 use flotilla_discovery_testkit::{fake_discovery_with_host_directories, TestEnvVars};
 use tender_types::api::PublicationEntry;
 
-use super::{fearnought::OnPath, tender::TestTender};
+use super::{dummy_crew::DummyCrewInstalled, fearnought::OnPath, tender::TestTender};
 use flotilla_dummy_fleet::{
     catalog::{self, CrewMix, DUMMY_CLOUD_FULFILMENT_KIND, DUMMY_FULFILMENT_KIND},
     DummyFleet, DummyFleetSnapshot, DummyVendor, DUMMY_AGENT_ADAPTER, DUMMY_FLEET_ENV, DUMMY_TERMINAL_POOL,
@@ -296,6 +296,7 @@ fn discovery(dir: &HostDir, composition: &Composition) -> flotilla_discovery::Di
         ]));
         let detectors = Arc::get_mut(&mut discovery.host_detectors).expect("unshared detectors");
         detectors.extend([DUMMY_FLEET_ENV, "FLOTILLA_ENVIRONMENT_ID", "HOME"].map(|key| Box::new(EnvVarDetector::new(key)) as Box<_>));
+        discovery.runner = Arc::new(DummyCrewInstalled(Arc::clone(&discovery.runner)));
     }
     let Some(forges) = composition.forges.as_ref() else { return discovery };
     discovery.runner = Arc::clone(&forges.commands);

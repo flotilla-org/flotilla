@@ -153,6 +153,7 @@ pub(crate) fn agent_view(agent: &StoredAgent) -> AgentLaunch {
         model: agent.model.as_deref().map(String::from),
         stance: agent.stance.to_string(),
         home: agent.home.as_deref().map(String::from),
+        version: agent.version.as_deref().map(String::from),
     }
 }
 
@@ -163,6 +164,7 @@ pub(crate) fn stored_agent(agent: &AgentLaunch) -> StoredAgent {
         model: agent.model.as_deref().map(Text::from),
         stance: agent.stance.as_str().into(),
         home: agent.home.as_deref().map(Text::from),
+        version: agent.version.as_deref().map(Text::from),
     }
 }
 

@@ -852,6 +852,8 @@ fn launched_agent(adapter: &str, home: &Path) -> flotilla_resources::terminal_re
         model: None,
         stance: "trusted-implicit".into(),
         home: Some(home.display().to_string()),
+        // The version a stdlib kind's facts give it: its pin.
+        version: flotilla_resources::stdlib::stdlib_harness_pins().get(adapter).cloned(),
     }
 }
 

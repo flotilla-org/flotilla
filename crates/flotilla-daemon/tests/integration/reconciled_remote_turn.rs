@@ -178,7 +178,7 @@ async fn modern_remote_nudge_uses_ordinary_message_admission() {
     .await
     .expect("crew terminal requested");
     let launch = requested().expect("crew terminal requested").name;
-    let agent = AgentLaunch { adapter: "codex".into(), model: None, stance: "work".into(), home: None };
+    let agent = AgentLaunch { adapter: "codex".into(), model: None, stance: "work".into(), home: None, version: None };
     terminals.ready(&launch, "receiver-session", &TerminalLaunchFacts { agent: Some(agent), ..Default::default() });
     // The session's launch and its holder vessel reach the convoy's home as the placement's log does.
     crate::engine(&home_daemon);

@@ -1124,6 +1124,7 @@ async fn managed_hook_turns_update_attention_through_terminal_session() {
                 model: None,
                 stance: "trusted-implicit".into(),
                 home: None,
+                version: None,
             }),
             ..Default::default()
         };
@@ -5317,6 +5318,7 @@ fn codex_crew_facts() -> flotilla_resources::terminal_records::TerminalLaunchFac
             model: None,
             stance: "trusted-implicit".into(),
             home: None,
+            version: None,
         }),
         ..Default::default()
     }

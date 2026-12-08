@@ -181,7 +181,7 @@ async fn declared_access_stall_routes_to_project_governor_and_resumes() {
         source: governor_request.source,
     });
     let governor_facts = TerminalLaunchFacts {
-        agent: Some(AgentLaunch { adapter: "codex".to_string(), model: None, stance: "governor".to_string(), home: None }),
+        agent: Some(AgentLaunch { adapter: "codex".to_string(), model: None, stance: "governor".to_string(), home: None, version: None }),
         ..Default::default()
     };
     terminals.ready(&governor_launch, "governor-pool-session", &governor_facts);

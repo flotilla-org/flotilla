@@ -180,6 +180,7 @@ pub(super) async fn messages_are_homed_at_the_receiver_and_replies_route_by_subj
             model: None,
             stance: "coder".into(),
             home: None,
+            version: None,
         }),
         ..Default::default()
     };

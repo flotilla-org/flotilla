@@ -518,7 +518,7 @@ pub struct AgentRequirement {
     account_access: Option<AccessName>,
 }
 
-pub const CLAUDE_CODE_ADAPTER_ID: &str = "claude-code";
+const CLAUDE_CODE_ADAPTER_ID: &str = "claude-code";
 
 /// The requester's bound Claude home and its token file. A Claude harness without both is
 /// refused: nothing falls through to `~/.claude` or an ambient token (#3907 contract 8).

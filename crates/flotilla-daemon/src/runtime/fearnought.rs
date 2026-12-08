@@ -52,6 +52,7 @@ use super::{
     credentials::RuntimeSessionCapabilities,
     primitives::Channel,
     state::ControllerRuntimeState,
+    terminal::placed_harness_version,
 };
 use crate::{
     blobs::{BlobDigest, BlobStore},
@@ -371,8 +372,15 @@ impl FearnoughtServers {
         let home = self.state.launched_home(&record.environment, &env, |environment| {
             flotilla_protocol::agent_choice::harness_home(&record.harness, environment)
         });
-        let agent =
-            AgentLaunch { adapter: record.harness.clone(), model: record.model.clone(), stance: TRUSTED_IMPLICIT_STANCE.to_owned(), home };
+        let reads = self.state.daemon.resource_reads();
+        let version = placed_harness_version(&reads, &self.state.namespace, &convoy, Some(vessel.work()), &record.harness).await;
+        let agent = AgentLaunch {
+            adapter: record.harness.clone(),
+            model: record.model.clone(),
+            stance: TRUSTED_IMPLICIT_STANCE.to_owned(),
+            home,
+            version,
+        };
         let program = match &place.at {
             // A host-direct feeder is the one this host's discovery found, beside its server.
             At::Host { .. } => {

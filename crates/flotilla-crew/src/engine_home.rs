@@ -259,6 +259,7 @@ impl EngineHome {
                 model: model.clone(),
                 stance: "trusted-implicit".to_owned(),
                 home: None,
+                version: None,
             }),
             TerminalLaunchSource::Tool { .. } => None,
         };

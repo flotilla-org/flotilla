@@ -30,7 +30,7 @@ use flotilla_environment::environment::{EntryKind, VesselAgent};
 use flotilla_protocol::table::Row;
 use flotilla_resources::{
     feeder_records::{FeederChange, FeederRecord},
-    terminal_records::{TerminalChange, TerminalRecord},
+    terminal_records::{AgentLaunch, TerminalChange, TerminalRecord},
 };
 use flotilla_schema::{Describe, RowWriter, TableSet};
 use flotilla_session_log_shipper::{
@@ -128,7 +128,7 @@ pub(super) const CLOSE_BOUND: Duration = Duration::from_secs(30);
 
 /// A running crew's launch, whose AgentSession's log is shipped: a feeder, or an agent's
 /// terminal.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(super) struct CrewLaunch {
     /// The launch's name.
     name: String,
@@ -137,6 +137,8 @@ pub(super) struct CrewLaunch {
     agent_session: String,
     /// The home its harness ran with, as the launch recorded it.
     home: PathBuf,
+    /// The session log of the harness version it ran, as the launch recorded it.
+    log: &'static dyn SessionLog,
 }
 
 /// Why a running launch's log is not shipped yet.
@@ -148,29 +150,39 @@ const SESSION_ABSENT: Waiting = "its AgentSession is not held here";
 const NOT_IDENTIFIED: Waiting = "waiting for the first hook: its AgentSession names no harness or thread yet";
 const NO_CONVOY: Waiting = "its AgentSession names no convoy or role";
 const NO_HOME: Waiting = "its launch recorded no harness home";
+const NO_VERSION: Waiting = "its launch recorded no harness version";
+const NO_LOG: Waiting = "its launch's harness version has no recorded session log";
 
 impl CrewLaunch {
     /// A feeder's launch, when it is a crew's.
     pub(super) fn feeder(record: &FeederRecord) -> Result<Self, Waiting> {
+        let agent_session = record.agent_session.clone().ok_or(NO_SESSION)?;
+        let (home, log) = ran(record.agent.as_ref())?;
         Ok(Self {
             name: record.name.clone(),
             environment: record.environment.clone(),
             vessel: record.vessel.clone(),
-            agent_session: record.agent_session.clone().ok_or(NO_SESSION)?,
-            home: record.agent.as_ref().and_then(|agent| agent.home.as_ref()).ok_or(NO_HOME)?.into(),
+            agent_session,
+            home,
+            log,
         })
     }
 
     /// An agent's terminal launch, when it is a crew's.
     pub(super) fn terminal(record: &TerminalRecord) -> Result<Self, Waiting> {
-        Ok(Self {
-            name: record.name.clone(),
-            environment: record.environment.clone(),
-            vessel: record.vessel.clone().ok_or(NO_VESSEL)?,
-            agent_session: record.agent_session.clone().ok_or(NO_SESSION)?,
-            home: record.facts.as_ref().and_then(|facts| facts.agent.as_ref()?.home.as_ref()).ok_or(NO_HOME)?.into(),
-        })
+        let vessel = record.vessel.clone().ok_or(NO_VESSEL)?;
+        let agent_session = record.agent_session.clone().ok_or(NO_SESSION)?;
+        let (home, log) = ran(record.facts.as_ref().and_then(|facts| facts.agent.as_ref()))?;
+        Ok(Self { name: record.name.clone(), environment: record.environment.clone(), vessel, agent_session, home, log })
     }
+}
+
+/// The home and the session log of the harness `agent` recorded a launch ran.
+fn ran(agent: Option<&AgentLaunch>) -> Result<(PathBuf, &'static dyn SessionLog), Waiting> {
+    let home = agent.and_then(|agent| agent.home.as_ref()).ok_or(NO_HOME)?;
+    let (adapter, version) = agent.and_then(|agent| Some((&agent.adapter, agent.version.as_ref()?))).ok_or(NO_VERSION)?;
+    let log = flotilla_protocol::agent_choice::session_log(adapter, version).ok_or(NO_LOG)?;
+    Ok((home.into(), log))
 }
 
 /// One running crew's log being shipped, to each store by its location.
@@ -372,7 +384,7 @@ impl Shippers {
         if missing.is_empty() {
             return;
         }
-        let source = match self.source(&launch, &crew).await {
+        let source = match self.source(&launch).await {
             Ok(Some(source)) => source,
             Ok(None) => return,
             Err(error) => {
@@ -479,20 +491,10 @@ impl Shippers {
         Ok(Ok(Crew { session, address, harness: harness.to_owned(), thread: ThreadId::new(thread)? }))
     }
 
-    /// Where `launch`'s transcript is read, or none where it is not shipped: a harness version
-    /// with no recorded log, or a vessel whose agent cannot follow a file.
-    async fn source(&self, launch: &CrewLaunch, crew: &Crew) -> Result<Option<Source>, String> {
+    /// Where `launch`'s transcript is read, or none where it is not shipped: a vessel whose agent
+    /// cannot follow a file.
+    async fn source(&self, launch: &CrewLaunch) -> Result<Option<Source>, String> {
         let state = &self.state;
-        let harness = &crew.harness;
-        // The pinned harness is the one a crew is given.
-        let Some(version) = flotilla_resources::stdlib::stdlib_harness_pins().get(harness) else {
-            debug!(launch = %launch.name, %harness, "session log: no pinned harness version");
-            return Ok(None);
-        };
-        let Some(log) = flotilla_protocol::agent_choice::session_log(harness, version) else {
-            debug!(launch = %launch.name, %harness, %version, "session log: no recorded log for this harness version");
-            return Ok(None);
-        };
         let access = match state.ssh_host.get(&launch.environment) {
             Some(profile) => Some(state.vessel_access(profile, &launch.vessel).await?),
             None => None,
@@ -502,7 +504,7 @@ impl Shippers {
             debug!(launch = %launch.name, "session log: the vessel's agent cannot follow a file");
             return Ok(None);
         }
-        Ok(Some(Source { files: Arc::new(AgentFiles(agent)), home: launch.home.clone(), log }))
+        Ok(Some(Source { files: Arc::new(AgentFiles(agent)), home: launch.home.clone(), log: launch.log }))
     }
 }
 

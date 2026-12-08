@@ -55,4 +55,7 @@ pub struct AgentLaunch {
     /// logs: what the session-log shipper follows. Absent for a launch realised before it was
     /// recorded.
     pub home: Option<Text>,
+    /// The harness version the launch ran, as its placement's harness facts observed it: what
+    /// the session-log shipper reads that version's log by. Absent where none was observed.
+    pub version: Option<Text>,
 }

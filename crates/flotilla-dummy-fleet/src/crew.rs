@@ -210,7 +210,7 @@ impl CrewIdentity {
             vessel: get("FLOTILLA_VESSEL")?,
             role: get("FLOTILLA_CREW_ROLE")?,
             hooks: CrewHooks::from_environment(environment),
-            home: flotilla_protocol::agent_choice::harness_home(flotilla_agent::adapter::CLAUDE_CODE_ADAPTER_ID, &get),
+            home: flotilla_protocol::agent_choice::harness_home(crate::DUMMY_AGENT_ADAPTER, &get),
             daemon_socket: get("FLOTILLA_DAEMON_SOCKET"),
         })
     }

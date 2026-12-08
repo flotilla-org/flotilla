@@ -16,6 +16,7 @@ fn facts() -> TerminalLaunchFacts {
             model: Some("opus".into()),
             stance: "bypass".into(),
             home: Some("/home/crew/.claude".into()),
+            version: Some("2.1.337".into()),
         }),
         build_jobs: Some(4),
     }
