@@ -395,7 +395,7 @@ pub fn repository_wakes(
             credential_changes.map(|change| {
                 change.map(|change| match change {
                     CredentialChange::Spec { spec, .. } => match spec.consumer {
-                        CredentialConsumer::Forgejo { forge_ref, .. } => ForgeEvent::Named(forge_ref),
+                        CredentialConsumer::Forgejo { forge_ref, .. } => ForgeEvent::Named(forge_ref.into()),
                         // Other consumers are no forge's daemon identity.
                         _ => ForgeEvent::None,
                     },

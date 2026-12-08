@@ -42,13 +42,22 @@ impl<L> CountingLog<L> {
     }
 }
 impl<L: InboxLog> Log<Message> for CountingLog<L> {
-    fn create(&mut self, w: &str, t: Timestamp, r: &Resource<Message>, reads: &[InputRead]) -> Result<Version, LogError> {
+    fn get(&self, name: &str) -> Result<Option<Arc<Resource<Message>>>, LogError> {
+        self.inner.get(name)
+    }
+    fn newest_launch(&self, of: &str, before: Option<u64>) -> Result<Option<Arc<Resource<Message>>>, LogError> {
+        self.inner.newest_launch(of, before)
+    }
+    fn resources(&self) -> Result<Vec<Arc<Resource<Message>>>, LogError> {
+        self.inner.resources()
+    }
+    fn create(&self, w: &str, t: Timestamp, r: &Resource<Message>, reads: &[InputRead]) -> Result<Version, LogError> {
         self.inner.create(w, t, r, reads)
     }
-    fn create_resource(&mut self, w: &str, t: Timestamp, r: Resource<Message>, reads: &[InputRead]) -> Result<Resource<Message>, LogError> {
+    fn create_resource(&self, w: &str, t: Timestamp, r: Resource<Message>, reads: &[InputRead]) -> Result<Resource<Message>, LogError> {
         self.inner.create_resource(w, t, r, reads)
     }
-    fn edge(&mut self, w: &str, p: &StoredState<Message>, n: &Resource<Message>, e: &EdgeEventOf<Message>) -> Result<Version, LogError> {
+    fn edge(&self, w: &str, p: &StoredState<Message>, n: &Resource<Message>, e: &EdgeEventOf<Message>) -> Result<Version, LogError> {
         self.inner.edge(w, p, n, e)
     }
 }

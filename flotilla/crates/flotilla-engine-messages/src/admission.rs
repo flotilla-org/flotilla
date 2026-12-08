@@ -27,7 +27,7 @@ pub fn engine_spec(intent: &Intent, in_reply_to: Option<MessageRef>, supersedes:
         .iter()
         .map(|reference| MessageReference {
             address: reference.address.clone(),
-            revision: reference.revision.as_str().to_owned(),
+            revision: reference.revision.as_str().into(),
             subject: reference.subject,
         })
         .collect();

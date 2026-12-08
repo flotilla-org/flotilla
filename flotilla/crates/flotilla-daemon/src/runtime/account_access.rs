@@ -160,8 +160,8 @@ impl BoundAccount {
         accounts.record_provision(launch.namespace, &record, launch.convoy, &provision, false).await?;
         self.provisioner.deliver(dir, &self.material, runner).await?;
         provision.delivered = Some(Delivered {
-            epoch: self.epoch.clone(),
-            generation: material_generation(&self.material),
+            epoch: self.epoch.as_str().into(),
+            generation: material_generation(&self.material).into(),
             at: delivered_at(state, &self.binding.spec),
         });
         accounts.record_provision(launch.namespace, &record, launch.convoy, &provision, true).await
@@ -288,7 +288,7 @@ async fn withdraw(
     let implementation = provisioners
         .for_implementation(&spec.plan.implementation)
         .ok_or_else(|| format!("no registered implementation `{}` to remove its copy", spec.plan.implementation))?;
-    let access = AccessName(implementation.access().to_string());
+    let access = AccessName(implementation.access().to_string().into());
     let sessions = match state.daemon.account_records().binding(namespace, &spec.binding.name).await? {
         Some(binding) => requester_sessions(state, namespace, &binding, &access, &spec.place).await?,
         None => Vec::new(),
@@ -332,12 +332,12 @@ async fn push_generation(
     let implementation = provisioners
         .for_implementation(&spec.plan.implementation)
         .ok_or_else(|| format!("no registered implementation `{}` to push its generation", spec.plan.implementation))?;
-    let access = AccessName(implementation.access().to_string());
+    let access = AccessName(implementation.access().to_string().into());
     let sessions = requester_sessions(state, namespace, binding, &access, &spec.place).await?;
     let runner = place_runner(state, &sessions, &spec.place).await?;
     implementation.deliver(&spec.home, &material, &*runner).await?;
     let mut updated = spec.clone();
-    updated.delivered = Some(Delivered { epoch, generation, at: delivered_at(state, &binding.spec) });
+    updated.delivered = Some(Delivered { epoch: epoch.into(), generation: generation.into(), at: delivered_at(state, &binding.spec) });
     state
         .daemon
         .account_records()
@@ -418,7 +418,7 @@ impl Policy for BindingPolicy {
     }
 
     fn live(&self) -> Result<Vec<String>, String> {
-        Ok(self.home.unretired_launches())
+        self.home.unretired_launches()
     }
 
     fn own(&self, identity: &Identity, home: &str) -> Option<String> {
@@ -450,7 +450,7 @@ impl Policy for BindingPolicy {
 
     async fn woken(&mut self, runner: &mut Runner<BindingPass>, names: Vec<String>) -> ControlFlow<()> {
         // Another home's convoy is its home's to bind.
-        let held: Vec<String> = names.into_iter().filter(|name| self.home.launch(name).is_some()).collect();
+        let held: Vec<String> = names.into_iter().filter(|name| !matches!(self.home.launch(name), Ok(None))).collect();
         self.pass(runner, held);
         ControlFlow::Continue(())
     }

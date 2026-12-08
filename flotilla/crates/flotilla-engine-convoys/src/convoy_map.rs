@@ -181,7 +181,7 @@ pub fn clash(request: &ConvoyRequest) -> Option<String> {
 /// A seat as views show it: its role, and `~<seat>` when it has one.
 pub(crate) fn seat_key(seat: &SeatName) -> String {
     if seat.seat.is_empty() {
-        seat.role.clone()
+        seat.role.to_string()
     } else {
         format!("{}~{}", seat.role, seat.seat)
     }
@@ -207,7 +207,7 @@ pub fn old_ids(convoy: &Resource<Convoy>) -> BTreeMap<PromiseId, String> {
     for row in convoy.spec().promises.iter() {
         let promise = &row.record;
         let short = old_id(promise);
-        let id = if used.insert((promise.owner.clone(), short.clone())) { short } else { promise.label.clone() };
+        let id = if used.insert((promise.owner.clone(), short.clone())) { short } else { promise.label.to_string() };
         used.insert((promise.owner.clone(), id.clone()));
         ids.insert(promise.id, id);
     }
@@ -511,7 +511,7 @@ pub fn old_promises(
         let Ok(kind) = promise.kind.parse::<OldKind>() else { continue };
         let (vessel, role) = match crews.crew(&promise.owner) {
             Some((vessel, role)) => (vessel.to_owned(), role.to_owned()),
-            None => (promise.owner.seat.clone(), promise.owner.role.clone()),
+            None => (promise.owner.seat.to_string(), promise.owner.role.to_string()),
         };
         let since = time(promise.progress.since);
         let state = match promise.progress.value {
@@ -538,7 +538,7 @@ pub fn old_promises(
             })
             .collect();
         out.entry(vessel.clone()).or_default().entry(role.clone()).or_default().push(old::Promise {
-            id: ids.get(&promise.id).cloned().unwrap_or_else(|| promise.label.clone()),
+            id: ids.get(&promise.id).cloned().unwrap_or_else(|| promise.label.to_string()),
             vessel,
             role,
             source: old_source(promise.source),

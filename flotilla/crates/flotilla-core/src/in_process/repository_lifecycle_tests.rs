@@ -435,7 +435,7 @@ async fn project_issue_binding_uses_source_forge_instead_of_mirror_transport() {
             &InputMeta::builder().name("source-daemon".into()).build(),
             CredentialSpecSpec::builder()
                 .consumer(CredentialConsumer::Forgejo { forge_ref: "source-forge".into(), username: "daemon".into() })
-                .source(CredentialSource::File { path: temp.path().join("lab-forgejo-source-token").to_string_lossy().into_owned() })
+                .source(CredentialSource::File { path: temp.path().join("lab-forgejo-source-token").to_string_lossy().into_owned().into() })
                 .lifecycle(CredentialLifecycle::Static)
                 .build(),
         )

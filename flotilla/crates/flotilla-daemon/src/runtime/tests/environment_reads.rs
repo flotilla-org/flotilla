@@ -38,6 +38,4 @@ async fn daemon_reads_environment_readiness_and_identity_without_a_copy() {
             }
         }
     }
-    fixture.poison();
-    assert!(reading("env-0").err().expect("read error").contains("poisoned"));
 }

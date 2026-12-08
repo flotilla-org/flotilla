@@ -205,12 +205,12 @@ fn a_deleted_name_is_created_again_at_a_new_version() {
     assert_eq!(again, Some(Plain { name: "one".into(), home: HOME.into(), version: second, spec }));
 }
 
-// Behaviour (#3824 layer 1, the log follower): a follower names each followed resource an applied
-// entry wrote; a home first seen, or one whose sequence moved by a snapshot restore (which logs
-// nothing), is named for a rescan instead.
+// Behaviour (#3824 layer 1, following the log): what was written since a position names each
+// resource of the kinds an applied entry wrote; a home whose sequence moved by a snapshot restore
+// (which logs nothing) expires the position.
 #[test]
-fn a_follower_names_written_resources_and_rescans_after_a_snapshot() {
-    use flotilla_engine_store::follow::{Followed, Follower};
+fn since_names_written_resources_and_expires_after_a_snapshot() {
+    use flotilla_engine_store::follow::{since, Resumed};
     use flotilla_schema::Identity;
     let mut kinds = KindRegistry::new();
     register_plain::<Sample>(&mut kinds).expect("register");
@@ -218,14 +218,18 @@ fn a_follower_names_written_resources_and_rescans_after_a_snapshot() {
     let log = PlainLog::new(Arc::clone(&home));
     let spec = Sample { title: "a".into(), owner: "b".into(), limit: None, tags: Vec::new() };
     let homes = [HOME.to_owned()];
-    let mut follower = Follower::new([<Sample as Kind>::CODE]);
-    let pass = |follower: &mut Follower| follower.pass(&mut replica.lock().expect("replica").read().expect("read"), &homes).expect("pass");
-    assert_eq!(pass(&mut follower), vec![Followed::Rescan(HOME.into())], "a home first seen is rescanned");
+    let resumed = |at: &BTreeMap<String, u64>| {
+        since(&mut replica.lock().expect("replica").read().expect("read"), [<Sample as Kind>::CODE], &homes, at).expect("since")
+    };
+    let Resumed::Followed { changed, through } = resumed(&BTreeMap::new()) else { panic!("an empty log is followed") };
+    assert_eq!(changed, Vec::new(), "nothing written, nothing named");
     log.create("one", &spec, &change(1)).expect("create");
     let applied = follow(&home, &replica, 0);
     let one = Identity { kind: <Sample as Kind>::CODE, name: "one".into(), home: HOME.into() };
-    assert_eq!(pass(&mut follower), vec![Followed::Changed(one)]);
-    assert_eq!(pass(&mut follower), Vec::new(), "nothing new, nothing named");
+    let Resumed::Followed { changed, through } = resumed(&through) else { panic!("the log continues") };
+    assert_eq!(changed, vec![one]);
+    let Resumed::Followed { changed, through } = resumed(&through) else { panic!("the log continues") };
+    assert_eq!(changed, Vec::new(), "nothing new, nothing named");
     // A second resource reaches the replica as a snapshot, as a follower's catch-up delivers it.
     let version = log.create("two", &spec, &change(2)).expect("create");
     let snapshot = {
@@ -242,15 +246,15 @@ fn a_follower_names_written_resources_and_rescans_after_a_snapshot() {
         write.commit().expect("commit");
     }
     assert!(applied < version);
-    assert_eq!(pass(&mut follower), vec![Followed::Rescan(HOME.into())], "a snapshot leaves no entries to read");
+    assert!(matches!(resumed(&through), Resumed::Expired(_)), "a snapshot leaves no entries to read");
 }
 
-// Behaviour: a follower of the store's own home passes over an empty change (a reserved launch
-// number, which moves the home's sequence and logs nothing) without a rescan, whether the pass
-// comes before or after the next write.
+// Behaviour: following the store's own home passes over an empty change (a reserved launch number,
+// which moves the home's sequence and logs nothing) without expiring, whether it is read before or
+// after the next write.
 #[test]
-fn a_follower_of_its_own_home_passes_over_an_empty_change() {
-    use flotilla_engine_store::follow::{Followed, Follower};
+fn since_on_its_own_home_passes_over_an_empty_change() {
+    use flotilla_engine_store::follow::{since, Resumed};
     use flotilla_schema::Identity;
     let mut kinds = KindRegistry::new();
     register_plain::<Sample>(&mut kinds).expect("register");
@@ -258,22 +262,26 @@ fn a_follower_of_its_own_home_passes_over_an_empty_change() {
     let log = PlainLog::new(Arc::clone(&home));
     let spec = Sample { title: "a".into(), owner: "b".into(), limit: None, tags: Vec::new() };
     let homes = [HOME.to_owned()];
-    let mut follower = Follower::new([<Sample as Kind>::CODE]);
-    let pass = |follower: &mut Follower| follower.pass(&mut home.lock().expect("home").read().expect("read"), &homes).expect("pass");
+    let resumed = |at: &BTreeMap<String, u64>| {
+        since(&mut home.lock().expect("home").read().expect("read"), [<Sample as Kind>::CODE], &homes, at).expect("since")
+    };
     let reserve = || {
         let mut store = home.lock().expect("home");
         let mut write = store.write().expect("write");
         write.open_change(&NewChange::new("writer", Timestamp::from_micros(1))).expect("empty change");
         write.commit().expect("commit");
     };
-    let named = |name: &str| Followed::Changed(Identity { kind: <Sample as Kind>::CODE, name: name.into(), home: HOME.into() });
+    let named = |name: &str| Identity { kind: <Sample as Kind>::CODE, name: name.into(), home: HOME.into() };
     log.create("one", &spec, &change(1)).expect("create");
-    assert_eq!(pass(&mut follower), vec![Followed::Rescan(HOME.into())], "a home first seen is rescanned");
+    let Resumed::Followed { changed, through } = resumed(&BTreeMap::new()) else { panic!("the log is followed") };
+    assert_eq!(changed, vec![named("one")]);
     reserve();
-    assert_eq!(pass(&mut follower), Vec::new(), "the empty change at the end of the log names nothing");
+    let Resumed::Followed { changed, through } = resumed(&through) else { panic!("an empty change continues the log") };
+    assert_eq!(changed, Vec::new(), "the empty change at the end of the log names nothing");
     reserve();
     log.create("two", &spec, &change(2)).expect("create");
-    assert_eq!(pass(&mut follower), vec![named("two")], "an empty change before a write names only the write");
+    let Resumed::Followed { changed, .. } = resumed(&through) else { panic!("an empty change continues the log") };
+    assert_eq!(changed, vec![named("two")], "an empty change before a write names only the write");
 }
 
 // Behaviour (#4024): a joining change is one change for every write of one reason; another writer's

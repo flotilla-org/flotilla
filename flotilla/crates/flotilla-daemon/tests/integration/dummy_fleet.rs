@@ -342,8 +342,8 @@ async fn access_deliveries_go_when_their_convoy_or_place_ends_and_the_convoy_ret
         .expect("the environment names its work");
     let local = fleet.list::<Host>().await.into_iter().next().expect("local host").metadata.name;
     let delivery = |access: String, place: String| AccessDeliverySpec {
-        access,
-        place,
+        access: access.into(),
+        place: place.into(),
         harness: "claude-code".into(),
         home: "/requesters/probe".into(),
         needs: Default::default(),
@@ -1712,8 +1712,8 @@ async fn apply_transport_fixtures(fleet: &TestDaemon, host: &str) {
     apply_json::<WorkflowTemplate>(fleet, &format!("{host}-template"), builtin::<WorkflowTemplate>()).await;
     let access = format!("{host}-access");
     let delivery = AccessDeliverySpec {
-        access: access.clone(),
-        place,
+        access: access.as_str().into(),
+        place: place.into(),
         harness: "claude-code".into(),
         home: "/transport".into(),
         needs: Default::default(),

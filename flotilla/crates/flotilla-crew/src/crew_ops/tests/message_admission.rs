@@ -107,7 +107,7 @@ async fn read_by_one_turn(count: usize) -> (u64, u64) {
         .build();
     let (admission, reads) = flotilla_store::load_metrics::measure(crew.deliver_turn(&request)).await;
     assert!(admission.expect("deliver the turn").new_turn, "nothing open supersedes the turn");
-    reads.get("Message").map_or((0, 0), |counts| (counts.decoded, counts.converted))
+    reads.get("Message").map_or((0, 0), |counts| (counts.rows, counts.converted))
 }
 
 // Behaviour: delivering a turn reads the coder's open messages as the engine holds them to find
@@ -158,7 +158,7 @@ async fn read_by_follow_ups(count: usize) -> (u64, u64) {
         assert!(coder.pending_follow_up.is_none(), "{launch}'s follow-up is consumed");
         assert_eq!(coder.resume_brief_id.as_deref(), Some(name.as_str()), "{launch}'s work continues from its follow-up");
     }
-    reads.get("Message").map_or((0, 0), |counts| (counts.decoded, counts.converted))
+    reads.get("Message").map_or((0, 0), |counts| (counts.rows, counts.converted))
 }
 
 // Behaviour: continuing delivered follow-ups loads each once, converting none to the old shape.

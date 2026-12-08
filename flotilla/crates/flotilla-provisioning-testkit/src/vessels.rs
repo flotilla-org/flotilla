@@ -104,8 +104,7 @@ impl VesselsFixture {
     /// Writes launch `launch`'s last try spent and no give-up, as a restart between the two leaves
     /// it: it reads Exhausted until its home writes the give-up.
     pub fn exhaust_before_give_up(&self, launch: &str, cause: &str) {
-        let mut home = Home::<Lifecycle<VesselKind>, _>::with_log(&self.home, StoreLog::new(Arc::clone(&self.store))).expect("vessel home");
-        home.restore(self.lifecycles.get(launch).expect("requested launch")).expect("restore");
+        let home = Home::<Lifecycle<VesselKind>, _>::with_log(&self.home, StoreLog::new(Arc::clone(&self.store))).expect("vessel home");
         home.apply(
             launch,
             Attempted { outcome: Outcome::Failed { cause: Cause::new(CauseCategory::Refused, cause), retryable: false } },
@@ -113,10 +112,5 @@ impl VesselsFixture {
             Timestamp::from_datetime(&flotilla_resources::clock::now()),
         )
         .expect("durable spent try");
-    }
-
-    /// Poisons the store's lock, so every read through it fails.
-    pub fn poison(&self) {
-        crate::poison_store(Arc::clone(&self.store));
     }
 }

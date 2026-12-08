@@ -4,7 +4,7 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use flotilla_engine_store::{open_home, open_home_with, StoreLog};
+use flotilla_engine_store::StoreLog;
 use flotilla_provisioning::{
     engine::{
         environment_actuator::{fenced, release_fence},
@@ -59,21 +59,23 @@ impl World {
         let staged = StagedFacts::default();
         let environments: Arc<dyn Lifecycles<EnvironmentKind>> = Arc::new(LifecycleHome::new(
             HOME,
-            open_home_with(&log(), LaunchLog::new(log(), staged.clone()).with_fence(release_fence())).expect("environments"),
+            flotilla_state_machines::Home::with_log(HOME, LaunchLog::new(log(), staged.clone()).with_fence(release_fence()))
+                .expect("environments"),
         ));
         let store = service.store();
         let checkouts: Arc<dyn Lifecycles<CheckoutKind>> = Arc::new(
-            LifecycleHome::new(HOME, open_home(log()).expect("checkouts"))
+            LifecycleHome::new(HOME, flotilla_state_machines::Home::with_log(HOME, log()).expect("checkouts"))
                 .depending(Arc::new(move |request: &CheckoutRequest| fenced(&store, &request.environment, HOME))),
         );
-        let vessels: Arc<dyn Lifecycles<VesselKind>> = Arc::new(LifecycleHome::new(HOME, open_home(log()).expect("vessels")));
+        let vessels: Arc<dyn Lifecycles<VesselKind>> =
+            Arc::new(LifecycleHome::new(HOME, flotilla_state_machines::Home::with_log(HOME, log()).expect("vessels")));
         Self { _directory: directory, service, staged, environments, checkouts, vessels }
     }
 
     /// A vessel lease and a realised environment held for it.
     fn environment(&self, name: &str) -> String {
         let lease = VesselSpec {
-            launch_of: format!("vessel-{name}"),
+            launch_of: format!("vessel-{name}").into(),
             launch: 0,
             convoy: ConvoyId::new("convoy", HOME),
             class: VesselClass::new("pinned"),
@@ -141,7 +143,7 @@ impl World {
     }
 
     fn releasing(&self, name: &str) -> bool {
-        self.environments.get(name).expect("environment").state().releasing()
+        self.environments.get(name).expect("the engine reads").expect("environment").state().releasing()
     }
 }
 
@@ -149,8 +151,8 @@ impl World {
 // Its holder read before the holder's end is refused once the end is written, naming the lease
 // that moved, and nothing is written; read again, the same decision is taken against the lease as
 // it is now.
-#[test]
-fn a_release_decided_on_a_holder_that_moved_is_refused_and_taken_on_the_holder_as_it_is_now() {
+#[tokio::test]
+async fn a_release_decided_on_a_holder_that_moved_is_refused_and_taken_on_the_holder_as_it_is_now() {
     let world = World::open();
     let vessel = world.environment("env");
     let stale = world.evidence(&vessel, true);
@@ -165,8 +167,8 @@ fn a_release_decided_on_a_holder_that_moved_is_refused_and_taken_on_the_holder_a
 
 // Behaviour: once an environment is releasing, a checkout is not made in it: its admission reads the
 // environment and is refused. An environment that is not releasing takes one.
-#[test]
-fn a_checkout_is_not_made_in_a_releasing_environment() {
+#[tokio::test]
+async fn a_checkout_is_not_made_in_a_releasing_environment() {
     let world = World::open();
     let vessel = world.environment("env");
     world.end(&vessel, 4);
@@ -181,8 +183,8 @@ fn a_checkout_is_not_made_in_a_releasing_environment() {
 // before the decision is written, blocks it: the decision's log reads the environment's blockers
 // again in its own transaction and refuses it, naming the checkout. Once the checkout ends, the
 // decision is taken.
-#[test]
-fn a_checkout_made_while_a_release_is_decided_blocks_it_until_the_checkout_ends() {
+#[tokio::test]
+async fn a_checkout_made_while_a_release_is_decided_blocks_it_until_the_checkout_ends() {
     let world = World::open();
     let vessel = world.environment("env");
     world.end(&vessel, 4);

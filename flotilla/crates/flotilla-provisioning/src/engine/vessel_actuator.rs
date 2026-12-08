@@ -20,7 +20,6 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use flotilla_resources::vessel_planning::{Held, HeldKind, VesselPlan, VesselPlanner};
 use flotilla_schema::{Identity, Kind, KindCode};
-use flotilla_schema_sqlite::{Read, StoreError};
 use flotilla_state_machines::{
     machines::{
         lifecycle::Lifecycle,
@@ -29,7 +28,10 @@ use flotilla_state_machines::{
     Cause, CauseCategory, Resource,
 };
 
-use super::controller::{Actuator, Backing, Holding, Holdings, ProviderFailure, Usability};
+use super::{
+    controller::{Actuator, Backing, Holding, Holdings, ProviderFailure, Usability},
+    reads::{ReadError, Reading},
+};
 use crate::stored::{
     checkout::CheckoutKind, clone::CloneKind, environment::EnvironmentKind, process::ProcessKind, terminal_session::TerminalSessionKind,
 };
@@ -139,11 +141,11 @@ impl Actuator<VesselKind> for VesselActuator {
     }
 
     /// Released by its requester, never here.
-    fn holder(&self, _: &mut Read<'_>, _: &str, _: &VesselSpec) -> Result<Holding, StoreError> {
+    fn holder(&self, _: &Reading, _: &str, _: &VesselSpec) -> Result<Holding, ReadError> {
         Ok(Holding::open())
     }
 
-    fn usability(&self, _: &mut Read<'_>, _: &VesselSpec) -> Result<Vec<Usability>, StoreError> {
+    fn usability(&self, _: &Reading, _: &VesselSpec) -> Result<Vec<Usability>, ReadError> {
         Ok(Vec::new())
     }
 

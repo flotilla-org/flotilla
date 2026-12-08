@@ -483,12 +483,12 @@ pub(super) async fn redeliver_central_logins(
             continue;
         };
         let push = async {
-            let access = match state.ssh_host.get(&record.spec.place) {
+            let access = match state.ssh_host.get(record.spec.place.as_str()) {
                 Some(profile) => Some(state.vessel_access(profile, &vessel.metadata.name).await?),
                 None => None,
             };
             let agent = state.vessel_agent(&record.spec.place, access.as_deref()).await?;
-            login.deliver(Path::new(&record.spec.home), agent.as_ref()).await
+            login.deliver(Path::new(record.spec.home.as_str()), agent.as_ref()).await
         };
         let pushed = tokio::time::timeout(LOGIN_PUSH_TIMEOUT, push)
             .await

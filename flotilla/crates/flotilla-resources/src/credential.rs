@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use flotilla_schema::Stored;
+use flotilla_schema::{Stored, Text};
 use serde::{Deserialize, Serialize};
 
 use crate::{resource::define_resource, status_patch::NoStatusPatch, ReplicationClass, RepositoryKey};
@@ -104,33 +104,33 @@ pub enum CredentialConsumer {
         /// REST App bot login, including `[bot]`. Old declarations decode without it
         /// for one fleet generation; update project-map credential manifests in this roll.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        actor_login: Option<String>,
+        actor_login: Option<Text>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         installation_id: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        installation_repository: Option<String>,
+        installation_repository: Option<Text>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[store(cbor)]
         permissions: Option<BTreeMap<String, String>>,
     },
     #[store(code = "fj")]
-    Forgejo { forge_ref: String, username: String },
+    Forgejo { forge_ref: Text, username: Text },
     #[store(code = "gt")]
-    GitHttpToken { host: String, username: String },
+    GitHttpToken { host: Text, username: Text },
     #[store(code = "cl")]
     Claude,
     #[store(code = "co")]
-    ClaudeOauth { account_email: String },
+    ClaudeOauth { account_email: Text },
     #[store(code = "cx")]
     Codex,
     #[store(code = "dr")]
-    DockerRegistry { registry: String, username: String },
+    DockerRegistry { registry: Text, username: Text },
     #[store(code = "rb")]
     ReviewBundleStore {
-        endpoint: String,
-        bucket: String,
-        region: String,
-        public_base_url: String,
+        endpoint: Text,
+        bucket: Text,
+        region: Text,
+        public_base_url: Text,
         #[serde(default)]
         allow_http: bool,
         #[serde(default)]
@@ -300,18 +300,18 @@ fn validate_github_app_permissions(permissions: &BTreeMap<String, String>) -> Re
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum CredentialSource {
     #[store(code = "fi")]
-    File { path: String },
+    File { path: Text },
     #[store(code = "en")]
-    Env { name: String },
+    Env { name: Text },
     #[store(code = "ic")]
     IssueCommand {
-        command: String,
+        command: Text,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[store(cbor)]
         args: Vec<String>,
     },
     #[store(code = "ga")]
-    GithubApp { app_id_path: String, private_key_path: String },
+    GithubApp { app_id_path: Text, private_key_path: Text },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Stored)]
@@ -815,7 +815,7 @@ mod tests {
 
     #[test]
     fn claude_oauth_declares_its_account_identity_and_shares_the_claude_delivery_slot() {
-        let consumer = CredentialConsumer::ClaudeOauth { account_email: "ops@example.com".to_string() };
+        let consumer = CredentialConsumer::ClaudeOauth { account_email: "ops@example.com".into() };
         let encoded = serde_json::to_string(&consumer).expect("serialize consumer");
         assert_eq!(encoded, r#"{"adapter":"claude-oauth","account_email":"ops@example.com"}"#);
         assert_eq!(consumer.adapter_name(), "claude-oauth");
@@ -849,8 +849,7 @@ mod tests {
 
     #[test]
     fn git_http_token_declares_a_forge_agnostic_host_and_username() {
-        let consumer =
-            CredentialConsumer::GitHttpToken { host: "forgejo.lab.flotilla.work".to_string(), username: "crew-reader".to_string() };
+        let consumer = CredentialConsumer::GitHttpToken { host: "forgejo.lab.flotilla.work".into(), username: "crew-reader".into() };
 
         let encoded = serde_json::to_string(&consumer).expect("serialize consumer");
 
@@ -866,7 +865,7 @@ mod tests {
         assert_eq!(CredentialGrant::REPLICATION_CLASS, ReplicationClass::Definitions);
         let encoded = serde_json::to_string(&CredentialSpecSpec {
             consumer: CredentialConsumer::Codex,
-            source: CredentialSource::Env { name: "HOST_ONLY_KEY".to_string() },
+            source: CredentialSource::Env { name: "HOST_ONLY_KEY".into() },
             lifecycle: CredentialLifecycle::Static,
             placement: CredentialPlacementRequirements::default(),
             authorization_epoch: crate::INITIAL_AUTHORIZATION_EPOCH,

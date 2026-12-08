@@ -693,6 +693,7 @@ impl FleetTarget for InProcessFleet {
                 controllers: home.runtime.controller_metrics.snapshot(),
                 replication: home.replication.snapshot(),
                 replication_lag: home.view.replication_lag.snapshot(),
+                views_lag: home.daemon.views_metrics().snapshot(),
                 turn_delivery: home.view.turn_delivery.snapshot(),
                 database_bytes: database_bytes(&home.database),
             })

@@ -18,6 +18,8 @@ use tokio::{
 };
 use tracing::{debug, warn};
 
+use flotilla_store::load_metrics::{attributed, caller};
+
 use super::{fearnought::server_socket, state::ControllerRuntimeState};
 
 /// The cause an activity read from a feeder's thread is recorded with.
@@ -55,7 +57,7 @@ fn activity(event: &Event, cancelled: &mut bool) -> Option<Activity> {
 
 /// Watches the threads of this home's running feeders, following their launches' changes.
 pub(super) fn spawn_feeder_activity(state: Arc<ControllerRuntimeState>) -> JoinHandle<()> {
-    tokio::spawn(async move {
+    tokio::spawn(attributed(caller("FeederActivity"), async move {
         let reads = state.daemon.lifecycle_reads();
         let mut changes = match reads.feeders() {
             Ok(feeders) => feeders.changes(),
@@ -85,7 +87,7 @@ pub(super) fn spawn_feeder_activity(state: Arc<ControllerRuntimeState>) -> JoinH
                 }
             }
         }
-    })
+    }))
 }
 
 /// Watches each running feeder not yet watched, and drops the watches of those that ended.
@@ -104,9 +106,14 @@ async fn follow(state: &Arc<ControllerRuntimeState>, watched: &mut BTreeMap<Stri
     for record in unwatched {
         let Some(session) = record.agent_session.clone() else { continue };
         let sessions = state.daemon.message_primitives();
-        let Some(thread) =
-            sessions.sessions().get(&session).and_then(|session| session.state().identity().map(|(_, thread)| thread.to_owned()))
-        else {
+        let read = match sessions.sessions().get(&session) {
+            Ok(read) => read,
+            Err(error) => {
+                warn!(feeder = %record.name, %error, "the feeder's session could not be read; its activity waits for the next change");
+                continue;
+            }
+        };
+        let Some(thread) = read.and_then(|session| session.state().identity().map(|(_, thread)| thread.to_owned())) else {
             continue;
         };
         let socket = match server_socket(state, &record.environment, &record.vessel).await {

@@ -54,7 +54,7 @@ fn spec(expectation: Expectation, deadline: Option<i64>) -> MessageSpec {
 }
 
 fn home(spec: MessageSpec) -> Home<Message> {
-    let mut home = Home::<Message>::new("home").expect("valid declaration");
+    let home = Home::<Message>::new("home").expect("valid declaration");
     home.create("m", spec, &MemoryMessageWorld::default(), Timestamp(0)).expect("created");
     home
 }
@@ -82,8 +82,8 @@ fn refused(refusal: MessageRefusal) -> Option<WriteError<Message>> {
     Some(WriteError::Refused(refusal))
 }
 
-fn state(home: &Home<Message>) -> &MessageState {
-    home.get("m").expect("exists").state()
+fn state(home: &Home<Message>) -> MessageState {
+    home.get("m").expect("the log reads").expect("exists").state().clone()
 }
 
 fn bound(world: &mut MemoryMessageWorld) {
@@ -92,7 +92,7 @@ fn bound(world: &mut MemoryMessageWorld) {
 
 /// A message expecting a reply, delivered to `s1`.
 fn awaiting(deadline: Option<i64>) -> (Home<Message>, MemoryMessageWorld) {
-    let mut home = home(spec(Expectation::Reply, deadline));
+    let home = home(spec(Expectation::Reply, deadline));
     let mut world = MemoryMessageWorld::default();
     receipt(&mut world, "s1", Transport::Turn);
     home.apply("m", deliver("s1", Transport::Turn), &world, t(1)).expect("delivered");
@@ -140,13 +140,13 @@ fn the_diagram_is_pinned() {
 // another session's, or another transport refuses IncorrectReceipt.
 #[test]
 fn deliver_needs_the_receivers_receipt() {
-    let mut home = home(spec(Expectation::Reply, None));
+    let home = home(spec(Expectation::Reply, None));
     let mut world = MemoryMessageWorld::default();
     assert_eq!(home.apply("m", deliver("s1", Transport::Turn), &world, t(1)).err(), refused(MessageRefusal::IncorrectReceipt));
     receipt(&mut world, "s2", Transport::Turn);
     assert_eq!(home.apply("m", deliver("s1", Transport::Turn), &world, t(1)).err(), refused(MessageRefusal::IncorrectReceipt));
     assert_eq!(home.apply("m", deliver("s2", Transport::Notify), &world, t(1)).err(), refused(MessageRefusal::IncorrectReceipt));
-    assert_eq!(*state(&home), MessageState::Pending);
+    assert_eq!(state(&home), MessageState::Pending);
 }
 
 // With a reply or outcome expected, delivery awaits it with the one
@@ -154,14 +154,14 @@ fn deliver_needs_the_receivers_receipt() {
 // longer bound is accepted: there is no binding check.
 #[test]
 fn deliver_records_one_receiver_and_awaits() {
-    let mut home = home(spec(Expectation::Reply, None));
+    let home = home(spec(Expectation::Reply, None));
     let mut world = MemoryMessageWorld::default();
     world.binding.put(&Ref::new(INBOX), InboxBinding::Bound { consumers: [session("replacement")].into() });
     receipt(&mut world, "old", Transport::Mute);
     home.apply("m", deliver("old", Transport::Mute), &world, t(1)).expect("delivered");
     receipt(&mut world, "replacement", Transport::Turn);
     assert_eq!(home.apply("m", deliver("replacement", Transport::Turn), &world, t(2)).err(), refused(MessageRefusal::WrongState));
-    assert_eq!(*state(&home), MessageState::Awaiting { receiver: session("old"), delivered_at: t(1) });
+    assert_eq!(state(&home), MessageState::Awaiting { receiver: session("old"), delivered_at: t(1) });
     assert_eq!(home.log().history("m", Version(0), usize::MAX).len(), 1, "one delivery");
 }
 
@@ -169,12 +169,12 @@ fn deliver_records_one_receiver_and_awaits() {
 // (G5); it then refuses every edge as Ended.
 #[test]
 fn delivering_an_expectation_free_message_settles_it() {
-    let mut home = home(spec(Expectation::Nothing, Some(5)));
+    let home = home(spec(Expectation::Nothing, Some(5)));
     let mut world = MemoryMessageWorld::default();
     receipt(&mut world, "s1", Transport::Notify);
     home.apply("m", deliver("s1", Transport::Notify), &world, t(1)).expect("delivered");
     assert_eq!(
-        *state(&home),
+        state(&home),
         MessageState::Settled { receiver: Some(session("s1")), delivered_at: Some(t(1)) },
         "a settled message keeps its receiver"
     );
@@ -194,18 +194,18 @@ fn an_answer_settles_an_awaiting_reply() {
     let mut world = MemoryMessageWorld::default();
     receipt(&mut world, "s1", Transport::Turn);
 
-    let mut outcome = home(spec(Expectation::Outcome { condition: condition() }, None));
+    let outcome = home(spec(Expectation::Outcome { condition: condition() }, None));
     assert_eq!(outcome.apply("m", answered(), &world, t(1)).err(), refused(MessageRefusal::WrongState));
     outcome.apply("m", deliver("s1", Transport::Turn), &world, t(1)).expect("delivered");
     assert_eq!(outcome.apply("m", answered(), &world, t(2)).err(), refused(MessageRefusal::UnsupportedSettlement));
 
-    let mut reply = home(spec(Expectation::Reply, None));
+    let reply = home(spec(Expectation::Reply, None));
     assert_eq!(reply.apply("m", answered(), &world, t(1)).err(), refused(MessageRefusal::WrongState));
     reply.apply("m", deliver("s1", Transport::Turn), &world, t(1)).expect("delivered");
     assert_eq!(reply.apply("m", answered(), &world, t(2)).err(), refused(MessageRefusal::MissingEvidence));
     world.reply.put(&Ref::new("m"), ());
     reply.apply("m", answered(), &world, t(3)).expect("settled");
-    assert_eq!(*state(&reply), MessageState::Settled { receiver: Some(session("s1")), delivered_at: Some(t(1)) });
+    assert_eq!(state(&reply), MessageState::Settled { receiver: Some(session("s1")), delivered_at: Some(t(1)) });
 }
 
 // An observed outcome settles a message expecting it, even while Pending (the
@@ -214,24 +214,24 @@ fn an_answer_settles_an_awaiting_reply() {
 fn an_observed_outcome_settles_from_pending() {
     let observed = || Settle { by: Settlement::OutcomeObserved };
     let mut world = MemoryMessageWorld::default();
-    let mut reply = home(spec(Expectation::Reply, None));
+    let reply = home(spec(Expectation::Reply, None));
     assert_eq!(reply.apply("m", observed(), &world, t(1)).err(), refused(MessageRefusal::UnsupportedSettlement));
-    let mut nothing = home(spec(Expectation::Nothing, None));
+    let nothing = home(spec(Expectation::Nothing, None));
     assert_eq!(nothing.apply("m", observed(), &world, t(1)).err(), refused(MessageRefusal::UnsupportedSettlement));
 
-    let mut outcome = home(spec(Expectation::Outcome { condition: condition() }, None));
+    let outcome = home(spec(Expectation::Outcome { condition: condition() }, None));
     assert_eq!(outcome.apply("m", observed(), &world, t(1)).err(), refused(MessageRefusal::MissingEvidence));
     world.condition.put(&condition_ref(), false);
     assert_eq!(outcome.apply("m", observed(), &world, t(1)).err(), refused(MessageRefusal::MissingEvidence));
     world.condition.put(&condition_ref(), true);
     outcome.apply("m", observed(), &world, t(2)).expect("settled");
-    assert_eq!(*state(&outcome), MessageState::Settled { receiver: None, delivered_at: None }, "settled from Pending: no receiver");
+    assert_eq!(state(&outcome), MessageState::Settled { receiver: None, delivered_at: None }, "settled from Pending: no receiver");
 }
 
 // Superseded needs a supersession naming this message as the older one.
 #[test]
 fn supersession_must_name_this_message() {
-    let mut home = home(spec(Expectation::Reply, None));
+    let home = home(spec(Expectation::Reply, None));
     let mut world = MemoryMessageWorld::default();
     let by = a("m2");
     let superseded = || drop(DropReason::Superseded { by: by.clone() });
@@ -241,7 +241,7 @@ fn supersession_must_name_this_message() {
     world.supersession.put(&Ref::<Supersession>::new(by.as_str()), Supersedes { older: "m".into() });
     home.apply("m", superseded(), &world, t(1)).expect("dropped");
     assert_eq!(
-        *state(&home),
+        state(&home),
         MessageState::Dropped { reason: DropReason::Superseded { by }, receiver: None, delivered_at: None, watermark: None }
     );
 }
@@ -258,7 +258,7 @@ fn deliberate_drops_need_authority() {
     let withdrawn = |name: &str| drop(DropReason::Withdrawn { by: a("sender"), authority: a(name) });
     let unreachable = |name: &str| drop(DropReason::ConsumerUnreachable { by: a("supervisor"), authority: a(name) });
     for (reason, delivered) in [(withdrawn as fn(&str) -> DropMessage, false), (unreachable, true)] {
-        let mut home = home(spec(Expectation::Reply, None));
+        let home = home(spec(Expectation::Reply, None));
         if delivered {
             home.apply("m", deliver("s1", Transport::Turn), &world, t(1)).expect("delivered");
         }
@@ -267,7 +267,7 @@ fn deliberate_drops_need_authority() {
         home.apply("m", reason("yes"), &world, t(2)).expect("dropped");
         let receiver = delivered.then(|| session("s1"));
         let delivered_at = delivered.then(|| t(1));
-        assert_eq!(*state(&home), MessageState::Dropped { reason: reason("yes").reason, receiver, delivered_at, watermark: None });
+        assert_eq!(state(&home), MessageState::Dropped { reason: reason("yes").reason, receiver, delivered_at, watermark: None });
     }
 }
 
@@ -277,22 +277,19 @@ fn deliberate_drops_need_authority() {
 // records none.
 #[test]
 fn expiry_needs_a_passed_deadline_and_no_expected_evidence() {
-    let mut no_deadline = home(spec(Expectation::Reply, None));
+    let no_deadline = home(spec(Expectation::Reply, None));
     let mut world = MemoryMessageWorld::default();
     assert_eq!(no_deadline.apply("m", drop(DropReason::Expired), &world, t(9)).err(), refused(MessageRefusal::MissingEvidence));
 
-    let mut reply = home(spec(Expectation::Reply, Some(5)));
+    let reply = home(spec(Expectation::Reply, Some(5)));
     world.reply.put(&Ref::new("m"), ());
     assert_eq!(reply.apply("m", drop(DropReason::Expired), &world, t(6)).err(), refused(MessageRefusal::ExpectationMet));
-    let mut outcome = home(spec(Expectation::Outcome { condition: condition() }, Some(5)));
+    let outcome = home(spec(Expectation::Outcome { condition: condition() }, Some(5)));
     world.condition.put(&condition_ref(), true);
     assert_eq!(outcome.apply("m", drop(DropReason::Expired), &world, t(6)).err(), refused(MessageRefusal::ExpectationMet));
     world.condition.put(&condition_ref(), false);
     outcome.apply("m", drop(DropReason::Expired), &world, t(6)).expect("expired");
-    assert_eq!(
-        *state(&outcome),
-        MessageState::Dropped { reason: DropReason::Expired, receiver: None, delivered_at: None, watermark: None }
-    );
+    assert_eq!(state(&outcome), MessageState::Dropped { reason: DropReason::Expired, receiver: None, delivered_at: None, watermark: None });
     let history = outcome.log().history("m", Version(0), usize::MAX);
     let (_, dropped) = history.last().expect("dropped");
     assert_eq!(dropped.at, t(6), "the drop's time is its event's, the state's since (G4)");
@@ -305,7 +302,7 @@ fn expiry_needs_a_passed_deadline_and_no_expected_evidence() {
 // time), and the drop records the watermark it relied on.
 #[test]
 fn expiry_with_a_consumer_waits_for_the_watermark_and_records_it() {
-    let mut home = home(spec(Expectation::Reply, Some(5)));
+    let home = home(spec(Expectation::Reply, Some(5)));
     let mut world = MemoryMessageWorld::default();
     bound(&mut world);
     assert_eq!(home.apply("m", drop(DropReason::Expired), &world, t(7)).err(), refused(MessageRefusal::PrefixBeforeDeadline));
@@ -315,12 +312,12 @@ fn expiry_with_a_consumer_waits_for_the_watermark_and_records_it() {
     assert!(kinds.contains(&(<Binding as Kind>::NAME, INBOX)), "{kinds:?}");
     assert!(kinds.contains(&(<AppliedThrough as Kind>::NAME, INBOX)), "{kinds:?}");
     assert_eq!(
-        *state(&home),
+        state(&home),
         MessageState::Dropped { reason: DropReason::Expired, receiver: None, delivered_at: None, watermark: Some(t(6)) }
     );
 
     // A receiver counts as a consumer even with the inbox unbound.
-    let (mut delivered, mut world) = awaiting(Some(5));
+    let (delivered, mut world) = awaiting(Some(5));
     world.binding.put(&Ref::new(INBOX), InboxBinding::Unbound { since: t(1) });
     assert_eq!(delivered.apply("m", drop(DropReason::Expired), &world, t(7)).err(), refused(MessageRefusal::PrefixBeforeDeadline));
     world.applied_through.put(&Ref::new(INBOX), t(9));
@@ -331,7 +328,7 @@ fn expiry_with_a_consumer_waits_for_the_watermark_and_records_it() {
         delivered_at: Some(t(1)),
         watermark: Some(t(9)),
     };
-    assert_eq!(*state(&delivered), expired);
+    assert_eq!(state(&delivered), expired);
 }
 
 // Undeliverable (spec, `inbox_delivery`): only from Pending; never with an
@@ -341,10 +338,10 @@ fn expiry_with_a_consumer_waits_for_the_watermark_and_records_it() {
 // undeliverable message has no receiver.
 #[test]
 fn undeliverable_needs_no_receipt_and_an_inbox_unbound_past_its_threshold() {
-    let (mut delivered, world) = awaiting(None);
+    let (delivered, world) = awaiting(None);
     assert_eq!(delivered.apply("m", drop(DropReason::Undeliverable), &world, t(20)).err(), refused(MessageRefusal::WrongState));
 
-    let mut pending = home(spec(Expectation::Reply, None));
+    let pending = home(spec(Expectation::Reply, None));
     let mut world = MemoryMessageWorld::default();
     world.binding.put(&Ref::new(INBOX), InboxBinding::Unbound { since: t(0) });
     receipt(&mut world, "other", Transport::Mute);
@@ -356,7 +353,7 @@ fn undeliverable_needs_no_receipt_and_an_inbox_unbound_past_its_threshold() {
     world.binding.put(&Ref::new(INBOX), InboxBinding::Unbound { since: t(0) });
     pending.apply("m", drop(DropReason::Undeliverable), &world, t(20)).expect("dropped");
     assert_eq!(
-        *state(&pending),
+        state(&pending),
         MessageState::Dropped { reason: DropReason::Undeliverable, receiver: None, delivered_at: None, watermark: None }
     );
 }
@@ -367,7 +364,7 @@ fn undeliverable_needs_no_receipt_and_an_inbox_unbound_past_its_threshold() {
 #[test]
 fn time_rules_are_strict_at_their_boundaries() {
     let expire_at = |now: i64, watermark: i64| {
-        let mut home = home(spec(Expectation::Reply, Some(5)));
+        let home = home(spec(Expectation::Reply, Some(5)));
         let mut world = MemoryMessageWorld::default();
         bound(&mut world);
         world.applied_through.put(&Ref::new(INBOX), t(watermark));
@@ -378,7 +375,7 @@ fn time_rules_are_strict_at_their_boundaries() {
     assert_eq!(expire_at(6, 6), None);
 
     let undeliverable_at = |now: i64| {
-        let mut home = home(spec(Expectation::Reply, None));
+        let home = home(spec(Expectation::Reply, None));
         let mut world = MemoryMessageWorld::default();
         world.binding.put(&Ref::new(INBOX), InboxBinding::Unbound { since: t(3) });
         home.apply("m", drop(DropReason::Undeliverable), &world, t(now)).err()
@@ -392,18 +389,18 @@ fn time_rules_are_strict_at_their_boundaries() {
 // the edge the home applied. Its reads are its change's, not the entry's (#4024).
 #[test]
 fn edge_events_round_trip_through_the_schema_codec() {
-    let (mut home, mut world) = awaiting(None);
+    let (home, mut world) = awaiting(None);
     world.reply.put(&Ref::new("m"), ());
-    let previous = home.get("m").expect("exists").stored_state().clone();
+    let previous = home.get("m").expect("the log reads").expect("exists").stored_state().clone();
     let event = home.apply("m", Settle { by: Settlement::Answered }, &world, t(2)).expect("settled");
-    let resource = home.get("m").expect("exists");
+    let resource = home.get("m").expect("the log reads").expect("exists");
     let events = home.log().history("m", Version(0), usize::MAX);
     assert_eq!(events.iter().map(|(version, _)| *version).collect::<Vec<_>>(), [Version(2), Version(3)], "the log's sequence");
     assert_eq!(resource.version(), Version(3), "the home adopts the log's version");
     let header = resource.stored_edge(&previous, &event).expect("edge").into_parts().event;
     assert_eq!((header.edge, header.from, header.to), (event.edge.code(), event.from.code(), event.to.code()));
     assert_eq!(header.arguments::<MessageEdge>().expect("decodes"), event.arguments.edge, "the entry holds the edge's arguments");
-    let delivered = events[0].1;
+    let delivered = &events[0].1;
     assert_eq!((delivered.edge.code(), delivered.from.code(), delivered.to.code()), (Code::new("de"), Code::new("pe"), Code::new("aw")));
     assert_eq!(delivered.arguments.edge, deliver("s1", Transport::Turn).into());
 }
@@ -457,7 +454,7 @@ fn reference(name: &str, revision: &str, subject: bool) -> MessageReference {
 #[test]
 fn admission_checks_references_and_reads_the_messages_named() {
     let create = |spec: MessageSpec, world: &MemoryMessageWorld| {
-        let mut home = Home::<Message>::new("home").expect("valid declaration");
+        let home = Home::<Message>::new("home").expect("valid declaration");
         home.create("m", spec, world, t(0)).map(|created| created.reads)
     };
     let base = spec(Expectation::Reply, None);
@@ -498,12 +495,12 @@ fn a_second_subject_reads_as_no_subject() {
 fn a_lapsed_delivery_condition_withdraws_the_message() {
     let wanted: flotilla_address::Condition = "project:still-wanted .phase == Wanted".parse().expect("condition");
     let turn_rules = DropReason::Withdrawn { by: a("turn-rules"), authority: wanted.address.clone() };
-    let mut without = home(spec(Expectation::Reply, None));
+    let without = home(spec(Expectation::Reply, None));
     let mut world = MemoryMessageWorld::default();
     world.condition.put(&Ref::new(wanted.to_string()), false);
     assert_eq!(without.apply("m", drop(turn_rules.clone()), &world, t(1)).err(), refused(MessageRefusal::Unauthorised));
 
-    let mut home = home(MessageSpec { delivery_condition: Some(wanted.clone()), ..spec(Expectation::Reply, None) });
+    let home = home(MessageSpec { delivery_condition: Some(wanted.clone()), ..spec(Expectation::Reply, None) });
     let mut world = MemoryMessageWorld::default();
     assert_eq!(home.apply("m", drop(turn_rules.clone()), &world, t(1)).err(), refused(MessageRefusal::Unauthorised), "unobserved");
     world.condition.put(&Ref::new(wanted.to_string()), true);
@@ -512,7 +509,7 @@ fn a_lapsed_delivery_condition_withdraws_the_message() {
     let event = home.apply("m", drop(turn_rules.clone()), &world, t(2)).expect("withdrawn");
     let reads: Vec<_> = event.arguments.reads.iter().map(|read| (read.kind.as_ref(), read.name.as_str())).collect();
     assert!(reads.contains(&(<Condition as Kind>::NAME, wanted.to_string().as_str())), "{reads:?}");
-    assert_eq!(*state(&home), MessageState::Dropped { reason: turn_rules, receiver: None, delivered_at: None, watermark: None });
+    assert_eq!(state(&home), MessageState::Dropped { reason: turn_rules, receiver: None, delivered_at: None, watermark: None });
 }
 
 // A shared inbox binds a set of consumers (#3424 ruling 3). The message is pending for each bound
@@ -523,7 +520,7 @@ fn a_shared_inbox_is_pending_for_each_consumer_until_its_receipt() {
     let agent = session("s1");
     let service = Receiver { kind: ConsumerKind::Service, id: "approve".into(), host: "consumer".into() };
     let stranger = session("s9");
-    let mut home = home(spec(Expectation::Reply, None));
+    let home = home(spec(Expectation::Reply, None));
     let mut world = MemoryMessageWorld::default();
     world.binding.put(&Ref::new(INBOX), InboxBinding::Bound { consumers: [agent.clone(), service.clone()].into() });
     let pending = |home: &Home<Message>, world: &MemoryMessageWorld, who: &Receiver| {
@@ -545,7 +542,7 @@ fn a_shared_inbox_is_pending_for_each_consumer_until_its_receipt() {
         "the first accepted deliver claims it"
     );
     assert!(!pending(&home, &world, &agent), "claimed: pending for nobody");
-    assert_eq!(*state(&home), MessageState::Awaiting { receiver: service, delivered_at: t(2) });
+    assert_eq!(state(&home), MessageState::Awaiting { receiver: service, delivered_at: t(2) });
 }
 
 // A service consuming an inbox through its own resource (#3424 ruling 2): a

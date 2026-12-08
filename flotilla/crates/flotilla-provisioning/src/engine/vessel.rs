@@ -38,12 +38,12 @@ use flotilla_resources::{
     convoy::admission::AdmissionDocument,
     vessel_records::{VesselChange, VesselLaunchRequest, VesselRecord, VesselRecords, VesselStep},
 };
-use flotilla_schema::{Identity, Kind, Timestamp};
-use flotilla_schema_sqlite::{stream::Service, Read, StoreError, StoreHandle};
+use flotilla_schema::{Identity, Kind, Text, Timestamp};
+use flotilla_schema_sqlite::{stream::Service, StoreHandle};
 use flotilla_state_machines::{
     machines::{
         convoy::{Convoy, ConvoyId, Priority, VesselClass},
-        lifecycle::{BeginRelease, Lifecycle, Realise, Release, Vanish, VanishCause},
+        lifecycle::{BeginRelease, Lifecycle, LifecycleEdge, Realise, Release, Vanish, VanishCause},
         vessel::{live_leases, Vessel, VesselKind, VesselSpec},
     },
     placement::{Host, LedgerError, PlacementError, Placements, Units, VesselId},
@@ -53,8 +53,8 @@ use flotilla_state_machines::{
 use super::{
     checkouts::holder_of,
     evidence,
-    reads::{indexed, keyed, view, ReadError, StoreReads, View},
-    record_read, EngineError, Gather, Lifecycles, ReleaseEvidence, Step,
+    reads::{indexed, keyed, view, ReadError, Reading, StoreReads, View},
+    viewed_read, EngineError, Gather, Lifecycles, ReleaseEvidence, Step,
 };
 use crate::stored::checkout::{CheckoutKind, CheckoutRequest};
 
@@ -75,7 +75,8 @@ impl<L: Log<Vessel>> PlacementLifecycles<L> {
     /// fits again: the engine judges no capacity, whatever shape a lease was granted with.
     pub fn new(name: impl Into<String>, home: Home<Vessel, L>) -> Result<Self, String> {
         let mut hosts: BTreeMap<Host, Units> = BTreeMap::new();
-        for (_, lease) in live_leases(home.resources()) {
+        let vessels = home.resources().map_err(|error| format!("vessel placements: {error}"))?;
+        for (_, lease) in live_leases(vessels.iter().map(Arc::as_ref)) {
             let capacity = hosts.entry(lease.host).or_default();
             for (dimension, units) in lease.request.shape {
                 let held = capacity.entry(dimension).or_default();
@@ -107,18 +108,20 @@ impl From<PlacementError> for EngineError {
 
 impl<L> Lifecycles<VesselKind> for PlacementLifecycles<L>
 where
-    L: Log<Vessel> + Send,
+    L: super::LiveLog<VesselKind> + Send,
 {
     fn home(&self) -> &str {
         &self.name
     }
 
-    fn get(&self, name: &str) -> Option<Resource<Lifecycle<VesselKind>>> {
-        self.with_placements(|placements| placements.get(&VesselId::new(name)).cloned())
+    fn get(&self, name: &str) -> Result<Option<Resource<Lifecycle<VesselKind>>>, EngineError> {
+        let held = self.with_placements(|placements| placements.get(&VesselId::new(name)))?;
+        Ok(held.map(|vessel| Resource::clone(&vessel)))
     }
 
-    fn live(&self) -> Vec<Resource<Lifecycle<VesselKind>>> {
-        self.with_placements(|placements| placements.home().resources().filter(|resource| resource.state().live()).cloned().collect())
+    fn live(&self) -> Result<Vec<Resource<Lifecycle<VesselKind>>>, EngineError> {
+        let vessels = self.with_placements(|placements| placements.home().log().live())?;
+        Ok(vessels.iter().map(|resource| Resource::clone(resource)).collect())
     }
 
     fn request(&self, name: &str, spec: VesselSpec, at: Timestamp) -> Result<Resource<Lifecycle<VesselKind>>, EngineError> {
@@ -135,12 +138,13 @@ where
                 Ok(()) | Err(PlacementError::Ledger(LedgerError::DuplicateRequest(_))) => {}
                 Err(error) => return Err(error.into()),
             }
-            Ok(placements.place(&id, lease.host, at)?.clone())
+            Ok(placements.place(&id, lease.host, at)?)
         })
     }
 
-    fn newest_launch(&self, of: &str) -> Option<Resource<Lifecycle<VesselKind>>> {
-        self.with_placements(|placements| placements.home().newest_launch(of, None).cloned())
+    fn newest_launch(&self, of: &str) -> Result<Option<Resource<Lifecycle<VesselKind>>>, EngineError> {
+        let newest = self.with_placements(|placements| placements.home().newest_launch(of, None))?;
+        Ok(newest.map(|vessel| Resource::clone(&vessel)))
     }
 
     fn replace_launch(&self, _: &str, _: &str, _: VesselSpec, _: Timestamp) -> Result<String, EngineError> {
@@ -155,36 +159,24 @@ where
         let world = evidence(name, step);
         self.with_placements(|placements| {
             let id = VesselId::new(name);
+            let current = placements.get(&id)?.ok_or(EngineError::Unknown)?;
+            let mut apply = |edge: LifecycleEdge| placements.apply(&id, edge, &world, at).map_err(EngineError::from);
             match step {
-                Step::Attempted(outcome) | Step::Kept(outcome) => super::apply_attempt::<VesselKind, _, _>(
-                    placements,
+                Step::Attempted(outcome) | Step::Kept(outcome) => super::apply_attempt::<VesselKind, _>(
+                    Resource::clone(&current),
                     outcome,
                     matches!(step, Step::Attempted(_)),
-                    |placements| placements.get(&id).map(|resource| resource.state().clone()),
-                    |placements, edge| placements.apply(&id, edge, &world, at).map(|_| ()),
-                )?,
-                Step::FailedEarly { cause, retryable } => {
-                    if let Some(edge) = super::failed_early(placements.get(&id).map(Resource::state), cause, *retryable) {
-                        placements.apply(&id, edge.into(), &world, at)?;
-                    }
-                }
-                Step::Realised { identity } => {
-                    placements.apply(&id, Realise { identity: identity.clone(), observed: Ref::new(name) }.into(), &world, at)?;
-                }
-                Step::BeginRelease(_) => {
-                    placements.apply(&id, BeginRelease { holders: Ref::new(name), blockers: Ref::new(name) }.into(), &world, at)?;
-                }
-                Step::Released => {
-                    placements.apply(&id, Release { teardown: Ref::new(name) }.into(), &world, at)?;
-                }
-                Step::Vanished { cause } => {
-                    placements.apply(&id, Vanish { cause: cause.clone(), observed: Ref::new(name) }.into(), &world, at)?;
-                }
+                    |_, edge| apply(edge),
+                ),
+                Step::FailedEarly { cause, retryable } => match super::failed_early(current.state(), cause, *retryable) {
+                    Some(edge) => apply(edge.into()),
+                    None => Ok(Resource::clone(&current)),
+                },
+                Step::Realised { identity } => apply(Realise { identity: identity.clone(), observed: Ref::new(name) }.into()),
+                Step::BeginRelease(_) => apply(BeginRelease { holders: Ref::new(name), blockers: Ref::new(name) }.into()),
+                Step::Released => apply(Release { teardown: Ref::new(name) }.into()),
+                Step::Vanished { cause } => apply(Vanish { cause: cause.clone(), observed: Ref::new(name) }.into()),
             }
-            placements
-                .get(&id)
-                .cloned()
-                .ok_or_else(|| EngineError::Failed(format!("vessel `{name}` is missing after applying its lifecycle step")))
         })
     }
 }
@@ -246,12 +238,9 @@ impl EngineVessels {
         let changes = self.changes.clone();
         Ok(tokio::spawn(async move {
             loop {
-                let followed = watch.next(|_, followed| Ok(followed.into_iter().map(vessel_change).collect::<Vec<_>>())).await;
-                match followed {
-                    // No follower is no reason to stop: one may subscribe later.
-                    Ok(followed) => followed.into_iter().for_each(|change| drop(changes.send(change))),
-                    Err(error) => tracing::warn!(%error, "the vessels' changes could not be read from the log; retrying"),
-                }
+                watch.woken().await;
+                // No follower is no reason to stop: one may subscribe later.
+                watch.take().into_iter().map(vessel_change).for_each(|change| drop(changes.send(change)));
             }
         }))
     }
@@ -263,7 +252,7 @@ impl EngineVessels {
     fn records(
         &self,
         what: &str,
-        views: impl FnOnce(&mut Read<'_>) -> Result<Vec<View<VesselKind>>, ReadError>,
+        views: impl FnOnce(&Reading) -> Result<Vec<View<VesselKind>>, ReadError>,
     ) -> Result<Vec<VesselRecord>, String> {
         let records: Vec<VesselRecord> = self
             .reads
@@ -273,19 +262,10 @@ impl EngineVessels {
         Ok(records)
     }
 
-    fn scan(read: &mut Read<'_>, home: &str) -> Result<Vec<View<VesselKind>>, ReadError> {
-        let mut views = Vec::new();
-        let mut after = None;
-        loop {
-            let page = read.scan::<Resource<Vessel>>(home, after, 64)?;
-            for id in page.ids {
-                views.extend(view::<VesselKind>(read, id)?);
-            }
-            after = page.next;
-            if after.is_none() {
-                return Ok(views);
-            }
-        }
+    fn scan(read: &Reading, home: &str) -> Result<Vec<View<VesselKind>>, ReadError> {
+        let mut found = read.every::<Resource<Vessel>>(home);
+        found.sort_by_key(|found| found.arrival);
+        found.into_iter().map(|found| view::<VesselKind>(read, found)).collect()
     }
 }
 
@@ -295,12 +275,7 @@ impl VesselRecords for EngineVessels {
     }
 
     fn cursor(&self) -> Option<Box<dyn flotilla_resources::lifecycle_reads::ChangeCursor<VesselChange>>> {
-        let cursor = super::log_cursor::LogCursor::start(
-            self.reads.clone(),
-            Arc::clone(&self.homes),
-            [<Resource<Vessel> as Kind>::CODE],
-            vessel_change,
-        );
+        let cursor = super::kind_cursor::KindCursor::start(&self.reads, [<Resource<Vessel> as Kind>::CODE], vessel_change);
         match cursor {
             Ok(cursor) => Some(Box::new(cursor)),
             Err(error) => {
@@ -349,20 +324,19 @@ impl VesselRecords for EngineVessels {
         let launches = self
             .reads
             .read(|read| {
-                let convoys = read.resolve_named(<Resource<Convoy> as Kind>::CODE, convoy)?;
+                let convoys = read.views().named::<Resource<Convoy>>(convoy);
                 if convoys.is_empty() {
                     return Ok(None);
                 }
                 let mut launches = Vec::new();
-                for id in convoys {
+                for found in convoys {
                     self.convoys_read.fetch_add(1, Ordering::Relaxed);
-                    let Some(loaded) = read.load::<Resource<Convoy>>(id)? else { return Ok(None) };
-                    let admission = AdmissionDocument::decode(convoy, loaded.value.spec().admission.value().bytes())
+                    let admission = AdmissionDocument::decode(convoy, found.value.spec().admission.value().bytes())
                         .map_err(|error| ReadError(format!("convoy {convoy}'s admission: {error}")))?;
-                    let id = ConvoyId::new(convoy, &loaded.home);
+                    let id = ConvoyId::new(convoy, &*found.home);
                     for work in &admission.workflow_snapshot.vessels {
                         let launch_of = flotilla_resources::vessel_resource_name(flotilla_resources::convoy::launch_of(convoy), &work.name);
-                        for view in indexed::<VesselKind, _>(read, &VesselSpec::by_launch(&id, &launch_of))? {
+                        for view in indexed::<VesselKind, _>(read, &VesselSpec::by_launch(&id, &launch_of.into()))? {
                             launches.push(record(view));
                         }
                     }
@@ -381,7 +355,7 @@ impl VesselRecords for EngineVessels {
 
     fn launches(&self, convoy: &str, convoy_home: &str, launch_of: &str, home: Option<&str>) -> Result<Vec<VesselRecord>, String> {
         let home = home.unwrap_or(self.home()).to_owned();
-        let query = VesselSpec::by_launch(&ConvoyId::new(convoy, convoy_home), &launch_of.to_owned());
+        let query = VesselSpec::by_launch(&ConvoyId::new(convoy, convoy_home), &Text::from(launch_of));
         let mut records = self.records(&format!("{launch_of} of convoy {convoy}@{convoy_home}"), |read| {
             Ok(indexed::<VesselKind, _>(read, &query)?.into_iter().filter(|view| view.home == home).collect())
         })?;
@@ -395,10 +369,10 @@ impl VesselRecords for EngineVessels {
             .read(|read| {
                 let mut records = Vec::new();
                 for (convoy_home, launch_of) in launches {
-                    let query = VesselSpec::by_launch(&ConvoyId::new(convoy, convoy_home), launch_of);
+                    let query = VesselSpec::by_launch(&ConvoyId::new(convoy, convoy_home), &Text::from(launch_of));
                     for home in &homes {
-                        if let Some((id, _)) = read.integer_index_keys_before(&query, home, i64::MAX, 1)?.first() {
-                            records.extend(view::<VesselKind>(read, *id)?.map(record));
+                        if let Some(found) = read.query_at::<_, Resource<Vessel>>(&query, home)?.pop() {
+                            records.push(record(view::<VesselKind>(read, found)?));
                         }
                     }
                 }
@@ -409,10 +383,10 @@ impl VesselRecords for EngineVessels {
 
     fn newest(&self, convoy: &str, convoy_home: &str, launch_of: &str, home: Option<&str>) -> Result<Option<VesselRecord>, String> {
         let home = home.unwrap_or(self.home());
-        let query = VesselSpec::by_launch(&ConvoyId::new(convoy, convoy_home), &launch_of.to_owned());
+        let query = VesselSpec::by_launch(&ConvoyId::new(convoy, convoy_home), &Text::from(launch_of));
         self.reads
-            .read(|read| match read.integer_index_keys_before(&query, home, i64::MAX, 1)?.first() {
-                Some((id, _)) => Ok(view::<VesselKind>(read, *id)?.map(record)),
+            .read(|read| match read.query_at::<_, Resource<Vessel>>(&query, home)?.pop() {
+                Some(found) => Ok(Some(record(view::<VesselKind>(read, found)?))),
                 None => Ok(None),
             })
             .map_err(|error| format!("engine Vessel {launch_of} of convoy {convoy}@{convoy_home}: {error}"))
@@ -440,7 +414,7 @@ impl VesselRecords for EngineVessels {
             return Ok(held.name);
         }
         let spec = VesselSpec {
-            launch_of: launch_of.clone(),
+            launch_of: launch_of.as_str().into(),
             launch: 0,
             convoy: ConvoyId::new(request.convoy.clone(), request.convoy_home.clone()),
             class: VesselClass::new(PINNED_CLASS),
@@ -479,22 +453,23 @@ impl EngineVessels {
     /// where this store holds it, is the evidence, and the checkouts held for the convoy must be
     /// gone first. A vessel already releasing is left so. False while it waits for those checkouts.
     fn begin_release(&self, name: &str) -> Result<bool, String> {
-        let held = self.lifecycles.get(name).ok_or_else(|| format!("vessel {name} is not held here"))?;
+        let held =
+            self.lifecycles.get(name).map_err(|error| error.to_string())?.ok_or_else(|| format!("vessel {name} is not held here"))?;
         if held.state().releasing() || !held.state().live() {
             return Ok(true);
         }
         let convoy = &held.spec().convoy;
-        let identity = Identity { kind: Resource::<Convoy>::CODE, name: convoy.name.clone(), home: convoy.home.clone() };
-        let checkouts = CheckoutRequest::by_holder(&holder_of(&CheckoutHolder::Convoy(convoy.name.clone())));
+        let checkouts = CheckoutRequest::by_holder(&holder_of(&CheckoutHolder::Convoy(convoy.name.to_string())));
         let home = self.lifecycles.home().to_owned();
         let (read, blockers) = self
             .reads
             .read(|read| {
-                let convoy = record_read(read, &identity, &home)?;
+                let convoy = Identity { kind: Resource::<Convoy>::CODE, name: convoy.name.to_string(), home: convoy.home.to_string() };
+                let convoy = viewed_read(read, &convoy, &home);
                 let mut blockers = Vec::new();
                 for checkout in indexed::<CheckoutKind, _>(read, &checkouts)?.into_iter().filter(|checkout| checkout.state.live()) {
                     let checkout = Identity { kind: Resource::<Lifecycle<CheckoutKind>>::CODE, name: checkout.name, home: checkout.home };
-                    blockers.push(record_read(read, &checkout, &home)?);
+                    blockers.push(viewed_read(read, &checkout, &home));
                 }
                 Ok((convoy, blockers))
             })
@@ -515,15 +490,14 @@ impl EngineVessels {
 /// What vessel launch `vessel` at `home` serves: its convoy, and its work, as what a person is
 /// told of when the release of something held for it keeps failing. None when this store does not
 /// hold it.
-pub(crate) fn reclaiming(read: &mut Read<'_>, vessel: &str, home: &str) -> Result<Option<(String, Reclaiming)>, StoreError> {
-    let Some(id) = read.resolve(Resource::<Lifecycle<VesselKind>>::CODE, vessel, home)? else { return Ok(None) };
-    let Some(loaded) = read.load::<Resource<Lifecycle<VesselKind>>>(id)? else { return Ok(None) };
-    let spec = loaded.value.spec();
+pub(crate) fn reclaiming(read: &Reading, vessel: &str, home: &str) -> Option<(String, Reclaiming)> {
+    let found = read.get::<Resource<Lifecycle<VesselKind>>>(vessel, home)?;
+    let spec = found.value.spec();
     let convoy = spec.convoy.name.clone();
     let of = format!("{}-", flotilla_resources::convoy::launch_of(&convoy));
-    let Some(work) = spec.launch_of.strip_prefix(&of) else { return Ok(None) };
+    let work = spec.launch_of.strip_prefix(&of)?;
     let what = Reclaiming::Vessel { vessel: work.to_owned() };
-    Ok(Some((convoy, what)))
+    Some((convoy.into(), what))
 }
 
 /// `view` as a reader sees it.
@@ -532,10 +506,10 @@ fn record(view: View<VesselKind>) -> VesselRecord {
     let requested_at = view.created;
     let request = view.request;
     VesselRecord {
-        convoy: request.convoy.name,
-        convoy_home: request.convoy.home,
-        launch_of: request.launch_of,
-        host: request.host.0,
+        convoy: request.convoy.name.into(),
+        convoy_home: request.convoy.home.into(),
+        launch_of: request.launch_of.into(),
+        host: request.host.0.into(),
         requested_at,
         since: time(view.since),
         reading: view.judgement.reading(),

@@ -20,6 +20,8 @@
 //! resource of its kind homed here, or something else a commit names, such as the convoy, at any
 //! home, whose vessels this home requests.
 
+use crate::engine::reached::ViewsReached;
+use flotilla_engine_store::views::Views;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Debug,
@@ -112,6 +114,10 @@ pub struct Runner<D, N = String> {
     /// When each resource is tried again.
     retries: BTreeMap<N, Timestamp>,
     doors: Awaiting<N>,
+    /// What its decisions and flights wrote: each decision reads at least that far, and as far as
+    /// what woke it.
+    written: flotilla_schema::reads::Written,
+    reached: Arc<dyn flotilla_resources::reached::Reached>,
 }
 
 /// Called with a home whose front door changed; listeners must not block.
@@ -227,6 +233,7 @@ impl<D: Send + 'static, N: Clone + Ord + Debug + Send + Sync + 'static> Runner<D
         clock: Arc<dyn Clock>,
         service: Arc<Service>,
     ) -> Result<Self, StoreError> {
+        let reached = Arc::new(ViewsReached(Views::of(&service.store())?));
         let watch = EngineWatch::start(service, std::iter::once(code).chain(followed))?;
         Ok(Self {
             watch,
@@ -239,12 +246,9 @@ impl<D: Send + 'static, N: Clone + Ord + Debug + Send + Sync + 'static> Runner<D
             in_flight: BTreeSet::new(),
             retries: BTreeMap::new(),
             doors: Awaiting::new(),
+            written: flotilla_schema::reads::Written::new(),
+            reached,
         })
-    }
-
-    /// The log this runner follows, for the reads a decision makes.
-    pub fn watch(&self) -> &EngineWatch {
-        &self.watch
     }
 
     pub fn clock(&self) -> &Arc<dyn Clock> {
@@ -356,7 +360,7 @@ impl<D: Send + 'static, N: Clone + Ord + Debug + Send + Sync + 'static> Runner<D
     ) -> Result<(), ControllerError> {
         let kind = policy.kind();
         let start = policy.live().map_err(|error| ControllerError::Unreadable { kind, error })?;
-        policy.evaluate(&mut self, start.into_iter().map(|name| (name, Trigger::Start)).collect()).await;
+        self.decide(&mut policy, start.into_iter().map(|name| (name, Trigger::Start)).collect()).await;
         let mut wakes = std::pin::pin!(wakes);
         loop {
             let retry =
@@ -368,18 +372,15 @@ impl<D: Send + 'static, N: Clone + Ord + Debug + Send + Sync + 'static> Runner<D
                     for name in &due {
                         self.retries.remove(name);
                     }
-                    policy.evaluate(&mut self, due.into_iter().map(|name| (name, Trigger::Retry)).collect()).await;
+                    self.decide(&mut policy, due.into_iter().map(|name| (name, Trigger::Retry)).collect()).await;
                 }
                 // Cancel-safe: an unconsumed wake stays for the next turn.
                 () = self.watch.woken() => {
-                    match self.watch.pass(|_, followed| Ok(followed)).await {
-                        Ok(followed) => {
-                            let touched = self.touched(followed, &policy);
-                            policy.evaluate(&mut self, touched).await;
-                        }
-                        // Tried again at the next commit.
-                        Err(error) => warn!(kind, %error, "controller log pass failed"),
-                    }
+                    let followed = self.watch.take();
+                    // Before `touched`: a policy's `touches` reads what woke it too.
+                    self.reach().await;
+                    let touched = self.touched(followed, &policy);
+                    self.evaluate(&mut policy, touched).await;
                 }
                 Some(home) = self.doors.changed.recv() => {
                     let waited = self.doors.changed(&home);
@@ -389,18 +390,20 @@ impl<D: Send + 'static, N: Clone + Ord + Debug + Send + Sync + 'static> Runner<D
                     for name in &waited {
                         info!(kind, %home, request = ?name, "its owner's front door changed; asking it again");
                     }
-                    policy.evaluate(&mut self, waited.into_iter().map(|name| (name, Trigger::DoorChanged)).collect()).await;
+                    self.decide(&mut policy, waited.into_iter().map(|name| (name, Trigger::DoorChanged)).collect()).await;
                 }
                 Some(joined) = self.flights.join_next(), if !self.flights.is_empty() => match joined {
                     Ok((name, done)) => {
                         self.in_flight.remove(&name);
-                        policy.landed(&mut self, name, done).await;
+                        let written = self.written.clone();
+                        written.collecting(policy.landed(&mut self, name, done)).await;
                     }
                     Err(error) => warn!(kind, %error, "controller flight did not finish"),
                 },
                 wake = wakes.next() => match wake {
                     Some(wake) => {
-                        if policy.woken(&mut self, wake).await.is_break() {
+                        let written = self.written.clone();
+                        if written.collecting(policy.woken(&mut self, wake)).await.is_break() {
                             return Ok(());
                         }
                     }
@@ -408,6 +411,26 @@ impl<D: Send + 'static, N: Clone + Ord + Debug + Send + Sync + 'static> Runner<D
                 },
             }
         }
+    }
+
+    /// Waits until reads see what it wrote and what woke it.
+    async fn reach(&self) {
+        let mut tokens = self.written.tokens();
+        tokens.merge(self.watch.passed().clone());
+        self.reached.at_least(&tokens).await;
+    }
+
+    /// `policy`'s decision on `touched`, reading at least what it wrote and what woke it, its
+    /// writes and its flights' collected.
+    async fn decide<P: Policy<Done = D, Name = N>>(&mut self, policy: &mut P, touched: BTreeMap<N, Trigger>) {
+        self.reach().await;
+        self.evaluate(policy, touched).await;
+    }
+
+    /// `policy`'s decision on `touched`, its writes and its flights' collected.
+    async fn evaluate<P: Policy<Done = D, Name = N>>(&mut self, policy: &mut P, touched: BTreeMap<N, Trigger>) {
+        let written = self.written.clone();
+        written.collecting(policy.evaluate(self, touched)).await;
     }
 
     /// The resources a pass's changes touch, and why.

@@ -160,14 +160,14 @@ impl Conformance for AwaitingReplyConformance {
     type Subject = Home<AwaitingReply>;
 
     fn create(record: &Value) -> Home<AwaitingReply> {
-        let mut home = Home::<AwaitingReply>::new("sender-home").expect("valid declaration");
+        let home = Home::<AwaitingReply>::new("sender-home").expect("valid declaration");
         home.create(NAME, spec_of(&record["request"]), &MemoryAwaitingReplyWorld::default(), Timestamp(0)).expect("created");
         home
     }
 
     fn apply(home: &mut Home<AwaitingReply>, event: &Value) -> Step {
         let o = payload(event);
-        let spec = home.get(NAME).expect("exists").spec().clone();
+        let spec = home.get(NAME).expect("the log reads").expect("exists").spec().clone();
         let mut world = MemoryAwaitingReplyWorld::default();
         match tag(event) {
             "Answer" => {
@@ -193,7 +193,7 @@ impl Conformance for AwaitingReplyConformance {
     }
 
     fn encode(home: &Home<AwaitingReply>) -> Value {
-        let record = home.get(NAME).expect("exists");
+        let record = home.get(NAME).expect("the log reads").expect("exists");
         let state = match record.state() {
             AwaitingReplyState::Open => bare("Open"),
             AwaitingReplyState::Answered => variant("Answered", json!({ "reply": int(answering_reply(home)) })),
@@ -204,7 +204,7 @@ impl Conformance for AwaitingReplyConformance {
     }
 
     fn version(home: &Home<AwaitingReply>) -> u64 {
-        home.get(NAME).expect("exists").version().0
+        home.get(NAME).expect("the log reads").expect("exists").version().0
     }
 }
 

@@ -25,7 +25,10 @@ fn transaction_assigns_admission_to_home_and_store(tc: TestCase) {
     ));
     let mut request = spec();
     request.admitted_seq = supplied;
-    let mut home = Home::<Message, MessageLog>::with_log("test", MessageLog::new(store.clone())).expect("home");
+    // The home reads the store's views, which follow it on a runtime.
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    let home = Home::<Message, MessageLog>::with_log("test", MessageLog::new(store.clone())).expect("home");
     // Several consumer creates share one write transaction, so each insert
     // must consume its own sequence before Message's transaction begins.
     let template = SessionPort::new("template", MemoryLog::new());
@@ -33,12 +36,11 @@ fn transaction_assigns_admission_to_home_and_store(tc: TestCase) {
         let mut locked = store.lock().expect("store");
         let mut write = locked.write().expect("write");
         for n in 0..competitors {
-            write.insert(&format!("other-{n}"), template.resource(), &NewChange::new("test", Timestamp(5))).expect("consumer insert");
+            write.insert(&format!("other-{n}"), &*template.resource(), &NewChange::new("test", Timestamp(5))).expect("consumer insert");
         }
         write.commit().expect("batch commit");
     }
-    home.create("message", request, &MemoryMessageWorld::default(), Timestamp(10)).expect("transaction admission");
-    let resident = home.get("message").expect("resident");
+    let resident = home.create("message", request, &MemoryMessageWorld::default(), Timestamp(10)).expect("transaction admission").resource;
     // Each write takes its change's sequence, then its entry's (#4024).
     assert_eq!(resident.spec().admitted_seq, 2 * competitors as u64 + 2);
     assert_eq!(resident.version().0, resident.spec().admitted_seq);
@@ -61,7 +63,7 @@ fn stamp_does_not_change_gate_inputs(tc: TestCase) {
     use flotilla_state_machines::machines::message::*;
     let stamped = tc.draw(gs::sampled_from(vec![0u64, 1, u64::MAX]));
     let run = |stamp| {
-        let mut home = Home::<Message>::new("test").unwrap();
+        let home = Home::<Message>::new("test").unwrap();
         let mut world = MemoryMessageWorld::default();
         world.binding.put(&Ref::new(inbox().to_string()), InboxBinding::Unbound { since: Timestamp(0) });
         let mut value = spec();
@@ -74,24 +76,21 @@ fn stamp_does_not_change_gate_inputs(tc: TestCase) {
     assert_eq!(run(stamped), run(0));
 }
 
-// Behaviour: eviction forgets a cache value, not its durable identity. Both
-// inbox logs reject re-creating that name, leave Home empty, and preserve the
-// original resource and sequence. This also exercises the new owned hook.
-#[test]
-fn evicted_names_remain_unique_in_the_source() {
+// Behaviour: a created name stays unique: the home reads it from either inbox log and refuses
+// re-creating it, which leaves the original resource and sequence as they were.
+#[tokio::test]
+async fn created_names_remain_unique_in_the_source() {
     fn check<L: flotilla_inbox::InboxLog>(log: L) {
         let mut home = Home::<Message, L>::with_log("test", log).unwrap();
         let world = MemoryMessageWorld::default();
         let name = "project:inbox/role:duplicate";
-        home.create(name, spec(), &world, Timestamp(10)).unwrap();
-        let original = home.evict(name).unwrap();
+        let original = home.create(name, spec(), &world, Timestamp(10)).unwrap().resource;
         let sequence = home.log_mut().sequence().unwrap();
         let result = home.create(name, spec(), &world, Timestamp(11));
         assert!(
-            matches!(result, Err(flotilla_state_machines::WriteError::Log(_))),
-            "source must reject duplicate after eviction: {result:?}"
+            matches!(&result, Err(flotilla_state_machines::WriteError::Exists(existing)) if existing == name),
+            "the source holds the name: {result:?}"
         );
-        assert!(home.get(name).is_none());
         assert_eq!(home.log_mut().sequence().unwrap(), sequence);
         let stored = home.log_mut().load(name).unwrap().unwrap();
         assert_eq!(stored.spec(), original.spec());
@@ -117,7 +116,7 @@ fn both_logs_refuse_direct_caller_stamped_create() {
             flotilla_schema::State::new(flotilla_state_machines::machines::message::MessageState::Pending, Timestamp(10)),
             flotilla_state_machines::Version(123),
         );
-        assert!(flotilla_state_machines::Log::create(&mut log, "test", Timestamp(10), &resource, &[]).is_err());
+        assert!(flotilla_state_machines::Log::create(&log, "test", Timestamp(10), &resource, &[]).is_err());
         assert_eq!(log.sequence().unwrap(), 0);
         assert!(log.load("caller-stamped").unwrap().is_none());
     }

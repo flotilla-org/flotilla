@@ -2,6 +2,8 @@
 //! through the handle, its edge declares the field, and the home applies the writes once the log
 //! takes the edge.
 
+use std::sync::Arc;
+
 use flotilla_schema::{RecordsFull, Timestamp};
 use serde::{Deserialize, Serialize};
 
@@ -138,13 +140,13 @@ fn gate_sneak(h: &mut Handle<'_, LedgerMachine>, _: &Sneak) -> Result<(), Ledger
 }
 
 fn ledger() -> Home<LedgerMachine> {
-    let mut home = Home::new("home").expect("valid declaration");
+    let home = Home::new("home").expect("valid declaration");
     home.create("l", (), &(), Timestamp(0)).expect("created");
     home
 }
 
 fn notes(home: &Home<LedgerMachine>) -> Vec<(u64, String)> {
-    home.get("l").expect("exists").spec().0.clone()
+    home.get("l").expect("the log reads").expect("exists").spec().0.clone()
 }
 
 // An edge that writes records and changes no state is no inert edge.
@@ -157,30 +159,30 @@ fn a_records_edge_validates() {
 // with the write's version; the state is untouched.
 #[test]
 fn writes_are_applied_with_the_edges_version() {
-    let mut home = ledger();
+    let home = ledger();
     home.apply("l", Note { text: "one".into() }, &(), Timestamp(1)).expect("noted");
     home.apply("l", Note { text: "two".into() }, &(), Timestamp(2)).expect("noted");
     assert_eq!(notes(&home), [(2, "one".to_owned()), (3, "two".to_owned())]);
-    assert_eq!(home.get("l").expect("exists").version(), Version(3));
-    assert_eq!(home.get("l").expect("exists").since(), Timestamp(0), "a records edge keeps since");
+    assert_eq!(home.get("l").expect("the log reads").expect("exists").version(), Version(3));
+    assert_eq!(home.get("l").expect("the log reads").expect("exists").since(), Timestamp(0), "a records edge keeps since");
 }
 
 // A write to a field the edge does not declare, or any write by a gate, is a declaration fault:
 // nothing is written and the version stays.
 #[test]
 fn undeclared_writes_are_faults() {
-    let mut home = ledger();
+    let home = ledger();
     let stray = home.apply("l", Stray, &(), Timestamp(1)).err();
     assert_eq!(stray, Some(WriteError::Fault(Fault::Writes { edge: LedgerEdgeKind::Stray, fields: vec!["notes"] })));
     let sneak = home.apply("l", Sneak, &(), Timestamp(1)).err();
     assert_eq!(sneak, Some(WriteError::Fault(Fault::Writes { edge: LedgerEdgeKind::Sneak, fields: vec!["notes"] })));
-    assert_eq!((notes(&home), home.get("l").expect("exists").version()), (vec![], Version(1)));
+    assert_eq!((notes(&home), home.get("l").expect("the log reads").expect("exists").version()), (vec![], Version(1)));
 }
 
 // Writes that do not fit refuse the whole write before the log takes it.
 #[test]
 fn a_full_record_table_refuses_the_write() {
-    let mut home = ledger();
+    let home = ledger();
     for text in ["a", "b", "c"] {
         home.apply("l", Note { text: text.into() }, &(), Timestamp(1)).expect("noted");
     }
@@ -192,18 +194,24 @@ fn a_full_record_table_refuses_the_write() {
 struct EdgesOnly(MemoryLog<LedgerMachine>);
 
 impl Log<LedgerMachine> for EdgesOnly {
-    fn create(
-        &mut self,
-        writer: &str,
-        at: Timestamp,
-        resource: &Resource<LedgerMachine>,
-        reads: &[InputRead],
-    ) -> Result<Version, LogError> {
+    fn get(&self, name: &str) -> Result<Option<Arc<Resource<LedgerMachine>>>, LogError> {
+        self.0.get(name)
+    }
+
+    fn newest_launch(&self, of: &str, before: Option<u64>) -> Result<Option<Arc<Resource<LedgerMachine>>>, LogError> {
+        self.0.newest_launch(of, before)
+    }
+
+    fn resources(&self) -> Result<Vec<Arc<Resource<LedgerMachine>>>, LogError> {
+        self.0.resources()
+    }
+
+    fn create(&self, writer: &str, at: Timestamp, resource: &Resource<LedgerMachine>, reads: &[InputRead]) -> Result<Version, LogError> {
         self.0.create(writer, at, resource, reads)
     }
 
     fn edge(
-        &mut self,
+        &self,
         writer: &str,
         previous: &StoredState<LedgerMachine>,
         next: &Resource<LedgerMachine>,
@@ -217,10 +225,10 @@ impl Log<LedgerMachine> for EdgesOnly {
 // and the resource stays as it was; edges without writes still pass.
 #[test]
 fn a_log_without_records_refuses_writes() {
-    let mut home = Home::<LedgerMachine, EdgesOnly>::with_log("home", EdgesOnly(MemoryLog::new())).expect("valid declaration");
+    let home = Home::<LedgerMachine, EdgesOnly>::with_log("home", EdgesOnly(MemoryLog::new())).expect("valid declaration");
     home.create("l", (), &(), Timestamp(0)).expect("created");
     assert!(matches!(home.apply("l", Note { text: "one".into() }, &(), Timestamp(1)), Err(WriteError::Log(_))));
-    let resource = home.get("l").expect("exists");
+    let resource = home.get("l").expect("the log reads").expect("exists");
     assert_eq!((resource.spec().0.len(), resource.version()), (0, Version(1)));
     home.apply("l", Close, &(), Timestamp(2)).expect("closed");
 }

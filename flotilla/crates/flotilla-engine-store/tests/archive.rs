@@ -80,10 +80,10 @@ fn follow(source: &mut Store, target: &mut Store, after: Option<u64>) -> bool {
 // only the expunge entry, naming the bundle, stays. An open message beside it is untouched, and a
 // restart between the two writes resumes at the expunge. From the delete on, the message reads as
 // archived at its home and at the follower; one never written there does not.
-#[test]
-fn a_dropped_message_ships_a_week_later_and_leaves_in_two_writes() {
+#[tokio::test]
+async fn a_dropped_message_ships_a_week_later_and_leaves_in_two_writes() {
     let shared = Arc::new(StoreHandle::new(store(HOME)));
-    let mut messages = Home::<Message, MessageLog>::with_log(HOME, MessageLog::new(shared.clone())).expect("message home");
+    let messages = Home::<Message, MessageLog>::with_log(HOME, MessageLog::new(shared.clone())).expect("message home");
     let mut world = MemoryMessageWorld::default();
     world.binding.put(&Ref::new(inbox().as_str()), InboxBinding::Unbound { since: Timestamp(0) });
     let (dropped, open) = (name("dropped"), name("open"));

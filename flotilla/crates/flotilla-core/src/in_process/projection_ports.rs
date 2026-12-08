@@ -219,6 +219,7 @@ mod agent_sessions {
 
     use chrono::{DateTime, Utc};
     use flotilla_engine_store::follow::Followed;
+    use flotilla_engine_store::views::{ViewRead, Views};
     use flotilla_engine_store::watch::EngineWatch;
     use flotilla_projections::ports::{AgentSessionFollow, AgentSessionKey, AgentSessionUpdate};
     use flotilla_protocol::{AgentActivity, AgentSessionEnd, AgentSessionReading, NodeId};
@@ -226,7 +227,7 @@ mod agent_sessions {
         home_current, home_stale_at, AgentActivityView, AgentSessionChange, AgentSessionReads, ProgressFacts,
     };
     use flotilla_schema::Kind as StoredKind;
-    use flotilla_schema_sqlite::{stream::Service, Read, StoreError};
+    use flotilla_schema_sqlite::stream::Service;
     use flotilla_state_machines::{
         machines::agent_session::{Activity, AgentSession, EndReason},
         Resource,
@@ -239,31 +240,27 @@ mod agent_sessions {
         let home = NodeId::new(service.home());
         // Started first: a write landing before the read below still reaches the stream.
         let watch = EngineWatch::start_hearing(Arc::clone(&service), [CODE]).map_err(|error| error.to_string())?;
-        let homes = service.homes();
-        let held = watch
-            .read(move |read| {
-                let mut held = Vec::new();
-                for home in homes {
-                    held.extend(
-                        scan(read, &home)?.into_iter().map(|(name, reading)| (AgentSessionKey { home: NodeId::new(&home), name }, reading)),
-                    );
-                }
-                Ok(held)
+        let views = Views::of(&service.store()).map_err(|error| error.to_string())?;
+        let read = views.read().map_err(|error| error.to_string())?;
+        let held = read
+            .homes()
+            .flat_map(|home| {
+                scan(&read, home).into_iter().map(move |(name, reading)| (AgentSessionKey { home: NodeId::new(home), name }, reading))
             })
-            .await
-            .map_err(|error| error.to_string())?;
+            .collect();
         let heard = heard_from(&service);
         let held_heard = heard.iter().map(|(home, at)| (home.clone(), *at)).collect();
         // A commit that hears from another home wakes the watch, a keepalive-only round
         // included, so each home's heard time is read again then: one wake per keepalive, and no
         // timer.
-        let updates = futures::stream::unfold((watch, service, heard), |(mut watch, service, mut last)| async move {
+        let updates = futures::stream::unfold((watch, views, service, heard), |(mut watch, views, service, mut last)| async move {
             loop {
-                // A pass that fails is tried again at the next commit.
-                let mut found = match watch.next(updates).await {
-                    Ok(found) => found,
+                watch.woken().await;
+                let followed = watch.take();
+                let mut found = match views.read() {
+                    Ok(read) => updates(&read, followed),
                     Err(error) => {
-                        tracing::warn!(%error, "the AgentSession follow could not read the log; retrying");
+                        tracing::warn!(%error, "the AgentSession follow could not read the views; it reads again at the next write");
                         Vec::new()
                     }
                 };
@@ -274,7 +271,7 @@ mod agent_sessions {
                     }
                 }
                 if !found.is_empty() {
-                    return Some((futures::stream::iter(found), (watch, service, last)));
+                    return Some((futures::stream::iter(found), (watch, views, service, last)));
                 }
             }
         })
@@ -317,10 +314,9 @@ mod agent_sessions {
         fn read(&self, name: &str, origin: Option<&str>) -> Result<Option<AgentActivityView>, String> {
             let own = self.service.home();
             let home = origin.unwrap_or(own);
-            let reading = self
-                .service
-                .with_reader(|store| load(&mut store.read()?, name, home))
-                .map_err(|error| format!("AgentSession/{name}: {error}"))?;
+            let read =
+                Views::of(&self.service.store()).and_then(|views| views.read()).map_err(|error| format!("AgentSession/{name}: {error}"))?;
+            let reading = load(&read, name, home);
             let (current, stale_at) = if home == own {
                 (true, None)
             } else {
@@ -342,14 +338,8 @@ mod agent_sessions {
             let changes = futures::stream::unfold((watch, Arc::clone(&self.service), heard), |(mut watch, service, mut last)| async move {
                 loop {
                     let own = service.home().to_owned();
-                    // A pass that fails is tried again at the next commit.
-                    let mut found = match watch.next(move |_, followed| Ok(session_changes(&own, followed))).await {
-                        Ok(found) => found,
-                        Err(error) => {
-                            tracing::warn!(%error, "the AgentSession changes could not read the log; retrying");
-                            Vec::new()
-                        }
-                    };
+                    watch.woken().await;
+                    let mut found = session_changes(&own, watch.take());
                     for (home, at) in heard_from(&service) {
                         if last.get(&home) != Some(&at) {
                             found.push(AgentSessionChange::Heard { origin: home.as_str().to_owned() });
@@ -380,20 +370,20 @@ mod agent_sessions {
 
     /// What one pass over the log found, in log order: written sessions as they are now, and
     /// a home's whole set where it must be reread.
-    fn updates(read: &mut Read<'_>, followed: Vec<Followed>) -> Result<Vec<AgentSessionUpdate>, StoreError> {
+    fn updates(read: &ViewRead, followed: Vec<Followed>) -> Vec<AgentSessionUpdate> {
         let mut updates = Vec::new();
         let mut changed = Vec::new();
         for followed in followed {
             match followed {
                 Followed::Changed(identity) => {
-                    let reading = load(read, &identity.name, &identity.home)?;
+                    let reading = load(read, &identity.name, &identity.home);
                     changed.push((AgentSessionKey { home: NodeId::new(&identity.home), name: identity.name }, reading));
                 }
                 Followed::Rescan(home) => {
                     if !changed.is_empty() {
                         updates.push(AgentSessionUpdate::Changed(std::mem::take(&mut changed)));
                     }
-                    let sessions = scan(read, &home)?;
+                    let sessions = scan(read, &home);
                     updates.push(AgentSessionUpdate::Home { home: NodeId::new(&home), sessions });
                 }
             }
@@ -401,29 +391,15 @@ mod agent_sessions {
         if !changed.is_empty() {
             updates.push(AgentSessionUpdate::Changed(changed));
         }
-        Ok(updates)
+        updates
     }
 
-    fn load(read: &mut Read<'_>, name: &str, home: &str) -> Result<Option<AgentSessionReading>, StoreError> {
-        let Some(id) = read.resolve(CODE, name, home)? else { return Ok(None) };
-        Ok(read.load::<Resource<AgentSession>>(id)?.map(|loaded| reading(&loaded.value)))
+    fn load(read: &ViewRead, name: &str, home: &str) -> Option<AgentSessionReading> {
+        read.get::<Resource<AgentSession>>(name, home).map(|session| reading(&session))
     }
 
-    fn scan(read: &mut Read<'_>, home: &str) -> Result<Vec<(String, AgentSessionReading)>, StoreError> {
-        let mut sessions = Vec::new();
-        let mut after = None;
-        loop {
-            let page = read.scan::<Resource<AgentSession>>(home, after, 64)?;
-            for id in page.ids {
-                if let Some(loaded) = read.load::<Resource<AgentSession>>(id)? {
-                    sessions.push((loaded.value.name().to_owned(), reading(&loaded.value)));
-                }
-            }
-            after = page.next;
-            if after.is_none() {
-                return Ok(sessions);
-            }
-        }
+    fn scan(read: &ViewRead, home: &str) -> Vec<(String, AgentSessionReading)> {
+        read.every::<Resource<AgentSession>>(home).into_iter().map(|session| (session.name, reading(&session.value))).collect()
     }
 
     fn reading(session: &Resource<AgentSession>) -> AgentSessionReading {
@@ -441,7 +417,7 @@ mod agent_sessions {
                 Activity::Interrupted => AgentActivity::Interrupted,
             }),
             activity_since: observation.as_ref().and_then(|observation| observation.activity_since.to_datetime()),
-            activity_cause: observation.map(|observation| observation.activity_cause),
+            activity_cause: observation.map(|observation| observation.activity_cause.into()),
             stale: false,
         }
     }

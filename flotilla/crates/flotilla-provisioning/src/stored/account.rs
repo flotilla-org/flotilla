@@ -17,7 +17,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use flotilla_resources::account_access::{
     AccessName, CredentialName, Delivered, EpochEntry, GrantName, GrantScope, ProvisionPlan, Selection,
 };
-use flotilla_schema::{Address, Edge, EdgeError, KindRegistry, Records, RecordsFull, RecordsOf, Ref, RegistryError, Stored, Timestamp};
+use flotilla_schema::{
+    Address, Edge, EdgeError, KindRegistry, Records, RecordsFull, RecordsOf, Ref, RegistryError, Stored, Text, Timestamp,
+};
 use flotilla_state_machines::{
     edges, states, Admission, EdgeDef, Ended, Machine, MachineDef, RecordWrite, Resource, StoredWrite, WrongState,
 };
@@ -38,12 +40,12 @@ pub struct BindingSpec {
     pub requester: Address,
     /// The item that declared the requirement: the harness adapter, `claude-code`.
     #[store(intern = "it")]
-    pub item: String,
+    pub item: Text,
     pub requirement: AccessName,
     /// The managed credential: its stable identity, never a token generation.
     pub credential: CredentialName,
     /// The account the credential belonged to at selection, as declared.
-    pub account: Option<String>,
+    pub account: Option<Text>,
     /// Every grant authorising this credential for this requester, with its scope. Written
     /// only by `regrant`.
     #[store(child)]
@@ -52,7 +54,7 @@ pub struct BindingSpec {
     #[store(child)]
     pub candidates: BTreeSet<CredentialName>,
     #[store(child)]
-    pub exclusions: BTreeMap<CredentialName, String>,
+    pub exclusions: BTreeMap<CredentialName, Text>,
     pub selection: Selection,
     /// The epoch lineage, oldest first. Appended only by `observe_epoch`.
     #[store(records)]
@@ -66,9 +68,9 @@ states! {
         /// In use.
         Open = "op",
         /// Ended by an explicit act: a rebind, or the requester's teardown.
-        Closed { reason: String, delivered_until: Option<Timestamp> } = "cl",
+        Closed { reason: Text, delivered_until: Option<Timestamp> } = "cl",
         /// Ended because no grant authorises the credential any more.
-        Revoked { reason: String, delivered_until: Option<Timestamp> } = "rv",
+        Revoked { reason: Text, delivered_until: Option<Timestamp> } = "rv",
     }
 }
 
@@ -209,7 +211,7 @@ impl Machine for AccountBinding {
                         },
                     )
                     .effect(|_, _, close: &Close| BindingState::Closed {
-                        reason: close.reason.clone(),
+                        reason: close.reason.as_str().into(),
                         delivered_until: close.delivered_until,
                     }),
             )
@@ -229,7 +231,7 @@ impl Machine for AccountBinding {
                         },
                     )
                     .effect(|_, _, revoke: &Revoke| BindingState::Revoked {
-                        reason: revoke.reason.clone(),
+                        reason: revoke.reason.as_str().into(),
                         delivered_until: revoke.delivered_until,
                     }),
             )
@@ -266,7 +268,10 @@ impl Machine for AccountBinding {
                         }
                     })
                     .effect(|h, state, observed: &ObserveEpoch| {
-                        h.write(BindingWrite::Epoch(EpochEntry { epoch: observed.epoch.clone(), observed_at: observed.observed_at }));
+                        h.write(BindingWrite::Epoch(EpochEntry {
+                            epoch: observed.epoch.as_str().into(),
+                            observed_at: observed.observed_at,
+                        }));
                         state
                     }),
             )
@@ -288,14 +293,14 @@ pub struct ProvisionSpec {
     pub binding: Ref<Resource<AccountBinding>>,
     /// Where the agent loop runs: the Environment resource the harness launches in.
     #[store(intern = "pc")]
-    pub place: String,
+    pub place: Text,
     /// The environment kind the plan was resolved for, as named by the environment provider.
     #[store(intern = "ek")]
-    pub environment_kind: String,
+    pub environment_kind: Text,
     #[store(flatten)]
     pub plan: ProvisionPlan,
     /// The requester's home at the place, which the plan delivers into (`CLAUDE_CONFIG_DIR`).
-    pub home: String,
+    pub home: Text,
     #[store(flatten)]
     pub delivered: Option<Delivered>,
 }

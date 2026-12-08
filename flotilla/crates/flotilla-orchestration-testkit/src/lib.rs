@@ -95,6 +95,7 @@ pub fn ensure_reads(daemon: &InProcessDaemon) -> EnsureReads {
         hosts: reads.queried(),
         convoys: reads.queried(),
         cascade: flotilla_store::CascadeSources { projects: reads.keyed(), designations: reads.keyed(), crew_defaults: reads.queried() },
+        reached: reads.reached(),
     }
 }
 

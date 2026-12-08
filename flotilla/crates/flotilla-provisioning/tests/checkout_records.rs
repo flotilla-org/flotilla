@@ -24,8 +24,8 @@ fn worktree(branch: &str) -> CheckoutSpec {
     })
 }
 
-#[test]
-fn a_request_is_served_by_its_live_launch_and_an_ended_one_starts_the_next() {
+#[tokio::test]
+async fn a_request_is_served_by_its_live_launch_and_an_ended_one_starts_the_next() {
     let fixture = CheckoutFixture::default();
     fixture.open_convoy("c1");
     let first = fixture.request("co", &worktree("feature"), Some(&fixture.holder("c1")));
@@ -48,8 +48,8 @@ fn a_request_is_served_by_its_live_launch_and_an_ended_one_starts_the_next() {
 
 // Behaviour: a checkout whose release is decided takes no new request: one for it is refused while
 // it is releasing, its release held or not, and it is not replaced until it has gone.
-#[test]
-fn a_releasing_checkout_is_taken_by_no_request_until_it_has_gone() {
+#[tokio::test]
+async fn a_releasing_checkout_is_taken_by_no_request_until_it_has_gone() {
     let fixture = CheckoutFixture::default();
     fixture.open_convoy("c1");
     let first = fixture.request("co", &worktree("feature"), Some(&fixture.holder("c1")));
@@ -64,8 +64,8 @@ fn a_releasing_checkout_is_taken_by_no_request_until_it_has_gone() {
     assert_ne!(next, first, "once gone, a request starts the next launch");
 }
 
-#[test]
-fn a_realised_checkout_reads_back_with_its_facts_through_each_index() {
+#[tokio::test]
+async fn a_realised_checkout_reads_back_with_its_facts_through_each_index() {
     let fixture = CheckoutFixture::default();
     fixture.open_convoy("c1");
     let held = fixture.request("co", &worktree("feature"), Some(&fixture.holder("c1")));
@@ -96,8 +96,8 @@ fn a_realised_checkout_reads_back_with_its_facts_through_each_index() {
     assert!(fixture.reads.checkouts().expect("served").get("standing", None).expect("read").is_some());
 }
 
-#[test]
-fn an_adopted_checkout_is_its_hosts_and_reads_back_observed() {
+#[tokio::test]
+async fn an_adopted_checkout_is_its_hosts_and_reads_back_observed() {
     let fixture = CheckoutFixture::default();
     fixture.open_convoy("c1");
     let spec = CheckoutSpec::Observed(ObservedCheckoutSpec {
@@ -116,8 +116,8 @@ fn an_adopted_checkout_is_its_hosts_and_reads_back_observed() {
 
 // Behaviour: a launch read for a view or a join comes without its inspection, which is then not
 // read, through every selector; the full record of the same launch reads it.
-#[test]
-fn a_launch_read_without_its_integration_does_not_read_its_inspection() {
+#[tokio::test]
+async fn a_launch_read_without_its_integration_does_not_read_its_inspection() {
     let fixture = CheckoutFixture::default();
     fixture.open_convoy("c1");
     let holder = fixture.holder("c1");
@@ -135,8 +135,8 @@ fn a_launch_read_without_its_integration_does_not_read_its_inspection() {
     assert_eq!(inspections(&counts), 1, "{counts:?}");
 }
 
-#[test]
-fn an_inspection_is_written_only_when_it_changes_and_a_landing_latches() {
+#[tokio::test]
+async fn an_inspection_is_written_only_when_it_changes_and_a_landing_latches() {
     let fixture = CheckoutFixture::default();
     let held = fixture.put_ready("co", &worktree("feature"), None);
     let landed = Inspection {
@@ -198,8 +198,8 @@ async fn an_integration_reads_back_with_its_inspections_time_not_the_reads() {
     assert_eq!(fixture.record(&held).integration.expect("inspected").inspected_at, again);
 }
 
-#[test]
-fn a_failing_inspection_keeps_its_values_confirmed_when_it_started_to_fail() {
+#[tokio::test]
+async fn a_failing_inspection_keeps_its_values_confirmed_when_it_started_to_fail() {
     let fixture = CheckoutFixture::default();
     let held = fixture.put_ready("co", &worktree("feature"), None);
     let clean = Inspection { clean: Some(true), ..Inspection::default() };

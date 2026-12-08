@@ -130,7 +130,7 @@ async fn daemon_forgejo_identity(
     let credential = credentials.get(namespace, name).await.map_err(|error| format!("daemon Forgejo credential {name}: {error}"))?;
     match (&credential.spec.consumer, &credential.spec.source) {
         (CredentialConsumer::Forgejo { forge_ref, username }, CredentialSource::File { path }) if forge_ref == &forge.forge_id => {
-            Ok(Some(GitHttpCredential { url: forge.https_url.clone(), username: username.clone(), token_file: path.clone() }))
+            Ok(Some(GitHttpCredential { url: forge.https_url.clone(), username: username.to_string(), token_file: path.to_string() }))
         }
         _ => Err(format!("daemon Forgejo credential {name} must use a file source and target Forge {}", forge.forge_id)),
     }

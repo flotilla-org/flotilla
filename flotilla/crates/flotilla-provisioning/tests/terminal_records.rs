@@ -32,8 +32,8 @@ fn names(records: Vec<TerminalRecord>) -> Vec<String> {
     names
 }
 
-#[test]
-fn a_request_is_served_by_its_live_launch_and_an_ended_one_starts_the_next() {
+#[tokio::test]
+async fn a_request_is_served_by_its_live_launch_and_an_ended_one_starts_the_next() {
     let fixture = TerminalsFixture::default();
     let request = TerminalsFixture::agent("v1", "lead", "env-a");
     let first = fixture.request(&request);
@@ -56,8 +56,8 @@ fn a_request_is_served_by_its_live_launch_and_an_ended_one_starts_the_next() {
     assert!(fixture.record(&first).ended());
 }
 
-#[test]
-fn a_realised_launch_reads_back_with_its_facts_through_each_index() {
+#[tokio::test]
+async fn a_realised_launch_reads_back_with_its_facts_through_each_index() {
     let fixture = TerminalsFixture::default();
     let lead = fixture.request(&TerminalsFixture::agent("v1", "lead", "env-a"));
     let review = fixture.request(&TerminalsFixture::agent("v1", "review", "env-a"));
@@ -83,8 +83,8 @@ fn a_realised_launch_reads_back_with_its_facts_through_each_index() {
     assert!(fixture.reads.terminals().expect("served").get(&other, None).expect("read").is_some());
 }
 
-#[test]
-fn a_renewal_starts_the_next_launch_only_once_the_newest_ended() {
+#[tokio::test]
+async fn a_renewal_starts_the_next_launch_only_once_the_newest_ended() {
     let fixture = TerminalsFixture::default();
     let first = fixture.request(&TerminalsFixture::agent("v1", "lead", "env-a"));
     fixture.ready(&first, "terminal-v1-lead", &facts());
@@ -108,8 +108,8 @@ fn a_renewal_starts_the_next_launch_only_once_the_newest_ended() {
     assert_eq!(newest.values().next().expect("one").name, second);
 }
 
-#[test]
-fn a_session_never_requested_here_cannot_be_renewed() {
+#[tokio::test]
+async fn a_session_never_requested_here_cannot_be_renewed() {
     let fixture = TerminalsFixture::default();
     assert!(fixture.terminals.renew("terminal-v9-lead").is_err());
     assert!(fixture.terminals.get("terminal-v9-lead", None).expect("read").is_none());

@@ -125,6 +125,15 @@ impl ExportBounds for StoreExecution {
         &[10, 25, 50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 25_000, 50_000, 100_000, 250_000, 500_000, 1_000_000, 2_500_000];
 }
 
+/// A home's commit until the views hold it: well under a millisecond when the materialiser keeps
+/// up; any lag a person could notice is a defect (#4662).
+#[derive(Debug)]
+pub enum ViewsLag {}
+impl ExportBounds for ViewsLag {
+    const MICROS: &'static [u64] =
+        &[50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 25_000, 50_000, 100_000, 250_000, 500_000, 1_000_000, 2_500_000];
+}
+
 /// An issue's wait from ready to its convoy: seconds to a day.
 #[derive(Debug)]
 pub enum DispatchWait {}
@@ -435,10 +444,14 @@ impl CallerHoldSums {
 }
 
 impl StoreLoadMetrics {
-    /// One released hold of the store's lock by `caller`: a write when it began a write transaction.
-    pub fn hold(&self, caller: &Arc<str>, write: bool, wait: Duration, held: Duration) {
+    /// One released hold of the store's lock by `caller`: a write when it began a write
+    /// transaction, `queued` the others that waited for the lock when it asked.
+    pub fn hold(&self, caller: &Arc<str>, write: bool, wait: Duration, held: Duration, queued: u64) {
         let (wait_histogram, execution) =
             if write { (&self.write_wait, &self.write_execution) } else { (&self.read_wait, &self.read_execution) };
+        if write {
+            self.write_queue_peak.observe(queued);
+        }
         wait_histogram.record(wait);
         execution.record(held);
         let totals = {
@@ -499,6 +512,27 @@ impl StoreLoadSnapshot {
             reads_shed: self.reads_shed.saturating_sub(earlier.reads_shed),
             read_contention: self.read_contention.saturating_sub(earlier.read_contention),
         }
+    }
+}
+
+/// How far behind each home's commits the views are (#4662).
+#[derive(Debug, Default)]
+pub struct ViewsLoadMetrics {
+    homes: Mutex<BTreeMap<String, Arc<LatencyHistogram<ViewsLag>>>>,
+}
+
+impl ViewsLoadMetrics {
+    /// The views held a commit of `home` `lag` after it landed.
+    pub fn lag(&self, home: &str, lag: Duration) {
+        let histogram =
+            Arc::clone(self.homes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(home.to_owned()).or_default());
+        histogram.record(lag);
+    }
+
+    /// Each home's lag so far.
+    pub fn snapshot(&self) -> BTreeMap<String, HistogramSnapshot> {
+        let homes = self.homes.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        homes.iter().map(|(home, histogram)| (home.clone(), histogram.snapshot())).collect()
     }
 }
 

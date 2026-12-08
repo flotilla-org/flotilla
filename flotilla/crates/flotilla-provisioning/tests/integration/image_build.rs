@@ -317,7 +317,7 @@ async fn a_demand_names_its_build_and_a_known_builder() {
 // environment there names the build at the builder's home.
 #[tokio::test(start_paused = true)]
 async fn a_build_demanded_at_another_home_is_built_and_read_at_its_builder() {
-    use flotilla_engine_store::{open_home, StoreLog};
+    use flotilla_engine_store::StoreLog;
     use flotilla_provisioning::engine::{environments::request_of, image_builds::EngineImageBuilds, LifecycleHome, Lifecycles};
     use flotilla_provisioning::stored::image_build::ImageBuildKind;
     use flotilla_provisioning_testkit::{replicate_home, OtherHome};
@@ -327,8 +327,10 @@ async fn a_build_demanded_at_another_home_is_built_and_read_at_its_builder() {
     let admitting = OtherHome::open("admitting-node");
     // The builder's Host record arrives at the admitting home.
     replicate_home(&builder.service, BUILDER_HOME, admitting.service());
-    let lifecycles: Arc<dyn Lifecycles<ImageBuildKind>> =
-        Arc::new(LifecycleHome::new(admitting.home(), open_home(StoreLog::new(admitting.service().store())).expect("image builds")));
+    let lifecycles: Arc<dyn Lifecycles<ImageBuildKind>> = Arc::new(LifecycleHome::new(
+        admitting.home(),
+        flotilla_state_machines::Home::with_log(admitting.home(), StoreLog::new(admitting.service().store())).expect("image builds"),
+    ));
     let builds = EngineImageBuilds::over(lifecycles, Arc::clone(admitting.service()));
     let spec = build_spec(layers(0, &[]), "amd64", ImageDelivery::Registry { repository: REPOSITORY.into() }, 1);
     builder.build_service.expect(&spec);

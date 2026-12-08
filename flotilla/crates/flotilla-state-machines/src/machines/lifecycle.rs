@@ -22,7 +22,7 @@
 
 use std::marker::PhantomData;
 
-use flotilla_schema::{Described, EdgeEvent, Stored};
+use flotilla_schema::{Described, EdgeEvent, Stored, Text};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -70,7 +70,7 @@ pub enum Ending {
     #[store(code = "lo")]
     Lost,
     #[store(code = "fa")]
-    Failed { reason: String },
+    Failed { reason: Text },
 }
 
 /// The observation that ended a realised lifecycle.
@@ -140,7 +140,7 @@ impl From<&VanishCause> for Ending {
     fn from(cause: &VanishCause) -> Self {
         match cause {
             VanishCause::Lost { .. } => Self::Lost,
-            VanishCause::Failed { reason } => Self::Failed { reason: reason.clone() },
+            VanishCause::Failed { reason } => Self::Failed { reason: reason.as_str().into() },
         }
     }
 }
@@ -152,11 +152,11 @@ states! {
     pub enum LifecycleState => LifecycleLabel {
         Requested { failures: u32, #[store(flatten)] last_failure: Option<Failure> } = "rq",
         /// Observed under `identity`.
-        Realised { identity: String } = "rl",
+        Realised { identity: Text } = "rl",
         /// Its teardown is decided, on its holder's end with nothing live depending on it: it takes
         /// no new dependent, and is live until its teardown completes or it vanishes. `identity`
         /// is the one it was realised under, if it was.
-        Releasing { identity: Option<String> } = "rg",
+        Releasing { identity: Option<Text> } = "rg",
         Gone { ending: Ending } = "go",
         /// The attempts were spent, the last failing with `cause`.
         GaveUp { #[store(flatten)] cause: Cause } = "gu",
@@ -444,7 +444,7 @@ impl<K: LifecycleKind> Machine for Lifecycle<K> {
                     .to([Realised])
                     .changes(["identity"])
                     .gate("the home observes the thing under the given identity", gate_realise)
-                    .effect(|_, _, realise| LifecycleState::Realised { identity: realise.identity.clone() }),
+                    .effect(|_, _, realise| LifecycleState::Realised { identity: realise.identity.as_str().into() }),
             )
             .edge(
                 EdgeDef::<Self, BeginRelease>::new()
@@ -452,7 +452,7 @@ impl<K: LifecycleKind> Machine for Lifecycle<K> {
                     .to([Releasing])
                     .changes(["identity"])
                     .gate("a holder has ended and nothing live depends on the thing", gate_begin_release)
-                    .effect(|_, state, _| LifecycleState::Releasing { identity: state.identity().map(str::to_owned) }),
+                    .effect(|_, state, _| LifecycleState::Releasing { identity: state.identity().map(Text::from) }),
             )
             .edge(
                 EdgeDef::<Self, Release>::new()

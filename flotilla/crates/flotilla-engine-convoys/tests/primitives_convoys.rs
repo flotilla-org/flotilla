@@ -44,7 +44,7 @@ fn request() -> ConvoyRequest {
             retired: false,
             replacements: 0,
             role: "coder".into(),
-            seat: String::new(),
+            seat: Default::default(),
             parent: None,
             supervised_by: address("supervisor"),
         }],
@@ -68,8 +68,8 @@ fn admit(convoys: &Convoys, request: ConvoyRequest, at: Timestamp) -> Result<Str
 
 // Behaviour: a Convoy admitted and edged at this home is in the decided store, and a reopened
 // home restores it at the version its log gave, so the next edge continues from there.
-#[test]
-fn a_convoy_survives_a_restart() {
+#[tokio::test]
+async fn a_convoy_survives_a_restart() {
     let dir = tempfile::tempdir().expect("tempdir");
     {
         let convoys = Convoys::open("home-a", &service(&dir)).expect("open");
@@ -90,7 +90,7 @@ fn a_convoy_survives_a_restart() {
         assert_eq!(convoys.apply("c", submit, Timestamp(2)).expect("submitted"), Version(6));
     }
     let convoys = Convoys::open("home-a", &service(&dir)).expect("reopen");
-    let convoy = convoys.get("c").expect("restored");
+    let convoy = convoys.get("c").expect("the log reads").expect("restored");
     assert_eq!(convoy.version(), Version(6));
     let (_, promise) = convoy.spec().promise(PromiseId(0)).expect("promise");
     assert_eq!(promise.progress.value, Progress::Submitted);
@@ -99,8 +99,8 @@ fn a_convoy_survives_a_restart() {
 // Behaviour (#3587 layer 6 labels ruling): a promise's label is unique within its convoy. The
 // store refuses a second promise of one convoy under a taken label, and two convoys may each
 // have a promise of the same label.
-#[test]
-fn a_label_is_unique_within_its_convoy() {
+#[tokio::test]
+async fn a_label_is_unique_within_its_convoy() {
     let dir = tempfile::tempdir().expect("tempdir");
     let convoys = Convoys::open("home-a", &service(&dir)).expect("open");
     convoys.world(|world| world.projects.put(&Ref::new(address("fleet").as_str()), ()));
@@ -110,15 +110,15 @@ fn a_label_is_unique_within_its_convoy() {
     twice.promises.insert(PromiseId(1), second);
     let error = admit(&convoys, twice, Timestamp(1)).expect_err("a taken label");
     assert_eq!(error.refusal(), None, "the store refuses it, not the machine: {error:?}");
-    assert!(convoys.get("c").is_none(), "nothing was admitted");
+    assert!(convoys.get("c").expect("the log reads").is_none(), "nothing was admitted");
     admit(&convoys, request(), Timestamp(1)).expect("admitted");
     admit(&convoys, ConvoyRequest { launch_of: "d".into(), ..request() }, Timestamp(1)).expect("the same label in another convoy");
 }
 
 // Behaviour (#3721 review): a restored home still holds labels unique, and a store refusal of an
 // edge (a `Declare` under a taken label) leaves the record as it was, in memory and on reopen.
-#[test]
-fn a_taken_label_is_refused_after_a_restart_and_changes_nothing() {
+#[tokio::test]
+async fn a_taken_label_is_refused_after_a_restart_and_changes_nothing() {
     let dir = tempfile::tempdir().expect("tempdir");
     {
         let convoys = Convoys::open("home-a", &service(&dir)).expect("open");
@@ -135,12 +135,12 @@ fn a_taken_label_is_refused_after_a_restart_and_changes_nothing() {
     };
     let error = convoys.apply("c", declare.clone(), Timestamp(2)).expect_err("a taken label");
     assert_eq!(error.refusal(), None, "the store refuses it: {error:?}");
-    let convoy = convoys.get("c").expect("still there");
+    let convoy = convoys.get("c").expect("the log reads").expect("still there");
     // The reservation took 1; the admission's change and entry 2 and 3.
     assert_eq!((convoy.version(), convoy.spec().promises.len()), (Version(3), 1), "nothing changed in memory");
     drop(convoys);
     let convoys = Convoys::open("home-a", &service(&dir)).expect("reopen again");
-    assert_eq!(convoys.get("c").expect("restored").spec().promises.len(), 1, "nothing was stored");
+    assert_eq!(convoys.get("c").expect("the log reads").expect("restored").spec().promises.len(), 1, "nothing was stored");
     let free = Declare { label: "l2-quint".into(), ..declare };
     assert_eq!(convoys.apply("c", free, Timestamp(3)).expect("a free label"), Version(5), "the refusal took no sequence");
 }
@@ -156,6 +156,9 @@ fn each_standing_generation_is_its_own_launch(tc: hegel::TestCase) {
     // Sequences cover both terminal labels, duplicate admission and optional
     // restart before the next generation, across one to three generations.
     let steps = tc.draw(hegel::generators::integers::<usize>().min_value(1).max_value(3));
+    // The home reads the store's views, which follow it on a runtime.
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
     let dir = tempfile::tempdir().expect("tempdir");
     let service = service(&dir);
     let mut convoys = Convoys::open("home-a", &service).expect("open");
@@ -195,23 +198,23 @@ fn each_standing_generation_is_its_own_launch(tc: hegel::TestCase) {
             convoys = Convoys::open("home-a", &service).expect("reopen ended generation");
             convoys.world(|world| world.projects.put(&Ref::new(address("fleet").as_str()), ()));
         }
-        let ended = convoys.get("standing").expect("ended generation");
+        let ended = convoys.get("standing").expect("the log reads").expect("ended generation");
         let mut invalid = standing(request());
         invalid.project = address("missing");
         assert!(admit(&convoys, invalid, Timestamp(5)).is_err(), "gate refusal");
         let mut conflicting = standing(request());
         conflicting.promises.insert(PromiseId(1), conflicting.promises[&PromiseId(0)].clone());
         assert!(admit(&convoys, conflicting, Timestamp(5)).is_err(), "store refusal");
-        assert_eq!(convoys.get("standing").as_ref(), Some(&ended), "a refused admission takes no launch");
+        assert_eq!(convoys.get("standing").expect("the log reads").as_ref(), Some(&ended), "a refused admission takes no launch");
         admit(&convoys, standing(request()), Timestamp(6)).expect("new generation");
-        let next = convoys.get("standing").expect("fresh generation");
+        let next = convoys.get("standing").expect("the log reads").expect("fresh generation");
         assert_eq!(next.label(), ConvoyLabel::Open);
         assert!(next.spec().launch > ended.spec().launch);
         assert_eq!(next.name(), format!("standing#{}", next.spec().launch));
         assert_eq!(next.spec().promise(PromiseId(0)).expect("fresh promise").1.progress.value, Progress::Pending);
         convoys = Convoys::open("home-a", &service).expect("restart fresh generation");
-        assert_eq!(convoys.get("standing").as_ref(), Some(&next), "the newest launch is the role's convoy");
-        let retained = convoys.launch(ended.name()).expect("the ended generation is kept");
+        assert_eq!(convoys.get("standing").expect("the log reads").as_ref(), Some(&next), "the newest launch is the role's convoy");
+        let retained = convoys.launch(ended.name()).expect("the log reads").expect("the ended generation is kept");
         assert_eq!((retained.version(), retained.state()), (ended.version(), ended.state()));
         convoys.world(|world| world.projects.put(&Ref::new(address("fleet").as_str()), ()));
     }

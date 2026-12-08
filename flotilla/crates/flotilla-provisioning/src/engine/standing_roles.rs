@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use flotilla_engine_store::plain::{PendingChange, PlainLog};
 use flotilla_resources::standing_roles::{RunningValues, StandingRoles};
-use flotilla_schema::{NewChange, Timestamp};
+use flotilla_schema::{NewChange, Text, Timestamp};
 use flotilla_schema_sqlite::stream::Service;
 
 use crate::stored::standing_role::StandingRoleRecord;
@@ -29,9 +29,9 @@ impl EngineStandingRoles {
 fn values(record: StandingRoleRecord) -> RunningValues {
     RunningValues {
         strikes: record.strikes,
-        strike_config: record.strike_config,
+        strike_config: record.strike_config.map(String::from),
         backoff_from: record.backoff_from.and_then(Timestamp::to_datetime),
-        last_failure: record.last_failure,
+        last_failure: record.last_failure.map(String::from),
         counted: record.counted,
     }
 }
@@ -40,9 +40,9 @@ fn values(record: StandingRoleRecord) -> RunningValues {
 pub fn record(values: &RunningValues) -> StandingRoleRecord {
     StandingRoleRecord {
         strikes: values.strikes,
-        strike_config: values.strike_config.clone(),
+        strike_config: values.strike_config.as_deref().map(Text::from),
         backoff_from: values.backoff_from.as_ref().map(Timestamp::from_datetime),
-        last_failure: values.last_failure.clone(),
+        last_failure: values.last_failure.as_deref().map(Text::from),
         counted: values.counted,
     }
 }

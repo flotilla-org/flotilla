@@ -6,7 +6,7 @@ Kind tables only; the shared tables are in `fixtures.sql`.
 |---|---|--:|---|---|---|
 | `awaiting_reply` | root | 15 | – | – | `open_by_sender` (sender), `open_by_subject` (subject), `by_message` (message), `deadline` (deadline) |
 | `agent_session` | root | 14 | – | – | `by_convoy` (convoy), `by_vessel` (vessel) |
-| `convoy` | root | 15 | – | `convoy_subjects` (records), `convoy_duties` (child), `convoy_seats` (records), `convoy_promises` (records), `convoy_retired_duties` (state data) | `open_by_project` (project), `open_by_role` (project, role), `by_launch` (project, launch_of, launch) |
+| `convoy` | root | 15 | – | `convoy_subjects` (records), `convoy_duties` (child), `convoy_seats` (records), `convoy_promises` (records), `convoy_retired_duties` (state data) | `unretired` (state_since), `open_by_project` (project), `open_by_role` (project, role), `by_launch` (project, launch_of, launch) |
 | `convoy_subjects` | records | 6 | – | – | `by_subject` (subject) |
 | `convoy_duties` | child | 6 | 1: `scope` 1 | `convoy_duties_scope_promises` (child) | – |
 | `convoy_duties_scope_promises` | child | 3 | – | – | – |
@@ -32,7 +32,7 @@ Kind tables only; the shared tables are in `fixtures.sql`.
 | `terminal_session` | root | 23 | 6: `source` 4, `ending` 2 | `terminal_session_env` (child), `terminal_session_labels` (child) | `by_vessel` (vessel, ordinal), `live_by_pool` (pool) |
 | `terminal_session_env` | child | 3 | – | – | – |
 | `terminal_session_labels` | child | 2 | – | – | – |
-| `vessel` | root | 20 | 2: `ending` 2 | `vessel_shape` (child) | `live_by_host` (host), `by_launch` (convoy, launch_of, launch) |
+| `vessel` | root | 20 | 2: `ending` 2 | `vessel_shape` (child) | `live_by_host` (host), `live` (state_since), `by_launch` (convoy, launch_of, launch) |
 | `vessel_shape` | child | 3 | – | – | – |
 
 Tables wider than 30 columns:

@@ -432,7 +432,7 @@ impl Shippers {
     /// stream key assumed.
     fn crew(&self, launch: &CrewLaunch) -> Result<Option<Crew>, String> {
         let session = launch.agent_session.clone();
-        let Some(found) = self.state.daemon.message_primitives().sessions().get(&session) else { return Ok(None) };
+        let Some(found) = self.state.daemon.message_primitives().sessions().get(&session)? else { return Ok(None) };
         let Some((harness, thread)) = found.state().identity() else { return Ok(None) };
         let spec = found.spec();
         let (Some(convoy), Some(role)) = (&spec.convoy, &spec.role) else { return Ok(None) };

@@ -19,9 +19,11 @@ struct Subject<F: Factory> {
 }
 impl<F: Factory + Default> MessageSubject for Subject<F> {
     fn create(spec: MessageSpec) -> Self {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        // A store-backed harness opens the store's views, which follow its commits on this runtime.
+        let _entered = runtime.enter();
         let factory = F::default();
         let harness = factory.create();
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
         let message = runtime.block_on(harness.backend.enqueue(spec)).expect("enqueue");
         Self { factory, harness, runtime, message, observed: BTreeSet::new() }
     }

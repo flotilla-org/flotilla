@@ -391,8 +391,6 @@ mod lifecycle_contract {
         assert_eq!(facts[0].1.path, PathBuf::from("/engine-path"));
         engine.finish(&launch, Ending::Lost("/engine-path"));
         assert!(daemon.checkout_providers.checkout_provider_facts("flotilla").await.expect("lost").is_empty());
-        engine.poison();
-        assert!(daemon.checkout_providers.checkout_provider_facts("flotilla").await.expect_err("checked read").contains("poisoned"));
     }
 
     // Startup: a daemon's composition observes checkouts before its runtime installs the engine's

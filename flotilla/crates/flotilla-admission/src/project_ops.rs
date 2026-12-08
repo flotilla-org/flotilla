@@ -712,8 +712,13 @@ impl ProjectService<'_> {
                 CharterSource::Repository { repo, path, .. } => (repo.clone(), path.clone()),
                 CharterSource::LocalDirectory { directory } => ("local".into(), directory.clone()),
             };
-            let declaration =
-                RootDeclaration { host: binding.host.clone(), path, source, binding: Some(binding.source.clone()), ops: true };
+            let declaration = RootDeclaration {
+                host: binding.host.clone(),
+                path: path.into(),
+                source: source.into(),
+                binding: Some(binding.source.clone()),
+                ops: true,
+            };
             self.manifest_roots.declare(&namespace, &name, declaration).await?;
             names.push(name);
         }
@@ -1676,12 +1681,12 @@ mod tests {
                 git(&["commit", "-m", "initial"]);
             }
             let source = if local {
-                CharterSource::LocalDirectory { directory: source_dir.path().to_string_lossy().into_owned() }
+                CharterSource::LocalDirectory { directory: source_dir.path().to_string_lossy().into_owned().into() }
             } else {
                 CharterSource::Repository {
-                    repo: source_dir.path().to_string_lossy().into_owned(),
+                    repo: source_dir.path().to_string_lossy().into_owned().into(),
                     branch: "main".into(),
-                    path: String::new(),
+                    path: Default::default(),
                 }
             };
             let runner: Arc<dyn flotilla_provider_runtime::CommandRunner> = Arc::new(ProcessCommandRunner);

@@ -79,7 +79,7 @@ impl AdmissionActions<'_> {
                 Ok(binding) => CommandValue::AccountRebound {
                     convoy: name.clone(),
                     role: role.clone(),
-                    credential: binding.credential.0.clone(),
+                    credential: binding.credential.0.to_string(),
                     account: binding.account.clone(),
                     selection: binding.describe_selection(),
                 },

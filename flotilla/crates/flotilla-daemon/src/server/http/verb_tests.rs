@@ -639,7 +639,7 @@ async fn an_engine_kinds_row_address_acts_on_that_rows_record() {
         flotilla_schema_sqlite::stream::Service::open(&dir.path().join("engine.db"), "home", crate::runtime::decided_registry().unwrap())
             .unwrap(),
     );
-    let mut sessions =
+    let sessions =
         Home::<AgentSession, flotilla_engine_store::StoreLog>::with_log("home", flotilla_engine_store::StoreLog::new(service.store()))
             .unwrap();
     for (name, at) in [("s-1", 1), ("s-2", 2), ("s-3", 3)] {

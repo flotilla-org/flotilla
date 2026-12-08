@@ -1,6 +1,7 @@
 use flotilla_admission::convoy_admission::choose_agents;
 use flotilla_protocol::AgentOverride;
 use flotilla_resources::{CrewSource, CrewSpec, ResolvedCascade, RoleDefinition, Selector, WorkflowTemplateSpec};
+use flotilla_schema::Text;
 use hegel::generators as gs;
 
 fn workflow(selector: Selector) -> WorkflowTemplateSpec {
@@ -32,8 +33,11 @@ fn an_override_wins_then_the_workflow_then_the_role_and_omissions_stay_empty(tc:
         model: tc.draw(some_of(&["opus", "sonnet"])),
         shape: tc.draw(some_of(&["tui", "sdk"])),
     };
-    let role =
-        RoleDefinition { model: tc.draw(some_of(&["fable", "haiku"])), shape: tc.draw(some_of(&["tui", "sdk"])), ..Default::default() };
+    let role = RoleDefinition {
+        model: tc.draw(some_of(&["fable", "haiku"])).map(Text::from),
+        shape: tc.draw(some_of(&["tui", "sdk"])).map(Text::from),
+        ..Default::default()
+    };
     let overridden = tc.draw(gs::booleans());
     let choice = AgentOverride {
         capability: "code".into(),
@@ -51,7 +55,7 @@ fn an_override_wins_then_the_workflow_then_the_role_and_omissions_stay_empty(tc:
     let selector = chosen(&admitted);
     let (model, shape) = match overridden {
         true => (choice.model, choice.shape),
-        false => (template.model.clone().or(role.model), template.shape.clone().or(role.shape)),
+        false => (template.model.clone().or(role.model.map(String::from)), template.shape.clone().or(role.shape.map(String::from))),
     };
     assert_eq!((selector.model.clone(), selector.shape.clone()), (model, shape));
     let recorded = cascade.settings.get("roles.coder.shape").map(|setting| (setting.value.clone(), setting.layer.clone()));

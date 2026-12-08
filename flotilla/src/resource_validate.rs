@@ -1338,7 +1338,7 @@ mod tests {
                     path: charter_dir.path().to_string_lossy().into_owned(),
                     source: "local".into(),
                     binding: Some(flotilla_resources::CharterSource::LocalDirectory {
-                        directory: charter_dir.path().to_string_lossy().into_owned(),
+                        directory: charter_dir.path().to_string_lossy().into_owned().into(),
                     }),
                     ops: false,
                 },

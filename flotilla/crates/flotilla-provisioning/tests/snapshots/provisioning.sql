@@ -178,6 +178,7 @@ CREATE INDEX "checkout_by_environment" ON "checkout" ("environment");
 CREATE INDEX "checkout_by_holder" ON "checkout" ("holder") WHERE "holder" IS NOT NULL;
 CREATE INDEX "checkout_by_launch" ON "checkout" ("launch_of", "launch");
 CREATE INDEX "checkout_by_repository" ON "checkout" ("repository");
+CREATE INDEX "checkout_live" ON "checkout" ("state_since") WHERE "state" IN ('rq', 'rl', 'rg');
 INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('ck', 'source', 'ad', 'Adopted'),
   ('ck', 'source', 'fc', 'FreshClone'),
@@ -336,6 +337,7 @@ CREATE TABLE "clone" (
 CREATE INDEX "clone_by_environment" ON "clone" ("environment", "repository");
 CREATE INDEX "clone_by_launch" ON "clone" ("launch_of", "launch");
 CREATE INDEX "clone_by_repository" ON "clone" ("repository");
+CREATE INDEX "clone_live" ON "clone" ("state_since") WHERE "state" IN ('rq', 'rl', 'rg');
 INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('cl', 'state', 'go', 'Gone'),
   ('cl', 'state', 'gu', 'GaveUp'),
@@ -507,6 +509,7 @@ CREATE TABLE "environment" (
 ) STRICT;
 CREATE INDEX "environment_by_holder" ON "environment" ("holder") WHERE "holder" IS NOT NULL;
 CREATE INDEX "environment_by_image_build" ON "environment" ("image_build") WHERE "image_build" IS NOT NULL;
+CREATE INDEX "environment_live" ON "environment" ("state_since") WHERE "state" IN ('rq', 'rl', 'rg');
 CREATE INDEX "environment_live_by_provider" ON "environment" ("provider") WHERE "state" IN ('rq', 'rl', 'rg');
 INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('ev', 'state', 'go', 'Gone'),
@@ -663,6 +666,7 @@ CREATE TABLE "image_build" (
 ) STRICT;
 CREATE INDEX "image_build_by_composition" ON "image_build" ("composition");
 CREATE INDEX "image_build_by_launch" ON "image_build" ("launch_of", "launch");
+CREATE INDEX "image_build_live" ON "image_build" ("state_since") WHERE "state" IN ('rq', 'rl', 'rg');
 INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('ib', 'architecture', 'a6', 'Amd64'),
   ('ib', 'architecture', 'r6', 'Arm64'),

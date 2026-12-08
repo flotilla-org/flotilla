@@ -8,14 +8,14 @@ use std::{
     sync::Arc,
 };
 
-#[test]
-fn retired_seats_keep_their_names_and_replicas_follow_seat_edges() {
+#[tokio::test]
+async fn retired_seats_keep_their_names_and_replicas_follow_seat_edges() {
     let name = "project:flotilla/convoy:governor";
     let address: Address = name.parse().unwrap();
     let store = Arc::new(StoreHandle::new(
         Store::open(rusqlite::Connection::open_in_memory().unwrap(), "home", convoy_registry().unwrap()).unwrap(),
     ));
-    let mut home = Home::<Convoy, _>::with_log("home", StoreLog::new(Arc::clone(&store))).unwrap();
+    let home = Home::<Convoy, _>::with_log("home", StoreLog::new(Arc::clone(&store))).unwrap();
     let project: Address = "project:flotilla".parse().unwrap();
     let authority = Ref::new("ensure");
     let by = SeatName::new("governor", "");
@@ -110,7 +110,7 @@ fn retired_seats_keep_their_names_and_replicas_follow_seat_edges() {
     home.apply(name, link(), &world, Timestamp(5)).unwrap();
     home.apply(name, Unlink { subject: change.clone(), by: by.clone(), authority: authority.clone() }, &world, Timestamp(5)).unwrap();
     home.apply(name, link(), &world, Timestamp(5)).unwrap();
-    let held = home.get(name).unwrap();
+    let held = home.get(name).unwrap().unwrap();
     assert_eq!(held.spec().seats.len(), 3);
     assert_eq!(held.spec().seat(&child).unwrap().1.failed.as_deref(), Some("crashed"));
     assert_eq!(held.spec().subjects.iter().map(|row| row.record.unlinked).collect::<Vec<_>>(), [true, false]);
@@ -121,7 +121,7 @@ fn retired_seats_keep_their_names_and_replicas_follow_seat_edges() {
         let mut read = database.read().unwrap();
         let id = read.resolve(Resource::<Convoy>::CODE, name, "home").unwrap().unwrap();
         let loaded = read.load::<Resource<Convoy>>(id).unwrap().unwrap();
-        assert_eq!(&loaded.value, held);
+        assert_eq!(&loaded.value, &*held);
         let changes = read.changes(id, 0, 100).unwrap();
         let headers = read.changes_of(&changes).unwrap();
         let mut replica = Store::open(rusqlite::Connection::open_in_memory().unwrap(), "replica", convoy_registry().unwrap()).unwrap();
@@ -133,17 +133,17 @@ fn retired_seats_keep_their_names_and_replicas_follow_seat_edges() {
         }
         let peer_id = write.resolve(Resource::<Convoy>::CODE, name, "home").unwrap().unwrap();
         let after = write.load::<Resource<Convoy>>(peer_id).unwrap().unwrap();
-        assert_eq!(&after.value, held);
+        assert_eq!(&after.value, &*held);
         write.commit().unwrap();
     }
     assert!(matches!(
         home.apply(name, ReplaceSeat(a.clone()), &world, Timestamp(6)),
         Err(WriteError::Refused(ConvoyRefusal::ReplacementsExhausted))
     ));
-    let held = home.get(name).unwrap();
+    let held = home.get(name).unwrap().unwrap();
     let mut database = store.lock().unwrap();
     let mut read = database.read().unwrap();
     let id = read.resolve(Resource::<Convoy>::CODE, name, "home").unwrap().unwrap();
     let loaded = read.load::<Resource<Convoy>>(id).unwrap().unwrap();
-    assert_eq!(&loaded.value, held);
+    assert_eq!(&loaded.value, &*held);
 }

@@ -29,18 +29,19 @@ fn intent(receiver: &str, body: &str) -> Intent {
     flotilla_engine_messages_testkit::intent("system:turn-rules", receiver, MessageRelation::System, body)
 }
 
-/// The Messages decoded and converted.
+/// The Messages read and converted: the views hold each record decoded, so a read decodes none and
+/// counts the records it returns.
 fn cost(reads: &ReadCounts) -> (u64, u64) {
-    reads.get("Message").map_or((0, 0), |counts| (counts.decoded, counts.converted))
+    reads.get("Message").map_or((0, 0), |counts| (counts.rows, counts.converted))
 }
 
-/// `work`'s result and the Messages it decoded and converted.
+/// `work`'s result and the Messages it read and converted.
 async fn measured<T>(work: impl Future<Output = T>) -> (T, (u64, u64)) {
     let (value, reads) = measure(work).await;
     (value, cost(&reads))
 }
 
-/// `work`'s result and the Messages it decoded and converted, read on this thread.
+/// `work`'s result and the Messages it read and converted, read on this thread.
 fn measured_now<T>(work: impl FnOnce() -> T) -> (T, (u64, u64)) {
     let (value, reads) = measure_now(work);
     (value, cost(&reads))

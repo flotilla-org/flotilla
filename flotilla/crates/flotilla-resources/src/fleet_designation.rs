@@ -1,4 +1,4 @@
-use flotilla_schema::Stored;
+use flotilla_schema::{Stored, Text};
 use serde::{Deserialize, Serialize};
 
 use crate::{ApiPaths, InputMeta, NoStatusPatch, ReplicationClass, Resource, ResourceError};
@@ -44,9 +44,9 @@ pub struct FleetDesignationSpec {
 #[serde(deny_unknown_fields)]
 pub struct ImageCacheBinding {
     /// Registry host and repository prefix, without a tag or digest.
-    pub repository: String,
-    pub pull_credential: String,
-    pub push_credential: String,
+    pub repository: Text,
+    pub pull_credential: Text,
+    pub push_credential: Text,
 }
 impl ImageCacheBinding {
     pub fn validate(&self) -> Result<(), String> {

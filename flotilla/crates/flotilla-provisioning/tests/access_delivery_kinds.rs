@@ -75,20 +75,20 @@ fn access_delivery_round_trips(tc: hegel::TestCase) {
     let needs = (0..tc.draw(gs::integers::<usize>().max_value(3)))
         .map(|_| {
             let mechanism = MECHANISMS[tc.draw(gs::integers::<usize>().max_value(MECHANISMS.len() - 1))];
-            (tc.draw(text()), DeliveredNeed { mechanism, digest: tc.draw(text()), at: at() })
+            (tc.draw(text()).into(), DeliveredNeed { mechanism, digest: tc.draw(text()).into(), at: at() })
         })
         .collect();
     let retry = tc.draw(gs::booleans()).then(|| DeliveryRetry {
-        need: tc.draw(text()),
+        need: tc.draw(text()).into(),
         attempts: tc.draw(gs::integers::<u32>()),
-        error: tc.draw(text()),
+        error: tc.draw(text()).into(),
         next_at: at(),
     });
     let spec = AccessDeliverySpec {
-        access: tc.draw(text()),
-        place: tc.draw(text()),
-        harness: tc.draw(text()),
-        home: tc.draw(text()),
+        access: tc.draw(text()).into(),
+        place: tc.draw(text()).into(),
+        harness: tc.draw(text()).into(),
+        home: tc.draw(text()).into(),
         needs,
         retry,
     };

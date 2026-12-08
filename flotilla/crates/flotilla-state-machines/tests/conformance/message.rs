@@ -229,7 +229,7 @@ impl Conformance for MessageConformance {
     type Subject = Home<Message>;
 
     fn create(state: &Value) -> Home<Message> {
-        let mut home = Home::<Message>::new("home").expect("valid declaration");
+        let home = Home::<Message>::new("home").expect("valid declaration");
         home.create(NAME, spec_of(payload(state)), &MemoryMessageWorld::default(), Timestamp(0)).expect("created");
         home
     }
@@ -267,7 +267,8 @@ impl Conformance for MessageConformance {
             }
             "DropMessage" => {
                 let now = tick(number(&o["now"]));
-                let spec = home.get(NAME).expect("exists").spec();
+                let held = home.get(NAME).expect("the log reads").expect("exists");
+                let spec = held.spec();
                 let world = match drop_world(spec, o, now) {
                     Ok(world) => world,
                     Err(reason) => return Step::Unrealisable(reason),
@@ -280,14 +281,16 @@ impl Conformance for MessageConformance {
     }
 
     fn encode(home: &Home<Message>) -> Value {
-        flotilla_quint_testkit::message::message_value_at(home.get(NAME).expect("exists"), UNIT, HARNESS_DEADLINE, |receiver| Receiver {
-            id: receiver.id.strip_prefix('s').expect("graph session id").into(),
-            ..receiver.clone()
-        })
+        flotilla_quint_testkit::message::message_value_at(
+            &home.get(NAME).expect("the log reads").expect("exists"),
+            UNIT,
+            HARNESS_DEADLINE,
+            |receiver| Receiver { id: receiver.id.strip_prefix('s').expect("graph session id").into(), ..receiver.clone() },
+        )
     }
 
     fn version(home: &Home<Message>) -> u64 {
-        home.get(NAME).expect("exists").version().0
+        home.get(NAME).expect("the log reads").expect("exists").version().0
     }
 }
 

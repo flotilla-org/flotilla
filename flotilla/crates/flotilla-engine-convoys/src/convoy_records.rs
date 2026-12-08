@@ -4,16 +4,19 @@
 //! Each launch is read keyed, by index or by scan at its home, and mapped into a
 //! [`ConvoyRecord`]: its seats and promises under their old crews `(work, role)` by the one
 //! mapping in [`super::convoy_map`], its admission time and its links' times from the log, and
-//! each seat's stall from the open stall records about it, as the store's [`OpenAwaiting`] holds
+//! each seat's stall from the open stall records about it, as [`OpenAwaiting`] reads
 //! them. This home's launches and other homes' replicas read the same way.
 
 use std::{collections::BTreeMap, sync::Arc};
 
 use chrono::{DateTime, Utc};
 use flotilla_address::{Address, Kind as AddressKind};
-use flotilla_engine_store::{follow::Followed, watch::EngineWatch};
+use flotilla_engine_store::{
+    follow::Followed,
+    views::{Found, ResourceLog, ViewCursor, ViewRead, Views},
+    watch::EngineWatch,
+};
 use flotilla_protocol::Relationship;
-use flotilla_provisioning::engine::{log_cursor::LogCursor, reads::StoreReads};
 use flotilla_resources::{
     address::subject_for,
     convoy::{admission::AdmissionDocument, engine::seat_address},
@@ -25,8 +28,8 @@ use flotilla_resources::{
     promises::SubmissionVerdict,
     ConvoyStatus, DiscoveredSubject, SubjectDiscovery, SubjectDiscoverySource,
 };
-use flotilla_schema::{Code, CodeEnum, Event, Identity, IndexQuery, Kind, KindCode, Timestamp};
-use flotilla_schema_sqlite::{stream::Service, Loaded, Read, ResourceId, Snapshot, StoreError};
+use flotilla_schema::{Code, CodeEnum, CreatedAt, Event, Identity, IndexQuery, Kind, KindCode, Timestamp};
+use flotilla_schema_sqlite::{stream::Service, Snapshot, StoreError};
 use flotilla_state_machines::{
     machines::{
         awaiting_reply::{AwaitingReply, AwaitingReplySpec},
@@ -44,18 +47,16 @@ use flotilla_engine_messages::awaiting::{OpenAwaiting, STALL};
 /// How many changes a slow follower may fall behind by; one that lags rereads everything.
 const CHANGES: usize = 256;
 
-/// One page of a scan or index read.
-const PAGE: u32 = 64;
-
-/// The [`ConvoyRecords`] port over one decided store.
+/// The [`ConvoyRecords`] port over one decided store, read from its views.
 pub struct EngineConvoyRecords {
     home: String,
     service: Arc<Service>,
+    views: Views,
     memory: Arc<ConvoyMemory>,
     /// Every home's open AwaitingReply records, which say which seats are stalled.
     stalls: Arc<OpenAwaiting>,
     changes: tokio::sync::broadcast::Sender<ConvoyChange>,
-    /// Whether the store held an open launch without a stored role when first asked: one admitted
+    /// Whether the views held an open launch without a stored role when first asked: one admitted
     /// before the role was stored (ADR 0047 N->N+1). Remove with the `Option` on the spec's role.
     unstored_roles: Arc<std::sync::OnceLock<bool>>,
 }
@@ -66,128 +67,88 @@ fn followed_kinds() -> [KindCode; 2] {
     [<Resource<Convoy> as Kind>::CODE, <Resource<AwaitingReply> as Kind>::CODE]
 }
 
+type Launch = Found<Resource<Convoy>>;
+
 impl EngineConvoyRecords {
-    /// The port at `home` over `service`, with the home's notes in `memory`, which its writers
-    /// share, and the store's open AwaitingReply records in `stalls`.
-    /// Whether the store holds an open launch without a stored role is read here, at startup, so
-    /// no role read pays for the scan (ADR 0047 N->N+1; remove with the `Option` on the spec's
-    /// role).
-    pub fn new(home: &str, service: Arc<Service>, memory: Arc<ConvoyMemory>, stalls: Arc<OpenAwaiting>) -> Self {
+    /// The port at `home` over `service`'s views, with the home's notes in `memory`, which its
+    /// writers share, and the store's open AwaitingReply records in `stalls`. Whether the views
+    /// hold an open launch without a stored role is read here, at startup (ADR 0047 N->N+1;
+    /// remove with the `Option` on the spec's role). Blocking when it opens the views.
+    pub fn new(home: &str, service: Arc<Service>, memory: Arc<ConvoyMemory>, stalls: Arc<OpenAwaiting>) -> Result<Self, String> {
+        let views = Views::of(&service.store()).map_err(|error| format!("engine convoys' views: {error}"))?;
         let records = Self {
             home: home.to_owned(),
             service,
+            views,
             memory,
             stalls,
             changes: tokio::sync::broadcast::channel(CHANGES).0,
             unstored_roles: Arc::default(),
         };
-        // One that cannot be read now is read at the first role read.
-        if let Err(error) = records.read("unstored roles", |read| records.unstored_roles(read)) {
-            tracing::debug!(%error, "whether open launches lack a stored role is read at the first role read");
-        }
-        records
+        // Read here, at startup, so no role read pays for the scan.
+        records.unstored_roles(&records.read()?);
+        Ok(records)
     }
 
     /// Follows the convoys' records and the stall records about their seats in the store's log,
     /// at every home, telling [`ConvoyRecords::changes`] of each. It runs at the store's commits.
     pub fn follow(&self) -> Result<tokio::task::JoinHandle<()>, String> {
         let mut watch = EngineWatch::start(Arc::clone(&self.service), followed_kinds()).map_err(|error| error.to_string())?;
-        let changes = self.changes.clone();
+        let (views, changes) = (self.views.clone(), self.changes.clone());
         Ok(tokio::spawn(async move {
             loop {
-                match watch.next(changes_of).await {
+                watch.woken().await;
+                let followed = watch.take();
+                match views.read() {
                     // No follower is no reason to stop: one may subscribe later.
-                    Ok(followed) => followed.into_iter().for_each(|change| drop(changes.send(change))),
-                    Err(error) => tracing::warn!(%error, "the convoys' changes could not be read from the log; retrying"),
+                    Ok(read) => changes_of(&read, followed).into_iter().for_each(|change| drop(changes.send(change))),
+                    Err(error) => tracing::warn!(%error, "the convoys' changes could not be read; a reader rereads at its next pass"),
                 }
             }
         }))
     }
 
-    /// Whether the store holds an open launch without a stored role, read once by loading every
-    /// launch at every home (ADR 0047 N->N+1; remove with the `Option` on the spec's role).
-    fn unstored_roles(&self, read: &mut Read<'_>) -> Result<bool, StoreError> {
-        if let Some(unstored) = self.unstored_roles.get() {
-            return Ok(*unstored);
-        }
-        for home in self.service.homes() {
-            let mut after = None;
-            loop {
-                let page = read.scan::<Resource<Convoy>>(&home, after, PAGE)?;
-                for id in page.ids {
-                    if read
-                        .load::<Resource<Convoy>>(id)?
-                        .is_some_and(|loaded| loaded.value.label() == ConvoyLabel::Open && loaded.value.spec().role.is_none())
-                    {
-                        return Ok(*self.unstored_roles.get_or_init(|| true));
-                    }
-                }
-                after = page.next;
-                if after.is_none() {
-                    break;
-                }
-            }
-        }
-        Ok(*self.unstored_roles.get_or_init(|| false))
+    /// Whether the views hold an open launch without a stored role, read once over every launch
+    /// at every home (ADR 0047 N->N+1; remove with the `Option` on the spec's role).
+    fn unstored_roles(&self, read: &ViewRead) -> bool {
+        *self.unstored_roles.get_or_init(|| {
+            read.homes().any(|home| {
+                read.every::<Resource<Convoy>>(home)
+                    .iter()
+                    .any(|launch| launch.value.label() == ConvoyLabel::Open && launch.value.spec().role.is_none())
+            })
+        })
     }
 
-    fn read<T>(&self, what: &str, read: impl FnOnce(&mut Read<'_>) -> Result<T, StoreError>) -> Result<T, String> {
-        self.service.with_reader(|store| read(&mut store.read()?)).map_err(|error| format!("engine convoys {what}: {error}"))
-    }
-
-    /// Every launch at `home`. One whose record cannot be read is listed as unreadable, so it
-    /// neither hides the others nor reads as absent.
-    /// Every home's launches `query` selects through its index, retired ones left out.
-    fn paged(read: &mut Read<'_>, stalls: &OpenAwaiting, query: &IndexQuery<ConvoySpec>) -> Result<ConvoyListing, StoreError> {
-        Self::paged_where(read, stalls, query, |_| true)
-    }
-
-    /// The launches `query` pages through that `keep` keeps.
-    fn paged_where(
-        read: &mut Read<'_>,
-        stalls: &OpenAwaiting,
-        query: &IndexQuery<ConvoySpec>,
-        keep: impl Fn(&Resource<Convoy>) -> bool,
-    ) -> Result<ConvoyListing, StoreError> {
+    /// The launches `query` selects at every home, retired ones left out. One whose record cannot
+    /// be read is listed as unreadable, so it neither hides the others nor reads as absent.
+    fn listing_of(&self, launches: Vec<Launch>) -> Result<ConvoyListing, String> {
         let mut listing = ConvoyListing::default();
-        let mut after = None;
-        loop {
-            let page = read.page(query, after.as_ref(), PAGE)?;
-            for id in page.ids {
-                if let Some(loaded) = read.load::<Resource<Convoy>>(id)?.filter(|loaded| keep(&loaded.value)) {
-                    match entry(read, stalls, loaded, Retired::Skip)? {
-                        Some(Ok(record)) => listing.records.push(record),
-                        Some(Err(unreadable)) => listing.unreadable.push(unreadable),
-                        None => {}
-                    }
-                }
-            }
-            after = page.next;
-            if after.is_none() {
-                return Ok(listing);
+        for launch in launches {
+            match entry(&self.views, &self.stalls, launch, Retired::Skip).map_err(|error| format!("engine convoys: {error}"))? {
+                Some(Ok(record)) => listing.records.push(record),
+                Some(Err(unreadable)) => listing.unreadable.push(unreadable),
+                None => {}
             }
         }
+        Ok(listing)
     }
 
-    fn scan(read: &mut Read<'_>, stalls: &OpenAwaiting, home: &str) -> Result<ConvoyListing, StoreError> {
-        let mut listing = ConvoyListing::default();
-        let mut after = None;
-        loop {
-            let page = read.scan::<Resource<Convoy>>(home, after, PAGE)?;
-            for id in page.ids {
-                if let Some(loaded) = read.load::<Resource<Convoy>>(id)? {
-                    match entry(read, stalls, loaded, Retired::Skip)? {
-                        Some(Ok(record)) => listing.records.push(record),
-                        Some(Err(unreadable)) => listing.unreadable.push(unreadable),
-                        None => {}
-                    }
-                }
-            }
-            after = page.next;
-            if after.is_none() {
-                return Ok(listing);
-            }
-        }
+    /// The views as of now, this home's writes in them.
+    fn read(&self) -> Result<ViewRead, String> {
+        self.views.read().map_err(|error| format!("engine convoys: {error}"))
+    }
+
+    fn indexed(&self, what: &str, query: &IndexQuery<ConvoySpec>) -> Result<Vec<Launch>, String> {
+        self.read()?.query(query).map_err(|error| format!("engine convoys {what}: {error}"))
+    }
+
+    fn record(&self, launch: Launch) -> Result<Option<ConvoyRecord>, String> {
+        let name = launch.name.clone();
+        entry(&self.views, &self.stalls, launch, Retired::Read)
+            .map_err(|error| format!("engine convoys {name}: {error}"))?
+            .transpose()
+            .map_err(|unreadable| format!("engine convoys {name}: {}", unreadable.reason))
     }
 }
 
@@ -201,167 +162,143 @@ impl ConvoyRecords for EngineConvoyRecords {
     }
 
     fn get(&self, name: &str, home: Option<&str>) -> Result<Option<ConvoyRecord>, String> {
-        let home = home.unwrap_or(&self.home).to_owned();
-        self.read(&format!("{name} at {home}"), |read| {
-            let Some(id) = read.resolve(<Resource<Convoy> as Kind>::CODE, name, &home)? else { return Ok(None) };
-            let Some(loaded) = read.load::<Resource<Convoy>>(id)? else { return Ok(None) };
-            record(read, &self.stalls, loaded)
-        })
+        let home = home.unwrap_or(&self.home);
+        let Some(launch) = self.read()?.named::<Resource<Convoy>>(name).into_iter().find(|launch| &*launch.home == home) else {
+            return Ok(None);
+        };
+        self.record(launch)
     }
 
     fn named(&self, name: &str, home: Option<&str>) -> Result<ConvoyListing, String> {
-        let code = <Resource<Convoy> as Kind>::CODE;
-        self.read(&format!("{name} at {}", home.unwrap_or("every home")), |read| {
-            let mut listing = ConvoyListing::default();
-            let ids = match home {
-                Some(home) => read.resolve(code, name, home)?.into_iter().collect(),
-                None => read.resolve_named(code, name)?,
-            };
-            for id in ids {
-                if let Some(loaded) = read.load::<Resource<Convoy>>(id)? {
-                    match entry(read, &self.stalls, loaded, Retired::Read)? {
-                        Some(Ok(record)) => listing.records.push(record),
-                        Some(Err(unreadable)) => listing.unreadable.push(unreadable),
-                        None => {}
-                    }
-                }
+        let mut listing = ConvoyListing::default();
+        for launch in self.read()?.named::<Resource<Convoy>>(name) {
+            if home.is_some_and(|home| home != &*launch.home) {
+                continue;
             }
-            Ok(listing)
-        })
+            match entry(&self.views, &self.stalls, launch, Retired::Read).map_err(|error| format!("engine convoys {name}: {error}"))? {
+                Some(Ok(record)) => listing.records.push(record),
+                Some(Err(unreadable)) => listing.unreadable.push(unreadable),
+                None => {}
+            }
+        }
+        Ok(listing)
     }
 
     fn archived(&self, name: &str, home: &str) -> Result<bool, String> {
         let identity = Identity { kind: <Resource<Convoy> as Kind>::CODE, name: name.to_owned(), home: home.to_owned() };
-        self.read(&format!("{name} at {home}'s archive"), |read| flotilla_engine_store::archive::archived(read, &identity))
+        self.service
+            .with_reader(|store| flotilla_engine_store::archive::archived(&mut store.read()?, &identity))
+            .map_err(|error| format!("engine convoys {name} at {home}'s archive: {error}"))
     }
 
     fn newest(&self, of: &str, project: &str, home: Option<&str>) -> Result<Option<ConvoyRecord>, String> {
-        let home = home.unwrap_or(&self.home).to_owned();
+        let home = home.unwrap_or(&self.home);
         let project = Address::project(project).map_err(|error| format!("project `{project}`: {error}"))?;
-        self.read(&format!("newest launch of {of} at {home}"), |read| {
-            let query = ConvoySpec::by_launch(&project, &of.to_owned());
-            let Some((id, _)) = read.integer_index_keys_before(&query, &home, i64::MAX, 1)?.first().copied() else { return Ok(None) };
-            let Some(loaded) = read.load::<Resource<Convoy>>(id)? else { return Ok(None) };
-            record(read, &self.stalls, loaded)
-        })
+        let query = ConvoySpec::by_launch(&project, &of.into());
+        // The index orders a launch's numbers ascending: the newest is the last.
+        let newest =
+            self.read()?.query_at(&query, home).map_err(|error| format!("engine convoys newest launch of {of} at {home}: {error}"))?.pop();
+        newest.map_or(Ok(None), |launch| self.record(launch))
     }
 
     fn open_in(&self, project: &str) -> Result<ConvoyListing, String> {
         let address = Address::project(project).map_err(|error| format!("project `{project}`: {error}"))?;
-        self.read(&format!("open launches in {project}"), |read| Self::paged(read, &self.stalls, &ConvoySpec::open_by_project(&address)))
+        self.listing_of(self.indexed(&format!("open launches in {project}"), &ConvoySpec::open_by_project(&address))?)
     }
 
     fn of_project(&self, project: &str) -> Result<ConvoyListing, String> {
         let address = Address::project(project).map_err(|error| format!("project `{project}`: {error}"))?;
-        self.read(&format!("launches in {project}"), |read| Self::paged(read, &self.stalls, &ConvoySpec::of_project(&address)))
+        self.listing_of(self.indexed(&format!("launches in {project}"), &ConvoySpec::of_project(&address))?)
     }
 
     fn linked_to(&self, subject: &Address) -> Result<ConvoyListing, String> {
-        self.read(&format!("launches linked to {subject}"), |read| Self::paged(read, &self.stalls, &ConvoySpec::linked_to(subject)))
+        self.listing_of(self.indexed(&format!("launches linked to {subject}"), &ConvoySpec::linked_to(subject))?)
     }
 
     fn launches_of(&self, of: &str, project: &str) -> Result<ConvoyListing, String> {
         let address = Address::project(project).map_err(|error| format!("project `{project}`: {error}"))?;
-        self.read(&format!("launches of {of} in {project}"), |read| {
-            Self::paged(read, &self.stalls, &ConvoySpec::by_launch(&address, &of.to_owned()))
-        })
+        self.listing_of(self.indexed(&format!("launches of {of} in {project}"), &ConvoySpec::by_launch(&address, &of.into()))?)
     }
 
     fn open_of_role(&self, project: &str, role: &str) -> Result<ConvoyListing, String> {
         let address = Address::project(project).map_err(|error| format!("project `{project}`: {error}"))?;
-        self.read(&format!("open {role} launches in {project}"), |read| {
-            let mut listing = Self::paged(read, &self.stalls, &ConvoySpec::open_by_role(&address, &role.to_owned()))?;
-            // ADR 0047 N->N+1: a launch admitted before its role was stored has none in the index.
-            // While the store held one at the first ask, the project's open launches without one
-            // are read and judged by the role their admission names. A launch written since
-            // always stores its role. Remove with the `Option` on the spec's role.
-            if !self.unstored_roles(read)? {
-                return Ok(listing);
-            }
-            let unstored =
-                Self::paged_where(read, &self.stalls, &ConvoySpec::open_by_project(&address), |convoy| convoy.spec().role.is_none())?;
-            listing.records.extend(unstored.records.into_iter().filter(|record| record.role() == role));
-            listing.unreadable.extend(unstored.unreadable);
-            Ok(listing)
-        })
+        let read = self.read()?;
+        let what = format!("open {role} launches in {project}");
+        let mut listing = self.listing_of(
+            read.query(&ConvoySpec::open_by_role(&address, &role.into())).map_err(|error| format!("engine convoys {what}: {error}"))?,
+        )?;
+        // ADR 0047 N->N+1: a launch admitted before its role was stored has none in the index.
+        // While the views held one at the first ask, the project's open launches without one
+        // are read and judged by the role their admission names. A launch written since
+        // always stores its role. Remove with the `Option` on the spec's role.
+        if !self.unstored_roles(&read) {
+            return Ok(listing);
+        }
+        let open: Vec<Launch> =
+            read.query(&ConvoySpec::open_by_project(&address)).map_err(|error| format!("engine convoys {what}: {error}"))?;
+        let unstored = self.listing_of(open.into_iter().filter(|launch| launch.value.spec().role.is_none()).collect())?;
+        listing.records.extend(unstored.records.into_iter().filter(|record| record.role() == role));
+        listing.unreadable.extend(unstored.unreadable);
+        Ok(listing)
     }
 
     fn holds(&self, name: &str, home: Option<&str>) -> Result<Option<LaunchHolds>, String> {
-        let home = home.unwrap_or(&self.home).to_owned();
-        self.read(&format!("{name}'s holds at {home}"), |read| {
-            let Some(id) = read.resolve(<Resource<Convoy> as Kind>::CODE, name, &home)? else { return Ok(None) };
-            let Some(loaded) = read.load::<Resource<Convoy>>(id)? else { return Ok(None) };
-            let label = loaded.value.label();
-            if label == ConvoyLabel::Retired {
-                return Ok(Some(LaunchHolds::Retired));
-            }
-            let held = holds(read, &loaded.value, &home)?;
-            Ok(Some(if label == ConvoyLabel::Open { LaunchHolds::Open(held) } else { LaunchHolds::Ended(held) }))
-        })
+        let home = home.unwrap_or(&self.home);
+        let read = self.read()?;
+        let Some(launch) = read.get::<Resource<Convoy>>(name, home) else { return Ok(None) };
+        let label = launch.label();
+        if label == ConvoyLabel::Retired {
+            return Ok(Some(LaunchHolds::Retired));
+        }
+        let held = holds(&read, &launch, home).map_err(|error| format!("engine convoys {name}'s holds at {home}: {error}"))?;
+        Ok(Some(if label == ConvoyLabel::Open { LaunchHolds::Open(held) } else { LaunchHolds::Ended(held) }))
     }
 
     fn newest_holding(&self, role: &str, project: Option<&str>) -> Result<Option<ConvoyRecord>, String> {
-        let homes = self.service.homes();
-        self.read(&format!("the newest launch holding {role}"), |read| {
-            // No index names a launch by its role: each launch's admission is read, and only the
-            // one chosen is read whole.
-            let mut newest_in: BTreeMap<String, (DateTime<Utc>, ResourceId)> = BTreeMap::new();
-            for home in &homes {
-                let mut after = None;
-                loop {
-                    let page = read.scan::<Resource<Convoy>>(home, after, PAGE)?;
-                    for id in page.ids {
-                        let Some(loaded) = read.load::<Resource<Convoy>>(id)? else { continue };
-                        let spec = loaded.value.spec();
-                        let Some(held_in) = spec.project.get(AddressKind::Project).filter(|held_in| !held_in.is_empty()) else {
-                            continue;
-                        };
-                        if project.is_some_and(|project| project != held_in) {
-                            continue;
-                        }
-                        let Ok(admission) = AdmissionDocument::decode(loaded.value.name(), spec.admission.value().bytes()) else {
-                            continue;
-                        };
-                        if admission.ensure_admission.as_ref().map_or(admission.role.as_str(), |ensure| ensure.role.as_str()) != role {
-                            continue;
-                        }
-                        let admitted = read.creation_time(id)?.to_datetime();
-                        // A home's launches scan in the order written: of two admitted at one
-                        // instant, the later written is the newer.
-                        let newest = newest_in.entry(held_in.to_owned()).or_insert((admitted, id));
-                        if admitted >= newest.0 {
-                            *newest = (admitted, id);
-                        }
-                    }
-                    after = page.next;
-                    if after.is_none() {
-                        break;
-                    }
+        let read = self.read()?;
+        // No index names a launch by its role: each launch's admission is read, and only the
+        // one chosen is read whole.
+        let mut newest_in: BTreeMap<String, (CreatedAt, u64, Launch)> = BTreeMap::new();
+        for home in read.homes() {
+            for launch in read.every::<Resource<Convoy>>(home) {
+                let spec = launch.value.spec();
+                let Some(held_in) = spec.project.get(AddressKind::Project).filter(|held_in| !held_in.is_empty()) else {
+                    continue;
+                };
+                if project.is_some_and(|project| project != held_in) {
+                    continue;
+                }
+                let Ok(admission) = AdmissionDocument::decode(launch.value.name(), spec.admission.value().bytes()) else {
+                    continue;
+                };
+                if admission.ensure_admission.as_ref().map_or(admission.role.as_str(), |ensure| ensure.role.as_str()) != role {
+                    continue;
+                }
+                // Of two admitted at one instant, the later written is the newer.
+                let order = (launch.created_at, launch.arrival);
+                let held_in = held_in.to_owned();
+                if newest_in.get(&held_in).is_none_or(|(at, arrival, _)| order >= (*at, *arrival)) {
+                    newest_in.insert(held_in, (order.0, order.1, launch));
                 }
             }
-            // A plain name holds its role in one project, or names none (run 3 F6).
-            if newest_in.len() > 1 {
-                return Ok(Err(several_projects(role, newest_in.keys())));
-            }
-            let Some((_, (_, id))) = newest_in.pop_first() else { return Ok(Ok(None)) };
-            let Some(loaded) = read.load::<Resource<Convoy>>(id)? else { return Ok(Ok(None)) };
-            Ok(Ok(entry(read, &self.stalls, loaded, Retired::Read)?.and_then(Result::ok)))
-        })?
+        }
+        // A plain name holds its role in one project, or names none (run 3 F6).
+        if newest_in.len() > 1 {
+            return Err(several_projects(role, newest_in.keys()));
+        }
+        let Some((_, (_, _, launch))) = newest_in.pop_first() else { return Ok(None) };
+        Ok(entry(&self.views, &self.stalls, launch, Retired::Read)
+            .map_err(|error| format!("engine convoys the newest launch holding {role}: {error}"))?
+            .and_then(Result::ok))
     }
 
     fn at(&self, home: &str) -> Result<ConvoyListing, String> {
-        self.read(&format!("at {home}"), |read| Self::scan(read, &self.stalls, home))
+        self.listing_of(self.read()?.every::<Resource<Convoy>>(home))
     }
 
     fn every(&self) -> Result<ConvoyListing, String> {
-        let homes = self.service.homes();
-        self.read("at every home", |read| {
-            let mut listing = ConvoyListing::default();
-            for home in &homes {
-                listing.extend(Self::scan(read, &self.stalls, home)?);
-            }
-            Ok(listing)
-        })
+        let read = self.read()?;
+        self.listing_of(read.homes().flat_map(|home| read.every::<Resource<Convoy>>(home)).collect())
     }
 
     fn changes(&self) -> tokio::sync::broadcast::Receiver<ConvoyChange> {
@@ -369,12 +306,10 @@ impl ConvoyRecords for EngineConvoyRecords {
     }
 
     fn cursor(&self) -> Option<Box<dyn ChangeCursor<ConvoyChange>>> {
-        let service = Arc::clone(&self.service);
-        let homes = Arc::new(move || service.homes());
-        match LogCursor::start(StoreReads::new(self.service.store()), homes, followed_kinds(), std::convert::identity::<Followed>) {
-            Ok(followed) => Some(Box::new(ConvoyCursor { followed, service: Arc::clone(&self.service) })),
+        match ViewCursor::start(self.views.clone(), followed_kinds()) {
+            Ok(followed) => Some(Box::new(ConvoyCursor { followed })),
             Err(error) => {
-                tracing::warn!(%error, "the log could not be followed from here; readers read afresh");
+                tracing::warn!(%error, "the views could not be followed from here; readers read afresh");
                 None
             }
         }
@@ -385,19 +320,16 @@ impl ConvoyRecords for EngineConvoyRecords {
     }
 }
 
-/// A cursor over the launches' changes: the log's, each stall record's read as the launch it is
+/// A cursor over the launches' changes: the views', each stall record's read as the launch it is
 /// about.
 struct ConvoyCursor {
-    followed: LogCursor<Followed>,
-    service: Arc<Service>,
+    followed: ViewCursor,
 }
 
 impl ChangeCursor<ConvoyChange> for ConvoyCursor {
     fn pass(&mut self) -> Result<Vec<ConvoyChange>, String> {
-        let followed = self.followed.pass()?;
-        self.service
-            .with_reader(|store| changes_of(&mut store.read()?, followed))
-            .map_err(|error| format!("engine convoys' changes: {error}"))
+        let (read, followed) = self.followed.pass().map_err(|error| format!("engine convoys' changes: {error}"))?;
+        Ok(changes_of(&read, followed))
     }
 
     fn position(&self) -> u64 {
@@ -405,7 +337,8 @@ impl ChangeCursor<ConvoyChange> for ConvoyCursor {
     }
 
     fn told(&self) -> Option<flotilla_resources::lifecycle_reads::Told> {
-        self.followed.told()
+        let counted = self.followed.counted();
+        Some(flotilla_resources::lifecycle_reads::Told::new(move || counted.current()))
     }
 
     fn read_through(&self) -> BTreeMap<String, u64> {
@@ -414,29 +347,26 @@ impl ChangeCursor<ConvoyChange> for ConvoyCursor {
 
     /// Each stall record written is read as the launch it is about.
     fn since(&self, at: &BTreeMap<String, u64>) -> Result<CursorSince, String> {
-        let (changed, through) = match self.followed.written_since(at)? {
-            Ok(written) => written,
+        let (read, since) = self.followed.since(at).map_err(|error| format!("engine convoys' changes: {error}"))?;
+        let since = match since {
+            Ok(since) => since,
             Err(reason) => return Ok(CursorSince::Expired(reason)),
         };
-        let changes = self
-            .service
-            .with_reader(|store| changes_of(&mut store.read()?, changed.into_iter().map(Followed::Changed).collect()))
-            .map_err(|error| format!("engine convoys' changes: {error}"))?;
-        let written = changes
+        let written = changes_of(&read, since.changed.into_iter().map(Followed::Changed).collect())
             .into_iter()
             .filter_map(|change| match change {
                 ConvoyChange::Changed { name, home } => Some((name, home)),
                 ConvoyChange::Rescanned => None,
             })
             .collect();
-        Ok(CursorSince::Changed { written, through })
+        Ok(CursorSince::Changed { written, through: since.through })
     }
 }
 
 /// The launches what one pass followed changed: a stall record names the seat it is about, under
-/// its launch.
-fn changes_of(read: &mut Read<'_>, followed: Vec<Followed>) -> Result<Vec<ConvoyChange>, StoreError> {
-    let (convoy, awaiting) = (<Resource<Convoy> as Kind>::CODE, <Resource<AwaitingReply> as Kind>::CODE);
+/// its launch, as `read` holds it.
+fn changes_of(read: &ViewRead, followed: Vec<Followed>) -> Vec<ConvoyChange> {
+    let convoy = <Resource<Convoy> as Kind>::CODE;
     let mut out = Vec::new();
     for followed in followed {
         match followed {
@@ -444,16 +374,15 @@ fn changes_of(read: &mut Read<'_>, followed: Vec<Followed>) -> Result<Vec<Convoy
                 out.push(ConvoyChange::Changed { name: identity.name, home: identity.home })
             }
             Followed::Changed(identity) => {
-                let Some(id) = read.resolve(awaiting, &identity.name, &identity.home)? else { continue };
-                let Some(loaded) = read.load::<Resource<AwaitingReply>>(id)? else { continue };
-                if let Some(launch) = stall_launch(loaded.value.spec()) {
+                let Some(stall) = read.get::<Resource<AwaitingReply>>(&identity.name, &identity.home) else { continue };
+                if let Some(launch) = stall_launch(stall.spec()) {
                     out.push(ConvoyChange::Changed { name: launch.to_owned(), home: identity.home });
                 }
             }
             Followed::Rescan(_) => out.push(ConvoyChange::Rescanned),
         }
     }
-    Ok(out)
+    out
 }
 
 /// The launch a stall record is about, when it is about a convoy or one of its seats.
@@ -466,27 +395,18 @@ fn time(at: Timestamp) -> DateTime<Utc> {
     at.to_datetime().unwrap_or(DateTime::UNIX_EPOCH)
 }
 
-/// When the write at `version` of resource `id` homed at `home` was made: its change's time.
-fn written_at(
-    read: &mut Read<'_>,
-    id: flotilla_schema_sqlite::ResourceId,
-    home: &str,
-    version: u64,
-) -> Result<Option<Timestamp>, StoreError> {
-    let Some(event) = read.changes(id, version.saturating_sub(1), 1)?.into_iter().next() else { return Ok(None) };
-    Ok(read.change(home, event.change)?.map(|change| change.at))
+/// When the write at `version` of a resource was made, as its own `log` holds it: its change's
+/// time.
+fn written_at(log: &mut dyn ResourceLog, version: u64) -> Result<Option<Timestamp>, StoreError> {
+    let Some(event) = log.entries(version.saturating_sub(1), 1)?.into_iter().next() else { return Ok(None) };
+    Ok(log.change(event.change)?.map(|change| change.at))
 }
 
-/// What the log at `home` records of launch `convoy`'s (resource `id`) promises beyond its
-/// record: each submission's write time, the Reject, Keep or Retract that settled a submission,
-/// and each Retract's reason. Entries this store does not hold (a replica restored from a later snapshot)
-/// leave their values absent.
-pub(crate) fn promise_history(
-    read: &mut Read<'_>,
-    id: ResourceId,
-    home: &str,
-    convoy: &Resource<Convoy>,
-) -> Result<map::PromiseHistory, StoreError> {
+/// What launch `convoy`'s own `log` records of its promises beyond its record: each submission's
+/// write time, the Reject, Keep or Retract that settled a submission, and each Retract's reason.
+/// Entries the log does not hold (a replica restored from a later snapshot) leave their values
+/// absent.
+pub(crate) fn promise_history(log: &mut dyn ResourceLog, convoy: &Resource<Convoy>) -> Result<map::PromiseHistory, StoreError> {
     let mut history = map::PromiseHistory::default();
     // Each promise's submission rows, by the home sequence that wrote them.
     let mut written: BTreeMap<PromiseId, Vec<u64>> = BTreeMap::new();
@@ -495,7 +415,7 @@ pub(crate) fn promise_history(
         let mut times = Vec::new();
         for submission in promise.submissions.iter() {
             written.entry(promise.id).or_default().push(submission.version);
-            times.push(written_at(read, id, home, submission.version)?.map(time));
+            times.push(written_at(log, submission.version)?.map(time));
         }
         history.submitted.insert(promise.id, times);
     }
@@ -505,7 +425,7 @@ pub(crate) fn promise_history(
     // The launch's own log, paged by the version each entry left.
     let mut entries = Vec::new();
     loop {
-        let page = read.changes(id, entries.last().map_or(0, |entry: &Event| entry.home_seq), 64)?;
+        let page = log.entries(entries.last().map_or(0, |entry: &Event| entry.home_seq), 64)?;
         if page.is_empty() {
             break;
         }
@@ -513,7 +433,7 @@ pub(crate) fn promise_history(
     }
     for entry in entries {
         let Some(edge) = entry.arguments::<ConvoyEdge>().transpose()? else { continue };
-        let Some(change) = read.change(home, entry.change)? else { continue };
+        let Some(change) = log.change(entry.change)? else { continue };
         let verdict = |accepted: bool, who: String, why: String| SubmissionVerdict { accepted, who, at: time(change.at), why };
         match edge {
             ConvoyEdge::Reject(reject) => {
@@ -529,7 +449,7 @@ pub(crate) fn promise_history(
             }
             ConvoyEdge::Keep(Keep::Verdict { promise, by, reason, .. }) => {
                 if let Some(position) = settled(promise, entry.home_seq) {
-                    history.verdicts.insert((promise, position), verdict(true, by.role, reason));
+                    history.verdicts.insert((promise, position), verdict(true, by.role.into(), reason));
                 }
             }
             ConvoyEdge::Retract(retract) => {
@@ -538,7 +458,7 @@ pub(crate) fn promise_history(
                     history
                         .verdicts
                         .entry((retract.promise, position))
-                        .or_insert_with(|| verdict(false, retract.by.role.clone(), retract.reason.clone()));
+                        .or_insert_with(|| verdict(false, retract.by.role.to_string(), retract.reason.clone()));
                 }
                 history.retractions.insert(retract.promise, retract.reason);
             }
@@ -568,12 +488,13 @@ pub(crate) fn carried_ends(snapshot: &Snapshot) -> Result<Vec<Code>, StoreError>
     })
 }
 
-/// How retired launch `id`, homed at `home`, ended, and when: its Deliver or Abandon entry, logged
-/// here or carried by the snapshot it was restored from. None where this store does not hold it.
-fn end_entry(read: &mut Read<'_>, id: ResourceId, home: &str) -> Result<Option<(ConvoyEnd, Timestamp)>, StoreError> {
+/// How a retired launch ended, and when, as its own `log` holds it: its Deliver or Abandon entry,
+/// logged here or carried by the snapshot it was restored from. None where the log does not hold
+/// it.
+fn end_entry(log: &mut dyn ResourceLog) -> Result<Option<(ConvoyEnd, Timestamp)>, StoreError> {
     let mut last: Option<Event> = None;
     for edge in END_EDGES {
-        if let Some(entry) = read.last_edge(id, &edge.code())? {
+        if let Some(entry) = log.last_edge(&edge.code())? {
             if last.as_ref().is_none_or(|held| entry.home_seq > held.home_seq) {
                 last = Some(entry);
             }
@@ -585,14 +506,8 @@ fn end_entry(read: &mut Read<'_>, id: ResourceId, home: &str) -> Result<Option<(
         Some(ConvoyEdge::Abandon(abandon)) => end_of(abandon.cause, abandon.reason),
         _ => return Ok(None),
     };
-    let Some(change) = read.change(home, entry.change)? else { return Ok(None) };
+    let Some(change) = log.change(entry.change)? else { return Ok(None) };
     Ok(Some((end, change.at)))
-}
-
-/// `convoy`, held at `home` at `version`, as a read by its name takes it, a retired one with how
-/// it ended; one that cannot be read is an error naming why.
-fn record(read: &mut Read<'_>, stalls: &OpenAwaiting, loaded: Loaded<Resource<Convoy>>) -> Result<Option<ConvoyRecord>, StoreError> {
-    entry(read, stalls, loaded, Retired::Read)?.transpose().map_err(|unreadable| StoreError::Stream(unreadable.reason))
 }
 
 /// What a read does with a retired launch.
@@ -604,38 +519,40 @@ enum Retired {
     Skip,
 }
 
-/// The launch `loaded` as its readers take it, or as unreadable where what it holds does not
-/// read. A retired one is read or left out as `retired` says. The store's own failures are errors.
-/// Each seat's stall is read from `stalls`.
+/// The launch `launch` as its readers take it, or as unreadable where what it holds does not
+/// read. A retired one is read or left out as `retired` says; the times the record does not hold
+/// are read from its own log. The log's own failures are errors. Each seat's stall is read from
+/// `stalls`.
 fn entry(
-    read: &mut Read<'_>,
+    views: &Views,
     stalls: &OpenAwaiting,
-    loaded: Loaded<Resource<Convoy>>,
+    launch: Found<Resource<Convoy>>,
     retired: Retired,
 ) -> Result<Option<Result<ConvoyRecord, UnreadableLaunch>>, StoreError> {
-    let Loaded { id, home, version, value: convoy, .. } = loaded;
+    let Found { home, version, value: convoy, created_at, .. } = launch;
+    let identity = Identity { kind: <Resource<Convoy> as Kind>::CODE, name: convoy.name().to_owned(), home: home.to_string() };
     let held = |end: ConvoyEnd, at: Timestamp| Some(Ending::Held(end, time(at)));
     let ended = match convoy.state() {
         ConvoyState::Open { .. } => None,
-        ConvoyState::Delivered { disposition, .. } => held(ConvoyEnd::Delivered { disposition: disposition.clone() }, convoy.since()),
-        ConvoyState::Abandoned { cause, reason, .. } => held(end_of(*cause, reason.clone()), convoy.since()),
+        ConvoyState::Delivered { disposition, .. } => held(ConvoyEnd::Delivered { disposition: disposition.to_string() }, convoy.since()),
+        ConvoyState::Abandoned { cause, reason, .. } => held(end_of(*cause, reason.to_string()), convoy.since()),
         ConvoyState::Retired if retired == Retired::Skip => return Ok(None),
         // Retired is ended. A replica restored from a snapshot taken after the end may not hold
         // the entry saying how: it reads as ended, how not held here.
-        ConvoyState::Retired => Some(end_entry(read, id, &home)?.map_or(Ending::NotHeld, |(end, at)| Ending::Held(end, time(at)))),
+        ConvoyState::Retired => Some(views.history(&identity, end_entry)?.map_or(Ending::NotHeld, |(end, at)| Ending::Held(end, time(at)))),
     };
     let is_retired = matches!(convoy.state(), ConvoyState::Retired);
-    let home = home.as_str();
+    let home = &*home;
     let spec = convoy.spec();
-    let admitted_at = read.creation_time(id)?.to_datetime();
+    let admitted_at = created_at.to_datetime();
     let unreadable = |reason: String| UnreadableLaunch {
         name: convoy.name().to_owned(),
         home: home.to_owned(),
         version,
-        launch_of: spec.launch_of.clone(),
+        launch_of: spec.launch_of.to_string(),
         launch: spec.launch,
         project: spec.project.get(AddressKind::Project).unwrap_or_default().to_owned(),
-        workflow_ref: spec.workflow_ref.clone(),
+        workflow_ref: spec.workflow_ref.to_string(),
         created_at: admitted_at,
         reason,
     };
@@ -648,7 +565,7 @@ fn entry(
     let crews = map::Crews::of(&status);
     let crew_of = |seat: &flotilla_state_machines::machines::convoy::SeatName| match crews.crew(seat) {
         Some((work, role)) => (work.to_owned(), role.to_owned()),
-        None => (seat.seat.clone(), seat.role.clone()),
+        None => (seat.seat.to_string(), seat.role.to_string()),
     };
 
     let project = spec.project.clone();
@@ -676,13 +593,19 @@ fn entry(
             .filter(|promise| promise.owner == name && promise.progress.value == Progress::Kept)
             .map(|promise| time(promise.progress.since))
             .max();
-        let record = SeatRecord { failed: seat.failed.clone(), handed_back, stalled: stalls.stall(&subject), kept_at };
+        let record =
+            SeatRecord { failed: seat.failed.as_deref().map(String::from), handed_back, stalled: stalls.stall(&subject)?, kept_at };
         seats.entry(work).or_default().insert(role, record);
     }
 
+    // When each link was written, from the launch's own log, read only for a launch with links.
+    let linked_at: Vec<Option<Timestamp>> = match spec.subjects.iter().any(|row| !row.record.unlinked) {
+        true => views.history(&identity, |log| spec.subjects.iter().map(|row| written_at(log, row.version)).collect())?,
+        false => Vec::new(),
+    };
     let mut subjects = Vec::new();
     let mut unlinked = Vec::new();
-    for row in spec.subjects.iter() {
+    for (index, row) in spec.subjects.iter().enumerate() {
         let link = &row.record;
         let Ok(subject) = subject_for(&link.subject) else {
             tracing::debug!(convoy = %convoy.name(), subject = %link.subject, "a linked subject is no change request or issue");
@@ -692,7 +615,7 @@ fn entry(
             unlinked.push(subject);
             continue;
         }
-        let at = written_at(read, id, home, row.version)?.map(time).unwrap_or(admitted_at);
+        let at = linked_at.get(index).copied().flatten().map(time).unwrap_or(admitted_at);
         let relationship = match link.subject.kind() {
             AddressKind::Issue => Relationship::WorksOn,
             _ => Relationship::Produces,
@@ -711,10 +634,10 @@ fn entry(
     Ok(Some(Ok(ConvoyRecord {
         home: home.to_owned(),
         version,
-        launch_of: spec.launch_of.clone(),
+        launch_of: spec.launch_of.to_string(),
         launch: spec.launch,
         project: project.get(AddressKind::Project).unwrap_or_default().to_owned(),
-        workflow_ref: spec.workflow_ref.clone(),
+        workflow_ref: spec.workflow_ref.to_string(),
         admitted_at,
         ended,
         retired: is_retired,

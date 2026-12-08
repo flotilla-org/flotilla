@@ -75,7 +75,7 @@ impl<S: Kind + Clone + Send + Sync + 'static> ControlledRecords<PlainLifecycle<S
     fn get(&self, name: &str) -> Result<Option<Controlled<S>>, String> {
         let held = self.log.get::<S>(name, self.log.home()).map_err(|error| error.to_string())?;
         Ok(held.map(|held| Controlled {
-            state: LifecycleState::Realised { identity: held.name.clone() },
+            state: LifecycleState::Realised { identity: held.name.as_str().into() },
             name: held.name,
             request: held.spec,
         }))

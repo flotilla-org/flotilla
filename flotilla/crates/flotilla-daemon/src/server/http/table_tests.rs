@@ -73,7 +73,7 @@ impl EngineStore {
     }
 }
 /// Wall time on the test's paused runtime.
-fn paused_clock() -> Arc<dyn flotilla_resources::Clock> {
+pub(super) fn paused_clock() -> Arc<dyn flotilla_resources::Clock> {
     Arc::new(flotilla_store_testkit::PausedClock::start())
 }
 
@@ -100,7 +100,7 @@ fn engine_reads_over(namespace: &str, directory: tempfile::TempDir) -> (Resource
 /// A delivery whose convoy label reads `convoy`.
 pub(super) fn delivery(convoy: &str) -> AccessDeliverySpec {
     AccessDeliverySpec {
-        access: access_key("flotilla", convoy, "implement", "coder"),
+        access: access_key("flotilla", convoy, "implement", "coder").into(),
         place: "env".into(),
         harness: "claude-code".into(),
         home: "/home".into(),
@@ -128,7 +128,7 @@ async fn recaption(reads: &ResourceReads, name: &str, caption: &str) {
 fn captioned(caption: &str) -> String {
     condition(&format!(r#"spec.display_name == "{caption}""#))
 }
-async fn call(router: &Router, path: &str, cbor: bool) -> axum::response::Response {
+pub(super) async fn call(router: &Router, path: &str, cbor: bool) -> axum::response::Response {
     let mut request = Request::builder()
         .uri(path)
         .header("accept", if cbor { "application/cbor-seq" } else { "application/json" })
@@ -160,7 +160,7 @@ fn decode(bytes: &[u8], cbor: bool) -> Vec<Message> {
     }
     messages
 }
-async fn error_body(response: axum::response::Response) -> serde_json::Value {
+pub(super) async fn error_body(response: axum::response::Response) -> serde_json::Value {
     let cbor = response.headers().get("content-type").is_some_and(|value| value == "application/cbor");
     let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
     if cbor {
@@ -170,10 +170,10 @@ async fn error_body(response: axum::response::Response) -> serde_json::Value {
     }
 }
 /// A `where` condition as a query value, every byte but a letter or digit percent-encoded.
-fn condition(text: &str) -> String {
+pub(super) fn condition(text: &str) -> String {
     text.bytes().map(|byte| if byte.is_ascii_alphanumeric() { char::from(byte).to_string() } else { format!("%{byte:02X}") }).collect()
 }
-async fn messages(router: &Router, path: &str, cbor: bool) -> Vec<Message> {
+pub(super) async fn messages(router: &Router, path: &str, cbor: bool) -> Vec<Message> {
     let response = call(router, path, cbor).await;
     assert_eq!(response.status(), StatusCode::OK, "{path}");
     decode(&to_bytes(response.into_body(), 8 * 1024 * 1024).await.unwrap(), cbor)
@@ -472,22 +472,33 @@ async fn derived_table_router_uses_native_values_and_sql_predicates() {
     let directory = tempfile::tempdir().unwrap();
     let mut registry = flotilla_schema::KindRegistry::new();
     registry.register::<TableSample>().unwrap();
-    let database = directory.path().join("table.db");
-    let mut remote_registry = flotilla_schema::KindRegistry::new();
-    remote_registry.register::<TableSample>().unwrap();
-    let mut remote =
-        flotilla_schema_sqlite::Store::open(rusqlite::Connection::open(&database).unwrap(), "remote", remote_registry).unwrap();
-    let mut write = remote.write().unwrap();
-    write
-        .insert(
-            "one",
-            &TableSample { text: "remote target".into(), number: 99, bytes: vec![], reference: None, tags: vec![] },
-            &flotilla_schema::NewChange::new("test", flotilla_schema::Timestamp(1)),
-        )
+    let remote = flotilla_schema_sqlite::stream::Service::open(&directory.path().join("remote.db"), "remote", registry.clone()).unwrap();
+    remote
+        .with_store(|store| {
+            let mut write = store.write()?;
+            write.insert(
+                "one",
+                &TableSample { text: "remote target".into(), number: 99, bytes: vec![], reference: None, tags: vec![] },
+                &flotilla_schema::NewChange::new("test", flotilla_schema::Timestamp(1)),
+            )?;
+            write.commit()
+        })
         .unwrap();
-    write.commit().unwrap();
-    drop(remote);
-    let service = Arc::new(flotilla_schema_sqlite::stream::Service::open(&database, "home", registry).unwrap());
+    let service = Arc::new(flotilla_schema_sqlite::stream::Service::open(&directory.path().join("table.db"), "home", registry).unwrap());
+    // The remote record reaches this home as replication delivers it.
+    let mut frames = Vec::new();
+    remote
+        .serve(None, flotilla_schema::Timestamp(2), |frame| {
+            frames.push(frame.to_vec());
+            Ok(())
+        })
+        .unwrap();
+    service
+        .with_store(|store| {
+            flotilla_schema_sqlite::stream::Follower::new(store).receive("remote", |sink| frames.iter().try_for_each(|frame| sink(frame)))
+        })
+        .unwrap();
+    flotilla_engine_store::views::Views::of(&service.store()).and_then(|views| views.bring_up("remote")).unwrap();
     service
         .with_store(|store| {
             let mut write = store.write()?;
@@ -509,7 +520,7 @@ async fn derived_table_router_uses_native_values_and_sql_predicates() {
         .unwrap();
     service
         .with_store(|store| {
-            let bounded = store.table_read("table_sample.log", None, flotilla_schema_sqlite::Retired::Skip, 1)?;
+            let bounded = store.log_read("table_sample.log", None, 1)?;
             assert_eq!(bounded.rows.len(), 1, "SQL must apply the log limit before materializing rows");
             let fields = bounded.descriptor.filterable();
             let check =
@@ -518,9 +529,9 @@ async fn derived_table_router_uses_native_values_and_sql_predicates() {
                 assert!(check(text).is_err(), "{text}");
             }
             let null_edge = check("!has(edge)").unwrap();
-            assert_eq!(store.table_read("table_sample.log", Some(&null_edge), flotilla_schema_sqlite::Retired::Skip, 1)?.rows.len(), 1);
-            assert!(store.table_read("table_sample.log", None, flotilla_schema_sqlite::Retired::Skip, 0).is_err());
-            assert!(store.table_read("table_sample.log", None, flotilla_schema_sqlite::Retired::Skip, 10_002).is_err());
+            assert_eq!(store.log_read("table_sample.log", Some(&null_edge), 1)?.rows.len(), 1);
+            assert!(store.log_read("table_sample.log", None, 0).is_err());
+            assert!(store.log_read("table_sample.log", None, 10_002).is_err());
             Ok(())
         })
         .unwrap();
@@ -627,7 +638,7 @@ async fn primitive_diagrams_describe_declared_and_observed_transitions() {
         )
         .unwrap(),
     );
-    let mut sessions =
+    let sessions =
         Home::<AgentSession, flotilla_engine_store::StoreLog>::with_log("home", flotilla_engine_store::StoreLog::new(service.store()))
             .unwrap();
     let mut world = MemoryAgentSessionWorld::default();
@@ -668,7 +679,7 @@ async fn primitive_diagrams_describe_declared_and_observed_transitions() {
         .any(|message| matches!(message,Message::Rows{rows,..}if rows.len()==3&&rows.iter().any(|row|row["resource.name"]=="session"))));
 }
 
-async fn json(router: &Router, path: &str) -> serde_json::Value {
+pub(super) async fn json(router: &Router, path: &str) -> serde_json::Value {
     let response = call(router, path, false).await;
     assert_eq!(response.status(), StatusCode::OK, "{path}");
     serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await.unwrap()).unwrap()
@@ -689,7 +700,7 @@ async fn served_tables_type_addresses_and_carry_enum_names() {
     let registry = crate::runtime::decided_registry().unwrap();
     let service =
         Arc::new(flotilla_schema_sqlite::stream::Service::open(&directory.path().join("served.db"), "home", registry.clone()).unwrap());
-    let mut sessions =
+    let sessions =
         Home::<AgentSession, flotilla_engine_store::StoreLog>::with_log("home", flotilla_engine_store::StoreLog::new(service.store()))
             .unwrap();
     let mut world = MemoryAgentSessionWorld::default();
@@ -1095,7 +1106,7 @@ async fn messages_filter_under_a_convoy_address() {
     let directory = tempfile::tempdir().unwrap();
     let registry = crate::runtime::decided_registry().unwrap();
     let service = Arc::new(flotilla_schema_sqlite::stream::Service::open(&directory.path().join("messages.db"), "home", registry).unwrap());
-    let mut mail = Home::<Mail, MessageLog>::with_log("home", MessageLog::new(service.store())).unwrap();
+    let mail = Home::<Mail, MessageLog>::with_log("home", MessageLog::new(service.store())).unwrap();
     let world = MemoryMessageWorld::default();
     let inboxes = [
         "project:flotilla/convoy:fix-3774/role:coder",
@@ -1391,7 +1402,7 @@ async fn a_described_client_finds_subjects_parents_and_facets() {
         ..TerminalsFixture::agent("v1", "watch", "env-a")
     };
     let held = terminals.request(&held);
-    let mut sessions = Home::<AgentSession, StoreLog>::with_log("home", StoreLog::new(service.store())).unwrap();
+    let sessions = Home::<AgentSession, StoreLog>::with_log("home", StoreLog::new(service.store())).unwrap();
     let convoy = Ref::new(launched.as_str(), "home");
     for (name, role) in [(&running, "coder"), (&ended, "review")] {
         let request = AgentSessionRequest { convoy: convoy.clone(), role: role.into(), vessel: None };
@@ -1480,7 +1491,7 @@ async fn a_session_without_a_terminal_launch_has_an_unreachable_attach_with_a_re
             flotilla_engine_convoys_testkit::single_agent("coder"),
         ))
         .await;
-    let mut sessions = Home::<AgentSession, StoreLog>::with_log("home", StoreLog::new(service.store())).unwrap();
+    let sessions = Home::<AgentSession, StoreLog>::with_log("home", StoreLog::new(service.store())).unwrap();
     for name in [launched.as_str(), "feeder-1"] {
         let request = AgentSessionRequest { convoy: Ref::new(convoy.as_str(), "home"), role: "coder".into(), vessel: None };
         sessions.create(name, request, &MemoryAgentSessionWorld::default(), Timestamp(1)).unwrap();
@@ -1523,7 +1534,7 @@ async fn a_retired_session_is_not_listed_and_still_reads_by_its_address() {
             flotilla_engine_convoys_testkit::single_agent("coder"),
         ))
         .await;
-    let mut sessions = Home::<AgentSession, StoreLog>::with_log("home", StoreLog::new(service.store())).unwrap();
+    let sessions = Home::<AgentSession, StoreLog>::with_log("home", StoreLog::new(service.store())).unwrap();
     for name in ["live", "retired"] {
         let request = AgentSessionRequest { convoy: Ref::new(launched.as_str(), "home"), role: "coder".into(), vessel: None };
         sessions.create(name, request, &MemoryAgentSessionWorld::default(), Timestamp(1)).unwrap();
@@ -1641,7 +1652,7 @@ async fn a_described_client_reaches_a_project_through_its_convoys() {
     };
     let convoy_resource = reads.keyed::<flotilla_resources::Convoy>().get("default", &launched).await.unwrap();
     convoys.path().link(&convoy_resource, &change_request, flotilla_resources::SubjectDiscoverySource::Operator, "alice").await.unwrap();
-    let mut sessions = Home::<AgentSession, StoreLog>::with_log("home", StoreLog::new(service.store())).unwrap();
+    let sessions = Home::<AgentSession, StoreLog>::with_log("home", StoreLog::new(service.store())).unwrap();
     let request = AgentSessionRequest { convoy: Ref::new(launched.as_str(), "home"), role: "coder".into(), vessel: None };
     sessions.create("session-a", request, &MemoryAgentSessionWorld::default(), Timestamp(1)).unwrap();
     let router =

@@ -10,7 +10,7 @@ use flotilla_resources::{
     HELD_CREDENTIALS_CAPABILITY, IMAGE_DIGESTS_CAPABILITY, OWNING_DAEMON_CAPABILITY, PLACEMENT_CAPABILITY, SSH_HOST_CAPABILITY,
     TERMINAL_POOLS_CAPABILITY, TRANSPORT_CAPABILITY,
 };
-use flotilla_schema::Timestamp;
+use flotilla_schema::{Text, Timestamp};
 
 use crate::stored::host::{Condition, Expiry, Facts, HostObservation, Provider, ProviderImages};
 
@@ -71,14 +71,14 @@ pub fn observation(spec: &HostSpec, status: &HostStatus) -> Result<HostObservati
         if !condition.blocks_readiness && !condition.blocks_forge_observation && !remote {
             continue;
         }
-        if conditions.insert(condition.condition_type.clone(), Condition::new(condition)).is_some() {
+        if conditions.insert(Text::from(&condition.condition_type), Condition::new(condition)).is_some() {
             return Err(format!("it holds condition `{}` twice", condition.condition_type));
         }
     }
     let mut providers = BTreeMap::new();
     for advertisement in capability::<Vec<ProviderAdvertisement>>(status, ENVIRONMENT_PROVIDERS_CAPABILITY)? {
         let provider = Provider::new(&advertisement).map_err(|reason| format!("provider `{}`: {reason}", advertisement.instance))?;
-        if providers.insert(advertisement.instance.clone(), provider).is_some() {
+        if providers.insert(Text::from(&advertisement.instance), provider).is_some() {
             return Err(format!("it advertises provider instance `{}` twice", advertisement.instance));
         }
     }
@@ -88,11 +88,9 @@ pub fn observation(spec: &HostSpec, status: &HostStatus) -> Result<HostObservati
     let codex_central_login: Option<bool> = capability(status, CODEX_CENTRAL_LOGIN_CAPABILITY)?;
     let description = status.description.as_ref();
     Ok(HostObservation {
-        daemon_generation: status.daemon_generation.clone(),
-        protocol_fingerprint: status.protocol_fingerprint.clone(),
-        architecture: description
-            .and_then(|summary| summary.system.arch.as_deref())
-            .map(|arch| canonical_image_architecture(arch).to_owned()),
+        daemon_generation: status.daemon_generation.as_deref().map(Text::from),
+        protocol_fingerprint: status.protocol_fingerprint.as_deref().map(Text::from),
+        architecture: description.and_then(|summary| summary.system.arch.as_deref()).map(|arch| canonical_image_architecture(arch).into()),
         below_free_space_floor: match (status.disk_free_bytes, status.admission_free_space_floor_bytes) {
             (Some(free), Some(floor)) => Some(free < floor),
             // No figures at all: a status read back from the engine and written again carries
@@ -105,8 +103,8 @@ pub fn observation(spec: &HostSpec, status: &HostStatus) -> Result<HostObservati
         conditions,
         providers,
         // A previous generation without a baseline compared against its adapters.
-        agent_adapter_baseline: status.agent_adapter_baseline.clone().unwrap_or_else(|| agent_adapters.clone()),
-        agent_adapters,
+        agent_adapter_baseline: status.agent_adapter_baseline.as_ref().unwrap_or(&agent_adapters).iter().map(Text::from).collect(),
+        agent_adapters: agent_adapters.into_iter().map(Text::from).collect(),
         held_credentials: capability(status, HELD_CREDENTIALS_CAPABILITY)?,
         credential_expiry: credential_expiry
             .into_iter()
@@ -115,10 +113,14 @@ pub fn observation(spec: &HostSpec, status: &HostStatus) -> Result<HostObservati
                     expires_at: expiry.expires_at.as_ref().map(Timestamp::from_datetime),
                     refresh_expires_at: expiry.refresh_expires_at.as_ref().map(Timestamp::from_datetime),
                 };
-                (scope, expiry)
+                (scope.into(), expiry)
             })
             .collect(),
-        image_digests: images.0.into_iter().map(|(instance, images)| (instance, ProviderImages { images })).collect(),
-        facts: status.fulfilment_facts.iter().map(|(kind, facts)| (kind.clone(), Facts::new(facts))).collect(),
+        image_digests: images
+            .0
+            .into_iter()
+            .map(|(instance, images)| (instance.into(), ProviderImages { images: images.into_iter().map(Text::from).collect() }))
+            .collect(),
+        facts: status.fulfilment_facts.iter().map(|(kind, facts)| (kind.into(), Facts::new(facts))).collect(),
     })
 }

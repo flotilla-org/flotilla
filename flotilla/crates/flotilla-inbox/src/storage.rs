@@ -1,6 +1,9 @@
 //! Storage reads for the filtered replica. These are keys, declared indexes,
 //! startup pages and the authoritative log, never runtime whole-kind scans.
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use flotilla_schema::{Address, Timestamp};
 use flotilla_state_machines::{machines::message::*, EdgeEventOf, InputRead, Log, LogError, Resource, StoredState, Transport, Version};
@@ -71,8 +74,8 @@ impl MemoryStore {
     }
 }
 
-impl Log<Message> for MemoryStore {
-    fn create(&mut self, _: &str, _: Timestamp, resource: &Resource<Message>, _: &[InputRead]) -> Result<Version, LogError> {
+impl MemoryStore {
+    fn create(&mut self, resource: &Resource<Message>) -> Result<Version, LogError> {
         if self.resources.contains_key(resource.name()) {
             return Err(LogError::new("Message identity already exists in the source"));
         }
@@ -88,7 +91,7 @@ impl Log<Message> for MemoryStore {
         );
         Ok(version)
     }
-    fn edge(&mut self, _: &str, _: &StoredState<Message>, next: &Resource<Message>, _: &EdgeEventOf<Message>) -> Result<Version, LogError> {
+    fn edge(&mut self, next: &Resource<Message>) -> Result<Version, LogError> {
         self.pending.remove(&(next.spec().inbox.clone(), next.spec().admitted_seq));
         let version = self.append(next.spec().inbox.clone(), next.name().into(), ChangeKind::Message(next.state().clone()));
         self.resources.insert(next.name().into(), Resource::stored(next.name(), next.spec().clone(), next.stored_state().clone(), version));
@@ -149,34 +152,31 @@ impl MemoryStore {
 #[derive(Clone, Default)]
 pub struct MemoryInboxLog(std::sync::Arc<std::sync::Mutex<MemoryStore>>);
 impl Log<Message> for MemoryInboxLog {
-    fn create(&mut self, _: &str, _: Timestamp, _: &Resource<Message>, _: &[InputRead]) -> Result<Version, LogError> {
+    fn get(&self, name: &str) -> Result<Option<Arc<Resource<Message>>>, LogError> {
+        Ok(self.0.lock().expect("memory store").resources.get(name).cloned().map(Arc::new))
+    }
+    fn newest_launch(&self, _: &str, _: Option<u64>) -> Result<Option<Arc<Resource<Message>>>, LogError> {
+        Ok(None)
+    }
+    fn resources(&self) -> Result<Vec<Arc<Resource<Message>>>, LogError> {
+        Ok(self.0.lock().expect("memory store").resources.values().cloned().map(Arc::new).collect())
+    }
+    fn create(&self, _: &str, _: Timestamp, _: &Resource<Message>, _: &[InputRead]) -> Result<Version, LogError> {
         Err(LogError::new("Message creation requires engine Home to call Log::create_resource"))
     }
-    fn create_resource(
-        &mut self,
-        writer: &str,
-        at: Timestamp,
-        resource: Resource<Message>,
-        reads: &[InputRead],
-    ) -> Result<Resource<Message>, LogError> {
+    fn create_resource(&self, _: &str, _: Timestamp, resource: Resource<Message>, _: &[InputRead]) -> Result<Resource<Message>, LogError> {
         let mut store = self.0.lock().expect("memory store");
         let mut spec = resource.spec().clone();
         spec.admitted_seq = store.sequence + 1;
         let resource = resource.with_spec(spec);
-        let version = store.create(writer, at, &resource, reads)?;
+        let version = store.create(&resource)?;
         // MemoryStore::create appends exactly one authoritative entry. Keep
         // admission tied to that entry if its implementation changes.
         debug_assert_eq!(version.0, resource.spec().admitted_seq);
         Ok(Resource::stored(resource.name(), resource.spec().clone(), resource.stored_state().clone(), version))
     }
-    fn edge(
-        &mut self,
-        writer: &str,
-        previous: &StoredState<Message>,
-        next: &Resource<Message>,
-        event: &EdgeEventOf<Message>,
-    ) -> Result<Version, LogError> {
-        self.0.lock().expect("memory store").edge(writer, previous, next, event)
+    fn edge(&self, _: &str, _: &StoredState<Message>, next: &Resource<Message>, _: &EdgeEventOf<Message>) -> Result<Version, LogError> {
+        self.0.lock().expect("memory store").edge(next)
     }
 }
 impl InboxLog for MemoryInboxLog {

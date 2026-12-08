@@ -1114,7 +1114,7 @@ async fn read_by_one_judgement(others: usize) -> (u64, u64, u64) {
     let (judged, reads) = flotilla_store::load_metrics::measure(wake.judge_stalls_at("flotilla", &objects, now)).await;
     judged.expect("judgement");
     let messages = reads.get("Message").copied().unwrap_or_default();
-    (messages.decoded, messages.converted, home.convoys().keyed_gets().convoys - before)
+    (messages.rows, messages.converted, home.convoys().keyed_gets().convoys - before)
 }
 
 // Behaviour: a stall judgement reads each crew seat's messages as the engine holds them: it

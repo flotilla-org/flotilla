@@ -111,14 +111,26 @@ where
     K::Request: flotilla_schema::KindSpec<State = flotilla_state_machines::machines::lifecycle::LifecycleState>,
     F: Kind,
 {
-    fn create(&mut self, writer: &str, at: Timestamp, resource: &Resource<Lifecycle<K>>, reads: &[InputRead]) -> Result<Version, LogError> {
+    fn get(&self, name: &str) -> Result<Option<Arc<Resource<Lifecycle<K>>>>, LogError> {
+        Log::<Lifecycle<K>>::get(&self.inner, name)
+    }
+
+    fn newest_launch(&self, of: &str, before: Option<u64>) -> Result<Option<Arc<Resource<Lifecycle<K>>>>, LogError> {
+        Log::<Lifecycle<K>>::newest_launch(&self.inner, of, before)
+    }
+
+    fn resources(&self) -> Result<Vec<Arc<Resource<Lifecycle<K>>>>, LogError> {
+        Log::<Lifecycle<K>>::resources(&self.inner)
+    }
+
+    fn create(&self, writer: &str, at: Timestamp, resource: &Resource<Lifecycle<K>>, reads: &[InputRead]) -> Result<Version, LogError> {
         Ok(self.create_resource(writer, at, resource.clone(), reads)?.version())
     }
 
     /// The store log creates and numbers it, under the items staged for it by the name it is
     /// requested under.
     fn create_resource(
-        &mut self,
+        &self,
         writer: &str,
         at: Timestamp,
         resource: Resource<Lifecycle<K>>,
@@ -131,7 +143,7 @@ where
     }
 
     fn edge(
-        &mut self,
+        &self,
         writer: &str,
         previous: &StoredState<Lifecycle<K>>,
         next: &Resource<Lifecycle<K>>,
@@ -141,7 +153,7 @@ where
     }
 
     fn edge_with_writes(
-        &mut self,
+        &self,
         writer: &str,
         previous: &StoredState<Lifecycle<K>>,
         next: &Resource<Lifecycle<K>>,
@@ -183,5 +195,17 @@ where
             self.staged.stage(name, facts);
         }
         written
+    }
+}
+
+impl<K, F> super::LiveLog<K> for LaunchLog<K, F>
+where
+    K: LifecycleKind,
+    StoreLog: super::LiveLog<K>,
+    K::Request: flotilla_schema::KindSpec<State = flotilla_state_machines::machines::lifecycle::LifecycleState>,
+    F: Kind,
+{
+    fn live(&self) -> Result<Vec<Arc<Resource<Lifecycle<K>>>>, LogError> {
+        super::LiveLog::<K>::live(&self.inner)
     }
 }

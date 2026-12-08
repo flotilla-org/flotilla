@@ -1,6 +1,6 @@
 //! Checkout: one writing role's branch, checked out in one environment (ADR 0064 Checkouts).
 
-use flotilla_schema::{IndexQuery, Ref, Stored, Timestamp};
+use flotilla_schema::{IndexQuery, Ref, Stored, Text, Timestamp};
 use flotilla_state_machines::{
     machines::lifecycle::{Lifecycle, LifecycleKind, LifecycleState},
     Resource,
@@ -24,7 +24,7 @@ impl LifecycleKind for CheckoutKind {
 
 impl super::Launches for CheckoutKind {
     fn by_launch(of: &str) -> IndexQuery<CheckoutRequest> {
-        CheckoutRequest::by_launch(&of.to_owned())
+        CheckoutRequest::by_launch(&Text::from(of))
     }
 }
 
@@ -49,6 +49,8 @@ pub type Checkout = Lifecycle<CheckoutKind>;
     kind = "Checkout",
     code = "ck",
     state = LifecycleState,
+    // Live launches (Requested, Realised or Releasing), oldest state first: a home's live set.
+    index(name = "live", order(state_since), when(state in [Requested, Realised, Releasing])),
     index(name = "by_environment", eq(environment)),
     index(name = "by_clone", eq(clone), when(clone is_some)),
     index(name = "by_holder", eq(holder), when(holder is_some)),
@@ -60,18 +62,18 @@ pub type Checkout = Lifecycle<CheckoutKind>;
 pub struct CheckoutRequest {
     /// The name this is a launch of (`checkout-<vessel>…`), interned (domain `ln`).
     #[store(intern = "ln")]
-    pub launch_of: String,
+    pub launch_of: Text,
     /// The home sequence the launch's create took; 0 until its log numbers it.
     pub launch: u64,
     /// The Repository resource's key, interned (domain `rk`).
     #[store(intern = "rk")]
-    pub repository: String,
+    pub repository: Text,
     pub environment: Ref<Resource<Environment>>,
     /// The branch checked out.
-    pub branch: String,
+    pub branch: Text,
     /// The branch it is created from, when it does not exist yet.
-    pub base: Option<String>,
-    pub path: String,
+    pub base: Option<Text>,
+    pub path: Text,
     pub source: Source,
     /// A worktree's Clone; for a fresh clone, the local clone it seeds from, if any.
     pub clone: Option<Ref<Resource<clone::Clone>>>,
@@ -99,7 +101,7 @@ pub enum Source {
     Worktree,
     /// A clone of its own from `url`.
     #[store(code = "fc")]
-    FreshClone { url: String },
+    FreshClone { url: Text },
     /// An existing checkout a convoy adopted at its path. Realised once it is observed there;
     /// never created, and never removed from disk when released.
     #[store(code = "ad")]
@@ -117,7 +119,7 @@ pub enum Source {
 pub struct CheckoutFacts {
     /// How the checkout was made short of what was asked (a local clone that could not share its
     /// source's objects), when it was; the vessel shows it as degraded.
-    pub degraded: Option<String>,
+    pub degraded: Option<Text>,
 }
 
 /// The checkout's home's view of its integration: kind code `ki`, a plain record named and homed
@@ -137,7 +139,7 @@ pub struct CheckoutIntegration {
     /// Since when this home's inspections have failed; the values were last confirmed then.
     pub failing_since: Option<Timestamp>,
     /// The checkout's HEAD when it was inspected.
-    pub head_revision: Option<String>,
+    pub head_revision: Option<Text>,
     pub clean: Option<bool>,
     pub pushed: Option<bool>,
     pub landed: Option<bool>,
@@ -154,7 +156,7 @@ pub struct CheckoutIntegration {
     #[store(flatten)]
     pub landed_evidence: Option<LandedEvidence>,
     /// The digest of the checkout branch's ref on `origin`, read through Git transport.
-    pub remote_digest: Option<String>,
+    pub remote_digest: Option<Text>,
 }
 
 /// The merged change request that landed the checkout's branch.
@@ -162,7 +164,7 @@ pub struct CheckoutIntegration {
 pub struct LandedEvidence {
     pub change_request: u64,
     pub merged_at: Option<Timestamp>,
-    pub target_ref: Option<String>,
+    pub target_ref: Option<Text>,
     /// The checkout's HEAD was verified in the merged head.
     pub head_in_merged_head: bool,
 }

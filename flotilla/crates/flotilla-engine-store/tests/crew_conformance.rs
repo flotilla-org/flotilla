@@ -24,7 +24,7 @@ const HOME: &str = "home";
 /// so the schema each one creates is the one the machine under test needs.
 fn store<M: Machine>() -> StoreLog
 where
-    Resource<M>: Kind,
+    Resource<M>: Kind + Send + Sync,
 {
     let mut registry = KindRegistry::new();
     registry.register::<Resource<M>>().expect("stored kind");
@@ -40,12 +40,13 @@ where
     Resource<M>: Kind,
     StoreLog: flotilla_state_machines::Log<M>,
 {
+    let resources = home.resources().expect("the log reads");
     let mut store = home.log().store().lock().expect("store");
     let mut read = store.read().expect("read");
-    for held in home.resources() {
+    for held in resources {
         let id = read.resolve(Resource::<M>::CODE, held.name(), HOME).expect("resolve").expect("stored");
         let loaded = read.load::<Resource<M>>(id).expect("load").expect("current row");
-        assert_eq!(&loaded.value.with_identity(&loaded.name, loaded.version), held, "the store holds the resource the home holds");
+        assert_eq!(loaded.value.with_identity(&loaded.name, loaded.version), *held, "the store holds the resource the home holds");
     }
 }
 
@@ -63,9 +64,9 @@ impl VesselLogs for StoreLogs {
 
 // Every reachable vessel state is reached through the store by the spec's path, and every probe
 // agrees, writing nothing when refused.
-#[test]
+#[tokio::test]
 #[ignore = "export graphs with specs/primitives/check.sh"]
-fn vessel_follows_the_full_graph_through_the_store() {
+async fn vessel_follows_the_full_graph_through_the_store() {
     let mut report = Report::new("vessel (store)");
     graph::check::<VesselConformance<StoreLogs>>(&graph::load(VesselConformance::<StoreLogs>::MACHINE), &mut report);
     report.finish();
@@ -101,8 +102,8 @@ mod walk {
     // Behaviour (#3629 layer 6): through the store, a vessel waits, is refused for no fit without a
     // write, is leased and created Requested, is realised and released, and is then Gone with its
     // lease freed.
-    #[test]
-    fn a_vessel_waits_is_leased_realised_and_released_through_the_store() {
+    #[tokio::test]
+    async fn a_vessel_waits_is_leased_realised_and_released_through_the_store() {
         type V = VesselConformance<StoreLogs>;
         let mut vessel = V::create(&variant("Waiting", request()));
         assert_eq!(V::encode(&vessel), variant("Waiting", request()));

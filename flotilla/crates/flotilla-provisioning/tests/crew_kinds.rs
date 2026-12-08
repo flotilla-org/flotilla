@@ -14,7 +14,7 @@ use flotilla_provisioning::stored::{
     Holder,
 };
 use flotilla_resources::TerminalBrief;
-use flotilla_schema::{render_view, Decoder, Encoder, Frozen, Kind, Ref, State, Timestamp};
+use flotilla_schema::{render_view, Decoder, Encoder, Frozen, Kind, Ref, State, Text, Timestamp};
 use flotilla_schema_sqlite::{schema_ddl, DdlMode, Store};
 use flotilla_state_machines::{
     machines::lifecycle::{Ending, Lifecycle, LifecycleState},
@@ -127,9 +127,9 @@ fn a_feeder_process_survives_the_codec() {
                 cwd: "/workspace".into(),
                 agent_session: Some(Ref::new("feeder-work-coder#4", "feta")),
                 harness: "claude-code".into(),
-                model: effort.as_ref().map(|_| "opus".to_owned()),
+                model: effort.as_ref().map(|_| "opus".into()),
                 shape: "sdk".into(),
-                effort: effort.clone(),
+                effort: effort.as_deref().map(Text::from),
                 brief: Frozen::new(TerminalBrief {
                     path: "CLAUDE.md".into(),
                     content: "the brief".into(),

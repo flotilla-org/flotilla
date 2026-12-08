@@ -98,6 +98,15 @@ pub(super) struct ConvoyPolicy {
 }
 
 impl ConvoyPolicy {
+    /// This home's unretired launches; none, said, when they cannot be read: the next change
+    /// passes them.
+    fn unretired(&self) -> Vec<String> {
+        self.home.unretired_launches().unwrap_or_else(|error| {
+            warn!(%error, "this home's convoys could not be read; they wait for the next change");
+            Vec::new()
+        })
+    }
+
     pub(super) fn new(
         reconciler: ConvoyReconciler,
         namespace: String,
@@ -280,7 +289,7 @@ impl Policy for ConvoyPolicy {
     }
 
     fn live(&self) -> Result<Vec<String>, String> {
-        Ok(self.home.unretired_launches())
+        self.home.unretired_launches()
     }
 
     fn own(&self, identity: &Identity, home: &str) -> Option<String> {
@@ -293,12 +302,12 @@ impl Policy for ConvoyPolicy {
                 Ok(convoys) => convoys.into_iter().collect(),
                 Err(error) => {
                     warn!(record = %identity.name, %error, "a changed record's convoys could not be read; every convoy is passed");
-                    self.home.unretired_launches()
+                    self.unretired()
                 }
             },
             // Another home's records were read afresh, unseen one by one; this home's rescan
             // already passes every unretired launch.
-            Followed::Rescan(home) if home != self.home.home() => self.home.unretired_launches(),
+            Followed::Rescan(home) if home != self.home.home() => self.unretired(),
             Followed::Rescan(_) => Vec::new(),
         }
     }
@@ -344,8 +353,10 @@ impl Policy for ConvoyPolicy {
     async fn woken(&mut self, runner: &mut Runner<Pass>, wake: ConvoyWake) -> ControlFlow<()> {
         let (touched, cause) = match wake {
             // Another home's convoy is its home's to judge.
-            ConvoyWake::Named(names, cause) => (names.into_iter().filter(|name| self.home.launch(name).is_some()).collect(), cause),
-            ConvoyWake::Every(cause) => (self.home.unretired_launches(), cause),
+            ConvoyWake::Named(names, cause) => {
+                (names.into_iter().filter(|name| !matches!(self.home.launch(name), Ok(None))).collect(), cause)
+            }
+            ConvoyWake::Every(cause) => (self.unretired(), cause),
             ConvoyWake::Lost(why) => {
                 *self.lost.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(why);
                 return ControlFlow::Break(());

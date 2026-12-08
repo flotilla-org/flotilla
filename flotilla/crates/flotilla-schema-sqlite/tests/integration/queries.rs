@@ -449,7 +449,8 @@ fn index_prefixes_and_nested_indexes_select_their_resources(tc: TestCase) {
             let link = SubjectLink { subject: project(&pick(&["s0", "s1"])), source: LinkSource::Relay, unlinked: tc.draw(gs::booleans()) };
             subjects.append(version, link).expect("room");
         }
-        let spec = ConvoySpec { project: project(&pick(&["p0", "p1"])), launch_of: pick(&["a", "b"]), subjects, ..convoy.spec().clone() };
+        let spec =
+            ConvoySpec { project: project(&pick(&["p0", "p1"])), launch_of: pick(&["a", "b"]).into(), subjects, ..convoy.spec().clone() };
         let convoy = convoy.clone().with_spec(spec);
         convoys.insert(write.insert(&format!("c{n}"), &convoy, &origin()).expect("insert").id, convoy);
     }

@@ -138,7 +138,7 @@ fn the_corpus_status_maps_to_an_observation() {
     assert!(!corpus.is_empty());
     let (_, observation) = observed(corpus[2].spec.clone(), corpus[2].status.clone().expect("a status"));
     let observation = observation.expect("observed");
-    assert_eq!(observation.agent_adapters, BTreeSet::from(["claude-code".to_owned(), "codex".to_owned()]));
+    assert_eq!(observation.agent_adapters, BTreeSet::from(["claude-code".into(), "codex".into()]));
     assert_eq!(observation.agent_adapter_baseline, observation.agent_adapters);
     assert!(!observation.facts.is_empty(), "the corpus host's facts");
     assert!(observation.held_credentials.contains("claude-max"));
@@ -208,10 +208,10 @@ fn the_observation_keeps_the_facts_admission_and_health_read() {
         let docker = &observation.providers["docker"];
         assert_eq!(docker.class, Some(Class::Container));
         assert_eq!(docker.readiness, Readiness::MissingCredential { reason: "no login".into() });
-        assert_eq!(observation.image_digests["docker"].images, BTreeSet::from(["sha256:a".to_owned()]));
+        assert_eq!(observation.image_digests["docker"].images, BTreeSet::from(["sha256:a".into()]));
         let facts = &observation.facts["docker-on-kiwi"];
-        assert_eq!(facts.harnesses, BTreeMap::from([("claude-code".to_owned(), "2.1".to_owned())]));
-        assert_eq!(facts.toolchains, BTreeMap::from([("rust".to_owned(), "1.99.0".to_owned())]));
+        assert_eq!(facts.harnesses, BTreeMap::from([("claude-code".into(), "2.1".into())]));
+        assert_eq!(facts.toolchains, BTreeMap::from([("rust".into(), "1.99.0".into())]));
         assert_eq!(facts.crew_pool_missing, None, "the probe did not say");
     }
 }
@@ -268,7 +268,7 @@ fn a_previous_generations_ssh_host_and_missing_baseline_import() {
     let (host, observation) = observed(ssh("udder"), status);
     assert!(matches!(host.connection, host_kinds::Connection::SshHost { ref owning_daemon, .. } if owning_daemon == "udder"));
     let observation = observation.expect("observed");
-    assert_eq!(observation.agent_adapter_baseline, BTreeSet::from(["claude-code".to_owned()]));
+    assert_eq!(observation.agent_adapter_baseline, BTreeSet::from(["claude-code".into()]));
 }
 
 // Behaviour (ADR 0047, #3108): the frozen fleet still stores an SSH host under its pre-#4001
@@ -370,7 +370,7 @@ fn stored_required_flags_read_as_known_and_widen_to_unknown() {
         below_free_space_floor: Some(below),
         codex_central_login: Some(below),
         facts: BTreeMap::from([(
-            "kind".to_owned(),
+            "kind".into(),
             host_kinds::Facts::new(&flotilla_resources::FulfilmentFacts { crew_pool_missing: Some(below), ..Default::default() }),
         )]),
         ..Default::default()
@@ -395,7 +395,7 @@ fn stored_required_flags_read_as_known_and_widen_to_unknown() {
     let current = write.load::<host_kinds::HostObservation>(ids[0].0).expect("load").expect("held");
     let change = write.open_change(&NewChange::new("probe", Timestamp(2))).expect("change");
     let unknown = host_kinds::HostObservation {
-        facts: BTreeMap::from([("kind".to_owned(), host_kinds::Facts::new(&flotilla_resources::FulfilmentFacts::default()))]),
+        facts: BTreeMap::from([("kind".into(), host_kinds::Facts::new(&flotilla_resources::FulfilmentFacts::default()))]),
         ..Default::default()
     };
     write.update(&current, &unknown, change).expect("unknown flags are written");

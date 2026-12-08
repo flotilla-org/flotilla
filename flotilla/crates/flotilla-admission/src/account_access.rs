@@ -234,10 +234,10 @@ pub async fn current_alternatives(
                 let Some(spec) = specs.get(name) else { continue };
                 let Some(supplied) = provisioner.supplies(&spec.consumer) else { continue };
                 candidates
-                    .entry(CredentialName(name.clone()))
+                    .entry(CredentialName(name.as_str().into()))
                     .or_insert_with(|| Candidate { account: supplied.account, grants: BTreeMap::new(), epoch: spec.authorization_epoch })
                     .grants
-                    .insert(GrantName(grant.object.metadata.name.clone()), GrantScope { scope: ACCOUNT_SCOPE.to_string() });
+                    .insert(GrantName(grant.object.metadata.name.as_str().into()), GrantScope { scope: ACCOUNT_SCOPE.into() });
             }
         }
         resolved.push(RequesterAlternatives { requester, candidates, exclusions: BTreeMap::new() });
@@ -260,7 +260,7 @@ pub fn check_placement(
         provisioner.plan(kind)?;
         if let Some(held) = held {
             for name in alternative.candidates.keys() {
-                if !held.contains(&name.0) {
+                if !held.contains(name.0.as_str()) {
                     alternative.exclusions.insert(name.clone(), format!("host `{host_label}` does not hold it"));
                 }
             }
@@ -322,7 +322,7 @@ pub struct Selected {
 pub fn select(alternatives: &RequesterAlternatives, pin: Option<(&str, &str)>, random: &dyn RandomSource) -> Result<Selected, String> {
     let requester = &alternatives.requester;
     if let Some((pin, pinned_by)) = pin {
-        let credential = CredentialName(pin.to_string());
+        let credential = CredentialName(pin.to_string().into());
         if !alternatives.candidates.contains_key(&credential) {
             return Err(format!(
                 "account pin `{pin}` for role `{}` is refused: no CredentialGrant authorizes it for `{}`",
@@ -332,7 +332,7 @@ pub fn select(alternatives: &RequesterAlternatives, pin: Option<(&str, &str)>, r
         if let Some(reason) = alternatives.exclusions.get(&credential) {
             return Err(format!("account pin `{pin}` for role `{}` is refused: {reason}", requester.role));
         }
-        return Ok(Selected { credential, selection: Selection::Pin { pinned_by: pinned_by.to_string() } });
+        return Ok(Selected { credential, selection: Selection::Pin { pinned_by: pinned_by.to_string().into() } });
     }
     let usable = alternatives.usable();
     if usable.is_empty() {
@@ -355,7 +355,7 @@ pub fn binding_record(
     let candidate = &alternatives.candidates[&selected.credential];
     let mut epochs = Records::new();
     epochs
-        .append(1, EpochEntry { epoch: candidate.epoch.to_string(), observed_at: now })
+        .append(1, EpochEntry { epoch: candidate.epoch.to_string().into(), observed_at: now })
         .map_err(|error| format!("epoch lineage: {error:?}"))?;
     let name = binding_name(convoy, &requester.role, &requester.access);
     let spec = AccountBindingSpec {
@@ -506,7 +506,7 @@ pub async fn reconcile_convoy_bindings(
                     vessel
                         .credential_refs
                         .iter()
-                        .filter(|name| alternative.candidates.contains_key(&CredentialName((*name).clone())))
+                        .filter(|name| alternative.candidates.contains_key(&CredentialName(name.as_str().into())))
                         .cloned()
                         .collect::<Vec<_>>()
                 })
@@ -563,7 +563,7 @@ async fn reconcile_open_binding(
         }
     }
     if candidate.epoch > current_epoch {
-        accounts.observe_epoch(namespace, &current, EpochEntry { epoch: candidate.epoch.to_string(), observed_at: now }).await?;
+        accounts.observe_epoch(namespace, &current, EpochEntry { epoch: candidate.epoch.to_string().into(), observed_at: now }).await?;
         change = Some(BindingChange::EpochAppended(candidate.epoch.to_string()));
     }
     Ok(change)
@@ -673,7 +673,7 @@ mod tests {
         let draw = |seed| select(&set, None, &SeededRandom::new(seed)).expect("draw");
         assert_eq!(draw(7), draw(7));
         let drawn = (0..64).map(|seed| draw(seed).credential.0).collect::<BTreeSet<_>>();
-        assert_eq!(drawn, BTreeSet::from(["box-a".to_string(), "box-c".to_string()]));
+        assert_eq!(drawn, BTreeSet::from(["box-a".into(), "box-c".into()]));
         let Selected { credential, selection: Selection::Draw { index } } = draw(7) else { panic!("a draw") };
         assert_eq!(set.usable()[index as usize], &credential);
     }

@@ -54,7 +54,7 @@ impl ImageCheckSources for Branches {
             .layers
             .lock()
             .expect("layers")
-            .get(branch)
+            .get(branch.as_str())
             .cloned()
             .map(|files| LayerDirectorySnapshot { revision: format!("{branch}-head"), files }))
     }
@@ -406,7 +406,7 @@ impl ImageCheckSources for GitSources {
     async fn layer_snapshot(&self, source: &CharterSource) -> Result<Option<LayerDirectorySnapshot>, String> {
         let CharterSource::Repository { repo, branch, path } = source else { panic!("the primary repository is a repository source") };
         assert_eq!(repo, REPO);
-        let local = CharterSource::Repository { repo: self.repository.clone(), branch: branch.clone(), path: path.clone() };
+        let local = CharterSource::Repository { repo: self.repository.as_str().into(), branch: branch.clone(), path: path.clone() };
         self.inspector.image_layer_snapshot(&local).await
     }
 

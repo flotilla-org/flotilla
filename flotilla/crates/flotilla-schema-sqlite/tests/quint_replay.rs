@@ -1,6 +1,4 @@
-#[allow(dead_code, unused_imports)]
-#[path = "integration/fixtures/mod.rs"]
-mod fixtures;
+use flotilla_schema_sqlite_testkit as fixtures;
 
 use flotilla_quint_testkit::{
     itf::{boolean, list},

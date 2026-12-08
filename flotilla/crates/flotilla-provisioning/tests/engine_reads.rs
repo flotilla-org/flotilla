@@ -17,7 +17,7 @@ use flotilla_provisioning::{
     },
 };
 use flotilla_schema::{Kind, KindRegistry, Ref, Timestamp};
-use flotilla_schema_sqlite::{Store, StoreHandle};
+use flotilla_schema_sqlite::{stream::Watermark, Store, StoreHandle};
 use flotilla_state_machines::{machines::lifecycle::LifecycleState, Cause, CauseCategory, Home, Outcome};
 
 const HOME: &str = "home";
@@ -51,8 +51,8 @@ fn failure(detail: &str) -> Step {
 // requested checkout is in progress; after a failure it is retrying, due at the failure plus the
 // policy's backoff; realised it is ready under its identity; Gone is lost when it vanished and
 // released when torn down, as recorded in its stored ending.
-#[test]
-fn views_are_read_by_key_and_index_and_judged_per_key() {
+#[tokio::test]
+async fn views_are_read_by_key_and_index_and_judged_per_key() {
     let store = store();
     let checkouts: Arc<dyn Lifecycles<CheckoutKind>> =
         Arc::new(LifecycleHome::new(HOME, Home::with_log(HOME, StoreLog::new(Arc::clone(&store))).expect("home")));
@@ -115,6 +115,9 @@ fn judgements_follow_the_stored_state_and_the_policy() {
 #[hegel::test]
 fn a_replica_reads_the_ending_from_its_snapshot(tc: hegel::TestCase) {
     use flotilla_state_machines::machines::lifecycle::VanishCause;
+    // Opening the views spawns their materialiser.
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _runtime = runtime.enter();
     // Covers every ending, with empty, ordinary and Unicode failure reasons.
     let reason = ["", "provider failed", "失敗"][tc.draw(hegel::generators::integers::<usize>().min_value(0).max_value(2))];
     let (ending, expected) = match tc.draw(hegel::generators::integers::<usize>().min_value(0).max_value(2)) {
@@ -152,6 +155,8 @@ fn a_replica_reads_the_ending_from_its_snapshot(tc: hegel::TestCase) {
         for event in &events {
             write.apply(event).expect("applied");
         }
+        // The replica follows the origin's home, as replication records it.
+        write.advance_watermark(HOME, Watermark::ZERO).expect("followed");
         write.commit().expect("commit");
     }
     assert_eq!(StoreReads::new(followed).checkout(&a, HOME).expect("read").expect("held").judgement, expected);
@@ -174,6 +179,7 @@ fn a_replica_reads_the_ending_from_its_snapshot(tc: hegel::TestCase) {
         let mut store = seeded.lock().expect("replica");
         let mut write = store.write().expect("write");
         write.restore(&snapshot).expect("restored");
+        write.advance_watermark(HOME, Watermark::ZERO).expect("followed");
         write.commit().expect("commit");
     }
     assert_eq!(StoreReads::new(seeded).checkout(&a, HOME).expect("read").expect("held").judgement, expected);
@@ -181,8 +187,8 @@ fn a_replica_reads_the_ending_from_its_snapshot(tc: hegel::TestCase) {
 
 // Behaviour (#3719 look-over ruling 4): a vessel finds its environment through the holder index,
 // not by a naming rule.
-#[test]
-fn a_vessel_finds_its_environment_by_its_holder() {
+#[tokio::test]
+async fn a_vessel_finds_its_environment_by_its_holder() {
     use flotilla_provisioning::stored::environment::{EnvironmentKind, EnvironmentRequest, Recipe};
     let store = store();
     let environments: Arc<dyn Lifecycles<EnvironmentKind>> =
@@ -203,8 +209,8 @@ fn a_vessel_finds_its_environment_by_its_holder() {
 // Behaviour (#3629 layer 8): a terminal session is read by its record name as its current launch,
 // the newest by the `terminal_session.by_launch` index, and a vessel's sessions through the
 // `terminal_session.by_holder` index.
-#[test]
-fn a_session_reads_as_its_current_launch() {
+#[tokio::test]
+async fn a_session_reads_as_its_current_launch() {
     use flotilla_provisioning::stored::terminal_session::{Launch, TerminalSessionKind, TerminalSessionRequest};
     let store = store();
     let sessions: Arc<dyn Lifecycles<TerminalSessionKind>> =
@@ -253,8 +259,8 @@ fn a_session_reads_as_its_current_launch() {
 // work's bare name; Ready once realised and Lost once it vanished; and a work's launches through
 // the `vessel.by_launch` index, live or ended, oldest first. (Reading a vessel by its old record's
 // name went with the old Vessel's binding.)
-#[test]
-fn a_vessel_reads_as_its_lease() {
+#[tokio::test]
+async fn a_vessel_reads_as_its_lease() {
     use flotilla_protocol::LifecycleReading;
     use flotilla_provisioning_testkit::VesselsFixture;
     use flotilla_resources::vessel_records::{VesselRecords, VesselStep};

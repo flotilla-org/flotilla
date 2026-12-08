@@ -24,6 +24,7 @@
 use std::collections::BTreeSet;
 
 use flotilla_address::{Address, Kind as AddressKind};
+use flotilla_engine_store::views::ViewRead;
 use flotilla_provisioning::stored::{
     account::{AccountBinding, BindingLabel, BindingSpec},
     checkout::{Checkout, CheckoutRequest},
@@ -42,22 +43,19 @@ use flotilla_resources::{
     vessel_resource_name, AccessDeliverySpec, ENSURED_FROM_ANNOTATION,
 };
 use flotilla_schema::{IndexQuery, Kind};
-use flotilla_schema_sqlite::{Read, ResourceId, StoreError};
+use flotilla_schema_sqlite::StoreError;
 use flotilla_state_machines::{
     machines::{
-        awaiting_reply::AwaitingReplySpec,
+        awaiting_reply::{AwaitingReply, AwaitingReplySpec},
         convoy::{Convoy, ConvoyId, Progress},
-        message::{MessageLabel, MessageSpec},
+        message::{Message, MessageLabel, MessageSpec},
         vessel::{Vessel, VesselSpec},
     },
     Resource,
 };
 
-/// One page of an index read.
-const PAGE: u32 = 64;
-
 /// What holds `convoy`, homed at `home`: empty when nothing does.
-pub fn holds(read: &mut Read<'_>, convoy: &Resource<Convoy>, home: &str) -> Result<BTreeSet<String>, StoreError> {
+pub fn holds(read: &ViewRead, convoy: &Resource<Convoy>, home: &str) -> Result<BTreeSet<String>, StoreError> {
     let name = convoy.name();
     let spec = convoy.spec();
     let project = &spec.project;
@@ -70,11 +68,11 @@ pub fn holds(read: &mut Read<'_>, convoy: &Resource<Convoy>, home: &str) -> Resu
 
     for seat in &seats {
         for label in [MessageLabel::Pending, MessageLabel::Awaiting] {
-            first(read, &MessageSpec::by_inbox(seat, &label), &mut holds, "message")?;
+            first::<_, Resource<Message>>(read, &MessageSpec::by_inbox(seat, &label), &mut holds, "message")?;
         }
     }
     for subject in seats.iter().chain([&convoy_address]) {
-        first(read, &AwaitingReplySpec::open_by_subject(subject), &mut holds, "awaiting-reply")?;
+        first::<_, Resource<AwaitingReply>>(read, &AwaitingReplySpec::open_by_subject(subject), &mut holds, "awaiting-reply")?;
     }
 
     let pr = PromiseKind::Pr.as_str();
@@ -86,51 +84,39 @@ pub fn holds(read: &mut Read<'_>, convoy: &Resource<Convoy>, home: &str) -> Resu
         };
     }
 
-    each(read, &CheckoutRequest::by_holder(&Holder::convoy(name)), |read, id| {
-        if let Some(checkout) = read.load::<Resource<Checkout>>(id)? {
-            if checkout.value.state().live() {
-                holds.insert(format!("checkout:{}", checkout.name));
-            }
+    for checkout in read.query::<_, Resource<Checkout>>(&CheckoutRequest::by_holder(&Holder::convoy(name)))? {
+        if checkout.value.state().live() {
+            holds.insert(format!("checkout:{}", checkout.name));
         }
-        Ok(())
-    })?;
+    }
 
     let admission = AdmissionDocument::decode(name, spec.admission.value().bytes()).map_err(|error| unaddressable(error.to_string()))?;
     let id = ConvoyId::new(name, home);
     let mut vessels = Vec::new();
     for work in &admission.workflow_snapshot.vessels {
         let launch_of = vessel_resource_name(flotilla_resources::convoy::launch_of(name), &work.name);
-        each(read, &VesselSpec::by_launch(&id, &launch_of), |read, vessel| {
-            if let Some(vessel) = read.load::<Resource<Vessel>>(vessel)? {
-                if vessel.value.state().live() {
-                    holds.insert(format!("vessel:{}", vessel.name));
-                }
-                vessels.push(vessel.name);
+        for vessel in read.query::<_, Resource<Vessel>>(&VesselSpec::by_launch(&id, &launch_of.into()))? {
+            if vessel.value.state().live() {
+                holds.insert(format!("vessel:{}", vessel.name));
             }
-            Ok(())
-        })?;
+            vessels.push(vessel.name);
+        }
     }
     for vessel in &vessels {
-        each(read, &EnvironmentRequest::by_holder(&Holder::vessel(vessel)), |read, id| {
-            if let Some(environment) = read.load::<Resource<Environment>>(id)? {
-                if environment.value.state().live() {
-                    holds.insert(format!("environment:{}", environment.name));
-                }
+        for environment in read.query::<_, Resource<Environment>>(&EnvironmentRequest::by_holder(&Holder::vessel(vessel)))? {
+            if environment.value.state().live() {
+                holds.insert(format!("environment:{}", environment.name));
             }
-            Ok(())
-        })?;
+        }
     }
     for access in crew_accesses(convoy)? {
-        first(read, &AccessDeliverySpec::by_access(&access), &mut holds, "access-delivery")?;
+        first::<_, AccessDeliverySpec>(read, &AccessDeliverySpec::by_access(&access.into()), &mut holds, "access-delivery")?;
     }
 
     // A standing generation's end is its role's next strike or reset: it holds until the role's
     // record at its home has counted it.
     if let Some(ensure) = admission.ensure_admission.as_ref().and(admission.provenance.get(ENSURED_FROM_ANNOTATION)) {
-        let counted = match read.resolve(StandingRoleRecord::CODE, ensure, home)? {
-            Some(id) => read.load::<StandingRoleRecord>(id)?.and_then(|role| role.value.counted),
-            None => None,
-        };
+        let counted = read.get::<StandingRoleRecord>(ensure, home).and_then(|role| role.counted);
         if counted.is_none_or(|counted| counted < spec.launch) {
             holds.insert(format!("standing-role:{ensure}"));
         }
@@ -140,20 +126,16 @@ pub fn holds(read: &mut Read<'_>, convoy: &Resource<Convoy>, home: &str) -> Resu
     for role in &roles {
         for requester in [requester_address(Some(project_name), name, role), requester_address(None, name, role)] {
             let requester = requester.map_err(unaddressable)?;
-            each(read, &BindingSpec::by_requester(&requester), |read, id| {
-                if let Some(binding) = read.load::<Resource<AccountBinding>>(id)? {
-                    if binding.value.label() == BindingLabel::Open {
-                        holds.insert(format!("account-binding:{}", binding.name));
-                    }
+            for binding in read.query::<_, Resource<AccountBinding>>(&BindingSpec::by_requester(&requester))? {
+                if binding.value.label() == BindingLabel::Open {
+                    holds.insert(format!("account-binding:{}", binding.name));
                 }
-                Ok(())
-            })?;
+            }
         }
     }
     Ok(holds)
 }
 
-/// Names the first resource `query` finds as `<label>:<name>`.
 /// `convoy`'s address, its launch's when it is one, and the addresses of its seats.
 pub(crate) fn addresses(convoy: &Resource<Convoy>) -> Result<(Address, Vec<Address>), String> {
     let (name, project) = (convoy.name(), &convoy.spec().project);
@@ -166,12 +148,15 @@ pub(crate) fn addresses(convoy: &Resource<Convoy>) -> Result<(Address, Vec<Addre
     Ok((convoy_address, seats))
 }
 
-pub(crate) fn first<Q>(read: &mut Read<'_>, query: &IndexQuery<Q>, holds: &mut BTreeSet<String>, label: &str) -> Result<(), StoreError> {
-    let page = read.page(query, None, 1)?;
-    if let Some(id) = page.ids.first() {
-        if let Some((identity, _)) = read.identity(*id)? {
-            holds.insert(format!("{label}:{}", identity.name));
-        }
+/// Names the first resource of kind `K` `query` finds as `<label>:<name>`.
+pub(crate) fn first<Q, K: Kind + Send + Sync + 'static>(
+    read: &ViewRead,
+    query: &IndexQuery<Q>,
+    holds: &mut BTreeSet<String>,
+    label: &str,
+) -> Result<(), StoreError> {
+    if let Some(found) = read.query::<_, K>(query)?.into_iter().next() {
+        holds.insert(format!("{label}:{}", found.name));
     }
     Ok(())
 }
@@ -189,23 +174,4 @@ pub fn crew_accesses(convoy: &Resource<Convoy>) -> Result<Vec<String>, StoreErro
         .iter()
         .flat_map(|work| work.crew.iter().map(|crew| access_key(project, name, &work.name, &crew.role)))
         .collect())
-}
-
-/// Calls `each` with every resource `query` finds, a page at a time.
-pub fn each<Q>(
-    read: &mut Read<'_>,
-    query: &IndexQuery<Q>,
-    mut each: impl FnMut(&mut Read<'_>, ResourceId) -> Result<(), StoreError>,
-) -> Result<(), StoreError> {
-    let mut after = None;
-    loop {
-        let page = read.page(query, after.as_ref(), PAGE)?;
-        for id in page.ids {
-            each(read, id)?;
-        }
-        match page.next {
-            Some(next) => after = Some(next),
-            None => return Ok(()),
-        }
-    }
 }

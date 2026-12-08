@@ -626,7 +626,7 @@ pub(super) async fn channel(state: &Arc<ControllerRuntimeState>, launch: &Feeder
         .daemon
         .message_primitives()
         .sessions()
-        .get(session)
+        .get(session)?
         .and_then(|session| session.state().identity().map(|(_, thread)| thread.to_owned()))
         .ok_or_else(|| format!("feeder {}'s thread is not observed yet", launch.name))?;
     let socket = server_socket(state, &launch.environment, &launch.vessel).await?;

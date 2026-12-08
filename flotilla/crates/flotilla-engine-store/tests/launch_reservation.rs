@@ -54,7 +54,7 @@ fn request(of: &str) -> ConvoyRequest {
             retired: false,
             replacements: 0,
             role: "coder".into(),
-            seat: String::new(),
+            seat: Default::default(),
             parent: None,
             supervised_by: project(),
         }],
@@ -87,10 +87,10 @@ fn follow(source: &Arc<StoreHandle>, target: &mut Store, after: Option<u64>) -> 
 
 // Behaviour: a reserved number names the launch before it exists; the create takes it under its
 // own later version, and a follower tails the reservation and the create without a snapshot.
-#[test]
-fn a_reserved_launch_is_created_under_its_number_and_followed() {
+#[tokio::test]
+async fn a_reserved_launch_is_created_under_its_number_and_followed() {
     let source = store();
-    let mut home: Home<Convoy, StoreLog> = Home::with_log(HOME, StoreLog::new(Arc::clone(&source))).expect("home");
+    let home: Home<Convoy, StoreLog> = Home::with_log(HOME, StoreLog::new(Arc::clone(&source))).expect("home");
     let mut follower = Store::open(Connection::open_in_memory().expect("SQLite"), "beta", registry().expect("registry")).expect("store");
     home.create("first", request("first"), &world(), Timestamp(1)).expect("first launch");
     assert!(follow(&source, &mut follower, None), "the first round is a snapshot");
@@ -111,10 +111,10 @@ fn a_reserved_launch_is_created_under_its_number_and_followed() {
 }
 
 // Behaviour: a launch is created only with a number reserved at its home for its name, once.
-#[test]
-fn an_unreserved_or_used_number_is_refused() {
+#[tokio::test]
+async fn an_unreserved_or_used_number_is_refused() {
     let source = store();
-    let mut home: Home<Convoy, StoreLog> = Home::with_log(HOME, StoreLog::new(Arc::clone(&source))).expect("home");
+    let home: Home<Convoy, StoreLog> = Home::with_log(HOME, StoreLog::new(Arc::clone(&source))).expect("home");
     let unreserved = home.create_launch(request("fix-it"), &world(), Timestamp(1), 99).map(|created| created.resource.clone());
     assert_eq!(unreserved.expect_err("never reserved"), WriteError::Unreserved("fix-it".into(), 99));
 
@@ -129,12 +129,12 @@ fn an_unreserved_or_used_number_is_refused() {
 
 // Behaviour: the store log itself refuses a number that is not an empty change at its home, one
 // another write took, whatever the caller's home believes.
-#[test]
-fn the_store_refuses_a_number_another_write_took() {
+#[tokio::test]
+async fn the_store_refuses_a_number_another_write_took() {
     let source = store();
-    let mut home: Home<Convoy, StoreLog> = Home::with_log(HOME, StoreLog::new(Arc::clone(&source))).expect("home");
+    let home: Home<Convoy, StoreLog> = Home::with_log(HOME, StoreLog::new(Arc::clone(&source))).expect("home");
     let taken = home.create("first", request("first"), &world(), Timestamp(1)).expect("first launch").resource.version().0;
-    let mut log = StoreLog::new(Arc::clone(&source));
-    let launch = home.get(&format!("first#{taken}")).expect("held").clone();
-    assert!(Log::<Convoy>::create_reserved(&mut log, HOME, Timestamp(2), launch, taken, &[]).is_err(), "a number a create took");
+    let log = StoreLog::new(Arc::clone(&source));
+    let launch = Resource::clone(&home.get(&format!("first#{taken}")).expect("the log reads").expect("held"));
+    assert!(Log::<Convoy>::create_reserved(&log, HOME, Timestamp(2), launch, taken, &[]).is_err(), "a number a create took");
 }

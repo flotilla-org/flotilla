@@ -436,8 +436,8 @@ mod sources {
         let deliveries = reads.keyed::<AccessDelivery>();
         let meta = InputMeta::builder().name(name.into()).build();
         let spec = AccessDeliverySpec {
-            access: access_key("flotilla", GROUPS[sample.group], "implement", "coder"),
-            place: format!("place-{}", sample.number),
+            access: access_key("flotilla", GROUPS[sample.group], "implement", "coder").into(),
+            place: format!("place-{}", sample.number).into(),
             harness: "claude-code".into(),
             home: "/home".into(),
             needs: BTreeMap::new(),

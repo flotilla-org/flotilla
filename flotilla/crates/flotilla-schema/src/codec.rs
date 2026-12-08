@@ -23,6 +23,9 @@ pub enum EncodeError {
     /// A `cbor` field with no canonical CBOR form within the ADR 0063 default limits.
     #[error("column {column}: no canonical CBOR form: {kind}")]
     Cbor { column: String, kind: flotilla_cbor::ErrorKind },
+    /// A value handed over as kind `kind` is of another type.
+    #[error("a value held as {kind} is of another type")]
+    WrongType { kind: &'static str },
 }
 
 impl EncodeError {

@@ -18,6 +18,7 @@ members = [
     "crates/flotilla-connector-codex",
     "crates/flotilla-connector-dummy",
     "crates/flotilla-session-log-testkit",
+    "crates/flotilla-schema-sqlite-testkit",
     "crates/flotilla-session-log-shipper",
     "crates/flotilla-projections",
     "crates/flotilla-read-surface",
@@ -140,6 +141,7 @@ tokio-util = "0.7"
 hegeltest = "=0.48.1"
 minijinja = "2"
 futures = "0.3"
+imbl = "7"
 sha2 = "0.10"
 http = "1"
 bytes = "1"

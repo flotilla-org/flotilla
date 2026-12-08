@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use flotilla_engine_store::{open_home_with, StoreLog};
+use flotilla_engine_store::StoreLog;
 use flotilla_protocol::PrincipalRef;
 use flotilla_provisioning::{
     engine::{
@@ -19,7 +19,7 @@ use flotilla_resources::{
     lifecycle_reads::LifecycleReads,
     AdmissionDocument, CheckoutSpec, WorkflowSnapshot,
 };
-use flotilla_schema::{Address, ChangeItem, Frozen, Identity, Kind, Timestamp};
+use flotilla_schema::{Address, ChangeItem, Frozen, Identity, Kind, Text, Timestamp};
 use flotilla_schema_sqlite::StoreHandle;
 use flotilla_state_machines::{
     machines::{
@@ -49,7 +49,10 @@ pub struct CheckoutFixture {
     /// stages them: a test may stage its own before requesting through [`Self::lifecycles`].
     pub inputs: StagedFacts<Vec<ChangeItem>>,
     /// The engine Convoys checkouts are held for, at this home.
-    convoys: Mutex<Home<Convoy, StoreLog>>,
+    convoys: Home<Convoy, StoreLog>,
+    /// Held across a convoy's admission: it reads that none of its name is launched before it
+    /// creates one.
+    admitting: Mutex<()>,
 }
 
 /// The project every fixture convoy is admitted under; the authority that holds.
@@ -122,17 +125,17 @@ impl CheckoutFixture {
         let log = StoreLog::new(Arc::clone(&store));
         let lifecycles: Arc<dyn Lifecycles<CheckoutKind>> = Arc::new(LifecycleHome::new(
             home,
-            open_home_with(&log, LaunchLog::new(log.clone(), staged.clone()).with_inputs(inputs.clone())).expect("checkouts"),
+            Home::with_log(log.home(), LaunchLog::new(log.clone(), staged.clone()).with_inputs(inputs.clone())).expect("checkouts"),
         ));
         let only = home.to_owned();
         let checkouts =
             Arc::new(EngineCheckouts::new(Arc::clone(&lifecycles), Arc::clone(&store), inputs.clone(), move || vec![only.clone()]));
-        let convoys = Mutex::new(open_home_with::<Convoy, _>(&log, log.clone()).expect("convoys"));
+        let convoys = Home::with_log(log.home(), log.clone()).expect("convoys");
         let reads = Arc::new(
             LifecycleReadPort::new(StoreReads::new(Arc::clone(&store)), home.to_owned())
                 .with_checkouts(Arc::clone(&checkouts) as Arc<dyn CheckoutRecords>),
         );
-        Self { home: home.to_owned(), store, lifecycles, checkouts, reads, staged, inputs, convoys }
+        Self { home: home.to_owned(), store, lifecycles, checkouts, reads, staged, inputs, convoys, admitting: Mutex::new(()) }
     }
 
     /// The same fixture whose [`Self::reads`] serve `environments` and `clones` too, as a daemon's
@@ -168,7 +171,7 @@ impl CheckoutFixture {
     pub fn open_convoy(&self, name: &str) -> String {
         let seat = Seat {
             role: "lead".into(),
-            seat: String::new(),
+            seat: Text::default(),
             parent: None,
             supervised_by: Address::project(PROJECT).expect("project"),
             failed: None,
@@ -187,15 +190,13 @@ impl CheckoutFixture {
             priority: Priority(1),
             kinds: Frozen::new(PromiseKinds::default()).expect("freeze"),
         };
-        let mut convoys = self.convoys.lock().expect("convoys");
-        convoys.create(name, request, &convoy_world(), Self::now()).expect("convoy admitted");
-        convoys.newest_launch(name, None).expect("convoy admitted").name().to_owned()
+        self.convoys.create(name, request, &convoy_world(), Self::now()).expect("convoy admitted").resource.name().to_owned()
     }
 
     /// The newest launch of engine Convoy `name` here; `name` itself, which names no launch, when
     /// none is held.
     pub fn launch(&self, name: &str) -> String {
-        self.convoys.lock().expect("convoys").newest_launch(name, None).map_or_else(|| name.to_owned(), |launch| launch.name().to_owned())
+        self.convoys.newest_launch(name, None).expect("the log reads").map_or_else(|| name.to_owned(), |launch| launch.name().to_owned())
     }
 
     /// The holder of checkouts held for engine Convoy `name`'s newest launch here.
@@ -206,7 +207,8 @@ impl CheckoutFixture {
     /// Admits engine Convoy `name` here unless a launch is held already, as admission does once
     /// for a convoy whose vessels follow. Returns the launch's name.
     pub fn ensure_convoy(&self, name: &str) -> String {
-        let held = self.convoys.lock().expect("convoys").newest_launch(name, None).map(|launch| launch.name().to_owned());
+        let _admitting = self.admitting.lock().expect("admitting");
+        let held = self.convoys.newest_launch(name, None).expect("the log reads").map(|launch| launch.name().to_owned());
         held.unwrap_or_else(|| self.open_convoy(name))
     }
 
@@ -215,7 +217,7 @@ impl CheckoutFixture {
         let supervised_by = Address::project("elsewhere").expect("project");
         let resupervise = Resupervise { seat: lead(), supervised_by, by: lead(), authority: Ref::new(AUTHORITY) };
         let launch = self.launch(name);
-        self.convoys.lock().expect("convoys").apply(&launch, resupervise, &convoy_world(), Self::now()).expect("convoy resupervised");
+        self.convoys.apply(&launch, resupervise, &convoy_world(), Self::now()).expect("convoy resupervised");
     }
 
     /// The newest launch of engine Convoy `name`: its version here, and its identity.
@@ -232,7 +234,7 @@ impl CheckoutFixture {
     /// Ends the newest launch of engine Convoy `name` as delivered: its lead's duty retired, nothing holds it open.
     pub fn deliver_convoy(&self, name: &str) {
         let name = &self.launch(name);
-        let mut convoys = self.convoys.lock().expect("convoys");
+        let convoys = &self.convoys;
         let retire = RetireDuty { duty: DUTY, by: lead(), authority: Ref::new(AUTHORITY) };
         convoys.apply(name, retire, &convoy_world(), Self::now()).expect("duty retired");
         convoys.apply(name, Deliver { disposition: "merged".into() }, &convoy_world(), Self::now()).expect("convoy delivered");
@@ -242,7 +244,7 @@ impl CheckoutFixture {
     pub fn abandon_convoy(&self, name: &str, reason: &str) {
         let abandon = Abandon { by: lead(), cause: AbandonCause::Operator, reason: reason.into(), authority: Ref::new(AUTHORITY) };
         let launch = self.launch(name);
-        self.convoys.lock().expect("convoys").apply(&launch, abandon, &convoy_world(), Self::now()).expect("convoy abandoned");
+        self.convoys.apply(&launch, abandon, &convoy_world(), Self::now()).expect("convoy abandoned");
     }
 
     fn now() -> Timestamp {
@@ -256,9 +258,9 @@ impl CheckoutFixture {
 
     /// Realises launch `launch` under its path, made short of what was asked if `degraded` says so.
     pub fn ready(&self, launch: &str, degraded: Option<&str>) {
-        let path = self.lifecycles.get(launch).expect("held").spec().path.clone();
-        self.staged.stage(launch, CheckoutFacts { degraded: degraded.map(str::to_owned) });
-        self.step(launch, Step::Realised { identity: path });
+        let path = self.lifecycles.get(launch).expect("the engine reads").expect("held").spec().path.clone();
+        self.staged.stage(launch, CheckoutFacts { degraded: degraded.map(Text::from) });
+        self.step(launch, Step::Realised { identity: path.into() });
     }
 
     /// Requests checkout `name` and realises it.
@@ -276,7 +278,11 @@ impl CheckoutFixture {
     /// Ends `launch` as `ending` says, realising it first where the ending needs a realised launch.
     /// A checkout is realised under its path, whatever identity the ending names.
     pub fn finish(&self, launch: &str, ending: Ending<'_>) {
-        let realised = self.lifecycles.get(launch).is_some_and(|resource| matches!(resource.state(), LifecycleState::Realised { .. }));
+        let realised = self
+            .lifecycles
+            .get(launch)
+            .expect("the engine reads")
+            .is_some_and(|resource| matches!(resource.state(), LifecycleState::Realised { .. }));
         match ending {
             Ending::Ready(_) => self.ready(launch, None),
             Ending::Lost(_) => {
@@ -301,11 +307,6 @@ impl CheckoutFixture {
     /// One retryable failed try of `launch`.
     pub fn retry(&self, launch: &str, cause: &str) {
         self.step(launch, Step::Attempted(Outcome::Failed { cause: Cause::new(CauseCategory::Transient, cause), retryable: true }));
-    }
-
-    /// Poisons the store's lock, so every read through it fails.
-    pub fn poison(&self) {
-        crate::poison_store(Arc::clone(&self.store));
     }
 
     /// Applies `step` to `launch`, as its controller does.

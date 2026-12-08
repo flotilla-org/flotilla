@@ -1618,13 +1618,13 @@ pub(crate) async fn open_engine_reads(daemon: &Arc<InProcessDaemon>) -> Result<V
     Ok(followers)
 }
 
-/// The provisioning kinds' engine homes over the decided store (#3629 layer 3), each restored
-/// with the resources this home holds, and the task that tells environment readers (the
+/// The provisioning kinds' engine homes over the decided store (#3629 layer 3), each reading the
+/// resources this home holds from the store's views, and the task that tells environment readers (the
 /// aggregator) what changed among the environments, written here or replicated.
 async fn open_provisioning_lifecycles(
     daemon: &Arc<InProcessDaemon>,
 ) -> Result<(flotilla_provisioning::engine::ProvisioningLifecycles, Vec<JoinHandle<()>>), String> {
-    use flotilla_engine_store::{open_home, open_home_with, StoreLog};
+    use flotilla_engine_store::StoreLog;
     use flotilla_provisioning::engine::{
         checkouts::EngineCheckouts,
         clones::EngineClones,
@@ -1650,6 +1650,12 @@ async fn open_provisioning_lifecycles(
         let store = opened;
         let home = StoreLog::new(Arc::clone(&store)).home().to_owned();
         let log = || StoreLog::new(Arc::clone(&store));
+        fn homed<M: flotilla_state_machines::Machine, L: flotilla_state_machines::Log<M>>(
+            home: &str,
+            log: L,
+        ) -> Result<flotilla_state_machines::Home<M, L>, String> {
+            flotilla_state_machines::Home::with_log(home, log).map_err(|errors| format!("{} home: {errors:?}", M::NAME))
+        }
         // A checkout, session, feeder or clone is not made in an environment being released.
         let fenced = {
             let (store, home) = (Arc::clone(&store), home.clone());
@@ -1664,45 +1670,41 @@ async fn open_provisioning_lifecycles(
         let checkout_facts = StagedFacts::default();
         let checkout_inputs = StagedFacts::default();
         let checkouts: Arc<dyn flotilla_provisioning::engine::Lifecycles<_>> = Arc::new(
-            LifecycleHome::new(
-                &home,
-                open_home_with(&log(), LaunchLog::new(log(), checkout_facts.clone()).with_inputs(checkout_inputs.clone()))?,
-            )
-            .depending(Arc::new({
-                let fenced = Arc::clone(&fenced);
-                move |request: &CheckoutRequest| fenced(&request.environment)
-            })),
+            LifecycleHome::new(&home, homed(&home, LaunchLog::new(log(), checkout_facts.clone()).with_inputs(checkout_inputs.clone()))?)
+                .depending(Arc::new({
+                    let fenced = Arc::clone(&fenced);
+                    move |request: &CheckoutRequest| fenced(&request.environment)
+                })),
         );
         let followed = Arc::clone(&service);
         let checkout_records =
             Arc::new(EngineCheckouts::new(Arc::clone(&checkouts), Arc::clone(&store), checkout_inputs, move || followed.homes()));
         // A terminal launch's facts are written in the transaction that realises it.
         let terminal_facts = StagedFacts::default();
-        let terminal_sessions: Arc<dyn flotilla_provisioning::engine::Lifecycles<_>> = Arc::new(
-            LifecycleHome::new(&home, open_home_with(&log(), LaunchLog::new(log(), terminal_facts.clone()))?).depending(Arc::new({
+        let terminal_sessions: Arc<dyn flotilla_provisioning::engine::Lifecycles<_>> =
+            Arc::new(LifecycleHome::new(&home, homed(&home, LaunchLog::new(log(), terminal_facts.clone()))?).depending(Arc::new({
                 let fenced = Arc::clone(&fenced);
                 move |request: &TerminalSessionRequest| fenced(&request.environment)
-            })),
-        );
+            })));
         let terminal_records = Arc::new(EngineTerminals::over(Arc::clone(&terminal_sessions), Arc::clone(&service)));
         let processes: Arc<dyn flotilla_provisioning::engine::Lifecycles<_>> =
-            Arc::new(LifecycleHome::new(&home, open_home(log())?).depending(Arc::new({
+            Arc::new(LifecycleHome::new(&home, homed(&home, log())?).depending(Arc::new({
                 let fenced = Arc::clone(&fenced);
                 move |request: &ProcessRequest| fenced(&request.environment)
             })));
         let feeder_records = Arc::new(EngineFeeders::over(Arc::clone(&processes), Arc::clone(&service), sessions));
-        let image_builds: Arc<dyn flotilla_provisioning::engine::Lifecycles<_>> = Arc::new(LifecycleHome::new(&home, open_home(log())?));
+        let image_builds: Arc<dyn flotilla_provisioning::engine::Lifecycles<_>> = Arc::new(LifecycleHome::new(&home, homed(&home, log())?));
         let image_build_records = Arc::new(EngineImageBuilds::over(Arc::clone(&image_builds), service));
         Ok::<_, String>(ProvisioningLifecycles {
             environments: Arc::new(LifecycleHome::new(
                 &home,
-                open_home_with(&log(), LaunchLog::new(log(), environment_facts.clone()).with_fence(environment_actuator::release_fence()))?,
+                homed(&home, LaunchLog::new(log(), environment_facts.clone()).with_fence(environment_actuator::release_fence()))?,
             )),
             environment_facts,
             image_builds,
             image_build_records,
             clones: Arc::new(
-                LifecycleHome::new(&home, open_home_with(&log(), LaunchLog::new(log(), clone_facts.clone()))?)
+                LifecycleHome::new(&home, homed(&home, LaunchLog::new(log(), clone_facts.clone()))?)
                     .depending(Arc::new(move |request: &CloneRequest| fenced(&request.environment))),
             ),
             clone_facts,
@@ -1714,7 +1716,7 @@ async fn open_provisioning_lifecycles(
             terminal_records,
             processes,
             feeder_records,
-            vessels: Arc::new(PlacementLifecycles::new(&home, open_home(log())?)?),
+            vessels: Arc::new(PlacementLifecycles::new(&home, homed(&home, log())?)?),
         })
     }))
     .await

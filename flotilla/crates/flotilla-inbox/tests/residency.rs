@@ -268,7 +268,10 @@ async fn watch_reports_expired_when_source_history_was_expunged() {
 fn paged_restart_finishes_interrupted_dead_letter_once() {
     use flotilla_state_machines::Home;
     let store = database();
-    let mut home = Home::<Message, MessageLog>::with_log("test", MessageLog::new(store.clone())).expect("home");
+    // The home reads the store's views, which follow it on a runtime.
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    let home = Home::<Message, MessageLog>::with_log("test", MessageLog::new(store.clone())).expect("home");
     let mut world = MemoryMessageWorld::default();
     world.binding.put(&Ref::new(inbox().to_string()), InboxBinding::Unbound { since: flotilla_schema::Timestamp(0) });
     let mut first = String::new();

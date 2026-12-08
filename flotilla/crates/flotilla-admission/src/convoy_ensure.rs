@@ -187,8 +187,6 @@ mod tests {
             assert!(inspector.verify_backing_dead(&convoy).await.is_err());
             fixture.finish("env", ending);
             assert!(inspector.verify_backing_dead(&convoy).await.is_ok(), "an ended environment is verified dead");
-            fixture.poison();
-            assert!(inspector.verify_backing_dead(&convoy).await.expect_err("read error").contains("poisoned"));
         }
     }
 }

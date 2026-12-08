@@ -222,7 +222,15 @@ pub(crate) struct Query {
     pub(crate) keys: Vec<String>,
     sort_types: Vec<(ColumnType, bool)>,
     /// Whether an engine table serves retired records' rows: only a read of a record by name does.
-    pub(crate) retired: flotilla_schema_sqlite::Retired,
+    pub(crate) retired: Retired,
+}
+/// Whether a read serves the rows of retired records ([`Described::Retired`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Retired {
+    /// A listing: a retired record's rows are left out.
+    Skip,
+    /// A read of records by name, which still finds a retired one.
+    Read,
 }
 /// Version 2 binds the filter's canonical text (#4108); a version 1 cursor, which embedded the
 /// former comparisons, does not decode and answers `resync`.
@@ -321,7 +329,7 @@ impl Query {
             .collect();
         Ok(Self {
             sort_types,
-            retired: flotilla_schema_sqlite::Retired::Skip,
+            retired: Retired::Skip,
             keys: table.key.iter().map(|column| column.name.clone()).collect(),
             namespace: get("namespace").map(Into::into),
             filter,
@@ -645,7 +653,7 @@ impl Catalog {
                 let source = TableSource::Decided { service, name, subject };
                 let params = [("where".into(), condition)];
                 let mut query = Query::parse(&params, table).map_err(|failure| failure.to_string())?;
-                query.retired = flotilla_schema_sqlite::Retired::Read;
+                query.retired = Retired::Read;
                 let rows = source.read(table, &query).await.map_err(|failure| failure.to_string())?.rows;
                 Ok(rows.into_iter().find(|row| row.get(ADDRESS).and_then(Value::as_str) == Some(address.as_str())))
             }
@@ -867,17 +875,7 @@ impl TableSource {
                 Ok(Description { schema: table.frictionless(), markdown: flotilla_schema::render_table_view(&table), table })
             }
             Self::Decided { service, name, subject } => {
-                let lookup = name.clone();
-                let mut set = service
-                    .with_reader(move |store| {
-                        Ok(store
-                            .kinds()
-                            .iter()
-                            .find(|set| set.tables.iter().any(|table| table.name == lookup) || set.log_projection().name == lookup)
-                            .cloned())
-                    })
-                    .map_err(|error| Failure::from(error.to_string()))?
-                    .ok_or_else(|| bad("not_found", "unknown table"))?;
+                let mut set = decided::kind_of(service, name)?.ok_or_else(|| bad("not_found", "unknown table"))?;
                 set.tables.push(set.log_projection());
                 let markdown = flotilla_schema::render_view([&set]);
                 let mut table = set.tables.iter().find(|table| table.name == *name).expect("described table").clone();
@@ -909,16 +907,12 @@ impl TableSource {
     }
     pub(crate) async fn diagram(&self, observed: bool, namespace: Option<String>, record: Option<String>) -> Result<String, Failure> {
         let Self::Decided { service, name, .. } = self else { return Err(bad("no_machine", "resource kind has no declared machine")) };
-        let name = name.clone();
-        let kind = decided::blocking(service, move |store| {
-            Ok(store
-                .kinds()
-                .iter()
-                .find(|set| set.tables.iter().any(|table| table.name == name) || set.log_projection().name == name)
-                .map(|set| (set.kind.clone(), set.code.to_string())))
-        })
-        .await?
-        .ok_or_else(|| bad("not_found", "unknown table"))?;
+        let (lookup, name) = (Arc::clone(service), name.clone());
+        let kind = tokio::task::spawn_blocking(move || decided::kind_of(&lookup, &name))
+            .await
+            .map_err(|error| Failure::from(error.to_string()))??
+            .map(|set| (set.kind, set.code.to_string()))
+            .ok_or_else(|| bad("not_found", "unknown table"))?;
         let declared = crate::runtime::decided_diagrams()
             .map_err(|error| Failure::from(error.to_string()))?
             .remove(&kind.0)
@@ -982,28 +976,21 @@ impl TableSource {
                 })
             }
             Self::Decided { service, name, subject: None } => {
-                let (sequence, _, rows) = decided::read(service, name, query).await?;
+                let (sequence, rows) = decided::read(service, name, query).await?;
                 Ok(Snapshot { rows, sequence, incarnation: "durable".into(), summary: None })
             }
             Self::Decided { service, name, subject: Some(subject) } => {
-                // The store holds no address column: a filter reading the derived address is
-                // evaluated here, over the addressed rows.
-                let mut stored = table.clone();
-                stored.columns.retain(|column| column.name != ADDRESS);
-                let mut pushed = query.clone();
-                pushed.filter = query
-                    .filter
-                    .clone()
-                    .filter(|filter| rigging_condition::Checked::new((**filter).clone(), filter::fields(&stored).schema()).is_ok());
-                let local = pushed.filter.is_none() && query.filter.is_some();
-                let (sequence, _, rows) = decided::read(service, name, &pushed).await?;
+                // The rows hold no address column: the filter, which may read the derived
+                // address, is evaluated over the addressed rows.
+                let unfiltered = Query { filter: None, ..query.clone() };
+                let (sequence, rows) = decided::read(service, name, &unfiltered).await?;
                 let rows = rows
                     .into_iter()
                     .map(|row| {
                         let source = Value::Object(row.clone().into_iter().collect());
                         addressed(row, Some(subject), &source)
                     })
-                    .filter(|row| !local || query.keeps(row))
+                    .filter(|row| query.keeps(row))
                     .collect();
                 Ok(Snapshot { rows, sequence, incarnation: "durable".into(), summary: None })
             }
@@ -1061,29 +1048,7 @@ impl TableSource {
     fn events(&self) -> BoxStream<'static, Result<(), String>> {
         match self {
             Self::Resource { .. } => unreachable!("a resource table's events open before its snapshot"),
-            Self::Decided { service, .. } => {
-                // The store's commit wake: each commit moving any home's log here, replicated or
-                // its own, wakes a read. The first read covers commits between the snapshot and
-                // the listener.
-                let wake = Arc::new(tokio::sync::Notify::new());
-                let listener: Arc<flotilla_schema_sqlite::stream::CommitListener> = {
-                    let wake = Arc::clone(&wake);
-                    Arc::new(move |committed: &flotilla_schema_sqlite::stream::Committed<'_>| {
-                        if committed.rescan || !committed.homes.is_empty() {
-                            wake.notify_one();
-                        }
-                    })
-                };
-                // The store holds the listener weakly; the stream holds it while it lives.
-                service.on_commit(Arc::downgrade(&listener));
-                futures::stream::unfold((wake, listener, true), |(wake, listener, first)| async move {
-                    if !first {
-                        wake.notified().await;
-                    }
-                    Some((Ok(()), (wake, listener, false)))
-                })
-                .boxed()
-            }
+            Self::Decided { service, name, .. } => decided::events(service, name),
             Self::Derived { .. } => futures::stream::pending().boxed(),
             Self::Memory { table, .. } => {
                 // The first read covers changes between the snapshot and this receiver.

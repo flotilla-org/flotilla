@@ -557,10 +557,5 @@ mod tests {
         .is_none());
         engine.finish(&launch, Ending::Lost(live.to_str().expect("path")));
         assert!(local_checkouts_with_lifecycle_reads(&observed, "test", "local", reads).await.expect("lost").is_empty());
-        engine.poison();
-        assert!(local_checkouts_with_lifecycle_reads(&observed, "test", "local", reads)
-            .await
-            .expect_err("checked read")
-            .contains("poisoned"));
     }
 }

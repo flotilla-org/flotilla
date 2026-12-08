@@ -1,8 +1,8 @@
 //! FulfilmentKind on the engine, its only path.
 //!
 //! [`EngineKinds`] is the [`KindRecords`] port of FulfilmentKind over the decided store. This
-//! home writes its own kinds through the plain-kind port; every home's are read from a resident map
-//! kept current by following the log.
+//! home writes its own kinds through the plain-kind port; every home's are read from the store's
+//! views.
 //!
 //! A kind holds only its own fields; its writer is its change's. A manifest's or an operator's kind
 //! takes the definitions' change ([`provenance`]); a kind the daemon seeds for its host is
@@ -11,27 +11,25 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::Arc,
 };
 
 use flotilla_engine_store::{
-    follow::{Followed, Follower},
     plain::{PendingChange, PlainError, PlainLog},
+    views::{Found, ViewRead},
 };
 use flotilla_resources::{
     definition_provenance::SEEDING_MANAGER,
     definitions::{origin, stamp},
-    engine_records::{CommitMark, KindRecords, LogPosition, Record, Since, Ticks, WriteError},
+    engine_records::{KindRecords, LogPosition, Record, Since, Ticks, WriteError},
     FulfilmentKind, FulfilmentKindSpec, CONVOY_LABEL, MANAGED_BY_LABEL, PLACEMENT_SNAPSHOT_KIND, PREPARED_SNAPSHOT_LABEL,
 };
 use flotilla_schema::{ChangeHeader, ChangeItem, Identity, Kind, KindCode, NewChange, Timestamp};
-use flotilla_schema_sqlite::{stream::Service, Read, ResourceId, StoreError};
+use flotilla_schema_sqlite::stream::Service;
 use futures::stream::BoxStream;
 
 use super::provenance;
-use super::reads::created_at;
-use super::resume::followed_since;
-use super::watch::CommitsSeen;
+use super::reads::{by_name, resolved, written_since, StoreReads};
 use super::watch::SharedChanges;
 use crate::stored::{manifest_root::ManifestRoot, placement::FulfilmentKindDefinition};
 
@@ -49,20 +47,8 @@ const WRITE_ATTEMPTS: usize = 3;
 /// The writer of a delete, which names no origin: the port deletes what its callers remove.
 const WRITER: &str = "kind-records";
 
-/// One home's record as the resident map holds it.
+/// One home's record as the resource.
 type Held = Record<FulfilmentKind>;
-
-/// Every home's records, by name and home.
-type Records = BTreeMap<(String, String), Held>;
-
-struct Resident {
-    follower: Follower,
-    records: Records,
-}
-
-fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 fn is_snapshot(labels: &BTreeMap<String, String>) -> bool {
     labels.get(PREPARED_SNAPSHOT_LABEL).is_some_and(|value| value == PLACEMENT_SNAPSHOT_KIND)
@@ -93,89 +79,41 @@ pub(crate) fn change_of(
 type Stamps = (BTreeMap<String, String>, BTreeMap<String, String>);
 
 /// The stamps record `name`'s last change reads back as.
-fn stamps(read: &mut Read<'_>, roots: &mut provenance::Roots, name: &str, change: Option<&ChangeHeader>) -> Result<Stamps, StoreError> {
+fn stamps(read: &ViewRead, roots: &mut provenance::Roots, name: &str, change: Option<&ChangeHeader>) -> Stamps {
     match change.map(|change| change.writer.as_str()) {
         Some(provenance::ADMISSION) => {
             let mut labels = BTreeMap::from([(PREPARED_SNAPSHOT_LABEL.to_owned(), PLACEMENT_SNAPSHOT_KIND.to_owned())]);
             if let Some(convoy) = change.and_then(|change| change.items.iter().find(|item| item.record.kind == CONVOY)) {
                 labels.insert(CONVOY_LABEL.to_owned(), convoy.record.name.clone());
             }
-            Ok((labels, BTreeMap::new()))
+            (labels, BTreeMap::new())
         }
-        Some(SEEDING) => Ok((BTreeMap::from([(MANAGED_BY_LABEL.to_owned(), SEEDING_MANAGER.to_owned())]), BTreeMap::new())),
-        _ => Ok(stamp(&provenance::origin_of(read, roots, KIND, name, change, None)?)),
+        Some(SEEDING) => (BTreeMap::from([(MANAGED_BY_LABEL.to_owned(), SEEDING_MANAGER.to_owned())]), BTreeMap::new()),
+        _ => stamp(&provenance::origin_of(read, roots, KIND, name, change, None)),
     }
 }
 
-/// Record `id` as the resource, with the stamps its last change says.
-fn object(
-    read: &mut Read<'_>,
-    roots: &mut provenance::Roots,
-    id: ResourceId,
-    name: String,
-    home: String,
-    version: u64,
-    value: &FulfilmentKindDefinition,
-) -> Result<Held, StoreError> {
-    let change = read.last_change(id)?;
-    let (labels, annotations) = stamps(read, roots, &name, change.as_ref())?;
-    let created_at = created_at(read, id)?;
-    Ok(Record { name, home, version, created_at, labels, annotations, spec: value.spec(), status: None })
-}
-
-fn reload(read: &mut Read<'_>, records: &mut Records, name: &str, home: &str) -> Result<(), StoreError> {
-    let key = (name.to_owned(), home.to_owned());
-    let found = match read.resolve(CODE, name, home)? {
-        Some(id) => match read.load::<FulfilmentKindDefinition>(id)? {
-            Some(loaded) => {
-                Some(object(read, &mut provenance::Roots::default(), id, loaded.name, loaded.home, loaded.version, &loaded.value)?)
-            }
-            None => None,
-        },
-        None => None,
-    };
-    match found {
-        Some(found) => records.insert(key, found),
-        None => records.remove(&key),
-    };
-    Ok(())
-}
-
-fn rescan(read: &mut Read<'_>, records: &mut Records, home: &str) -> Result<(), StoreError> {
-    records.retain(|(_, owner), _| owner != home);
-    let roots = &mut provenance::Roots::default();
-    let mut after = None;
-    loop {
-        let page = read.scan::<FulfilmentKindDefinition>(home, after, 64)?;
-        for id in page.ids {
-            if let Some(loaded) = read.load::<FulfilmentKindDefinition>(id)? {
-                let key = (loaded.name.clone(), home.to_owned());
-                records.insert(key, object(read, roots, id, loaded.name, loaded.home, loaded.version, &loaded.value)?);
-            }
-        }
-        after = page.next;
-        if after.is_none() {
-            return Ok(());
-        }
+/// `found` as the resource, with the stamps its last change says.
+fn object(read: &ViewRead, roots: &mut provenance::Roots, found: &Found<FulfilmentKindDefinition>) -> Held {
+    let change = read.held(CODE, &found.name, &found.home).and_then(|held| held.cause.clone());
+    let (labels, annotations) = stamps(read, roots, &found.name, change.as_deref());
+    Record {
+        name: found.name.clone(),
+        home: found.home.to_string(),
+        version: found.version,
+        created_at: found.created_at.to_datetime(),
+        labels,
+        annotations,
+        spec: found.value.spec(),
+        status: None,
     }
-}
-
-/// `name`'s record as several homes' resolve at `home`: its own, else the lexically first home's.
-fn resolve(records: &Records, home: &str, name: &str) -> Option<Held> {
-    let mut held = records.range((name.to_owned(), String::new())..).take_while(|((held, _), _)| held == name);
-    let first = held.next()?;
-    let chosen = std::iter::once(first).chain(held).find(|((_, owner), _)| owner == home).unwrap_or(first);
-    Some(chosen.1.clone())
 }
 
 /// The fulfilment kinds of the decided store at one home.
 pub struct EngineKinds {
-    service: Arc<Service>,
     home: String,
     log: PlainLog,
-    resident: Mutex<Resident>,
-    /// Whether the store has committed since the resident map was last brought up to it.
-    commits: CommitsSeen,
+    reads: StoreReads,
     // One follower for every watcher of these records on this daemon.
     changes: SharedChanges,
     clock: Arc<dyn flotilla_resources::Clock>,
@@ -188,64 +126,24 @@ impl std::fmt::Debug for EngineKinds {
 }
 
 impl EngineKinds {
-    /// Opens this home's kind writer over `service`, and reads every home's records.
+    /// Opens this home's kind writer over `service`.
     pub fn open(service: Arc<Service>, clock: Arc<dyn flotilla_resources::Clock>) -> Result<Self, String> {
         let log = PlainLog::new(service.store());
         let home = log.home().to_owned();
-        let follower = Follower::new([CODE, ROOT]);
-        let opened = Self {
+        Ok(Self {
             changes: SharedChanges::new(Arc::clone(&service), [CODE], "fulfilment kinds"),
-            commits: CommitsSeen::follow(&service, [CODE, ROOT]),
-            service,
+            reads: StoreReads::new(service.store()),
             home,
             log,
-            resident: Mutex::new(Resident { follower, records: Records::new() }),
             clock,
-        };
-        let homes = opened.service.homes();
-        {
-            let mut resident = locked(&opened.resident);
-            let Resident { follower, records } = &mut *resident;
-            opened
-                .service
-                .with_store(|store| {
-                    let mut read = store.read()?;
-                    follower.start(&mut read, &homes)?;
-                    for home in &homes {
-                        rescan(&mut read, records, home)?;
-                    }
-                    Ok(())
-                })
-                .map_err(|error| error.to_string())?;
-        }
-        Ok(opened)
+        })
     }
 
-    /// Brings the resident map up to the store: every entry written since the last refresh.
-    fn refresh(&self) -> Result<MutexGuard<'_, Resident>, String> {
-        let mut resident = locked(&self.resident);
-        if !self.commits.take() {
-            return Ok(resident);
-        }
-        let homes = self.service.homes();
-        {
-            let Resident { follower, records } = &mut *resident;
-            self.service
-                .with_reader(|store| {
-                    let mut read = store.read()?;
-                    for followed in follower.pass(&mut read, &homes)? {
-                        match followed {
-                            Followed::Changed(identity) if identity.kind == ROOT => rescan(&mut read, records, &identity.home)?,
-                            Followed::Changed(identity) => reload(&mut read, records, &identity.name, &identity.home)?,
-                            Followed::Rescan(home) => rescan(&mut read, records, &home)?,
-                        }
-                    }
-                    Ok(())
-                })
-                .map_err(|error| error.to_string())
-                .inspect_err(|_| self.commits.give_back())?;
-        }
-        Ok(resident)
+    /// Every home's records, by name, then home.
+    fn records(&self, read: &ViewRead) -> BTreeMap<(String, String), Held> {
+        // One read of each root the kinds name, whatever their number.
+        let roots = &mut provenance::Roots::default();
+        by_name::<FulfilmentKindDefinition>(read).into_iter().map(|(key, found)| (key, object(read, roots, &found))).collect()
     }
 
     fn now(&self) -> Timestamp {
@@ -319,52 +217,46 @@ impl KindRecords<FulfilmentKind> for EngineKinds {
         Ticks::Followed
     }
 
-    fn commit_mark(&self) -> Option<CommitMark> {
-        Some(super::commit_mark(&self.service, self.codes()))
-    }
-
     fn home(&self) -> String {
         self.home.clone()
     }
 
     async fn get(&self, name: &str) -> Result<Option<Held>, String> {
-        let resident = self.refresh()?;
-        Ok(resolve(&resident.records, &self.home, name))
+        let read = self.reads.viewed()?;
+        let copies = read.named::<FulfilmentKindDefinition>(name);
+        let held = copies.iter().find(|copy| *copy.home == self.home).or(copies.first());
+        Ok(held.map(|held| object(&read, &mut provenance::Roots::default(), held)))
     }
 
     async fn list(&self) -> Result<Vec<Held>, String> {
-        let resident = self.refresh()?;
-        let mut names: Vec<&String> = resident.records.keys().map(|(name, _)| name).collect();
-        // The map orders by name, then home, so one name's homes are adjacent.
-        names.dedup();
-        Ok(names.into_iter().filter_map(|name| resolve(&resident.records, &self.home, name)).collect())
+        let records = self.records(&self.reads.viewed()?);
+        Ok(resolved(&records, &self.home).into_iter().map(|(_, _, held)| held.clone()).collect())
     }
 
     async fn sources(&self) -> Result<Vec<Held>, String> {
-        let resident = self.refresh()?;
-        Ok(resident.records.values().cloned().collect())
+        Ok(self.records(&self.reads.viewed()?).into_values().collect())
     }
 
     async fn positioned(&self) -> Result<(Vec<Held>, LogPosition), String> {
-        let resident = self.refresh()?;
-        Ok((resident.records.values().cloned().collect(), LogPosition::logged(resident.follower.cursors().clone())))
+        let read = self.reads.viewed()?;
+        Ok((self.records(&read).into_values().collect(), LogPosition::logged(read.watermarks())))
     }
 
     async fn position(&self) -> Result<LogPosition, String> {
-        Ok(LogPosition::logged(self.refresh()?.follower.cursors().clone()))
+        Ok(LogPosition::logged(self.reads.viewed()?.watermarks()))
     }
 
     /// A root's change names every kind of its home: its baselines hold the paths they read with.
     async fn changed_since(&self, position: &LogPosition) -> Result<Since, String> {
-        let (changed, through) = match followed_since(&self.service, [CODE, ROOT], position)? {
-            Ok(followed) => followed,
+        let read = self.reads.viewed()?;
+        let (changed, through) = match written_since(&read, &[CODE, ROOT], position) {
+            Ok(written) => written,
             Err(reason) => return Ok(Since::Expired(reason)),
         };
-        let resident = self.refresh()?;
         let mut names = BTreeSet::new();
         for identity in changed {
             if identity.kind == ROOT {
-                names.extend(resident.records.keys().filter(|(_, home)| *home == identity.home).map(|(name, _)| name.clone()));
+                names.extend(read.every::<FulfilmentKindDefinition>(&identity.home).into_iter().map(|held| held.name));
             } else {
                 names.insert(identity.name);
             }
@@ -372,15 +264,11 @@ impl KindRecords<FulfilmentKind> for EngineKinds {
         Ok(Since::Changed { names, through: LogPosition::logged(through) })
     }
 
-    /// Every home's record `name`, read from the resident map by name.
+    /// Every home's record `name`.
     async fn copies(&self, name: &str) -> Result<Vec<Held>, String> {
-        let resident = self.refresh()?;
-        Ok(resident
-            .records
-            .range((name.to_owned(), String::new())..)
-            .take_while(|((held, _), _)| held == name)
-            .map(|(_, held)| held.clone())
-            .collect())
+        let read = self.reads.viewed()?;
+        let roots = &mut provenance::Roots::default();
+        Ok(read.named::<FulfilmentKindDefinition>(name).iter().map(|held| object(&read, roots, held)).collect())
     }
 
     async fn apply(

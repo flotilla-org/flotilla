@@ -346,8 +346,8 @@ async fn ssh_host_runtime(host: SshHost, adapter: &str) -> SshHostRuntime {
             NAMESPACE,
             &empty_meta("claude-max"),
             CredentialSpecSpec {
-                consumer: CredentialConsumer::ClaudeOauth { account_email: "crew@example.com".to_string() },
-                source: CredentialSource::Env { name: "TEST_CLAUDE_TOKEN".to_string() },
+                consumer: CredentialConsumer::ClaudeOauth { account_email: "crew@example.com".into() },
+                source: CredentialSource::Env { name: "TEST_CLAUDE_TOKEN".into() },
                 lifecycle: CredentialLifecycle::Static,
                 placement: CredentialPlacementRequirements::default(),
                 authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,
@@ -1088,8 +1088,8 @@ async fn bound_ssh_host_crew_with(
             NAMESPACE,
             &empty_meta("claude-box-a"),
             CredentialSpecSpec {
-                consumer: CredentialConsumer::ClaudeOauth { account_email: "box-a@example.com".to_string() },
-                source: CredentialSource::File { path: token.display().to_string() },
+                consumer: CredentialConsumer::ClaudeOauth { account_email: "box-a@example.com".into() },
+                source: CredentialSource::File { path: token.display().to_string().into() },
                 lifecycle: CredentialLifecycle::Static,
                 placement: CredentialPlacementRequirements::default(),
                 authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,
@@ -1170,7 +1170,7 @@ async fn end_convoy(daemon: &InProcessDaemon, convoy: &str) {
 
 /// The requester's current binding, as the account port reads it.
 async fn binding(daemon: &InProcessDaemon, convoy: &str) -> flotilla_resources::account_access::BindingRecord {
-    let access = flotilla_resources::account_access::AccessName(flotilla_agent::account_access::CLAUDE_SUBSCRIPTION.to_string());
+    let access = flotilla_resources::account_access::AccessName(flotilla_agent::account_access::CLAUDE_SUBSCRIPTION.into());
     daemon.account_records().requester_binding(NAMESPACE, convoy, "coder", &access).await.expect("read binding").expect("binding")
 }
 
@@ -1222,7 +1222,7 @@ async fn a_refreshed_token_is_pushed_into_the_bound_home_without_moving_the_bind
     let generation =
         |spec: &flotilla_resources::AccountProvisionSpec| spec.delivered.as_ref().map(|delivered| delivered.generation.clone());
     assert_ne!(generation(&pushed), generation(&delivered));
-    assert_eq!(generation(&pushed), Some(flotilla_resources::account_access::material_generation("generation-two")));
+    assert_eq!(generation(&pushed), Some(flotilla_resources::account_access::material_generation("generation-two").into()));
     assert_eq!(binding(&runtime.daemon, &runtime.convoy).await.spec, bound);
 }
 
@@ -1559,11 +1559,11 @@ async fn an_unresolvable_convoy_or_place_holds_the_access_and_its_requester_stat
     let [record] = deliveries(&runtime.state).try_into().expect("one record");
     let _controller = access_delivery_controller(&runtime.state);
     let mut convoyless = record.spec.clone();
-    convoyless.access = flotilla_resources::access_delivery::with_convoy(&convoyless.access, "not-imported").expect("an access key");
+    convoyless.access = flotilla_resources::access_delivery::with_convoy(&convoyless.access, "not-imported").expect("an access key").into();
     rewrite(&runtime.state, &record, &convoyless);
     settle().await;
     let mut placeless = record.spec.clone();
-    placeless.place = "env-not-here".to_string();
+    placeless.place = "env-not-here".into();
     rewrite(&runtime.state, &record, &placeless);
     settle().await;
     assert_eq!(deliveries(&runtime.state).len(), 1, "held while its convoy or place cannot be found");

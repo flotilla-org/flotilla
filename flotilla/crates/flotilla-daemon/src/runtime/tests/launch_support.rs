@@ -20,7 +20,7 @@ pub(super) fn pending_binding(
         binding_name, requester_address, AccessName, AccountBindingSpec, BindingState, CredentialName, EpochEntry, GrantName, GrantScope,
         Selection,
     };
-    let access = AccessName(flotilla_agent::account_access::CLAUDE_SUBSCRIPTION.to_string());
+    let access = AccessName(flotilla_agent::account_access::CLAUDE_SUBSCRIPTION.into());
     let mut epochs = flotilla_schema::Records::new();
     epochs.append(1, EpochEntry { epoch: "1".into(), observed_at: opened_at }).expect("epoch");
     let spec = AccountBindingSpec {
@@ -133,8 +133,8 @@ pub(super) async fn assert_contained_claude_invocation_home(observation: LaunchO
             NAMESPACE,
             &empty_meta("claude-max"),
             CredentialSpecSpec {
-                consumer: CredentialConsumer::ClaudeOauth { account_email: "test@example.com".to_string() },
-                source: CredentialSource::Env { name: "TEST_CLAUDE_TOKEN".to_string() },
+                consumer: CredentialConsumer::ClaudeOauth { account_email: "test@example.com".into() },
+                source: CredentialSource::Env { name: "TEST_CLAUDE_TOKEN".into() },
                 lifecycle: CredentialLifecycle::Static,
                 placement: CredentialPlacementRequirements::default(),
                 authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,

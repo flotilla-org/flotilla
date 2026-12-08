@@ -60,7 +60,7 @@ impl<K: LifecycleKind> LifecycleKind for Conforming<K> {
 }
 
 /// A kind's request for the probe resource.
-trait Sample: LifecycleKind<Request: PartialEq + std::fmt::Debug> {
+trait Sample: LifecycleKind<Request: PartialEq + std::fmt::Debug + Send + Sync> {
     fn request() -> Self::Request;
 }
 
@@ -143,7 +143,7 @@ impl Sample for TerminalSessionKind {
             role: "coder".into(),
             pool: "cleat".into(),
             cwd: "/workspace".into(),
-            env: [("A".to_owned(), "1".to_owned())].into(),
+            env: [("A".into(), "1".into())].into(),
             source: Launch::Tool { command: "bash".into() },
             agent_session: None,
         }
@@ -255,7 +255,7 @@ where
         registry.register::<Resource<Machine<K>>>().expect("registry");
         let connection = rusqlite::Connection::open_in_memory().expect("memory");
         let store = Arc::new(StoreHandle::new(Store::open(connection, HOME, registry).expect("store")));
-        let mut home = Home::<Machine<K>, StoreLog>::with_log(HOME, StoreLog::new(store.clone())).expect("valid declaration");
+        let home = Home::<Machine<K>, StoreLog>::with_log(HOME, StoreLog::new(store.clone())).expect("valid declaration");
         home.create(NAME, K::request(), &MemoryLifecycleWorld::default(), Timestamp(0)).expect("created");
         Stored { home, store }
     }
@@ -311,7 +311,7 @@ where
 
     fn encode(subject: &Stored<K>) -> Value {
         let (stored, _, attempts) = subject.read_back();
-        assert_eq!(Some(&stored), subject.home.get(NAME), "the store holds the resource the home holds");
+        assert_eq!(Some(&stored), subject.home.get(NAME).expect("the log reads").as_deref(), "the store holds the resource the home holds");
         encode_state(stored.state(), &attempts)
     }
 
@@ -333,34 +333,34 @@ where
 // Every reachable lifecycle state is reached by each kind through its stored kind, and every
 // (state, event) probe moves to the same state value or refuses with the same variant, writing
 // nothing to the store.
-#[test]
+#[tokio::test]
 #[ignore = "export graphs with specs/primitives/check.sh"]
-fn environment_follows_the_full_graph_through_the_store() {
+async fn environment_follows_the_full_graph_through_the_store() {
     check::<EnvironmentKind>();
 }
 
-#[test]
+#[tokio::test]
 #[ignore = "export graphs with specs/primitives/check.sh"]
-fn image_build_follows_the_full_graph_through_the_store() {
+async fn image_build_follows_the_full_graph_through_the_store() {
     check::<ImageBuildKind>();
 }
 
-#[test]
+#[tokio::test]
 #[ignore = "export graphs with specs/primitives/check.sh"]
-fn clone_follows_the_full_graph_through_the_store() {
+async fn clone_follows_the_full_graph_through_the_store() {
     check::<CloneKind>();
 }
 
-#[test]
+#[tokio::test]
 #[ignore = "export graphs with specs/primitives/check.sh"]
-fn checkout_follows_the_full_graph_through_the_store() {
+async fn checkout_follows_the_full_graph_through_the_store() {
     check::<CheckoutKind>();
 }
 
 // TerminalSession (Track B, #3629 layer 6) shares the lifecycle.
-#[test]
+#[tokio::test]
 #[ignore = "export graphs with specs/primitives/check.sh"]
-fn terminal_session_follows_the_full_graph_through_the_store() {
+async fn terminal_session_follows_the_full_graph_through_the_store() {
     check::<TerminalSessionKind>();
 }
 
@@ -398,8 +398,8 @@ where
 
 // Behaviour (#3629 layer 2): without the exported graph, the adaptor itself drives each kind
 // through the decided store, reading the state back from its row and its attempts from its log.
-#[test]
-fn each_kind_walks_the_lifecycle_through_the_store() {
+#[tokio::test]
+async fn each_kind_walks_the_lifecycle_through_the_store() {
     walk::<EnvironmentKind>();
     walk::<ImageBuildKind>();
     walk::<CloneKind>();

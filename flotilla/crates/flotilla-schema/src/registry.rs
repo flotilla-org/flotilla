@@ -1,12 +1,41 @@
 //! The kind registry: which kinds a store holds, keyed by their stable codes.
 
-use std::collections::BTreeMap;
+use std::{any::Any, collections::BTreeMap, sync::Arc};
 
 use crate::{
+    codec::{DecodeError, Decoder, EncodeError, Encoder},
     descriptor::{DescriptorError, TableSet},
     traits::Kind,
-    value::KindCode,
+    value::{KindCode, Rows},
 };
+
+/// A registered kind's value, typed but held without naming its type: what a view holds.
+pub type AnyValue = Arc<dyn Any + Send + Sync>;
+
+/// How a kind registered by its type turns its rows into its value and back, for a holder that
+/// keeps values of every kind ([`KindRegistry::typed`]).
+#[derive(Clone, Copy)]
+pub struct Typed {
+    /// The value `rows` hold, as resource `name` at `version` ([`Kind::with_identity`]).
+    pub decode: fn(Rows, &str, u64) -> Result<AnyValue, DecodeError>,
+    /// The rows a value of the kind lays out as.
+    pub encode: fn(&(dyn Any + Send + Sync)) -> Result<Rows, EncodeError>,
+}
+
+impl std::fmt::Debug for Typed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Typed")
+    }
+}
+
+fn decode_as<K: Kind + Send + Sync + 'static>(rows: Rows, name: &str, version: u64) -> Result<AnyValue, DecodeError> {
+    Ok(Arc::new(Decoder::decode::<K>(rows)?.with_identity(name, version)))
+}
+
+fn encode_as<K: Kind + Send + Sync + 'static>(value: &(dyn Any + Send + Sync)) -> Result<Rows, EncodeError> {
+    let value = value.downcast_ref::<K>().ok_or(EncodeError::WrongType { kind: K::KIND })?;
+    Encoder::encode(value)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RegistryError {
@@ -25,6 +54,8 @@ pub enum RegistryError {
 #[derive(Debug, Clone, Default)]
 pub struct KindRegistry {
     kinds: BTreeMap<KindCode, TableSet>,
+    /// The kinds registered by their type.
+    typed: BTreeMap<KindCode, Typed>,
 }
 
 impl KindRegistry {
@@ -32,8 +63,15 @@ impl KindRegistry {
         KindRegistry::default()
     }
 
-    pub fn register<K: Kind>(&mut self) -> Result<(), RegistryError> {
-        self.register_table_set(K::table_set())
+    pub fn register<K: Kind + Send + Sync + 'static>(&mut self) -> Result<(), RegistryError> {
+        self.register_table_set(K::table_set())?;
+        self.typed.insert(K::CODE, Typed { decode: decode_as::<K>, encode: encode_as::<K> });
+        Ok(())
+    }
+
+    /// How kind `code`'s rows become its value, when it was registered by its type.
+    pub fn typed(&self, code: KindCode) -> Option<Typed> {
+        self.typed.get(&code).copied()
     }
 
     /// Registers a descriptor directly; `register` is the typed path.

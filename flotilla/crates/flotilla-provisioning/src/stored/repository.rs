@@ -13,7 +13,7 @@
 //! they join the daemon's decided store with Repository's writers and readers (3a-ii).
 
 use flotilla_resources::{DefaultBranchObservation, RepositorySpec};
-use flotilla_schema::{Frozen, KindRegistry, RegistryError, Stored};
+use flotilla_schema::{Frozen, KindRegistry, RegistryError, Stored, Text};
 
 /// The operational entry that declared a verification command: the old store's
 /// `verification-command-provenance` annotation, typed. Its serde shape is the annotation's JSON.
@@ -36,15 +36,15 @@ pub struct RepositoryRecord {
     pub spec: Frozen<RepositorySpec>,
     /// The project whose operational entries declare the spec's verification commands; project
     /// operations find the repositories a project materialised by it.
-    pub verification_project: Option<String>,
+    pub verification_project: Option<Text>,
     /// Where each of those commands was declared, a document read whole.
     #[store(cbor)]
     pub verification_provenance: Vec<VerificationProvenance>,
     /// The record that supersedes this one after the forge-split sweep merged it there; the sweep
     /// writes it (3a-ii), and the import drops a superseded copy, so no import sets it.
-    pub superseded_by: Option<String>,
+    pub superseded_by: Option<Text>,
     /// The default branch this home's observations resolve to.
-    pub default_branch: Option<String>,
+    pub default_branch: Option<Text>,
     /// Each source's observation of the default branch, a document read whole.
     #[store(cbor)]
     pub default_branch_observations: Vec<DefaultBranchObservation>,

@@ -9,7 +9,7 @@ use std::{
 };
 
 use flotilla_engine_store::{
-    follow::{self, Resumed},
+    views::{ViewRead, Views},
     watch::EngineWatch,
 };
 use flotilla_resources::{
@@ -42,6 +42,12 @@ pub struct MessageRecords {
 impl MessageRecords {
     pub fn new(primitives: Arc<MessagePrimitives>, namespace: Arc<RwLock<String>>) -> Self {
         Self { primitives, namespace }
+    }
+
+    /// The store's views as of now, this home's writes in them.
+    fn viewed(&self) -> Result<ViewRead, String> {
+        let views = Views::of(&self.primitives.service().store()).map_err(|error| error.to_string())?;
+        views.read().map_err(|error| error.to_string())
     }
 
     fn namespace(&self) -> String {
@@ -90,11 +96,6 @@ impl KindRecords<OldMessage> for MessageRecords {
         flotilla_resources::engine_records::Ticks::Followed
     }
 
-    fn commit_mark(&self) -> Option<flotilla_resources::engine_records::CommitMark> {
-        let (set, setter) = flotilla_engine_store::watch::CommitsSeen::follow(self.primitives.service(), self.codes()).into_parts();
-        Some(flotilla_resources::engine_records::CommitMark::new(set, setter))
-    }
-
     fn ownership(&self) -> Ownership {
         OWNERSHIP
     }
@@ -127,17 +128,16 @@ impl KindRecords<OldMessage> for MessageRecords {
     }
 
     async fn position(&self) -> Result<LogPosition, String> {
-        follow::position_on(self.primitives.service()).map(LogPosition::logged).map_err(|error| error.to_string())
+        Ok(LogPosition::logged(self.viewed()?.watermarks()))
     }
 
     async fn changed_since(&self, position: &LogPosition) -> Result<Since, String> {
-        let resumed = follow::since_on(self.primitives.service(), [Resource::<Message>::CODE], &position.homes);
-        Ok(match resumed.map_err(|error| error.to_string())? {
-            Resumed::Followed { changed, through } => Since::Changed {
-                names: changed.iter().filter_map(|identity| record_name(&identity.name)).collect(),
-                through: LogPosition::logged(through),
+        Ok(match self.viewed()?.changed_since(&[Resource::<Message>::CODE], &position.homes) {
+            Ok(since) => Since::Changed {
+                names: since.changed.iter().filter_map(|identity| record_name(&identity.name)).collect(),
+                through: LogPosition::logged(since.through),
             },
-            Resumed::Expired(reason) => Since::Expired(reason),
+            Err(reason) => Since::Expired(reason),
         })
     }
 
@@ -180,13 +180,9 @@ impl KindRecords<OldMessage> for MessageRecords {
         let watch =
             EngineWatch::start(Arc::clone(self.primitives.service()), [Resource::<Message>::CODE]).map_err(|error| error.to_string())?;
         let stream = futures::stream::unfold(watch, |mut watch| async move {
-            match watch.next(|_, _| Ok(())).await {
-                Ok(()) => Some(((), watch)),
-                Err(error) => {
-                    tracing::warn!(%error, "message records watch ended");
-                    None
-                }
-            }
+            watch.woken().await;
+            watch.take();
+            Some(((), watch))
         });
         Ok(Box::pin(stream))
     }

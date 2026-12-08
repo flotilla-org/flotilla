@@ -47,8 +47,8 @@ fn reply(id: &str) -> MessageRef {
 
 // Behaviour: a stall is an open record about the seat until the supervisor's reply lands in the
 // seat's own inbox; a reply landed elsewhere, or replying to another message, answers nothing.
-#[test]
-fn a_reply_in_the_senders_inbox_answers_the_stall() {
+#[tokio::test]
+async fn a_reply_in_the_senders_inbox_answers_the_stall() {
     let dir = tempfile::tempdir().expect("tempdir");
     let records = AwaitingReplies::open("home-a", &service(&dir)).expect("open");
     let spec = stall("s1", None);
@@ -69,8 +69,8 @@ fn a_reply_in_the_senders_inbox_answers_the_stall() {
 
 // Behaviour: the deadline sweep expires only open records homed here that are past due, in one
 // indexed read; a withdrawn record stays withdrawn, and records survive a restart.
-#[test]
-fn past_due_records_expire_and_withdrawn_ones_stay() {
+#[tokio::test]
+async fn past_due_records_expire_and_withdrawn_ones_stay() {
     let dir = tempfile::tempdir().expect("tempdir");
     {
         let records = AwaitingReplies::open("home-a", &service(&dir)).expect("open");
@@ -90,8 +90,8 @@ fn past_due_records_expire_and_withdrawn_ones_stay() {
 
 // Behaviour (#3730 review): a repeated send records nothing more; a repeat that would record
 // something else about the same message is an error naming both, never silently dropped.
-#[test]
-fn a_repeated_send_is_the_first_and_a_different_one_is_refused() {
+#[tokio::test]
+async fn a_repeated_send_is_the_first_and_a_different_one_is_refused() {
     let dir = tempfile::tempdir().expect("tempdir");
     let records = AwaitingReplies::open("home-a", &service(&dir)).expect("open");
     assert!(records.record(stall("s1", None), Timestamp(1)).expect("recorded"));
@@ -120,13 +120,14 @@ fn replicate(home: &Service, replica: &Service) {
             })
         })
         .expect("follow");
+    flotilla_engine_store::views::Views::of(&replica.store()).and_then(|views| views.bring_up(home.home())).expect("views");
 }
 
 // Behaviour (#3108 open-stall set): another home's stall, applied here, stalls its seat for the
-// open records held from before it arrived and for those opened after; ended at its home, it
-// leaves both once applied, and no store is read to say so.
-#[test]
-fn another_homes_stall_is_held_here_until_it_ends() {
+// open records opened before it arrived and for those opened after; ended at its home, it
+// leaves both once applied.
+#[tokio::test]
+async fn another_homes_stall_is_held_here_until_it_ends() {
     let dir = tempfile::tempdir().expect("tempdir");
     let home = service(&dir);
     let replica = Arc::new(
@@ -140,15 +141,15 @@ fn another_homes_stall_is_held_here_until_it_ends() {
     replicate(&home, &replica);
     let after = OpenAwaiting::open(&replica).expect("open after");
     for (which, open) in [("before", &before), ("after", &after)] {
-        assert!(open.stalled(&address(SEAT)), "{which}: the seat is stalled");
-        assert_eq!(open.about(&address(SEAT)).len(), 1, "{which}");
-        assert!(open.get("home-a", &record_name(&spec.message)).is_some(), "{which}: held under its home");
+        assert!(open.stalled(&address(SEAT)).expect("read"), "{which}: the seat is stalled");
+        assert_eq!(open.about(&address(SEAT)).expect("read").len(), 1, "{which}");
+        assert!(open.get("home-a", &record_name(&spec.message)).expect("read").is_some(), "{which}: held under its home");
     }
 
     assert!(records.withdraw(&spec.message, &address(SEAT), "superseded", Timestamp(2)).expect("withdrawn"));
     replicate(&home, &replica);
     for (which, open) in [("before", &before), ("after", &after)] {
-        assert!(!open.stalled(&address(SEAT)), "{which}: no longer stalled");
-        assert_eq!(open.about(&address(SEAT)).len(), 0, "{which}");
+        assert!(!open.stalled(&address(SEAT)).expect("read"), "{which}: no longer stalled");
+        assert_eq!(open.about(&address(SEAT)).expect("read").len(), 0, "{which}");
     }
 }

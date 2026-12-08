@@ -18,8 +18,7 @@ use std::{sync::Arc, time::Duration};
 use async_trait::async_trait;
 use flotilla_resources::attentions::Reclaiming;
 use flotilla_resources::feeder_records::{FeederRecord, FeederRecords, FEEDER_EXITED, SERVER_EXITED};
-use flotilla_schema::{reads::carry, Identity, Kind, KindCode};
-use flotilla_schema_sqlite::{Read, StoreError};
+use flotilla_schema::{reads::carry, Identity, Kind, KindCode, Text};
 use flotilla_state_machines::{
     machines::{
         agent_session::AgentSession,
@@ -35,6 +34,7 @@ use tracing::{debug, warn};
 use super::{
     controller::{Actuator, Backing, BackingEvent, Holding, ProviderFailure, Usability},
     environment_actuator::{has_ended, state_of},
+    reads::{ReadError, Reading},
     terminal_actuator::LaunchFailure,
     terminals::holder_vessel,
 };
@@ -143,16 +143,15 @@ where
         depends
     }
 
-    fn holder(&self, read: &mut Read<'_>, _: &str, request: &ProcessRequest) -> Result<Holding, StoreError> {
+    fn holder(&self, read: &Reading, _: &str, request: &ProcessRequest) -> Result<Holding, ReadError> {
         let environment = &request.environment;
         if has_ended::<EnvironmentKind>(read, &environment.name, &environment.home)? {
             return Ok(Holding::followed(true, environment.identity()));
         }
         if let Some(session) = &request.agent_session {
-            let ended = match read.resolve(AGENT_SESSION, &session.name, &session.home)? {
-                Some(id) => read.load::<Resource<AgentSession>>(id)?.is_some_and(|loaded| loaded.value.state().end_reason().is_some()),
-                None => false,
-            };
+            let ended = read
+                .get::<Resource<AgentSession>>(&session.name, &session.home)
+                .is_some_and(|found| found.value.state().end_reason().is_some());
             if ended {
                 return Ok(Holding::followed(true, session.identity()));
             }
@@ -162,15 +161,15 @@ where
         Ok(Holding::followed(ended, Identity { kind: VESSEL, name: vessel.to_owned(), home: self.home.clone() }))
     }
 
-    fn told_about(&self, read: &mut Read<'_>, _: &str, request: &ProcessRequest) -> Result<Option<(String, Reclaiming)>, StoreError> {
+    fn told_about(&self, read: &Reading, _: &str, request: &ProcessRequest) -> Result<Option<(String, Reclaiming)>, ReadError> {
         let Some(vessel) = holder_vessel(&request.holder) else { return Ok(None) };
-        super::vessel::reclaiming(read, vessel, &self.home)
+        Ok(super::vessel::reclaiming(read, vessel, &self.home))
     }
 
-    fn usability(&self, read: &mut Read<'_>, request: &ProcessRequest) -> Result<Vec<Usability>, StoreError> {
+    fn usability(&self, read: &Reading, request: &ProcessRequest) -> Result<Vec<Usability>, ReadError> {
         let environment = &request.environment;
         let realised =
-            matches!(state_of::<EnvironmentKind>(read, &environment.name, &environment.home)?, Some(LifecycleState::Realised { .. }));
+            matches!(state_of::<EnvironmentKind>(read, &environment.name, &environment.home), Some(LifecycleState::Realised { .. }));
         Ok(vec![Usability { fact: environment.identity(), usable: realised }])
     }
 }
@@ -179,7 +178,7 @@ const ENVIRONMENT: KindCode = <Resource<Lifecycle<EnvironmentKind>> as Kind>::CO
 const VESSEL: KindCode = <Resource<Lifecycle<VesselKind>> as Kind>::CODE;
 const AGENT_SESSION: KindCode = <Resource<AgentSession> as Kind>::CODE;
 
-fn transient(message: impl Into<String>) -> Cause {
+fn transient(message: impl Into<Text>) -> Cause {
     Cause::new(CauseCategory::Transient, message)
 }
 

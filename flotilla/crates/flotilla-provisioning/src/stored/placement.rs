@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use flotilla_resources::{
     CloudSandboxSize, FulfilmentCostClass, FulfilmentGrant, FulfilmentKindSpec, FulfilmentRealisation, PlacementImageSource, PublicationId,
 };
-use flotilla_schema::{KindRegistry, RegistryError, Stored};
+use flotilla_schema::{KindRegistry, RegistryError, Stored, Text};
 use serde::{Deserialize, Serialize};
 
 /// How a kind realises its vessels, with the image it runs.
@@ -54,11 +54,11 @@ pub enum DrydockImage {
 #[store(kind = "FulfilmentKind", code = "fk")]
 pub struct FulfilmentKindDefinition {
     /// Empty for a kind bound to no host, such as a drydock kind.
-    pub host_ref: String,
-    pub pool: String,
+    pub host_ref: Text,
+    pub pool: Text,
     pub cost_class: FulfilmentCostClass,
     #[store(child)]
-    pub grants: BTreeSet<String>,
+    pub grants: BTreeSet<Text>,
     /// One document: admission picks a kind in memory, so no read selects by it.
     #[store(cbor)]
     pub realisation: KindRealisation,
@@ -93,10 +93,10 @@ impl FulfilmentKindDefinition {
             },
         };
         Ok(Self {
-            host_ref: spec.host_ref.clone(),
-            pool: spec.pool.clone(),
+            host_ref: spec.host_ref.as_str().into(),
+            pool: spec.pool.as_str().into(),
             cost_class: spec.cost_class,
-            grants: spec.grants.iter().map(|grant| grant.0.clone()).collect(),
+            grants: spec.grants.iter().map(|grant| Text::from(&grant.0)).collect(),
             realisation,
         })
     }
@@ -126,10 +126,10 @@ impl FulfilmentKindDefinition {
             },
         };
         FulfilmentKindSpec {
-            host_ref: self.host_ref.clone(),
-            pool: self.pool.clone(),
+            host_ref: self.host_ref.to_string(),
+            pool: self.pool.to_string(),
             cost_class: self.cost_class,
-            grants: self.grants.iter().cloned().map(FulfilmentGrant).collect(),
+            grants: self.grants.iter().map(|grant| FulfilmentGrant(grant.to_string())).collect(),
             realisation,
         }
     }

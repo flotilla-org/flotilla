@@ -5,8 +5,14 @@
 //! held it ([`flotilla_schema::reads::current_name`]).
 
 use std::{
+    future::Future,
     ops::{Deref, DerefMut},
-    sync::{Arc, Condvar, LockResult, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError},
+    pin::Pin,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Condvar, LockResult, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError,
+    },
+    task::{Context, Poll, Waker},
     time::{Duration, Instant},
 };
 
@@ -23,6 +29,8 @@ pub struct Hold {
     pub wait: Duration,
     /// From taking the lock until releasing it.
     pub held: Duration,
+    /// How many others were waiting for the lock when it asked: zero when it was free.
+    pub queued: u64,
 }
 
 /// Called as each hold is released; must not block or lock the store.
@@ -33,16 +41,133 @@ pub struct StoreHandle {
     store: Mutex<Store>,
     timer: OnceLock<Arc<HoldTimer>>,
     readers: Option<Readers>,
+    /// Those waiting for the lock now.
+    waiting: Waiting,
+    /// What the store keeps in memory beside its connection, read without its lock.
+    shared: Shared,
+    /// What one layer above keeps once per store, held weakly so it lapses with its holders: the
+    /// views the engine builds from this store's log.
+    attached: Mutex<Option<std::sync::Weak<dyn std::any::Any + Send + Sync>>>,
+}
+
+/// Those waiting for a store's lock, and the tasks waiting for that count to reach theirs.
+#[derive(Default)]
+struct Waiting {
+    count: AtomicU64,
+    wakers: Mutex<Vec<Waker>>,
+}
+
+impl Waiting {
+    /// One more waits; how many waited before it.
+    fn arrive(&self) -> u64 {
+        let before = self.count.fetch_add(1, Ordering::SeqCst);
+        // Taken after the count moves, so a task that looked before it is woken here.
+        let woken = std::mem::take(&mut *self.wakers.lock().unwrap_or_else(PoisonError::into_inner));
+        woken.into_iter().for_each(Waker::wake);
+        before
+    }
+}
+
+/// See [`StoreHandle::waiting_for`].
+pub struct WaitingFor<'a> {
+    waiting: &'a Waiting,
+    at_least: u64,
+}
+
+impl Future for WaitingFor<'_> {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<()> {
+        let mut wakers = self.waiting.wakers.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.waiting.count.load(Ordering::SeqCst) >= self.at_least {
+            return Poll::Ready(());
+        }
+        wakers.push(context.waker().clone());
+        Poll::Pending
+    }
+}
+
+/// The store's home and what it keeps in memory of every home, shared with its handle.
+struct Shared {
+    home: String,
+    watermarks: crate::stream::Watermarks,
+    positions: crate::stream::Positions,
+    commits: crate::stream::Commits,
+}
+
+impl Shared {
+    fn of(store: &Store) -> Self {
+        Self { home: store.home().to_owned(), watermarks: store.watermarks(), positions: store.positions(), commits: store.commits() }
+    }
 }
 
 impl StoreHandle {
     pub fn new(store: Store) -> Self {
-        Self { store: Mutex::new(store), timer: OnceLock::new(), readers: None }
+        let shared = Shared::of(&store);
+        Self {
+            store: Mutex::new(store),
+            timer: OnceLock::new(),
+            readers: None,
+            waiting: Default::default(),
+            shared,
+            attached: Mutex::default(),
+        }
+    }
+
+    /// The home the store writes as.
+    pub fn home(&self) -> &str {
+        &self.shared.home
+    }
+
+    /// This home and every home whose stream the store has applied, sorted.
+    pub fn homes(&self) -> Vec<String> {
+        let mut homes: Vec<String> = self.shared.watermarks.read().unwrap_or_else(PoisonError::into_inner).keys().cloned().collect();
+        homes.push(self.shared.home.clone());
+        homes.sort();
+        homes.dedup();
+        homes
+    }
+
+    /// `home`'s last sequence held here, as of the last commit; 0 for a home not held here.
+    pub fn position(&self, home: &str) -> u64 {
+        self.shared.positions.read().unwrap_or_else(PoisonError::into_inner).get(home).copied().unwrap_or(0)
+    }
+
+    /// Calls `listener` after each commit to the store, while the caller keeps it alive.
+    pub fn on_commit(&self, listener: std::sync::Weak<crate::stream::CommitListener>) {
+        self.shared.commits.listen(listener);
+    }
+
+    /// What is attached to this store, while its holders keep it: see [`StoreHandle::attach`].
+    pub fn attached(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
+        self.attached.lock().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(std::sync::Weak::upgrade)
+    }
+
+    /// Attaches `value`, unless something attached is still held: what is attached then.
+    pub fn attach(&self, value: Arc<dyn std::any::Any + Send + Sync>) -> Arc<dyn std::any::Any + Send + Sync> {
+        let mut attached = self.attached.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(held) = attached.as_ref().and_then(std::sync::Weak::upgrade) {
+            return held;
+        }
+        *attached = Some(Arc::downgrade(&value));
+        value
     }
 
     /// Times every later hold with `timer`; a handle takes one timer.
     pub fn time_holds(&self, timer: Arc<HoldTimer>) -> Result<(), String> {
         self.timer.set(timer).map_err(|_| "store holds are already timed".to_owned())
+    }
+
+    /// How many are waiting for the lock now. Counted while holds are timed
+    /// ([`StoreHandle::time_holds`]), as a daemon's store's are.
+    pub fn waiting(&self) -> u64 {
+        self.waiting.count.load(Ordering::SeqCst)
+    }
+
+    /// Resolves once `at_least` wait for the lock at once: woken as each one starts waiting, on
+    /// whatever runtime polls it.
+    pub fn waiting_for(&self, at_least: u64) -> WaitingFor<'_> {
+        WaitingFor { waiting: &self.waiting, at_least }
     }
 
     /// Locks the store, as [`Mutex::lock`] does. A timed lock reads the clock as it takes the
@@ -54,17 +179,20 @@ impl StoreHandle {
                 Err(poisoned) => Err(PoisonError::new(StoreGuard { guard: poisoned.into_inner(), timed: None })),
             };
         };
-        let (locked, asked) = match self.store.try_lock() {
-            Ok(guard) => (Ok(guard), None),
-            Err(TryLockError::Poisoned(poisoned)) => (Err(poisoned), None),
+        let (locked, asked, queued) = match self.store.try_lock() {
+            Ok(guard) => (Ok(guard), None, 0),
+            Err(TryLockError::Poisoned(poisoned)) => (Err(poisoned), None, 0),
             Err(TryLockError::WouldBlock) => {
                 let asked = Instant::now();
-                (self.store.lock(), Some(asked))
+                let queued = self.waiting.arrive();
+                let locked = self.store.lock();
+                self.waiting.count.fetch_sub(1, Ordering::SeqCst);
+                (locked, Some(asked), queued)
             }
         };
         let taken = Instant::now();
         let caller = flotilla_schema::reads::current_name();
-        let timed = Some(Timed { timer: timer.as_ref(), caller, wait: asked.map_or(Duration::ZERO, |asked| taken - asked), taken });
+        let timed = Some(Timed { timer: timer.as_ref(), caller, wait: asked.map_or(Duration::ZERO, |asked| taken - asked), taken, queued });
         match locked {
             Ok(guard) => Ok(StoreGuard { guard, timed }),
             Err(poisoned) => Err(PoisonError::new(StoreGuard { guard: poisoned.into_inner(), timed })),
@@ -121,19 +249,24 @@ impl StoreHandle {
     pub(crate) fn with_readers(store: Store, readers: Vec<Store>) -> Self {
         let readers =
             Readers { connections: readers.into_iter().map(Mutex::new).collect(), looking: Mutex::new(()), freed: Condvar::new() };
-        Self { store: Mutex::new(store), timer: OnceLock::new(), readers: Some(readers) }
+        let shared = Shared::of(&store);
+        Self {
+            store: Mutex::new(store),
+            timer: OnceLock::new(),
+            readers: Some(readers),
+            waiting: Default::default(),
+            shared,
+            attached: Mutex::default(),
+        }
     }
 
     /// A connection to read the store on: one of its read-only connections, waiting while every one
     /// is in use. A store with no file of its own, held in memory, has no other connection, so its
-    /// reads take its lock. Either way a read fails once a write panicked holding the lock, as a
-    /// read under it did. A read made here sees every commit made before it began.
+    /// reads take its lock, poisoned or not: a write that panicked holding it rolled its
+    /// transaction back (#3755). A read made here sees every commit made before it began.
     pub fn reader(&self) -> Result<Reader<'_>, StoreError> {
-        if self.store.is_poisoned() {
-            return Err(StoreError::Stream("store lock poisoned".into()));
-        }
         let Some(readers) = &self.readers else {
-            let guard = self.lock().map_err(|_| StoreError::Stream("store lock poisoned".into()))?;
+            let guard = self.lock().unwrap_or_else(PoisonError::into_inner);
             return Ok(Reader { held: Held::Locked(guard) });
         };
         let caller = self.timer.get().map(|_| flotilla_schema::reads::current_name());
@@ -145,6 +278,7 @@ impl StoreHandle {
             caller,
             wait: asked.map_or(Duration::ZERO, |asked| taken - asked),
             taken,
+            queued: 0,
         });
         Ok(Reader { held: Held::Pooled { store: Some(store), readers, timed } })
     }
@@ -155,6 +289,7 @@ struct Timed<'a> {
     caller: Arc<str>,
     wait: Duration,
     taken: Instant,
+    queued: u64,
 }
 
 /// A held [`StoreHandle`]; releasing it reports the hold to the handle's timer.
@@ -181,7 +316,7 @@ impl Drop for StoreGuard<'_> {
     fn drop(&mut self) {
         let write = self.guard.take_wrote();
         if let Some(timed) = self.timed.take() {
-            (timed.timer)(Hold { caller: timed.caller, write, wait: timed.wait, held: timed.taken.elapsed() });
+            (timed.timer)(Hold { caller: timed.caller, write, wait: timed.wait, held: timed.taken.elapsed(), queued: timed.queued });
         }
     }
 }
@@ -224,7 +359,7 @@ impl Drop for Reader<'_> {
             readers.give_back(store);
         }
         if let Some(timed) = timed.take() {
-            (timed.timer)(Hold { caller: timed.caller, write: false, wait: timed.wait, held: timed.taken.elapsed() });
+            (timed.timer)(Hold { caller: timed.caller, write: false, wait: timed.wait, held: timed.taken.elapsed(), queued: timed.queued });
         }
     }
 }

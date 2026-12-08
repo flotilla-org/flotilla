@@ -94,6 +94,11 @@ pub trait KindQueried<R: Resource>: KindKeyed<R> {
         namespace: &str,
     ) -> Result<(BoxStream<'static, Result<ReadWatchEvent<R>, ResourceError>>, CatchUp), ResourceError>;
 
+    /// The name of each record that may have changed, from now: a watch for a reader that reads
+    /// the records it cares about itself, holding none of them. An error says changes were missed:
+    /// any record may have changed.
+    async fn changed_names(&self, namespace: &str) -> Result<BoxStream<'static, Result<String, ResourceError>>, ResourceError>;
+
     /// The reads `query` selects, through the port's index where its keys cover the query.
     async fn query(&self, namespace: &str, query: &StoreQuery) -> Result<Vec<ReadResourceObject<R>>, ResourceError>;
 

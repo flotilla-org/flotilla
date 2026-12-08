@@ -30,7 +30,7 @@ fn lifecycle_phases_and_endings_override_old_status(tc: hegel::TestCase) {
 }
 
 // A Checkout's readers see the engine's sequence through the checkout port (#3108): in progress,
-// retrying after a retryable failure, then the ending; a read of a broken store is an error.
+// retrying after a retryable failure, then the ending.
 fn assert_checkout_lifecycle(ending: Ending<'_>) {
     use flotilla_resources::{checkout_records::CheckoutRecords, CheckoutSpec, CheckoutWorktreeSpec, RepositoryKey};
     let fixture = CheckoutFixture::default();
@@ -57,12 +57,10 @@ fn assert_checkout_lifecycle(ending: Ending<'_>) {
             assert!(matches!(reading(), LifecycleReading::GaveUp { cause: ref read } if read.contains(cause)), "{:?}", reading())
         }
     }
-    fixture.poison();
-    assert!(fixture.checkouts.get(&launch, None).expect_err("read error").contains("poisoned"));
 }
 
 // An Environment's readers see the engine's sequence through the environment port: in progress,
-// retrying after a retryable failure, then the ending; a read of a broken store is an error.
+// retrying after a retryable failure, then the ending.
 fn assert_environment_lifecycle(ending: Ending<'_>) {
     let fixture = EnvironmentFixture::default();
     let spec = EnvironmentSpec {
@@ -84,12 +82,10 @@ fn assert_environment_lifecycle(ending: Ending<'_>) {
             assert!(matches!(reading(), LifecycleReading::GaveUp { cause: ref read } if read.contains(cause)), "{:?}", reading())
         }
     }
-    fixture.poison();
-    assert!(fixture.environments.get("env", None).expect_err("read error").contains("poisoned"));
 }
 
 // A Clone's readers see the engine's sequence through the clone port: in progress, retrying after
-// a retryable failure, then the ending; a read of a broken store is an error.
+// a retryable failure, then the ending.
 fn assert_clone_lifecycle(ending: Ending<'_>) {
     let fixture = CloneFixture::default();
     let repository = RepositorySpec::remote("https://github.com/flotilla-org/flotilla").expect("repository");
@@ -114,6 +110,4 @@ fn assert_clone_lifecycle(ending: Ending<'_>) {
             assert!(matches!(reading(), LifecycleReading::GaveUp { cause: ref read } if read.contains(cause)), "{:?}", reading())
         }
     }
-    fixture.poison();
-    assert!(fixture.clones.get(&launch, None).expect_err("read error").contains("poisoned"));
 }

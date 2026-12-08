@@ -47,7 +47,7 @@ const IDENTITY: &str = "vessel";
 /// The spec's host `n`: its id is the number's text. The spec numbers its hosts, so this adaptor
 /// names them by number and parses a lease's host back as one; production hosts are fleet ids.
 fn spec_host(n: u32) -> Host {
-    Host(n.to_string())
+    Host::new(n.to_string())
 }
 
 /// Where a run's vessel resources are written: a fresh log per subject.
@@ -121,8 +121,8 @@ pub struct Composed<F: VesselLogs> {
 }
 
 impl<F: VesselLogs> Composed<F> {
-    fn vessel(&self) -> Option<&flotilla_state_machines::Resource<Vessel>> {
-        self.placements.as_ref().and_then(|placements| placements.get(&self.id))
+    fn vessel(&self) -> Option<std::sync::Arc<flotilla_state_machines::Resource<Vessel>>> {
+        self.placements.as_ref().and_then(|placements| placements.get(&self.id).expect("the log reads"))
     }
 
     /// Placements whose snapshot for placing the vessel on `evidence.host` is `evidence`.
@@ -224,7 +224,7 @@ impl<F: VesselLogs> Conformance for VesselConformance<F> {
 
     fn encode(v: &Composed<F>) -> Value {
         let Some(placements) = &v.placements else { return variant("Waiting", request_value(&v.request)) };
-        let vessel = placements.get(&v.id).expect("a granted lease has its vessel");
+        let vessel = placements.get(&v.id).expect("the log reads").expect("a granted lease has its vessel");
         let lease = vessel.spec().lease();
         match (vessel.state(), placements.ledger().vessel(&v.id)) {
             (LifecycleState::Gone { .. } | LifecycleState::GaveUp { .. }, None) => variant("Gone", placement_value(&lease)),

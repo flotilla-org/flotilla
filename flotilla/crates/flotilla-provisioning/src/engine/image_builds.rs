@@ -19,11 +19,11 @@ use flotilla_resources::{
     ImageBuildReservation, ImageBuildSpec, ImageDelivery,
 };
 use flotilla_schema::{reads::carry, Frozen, Kind, NewChange, Ref, Timestamp};
-use flotilla_schema_sqlite::{stream::Service, Read, StoreError, StoreHandle};
+use flotilla_schema_sqlite::{stream::Service, StoreError, StoreHandle};
 use flotilla_state_machines::{machines::lifecycle::LifecycleState, Resource};
 
 use super::{
-    reads::{latest, ReadError, StoreReads, View},
+    reads::{latest, ReadError, Reading, StoreReads, View},
     watch::EngineWatch,
     EngineError, Lifecycles,
 };
@@ -45,14 +45,14 @@ fn architecture(spec: &ImageBuildSpec) -> Result<Architecture, String> {
 
 fn delivery(delivery: &ImageDelivery) -> Delivery {
     match delivery {
-        ImageDelivery::Registry { repository } => Delivery::Registry { repository: repository.clone() },
+        ImageDelivery::Registry { repository } => Delivery::Registry { repository: repository.as_str().into() },
         ImageDelivery::Local => Delivery::Local,
     }
 }
 
 fn image_delivery(delivery: &Delivery) -> ImageDelivery {
     match delivery {
-        Delivery::Registry { repository } => ImageDelivery::Registry { repository: repository.clone() },
+        Delivery::Registry { repository } => ImageDelivery::Registry { repository: repository.to_string() },
         Delivery::Local => ImageDelivery::Local,
     }
 }
@@ -68,7 +68,7 @@ fn architecture_name(architecture: Architecture) -> String {
 /// The demand `spec` makes of the builder whose Host record is `builder`.
 pub fn demand_of(spec: &ImageBuildSpec, builder: Ref<HostRecord>) -> Result<ImageBuildDemand, String> {
     Ok(ImageBuildDemand {
-        composition: spec.identity.clone(),
+        composition: spec.identity.as_str().into(),
         architecture: architecture(spec)?,
         layers: Frozen::new(spec.layers.clone()).map_err(|error| format!("freeze the layers: {error}"))?,
         builder,
@@ -80,10 +80,10 @@ pub fn demand_of(spec: &ImageBuildSpec, builder: Ref<HostRecord>) -> Result<Imag
 /// The spec `demand` shows its readers.
 pub fn demand_spec(demand: &ImageBuildDemand) -> ImageBuildSpec {
     ImageBuildSpec {
-        identity: demand.composition.clone(),
+        identity: demand.composition.to_string(),
         architecture: architecture_name(demand.architecture),
         layers: demand.layers.value().clone(),
-        host_ref: demand.builder.name.clone(),
+        host_ref: demand.builder.name.to_string(),
         delivery: image_delivery(&demand.delivery),
         reservation: ImageBuildReservation { cpu: demand.reservation.cpu, disk_bytes: demand.reservation.disk_bytes },
     }
@@ -92,7 +92,7 @@ pub fn demand_spec(demand: &ImageBuildDemand) -> ImageBuildSpec {
 /// The launch of build `name` that `demand` asks its builder for.
 pub fn launch_of(name: &str, demand: &ImageBuildDemand) -> ImageBuildRequest {
     ImageBuildRequest {
-        launch_of: name.to_owned(),
+        launch_of: name.into(),
         launch: 0,
         composition: demand.composition.clone(),
         architecture: demand.architecture,
@@ -105,7 +105,7 @@ pub fn launch_of(name: &str, demand: &ImageBuildDemand) -> ImageBuildRequest {
 /// The spec `request` shows its readers, built by `builder`.
 pub fn spec_of(request: &ImageBuildRequest, builder: &str) -> ImageBuildSpec {
     ImageBuildSpec {
-        identity: request.composition.clone(),
+        identity: request.composition.to_string(),
         architecture: architecture_name(request.architecture),
         layers: request.layers.value().clone(),
         host_ref: builder.to_owned(),
@@ -115,38 +115,23 @@ pub fn spec_of(request: &ImageBuildRequest, builder: &str) -> ImageBuildSpec {
 }
 
 /// The home of the builder build `name` is demanded of, as the first home's demand names it.
-pub(crate) fn builder_home(read: &mut Read<'_>, homes: &[String], name: &str) -> Result<Option<String>, StoreError> {
-    for home in homes {
-        let Some(id) = read.resolve(ImageBuildDemand::CODE, name, home)? else { continue };
-        if let Some(loaded) = read.load::<ImageBuildDemand>(id)? {
-            return Ok(Some(loaded.value.builder.home));
-        }
-    }
-    Ok(None)
+pub(crate) fn builder_home(read: &Reading, homes: &[String], name: &str) -> Option<String> {
+    homes.iter().find_map(|home| read.get::<ImageBuildDemand>(name, home).map(|found| found.value.builder.home.to_string()))
 }
 
 /// The host whose daemon is `home`: the one Host record homed there that the daemon connects as.
-fn host_at(read: &mut Read<'_>, homes: &[String], host: &str) -> Result<Option<String>, StoreError> {
-    for home in homes {
-        let Some(id) = read.resolve(HostRecord::CODE, host, home)? else { continue };
-        if read.load::<HostRecord>(id)?.is_some() {
-            return Ok(Some(home.clone()));
-        }
-    }
-    Ok(None)
+fn host_at(read: &Reading, homes: &[String], host: &str) -> Option<String> {
+    homes.iter().find(|home| read.get::<HostRecord>(host, home).is_some()).cloned()
 }
 
 /// Whether any home demands build `name`, and the demands found, for the controller to follow.
-pub(crate) fn demands_of(read: &mut Read<'_>, homes: &[String], name: &str) -> Result<Vec<flotilla_schema::Identity>, StoreError> {
-    let mut found = Vec::new();
-    for home in homes {
-        // A withdrawn demand keeps its identity; only a held one demands.
-        let Some(id) = read.resolve(ImageBuildDemand::CODE, name, home)? else { continue };
-        if read.load::<ImageBuildDemand>(id)?.is_some() {
-            found.push(flotilla_schema::Identity { kind: ImageBuildDemand::CODE, name: name.to_owned(), home: home.clone() });
-        }
-    }
-    Ok(found)
+pub(crate) fn demands_of(read: &Reading, homes: &[String], name: &str) -> Vec<flotilla_schema::Identity> {
+    // A withdrawn demand is not held; only a held one demands.
+    homes
+        .iter()
+        .filter(|home| read.get::<ImageBuildDemand>(name, home).is_some())
+        .map(|home| flotilla_schema::Identity { kind: ImageBuildDemand::CODE, name: name.to_owned(), home: home.clone() })
+        .collect()
 }
 
 /// How far `reading` got, for choosing between two homes' launches of one build.
@@ -165,7 +150,7 @@ fn record(view: View<ImageBuildKind>, builder: &str) -> ImageBuildRecord {
         _ => 0,
     };
     ImageBuildRecord {
-        name: view.request.launch_of.clone(),
+        name: view.request.launch_of.to_string(),
         launch: view.name,
         spec: spec_of(&view.request, builder),
         home: view.home,
@@ -176,31 +161,18 @@ fn record(view: View<ImageBuildKind>, builder: &str) -> ImageBuildRecord {
 
 /// The builder host of the launches at `home`: the Host record homed there that its demands
 /// name, read from any demand of `name`.
-fn builder_host(read: &mut Read<'_>, homes: &[String], name: &str, home: &str) -> Result<String, StoreError> {
+fn builder_host(read: &Reading, homes: &[String], name: &str, home: &str) -> String {
     for demand_home in homes {
-        let Some(id) = read.resolve(ImageBuildDemand::CODE, name, demand_home)? else { continue };
-        if let Some(loaded) = read.load::<ImageBuildDemand>(id)? {
-            if loaded.value.builder.home == home {
-                return Ok(loaded.value.builder.name);
+        if let Some(found) = read.get::<ImageBuildDemand>(name, demand_home) {
+            if found.value.builder.home == home {
+                return found.value.builder.name.to_string();
             }
         }
     }
     // Every demand withdrawn: the builder is the daemon of its home.
-    let mut after = None;
-    loop {
-        let page = read.scan::<HostRecord>(home, after, 16)?;
-        for id in page.ids {
-            if let Some(loaded) = read.load::<HostRecord>(id)? {
-                if loaded.value.connection == Connection::Daemon {
-                    return Ok(loaded.name);
-                }
-            }
-        }
-        after = page.next;
-        if after.is_none() {
-            return Ok(String::new());
-        }
-    }
+    let mut hosts = read.every::<HostRecord>(home);
+    hosts.sort_by_key(|found| found.arrival);
+    hosts.into_iter().find(|found| found.value.connection == Connection::Daemon).map_or_else(String::new, |found| found.name)
 }
 
 /// The [`ImageBuildRecords`] port over one decided store: this home's demands and, at a builder,
@@ -245,12 +217,9 @@ impl EngineImageBuilds {
         let changes = self.changes.clone();
         Ok(tokio::spawn(async move {
             loop {
-                let followed = watch.next(|_, followed| Ok(followed.into_iter().map(image_build_change).collect::<Vec<_>>())).await;
-                match followed {
-                    // No follower is no reason to stop: one may subscribe later.
-                    Ok(followed) => followed.into_iter().for_each(|change| drop(changes.send(change))),
-                    Err(error) => tracing::warn!(%error, "the image builds' changes could not be read from the log; retrying"),
-                }
+                watch.woken().await;
+                // No follower is no reason to stop: one may subscribe later.
+                watch.take().into_iter().map(image_build_change).for_each(|change| drop(changes.send(change)));
             }
         }))
     }
@@ -288,7 +257,7 @@ impl ImageBuildRecords for EngineImageBuilds {
                 let mut chosen: Option<ImageBuildRecord> = None;
                 for home in &homes {
                     let Some(view) = latest::<ImageBuildKind>(read, name, home)? else { continue };
-                    let builder = builder_host(read, &homes, name, home)?;
+                    let builder = builder_host(read, &homes, name, home);
                     let found = record(view, &builder);
                     if chosen.as_ref().is_none_or(|held| rank(&found.reading) > rank(&held.reading)) {
                         chosen = Some(found);
@@ -311,7 +280,7 @@ impl ImageBuildRecords for EngineImageBuilds {
         let homes = (self.homes)();
         let builder = self
             .reads
-            .read(|read| Ok(host_at(read, &homes, &spec.host_ref)?))
+            .read(|read| Ok(host_at(read, &homes, &spec.host_ref)))
             .map_err(|error| format!("find builder host {}: {error}", spec.host_ref))?
             .ok_or_else(|| format!("builder host `{}` has no Host record here", spec.host_ref))?;
         let demand = demand_of(spec, Ref::new(spec.host_ref.clone(), builder))?;
@@ -346,11 +315,15 @@ impl ImageBuildRecords for EngineImageBuilds {
 
     fn builder_home(&self, name: &str) -> Result<Option<String>, String> {
         let homes = (self.homes)();
-        self.reads.read(|read| Ok(builder_home(read, &homes, name)?)).map_err(|error| format!("find the builder of {name}: {error}"))
+        self.reads.read(|read| Ok(builder_home(read, &homes, name))).map_err(|error| format!("find the builder of {name}: {error}"))
     }
 
     fn retry(&self, name: &str) -> Result<String, String> {
-        let held = self.lifecycles.newest_launch(name).ok_or_else(|| format!("image build {name} is not launched here"))?;
+        let held = self
+            .lifecycles
+            .newest_launch(name)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("image build {name} is not launched here"))?;
         if !matches!(held.state(), LifecycleState::GaveUp { .. }) {
             return Err(format!("image build {} has not given up", held.name()));
         }
@@ -361,10 +334,11 @@ impl ImageBuildRecords for EngineImageBuilds {
 }
 
 /// The builder's launcher: launches each build demanded of this host, at any home, once. It
-/// passes over the demands at its start and again at each commit of a demand or a launch.
+/// passes over the demands at its start and again at each write of a demand or a launch.
 pub struct ImageBuildLauncher {
     lifecycles: Arc<dyn Lifecycles<ImageBuildKind>>,
     watch: EngineWatch,
+    reads: StoreReads,
     builder: Ref<HostRecord>,
 }
 
@@ -372,41 +346,39 @@ impl ImageBuildLauncher {
     /// The launcher of `host`, whose daemon is this home.
     pub fn start(lifecycles: Arc<dyn Lifecycles<ImageBuildKind>>, service: Arc<Service>, host: &str) -> Result<Self, StoreError> {
         let builder = Ref::new(host.to_owned(), lifecycles.home().to_owned());
+        let reads = StoreReads::new(service.store());
         let watch = EngineWatch::start(service, [ImageBuildDemand::CODE, <Resource<ImageBuild> as Kind>::CODE])?;
-        Ok(Self { lifecycles, watch, builder })
+        Ok(Self { lifecycles, watch, reads, builder })
     }
 
-    /// The demands naming this builder, by build, each home's in home order.
-    fn demanded(read: &mut Read<'_>, builder: &Ref<HostRecord>) -> Result<BTreeMap<String, ImageBuildDemand>, StoreError> {
+    /// The demands naming this builder, by build, in the index's order.
+    fn demanded(&self) -> Result<BTreeMap<String, ImageBuildDemand>, String> {
+        let query = ImageBuildDemand::by_builder(&self.builder);
+        let found = self.reads.viewed()?.query::<_, ImageBuildDemand>(&query).map_err(|error| error.to_string())?;
         let mut demanded = BTreeMap::new();
-        let query = ImageBuildDemand::by_builder(builder);
-        let mut after = None;
-        loop {
-            let page = read.page(&query, after.as_ref(), 256)?;
-            for id in page.ids {
-                let Some(loaded) = read.load::<ImageBuildDemand>(id)? else { continue };
-                match demanded.get(&loaded.name) {
-                    Some(held) if held != &loaded.value => {
-                        // Two homes' demands of one name differ only under a changed reservation
-                        // or a moved builder: the first one read is launched.
-                        tracing::warn!(image_build = %loaded.name, home = %loaded.home, "image build demands disagree; launching the first");
-                    }
-                    Some(_) => {}
-                    None => {
-                        demanded.insert(loaded.name, loaded.value);
-                    }
+        for found in found {
+            match demanded.get(&found.name) {
+                Some(held) if held != &*found.value => {
+                    // Two homes' demands of one name differ only under a changed reservation
+                    // or a moved builder: the first one read is launched.
+                    tracing::warn!(image_build = %found.name, home = %found.home, "image build demands disagree; launching the first");
+                }
+                Some(_) => {}
+                None => {
+                    demanded.insert(found.name, ImageBuildDemand::clone(&found.value));
                 }
             }
-            match page.next {
-                Some(next) => after = Some(next),
-                None => return Ok(demanded),
-            }
         }
+        Ok(demanded)
     }
 
     /// Launches each demanded build with no live or given-up launch, on a blocking thread: the
     /// home's writes take the store's lock.
-    async fn launch(&self, demanded: BTreeMap<String, ImageBuildDemand>) {
+    async fn launch(&self) {
+        let demanded = match self.demanded() {
+            Ok(demanded) => demanded,
+            Err(error) => return tracing::warn!(%error, "image build demands could not be read; reading again at the next write"),
+        };
         let lifecycles = Arc::clone(&self.lifecycles);
         if let Err(error) = tokio::task::spawn_blocking(carry(move || launch(lifecycles.as_ref(), demanded))).await {
             tracing::warn!(%error, "image build launches did not finish");
@@ -415,17 +387,10 @@ impl ImageBuildLauncher {
 
     /// Runs for as long as the store does.
     pub async fn run(mut self) {
-        let builder = self.builder.clone();
-        match self.watch.read(move |read| Self::demanded(read, &builder)).await {
-            Ok(demanded) => self.launch(demanded).await,
-            Err(error) => tracing::warn!(%error, "image build demands could not be read; reading again at the next commit"),
-        }
         loop {
-            let builder = self.builder.clone();
-            match self.watch.next(move |read, _| Self::demanded(read, &builder)).await {
-                Ok(demanded) => self.launch(demanded).await,
-                Err(error) => tracing::warn!(%error, "image build demands could not be read; reading again at the next commit"),
-            }
+            self.launch().await;
+            self.watch.woken().await;
+            self.watch.take();
         }
     }
 }
@@ -434,13 +399,14 @@ fn launch(lifecycles: &dyn Lifecycles<ImageBuildKind>, demanded: BTreeMap<String
     let at = Timestamp::from_datetime(&flotilla_resources::clock::now());
     for (name, demand) in demanded {
         let launched = match lifecycles.newest_launch(&name) {
-            None => lifecycles.request(&name, launch_of(&name, &demand), at).map(|created| created.name().to_owned()),
+            Ok(None) => lifecycles.request(&name, launch_of(&name, &demand), at).map(|created| created.name().to_owned()),
             // Released once nothing demanded it: demanded again, it is launched again.
-            Some(held) if matches!(held.state(), LifecycleState::Gone { .. }) => {
+            Ok(Some(held)) if matches!(held.state(), LifecycleState::Gone { .. }) => {
                 lifecycles.replace_launch(&name, held.name(), launch_of(&name, &demand), at)
             }
             // Live, or given up until the operator's retry.
-            Some(_) => continue,
+            Ok(Some(_)) => continue,
+            Err(error) => Err(error),
         };
         match launched {
             Ok(launch) => tracing::info!(image_build = %name, %launch, "image build launched"),

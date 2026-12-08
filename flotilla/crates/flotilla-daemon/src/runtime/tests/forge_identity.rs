@@ -131,7 +131,7 @@ async fn declare_identity(daemon: &InProcessDaemon, dir: &Path, forge_id: &str) 
             NAMESPACE,
             &empty_meta(&format!("{forge_id}-daemon")),
             CredentialSpecSpec {
-                consumer: CredentialConsumer::Forgejo { forge_ref: forge_id.into(), username: format!("{forge_id}-bot") },
+                consumer: CredentialConsumer::Forgejo { forge_ref: forge_id.into(), username: format!("{forge_id}-bot").into() },
                 source: CredentialSource::File { path: token_file.to_str().expect("token path").into() },
                 lifecycle: CredentialLifecycle::Static,
                 placement: CredentialPlacementRequirements::default(),

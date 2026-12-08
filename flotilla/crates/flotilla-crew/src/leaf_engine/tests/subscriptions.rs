@@ -449,43 +449,52 @@ async fn slow_leaf_watch_open_does_not_block_other_namespaces() {
     assert!(table.inner.routing.lock().await.dependencies.is_empty());
 }
 
-// Racing openers must join the same live namespace router. Removing a row
-// releases only its dependency entries, leaves its sibling live, and is idempotent.
+// Racing registrants open a namespace's watches once: those arriving while it opens wait on that
+// open and join the router it starts. Removing a row releases only its dependency entries, leaves
+// its sibling live, and is idempotent.
 #[tokio::test(start_paused = true)]
-async fn racing_leaf_openers_share_router_and_remove_only_their_addresses() {
+async fn racing_leaf_registrants_open_the_namespace_once_and_remove_only_their_addresses() {
     use futures::FutureExt;
     let (_, home) = engine_backend().await;
     let table = supervision_wake(&home).subscriptions;
     let busy = home.reserve("busy").await;
-    let row = overload_row(uuid::Uuid::new_v4(), &busy);
-    let mut sibling = row.clone();
-    sibling.id = uuid::Uuid::new_v4();
-    let permit = tokio::sync::Notify::new();
-    // Store-I/O seam: release an obsolete candidate after another opener won.
-    let mut opening = Box::pin(table.register_routing_with(&row, async {
-        permit.notified().await;
-        Ok(futures::stream::SelectAll::new())
-    }));
-    assert!(opening.as_mut().now_or_never().is_none());
-    let (_, mut sibling_changes) = table.register_routing(&sibling).await.expect("live router");
-    permit.notify_one();
-    let (_, mut changes) = opening.await.expect("join winning router");
+    let rows: Vec<_> = (0..32).map(|_| overload_row(uuid::Uuid::new_v4(), &busy)).collect();
+    let (opened, permit) = (AtomicUsize::new(0), tokio::sync::Semaphore::new(0));
+    // Store-I/O seam: each registrant's open is counted, and held until every registrant has come.
+    let mut registering = Box::pin(futures::future::join_all(rows.iter().map(|row| {
+        table.register_routing_with(row, async {
+            opened.fetch_add(1, Ordering::SeqCst);
+            let _permit = permit.acquire().await.expect("permit");
+            super::super::routing::open_watches(&table.inner.reads, &row.namespace).await
+        })
+    })));
+    assert!(registering.as_mut().now_or_never().is_none());
+    permit.add_permits(rows.len());
+    let registered = registering.await;
+    assert_eq!(opened.load(Ordering::SeqCst), 1, "one registrant opened the namespace's watches");
+    let mut changes: Vec<_> = registered.into_iter().map(|registered| registered.expect("registered").1).collect();
     home.admit_reserved(&busy, convoy_spec(), ledger_owed()).await;
     tokio::time::timeout(Duration::from_secs(2), async {
-        changes.changed().await.expect("first row receives event");
-        sibling_changes.changed().await.expect("sibling receives event");
+        for changes in &mut changes {
+            changes.changed().await.expect("each row receives the event");
+        }
     })
     .await
-    .expect("same router routes to both rows");
-    assert_eq!(table.inner.routing.lock().await.resyncs, 0, "obsolete empty candidate never starts");
+    .expect("the one router routes to every row");
+    assert_eq!(table.inner.routing.lock().await.resyncs, 0);
+    let (row, sibling) = (&rows[0], &rows[1]);
+    for other in &rows[2..] {
+        table.remove_routing(other.id).await;
+    }
+    let visits = table.inner.routing.lock().await.removal_visits;
     table.remove_routing(row.id).await;
-    assert!(changes.has_changed().is_err(), "removed row's senders are released");
-    assert!(sibling_changes.has_changed().is_ok(), "sibling keeps the router alive");
+    assert!(changes[0].has_changed().is_err(), "removed row's senders are released");
+    assert!(changes[1].has_changed().is_ok(), "sibling keeps the router alive");
     table.remove_routing(row.id).await;
-    assert_eq!(table.inner.routing.lock().await.removal_visits, 1, "repeat removal does no index work");
+    assert_eq!(table.inner.routing.lock().await.removal_visits, visits + 1, "repeat removal does no index work");
     table.remove_routing(sibling.id).await;
-    assert!(sibling_changes.has_changed().is_err());
-    assert_eq!(table.inner.routing.lock().await.removal_visits, 2, "cleanup visits only each row's dependencies");
+    assert!(changes[1].has_changed().is_err());
+    assert_eq!(table.inner.routing.lock().await.removal_visits, visits + 2, "cleanup visits only each row's dependencies");
     assert!(table.inner.routing.lock().await.dependencies.is_empty());
 }
 

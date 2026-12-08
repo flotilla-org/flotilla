@@ -16,21 +16,20 @@
 //! [`STALL`] about the stalled seat or convoy; "stalled" is a read of the open
 //! records about it ([`OpenAwaiting::stalled`]).
 //!
-//! Every home's open records are held once per store, in [`OpenAwaiting`]: the
-//! store's writes keep it inside their transactions, this home's and other
-//! homes' applied alike, so the readers of open records and stalls read no
-//! store, and this home's writer edges the records it holds.
+//! Every home's open records are read from the views, through [`OpenAwaiting`]:
+//! the kind's open indexes find them at each read, this home's and other homes'
+//! applied alike, and this home's writer edges the open records it reads there.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 use flotilla_address::Address;
-use flotilla_engine_store::StoreLog;
+use flotilla_engine_store::{
+    views::{Found, ViewRead, Views},
+    StoreLog,
+};
 use flotilla_resources::convoy_records::SeatStall;
 use flotilla_schema::Timestamp;
-use flotilla_schema_sqlite::{stream::Service, Observed, Observer, Staged};
+use flotilla_schema_sqlite::{stream::Service, StoreError};
 use flotilla_state_machines::{
     machines::{
         awaiting_reply::{
@@ -39,14 +38,11 @@ use flotilla_state_machines::{
         },
         message::{Message, MessageRef},
     },
-    Home, Ref, Resource, WriteError,
+    Home, LogError, Ref, Resource, WriteError,
 };
 
 /// The record kind of a stall: a Reply-expectation message about a seat or convoy.
 pub const STALL: &str = flotilla_resources::STALL_KIND;
-
-/// A record, by `(home, name)`.
-type Key = (String, String);
 
 /// A declared stall's reason as its record stores it.
 pub fn stored_reason(reason: flotilla_protocol::StallReason) -> StoredStallReason {
@@ -90,184 +86,79 @@ fn read_disposition(disposition: ProposedDisposition) -> flotilla_protocol::Stal
     }
 }
 
-/// Every home's open AwaitingReply records as this store holds them (#3108 open-stall set), by
-/// home and name and by the subject each is about. The store's writes keep it inside each write's
-/// transaction ([`flotilla_schema_sqlite::Store::observe`]): this home's own, another home's
-/// applied and a snapshot's restored alike, so it moves with the store's commits, and no read of
-/// it reads the store. A record that ends leaves it, so memory follows the open records, not
-/// every send ever made.
-///
-/// Known cost: opening it scans every home's AwaitingReply records, ended ones too, once per
-/// start. It goes when snapshots land: in the approved storage design a writer-maintained
-/// projection such as this is restored from a snapshot, not rebuilt from history.
-#[derive(Default)]
+/// Every home's open AwaitingReply records as the views hold them (#3108 open-stall set), each
+/// read through the kind's open indexes at the time it is asked for.
 pub struct OpenAwaiting {
-    held: Mutex<OpenHeld>,
-}
-
-#[derive(Default)]
-struct OpenHeld {
-    records: BTreeMap<Key, Resource<AwaitingReply>>,
-    about: BTreeMap<Address, BTreeSet<Key>>,
-}
-
-/// What a write did to the open records.
-enum OpenChange {
-    /// Record `key` holds `record` now: none once it ended or is gone.
-    Set(Key, Option<Box<Resource<AwaitingReply>>>),
-    /// Every record homed at this home was dropped, to be restored from a snapshot.
-    Reset(String),
-}
-
-impl OpenHeld {
-    fn set(&mut self, key: Key, record: Option<Resource<AwaitingReply>>) {
-        if let Some(held) = self.records.remove(&key) {
-            if let Some(subject) = held.spec().subject.as_ref() {
-                if let Some(keys) = self.about.get_mut(subject) {
-                    keys.remove(&key);
-                    if keys.is_empty() {
-                        self.about.remove(subject);
-                    }
-                }
-            }
-        }
-        if let Some(record) = record.filter(|record| record.label() == AwaitingReplyLabel::Open) {
-            if let Some(subject) = record.spec().subject.clone() {
-                self.about.entry(subject).or_default().insert(key.clone());
-            }
-            self.records.insert(key, record);
-        }
-    }
-
-    fn change(&mut self, change: OpenChange) {
-        match change {
-            OpenChange::Set(key, record) => self.set(key, record.map(|record| *record)),
-            OpenChange::Reset(home) => {
-                let keys: Vec<Key> = self.at(&home).map(|(key, _)| key.clone()).collect();
-                for key in keys {
-                    self.set(key, None);
-                }
-            }
-        }
-    }
-
-    /// The open records homed at `home`.
-    fn at<'a>(&'a self, home: &str) -> impl Iterator<Item = (&'a Key, &'a Resource<AwaitingReply>)> + 'a {
-        let home = home.to_owned();
-        self.records.range((home.clone(), String::new())..).take_while(move |((held, _), _)| *held == home)
-    }
+    views: Views,
 }
 
 impl OpenAwaiting {
-    /// The open records `service` holds, kept from now on by its writes: the store observes them
-    /// and is scanned under one hold of its lock, so no write between the two is missed.
+    /// The open records `service`'s views hold. Blocking when it opens the views.
     pub fn open(service: &Arc<Service>) -> Result<Arc<Self>, String> {
-        let open = Arc::new(Self::default());
-        let kept = Arc::downgrade(&open);
-        // A set dropped lapses: its observer stages nothing more.
-        let observer: Arc<Observer<Resource<AwaitingReply>>> = Arc::new(move |observed: Observed<'_, Resource<AwaitingReply>>| {
-            let open = kept.upgrade()?;
-            let change = match observed {
-                Observed::Written { name, home, value } => {
-                    OpenChange::Set((home.to_owned(), name.to_owned()), value.cloned().map(Box::new))
-                }
-                Observed::Reset { home } => OpenChange::Reset(home.to_owned()),
-            };
-            let staged: Staged = Box::new(move || open.locked().change(change));
-            Some(staged)
-        });
-        service
-            .with_store(|store| {
-                store.observe(observer);
-                let mut read = store.read()?;
-                let mut held = open.locked();
-                for home in service.homes() {
-                    let mut after = None;
-                    loop {
-                        let page = read.scan::<Resource<AwaitingReply>>(&home, after, 64)?;
-                        for id in page.ids {
-                            if let Some(loaded) = read.load::<Resource<AwaitingReply>>(id)? {
-                                held.set((loaded.home, loaded.name), Some(loaded.value));
-                            }
-                        }
-                        after = page.next;
-                        if after.is_none() {
-                            break;
-                        }
-                    }
-                }
-                Ok(())
-            })
-            .map_err(|error| error.to_string())?;
-        Ok(open)
+        let views = Views::of(&service.store()).map_err(|error| error.to_string())?;
+        Ok(Arc::new(Self { views }))
     }
 
-    fn locked(&self) -> MutexGuard<'_, OpenHeld> {
-        locked(&self.held)
+    /// The views as of now, this home's writes in them.
+    fn read(&self) -> Result<ViewRead, StoreError> {
+        self.views.read()
     }
 
     /// Open record `name` homed at `home`.
-    pub fn get(&self, home: &str, name: &str) -> Option<Resource<AwaitingReply>> {
-        self.locked().records.get(&(home.to_owned(), name.to_owned())).cloned()
+    pub fn get(&self, home: &str, name: &str) -> Result<Option<Resource<AwaitingReply>>, StoreError> {
+        let record = self.read()?.get::<Resource<AwaitingReply>>(name, home);
+        Ok(record.filter(|record| record.label() == AwaitingReplyLabel::Open).map(|record| Resource::clone(&record)))
     }
 
     /// The open records about `subject`, every home's.
-    pub fn about(&self, subject: &Address) -> Vec<Resource<AwaitingReply>> {
-        let held = self.locked();
-        let keys = held.about.get(subject).into_iter().flatten();
-        keys.filter_map(|key| held.records.get(key).cloned()).collect()
+    pub fn about(&self, subject: &Address) -> Result<Vec<Resource<AwaitingReply>>, StoreError> {
+        Ok(owned(self.read()?.query(&AwaitingReplySpec::open_by_subject(subject))?))
     }
 
     /// Whether `subject` is stalled: an open stall record, of any home, is about it.
-    pub fn stalled(&self, subject: &Address) -> bool {
-        self.stall(subject).is_some()
+    pub fn stalled(&self, subject: &Address) -> Result<bool, StoreError> {
+        Ok(self.stall(subject)?.is_some())
     }
 
     /// The stall about `subject` with the evidence its record carries: the newest open stall
     /// record about it, of any home. None while `subject` is not stalled.
-    pub fn stall(&self, subject: &Address) -> Option<SeatStall> {
-        let held = self.locked();
-        let keys = held.about.get(subject).into_iter().flatten();
-        let newest = keys
-            .filter_map(|key| held.records.get(key))
-            .filter(|record| record.spec().kind == STALL)
-            .max_by_key(|record| record.since())?;
+    pub fn stall(&self, subject: &Address) -> Result<Option<SeatStall>, StoreError> {
+        let about = self.about(subject)?;
+        let Some(newest) = about.iter().filter(|record| record.spec().kind == STALL).max_by_key(|record| record.since()) else {
+            return Ok(None);
+        };
         let spec = newest.spec();
-        Some(SeatStall {
-            report: spec.report.clone(),
+        Ok(Some(SeatStall {
+            report: spec.report.as_deref().map(String::from),
             reason: spec.stall_reason.map(read_reason),
             proposed_disposition: spec.proposed_disposition.map(read_disposition),
-        })
+        }))
     }
 
     /// The open records `sender` holds, every home's.
-    pub fn from(&self, sender: &Address) -> Vec<Resource<AwaitingReply>> {
-        self.locked().records.values().filter(|record| record.spec().sender == *sender).cloned().collect()
+    pub fn from(&self, sender: &Address) -> Result<Vec<Resource<AwaitingReply>>, StoreError> {
+        Ok(owned(self.read()?.query(&AwaitingReplySpec::open_by_sender(sender))?))
     }
 
-    /// The open records homed at `home` that `keep` selects.
-    fn at(&self, home: &str, keep: impl Fn(&Resource<AwaitingReply>) -> bool) -> Vec<Resource<AwaitingReply>> {
-        self.locked().at(home).map(|(_, record)| record).filter(|record| keep(record)).cloned().collect()
+    /// The open records homed at `home` with a deadline, in deadline order.
+    fn with_deadlines(&self, home: &str) -> Result<Vec<Resource<AwaitingReply>>, StoreError> {
+        Ok(owned(self.read()?.query_at(&AwaitingReplySpec::deadline(), home)?))
     }
 }
 
-/// This home's AwaitingReply writer. The records it edges are this home's open ones in
-/// [`OpenAwaiting`], each placed in its machine home for one edge and taken out after, so the
-/// open set is held once; an ended record is read on demand from the store. Each gate's world is
-/// built for its one edge from what the caller observed (the reply that landed, the sender's
-/// authority) and dropped after it, so nothing accumulates with traffic.
-///
-/// Poisoning: a panic while the lock is held poisons it; an applied edge
-/// leaves the home as its log took it, so the lock is recovered.
+fn owned(found: Vec<Found<Resource<AwaitingReply>>>) -> Vec<Resource<AwaitingReply>> {
+    found.into_iter().map(|found| Resource::clone(&found.value)).collect()
+}
+
+/// This home's AwaitingReply writer. The records it edges are this home's open ones as
+/// [`OpenAwaiting`] reads them, each edge written under the version read; an ended record is read
+/// on demand from the views. Each gate's world is built for its one edge from what the caller
+/// observed (the reply that landed, the sender's authority) and dropped after it, so nothing
+/// accumulates with traffic.
 pub struct AwaitingReplies {
     home_name: String,
-    service: Arc<Service>,
-    home: Mutex<Home<AwaitingReply, StoreLog>>,
+    home: Home<AwaitingReply, StoreLog>,
     open: Arc<OpenAwaiting>,
-}
-
-fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// A record's name: the message it awaits, which names it at this home.
@@ -276,20 +167,20 @@ pub fn record_name(message: &MessageRef) -> String {
 }
 
 impl AwaitingReplies {
-    /// Opens the records homed at `home` over `service`, with every home's open records held in
-    /// an [`OpenAwaiting`] of its own.
+    /// Opens the records homed at `home` over `service`, with every home's open records read
+    /// through an [`OpenAwaiting`] of its own.
     pub fn open(home: &str, service: &Arc<Service>) -> Result<Self, String> {
         Self::over(home, service, OpenAwaiting::open(service)?)
     }
 
-    /// The records homed at `home` over `service`, keeping `open`: the store's open records,
+    /// The records homed at `home` over `service`, reading `open`: the store's open records,
     /// opened over the same `service`.
     pub fn over(home: &str, service: &Arc<Service>, open: Arc<OpenAwaiting>) -> Result<Self, String> {
         let records = Home::with_log(home, StoreLog::new(service.store())).map_err(|error| format!("AwaitingReply home: {error:?}"))?;
-        Ok(Self { home_name: home.to_owned(), service: Arc::clone(service), home: Mutex::new(records), open })
+        Ok(Self { home_name: home.to_owned(), home: records, open })
     }
 
-    /// Every home's open records, which this writer keeps: what stall readers read.
+    /// Every home's open records: what stall readers read.
     pub fn open_records(&self) -> &Arc<OpenAwaiting> {
         &self.open
     }
@@ -300,38 +191,25 @@ impl AwaitingReplies {
     /// else (another kind or subject) is an error naming both.
     pub fn record(&self, spec: AwaitingReplySpec, now: Timestamp) -> Result<bool, String> {
         let name = record_name(&spec.message);
-        let mut home = locked(&self.home);
-        let existing = match self.open.get(&self.home_name, &name) {
-            Some(open) => Some(open),
-            None => self.stored(&name)?,
-        };
+        let existing = self.stored(&name)?;
         let created = if let Some(existing) = existing {
             if *existing.spec() != spec {
                 return Err(format!("AwaitingReply `{name}` is recorded as {:?}, not {spec:?}", existing.spec()));
             }
             false
         } else {
-            let created = home.create(&name, spec, &MemoryAwaitingReplyWorld::default(), now).map(|_| ());
-            home.evict(&name);
-            created.map_err(|error| format!("AwaitingReply `{name}`: {error:?}"))?;
+            self.home
+                .create(&name, spec, &MemoryAwaitingReplyWorld::default(), now)
+                .map_err(|error| format!("AwaitingReply `{name}`: {error:?}"))?;
             true
         };
         // Replication may have delivered the drop before the send's record was
         // written. Repeats retry this read and withdrawal after a store failure.
-        if let Some(record) = self.open.get(&self.home_name, &name) {
+        if let Some(record) = self.open_record(&name)? {
             let awaited = record.spec().message.clone();
-            let message = self
-                .service
-                .with_reader(|store| {
-                    let mut read = store.read()?;
-                    let Some(id) = read.resolve(<Resource<Message> as flotilla_schema::Kind>::CODE, &awaited.name, &awaited.home)? else {
-                        return Ok(None);
-                    };
-                    Ok(read.load::<Resource<Message>>(id)?.map(|loaded| loaded.value))
-                })
-                .map_err(|error| error.to_string())?;
-            if let Some(message) = message {
-                self.withdraw_dropped(&mut home, &awaited.home, &message, now)?;
+            let read = self.open.read().map_err(|error| error.to_string())?;
+            if let Some(message) = read.get::<Resource<Message>>(&awaited.name, &awaited.home) {
+                self.withdraw_dropped(&awaited.home, &message, now)?;
             }
         }
         Ok(created)
@@ -343,68 +221,56 @@ impl AwaitingReplies {
         if message.state().drop_reason().is_none() {
             return Ok(());
         }
-        self.withdraw_dropped(&mut locked(&self.home), message_home, message, now)
+        self.withdraw_dropped(message_home, message, now)
     }
 
-    fn withdraw_dropped(
-        &self,
-        home: &mut Home<AwaitingReply, StoreLog>,
-        message_home: &str,
-        message: &Resource<Message>,
-        now: Timestamp,
-    ) -> Result<(), String> {
+    fn withdraw_dropped(&self, message_home: &str, message: &Resource<Message>, now: Timestamp) -> Result<(), String> {
         if message.state().drop_reason().is_none() {
             return Ok(());
         }
         let name = record_name(&MessageRef::new(message.name(), message_home));
-        let Some(record) = self.open.get(&self.home_name, &name) else { return Ok(()) };
+        let Some(record) = self.open_record(&name)? else { return Ok(()) };
         if record.spec().sender != message.spec().sender {
             return Ok(());
         }
         let sender = record.spec().sender.clone();
-        self.withdraw_open(home, &name, &sender, "awaited message dropped", now)
+        self.withdraw_open(&name, &sender, "awaited message dropped", now)
     }
 
-    /// Whether the sender still awaits this message, without loading ended history.
-    pub(super) fn has_open_record(&self, message: &MessageRef) -> bool {
-        self.open.get(&self.home_name, &record_name(message)).is_some()
+    /// Whether the sender still awaits this message.
+    pub(super) fn has_open_record(&self, message: &MessageRef) -> Result<bool, String> {
+        Ok(self.open_record(&record_name(message))?.is_some())
     }
 
-    /// The record awaiting `message`, if it is homed here: open in memory, or
-    /// ended in the store.
+    /// The record awaiting `message`, if it is homed here, open or ended.
     pub fn get(&self, message: &MessageRef) -> Option<Resource<AwaitingReply>> {
-        let name = record_name(message);
-        self.open.get(&self.home_name, &name).or_else(|| self.stored(&name).ok().flatten())
+        self.stored(&record_name(message)).ok().flatten()
     }
 
-    /// A record homed here as the store holds it: one keyed read.
+    /// Open record `name` homed here.
+    fn open_record(&self, name: &str) -> Result<Option<Resource<AwaitingReply>>, String> {
+        self.open.get(&self.home_name, name).map_err(|error| error.to_string())
+    }
+
+    /// A record homed here as the views hold it: one keyed read.
     fn stored(&self, name: &str) -> Result<Option<Resource<AwaitingReply>>, String> {
-        self.service
-            .with_reader(|store| {
-                let mut read = store.read()?;
-                let Some(id) = read.resolve(<Resource<AwaitingReply> as flotilla_schema::Kind>::CODE, name, &self.home_name)? else {
-                    return Ok(None);
-                };
-                Ok(read.load::<Resource<AwaitingReply>>(id)?.map(|loaded| loaded.value))
-            })
-            .map_err(|error| error.to_string())
+        let read = self.open.read().map_err(|error| error.to_string())?;
+        Ok(read.get::<Resource<AwaitingReply>>(name, &self.home_name).map(|record| Resource::clone(&record)))
     }
 
-    /// Applies `edge` to the open record `name`, placed in `home` for it and taken out after.
+    /// Applies `edge` to the open record `name`, under the version read.
     fn end(
         &self,
-        home: &mut Home<AwaitingReply, StoreLog>,
         name: &str,
         edge: impl Into<flotilla_state_machines::machines::awaiting_reply::AwaitingReplyEdge>,
         world: &MemoryAwaitingReplyWorld,
         now: Timestamp,
     ) -> Result<(), WriteError<AwaitingReply>> {
-        let record = self.open.get(&self.home_name, name).ok_or_else(|| WriteError::Unknown(name.to_owned()))?;
-        home.evict(name);
-        home.restore(record)?;
-        let applied = home.apply(name, edge, world, now).map(|_| ());
-        home.evict(name);
-        applied
+        let record = self
+            .open_record(name)
+            .map_err(|error| WriteError::Log(LogError::new(error)))?
+            .ok_or_else(|| WriteError::Unknown(name.to_owned()))?;
+        self.home.apply_to(&record, edge, world, now).map(drop)
     }
 
     /// A message landed in `inbox` at this home. When it replies to a message
@@ -420,15 +286,14 @@ impl AwaitingReplies {
     ) -> Result<Option<String>, String> {
         let Some(awaited) = in_reply_to else { return Ok(None) };
         let name = record_name(awaited);
-        let mut home = locked(&self.home);
-        let Some(record) = self.open.get(&self.home_name, &name) else { return Ok(None) };
+        let Some(record) = self.open_record(&name)? else { return Ok(None) };
         if record.spec().sender != *inbox {
             return Ok(None);
         }
         // The gate's evidence: this reply, landed in this inbox, answering this message.
         let mut world = MemoryAwaitingReplyWorld::default();
         world.land(reply, inbox, Some(awaited));
-        match self.end(&mut home, &name, Answer { reply: reply.clone() }, &world, now) {
+        match self.end(&name, Answer { reply: reply.clone() }, &world, now) {
             Ok(()) => Ok(Some(name)),
             Err(WriteError::Refused(AwaitingReplyRefusal::NotOpen)) => Ok(None),
             Err(error) => Err(format!("AwaitingReply `{name}`: {error:?}")),
@@ -440,21 +305,13 @@ impl AwaitingReplies {
     /// and `supersede`). An ended record is left as it is.
     pub fn withdraw(&self, message: &MessageRef, by: &Address, reason: &str, now: Timestamp) -> Result<bool, String> {
         let name = record_name(message);
-        let mut home = locked(&self.home);
-        if self.open.get(&self.home_name, &name).is_none() {
+        if self.open_record(&name)?.is_none() {
             return Ok(false);
         }
-        self.withdraw_open(&mut home, &name, by, reason, now).map(|_| true)
+        self.withdraw_open(&name, by, reason, now).map(|_| true)
     }
 
-    fn withdraw_open(
-        &self,
-        home: &mut Home<AwaitingReply, StoreLog>,
-        name: &str,
-        by: &Address,
-        reason: &str,
-        now: Timestamp,
-    ) -> Result<(), String> {
+    fn withdraw_open(&self, name: &str, by: &Address, reason: &str, now: Timestamp) -> Result<(), String> {
         // Only this home's sender calls this, about its own send: a sender may
         // always withdraw what it awaits, so its authority is recorded as given.
         // A decision about someone else's record would read a real grant.
@@ -462,13 +319,15 @@ impl AwaitingReplies {
         let mut world = MemoryAwaitingReplyWorld::default();
         world.authority.put(&Ref::new(authority.as_str()), true);
         let withdraw = Withdraw { by: by.clone(), reason: reason.to_owned(), authority: Ref::new(authority) };
-        self.end(home, name, withdraw, &world, now).map_err(|error| format!("AwaitingReply `{name}`: {error:?}"))
+        self.end(name, withdraw, &world, now).map_err(|error| format!("AwaitingReply `{name}`: {error:?}"))
     }
 
     /// Whether any stall record homed here is open: what lets a caller skip
-    /// [`Self::end_stalls`] without reading anything.
-    pub fn any_open_stall(&self) -> bool {
-        !self.open.at(&self.home_name, |record| record.spec().kind == STALL).is_empty()
+    /// [`Self::end_stalls`].
+    pub fn any_open_stall(&self) -> Result<bool, String> {
+        let read = self.open.read().map_err(|error| error.to_string())?;
+        let records = read.every::<Resource<AwaitingReply>>(&self.home_name);
+        Ok(records.iter().any(|record| record.value.label() == AwaitingReplyLabel::Open && record.value.spec().kind == STALL))
     }
 
     /// Withdraws the open stall records homed here about any of `subjects`,
@@ -477,21 +336,20 @@ impl AwaitingReplies {
     /// no longer. Each sender withdraws its own record. Returns the records
     /// withdrawn; one that fails does not stop the others.
     pub fn end_stalls(&self, subjects: &[Address], keep: Option<&str>, reason: &str, now: Timestamp) -> Result<Vec<String>, String> {
-        let mut home = locked(&self.home);
-        let ended: Vec<(String, Address)> = self
-            .open
-            .at(&self.home_name, |record| {
-                record.spec().kind == STALL
-                    && record.spec().subject.as_ref().is_some_and(|subject| subjects.contains(subject))
-                    && Some(record.name()) != keep
-            })
-            .into_iter()
-            .map(|record| (record.name().to_owned(), record.spec().sender.clone()))
-            .collect();
+        let read = self.open.read().map_err(|error| error.to_string())?;
+        let mut ended: BTreeMap<String, Address> = BTreeMap::new();
+        for subject in subjects {
+            let about = read.query_at::<_, Resource<AwaitingReply>>(&AwaitingReplySpec::open_by_subject(subject), &self.home_name);
+            for record in about.map_err(|error| error.to_string())? {
+                if record.value.spec().kind == STALL && Some(record.name.as_str()) != keep {
+                    ended.insert(record.name, record.value.spec().sender.clone());
+                }
+            }
+        }
         let mut withdrawn = Vec::new();
         let mut failures = Vec::new();
         for (name, sender) in ended {
-            match self.withdraw_open(&mut home, &name, &sender, reason, now) {
+            match self.withdraw_open(&name, &sender, reason, now) {
                 Ok(()) => withdrawn.push(name),
                 Err(error) => failures.push(error),
             }
@@ -508,14 +366,13 @@ impl AwaitingReplies {
     /// has answered its record, so it is no longer open; a reply landing after
     /// expiry finds the record Expired and answers nothing.
     pub fn expire_due(&self, now: Timestamp) -> Result<Vec<String>, String> {
-        let mut home = locked(&self.home);
-        let mut due = self.open.at(&self.home_name, |record| record.spec().deadline.is_some_and(|deadline| deadline < now));
-        due.sort_by_key(|record| record.spec().deadline);
+        let mut due = self.open.with_deadlines(&self.home_name).map_err(|error| error.to_string())?;
+        due.retain(|record| record.spec().deadline.is_some_and(|deadline| deadline < now));
         let mut expired = Vec::new();
         let world = MemoryAwaitingReplyWorld::default();
         for record in due {
             let name = record.name().to_owned();
-            match self.end(&mut home, &name, Expire, &world, now) {
+            match self.end(&name, Expire, &world, now) {
                 Ok(()) => expired.push(name),
                 // An ended record stays as it is.
                 Err(WriteError::Refused(_) | WriteError::Unknown(_)) => {}
@@ -528,22 +385,22 @@ impl AwaitingReplies {
     /// The earliest deadline after `now` of an open record homed here: when
     /// [`AwaitingReplies::expire_due`] next has work.
     pub fn next_deadline_after(&self, now: Timestamp) -> Result<Option<Timestamp>, String> {
-        let open = self.open.at(&self.home_name, |record| record.spec().deadline.is_some_and(|deadline| deadline > now));
-        Ok(open.iter().filter_map(|record| record.spec().deadline).min())
+        let open = self.open.with_deadlines(&self.home_name).map_err(|error| error.to_string())?;
+        Ok(open.iter().filter_map(|record| record.spec().deadline).find(|deadline| *deadline > now))
     }
 
     /// The open records about `subject` in this home's replica, every home's.
     pub fn open_about(&self, subject: &Address) -> Result<Vec<Resource<AwaitingReply>>, String> {
-        Ok(self.open.about(subject))
+        self.open.about(subject).map_err(|error| error.to_string())
     }
 
     /// Whether `seat` is stalled: it has an open stall record (#3574 ruling 2).
     pub fn stalled(&self, seat: &Address) -> Result<bool, String> {
-        Ok(self.open.stalled(seat))
+        self.open.stalled(seat).map_err(|error| error.to_string())
     }
 
     /// The open records `sender` holds, in this home's replica.
     pub fn open_from(&self, sender: &Address) -> Result<Vec<Resource<AwaitingReply>>, String> {
-        Ok(self.open.from(sender))
+        self.open.from(sender).map_err(|error| error.to_string())
     }
 }

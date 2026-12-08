@@ -182,6 +182,8 @@ pub struct Store {
 struct Runtime {
     change_page_bytes: usize,
     watermarks: crate::stream::Watermarks,
+    /// Each home's last sequence held here, moved as each commit lands.
+    positions: crate::stream::Positions,
     applied: crate::stream::AppliedListeners,
     commits: crate::stream::Commits,
     heards: crate::stream::Heards,
@@ -272,35 +274,19 @@ impl Store {
     pub(crate) fn share_carriers(&mut self, carriers: Carriers) {
         self.runtime.carriers = carriers;
     }
-    /// Read one described table, every home's rows this store holds, with `filter` applied in
-    /// SQLite. The filter is checked against the table's readable description
-    /// ([`flotilla_schema::Table::filterable`]). Natural identities replace owner ids; interned
-    /// strings and object bytes are resolved in the query. The sequence is every home's summed.
-    /// `retired` says whether a retired record's rows are read; a log holds every record's entries.
-    pub fn table_read(
+    /// Read the log projection `name` (`<root>.log`) of every home this store holds, with `filter`
+    /// applied in SQLite, up to `limit` entries in each home's order. The filter is checked against
+    /// the projection's readable description ([`flotilla_schema::Table::filterable`]). The
+    /// sequence is every home's summed.
+    pub fn log_read(
         &self,
         name: &str,
         filter: Option<&rigging_condition::Checked<rigging_condition::Condition>>,
-        retired: crate::Retired,
-        log_limit: usize,
+        limit: usize,
     ) -> Result<crate::TableRead, StoreError> {
-        if name.ends_with(".log") {
-            crate::table_read::read_log(&self.conn, &self.runtime.kinds, name, filter, log_limit)
-        } else {
-            crate::table_read::read(&self.conn, &self.runtime.kinds, name, filter, retired)
-        }
+        crate::table_read::read_log(&self.conn, &self.runtime.kinds, name, filter, limit)
     }
 
-    /// The statement and arguments [`Store::table_read`] prepares for a table other than a log,
-    /// for tests that pin its query plan.
-    #[doc(hidden)]
-    pub fn table_read_statement(
-        &self,
-        name: &str,
-        filter: Option<&rigging_condition::Checked<rigging_condition::Condition>>,
-    ) -> Result<(String, Vec<rusqlite::types::Value>), StoreError> {
-        crate::table_read::statement(&self.runtime.kinds, name, filter, crate::Retired::Skip).map(|(sql, arguments, _)| (sql, arguments))
-    }
     /// Counts of observed state transitions, scoped to one registered kind and home.
     pub fn observed_edges(&self, kind: &str, home: Option<&str>, name: Option<&str>) -> Result<Vec<(String, String, u64)>, StoreError> {
         crate::table_read::observed(&self.conn, kind, home, name)
@@ -353,8 +339,14 @@ impl Store {
             })?;
             rows.collect::<Result<HashMap<_, _>, _>>()?
         };
+        let positions = {
+            let mut statement = conn.prepare(crate::shared::POSITIONS_STARTUP)?;
+            let rows = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, u64>(1)?)))?;
+            rows.collect::<Result<HashMap<_, _>, _>>()?
+        };
         let runtime = Runtime {
             watermarks: std::sync::Arc::new(std::sync::RwLock::new(watermarks)),
+            positions: std::sync::Arc::new(std::sync::RwLock::new(positions)),
             applied: Default::default(),
             commits: Default::default(),
             heards: Default::default(),
@@ -418,6 +410,10 @@ impl Store {
         std::sync::Arc::clone(&self.runtime.watermarks)
     }
 
+    pub(crate) fn positions(&self) -> crate::stream::Positions {
+        std::sync::Arc::clone(&self.runtime.positions)
+    }
+
     pub(crate) fn applied_listeners(&self) -> crate::stream::AppliedListeners {
         std::sync::Arc::clone(&self.runtime.applied)
     }
@@ -430,12 +426,6 @@ impl Store {
     /// [`crate::stream::Service::on_commit`] does.
     pub fn on_commit(&self, listener: std::sync::Weak<crate::stream::CommitListener>) {
         self.runtime.commits.listen(listener);
-    }
-
-    /// Calls `counter` after each commit to this store, before any other listener, as
-    /// [`crate::stream::Service::on_count`] does.
-    pub fn on_count(&self, counter: std::sync::Weak<crate::stream::CommitListener>) {
-        self.runtime.commits.count(counter);
     }
 
     pub(crate) fn heards(&self) -> crate::stream::Heards {
@@ -843,6 +833,11 @@ struct Pending {
     /// What this transaction changed, told to commit listeners: see [`crate::stream::Committed`].
     kinds: BTreeSet<KindCode>,
     moved: BTreeSet<String>,
+    /// Each moved home's highest sequence this transaction took or raised it to.
+    positions: BTreeMap<String, u64>,
+    /// The homes a snapshot cut this transaction: each one's position is set to what it was cut
+    /// to, which may be below what it held.
+    cut: BTreeSet<String>,
     rescan: bool,
     strings: HashMap<StringKey, i64>,
     identities: HashMap<Identity, ResourceId>,
@@ -860,6 +855,8 @@ enum Journal {
     Identity(Identity, ResourceId),
     Kind(KindCode),
     Moved(String),
+    Position(String, Option<u64>),
+    Cut(String),
     Rescan,
     Staged,
 }
@@ -889,6 +886,18 @@ impl Pending {
                 Journal::Moved(home) => {
                     self.moved.remove(&home);
                 }
+                Journal::Position(home, previous) => match previous {
+                    Some(position) => {
+                        self.positions.insert(home, position);
+                    }
+                    None => {
+                        self.positions.remove(&home);
+                    }
+                },
+                Journal::Cut(home) => {
+                    self.cut.remove(&home);
+                }
+
                 Journal::Rescan => self.rescan = false,
                 Journal::Staged => drop(self.staged.pop()),
             }
@@ -1033,6 +1042,7 @@ impl Write<'_> {
             // asking to resume below the cut is served a snapshot, not a tail through the earlier
             // entries a snapshot carries ([`Snapshot::entries`]) or changes its causes name.
             ctx.conn.prepare_cached(FLOOR_SET)?.execute(params![home, seq])?;
+            ctx.note_cut(&home_name, home_seq);
             ctx.note_rescan();
             let mark = crate::stream::Watermark { home_seq, ..current };
             ctx.conn.prepare_cached(WATERMARK_PUT)?.execute(params![home, seq, mark.applied_through.micros()])?;
@@ -1312,7 +1322,8 @@ impl Write<'_> {
             wal.committing();
         }
         self.tx.commit()?;
-        let Pending { strings, identities, ids, watermarks, applied, kinds, moved, rescan, staged, expunged, .. } = self.pending;
+        let Pending { strings, identities, ids, watermarks, applied, kinds, moved, positions, cut, rescan, staged, expunged, .. } =
+            self.pending;
         if expunged {
             self.runtime.expunges.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
@@ -1322,9 +1333,18 @@ impl Write<'_> {
         }
         let heard: BTreeSet<String> = watermarks.keys().cloned().collect();
         // Before anything that wakes a reader: a reader that learns of this commit, from any
-        // listener, reads counts that hold it. A reader passing on the new count waits on the
-        // store's lock, held until this returns, so it reads everything below as well.
-        self.runtime.commits.counted(&crate::stream::Committed { kinds: &kinds, homes: &moved, heard: &heard, rescan });
+        // listener, reads positions that hold it.
+        {
+            let mut held = self.runtime.positions.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (home, position) in &positions {
+                let at = held.entry(home.clone()).or_default();
+                *at = if cut.contains(home) { *position } else { (*at).max(*position) };
+            }
+        }
+        for (home, position) in &positions {
+            flotilla_schema::reads::wrote(home, *position);
+        }
+        let committed = crate::stream::Committed { kinds: &kinds, homes: &moved, heard: &heard, rescan };
         self.runtime.watermarks.write().unwrap_or_else(std::sync::PoisonError::into_inner).extend(watermarks);
         if !applied.is_empty() {
             for listener in self.runtime.applied.read().unwrap_or_else(std::sync::PoisonError::into_inner).iter() {
@@ -1341,7 +1361,7 @@ impl Write<'_> {
             self.runtime.ids.insert(id, identity);
         }
         // Last, so a woken reader sees the new watermarks and interned names.
-        self.runtime.commits.committed(&crate::stream::Committed { kinds: &kinds, homes: &moved, heard: &heard, rescan });
+        self.runtime.commits.committed(&committed);
         // After the listeners, so a woken reader does not wait on the checkpoint's copying.
         if let Some(wal) = &mut self.runtime.wal {
             wal.committed(self.conn);
@@ -1472,24 +1492,44 @@ impl Ctx<'_> {
             pending.journal.push(Journal::Watermark(home, previous));
         }
     }
-    /// A resource of `kind` was written or restored under `home`.
-    fn note_written(&mut self, kind: KindCode, home: &str) {
-        self.note_moved(home);
+    /// Resource `identity` was written or restored, its last entry here at `seq`.
+    fn note_written(&mut self, identity: &Identity, seq: u64) {
+        self.note_moved(&identity.home, seq);
         if let Some(pending) = &mut self.pending {
-            if pending.kinds.insert(kind) {
-                pending.journal.push(Journal::Kind(kind));
+            if pending.kinds.insert(identity.kind) {
+                pending.journal.push(Journal::Kind(identity.kind));
             }
         }
     }
-    /// `home`'s sequence moved.
-    fn note_moved(&mut self, home: &str) {
+    /// `home`'s sequence moved to `seq`.
+    fn note_moved(&mut self, home: &str, seq: u64) {
         if let Some(pending) = &mut self.pending {
             if !pending.moved.contains(home) {
                 pending.moved.insert(home.to_owned());
                 pending.journal.push(Journal::Moved(home.to_owned()));
             }
+            let previous = pending.positions.get(home).copied();
+            if previous.is_none_or(|previous| previous < seq) {
+                pending.positions.insert(home.to_owned(), seq);
+                pending.journal.push(Journal::Position(home.to_owned(), previous));
+            }
         }
     }
+    /// `home` was cut to `seq` by a snapshot: its position is `seq`, even below what it held.
+    fn note_cut(&mut self, home: &str, seq: u64) {
+        if let Some(pending) = &mut self.pending {
+            if !pending.moved.contains(home) {
+                pending.moved.insert(home.to_owned());
+                pending.journal.push(Journal::Moved(home.to_owned()));
+            }
+            let previous = pending.positions.insert(home.to_owned(), seq);
+            pending.journal.push(Journal::Position(home.to_owned(), previous));
+            if pending.cut.insert(home.to_owned()) {
+                pending.journal.push(Journal::Cut(home.to_owned()));
+            }
+        }
+    }
+
     /// A home's state moved without entries to read: every follower looks.
     fn note_rescan(&mut self) {
         if let Some(pending) = &mut self.pending {
@@ -1652,10 +1692,10 @@ impl Ctx<'_> {
     /// Returns it as stored and as a version.
     fn next_sequence(&mut self) -> Result<(i64, u64), StoreError> {
         let home = self.runtime.home.clone();
-        self.note_moved(&home);
-        let home = self.intern(HOME_DOMAIN, &home)?;
-        let last: i64 = self.conn.prepare_cached(SEQUENCE_NEXT)?.query_row([home], |row| row.get(0))?;
+        let interned = self.intern(HOME_DOMAIN, &home)?;
+        let last: i64 = self.conn.prepare_cached(SEQUENCE_NEXT)?.query_row([interned], |row| row.get(0))?;
         let version = u64::try_from(last).map_err(|_| StoreError::Corrupt { table: "home_sequence".into(), column: "last".into() })?;
+        self.note_moved(&home, version);
         Ok((last, version))
     }
 
@@ -2054,7 +2094,7 @@ impl Ctx<'_> {
         self.remove_identity(id, &identity)?;
         let effect = Effect { expunged: Some(identity.clone()), ..Effect::default() };
         let bytes = effect.encode()?;
-        self.append_log(identity.kind, &identity.home, None, header, prev_seq, sequence, &bytes)?;
+        self.append_log(&identity, None, header, prev_seq, sequence, &bytes)?;
         Ok(version)
     }
 
@@ -2130,7 +2170,8 @@ impl Ctx<'_> {
         if !self.execute(code, id, &ops, sequence, expected)? {
             return Ok(false);
         }
-        self.append_log(code, home, Some(id), header, prev_seq, sequence, bytes)?;
+        let identity = Identity { kind: code, name: self.identity_of(id)?.ok_or(StoreError::NotFound { id })?.name, home: home.to_owned() };
+        self.append_log(&identity, Some(id), header, prev_seq, sequence, bytes)?;
         self.set_identity_seq(id, sequence)?;
         self.observe_written(code, id)?;
         Ok(true)
@@ -2269,7 +2310,7 @@ impl Ctx<'_> {
         let header =
             Header { topic: event.topic, cause: Cause::Expunge, change: event.change, about: None, arguments: event.arguments.clone() };
         let bytes = event.effect.encode()?;
-        self.append_log(event.kind, &event.home, None, header, event.prev_seq, sequence, &bytes)?;
+        self.append_log(&event.identity(), None, header, event.prev_seq, sequence, &bytes)?;
         let home = self.intern(HOME_DOMAIN, &event.home)?;
         self.conn.prepare_cached(SEQUENCE_RAISE)?.execute(params![home, sequence])?;
         Ok(Applied::Expunged)
@@ -2341,9 +2382,9 @@ impl Ctx<'_> {
             };
             // Recorded, not applied: the rows already hold its effect, and the home's sequence
             // stays where the snapshot left it.
-            self.append_log(event.kind, &event.home, Some(id), header, event.prev_seq, seq, &event.effect.encode()?)?;
+            self.append_log(&identity, Some(id), header, event.prev_seq, seq, &event.effect.encode()?)?;
         }
-        self.note_written(snapshot.kind, &snapshot.home);
+        self.note_written(&identity, snapshot.version);
         let home = self.intern(HOME_DOMAIN, &snapshot.home)?;
         self.conn.prepare_cached(SEQUENCE_RAISE)?.execute(params![home, sequence])?;
         self.observe_written(snapshot.kind, id)?;
@@ -2365,16 +2406,16 @@ impl Ctx<'_> {
     #[allow(clippy::too_many_arguments)]
     fn append_log(
         &mut self,
-        kind: KindCode,
-        home: &str,
+        identity: &Identity,
         resource: Option<ResourceId>,
         header: Header,
         prev_seq: u64,
         sequence: i64,
         effect: &[u8],
     ) -> Result<(), StoreError> {
-        self.note_written(kind, home);
-        let home = self.intern(HOME_DOMAIN, home)?;
+        let seq = u64::try_from(sequence).map_err(|_| Malformed::Sequence { home_seq: 0 })?;
+        self.note_written(identity, seq);
+        let home = self.intern(HOME_DOMAIN, &identity.home)?;
         let change = i64::try_from(header.change).map_err(|_| Malformed::Sequence { home_seq: header.change })?;
         let about = header.about.as_ref().map(|about| self.ensure_identity(about)).transpose()?.map(|id| id.0);
         let (edge, from, to) = match header.cause {
@@ -2745,7 +2786,7 @@ impl Ctx<'_> {
             // A home's reset keeps its change rows, so the sequence they took is raised again.
             return match self.change(&change.home, change.seq)? {
                 Some(held) if held == *change => {
-                    self.note_moved(&change.home);
+                    self.note_moved(&change.home, change.seq);
                     self.conn.prepare_cached(SEQUENCE_RAISE)?.execute(params![home, sequence])?;
                     Ok(())
                 }
@@ -2753,7 +2794,7 @@ impl Ctx<'_> {
             };
         }
         self.insert_change(&change.home, sequence, &change.writer, change.at, &change.items)?;
-        self.note_moved(&change.home);
+        self.note_moved(&change.home, change.seq);
         self.conn.prepare_cached(SEQUENCE_RAISE)?.execute(params![home, sequence])?;
         Ok(())
     }

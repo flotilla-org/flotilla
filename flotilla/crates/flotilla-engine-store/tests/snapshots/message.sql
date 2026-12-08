@@ -319,6 +319,7 @@ CREATE INDEX "convoy_open_by_role" ON "convoy" ("project", "role") WHERE "state"
 CREATE UNIQUE INDEX "convoy_promises_by_label" ON "convoy_promises" ("convoy", "label");
 CREATE INDEX "convoy_promises_submissions_by_address" ON "convoy_promises_submissions" ("address");
 CREATE INDEX "convoy_subjects_by_subject" ON "convoy_subjects" ("subject");
+CREATE INDEX "convoy_unretired" ON "convoy" ("state_since") WHERE "state" IN ('op', 'de', 'ab');
 INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('cv', 'state', 'ab', 'Abandoned'),
   ('cv', 'state', 'de', 'Delivered'),

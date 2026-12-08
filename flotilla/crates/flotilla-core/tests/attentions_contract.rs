@@ -399,6 +399,7 @@ fn follow(from: &Service, from_home: &str, to: &Service, cursor: &mut Option<u64
         })
     })
     .expect("follow");
+    flotilla_engine_store::views::Views::of(&to.store()).and_then(|views| views.bring_up(from_home)).expect("views");
     *cursor = Some(next);
 }
 

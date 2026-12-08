@@ -79,12 +79,12 @@ pub struct SessionPort<L: Log<AgentSession>> {
 }
 impl<L: Log<AgentSession>> SessionPort<L> {
     pub fn new(name: &str, log: L) -> Self {
-        let mut home = Home::with_log("test", log).expect("session declaration");
+        let home = Home::with_log("test", log).expect("session declaration");
         home.create(name, agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(0)).expect("create consumer");
         Self { home, name: name.into() }
     }
-    pub fn resource(&self) -> &Resource<AgentSession> {
-        self.home.get(&self.name).expect("session")
+    pub fn resource(&self) -> std::sync::Arc<Resource<AgentSession>> {
+        self.home.get(&self.name).expect("the log reads").expect("session")
     }
 }
 impl<L: Log<AgentSession> + Send + flotilla_inbox::ConsumerLog> ConsumerPort for SessionPort<L> {
@@ -298,7 +298,7 @@ pub async fn admission<F: Factory>(factory: &F) {
     envelope.references = vec![reference.clone(), reference.clone()];
     assert!(matches!(backend.enqueue(envelope).await, Err(Error::Message(WriteError::Refused(MessageRefusal::SubjectsConflict)))));
     let mut envelope = spec();
-    envelope.references = vec![MessageReference { revision: String::new(), ..reference }];
+    envelope.references = vec![MessageReference { revision: Default::default(), ..reference }];
     assert!(matches!(backend.enqueue(envelope).await, Err(Error::Message(WriteError::Refused(MessageRefusal::EmptyRevision)))));
     let mut envelope = spec();
     envelope.in_reply_to = Some(flotilla_schema::Ref::new("missing", "test"));

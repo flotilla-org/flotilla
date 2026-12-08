@@ -73,7 +73,7 @@ pub async fn primary_layer_home(
         return Ok(LayerHome::Refused(format!("declaring repository {declaring} has no default branch yet")));
     };
     let repo = repository_transport_url(forges, namespace, &repository.spec).await?;
-    Ok(LayerHome::Source(CharterSource::Repository { repo, branch, path: PROJECT_IMAGE_LAYER_PATH.to_string() }))
+    Ok(LayerHome::Source(CharterSource::Repository { repo: repo.into(), branch: branch.into(), path: PROJECT_IMAGE_LAYER_PATH.into() }))
 }
 
 /// Maximum UTF-8 bytes in one project image-layer heartbeat message.
@@ -665,7 +665,7 @@ mod tests {
                     error = format!("error-{step}");
                 }
                 expected = if change == 0 && expected != 0 { (expected * 2).min(3600) } else { 60 };
-                let source = CharterSource::LocalDirectory { directory: directory.clone() };
+                let source = CharterSource::LocalDirectory { directory: directory.as_str().into() };
                 state.refused("ns", "app", Some(&source), error.clone());
                 assert!(state.deferred("ns", "app", &source));
                 assert!(!state.deferred("ns", "app", &CharterSource::LocalDirectory { directory: "/other".into() }));

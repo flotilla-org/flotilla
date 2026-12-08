@@ -16,6 +16,7 @@ use flotilla_quint_testkit::{
     itf::{boolean, pairs, payload, set, set_of, tag, text, unit, variant},
 };
 use flotilla_resources::CharterSource;
+use flotilla_schema::Text;
 use flotilla_state_machines::{Home, WriteError};
 use serde_json::{json, Value};
 
@@ -23,13 +24,13 @@ const NAME: &str = "root";
 
 /// The spec's bindings: none, or one repository.
 fn binding(spec: &str) -> Option<CharterSource> {
-    (!spec.is_empty()).then(|| CharterSource::Repository { repo: spec.to_owned(), branch: "main".into(), path: String::new() })
+    (!spec.is_empty()).then(|| CharterSource::Repository { repo: spec.into(), branch: "main".into(), path: Text::default() })
 }
 
 fn binding_text(binding: Option<&CharterSource>) -> String {
     match binding {
         None => String::new(),
-        Some(CharterSource::Repository { repo, .. }) => repo.clone(),
+        Some(CharterSource::Repository { repo, .. }) => repo.to_string(),
         Some(other) => panic!("the spec names no binding {other:?}"),
     }
 }
@@ -65,7 +66,7 @@ fn outcome_of(v: &Value) -> Outcome {
         "Started" => Outcome::Started,
         "Synced" => Outcome::Synced,
         "Adopted" => Outcome::Adopted,
-        "Failed" => Outcome::Failed { reason: text(payload(v)).to_owned() },
+        "Failed" => Outcome::Failed { reason: text(payload(v)).into() },
         other => panic!("unknown outcome {other}"),
     }
 }
@@ -111,7 +112,7 @@ impl Conformance for RootConformance {
     type Subject = Home<ManifestRoot>;
 
     fn create(_: &Value) -> Home<ManifestRoot> {
-        let mut home = Home::<ManifestRoot>::new("home").expect("valid declaration");
+        let home = Home::<ManifestRoot>::new("home").expect("valid declaration");
         let request = RootRequest { host: "feta".into(), path: "/manifests".into(), source: "project-map".into(), binding: None };
         home.create(NAME, request, &(), tick(0)).expect("declared");
         home
@@ -162,14 +163,14 @@ impl Conformance for RootConformance {
     }
 
     fn encode(home: &Home<ManifestRoot>) -> Value {
-        let root = home.get(NAME).expect("exists");
+        let root = home.get(NAME).expect("the log reads").expect("exists");
         let (spec, state) = (root.spec(), root.state());
         let name = |document: &DocumentName| json!(document.0);
-        let key = |document: &DocumentName| document.0.clone();
+        let key = |document: &DocumentName| document.0.to_string();
         let records = json!({
             "binding": binding_text(state.binding()),
             "applied": state.applied().map_or_else(|| variant("NoRevision", unit()), |revision| variant("AtRevision", json!(revision))),
-            "sourceError": state.source_error().unwrap_or(""),
+            "sourceError": state.source_error().map_or("", Text::as_str),
             "baselines": string_map(spec.baselines.iter().map(|(document, hash)| (key(document), json!(hash)))),
             "refusals": string_map(spec.refusals.iter().map(|(document, refusal)| (key(document), json!(refusal.reason)))),
             "suspended": set_of(spec.suspended.iter().map(name)),
@@ -189,15 +190,15 @@ impl Conformance for RootConformance {
     }
 
     fn version(home: &Home<ManifestRoot>) -> u64 {
-        home.get(NAME).expect("exists").version().0
+        home.get(NAME).expect("the log reads").expect("exists").version().0
     }
 }
 
 // Behaviour (ADR 0064, #3824 layer 2c): the engine's ManifestRoot accepts, reaches and refuses
 // exactly as the spec does, over its full reachable graph.
-#[test]
+#[tokio::test]
 #[ignore = "needs QUINT_GRAPH_DIR from specs/primitives/conformance/export.sh"]
-fn manifest_root_conforms_to_its_spec() {
+async fn manifest_root_conforms_to_its_spec() {
     let mut report = Report::new(RootConformance::MACHINE);
     graph::check::<RootConformance>(&graph::load(RootConformance::MACHINE), &mut report);
     report.finish();

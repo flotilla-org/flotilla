@@ -46,6 +46,8 @@ mod cache;
 mod effect;
 mod error;
 mod handle;
+mod memory;
+pub use memory::Lowering;
 mod query;
 mod shared;
 mod sql;
@@ -55,7 +57,7 @@ pub mod stream;
 
 pub use audit::{audit_domains, stored_last_sequence};
 pub use error::{Malformed, StoreError, StreamResourceLimit};
-pub use handle::{Hold, HoldTimer, Reader, StoreGuard, StoreHandle};
+pub use handle::{Hold, HoldTimer, Reader, StoreGuard, StoreHandle, WaitingFor};
 pub use query::{Cursor, Page, MAX_PAGE};
 pub use shared::{schema_ddl, SORTED_STATEMENTS};
 pub use store::{
@@ -64,7 +66,7 @@ pub use store::{
 };
 
 mod table_read;
-pub use table_read::{Retired, TableRead};
+pub use table_read::TableRead;
 
 mod wal;
 pub use wal::{WalCheckpoints, WalPolicy, WalReading};

@@ -765,6 +765,13 @@ impl<R: Resource> KindQueried<R> for KindReads<R> {
         KindReads::watch_caught(self, namespace).await
     }
 
+    async fn changed_names(
+        &self,
+        namespace: &str,
+    ) -> Result<futures::stream::BoxStream<'static, Result<String, ResourceError>>, ResourceError> {
+        KindReads::changed_names(self, namespace).await
+    }
+
     async fn query(&self, namespace: &str, query: &StoreQuery) -> Result<Vec<ReadResourceObject<R>>, ResourceError> {
         KindReads::query(self, namespace, query).await
     }

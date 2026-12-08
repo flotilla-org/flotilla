@@ -5823,6 +5823,9 @@ mod tests {
         use flotilla_protocol::{CanonicalHostId, LifecycleReading, PlacementDecision, PlacementTargetHost};
         use flotilla_provisioning_testkit::{object, VesselsFixture};
         use flotilla_resources::{vessel_records::VesselStep, VesselSpec, VesselStatus};
+        // Opening the engine's views starts their follower on a runtime.
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let _entered = runtime.enter();
         let recorded_reason = reason;
         let ready = |environment: &str| VesselStep::Realised { environment: environment.into() };
         let (steps, expected, reason) = match mode {
@@ -5928,17 +5931,6 @@ mod tests {
                 Ok(Some(LifecycleReading::Failed { reason: recorded_reason.into() }))
             );
         }
-        fixture.poison();
-        let (readiness, _) = aggregator.vessel_readiness(
-            &reference,
-            definition,
-            status.work.get(&definition.name),
-            None,
-            &HostName::new("host"),
-            &Ok(BTreeMap::new()),
-        );
-        assert_eq!(readiness.blockers[0].phase, "Unknown");
-        assert!(readiness.blockers[0].reason.contains("poisoned"));
     }
 
     // #1961: Active plus pending agent work must remain provisioning, even

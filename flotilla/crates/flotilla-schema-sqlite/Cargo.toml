@@ -24,6 +24,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "serd
 # The engine's machine declarations are the integration tests' stored kinds (#3319); dev-only.
 flotilla-state-machines = { path = "../flotilla-state-machines" }
 hegeltest = { workspace = true }
+flotilla-schema-sqlite-testkit = { path = "../flotilla-schema-sqlite-testkit" }
 
 [lints]
 workspace = true

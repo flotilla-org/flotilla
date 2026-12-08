@@ -15,7 +15,10 @@
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use flotilla_engine_store::plain::{PendingChange, PlainLog};
+use flotilla_engine_store::{
+    plain::{PendingChange, PlainLog},
+    views::Found,
+};
 use flotilla_resources::{
     checkout_records::{
         launched, CheckoutChange, CheckoutHolder, CheckoutLaunch, CheckoutRecord, CheckoutRecords, Inspection, Integration, Landed,
@@ -24,8 +27,8 @@ use flotilla_resources::{
     host_direct_environment_name, CheckoutSpec, CheckoutWorktreeSpec, FreshCloneCheckoutSpec, ObservedCheckoutSpec, RepositoryKey,
     HOST_DIRECT_NAME_PREFIX,
 };
-use flotilla_schema::{ChangeItem, Identity, Kind, NewChange, Ref, Timestamp};
-use flotilla_schema_sqlite::{Read, StoreHandle};
+use flotilla_schema::{ChangeItem, Identity, Kind, NewChange, Ref, Text, Timestamp};
+use flotilla_schema_sqlite::StoreHandle;
 use flotilla_state_machines::{
     machines::convoy::{Convoy as EngineConvoy, ConvoyLabel},
     Resource, StateValue,
@@ -33,7 +36,7 @@ use flotilla_state_machines::{
 
 use super::{
     launch_log::StagedFacts,
-    reads::{indexed, keyed, latest, view, ReadError, StoreReads, View},
+    reads::{indexed, keyed, latest, view, ReadError, Reading, StoreReads, View},
     EngineError, Lifecycles,
 };
 use crate::stored::{
@@ -58,13 +61,12 @@ pub fn holder_of(holder: &CheckoutHolder) -> Holder {
 
 /// The engine Convoy `name` a checkout held for it is requested under: the one that is open, with
 /// the version read. A convoy not held here, or one that has ended, holds no new checkout.
-fn open_convoy(read: &mut Read<'_>, name: &str) -> Result<Result<(Identity, u64), String>, ReadError> {
+fn open_convoy(read: &Reading, name: &str) -> Result<Result<(Identity, u64), String>, ReadError> {
     let code = <Resource<EngineConvoy> as Kind>::CODE;
     let mut ended = false;
-    for id in read.resolve_named(code, name)? {
-        let Some(loaded) = read.load::<Resource<EngineConvoy>>(id)? else { continue };
-        if loaded.value.state().label() == ConvoyLabel::Open {
-            return Ok(Ok((Identity { kind: code, name: loaded.name, home: loaded.home }, loaded.version)));
+    for found in read.views().named::<Resource<EngineConvoy>>(name) {
+        if found.value.state().label() == ConvoyLabel::Open {
+            return Ok(Ok((Identity { kind: code, name: found.name, home: found.home.to_string() }, found.version)));
         }
         ended = true;
     }
@@ -89,37 +91,37 @@ pub fn request_of(checkout: &str, spec: &CheckoutSpec, holder: Option<&CheckoutH
     let holder = holder.map(holder_of);
     let request = match spec {
         CheckoutSpec::Worktree(spec) => CheckoutRequest {
-            launch_of: checkout.to_owned(),
+            launch_of: checkout.into(),
             launch: 0,
-            repository: spec.repo_ref.to_string(),
+            repository: spec.repo_ref.to_string().into(),
             environment: local(&spec.env_ref, home),
-            branch: spec.r#ref.clone(),
-            base: spec.base_ref.clone(),
-            path: spec.target_path.clone(),
+            branch: spec.r#ref.as_str().into(),
+            base: spec.base_ref.as_deref().map(Text::from),
+            path: spec.target_path.as_str().into(),
             source: Source::Worktree,
             clone: Some(local(&spec.clone_ref, home)),
             holder,
         },
         CheckoutSpec::FreshClone(spec) => CheckoutRequest {
-            launch_of: checkout.to_owned(),
+            launch_of: checkout.into(),
             launch: 0,
-            repository: spec.repo_ref.to_string(),
+            repository: spec.repo_ref.to_string().into(),
             environment: local(&spec.env_ref, home),
-            branch: spec.r#ref.clone(),
-            base: spec.base_ref.clone(),
-            path: spec.target_path.clone(),
-            source: Source::FreshClone { url: spec.url.clone() },
+            branch: spec.r#ref.as_str().into(),
+            base: spec.base_ref.as_deref().map(Text::from),
+            path: spec.target_path.as_str().into(),
+            source: Source::FreshClone { url: spec.url.as_str().into() },
             clone: spec.source_clone_ref.as_deref().map(|name| local(name, home)),
             holder,
         },
         CheckoutSpec::Observed(spec) => CheckoutRequest {
-            launch_of: checkout.to_owned(),
+            launch_of: checkout.into(),
             launch: 0,
-            repository: spec.repo_ref.to_string(),
+            repository: spec.repo_ref.to_string().into(),
             environment: local(&host_direct_environment_name(&spec.host_ref), home),
-            branch: spec.r#ref.clone(),
+            branch: spec.r#ref.as_str().into(),
             base: None,
-            path: spec.path.clone(),
+            path: spec.path.as_str().into(),
             source: Source::Adopted,
             clone: None,
             holder,
@@ -131,28 +133,28 @@ pub fn request_of(checkout: &str, spec: &CheckoutSpec, holder: Option<&CheckoutH
 
 /// The spec `request` shows its readers.
 pub fn spec_of(request: &CheckoutRequest) -> CheckoutSpec {
-    let repo_ref = RepositoryKey(request.repository.clone());
+    let repo_ref = RepositoryKey(request.repository.to_string());
     match &request.source {
         Source::Worktree => CheckoutSpec::Worktree(CheckoutWorktreeSpec {
             repo_ref,
-            env_ref: request.environment.name.clone(),
-            r#ref: request.branch.clone(),
-            base_ref: request.base.clone(),
-            target_path: request.path.clone(),
-            clone_ref: request.clone.as_ref().map(|clone| clone.name.clone()).unwrap_or_default(),
+            env_ref: request.environment.name.to_string(),
+            r#ref: request.branch.to_string(),
+            base_ref: request.base.as_deref().map(String::from),
+            target_path: request.path.to_string(),
+            clone_ref: request.clone.as_ref().map(|clone| clone.name.to_string()).unwrap_or_default(),
         }),
         Source::FreshClone { url } => CheckoutSpec::FreshClone(FreshCloneCheckoutSpec {
-            source_clone_ref: request.clone.as_ref().map(|clone| clone.name.clone()),
+            source_clone_ref: request.clone.as_ref().map(|clone| clone.name.to_string()),
             repo_ref,
-            env_ref: request.environment.name.clone(),
-            r#ref: request.branch.clone(),
-            base_ref: request.base.clone(),
-            target_path: request.path.clone(),
-            url: url.clone(),
+            env_ref: request.environment.name.to_string(),
+            r#ref: request.branch.to_string(),
+            base_ref: request.base.as_deref().map(String::from),
+            target_path: request.path.to_string(),
+            url: url.to_string(),
         }),
         Source::Adopted => CheckoutSpec::Observed(ObservedCheckoutSpec {
-            r#ref: request.branch.clone(),
-            path: request.path.clone(),
+            r#ref: request.branch.to_string(),
+            path: request.path.to_string(),
             repo_ref,
             host_ref: request.environment.name.strip_prefix(HOST_DIRECT_NAME_PREFIX).unwrap_or(&request.environment.name).to_owned(),
             is_main: is_main_branch(&request.branch),
@@ -169,7 +171,7 @@ pub(crate) fn stored_integration(inspection: Inspection, failing_since: Option<T
     let details = |details: Vec<String>| (!details.is_empty()).then_some(details);
     CheckoutIntegration {
         failing_since,
-        head_revision: inspection.head_revision,
+        head_revision: inspection.head_revision.map(Text::from),
         clean: inspection.clean,
         pushed: inspection.pushed,
         landed: inspection.landed,
@@ -180,17 +182,17 @@ pub(crate) fn stored_integration(inspection: Inspection, failing_since: Option<T
         landed_evidence: inspection.landed_evidence.map(|landed| LandedEvidence {
             change_request: landed.change_request,
             merged_at: landed.merged_at.as_ref().map(Timestamp::from_datetime),
-            target_ref: landed.target_ref,
+            target_ref: landed.target_ref.map(Text::from),
             head_in_merged_head: landed.head_in_merged_head,
         }),
-        remote_digest: inspection.remote_digest,
+        remote_digest: inspection.remote_digest.map(Text::from),
     }
 }
 
 /// The inspection a stored `integration` holds.
 fn inspection_of(integration: &CheckoutIntegration) -> Inspection {
     Inspection {
-        head_revision: integration.head_revision.clone(),
+        head_revision: integration.head_revision.as_deref().map(String::from),
         clean: integration.clean,
         pushed: integration.pushed,
         landed: integration.landed,
@@ -201,10 +203,10 @@ fn inspection_of(integration: &CheckoutIntegration) -> Inspection {
         landed_evidence: integration.landed_evidence.as_ref().map(|landed| Landed {
             change_request: landed.change_request,
             merged_at: landed.merged_at.and_then(time),
-            target_ref: landed.target_ref.clone(),
+            target_ref: landed.target_ref.as_deref().map(String::from),
             head_in_merged_head: landed.head_in_merged_head,
         }),
-        remote_digest: integration.remote_digest.clone(),
+        remote_digest: integration.remote_digest.as_deref().map(String::from),
     }
 }
 
@@ -252,19 +254,10 @@ impl EngineCheckouts {
     }
 
     /// Every launch `home` holds.
-    fn scan(read: &mut Read<'_>, home: &str) -> Result<Vec<View<CheckoutKind>>, ReadError> {
-        let mut views = Vec::new();
-        let mut after = None;
-        loop {
-            let page = read.scan::<Resource<Checkout>>(home, after, 64)?;
-            for id in page.ids {
-                views.extend(view::<CheckoutKind>(read, id)?);
-            }
-            after = page.next;
-            if after.is_none() {
-                return Ok(views);
-            }
-        }
+    fn scan(read: &Reading, home: &str) -> Result<Vec<View<CheckoutKind>>, ReadError> {
+        let mut found = read.every::<Resource<Checkout>>(home);
+        found.sort_by_key(|found| found.arrival);
+        found.into_iter().map(|found| view::<CheckoutKind>(read, found)).collect()
     }
 
     /// Follows the checkouts' records in `service`'s log, at every home, telling
@@ -276,12 +269,9 @@ impl EngineCheckouts {
         let changes = self.changes.clone();
         Ok(tokio::spawn(async move {
             loop {
-                let followed = watch.next(|_, followed| Ok(followed.into_iter().map(checkout_change).collect::<Vec<_>>())).await;
-                match followed {
-                    // No follower is no reason to stop: one may subscribe later.
-                    Ok(followed) => followed.into_iter().for_each(|change| drop(changes.send(change))),
-                    Err(error) => tracing::warn!(%error, "the checkouts' changes could not be read from the log; retrying"),
-                }
+                watch.woken().await;
+                // No follower is no reason to stop: one may subscribe later.
+                watch.take().into_iter().map(checkout_change).for_each(|change| drop(changes.send(change)));
             }
         }))
     }
@@ -295,23 +285,17 @@ impl EngineCheckouts {
     }
 
     /// `view` as a reader sees it, with its launch's facts and its home's inspection.
-    fn record(&self, read: &mut Read<'_>, view: View<CheckoutKind>) -> Result<CheckoutRecord, ReadError> {
-        let integration = match read.resolve(CheckoutIntegration::CODE, &view.name, &view.home)? {
-            Some(id) => match read.load::<CheckoutIntegration>(id)? {
-                Some(loaded) => Some(self.integration(read, &view.name, &view.home, &loaded)?),
-                None => None,
-            },
+    fn record(&self, read: &Reading, view: View<CheckoutKind>) -> Result<CheckoutRecord, ReadError> {
+        let integration = match read.get::<CheckoutIntegration>(&view.name, &view.home) {
+            Some(found) => Some(self.integration(read, &view.name, &view.home, &found)?),
             None => None,
         };
         Ok(self.launch(read, view)?.with_integration(integration))
     }
 
     /// `view` as a reader sees it, with its launch's facts; its inspection is not read.
-    fn launch(&self, read: &mut Read<'_>, view: View<CheckoutKind>) -> Result<CheckoutLaunch, ReadError> {
-        let degraded = match read.resolve(CheckoutFacts::CODE, &view.name, &view.home)? {
-            Some(id) => read.load::<CheckoutFacts>(id)?.and_then(|loaded| loaded.value.degraded),
-            None => None,
-        };
+    fn launch(&self, read: &Reading, view: View<CheckoutKind>) -> Result<CheckoutLaunch, ReadError> {
+        let degraded = read.get::<CheckoutFacts>(&view.name, &view.home).and_then(|found| found.value.degraded.clone());
         Ok(CheckoutLaunch {
             requested_at: view.created,
             reading: view.judgement.reading(),
@@ -319,32 +303,30 @@ impl EngineCheckouts {
             holder: view.request.holder.as_ref().and_then(checkout_holder),
             name: view.name,
             home: view.home,
-            degraded,
+            degraded: degraded.map(String::from),
             integration: (),
         })
     }
 
-    /// Launch `name`'s `loaded` integration homed at `home`, with when its values were last
+    /// Launch `name`'s `found` integration homed at `home`, with when its values were last
     /// confirmed (since its home's inspections started failing, else when its home was last
     /// heard, which for this home is now) and when they were last inspected (this home's last
     /// successful inspection, else since they started failing, else the record's last write).
-    fn integration(
-        &self,
-        read: &mut Read<'_>,
-        name: &str,
-        home: &str,
-        loaded: &flotilla_schema_sqlite::Loaded<CheckoutIntegration>,
-    ) -> Result<Integration, ReadError> {
-        let integration = &loaded.value;
+    fn integration(&self, read: &Reading, name: &str, home: &str, found: &Found<CheckoutIntegration>) -> Result<Integration, ReadError> {
+        let integration = &*found.value;
         let confirmed = match integration.failing_since {
             Some(since) => since,
             None if home == self.home() => Self::now(),
-            None => read.watermark(home)?.applied_through,
+            None => self.reads.heard(home)?,
         };
         let inspected_here = (home == self.home()).then(|| self.inspections.lock().expect("inspections lock").get(name).copied()).flatten();
         let inspected = match inspected_here.or(integration.failing_since) {
             Some(at) => at,
-            None => read.last_change(loaded.id)?.map_or(confirmed, |change| change.at),
+            None => read
+                .views()
+                .held(CheckoutIntegration::CODE, name, home)
+                .and_then(|held| held.cause.as_ref())
+                .map_or(confirmed, |change| change.at),
         };
         Ok(Integration {
             inspection: inspection_of(integration),
@@ -357,7 +339,7 @@ impl EngineCheckouts {
     fn records(
         &self,
         what: &str,
-        views: impl FnOnce(&mut Read<'_>) -> Result<Vec<View<CheckoutKind>>, ReadError>,
+        views: impl FnOnce(&Reading) -> Result<Vec<View<CheckoutKind>>, ReadError>,
     ) -> Result<Vec<CheckoutRecord>, String> {
         self.reads
             .read(|read| views(read)?.into_iter().map(|view| self.record(read, view)).collect())
@@ -368,7 +350,7 @@ impl EngineCheckouts {
     fn selected<T>(
         &self,
         which: Launches<'_>,
-        each: fn(&Self, &mut Read<'_>, View<CheckoutKind>) -> Result<T, ReadError>,
+        each: fn(&Self, &Reading, View<CheckoutKind>) -> Result<T, ReadError>,
     ) -> Result<Vec<T>, String> {
         let (what, homes) = match which {
             Launches::Named { name, home } => (format!("engine Checkout/{name}"), vec![home.unwrap_or(self.home()).to_owned()]),
@@ -411,7 +393,7 @@ impl EngineCheckouts {
             self.inputs.take(checkout);
             created
         };
-        match self.lifecycles.newest_launch(checkout) {
+        match self.lifecycles.newest_launch(checkout)? {
             Some(held) if held.state().live() && CheckoutRequest { launch: request.launch, ..held.spec().clone() } != *request => {
                 Err(EngineError::Failed(format!("checkout {checkout} is held for another request ({})", held.name())))
             }
@@ -433,7 +415,7 @@ impl EngineCheckouts {
 
     /// This home's held inspection of `launch`, at its version.
     fn held_integration(&self, launch: &str) -> Result<Option<(u64, CheckoutIntegration)>, String> {
-        if self.lifecycles.get(launch).is_none() {
+        if self.lifecycles.get(launch).map_err(|error| error.to_string())?.is_none() {
             return Err(format!("checkout {launch} is not held at {}", self.home()));
         }
         let held = self.log.get::<CheckoutIntegration>(launch, self.home()).map_err(|error| error.to_string())?;
@@ -447,9 +429,8 @@ impl CheckoutRecords for EngineCheckouts {
     }
 
     fn cursor(&self) -> Option<Box<dyn flotilla_resources::lifecycle_reads::ChangeCursor<CheckoutChange>>> {
-        let cursor = super::log_cursor::LogCursor::start(
-            self.reads.clone(),
-            Arc::clone(&self.homes),
+        let cursor = super::kind_cursor::KindCursor::start(
+            &self.reads,
             [<Resource<Checkout> as Kind>::CODE, CheckoutFacts::CODE, CheckoutIntegration::CODE],
             checkout_change,
         );
@@ -479,7 +460,9 @@ impl CheckoutRecords for EngineCheckouts {
     }
 
     fn of_repository(&self, repository: &RepositoryKey) -> Result<Vec<CheckoutRecord>, String> {
-        self.records(&format!("of repository {repository}"), |read| indexed(read, &CheckoutRequest::by_repository(&repository.to_string())))
+        self.records(&format!("of repository {repository}"), |read| {
+            indexed(read, &CheckoutRequest::by_repository(&repository.to_string().into()))
+        })
     }
 
     fn in_environment(&self, environment: &str, home: Option<&str>) -> Result<Vec<CheckoutRecord>, String> {

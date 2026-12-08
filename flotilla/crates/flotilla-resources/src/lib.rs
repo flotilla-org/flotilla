@@ -100,6 +100,7 @@ mod project;
 pub mod project_records;
 pub mod provider_placement;
 mod provisioning_identity;
+pub mod reached;
 pub mod realisation_settings;
 mod replica;
 #[doc(hidden)]

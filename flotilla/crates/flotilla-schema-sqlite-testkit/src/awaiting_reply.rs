@@ -1,7 +1,7 @@
 //! The engine's AwaitingReply (`Resource<AwaitingReply>`, declared by `AwaitingReplySpec`, kind
 //! code `ar`): generators, and the worlds that let each edge pass its gate.
 
-use flotilla_schema::{Edge, State};
+use flotilla_schema::{Edge, State, Text};
 use flotilla_state_machines::{
     machines::awaiting_reply::{
         Answer, Awaited, AwaitingReply, AwaitingReplySpec, AwaitingReplyState, AwaitingReplyWorld, Expire, MemoryAwaitingReplyWorld,
@@ -28,7 +28,7 @@ pub fn state_value(tc: &TestCase, pick: Pick) -> AwaitingReplyState {
         0 => AwaitingReplyState::Open,
         1 => AwaitingReplyState::Answered,
         2 => AwaitingReplyState::Expired,
-        _ => AwaitingReplyState::Withdrawn { reason: text(tc) },
+        _ => AwaitingReplyState::Withdrawn { reason: text(tc).into() },
     }
 }
 
@@ -39,13 +39,13 @@ pub fn spec(tc: &TestCase, pick: Pick) -> AwaitingReplySpec {
         sender: address(tc),
         recipient: address(tc),
         subject: pick.some(tc, 4).then(|| address(tc)),
-        kind: name(tc),
+        kind: name(tc).into(),
         awaited: match pick.digit(tc, 2, 4) {
             0 => Awaited::Reply,
             _ => Awaited::Outcome,
         },
         deadline: pick.some(tc, 8).then(|| timestamp(tc)),
-        report: pick.some(tc, 12).then(|| text(tc)),
+        report: pick.some(tc, 12).then(|| text(tc)).map(Text::from),
         stall_reason: code_enum(
             tc,
             pick.nth(1),

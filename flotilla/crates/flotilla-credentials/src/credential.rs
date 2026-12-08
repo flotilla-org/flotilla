@@ -1098,7 +1098,9 @@ impl CredentialStore {
                         first_refresh_failure_at: None,
                         last_refresh_error: None,
                         installation_repository: match &spec.consumer {
-                            CredentialConsumer::GithubApp { installation_repository, .. } => installation_repository.clone(),
+                            CredentialConsumer::GithubApp { installation_repository, .. } => {
+                                installation_repository.as_deref().map(String::from)
+                            }
                             _ => None,
                         },
                         scope: None,
@@ -1319,7 +1321,7 @@ impl CredentialStore {
             Ok(RegistryAuth::new(
                 repository.into(),
                 action,
-                Arc::new(RegistryMaterial { registry: registry.clone(), username: username.clone(), password: material.into() }),
+                Arc::new(RegistryMaterial { registry: registry.to_string(), username: username.to_string(), password: material.into() }),
             ))
         })
     }
@@ -1398,7 +1400,7 @@ impl CredentialStore {
             Ok(Some(RegistryAuth::new(
                 repository,
                 flotilla_resources::HostImageAction::ImagePull,
-                Arc::new(RegistryMaterial { registry: registry.clone(), username: username.clone(), password: password.into() }),
+                Arc::new(RegistryMaterial { registry: registry.to_string(), username: username.to_string(), password: password.into() }),
             )))
         })
     }
@@ -1427,8 +1429,8 @@ impl CredentialStore {
             };
             let mut request = GithubAppMintRequest {
                 installation_id,
-                app_id_path: app_id_path.clone(),
-                private_key_path: private_key_path.clone(),
+                app_id_path: app_id_path.to_string(),
+                private_key_path: private_key_path.to_string(),
                 repositories: vec![repository_name],
                 permissions: permissions.clone(),
             };
@@ -1947,8 +1949,8 @@ impl CredentialStore {
                 };
                 let mut request = GithubAppMintRequest {
                     installation_id,
-                    app_id_path: app_id_path.clone(),
-                    private_key_path: private_key_path.clone(),
+                    app_id_path: app_id_path.to_string(),
+                    private_key_path: private_key_path.to_string(),
                     repositories,
                     permissions: capped_github_app_permissions(granted_permissions, permissions.as_ref())?,
                 };
@@ -2300,10 +2302,10 @@ impl CredentialStore {
                         .map_err(|error| format!("write credential file: {error}"))?;
                 }
                 env.insert("FLOTILLA_REVIEW_STORE_CREDENTIAL_FILE".to_string(), credential_file.to_string_lossy().into_owned());
-                env.insert("FLOTILLA_REVIEW_STORE_ENDPOINT".to_string(), endpoint.clone());
-                env.insert("FLOTILLA_REVIEW_STORE_BUCKET".to_string(), bucket.clone());
-                env.insert("FLOTILLA_REVIEW_STORE_REGION".to_string(), region.clone());
-                env.insert("FLOTILLA_REVIEW_STORE_PUBLIC_BASE_URL".to_string(), public_base_url.clone());
+                env.insert("FLOTILLA_REVIEW_STORE_ENDPOINT".to_string(), endpoint.to_string());
+                env.insert("FLOTILLA_REVIEW_STORE_BUCKET".to_string(), bucket.to_string());
+                env.insert("FLOTILLA_REVIEW_STORE_REGION".to_string(), region.to_string());
+                env.insert("FLOTILLA_REVIEW_STORE_PUBLIC_BASE_URL".to_string(), public_base_url.to_string());
                 env.insert("FLOTILLA_REVIEW_STORE_ALLOW_HTTP".to_string(), allow_http.to_string());
                 env.insert("FLOTILLA_REVIEW_STORE_VIRTUAL_HOSTED_STYLE".to_string(), virtual_hosted_style.to_string());
                 env.insert("FLOTILLA_REVIEW_STORE_PREFIX".to_string(), format!("{}/", flotilla_resources::REVIEW_BUNDLE_ROOT));
@@ -3472,7 +3474,7 @@ mod tests {
                 installation_repository: None,
                 permissions: Some(BTreeMap::from([("contents".to_string(), "write".to_string())])),
             },
-            source: CredentialSource::GithubApp { app_id_path: "/host/app-id".to_string(), private_key_path: "/host/key".to_string() },
+            source: CredentialSource::GithubApp { app_id_path: "/host/app-id".into(), private_key_path: "/host/key".into() },
             lifecycle: CredentialLifecycle::Refreshable,
             placement: CredentialPlacementRequirements::default(),
             authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,
@@ -3543,8 +3545,8 @@ mod tests {
                         permissions: None,
                     },
                     source: CredentialSource::GithubApp {
-                        app_id_path: "/host-only/github-app.id".to_string(),
-                        private_key_path: "/host-only/github-app.pem".to_string(),
+                        app_id_path: "/host-only/github-app.id".into(),
+                        private_key_path: "/host-only/github-app.pem".into(),
                     },
                     lifecycle: CredentialLifecycle::Refreshable,
                     placement: CredentialPlacementRequirements::default(),
@@ -4094,14 +4096,14 @@ mod tests {
                 &InputMeta::builder().name("github-app".to_string()).build(),
                 CredentialSpecSpec {
                     consumer: CredentialConsumer::GithubApp {
-                        actor_login: Some("configured-crew[bot]".to_string()),
+                        actor_login: Some("configured-crew[bot]".into()),
                         installation_id: None,
-                        installation_repository: Some("flotilla-org/flotilla".to_string()),
+                        installation_repository: Some("flotilla-org/flotilla".into()),
                         permissions: None,
                     },
                     source: CredentialSource::GithubApp {
-                        app_id_path: app_id_path.to_string_lossy().into_owned(),
-                        private_key_path: private_key_path.to_string_lossy().into_owned(),
+                        app_id_path: app_id_path.to_string_lossy().into_owned().into(),
+                        private_key_path: private_key_path.to_string_lossy().into_owned().into(),
                     },
                     lifecycle: CredentialLifecycle::Refreshable,
                     placement: CredentialPlacementRequirements::default(),
@@ -4227,8 +4229,8 @@ interactions:
                         permissions: None,
                     },
                     source: CredentialSource::GithubApp {
-                        app_id_path: app_id_path.to_string_lossy().into_owned(),
-                        private_key_path: private_key_path.to_string_lossy().into_owned(),
+                        app_id_path: app_id_path.to_string_lossy().into_owned().into(),
+                        private_key_path: private_key_path.to_string_lossy().into_owned().into(),
                     },
                     lifecycle: CredentialLifecycle::Refreshable,
                     placement: CredentialPlacementRequirements::default(),
@@ -4337,8 +4339,8 @@ interactions:
                         permissions: Some(BTreeMap::from([("contents".to_string(), "read".to_string())])),
                     },
                     source: CredentialSource::GithubApp {
-                        app_id_path: app_id_path.to_string_lossy().into_owned(),
-                        private_key_path: private_key_path.to_string_lossy().into_owned(),
+                        app_id_path: app_id_path.to_string_lossy().into_owned().into(),
+                        private_key_path: private_key_path.to_string_lossy().into_owned().into(),
                     },
                     lifecycle: CredentialLifecycle::Refreshable,
                     placement: CredentialPlacementRequirements::default(),
@@ -4517,8 +4519,8 @@ interactions:
                         permissions: None,
                     },
                     source: CredentialSource::GithubApp {
-                        app_id_path: "/host-only/github-app.id".to_string(),
-                        private_key_path: "/host-only/github-app.pem".to_string(),
+                        app_id_path: "/host-only/github-app.id".into(),
+                        private_key_path: "/host-only/github-app.pem".into(),
                     },
                     lifecycle: CredentialLifecycle::Refreshable,
                     placement: CredentialPlacementRequirements::default(),
@@ -4691,8 +4693,8 @@ interactions:
                         permissions: None,
                     },
                     source: CredentialSource::GithubApp {
-                        app_id_path: "/host-only/github-app.id".to_string(),
-                        private_key_path: "/host-only/github-app.pem".to_string(),
+                        app_id_path: "/host-only/github-app.id".into(),
+                        private_key_path: "/host-only/github-app.pem".into(),
                     },
                     lifecycle: CredentialLifecycle::Refreshable,
                     placement: CredentialPlacementRequirements::default(),
@@ -4798,10 +4800,7 @@ interactions:
                         installation_repository: None,
                         permissions: None,
                     },
-                    source: CredentialSource::GithubApp {
-                        app_id_path: "/host/app.id".to_string(),
-                        private_key_path: "/host/app.pem".to_string(),
-                    },
+                    source: CredentialSource::GithubApp { app_id_path: "/host/app.id".into(), private_key_path: "/host/app.pem".into() },
                     lifecycle: CredentialLifecycle::Refreshable,
                     placement: CredentialPlacementRequirements::default(),
                     authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,
@@ -4873,8 +4872,8 @@ interactions:
                 permissions: None,
             },
             source: CredentialSource::GithubApp {
-                app_id_path: "/not-read/github-app.id".to_string(),
-                private_key_path: "/not-read/github-app.pem".to_string(),
+                app_id_path: "/not-read/github-app.id".into(),
+                private_key_path: "/not-read/github-app.pem".into(),
             },
             lifecycle: CredentialLifecycle::Refreshable,
             placement: CredentialPlacementRequirements::default(),
@@ -4965,7 +4964,7 @@ interactions:
                 &InputMeta::builder().name("model-api".to_string()).build(),
                 CredentialSpecSpec {
                     consumer: CredentialConsumer::Codex,
-                    source: CredentialSource::Env { name: "TEST_OPENAI_KEY".to_string() },
+                    source: CredentialSource::Env { name: "TEST_OPENAI_KEY".into() },
                     lifecycle: CredentialLifecycle::Static,
                     placement: CredentialPlacementRequirements::default(),
                     authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,
@@ -5105,7 +5104,7 @@ interactions:
                 &InputMeta::builder().name("model-api".to_string()).build(),
                 CredentialSpecSpec {
                     consumer: CredentialConsumer::Codex,
-                    source: CredentialSource::Env { name: "TEST_OPENAI_KEY".to_string() },
+                    source: CredentialSource::Env { name: "TEST_OPENAI_KEY".into() },
                     lifecycle: CredentialLifecycle::Static,
                     placement: CredentialPlacementRequirements::default(),
                     authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,
@@ -5176,8 +5175,8 @@ interactions:
                 "flotilla",
                 &InputMeta::builder().name("github-work".to_string()).build(),
                 CredentialSpecSpec {
-                    consumer: CredentialConsumer::GitHttpToken { host: "github.com".to_string(), username: "bot".to_string() },
-                    source: CredentialSource::Env { name: "TEST_CLAUDE_TOKEN".to_string() },
+                    consumer: CredentialConsumer::GitHttpToken { host: "github.com".into(), username: "bot".into() },
+                    source: CredentialSource::Env { name: "TEST_CLAUDE_TOKEN".into() },
                     lifecycle: CredentialLifecycle::Issued,
                     placement: CredentialPlacementRequirements::default(),
                     authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,
@@ -5248,7 +5247,7 @@ interactions:
                 &InputMeta::builder().name("github".to_string()).build(),
                 CredentialSpecSpec {
                     consumer: CredentialConsumer::Gh,
-                    source: CredentialSource::Env { name: "TEST_GITHUB_TOKEN".to_string() },
+                    source: CredentialSource::Env { name: "TEST_GITHUB_TOKEN".into() },
                     lifecycle: CredentialLifecycle::Static,
                     placement: CredentialPlacementRequirements::default(),
                     authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,
@@ -5299,7 +5298,7 @@ interactions:
                 &InputMeta::builder().name("github".to_string()).build(),
                 CredentialSpecSpec {
                     consumer: CredentialConsumer::Gh,
-                    source: CredentialSource::Env { name: "TEST_GITHUB_TOKEN".to_string() },
+                    source: CredentialSource::Env { name: "TEST_GITHUB_TOKEN".into() },
                     lifecycle: CredentialLifecycle::Static,
                     placement: CredentialPlacementRequirements::default(),
                     authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,
@@ -5367,7 +5366,7 @@ interactions:
                 &InputMeta::builder().name("github".to_string()).build(),
                 CredentialSpecSpec {
                     consumer: CredentialConsumer::Gh,
-                    source: CredentialSource::Env { name: "TEST_GITHUB_TOKEN".to_string() },
+                    source: CredentialSource::Env { name: "TEST_GITHUB_TOKEN".into() },
                     lifecycle: CredentialLifecycle::Static,
                     placement: CredentialPlacementRequirements::default(),
                     authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,
@@ -5411,8 +5410,8 @@ interactions:
                 "flotilla",
                 &InputMeta::builder().name("lab-forgejo".to_string()).build(),
                 CredentialSpecSpec {
-                    consumer: CredentialConsumer::GitHttpToken { host: "forgejo.lab".to_string(), username: "crew-reader".to_string() },
-                    source: CredentialSource::Env { name: "TEST_FORGEJO_TOKEN".to_string() },
+                    consumer: CredentialConsumer::GitHttpToken { host: "forgejo.lab".into(), username: "crew-reader".into() },
+                    source: CredentialSource::Env { name: "TEST_FORGEJO_TOKEN".into() },
                     lifecycle: CredentialLifecycle::Static,
                     placement: CredentialPlacementRequirements::default(),
                     authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,
@@ -5477,14 +5476,14 @@ interactions:
                 &InputMeta::builder().name("review-store".to_string()).build(),
                 CredentialSpecSpec {
                     consumer: CredentialConsumer::ReviewBundleStore {
-                        endpoint: "http://rustfs.lab:9000".to_string(),
-                        bucket: "flotilla".to_string(),
-                        region: "us-east-1".to_string(),
-                        public_base_url: "https://reviews.example/flotilla".to_string(),
+                        endpoint: "http://rustfs.lab:9000".into(),
+                        bucket: "flotilla".into(),
+                        region: "us-east-1".into(),
+                        public_base_url: "https://reviews.example/flotilla".into(),
                         allow_http: true,
                         virtual_hosted_style: false,
                     },
-                    source: CredentialSource::Env { name: "TEST_REVIEW_STORE_CREDENTIAL".to_string() },
+                    source: CredentialSource::Env { name: "TEST_REVIEW_STORE_CREDENTIAL".into() },
                     lifecycle: CredentialLifecycle::Static,
                     placement: CredentialPlacementRequirements::default(),
                     authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,
@@ -5530,8 +5529,8 @@ interactions:
                 "flotilla",
                 &InputMeta::builder().name(name.to_string()).build(),
                 CredentialSpecSpec {
-                    consumer: CredentialConsumer::GitHttpToken { host: host.to_string(), username: "crew-reader".to_string() },
-                    source: CredentialSource::Env { name: source_env.to_string() },
+                    consumer: CredentialConsumer::GitHttpToken { host: host.to_string().into(), username: "crew-reader".into() },
+                    source: CredentialSource::Env { name: source_env.to_string().into() },
                     lifecycle: CredentialLifecycle::Static,
                     placement: CredentialPlacementRequirements::default(),
                     authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,
@@ -5691,8 +5690,8 @@ interactions:
                 "flotilla",
                 &InputMeta::builder().name("forgejo-api".to_string()).build(),
                 CredentialSpecSpec {
-                    consumer: CredentialConsumer::Forgejo { forge_ref: "lab".to_string(), username: "crew-reader".to_string() },
-                    source: CredentialSource::Env { name: "TEST_FORGEJO_TOKEN".to_string() },
+                    consumer: CredentialConsumer::Forgejo { forge_ref: "lab".into(), username: "crew-reader".into() },
+                    source: CredentialSource::Env { name: "TEST_FORGEJO_TOKEN".into() },
                     lifecycle: CredentialLifecycle::Static,
                     placement: CredentialPlacementRequirements::default(),
                     authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,
@@ -5746,8 +5745,8 @@ interactions:
                     "flotilla",
                     &InputMeta::builder().name("forgejo-api".to_string()).build(),
                     CredentialSpecSpec {
-                        consumer: CredentialConsumer::Forgejo { forge_ref: "lab".to_string(), username: "crew".to_string() },
-                        source: CredentialSource::Env { name: "TEST_FORGEJO_TOKEN".to_string() },
+                        consumer: CredentialConsumer::Forgejo { forge_ref: "lab".into(), username: "crew".into() },
+                        source: CredentialSource::Env { name: "TEST_FORGEJO_TOKEN".into() },
                         lifecycle: CredentialLifecycle::Static,
                         placement: CredentialPlacementRequirements::default(),
                         authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,
@@ -5817,8 +5816,8 @@ interactions:
                 "flotilla",
                 &InputMeta::builder().name("forgejo-api".to_string()).build(),
                 CredentialSpecSpec {
-                    consumer: CredentialConsumer::Forgejo { forge_ref: "lab".to_string(), username: "crew".to_string() },
-                    source: CredentialSource::Env { name: "TEST_FORGEJO_TOKEN".to_string() },
+                    consumer: CredentialConsumer::Forgejo { forge_ref: "lab".into(), username: "crew".into() },
+                    source: CredentialSource::Env { name: "TEST_FORGEJO_TOKEN".into() },
                     lifecycle: CredentialLifecycle::Static,
                     placement: CredentialPlacementRequirements::default(),
                     authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,
@@ -5862,7 +5861,7 @@ interactions:
                 &InputMeta::builder().name("github".to_string()).build(),
                 CredentialSpecSpec {
                     consumer: CredentialConsumer::Gh,
-                    source: CredentialSource::Env { name: "TEST_GITHUB_TOKEN".to_string() },
+                    source: CredentialSource::Env { name: "TEST_GITHUB_TOKEN".into() },
                     lifecycle: CredentialLifecycle::Static,
                     placement: CredentialPlacementRequirements::default(),
                     authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,

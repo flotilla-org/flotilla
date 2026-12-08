@@ -10,7 +10,7 @@
 //! are judgements over that tally and a policy; a listing and a hold or
 //! give-up gate call the same [`retry`], so they cannot disagree.
 
-use flotilla_schema::{Stored, Timestamp};
+use flotilla_schema::{Stored, Text, Timestamp};
 
 use serde::{Deserialize, Serialize};
 
@@ -37,11 +37,11 @@ pub enum CauseCategory {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Stored)]
 pub struct Cause {
     pub category: CauseCategory,
-    pub detail: String,
+    pub detail: Text,
 }
 
 impl Cause {
-    pub fn new(category: CauseCategory, detail: impl Into<String>) -> Self {
+    pub fn new(category: CauseCategory, detail: impl Into<Text>) -> Self {
         Cause { category, detail: detail.into() }
     }
 }

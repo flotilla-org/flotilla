@@ -10,7 +10,7 @@ mod derive_layout;
 mod derive_states;
 mod domains;
 mod edges;
-mod fixtures;
+use flotilla_schema_sqlite_testkit as fixtures;
 mod handle;
 mod history;
 mod homes;
@@ -27,8 +27,6 @@ mod round_trip;
 mod states;
 mod stream;
 mod stream_schema;
-mod table_reads;
-mod table_where;
 mod tables;
 #[path = "../../../../tests/support/integration_modules.rs"]
 mod test_module_registration;

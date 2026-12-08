@@ -266,7 +266,11 @@ pub(crate) async fn expand_registered_charters(
                             return Err(format!("charter expansion exceeds {MAX_REPOSITORY_FETCHES} repository fetches"));
                         }
                         repository_fetches += 1;
-                        let source = CharterSource::Repository { repo: repo.clone(), branch: branch.clone(), path: path.clone() };
+                        let source = CharterSource::Repository {
+                            repo: repo.as_str().into(),
+                            branch: branch.as_str().into(),
+                            path: path.as_str().into(),
+                        };
                         let snapshot = flotilla_charter::charter_store::source_read(reader.read(&source))
                             .await
                             .map_err(|error| format!("charter scope `{ns}/{project}`: {error}"))?;

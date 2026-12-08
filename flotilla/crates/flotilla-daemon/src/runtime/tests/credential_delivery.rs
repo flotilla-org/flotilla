@@ -556,8 +556,8 @@ async fn contained_claude_crew_launches_in_the_home_its_skills_were_pushed_into(
             NAMESPACE,
             &empty_meta("claude-max"),
             CredentialSpecSpec {
-                consumer: CredentialConsumer::ClaudeOauth { account_email: "test@example.com".to_string() },
-                source: CredentialSource::Env { name: "TEST_CLAUDE_TOKEN".to_string() },
+                consumer: CredentialConsumer::ClaudeOauth { account_email: "test@example.com".into() },
+                source: CredentialSource::Env { name: "TEST_CLAUDE_TOKEN".into() },
                 lifecycle: CredentialLifecycle::Static,
                 placement: CredentialPlacementRequirements::default(),
                 authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,
@@ -857,7 +857,7 @@ async fn codex_credential_and_agent_material_conflict_before_container_creation(
             &InputMeta::builder().name("openai".to_string()).build(),
             CredentialSpecSpec {
                 consumer: CredentialConsumer::Codex,
-                source: CredentialSource::Env { name: "TEST_CODEX_TOKEN".to_string() },
+                source: CredentialSource::Env { name: "TEST_CODEX_TOKEN".into() },
                 lifecycle: CredentialLifecycle::Static,
                 placement: CredentialPlacementRequirements::default(),
                 authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,
@@ -947,8 +947,8 @@ async fn an_unprovisioned_central_codex_credential_fails_before_registry_preflig
             NAMESPACE,
             &InputMeta::builder().name("private-registry".to_string()).build(),
             CredentialSpecSpec {
-                consumer: CredentialConsumer::DockerRegistry { registry: "registry.example".to_string(), username: "crew".to_string() },
-                source: CredentialSource::Env { name: "TEST_REGISTRY_TOKEN".to_string() },
+                consumer: CredentialConsumer::DockerRegistry { registry: "registry.example".into(), username: "crew".into() },
+                source: CredentialSource::Env { name: "TEST_REGISTRY_TOKEN".into() },
                 lifecycle: CredentialLifecycle::Static,
                 placement: CredentialPlacementRequirements::default(),
                 authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,
@@ -1075,7 +1075,7 @@ async fn slow_work_credential_phase_keeps_heartbeat_available_and_completes() {
             &empty_meta("work-token"),
             CredentialSpecSpec {
                 consumer: CredentialConsumer::Claude,
-                source: CredentialSource::Env { name: "TEST_WORK_TOKEN".to_string() },
+                source: CredentialSource::Env { name: "TEST_WORK_TOKEN".into() },
                 lifecycle: CredentialLifecycle::Issued,
                 placement: CredentialPlacementRequirements::default(),
                 authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,

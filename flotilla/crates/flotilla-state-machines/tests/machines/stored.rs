@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use flotilla_schema::{
     Address, Cbor, Code, CodeEnum, Decoder, EdgeParts, Encoder, Frozen, Kind, KindCode, KindSpec, Labelled, RowPath, State, StateData,
-    Timestamp,
+    Text, Timestamp,
 };
 use flotilla_state_machines::{
     kinds,
@@ -91,7 +91,7 @@ fn convoy_request() -> ConvoyRequest {
             retired: false,
             replacements: 0,
             role: "coder".into(),
-            seat: String::new(),
+            seat: Text::default(),
             parent: None,
             supervised_by: project(),
         }],
@@ -119,14 +119,14 @@ where
     M::State: StateData + Labelled<Label = Label<M>>,
     EdgePayload<M::Edge>: Cbor + PartialEq,
 {
-    let resource = home.get(name).expect("exists").clone();
+    let resource = Resource::clone(&home.get(name).expect("the log reads").expect("exists"));
     let decoded: Resource<M> = Decoder::decode(Encoder::encode(&resource).expect("encodes")).expect("decodes");
     assert_eq!(decoded.name(), "", "the name is the store's");
     let decoded = decoded.with_identity(name, resource.version().0);
     assert_eq!(decoded, resource);
-    let mut restored = Home::<M>::new("other").expect("valid");
-    restored.restore(decoded).unwrap_or_else(|_| panic!("an empty home"));
-    assert_eq!(restored.get(name), Some(&resource), "restore keeps spec and state");
+    let restored = Home::<M>::new("other").expect("valid");
+    restored.log().restore(decoded).unwrap_or_else(|_| panic!("an empty home"));
+    assert_eq!(restored.get(name).expect("the log reads").as_deref(), Some(&resource), "restore keeps spec and state");
     resource
 }
 
@@ -134,7 +134,7 @@ where
 // survives the schema codec, and a home restoring it holds the same resource.
 #[test]
 fn resources_survive_the_codec() {
-    let mut messages = Home::<Message>::new("home").expect("valid");
+    let messages = Home::<Message>::new("home").expect("valid");
     let request = convoy_request();
     let spec = MessageSpec {
         references: vec![
@@ -160,11 +160,11 @@ fn resources_survive_the_codec() {
     let message = round_trip(&messages, "m");
     assert_eq!((message.spec(), message.since()), (&spec, Timestamp(1)));
 
-    let mut sessions = Home::<AgentSession>::new("home").expect("valid");
+    let sessions = Home::<AgentSession>::new("home").expect("valid");
     sessions.create("s", agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(2)).expect("created");
     round_trip(&sessions, "s");
 
-    let mut convoys = Home::<Convoy>::new("home").expect("valid");
+    let convoys = Home::<Convoy>::new("home").expect("valid");
     let c = convoys.create("c", convoy_request(), &convoy_world(), Timestamp(2)).expect("created").resource.name().to_owned();
     let submit = Submit {
         promise: PromiseId(0),
@@ -182,7 +182,7 @@ fn resources_survive_the_codec() {
     assert_eq!(convoy.spec().promises.get(flotilla_schema::Position(0)).expect("row").record.submissions.len(), 1);
 
     // A vessel's convoy is homed elsewhere: its reference keeps the convoy's home (#3392 G3).
-    let mut vessels = Home::<Vessel>::new("capacity-host").expect("valid");
+    let vessels = Home::<Vessel>::new("capacity-host").expect("valid");
     let vessel = lease_of("c", 4);
     let created = vessels.create("v", VesselSpec::of("c-w", vessel.clone()), &MemoryLifecycleWorld::default(), Timestamp(0));
     let v = created.expect("created").resource.name().to_owned();
@@ -215,7 +215,7 @@ fn lease_of(convoy: &str, units: u32) -> Lease {
 fn the_host_ledger_is_rebuilt_from_live_vessels() {
     let mut before = Ledger::new();
     before.add_host(Host::new("3"), [(Dimension(0), 10)].into()).expect("host");
-    let mut vessels = Home::<Vessel>::new("capacity-host").expect("valid");
+    let vessels = Home::<Vessel>::new("capacity-host").expect("valid");
     let mut launches = Vec::new();
     for (name, units) in [("a", 4), ("b", 3), ("gone", 2)] {
         let lease = lease_of("c", units);
@@ -244,8 +244,10 @@ fn the_host_ledger_is_rebuilt_from_live_vessels() {
 
     let stored: Vec<Resource<Vessel>> = vessels
         .resources()
+        .expect("the log reads")
+        .iter()
         .map(|vessel| {
-            let decoded: Resource<Vessel> = Decoder::decode(Encoder::encode(vessel).expect("encodes")).expect("decodes");
+            let decoded: Resource<Vessel> = Decoder::decode(Encoder::encode(vessel.as_ref()).expect("encodes")).expect("decodes");
             decoded.with_identity(vessel.name(), vessel.version().0)
         })
         .collect();
@@ -289,16 +291,16 @@ fn root_sets(parts: &EdgeParts) -> Vec<&'static str> {
 // data; the event is the entry's header, the home's, and it leaves the stored label.
 #[test]
 fn a_resources_edge_moves_since_only_with_the_label() {
-    let mut home = Home::<Convoy>::new("home").expect("valid");
+    let home = Home::<Convoy>::new("home").expect("valid");
     let mut request = convoy_request();
     request.promises.clear();
     let world = convoy_world();
     let c = home.create("c", request, &world, Timestamp(1)).expect("created").resource.name().to_owned();
-    let created = home.get(&c).expect("exists").stored_state().clone();
+    let created = home.get(&c).expect("the log reads").expect("exists").stored_state().clone();
 
     let retire = RetireDuty { duty: DutyId(0), by: SeatName::new("coder", ""), authority: Ref::new("yes") };
     let event = home.apply(&c, retire, &world, Timestamp(5)).expect("retired");
-    let resource = home.get(&c).expect("exists");
+    let resource = home.get(&c).expect("the log reads").expect("exists");
     let edge = resource.stored_edge(&created, &event).expect("edge");
     assert_eq!(resource.since(), Timestamp(1), "a data-only edge keeps since");
     let kept = resource.stored_state().clone();
@@ -318,7 +320,7 @@ fn a_resources_edge_moves_since_only_with_the_label() {
     assert_eq!(parts.event.arguments::<ConvoyEdge>().expect("arguments"), event.arguments.edge);
 
     let event = home.apply(&c, Deliver { disposition: "merged".into() }, &world, Timestamp(8)).expect("delivered");
-    let resource = home.get(&c).expect("exists");
+    let resource = home.get(&c).expect("the log reads").expect("exists");
     let edge = resource.stored_edge(&kept, &event).expect("edge");
     assert_eq!(resource.stored_state(), &State::new(resource.state().clone(), Timestamp(8)), "a label change moves since");
     let parts = edge.into_parts();
@@ -391,7 +393,7 @@ fn convoy_and_awaiting_reply_round_trip() {
                 retired: false,
                 replacements: 0,
                 role: "lead".into(),
-                seat: String::new(),
+                seat: Text::default(),
                 parent: None,
                 supervised_by: project(),
             },

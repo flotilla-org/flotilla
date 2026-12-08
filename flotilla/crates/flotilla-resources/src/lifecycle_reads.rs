@@ -22,26 +22,25 @@ pub trait ChangeCursor<C>: Send {
     }
 }
 
-/// A count of commits, moved at each commit before the writer's call returns. A pass that reads
-/// the count before it reads the log reads every commit counted: a reader holding what such a
-/// pass read is current while the count has not moved. It keeps counting while any holder keeps
-/// it, whatever became of the cursor that made it.
+/// A count of the writes a reader follows, current as of each call: by then it has counted every
+/// write this home made before it, and every write replication brought before it. A pass that
+/// reads the count before it reads reads every write counted: a reader holding what such a pass
+/// read is current while the count has not moved. It keeps counting while any holder keeps it,
+/// whatever became of the cursor that made it.
 #[derive(Clone)]
 pub struct Told {
-    count: std::sync::Arc<std::sync::atomic::AtomicU64>,
-    /// What moves the count, kept alive with it.
-    _source: std::sync::Arc<dyn std::any::Any + Send + Sync>,
+    count: std::sync::Arc<dyn Fn() -> u64 + Send + Sync>,
 }
 
 impl Told {
-    /// A count `count`, moved by `source`, which it keeps alive.
-    pub fn new(count: std::sync::Arc<std::sync::atomic::AtomicU64>, source: std::sync::Arc<dyn std::any::Any + Send + Sync>) -> Self {
-        Self { count, _source: source }
+    /// The count `count` reads, holding what moves it.
+    pub fn new(count: impl Fn() -> u64 + Send + Sync + 'static) -> Self {
+        Self { count: std::sync::Arc::new(count) }
     }
 
-    /// The commits counted so far.
+    /// The writes counted so far.
     pub fn get(&self) -> u64 {
-        self.count.load(std::sync::atomic::Ordering::SeqCst)
+        (self.count)()
     }
 }
 

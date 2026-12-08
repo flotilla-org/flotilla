@@ -13,7 +13,7 @@
 
 use std::collections::BTreeMap;
 
-use flotilla_schema::{KindRegistry, RegistryError, Stored, Timestamp};
+use flotilla_schema::{KindRegistry, RegistryError, Stored, Text, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use crate::{resource::define_resource, status_patch::NoStatusPatch, ReplicationClass};
@@ -67,7 +67,7 @@ impl DeliveryMechanism {
 pub struct DeliveredNeed {
     pub mechanism: DeliveryMechanism,
     /// The content digest that landed; never the content.
-    pub digest: String,
+    pub digest: Text,
     pub at: Timestamp,
 }
 
@@ -75,10 +75,10 @@ pub struct DeliveredNeed {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Stored)]
 pub struct DeliveryRetry {
     /// The need whose step failed; the needs before it in the plan landed.
-    pub need: String,
+    pub need: Text,
     pub attempts: u32,
     /// A bounded diagnostic that never carries delivered material.
-    pub error: String,
+    pub error: Text,
     pub next_at: Timestamp,
 }
 
@@ -89,18 +89,18 @@ pub struct DeliveryRetry {
 pub struct AccessDeliverySpec {
     /// The access relation's identity, opaque to delivery. Interned in its own domain (`ra`).
     #[store(intern = "ra")]
-    pub access: String,
+    pub access: Text,
     /// Where the access is delivered: the Environment its harness launches in.
     #[store(intern = "pc")]
-    pub place: String,
+    pub place: Text,
     /// The harness adapter the access's home is for (`claude-code`, `codex`).
     #[store(intern = "it")]
-    pub harness: String,
+    pub harness: Text,
     /// The home the access layer delivered at the place. Launch uses exactly this.
-    pub home: String,
+    pub home: Text,
     /// Each need delivered, by its name within the access (`home`, `skills`, `account`).
     #[store(child)]
-    pub needs: BTreeMap<String, DeliveredNeed>,
+    pub needs: BTreeMap<Text, DeliveredNeed>,
     #[store(flatten)]
     pub retry: Option<DeliveryRetry>,
 }
