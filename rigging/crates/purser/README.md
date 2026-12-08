@@ -12,20 +12,21 @@ purser serve --config purser.toml
 ```
 
 ```toml
-listen = "0.0.0.0:3128"
+listen = "0.0.0.0:3128"                                 # either listen or proxy_socket may be absent, not both
+proxy_socket = "/run/user/1000/purser/proxy.sock"       # CONNECT over a Unix socket, mode 0600
 control_socket = "/run/user/1000/purser/control.sock"   # directory 0700, owned by this user
 ca_certificate = "/home/me/.config/purser/ca.pem"
 ca_key = "/home/me/.config/purser/ca.key"
 # upstream_roots = "extra-roots.pem"   # CA certificates trusted beside the Mozilla roots; a self-signed
                                        # leaf is not accepted as its own root, so give its CA
-# lease_seconds = 3600                 # a client's lease when its put names none
+# lease_seconds = 3600                 # how long a client outlives its controller's stream, when its put names none
 # grace_seconds = 30
 # allow_loopback = false               # tests and single-host labs only
 ```
 
 ## Clients and destinations
 
-A harness sends `CONNECT host:port` with `Proxy-Authorization: Basic
+A harness sends `CONNECT host:port`, over TCP or the Unix socket alike, with `Proxy-Authorization: Basic
 base64(<client id>:<client secret>)`, which is what an `HTTPS_PROXY` URL with
 userinfo produces. The proxy keeps only the SHA-256 of the secret.
 
@@ -44,7 +45,18 @@ Each destination a client names has an action:
   if the two sides differ. Bodies stream both ways as they arrive. An
   HTTP/1.1 upgrade (a WebSocket) gets an upstream connection of its own and,
   once both sides switch, is spliced as bytes.
-- `deny`, and every destination the client does not name: refused.
+- `deny`: refused.
+
+A destination the client does not name is refused, unless the client has
+`"unnamed": { "action": "tunnel", "ports": [443] }` (ports default to 443;
+`tunnel` is the only action allowed). Then it is tunnelled when its port is
+listed, still under the private-address rules below, so any public HTTPS host
+is reachable without being listed while named destinations keep their own
+action and bound credentials. Such a client is no longer limited to its
+named destinations: it may tunnel to any public host on those ports, each
+CONNECT logged with its destination. A named destination, `deny` included,
+is matched on host and port together, so a host denied on one port is still
+tunnelled on another port `unnamed` lists.
 
 Either way the upstream is connected before the `CONNECT` is answered, so a
 failure is a status, not a dropped connection. Every upstream connection goes
@@ -74,22 +86,38 @@ JSON over the Unix socket (mode 0600). Objects are put whole; ids are opaque
 path segments. `purser-types` has the bodies and a client.
 
 ```
-GET    /v1/status               -> { "boot_id", "version" }
-PUT    /v1/clients/{id}         { "group"?, "credential_sha256", "destinations": [{ "host", "port", "action" }],
-                                  "private"?: ["host:port"], "lease_seconds"? }   -> { "lease_expires_at" }
+GET    /v1/status               -> { "boot_id", "version", "ca_pem" }
+GET    /v1/events?controller={id}   held JSON Lines stream; first event { "boot_id" }
+PUT    /v1/controllers/{id}/clients { "clients": ["<id>", …] }   the controller's others are deleted
+PUT    /v1/clients/{id}         { "controller", "group"?, "credential_sha256", "destinations": [{ "host", "port", "action" }],
+                                  "private"?: ["host:port"], "unnamed"?: { "action": "tunnel", "ports"?: [443] },
+                                  "lease_seconds"? }
 PUT    /v1/credentials/{id}     { "destinations": ["host:port"], "header": { "name", "form": "bearer" | "basic" (+ "username") | "raw" },
                                   "material", "generation", "expires_at"? }
 PUT    /v1/bindings/{id}        { "client", "credential" }
 DELETE /v1/{clients,credentials,bindings}/{id}
 ```
 
-`boot_id` changes at every start, and a start forgets every object. A client
-put renews its lease; once the lease lapses its new connections are refused
-(407), and its open ones (tunnels, terminated connections, upgrades) close
-after `grace_seconds`, as they do when the client is deleted or the proxy
-stops. During that grace a lapsed client's requests still pass (its driver
-may only be late), while a deleted client's are refused (403) at once, and
-a client put again under the same id is a new client to them. A client is
+`boot_id` changes at every start, and a start forgets every object. `ca_pem`
+is the CA certificate harnesses trust.
+
+Every client belongs to a controller, which keeps it by holding
+`GET /v1/events?controller={id}` open. A client put is refused (409) while
+its controller has no stream open. While one is open the controller's
+clients do not expire; when the last closes, each client's lease starts
+(`lease_seconds`), and a stream opened again before it lapses cancels it.
+On every (re)connect a controller puts its objects again and then its full
+set of clients, and purser deletes that controller's clients the set leaves
+out. The stream ends when the proxy stops. Client ids are global: a put of
+an id another controller's client holds is refused (409). Deleting a client
+never deletes a credential.
+
+Once a lease lapses the client's new connections are refused (407), and its
+open ones (tunnels, terminated connections, upgrades) close after
+`grace_seconds`, as they do when the client is deleted or the proxy stops.
+During that grace a lapsed client's requests still pass (its controller may
+only be late), while a deleted client's are refused (403) at once, and a
+client put again under the same id is a new client to them. A client is
 forgotten once its connections' grace has passed. A credential put must be identical to the one held (a no-op) or of a
 newer generation, else 409; the next request uses the newest. An open
 stream keeps the header it was sent with.
@@ -106,12 +134,15 @@ fails to decode as a credential is refused without quoting it.
 puts one client (with a fresh random secret), one credential and their
 binding, then runs the command with `HTTPS_PROXY`, `https_proxy` and the CA
 variables set; without a command it waits for a signal. `--env-file` writes
-the same variables (mode 0600) for a harness started elsewhere. While it
-runs it checks the proxy and the material file every `poll_seconds` (5):
-it renews the client's lease at half its length, puts everything again
-(with the same client secret) when the boot id changes, and puts the
-credential with a newer generation (milliseconds since the epoch) when the
-file changes. The objects are deleted when it ends.
+the same variables (mode 0600) for a harness started elsewhere. It is the
+client's controller (`controller`, the client's id by default): it holds the
+event stream open, and when the stream ends it connects again at once and
+puts everything again (with the same client secret) and its full set. There
+is no pause between attempts, so after `reconnect_limit` (3) failures in a
+row, which a purser restart can cause, it gives up and stops the harness.
+On SIGHUP, and on every reconnect, it reads the material file and puts the
+credential with a newer generation (milliseconds since the epoch) if it
+changed. The objects are deleted when it ends.
 
 ```toml
 control_socket = "/run/user/1000/purser/control.sock"

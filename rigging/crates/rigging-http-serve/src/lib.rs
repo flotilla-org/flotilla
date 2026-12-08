@@ -174,6 +174,11 @@ impl UnixServer {
         Ok(Self { listener, guard })
     }
 
+    /// The next connection, for a server that is not an axum router.
+    pub async fn accept(&self) -> io::Result<UnixStream> {
+        self.listener.accept().await.map(|(stream, _)| stream)
+    }
+
     /// Map kernel credentials into the same caller type used by the TCP router.
     pub async fn serve<C, M, F>(self, router: Router, identity: M, shutdown: F) -> io::Result<()>
     where

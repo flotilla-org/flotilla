@@ -14,6 +14,9 @@ use tokio::{
     time::{Instant, sleep, timeout},
 };
 
+// Time is paused in every test here: a sleep or timeout moves the clock only
+// once every task and socket is idle, so the lease and grace deadlines are
+// reached in order with the connections they close, never by wall time.
 const PATIENCE: Duration = Duration::from_secs(10);
 
 fn token(generation: u64, material: &str) -> Credential {
@@ -56,7 +59,7 @@ async fn closed(stream: &mut TcpStream) -> Duration {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_new_generation_is_used_by_the_next_request_on_an_open_connection() {
     let lab = Lab::start().await;
     let upstream = lab.upstream(&[b"http/1.1"], echo_headers()).await;
@@ -77,7 +80,7 @@ async fn a_new_generation_is_used_by_the_next_request_on_an_open_connection() {
     assert_eq!(header_values(&after, "authorization"), ["Bearer two"]);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_credential_put_must_be_identical_or_of_a_newer_generation() {
     let lab = Lab::start().await;
     lab.control.put_credential("token", &token(2, "two")).await.expect("first put");
@@ -91,9 +94,9 @@ async fn a_credential_put_must_be_identical_or_of_a_newer_generation() {
     assert_eq!(older.expect_err("refused").status(), Some(409));
 }
 
-#[tokio::test]
-async fn a_lapsed_lease_refuses_new_connections_and_closes_open_ones_after_the_grace() {
-    let lab = Lab::start_with(|config| config.grace_seconds = 1).await;
+#[tokio::test(start_paused = true)]
+async fn closing_the_controllers_stream_starts_the_lease_whose_lapse_refuses_new_connections_and_closes_open_ones() {
+    let mut lab = Lab::start_with(|config| config.grace_seconds = 1).await;
     let (tunnelled, _server) = echo_server().await;
     let upstream = lab.upstream(&[b"http/1.1"], echo_headers()).await;
     let destinations = vec![destination(&tunnelled, Action::Tunnel), terminate(&upstream.authority())];
@@ -105,6 +108,7 @@ async fn a_lapsed_lease_refuses_new_connections_and_closes_open_ones_after_the_g
     let (head, mut terminated) = lab.connect(&upstream.authority(), Some(("harness", SECRET))).await;
     assert_eq!(head.status, 200);
 
+    drop(lab.held.take());
     sleep(Duration::from_millis(1300)).await;
     let (refused, _) = lab.connect(&tunnelled, Some(("harness", SECRET))).await;
     let open_in_grace = echoes(&mut tunnel).await;
@@ -117,7 +121,7 @@ async fn a_lapsed_lease_refuses_new_connections_and_closes_open_ones_after_the_g
     assert!(terminated_closed < Duration::from_secs(3), "{terminated_closed:?}");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn deleting_a_client_closes_its_open_connections_after_the_grace() {
     let lab = Lab::start_with(|config| config.grace_seconds = 1).await;
     let (tunnelled, _server) = echo_server().await;
@@ -133,7 +137,7 @@ async fn deleting_a_client_closes_its_open_connections_after_the_grace() {
     assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn stopping_the_proxy_closes_open_connections_after_the_grace() {
     let lab = Lab::start_with(|config| config.grace_seconds = 1).await;
     let (tunnelled, _server) = echo_server().await;
@@ -158,38 +162,13 @@ fn driver_client(driver: &Driver) -> (String, String) {
     (id.into(), secret.into())
 }
 
-#[tokio::test]
-async fn a_restarted_proxy_refuses_the_client_until_the_driver_puts_it_again() {
-    let mut lab = Lab::start().await;
-    let upstream = lab.upstream(&[b"http/1.1"], echo_headers()).await;
-    let work = private_dir(lab.dir.path(), "driver");
-    std::fs::write(work.join("token"), "real-token").expect("material");
-    let driver = Driver::start(drive_config(&lab, &upstream, &work.join("token"), "poll_seconds = 1")).await.expect("driver");
-    let (id, secret) = driver_client(&driver);
-
-    lab = lab.restart().await;
-    let (refused, _) = lab.connect(&upstream.authority(), Some((&id, &secret))).await;
-    let deadline = Instant::now() + PATIENCE;
-    let readmitted = loop {
-        let (head, _) = lab.connect(&upstream.authority(), Some((&id, &secret))).await;
-        if head.status == 200 || Instant::now() > deadline {
-            break head.status;
-        }
-        sleep(Duration::from_millis(100)).await;
-    };
-    driver.stop().await;
-
-    assert_eq!(refused.status, 407);
-    assert_eq!(readmitted, 200);
-}
-
-#[tokio::test]
-async fn the_driver_puts_a_newer_generation_when_the_material_file_changes() {
+#[tokio::test(start_paused = true)]
+async fn the_driver_puts_a_newer_generation_when_told_the_material_file_changed() {
     let lab = Lab::start().await;
     let upstream = lab.upstream(&[b"http/1.1"], echo_headers()).await;
     let work = private_dir(lab.dir.path(), "driver");
     std::fs::write(work.join("token"), "one").expect("material");
-    let driver = Driver::start(drive_config(&lab, &upstream, &work.join("token"), "poll_seconds = 1")).await.expect("driver");
+    let driver = Driver::start(drive_config(&lab, &upstream, &work.join("token"), "")).await.expect("driver");
     let (id, secret) = driver_client(&driver);
     let injected = || async {
         let (head, stream) = lab.connect(&upstream.authority(), Some((&id, &secret))).await;
@@ -203,38 +182,29 @@ async fn the_driver_puts_a_newer_generation_when_the_material_file_changes() {
     let before = injected().await;
 
     std::fs::write(work.join("token"), "two").expect("new material");
-    let deadline = Instant::now() + PATIENCE;
-    let after = loop {
-        let after = injected().await;
-        if after != before || Instant::now() > deadline {
-            break after;
-        }
-        sleep(Duration::from_millis(100)).await;
-    };
+    driver.reload().await.expect("reloaded");
+    let after = injected().await;
     driver.stop().await;
 
     assert_eq!(before, ["Bearer one"]);
     assert_eq!(after, ["Bearer two"]);
 }
 
-#[tokio::test]
-async fn the_driver_renews_its_clients_lease() {
+#[tokio::test(start_paused = true)]
+async fn the_driver_gives_up_once_reconnecting_has_failed_its_limit() {
     let lab = Lab::start().await;
     let upstream = lab.upstream(&[b"http/1.1"], echo_headers()).await;
     let work = private_dir(lab.dir.path(), "driver");
     std::fs::write(work.join("token"), "one").expect("material");
-    let config = drive_config(&lab, &upstream, &work.join("token"), "poll_seconds = 1\nlease_seconds = 2");
-    let driver = Driver::start(config).await.expect("driver");
-    let (id, secret) = driver_client(&driver);
+    let mut driver = Driver::start(drive_config(&lab, &upstream, &work.join("token"), "")).await.expect("driver");
 
-    sleep(Duration::from_millis(4500)).await;
-    let (head, _) = lab.connect(&upstream.authority(), Some((&id, &secret))).await;
-    driver.stop().await;
+    lab.proxy.stop().await.expect("stopped");
+    let failed = timeout(PATIENCE, driver.failed()).await;
 
-    assert_eq!(head.status, 200);
+    assert!(failed.is_ok(), "the driver is still trying");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_deleted_clients_open_connection_is_refused_even_after_its_id_is_put_again() {
     let lab = Lab::start().await;
     let upstream = lab.upstream(&[b"http/1.1"], echo_headers()).await;
@@ -270,7 +240,7 @@ async fn closed_through<IO: tokio::io::AsyncRead + Unpin>(stream: &mut IO) -> Du
 
 // Every connection idles: no byte moves either way after it is set up, as
 // with a harness waiting on a quiet server.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn idle_connections_are_closed_on_the_clients_side_after_the_grace() {
     let lab = Lab::start_with(|config| config.grace_seconds = 1).await;
     let (address, _server) = tcp_server(|stream| async move {

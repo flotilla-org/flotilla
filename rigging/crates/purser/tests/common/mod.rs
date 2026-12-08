@@ -26,7 +26,7 @@ use hyper_util::{
     server::conn::auto,
 };
 use purser::{Running, authority, authority::Authority, config::Config};
-use purser_types::{Action, Client, Control, Credential, Destination, Form, Header, Material};
+use purser_types::{Action, Client, Control, Credential, Destination, Events, Form, Header, Material};
 use rustls::{ClientConfig, RootCertStore, crypto::ring, pki_types::CertificateDer, pki_types::ServerName, pki_types::pem::PemObject};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
@@ -41,6 +41,8 @@ pub type Body = BoxBody<Bytes, hyper::Error>;
 pub type Handler = Arc<dyn Fn(Request<Incoming>) -> Pin<Box<dyn Future<Output = Response<Body>> + Send>> + Send + Sync>;
 
 pub const SECRET: &str = "client-secret";
+/// The controller the lab holds a stream open for, and puts its clients under.
+pub const CONTROLLER: &str = "tests";
 
 pub fn full(bytes: impl Into<Bytes>) -> Body {
     Full::new(bytes.into()).map_err(|never| match never {}).boxed()
@@ -52,6 +54,9 @@ pub struct Lab {
     pub config: Config,
     pub proxy: Running,
     pub control: Control,
+    /// [`CONTROLLER`]'s open event stream; dropping it starts the lease of
+    /// the clients put under it.
+    pub held: Option<Events>,
     /// The CA under which upstream servers' certificates are issued.
     pub upstream_certificate: PathBuf,
     upstream_ca: Arc<Authority>,
@@ -72,7 +77,8 @@ impl Lab {
         let (upstream_certificate, upstream_key) = authority::generate(&upstream_dir, "Test upstream CA").expect("upstream CA");
         let upstream_ca = Arc::new(Authority::load(&upstream_certificate, &upstream_key, provider()).expect("upstream authority"));
         let mut config = Config {
-            listen: "127.0.0.1:0".parse().expect("address"),
+            listen: Some("127.0.0.1:0".parse().expect("address")),
+            proxy_socket: None,
             control_socket: private.join("control.sock"),
             ca_certificate,
             ca_key,
@@ -84,16 +90,8 @@ impl Lab {
         adjust(&mut config);
         let proxy = Running::start(&config).await.expect("proxy starts");
         let control = Control::new(&config.control_socket).expect("control client");
-        Self { dir, config, proxy, control, upstream_certificate, upstream_ca }
-    }
-
-    /// Stops the proxy, letting open connections have the grace, and starts
-    /// a new one on the same control socket, which knows nothing.
-    pub async fn restart(self) -> Self {
-        let Self { dir, config, proxy, control, upstream_certificate, upstream_ca } = self;
-        proxy.stop().await.expect("proxy stops");
-        let proxy = Running::start(&config).await.expect("proxy starts again");
-        Self { dir, config, proxy, control, upstream_certificate, upstream_ca }
+        let (_, held) = control.events(CONTROLLER).await.expect("controller stream");
+        Self { dir, config, proxy, control, held: Some(held), upstream_certificate, upstream_ca }
     }
 
     pub fn proxy_ca(&self) -> &Path {
@@ -146,15 +144,8 @@ impl Lab {
 
     /// `CONNECT` to `authority` as `client`, or anonymously.
     pub async fn connect(&self, authority: &str, client: Option<(&str, &str)>) -> (Head, TcpStream) {
-        let mut stream = TcpStream::connect(self.proxy.address()).await.expect("proxy reachable");
-        let mut request = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n");
-        if let Some((id, secret)) = client {
-            request.push_str(&format!("Proxy-Authorization: Basic {}\r\n", STANDARD.encode(format!("{id}:{secret}"))));
-        }
-        request.push_str("\r\n");
-        stream.write_all(request.as_bytes()).await.expect("CONNECT sent");
-        let head = read_head(&mut stream).await;
-        (head, stream)
+        let stream = TcpStream::connect(self.proxy.address().expect("TCP listener")).await.expect("proxy reachable");
+        connect_over(stream, authority, client).await
     }
 
     /// `CONNECT` as `client` with [`SECRET`], then TLS to `name` trusting the
@@ -187,7 +178,25 @@ pub fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(ring::default_provider())
 }
 
-pub async fn tls_over(stream: TcpStream, ca: &Path, name: &str, alpn: &[&[u8]]) -> std::io::Result<TlsStream<TcpStream>> {
+/// `CONNECT` to `authority` over `stream`, as `client` or anonymously.
+pub async fn connect_over<IO>(mut stream: IO, authority: &str, client: Option<(&str, &str)>) -> (Head, IO)
+where
+    IO: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let mut request = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n");
+    if let Some((id, secret)) = client {
+        request.push_str(&format!("Proxy-Authorization: Basic {}\r\n", STANDARD.encode(format!("{id}:{secret}"))));
+    }
+    request.push_str("\r\n");
+    stream.write_all(request.as_bytes()).await.expect("CONNECT sent");
+    let head = read_head(&mut stream).await;
+    (head, stream)
+}
+
+pub async fn tls_over<IO>(stream: IO, ca: &Path, name: &str, alpn: &[&[u8]]) -> std::io::Result<TlsStream<IO>>
+where
+    IO: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
     let mut roots = RootCertStore::empty();
     for certificate in CertificateDer::pem_file_iter(ca).expect("CA file") {
         roots.add(certificate.expect("CA certificate")).expect("root");
@@ -278,7 +287,7 @@ pub fn drive_config(lab: &Lab, upstream: &Upstream, token: &Path, extra: &str) -
         CLAUDE_CODE_OAUTH_TOKEN = "placeholder"
         "#,
         control = lab.config.control_socket.display(),
-        proxy = lab.proxy.address(),
+        proxy = lab.proxy.address().expect("TCP listener"),
         ca = lab.proxy_ca().display(),
         port = upstream.address.port(),
         authority = upstream.authority(),
@@ -287,9 +296,17 @@ pub fn drive_config(lab: &Lab, upstream: &Upstream, token: &Path, extra: &str) -
     toml::from_str(&config).expect("driver config")
 }
 
-/// A client whose secret is [`SECRET`].
+/// A client under [`CONTROLLER`] whose secret is [`SECRET`].
 pub fn client(destinations: Vec<Destination>, private: Vec<String>) -> Client {
-    Client { group: Some("tests".into()), credential_sha256: hex(&Sha256::digest(SECRET)), destinations, private, lease_seconds: None }
+    Client {
+        controller: CONTROLLER.into(),
+        group: Some("tests".into()),
+        credential_sha256: hex(&Sha256::digest(SECRET)),
+        destinations,
+        private,
+        unnamed: None,
+        lease_seconds: None,
+    }
 }
 
 /// A plain TCP server that runs `serve` on each connection.
@@ -369,7 +386,7 @@ impl Head {
 }
 
 /// Reads a response head byte by byte, so nothing after it is consumed.
-pub async fn read_head(stream: &mut TcpStream) -> Head {
+pub async fn read_head<IO: tokio::io::AsyncRead + Unpin>(stream: &mut IO) -> Head {
     let mut bytes = Vec::new();
     while !bytes.ends_with(b"\r\n\r\n") {
         let byte = stream.read_u8().await.expect("response head");

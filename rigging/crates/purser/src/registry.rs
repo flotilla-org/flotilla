@@ -36,6 +36,8 @@ struct State {
     clients: HashMap<String, ClientEntry>,
     credentials: HashMap<String, CredentialEntry>,
     bindings: HashMap<String, Binding>,
+    /// How many event streams each controller has open.
+    controllers: HashMap<String, usize>,
     epochs: u64,
 }
 
@@ -44,10 +46,14 @@ struct ClientEntry {
     hash: [u8; 32],
     destinations: HashMap<Target, Action>,
     private: HashSet<Target>,
-    /// New connections are refused from here on.
-    expires: Instant,
+    /// Ports on which a destination the client does not name is tunnelled.
+    unnamed: HashSet<u16>,
+    lease: Duration,
+    /// New connections are refused from here on; none while the
+    /// controller has a stream open.
+    expires: Option<Instant>,
     /// Open connections close at this: the lease's end plus the grace.
-    close: watch::Sender<Instant>,
+    close: watch::Sender<Option<Instant>>,
     /// Which put made this client, so connections admitted before a delete
     /// never act as a client later put under the same id.
     epoch: u64,
@@ -65,6 +71,10 @@ struct CredentialEntry {
 pub enum PutError {
     Invalid(&'static str),
     Conflict(&'static str),
+    /// The client's controller has no event stream open.
+    NotConnected,
+    /// The id is held by a client of another controller.
+    OtherController,
 }
 
 /// A client let through `CONNECT`.
@@ -76,7 +86,7 @@ pub struct Admission {
     /// The client lets the destination resolve to a private address.
     pub private: bool,
     /// When the client's open connections must close.
-    pub close: watch::Receiver<Instant>,
+    pub close: watch::Receiver<Option<Instant>>,
     pub epoch: u64,
 }
 
@@ -97,8 +107,8 @@ impl Registry {
         self.state.lock().expect("registry")
     }
 
-    /// Puts a client whole and renews its lease.
-    pub fn put_client(&self, id: &str, spec: Client) -> Result<OffsetDateTime, PutError> {
+    /// Puts a client whole, held by its controller's open stream.
+    pub fn put_client(&self, id: &str, spec: Client) -> Result<(), PutError> {
         let hash = hex32(&spec.credential_sha256).ok_or(PutError::Invalid("credential_sha256 must be 64 hex digits"))?;
         let mut destinations = HashMap::new();
         for named in &spec.destinations {
@@ -114,25 +124,90 @@ impl Registry {
             .map(|text| destination(text))
             .collect::<Option<_>>()
             .ok_or(PutError::Invalid("a private destination is not host:port"))?;
+        let unnamed = match &spec.unnamed {
+            None => HashSet::new(),
+            Some(unnamed) if unnamed.action != Action::Tunnel => {
+                return Err(PutError::Invalid("a destination the client does not name may only be tunnelled"));
+            }
+            Some(unnamed) if unnamed.ports.is_empty() => return Err(PutError::Invalid("unnamed needs at least one port")),
+            Some(unnamed) => unnamed.ports.iter().copied().collect(),
+        };
+        if spec.controller.is_empty() {
+            return Err(PutError::Invalid("the controller id is empty"));
+        }
         let lease = spec.lease_seconds.map(Duration::from_secs).unwrap_or(self.lease);
-        let expires = Instant::now() + lease;
         let mut state = self.state();
+        if !state.controllers.contains_key(&spec.controller) {
+            return Err(PutError::NotConnected);
+        }
         // Clients whose connections have all closed are forgotten.
         let now = Instant::now();
-        state.clients.retain(|_, held| now < *held.close.borrow());
-        // A renewal moves the deadline of the connections already open.
+        state.clients.retain(|_, held| held.close.borrow().is_none_or(|close| now < close));
+        if state.clients.get(id).is_some_and(|held| held.spec.controller != spec.controller) {
+            return Err(PutError::OtherController);
+        }
+        // A put again lifts the deadline of the connections already open.
         let (close, epoch) = match state.clients.remove(id) {
             Some(held) => {
-                held.close.send_replace(expires + self.grace);
+                held.close.send_replace(None);
                 (held.close, held.epoch)
             }
             None => {
                 state.epochs += 1;
-                (watch::Sender::new(expires + self.grace), state.epochs)
+                (watch::Sender::new(None), state.epochs)
             }
         };
-        state.clients.insert(id.to_owned(), ClientEntry { spec, hash, destinations, private, expires, close, epoch });
-        Ok(OffsetDateTime::now_utc() + lease)
+        state.clients.insert(id.to_owned(), ClientEntry { spec, hash, destinations, private, unnamed, lease, expires: None, close, epoch });
+        Ok(())
+    }
+
+    /// A stream of the controller's opened: its clients whose lease has not
+    /// lapsed are held again.
+    pub fn controller_opened(&self, controller: &str) {
+        let mut state = self.state();
+        *state.controllers.entry(controller.to_owned()).or_default() += 1;
+        let now = Instant::now();
+        for held in state.clients.values_mut().filter(|held| held.spec.controller == controller) {
+            if held.expires.is_some_and(|expires| now < expires) {
+                held.expires = None;
+                held.close.send_replace(None);
+            }
+        }
+    }
+
+    /// A stream of the controller's closed: once none is left open, each of
+    /// its clients' leases starts.
+    pub fn controller_closed(&self, controller: &str) {
+        let mut state = self.state();
+        let Some(open) = state.controllers.get_mut(controller) else { return };
+        *open -= 1;
+        if *open > 0 {
+            return;
+        }
+        state.controllers.remove(controller);
+        let now = Instant::now();
+        for held in state.clients.values_mut().filter(|held| held.spec.controller == controller && held.expires.is_none()) {
+            let expires = now + held.lease;
+            held.expires = Some(expires);
+            held.close.send_replace(Some(expires + self.grace));
+        }
+    }
+
+    /// Deletes the controller's clients that `keep` leaves out.
+    pub fn reconcile(&self, controller: &str, keep: &HashSet<String>) {
+        let mut state = self.state();
+        let dropped: Vec<String> = state
+            .clients
+            .iter()
+            .filter(|(id, held)| held.spec.controller == controller && !keep.contains(*id))
+            .map(|(id, _)| id.clone())
+            .collect();
+        let close = Instant::now() + self.grace;
+        for id in dropped {
+            if let Some(held) = state.clients.remove(&id) {
+                held.close.send_replace(Some(close));
+            }
+        }
     }
 
     /// Removes the client at once: requests on its open connections are
@@ -141,7 +216,7 @@ impl Registry {
     /// requests continue until the close, since a driver may only be late.
     pub fn delete_client(&self, id: &str) -> bool {
         let Some(held) = self.state().clients.remove(id) else { return false };
-        held.close.send_replace(Instant::now() + self.grace);
+        held.close.send_replace(Some(Instant::now() + self.grace));
         true
     }
 
@@ -202,12 +277,18 @@ impl Registry {
         // Hashed before the lookup, so an unknown id takes as long as a wrong secret.
         let presented: [u8; 32] = Sha256::digest(secret.as_bytes()).into();
         let state = self.state();
-        let entry = state.clients.get(&id).filter(|entry| Instant::now() < entry.expires).ok_or(Admit::Unauthenticated)?;
+        let now = Instant::now();
+        let entry =
+            state.clients.get(&id).filter(|entry| entry.expires.is_none_or(|expires| now < expires)).ok_or(Admit::Unauthenticated)?;
         if !bool::from(presented.ct_eq(&entry.hash)) {
             return Err(Admit::Unauthenticated);
         }
         let not_named = || Admit::NotNamed { client: id.clone(), group: entry.spec.group.clone() };
-        let action = *entry.destinations.get(target).ok_or_else(not_named)?;
+        let action = match entry.destinations.get(target) {
+            Some(action) => *action,
+            None if entry.unnamed.contains(&target.1) => Action::Tunnel,
+            None => return Err(not_named()),
+        };
         Ok(Admission {
             group: entry.spec.group.clone(),
             action,

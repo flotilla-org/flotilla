@@ -10,7 +10,11 @@ use http_body_util::{BodyExt, Full, combinators::BoxBody};
 use hyper::{body::Incoming, server::conn::http1, service::service_fn};
 use hyper_util::rt::TokioIo;
 use purser_types::{Action, destination};
-use tokio::{io::copy_bidirectional, net::TcpListener};
+use rigging_http_serve::UnixServer;
+use tokio::{
+    io::{AsyncRead, AsyncWrite, copy_bidirectional},
+    net::TcpListener,
+};
 use tracing::{Instrument, field::Empty, info, info_span, warn};
 
 use crate::{
@@ -22,30 +26,52 @@ use crate::{
 
 pub type Body = BoxBody<Bytes, hyper::Error>;
 
+/// Where harnesses connect.
+pub enum Listener {
+    Tcp(TcpListener),
+    Unix(UnixServer),
+}
+
 /// Accepts until the proxy stops. `lifetime` is the proxy's: each
 /// connection's tasks hold a copy, narrowed to its client once admitted.
-pub async fn serve(listener: TcpListener, shared: Arc<Shared>, lifetime: Lifetime) -> io::Result<()> {
+pub async fn serve(listener: Listener, shared: Arc<Shared>, lifetime: Lifetime) -> io::Result<()> {
     loop {
-        let (stream, peer) = tokio::select! {
-            accepted = listener.accept() => accepted?,
-            () = lifetime.stopping() => return Ok(()),
-        };
-        let shared = shared.clone();
-        let lifetime = lifetime.clone();
-        tokio::spawn(async move {
-            let ended = lifetime.clone();
-            let service = service_fn(move |request| {
-                let (shared, lifetime) = (shared.clone(), lifetime.clone());
-                async move { Ok::<_, Infallible>(connect(shared, lifetime, request).await) }
-            });
-            let connection = http1::Builder::new().serve_connection(TokioIo::new(stream), service).with_upgrades();
-            tokio::select! {
-                result = connection => if let Err(error) = result {
-                    info!(%peer, %error, "client connection ended");
-                },
-                () = ended.ended() => {},
+        let accepted = async {
+            match &listener {
+                Listener::Tcp(listener) => listener.accept().await.map(|(stream, peer)| {
+                    tokio::spawn(connection(stream, peer.to_string(), shared.clone(), lifetime.clone()));
+                }),
+                Listener::Unix(listener) => listener.accept().await.map(|stream| {
+                    let peer = match stream.peer_cred() {
+                        Ok(peer) => format!("unix uid={} pid={}", peer.uid(), peer.pid().unwrap_or_default()),
+                        Err(_) => "unix".into(),
+                    };
+                    tokio::spawn(connection(stream, peer, shared.clone(), lifetime.clone()));
+                }),
             }
-        });
+        };
+        tokio::select! {
+            accepted = accepted => accepted?,
+            () = lifetime.stopping() => return Ok(()),
+        }
+    }
+}
+
+async fn connection<IO>(stream: IO, peer: String, shared: Arc<Shared>, lifetime: Lifetime)
+where
+    IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let ended = lifetime.clone();
+    let service = service_fn(move |request| {
+        let (shared, lifetime) = (shared.clone(), lifetime.clone());
+        async move { Ok::<_, Infallible>(connect(shared, lifetime, request).await) }
+    });
+    let connection = http1::Builder::new().serve_connection(TokioIo::new(stream), service).with_upgrades();
+    tokio::select! {
+        result = connection => if let Err(error) = result {
+            info!(%peer, %error, "client connection ended");
+        },
+        () = ended.ended() => {},
     }
 }
 

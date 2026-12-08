@@ -13,7 +13,7 @@ mod proxy;
 mod registry;
 mod terminate;
 
-use std::{io, net::SocketAddr, sync::Arc, time::Duration};
+use std::{fs, io, net::SocketAddr, sync::Arc, time::Duration};
 
 use rigging_http_serve::{Caller, UnixServer};
 use rustls::{
@@ -30,11 +30,14 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use crate::{authority::Authority, config::Config, lifetime::Lifetime, registry::Registry};
+use crate::{authority::Authority, config::Config, lifetime::Lifetime, proxy::Listener, registry::Registry};
 
 /// What every connection shares.
 pub(crate) struct Shared {
     pub boot_id: String,
+    pub ca_pem: String,
+    /// Set to the moment open connections must close once the proxy stops.
+    pub stopping: watch::Receiver<Option<Instant>>,
     pub registry: Registry,
     pub authority: Authority,
     /// Offers HTTP/2 and HTTP/1.1.
@@ -53,7 +56,7 @@ impl Shared {
 /// A running proxy. Dropping it ends it at once; [`Running::stop`] gives open
 /// connections the grace.
 pub struct Running {
-    address: SocketAddr,
+    address: Option<SocketAddr>,
     boot_id: String,
     grace: Duration,
     shutdown: watch::Sender<Option<Instant>>,
@@ -63,37 +66,53 @@ pub struct Running {
 
 impl Running {
     pub async fn start(config: &Config) -> io::Result<Self> {
+        if config.listen.is_none() && config.proxy_socket.is_none() {
+            return Err(io::Error::other("the proxy needs listen, proxy_socket or both"));
+        }
         let provider = Arc::new(ring::default_provider());
         let authority = Authority::load(&config.ca_certificate, &config.ca_key, provider.clone())?;
         let upstream = upstream_tls(config, provider)?;
         let upstream_tls = alpn(&upstream, &[b"h2", b"http/1.1"]);
         let upstream_h1 = alpn(&upstream, &[b"http/1.1"]);
         let boot_id = Uuid::new_v4().to_string();
+        let (shutdown, stopping) = watch::channel(None);
         let shared = Arc::new(Shared {
             boot_id: boot_id.clone(),
+            ca_pem: fs::read_to_string(&config.ca_certificate)?,
+            stopping: stopping.clone(),
             registry: Registry::new(config.lease(), config.grace()),
             authority,
             upstream_tls,
             upstream_h1,
             allow_loopback: config.allow_loopback,
         });
-        let listener = TcpListener::bind(config.listen).await?;
-        let address = listener.local_addr()?;
+        let mut listeners = Vec::new();
+        let mut address = None;
+        if let Some(listen) = config.listen {
+            let listener = TcpListener::bind(listen).await?;
+            address = Some(listener.local_addr()?);
+            listeners.push(Listener::Tcp(listener));
+        }
+        if let Some(path) = &config.proxy_socket {
+            listeners.push(Listener::Unix(UnixServer::bind(path, 0o600).await?));
+        }
         let control = UnixServer::bind(&config.control_socket, 0o600).await?;
-        let (shutdown, stopping) = watch::channel(None);
         let (drain, drained) = mpsc::channel(1);
         let router = control::router(shared.clone());
         let mut control_stopping = stopping.clone();
-        let tasks = vec![
-            tokio::spawn(control.serve(router, Caller::<()>::Unix, async move {
-                let _ = control_stopping.wait_for(Option::is_some).await;
-            })),
-            tokio::spawn(proxy::serve(listener, shared, Lifetime::new(stopping, drain))),
-        ];
+        let mut tasks = vec![tokio::spawn(control.serve(router, Caller::<()>::Unix, async move {
+            let _ = control_stopping.wait_for(Option::is_some).await;
+        }))];
+        let lifetime = Lifetime::new(stopping, drain);
+        for listener in listeners {
+            tasks.push(tokio::spawn(proxy::serve(listener, shared.clone(), lifetime.clone())));
+        }
+        drop(lifetime);
         Ok(Self { address, boot_id, grace: config.grace(), shutdown, drained, tasks })
     }
 
-    pub fn address(&self) -> SocketAddr {
+    /// The TCP listener's address, when there is one.
+    pub fn address(&self) -> Option<SocketAddr> {
         self.address
     }
 

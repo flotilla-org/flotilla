@@ -10,7 +10,7 @@ use tokio::{
 /// copy to be dropped before it finishes stopping.
 #[derive(Clone)]
 pub struct Lifetime {
-    client: Option<watch::Receiver<Instant>>,
+    client: Option<watch::Receiver<Option<Instant>>>,
     shutdown: watch::Receiver<Option<Instant>>,
     _drain: mpsc::Sender<()>,
 }
@@ -21,7 +21,7 @@ impl Lifetime {
     }
 
     /// This lifetime, ending at the client's deadline too.
-    pub fn for_client(&self, close: watch::Receiver<Instant>) -> Self {
+    pub fn for_client(&self, close: watch::Receiver<Option<Instant>>) -> Self {
         Self { client: Some(close), ..self.clone() }
     }
 
@@ -51,17 +51,24 @@ impl Lifetime {
     }
 }
 
-/// Follows a deadline that may move, until it passes. Once nobody can move
-/// it any more, the last one set holds.
-async fn deadline(close: &mut watch::Receiver<Instant>) {
+/// Follows a deadline that may move or be lifted (`None`), until it passes.
+/// Once nobody can move it any more, the last one set holds.
+async fn deadline(close: &mut watch::Receiver<Option<Instant>>) {
     loop {
         let at = *close.borrow_and_update();
+        let passed = async {
+            match at {
+                Some(at) => sleep_until(at).await,
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
-            () = sleep_until(at) => return,
+            () = passed => return,
             changed = close.changed() => if changed.is_err() {
-                let at = *close.borrow();
-                sleep_until(at).await;
-                return;
+                match at {
+                    Some(at) => return sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
             },
         }
     }

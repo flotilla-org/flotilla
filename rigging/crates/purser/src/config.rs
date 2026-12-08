@@ -6,8 +6,14 @@ use serde::Deserialize;
 #[derive(Deserialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
-    /// Where harnesses send `CONNECT`.
-    pub listen: SocketAddr,
+    /// Where harnesses send `CONNECT` over TCP.
+    #[serde(default)]
+    pub listen: Option<SocketAddr>,
+    /// Where harnesses send `CONNECT` over a Unix socket, mode 0600, under the
+    /// same rules as the control socket. At least one of `listen` and
+    /// `proxy_socket` is needed.
+    #[serde(default)]
+    pub proxy_socket: Option<PathBuf>,
     /// The control API's Unix socket, mode 0600. Its directory must exist,
     /// belong to this user and admit nobody else.
     pub control_socket: PathBuf,
@@ -18,7 +24,8 @@ pub struct Config {
     /// PEM certificates trusted for upstream servers beside the Mozilla roots.
     #[serde(default)]
     pub upstream_roots: Option<PathBuf>,
-    /// A client's lease when its put names none.
+    /// How long a client is honoured after its controller's last event
+    /// stream closes, when its put names no lease.
     #[serde(default = "default_lease_seconds")]
     pub lease_seconds: u64,
     /// How long open connections outlive their client's lease, its deletion

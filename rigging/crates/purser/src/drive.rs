@@ -10,18 +10,18 @@ use std::{
     path::{Path, PathBuf},
     process::ExitStatus,
     sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
-use purser_types::{Binding, Client, Control, Credential, Destination, Header, Material};
+use purser_types::{Binding, Client, Control, Credential, Destination, Events, Header, Material, Unnamed};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 use tokio::{
     process::Command,
     signal::unix::{SignalKind, signal},
+    sync::{mpsc, oneshot},
     task::JoinHandle,
-    time::{Instant, MissedTickBehavior, interval},
 };
 use tracing::{info, warn};
 
@@ -36,6 +36,9 @@ pub struct DriveConfig {
     /// The CA certificate's path as the harness sees it.
     pub ca_certificate: PathBuf,
     pub client: String,
+    /// The controller id the client is kept under; the client's id when absent.
+    #[serde(default)]
+    pub controller: Option<String>,
     #[serde(default)]
     pub group: Option<String>,
     #[serde(default)]
@@ -44,16 +47,19 @@ pub struct DriveConfig {
     pub private: Vec<String>,
     #[serde(rename = "destination")]
     pub destinations: Vec<Destination>,
+    /// What happens to destinations not named; absent, they are refused.
+    #[serde(default)]
+    pub unnamed: Option<Unnamed>,
     pub credential: CredentialFile,
     #[serde(default)]
     pub harness: Harness,
-    /// How often the proxy and the material file are checked.
-    #[serde(default = "default_poll_seconds")]
-    pub poll_seconds: u64,
+    /// How many reconnects in a row may fail before the driver gives up.
+    #[serde(default = "default_reconnect_limit")]
+    pub reconnect_limit: u32,
 }
 
-fn default_poll_seconds() -> u64 {
-    5
+fn default_reconnect_limit() -> u32 {
+    3
 }
 
 #[derive(Deserialize, Debug)]
@@ -97,56 +103,78 @@ impl DriveConfig {
     fn binding(&self) -> String {
         format!("{}.{}", self.client, self.credential.id)
     }
+
+    fn controller(&self) -> &str {
+        self.controller.as_deref().unwrap_or(&self.client)
+    }
 }
 
 /// Puts the objects, runs `command` (or, without one, waits for a signal)
-/// with the harness's variables set, then deletes the objects. Returns the
-/// command's status.
+/// with the harness's variables set, then deletes the objects. SIGHUP reads
+/// the material file again. Returns the command's status.
 pub async fn run(config: DriveConfig, env_file: Option<&Path>, command: &[String]) -> io::Result<Option<ExitStatus>> {
-    let driver = Driver::start(config).await?;
+    let mut driver = Driver::start(config).await?;
     let result = async {
         if let Some(path) = env_file {
             write_env_file(path, driver.env())?;
         }
-        if command.is_empty() {
-            wait_for_signal().await?;
-            return Ok(None);
-        }
-        let mut child = Command::new(&command[0]).args(&command[1..]).envs(driver.env()).spawn()?;
-        tokio::select! {
-            status = child.wait() => status.map(Some),
-            result = wait_for_signal() => {
-                child.start_kill()?;
-                child.wait().await?;
-                result.map(|()| None)
+        // Before the child, so a signal never meets the default action.
+        let mut hangup = signal(SignalKind::hangup())?;
+        let mut terminate = signal(SignalKind::terminate())?;
+        let mut child = match command.split_first() {
+            Some((program, arguments)) => Some(Command::new(program).args(arguments).envs(driver.env()).spawn()?),
+            None => None,
+        };
+        let reloads = driver.reloads.clone();
+        let outcome = loop {
+            tokio::select! {
+                status = async {
+                    match child.as_mut() {
+                        Some(child) => child.wait().await,
+                        None => std::future::pending().await,
+                    }
+                } => return status.map(Some),
+                _ = hangup.recv() => if let Err(error) = reload(&reloads).await {
+                    warn!(%error, "reading or putting the material failed");
+                },
+                result = tokio::signal::ctrl_c() => break result.map(|()| None),
+                _ = terminate.recv() => break Ok(None),
+                error = driver.failed() => break Err(error),
             }
+        };
+        if let Some(child) = child.as_mut() {
+            child.start_kill()?;
+            child.wait().await?;
         }
+        outcome
     }
     .await;
     driver.stop().await;
     result
 }
 
-/// The objects put, and kept: the client's lease renewed at half its
-/// length, everything put again when the proxy's boot id changes, and the
-/// credential put with a newer generation when its material file changes.
+/// The objects put, and kept while the controller's event stream is open.
+/// When the stream ends the driver connects again and puts everything, with
+/// the same client secret; it gives up after `reconnect_limit` failures in a
+/// row.
 pub struct Driver {
     config: Arc<DriveConfig>,
     env: BTreeMap<String, String>,
-    keeper: JoinHandle<()>,
+    reloads: mpsc::Sender<Reload>,
+    /// `None` once it has given up and [`Driver::failed`] has said so.
+    keeper: Option<JoinHandle<io::Error>>,
 }
 
 impl Driver {
     pub async fn start(config: DriveConfig) -> io::Result<Self> {
         let config = Arc::new(config);
         let control = Control::new(&config.control_socket).map_err(io::Error::other)?;
-        let secret = secret()?;
-        let mut state = Kept { secret, material: String::new(), generation: 0, boot_id: String::new(), renew_at: Instant::now() };
-        state.read_material(&config)?;
-        state.put_all(&control, &config).await?;
+        let mut state = Kept { secret: secret()?, material: String::new(), generation: 0 };
+        let events = state.connect(&control, &config).await?;
         let env = harness_env(&config, &state.secret);
-        let keeper = tokio::spawn(keep(control, config.clone(), state));
-        Ok(Self { config, env, keeper })
+        let (reloads, requests) = mpsc::channel(1);
+        let keeper = tokio::spawn(keep(control, config.clone(), state, events, requests));
+        Ok(Self { config, env, reloads, keeper: Some(keeper) })
     }
 
     /// The harness's variables.
@@ -154,9 +182,25 @@ impl Driver {
         &self.env
     }
 
+    /// Reads the material file again, and puts the credential with a newer
+    /// generation if it changed.
+    pub async fn reload(&self) -> io::Result<()> {
+        reload(&self.reloads).await
+    }
+
+    /// Resolves if the driver gives up keeping the objects; after that, never again.
+    pub async fn failed(&mut self) -> io::Error {
+        let Some(keeper) = self.keeper.as_mut() else { return std::future::pending().await };
+        let error = keeper.await.unwrap_or_else(io::Error::other);
+        self.keeper = None;
+        error
+    }
+
     /// Stops keeping the objects and deletes them.
     pub async fn stop(self) {
-        self.keeper.abort();
+        if let Some(keeper) = self.keeper {
+            keeper.abort();
+        }
         if let Ok(control) = Control::new(&self.config.control_socket) {
             take_down(&control, &self.config).await;
         }
@@ -167,8 +211,6 @@ struct Kept {
     secret: String,
     material: String,
     generation: u64,
-    boot_id: String,
-    renew_at: Instant,
 }
 
 impl Kept {
@@ -195,56 +237,87 @@ impl Kept {
         }
     }
 
-    async fn put_client(&mut self, control: &Control, config: &DriveConfig) -> io::Result<()> {
+    async fn put_credential(&self, control: &Control, config: &DriveConfig) -> io::Result<()> {
+        control.put_credential(&config.credential.id, &self.credential(&config.credential)).await.map_err(io::Error::other)
+    }
+
+    /// Opens the controller's stream, then puts the client, credential and
+    /// binding, and the controller's full set of clients.
+    async fn connect(&mut self, control: &Control, config: &DriveConfig) -> io::Result<Events> {
+        self.read_material(config)?;
+        let (connected, events) = control.events(config.controller()).await.map_err(io::Error::other)?;
         let client = Client {
+            controller: config.controller().to_owned(),
             group: config.group.clone(),
             credential_sha256: hex(&Sha256::digest(self.secret.as_bytes())),
             destinations: config.destinations.clone(),
             private: config.private.clone(),
+            unnamed: config.unnamed.clone(),
             lease_seconds: config.lease_seconds,
         };
-        let lease = control.put_client(&config.client, &client).await.map_err(io::Error::other)?;
-        let remaining = (lease.lease_expires_at - OffsetDateTime::now_utc()).max(time::Duration::ZERO);
-        self.renew_at = Instant::now() + Duration::try_from(remaining / 2).unwrap_or_default();
-        Ok(())
-    }
-
-    async fn put_all(&mut self, control: &Control, config: &DriveConfig) -> io::Result<()> {
-        let boot_id = control.status().await.map_err(io::Error::other)?.boot_id;
-        self.put_client(control, config).await?;
-        control.put_credential(&config.credential.id, &self.credential(&config.credential)).await.map_err(io::Error::other)?;
+        control.put_client(&config.client, &client).await.map_err(io::Error::other)?;
+        self.put_credential(control, config).await?;
         let binding = Binding { client: config.client.clone(), credential: config.credential.id.clone() };
         control.put_binding(&config.binding(), &binding).await.map_err(io::Error::other)?;
-        // Only now, so a put that failed is tried again on the next tick.
-        self.boot_id = boot_id;
-        Ok(())
+        control.put_controller_clients(config.controller(), std::slice::from_ref(&config.client)).await.map_err(io::Error::other)?;
+        info!(boot_id = connected.boot_id, "objects put");
+        Ok(events)
     }
 
-    async fn tick(&mut self, control: &Control, config: &DriveConfig) -> io::Result<()> {
-        if control.status().await.map_err(io::Error::other)?.boot_id != self.boot_id {
-            info!("the proxy restarted; putting the objects again");
-            return self.put_all(control, config).await;
-        }
+    async fn reload(&mut self, control: &Control, config: &DriveConfig) -> io::Result<()> {
         if self.read_material(config)? {
             info!(generation = self.generation, "material changed; putting a new generation");
-            control.put_credential(&config.credential.id, &self.credential(&config.credential)).await.map_err(io::Error::other)?;
-        }
-        if Instant::now() >= self.renew_at {
-            self.put_client(control, config).await?;
+            self.put_credential(control, config).await?;
         }
         Ok(())
     }
 }
 
-async fn keep(control: Control, config: Arc<DriveConfig>, mut state: Kept) {
-    let mut ticks = interval(Duration::from_secs(config.poll_seconds));
-    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+/// Holds the stream, reconnecting when it ends; returns once reconnecting
+/// has failed `reconnect_limit` times in a row.
+async fn keep(
+    control: Control,
+    config: Arc<DriveConfig>,
+    mut state: Kept,
+    mut events: Events,
+    mut reloads: mpsc::Receiver<Reload>,
+) -> io::Error {
     loop {
-        ticks.tick().await;
-        if let Err(error) = state.tick(&control, &config).await {
-            warn!(%error, "keeping the proxy's objects failed; trying again");
-        }
+        let ended = events.ended();
+        tokio::pin!(ended);
+        let error = loop {
+            tokio::select! {
+                error = &mut ended => break error,
+                Some(done) = reloads.recv() => {
+                    let _ = done.send(state.reload(&control, &config).await);
+                }
+            }
+        };
+        info!(%error, "the event stream ended; connecting again");
+        let mut failures = 0;
+        events = loop {
+            match state.connect(&control, &config).await {
+                Ok(events) => break events,
+                Err(error) => {
+                    failures += 1;
+                    warn!(%error, failures, "connecting again failed");
+                    if failures >= config.reconnect_limit {
+                        return error;
+                    }
+                }
+            }
+        };
     }
+}
+
+/// A request to read the material again, answered once it is put.
+type Reload = oneshot::Sender<io::Result<()>>;
+
+async fn reload(reloads: &mpsc::Sender<Reload>) -> io::Result<()> {
+    let (done, answer) = oneshot::channel();
+    let gone = || io::Error::other("the driver has stopped keeping its objects");
+    reloads.send(done).await.map_err(|_| gone())?;
+    answer.await.map_err(|_| gone())?
 }
 
 async fn take_down(control: &Control, config: &DriveConfig) {
@@ -273,14 +346,6 @@ fn write_env_file(path: &Path, env: &BTreeMap<String, String>) -> io::Result<()>
         writeln!(file, "{name}={value}")?;
     }
     Ok(())
-}
-
-async fn wait_for_signal() -> io::Result<()> {
-    let mut terminate = signal(SignalKind::terminate())?;
-    tokio::select! {
-        result = tokio::signal::ctrl_c() => result,
-        _ = terminate.recv() => Ok(()),
-    }
 }
 
 fn secret() -> io::Result<String> {

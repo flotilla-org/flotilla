@@ -49,7 +49,7 @@ mod cli {
         match Cli::parse().command {
             Command::Serve { config } => {
                 let running = Running::start(&Config::load(&config)?).await?;
-                tracing::info!(address = %running.address(), boot_id = running.boot_id(), "purser listening");
+                tracing::info!(address = ?running.address(), boot_id = running.boot_id(), "purser listening");
                 let mut terminate = signal(SignalKind::terminate())?;
                 tokio::select! {
                     result = tokio::signal::ctrl_c() => result?,
