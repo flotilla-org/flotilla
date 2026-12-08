@@ -8,6 +8,7 @@
 #![allow(clippy::double_must_use)]
 
 mod agent_material;
+pub mod capture;
 mod clone_delivery;
 mod codex_central;
 mod credential;

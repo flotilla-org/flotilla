@@ -626,6 +626,10 @@ impl EnvironmentRuntime for DockerControllerRuntime {
     }
 
     async fn cleanup(&self, environment_ref: &str) -> Result<(), String> {
+        // A captured vessel's client and bindings go once its work is pushed and archived.
+        if let Some(purser) = &self.state.purser {
+            purser.release(environment_ref).await?;
+        }
         // An SSH host's vessel agents go with its Environment (#3792).
         if let (Some(vessels), Some(profile)) = (&self.state.ssh_host_vessels, self.state.ssh_host.get(environment_ref)) {
             vessels.retire_environment(profile).await;

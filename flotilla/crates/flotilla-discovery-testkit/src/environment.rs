@@ -93,6 +93,7 @@ pub fn ready_placement_advertisements() -> Vec<flotilla_environment::environment
             capabilities: injected_capabilities(),
             readiness: ProviderReadiness::Ready,
             drydock: None,
+            capture: None,
         })
         .collect()
 }

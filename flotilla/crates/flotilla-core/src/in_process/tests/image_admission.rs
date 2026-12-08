@@ -350,6 +350,7 @@ async fn make_drydock(fixture: &Fixture) {
         )),
         readiness: flotilla_protocol::provider::ProviderReadiness::Ready,
         drydock: Some(flotilla_resources::PublicationId { scope: "drydock:lab".into(), name: "drydock/api".into() }),
+        capture: None,
         ..Default::default()
     };
     status.capabilities.insert(flotilla_resources::ENVIRONMENT_PROVIDERS_CAPABILITY.into(), serde_json::json!([provider]));

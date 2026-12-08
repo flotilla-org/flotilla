@@ -17,7 +17,8 @@ use flotilla_provider_runtime::host_environment::{HostEnvironment, HostSupply};
 #[cfg(target_os = "linux")]
 use flotilla_provider_runtime::ssh_runner::SshCommandRunner;
 
-use super::super::account_access::reconcile_place_provisions;
+use super::super::account_access::{recapture_accounts, reconcile_place_provisions};
+use super::super::purser::{self, testing::start_purser, Purser};
 use super::ssh_host_vessels::{VesselKey, VesselPaths};
 #[cfg(target_os = "linux")]
 use super::vessel_support::store_entry;
@@ -325,6 +326,8 @@ struct SshHostRuntime {
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     /// The host's discovery bag, which places each vessel's paths.
     bag: EnvironmentBag,
+    /// This daemon's purser controller, whose scopes resolve as a test sets them.
+    purser: (Arc<Purser>, purser::testing::Fixed),
 }
 
 /// The runtime for one crew of `adapter` on `host`, with the Claude credential
@@ -412,6 +415,7 @@ async fn ssh_host_runtime(host: SshHost, adapter: &str) -> SshHostRuntime {
     let agents = RunnerVesselAgents::new(Arc::clone(&runner), registry);
     let vessel = VesselPaths::new(&profile.env_bag, &VesselKey::new(&environment_id, &launch)).expect("vessel paths");
     let bag = profile.env_bag.clone();
+    let purser = Purser::fixed("node-a");
     let state = Arc::new(
         ControllerRuntimeState::new(
             Arc::clone(&daemon),
@@ -427,6 +431,7 @@ async fn ssh_host_runtime(host: SshHost, adapter: &str) -> SshHostRuntime {
         .with_ssh_host_vessels(Some(vessels_over(agents.clone(), temp.path())))
         .with_environment_tools(EnvironmentToolProvisioner::new(Vec::new()))
         .with_credential_store(credential_store)
+        .with_purser(purser.0.clone())
         .with_agent_material(Arc::new(test_agent_material_registry(Arc::new(TestEnvVars::new([
             ("HOME", daemon_home.display().to_string()),
             (FLOTILLA_SKILLS_DIR_ENV, source.supply.display().to_string()),
@@ -454,7 +459,7 @@ async fn ssh_host_runtime(host: SshHost, adapter: &str) -> SshHostRuntime {
         env: session_env,
         pool: "cleat".to_string(),
     };
-    SshHostRuntime { _temp: temp, daemon_home, daemon, convoy, state, pool, agents, vessel, spec, bag }
+    SshHostRuntime { _temp: temp, daemon_home, daemon, convoy, state, pool, agents, vessel, spec, bag, purser }
 }
 
 /// The owning daemon's central Codex login under `home`, as its refresher leaves it.
@@ -1224,6 +1229,32 @@ async fn a_refreshed_token_is_pushed_into_the_bound_home_without_moving_the_bind
     assert_ne!(generation(&pushed), generation(&delivered));
     assert_eq!(generation(&pushed), Some(flotilla_resources::account_access::material_generation("generation-two").into()));
     assert_eq!(binding(&runtime.daemon, &runtime.convoy).await.spec, bound);
+}
+
+// Behaviour: a vessel captured again, as a restart's re-adoption captures it under a fresh
+// client, has its delivered account put back to its purser and bound to that client, though its
+// material generation has not moved and the place pass pushes nothing.
+#[tokio::test(start_paused = true)]
+async fn a_recaptured_place_has_its_delivered_account_bound_again() {
+    let tokens = TempDir::new().expect("token dir");
+    let token = tokens.path().join("box-a");
+    fs::write(&token, "box-a-token").expect("token");
+    let (runtime, _host, _runtime_dir) = bound_ssh_host_crew(&token).await;
+    let (purser, fixed) = &runtime.purser;
+    let dir = TempDir::new().expect("purser directory");
+    let (_running, endpoints) = start_purser(dir.path(), "purser").await;
+    fixed.lock().expect("fixed endpoints").insert("fleet".into(), endpoints);
+    purser.capture(ENVIRONMENT, "fleet", None, async |_| Ok(())).await.expect("captured again");
+    reconcile_place_provisions(&runtime.state, NAMESPACE).await.expect("place pass");
+    let before = purser.held("fleet").await;
+
+    recapture_accounts(&runtime.state, ENVIRONMENT).await.expect("accounts put back");
+
+    let (credentials, bindings) = purser.held("fleet").await;
+    let account = "node-a/claude-claude-box-a@api.anthropic.com:443".to_owned();
+    assert_eq!(before, (Vec::new(), Vec::new()), "the place pass alone puts nothing");
+    assert_eq!(credentials, std::slice::from_ref(&account));
+    assert_eq!(bindings, [format!("node-a/{ENVIRONMENT}+{account}")]);
 }
 
 // Acceptance (#3907 grant withdrawal, at the place): once the binding is revoked, the place

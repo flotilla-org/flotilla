@@ -99,5 +99,9 @@ fn missing_requirement(provider: &ProviderAdvertisement, checkout: CheckoutStrat
     if checkout == CheckoutStrategy::HostWorktree && !capabilities.material_modes.contains(&MaterialMode::Shared) {
         return Some(format!("ready but no {:?} material", MaterialMode::Shared));
     }
+    // A captured instance never falls back to running its vessels open.
+    if let Some(unmet) = provider.capture.as_ref().and_then(|capture| capture.unmet.as_ref()) {
+        return Some(format!("runs its vessels captured, and cannot: {unmet}"));
+    }
     None
 }

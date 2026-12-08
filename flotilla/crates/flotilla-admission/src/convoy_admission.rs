@@ -2946,6 +2946,7 @@ impl AdmissionReadContext<'_> {
                         provider_instance: crate::support::provider_instance(selected).map(str::to_owned),
                         provider_workspace_root: frozen.workspace_root,
                         provider_storage_host: frozen.storage_host,
+                        provider_capture: frozen.capture,
                         minimal_alternatives: alternatives.clone(),
                         escalation_reason: intent.escalation_reason.clone(),
                         kind: selected.metadata.name.clone(),
@@ -2992,6 +2993,7 @@ impl AdmissionReadContext<'_> {
                         provider_instance: crate::support::provider_instance(selected).map(str::to_owned),
                         provider_workspace_root: frozen.workspace_root,
                         provider_storage_host: frozen.storage_host,
+                        provider_capture: frozen.capture,
                         minimal_alternatives: result.1.clone(),
                         escalation_reason: intent.escalation_reason.clone(),
                         kind: selected.metadata.name.clone(),
@@ -3236,6 +3238,7 @@ impl AdmissionReadContext<'_> {
                 provider_instance: crate::support::provider_instance(selected).map(str::to_owned),
                 provider_workspace_root: frozen.workspace_root,
                 provider_storage_host: frozen.storage_host,
+                provider_capture: frozen.capture,
                 minimal_alternatives,
                 escalation_reason: intent.escalation_reason.clone(),
                 kind: selected.metadata.name.clone(),
@@ -4950,6 +4953,7 @@ pub async fn register_host_direct_kind(engine: &flotilla_provisioning_testkit::E
         kind: Some(ProviderKind::new(EnvironmentClass::HostDirect, "fixture")),
         readiness: ProviderReadiness::Ready,
         drydock: None,
+        capture: None,
         capabilities: ProviderCapabilities {
             material_modes: vec![MaterialMode::Shared],
             checkout_strategies: vec![CheckoutStrategy::HostWorktree],
@@ -5356,6 +5360,7 @@ mod tests {
                     provider_instance: None,
                     provider_workspace_root: None,
                     provider_storage_host: None,
+                    provider_capture: None,
                     kind: "remote-policy".into(),
                     target_host: PlacementTargetHost { reference: CanonicalHostId::resolved("remote"), display_name: "remote".into() },
                     minimal_alternatives: Vec::new(),
@@ -5397,6 +5402,7 @@ mod tests {
             kind: Some(ProviderKind::new(EnvironmentClass::CloudSandbox, "docker_engine")),
             readiness: ProviderReadiness::Ready,
             drydock: Some(lab()),
+            capture: None,
             capabilities: ProviderCapabilities {
                 material_modes: vec![MaterialMode::Frozen, MaterialMode::Pushed],
                 checkout_strategies: vec![CheckoutStrategy::CloneInVessel],
@@ -5460,7 +5466,11 @@ mod tests {
         let frozen = crate::support::frozen_provider(&*hosts, "flotilla", &selected).await.expect("frozen");
         assert_eq!(
             frozen,
-            crate::support::FrozenProvider { workspace_root: Some("/workspace".to_string()), storage_host: Some("host".to_string()) }
+            crate::support::FrozenProvider {
+                workspace_root: Some("/workspace".to_string()),
+                storage_host: Some("host".to_string()),
+                capture: None
+            }
         );
         assert!(!selected.metadata.labels.contains_key(flotilla_environment::environment::ENVIRONMENT_PROVIDER_INSTANCE_LABEL));
     }
@@ -5562,6 +5572,7 @@ mod tests {
                 kind: Some(ProviderKind::new(EnvironmentClass::Container, "docker")),
                 readiness: readiness.clone(),
                 drydock: None,
+                capture: None,
                 capabilities: ProviderCapabilities {
                     material_modes: vec![MaterialMode::Shared],
                     checkout_strategies: vec![CheckoutStrategy::HostWorktree],
@@ -6147,6 +6158,7 @@ mod tests {
                     kind: Some(ProviderKind::new(EnvironmentClass::HostDirect, "fixture")),
                     readiness: ProviderReadiness::Ready,
                     drydock: None,
+                    capture: None,
                     capabilities: ProviderCapabilities {
                         material_modes: vec![MaterialMode::Shared],
                         checkout_strategies: vec![CheckoutStrategy::HostWorktree],

@@ -313,6 +313,7 @@ pub async fn resolve_placement_provider(
     Ok(FrozenProvider {
         workspace_root: Some(selected.capabilities.workspace_root.to_string_lossy().into_owned()),
         storage_host: selected.capabilities.storage_host.clone(),
+        capture: selected.capture.as_ref().map(|capture| capture.purser.clone()),
     })
 }
 
@@ -321,6 +322,8 @@ pub async fn resolve_placement_provider(
 pub struct FrozenProvider {
     pub workspace_root: Option<String>,
     pub storage_host: Option<String>,
+    /// The purser scope a captured instance's vessels use.
+    pub capture: Option<String>,
 }
 
 pub async fn frozen_provider(

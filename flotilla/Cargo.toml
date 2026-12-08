@@ -123,6 +123,9 @@ rigging-relay-protocol = { git = "https://github.com/flotilla-org/rigging", bran
 # Tender's control API and Binding paths (#4401); the daemon itself only in tests.
 tender-types = { git = "https://github.com/flotilla-org/rigging", branch = "main" }
 tender = { git = "https://github.com/flotilla-org/rigging", branch = "main" }
+# Purser's control API and its client (#4711); the proxy itself only in tests.
+purser-types = { git = "https://github.com/flotilla-org/rigging", branch = "main" }
+purser = { git = "https://github.com/flotilla-org/rigging", branch = "main" }
 # The Agent View client a feeder's conversation is watched with, its event contract, and the
 # Fearnought server and its test feeder, built for the tests that run them.
 fearnought-client = { git = "https://github.com/flotilla-org/fearnought", branch = "main" }

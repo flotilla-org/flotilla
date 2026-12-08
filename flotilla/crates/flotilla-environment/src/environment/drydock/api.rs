@@ -32,6 +32,10 @@ pub trait ProviderApi: Send + Sync {
     async fn reach_kind(&self, provider: &str, id: &str) -> ApiResult<ReachKind>;
     /// A connection to the vessel's agent that drydock's host carries (a relay reach).
     async fn relay(&self, provider: &str, id: &str) -> ApiResult<ByteStream>;
+    /// Capture the vessel's egress to a proxy on drydock's machine.
+    async fn put_egress(&self, _provider: &str, _id: &str, _request: &EgressCaptureRequest) -> ApiResult<EgressCapture> {
+        Err(ApiError::not_found("unknown route"))
+    }
 }
 
 /// A failed call. The text is drydock's own: a provider's explanation is
@@ -162,6 +166,21 @@ pub struct Capabilities {
     /// Whether the engine maps the guest's users to others on its machine; absent where it does not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remaps_users: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub egress: Option<EgressCapability>,
+}
+/// How a guest's traffic can leave, as far as this adapter reads it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EgressCapability {
+    pub routes: Vec<EgressRoute>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EgressRoute {
+    /// Drydock can capture the vessel's egress to a caller's proxy.
+    TransparentProxy,
+    #[serde(other)]
+    Other,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StorageDeclaration {
@@ -430,6 +449,35 @@ pub struct OutwardRequest {
 pub struct Outward {
     pub guest: Guest,
     pub destination: OutwardDestination,
+    pub ready: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<ExposureError>,
+}
+/// Where a vessel's captured egress goes, on drydock's machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EgressUpstream {
+    /// An absolute Unix socket path.
+    Unix(String),
+}
+/// `PUT …/egress`.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct EgressCaptureRequest {
+    pub upstream: EgressUpstream,
+    /// The trust bundle drydock writes into the vessel.
+    pub ca_pem: String,
+    /// The proxy's client credential as `user:secret`.
+    pub proxy_authorization: String,
+}
+impl std::fmt::Debug for EgressCaptureRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EgressCaptureRequest").field("upstream", &self.upstream).finish_non_exhaustive()
+    }
+}
+/// A vessel's egress capture as drydock reports it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EgressCapture {
+    pub upstream: EgressUpstream,
     pub ready: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<ExposureError>,

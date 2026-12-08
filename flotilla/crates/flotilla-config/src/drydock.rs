@@ -9,6 +9,13 @@ pub struct LabReach {
     pub hostname: String,
     pub port: u16,
 }
+/// An instance whose vessels run captured: all their egress through the purser Tender publishes
+/// `purser/proxy` and `purser/control` of under `purser`, a scope.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Capture {
+    pub purser: String,
+}
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Integration {
@@ -31,6 +38,8 @@ pub struct LocalDrydockd {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DrydockSettings {
     pub lab_reach: BTreeMap<String, LabReach>,
+    /// The instances whose vessels run captured, by instance.
+    pub capture: BTreeMap<String, Capture>,
     /// The publication naming the drydockd this flotillad embeds.
     pub publication: Option<PublicationId>,
     /// The other drydockds this flotillad drives.
@@ -40,6 +49,7 @@ pub struct DrydockSettings {
 #[serde(deny_unknown_fields)]
 struct Provider {
     lab_reach: Option<LabReach>,
+    capture: Option<Capture>,
 }
 
 pub fn split_configuration(text: &str) -> Result<(String, DrydockSettings), String> {
@@ -60,7 +70,14 @@ pub fn split_configuration(text: &str) -> Result<(String, DrydockSettings), Stri
         document.insert("providers".into(), providers);
     }
     let mut reach = BTreeMap::new();
+    let mut capture = BTreeMap::new();
     for (name, provider) in integration.provider {
+        if let Some(captured) = provider.capture {
+            if captured.purser.trim().is_empty() {
+                return Err(format!("provider `{name}` is captured by an empty purser scope"));
+            }
+            capture.insert(name.clone(), captured);
+        }
         if let Some(lab) = provider.lab_reach {
             if lab.hostname.is_empty() || lab.hostname.contains(['\n', '\r', ' ', '\t']) || lab.port == 0 {
                 return Err("lab reach requires a hostname and nonzero port".into());
@@ -68,7 +85,7 @@ pub fn split_configuration(text: &str) -> Result<(String, DrydockSettings), Stri
             reach.insert(name, lab);
         }
     }
-    let settings = DrydockSettings { lab_reach: reach, publication: integration.publication, drydockds: integration.drydockd };
+    let settings = DrydockSettings { lab_reach: reach, capture, publication: integration.publication, drydockds: integration.drydockd };
     Ok((toml::to_string(&document).map_err(|_| "invalid drydock configuration")?, settings))
 }
 
@@ -101,6 +118,16 @@ mod tests {
             assert!(provider.contains("[providers.daytona]"), "{provider}");
             assert_eq!(settings.lab_reach["daytona"].port, port);
         }
+    }
+
+    // A captured instance names the Tender scope its purser publishes under; drydock never sees it.
+    #[test]
+    fn a_captured_instance_names_its_purser_scope() {
+        let text = "[providers.engine]\nmodule='docker_engine'\n[flotilla.provider.engine]\ncapture={purser='purser:lab'}\n";
+        let (provider, settings) = split_configuration(text).unwrap();
+        assert!(!provider.contains("purser"), "{provider}");
+        assert_eq!(settings.capture["engine"], Capture { purser: "purser:lab".into() });
+        assert!(split_configuration("[flotilla.provider.engine]\ncapture={purser=' '}\n").is_err());
     }
 
     // A flotillad names the drydockd it embeds, and the others it drives by socket, by their

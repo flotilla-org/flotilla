@@ -58,6 +58,8 @@ pub(super) struct RuntimeHealth {
 pub(super) struct HostObservations {
     provider_advertisements: Arc<tokio::sync::RwLock<Option<ProviderObservation>>>,
     fulfilment_facts: Arc<tokio::sync::RwLock<Option<BTreeMap<String, FulfilmentFacts>>>>,
+    /// Resolves captured instances' purser scopes as each advertisement is read.
+    purser: Arc<std::sync::OnceLock<Arc<super::purser::Purser>>>,
 }
 
 #[derive(Clone)]
@@ -77,15 +79,29 @@ impl HostObservations {
         *self.provider_advertisements.write().await = Some(ProviderObservation { at: tokio::time::Instant::now(), providers });
     }
 
+    pub(super) fn set_purser(&self, purser: Arc<super::purser::Purser>) {
+        let _ = self.purser.set(purser);
+    }
+
     async fn provider_advertisements(&self) -> Option<Vec<flotilla_protocol::provider::ProviderAdvertisement>> {
-        let observed = self.provider_advertisements.read().await;
-        let observation = observed.as_ref()?;
-        let mut providers = observation.providers.clone();
-        if observation.at.elapsed() >= Duration::from_secs(flotilla_resources::HEARTBEAT_READY_TTL_SECS as u64) {
-            for provider in &mut providers {
-                provider.readiness =
-                    flotilla_protocol::provider::ProviderReadiness::Unknown { reason: "provider readiness observation expired".into() };
+        let mut providers = {
+            let observed = self.provider_advertisements.read().await;
+            let observation = observed.as_ref()?;
+            let mut providers = observation.providers.clone();
+            if observation.at.elapsed() >= Duration::from_secs(flotilla_resources::HEARTBEAT_READY_TTL_SECS as u64) {
+                for provider in &mut providers {
+                    provider.readiness =
+                        flotilla_protocol::provider::ProviderReadiness::Unknown { reason: "provider readiness observation expired".into() };
+                }
             }
+            providers
+        };
+        // A scope that does not resolve now is the instance's unmet fact, which placement refuses on.
+        for capture in providers.iter_mut().filter_map(|provider| provider.capture.as_mut()).filter(|capture| capture.unmet.is_none()) {
+            capture.unmet = match self.purser.get() {
+                Some(purser) => purser.resolve(&capture.purser).await.err(),
+                None => Some(format!("purser scope `{}` does not resolve: this daemon controls no purser", capture.purser)),
+            };
         }
         Some(providers)
     }

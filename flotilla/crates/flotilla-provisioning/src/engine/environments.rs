@@ -106,6 +106,7 @@ pub fn request_of(
                 probe_needs: cloud.probe_needs.clone(),
                 mounts: cloud.mounts.clone(),
                 user: cloud.user,
+                capture: cloud.capture.clone(),
             };
             recipe.validate(image_build.as_ref())?;
             (Recipe::of(&recipe)?, image_build)
@@ -154,6 +155,7 @@ pub fn spec_of(request: &EnvironmentRequest) -> Result<EnvironmentSpec, String> 
                 env: recipe.env,
                 mounts: recipe.mounts,
                 user: recipe.user,
+                capture: recipe.capture,
             });
         }
     }

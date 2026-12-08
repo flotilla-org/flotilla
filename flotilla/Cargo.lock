@@ -104,6 +104,45 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "33ca55ee147b1926dbea904f50fe4902494e97bc742205abbbf10c709e43815f"
 
 [[package]]
+name = "asn1-rs"
+version = "0.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b7f43a50ac4fdca5df8e885c21b835997f0a1cdee65494a6847694a98652d9d8"
+dependencies = [
+ "asn1-rs-derive",
+ "asn1-rs-impl",
+ "displaydoc",
+ "nom",
+ "num-traits",
+ "rusticata-macros",
+ "thiserror 2.0.18",
+ "time",
+]
+
+[[package]]
+name = "asn1-rs-derive"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3109e49b1e4909e9db6515a30c633684d68cdeaa252f215214cb4fa1a5bfee2c"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.117",
+ "synstructure",
+]
+
+[[package]]
+name = "asn1-rs-impl"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b18050c2cd6fe86c3a76584ef5e0baf286d038cda203eb6223df2cc413565f7"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.117",
+]
+
+[[package]]
 name = "async-stream"
 version = "0.3.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -383,7 +422,7 @@ version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0700ddab506f33b20a03b13996eccd309a48e5ff77d0d95926aa0210fb4e95f1"
 dependencies = [
- "bit-vec",
+ "bit-vec 0.6.3",
 ]
 
 [[package]]
@@ -391,6 +430,15 @@ name = "bit-vec"
 version = "0.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "349f9b6a179ed607305526ca489b34ad0a41aed5f7980fa90eb03160b69598fb"
+
+[[package]]
+name = "bit-vec"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b71798fca2c1fe1086445a7258a4bc81e6e49dcd24c8d0dd9a1e57395b603f51"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "bitflags"
@@ -984,12 +1032,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "der-parser"
+version = "10.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "07da5016415d5a3c4dd39b11ed26f915f52fc4e0dc197d87908bc916e51bc1a6"
+dependencies = [
+ "asn1-rs",
+ "displaydoc",
+ "nom",
+ "num-bigint",
+ "num-traits",
+ "rusticata-macros",
+]
+
+[[package]]
 name = "deranged"
 version = "0.5.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7cd812cc2bc1d69d4764bd80df88b4317eaef9e773c75226407d9bc0876b211c"
 dependencies = [
  "powerfmt",
+ "serde_core",
 ]
 
 [[package]]
@@ -1081,7 +1144,7 @@ dependencies = [
 [[package]]
 name = "drydock"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/drydock?branch=main#577c70f215fbde6eec4bc1b004f29e429659cf0a"
+source = "git+https://github.com/flotilla-org/drydock?branch=main#bd33b632228d39f4101e21ceb1fc3f2cf004fc40"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -1124,10 +1187,11 @@ dependencies = [
 [[package]]
 name = "drydock-agent"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/drydock?branch=main#577c70f215fbde6eec4bc1b004f29e429659cf0a"
+source = "git+https://github.com/flotilla-org/drydock?branch=main#bd33b632228d39f4101e21ceb1fc3f2cf004fc40"
 dependencies = [
  "async-trait",
  "axum",
+ "base64 0.22.1",
  "bytes",
  "drydock-protocol",
  "drydock-transport",
@@ -1168,7 +1232,7 @@ dependencies = [
 [[package]]
 name = "drydock-client"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/drydock?branch=main#577c70f215fbde6eec4bc1b004f29e429659cf0a"
+source = "git+https://github.com/flotilla-org/drydock?branch=main#bd33b632228d39f4101e21ceb1fc3f2cf004fc40"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -1197,7 +1261,7 @@ dependencies = [
 [[package]]
 name = "drydock-host"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/drydock?branch=main#577c70f215fbde6eec4bc1b004f29e429659cf0a"
+source = "git+https://github.com/flotilla-org/drydock?branch=main#bd33b632228d39f4101e21ceb1fc3f2cf004fc40"
 dependencies = [
  "async-trait",
  "axum",
@@ -1238,7 +1302,7 @@ dependencies = [
 [[package]]
 name = "drydock-oci"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/drydock?branch=main#577c70f215fbde6eec4bc1b004f29e429659cf0a"
+source = "git+https://github.com/flotilla-org/drydock?branch=main#bd33b632228d39f4101e21ceb1fc3f2cf004fc40"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -1254,7 +1318,7 @@ dependencies = [
 [[package]]
 name = "drydock-protocol"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/drydock?branch=main#577c70f215fbde6eec4bc1b004f29e429659cf0a"
+source = "git+https://github.com/flotilla-org/drydock?branch=main#bd33b632228d39f4101e21ceb1fc3f2cf004fc40"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -1268,7 +1332,7 @@ dependencies = [
 [[package]]
 name = "drydock-provider"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/drydock?branch=main#577c70f215fbde6eec4bc1b004f29e429659cf0a"
+source = "git+https://github.com/flotilla-org/drydock?branch=main#bd33b632228d39f4101e21ceb1fc3f2cf004fc40"
 dependencies = [
  "async-trait",
  "axum",
@@ -1289,7 +1353,7 @@ dependencies = [
 [[package]]
 name = "drydock-transport"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/drydock?branch=main#577c70f215fbde6eec4bc1b004f29e429659cf0a"
+source = "git+https://github.com/flotilla-org/drydock?branch=main#bd33b632228d39f4101e21ceb1fc3f2cf004fc40"
 dependencies = [
  "async-trait",
  "axum",
@@ -1790,6 +1854,7 @@ dependencies = [
 name = "flotilla-build-features"
 version = "0.1.0"
 dependencies = [
+ "displaydoc",
  "libc",
  "log",
  "proc-macro2",
@@ -1976,6 +2041,9 @@ dependencies = [
  "generic-array",
  "getrandom 0.2.17",
  "libc",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
  "pkcs8",
  "rand_core 0.6.4",
  "sha2",
@@ -2003,6 +2071,8 @@ dependencies = [
  "flotilla-build-features",
  "lazy_static",
  "libc",
+ "serde",
+ "serde_core",
  "time",
 ]
 
@@ -2640,6 +2710,8 @@ dependencies = [
  "opentelemetry_sdk",
  "percent-encoding",
  "prometheus-parse",
+ "purser",
+ "purser-types",
  "reqwest 0.13.2",
  "rigging-condition",
  "rigging-http-serve",
@@ -5234,7 +5306,7 @@ dependencies = [
  "js-sys",
  "p256",
  "p384",
- "pem",
+ "pem 3.0.6",
  "rand 0.8.5",
  "rsa",
  "serde",
@@ -5737,6 +5809,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "oid-registry"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12f40cff3dde1b6087cc5d5f5d4d65712f34016a03ed60e9c08dcc392736b5b7"
+dependencies = [
+ "asn1-rs",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5909,6 +5990,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1d30c53c26bc5b31a98cd02d20f25a7c8567146caf63ed593a9d87b2775291be"
 dependencies = [
  "base64 0.22.1",
+ "serde_core",
+]
+
+[[package]]
+name = "pem"
+version = "4.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d354a98a3d1251555de99e8fdd8afda05573c31b82f59063a7b0a29b5527f120"
+dependencies = [
+ "base64 0.23.1",
  "serde_core",
 ]
 
@@ -6161,6 +6252,53 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.117",
+]
+
+[[package]]
+name = "purser"
+version = "0.1.0"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#c68e22025148658f376ffb7f362b0e1c52ec97e3"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "clap",
+ "futures-util",
+ "getrandom 0.3.4",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "purser-types",
+ "rcgen",
+ "rigging-http-serve",
+ "rigging-http-wire",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "time",
+ "tokio",
+ "tokio-rustls",
+ "toml 1.1.3+spec-1.1.0",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+ "webpki-roots 1.0.9",
+]
+
+[[package]]
+name = "purser-types"
+version = "0.1.0"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#c68e22025148658f376ffb7f362b0e1c52ec97e3"
+dependencies = [
+ "http",
+ "reqwest 0.13.2",
+ "rigging-http-client",
+ "serde",
+ "serde_json",
+ "time",
 ]
 
 [[package]]
@@ -6430,6 +6568,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "rcgen"
+version = "0.14.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "83cc7c8e8367375810f3aaec74e67c1eeecbd2a32efabeaaa7fd210dc61f0ceb"
+dependencies = [
+ "pem 4.0.0",
+ "ring",
+ "rustls-pki-types",
+ "time",
+ "x509-parser",
+ "yasna",
+]
+
+[[package]]
 name = "redox_syscall"
 version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6603,7 +6755,7 @@ dependencies = [
 [[package]]
 name = "rigging-condition"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#cdc88264155f03e480cc23f5111f6c99d1882c36"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#c68e22025148658f376ffb7f362b0e1c52ec97e3"
 dependencies = [
  "serde",
  "thiserror 2.0.18",
@@ -6612,7 +6764,7 @@ dependencies = [
 [[package]]
 name = "rigging-http-client"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#cdc88264155f03e480cc23f5111f6c99d1882c36"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#c68e22025148658f376ffb7f362b0e1c52ec97e3"
 dependencies = [
  "async-trait",
  "bytes",
@@ -6626,7 +6778,7 @@ dependencies = [
 [[package]]
 name = "rigging-http-serve"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#cdc88264155f03e480cc23f5111f6c99d1882c36"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#c68e22025148658f376ffb7f362b0e1c52ec97e3"
 dependencies = [
  "axum",
  "getrandom 0.3.4",
@@ -6643,7 +6795,7 @@ dependencies = [
 [[package]]
 name = "rigging-http-wire"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#cdc88264155f03e480cc23f5111f6c99d1882c36"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#c68e22025148658f376ffb7f362b0e1c52ec97e3"
 dependencies = [
  "axum",
  "flotilla-cbor",
@@ -6654,7 +6806,7 @@ dependencies = [
 [[package]]
 name = "rigging-paths"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#cdc88264155f03e480cc23f5111f6c99d1882c36"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#c68e22025148658f376ffb7f362b0e1c52ec97e3"
 dependencies = [
  "rigging-process",
  "sha2",
@@ -6663,7 +6815,7 @@ dependencies = [
 [[package]]
 name = "rigging-process"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#cdc88264155f03e480cc23f5111f6c99d1882c36"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#c68e22025148658f376ffb7f362b0e1c52ec97e3"
 dependencies = [
  "async-trait",
  "libc",
@@ -6677,7 +6829,7 @@ dependencies = [
 [[package]]
 name = "rigging-relay-protocol"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#cdc88264155f03e480cc23f5111f6c99d1882c36"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#c68e22025148658f376ffb7f362b0e1c52ec97e3"
 dependencies = [
  "serde",
  "serde_json",
@@ -6686,7 +6838,7 @@ dependencies = [
 [[package]]
 name = "rigging-replay-testkit"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#cdc88264155f03e480cc23f5111f6c99d1882c36"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#c68e22025148658f376ffb7f362b0e1c52ec97e3"
 dependencies = [
  "async-trait",
  "axum",
@@ -6707,7 +6859,7 @@ dependencies = [
 [[package]]
 name = "rigging-ssh"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#cdc88264155f03e480cc23f5111f6c99d1882c36"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#c68e22025148658f376ffb7f362b0e1c52ec97e3"
 dependencies = [
  "async-trait",
  "rigging-process",
@@ -6719,7 +6871,7 @@ dependencies = [
 [[package]]
 name = "rigging-stream"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#cdc88264155f03e480cc23f5111f6c99d1882c36"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#c68e22025148658f376ffb7f362b0e1c52ec97e3"
 dependencies = [
  "rigging-process",
  "tokio",
@@ -6729,7 +6881,7 @@ dependencies = [
 [[package]]
 name = "rigging-tls"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#cdc88264155f03e480cc23f5111f6c99d1882c36"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#c68e22025148658f376ffb7f362b0e1c52ec97e3"
 dependencies = [
  "reqwest 0.13.2",
  "rustls",
@@ -6832,6 +6984,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92"
 dependencies = [
  "semver",
+]
+
+[[package]]
+name = "rusticata-macros"
+version = "4.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "faf0c4a6ece9950b9abdb62b1cfcf2a68b3b67a10ba445b3bb85be2a293d0632"
+dependencies = [
+ "nom",
 ]
 
 [[package]]
@@ -7551,7 +7712,7 @@ dependencies = [
 [[package]]
 name = "tender"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#cdc88264155f03e480cc23f5111f6c99d1882c36"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#c68e22025148658f376ffb7f362b0e1c52ec97e3"
 dependencies = [
  "async-trait",
  "axum",
@@ -7582,7 +7743,7 @@ dependencies = [
 [[package]]
 name = "tender-types"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#cdc88264155f03e480cc23f5111f6c99d1882c36"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#c68e22025148658f376ffb7f362b0e1c52ec97e3"
 dependencies = [
  "libc",
  "rigging-paths",
@@ -9077,6 +9238,34 @@ name = "writeable"
 version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9edde0db4769d2dc68579893f2306b26c6ecfbe0ef499b013d731b7b9247e0b9"
+
+[[package]]
+name = "x509-parser"
+version = "0.18.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d43b0f71ce057da06bc0851b23ee24f3f86190b07203dd8f567d0b706a185202"
+dependencies = [
+ "asn1-rs",
+ "data-encoding",
+ "der-parser",
+ "lazy_static",
+ "nom",
+ "oid-registry",
+ "ring",
+ "rusticata-macros",
+ "thiserror 2.0.18",
+ "time",
+]
+
+[[package]]
+name = "yasna"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b5f6765e852b9b4dc8e2a76843e4d64d1cea8e79bcde0b6901aea8e7c7f08282"
+dependencies = [
+ "bit-vec 0.9.1",
+ "time",
+]
 
 [[package]]
 name = "yoke"

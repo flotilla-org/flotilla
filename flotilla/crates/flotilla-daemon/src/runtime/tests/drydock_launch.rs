@@ -1217,7 +1217,11 @@ async fn stand_in_built(
     let seams = Seams {
         dialer: gateway.clone(),
         builds: Arc::new(Build),
-        guest: ::drydock::exposures::GuestLayout { hosts: root.join("hosts"), sockets: root.join("guest") },
+        guest: ::drydock::exposures::GuestLayout {
+            hosts: root.join("hosts"),
+            sockets: root.join("guest"),
+            authorization: root.join("agent").join("proxy-authorization"),
+        },
         ..Seams::new(Arc::new(Digests))
     };
     let option = HostOption { optional: false, name: "rust".into(), connection: ::drydock::HostConnection::ExternalUnix { path: socket } };
@@ -1298,6 +1302,7 @@ async fn stand_in_built(
             mounts: Vec::new(),
             user: None,
             env,
+            capture: None,
         }),
         ..Default::default()
     };

@@ -314,6 +314,7 @@ impl AdmissionActions<'_> {
                         provider_instance: crate::support::provider_instance(selected).map(str::to_owned),
                         provider_workspace_root: frozen.workspace_root,
                         provider_storage_host: frozen.storage_host,
+                        provider_capture: frozen.capture,
                         minimal_alternatives: Vec::new(),
                         escalation_reason: None,
                         kind: selected.metadata.name.clone(),

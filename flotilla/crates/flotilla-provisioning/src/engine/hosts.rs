@@ -253,6 +253,10 @@ fn capabilities(connection: &HostConnection, observation: &HostObservation) -> B
                 scope: drydock.scope.to_string(),
                 name: drydock.name.to_string(),
             }),
+            capture: provider.capture.as_ref().map(|purser| flotilla_protocol::provider::ProviderCapture {
+                purser: purser.to_string(),
+                unmet: provider.capture_unmet.as_ref().map(ToString::to_string),
+            }),
         })
         .collect();
     let expiry: BTreeMap<String, CredentialExpiry> = observation

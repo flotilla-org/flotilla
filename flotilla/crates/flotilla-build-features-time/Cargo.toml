@@ -10,7 +10,9 @@ publish = false
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 lazy_static = { version = "1", default-features = false, features = ["spin_no_std"] }
 libc = { workspace = true }
-time = { version = "0.3", features = ["formatting", "local-offset", "macros", "parsing"] }
+serde = { version = "1", features = ["derive"] }
+serde_core = { version = "1", features = ["alloc", "rc"] }
+time = { version = "0.3", features = ["formatting", "local-offset", "macros", "parsing", "serde", "serde-well-known"] }
 
 [dependencies]
 flotilla-build-features = { path = "../flotilla-build-features" }
