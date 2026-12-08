@@ -1020,6 +1020,7 @@ fn c_action(action: &Action) -> BinnacleAction {
         Action::LeaveOutline => BINNACLE_ACTION_LEAVE_OUTLINE,
         Action::FindNext => BINNACLE_ACTION_FIND_NEXT,
         Action::FindPrevious => BINNACLE_ACTION_FIND_PREVIOUS,
+        Action::OpenRowMenu => unreachable!("the C API carries the row menu from #437"),
     };
     c
 }

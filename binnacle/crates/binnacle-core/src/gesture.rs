@@ -179,11 +179,43 @@ impl Grid {
                 self.press(x, y, event.modifiers, event.clicks)
             }
             PointerKind::Move => self.drag(x, y),
+            PointerKind::Down if event.button == Button::Secondary => self.context_press(x, y),
             _ => {}
         }
     }
 
+    /// A secondary press (a right-click) on a cell: focuses it, as a click
+    /// would unless it is picked or in the range, and opens the row menu
+    /// there. Without a Row Action catalogue it does nothing.
+    fn context_press(&mut self, x: f32, y: f32) {
+        self.close_row_menu();
+        if !self.actions.any() || self.gesture.capturing() {
+            return;
+        }
+        let Hit::Cell([r, c]) = self.hit(x, y) else {
+            return;
+        };
+        if r.in_gap || c.in_gap {
+            return;
+        }
+        self.leave_band();
+        self.reveal = false;
+        let cell = self.cell_at(r.position, c.position);
+        let kept = (self.range).as_ref().is_some_and(|range| {
+            range.covers(Axis::Rows, r.position) && range.covers(Axis::Cols, c.position)
+        }) || cell[0]
+            .key
+            .is_some_and(|k| self.selection.picked(Axis::Rows, k));
+        if kept {
+            self.set_focus_cell(cell);
+        } else {
+            self.select_cell(cell);
+        }
+        self.open_row_menu();
+    }
+
     fn press(&mut self, x: f32, y: f32, modifiers: Modifiers, clicks: u32) {
+        self.close_row_menu();
         // A press while another is held (a lost release) ends the old one,
         // keeping a resize made so far. A press ends an edit too: a host that
         // commits on a click elsewhere calls `edit_ended` before passing it on.
@@ -251,7 +283,7 @@ impl Grid {
                             FocusEnd { key: Some(col), .. },
                         ] = cell
                     {
-                        self.activate(row, col);
+                        self.activate_row(row, col);
                     }
                     Press::Cell
                 }

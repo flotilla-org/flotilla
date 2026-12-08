@@ -700,6 +700,12 @@ impl<'a> Snapshot<'a> {
         })
     }
 
+    /// The open row menu, if any: the row it is on, its entries in menu
+    /// order with each one's availability, and the cursor.
+    pub fn row_menu(&self) -> Option<crate::actions::RowMenu<'a>> {
+        self.grid.row_menu()
+    }
+
     pub fn mode(&self) -> Mode {
         self.grid.gesture.mode()
     }

@@ -8,6 +8,9 @@ use binnacle_core::{
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
+use std::collections::BTreeMap;
+
+use crate::actions::{self, WireAvailability, WireRowAction, WireRowMenu};
 use crate::codes::{self, axis, focus_step, position};
 use crate::effect::{
     WireCondition, WireFindMatch, WireFindQuery, WireStamped, WireTextQuery, WireViewSpec,
@@ -632,6 +635,60 @@ impl WebGrid {
 
     pub fn activate(&mut self) {
         self.grid.action(Action::Activate);
+    }
+
+    /// Declares the catalogue of Row Actions of `origin` (0 the Table
+    /// Source, 1 the host): an array of `{ id, kind, label, help?, key?,
+    /// picks?, confirm?, destructive?, default?, broken? }`.
+    pub fn set_row_actions(&mut self, origin: u8, actions: JsValue) -> Result<(), JsError> {
+        let actions: Vec<WireRowAction> = serde_wasm_bindgen::from_value(actions)
+            .map_err(|e| JsError::new(&format!("binnacle: not a Row Action catalogue: {e}")))?;
+        let actions = actions.into_iter().map(Into::into).collect();
+        self.grid.set_row_actions(actions::origin(origin), actions);
+        Ok(())
+    }
+
+    /// Answers a `RowActionsRequested` for `row` with `origin`'s part: an
+    /// object from action id to `{ type: "available" }`, `{ type:
+    /// "inapplicable", condition }` or `{ type: "broken", reason }`.
+    pub fn row_actions_answered(
+        &mut self,
+        origin: u8,
+        row: u64,
+        answer: JsValue,
+    ) -> Result<(), JsError> {
+        let answer: BTreeMap<String, WireAvailability> = serde_wasm_bindgen::from_value(answer)
+            .map_err(|e| JsError::new(&format!("binnacle: not a Row Action answer: {e}")))?;
+        self.grid
+            .row_actions_answered(actions::origin(origin), Key(row), actions::answers(answer));
+        Ok(())
+    }
+
+    /// Opens the row menu on the focused row (`x`), or closes it if open.
+    pub fn open_row_menu(&mut self) {
+        self.grid.action(Action::OpenRowMenu);
+    }
+
+    /// Whether the row menu would not open: no catalogue, no focused row.
+    pub fn refuses_row_menu(&self) -> bool {
+        self.grid.refuses(&Action::OpenRowMenu)
+    }
+
+    pub fn close_row_menu(&mut self) {
+        self.grid.close_row_menu();
+    }
+
+    /// Runs the open row menu's entry at `index`.
+    pub fn choose_row_action(&mut self, index: u32) {
+        self.grid.choose_row_action(index as usize);
+    }
+
+    /// The open row menu, or `null`: `{ row, cursor, answered, entries }`,
+    /// each entry `{ id, kind, label, help, key, destructive, origin,
+    /// availability }`.
+    pub fn row_menu(&mut self) -> JsValue {
+        let snapshot = self.grid.snapshot();
+        to_js(&snapshot.row_menu().as_ref().map(WireRowMenu::from))
     }
 
     /// The Copy Action (Ctrl/Cmd+C): `CopyRequested` for the range, or the

@@ -7,6 +7,7 @@
 //! two flat arrays ([`snapshot`]); Effects as tagged objects ([`effect`]),
 //! and View Specs' grouping and Window items' outlines likewise ([`grouping`]).
 
+pub mod actions;
 pub mod codes;
 mod described;
 pub mod effect;

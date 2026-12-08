@@ -71,17 +71,18 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use binnacle_core::{
-    AggregateValue, Axis, AxisConfig, Condition, ConditionKind, Depth, DrillDown, EditEnd, Effect,
-    Expand, FindQuery, Form, GRAND_TOTAL, Grid, Grouping, HeaderSpan, ItemKind, Key, Level,
-    Outline, Placement, Position, VALUES_FIELD, Value, ViewSpec, Viewport,
+    ActionOrigin, AggregateValue, Availability, Axis, AxisConfig, Condition, ConditionKind, Depth,
+    DrillDown, EditEnd, Effect, Expand, FindQuery, Form, GRAND_TOTAL, Grid, Grouping, HeaderSpan,
+    ItemKind, Key, Level, Outline, Placement, Position, RowAction, VALUES_FIELD, Value, ViewSpec,
+    Viewport,
 };
 use binnacle_group::{Figure, GroupedMemory, SUMMARY_KEY_BIT};
 use binnacle_memory::{FindStep, MemorySource, PumpSource, pump};
 use binnacle_ratatui::{
     COPY_LIMIT, Chooser, ColorSupport, ColumnFilter, Content, ContentText, Control, Controls,
     FindBar, FindStatus, HeaderMenu, Keymap, Layout, Mouse, PendingMarks, Preset, RenderContext,
-    RowItem, Theme, begin_frame, column_disclosure_at, corner_level_at, disclosure_at, gather,
-    render_conditions, render_editor, render_with, status, wheel,
+    Theme, begin_frame, column_disclosure_at, corner_level_at, disclosure_at, gather,
+    render_conditions, render_editor, render_row_menu, render_with, row_menu_key, status, wheel,
 };
 use ratatui::crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers,
@@ -299,6 +300,27 @@ impl Content for Text<'_> {
 }
 
 /// The host's own editor: the edited cell and the text so far.
+/// The demo's own Row Action: tracking a shipment, which group and total
+/// rows don't take.
+struct Tracking;
+
+impl Tracking {
+    fn catalogue() -> Vec<RowAction> {
+        vec![
+            RowAction::invoke("track", "Track")
+                .key('k')
+                .help("Where the shipment is now"),
+        ]
+    }
+
+    fn row_actions(row: Key) -> Vec<(String, Availability)> {
+        match (row.0 as usize) < SHIPMENTS {
+            true => vec![("track".into(), Availability::Available)],
+            false => Vec::new(),
+        }
+    }
+}
+
 struct Editor {
     row: Key,
     col: Key,
@@ -537,8 +559,8 @@ fn main() -> io::Result<()> {
     let mut editor: Option<Editor> = None;
     let mut menu = HeaderMenu::new();
     menu.set_fields((0..HEADERS.len() as u64).map(Key).collect());
-    // A shipment's own: no group or total row lists it.
-    menu.set_row_items(vec![RowItem::new("track", "Track").key('k')]);
+    // A shipment's own: no group or total row takes it.
+    grid.set_row_actions(ActionOrigin::Host, Tracking::catalogue());
     let mut chooser = Chooser::new();
     // The column tiers last fitted to the grouping applied.
     let mut tiers: Vec<f32> = Vec::new();
@@ -566,7 +588,14 @@ fn main() -> io::Result<()> {
                 // demo owns: its editor, the step's place among the matches,
                 // copies and drill-downs.
                 let mut effects = Vec::new();
-                pump(&mut grid, &mut source.over(&rows), |_, e| effects.push(e.effect));
+                pump(&mut grid, &mut source.over(&rows), |grid, e| {
+                    if let Effect::RowActionsRequested { rows } = &e.effect {
+                        for &row in rows {
+                            grid.row_actions_answered(ActionOrigin::Host, row, Tracking::row_actions(row));
+                        }
+                    }
+                    effects.push(e.effect)
+                });
                 let mut copy = None;
                 for effect in effects {
                     match effect {
@@ -609,6 +638,11 @@ fn main() -> io::Result<()> {
                             ..
                         } => note = described(&d),
                         Effect::EditCancelled { .. } => editor = None,
+                        Effect::ActionInvoked { action, rows: keys } => {
+                            if let Some(s) = keys.first().and_then(|k| rows.get(k.0 as usize)) {
+                                note = format!("{action}: {}", s.id);
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -696,6 +730,13 @@ fn main() -> io::Result<()> {
                     layout.grid,
                     frame.buffer_mut(),
                 );
+                render_row_menu(
+                    &snapshot,
+                    &text,
+                    &themes[theme],
+                    layout.grid,
+                    frame.buffer_mut(),
+                );
                 chooser.fetch(&snapshot, &text, |_, _| listed);
                 chooser.render(&snapshot, &themes[theme], layout.grid, frame.buffer_mut());
                 let applied = snapshot.applied_view().grouping.as_ref();
@@ -721,7 +762,7 @@ fn main() -> io::Result<()> {
                 let line_text = match said.is_empty() {
                     false => said,
                     true => format!(
-                        "^F find  F2 edit  p reroute  m column menu  r row menu  f form  v pivot  C-c copy  t theme  q quit | {grouped} | {} | {note}",
+                        "^F find  F2 edit  p reroute  m column menu  r row menu  x actions  f form  v pivot  C-c copy  t theme  q quit | {grouped} | {} | {note}",
                         themes[theme].name
                     ),
                 };
@@ -751,6 +792,9 @@ fn main() -> io::Result<()> {
                         }
                         continue;
                     }
+                    if row_menu_key(&mut grid, &key) {
+                        continue;
+                    }
                     if popup.key(&key, &mut grid) || chooser.key(&key, &mut grid) {
                         continue;
                     }
@@ -762,11 +806,6 @@ fn main() -> io::Result<()> {
                         }
                         if let Some(axis) = menu.take_chooser() {
                             chooser.open(&grid.snapshot(), axis);
-                        }
-                        if let Some(choice) = menu.take_row_choice()
-                            && let Some(s) = rows.get(choice.row.0 as usize)
-                        {
-                            note = format!("{}: {}", choice.name, s.id);
                         }
                         continue;
                     }

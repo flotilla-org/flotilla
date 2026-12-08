@@ -107,6 +107,18 @@ pub enum Effect {
         from: Option<FindMatch>,
         direction: FindDirection,
     },
+    /// The row menu opened, or Activate was pressed, on `rows` (the focused
+    /// row, never every row): each origin with a Row Action catalogue
+    /// answers with each action a row takes and its availability, through
+    /// [`crate::Grid::row_actions_answered`]. Each must answer, empty when
+    /// it has nothing for the row: Activate waits on every one. Asked again
+    /// about a row it holds answers for, the Grid shows those until the new
+    /// ones come.
+    RowActionsRequested { rows: Vec<Key> },
+    /// The user ran the Row Action `action` on `rows` (the focused row),
+    /// from the row menu or by Activate: the Table Source or the host,
+    /// whichever gave the action, carries it out.
+    ActionInvoked { action: String, rows: Vec<Key> },
 }
 
 /// An Effect stamped with the generation of the Snapshot it was based on.
@@ -124,9 +136,16 @@ pub enum Action {
     /// outline column `*` opens everything under the focused group and a
     /// digit `n` opens the rows to `n` levels instead.
     TypeText(String),
-    /// Activates the focused cell (Enter): emits `Activated`. In the outline
-    /// column it toggles the focused group instead.
+    /// Activates the focused cell (Enter): runs the row's default Row
+    /// Action if it is available, else its first available Open action,
+    /// else emits `Activated`; without a catalogue, `Activated` at once. In
+    /// the outline column it toggles the focused group instead.
     Activate,
+    /// Opens the row menu on the focused row (`x`), or closes it if open.
+    /// While open it takes the Actions: a focus move along the rows moves
+    /// its cursor, Activate runs the entry under it, typed text runs the
+    /// entry with that key, and Cancel closes it.
+    OpenRowMenu,
     /// Asks to edit the focused cell (F2): emits `EditRequested`, unless it
     /// is a Summary Item's.
     BeginEdit,

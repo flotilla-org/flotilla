@@ -175,7 +175,7 @@ pub enum Preset {
     Modes,
     /// Single keys with no modes: `/ ? n N` find, `\` the quick filter, `f`
     /// the filter drawer (see [`ColumnFilter::drawer`]), `F` the focused
-    /// row's, `|` and `&` the column's text set to contain or not, `=` keep the focused value, `x` and `X` remove
+    /// row's, `|` and `&` the column's text set to contain or not, `=` keep the focused value, `d` and `D` remove
     /// and clear, `m` show only matching rows, `i` case, `r` apply the filter
     /// again, Esc close, `<` and `>` pin the focused column left and right,
     /// `[` and `]` its row to the top and bottom, `u` and `U` unpin the
@@ -318,8 +318,8 @@ impl Controls {
                 (Char('|'), NONE, ColumnText { not: false }),
                 (Char('&'), NONE, ColumnText { not: true }),
                 (Char('='), NONE, KeepValue),
-                (Char('x'), NONE, Remove),
-                (Char('X'), NONE, Clear),
+                (Char('d'), NONE, Remove),
+                (Char('D'), NONE, Clear),
                 (Char('/'), NONE, Find),
                 (Char('?'), NONE, FindBackward),
                 (Char('n'), NONE, FindNext),

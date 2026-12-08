@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::ops::Range;
 
+use crate::actions::ActionState;
 use crate::axis::AxisState;
 use crate::corner::CornerGrid;
 use crate::effect::{Action, Effect, FocusStep, Stamped};
@@ -188,6 +189,7 @@ pub struct Grid {
     pub(crate) view: ViewState,
     pub(crate) find: FindState,
     pub(crate) moves: MoveState,
+    pub(crate) actions: ActionState,
 }
 
 /// The drag threshold until [`Grid::set_drag_threshold`] changes it: one unit,
@@ -242,6 +244,7 @@ impl Grid {
             view: ViewState::default(),
             find: FindState::default(),
             moves: MoveState::default(),
+            actions: ActionState::default(),
         }
     }
 
@@ -588,6 +591,7 @@ impl Grid {
         let idle = self.locating.moves.is_empty();
         match action {
             Action::Activate => self.band().is_none() && self.focused_keys().is_none(),
+            Action::OpenRowMenu => !self.row_menu_open() && self.refuses_row_menu(),
             Action::BeginEdit => self
                 .focused_keys()
                 .is_none_or(|(row, col)| self.summary_cell(row, col)),
@@ -615,6 +619,9 @@ impl Grid {
     }
 
     pub fn action(&mut self, action: Action) {
+        if self.row_menu_action(&action) {
+            return;
+        }
         match action {
             Action::TypeText(text) => {
                 if !self.tree_typed(&text) {
@@ -624,9 +631,10 @@ impl Grid {
             Action::Activate if self.tree_activate() => {}
             Action::Activate => {
                 if let Some((row, col)) = self.focused_keys() {
-                    self.activate(row, col);
+                    self.activate_row(row, col);
                 }
             }
+            Action::OpenRowMenu => self.open_row_menu(),
             Action::Copy => self.copy(),
             Action::BeginEdit => {
                 if let Some((row, col)) = self.focused_keys()
@@ -666,6 +674,7 @@ impl Grid {
             Action::SelectColumn => self.select_whole(Axis::Cols),
             Action::SelectRow => self.select_whole(Axis::Rows),
             Action::Cancel => {
+                self.cancel_activate();
                 if self.gesture.capturing() {
                     self.cancel();
                     self.relocate();
@@ -1155,6 +1164,7 @@ impl Grid {
                     | Effect::MoveRequested { .. }
                     | Effect::FindRequested { .. }
                     | Effect::FindStepRequested { .. }
+                    | Effect::RowActionsRequested { .. }
             )
         });
         let stamped = match request {
@@ -1254,6 +1264,7 @@ impl Grid {
     /// Lays out the frame and returns the Snapshot, whose damage covers every
     /// change since the previous Snapshot.
     pub fn snapshot(&mut self) -> Snapshot<'_> {
+        self.follow_row_menu();
         for axis in Axis::ALL {
             let focused = self.focus.and_then(|f| f[axis.index()].key);
             self.axis_mut(axis).focused = focused;

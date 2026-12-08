@@ -19,6 +19,17 @@ import { createInput, type Input } from "./input";
 import { createKeymap, type KeyBindings, type Platform } from "./keymap";
 import { createScrollMapping, type ScrollMapping, type ScrollPort } from "./scroller";
 import { plainText, type RendererChoice } from "./renderer";
+import {
+  createRowActionMenu,
+  isRowMenu,
+  ORIGIN_CODE,
+  type ActionInvoked,
+  type ActionOrigin,
+  type Availability,
+  type MenuColors,
+  type RowActionMenu,
+  type RowActionProvider,
+} from "./rowitems";
 import { createSelectionEvents, type SelectionChange } from "./selection";
 import { createInitialSizes, type InitialSize, type InitialSizes } from "./sizes";
 import type { Content } from "./content";
@@ -142,6 +153,17 @@ export interface GridOptions<RowId, ColId, V = unknown> {
    * starts an edit. Returning `true` keeps any other cell from starting one.
    */
   onActivate?(activation: Activation<NoInfer<RowId>, NoInfer<ColId>>): boolean | void;
+  /**
+   * The host's own Row Actions, listed in the row menu after the Table
+   * Source's (`TableSource.actions`); an id the source gives too is left to
+   * the source's. `x`, a right press on a cell or the context menu key opens
+   * the menu on the focused row, and its keys run its entries while open.
+   * Activate runs the row's `default` action where it is available, else its
+   * first available Open action, else calls `onActivate` as without actions.
+   */
+  actions?: RowActionProvider<NoInfer<RowId>>;
+  /** Called when the user runs a Row Action, the Table Source's or the host's, with the row it runs on. */
+  onAction?(invoked: ActionInvoked<NoInfer<RowId>>): void;
   /**
    * Called when the user copies (Mod+C), with the cells gathered as the grid
    * shows them and their text. Return other text to copy that instead (only
@@ -402,6 +424,7 @@ export class GridWidget<RowId = unknown, ColId = unknown, V = unknown> {
   private chooser: ((axis: AxisName, anchor?: DOMRect) => void) | null = null;
   /** The last hide refused past its axis's cap, until the next input. */
   private capped: { axis: AxisName; cap: number } | null = null;
+  private readonly rowActionMenu: RowActionMenu;
 
   /** Loads the wasm module if needed, then mounts a grid into `container`. */
   static async create<RowId, ColId, V>(
@@ -449,6 +472,7 @@ export class GridWidget<RowId = unknown, ColId = unknown, V = unknown> {
       if (click) this.grid.set_header_click(AXIS_CODE[axis], HEADER_CLICK[click]);
     }
     this.setTiers();
+    this.actionsChanged();
     this.sizes = this.createSizes();
     this.selectionEvents = createSelectionEvents(this.feed, (change) => this.options.onSelectionChange?.(change));
     this.feed.connect(this.grid);
@@ -511,6 +535,8 @@ export class GridWidget<RowId = unknown, ColId = unknown, V = unknown> {
       catchUp: () => this.catchUp(),
       focusChanged: () => {
         this.painter.focused = this.input.focused;
+        // Focus leaving the widget closes the row menu, as a press elsewhere in it does.
+        if (!this.input.focused) this.grid.close_row_menu();
         this.invalidate();
       },
       snapshot: () => this.last,
@@ -522,6 +548,7 @@ export class GridWidget<RowId = unknown, ColId = unknown, V = unknown> {
         if (!at) return false;
         return at.axis === "cols" ? this.openColumnMenu(at.id as ColId) : this.openRowMenu(at.id as RowId);
       },
+      rowMenuOpen: () => this.grid.row_menu() !== null,
       openColumnMenu: () => {
         if (!this.columnMenu) return false;
         // After the next frame, so a focus move just made has landed.
@@ -622,6 +649,11 @@ export class GridWidget<RowId = unknown, ColId = unknown, V = unknown> {
       renderer: () => this.painter.renderer,
     });
     this.element.append(this.aria.element);
+    this.rowActionMenu = createRowActionMenu(this.element, (index) => {
+      this.grid.choose_row_action(index);
+      drainEffects(this.parts);
+      this.schedule();
+    });
 
     // A capped sizer's offsets are placed once the scroll ends: on `scrollend`, which waits out
     // an animation however slow its frames, or else once the scroller has been still a while.
@@ -675,6 +707,7 @@ export class GridWidget<RowId = unknown, ColId = unknown, V = unknown> {
     clearTimeout(this.wake);
     for (const undo of this.cleanup) undo();
     this.input.destroy();
+    this.rowActionMenu.destroy();
     this.aria.destroy();
     this.feed.destroy();
     this.listeners.clear();
@@ -1778,6 +1811,7 @@ export class GridWidget<RowId = unknown, ColId = unknown, V = unknown> {
     this.repaint = again;
     this.last = snapshot;
     this.input.place(snapshot);
+    this.drawRowMenu(snapshot);
     this.aria.frame(snapshot, painted, () => this.feed.content(snapshot));
     if (again) this.schedule();
     else if (painted) this.wakeAt(this.painter.due);
@@ -1978,6 +2012,8 @@ export class GridWidget<RowId = unknown, ColId = unknown, V = unknown> {
   }
 
   private dispatch(effect: Effect): void {
+    if (effect.type === "RowActionsRequested") return this.answerRowActions(effect.rows);
+    if (effect.type === "ActionInvoked") return this.invoked(effect.action, effect.rows);
     if (effect.type === "Locate") this.aria.locate(effect.axis, effect.key);
     if (effect.type === "CopyRequested") return this.copy(effect.rows, effect.cols, effect.rowLabels);
     if (effect.type === "Activated" && this.activated(effect.row, effect.col, effect.drillDown)) return;
@@ -1985,6 +2021,78 @@ export class GridWidget<RowId = unknown, ColId = unknown, V = unknown> {
     if (this.input.answer(effect)) return;
     if (answerAutoSize(effect, s, s && this.feed.content(s), this.sizing())) return;
     this.feed.answer(effect);
+  }
+
+  /** The Row Action providers, by origin, `undefined` where there is none. */
+  private actionProviders(): [ActionOrigin, RowActionProvider<RowId> | undefined][] {
+    return [
+      ["source", this.options.source.actions],
+      ["host", this.options.actions],
+    ];
+  }
+
+  /**
+   * Declares the Table Source's and the host's Row Action catalogues to the
+   * Grid again, after either changed; an open row menu shows the new ones.
+   */
+  actionsChanged(): void {
+    for (const [origin, provider] of this.actionProviders()) {
+      this.grid.set_row_actions(ORIGIN_CODE[origin], provider?.catalogue() ?? []);
+    }
+    this.invalidate();
+  }
+
+  /** Asks each provider for the availability of its actions on `rows`, and answers the Grid. */
+  private answerRowActions(rows: bigint[]): void {
+    for (const [origin, provider] of this.actionProviders()) {
+      if (!provider) continue;
+      for (const row of rows) {
+        const id = this.feed.rowId(row);
+        const answer = (actions: Readonly<Record<string, Availability>>) => {
+          if (this.destroyed) return;
+          this.grid.row_actions_answered(ORIGIN_CODE[origin], row, actions);
+          drainEffects(this.parts);
+          this.schedule();
+        };
+        const failed = (error: unknown) => {
+          console.warn(error);
+          answer({});
+        };
+        if (id === undefined) {
+          answer({});
+          continue;
+        }
+        try {
+          const actions = provider.rowActions(id);
+          if (actions instanceof Promise) actions.then(answer, failed);
+          else answer(actions);
+        } catch (error) {
+          failed(error);
+        }
+      }
+    }
+  }
+
+  /** Tells the app of a Row Action run on `rows`. */
+  private invoked(action: string, rows: bigint[]): void {
+    const rowIds = rows.flatMap((row) => {
+      const id = this.feed.rowId(row);
+      return id === undefined ? [] : [id];
+    });
+    this.options.onAction?.({ action, rowIds });
+  }
+
+  /** Draws the Grid's row menu under its row, or above it where it would not fit below. */
+  private drawRowMenu(s: Snapshot): void {
+    const menu: unknown = this.grid.row_menu();
+    const r = s.focusRect;
+    if (!isRowMenu(menu) || !r) return this.rowActionMenu.draw(null, { top: 0, bottom: 0, left: 0 }, this.menuColors());
+    this.rowActionMenu.draw(menu, { top: r.y, bottom: r.y + r.height, left: s.cols.header }, this.menuColors());
+  }
+
+  private menuColors(): MenuColors {
+    const t = this.painter.theme;
+    return { font: t.font, color: t.body.color, background: t.body.background, border: t.border, dim: t.rowNumber.color };
   }
 
   /** Tells the app of an activation; whether that was all it does (no edit starts). */

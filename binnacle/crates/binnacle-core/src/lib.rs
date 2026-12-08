@@ -8,6 +8,7 @@
 //! Input calls return nothing; anything the host must act on is queued as an
 //! [`Effect`] and drained with [`Grid::poll_effect`].
 
+mod actions;
 mod axis;
 mod corner;
 mod distinct;
@@ -34,6 +35,9 @@ mod summary;
 mod types;
 mod view;
 
+pub use actions::{
+    ActionKind, ActionOrigin, Availability, Picks, RowAction, RowMenu, RowMenuEntry,
+};
 pub use corner::{CornerGrid, CornerLevel, CornerTier};
 pub use distinct::{Blanks, Distinct, DistinctQuery, DistinctValue};
 pub use edit::EditEnd;

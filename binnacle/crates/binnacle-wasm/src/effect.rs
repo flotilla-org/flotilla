@@ -701,6 +701,13 @@ pub enum WireEffect {
         from: Option<WireFindMatch>,
         direction: WireFindDirection,
     },
+    RowActionsRequested {
+        rows: Vec<u64>,
+    },
+    ActionInvoked {
+        action: String,
+        rows: Vec<u64>,
+    },
 }
 
 impl From<Stamped> for WireStamped {
@@ -798,6 +805,13 @@ impl From<Effect> for WireEffect {
                     FindDirection::Next => WireFindDirection::Next,
                     FindDirection::Previous => WireFindDirection::Previous,
                 },
+            },
+            Effect::RowActionsRequested { rows } => WireEffect::RowActionsRequested {
+                rows: rows.into_iter().map(k).collect(),
+            },
+            Effect::ActionInvoked { action, rows } => WireEffect::ActionInvoked {
+                action,
+                rows: rows.into_iter().map(k).collect(),
             },
         }
     }

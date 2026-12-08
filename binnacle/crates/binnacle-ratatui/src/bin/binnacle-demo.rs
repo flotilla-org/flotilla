@@ -105,7 +105,7 @@
 //! `\` and `&` the column's text, `F` its popup, `=` keep the value, `u` and
 //! `U` remove and clear, `i` case, `m` show only matching rows, `r` re-apply.
 //! `--preset bare-keys` uses single keys with typing off: `/ ? n N`, `\` the
-//! quick filter, `|` and `&` the column's text, `x` and `X` remove and clear,
+//! quick filter, `|` and `&` the column's text, `d` and `D` remove and clear,
 //! `m`, `i`, `=`, `r`, and `f` opens a filter drawer down the right that
 //! applies as you tick; Enter or Esc gives the table focus back, and the
 //! drawer then follows the focused column until `f` focuses it again or Esc
@@ -1382,6 +1382,8 @@ fn main() -> io::Result<()> {
         (table, grid)
     };
     let mut keymap = Keymap::preset(preset);
+    // No Row Actions here, so `x` types ahead as any other letter.
+    keymap.unbind(KeyCode::Char('x'), KeyModifiers::NONE);
     keymap.bind(
         KeyCode::Char('g'),
         KeyModifiers::CONTROL,

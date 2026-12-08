@@ -2,6 +2,9 @@
 //! only these, its hidden items inline and Show all; the hide key and the
 //! chooser, over an In-Memory Table Source that hides both axes.
 
+// Row Menu Items are deprecated, and keep working until they are removed.
+#![allow(deprecated)]
+
 use binnacle_core::{
     Action, Axis, AxisConfig, Edge, FocusStep, Grid, Key, Modifiers, PointerEvent, Viewport,
 };

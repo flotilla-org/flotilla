@@ -7,6 +7,9 @@
 //! chooser lists the columns the rows group by as "grouped"; the host's
 //! Row Menu Items reach the rows they are set for.
 
+// Row Menu Items are deprecated, and keep working until they are removed.
+#![allow(deprecated)]
+
 use std::borrow::Cow;
 
 use binnacle_core::{

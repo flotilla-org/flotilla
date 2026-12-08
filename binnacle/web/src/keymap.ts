@@ -22,6 +22,12 @@ export type Action =
   | { type: "OpenColumnMenu" }
   /** Opens the focused row's menu, to filter the columns, if a row menu is mounted; the key is the page's otherwise. */
   | { type: "OpenRowMenu" }
+  /**
+   * Opens the row menu of Row Actions on the focused row, or closes it, if
+   * the Table Source or the widget gives actions; otherwise `x` types and the
+   * context menu key opens the column menu.
+   */
+  | { type: "OpenRowActions" }
   /** Opens the find bar, if one is mounted and the Table Source finds; the key is the page's otherwise. */
   | { type: "OpenFind" }
   /** Steps to the next or previous match while find is open; the key is the page's otherwise. */
@@ -139,8 +145,10 @@ const move = (axis: AxisName, by: FocusStep, forward: boolean, extend: boolean):
  * The default bindings: arrows, Shift to extend, Mod+arrow to the edge,
  * pages (Alt+PageUp and Alt+PageDown along the columns), Home and End (the
  * first and last row), Mod+A, Ctrl+Space the column and Shift+Space the row,
- * Mod+C to copy, Alt+ArrowDown (or Shift+F10, or the context menu key) for
- * the column menu and Alt+ArrowRight for the row menu, Mod+F for the find
+ * Mod+C to copy, Alt+ArrowDown (or Shift+F10) for the column menu and
+ * Alt+ArrowRight for the row's, `x` (or the context menu key) for the row
+ * menu of Row Actions, the context menu key falling back to the column
+ * menu where there are none, Mod+F for the find
  * bar, F3 (Shift+F3 back) to step between matches, Alt+Shift with an arrow to pin the focused
  * column left or right, or its row to the top or bottom (or unpin it),
  * Alt+Shift+Backspace to unpin the column and Mod+Alt+Shift+Backspace the
@@ -194,7 +202,8 @@ export function defaultBindings(): KeyBindings {
   bindings["Alt+Shift+ArrowDown"] = { type: "Pin", axis: "rows", edge: "trailing" };
   bindings["Alt+Shift+Backspace"] = { type: "Unpin", axis: "cols" };
   bindings["Shift+F10"] = { type: "OpenColumnMenu" };
-  bindings["ContextMenu"] = { type: "OpenColumnMenu" };
+  bindings["ContextMenu"] = { type: "OpenRowActions" };
+  bindings["x"] = { type: "OpenRowActions" };
   bindings["Mod+Alt+0"] = { type: "Hide", axis: "cols" };
   bindings["Mod+Alt+9"] = { type: "Hide", axis: "rows" };
   bindings["Mod+Alt+Shift+0"] = { type: "ShowHidden", axis: "cols" };

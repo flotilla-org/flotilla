@@ -48,6 +48,8 @@ export interface InputHost {
   markPress(x: number, y: number): boolean;
   /** Opens the focused column's menu: `false` if there is none to open. */
   openColumnMenu(): boolean;
+  /** Whether the Grid's row menu of Row Actions is open, holding the keys. */
+  rowMenuOpen(): boolean;
   /** Opens the focused row's menu: `false` if there is none to open. */
   openRowMenu(): boolean;
   /** Pins the focused item of `axis` to `edge` or unpins it (see `pinFocused`); with no `edge`, only unpins it. */
@@ -135,6 +137,8 @@ export function perform(grid: WebGrid, action: Action): void {
       return grid.type_text("*");
     case "ExpandTo":
       return grid.type_text(String(action.depth));
+    case "OpenRowActions":
+      return grid.open_row_menu();
     case "OpenColumnMenu":
     case "OpenRowMenu":
     case "OpenFind":
@@ -229,7 +233,25 @@ export function createInput(host: InputHost): Input {
       return;
     }
     const action = host.keymap.lookup(e);
+    if (host.rowMenuOpen()) {
+      // The row menu holds the keys: a focus move along the rows moves its
+      // cursor, Enter runs, Esc closes and a character runs its entry.
+      e.preventDefault();
+      const held = ["MoveFocus", "Activate", "Cancel", "OpenRowActions"];
+      if (action && held.includes(action.type)) perform(grid, action);
+      else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) grid.type_text(e.key);
+      host.changed();
+      return;
+    }
     if (!action) return;
+    if (action.type === "OpenRowActions") {
+      if (!grid.refuses_row_menu()) {
+        e.preventDefault();
+        perform(grid, action);
+        host.changed();
+      } else if (e.key === "ContextMenu" && host.openColumnMenu()) e.preventDefault();
+      return;
+    }
     // The tree keys are the Header Bands' (the outline column, the column tiers); elsewhere Tab moves on and the rest type.
     const tree = action.type === "LeaveOutline" || action.type === "ExpandAll" || action.type === "ExpandTo";
     const s = host.snapshot();
@@ -339,11 +361,13 @@ export function createInput(host: InputHost): Input {
     takeFocus();
     host.changed();
   });
-  // A secondary press on a corner level name opens its menu, not the browser's.
+  // A secondary press on a corner level name opens its menu, not the
+  // browser's, and one on a cell opens the row menu where there are Row
+  // Actions.
   on(layer, "contextmenu", (e) => {
     const s = host.snapshot();
     const { x, y } = at(e);
-    if (s && x < s.cols.header && y < s.rows.header) e.preventDefault();
+    if ((s && x < s.cols.header && y < s.rows.header) || host.rowMenuOpen()) e.preventDefault();
   });
   on(layer, "pointermove", (e) => {
     if (editing.owns(e.target)) return;

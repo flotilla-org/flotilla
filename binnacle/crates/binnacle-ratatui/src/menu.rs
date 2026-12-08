@@ -8,13 +8,16 @@
 //! Show only act on the picks or the selection as well as the focused item,
 //! and past the axis's hide cap suggest a filter.
 
+// Row Menu Items are deprecated, but the menu still draws them.
+#![allow(deprecated)]
+
 use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
 
 use binnacle_core::{
-    AggregateValue, Axis, Depth, Edge, Grid, Grouping, ItemKind, Key, Position, Snapshot,
-    VALUES_FIELD,
+    Action, AggregateValue, Axis, Depth, Edge, FocusStep, Grid, Grouping, ItemKind, Key, Position,
+    Snapshot, VALUES_FIELD,
 };
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
@@ -227,6 +230,9 @@ pub struct HeaderMenu {
 /// name the host knows it by, a label, and a key that picks it while the
 /// menu is open. A key that a built-in row line uses is silently ignored,
 /// and not drawn. Built with [`RowItem::new`].
+#[deprecated(
+    note = "Row Menu Items give way to Row Actions: declare them with `Grid::set_row_actions` as `ActionOrigin::Host`; removed in the next release"
+)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RowItem {
@@ -254,6 +260,9 @@ impl RowItem {
 
 /// The host item the user chose on a row's menu: its name and the Key of
 /// the row whose menu it is (never the chosen set's).
+#[deprecated(
+    note = "Row Menu Items give way to Row Actions: declare them with `Grid::set_row_actions` as `ActionOrigin::Host`; removed in the next release"
+)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RowChoice {
@@ -264,6 +273,9 @@ pub struct RowChoice {
 /// The row a row's menu is open on, as [`HeaderMenu::set_row_items_fn`]
 /// asks for its items: a plain row, or on a grouped axis a Leaf, or a
 /// Summary Item.
+#[deprecated(
+    note = "Row Menu Items give way to Row Actions: declare them with `Grid::set_row_actions` as `ActionOrigin::Host`; removed in the next release"
+)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RowTarget {
@@ -627,6 +639,9 @@ impl HeaderMenu {
     /// Sets the items a plain row's menu lists after its own, below a
     /// separator: [`HeaderMenu::set_row_items_fn`] with `items` for a
     /// [`RowTarget::Row`] and none for a Summary Item.
+    #[deprecated(
+        note = "Row Menu Items give way to Row Actions: declare them with `Grid::set_row_actions` as `ActionOrigin::Host`; removed in the next release"
+    )]
     pub fn set_row_items(&mut self, items: Vec<RowItem>) {
         self.set_row_items_fn(move |target| match target {
             RowTarget::Row(_) => items.clone(),
@@ -642,6 +657,9 @@ impl HeaderMenu {
     /// menu uses (`t`, `b`, `u`, `f`, `g`, `h`, `o`, `c`, `a` or a digit):
     /// the built-in wins, and the item is drawn without it. Of two items
     /// with one key, the first wins.
+    #[deprecated(
+        note = "Row Menu Items give way to Row Actions: declare them with `Grid::set_row_actions` as `ActionOrigin::Host`; removed in the next release"
+    )]
     pub fn set_row_items_fn(
         &mut self,
         items: impl Fn(RowTarget) -> Vec<RowItem> + Send + Sync + 'static,
@@ -651,6 +669,9 @@ impl HeaderMenu {
 
     /// The host item the user chose on a row's menu, once. A choice not taken
     /// before the next is replaced by it.
+    #[deprecated(
+        note = "Row Menu Items give way to Row Actions: declare them with `Grid::set_row_actions` as `ActionOrigin::Host`; removed in the next release"
+    )]
     pub fn take_row_choice(&mut self) -> Option<RowChoice> {
         self.row_choice.take()
     }
@@ -1142,6 +1163,135 @@ impl HeaderMenu {
         let mut x = popup.x;
         put(row, &mut x, &format!("└{}┘", "─".repeat(inner)), border);
     }
+}
+
+/// Takes a key while the Grid's row menu is open ([`Snapshot::row_menu`]),
+/// as the Grid's Actions: Up and Down move its cursor (Home and End to the
+/// ends), Enter runs the entry under it, Esc closes it, and a character runs
+/// the entry with that key. It takes every key while the menu is open, so
+/// check it before the [`crate::Controls`] and the [`crate::Keymap`];
+/// returns whether it took the key.
+pub fn row_menu_key(grid: &mut Grid, event: &KeyEvent) -> bool {
+    if event.kind == KeyEventKind::Release || grid.snapshot().row_menu().is_none() {
+        return false;
+    }
+    let step = |by, forward| Action::MoveFocus {
+        axis: Axis::Rows,
+        by,
+        forward,
+        extend: false,
+    };
+    let action = match event.code {
+        KeyCode::Up => step(FocusStep::Item, false),
+        KeyCode::Down => step(FocusStep::Item, true),
+        KeyCode::Home => step(FocusStep::Edge, false),
+        KeyCode::End => step(FocusStep::Edge, true),
+        KeyCode::Enter => Action::Activate,
+        KeyCode::Esc => Action::Cancel,
+        KeyCode::Char(c) => Action::TypeText(c.into()),
+        _ => return true,
+    };
+    grid.action(action);
+    true
+}
+
+/// Draws the Grid's open row menu ([`Snapshot::row_menu`]) in `area` (the
+/// table's), under its row and moved to fit: its entries in menu order,
+/// each with its key, the greyed ones dim with their condition or
+/// "broken: " and the reason, the help of the entry under the cursor, and
+/// the keys. While the row's availability is still due it shows "…".
+pub fn render_row_menu(
+    snapshot: &Snapshot,
+    content: &impl Content,
+    theme: &Theme,
+    area: Rect,
+    buf: &mut Buffer,
+) {
+    let area = area.intersection(buf.area);
+    let Some(menu) = snapshot.row_menu() else {
+        return;
+    };
+    let help = (menu.entries.get(menu.cursor)).and_then(|e| e.action.help.as_deref());
+    let lines = menu.entries.len().max(1) as u16;
+    let height = (lines + 3 + u16::from(help.is_some())).min(area.height);
+    let width = WIDTH.min(area.width);
+    if width < 8 || height < 4 {
+        return;
+    }
+    let y = (snapshot.headers(Axis::Rows))
+        .find(|h| h.key == Some(menu.row))
+        .map_or(0.0, |h| h.rect.y + h.rect.height);
+    let (left, top) = (
+        snapshot.header(Axis::Cols),
+        y.max(snapshot.header(Axis::Rows)),
+    );
+    let left = (left.max(0.0).ceil() as u16).min(area.width - width);
+    let top = (top.max(0.0).ceil() as u16).min(area.height - height);
+    let popup = Rect::new(area.x + left, area.y + top, width, height);
+    let border = theme.body.patch(theme.border);
+    let inner = usize::from(width - 2);
+    let mut put = |row: u16, x: &mut u16, text: &str, style: Style| {
+        if row >= popup.height {
+            return;
+        }
+        put_text(buf, x, popup.y + row, popup.right(), text, style);
+    };
+    let title = format!(" Row {} ", label(content, Axis::Cols, menu.row));
+    let title = fit(&title, u32::try_from(inner.saturating_sub(1)).unwrap_or(0));
+    let rule = inner.saturating_sub(text_width(&title) as usize + 1);
+    let mut x = popup.x;
+    put(0, &mut x, "┌─", border);
+    put(0, &mut x, &title, theme.body.add_modifier(Modifier::BOLD));
+    put(0, &mut x, &format!("{}┐", "─".repeat(rule)), border);
+    let mut line = |row: u16, text: &str, style: Style| {
+        let mut x = popup.x;
+        put(row, &mut x, "│", border);
+        let text = fit(text, u32::try_from(inner).unwrap_or(0));
+        let pad = inner.saturating_sub(text_width(&text) as usize);
+        put(row, &mut x, &format!("{text}{}", " ".repeat(pad)), style);
+        put(row, &mut x, "│", border);
+    };
+    let mut row = 1;
+    if !menu.answered {
+        line(row, " …", theme.body.patch(theme.loading));
+        row += 1;
+    } else if menu.entries.is_empty() {
+        line(row, " Nothing to do here", theme.body.patch(theme.dim));
+        row += 1;
+    }
+    let room = usize::from(popup.height.saturating_sub(3 + u16::from(help.is_some()))).max(1);
+    let skip = menu.cursor.saturating_sub(room - 1);
+    for (i, entry) in menu.entries.iter().enumerate().skip(skip).take(room) {
+        let action = entry.action;
+        let key = action.key.unwrap_or(' ');
+        let text = entry.text();
+        let mut style = match entry.availability.is_available() {
+            true => theme.body,
+            false => theme.body.patch(theme.dim),
+        };
+        // The cursor's line is reversed and marked, for terminals without colour.
+        let mark = match menu.cursor == i {
+            true => {
+                style = style.add_modifier(Modifier::REVERSED);
+                '▸'
+            }
+            false => ' ',
+        };
+        line(row, &format!("{mark}{key} {text}"), style);
+        row += 1;
+    }
+    if let Some(help) = help {
+        line(row, &format!(" {help}"), theme.body.patch(theme.row_number));
+        row += 1;
+    }
+    line(
+        row,
+        " ↑↓ Enter  Esc close",
+        theme.body.patch(theme.row_number),
+    );
+    row += 1;
+    let mut x = popup.x;
+    put(row, &mut x, &format!("└{}┘", "─".repeat(inner)), border);
 }
 
 fn capital(noun: &str) -> String {

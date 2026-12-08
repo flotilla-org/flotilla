@@ -15,7 +15,8 @@ use crate::Preset;
 /// any of these extends the selection. Ctrl+A selects all, Ctrl+Space selects
 /// the whole column and Shift+Space the whole row, Esc cancels. Ctrl+C
 /// copies (see [`crate::copy_text`]; a host quitting on it unbinds it). Enter
-/// activates, F2 begins an edit, and any other character typed without Ctrl
+/// activates, F2 begins an edit, `x` opens the row menu (see
+/// [`crate::row_menu_key`] for the keys while it is open), and any other character typed without Ctrl
 /// or Alt is sent as `TypeText` (see [`Keymap::set_typing`]). In the outline
 /// column (the row band of rows grouped in outline form) the arrows walk the
 /// tree, Enter toggles the focused group, `*` and the digits (bound to
@@ -186,6 +187,7 @@ impl Default for Keymap {
         keymap.bind(KeyCode::Enter, KeyModifiers::NONE, Action::Activate);
         keymap.bind(KeyCode::F(2), KeyModifiers::NONE, Action::BeginEdit);
         keymap.bind(KeyCode::Tab, KeyModifiers::NONE, Action::LeaveOutline);
+        keymap.bind(KeyCode::Char('x'), KeyModifiers::NONE, Action::OpenRowMenu);
         for c in "*0123456789".chars() {
             keymap.bind(
                 KeyCode::Char(c),

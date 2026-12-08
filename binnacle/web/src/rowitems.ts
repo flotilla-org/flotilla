@@ -1,9 +1,229 @@
-// Row Menu Items: the items a host adds to a row's menu. The menu draws
-// them; this module decides which show and what a choice reports.
+// Row Actions and the row menu: the catalogue a Table Source or the host
+// gives, each action's availability for one row, and the popover the widget
+// draws from the Grid's row menu (`WebGrid.row_menu`), which `x`, a right
+// press on a cell or the context menu key opens. The Grid owns the menu: its
+// keys, cursor and entries; this module only draws it and passes clicks on.
+//
+// Row Menu Items, the hook Row Actions replace, are here too: the items a
+// host adds to the column menu's row menu. They are deprecated.
 
 import type { AxisName } from "./codes";
 
-/** An item a host adds to a row's menu: choosing it reports `name` and the row. */
+/** What a Row Action does: run on the row (`invoke`), or open it (`open`, one of its Facets). */
+export type ActionKind = "invoke" | "open";
+
+/** A Row Action of a catalogue: `id` names it to `onAction`, and is unique across the Table Source's and the host's. */
+export interface RowAction {
+  id: string;
+  kind: ActionKind;
+  label: string;
+  help?: string | null;
+  /** The key that runs it while the row menu is open. */
+  key?: string | null;
+  /** Which rows it takes: one, each on its own, or all as one set. */
+  picks?: "one" | "each" | "set";
+  /** What to ask before it runs, filled from each target's cells. */
+  confirm?: string | null;
+  destructive?: boolean;
+  /** Makes it what Activate (Enter, a double-click) runs on a row where it is available. */
+  default?: boolean;
+  /** Why it can't run on any row: greyed wherever a row takes it. */
+  broken?: string | null;
+}
+
+/** Whether a row can take an action now. */
+export type Availability =
+  | { type: "available" }
+  | { type: "inapplicable"; condition: string }
+  | { type: "broken"; reason: string };
+
+/**
+ * What gives Row Actions: a catalogue, and for one row each action of it
+ * the row takes, by id, with its availability; an action a row doesn't
+ * take is left out. The widget asks only for the focused row, when the row
+ * menu opens or Activate is pressed. Answer every request, `{}` when the row
+ * takes nothing: Activate waits on it (a throw or a rejection counts as `{}`).
+ */
+export interface RowActionProvider<RowId = unknown> {
+  catalogue(): readonly RowAction[];
+  rowActions(rowId: RowId): Readonly<Record<string, Availability>> | Promise<Readonly<Record<string, Availability>>>;
+}
+
+/** Where an action comes from: the Table Source's `actions`, or the widget's. */
+export type ActionOrigin = "source" | "host";
+
+/** An action the user ran, as `GridOptions.onAction` gets it. */
+export interface ActionInvoked<RowId = unknown> {
+  action: string;
+  /** The rows it runs on: the focused row. */
+  rowIds: RowId[];
+}
+
+/** One entry of the open row menu, as `WebGrid.row_menu` gives it. */
+export interface RowMenuEntry {
+  id: string;
+  kind: ActionKind;
+  label: string;
+  /** The label, with the condition or "broken: " and the reason when greyed. */
+  text: string;
+  help: string | null;
+  key: string | null;
+  destructive: boolean;
+  origin: ActionOrigin;
+  availability: Availability;
+}
+
+/** The open row menu, as `WebGrid.row_menu` gives it. */
+export interface RowMenu {
+  row: bigint;
+  cursor: number;
+  /** Whether every origin has answered; the entries are empty until then. */
+  answered: boolean;
+  entries: RowMenuEntry[];
+}
+
+/** An origin's code for `WebGrid.set_row_actions` and `row_actions_answered`. */
+export const ORIGIN_CODE: Record<ActionOrigin, number> = { source: 0, host: 1 };
+
+/** Whether `v` is a row menu as `WebGrid.row_menu` gives it. */
+export function isRowMenu(v: unknown): v is RowMenu {
+  if (typeof v !== "object" || v === null) return false;
+  const m = v as Record<string, unknown>;
+  return typeof m.row === "bigint" && typeof m.cursor === "number" && typeof m.answered === "boolean" && Array.isArray(m.entries);
+}
+
+/** The colours the row menu draws in, from the widget's Theme. */
+export interface MenuColors {
+  font: string;
+  color: string;
+  background: string;
+  border: string;
+  /** Greyed entries, and the help line. */
+  dim: string;
+}
+
+export interface RowActionMenu {
+  /** The popover while the menu is open, else `null`. */
+  readonly element: HTMLElement | null;
+  /**
+   * Draws `menu` (`null` closes it) under its row, which spans `top` to
+   * `bottom` (CSS px from the widget's top), at `left`; above the row where
+   * it would not fit below.
+   */
+  draw(menu: RowMenu | null, row: { top: number; bottom: number; left: number }, colors: MenuColors): void;
+  destroy(): void;
+}
+
+const MENU_STYLE =
+  "position: absolute; z-index: 40; min-width: 220px; max-width: 360px; box-sizing: border-box; padding: 6px; " +
+  "border-radius: 8px; box-shadow: 0 10px 30px rgb(15 23 42 / 0.18), 0 2px 6px rgb(15 23 42 / 0.08);";
+const ITEM_STYLE =
+  "display: flex; align-items: center; gap: 8px; width: 100%; font: inherit; color: inherit; text-align: start; " +
+  "padding: 4px 8px; border: 0; border-radius: 6px; background: transparent; cursor: pointer;";
+const KEY_STYLE = "min-width: 1ch; font: 12px ui-monospace, Menlo, monospace; opacity: 0.8;";
+const NOTE_STYLE = "margin: 4px 8px 2px; font-size: 11px;";
+
+/**
+ * The row menu's popover in `parent`. A click on an entry calls `choose`
+ * with its index; the Grid runs it if it is available. A press on the
+ * popover goes no further, so the Grid does not take it for a press on the
+ * cells under it.
+ */
+export function createRowActionMenu(parent: HTMLElement, choose: (index: number) => void): RowActionMenu {
+  let element: HTMLElement | null = null;
+  let drawn = "";
+  const close = () => {
+    element?.remove();
+    element = null;
+    drawn = "";
+  };
+  return {
+    get element() {
+      return element;
+    },
+    draw(menu, row, colors) {
+      if (!menu) return close();
+      const key = JSON.stringify([menu, row, colors], (_, v: unknown) => (typeof v === "bigint" ? String(v) : v));
+      if (key === drawn) return;
+      drawn = key;
+      element?.remove();
+      const el = document.createElement("div");
+      el.className = "binnacle-row-menu";
+      el.setAttribute("role", "menu");
+      el.setAttribute("aria-label", "Row actions");
+      el.style.cssText = MENU_STYLE;
+      Object.assign(el.style, {
+        top: `${row.bottom}px`,
+        left: `${row.left}px`,
+        font: colors.font,
+        color: colors.color,
+        background: colors.background,
+        border: `1px solid ${colors.border}`,
+      });
+      el.addEventListener("pointerdown", (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+      });
+      el.addEventListener("contextmenu", (e) => e.preventDefault());
+      if (!menu.answered || menu.entries.length === 0) {
+        const note = document.createElement("div");
+        note.className = "binnacle-row-menu-note";
+        note.style.cssText = NOTE_STYLE;
+        note.style.color = colors.dim;
+        note.textContent = menu.answered ? "Nothing to do here" : "…";
+        el.append(note);
+      }
+      menu.entries.forEach((entry, i) => {
+        const item = document.createElement("button");
+        item.type = "button";
+        item.className = "binnacle-row-menu-item";
+        item.style.cssText = ITEM_STYLE;
+        item.setAttribute("role", "menuitem");
+        item.dataset.action = entry.id;
+        const available = entry.availability.type === "available";
+        if (!available) {
+          item.setAttribute("aria-disabled", "true");
+          item.style.color = colors.dim;
+          item.style.cursor = "default";
+        }
+        if (i === menu.cursor) {
+          item.dataset.cursor = "";
+          item.style.background = colors.border;
+        }
+        const k = document.createElement("span");
+        k.style.cssText = KEY_STYLE;
+        k.textContent = entry.key ?? "";
+        const text = document.createElement("span");
+        text.textContent = entry.text;
+        item.append(k, text);
+        if (entry.help) item.title = entry.help;
+        item.addEventListener("click", () => choose(i));
+        el.append(item);
+      });
+      const help = menu.entries[menu.cursor]?.help;
+      if (help) {
+        const note = document.createElement("div");
+        note.className = "binnacle-row-menu-help";
+        note.style.cssText = NOTE_STYLE;
+        note.style.color = colors.dim;
+        note.textContent = help;
+        el.append(note);
+      }
+      parent.append(el);
+      element = el;
+      if (row.bottom + el.offsetHeight > parent.clientHeight) {
+        el.style.top = `${Math.max(0, row.top - el.offsetHeight)}px`;
+      }
+    },
+    destroy: close,
+  };
+}
+
+/**
+ * An item a host adds to a row's menu: choosing it reports `name` and the row.
+ *
+ * @deprecated Row Menu Items give way to Row Actions (`GridOptions.actions`); removed in the next release.
+ */
 export interface RowMenuItem {
   readonly name: string;
   readonly label: string;
@@ -20,9 +240,15 @@ export interface ColumnMenuOptions<RowId = unknown> {
    * index (0 or more), so `rowId < 0` picks them out; another Table Source
    * gives its own IDs. It is called whenever a row's menu is checked or
    * opened and for each row header drawn, so keep it cheap and pure.
+   *
+   * @deprecated Row Menu Items give way to Row Actions (`GridOptions.actions`); removed in the next release.
    */
   rowItems?: (rowId: RowId) => readonly RowMenuItem[];
-  /** Called with the item chosen and the row whose menu it is (never the chosen set), once the menu has closed. */
+  /**
+   * Called with the item chosen and the row whose menu it is (never the chosen set), once the menu has closed.
+   *
+   * @deprecated Row Menu Items give way to Row Actions (`GridOptions.onAction`); removed in the next release.
+   */
   onRowItem?: (choice: { name: string; rowId: RowId }) => void;
 }
 

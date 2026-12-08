@@ -7,6 +7,7 @@
 import type { Primitive } from "./interner";
 import { valueLabel } from "./labels";
 import type { RendererChoice } from "./renderer";
+import type { RowActionProvider } from "./rowitems";
 import type { SortDirection } from "./snapshot";
 
 export type MaybePromise<T> = T | Promise<T>;
@@ -620,6 +621,12 @@ export interface TableSource<RowId, ColId, V = unknown> {
   emptyMessage?(): string | undefined;
   /** Set if the source finds: the widget offers find only then. */
   find?: FindMethods<RowId, ColId>;
+  /**
+   * The table's Row Actions: listed in the row menu after its Open actions
+   * and before the host's (`GridOptions.actions`), run through
+   * `GridOptions.onAction`.
+   */
+  actions?: RowActionProvider<RowId>;
   /** Hands the source its sinks for Change Notices and news; returns how to detach. */
   attach?(sink: TableSink<RowId, ColId>): () => void;
 }

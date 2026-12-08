@@ -16,7 +16,16 @@ export {
 } from "./widget";
 export { createFilterBar, type FilterBar, type FilterBarOptions } from "./filterbar";
 export { createColumnMenu, type ColumnMenu } from "./columnmenu";
-export type { ColumnMenuOptions, RowMenuItem } from "./rowitems";
+export type {
+  ActionInvoked,
+  ActionKind,
+  ActionOrigin,
+  Availability,
+  ColumnMenuOptions,
+  RowAction,
+  RowActionProvider,
+  RowMenuItem,
+} from "./rowitems";
 export { createChooser, type Chooser } from "./chooser";
 export { capHint, type HideOutcome } from "./choose";
 export { createFindBar, type FindBar, type FindBarOptions } from "./findbar";

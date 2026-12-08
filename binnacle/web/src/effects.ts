@@ -83,6 +83,10 @@ export type Effect = Stamped<
   | { type: "FindRequested"; query: KeyedFindQuery | null }
   /** Find the next or previous match of `query` from `from` (or the start or end) and answer `find_stepped`. */
   | { type: "FindStepRequested"; query: KeyedFindQuery; from: FindMatch | null; direction: "next" | "previous" }
+  /** The row menu opened, or Activate was pressed, on `rows`: answer each with `row_actions_answered`, per origin with a catalogue. */
+  | { type: "RowActionsRequested"; rows: bigint[] }
+  /** The user ran the Row Action `action` on `rows`. */
+  | { type: "ActionInvoked"; action: string; rows: bigint[] }
 >;
 
 export type EffectType = Effect["type"];
@@ -122,6 +126,8 @@ const FIELDS: { [T in EffectType]: Record<string, Field> } = {
   MoveRequested: { axis: "axis", keys: "keys", to: "number" },
   FindRequested: { query: "find?" },
   FindStepRequested: { query: "find", from: "from", direction: "direction" },
+  RowActionsRequested: { rows: "keys" },
+  ActionInvoked: { action: "string", rows: "keys" },
 };
 
 function isRecord(v: unknown): v is Record<string, unknown> {

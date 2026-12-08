@@ -122,13 +122,14 @@ fn the_bare_keys_preset_binds_single_keys() {
         ('\\', Control::QuickFilter),
         ('f', Control::ColumnFilter),
         ('F', Control::RowFilter),
-        ('x', Control::Remove),
-        ('X', Control::Clear),
+        ('d', Control::Remove),
+        ('D', Control::Clear),
         ('m', Control::OnlyMatching),
     ];
     for (c, control) in cases {
         assert_eq!(controls.control(&char(c)), Some(control), "{c}");
     }
+    assert_eq!(controls.control(&char('x')), None, "x opens the row menu");
     assert!(!Preset::BareKeys.typing());
 }
 

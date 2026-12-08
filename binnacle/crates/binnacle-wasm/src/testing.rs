@@ -841,6 +841,11 @@ pub fn every_effect() -> Vec<WireStamped> {
             from: Some(FindMatch::new(row, col)),
             direction: FindDirection::Previous,
         },
+        Effect::RowActionsRequested { rows: vec![row] },
+        Effect::ActionInvoked {
+            action: "convoy.abandon".into(),
+            rows: vec![row],
+        },
     ]
     .into_iter()
     .enumerate()
@@ -1821,10 +1826,12 @@ mod tests {
                 crate::effect::WireEffect::MoveRequested { .. } => "MoveRequested",
                 crate::effect::WireEffect::FindRequested { .. } => "FindRequested",
                 crate::effect::WireEffect::FindStepRequested { .. } => "FindStepRequested",
+                crate::effect::WireEffect::RowActionsRequested { .. } => "RowActionsRequested",
+                crate::effect::WireEffect::ActionInvoked { .. } => "ActionInvoked",
             })
             .collect();
         let mut unique = seen.clone();
         unique.dedup();
-        assert_eq!(unique.len(), 17, "{seen:?}");
+        assert_eq!(unique.len(), 19, "{seen:?}");
     }
 }
