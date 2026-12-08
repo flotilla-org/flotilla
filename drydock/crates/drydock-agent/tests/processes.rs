@@ -150,6 +150,36 @@ async fn a_process_runs_as_its_user() {
     }
 }
 
+// A process started for a caller holds no CAP_NET_ADMIN, though it runs as
+// the agent's user, root included: the capability is gone from its bounding
+// set, so no exec can return it. An agent without the capability has nothing
+// to take away, and its processes start as before.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_process_never_holds_net_admin() {
+    const NET_ADMIN: u64 = 1 << 12;
+    const SETPCAP: u64 = 1 << 8;
+    fn capabilities(status: &str, set: &str) -> u64 {
+        let line = status.lines().find_map(|l| l.strip_prefix(&format!("Cap{set}:"))).unwrap();
+        u64::from_str_radix(line.trim(), 16).unwrap()
+    }
+    let h = harness(false, "test-build").await;
+    let process = h.client.spawn(shell("cat /proc/self/status")).await.unwrap();
+    let (stdout, _, exit) = output(process.output().await.unwrap()).await;
+    assert!(exit.success());
+    let status = String::from_utf8(stdout).unwrap();
+    assert_eq!(capabilities(&status, "Eff") & NET_ADMIN, 0, "{status}");
+    let agent = std::fs::read_to_string("/proc/self/status").unwrap();
+    // A child could get the capability from the agent's permitted set, or as
+    // root from its bounding set, where the agent can drop it.
+    let bounded = capabilities(&agent, "Bnd") & NET_ADMIN != 0 && capabilities(&agent, "Eff") & SETPCAP != 0;
+    if capabilities(&agent, "Prm") & NET_ADMIN != 0 || bounded {
+        assert_eq!(capabilities(&status, "Bnd") & NET_ADMIN, 0, "{status}");
+    } else {
+        eprintln!("the agent neither holds CAP_NET_ADMIN nor can drop it, so its removal is not shown here");
+    }
+}
+
 // Kill reaches the whole process group the process leads: the shell dies by
 // SIGKILL, reported as a signal with no exit code, and so does a background
 // grandchild that would otherwise outlive it.
