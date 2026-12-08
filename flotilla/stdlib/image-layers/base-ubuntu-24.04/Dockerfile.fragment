@@ -42,6 +42,7 @@ RUN set -eu; \
         curl \
         git \
         locales \
+        nftables \
         pkg-config \
         tini \
         unzip \
