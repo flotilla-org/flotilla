@@ -88,7 +88,8 @@ impl Servers {
         let mut forwards = self.forwards.lock().unwrap_or_else(PoisonError::into_inner);
         let forward = forwards
             .entry(dir.to_path_buf())
-            .or_insert_with(|| std::env::temp_dir().join(format!("dummy-fearnought-{}.s", uuid::Uuid::new_v4().simple())));
+            // Directly under /tmp, whatever TMPDIR is: a socket's path must fit in sun_path.
+            .or_insert_with(|| PathBuf::from(format!("/tmp/dummy-fearnought-{}.s", &uuid::Uuid::new_v4().simple().to_string()[..16])));
         forward.clone()
     }
 }
