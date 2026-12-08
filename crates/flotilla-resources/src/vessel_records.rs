@@ -790,6 +790,7 @@ mod tests {
             vessel: "c-work#2".into(),
             cwd: "/work".into(),
             agent_session: None,
+            agent: None,
             harness: "dummy".into(),
             model: None,
             shape: "feeder".into(),
