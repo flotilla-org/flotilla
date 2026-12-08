@@ -18,7 +18,6 @@ impl ChangeRequestObservationSource for ForgeObservation {
     async fn observe(&self, _: &ChangeRequestKey) -> Result<ChangeRequestStatus, ObservationError> {
         Ok(ChangeRequestStatus {
             failing_checks: Vec::new(),
-            web_url: Default::default(),
             state: Observation::known(*self.0.lock().await, flotilla_resources::clock::now()),
             checks: Observation::known(ObservedChecks::Pass, flotilla_resources::clock::now()),
             head_sha: Observation::known("head".into(), flotilla_resources::clock::now()),

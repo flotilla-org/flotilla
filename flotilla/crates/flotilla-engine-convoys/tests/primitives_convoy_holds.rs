@@ -243,7 +243,6 @@ impl Fixture {
             .expect("observed");
         let status = ChangeRequestStatus {
             failing_checks: Vec::new(),
-            web_url: Default::default(),
             title: Default::default(),
             author: Default::default(),
             review_decision: Default::default(),

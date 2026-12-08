@@ -141,7 +141,6 @@ fn kinds_without_deployed_records_index_the_same_keys_typed_as_their_documents()
             .build(),
         Some(ChangeRequestStatus {
             failing_checks: Vec::new(),
-            web_url: Default::default(),
             title: Observation::known("Title".into(), at(5)),
             author: Observation::default(),
             state: Observation::known(ObservedChangeRequestState::Open, at(5)),

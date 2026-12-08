@@ -1366,7 +1366,6 @@ fn observed_values_equal(left: &ChangeRequestStatus, right: &ChangeRequestStatus
         author,
         review_decision,
         review_requested_from_owner,
-        web_url,
         state,
         head_sha,
         checks,
@@ -1379,7 +1378,6 @@ fn observed_values_equal(left: &ChangeRequestStatus, right: &ChangeRequestStatus
         author: right_author,
         review_decision: right_review_decision,
         review_requested_from_owner: right_review_requested_from_owner,
-        web_url: right_web_url,
         state: right_state,
         head_sha: right_head_sha,
         checks: right_checks,
@@ -1391,7 +1389,6 @@ fn observed_values_equal(left: &ChangeRequestStatus, right: &ChangeRequestStatus
         && author.value == right_author.value
         && review_decision.value == right_review_decision.value
         && review_requested_from_owner.value == right_review_requested_from_owner.value
-        && web_url.value == right_web_url.value
         && state.value == right_state.value
         && head_sha.value == right_head_sha.value
         && checks.value == right_checks.value
@@ -1871,7 +1868,6 @@ mod tests {
             let observed_at = flotilla_resources::clock::now();
             Ok(ChangeRequestStatus {
                 failing_checks: Vec::new(),
-                web_url: Default::default(),
                 title: Default::default(),
                 author: Default::default(),
                 review_decision: Default::default(),
@@ -2040,7 +2036,6 @@ mod tests {
         let observed_at = flotilla_resources::clock::now();
         let awaiting_review = ChangeRequestStatus {
             failing_checks: Vec::new(),
-            web_url: Default::default(),
             title: Observation::known("Fix the thing".to_string(), observed_at),
             author: Observation::known("someone".to_string(), observed_at),
             review_decision: Observation::known(flotilla_resources::ObservedReviewDecision::Required, observed_at),

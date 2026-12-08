@@ -694,7 +694,6 @@ fn rejected_promise_arms_owner_turn(tc: hegel::TestCase) {
         tokio::time::advance(Duration::from_secs(1)).await;
         let observed = flotilla_resources::ChangeRequestStatus {
             failing_checks: Vec::new(),
-            web_url: Default::default(),
             state: Observation::known(ObservedChangeRequestState::Closed, flotilla_resources::clock::now()),
             head_sha: Observation::known("closed-head".into(), flotilla_resources::clock::now()),
             title: Default::default(),
@@ -918,7 +917,6 @@ impl ReplicaTurnSetup<'_> {
             &spec,
             &flotilla_resources::ChangeRequestStatus {
                 failing_checks: Vec::new(),
-                web_url: Default::default(),
                 title: Default::default(),
                 author: Default::default(),
                 review_decision: Default::default(),
@@ -1205,7 +1203,6 @@ async fn four_review_rounds_deliver_the_green_checks_on_the_last_round() {
         let observed_at = flotilla_resources::clock::now();
         let observed = flotilla_resources::ChangeRequestStatus {
             failing_checks: Vec::new(),
-            web_url: Default::default(),
             title: Default::default(),
             author: Default::default(),
             review_decision: Default::default(),
@@ -1262,7 +1259,6 @@ async fn a_checks_turn_asks_to_act_only_when_checks_fail() {
         let observed_at = flotilla_resources::clock::now();
         let observed = flotilla_resources::ChangeRequestStatus {
             failing_checks: Vec::new(),
-            web_url: Default::default(),
             title: Default::default(),
             author: Default::default(),
             review_decision: Default::default(),
@@ -1297,7 +1293,6 @@ fn custom_checks_rules_deliver_pending_once(tc: hegel::TestCase) {
         let now = flotilla_resources::clock::now();
         let observed = flotilla_resources::ChangeRequestStatus {
             failing_checks: Vec::new(),
-            web_url: Default::default(),
             head_sha: Observation::known("same-head".into(), now),
             checks: Observation::known(ObservedChecks::Pending, now),
             title: Default::default(),
@@ -1422,7 +1417,6 @@ async fn observe_review_head(surface: &ResourceReads, head: &str) {
     let now = flotilla_resources::clock::now();
     let observed = flotilla_resources::ChangeRequestStatus {
         failing_checks: Vec::new(),
-        web_url: Default::default(),
         title: Default::default(),
         author: Default::default(),
         review_decision: Default::default(),

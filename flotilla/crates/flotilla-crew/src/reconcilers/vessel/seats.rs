@@ -220,9 +220,9 @@ impl VesselPlanning {
                 }
                 LifecycleReading::Failed { reason } => return Ok(Some(Seated::Failed(format!("feeder {name} failed: {reason}")))),
                 LifecycleReading::GaveUp { cause } => return Ok(Some(Seated::Failed(format!("feeder {name} gave up: {cause}")))),
-                // An agent lost with its server starts its next launch while its crew is still
-                // wanted running. The convoy reads crew sessions from terminals, so that loss
-                // records no interruption to wait for. One that exited or was released stays so.
+                // An agent lost with its server starts its next launch at once while its crew is
+                // still wanted running; the convoy reads it Interrupted until that launch runs.
+                // One that exited or was released stays so.
                 LifecycleReading::Lost { .. } if record.lost_with_its_server() => {
                     if !wanted_running(seating, &obj.spec.vessel_name, &process.role, should_start).0 {
                         return Ok(None);

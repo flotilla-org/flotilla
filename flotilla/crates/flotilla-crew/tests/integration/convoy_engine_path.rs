@@ -250,7 +250,6 @@ async fn publish_merged_change_request(store: &EngineReads, number: u64) {
     let created = requests.create(NAMESPACE, &InputMeta::builder().name(name.clone()).build(), spec).await.expect("change request");
     let status = ChangeRequestStatus {
         failing_checks: Vec::new(),
-        web_url: Default::default(),
         state: Observation::known(ObservedChangeRequestState::Merged, flotilla_resources::clock::now()),
         head_sha: Default::default(),
         title: Default::default(),
@@ -1011,7 +1010,6 @@ async fn a_closed_change_request_this_home_observes_settles_landing() {
     let created = requests.create(NAMESPACE, &InputMeta::builder().name(name.clone()).build(), spec).await.expect("change request");
     let status = ChangeRequestStatus {
         failing_checks: Vec::new(),
-        web_url: Default::default(),
         state: Observation::known(ObservedChangeRequestState::Closed, clock.now()),
         head_sha: Default::default(),
         title: Default::default(),

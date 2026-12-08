@@ -517,7 +517,6 @@ mod tests {
                 .build(),
             status: Some(crate::ChangeRequestStatus {
                 failing_checks: Vec::new(),
-                web_url: Default::default(),
                 title: Default::default(),
                 author: Default::default(),
                 review_decision: Default::default(),
@@ -597,7 +596,6 @@ mod tests {
                 .build(),
             status: Some(crate::ChangeRequestStatus {
                 failing_checks: Vec::new(),
-                web_url: Default::default(),
                 title: Default::default(),
                 author: Default::default(),
                 review_decision: Default::default(),

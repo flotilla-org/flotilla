@@ -231,7 +231,6 @@ fn change_request_readiness_precedence_and_unknown_evidence() {
     for case in cases {
         let status = ChangeRequestStatus {
             failing_checks: Vec::new(),
-            web_url: Default::default(),
             title: Observation::default(),
             author: Observation::default(),
             review_decision: Observation { value: case.review_decision, ..Observation::default() },

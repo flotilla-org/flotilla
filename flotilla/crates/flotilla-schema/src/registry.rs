@@ -4,7 +4,7 @@ use std::{any::Any, collections::BTreeMap, sync::Arc};
 
 use crate::{
     codec::{DecodeError, Decoder, EncodeError, Encoder},
-    descriptor::{DescriptorError, TableSet},
+    descriptor::{Described, DescriptorError, TableSet},
     traits::Kind,
     value::{KindCode, Rows},
 };
@@ -99,6 +99,14 @@ impl KindRegistry {
         let table = self.kinds.get_mut(&code).and_then(|set| set.tables.iter_mut().find(|candidate| candidate.name == table));
         let table = table.unwrap_or_else(|| panic!("retired columns name a table of kind {code:?}"));
         table.retired.extend(columns.iter().map(|column| (*column).to_owned()));
+    }
+
+    /// Adds `marks` to `table`, a table of kind `code`: what its columns mean to a surface, for a
+    /// kind whose derive declares none.
+    pub fn describe(&mut self, code: KindCode, table: &str, marks: &[Described]) {
+        let table = self.kinds.get_mut(&code).and_then(|set| set.tables.iter_mut().find(|candidate| candidate.name == table));
+        let table = table.unwrap_or_else(|| panic!("described marks name a table of kind {code:?}"));
+        table.described.extend_from_slice(marks);
     }
 
     pub fn get(&self, code: KindCode) -> Option<&TableSet> {

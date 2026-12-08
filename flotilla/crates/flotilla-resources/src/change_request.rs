@@ -228,10 +228,9 @@ pub struct ChangeRequestStatus {
     pub review_decision: Observation<ObservedReviewDecision>,
     #[serde(default)]
     pub review_requested_from_owner: Observation<bool>,
-    /// The URL the forge reports for the change request's web page (`html_url`).
-    /// Never built from forge, scope and number; unknown until the forge reports it.
-    #[serde(default)]
-    pub web_url: Observation<String>,
+    // #4707 retired `web_url`: the `change_request` table derives the page from the Forge on
+    // read. Previous-generation statuses still carry it; serde ignores unknown fields here, so they
+    // decode and the value is dropped. Remove this note one fleet roll after no status holds it.
     pub state: Observation<ObservedChangeRequestState>,
     pub head_sha: Observation<String>,
     pub checks: Observation<ObservedChecks>,
@@ -253,5 +252,23 @@ impl StatusPatch<ChangeRequestStatus> for ChangeRequestStatusPatch {
         match self {
             Self::Observed(observation) => *status = observation.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // ADR 0047 N→N+1: a status the previous generation stored, such as a GitHub poll cache's
+    // detail, still carries the retired `web_url` (#4707); it decodes and the value is dropped.
+    #[test]
+    fn a_status_stored_with_web_url_decodes_and_drops_it() {
+        let at = serde_json::json!({"value": null, "observed_at": "2026-12-01T00:00:00Z"});
+        let stored = serde_json::json!({
+            "web_url": {"value": "https://lab.example/team/repo/pulls/1", "observed_at": "2026-12-01T00:00:00Z"},
+            "state": at, "head_sha": at, "checks": at, "review": {"actionable_at_head": at}, "mergeable": at,
+        });
+        let status: ChangeRequestStatus = serde_json::from_value(stored).expect("decodes");
+        assert!(serde_json::to_value(&status).expect("encodes").get("web_url").is_none());
     }
 }

@@ -1055,7 +1055,6 @@ mod tests {
     fn subject_status(now: DateTime<Utc>) -> ChangeRequestStatus {
         ChangeRequestStatus {
             failing_checks: Vec::new(),
-            web_url: Default::default(),
             title: Observation::unknown(now),
             author: Observation::unknown(now),
             state: Observation::known(ObservedChangeRequestState::Open, now),

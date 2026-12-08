@@ -295,6 +295,7 @@ pub struct AgentSession;
 /// What a session with a terminal to attach to reads as.
 const ATTACHABLE: &str = "Attachable";
 const NO_TERMINAL_REASON: &str = "this session has no terminal";
+const NOT_RUNNING_REASON: &str = "this session's terminal is not running";
 
 /// Activity observed by a harness hook, independent of session machine state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Stored)]
@@ -366,10 +367,23 @@ impl Machine for AgentSession {
         Described::Role { column: "role", role: "caption" },
         Described::Role { column: "activity", role: "badge" },
         // Its terminal launch is named and homed as the session, and always has a working directory;
-        // a session with none, such as a feeder's, has no terminal to attach to.
-        Described::Joined { table: "terminal_session", on: None, columns: &[("cwd", "cwd")] },
-        Described::Computed { column: "attachable", parts: &[Part::Present("cwd"), Part::Text(ATTACHABLE)] },
-        Described::Computed { column: "unattachable", parts: &[Part::Absent("cwd"), Part::Text(NO_TERMINAL_REASON)] },
+        // a session with none, such as a feeder's, has no terminal to attach to. `flotilla attach`
+        // takes a session's launch only while it runs, which is while it holds its Cleat
+        // session's name (`identity`), so Attach is reachable exactly then.
+        Described::Joined {
+            table: "terminal_session",
+            on: None,
+            columns: &[("cwd", "cwd"), ("terminal", "identity"), ("terminal_ended", "ending_reason")],
+        },
+        Described::Computed { column: "attachable", parts: &[Part::Present("terminal"), Part::Text(ATTACHABLE)] },
+        Described::Computed {
+            column: "terminal_reason",
+            parts: &[Part::Otherwise { field: "terminal_ended", parts: &[Part::Present("cwd"), Part::Text(NOT_RUNNING_REASON)] }],
+        },
+        Described::Computed {
+            column: "unattachable",
+            parts: &[Part::Absent("terminal"), Part::Otherwise { field: "terminal_reason", parts: &[Part::Text(NO_TERMINAL_REASON)] }],
+        },
         // One route to the session's terminal; `terminal_session`'s `cleat-session` facet is the other.
         Described::Command {
             label: "Attach",

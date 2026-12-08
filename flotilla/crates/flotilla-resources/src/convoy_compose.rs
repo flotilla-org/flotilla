@@ -14,9 +14,10 @@ use flotilla_protocol::{LifecycleReading, NodeId};
 use crate::{
     convoy::view::VesselReading,
     convoy_records::{ConvoyJoins, ConvoyListing, ConvoyNotes, ConvoyRecord, Ending, UnreadableLaunch, WorkFacts},
+    feeder_records::FeederRecord,
     lifecycle_reads::LifecycleReads,
     terminal_records::{newest_launches, TerminalRecord},
-    vessel_records::{interrupted_message, VesselRecord},
+    vessel_records::{interrupted_message, newest_feeder_launches, VesselRecord},
     Convoy, ReadResourceObject, ResourceObject, ResourceProvenance,
 };
 
@@ -63,7 +64,7 @@ pub fn compose_listing(reads: &dyn LifecycleReads, namespace: &str, listing: Con
     if records.is_empty() {
         return Ok(composed);
     }
-    let (vessels, terminals) = (reads.vessels()?, reads.terminals()?);
+    let (vessels, terminals, feeders) = (reads.vessels()?, reads.terminals()?, reads.feeders().ok());
     let mut by_name = BTreeMap::<&str, Vec<&ConvoyRecord>>::new();
     for record in &records {
         by_name.entry(record.name.as_str()).or_default().push(record);
@@ -90,14 +91,18 @@ pub fn compose_listing(reads: &dyn LifecycleReads, namespace: &str, listing: Con
                 }
             }
         }
-        // The joined launches' sessions, in one read.
+        // The joined launches' terminal sessions, in one read, and their feeders.
         let joined_vessels: Vec<String> = joined_vessels.into_iter().collect();
-        let mut sessions: BTreeMap<String, Vec<TerminalRecord>> =
-            joined_vessels.iter().map(|vessel| (vessel.clone(), Vec::new())).collect();
+        let mut sessions: BTreeMap<String, Seats> = joined_vessels.iter().map(|vessel| (vessel.clone(), Seats::default())).collect();
         if !joined_vessels.is_empty() {
             for session in terminals.of_vessels(&joined_vessels)? {
                 if let Some(held) = session.vessel.as_ref().and_then(|vessel| sessions.get_mut(vessel)) {
-                    held.push(session);
+                    held.terminals.push(session);
+                }
+            }
+            if let Some(feeders) = feeders {
+                for (vessel, held) in &mut sessions {
+                    held.feeders = feeders.of_vessel(vessel)?;
                 }
             }
         }
@@ -114,23 +119,25 @@ pub fn compose_listing(reads: &dyn LifecycleReads, namespace: &str, listing: Con
     Ok(composed)
 }
 
+/// Every launch of each terminal session and feeder held for one Vessel launch.
+#[derive(Clone, Default)]
+struct Seats {
+    terminals: Vec<TerminalRecord>,
+    feeders: Vec<FeederRecord>,
+}
+
 /// What one launch is joined with.
 #[derive(Default)]
 struct Joined {
     /// Each work's newest Vessel launch, by work. A work with none has never had one.
     works: BTreeMap<String, WorkFacts>,
-    /// The seats `(work, role)` whose newest session launch is realised.
+    /// The seats `(work, role)` whose newest terminal or feeder launch is realised.
     live: BTreeSet<(String, String)>,
 }
 
-/// What `record` is joined with: its convoy's Vessel `launches` and each launch's sessions from
-/// `sessions_of`, its home's `notes` telling which crew agents are wanted running.
-fn join(
-    record: &ConvoyRecord,
-    notes: Option<&ConvoyNotes>,
-    launches: &[VesselRecord],
-    sessions_of: impl Fn(&str) -> Vec<TerminalRecord>,
-) -> Joined {
+/// What `record` is joined with: its convoy's Vessel `launches` and each launch's seats from
+/// `seats_of`, its home's `notes` telling which crew agents are wanted running.
+fn join(record: &ConvoyRecord, notes: Option<&ConvoyNotes>, launches: &[VesselRecord], seats_of: impl Fn(&str) -> Seats) -> Joined {
     let mut joined = Joined::default();
     for requirement in &record.admission.workflow_snapshot.vessels {
         // A work replaced at another home has a launch at each: the newest requested serves it.
@@ -141,13 +148,18 @@ fn join(
         else {
             continue;
         };
-        let sessions = sessions_of(&vessel.name);
-        for session in newest_launches(sessions.iter().cloned()).into_values() {
+        let Seats { terminals, feeders } = seats_of(&vessel.name);
+        for session in newest_launches(terminals.iter().cloned()).into_values() {
             if matches!(session.reading, LifecycleReading::Ready { .. }) {
                 joined.live.insert((requirement.name.clone(), session.role));
             }
         }
-        let interrupted = vessel.interrupted_roles(requirement, &sessions, |index| {
+        for feeder in newest_feeder_launches(&feeders).into_iter().filter(|feeder| feeder.is_running()) {
+            if let Some(role) = feeder.role() {
+                joined.live.insert((requirement.name.clone(), role.to_owned()));
+            }
+        }
+        let interrupted = vessel.interrupted_roles(requirement, &terminals, &feeders, |index| {
             requirement.crew.get(index).is_some_and(|member| record.wanted_running(&requirement.name, &member.role, notes))
         });
         let facts = WorkFacts {

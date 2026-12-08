@@ -39,6 +39,7 @@ use flotilla_provider_runtime::host_environment::HostEnvironment;
 use flotilla_resources::convoy_address::{convoy_address, RoleAddress};
 use flotilla_resources::environment_records::EnvironmentRecord;
 use flotilla_resources::terminal_records::TerminalRecord;
+use flotilla_resources::vessel_records::VesselRecord;
 use flotilla_terminal::TerminalSessionLiveness;
 
 // A held environment can only attach to its realised backing; unheld environments use the legacy handle.
@@ -61,6 +62,13 @@ fn live_for_attach(environment: &EnvironmentRecord) -> Result<(), String> {
     }
     let reading = &environment.reading;
     Err(format!("environment {} is {}: {}", environment.name, reading.label(), reading.reason().unwrap_or_default()))
+}
+
+/// Where a convoy's crew runs, for a refusal to name.
+struct CrewPlace {
+    host: String,
+    /// It runs only as conversations of feeders: it has no agent terminal.
+    conversation: bool,
 }
 
 type HostSnapshot = Result<Vec<ReadResourceObject<ResourceHost>>, String>;
@@ -461,10 +469,12 @@ impl<'a> AttachResolver<'a> {
                     if let Some(session) = self.ended_session(&source.object.metadata.name, &source.object.spec.role) {
                         return Err(format!("session {session} no longer exists on {}", host.unwrap_or(self.host_name)));
                     }
-                    Err(format!(
-                        "no session available for {reference} on {}; the crew has not started yet or its session has ended",
-                        host.unwrap_or(self.host_name)
-                    ))
+                    let place = self.crew_place(&source.object.metadata.name);
+                    let on = place.as_ref().map_or_else(|| host.unwrap_or(self.host_name).to_string(), |place| place.host.clone());
+                    if place.is_some_and(|place| place.conversation) {
+                        return Err(format!("{reference} runs on {on} as a conversation, with no terminal to attach; open its agent view"));
+                    }
+                    Err(format!("no session available for {reference} on {on}; the crew has not started yet or its session has ended"))
                 } else {
                     Err(error)
                 }
@@ -531,6 +541,20 @@ impl<'a> AttachResolver<'a> {
             "project {project} has no session to attach; attach one of its live convoys: {}",
             addresses.into_iter().collect::<Vec<_>>().join(", ")
         ))
+    }
+
+    /// Where convoy `convoy`'s crew runs: the host of its live vessel launches, and whether its
+    /// crew runs only as feeders' conversations, with no agent terminal.
+    fn crew_place(&self, convoy: &str) -> Option<CrewPlace> {
+        let vessels = self.lifecycle_reads.vessels().ok()?.of_convoy(convoy).ok()?;
+        let live: Vec<&VesselRecord> = vessels.iter().filter(|vessel| !vessel.ended()).collect();
+        let (terminals, feeders) = (self.lifecycle_reads.terminals().ok()?, self.lifecycle_reads.feeders().ok()?);
+        let fed = live.iter().find(|vessel| feeders.of_vessel(&vessel.name).is_ok_and(|fed| !fed.is_empty()));
+        let terminal = live
+            .iter()
+            .any(|vessel| terminals.of_vessel(&vessel.name).is_ok_and(|held| held.iter().any(|terminal| terminal.agent_session.is_some())));
+        let vessel = fed.or(live.first())?;
+        Some(CrewPlace { host: vessel.host.clone(), conversation: fed.is_some() && !terminal })
     }
 
     /// The session of `role` in `convoy` whose newest launch here has ended.

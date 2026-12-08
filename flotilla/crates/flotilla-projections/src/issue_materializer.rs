@@ -18,7 +18,7 @@ use flotilla_issue_tracker::IssueProvider;
 use flotilla_protocol::{
     issue_query::{IssueQuery, IssueResultPage},
     DaemonEvent, DemandBackedMetadata, IssueChangeset, IssueRef, IssueRow, IssueSource, IssueState, QueryId, QueryScope,
-    ResultSetCondition, ResultSetState,
+    ResultSetCondition, ResultSetState, Subject, SubjectKind,
 };
 use flotilla_resources::{ConditionValue, HostCondition, ResolvedIssueSourceBinding};
 use futures::{stream, StreamExt};
@@ -46,6 +46,9 @@ fn is_github_source(source: &IssueSource) -> bool {
 pub trait IssueMaterializationResolver: Send + Sync {
     async fn resolve_issue_sources(&self, scope: &QueryScope) -> Result<Vec<ResolvedIssueSourceBinding>, String>;
     async fn issue_provider_for(&self, source: &IssueSource) -> Result<Arc<dyn IssueProvider>, String>;
+    /// The forge root (`https_url`) of the Forge declared at `source`'s service; `None` when no
+    /// Forge is.
+    async fn forge_root(&self, source: &IssueSource) -> Result<Option<String>, String>;
 }
 
 enum MaterializationIntent {
@@ -637,7 +640,8 @@ async fn load_window(
                 .page(&source, &params, 1, &provider, state)
                 .await
                 .map_err(|message| unavailable(Some(source.clone()), message))?;
-            let rows = page.items.into_iter().map(issue_row).collect::<Vec<_>>();
+            let forge_root = resolver.forge_root(&source).await.map_err(|message| unavailable(Some(source.clone()), message))?;
+            let rows = page.items.into_iter().map(|issue| issue_row(issue, forge_root.as_deref())).collect::<Vec<_>>();
             let source_rows = rows.iter().cloned().map(|row| (row.reference.clone(), row)).collect::<HashMap<_, _>>();
             let loaded_count = source_rows.len();
             Ok::<_, ResultSetCondition>((
@@ -704,7 +708,8 @@ async fn fetch_more(
     let results = stream::iter(requests.into_iter().map(|(index, source, params, page)| async move {
         let result = async {
             let provider = resolver.issue_provider_for(&source).await?;
-            shared_refresh.page(&source, &params, page, &provider, state).await.map(|(_, result)| result)
+            let page = shared_refresh.page(&source, &params, page, &provider, state).await.map(|(_, result)| result)?;
+            Ok::<_, String>((page, resolver.forge_root(&source).await?))
         }
         .await;
         (index, result)
@@ -718,9 +723,9 @@ async fn fetch_more(
     for (index, result) in results {
         let source = &mut window.sources[index];
         match result {
-            Ok(page) => {
+            Ok((page, forge_root)) => {
                 let loaded = page.items.len();
-                for row in page.items.into_iter().map(issue_row) {
+                for row in page.items.into_iter().map(|issue| issue_row(issue, forge_root.as_deref())) {
                     source.rows.insert(row.reference.clone(), row.clone());
                     changed.push(row);
                 }
@@ -782,6 +787,10 @@ async fn refresh_window(
         .collect::<Vec<_>>();
     let results = stream::iter(requests.into_iter().map(|(index, source, since)| async move {
         let (next_cursor, result) = shared_refresh.changed_since(&source, query, &since, resolver, state).await;
+        let result = match result {
+            Ok(changes) => resolver.forge_root(&source).await.map(|forge_root| (changes, forge_root)),
+            Err(message) => Err(message),
+        };
         (index, next_cursor, result)
     }))
     .buffer_unordered(MAX_CONCURRENT_SOURCES)
@@ -796,8 +805,8 @@ async fn refresh_window(
     for (index, next_cursor, result) in results {
         let source = &mut window.sources[index];
         match result {
-            Ok(changes) if changes.has_more => overflowed = true,
-            Ok(changes) => {
+            Ok((changes, _)) if changes.has_more => overflowed = true,
+            Ok((changes, forge_root)) => {
                 let previous = source.rows.clone();
                 if source.has_more
                     && (changes.closed.iter().any(|reference| previous.contains_key(reference))
@@ -811,13 +820,18 @@ async fn refresh_window(
                 for issue in changes.updated {
                     let reference = issue.reference.clone();
                     if issue.state == IssueState::Open && issue_matches_query(&issue, query) {
-                        source.rows.insert(reference.clone(), IssueRow { reference, issue });
+                        source.rows.insert(reference, issue_row(issue, forge_root.as_deref()));
                     } else {
                         source.rows.remove(&reference);
                     }
                 }
                 for reference in changes.closed {
                     source.rows.remove(&reference);
+                }
+                // The Forge may have been declared or moved since a row was made; each pass derives
+                // every row's URL again, and a row whose URL moved is a change.
+                for row in source.rows.values_mut() {
+                    row.web_url = web_url(&row.reference, forge_root.as_deref());
                 }
                 if source.has_more && source.rows.len() > source.loaded_count {
                     let mut retained = source.rows.values().cloned().collect::<Vec<_>>();
@@ -919,8 +933,14 @@ fn unavailable(source: Option<IssueSource>, message: impl Into<String>) -> Resul
     ResultSetCondition::IssueSourceUnavailable { source, message: message.into() }
 }
 
-fn issue_row(issue: flotilla_protocol::Issue) -> IssueRow {
-    IssueRow { reference: issue.reference.clone(), issue }
+fn issue_row(issue: flotilla_protocol::Issue, forge_root: Option<&str>) -> IssueRow {
+    IssueRow { reference: issue.reference.clone(), web_url: web_url(&issue.reference, forge_root), issue }
+}
+
+/// The issue's page under its source's Forge root; absent with no Forge.
+fn web_url(reference: &IssueRef, forge_root: Option<&str>) -> Option<String> {
+    let subject = Subject { kind: SubjectKind::Issue, source: reference.source.clone(), id: reference.id.clone() };
+    forge_root.map(|root| subject.url_at(root))
 }
 
 fn sort_rows(rows: &mut [IssueRow]) {
@@ -1106,6 +1126,10 @@ mod tests {
     struct ActivityResolver(Arc<ActivityProvider>);
     #[async_trait]
     impl IssueMaterializationResolver for ActivityResolver {
+        async fn forge_root(&self, _source: &IssueSource) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+
         async fn resolve_issue_sources(&self, scope: &QueryScope) -> Result<Vec<ResolvedIssueSourceBinding>, String> {
             Ok(vec![resolved_binding(IssueSource { service: "fake".into(), scope: scope.name.split('-').next().expect("source").into() })])
         }
@@ -1121,6 +1145,10 @@ mod tests {
 
     #[async_trait]
     impl IssueMaterializationResolver for FilteredResolver {
+        async fn forge_root(&self, _source: &IssueSource) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+
         async fn resolve_issue_sources(&self, scope: &QueryScope) -> Result<Vec<ResolvedIssueSourceBinding>, String> {
             let mut binding = resolved_binding(self.source.clone());
             if scope.name == "filtered" {
@@ -1140,6 +1168,10 @@ mod tests {
 
     #[async_trait]
     impl IssueMaterializationResolver for TurnoverResolver {
+        async fn forge_root(&self, _source: &IssueSource) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+
         async fn resolve_issue_sources(&self, _scope: &QueryScope) -> Result<Vec<ResolvedIssueSourceBinding>, String> {
             Ok(vec![resolved_binding(self.source.clone())])
         }
@@ -1219,6 +1251,10 @@ mod tests {
 
     #[async_trait]
     impl IssueMaterializationResolver for ScopeResolver {
+        async fn forge_root(&self, _source: &IssueSource) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+
         async fn resolve_issue_sources(&self, scope: &QueryScope) -> Result<Vec<ResolvedIssueSourceBinding>, String> {
             Ok(vec![resolved_binding(IssueSource { service: "https://issues.example".into(), scope: scope.name.clone() })])
         }
@@ -1280,6 +1316,10 @@ mod tests {
 
     #[async_trait]
     impl IssueMaterializationResolver for FixedResolver {
+        async fn forge_root(&self, _source: &IssueSource) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+
         async fn resolve_issue_sources(&self, _scope: &QueryScope) -> Result<Vec<ResolvedIssueSourceBinding>, String> {
             Ok(self.sources.iter().cloned().map(resolved_binding).collect())
         }
@@ -2071,6 +2111,55 @@ mod tests {
         assert!(window.conditions.is_empty(), "successful retry clears the error");
         shared.unregister(&query);
         assert!(shared.sources.lock().expect("sources").is_empty(), "removing demand releases the cache");
+    }
+
+    /// A [`FixedResolver`] whose source's Forge can be declared while a window is loaded.
+    struct ForgeResolver {
+        fixed: FixedResolver,
+        forge_root: StdMutex<Option<String>>,
+    }
+
+    #[async_trait]
+    impl IssueMaterializationResolver for ForgeResolver {
+        async fn forge_root(&self, _source: &IssueSource) -> Result<Option<String>, String> {
+            Ok(self.forge_root.lock().expect("forge root").clone())
+        }
+
+        async fn resolve_issue_sources(&self, scope: &QueryScope) -> Result<Vec<ResolvedIssueSourceBinding>, String> {
+            self.fixed.resolve_issue_sources(scope).await
+        }
+
+        async fn issue_provider_for(&self, source: &IssueSource) -> Result<Arc<dyn IssueProvider>, String> {
+            self.fixed.issue_provider_for(source).await
+        }
+    }
+
+    // #4707 review: a row's URL comes from the Forge as it is at each pass, so a Forge declared
+    // after the window loaded reaches rows the refresh did not otherwise change.
+    #[tokio::test(start_paused = true)]
+    async fn a_forge_declared_after_loading_reaches_the_rows_on_refresh() {
+        let state = AggregatorProjectionState::new();
+        let query = project_query("repo_forge");
+        let source = IssueSource { service: "https://issues.example".into(), scope: "forge/repo".into() };
+        let unchanged = IssueChangeset { updated: vec![], closed: vec![], has_more: false };
+        let provider = Arc::new(ScriptedProvider::new(vec![page(&["7"], false)], vec![unchanged]));
+        let resolver =
+            Arc::new(ForgeResolver { fixed: FixedResolver { sources: vec![source], provider }, forge_root: StdMutex::new(None) });
+        let generation = subscribe(&state, &query);
+        let (event_tx, mut events) = broadcast::channel(8);
+        let mut materializer = IssueMaterializer::new(state.clone(), resolver.clone(), Arc::new(BroadcastEventSink::new(event_tx)));
+        materializer.reconcile(HashMap::from([(query.clone(), generation)]));
+        let _ = next_event(&mut events).await;
+        let urls = async || -> Vec<Option<String>> {
+            let set = state.result_set_for(&query).await.expect("window");
+            set.rows.as_issues().expect("issue rows").iter().map(|row| row.web_url.clone()).collect()
+        };
+        assert_eq!(urls().await, vec![None], "no Forge, no URL");
+
+        *resolver.forge_root.lock().expect("forge root") = Some("https://issues.example/root".into());
+        materializer.refresh(&query);
+        let _ = next_event(&mut events).await;
+        assert_eq!(urls().await, vec![Some("https://issues.example/root/forge/repo/issues/7".to_owned())]);
     }
 
     #[tokio::test(start_paused = true)]

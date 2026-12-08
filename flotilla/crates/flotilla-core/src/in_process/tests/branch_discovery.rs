@@ -132,7 +132,6 @@ async fn inspected_change_request_is_discovered_and_unlink_wins() {
             &record.metadata.resource_version,
             &flotilla_resources::ChangeRequestStatus {
                 failing_checks: Vec::new(),
-                web_url: Default::default(),
                 title: Default::default(),
                 author: Default::default(),
                 review_decision: Default::default(),

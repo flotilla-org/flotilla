@@ -1558,7 +1558,6 @@ fn checkout_observation_prefers_replica_status(tc: hegel::TestCase) {
         let observed_at = flotilla_resources::clock::now() - chrono::Duration::seconds(5);
         let remote_status = ChangeRequestStatus {
             failing_checks: Vec::new(),
-            web_url: Default::default(),
             title: Default::default(),
             author: Default::default(),
             review_decision: Default::default(),
@@ -1626,7 +1625,6 @@ async fn checkout_observation_finds_a_declared_forges_change_request() {
         let created = records.create(NAMESPACE, &InputMeta::builder().name(name.clone()).build(), spec).await.unwrap();
         let status = ChangeRequestStatus {
             failing_checks: Vec::new(),
-            web_url: Default::default(),
             title: Default::default(),
             author: Default::default(),
             review_decision: Default::default(),

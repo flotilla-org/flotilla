@@ -9,14 +9,14 @@ use std::{
 };
 
 use async_trait::async_trait;
-use flotilla_daemon_testkit::daemon::{ForgeTransport, TestDaemon};
+use flotilla_daemon_testkit::daemon::{ForgeTransport, TestDaemon, NAMESPACE};
 use flotilla_fake_forge::recorded::ManualClock;
-use flotilla_fake_forge::{FakeForge, ForgeSettings, InProcessClient, NewPull, RepoRef};
-use flotilla_protocol::{commands::CommandValue, CommandAction, IssueSource};
+use flotilla_fake_forge::{FakeForge, ForgeSettings, InProcessClient, NewIssue, NewPull, RepoRef};
+use flotilla_protocol::{commands::CommandValue, CommandAction, IssueSource, QueryId, QueryScope};
 use flotilla_provider_runtime::{ChannelLabel, CommandOutput, CommandRunner, HttpClient};
 use flotilla_resources::{
-    CredentialConsumer, CredentialLifecycle, CredentialSource, CredentialSpec, CredentialSpecSpec, Forge, ForgeKind, ForgeSpec, Project,
-    ProjectRepositorySpec, ProjectSpec, Repository, RepositoryKey, RepositorySpec,
+    CredentialConsumer, CredentialLifecycle, CredentialSource, CredentialSpec, CredentialSpecSpec, Forge, ForgeKind, ForgeSpec,
+    IssueSourceBindingSpec, Project, ProjectRepositorySpec, ProjectSpec, Repository, RepositoryKey, RepositorySpec,
 };
 
 const LAB_TOKEN: &str = "lab-daemon-token";
@@ -102,6 +102,10 @@ impl CommandRunner for ForgeCommands {
             ("git", ["--version"]) => Ok("git version 2.43.0".into()),
             ("gh", ["--version"]) => Ok("gh version 2.49.0".into()),
             ("git", args) if args.contains(&"ls-remote") => Self::ls_remote(args),
+            ("gh", ["api", "--include", endpoint]) if endpoint.starts_with("repos/acme/app/issues?") => Ok(format!(
+                "HTTP/2.0 200 OK\n\n{}",
+                serde_json::json!([{"number": 7, "title": "Real issue", "state": "open", "updated_at": "2026-12-01T00:00:00Z"}])
+            )),
             ("gh", ["api", "--include", endpoint]) if endpoint.starts_with("repos/acme/app/pulls/") => Ok(format!(
                 "HTTP/2.0 200 OK\n\n{}",
                 serde_json::json!({"number": 7, "title": "Real work", "head": {"ref": "feature"}, "body": "Notes", "state": "open"})
@@ -132,6 +136,8 @@ async fn copied_store_daemon(token: &Path) -> (TestDaemon, Arc<Outbound>, Vec<Re
         NewPull { head: "feature".into(), base: "main".into(), title: "Real work".into(), body: "Notes".into(), user: None, draft: false };
     let number = fake.create_pull(&lab_repo, pull).expect("lab pull request").number;
     assert_eq!(number, 1);
+    let issue = NewIssue { title: "Lab issue".into(), body: String::new(), labels: Vec::new(), assignees: Vec::new(), user: None };
+    assert_eq!(fake.create_issue(&lab_repo, issue).expect("lab issue").number, 2);
 
     let outbound = Arc::new(Outbound::default());
     let forges = ForgeTransport {
@@ -166,7 +172,8 @@ async fn copied_store_daemon(token: &Path) -> (TestDaemon, Arc<Outbound>, Vec<Re
             RepositorySpec::remote(format!("{}/acme/app", forge.https_url)).expect("remote").on_forge(&forge).expect("Forge identity");
         daemon.apply::<Repository>(&spec.key().to_string(), spec.clone()).await;
         repositories.push(spec.key());
-        sources.push(IssueSource { service: forge.https_url.clone(), scope: "acme/app".into() });
+        let source = IssueSource { service: forge.https_url.clone(), scope: "acme/app".into() };
+        sources.push(IssueSourceBindingSpec { alias: Some(forge.forge_id.clone()), ..source.into() });
     }
     let credential = CredentialSpecSpec::builder()
         .consumer(CredentialConsumer::Forgejo { forge_ref: "lab".into(), username: "daemon".into() })
@@ -178,7 +185,7 @@ async fn copied_store_daemon(token: &Path) -> (TestDaemon, Arc<Outbound>, Vec<Re
         .display_name("App".into())
         .default_workflow_ref("single-agent".into())
         .repositories(repositories.iter().map(|key| ProjectRepositorySpec::builder().repo(key.clone()).build()).collect())
-        .issue_source_bindings(sources.into_iter().map(Into::into).collect())
+        .issue_source_bindings(sources)
         .build();
     daemon.apply::<Project>("app", project).await;
     (daemon, outbound, repositories)
@@ -206,6 +213,26 @@ async fn a_dummy_fleet_daemon_never_writes_to_the_forges_its_stores_name() {
     }
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(outbound.writes(), Vec::<String>::new());
+}
+
+// #4707: an issues query row's page is its source's Forge root and the issue's path, for a GitHub
+// and a Forgejo issue; the forge's own report of the URL is not read.
+#[tokio::test(start_paused = true)]
+async fn an_issue_rows_url_is_its_forges_root_and_the_issues_path() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let token = dir.path().join("lab-token");
+    std::fs::write(&token, format!("{LAB_TOKEN}\n")).expect("token");
+    let (daemon, _, _) = copied_store_daemon(&token).await;
+    let query = QueryId::Issues { scope: QueryScope::new(NAMESPACE, "app"), search: None, label: None };
+    let set = daemon.wait_query(query, |set| set.rows.as_issues().is_some_and(|rows| rows.len() == 2)).await;
+    let urls: BTreeSet<_> = set.rows.as_issues().expect("issue rows").iter().map(|row| row.web_url.clone()).collect();
+    assert_eq!(
+        urls,
+        BTreeSet::from([
+            Some("https://github.com/acme/app/issues/7".to_owned()),
+            Some("https://lab.example/lab/acme/app/issues/2".to_owned()),
+        ])
+    );
 }
 
 // #4414: a Repository whose forge has no daemon identity cannot learn its default branch; declaring
