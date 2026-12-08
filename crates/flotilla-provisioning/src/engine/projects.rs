@@ -2,7 +2,7 @@
 //!
 //! [`EngineProjects`] is the [`KindRecords`] port of Project over the decided store. Each home
 //! writes the Projects it declares through the plain-kind port, and project operations' record of
-//! each beside it; every home's are read from a resident map kept current by following the log.
+//! each beside it; every home's are read from the store's views.
 //!
 //! A Project reads as the resource:
 //! - its origin as the stamps its writers wrote, rebuilt from its last change as on every
@@ -18,23 +18,21 @@ use std::{
 };
 
 use flotilla_engine_store::{
-    follow::{Followed, Follower},
     plain::{PendingChange, PlainError, PlainLog},
+    views::ViewRead,
 };
 use flotilla_resources::{
     definitions::{origin, stamp, DefinitionOrigin},
-    engine_records::{CommitMark, KindRecords, LogPosition, Record, Since, Ticks, UnloggedJournal, WriteError},
+    engine_records::{KindRecords, LogPosition, Record, Since, Ticks, UnloggedJournal, WriteError},
     DeclarationRefusedCondition, DispatchQueueAttention, DispatchQueueEntry, OperationalEntriesCondition, Project, ProjectSpec,
     ProjectStatus,
 };
-use flotilla_schema::{Identity, Kind, KindCode, NewChange, Timestamp};
-use flotilla_schema_sqlite::{stream::Service, Read, ResourceId, StoreError};
+use flotilla_schema::{Kind, KindCode, NewChange, Timestamp};
+use flotilla_schema_sqlite::stream::Service;
 use futures::stream::BoxStream;
 
 use super::provenance;
-use super::reads::created_at;
-use super::resume::followed_since;
-use super::watch::CommitsSeen;
+use super::reads::{written_since, StoreReads};
 use super::watch::SharedChanges;
 use crate::stored::manifest_root::ManifestRoot;
 use crate::stored::project::{ProjectDefinition, ProjectOpsRecord};
@@ -56,8 +54,8 @@ const WRITER: &str = "project-records";
 /// rebuilt from its last change.
 #[derive(Clone, Default)]
 struct Held {
-    project: Option<(u64, ProjectDefinition, DefinitionOrigin)>,
-    ops: Option<(u64, ProjectOpsRecord)>,
+    project: Option<(u64, Arc<ProjectDefinition>, DefinitionOrigin)>,
+    ops: Option<(u64, Arc<ProjectOpsRecord>)>,
     /// When the Project's definition was created; none while none is held.
     created: Option<chrono::DateTime<chrono::Utc>>,
 }
@@ -83,11 +81,6 @@ struct Judged {
     revision: u64,
 }
 
-struct Resident {
-    follower: Follower,
-    records: Records,
-}
-
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -106,14 +99,14 @@ fn object(name: &str, home: &str, held: &Held, judged: Option<&Judged>) -> Optio
     let queue = judged.map(|judged| judged.queue.clone()).unwrap_or_default();
     let status = ProjectStatus {
         declaration_refused: ops.and_then(|ops| ops.refused.as_ref()).map(|refused| DeclarationRefusedCondition {
-            entry_path: refused.entry_path.clone(),
-            message: refused.message.clone(),
+            entry_path: refused.entry_path.to_string(),
+            message: refused.message.to_string(),
             since: datetime(refused.since),
             observed_at: datetime(refused.observed_at),
         }),
         operational_entries: ops
             .and_then(|ops| ops.entries.as_ref())
-            .map(|entries| OperationalEntriesCondition { ready: entries.ready, message: entries.message.clone() }),
+            .map(|entries| OperationalEntriesCondition { ready: entries.ready, message: entries.message.to_string() }),
         dispatch_queue: queue.entries,
         dispatch_queue_error: queue.error,
         dispatch_queue_attention: queue.attention,
@@ -147,88 +140,57 @@ fn composed_version(project: u64, ops: Option<u64>, revision: u64) -> u64 {
 /// The low bits of a Project's version that count judgement changes.
 const JUDGEMENT_BITS: u32 = 24;
 
-/// Project `id`, with its origin as its last change says it.
-fn load_project(
-    read: &mut Read<'_>,
-    roots: &mut provenance::Roots,
-    id: ResourceId,
-) -> Result<Option<(String, u64, ProjectDefinition, DefinitionOrigin)>, StoreError> {
-    let Some(loaded) = read.load::<ProjectDefinition>(id)? else { return Ok(None) };
-    let change = read.last_change(id)?;
-    let origin = provenance::origin_of(read, roots, KIND, &loaded.name, change.as_ref(), None)?;
-    Ok(Some((loaded.name, loaded.version, loaded.value, origin)))
+/// `home`'s records of Project `name`, as `read` holds them; its definition's origin rebuilt from
+/// its last change.
+fn held(read: &ViewRead, roots: &mut provenance::Roots, name: &str, home: &str) -> Held {
+    let project = read.found::<ProjectDefinition>(name, home).map(|found| {
+        let change = read.held(PROJECT, name, home).and_then(|held| held.cause.clone());
+        let origin = provenance::origin_of(read, roots, KIND, name, change.as_deref(), None);
+        (found, origin)
+    });
+    let ops = read.found::<ProjectOpsRecord>(name, home).map(|found| (found.version, found.value));
+    let created = project.as_ref().map(|(found, _)| found.created_at.to_datetime());
+    Held { project: project.map(|(found, origin)| (found.version, found.value, origin)), ops, created }
 }
 
-fn reload(read: &mut Read<'_>, records: &mut Records, identity: &Identity) -> Result<(), StoreError> {
-    let key = (identity.name.clone(), identity.home.clone());
-    let id = read.resolve(identity.kind, &identity.name, &identity.home)?;
-    let held = records.entry(key.clone()).or_default();
-    if identity.kind == PROJECT {
-        held.project = id
-            .map(|id| load_project(read, &mut provenance::Roots::default(), id))
-            .transpose()?
-            .flatten()
-            .map(|(_, version, value, origin)| (version, value, origin));
-        held.created = match (id, &held.project) {
-            (Some(id), Some(_)) => Some(created_at(read, id)?),
-            _ => None,
-        };
-    } else if identity.kind == OPS {
-        held.ops = id.map(|id| read.load::<ProjectOpsRecord>(id)).transpose()?.flatten().map(|loaded| (loaded.version, loaded.value));
-    }
-    if held.project.is_none() && held.ops.is_none() {
-        records.remove(&key);
-    }
-    Ok(())
-}
-
-fn rescan(read: &mut Read<'_>, records: &mut Records, home: &str) -> Result<(), StoreError> {
-    records.retain(|(_, owner), _| owner != home);
-    // One read of each root the home's Projects name, whatever their number.
+/// Every home's records, by name and home.
+fn records(read: &ViewRead) -> Records {
+    // One read of each root the Projects name, whatever their number.
     let mut roots = provenance::Roots::default();
-    let mut after = None;
-    loop {
-        let page = read.scan::<ProjectDefinition>(home, after, 64)?;
-        for id in page.ids {
-            if let Some((name, version, value, origin)) = load_project(read, &mut roots, id)? {
-                let created = created_at(read, id)?;
-                let held = records.entry((name, home.to_owned())).or_default();
-                (held.project, held.created) = (Some((version, value, origin)), Some(created));
+    let mut records = Records::new();
+    for home in read.homes() {
+        let names = read.every::<ProjectDefinition>(home).into_iter().map(|found| found.name);
+        let ops = read.every::<ProjectOpsRecord>(home).into_iter().map(|found| found.name);
+        for name in names.chain(ops) {
+            if !records.contains_key(&(name.clone(), home.to_owned())) {
+                let held = held(read, &mut roots, &name, home);
+                records.insert((name, home.to_owned()), held);
             }
         }
-        after = page.next;
-        if after.is_none() {
-            break;
-        }
     }
-    loop {
-        let page = read.scan::<ProjectOpsRecord>(home, after, 64)?;
-        for id in page.ids {
-            if let Some(loaded) = read.load::<ProjectOpsRecord>(id)? {
-                records.entry((loaded.name, home.to_owned())).or_default().ops = Some((loaded.version, loaded.value));
-            }
-        }
-        after = page.next;
-        if after.is_none() {
-            return Ok(());
-        }
-    }
+    records
+}
+
+/// Every home's records of Project `name`, by name and home.
+fn named(read: &ViewRead, name: &str) -> Records {
+    let mut roots = provenance::Roots::default();
+    read.homes()
+        .map(|home| ((name.to_owned(), home.to_owned()), held(read, &mut roots, name, home)))
+        .filter(|(_, held)| held.project.is_some() || held.ops.is_some())
+        .collect()
 }
 
 /// The Project records of the decided store at one home.
 pub struct EngineProjects {
-    service: Arc<Service>,
     home: String,
     log: PlainLog,
-    resident: Mutex<Resident>,
-    /// Whether the store has committed since the resident map was last brought up to it.
-    commits: CommitsSeen,
+    reads: StoreReads,
     // One follower for every watcher of these records on this daemon.
     changes: SharedChanges,
     /// This home's dispatch judgements, by Project name.
     judged: Mutex<BTreeMap<String, Judged>>,
     /// Held across each write, so this home's writes of one Project (its definition and its
-    /// operations record together) never interleave. Taken before `resident` and `judged`.
+    /// operations record together) never interleave. Taken before `judged`.
     writing: Mutex<()>,
     /// Ticks on each change of a judgement, which the log does not carry, with their count.
     judged_changes: tokio::sync::watch::Sender<u64>,
@@ -244,74 +206,30 @@ impl std::fmt::Debug for EngineProjects {
 }
 
 impl EngineProjects {
-    /// Opens this home's Project writer over `service`, and reads every home's records.
+    /// Opens this home's Project writer over `service`.
     pub fn open(service: Arc<Service>, clock: Arc<dyn flotilla_resources::Clock>) -> Result<Self, String> {
         let log = PlainLog::new(service.store());
         let home = log.home().to_owned();
-        let opened = Self {
+        Ok(Self {
             changes: SharedChanges::new(Arc::clone(&service), [PROJECT, OPS, ROOT], "projects"),
-            commits: CommitsSeen::follow(&service, [PROJECT, OPS, ROOT]),
-            service,
+            reads: StoreReads::new(service.store()),
             home,
             log,
-            resident: Mutex::new(Resident { follower: Follower::new([PROJECT, OPS, ROOT]), records: Records::new() }),
             judged: Mutex::default(),
             writing: Mutex::default(),
             judged_changes: tokio::sync::watch::Sender::new(0),
             unlogged: Mutex::default(),
             clock,
-        };
-        let homes = opened.service.homes();
-        {
-            let mut resident = locked(&opened.resident);
-            let Resident { follower, records } = &mut *resident;
-            opened
-                .service
-                .with_store(|store| {
-                    let mut read = store.read()?;
-                    follower.start(&mut read, &homes)?;
-                    for home in &homes {
-                        rescan(&mut read, records, home)?;
-                    }
-                    Ok(())
-                })
-                .map_err(|error| error.to_string())?;
-        }
-        Ok(opened)
+        })
     }
 
-    /// Brings the resident map up to the store: every entry written since the last refresh.
-    fn refresh(&self) -> Result<MutexGuard<'_, Resident>, String> {
-        let mut resident = locked(&self.resident);
-        if !self.commits.take() {
-            return Ok(resident);
-        }
-        let homes = self.service.homes();
-        {
-            let Resident { follower, records } = &mut *resident;
-            self.service
-                .with_reader(|store| {
-                    let mut read = store.read()?;
-                    for followed in follower.pass(&mut read, &homes)? {
-                        match followed {
-                            Followed::Changed(identity) if identity.kind == PROJECT || identity.kind == OPS => {
-                                reload(&mut read, records, &identity)?
-                            }
-                            Followed::Changed(identity) if identity.kind == ROOT => rescan(&mut read, records, &identity.home)?,
-                            Followed::Changed(_) => {}
-                            Followed::Rescan(home) => rescan(&mut read, records, &home)?,
-                        }
-                    }
-                    Ok(())
-                })
-                .map_err(|error| error.to_string())
-                .inspect_err(|_| self.commits.give_back())?;
-        }
-        // A judgement outlives no Project of this home: whatever removed it, a later one of the
-        // name starts afresh (its log version is above anything the old one read at).
-        locked(&self.judged)
-            .retain(|name, _| resident.records.get(&(name.clone(), self.home.clone())).is_some_and(|held| held.project.is_some()));
-        Ok(resident)
+    /// This home's judgements, as `read` holds this home's Projects: a judgement outlives no
+    /// Project of this home, so whatever removed it, a later one of the name starts afresh (its log
+    /// version is above anything the old one read at).
+    fn judged(&self, read: &ViewRead) -> MutexGuard<'_, BTreeMap<String, Judged>> {
+        let mut judged = locked(&self.judged);
+        judged.retain(|name, _| read.found::<ProjectDefinition>(name, &self.home).is_some());
+        judged
     }
 
     fn now(&self) -> Timestamp {
@@ -327,13 +245,12 @@ impl EngineProjects {
             .collect()
     }
 
-    /// This home's current Project `name`, read again from the store.
+    /// This home's current Project `name`.
     fn current(&self, name: &str) -> Object {
-        let resident = self.refresh()?;
-        let records = &resident.records;
-        let held = records.get(&(name.to_owned(), self.home.clone())).ok_or_else(|| format!("{KIND} {name} is not held here"))?;
-        let judged = locked(&self.judged);
-        object(name, &self.home, held, judged.get(name)).ok_or_else(|| format!("{KIND} {name} is not held here"))?
+        let read = self.reads.viewed()?;
+        let held = held(&read, &mut provenance::Roots::default(), name, &self.home);
+        let judged = self.judged(&read);
+        object(name, &self.home, &held, judged.get(name)).ok_or_else(|| format!("{KIND} {name} is not held here"))?
     }
 
     /// Writes this home's record `name` of `K` as `edit` makes it from the current one (or none),
@@ -440,11 +357,6 @@ impl KindRecords<Project> for EngineProjects {
         Ticks::Followed
     }
 
-    /// A judgement ticks as it changes.
-    fn commit_mark(&self) -> Option<CommitMark> {
-        Some(super::commit_mark(&self.service, self.codes()))
-    }
-
     /// This home's dispatch judgements.
     fn unlogged_changes(&self) -> Option<u64> {
         Some(locked(&self.unlogged).count())
@@ -455,63 +367,62 @@ impl KindRecords<Project> for EngineProjects {
     }
 
     async fn get(&self, name: &str) -> Result<Option<Record<Project>>, String> {
-        let resident = self.refresh()?;
-        let judged = locked(&self.judged);
-        prefer(self.objects(&resident.records, &judged, name), &self.home).transpose()
+        let read = self.reads.viewed()?;
+        let records = named(&read, name);
+        let judged = self.judged(&read);
+        prefer(self.objects(&records, &judged, name), &self.home).transpose()
     }
 
     async fn list(&self) -> Result<Vec<Record<Project>>, String> {
-        let resident = self.refresh()?;
-        let mut names: Vec<&String> = resident.records.keys().map(|(name, _)| name).collect();
+        let read = self.reads.viewed()?;
+        let records = records(&read);
+        let mut names: Vec<&String> = records.keys().map(|(name, _)| name).collect();
         // The map orders by name, then home, so one name's homes are adjacent.
         names.dedup();
-        let judged = locked(&self.judged);
+        let judged = self.judged(&read);
         Ok(names
             .into_iter()
-            .filter_map(|name| prefer(self.objects(&resident.records, &judged, name), &self.home))
+            .filter_map(|name| prefer(self.objects(&records, &judged, name), &self.home))
             .filter_map(skip_unencoded)
             .collect())
     }
 
     async fn sources(&self) -> Result<Vec<Record<Project>>, String> {
-        let resident = self.refresh()?;
-        let mut names: Vec<&String> = resident.records.keys().map(|(name, _)| name).collect();
-        names.dedup();
-        let judged = locked(&self.judged);
-        Ok(names.into_iter().flat_map(|name| self.objects(&resident.records, &judged, name)).filter_map(skip_unencoded).collect())
+        Ok(self.positioned().await?.0)
     }
 
     async fn positioned(&self) -> Result<(Vec<Record<Project>>, LogPosition), String> {
-        let resident = self.refresh()?;
-        let mut names: Vec<&String> = resident.records.keys().map(|(name, _)| name).collect();
+        let read = self.reads.viewed()?;
+        let records = records(&read);
+        let mut names: Vec<&String> = records.keys().map(|(name, _)| name).collect();
         names.dedup();
-        let judged = locked(&self.judged);
-        let records =
-            names.into_iter().flat_map(|name| self.objects(&resident.records, &judged, name)).filter_map(skip_unencoded).collect();
-        Ok((records, self.positioned_at(resident.follower.cursors().clone())))
+        let judged = self.judged(&read);
+        let objects = names.into_iter().flat_map(|name| self.objects(&records, &judged, name)).filter_map(skip_unencoded).collect();
+        Ok((objects, self.positioned_at(read.watermarks())))
     }
 
     async fn position(&self) -> Result<LogPosition, String> {
-        let resident = self.refresh()?;
-        let _judged = locked(&self.judged);
-        Ok(self.positioned_at(resident.follower.cursors().clone()))
+        let read = self.reads.viewed()?;
+        let _judged = self.judged(&read);
+        Ok(self.positioned_at(read.watermarks()))
     }
 
     /// A root's change names every Project of its home: its baselines hold the paths they read with.
     async fn changed_since(&self, position: &LogPosition) -> Result<Since, String> {
-        let (changed, through) = match followed_since(&self.service, [PROJECT, OPS, ROOT], position)? {
-            Ok(followed) => followed,
+        let read = self.reads.viewed()?;
+        let (changed, through) = match written_since(&read, &[PROJECT, OPS, ROOT], position) {
+            Ok(written) => written,
             Err(reason) => return Ok(Since::Expired(reason)),
         };
-        let resident = self.refresh()?;
-        let _judged = locked(&self.judged);
+        let _judged = self.judged(&read);
         let mut names = match locked(&self.unlogged).since(position.unlogged.as_ref()) {
             Ok(names) => names,
             Err(reason) => return Ok(Since::Expired(reason)),
         };
         for identity in changed {
             if identity.kind == ROOT {
-                names.extend(resident.records.keys().filter(|(_, home)| *home == identity.home).map(|(name, _)| name.clone()));
+                names.extend(read.every::<ProjectDefinition>(&identity.home).into_iter().map(|held| held.name));
+                names.extend(read.every::<ProjectOpsRecord>(&identity.home).into_iter().map(|held| held.name));
             } else {
                 names.insert(identity.name);
             }
@@ -519,11 +430,12 @@ impl KindRecords<Project> for EngineProjects {
         Ok(Since::Changed { names, through: self.positioned_at(through) })
     }
 
-    /// Every home's record `name`, read from the resident map by name.
+    /// Every home's record `name`.
     async fn copies(&self, name: &str) -> Result<Vec<Record<Project>>, String> {
-        let resident = self.refresh()?;
-        let judged = locked(&self.judged);
-        Ok(self.objects(&resident.records, &judged, name).into_iter().filter_map(skip_unencoded).collect())
+        let read = self.reads.viewed()?;
+        let records = named(&read, name);
+        let judged = self.judged(&read);
+        Ok(self.objects(&records, &judged, name).into_iter().filter_map(skip_unencoded).collect())
     }
 
     async fn apply(
@@ -534,7 +446,7 @@ impl KindRecords<Project> for EngineProjects {
         annotations: &BTreeMap<String, String>,
         spec: &ProjectSpec,
     ) -> Result<Record<Project>, WriteError> {
-        let origin = provenance::resolve_stamped_root(&self.service, &self.home, origin(labels, annotations)?)?;
+        let origin = provenance::resolve_stamped_root(&self.reads, &self.home, origin(labels, annotations)?)?;
         let value = ProjectDefinition::new(spec).map_err(|error| format!("{KIND} {name}: {error}"))?;
         let _writing = locked(&self.writing);
         if version.is_some() {
@@ -602,7 +514,7 @@ impl KindRecords<Project> for EngineProjects {
     }
 }
 
-/// The project port, over the resident declarations.
+/// The project port, over the views.
 #[async_trait::async_trait]
 impl flotilla_resources::project_records::ProjectRecords for EngineProjects {
     async fn project(&self, name: &str) -> Result<Option<Record<Project>>, String> {

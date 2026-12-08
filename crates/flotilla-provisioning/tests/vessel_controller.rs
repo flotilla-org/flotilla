@@ -232,8 +232,8 @@ fn request() -> VesselLaunchRequest {
 
 // Behaviour (#3108): a home's vessel launches reach a peer by following its log, read there at
 // their home, as the sessions they hold are.
-#[test]
-fn a_homes_vessel_launches_reach_a_peer_by_its_log() {
+#[tokio::test]
+async fn a_homes_vessel_launches_reach_a_peer_by_its_log() {
     use flotilla_provisioning_testkit::{replicate_home, EngineFixture, OtherHome};
     use flotilla_resources::vessel_records::VesselRecords;
 

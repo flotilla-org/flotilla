@@ -19,7 +19,7 @@ use flotilla_engine_messages::{
     MessagePrimitives,
 };
 use flotilla_engine_messages_testkit::{designate_fleet, intent, EngineMessagesHome};
-use flotilla_engine_store::{watch::EngineWatch, StoreLog};
+use flotilla_engine_store::{views::Views, watch::EngineWatch, StoreLog};
 use flotilla_messaging::IntentExpectation;
 use flotilla_protocol::PrincipalRef;
 use flotilla_provisioning::{
@@ -142,7 +142,7 @@ fn request(document: AdmissionDocument) -> ConvoyRequest {
             retired: false,
             replacements: 0,
             role: "coder".into(),
-            seat: String::new(),
+            seat: Default::default(),
             parent: None,
             supervised_by: operator(),
         }],
@@ -189,13 +189,14 @@ impl Fixture {
         });
         let reserved = convoys.reserve("fix-it", Timestamp(1_000_000)).expect("reserved");
         convoys.create_reserved(&reserved, request(document), Timestamp(1_000_000)).expect("admitted");
-        let launch = convoys.get("fix-it").expect("launch").name().to_owned();
+        let launch = convoys.get("fix-it").expect("the log reads").expect("launch").name().to_owned();
         Fixture { service, convoys, launch }
     }
 
     fn holds(&self) -> BTreeSet<String> {
-        let convoy = self.convoys.get("fix-it").expect("launch");
-        self.service.with_store(|store| holds(&mut store.read()?, &convoy, HOME)).expect("holds")
+        let convoy = self.convoys.get("fix-it").expect("the log reads").expect("launch");
+        let read = Views::of(&self.service.store()).and_then(|views| views.read()).expect("views");
+        holds(&read, &convoy, HOME).expect("holds")
     }
 
     fn seat(&self) -> Address {
@@ -376,7 +377,7 @@ async fn each_unreleased_dependent_holds_the_convoy() {
 
     // Access delivered to its crew member.
     let delivery = AccessDeliverySpec {
-        access: access_key("fleet", &fixture.launch, work, "coder"),
+        access: access_key("fleet", &fixture.launch, work, "coder").into(),
         place: "env".into(),
         harness: "claude-code".into(),
         home: "/home/coder".into(),
@@ -439,20 +440,21 @@ impl Fixture {
     }
 
     fn label(&self) -> ConvoyLabel {
-        self.convoys.launch(&self.launch).expect("launch").label()
+        self.convoys.launch(&self.launch).expect("the log reads").expect("launch").label()
     }
 }
 
 // Behaviour: an open convoy does not retire; an ended one waits for its holds, then retires, and
 // reads as absent to its readers.
-#[test]
-fn an_ended_convoy_retires_once_its_holds_release() {
+#[tokio::test]
+async fn an_ended_convoy_retires_once_its_holds_release() {
     let dir = tempfile::tempdir().expect("tempdir");
     let fixture = Fixture::new(&dir);
     let checkouts = fixture.checkouts();
     let checkout = fixture.checkout(&checkouts, "ck");
     let records =
-        EngineConvoyRecords::new(HOME, Arc::clone(&fixture.service), Arc::default(), OpenAwaiting::open(&fixture.service).expect("open"));
+        EngineConvoyRecords::new(HOME, Arc::clone(&fixture.service), Arc::default(), OpenAwaiting::open(&fixture.service).expect("open"))
+            .expect("records");
 
     assert_eq!(fixture.convoys.retire(&fixture.launch, Timestamp(3_000_000)), Ok(Retirement::NotEnded));
     fixture.abandon();
@@ -461,6 +463,7 @@ fn an_ended_convoy_retires_once_its_holds_release() {
         Ok(Retirement::Held([format!("checkout:{checkout}")].into()))
     );
     assert_eq!(fixture.label(), ConvoyLabel::Abandoned);
+    flotilla_engine_store::views::Views::of(&fixture.service.store()).expect("views").caught_up().await;
     assert!(records.get(&fixture.launch, None).expect("read").is_some(), "an ended, held convoy still reads");
 
     checkouts.step(&checkout, &Step::Released, Timestamp(6_000_000)).expect("released");
@@ -468,6 +471,7 @@ fn an_ended_convoy_retires_once_its_holds_release() {
     assert_eq!(fixture.label(), ConvoyLabel::Retired);
     // Read by name, a retired convoy still says how and when it ended, from its end's log entry;
     // a listing leaves it out.
+    flotilla_engine_store::views::Views::of(&fixture.service.store()).expect("views").caught_up().await;
     let retired = records.get(&fixture.launch, None).expect("read").expect("a retired convoy reads by name");
     let abandoned_at = Timestamp(4_000_000).to_datetime().expect("a time");
     assert_eq!(retired.ended, Some(Ending::Held(ConvoyEnd::Abandoned { reason: "stopped".into() }, abandoned_at)));
@@ -492,7 +496,8 @@ async fn the_home_retires_a_convoy_when_its_last_hold_releases() {
     checkouts.step(&checkout, &Step::Released, Timestamp(6_000_000)).expect("released");
     let retired = async {
         while fixture.label() != ConvoyLabel::Retired {
-            convoy_writes.next(|_, _| Ok(())).await.expect("a convoy write");
+            convoy_writes.woken().await;
+            convoy_writes.take();
         }
     };
     tokio::time::timeout(std::time::Duration::from_secs(30), retired).await.expect("retired once its checkout released");
@@ -521,7 +526,8 @@ async fn a_convoy_ended_behind_a_rescan_still_retires() {
         .expect("another home held here");
     let retired = async {
         while fixture.label() != ConvoyLabel::Retired {
-            convoy_writes.next(|_, _| Ok(())).await.expect("a convoy write");
+            convoy_writes.woken().await;
+            convoy_writes.take();
         }
     };
     tokio::time::timeout(std::time::Duration::from_secs(30), retired).await.expect("retired though a rescan passed over its end");
@@ -563,7 +569,8 @@ async fn a_convoy_retires_after_its_merge_once_its_change_request_record_is_coll
     checkouts.step(&checkout, &Step::Released, Timestamp(6_000_000)).expect("released");
     let retired = async {
         while fixture.label() != ConvoyLabel::Retired {
-            convoy_writes.next(|_, _| Ok(())).await.expect("a convoy write");
+            convoy_writes.woken().await;
+            convoy_writes.take();
         }
     };
     tokio::time::timeout(std::time::Duration::from_secs(30), retired).await.expect("retired once its checkout released");
@@ -595,11 +602,12 @@ async fn an_abandoned_convoys_submitted_pr_holds_it_until_the_pr_closes_or_merge
         applied.expect("the world resolves the abandoned convoy's submission");
         let retired = async {
             while fixture.label() != ConvoyLabel::Retired {
-                convoy_writes.next(|_, _| Ok(())).await.expect("a convoy write");
+                convoy_writes.woken().await;
+                convoy_writes.take();
             }
         };
         tokio::time::timeout(std::time::Duration::from_secs(30), retired).await.expect("retired once its PR resolved");
-        let launch = fixture.convoys.launch(&fixture.launch).expect("launch");
+        let launch = fixture.convoys.launch(&fixture.launch).expect("the log reads").expect("launch");
         assert_eq!(launch.spec().promise(promise).expect("pr promise").1.progress.value, resolved, "{state:?}");
         follower.abort();
     }
@@ -671,12 +679,13 @@ async fn the_home_retires_a_standing_generation_once_its_role_counts_it() {
     let follower = retire::follow(Arc::clone(&fixture.convoys), clock()).expect("follow");
     assert_eq!(fixture.label(), ConvoyLabel::Abandoned);
 
-    let launch = fixture.convoys.launch(&fixture.launch).expect("launch").spec().launch;
+    let launch = fixture.convoys.launch(&fixture.launch).expect("the log reads").expect("launch").spec().launch;
     let roles = EngineStandingRoles::open(Arc::clone(&fixture.service), clock());
     roles.put("ensure-coder", &RunningValues { counted: Some(launch), ..Default::default() }).await.expect("counted");
     let retired = async {
         while fixture.label() != ConvoyLabel::Retired {
-            convoy_writes.next(|_, _| Ok(())).await.expect("a convoy write");
+            convoy_writes.woken().await;
+            convoy_writes.take();
         }
     };
     tokio::time::timeout(std::time::Duration::from_secs(30), retired).await.expect("retired once its role counted it");

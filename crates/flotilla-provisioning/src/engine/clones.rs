@@ -12,11 +12,11 @@ use flotilla_resources::{
     CloneSpec, RepositoryKey, RepositorySpec,
 };
 use flotilla_schema::{Kind, Ref, Timestamp};
-use flotilla_schema_sqlite::{Read, StoreHandle};
+use flotilla_schema_sqlite::StoreHandle;
 use flotilla_state_machines::Resource;
 
 use super::{
-    reads::{indexed, keyed, latest, view, ReadError, StoreReads, View},
+    reads::{indexed, keyed, latest, view, ReadError, Reading, StoreReads, View},
     EngineError, Lifecycles,
 };
 use crate::stored::clone::{Clone, CloneFacts, CloneKind, CloneRequest};
@@ -24,12 +24,12 @@ use crate::stored::clone::{Clone, CloneFacts, CloneKind, CloneRequest};
 /// The request `spec` makes at `home`, for a launch of clone `clone`.
 pub fn request_of(clone: &str, spec: &CloneSpec, discovered: bool, home: &str) -> CloneRequest {
     CloneRequest {
-        launch_of: clone.to_owned(),
+        launch_of: clone.into(),
         launch: 0,
-        repository: spec.repo_ref.to_string(),
-        url: spec.url.clone(),
+        repository: spec.repo_ref.to_string().into(),
+        url: spec.url.as_str().into(),
         environment: Ref::new(spec.env_ref.clone(), home),
-        path: spec.path.clone(),
+        path: spec.path.as_str().into(),
         discovered,
     }
 }
@@ -37,19 +37,16 @@ pub fn request_of(clone: &str, spec: &CloneSpec, discovered: bool, home: &str) -
 /// The spec `request` shows its readers.
 pub fn spec_of(request: &CloneRequest) -> CloneSpec {
     CloneSpec {
-        repo_ref: RepositoryKey(request.repository.clone()),
-        url: request.url.clone(),
-        env_ref: request.environment.name.clone(),
-        path: request.path.clone(),
+        repo_ref: RepositoryKey(request.repository.to_string()),
+        url: request.url.to_string(),
+        env_ref: request.environment.name.to_string(),
+        path: request.path.to_string(),
     }
 }
 
 /// `view` as a reader sees it, with the default branch its launch found.
-fn record(read: &mut Read<'_>, view: View<CloneKind>) -> Result<CloneRecord, ReadError> {
-    let default_branch = match read.resolve(CloneFacts::CODE, &view.name, &view.home)? {
-        Some(id) => read.load::<CloneFacts>(id)?.and_then(|loaded| loaded.value.default_branch),
-        None => None,
-    };
+fn record(read: &Reading, view: View<CloneKind>) -> Result<CloneRecord, ReadError> {
+    let default_branch = read.get::<CloneFacts>(&view.name, &view.home).and_then(|found| found.value.default_branch.clone());
     Ok(CloneRecord {
         reading: view.judgement.reading(),
         spec: spec_of(&view.request),
@@ -57,7 +54,7 @@ fn record(read: &mut Read<'_>, view: View<CloneKind>) -> Result<CloneRecord, Rea
         requested_at: view.created,
         name: view.name,
         home: view.home,
-        default_branch,
+        default_branch: default_branch.map(String::from),
     })
 }
 
@@ -100,21 +97,10 @@ impl EngineClones {
     }
 
     /// Every launch `home` holds.
-    fn scan(read: &mut Read<'_>, home: &str) -> Result<Vec<CloneRecord>, ReadError> {
-        let mut records = Vec::new();
-        let mut after = None;
-        loop {
-            let page = read.scan::<Resource<Clone>>(home, after, 64)?;
-            for id in page.ids {
-                if let Some(view) = view::<CloneKind>(read, id)? {
-                    records.push(record(read, view)?);
-                }
-            }
-            after = page.next;
-            if after.is_none() {
-                return Ok(records);
-            }
-        }
+    fn scan(read: &Reading, home: &str) -> Result<Vec<CloneRecord>, ReadError> {
+        let mut found = read.every::<Resource<Clone>>(home);
+        found.sort_by_key(|found| found.arrival);
+        found.into_iter().map(|found| record(read, view::<CloneKind>(read, found)?)).collect()
     }
 
     /// Follows the clones' records in `service`'s log, at every home, telling
@@ -125,12 +111,9 @@ impl EngineClones {
         let changes = self.changes.clone();
         Ok(tokio::spawn(async move {
             loop {
-                let followed = watch.next(|_, followed| Ok(followed.into_iter().map(clone_change).collect::<Vec<_>>())).await;
-                match followed {
-                    // No follower is no reason to stop: one may subscribe later.
-                    Ok(followed) => followed.into_iter().for_each(|change| drop(changes.send(change))),
-                    Err(error) => tracing::warn!(%error, "the clones' changes could not be read from the log; retrying"),
-                }
+                watch.woken().await;
+                // No follower is no reason to stop: one may subscribe later.
+                watch.take().into_iter().map(clone_change).for_each(|change| drop(changes.send(change)));
             }
         }))
     }
@@ -145,7 +128,7 @@ impl EngineClones {
 
     /// One try at the launch that serves `request` for `clone`.
     fn serve(&self, clone: &str, request: &CloneRequest) -> Result<String, EngineError> {
-        match self.lifecycles.newest_launch(clone) {
+        match self.lifecycles.newest_launch(clone)? {
             Some(held) if held.spec().repository != request.repository || held.spec().environment != request.environment => {
                 Err(EngineError::Failed(format!(
                     "clone {clone} is held for repository {} in environment {}",
@@ -171,7 +154,7 @@ impl CloneRecords for EngineClones {
     }
 
     fn cursor(&self) -> Option<Box<dyn flotilla_resources::lifecycle_reads::ChangeCursor<CloneChange>>> {
-        let cursor = super::log_cursor::LogCursor::start(self.reads.clone(), Arc::clone(&self.homes), self.codes(), clone_change);
+        let cursor = super::kind_cursor::KindCursor::start(&self.reads, self.codes(), clone_change);
         match cursor {
             Ok(cursor) => Some(Box::new(cursor)),
             Err(error) => {
@@ -195,7 +178,7 @@ impl CloneRecords for EngineClones {
     fn of_repository(&self, repository: &RepositoryKey) -> Result<Vec<CloneRecord>, String> {
         self.reads
             .read(|read| {
-                let views = indexed::<CloneKind, _>(read, &CloneRequest::by_repository(&repository.to_string()))?;
+                let views = indexed::<CloneKind, _>(read, &CloneRequest::by_repository(&repository.to_string().into()))?;
                 views.into_iter().map(|view| record(read, view)).collect()
             })
             .map_err(|error| format!("engine clones of repository {repository}: {error}"))
@@ -236,7 +219,11 @@ impl CloneRecords for EngineClones {
     }
 
     fn renew(&self, clone: &str) -> Result<CloneRenewal, String> {
-        let held = self.lifecycles.newest_launch(clone).ok_or_else(|| format!("clone {clone} is not held here"))?;
+        let held = self
+            .lifecycles
+            .newest_launch(clone)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("clone {clone} is not held here"))?;
         let latest = held.name().to_owned();
         if held.state().accepting() {
             let record = self.get(&latest, None)?.ok_or_else(|| format!("clone {latest} is not held here"))?;

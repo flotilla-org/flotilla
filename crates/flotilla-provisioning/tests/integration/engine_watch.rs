@@ -50,7 +50,7 @@ async fn a_watch_wakes_only_for_writes_of_its_kinds() {
         .await
         .expect("create");
     tokio::time::timeout(Duration::from_secs(10), watch.woken()).await.expect("the watch woke");
-    let followed = watch.pass(|_, followed| Ok(followed)).await.expect("pass");
+    let followed = watch.take();
     let names: Vec<_> = followed
         .into_iter()
         .map(|followed| match followed {

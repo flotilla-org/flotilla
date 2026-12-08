@@ -170,7 +170,7 @@ async fn copied_store_daemon(token: &Path) -> (TestDaemon, Arc<Outbound>, Vec<Re
     }
     let credential = CredentialSpecSpec::builder()
         .consumer(CredentialConsumer::Forgejo { forge_ref: "lab".into(), username: "daemon".into() })
-        .source(CredentialSource::File { path: token.to_string_lossy().into_owned() })
+        .source(CredentialSource::File { path: token.to_string_lossy().into_owned().into() })
         .lifecycle(CredentialLifecycle::Static)
         .build();
     daemon.apply::<CredentialSpec>("lab-daemon", credential).await;
@@ -249,7 +249,7 @@ async fn declaring_a_forges_daemon_identity_wakes_the_repository_on_it() {
 
     let identity = CredentialSpecSpec::builder()
         .consumer(CredentialConsumer::Forgejo { forge_ref: "lab".into(), username: "daemon".into() })
-        .source(CredentialSource::File { path: token.to_string_lossy().into_owned() })
+        .source(CredentialSource::File { path: token.to_string_lossy().into_owned().into() })
         .lifecycle(CredentialLifecycle::Static)
         .build();
     daemon.apply::<CredentialSpec>("lab-daemon", identity).await;

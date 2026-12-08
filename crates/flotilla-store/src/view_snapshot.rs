@@ -326,6 +326,10 @@ impl<T: Resource> KindQueried<T> for SnapshotKind<T> {
         read_only(T::API_PATHS.kind)
     }
 
+    async fn changed_names(&self, _namespace: &str) -> Result<BoxStream<'static, Result<String, ResourceError>>, ResourceError> {
+        read_only(T::API_PATHS.kind)
+    }
+
     async fn query(&self, namespace: &str, query: &StoreQuery) -> Result<Vec<ReadResourceObject<T>>, ResourceError> {
         self.reads(self.snapshot.query(self.kind(), namespace, query)?)
     }

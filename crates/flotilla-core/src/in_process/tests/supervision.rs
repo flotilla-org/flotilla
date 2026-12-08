@@ -199,7 +199,12 @@ async fn standing_governor_on_another_host_receives_a_stalled_crew_turn() {
     .await;
     flotilla_provisioning_testkit::replicate_home(&daemon.decided_store(), daemon.node_id().as_str(), &placement_daemon.decided_store());
     // The governor's session runs on the placement host, held for its work's launch there.
-    let vessel = placement_engine.vessels.request(&governor, "govern", "placement");
+    let vessel = placement_engine.vessels.request_for(&flotilla_resources::vessel_records::VesselLaunchRequest {
+        convoy: governor.clone(),
+        convoy_home: daemon.node_id().to_string(),
+        work: "govern".to_string(),
+        host: "placement".to_string(),
+    });
     let governor_session = placement_engine.terminals.request(&TerminalLaunchRequest {
         session: "governor-terminal".to_string(),
         environment: "remote-env".to_string(),

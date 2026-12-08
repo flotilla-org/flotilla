@@ -54,6 +54,8 @@ pub struct KindReadCounts {
     pub decoded: u64,
     /// Records converted to the old store's shape.
     pub converted: u64,
+    /// Writes of this kind refused because a record their step read had moved.
+    pub refused: u64,
 }
 
 impl KindReadCounts {
@@ -65,6 +67,7 @@ impl KindReadCounts {
             rows: self.rows.saturating_sub(earlier.rows),
             decoded: self.decoded.saturating_sub(earlier.decoded),
             converted: self.converted.saturating_sub(earlier.converted),
+            refused: self.refused.saturating_sub(earlier.refused),
         }
     }
 }
@@ -89,6 +92,7 @@ struct KindCounters {
     rows: AtomicU64,
     decoded: AtomicU64,
     converted: AtomicU64,
+    refused: AtomicU64,
 }
 
 impl KindCounters {
@@ -100,6 +104,7 @@ impl KindCounters {
             rows: self.rows.load(Ordering::Relaxed),
             decoded: self.decoded.load(Ordering::Relaxed),
             converted: self.converted.load(Ordering::Relaxed),
+            refused: self.refused.load(Ordering::Relaxed),
         }
     }
 }
@@ -113,6 +118,8 @@ pub struct CallerReads {
     /// A [`measure`]: it also counts the shared work it waits on ([`Waiters`]), which a caller
     /// otherwise leaves to the caller doing it.
     measure: bool,
+    /// A measure of what its work [`wrote`]: the tokens of the commits made in its scope.
+    written: Option<Mutex<crate::Tokens>>,
 }
 
 impl CallerReads {
@@ -154,6 +161,10 @@ impl CallerReads {
 
     pub fn converted(&self, kind: &str, records: usize) {
         self.kind(kind).converted.fetch_add(records as u64, Ordering::Relaxed);
+    }
+
+    pub fn refused(&self, kind: &str) {
+        self.kind(kind).refused.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn snapshot(&self) -> ReadCounts {
@@ -352,6 +363,63 @@ pub async fn measure<F: Future>(work: F) -> (F::Output, ReadCounts) {
     (output, reads.snapshot())
 }
 
+/// Collects the tokens of the commits made by the work run in it ([`Written::collecting`]), or by
+/// the work that spawns through [`inherit`] or carries: what a reader that must see those writes
+/// asks for. Collecting changes no caller's counts.
+#[derive(Clone, Debug)]
+pub struct Written(Arc<CallerReads>);
+
+impl Default for Written {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Written {
+    pub fn new() -> Self {
+        Self(Arc::new(CallerReads { measure: true, written: Some(Mutex::default()), ..CallerReads::default() }))
+    }
+
+    /// `work`, its commits' tokens collected here as well as by whatever collects them where it
+    /// is polled. Its caller stays the one where it is polled, so build any [`inherit`]ed or
+    /// [`attributed`] future inside it, never around it: one built outside keeps the scope it was
+    /// built in.
+    pub fn collecting<F: Future>(&self, work: F) -> Collecting<F> {
+        Collecting { written: Arc::clone(&self.0), work: Box::pin(work) }
+    }
+
+    /// Each home's furthest position the collected commits moved it to.
+    pub fn tokens(&self) -> crate::Tokens {
+        self.0.written.as_ref().map(|tokens| tokens.lock().unwrap_or_else(PoisonError::into_inner).clone()).unwrap_or_default()
+    }
+}
+
+/// A future collecting its commits' tokens: see [`Written::collecting`].
+pub struct Collecting<F> {
+    written: Arc<CallerReads>,
+    work: Pin<Box<F>>,
+}
+
+impl<F: Future> Future for Collecting<F> {
+    type Output = F::Output;
+
+    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<F::Output> {
+        let this = self.get_mut();
+        let mut waiting = WAITING.with(|waiting| waiting.borrow().clone());
+        waiting.push(Arc::clone(&this.written));
+        waited_on(waiting, || this.work.as_mut().poll(context))
+    }
+}
+
+/// Records a commit that moved `home` to `position` for every [`writing`] measure in scope here.
+pub fn wrote(home: &str, position: u64) {
+    for measure in measures_here() {
+        if let Some(written) = &measure.written {
+            written.lock().unwrap_or_else(PoisonError::into_inner).add(crate::Token::new(home, position));
+        }
+    }
+}
+
 /// `work`'s output and the reads it made on this thread, counted for a caller of its own.
 pub fn measure_now<T>(work: impl FnOnce() -> T) -> (T, ReadCounts) {
     let reads = Arc::new(CallerReads {
@@ -420,6 +488,11 @@ pub fn converted(kind: &str, records: usize) {
     counting(|caller| caller.converted(kind, records));
 }
 
+/// Counts a write of `kind` refused because a record its step read had moved, for the current caller.
+pub fn refused(kind: &str) {
+    counting(|caller| caller.refused(kind));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -450,6 +523,30 @@ mod tests {
         assert_eq!(inner.snapshot()["Convoy"], KindReadCounts { keyed: 1, decoded: 1, ..KindReadCounts::default() });
         let since = counts_since(&caller(UNATTRIBUTED).snapshot(), &unattributed);
         assert_eq!(since.get("Vessel").map(|counts| counts.index), Some(1));
+    }
+
+    // Behaviour: a Written collects the commits of the work it runs, of work that work spawns
+    // through `inherit` and of work it carries, keeping each home's furthest position, and leaves
+    // its caller's counts alone; a commit outside it is not collected.
+    #[test]
+    fn a_written_collects_its_works_commits_and_no_others() {
+        let written = Written::new();
+        let caller = Arc::new(CallerReads::named("caller"));
+        let work = attributed(
+            Arc::clone(&caller),
+            written.collecting(async {
+                wrote("alpha", 3);
+                inherit(async { wrote("alpha", 5) }).await;
+                carry(|| wrote("beta", 2))();
+                read("Convoy", ReadShape::Keyed);
+            }),
+        );
+        let mut work = std::pin::pin!(work);
+        assert!(poll_once(work.as_mut()).is_ready());
+        wrote("gamma", 9);
+        let expected: crate::Tokens = [crate::Token::new("alpha", 5), crate::Token::new("beta", 2)].into_iter().collect();
+        assert_eq!(written.tokens(), expected);
+        assert_eq!(caller.snapshot()["Convoy"].keyed, 1);
     }
 
     // Behaviour: an attributed future counts each poll's reads for its caller, and carried work

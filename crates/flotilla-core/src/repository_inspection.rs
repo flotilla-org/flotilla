@@ -426,9 +426,9 @@ mod tests {
         let runner: Arc<dyn CommandRunner> = Arc::new(flotilla_provider_runtime::ProcessCommandRunner);
         let inspector = test_inspector(runner, "local-host").with_charter_cache(cache.path().to_path_buf());
         let charter = flotilla_resources::CharterSource::Repository {
-            repo: source.path().to_string_lossy().into_owned(),
+            repo: source.path().to_string_lossy().into_owned().into(),
             branch: "main".into(),
-            path: String::new(),
+            path: Default::default(),
         };
         inspector.charter_snapshot(&charter).await.expect("first read");
         assert!(inspector.retire_unused_charter_caches().await.expect("recent use").is_empty());

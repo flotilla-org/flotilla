@@ -15,16 +15,13 @@ use std::{
 };
 
 use async_trait::async_trait;
-use flotilla_engine_store::{open_home, open_home_with, StoreLog};
+use flotilla_engine_store::StoreLog;
 use flotilla_resources::{
     attentions::{Attention, Attentions, OpenAttention, Reclaiming, Sender, Subject},
     Clock,
 };
 use flotilla_schema::{Frozen, Identity, Kind, KindCode, Timestamp};
-use flotilla_schema_sqlite::{
-    stream::{CommitListener, Service},
-    Read, StoreError,
-};
+use flotilla_schema_sqlite::stream::{CommitListener, Service};
 use flotilla_state_machines::{
     edge_event,
     machines::lifecycle::{Lifecycle, LifecycleEdgeKind, LifecycleState},
@@ -35,7 +32,11 @@ use tokio::sync::{mpsc, Notify};
 
 use super::{Actuator, Backing, BackingEvent, Controller, DoorChanges, Holding, Holdings, ProviderFailure, Usability};
 use crate::{
-    engine::{environment_actuator::latest_state_of, LifecycleHome, Lifecycles, Step},
+    engine::{
+        environment_actuator::latest_state_of,
+        reads::{ReadError, Reading},
+        LifecycleHome, Lifecycles, Step,
+    },
     stored::{
         environment::{EnvironmentKind, EnvironmentRequest, HostDirectRecipe, Recipe},
         image_build::{Architecture, Delivery, ImageBuildKind, ImageBuildRequest, Reservation},
@@ -86,7 +87,7 @@ fn record_request() -> ImageBuildRequest {
     }
 }
 
-fn state_of(read: &mut Read<'_>, name: &str) -> Result<Option<LifecycleState>, StoreError> {
+fn state_of(read: &Reading, name: &str) -> Result<Option<LifecycleState>, ReadError> {
     latest_state_of::<ImageBuildKind>(read, name, HOME)
 }
 
@@ -205,13 +206,13 @@ impl Actuator<EnvironmentKind> for Scripted {
         vec![record(&format!("input-{key}")), record(&format!("holder-{key}"))]
     }
 
-    fn holder(&self, read: &mut Read<'_>, _: &str, request: &EnvironmentRequest) -> Result<Holding, StoreError> {
+    fn holder(&self, read: &Reading, _: &str, request: &EnvironmentRequest) -> Result<Holding, ReadError> {
         self.script().reads += 1;
         self.progress.notify_waiters();
         Ok(Holding::ended(state_of(read, &format!("holder-{}", key(request)))?.is_some_and(|state| state.gone())))
     }
 
-    fn usability(&self, read: &mut Read<'_>, request: &EnvironmentRequest) -> Result<Vec<Usability>, StoreError> {
+    fn usability(&self, read: &Reading, request: &EnvironmentRequest) -> Result<Vec<Usability>, ReadError> {
         let key = key(request);
         if !self.script().with_fact.contains(&key) {
             return Ok(Vec::new());
@@ -221,13 +222,13 @@ impl Actuator<EnvironmentKind> for Scripted {
         Ok(vec![Usability { fact: record(&name), usable }])
     }
 
-    fn told_about(&self, _: &mut Read<'_>, _: &str, request: &EnvironmentRequest) -> Result<Option<(String, Reclaiming)>, StoreError> {
+    fn told_about(&self, _: &Reading, _: &str, request: &EnvironmentRequest) -> Result<Option<(String, Reclaiming)>, ReadError> {
         let key = key(request);
         let convoy = self.script().convoys.get(&key).cloned().unwrap_or_else(|| format!("convoy-{key}"));
         Ok(Some((convoy, Reclaiming::Convoy)))
     }
 
-    fn release_blockers(&self, read: &mut Read<'_>, _: &str, request: &EnvironmentRequest) -> Result<Vec<Identity>, StoreError> {
+    fn release_blockers(&self, read: &Reading, _: &str, request: &EnvironmentRequest) -> Result<Vec<Identity>, ReadError> {
         let name = format!("served-{}", key(request));
         let live = state_of(read, &name)?.is_some_and(|state| state.live());
         Ok(if live { vec![record(&name)] } else { Vec::new() })
@@ -255,12 +256,12 @@ impl Actuator<EnvironmentKind> for Scripted {
         let mut held = Vec::new();
         for index in 0..count {
             let name = format!("hold-{key}-{index}");
-            if records.newest_launch(&name).is_none() {
+            if records.newest_launch(&name).expect("the engine reads").is_none() {
                 records
-                    .request(&name, ImageBuildRequest { launch_of: name.clone(), ..record_request() }, World::now())
+                    .request(&name, ImageBuildRequest { launch_of: name.as_str().into(), ..record_request() }, World::now())
                     .expect("request holding");
             }
-            let usable = records.newest_launch(&name).is_some_and(|holding| holding.state().realised());
+            let usable = records.newest_launch(&name).expect("the engine reads").is_some_and(|holding| holding.state().realised());
             held.push(Usability { fact: record(&name), usable });
             // The next holding is planned from this one's facts.
             if !usable {
@@ -352,8 +353,8 @@ impl World {
         let registry = crate::stored::decided_registry().expect("registry");
         let service = Arc::new(Service::open(&directory.path().join("decided.sqlite"), HOME, registry).expect("store"));
         let log = || StoreLog::new(service.store());
-        let environments = Arc::new(LifecycleHome::new(HOME, open_home(log()).expect("environments")));
-        let records = Arc::new(LifecycleHome::new(HOME, open_home(log()).expect("records")));
+        let environments = Arc::new(LifecycleHome::new(HOME, flotilla_state_machines::Home::with_log(HOME, log()).expect("environments")));
+        let records = Arc::new(LifecycleHome::new(HOME, flotilla_state_machines::Home::with_log(HOME, log()).expect("records")));
         let commits = Arc::new(Notify::new());
         let listener: Arc<CommitListener> = {
             let commits = Arc::clone(&commits);
@@ -412,7 +413,7 @@ impl World {
     }
 
     fn record_step(&self, name: &str, step: Step) {
-        let launch = self.records.newest_launch(name).expect("recorded").name().to_owned();
+        let launch = self.records.newest_launch(name).expect("the engine reads").expect("recorded").name().to_owned();
         self.records.step(&launch, &step, Self::now()).expect("record step");
     }
 
@@ -438,7 +439,7 @@ impl World {
     }
 
     fn state(&self, name: &str) -> LifecycleState {
-        self.environments.get(name).expect("held").state().clone()
+        self.environments.get(name).expect("the engine reads").expect("held").state().clone()
     }
 
     /// Waits for `holds` to hold of the environments, rechecked at each commit, each try and
@@ -498,7 +499,7 @@ async fn waiting_for_holdings_spends_no_tries() {
     world.request("a");
     for index in 0..3 {
         let holding = format!("hold-a-{index}");
-        world.until("the next holding requested", |world| world.records.newest_launch(&holding).is_some()).await;
+        world.until("the next holding requested", |world| world.records.newest_launch(&holding).expect("the engine reads").is_some()).await;
         assert_eq!(failures(&world.state("a")), Some(0), "waiting is not a try");
         assert!(world.actuator.script().realised.is_empty(), "not tried before its holdings are realised");
         world.record_step(&holding, Step::Realised { identity: holding.clone() });
@@ -998,13 +999,35 @@ async fn a_pushed_failure_ends_the_resource_as_failed() {
     assert_eq!(ending, flotilla_state_machines::machines::lifecycle::Ending::Failed { reason: "adoption failed".into() });
 }
 
+impl super::super::LiveLog<EnvironmentKind> for RefusingGiveUp {
+    fn live(&self) -> Result<Vec<Arc<Resource<Lifecycle<EnvironmentKind>>>>, flotilla_state_machines::LogError> {
+        super::super::LiveLog::<EnvironmentKind>::live(&self.0)
+    }
+}
+
 /// The store's log, refusing every GiveUp: a failure whose giving up was never written, as when
 /// the write failed or the daemon stopped between the two.
 struct RefusingGiveUp(StoreLog);
 
 impl flotilla_state_machines::Log<Lifecycle<EnvironmentKind>> for RefusingGiveUp {
+    fn get(&self, name: &str) -> Result<Option<Arc<Resource<Lifecycle<EnvironmentKind>>>>, flotilla_state_machines::LogError> {
+        self.0.get(name)
+    }
+
+    fn newest_launch(
+        &self,
+        of: &str,
+        before: Option<u64>,
+    ) -> Result<Option<Arc<Resource<Lifecycle<EnvironmentKind>>>>, flotilla_state_machines::LogError> {
+        self.0.newest_launch(of, before)
+    }
+
+    fn resources(&self) -> Result<Vec<Arc<Resource<Lifecycle<EnvironmentKind>>>>, flotilla_state_machines::LogError> {
+        self.0.resources()
+    }
+
     fn create(
-        &mut self,
+        &self,
         writer: &str,
         at: Timestamp,
         resource: &Resource<Lifecycle<EnvironmentKind>>,
@@ -1014,7 +1037,7 @@ impl flotilla_state_machines::Log<Lifecycle<EnvironmentKind>> for RefusingGiveUp
     }
 
     fn create_resource(
-        &mut self,
+        &self,
         writer: &str,
         at: Timestamp,
         resource: Resource<Lifecycle<EnvironmentKind>>,
@@ -1024,7 +1047,7 @@ impl flotilla_state_machines::Log<Lifecycle<EnvironmentKind>> for RefusingGiveUp
     }
 
     fn edge(
-        &mut self,
+        &self,
         writer: &str,
         previous: &flotilla_state_machines::StoredState<Lifecycle<EnvironmentKind>>,
         next: &Resource<Lifecycle<EnvironmentKind>>,
@@ -1044,7 +1067,8 @@ async fn a_failure_whose_giving_up_was_not_written_gives_up_at_start_without_try
     let mut world = World::open();
     {
         let store = StoreLog::new(world.service.store());
-        let refusing = LifecycleHome::new(HOME, open_home_with(&store, RefusingGiveUp(store.clone())).expect("refusing home"));
+        let refusing =
+            LifecycleHome::new(HOME, flotilla_state_machines::Home::with_log(HOME, RefusingGiveUp(store.clone())).expect("refusing home"));
         refusing.request("a", environment("a"), World::now()).expect("request");
         let failed = Step::Attempted(flotilla_state_machines::Outcome::Failed {
             cause: Cause::new(CauseCategory::Refused, "image refused"),
@@ -1054,7 +1078,10 @@ async fn a_failure_whose_giving_up_was_not_written_gives_up_at_start_without_try
     }
     // The daemon restarts: its home is read back from the store, the failure recorded and not
     // given up.
-    world.environments = Arc::new(LifecycleHome::new(HOME, open_home(StoreLog::new(world.service.store())).expect("environments")));
+    world.environments = Arc::new(LifecycleHome::new(
+        HOME,
+        flotilla_state_machines::Home::with_log(HOME, StoreLog::new(world.service.store())).expect("environments"),
+    ));
     assert_eq!(failures(&world.state("a")), Some(1));
     world.start();
     world

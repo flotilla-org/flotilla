@@ -93,8 +93,8 @@ async fn convoy_change_request_resolution_uses_forge_aware_factory_and_credentia
             "flotilla",
             &test_meta("lab-forgejo-daemon"),
             CredentialSpecSpec::builder()
-                .consumer(CredentialConsumer::Forgejo { forge_ref: "lab".to_string(), username: "crew".to_string() })
-                .source(CredentialSource::File { path: token_path.to_string_lossy().into_owned() })
+                .consumer(CredentialConsumer::Forgejo { forge_ref: "lab".into(), username: "crew".into() })
+                .source(CredentialSource::File { path: token_path.to_string_lossy().into_owned().into() })
                 .lifecycle(CredentialLifecycle::Static)
                 .build(),
         )

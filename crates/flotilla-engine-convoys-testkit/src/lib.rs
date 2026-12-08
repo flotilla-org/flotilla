@@ -49,7 +49,8 @@ impl EngineConvoysHome {
         flotilla_engine_convoys::convoys::declare_carried(service);
         let convoys = Arc::new(Convoys::open(&home, service).expect("engine Convoy home"));
         let stalls = flotilla_engine_messages::awaiting::OpenAwaiting::open(service).expect("the open AwaitingReply records");
-        let records = EngineConvoyRecords::new(&home, Arc::clone(service), Arc::clone(convoys.memory()), stalls);
+        let records =
+            EngineConvoyRecords::new(&home, Arc::clone(service), Arc::clone(convoys.memory()), stalls).expect("the convoys' records");
         // The views hear their changes from the store's log, on the test's runtime.
         drop(records.follow().expect("follow the convoy log"));
         let meter = Arc::new(Meter::default());

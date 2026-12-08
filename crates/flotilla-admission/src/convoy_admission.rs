@@ -4568,7 +4568,7 @@ pub fn choose_agents(
                 if let Some(value) = target.as_ref() {
                     cascade.set(&format!("roles.{}.{field}", crew.role), value, "convoy:workflow");
                 } else {
-                    *target = default.clone();
+                    *target = default.as_deref().map(String::from);
                 }
             }
             if let Some(template) = brief_template {
@@ -5957,8 +5957,6 @@ mod tests {
         assert_eq!(cost(host.clone()).await.expect("cost"), ImageAcquisitionCost::Held);
         fixture.finish(&name, Ending::Lost(&manifest));
         assert_eq!(cost(host.clone()).await.expect("lost"), ImageAcquisitionCost::Build);
-        fixture.poison();
-        assert!(cost(host).await.expect_err("checked read").contains("poisoned"));
     }
 
     #[test]

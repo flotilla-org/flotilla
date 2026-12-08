@@ -1,19 +1,22 @@
-//! The single writer: an in-memory home for one machine's resources.
+//! The single writer for one machine's resources at a home.
 //!
-//! Only [`Home`] changes a resource. It applies an edge in a fixed order (the
-//! end check, the from-label, the gate, the effect), writes the next state and
-//! the edge event through its [`Log`] in one write, and takes the version the
-//! log gives that write. Refusals return to the caller and record nothing: no
-//! row, no version change. Every write is an edge: attempts and receipts too
-//! (R4). A resource holds no history (R1): its events are the log's entries,
-//! read in pages, and nothing that decides reads them. Reactions to an event
+//! Only [`Home`] changes a resource. It reads the resource through its [`Log`],
+//! applies an edge in a fixed order (the end check, the from-label, the gate,
+//! the effect), writes the next state and the edge event through the log in
+//! one write, under the version it read, and takes the version the log gives
+//! that write. Two writes of one resource may run at once: the log takes the
+//! first, and refuses the other, which read a version no longer stored.
+//! Refusals return to the caller and record nothing: no row, no version
+//! change. Every write is an edge: attempts and receipts too (R4). A resource
+//! holds no history (R1): its events are the log's entries, read in pages, and
+//! nothing that decides reads them. Reactions to an event
 //! (teardown, dead letters, follow-up messages) belong to subscribers outside
 //! the engine.
 
 use std::{
     collections::BTreeMap,
     fmt,
-    ops::Bound::{Excluded, Included},
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use flotilla_schema::{EdgeEvent, State, Timestamp};
@@ -35,8 +38,8 @@ pub struct Resource<M: Machine> {
 }
 
 impl<M: Machine> Resource<M> {
-    /// A resource as storage holds it: what a store read or a test places at a home
-    /// ([`Home::restore`]). Only a home changes it afterwards.
+    /// A resource as storage holds it: what a store read or a test places in a log
+    /// ([`MemoryLog::restore`]). Only a home changes it afterwards.
     pub fn stored(name: impl Into<String>, spec: M::Spec, state: StoredState<M>, version: Version) -> Self {
         Resource { name: name.into(), spec, state, version }
     }
@@ -136,12 +139,12 @@ where
 }
 
 /// A created resource and the reads its admission relied on.
-pub struct Created<'a, M: Machine> {
-    pub resource: &'a Resource<M>,
+pub struct Created<M: Machine> {
+    pub resource: Resource<M>,
     pub reads: Vec<InputRead>,
 }
 
-impl<M: Machine> fmt::Debug for Created<'_, M>
+impl<M: Machine> fmt::Debug for Created<M>
 where
     M::Spec: fmt::Debug,
 {
@@ -212,18 +215,14 @@ impl<M: Machine> fmt::Debug for WriteError<M> {
     }
 }
 
-/// The single writer for one machine's resources at one home, writing through
+/// The single writer for one machine's resources at one home, reading and writing through
 /// the log `L`: the store's per-home log, or an in-memory [`MemoryLog`].
 pub struct Home<M: Machine, L: Log<M> = MemoryLog<M>> {
     writer: String,
     definition: MachineDef<M>,
-    resources: BTreeMap<String, Resource<M>>,
-    /// The launches among `resources` by the name each is a launch of and its number
-    /// ([`Machine::launch`]): a name's newest launch is its last.
-    launches: BTreeMap<(String, u64), String>,
     /// The launch numbers reserved here and not yet created, each with the name it is a launch
     /// of. Held in memory: a restart drops them, and their creates are refused.
-    reserved: BTreeMap<u64, String>,
+    reserved: Mutex<BTreeMap<u64, String>>,
     log: L,
 }
 
@@ -241,17 +240,10 @@ impl<M: Machine, L: Log<M>> Home<M, L> {
     pub fn with_log(writer: impl Into<String>, log: L) -> Result<Self, Vec<DefError>> {
         let definition = M::definition();
         definition.validate()?;
-        Ok(Home {
-            writer: writer.into(),
-            definition,
-            resources: BTreeMap::new(),
-            launches: BTreeMap::new(),
-            reserved: BTreeMap::new(),
-            log,
-        })
+        Ok(Home { writer: writer.into(), definition, reserved: Mutex::default(), log })
     }
 
-    /// The log this home writes through: where its resources' history is read.
+    /// The log this home reads and writes through: where its resources' history is read.
     pub fn log(&self) -> &L {
         &self.log
     }
@@ -268,44 +260,24 @@ impl<M: Machine, L: Log<M>> Home<M, L> {
         &self.definition
     }
 
-    pub fn get(&self, name: &str) -> Option<&Resource<M>> {
-        self.resources.get(name)
+    /// Resource `name`, as the log holds it.
+    pub fn get(&self, name: &str) -> Result<Option<Arc<Resource<M>>>, LogError> {
+        self.log.get(name)
     }
 
-    /// Removes only this home's read replica value. The log remains authoritative;
-    /// a storage adapter may restore the value before the next keyed operation.
-    /// The resident duplicate check (`WriteError::Exists`) is no longer
-    /// authoritative for evicted names: the log must enforce source uniqueness
-    /// if a caller tries to create that name again.
-    pub fn evict(&mut self, name: &str) -> Option<Resource<M>> {
-        let resource = self.resources.remove(name)?;
-        if let Some((of, n)) = M::launch(&resource.spec) {
-            self.launches.remove(&(of.to_owned(), n));
-        }
-        Some(resource)
-    }
-
-    /// The newest launch of `of` held here, or with `before`, the newest numbered below it: a
+    /// The newest launch of `of` at this home, or with `before`, the newest numbered below it: a
     /// launch's predecessor. Only this home's launches: numbers are ordered within one home.
-    pub fn newest_launch(&self, of: &str, before: Option<u64>) -> Option<&Resource<M>> {
-        let end = match before {
-            Some(n) => Excluded((of.to_owned(), n)),
-            None => Included((of.to_owned(), u64::MAX)),
-        };
-        let (_, name) = self.launches.range((Included((of.to_owned(), 0)), end)).next_back()?;
-        self.resources.get(name)
+    pub fn newest_launch(&self, of: &str, before: Option<u64>) -> Result<Option<Arc<Resource<M>>>, LogError> {
+        self.log.newest_launch(of, before)
     }
 
-    /// Places `resource` under its name, and among the launches when it is one.
-    fn place(&mut self, resource: Resource<M>) -> &Resource<M> {
-        if let Some((of, n)) = M::launch(&resource.spec) {
-            self.launches.insert((of.to_owned(), n), resource.name.clone());
-        }
-        self.resources.entry(resource.name.clone()).or_insert(resource)
+    /// Every resource at this home.
+    pub fn resources(&self) -> Result<Vec<Arc<Resource<M>>>, LogError> {
+        self.log.resources()
     }
 
-    pub fn resources(&self) -> impl Iterator<Item = &Resource<M>> {
-        self.resources.values()
+    fn reserved(&self) -> std::sync::MutexGuard<'_, BTreeMap<u64, String>> {
+        self.reserved.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Admits `request` at `now`, reading `world` through the recording
@@ -314,14 +286,14 @@ impl<M: Machine, L: Log<M>> Home<M, L> {
     /// The log takes the create, with the reads admission relied on, and gives
     /// the resource its version. Returns the resource and those reads.
     pub fn create(
-        &mut self,
+        &self,
         name: impl Into<String>,
         request: M::Request,
         world: &M::World,
         now: Timestamp,
-    ) -> Result<Created<'_, M>, WriteError<M>> {
+    ) -> Result<Created<M>, WriteError<M>> {
         let name = name.into();
-        if self.resources.contains_key(&name) {
+        if self.log.get(&name).map_err(WriteError::Log)?.is_some() {
             return Err(WriteError::Exists(name));
         }
         let mut admission = Admission::new(world, now);
@@ -333,19 +305,23 @@ impl<M: Machine, L: Log<M>> Home<M, L> {
         let reads = admission.into_reads();
         // A launch's log names it in the create's transaction ([`Machine::launch`]); any other
         // resource keeps `name`.
-        let resource = self.log.create_resource(&self.writer, now, resource, &reads).map_err(WriteError::Log)?;
-        if resource.name != name && self.resources.contains_key(&resource.name) {
-            return Err(WriteError::Exists(resource.name));
+        match self.log.create_resource(&self.writer, now, resource, &reads) {
+            Ok(resource) => Ok(Created { resource, reads }),
+            // Another write created the name after this read found it absent: it exists, as this
+            // create would have found had it read after that write.
+            Err(error) if error.moved().is_some_and(|moved| moved.kind == M::NAME && moved.name == name && moved.read.is_none()) => {
+                Err(WriteError::Exists(name))
+            }
+            Err(error) => Err(WriteError::Log(error)),
         }
-        Ok(Created { resource: self.place(resource), reads })
     }
 
     /// Reserves the next launch number of `of` from this home's log, so the launch's name
     /// (`<of>#<n>`) is known before anything keyed by it is written. [`Home::create_launch`]
     /// takes it; one never created is a gap.
-    pub fn reserve_launch(&mut self, of: &str, now: Timestamp) -> Result<u64, WriteError<M>> {
+    pub fn reserve_launch(&self, of: &str, now: Timestamp) -> Result<u64, WriteError<M>> {
         let n = self.log.reserve(&self.writer, now).map_err(WriteError::Log)?;
-        self.reserved.insert(n, of.to_owned());
+        self.reserved().insert(n, of.to_owned());
         Ok(n)
     }
 
@@ -353,67 +329,64 @@ impl<M: Machine, L: Log<M>> Home<M, L> {
     /// reserved here for that name. Refused ([`WriteError::Unreserved`]) for a number not
     /// reserved here, reserved for another name, or already used; the reservation is taken by
     /// the create, or kept when the machine refuses it.
-    pub fn create_launch(
-        &mut self,
-        request: M::Request,
-        world: &M::World,
-        now: Timestamp,
-        n: u64,
-    ) -> Result<Created<'_, M>, WriteError<M>> {
+    pub fn create_launch(&self, request: M::Request, world: &M::World, now: Timestamp, n: u64) -> Result<Created<M>, WriteError<M>> {
         let mut admission = Admission::new(world, now);
         let (spec, state) = M::admit(&mut admission, request).map_err(WriteError::Refused)?;
         let Some((of, _)) = M::launch(&spec) else {
             return Err(WriteError::Log(LogError::new("only a launch is created with a reserved number")));
         };
         let of = of.to_owned();
-        if self.reserved.get(&n) != Some(&of) || self.launches.contains_key(&(of.clone(), n)) {
+        let name = crate::launch_name(&of, n);
+        let held = self.log.get(&name).map_err(WriteError::Log)?;
+        let used = held.as_ref().is_some_and(|held| M::launch(&held.spec) == Some((of.as_str(), n)));
+        if self.reserved().get(&n) != Some(&of) || used {
             return Err(WriteError::Unreserved(of, n));
         }
         if state.label() != self.definition.initial() {
             return Err(WriteError::Fault(Fault::Initial { state: state.label() }));
         }
-        let name = crate::launch_name(&of, n);
-        if self.resources.contains_key(&name) {
+        if held.is_some() {
             return Err(WriteError::Exists(name));
         }
         let resource = Resource::stored(name, spec, State::new(state, now), Version(0));
         let reads = admission.into_reads();
         let resource = self.log.create_reserved(&self.writer, now, resource, n, &reads).map_err(WriteError::Log)?;
-        self.reserved.remove(&n);
-        Ok(Created { resource: self.place(resource), reads })
+        self.reserved().remove(&n);
+        Ok(Created { resource, reads })
     }
 
-    /// Places a resource read from storage at this home, as stored: its spec
-    /// and state, at its version. Nothing is checked against the
-    /// declaration: the resource holds what earlier writes left. The storage
-    /// port (a later layer) is its caller; tests use it to apply an edge to a
-    /// stored resource.
-    pub fn restore(&mut self, resource: Resource<M>) -> Result<&Resource<M>, WriteError<M>> {
-        if self.resources.contains_key(&resource.name) {
-            return Err(WriteError::Exists(resource.name));
+    /// Applies `edge` to resource `name` as the log holds it now: [`Home::apply_to`] on a read
+    /// of it, read again while another write moves the resource in between. Returns the event.
+    pub fn apply(&self, name: &str, edge: impl Into<M::Edge>, world: &M::World, now: Timestamp) -> Result<EdgeEventOf<M>, WriteError<M>> {
+        let edge = edge.into();
+        loop {
+            let resource = self.log.get(name).map_err(WriteError::Log)?.ok_or_else(|| WriteError::Unknown(name.to_string()))?;
+            match self.apply_to(&resource, edge.clone(), world, now) {
+                // Another write moved the resource after this read: the edge is decided again
+                // against what it is now, as it would have been had it waited for that write.
+                Err(WriteError::Log(error)) if error.moved().is_some_and(|moved| moved.kind == M::NAME && moved.name == name) => continue,
+                applied => return Ok(applied?.1),
+            }
         }
-        Ok(self.place(resource))
     }
 
-    /// Applies `edge` at `now`, reading `world` through the recording handle.
-    /// The next state is entered at `now` when the label changes (otherwise at
-    /// the time the label was entered), and the event's document holds the edge
-    /// and the gate's and effect's reads. The log takes the write (the
-    /// previous state, the resource in its next state and the event) and gives
-    /// its version, which the resource adopts (#3373 ruling R2): the home
-    /// mints none. The effect's records writes are applied once the log has
-    /// taken them, an appended row stamped with that version. Returns the
-    /// event. When the log refuses, the resource is left as it was, with
-    /// [`WriteError::Log`].
-    pub fn apply(
-        &mut self,
-        name: &str,
+    /// Applies `edge` at `now` to `resource`, as it was read, reading `world` through the
+    /// recording handle. The next state is entered at `now` when the label changes (otherwise at
+    /// the time the label was entered), and the event's document holds the edge and the gate's
+    /// and effect's reads. The log takes the write (the previous state, the resource in its next
+    /// state and the event) under the version read, and gives its version, which the resource
+    /// adopts (#3373 ruling R2): the home mints none. The effect's records writes are applied
+    /// once the log has taken them, an appended row stamped with that version. Returns the
+    /// resource as written and the event. When the log refuses, such as once another write has
+    /// moved the resource since it was read, nothing is written, with [`WriteError::Log`].
+    pub fn apply_to(
+        &self,
+        resource: &Resource<M>,
         edge: impl Into<M::Edge>,
         world: &M::World,
         now: Timestamp,
-    ) -> Result<EdgeEventOf<M>, WriteError<M>> {
+    ) -> Result<(Resource<M>, EdgeEventOf<M>), WriteError<M>> {
         let edge = edge.into();
-        let resource = self.resources.get(name).ok_or_else(|| WriteError::Unknown(name.to_string()))?;
         let mut handle = Handle::on(resource, world, now);
         let next = self.definition.step(&mut handle, &edge)?;
         let writes = handle.take_writes();
@@ -424,28 +397,18 @@ impl<M: Machine, L: Log<M>> Home<M, L> {
             let mut trial = resource.spec.clone();
             writes.iter().try_for_each(|write| write.apply(&mut trial, 0)).map_err(|full| WriteError::Log(LogError::new(full)))?;
         }
-        // The step borrowed the resource immutably; this second lookup of the
-        // same name under `&mut self` cannot miss.
-        let resource = self.resources.get_mut(name).ok_or_else(|| WriteError::Unknown(name.to_string()))?;
         let from = resource.label();
         let to = next.label();
         let since = if from == to { resource.state.since } else { now };
-        let previous = std::mem::replace(&mut resource.state, State::new(next, since));
+        let mut written = resource.clone().with_state(State::new(next, since));
         let event = EdgeEvent { edge: edge.kind(), from, to, at: now, arguments: EdgePayload { edge, reads } };
-        match self.log.edge_with_writes(&self.writer, &previous, resource, &event, &writes) {
-            Ok(version) => {
-                resource.version = version;
-                for write in &writes {
-                    // The trial above applied the same writes, so none is refused here.
-                    let _ = write.apply(&mut resource.spec, version.0);
-                }
-                Ok(event)
-            }
-            Err(error) => {
-                resource.state = previous;
-                Err(WriteError::Log(error))
-            }
+        let version = self.log.edge_with_writes(&self.writer, &resource.state, &written, &event, &writes).map_err(WriteError::Log)?;
+        written.version = version;
+        for write in &writes {
+            // The trial above applied the same writes, so none is refused here.
+            let _ = write.apply(&mut written.spec, version.0);
         }
+        Ok((written, event))
     }
 
     /// Runs a judgement over one resource; see [`Resource::judge`].
@@ -456,7 +419,7 @@ impl<M: Machine, L: Log<M>> Home<M, L> {
         now: Timestamp,
         judgement: impl FnOnce(&mut Handle<'_, M>) -> T,
     ) -> Result<Judged<T>, WriteError<M>> {
-        let resource = self.get(name).ok_or_else(|| WriteError::Unknown(name.to_string()))?;
+        let resource = self.get(name).map_err(WriteError::Log)?.ok_or_else(|| WriteError::Unknown(name.to_string()))?;
         Ok(resource.judge(world, now, judgement))
     }
 }

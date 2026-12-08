@@ -159,8 +159,8 @@ fn string_id(store: Store, string: &str) -> (Store, i64) {
 // ones, two names each, with inserts, generated edges (states set as one unit, records and history
 // appended, fields set), spec edits, deletes and re-inserts, over several transactions. Appended
 // rows carry no stamp in the effect: the entry's sequence is their stamp.
-#[hegel::test]
-fn the_log_replays_into_another_store(tc: TestCase) {
+/// A store written by a generated run of writes over every slot, and its home's last sequence.
+fn written(tc: &TestCase) -> (Store, u64) {
     let mut source = store();
     let mut live: Vec<Option<Stamp>> = vec![None; slots().len()];
     let mut last = 0;
@@ -171,17 +171,17 @@ fn the_log_replays_into_another_store(tc: TestCase) {
         let (code, name) = &slots()[slot];
         let (live, last) = (&mut live[slot], &mut last);
         match *code {
-            Resource::<Message>::CODE => step::<Resource<Message>>(&tc, &mut write, live, name, last),
-            Resource::<AgentSession>::CODE => step::<Resource<AgentSession>>(&tc, &mut write, live, name, last),
-            Resource::<Person>::CODE => step::<Resource<Person>>(&tc, &mut write, live, name, last),
-            Resource::<Service>::CODE => step::<Resource<Service>>(&tc, &mut write, live, name, last),
-            Resource::<AwaitingReply>::CODE => step::<Resource<AwaitingReply>>(&tc, &mut write, live, name, last),
-            Resource::<Convoy>::CODE => step::<Resource<Convoy>>(&tc, &mut write, live, name, last),
-            Ticket::CODE => step::<Ticket>(&tc, &mut write, live, name, last),
-            Referral::CODE => step::<Referral>(&tc, &mut write, live, name, last),
-            Dossier::CODE => step::<Dossier>(&tc, &mut write, live, name, last),
-            Resource::<Vessel>::CODE => step::<Resource<Vessel>>(&tc, &mut write, live, name, last),
-            _ => step::<TerminalSession>(&tc, &mut write, live, name, last),
+            Resource::<Message>::CODE => step::<Resource<Message>>(tc, &mut write, live, name, last),
+            Resource::<AgentSession>::CODE => step::<Resource<AgentSession>>(tc, &mut write, live, name, last),
+            Resource::<Person>::CODE => step::<Resource<Person>>(tc, &mut write, live, name, last),
+            Resource::<Service>::CODE => step::<Resource<Service>>(tc, &mut write, live, name, last),
+            Resource::<AwaitingReply>::CODE => step::<Resource<AwaitingReply>>(tc, &mut write, live, name, last),
+            Resource::<Convoy>::CODE => step::<Resource<Convoy>>(tc, &mut write, live, name, last),
+            Ticket::CODE => step::<Ticket>(tc, &mut write, live, name, last),
+            Referral::CODE => step::<Referral>(tc, &mut write, live, name, last),
+            Dossier::CODE => step::<Dossier>(tc, &mut write, live, name, last),
+            Resource::<Vessel>::CODE => step::<Resource<Vessel>>(tc, &mut write, live, name, last),
+            _ => step::<TerminalSession>(tc, &mut write, live, name, last),
         }
         if tc.draw(gs::booleans()) {
             write.commit().expect("commit");
@@ -189,6 +189,12 @@ fn the_log_replays_into_another_store(tc: TestCase) {
         }
     }
     write.commit().expect("commit");
+    (source, last)
+}
+
+#[hegel::test]
+fn the_log_replays_into_another_store(tc: TestCase) {
+    let (mut source, last) = written(&tc);
 
     // The target interns its own strings and identities first, so its local ids differ.
     let mut target = replica();
@@ -220,6 +226,36 @@ fn the_log_replays_into_another_store(tc: TestCase) {
     assert!(again.iter().all(|result| matches!(result, Applied::Duplicate(_))), "{again:?}");
     let after: Vec<_> = slots().iter().map(|(code, name)| snapshot(&mut target, *code, name)).collect();
     assert_eq!(before, after);
+}
+
+// Behaviour (#4662): a resource's rows held in memory and moved by its home's log entries, in home
+// order, are the rows the store holds: after every write of a generated run over every fixture
+// kind (creates, edges with state data, records and history appends, spec edits, deletes and
+// re-creates), each slot's rows and objects equal the store's snapshot, and a deleted slot holds
+// none.
+#[hegel::test]
+fn the_log_moves_rows_held_in_memory(tc: TestCase) {
+    let (mut source, _) = written(&tc);
+    let lowering = flotilla_schema_sqlite::Lowering::new(&registry());
+    let mut held: std::collections::BTreeMap<(KindCode, String), flotilla_schema::Rows> = std::collections::BTreeMap::new();
+    for entry in source.read().expect("read").changes_since(LOCAL, 0, 1000).expect("log") {
+        let key = (entry.kind, entry.name.clone());
+        if let Some(rows) = lowering.apply(held.remove(&key), &entry).expect("apply") {
+            held.insert(key, rows);
+        }
+    }
+    for (code, name) in slots() {
+        let stored = snapshot(&mut source, code, &name).and_then(|(_, snapshot)| snapshot).map(|snapshot| snapshot.rows);
+        let mut memory = held.remove(&(code, name.clone()));
+        if let Some(rows) = memory.as_mut() {
+            rows.sort();
+        }
+        let stored = stored.map(|mut rows| {
+            rows.sort();
+            rows
+        });
+        assert_eq!(memory, stored, "{name} of kind {code}");
+    }
 }
 
 fn first_change(store: &mut Store, home: &str) -> Event {

@@ -319,6 +319,7 @@ CREATE INDEX "convoy_open_by_role" ON "convoy" ("project", "role") WHERE "state"
 CREATE UNIQUE INDEX "convoy_promises_by_label" ON "convoy_promises" ("convoy", "label");
 CREATE INDEX "convoy_promises_submissions_by_address" ON "convoy_promises_submissions" ("address");
 CREATE INDEX "convoy_subjects_by_subject" ON "convoy_subjects" ("subject");
+CREATE INDEX "convoy_unretired" ON "convoy" ("state_since") WHERE "state" IN ('op', 'de', 'ab');
 INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('cv', 'state', 'ab', 'Abandoned'),
   ('cv', 'state', 'de', 'Delivered'),
@@ -1443,6 +1444,7 @@ CREATE TABLE "vessel_shape" (
   FOREIGN KEY ("vessel") REFERENCES "vessel" ("id") ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX "vessel_by_launch" ON "vessel" ("convoy", "launch_of", "launch");
+CREATE INDEX "vessel_live" ON "vessel" ("state_since") WHERE "state" IN ('rq', 'rl', 'rg');
 CREATE INDEX "vessel_live_by_host" ON "vessel" ("host") WHERE "state" IN ('rq', 'rl', 'rg');
 INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('ve', 'state', 'go', 'Gone'),

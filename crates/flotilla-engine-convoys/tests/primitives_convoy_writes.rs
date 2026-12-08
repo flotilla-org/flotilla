@@ -187,9 +187,9 @@ async fn a_fresh_convoy_is_admitted_with_its_seeded_promises() {
     let status = bootstrapped(vec![("work", vec![crew("coder", true), crew("reviewer", false)])]);
     let seeded = status.promises.clone();
     let convoy = admitted(&fixture, "c", status).await;
-    let engine = fixture.convoys.get("c").expect("held");
+    let engine = fixture.convoys.get("c").expect("the log reads").expect("held");
     let promises: Vec<_> = engine.spec().promises.iter().map(|row| (row.record.label.clone(), row.record.owner.clone())).collect();
-    assert_eq!(promises, vec![("template/coder/pr".to_owned(), SeatName::new("coder", ""))]);
+    assert_eq!(promises, vec![("template/coder/pr".into(), SeatName::new("coder", ""))]);
     assert_eq!(engine.spec().seats.len(), 2);
     assert_eq!(convoy.status.as_ref().expect("status").promises, seeded, "the engine's view reproduces the seeded promises");
     let launch = engine.name().to_owned();
@@ -227,19 +227,19 @@ async fn delivery_is_refused_when_what_settlement_read_was_written_since() {
     turn("m-turn", crew).await;
     let refused = fixture.engine.deliver(&convoy, "merged", &evidence).await.expect("judged");
     assert!(matches!(&refused, Delivery::Moved(why) if why.contains(&inbox)), "{refused:?}");
-    assert_eq!(fixture.convoys.get("c").expect("held").label(), ConvoyLabel::Open, "the convoy stays open");
+    assert_eq!(fixture.convoys.get("c").expect("the log reads").expect("held").label(), ConvoyLabel::Open, "the convoy stays open");
 
     let evidence = judged();
     inspect(&fixture, "checkout-c#2");
     let refused = fixture.engine.deliver(&convoy, "merged", &evidence).await.expect("judged");
     assert!(matches!(&refused, Delivery::Moved(why) if why.contains("checkout-c#2")), "another launch is held in its place: {refused:?}");
-    assert_eq!(fixture.convoys.get("c").expect("held").label(), ConvoyLabel::Open);
+    assert_eq!(fixture.convoys.get("c").expect("the log reads").expect("held").label(), ConvoyLabel::Open);
 
     let evidence = judged();
     turn("m-other", other).await;
     inspect(&fixture, "checkout-other#1");
     assert_eq!(fixture.engine.deliver(&convoy, "merged", &evidence).await.expect("judged"), Delivery::Delivered);
-    assert_eq!(fixture.convoys.get("c").expect("held").label(), ConvoyLabel::Delivered);
+    assert_eq!(fixture.convoys.get("c").expect("the log reads").expect("held").label(), ConvoyLabel::Delivered);
 }
 
 /// Writes an inspection of checkout launch `launch`, as its home's inspector does.
@@ -285,11 +285,11 @@ async fn a_submitted_pr_is_kept_by_its_merge_and_the_convoy_delivers() {
     assert!(copied.submissions[0].names(&copied.submissions[0].subject_address(&[]).expect("cr"), &[]));
     // The same submission again from anyone but the crew writes nothing.
     fixture.engine.promise(&convoy, "work", "coder", &submit("template/pr", PR), Actor::Observer).await.expect("again");
-    let engine = fixture.convoys.get("c").expect("held");
+    let engine = fixture.convoys.get("c").expect("the log reads").expect("held");
     assert_eq!(engine.spec().promises.iter().next().expect("promise").record.submissions.len(), 1);
     // The crew's is its answer to a turn, recorded as a submission again (GitHub run GH2-1).
     fixture.engine.promise(&convoy, "work", "coder", &submit("template/pr", PR), Actor::Crew).await.expect("again");
-    let engine = fixture.convoys.get("c").expect("held");
+    let engine = fixture.convoys.get("c").expect("the log reads").expect("held");
     assert_eq!(engine.spec().promises.iter().next().expect("promise").record.submissions.len(), 2);
     // One with no commit keeps the revision the current submission has.
     let mut pushed = submit("template/pr", PR);
@@ -298,7 +298,7 @@ async fn a_submitted_pr_is_kept_by_its_merge_and_the_convoy_delivers() {
     }
     fixture.engine.promise(&convoy, "work", "coder", &pushed, Actor::Crew).await.expect("a new commit");
     fixture.engine.promise(&convoy, "work", "coder", &submit("template/pr", PR), Actor::Crew).await.expect("again");
-    let engine = fixture.convoys.get("c").expect("held");
+    let engine = fixture.convoys.get("c").expect("the log reads").expect("held");
     let revisions: Vec<_> =
         engine.spec().promises.iter().next().expect("promise").record.submissions.iter().map(|row| row.record.revision.clone()).collect();
     assert_eq!(revisions, ["", "", "c1", "c1"]);
@@ -307,7 +307,7 @@ async fn a_submitted_pr_is_kept_by_its_merge_and_the_convoy_delivers() {
     let convoy = reread(&fixture, "c").await;
     assert_eq!(old_promise(&convoy, "work", "coder", "template/pr").state, PromiseState::Kept);
     fixture.engine.deliver(&convoy, "merged", &landed(&fixture)).await.expect("delivered");
-    assert_eq!(fixture.convoys.get("c").expect("held").label(), ConvoyLabel::Delivered);
+    assert_eq!(fixture.convoys.get("c").expect("the log reads").expect("held").label(), ConvoyLabel::Delivered);
     // The delivery records the exit entry it was given; delivering again changes nothing.
     fixture.engine.deliver(&convoy, "closed-unmerged", &landed(&fixture)).await.expect("delivering again is no error");
     assert_eq!(fixture.engine.delivered(&convoy).as_deref(), Some("merged"));
@@ -362,7 +362,7 @@ async fn refusals_come_back_to_the_caller() {
     assert!(refused.contains("Unauthorised"), "{refused}");
     let refused = fixture.engine.promise(&convoy, "work", "coder", &merged("template/pr"), Actor::Observer).await.expect_err("stale");
     assert!(refused.contains("StaleEvidence"), "{refused}");
-    let engine = fixture.convoys.get("c").expect("held");
+    let engine = fixture.convoys.get("c").expect("the log reads").expect("held");
     assert_eq!(engine.spec().promises.iter().next().expect("promise").record.progress.value, Progress::Pending);
     assert_eq!(old_promise(&reread(&fixture, "c").await, "work", "coder", "template/pr").state, PromiseState::Open);
 }
@@ -383,7 +383,7 @@ async fn crew_declared_promises_follow_the_crew() {
     assert_eq!(old_promise(&convoy, "work", "coder", "extra").state, PromiseState::Submitted);
     // A retracted id is never reused: declaring it again is a no-op on the same promise.
     fixture.engine.promise(&convoy, "work", "coder", &declare, Actor::Crew).await.expect("existing");
-    assert_eq!(fixture.convoys.get("c").expect("held").spec().promises.len(), 3);
+    assert_eq!(fixture.convoys.get("c").expect("the log reads").expect("held").spec().promises.len(), 3);
 }
 
 // Behaviour: a role repeated across vessels gets one seat per vessel, and each seat's template
@@ -393,7 +393,7 @@ async fn crew_declared_promises_follow_the_crew() {
 async fn repeated_roles_get_seats_and_template_labels_by_seat() {
     let fixture = fixture();
     let convoy = admitted(&fixture, "c", bootstrapped(vec![("a", vec![crew("coder", true)]), ("b", vec![crew("coder", true)])])).await;
-    let engine = fixture.convoys.get("c").expect("held");
+    let engine = fixture.convoys.get("c").expect("the log reads").expect("held");
     let labels: Vec<_> = engine.spec().promises.iter().map(|row| row.record.label.clone()).collect();
     assert_eq!(labels, vec!["template/coder~a/pr".to_owned(), "template/coder~b/pr".to_owned()]);
     let second = &engine.spec().promises.iter().nth(1).expect("b's promise").record;
@@ -438,7 +438,7 @@ async fn handoff_moves_only_the_promises_it_names() {
     assert!(promises::owned(convoy.status.as_ref().expect("status"), "work", "reviewer").iter().all(|p| p.id != "follow-up"));
 
     fixture.engine.reassign(&convoy, coder, ("work", "fixer"), &[]).await.expect("handed off to a new seat");
-    let engine = fixture.convoys.get("c").expect("held");
+    let engine = fixture.convoys.get("c").expect("the log reads").expect("held");
     let (_, fixer) = engine.spec().seat(&SeatName::new("fixer", "work")).expect("fan-out seat");
     assert_eq!(fixer.parent, Some(SeatName::new("coder", "")));
     let promise = &engine.spec().promises.iter().next().expect("promise").record;
@@ -480,7 +480,7 @@ async fn abandonment_ends_the_engine_convoy() {
     let fixture = fixture();
     let convoy = admitted(&fixture, "c", bootstrapped(vec![("work", vec![crew("coder", true)])])).await;
     fixture.engine.abandon(&convoy, "alice", "superseded").await.expect("abandoned");
-    let engine = fixture.convoys.get("c").expect("held");
+    let engine = fixture.convoys.get("c").expect("the log reads").expect("held");
     assert_eq!(engine.state().reason(), Some("superseded"));
     fixture.engine.abandon(&convoy, "alice", "again").await.expect("already ended");
 }
@@ -497,12 +497,16 @@ async fn a_delete_retires_a_convoy_nothing_holds() {
         Arc::clone(&fixture.service),
         Arc::default(),
         OpenAwaiting::open(&fixture.service).expect("open awaiting"),
-    );
+    )
+    .expect("records");
+    let views = flotilla_engine_store::views::Views::of(&fixture.service.store()).expect("views");
+    views.caught_up().await;
     assert_eq!(records.at("home-a").expect("listing").records.len(), 1);
-    let launch = fixture.convoys.get("c").expect("held").name().to_owned();
+    let launch = fixture.convoys.get("c").expect("the log reads").expect("held").name().to_owned();
 
     fixture.engine.delete(&convoy, "alice").await.expect("deleted");
-    assert_eq!(fixture.convoys.get("c").expect("held").label(), ConvoyLabel::Retired);
+    assert_eq!(fixture.convoys.get("c").expect("the log reads").expect("held").label(), ConvoyLabel::Retired);
+    views.caught_up().await;
     assert_eq!(records.at("home-a").expect("listing").records.len(), 0, "a deleted convoy is not listed");
     let ended = records.get(&launch, None).expect("read").expect("a retired convoy reads by name");
     assert_eq!(
@@ -520,7 +524,7 @@ async fn a_fail_ruling_fails_the_seat_once() {
     let convoy = admitted(&fixture, "c", bootstrapped(vec![("work", vec![crew("coder", true)])])).await;
     fixture.engine.fail_seat(&convoy, "work", "coder", "alice", "cannot reach the forge").await.expect("failed");
     fixture.engine.fail_seat(&convoy, "work", "coder", "bob", "again").await.expect("already failed");
-    let engine = fixture.convoys.get("c").expect("held");
+    let engine = fixture.convoys.get("c").expect("the log reads").expect("held");
     let (_, seat) = engine.spec().seat(&SeatName::new("coder", "")).expect("seat");
     assert_eq!(seat.failed.as_deref(), Some("cannot reach the forge"));
 }
@@ -536,7 +540,7 @@ async fn subjects_link_and_unlink_on_the_engine() {
         source: flotilla_protocol::IssueSource { service: "github.com".into(), scope: "org/repo".into() },
         id: "5".into(),
     };
-    let linked = |fixture: &Fixture| fixture.convoys.get("c").expect("held").spec().linked().len();
+    let linked = |fixture: &Fixture| fixture.convoys.get("c").expect("the log reads").expect("held").spec().linked().len();
     fixture.engine.link(&convoy, &subject, flotilla_resources::SubjectDiscoverySource::Operator, "alice").await.expect("linked");
     fixture.engine.link(&convoy, &subject, flotilla_resources::SubjectDiscoverySource::Relay, "relay").await.expect("linked now");
     assert_eq!(linked(&fixture), 1);
@@ -697,8 +701,8 @@ fn a_later_crew_of_a_seated_role_never_renames_the_seat() {
 
 // Behaviour (#3721 review): an edit refused part-way says how many of its edges applied, and
 // those stay applied; its recorded inputs are cleared, so the world does not grow.
-#[test]
-fn a_partial_edit_reports_what_applied() {
+#[tokio::test]
+async fn a_partial_edit_reports_what_applied() {
     use flotilla_engine_convoys::convoys::EditError;
     use flotilla_state_machines::{
         machines::convoy::{ConvoyRefusal, Declare, PromiseId, Submit},
@@ -729,8 +733,46 @@ fn a_partial_edit_reports_what_applied() {
         })
         .expect_err("not durable");
     assert!(matches!(&error, EditError::Refused { refusal: ConvoyRefusal::NotDurable, applied: 1, .. }), "{error:?}");
-    assert!(fixture.convoys.get("c").expect("held").spec().promise(PromiseId(9)).is_some(), "the declare stays");
+    assert!(fixture.convoys.get("c").expect("the log reads").expect("held").spec().promise(PromiseId(9)).is_some(), "the declare stays");
     assert!(fixture.convoys.world(|world| world.durable.lookup(&Ref::new("other")).is_none()), "inputs cleared");
+}
+
+// Behaviour: an edit whose launch another write moved after its plan read it reads the launch
+// again and plans again, rather than reporting the clash.
+#[tokio::test]
+async fn an_edit_raced_by_another_write_plans_again() {
+    use flotilla_state_machines::machines::convoy::{Declare, PromiseId};
+    let fixture = fixture();
+    let request = convoy_map::request(&convoy_of("c", bootstrapped(vec![("work", vec![crew("coder", true)])]))).expect("request");
+    fixture.convoys.world(|world| world.projects.put(&flotilla_state_machines::Ref::new(request.project.as_str()), ()));
+    let launch = fixture.convoys.reserve("c", flotilla_schema::Timestamp(1)).expect("reserved");
+    fixture.convoys.create_reserved(&launch, request, flotilla_schema::Timestamp(1)).expect("admitted");
+    let owner = SeatName::new("coder", "");
+    let target: flotilla_schema::Address = "project:fleet/convoy:c".parse().expect("target");
+    let declare = |promise: u32, label: &str| Declare {
+        promise: PromiseId(promise),
+        label: label.into(),
+        kind: "pr".into(),
+        target: target.clone(),
+        owner: owner.clone(),
+    };
+    let mut plans = Vec::new();
+    let (applied, ()) = fixture
+        .convoys
+        .edit("c", flotilla_schema::Timestamp(2), |current, _| {
+            plans.push(current.version());
+            if plans.len() == 1 {
+                // Another writer lands between this plan's read and its edge.
+                fixture.convoys.apply("c", declare(8, "l1"), flotilla_schema::Timestamp(2)).expect("the other write");
+            }
+            Ok((vec![declare(9, "l2").into()], ()))
+        })
+        .expect("planned again");
+    assert_eq!(applied, 1);
+    assert_eq!(plans.len(), 2, "planned again from the moved launch: {plans:?}");
+    assert!(plans[1] > plans[0]);
+    let current = fixture.convoys.get("c").expect("the log reads").expect("held");
+    assert!(current.spec().promise(PromiseId(8)).is_some() && current.spec().promise(PromiseId(9)).is_some());
 }
 
 // Behaviour: a standing generation is a launch of its role's address, with the role's duty; an
@@ -753,11 +795,11 @@ async fn standing_admission_uses_the_ensure_role_identity() {
     assert_eq!(convoy_map::engine_name(&old).unwrap(), name);
     assert_eq!(convoy_map::address(&old).unwrap().as_str(), name);
     let first = admit(&fixture, &old).await.expect("admitted");
-    assert!(fixture.convoys.get("old-generation-id").is_none());
-    assert_eq!(fixture.convoys.get(name).unwrap().spec().duties.len(), 1);
+    assert!(fixture.convoys.get("old-generation-id").expect("the log reads").is_none());
+    assert_eq!(fixture.convoys.get(name).expect("the log reads").unwrap().spec().duties.len(), 1);
     let authority = Ref::new("ensure-governor");
     fixture.convoys.world(|world| world.authority.put(&authority, true));
-    let duties = fixture.convoys.get(name).unwrap().spec().duties.clone();
+    let duties = fixture.convoys.get(name).expect("the log reads").unwrap().spec().duties.clone();
     // Sorts before governor: rebuilding positional duty IDs would renumber them.
     fixture
         .convoys
@@ -773,9 +815,9 @@ async fn standing_admission_uses_the_ensure_role_identity() {
             Timestamp(8),
         )
         .unwrap();
-    assert_eq!(fixture.convoys.get(name).unwrap().spec().duties, duties);
+    assert_eq!(fixture.convoys.get(name).expect("the log reads").unwrap().spec().duties, duties);
     assert!(fixture.engine.holds(&first));
-    let held = fixture.convoys.get(name).unwrap();
+    let held = fixture.convoys.get(name).expect("the log reads").unwrap();
     assert_eq!(held.name(), first.metadata.name);
     assert_eq!(held.name(), format!("{name}#{}", held.spec().launch), "a launch of the role's name");
     assert!(fixture.engine.promises(&first, None).unwrap().is_some());
@@ -784,10 +826,10 @@ async fn standing_admission_uses_the_ensure_role_identity() {
     let second = admit(&fixture, &old).await.expect("next generation");
     assert_ne!(second.metadata.name, first.metadata.name, "the next generation is a launch of its own");
     assert!(fixture.engine.holds(&second));
-    let ended = fixture.convoys.launch(&first.metadata.name).expect("first generation");
+    let ended = fixture.convoys.launch(&first.metadata.name).expect("the log reads").expect("first generation");
     fixture.engine.abandon(&second, "operator", "end newer generation").await.expect("end newer engine generation");
-    assert_eq!(fixture.convoys.launch(&first.metadata.name).expect("first generation").version(), ended.version());
-    assert_ne!(fixture.convoys.get(name).expect("newest").label(), ConvoyLabel::Open);
+    assert_eq!(fixture.convoys.launch(&first.metadata.name).expect("the log reads").expect("first generation").version(), ended.version());
+    assert_ne!(fixture.convoys.get(name).expect("the log reads").expect("newest").label(), ConvoyLabel::Open);
 }
 
 #[tokio::test]
@@ -799,7 +841,7 @@ async fn invalid_standing_identity_refuses_admission_and_reads_without_legacy_fa
     assert!(fixture.engine.holds(&old), "invalid identity must stay on the error-returning engine path");
     assert!(admit(&fixture, &old).await.is_err());
     assert!(fixture.engine.promises(&old, None).is_err());
-    assert!(fixture.convoys.get("invalid-standing").is_none());
+    assert!(fixture.convoys.get("invalid-standing").expect("the log reads").is_none());
     let path: flotilla_resources::convoy::engine::EngineConvoyPath = Arc::new(fixture.engine);
     let read = flotilla_resources::ReadResourceObject { object: old, provenance: flotilla_resources::ResourceProvenance::Local };
     let Err(error) = flotilla_resources::convoy::engine::viewed_read(&path, &read) else { panic!("public read must return the error") };

@@ -110,12 +110,14 @@ async fn modern_remote_nudge_uses_ordinary_message_admission() {
         )
         .await
         .expect("fulfilment kind");
-    // A FulfilmentKind is an engine record: it reaches the placement as its home's log does.
-    flotilla_provisioning_testkit::other_home::replicate_home(
-        &home_daemon.decided_store(),
-        home_daemon.node_id().as_str(),
-        &placement_daemon.decided_store(),
-    );
+    // A FulfilmentKind is an engine record: it reaches the placement as its home's log does, by
+    // the topology's replication; the placement's views are asked for the write.
+    let at_home = home_daemon.node_id().to_string();
+    let written: flotilla_schema::Tokens =
+        [flotilla_schema::Token { position: home_daemon.decided_store().store().position(&at_home), home: at_home }].into_iter().collect();
+    tokio::time::timeout(Duration::from_secs(5), placement_daemon.views().at_least(&written))
+        .await
+        .expect("the placement holds the fulfilment kind");
     crate::engine_environments(&placement_daemon).put_ready(
         "host-direct-placement-host",
         &EnvironmentSpec {

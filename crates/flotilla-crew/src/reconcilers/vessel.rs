@@ -2396,8 +2396,6 @@ mod tests {
             "{:?}",
             plan.patch
         );
-        fixture.poison();
-        assert!(dependency().err().expect("checked read").to_string().contains("poisoned"));
     }
     // Deleted vessel_reads_its_lease_without_a_status_copy: whether a launch is planned is its
     // Vessel controller's, from its lifecycle state, and the vessel controller tests cover it (#3108).

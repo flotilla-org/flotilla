@@ -40,7 +40,7 @@ pub fn state_value(tc: &TestCase, pick: Pick) -> AgentSessionState {
         digit => Some(ActivityObservation {
             activity: [Activity::Working, Activity::NeedsInput, Activity::Idle, Activity::Interrupted][digit - 1],
             activity_since: timestamp(tc),
-            activity_cause: name(tc),
+            activity_cause: name(tc).into(),
         }),
     };
     state.with_observation(observation)

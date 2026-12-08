@@ -58,7 +58,7 @@ impl Conformance for SessionConformance {
     type Subject = Home<AgentSession>;
 
     fn create(_: &Value) -> Home<AgentSession> {
-        let mut home = Home::<AgentSession>::new("home").expect("valid declaration");
+        let home = Home::<AgentSession>::new("home").expect("valid declaration");
         home.create(NAME, agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(0)).expect("created");
         home
     }
@@ -126,11 +126,11 @@ impl Conformance for SessionConformance {
     }
 
     fn encode(home: &Home<AgentSession>) -> Value {
-        session_value(home.get(NAME).expect("exists").state())
+        session_value(home.get(NAME).expect("the log reads").expect("exists").state())
     }
 
     fn version(home: &Home<AgentSession>) -> u64 {
-        home.get(NAME).expect("exists").version().0
+        home.get(NAME).expect("the log reads").expect("exists").version().0
     }
 }
 

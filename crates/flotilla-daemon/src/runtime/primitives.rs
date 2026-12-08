@@ -125,6 +125,9 @@ pub(super) struct MessageDelivery {
     held: TurnHolds,
     /// The turns those messages were typed in, until the agent's record confirms one (#3108).
     held_turns: Vec<InFlight>,
+    /// What its passes wrote, receipts and delivers among them: a turn starts on reads at least
+    /// that far.
+    written: flotilla_schema::reads::Written,
     /// Whether any turn is held: only then does a tool call, prompt submit or hook wake a pass.
     holding: Arc<std::sync::atomic::AtomicBool>,
     /// The launches whose observation shows a held turn.
@@ -141,6 +144,8 @@ pub(super) struct MessageDelivery {
     kinds: DeliveryKinds,
     /// The store and the crew's progress hold these weakly: they live as long as delivery.
     _listeners: Listeners,
+    /// What the views took of the kinds delivery reads, since the last pass took it.
+    taken: flotilla_engine_store::views::Subscription,
     /// The fleet roles as the FleetDesignation last read; none while delivery waits for it.
     roles: Option<flotilla_engine_messages::roles::FleetRoles>,
     /// Whether delivery waited for the fleet roles: once they are read, every step runs.
@@ -227,19 +232,16 @@ impl MessageDelivery {
         let awaiting_heard: Arc<std::sync::Mutex<BTreeSet<String>>> = Arc::default();
         let holding: Arc<std::sync::atomic::AtomicBool> = Arc::default();
         let kinds = DeliveryKinds::of(state.daemon.lifecycle_reads().as_ref());
+        // Woken as the views take what delivery reads, so a pass reads what woke it.
+        let taken = state.daemon.views().subscribe(kinds.read());
+        // A home heard from with a write wakes a pass only while an expiry waits on it.
         let commit: Arc<flotilla_schema_sqlite::stream::CommitListener> = {
-            let (wake, causes, awaiting, read) = (Arc::clone(&wake), Arc::clone(&causes), Arc::clone(&awaiting_heard), kinds.read());
+            let (wake, causes, awaiting) = (Arc::clone(&wake), Arc::clone(&causes), Arc::clone(&awaiting_heard));
             Arc::new(move |committed: &flotilla_schema_sqlite::stream::Committed<'_>| {
-                let heard = committed.heard.iter().any(|home| awaited(&awaiting, home));
-                if !committed.touches(&read) && !heard {
-                    return;
+                if committed.heard.iter().any(|home| awaited(&awaiting, home)) {
+                    causes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).heard = true;
+                    wake.notify_one();
                 }
-                let mut causes = causes.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                causes.all |= committed.rescan;
-                causes.kinds.extend(committed.kinds.intersection(&read).copied());
-                causes.heard |= heard;
-                drop(causes);
-                wake.notify_one();
             })
         };
         // A home heard from without a write wakes a pass only while an expiry waits on it.
@@ -282,6 +284,7 @@ impl MessageDelivery {
             inflight: BTreeMap::new(),
             held: TurnHolds::default(),
             held_turns: Vec::new(),
+            written: flotilla_schema::reads::Written::new(),
             holding,
             showing_held: BTreeSet::new(),
             open: OpenMessages::default(),
@@ -290,6 +293,7 @@ impl MessageDelivery {
             causes,
             kinds,
             _listeners: Listeners { _commit: commit, _heard: heard, _evidence: evidence },
+            taken,
             roles: None,
             waited: false,
             wanted: None,
@@ -339,6 +343,7 @@ impl MessageDelivery {
                     return;
                 }
                 () = wake.notified() => {}
+                () = self.taken.woken() => {}
                 () = async {
                     match next {
                         Some(wait) => tokio::time::sleep(wait).await,
@@ -395,12 +400,16 @@ impl MessageDelivery {
     /// One pass, of the steps whose inputs changed since the last; how long until the next
     /// deadline it found, if any.
     pub(super) async fn pass(&mut self) -> Result<Option<Duration>, String> {
-        let causes = std::mem::replace(
+        let mut causes = std::mem::replace(
             &mut *self.causes.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
             Causes { all: false, ..Causes::default() },
         );
+        let woke = self.taken.take();
+        causes.all |= !woke.rescanned.is_empty();
+        causes.kinds.extend(woke.changed.keys().map(|identity| identity.kind));
         let timed = self.deadline.is_some_and(|deadline| deadline <= tokio::time::Instant::now());
-        let result = self.pass_for(causes, timed).await;
+        let written = self.written.clone();
+        let result = written.collecting(self.pass_for(causes, timed)).await;
         match &result {
             Ok(next) => self.deadline = next.map(|wait| tokio::time::Instant::now() + wait),
             Err(_) => self.causes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).all = true,
@@ -649,7 +658,7 @@ impl MessageDelivery {
         // one whose turn is settling, when the turn is collected. The Live records are the store's,
         // as this home opened them and has written them since, so a session never held here, or
         // held before a restart, ends as well as one held now.
-        let held: BTreeSet<_> = self.holders.values().map(|holder| holder.consumer.id.clone()).collect();
+        let held: BTreeSet<_> = self.holders.values().map(|holder| holder.consumer.id.to_string()).collect();
         let (created, live) = self.primitives.sessions().live();
         for name in live.difference(&held).cloned().collect::<Vec<_>>() {
             // A turn still settling ends its session only once its receipt is recorded.
@@ -772,6 +781,7 @@ impl MessageDelivery {
     async fn start_turns(&mut self) -> Result<(), String> {
         use futures::StreamExt;
         let span = info_span!("message_delivery.start_turns", due = tracing::field::Empty, started = tracing::field::Empty);
+        self.state.daemon.reached().at_least(&self.written.tokens()).await;
         async {
             let due: BTreeSet<&String> = self.open.pending_inboxes().filter_map(|inbox| self.inbox_holders.get(inbox)).flatten().collect();
             let due: Vec<&Holder> = due
@@ -820,7 +830,7 @@ impl MessageDelivery {
     fn show_held_turns(&mut self) {
         let mut held = BTreeMap::<String, chrono::DateTime<Utc>>::new();
         for turn in self.held_turns.iter().filter(|turn| !turn.confirmed && turn.members.iter().any(|message| self.held.is_held(message))) {
-            let since = held.entry(turn.consumer.id.clone()).or_insert(turn.submitted_at);
+            let since = held.entry(turn.consumer.id.to_string()).or_insert(turn.submitted_at);
             *since = (*since).min(turn.submitted_at);
         }
         let reads = self.state.daemon.lifecycle_reads();

@@ -8,12 +8,12 @@
 use std::sync::Arc;
 
 use flotilla_resources::feeder_records::{launched, FeederChange, FeederLaunchRequest, FeederRecord, FeederRecords};
-use flotilla_schema::{Frozen, Kind, Ref, Timestamp};
+use flotilla_schema::{Frozen, Kind, Ref, Text, Timestamp};
 use flotilla_schema_sqlite::stream::Service;
 use flotilla_state_machines::Resource;
 
 use super::{
-    reads::{indexed, keyed, latest, ReadError, StoreReads, View},
+    reads::{indexed, keyed, latest, ReadError, Reading, StoreReads, View},
     terminals::holder_vessel,
     EngineError, Lifecycles,
 };
@@ -28,17 +28,17 @@ pub type SessionMaker = Arc<dyn Fn(&str, &FeederLaunchRequest) -> Result<(), Str
 /// The request `request` makes at `home`.
 pub fn request_of(request: &FeederLaunchRequest, home: &str) -> Result<ProcessRequest, String> {
     Ok(ProcessRequest {
-        launch_of: request.process.clone(),
+        launch_of: request.process.as_str().into(),
         launch: 0,
         kind: ProcessKindTag::Feeder,
         environment: Ref::new(request.environment.clone(), home),
         holder: Holder::vessel(&request.vessel),
-        cwd: request.cwd.clone(),
+        cwd: request.cwd.as_str().into(),
         agent_session: None,
-        harness: request.harness.clone(),
-        model: request.model.clone(),
-        shape: request.shape.clone(),
-        effort: request.effort.clone(),
+        harness: request.harness.as_str().into(),
+        model: request.model.as_deref().map(Text::from),
+        shape: request.shape.as_str().into(),
+        effort: request.effort.as_deref().map(Text::from),
         brief: Frozen::new(request.brief.clone()).map_err(|error| format!("freeze the brief: {error}"))?,
     })
 }
@@ -47,13 +47,13 @@ pub fn request_of(request: &FeederLaunchRequest, home: &str) -> Result<ProcessRe
 pub(crate) fn record(view: View<ProcessKind>) -> FeederRecord {
     let request = view.request;
     FeederRecord {
-        environment: request.environment.name.clone(),
+        environment: request.environment.name.to_string(),
         vessel: holder_vessel(&request.holder).unwrap_or_default().to_owned(),
-        cwd: request.cwd,
-        agent_session: request.agent_session.map(|session| session.name),
-        harness: request.harness,
-        model: request.model,
-        shape: request.shape,
+        cwd: request.cwd.into(),
+        agent_session: request.agent_session.map(|session| session.name.into()),
+        harness: request.harness.into(),
+        model: request.model.map(String::from),
+        shape: request.shape.into(),
         brief: request.brief.value().clone(),
         reading: view.judgement.reading(),
         name: view.name,
@@ -65,7 +65,6 @@ pub(crate) fn record(view: View<ProcessKind>) -> FeederRecord {
 pub struct EngineFeeders {
     lifecycles: Arc<dyn Lifecycles<ProcessKind>>,
     reads: StoreReads,
-    homes: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
     sessions: SessionMaker,
     changes: tokio::sync::broadcast::Sender<FeederChange>,
 }
@@ -80,8 +79,7 @@ impl EngineFeeders {
     /// The port over `service`'s store, making each new launch's AgentSession with `sessions`.
     pub fn over(lifecycles: Arc<dyn Lifecycles<ProcessKind>>, service: Arc<Service>, sessions: SessionMaker) -> Self {
         let reads = StoreReads::new(service.store());
-        let homes = Arc::new(move || service.homes());
-        Self { lifecycles, reads, homes, sessions, changes: tokio::sync::broadcast::channel(CHANGES).0 }
+        Self { lifecycles, reads, sessions, changes: tokio::sync::broadcast::channel(CHANGES).0 }
     }
 
     /// Follows the launches in `service`'s log, telling [`FeederRecords::changes`] of each.
@@ -91,11 +89,9 @@ impl EngineFeeders {
         let changes = self.changes.clone();
         Ok(tokio::spawn(async move {
             loop {
-                let followed = watch.next(|_, followed| Ok(followed.into_iter().map(feeder_change).collect::<Vec<_>>())).await;
-                match followed {
-                    Ok(followed) => followed.into_iter().for_each(|change| drop(changes.send(change))),
-                    Err(error) => tracing::warn!(%error, "the feeders' changes could not be read from the log; retrying"),
-                }
+                watch.woken().await;
+                // No follower is no reason to stop: one may subscribe later.
+                watch.take().into_iter().map(feeder_change).for_each(|change| drop(changes.send(change)));
             }
         }))
     }
@@ -107,7 +103,7 @@ impl EngineFeeders {
     fn records(
         &self,
         what: &str,
-        views: impl FnOnce(&mut flotilla_schema_sqlite::Read<'_>) -> Result<Vec<View<ProcessKind>>, ReadError>,
+        views: impl FnOnce(&Reading) -> Result<Vec<View<ProcessKind>>, ReadError>,
     ) -> Result<Vec<FeederRecord>, String> {
         self.reads
             .read(|read| Ok(views(read)?.into_iter().map(record).collect()))
@@ -117,7 +113,7 @@ impl EngineFeeders {
     /// One try at the launch that serves `request` for its process.
     fn serve(&self, request: &ProcessRequest) -> Result<String, EngineError> {
         let process = &request.launch_of;
-        match self.lifecycles.newest_launch(process) {
+        match self.lifecycles.newest_launch(process)? {
             Some(held) if held.spec().environment != request.environment || held.spec().holder != request.holder => {
                 Err(EngineError::Failed(format!(
                     "feeder {process} is held in environment {} for {:?}",
@@ -143,7 +139,7 @@ impl FeederRecords for EngineFeeders {
     }
 
     fn cursor(&self) -> Option<Box<dyn flotilla_resources::lifecycle_reads::ChangeCursor<FeederChange>>> {
-        match super::log_cursor::LogCursor::start(self.reads.clone(), Arc::clone(&self.homes), self.codes(), feeder_change) {
+        match super::kind_cursor::KindCursor::start(&self.reads, self.codes(), feeder_change) {
             Ok(cursor) => Some(Box::new(cursor)),
             Err(error) => {
                 tracing::warn!(%error, "the log could not be followed from here; readers read afresh");
@@ -171,7 +167,8 @@ impl FeederRecords for EngineFeeders {
     }
 
     fn live(&self) -> Result<Vec<FeederRecord>, String> {
-        let names: Vec<String> = self.lifecycles.live().iter().map(|launch| launch.name().to_owned()).collect();
+        let names: Vec<String> =
+            self.lifecycles.live().map_err(|error| error.to_string())?.iter().map(|launch| launch.name().to_owned()).collect();
         let home = self.home().to_owned();
         self.records("live here", |read| {
             let mut views = Vec::with_capacity(names.len());

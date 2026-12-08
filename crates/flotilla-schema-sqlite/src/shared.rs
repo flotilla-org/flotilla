@@ -656,6 +656,7 @@ pub(crate) const HOME_SEQ_RESET: &str = "DELETE FROM home_sequence WHERE home = 
 pub(crate) const HOME_MARK_RESET: &str = "DELETE FROM stream_watermark WHERE home = ?1";
 
 /// Startup-only resident input load; runtime reads use the committed in-memory map.
+pub(crate) const POSITIONS_STARTUP: &str = "SELECT s.s, q.last FROM home_sequence q JOIN strings s ON s.id = q.home";
 pub(crate) const WATERMARK_STARTUP: &str =
     "SELECT s.s, w.home_seq, w.applied_through FROM stream_watermark w JOIN strings s ON s.id = w.home";
 

@@ -46,7 +46,7 @@ use std::{
     fmt,
 };
 
-use flotilla_schema::{Address, Cause, Cbor, CodeEnum, Event, EventError, Frozen, KindCode, KindSpec, Stored, Timestamp};
+use flotilla_schema::{Address, Cause, Cbor, CodeEnum, Event, EventError, Frozen, KindCode, KindSpec, Stored, Text, Timestamp};
 use serde::{Deserialize, Serialize};
 
 pub use crate::machines::consumer::Receiver;
@@ -134,7 +134,7 @@ pub enum RequestBody {
 pub struct MessageReference {
     pub address: Address,
     /// Opaque and non-empty: compared, never interpreted.
-    pub revision: String,
+    pub revision: Text,
     pub subject: bool,
 }
 
@@ -285,7 +285,7 @@ pub enum DropReason {
     /// The service the request asked could not do it; `detail` is the service's own reason
     /// (#4478). Its gate is the service's published delivery failure.
     #[store(code = "fa")]
-    Failed { detail: String },
+    Failed { detail: Text },
 }
 
 impl DropReason {
@@ -441,7 +441,7 @@ impl ReceiptLog {
             let Some((kind, decode)) = self.consumers.get(&entry.kind) else { continue };
             if let Some((about, transport)) = decode(entry)? {
                 if about == message {
-                    receipts.insert(Receiver { kind: *kind, id: entry.name.clone(), host: entry.home.clone() }, transport);
+                    receipts.insert(Receiver { kind: *kind, id: entry.name.as_str().into(), host: entry.home.as_str().into() }, transport);
                     // Counts every receipt entry, a replaced one included: the version is
                     // the number of entries, which only grows since entries are only
                     // appended, not the number of consumers in the map.

@@ -48,7 +48,7 @@ pub fn session_number(receiver: &message::Receiver) -> i64 {
 }
 
 /// The consumer named by session `id`: an agent session on the consumer host.
-pub fn consumer(id: impl Into<String>) -> message::Receiver {
+pub fn consumer(id: impl Into<flotilla_schema::Text>) -> message::Receiver {
     message::Receiver { kind: ConsumerKind::AgentSession, id: id.into(), host: "consumer".into() }
 }
 

@@ -24,7 +24,7 @@ fn declaration(binding: Option<&str>) -> RootDeclaration {
         host: "feta".into(),
         path: "/manifests".into(),
         source: "project-map".into(),
-        binding: binding.map(|repo| CharterSource::Repository { repo: repo.into(), branch: "main".into(), path: String::new() }),
+        binding: binding.map(|repo| CharterSource::Repository { repo: repo.into(), branch: "main".into(), path: String::new().into() }),
         ops: false,
     }
 }

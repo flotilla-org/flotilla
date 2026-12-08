@@ -25,7 +25,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use flotilla_address::Kind as AddressKind;
-use flotilla_schema::{Address, Records, Ref, Stored};
+use flotilla_schema::{Address, Records, Ref, Stored, Text};
 /// The schema's values the account records carry, for the crates that read them without it.
 pub use flotilla_schema::{State, Timestamp};
 
@@ -37,27 +37,27 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Stored)]
 #[serde(transparent)]
 #[store(intern = "cr")]
-pub struct CredentialName(pub String);
+pub struct CredentialName(pub Text);
 
 /// A `CredentialGrant` name. Interned in its own domain (`gr`).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Stored)]
 #[serde(transparent)]
 #[store(intern = "gr")]
-pub struct GrantName(pub String);
+pub struct GrantName(pub Text);
 
 /// The access a requirement names, in its provider family's vocabulary: `claude:subscription`
 /// for the first slice. Core compares it for equality only. Interned in its own domain (`aq`).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Stored)]
 #[serde(transparent)]
 #[store(intern = "aq")]
-pub struct AccessName(pub String);
+pub struct AccessName(pub Text);
 
 /// One authorizing grant, as the binding saw it: the access it permits for this requester's
 /// work, in the family's own description (for a Claude subscription, `account`). Core passes it
 /// through and never computes containment over it (#3881).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Stored)]
 pub struct GrantScope {
-    pub scope: String,
+    pub scope: Text,
 }
 
 /// How the binding's credential was chosen (#3882, amended by #3884).
@@ -71,7 +71,7 @@ pub enum Selection {
     /// An explicit pin, authorized by at least one grant. `pinned_by` says who pinned it: the
     /// operator's `convoy start` option, or a rebind.
     #[store(code = "pn")]
-    Pin { pinned_by: String },
+    Pin { pinned_by: Text },
     /// A uniform draw over the authorized, usable candidates, from the injected random source:
     /// `index` is into the candidates less the exclusions, in sorted order.
     #[store(code = "dr")]
@@ -116,7 +116,7 @@ impl BindingState {
 /// binding does not move.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Stored)]
 pub struct EpochEntry {
-    pub epoch: String,
+    pub epoch: Text,
     pub observed_at: Timestamp,
 }
 
@@ -173,21 +173,21 @@ pub enum UpdateMode {
 pub struct ProvisionPlan {
     /// The registered implementation that made the plan, e.g. `claude-direct`.
     #[store(intern = "pi")]
-    pub implementation: String,
+    pub implementation: Text,
     /// The effective access supplied, in the family's description (`account`).
-    pub effective_access: String,
+    pub effective_access: Text,
     /// How the access is supplied and made the harness's: for the first slice, an OAuth token
     /// written by the vessel agent into the requester's explicit `CLAUDE_CONFIG_DIR` home.
     #[store(intern = "pm")]
-    pub mechanism: String,
+    pub mechanism: Text,
     pub update_mode: UpdateMode,
 }
 
 /// What was last delivered at the place: the epoch and material generation, never the material.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Stored)]
 pub struct Delivered {
-    pub epoch: String,
-    pub generation: String,
+    pub epoch: Text,
+    pub generation: Text,
     pub at: Timestamp,
 }
 

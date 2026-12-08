@@ -2,7 +2,7 @@
 //! stay local; this module resolves shape without inventing standing roles.
 use std::collections::BTreeMap;
 
-use flotilla_schema::Stored;
+use flotilla_schema::{Stored, Text};
 use serde::{Deserialize, Serialize};
 
 use crate::{CrewDefaultsSpec, ProjectHierarchy, ProjectSpec, ResourceError, SkillLayer};
@@ -14,15 +14,15 @@ use crate::{CrewDefaultsSpec, ProjectHierarchy, ProjectSpec, ResourceError, Skil
 #[serde(deny_unknown_fields)]
 pub struct RoleDefinition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent: Option<String>,
+    pub agent: Option<Text>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
+    pub model: Option<Text>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub shape: Option<String>,
+    pub shape: Option<Text>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workflow: Option<String>,
+    pub workflow: Option<Text>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub brief_template: Option<String>,
+    pub brief_template: Option<Text>,
     /// Topic addresses are local to the declaring Project. Shape inherits, but
     /// subscribers exist only where a role holder is declared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -33,7 +33,7 @@ pub struct RoleDefinition {
     pub adoptable: Option<bool>,
     /// A principal-backed role terminates the automated supervision chain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub principal: Option<String>,
+    pub principal: Option<Text>,
 }
 
 /// Lower priorities receive supervision first; ties use address order.
@@ -143,9 +143,10 @@ impl ResolvedCascade {
                 ] {
                     if let Some(value) = value {
                         *target = Some(value.clone());
-                        resolved
-                            .settings
-                            .insert(format!("roles.{role}.{field}"), ResolvedSetting { value: value.clone(), layer: layer.name.clone() });
+                        resolved.settings.insert(
+                            format!("roles.{role}.{field}"),
+                            ResolvedSetting { value: value.to_string(), layer: layer.name.clone() },
+                        );
                     }
                 }
                 if let Some(subscriptions) = &definition.subscriptions {

@@ -153,6 +153,8 @@ pub struct EnsureReads {
     pub convoys: Arc<dyn KindQueried<ResourceConvoy>>,
     /// The cascade a role's workflow resolves through.
     pub cascade: CascadeSources,
+    /// How far the views these reads are answered from have reached.
+    pub reached: Arc<dyn flotilla_resources::reached::Reached>,
 }
 
 /// The ensures a pass visits: every declared one, or those a change named.
@@ -200,6 +202,9 @@ pub struct EnsureReconciler {
     manifest_roots: Arc<dyn flotilla_resources::manifest_roots::ManifestRoots>,
     /// Each standing role's running values, which this home's passes fold its generations' ends into.
     standing_roles: Arc<dyn StandingRoles>,
+    /// The generations its passes admitted: each pass reads at least that far.
+    #[builder(skip)]
+    written: flotilla_schema::reads::Written,
 }
 
 impl EnsureReconciler {
@@ -217,6 +222,7 @@ impl EnsureReconciler {
             .next_due(&self.next_due)
             .declared(&self.declared)
             .admission(admission)
+            .written(&self.written)
             .build()
     }
 }
@@ -256,6 +262,7 @@ struct EnsurePass<'a> {
     next_due: &'a StdMutex<HashMap<String, BTreeMap<String, DateTime<Utc>>>>,
     declared: &'a Mutex<HashMap<String, Arc<WatchView<ConvoyEnsure>>>>,
     admission: &'a dyn ConvoyEnsureAdmission,
+    written: &'a flotilla_schema::reads::Written,
 }
 
 #[async_trait]
@@ -459,6 +466,7 @@ impl EnsurePass<'_> {
         backing_inspector: &dyn StandingConvoyBackingInspector,
     ) -> Result<Vec<String>, String> {
         let _reconciliation = self.ensure_reconciliation.lock().await;
+        self.reads.reached.at_least(&self.written.tokens()).await;
         let ensures = match &selection {
             EnsureSelection::Every => {
                 // Each full pass tells afresh when it next owes work.
@@ -578,6 +586,7 @@ impl EnsurePass<'_> {
         backing_inspector: &dyn StandingConvoyBackingInspector,
     ) -> Result<String, String> {
         let _reconciliation = self.ensure_reconciliation.lock().await;
+        self.reads.reached.at_least(&self.written.tokens()).await;
         let ensure = self.reads.ensures.get(namespace, name).await.map_err(|error| error.to_string())?;
         if ensure.spec.driver_ref.is_some() {
             return self
@@ -615,6 +624,7 @@ impl EnsurePass<'_> {
     /// interrupt the current crew. The ordinary lifecycle reclaims old backing.
     pub async fn roll_convoy_ensure(&self, namespace: &str, name: &str) -> Result<String, String> {
         let _reconciliation = self.ensure_reconciliation.lock().await;
+        self.reads.reached.at_least(&self.written.tokens()).await;
         let ensure = self.reads.ensures.get(namespace, name).await.map_err(|error| error.to_string())?;
         if self.declaration_refused(namespace, &ensure).await?.is_some() {
             return Err(format!("ConvoyEnsure/{name} has a refused declaration; refresh successfully before rolling"));
@@ -1161,7 +1171,8 @@ impl EnsurePass<'_> {
         if let Some(presents_as) = &ensure.spec.presents_as {
             annotations.insert(PRESENTS_AS_ANNOTATION.to_string(), presents_as.clone());
         }
-        let name = self.admission.commit(namespace, ensure, admission, annotations).await?;
+        let name = self.written.collecting(self.admission.commit(namespace, ensure, admission, annotations)).await?;
+        self.reads.reached.at_least(&self.written.tokens()).await;
         let convoy = self.reads.convoys.get(namespace, &name).await.map_err(|error| error.to_string())?;
         self.observe_ensure_config_drift(namespace, ensure, &convoy).await?;
         Ok(name)
@@ -1522,6 +1533,7 @@ mod tests {
                 hosts: reads.queried(),
                 convoys: reads.queried(),
                 cascade: CascadeSources { projects: reads.keyed(), designations: reads.keyed(), crew_defaults: reads.queried() },
+                reached: reads.reached(),
             })
             .attentions(admission.home().messages.attentions())
             .home(NodeId::new("home"))

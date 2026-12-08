@@ -454,6 +454,7 @@ pub const FRAMING: flotilla_cbor::Framing = flotilla_cbor::Framing::new(
 );
 
 pub(crate) type Watermarks = Arc<RwLock<HashMap<String, Watermark>>>;
+pub(crate) type Positions = Arc<RwLock<HashMap<String, u64>>>;
 
 pub(crate) fn watermark(marks: &Watermarks, home: &str) -> Watermark {
     marks.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(home).copied().unwrap_or(Watermark::ZERO)
@@ -520,8 +521,6 @@ impl Committed<'_> {
 #[derive(Default)]
 pub struct CommitSignal {
     listeners: Mutex<Vec<std::sync::Weak<CommitListener>>>,
-    /// Told first, before anything is woken: what counts the commits a reader reads through.
-    counters: Mutex<Vec<std::sync::Weak<CommitListener>>>,
 }
 pub(crate) type Commits = std::sync::Arc<CommitSignal>;
 
@@ -530,18 +529,8 @@ impl CommitSignal {
         tell(&self.listeners, committed);
     }
 
-    /// Tells the counters of `committed`, before any listener or applied listener is called: a
-    /// reader that learns of the commit, woken or told by anyone, then reads its count.
-    pub(crate) fn counted(&self, committed: &Committed<'_>) {
-        tell(&self.counters, committed);
-    }
-
     pub(crate) fn listen(&self, listener: std::sync::Weak<CommitListener>) {
         self.listeners.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(listener);
-    }
-
-    pub(crate) fn count(&self, counter: std::sync::Weak<CommitListener>) {
-        self.counters.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(counter);
     }
 }
 
@@ -605,12 +594,6 @@ impl Service {
     pub fn on_commit(&self, listener: std::sync::Weak<CommitListener>) {
         self.commits.listen(listener);
     }
-    /// Calls `counter` after each commit to this store, while the caller keeps it alive, before
-    /// any [`Service::on_commit`] or [`Service::on_applied`] listener: for a count of commits a
-    /// reader compares without the store's lock, which must move before anyone can learn of them.
-    pub fn on_count(&self, counter: std::sync::Weak<CommitListener>) {
-        self.commits.count(counter);
-    }
     /// Calls `listener` with each home heard from without a write, while the caller keeps it
     /// alive: with [`Service::on_commit`]'s [`Committed::heard`], every time a home is heard from.
     pub fn on_heard(&self, listener: std::sync::Weak<HeardListener>) {
@@ -637,9 +620,10 @@ impl Service {
     pub fn with_reader<T>(&self, op: impl FnOnce(&mut Store) -> Result<T, StoreError>) -> Result<T, StoreError> {
         op(&mut *self.store.reader()?)
     }
-    /// Only synchronous local work belongs here; never wait on a network inside this closure.
+    /// Only synchronous local work belongs here; never wait on a network inside this closure. A
+    /// poisoned lock is taken as it is: the write that panicked holding it rolled back (#3755).
     pub fn with_store<T>(&self, op: impl FnOnce(&mut Store) -> Result<T, StoreError>) -> Result<T, StoreError> {
-        let mut store = self.store.lock().map_err(|_| StoreError::Stream("store lock poisoned".into()))?;
+        let mut store = self.store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         op(&mut store)
     }
     /// The store's shared handle, for engine logs that write through the same

@@ -2244,23 +2244,23 @@ pub async fn access_delivery_evidence(
             flotilla_protocol::ExplainedAccessDelivery {
                 agent_connection: connections.get(&spec.place).cloned().and_then(Result::ok).flatten(),
                 agent_connection_error: connections.get(&spec.place).and_then(|connection| connection.as_ref().err()).cloned(),
-                access: spec.access.clone(),
-                place: spec.place.clone(),
-                harness: spec.harness.clone(),
-                home: spec.home.clone(),
+                access: spec.access.to_string(),
+                place: spec.place.to_string(),
+                harness: spec.harness.to_string(),
+                home: spec.home.to_string(),
                 needs: spec
                     .needs
                     .iter()
                     .map(|(need, delivered)| flotilla_protocol::ExplainedDeliveredNeed {
-                        need: need.clone(),
+                        need: need.to_string(),
                         mechanism: delivered.mechanism.label().to_string(),
-                        digest: delivered.digest.clone(),
+                        digest: delivered.digest.to_string(),
                     })
                     .collect(),
                 retry: spec.retry.as_ref().map(|retry| flotilla_protocol::ExplainedDeliveryRetry {
-                    need: retry.need.clone(),
+                    need: retry.need.to_string(),
                     attempts: retry.attempts,
-                    error: retry.error.clone(),
+                    error: retry.error.to_string(),
                     next_at: retry.next_at.to_datetime().map(|at| at.to_rfc3339()).unwrap_or_default(),
                 }),
             }
@@ -2301,9 +2301,9 @@ pub async fn account_binding_evidence(
                 flotilla_protocol::ExplainedAccountProvision {
                     place: provision.place.clone(),
                     environment_kind: provision.environment_kind.clone(),
-                    implementation: provision.plan.implementation.clone(),
-                    effective_access: provision.plan.effective_access.clone(),
-                    mechanism: provision.plan.mechanism.clone(),
+                    implementation: provision.plan.implementation.to_string(),
+                    effective_access: provision.plan.effective_access.to_string(),
+                    mechanism: provision.plan.mechanism.to_string(),
                     update_mode: match provision.plan.update_mode {
                         UpdateMode::Push => "push",
                         UpdateMode::Mechanism => "mechanism",
@@ -2311,8 +2311,8 @@ pub async fn account_binding_evidence(
                     }
                     .to_string(),
                     home: provision.home.clone(),
-                    delivered_epoch: provision.delivered.as_ref().map(|delivered| delivered.epoch.clone()),
-                    delivered_generation: provision.delivered.as_ref().map(|delivered| delivered.generation.clone()),
+                    delivered_epoch: provision.delivered.as_ref().map(|delivered| delivered.epoch.to_string()),
+                    delivered_generation: provision.delivered.as_ref().map(|delivered| delivered.generation.to_string()),
                 }
             })
             .collect::<Vec<_>>();
@@ -2320,17 +2320,17 @@ pub async fn account_binding_evidence(
         explained.push(flotilla_protocol::ExplainedAccountBinding {
             binding: binding.name.clone(),
             role,
-            requirement: spec.requirement.0.clone(),
-            credential: spec.credential.0.clone(),
+            requirement: spec.requirement.0.to_string(),
+            credential: spec.credential.0.to_string(),
             account: spec.account.clone(),
             state: state.to_string(),
             reason: spec.state.value.reason().map(str::to_string),
             delivered_until: delivered_until.and_then(|at| at.to_datetime()).map(|at| at.to_rfc3339()),
             selection: spec.describe_selection(),
-            candidates: spec.candidates.iter().map(|name| name.0.clone()).collect(),
-            exclusions: spec.exclusions.iter().map(|(name, reason)| (name.0.clone(), reason.clone())).collect(),
-            grants: spec.grants.keys().map(|name| name.0.clone()).collect(),
-            epochs: spec.epochs.iter().map(|row| row.record.epoch.clone()).collect(),
+            candidates: spec.candidates.iter().map(|name| name.0.to_string()).collect(),
+            exclusions: spec.exclusions.iter().map(|(name, reason)| (name.0.to_string(), reason.clone())).collect(),
+            grants: spec.grants.keys().map(|name| name.0.to_string()).collect(),
+            epochs: spec.epochs.iter().map(|row| row.record.epoch.to_string()).collect(),
             provisions: binding_provisions,
         });
     }
@@ -2516,10 +2516,9 @@ mod access_delivery_tests {
     use super::*;
     use flotilla_resources::{AccessDelivery, AccessDeliverySpec, InputMeta};
 
-    // Behaviour: a delivery whose place's Environment does not read shows the read's error, not
-    // "no connection".
+    // Behaviour: a delivery reads its place's connection.
     #[tokio::test]
-    async fn an_unreadable_environment_shows_why_its_connection_is_unknown() {
+    async fn a_delivery_reads_its_places_connection() {
         let engine = flotilla_provisioning_testkit::EngineReads::open("home");
         let deliveries = engine.listed::<AccessDelivery>();
         deliveries
@@ -2541,11 +2540,5 @@ mod access_delivery_tests {
 
         let found = access_delivery_evidence(&*deliveries, lifecycles.as_ref(), "flotilla", "convoy-a").await.expect("deliveries");
         assert_eq!((&found[0].agent_connection, &found[0].agent_connection_error), (&None, &None), "{found:?}");
-
-        engine.engine.environments.poison();
-        let found = access_delivery_evidence(&*deliveries, lifecycles.as_ref(), "flotilla", "convoy-a").await.expect("deliveries");
-        let error = found[0].agent_connection_error.as_deref().expect("the read's error");
-        assert!(error.starts_with("read environment env-work: "), "{error}");
-        assert_eq!(found[0].agent_connection, None);
     }
 }

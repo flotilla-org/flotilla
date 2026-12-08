@@ -137,13 +137,13 @@ fn docker_recipe(n: usize) -> flotilla_provisioning::stored::environment::Docker
 
 fn checkout(n: usize, which: &str, home: &str) -> CheckoutRequest {
     CheckoutRequest {
-        launch_of: format!("checkout-{n}-{which}"),
+        launch_of: format!("checkout-{n}-{which}").into(),
         launch: 0,
-        repository: repository(n),
+        repository: repository(n).into(),
         environment: StoredRef::new(format!("env-{n}"), home),
-        branch: format!("convoy-{n}-{which}"),
+        branch: format!("convoy-{n}-{which}").into(),
         base: Some("main".into()),
-        path: format!("/workspace/{which}"),
+        path: format!("/workspace/{which}").into(),
         source: Source::Worktree,
         clone: Some(StoredRef::new(format!("clone-{n}"), home)),
         holder: Some(Holder::convoy(&format!("convoy-{n}"))),
@@ -190,7 +190,7 @@ fn seed(homes: &mut Homes, home: &str, convoys: impl Iterator<Item = usize>) {
         let build = ImageBuildRequest {
             launch_of: "image-feed-arm64".into(),
             launch: 0,
-            composition: format!("sha256:{k}"),
+            composition: format!("sha256:{k}").into(),
             architecture: Architecture::Amd64,
             layers: layers(),
             delivery: Delivery::Registry { repository: "registry/flotilla".into() },
@@ -201,12 +201,12 @@ fn seed(homes: &mut Homes, home: &str, convoys: impl Iterator<Item = usize>) {
     for n in convoys {
         realised(&mut homes.environments, &format!("env-{n}"), environment(n, home));
         let clone = CloneRequest {
-            launch_of: format!("clone-{n}"),
+            launch_of: format!("clone-{n}").into(),
             launch: 0,
-            repository: repository(n),
-            url: format!("https://example/{}", repository(n)),
+            repository: repository(n).into(),
+            url: format!("https://example/{}", repository(n)).into(),
             environment: StoredRef::new(format!("env-{n}"), home),
-            path: format!("/clones/{}", repository(n)),
+            path: format!("/clones/{}", repository(n)).into(),
             discovered: false,
         };
         realised(&mut homes.clones, &format!("clone-{n}"), clone);

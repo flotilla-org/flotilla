@@ -6,7 +6,7 @@
 
 use flotilla_protocol::result_set::{AGENT_VIEW_PUBLICATION_LABEL, FEARNOUGHT_PUBLICATION_NAME};
 use flotilla_resources::TerminalBrief;
-use flotilla_schema::{Described, Frozen, IndexQuery, Part, Ref, Stored};
+use flotilla_schema::{Described, Frozen, IndexQuery, Part, Ref, Stored, Text};
 use flotilla_state_machines::{
     launch_name,
     machines::{
@@ -74,7 +74,7 @@ impl LifecycleKind for ProcessKind {
 
 impl super::Launches for ProcessKind {
     fn by_launch(of: &str) -> IndexQuery<ProcessRequest> {
-        ProcessRequest::by_launch(&of.to_owned())
+        ProcessRequest::by_launch(&Text::from(of))
     }
 }
 
@@ -89,6 +89,8 @@ pub type Process = Lifecycle<ProcessKind>;
     kind = "Process",
     code = "pc",
     state = LifecycleState,
+    // Live launches (Requested, Realised or Releasing), oldest state first: a home's live set.
+    index(name = "live", order(state_since), when(state in [Requested, Realised, Releasing])),
     index(name = "by_environment", eq(environment)),
     index(name = "by_holder", eq(holder)),
     // A name's launches in launch order: the newest is the last.
@@ -98,7 +100,7 @@ pub type Process = Lifecycle<ProcessKind>;
 pub struct ProcessRequest {
     /// The name this is a launch of (`feeder-<vessel>-<role>`), interned (domain `ln`).
     #[store(intern = "ln")]
-    pub launch_of: String,
+    pub launch_of: Text,
     /// The home sequence the launch's create took; 0 until its log numbers it.
     pub launch: u64,
     pub kind: ProcessKindTag,
@@ -106,16 +108,16 @@ pub struct ProcessRequest {
     /// The vessel it is held for (`vessel:<name>`).
     pub holder: Holder,
     /// The vessel's workspace, where the feeder runs.
-    pub cwd: String,
+    pub cwd: Text,
     /// Set by `numbered`, so present on every stored launch.
     pub agent_session: Option<Ref<Resource<AgentSession>>>,
     #[store(intern = "ad")]
-    pub harness: String,
+    pub harness: Text,
     /// Absent where neither the choice nor the connector names one: the harness's own default.
-    pub model: Option<String>,
-    pub shape: String,
+    pub model: Option<Text>,
+    pub shape: Text,
     /// Absent until a connector declares effort levels.
-    pub effort: Option<String>,
+    pub effort: Option<Text>,
     /// The brief, the conversation's first run: its path, body and copies, stored once by
     /// content hash, as a terminal launch's is.
     #[store(frozen)]

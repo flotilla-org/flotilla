@@ -2,34 +2,29 @@
 //!
 //! [`EngineRepositories`] is the [`KindRecords`] port of Repository over the decided store. Each
 //! home writes its own record of each repository it observes, through the plain-kind port; every
-//! home's are read from a resident map kept current by following the log.
+//! home's are read from the store's views.
 //!
 //! A record reads as the resource: the verification project and provenance and the superseding
 //! record as the annotations their writers stamp, and the observed default branch as the status.
 
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 use flotilla_engine_store::{
-    follow::{Followed, Follower},
     plain::{PendingChange, PlainError, PlainLog},
+    views::Found,
 };
 use flotilla_resources::repository::forge_service_url_key;
 use flotilla_resources::{
     definition_provenance::{SUPERSEDED_BY_ANNOTATION, VERIFICATION_PROJECT_ANNOTATION, VERIFICATION_PROVENANCE_ANNOTATION},
-    engine_records::{CommitMark, IndexCover, KindRecords, LogPosition, Record, Since, Ticks, WriteError},
+    engine_records::{IndexCover, KindRecords, LogPosition, Record, Since, Ticks, WriteError},
     Repository, RepositoryKey, RepositorySpec, RepositoryStatus,
 };
-use flotilla_schema::{Kind, KindCode, NewChange, Timestamp};
-use flotilla_schema_sqlite::{stream::Service, Read, StoreError};
+use flotilla_schema::{Kind, KindCode, NewChange, Text, Timestamp};
+use flotilla_schema_sqlite::stream::Service;
 use flotilla_store::{record_index_keys, ViewIndex};
 use futures::stream::BoxStream;
 
-use super::reads::created_at;
-use super::resume::logged_since;
-use super::watch::CommitsSeen;
+use super::reads::{by_name, logged_since, resolved, StoreReads};
 use super::watch::SharedChanges;
 use crate::stored::repository::{RepositoryRecord, VerificationProvenance};
 use chrono::{DateTime, Utc};
@@ -43,121 +38,46 @@ const WRITE_ATTEMPTS: usize = 3;
 /// The writer the plain-kind port records for this port's writes.
 const WRITER: &str = "repository-records";
 
-/// One home's record as the resident map holds it: the resource it reads as, or why it does not.
+/// One home's record as the resource it reads as, or why it does not.
 type Held = Result<Record<Repository>, String>;
-
-/// Every home's records, by name and home.
-type Records = BTreeMap<(String, String), Held>;
-
-/// Every home's records, with the index keys each is held under.
-#[derive(Default)]
-struct Listing {
-    records: Records,
-    index: ViewIndex<(String, String)>,
-}
-
-impl Listing {
-    fn insert(&mut self, key: (String, String), held: Held) {
-        match &held {
-            Ok(record) => match record_index_keys(record) {
-                Ok(keys) => self.index.set(&key, keys),
-                Err(error) => {
-                    tracing::warn!(%error, name = %key.0, home = %key.1, "a repository record is not indexed");
-                    self.index.remove(&key);
-                }
-            },
-            Err(_) => self.index.remove(&key),
-        }
-        self.records.insert(key, held);
-    }
-
-    fn remove(&mut self, key: &(String, String)) {
-        self.index.remove(key);
-        self.records.remove(key);
-    }
-}
-
-struct Resident {
-    follower: Follower,
-    listing: Listing,
-}
-
-fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 /// `record` as the resource: its ops data as annotations, its observations as the status.
 fn object(name: String, home: String, version: u64, created_at: DateTime<Utc>, record: &RepositoryRecord) -> Held {
     let encode = |error: serde_json::Error| format!("{KIND} {name} at {home}: {error}");
     let mut annotations = BTreeMap::new();
     if let Some(project) = &record.verification_project {
-        annotations.insert(VERIFICATION_PROJECT_ANNOTATION.to_owned(), project.clone());
+        annotations.insert(VERIFICATION_PROJECT_ANNOTATION.to_owned(), project.to_string());
     }
     if !record.verification_provenance.is_empty() {
         annotations
             .insert(VERIFICATION_PROVENANCE_ANNOTATION.to_owned(), serde_json::to_string(&record.verification_provenance).map_err(encode)?);
     }
     if let Some(target) = &record.superseded_by {
-        annotations.insert(SUPERSEDED_BY_ANNOTATION.to_owned(), target.clone());
+        annotations.insert(SUPERSEDED_BY_ANNOTATION.to_owned(), target.to_string());
     }
     let status = RepositoryStatus {
-        default_branch: record.default_branch.clone(),
+        default_branch: record.default_branch.as_deref().map(String::from),
         default_branch_observations: record.default_branch_observations.clone(),
         ..Default::default()
     };
     Ok(Record { spec: record.spec().clone(), status: Some(status), name, home, version, created_at, labels: BTreeMap::new(), annotations })
 }
 
-fn reload(read: &mut Read<'_>, listing: &mut Listing, name: &str, home: &str) -> Result<(), StoreError> {
-    let key = (name.to_owned(), home.to_owned());
-    match read.resolve(CODE, name, home)?.map(|id| read.load::<RepositoryRecord>(id)).transpose()?.flatten() {
-        Some(loaded) => {
-            let created_at = created_at(read, loaded.id)?;
-            listing.insert(key, object(loaded.name, loaded.home, loaded.version, created_at, &loaded.value))
-        }
-        None => listing.remove(&key),
-    };
-    Ok(())
+/// `found` as the resource.
+fn found(found: &Found<RepositoryRecord>) -> Held {
+    object(found.name.clone(), found.home.to_string(), found.version, found.created_at.to_datetime(), &found.value)
 }
 
-fn rescan(read: &mut Read<'_>, listing: &mut Listing, home: &str) -> Result<(), StoreError> {
-    let gone: Vec<_> = listing.records.keys().filter(|(_, owner)| owner == home).cloned().collect();
-    for key in &gone {
-        listing.remove(key);
-    }
-    let mut after = None;
-    loop {
-        let page = read.scan::<RepositoryRecord>(home, after, 64)?;
-        for id in page.ids {
-            if let Some(loaded) = read.load::<RepositoryRecord>(id)? {
-                let key = (loaded.name.clone(), home.to_owned());
-                let created_at = created_at(read, id)?;
-                listing.insert(key, object(loaded.name, loaded.home, loaded.version, created_at, &loaded.value));
-            }
-        }
-        after = page.next;
-        if after.is_none() {
-            return Ok(());
-        }
-    }
-}
-
-/// `name`'s record as several homes' resolve at `home`: its own, else the lexically first home's.
-fn resolve(records: &Records, home: &str, name: &str) -> Option<Held> {
-    let mut held = records.range((name.to_owned(), String::new())..).take_while(|((held, _), _)| held == name);
-    let first = held.next()?;
-    let chosen = std::iter::once(first).chain(held).find(|((_, owner), _)| owner == home).unwrap_or(first);
-    Some(chosen.1.clone())
+/// A record that does not encode is reported and left out.
+fn encoded(held: Held) -> Option<Record<Repository>> {
+    held.map_err(|error| tracing::warn!(%error, "skipping a repository record that does not encode")).ok()
 }
 
 /// The repository records of the decided store at one home.
 pub struct EngineRepositories {
-    service: Arc<Service>,
     home: String,
     log: PlainLog,
-    resident: Mutex<Resident>,
-    /// Whether the store has committed since the resident map was last brought up to it.
-    commits: CommitsSeen,
+    reads: StoreReads,
     // One follower for every watcher of these records on this daemon.
     changes: SharedChanges,
     clock: Arc<dyn flotilla_resources::Clock>,
@@ -170,65 +90,17 @@ impl std::fmt::Debug for EngineRepositories {
 }
 
 impl EngineRepositories {
-    /// Opens this home's repository writer over `service`, and reads every home's records.
+    /// Opens this home's repository writer over `service`.
     pub fn open(service: Arc<Service>, clock: Arc<dyn flotilla_resources::Clock>) -> Result<Self, String> {
         let log = PlainLog::new(service.store());
         let home = log.home().to_owned();
-        let opened = Self {
+        Ok(Self {
             changes: SharedChanges::new(Arc::clone(&service), [CODE], "repositories"),
-            commits: CommitsSeen::follow(&service, [CODE]),
-            service,
+            reads: StoreReads::new(service.store()),
             home,
             log,
-            resident: Mutex::new(Resident { follower: Follower::new([CODE]), listing: Listing::default() }),
             clock,
-        };
-        let homes = opened.service.homes();
-        {
-            let mut resident = locked(&opened.resident);
-            let Resident { follower, listing } = &mut *resident;
-            opened
-                .service
-                .with_store(|store| {
-                    let mut read = store.read()?;
-                    follower.start(&mut read, &homes)?;
-                    for home in &homes {
-                        rescan(&mut read, listing, home)?;
-                    }
-                    Ok(())
-                })
-                .map_err(|error| error.to_string())?;
-        }
-        Ok(opened)
-    }
-
-    /// Brings the resident map up to the store: every entry written since the last refresh.
-    fn refresh(&self) -> Result<MutexGuard<'_, Resident>, String> {
-        let mut resident = locked(&self.resident);
-        if !self.commits.take() {
-            return Ok(resident);
-        }
-        let homes = self.service.homes();
-        {
-            let Resident { follower, listing } = &mut *resident;
-            self.service
-                .with_reader(|store| {
-                    let mut read = store.read()?;
-                    for followed in follower.pass(&mut read, &homes)? {
-                        match followed {
-                            Followed::Changed(identity) if identity.kind == CODE => {
-                                reload(&mut read, listing, &identity.name, &identity.home)?
-                            }
-                            Followed::Changed(_) => {}
-                            Followed::Rescan(home) => rescan(&mut read, listing, &home)?,
-                        }
-                    }
-                    Ok(())
-                })
-                .map_err(|error| error.to_string())
-                .inspect_err(|_| self.commits.give_back())?;
-        }
-        Ok(resident)
+        })
     }
 
     fn now(&self) -> Timestamp {
@@ -269,14 +141,14 @@ impl EngineRepositories {
 }
 
 impl EngineRepositories {
-    /// Every home's records holding `value` at declared field `path`, from the resident index.
+    /// Every home's records holding `value` at declared field `path`.
     async fn indexed(&self, path: &str, value: &str) -> Result<Vec<Record<Repository>>, String> {
         let cover = IndexCover::AnyKey(std::collections::BTreeSet::from([(format!("field:{path}"), value.to_owned())]));
-        self.covered(&cover, false).await.ok_or_else(|| format!("no resident index covers {path}"))?
+        self.covered(&cover, false).await.ok_or_else(|| format!("no index covers {path}"))?
     }
 }
 
-/// The repository port, over the resident map and its index.
+/// The repository port, over the views.
 #[async_trait::async_trait]
 impl flotilla_resources::repository_records::RepositoryRecords for EngineRepositories {
     async fn repository(&self, key: &str) -> Result<Option<Record<Repository>>, String> {
@@ -298,15 +170,11 @@ impl flotilla_resources::repository_records::RepositoryRecords for EngineReposit
 
 impl flotilla_resources::repository_records::RepositoryObservations for EngineRepositories {
     fn held_here(&self) -> Result<Vec<String>, String> {
-        // A plain record lives until it is deleted, so this home's rows of the kind in the
-        // identity index by home are exactly the repositories it holds.
-        Ok(self.log.list::<RepositoryRecord>(&self.home).map_err(|error| error.to_string())?.into_iter().map(|held| held.name).collect())
+        Ok(self.reads.viewed()?.every::<RepositoryRecord>(&self.home).into_iter().map(|held| held.name).collect())
     }
 
     fn here(&self, name: &str) -> Result<Option<Record<Repository>>, String> {
-        let Some(held) = self.log.get::<RepositoryRecord>(name, &self.home).map_err(|error| error.to_string())? else { return Ok(None) };
-        let created_at = self.log.created::<RepositoryRecord>(name, &self.home).map_err(|error| error.to_string())?.to_datetime();
-        object(held.name, self.home.clone(), held.version, created_at, &held.spec).map(Some)
+        self.reads.viewed()?.found::<RepositoryRecord>(name, &self.home).map(|held| found(&held)).transpose()
     }
 
     fn observe(&self, name: &str, version: u64, status: &RepositoryStatus) -> Result<(), WriteError> {
@@ -319,7 +187,7 @@ impl EngineRepositories {
         self.write(name, Some(version), |current| {
             let mut record = current.ok_or_else(|| format!("{KIND} {name} is not held here"))?;
             // Checkouts by host and diagnostics have no reader and are not kept (#3824 layer 3a).
-            record.default_branch.clone_from(&status.default_branch);
+            record.default_branch = status.default_branch.as_deref().map(Text::from);
             record.default_branch_observations.clone_from(&status.default_branch_observations);
             Ok(record)
         })
@@ -343,92 +211,65 @@ impl KindRecords<Repository> for EngineRepositories {
         Ticks::Followed
     }
 
-    fn commit_mark(&self) -> Option<CommitMark> {
-        Some(super::commit_mark(&self.service, self.codes()))
-    }
-
     fn home(&self) -> String {
         self.home.clone()
     }
 
     async fn get(&self, name: &str) -> Result<Option<Record<Repository>>, String> {
-        let resident = self.refresh()?;
-        resolve(&resident.listing.records, &self.home, name).transpose()
+        let copies = self.reads.viewed()?.named::<RepositoryRecord>(name);
+        let held = copies.iter().find(|copy| *copy.home == self.home).or(copies.first());
+        held.map(found).transpose()
     }
 
     async fn list(&self) -> Result<Vec<Record<Repository>>, String> {
-        let resident = self.refresh()?;
-        let mut names: Vec<&String> = resident.listing.records.keys().map(|(name, _)| name).collect();
-        // The map orders by name, then home, so one name's homes are adjacent.
-        names.dedup();
-        Ok(names
-            .into_iter()
-            .filter_map(|name| resolve(&resident.listing.records, &self.home, name))
-            .filter_map(|held| held.map_err(|error| tracing::warn!(%error, "skipping a repository record that does not encode")).ok())
-            .collect())
+        let held = by_name::<RepositoryRecord>(&self.reads.viewed()?);
+        Ok(resolved(&held, &self.home).into_iter().filter_map(|(_, _, held)| encoded(found(held))).collect())
     }
 
     async fn sources(&self) -> Result<Vec<Record<Repository>>, String> {
-        let resident = self.refresh()?;
-        Ok(resident
-            .listing
-            .records
-            .values()
-            .filter_map(|held| {
-                held.clone().map_err(|error| tracing::warn!(%error, "skipping a repository record that does not encode")).ok()
-            })
-            .collect())
+        Ok(self.positioned().await?.0)
     }
 
     async fn positioned(&self) -> Result<(Vec<Record<Repository>>, LogPosition), String> {
-        let resident = self.refresh()?;
-        let records = resident
-            .listing
-            .records
-            .values()
-            .filter_map(|held| {
-                held.clone().map_err(|error| tracing::warn!(%error, "skipping a repository record that does not encode")).ok()
-            })
-            .collect();
-        Ok((records, LogPosition::logged(resident.follower.cursors().clone())))
+        let read = self.reads.viewed()?;
+        let records = by_name::<RepositoryRecord>(&read).values().filter_map(|held| encoded(found(held))).collect();
+        Ok((records, LogPosition::logged(read.watermarks())))
     }
 
     async fn position(&self) -> Result<LogPosition, String> {
-        Ok(LogPosition::logged(self.refresh()?.follower.cursors().clone()))
+        Ok(LogPosition::logged(self.reads.viewed()?.watermarks()))
     }
 
     async fn changed_since(&self, position: &LogPosition) -> Result<Since, String> {
-        logged_since(&self.service, [CODE], position)
+        Ok(logged_since(&self.reads.viewed()?, &[CODE], position))
     }
 
-    /// Every home's record `name`, read from the resident map by name.
+    /// Every home's record `name`.
     async fn copies(&self, name: &str) -> Result<Vec<Record<Repository>>, String> {
-        let resident = self.refresh()?;
-        Ok(resident
-            .listing
-            .records
-            .range((name.to_owned(), String::new())..)
-            .take_while(|((held, _), _)| held == name)
-            .filter_map(|(_, held)| {
-                held.clone().map_err(|error| tracing::warn!(%error, "skipping a repository record that does not encode")).ok()
-            })
-            .collect())
+        Ok(self.reads.viewed()?.named::<RepositoryRecord>(name).iter().filter_map(|held| encoded(found(held))).collect())
     }
 
-    /// The records `cover` selects, from the resident map's index: this home's alone when `local`.
+    /// The records `cover` selects, by the index keys each is read with: this home's alone when
+    /// `local`.
     async fn covered(&self, cover: &IndexCover, local: bool) -> Option<Result<Vec<Record<Repository>>, String>> {
-        let resident = match self.refresh() {
-            Ok(resident) => resident,
+        let read = match self.reads.viewed() {
+            Ok(read) => read,
             Err(error) => return Some(Err(error)),
         };
-        let listing = &resident.listing;
-        Some(Ok(listing
-            .index
-            .covered(cover)
-            .into_iter()
-            .filter(|(_, home)| !local || *home == self.home)
-            .filter_map(|key| listing.records.get(&key)?.clone().ok())
-            .collect()))
+        let mut records = BTreeMap::new();
+        let mut index = ViewIndex::default();
+        for (key, held) in by_name::<RepositoryRecord>(&read) {
+            if local && key.1 != self.home {
+                continue;
+            }
+            let Some(record) = encoded(found(&held)) else { continue };
+            match record_index_keys(&record) {
+                Ok(keys) => index.set(&key, keys),
+                Err(error) => tracing::warn!(%error, name = %key.0, home = %key.1, "a repository record is not indexed"),
+            }
+            records.insert(key, record);
+        }
+        Some(Ok(index.covered(cover).into_iter().filter_map(|key| records.remove(&key)).collect()))
     }
 
     async fn apply(
@@ -448,9 +289,9 @@ impl KindRecords<Repository> for EngineRepositories {
         self.write(name, version, |current| {
             // The observations stay: they are the reconciler's, written through the status.
             let mut record = RepositoryRecord::new(spec.clone())?;
-            record.verification_project = annotations.get(VERIFICATION_PROJECT_ANNOTATION).cloned();
+            record.verification_project = annotations.get(VERIFICATION_PROJECT_ANNOTATION).map(Text::from);
             record.verification_provenance.clone_from(&verification_provenance);
-            record.superseded_by = annotations.get(SUPERSEDED_BY_ANNOTATION).cloned();
+            record.superseded_by = annotations.get(SUPERSEDED_BY_ANNOTATION).map(Text::from);
             if let Some(current) = current {
                 record.default_branch = current.default_branch;
                 record.default_branch_observations = current.default_branch_observations;

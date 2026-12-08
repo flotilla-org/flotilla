@@ -18,7 +18,9 @@
 //! | admission snapshot | `admission` | none |
 //! | operator apply | `operator` | none |
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
+
+use flotilla_engine_store::views::ViewRead;
 
 use flotilla_protocol::RepositoryKey;
 use flotilla_resources::{
@@ -26,10 +28,10 @@ use flotilla_resources::{
     DocumentKey, RepositorySpec,
 };
 use flotilla_schema::{ChangeHeader, ChangeItem, Identity, Kind, KindCode, NewChange, Timestamp};
-use flotilla_schema_sqlite::{stream::Service, Loaded, Read, StoreError};
 use flotilla_state_machines::Resource;
 
 use super::manifest_root::{base, generation_name};
+use super::reads::StoreReads;
 use crate::stored::{
     manifest_root::{ManifestRoot, RootState},
     project::ProjectDefinition,
@@ -172,64 +174,30 @@ pub(crate) fn declared_elsewhere(root: &str, homes: &[&str]) -> String {
     )
 }
 
-/// What a record's manifest stamp names, read at the home writing it.
-enum Stamped {
-    /// A root this home holds.
-    Here,
-    /// A root only these other homes hold.
-    Elsewhere(Vec<String>),
-    /// No root: a previous-generation host stamp, with this home's bound roots.
-    Legacy(Vec<DeclaringRoot>),
-}
-
-/// The manifest root `origin` names, against `service`'s store, for a record written at `home`.
-/// A root this home holds leaves `origin` as it is; a root only other homes hold is refused,
-/// since the record is declared there; a name no home holds as a root is read as a
+/// The manifest root `origin` names, against the views `reads` reads, for a record written at
+/// `home`. A root this home holds leaves `origin` as it is; a root only other homes hold is
+/// refused, since the record is declared there; a name no home holds as a root is read as a
 /// previous-generation host stamp ([`legacy_root`]) against this home's bound roots.
-pub(crate) fn resolve_stamped_root(service: &Service, home: &str, origin: DefinitionOrigin) -> Result<DefinitionOrigin, String> {
+pub(crate) fn resolve_stamped_root(reads: &StoreReads, home: &str, origin: DefinitionOrigin) -> Result<DefinitionOrigin, String> {
     let Some(root) = stamped_root(&origin) else { return Ok(origin) };
-    let stamped = service
-        .with_reader(|store| {
-            let mut read = store.read()?;
-            if read.resolve(ROOT, root, home)?.is_some() {
-                return Ok(Stamped::Here);
-            }
-            let mut elsewhere = Vec::new();
-            for id in read.resolve_named(ROOT, root)? {
-                if let Some(loaded) = read.load::<Resource<ManifestRoot>>(id)? {
-                    elsewhere.push(loaded.home);
-                }
-            }
-            if !elsewhere.is_empty() {
-                return Ok(Stamped::Elsewhere(elsewhere));
-            }
-            let mut here = Vec::new();
-            let mut after = None;
-            loop {
-                let page = read.scan::<Resource<ManifestRoot>>(home, after, 64)?;
-                for id in page.ids {
-                    let Some(loaded) = read.load::<Resource<ManifestRoot>>(id)? else { continue };
-                    if matches!(loaded.value.state(), RootState::Bound { .. }) {
-                        let spec = loaded.value.spec();
-                        here.push(DeclaringRoot {
-                            name: base(&loaded.name).to_owned(),
-                            host: spec.host.clone(),
-                            source: spec.source.clone(),
-                        });
-                    }
-                }
-                after = page.next;
-                if after.is_none() {
-                    return Ok(Stamped::Legacy(here));
-                }
-            }
-        })
-        .map_err(|error| error.to_string())?;
-    match stamped {
-        Stamped::Here => Ok(origin),
-        Stamped::Elsewhere(homes) => Err(declared_elsewhere(root, &homes.iter().map(String::as_str).collect::<Vec<_>>())),
-        Stamped::Legacy(here) => legacy_root(origin, &here),
+    let read = reads.viewed()?;
+    let held = read.named::<Resource<ManifestRoot>>(root);
+    if held.iter().any(|held| *held.home == *home) {
+        return Ok(origin);
     }
+    if !held.is_empty() {
+        return Err(declared_elsewhere(root, &held.iter().map(|held| &*held.home).collect::<Vec<_>>()));
+    }
+    let here: Vec<DeclaringRoot> = read
+        .every::<Resource<ManifestRoot>>(home)
+        .into_iter()
+        .filter(|held| matches!(held.value.state(), RootState::Bound { .. }))
+        .map(|held| {
+            let spec = held.value.spec();
+            DeclaringRoot { name: base(&held.name).to_owned(), host: spec.host.to_string(), source: spec.source.to_string() }
+        })
+        .collect();
+    legacy_root(origin, &here)
 }
 
 /// The project a workflow template written with `origin` is materialised for: its `project` column.
@@ -253,32 +221,28 @@ struct Root {
 }
 
 impl Roots {
-    fn get(&mut self, read: &mut Read<'_>, root: &Identity) -> Result<Option<&Root>, StoreError> {
-        if !self.0.contains_key(root) {
-            let held = load_root(read, root)?;
-            self.0.insert(root.clone(), held);
-        }
-        Ok(self.0.get(root).and_then(Option::as_ref))
+    fn get(&mut self, read: &ViewRead, root: &Identity) -> Option<&Root> {
+        self.0.entry(root.clone()).or_insert_with(|| load_root(read, root)).as_ref()
     }
 }
 
 /// The origin of record `name` of resource kind `kind`, rebuilt from its last change, with `project`
 /// its own `project` column (a workflow template's). A record no change explains is an operator's.
 pub(crate) fn origin_of(
-    read: &mut Read<'_>,
+    read: &ViewRead,
     roots: &mut Roots,
     kind: &str,
     name: &str,
     change: Option<&ChangeHeader>,
     project: Option<&str>,
-) -> Result<DefinitionOrigin, StoreError> {
-    let Some(change) = change else { return Ok(DefinitionOrigin::Operator) };
+) -> DefinitionOrigin {
+    let Some(change) = change else { return DefinitionOrigin::Operator };
     let named = |code: KindCode| change.items.iter().find(|item| item.record.kind == code);
     let revision = |item: &ChangeItem| item.revision.clone().unwrap_or_default();
-    Ok(match change.writer.as_str() {
+    match change.writer.as_str() {
         MANIFEST => {
-            let Some(root) = named(ROOT) else { return Ok(DefinitionOrigin::Operator) };
-            let (source, path) = match roots.get(read, &root.record)? {
+            let Some(root) = named(ROOT) else { return DefinitionOrigin::Operator };
+            let (source, path) = match roots.get(read, &root.record) {
                 Some(held) => (Some(held.source.clone()), held.paths.get(&(kind.to_owned(), name.to_owned())).cloned()),
                 None => (None, None),
             };
@@ -318,41 +282,34 @@ pub(crate) fn origin_of(
         WHOLE_REPOSITORY => DefinitionOrigin::WholeRepository,
         ADMISSION => DefinitionOrigin::Snapshot { convoy: named(CONVOY).map(|convoy| convoy.record.name.clone()) },
         _ => DefinitionOrigin::Operator,
-    })
+    }
 }
 
 /// The source of `root`, and the path of each document it declares: the root's baselines list
-/// every one. None while this store does not hold the root.
-fn load_root(read: &mut Read<'_>, root: &Identity) -> Result<Option<Root>, StoreError> {
-    let Some(loaded) = live_generation(read, root)? else { return Ok(None) };
-    let spec = loaded.value.spec();
+/// every one. None while the views hold no such root.
+fn load_root(read: &ViewRead, root: &Identity) -> Option<Root> {
+    let held = live_generation(read, root)?;
+    let spec = held.spec();
     let paths = spec
         .baselines
         .keys()
-        .filter_map(|document| serde_json::from_value::<DocumentKey>(serde_json::Value::String(document.0.clone())).ok())
+        .filter_map(|document| serde_json::from_value::<DocumentKey>(serde_json::Value::String(document.0.to_string())).ok())
         .map(|key| ((key.kind, key.name), key.path))
         .collect();
-    Ok(Some(Root { source: spec.source.clone(), paths }))
+    Some(Root { source: spec.source.to_string(), paths })
 }
 
 /// The generation of `root` that reads for it at its home: a change names a root by the name it
 /// was declared under, and a root declared again after it retired is that name's next generation.
 /// The newest bound generation, else the newest. Generations are numbered from the declared name
 /// up and none is deleted, so each is a keyed read.
-fn live_generation(read: &mut Read<'_>, root: &Identity) -> Result<Option<Loaded<Resource<ManifestRoot>>>, StoreError> {
+fn live_generation(read: &ViewRead, root: &Identity) -> Option<Arc<Resource<ManifestRoot>>> {
     let mut generations = Vec::new();
-    while let Some(id) = read.resolve(root.kind, &generation_name(&root.name, generations.len() as u64), &root.home)? {
-        generations.push(id);
+    while let Some(held) = read.get::<Resource<ManifestRoot>>(&generation_name(&root.name, generations.len() as u64), &root.home) {
+        generations.push(held);
     }
-    let mut newest = None;
-    for id in generations.into_iter().rev() {
-        let Some(loaded) = read.load::<Resource<ManifestRoot>>(id)? else { continue };
-        if matches!(loaded.value.state(), RootState::Bound { .. }) {
-            return Ok(Some(loaded));
-        }
-        newest.get_or_insert(loaded);
-    }
-    Ok(newest)
+    let newest = generations.last().cloned();
+    generations.into_iter().rev().find(|held| matches!(held.state(), RootState::Bound { .. })).or(newest)
 }
 
 #[cfg(test)]

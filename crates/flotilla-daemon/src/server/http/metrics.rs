@@ -56,6 +56,7 @@ impl Exposition {
                 "Store read or write execution time, excluding queue wait (the decided store: its lock held), in seconds."
             }
             "flotilla_store_wal_frames" => "Frames in the store's write-ahead log at its writer's last checkpoint.",
+            "flotilla_store_write_queue_depth" => "Writers waiting for the decided store's lock now.",
             "flotilla_store_wal_uncheckpointed_frames" => {
                 "Write-ahead log frames the writer's last checkpoint could not copy back, because a reader holds them."
             }
@@ -103,8 +104,12 @@ impl Exposition {
             for (shape, value) in [("keyed", counts.keyed), ("index", counts.index), ("whole_kind", counts.whole_kind)] {
                 self.number("flotilla_engine_reads_total", "counter", &format!("{labels},shape=\"{shape}\""), value);
             }
-            for (name, value) in [("read_rows", counts.rows), ("records_decoded", counts.decoded), ("records_converted", counts.converted)]
-            {
+            for (name, value) in [
+                ("read_rows", counts.rows),
+                ("records_decoded", counts.decoded),
+                ("records_converted", counts.converted),
+                ("writes_refused", counts.refused),
+            ] {
                 self.number(&format!("flotilla_engine_{name}_total"), "counter", &labels, value);
             }
         }
@@ -152,6 +157,16 @@ fn render(metrics: &LoadMetrics, daemon: &flotilla_core::in_process::InProcessDa
     out.number("flotilla_store_wal_uncheckpointed_frames", "gauge", labels, wal.uncheckpointed);
     for (result, count) in [("complete", wal.complete), ("starved", wal.starved)] {
         out.number("flotilla_store_wal_checkpoints_total", "counter", &format!("{labels},result=\"{result}\""), count);
+    }
+    // Whether the single writer queues: the deepest queue a write has found.
+    out.number("flotilla_store_write_queue_peak", "gauge", labels, decided.write_queue_peak);
+    out.number("flotilla_store_write_queue_depth", "gauge", labels, daemon.decided_store().store().waiting());
+    // The views each home's commits reach readers through (#4662).
+    for (home, lag) in daemon.views_metrics().snapshot() {
+        out.histogram("flotilla_views_lag_seconds", &format!(",home=\"{}\"", escaped(&home)), &lag);
+    }
+    for (home, behind) in daemon.views().behind() {
+        out.number("flotilla_views_behind", "gauge", &format!(",home=\"{}\"", escaped(&home)), behind);
     }
     if let Some(controllers) = metrics.controllers.get() {
         // Kinds are registered by the compiled controller set, never resource IDs.
@@ -407,6 +422,7 @@ mod tests {
             "flotilla_store_wal_frames",
             "flotilla_store_wal_uncheckpointed_frames",
             "flotilla_store_wal_checkpoints_total",
+            "flotilla_store_write_queue_depth",
         ] {
             assert!(text.contains(&format!("# TYPE {family} ")), "missing {family}");
         }

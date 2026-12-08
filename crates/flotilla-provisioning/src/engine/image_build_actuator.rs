@@ -31,15 +31,17 @@ use flotilla_resources::{
     ImageLayerSource, ImageProbeOutcome,
 };
 use flotilla_schema::{Identity, Kind, KindCode, Timestamp};
-use flotilla_schema_sqlite::{stream::Service, Read, StoreError};
-use flotilla_state_machines::{machines::lifecycle::LifecycleState, Cause, CauseCategory};
+use flotilla_schema_sqlite::stream::Service;
+use flotilla_state_machines::{
+    machines::lifecycle::{Lifecycle, LifecycleState},
+    Cause, CauseCategory, Resource,
+};
 use tokio::sync::Notify;
 
 use super::{
     controller::{Actuator, Backing, Holding, ProviderFailure, Usability},
-    environment_actuator::state_of,
     image_builds::{demands_of, spec_of},
-    reads::StoreReads,
+    reads::{ReadError, Reading, StoreReads},
 };
 use crate::stored::{
     host::{HostObservation, HostRecord, ImageBuilds},
@@ -255,21 +257,17 @@ impl ImageBuildActuator {
     }
 
     /// The slots this host offers for `architecture`, as its records say now.
-    fn host_slots(&self, read: &mut Read<'_>, architecture: &str) -> Result<Option<u32>, StoreError> {
-        let host = match read.resolve(HOST, &self.host, &self.home)? {
-            Some(id) => read.load::<HostRecord>(id)?.map(|loaded| loaded.value),
-            None => None,
-        };
-        let observed = match read.resolve(OBSERVATION, &self.host, &self.home)? {
-            Some(id) => read.load::<HostObservation>(id)?.and_then(|loaded| loaded.value.architecture),
-            None => None,
-        };
-        Ok(slots(host.as_ref(), observed.as_deref(), architecture))
+    fn host_slots(&self, read: &Reading, architecture: &str) -> Option<u32> {
+        let host = read.get::<HostRecord>(&self.host, &self.home).map(|found| found.value);
+        let observed = read.get::<HostObservation>(&self.host, &self.home).and_then(|found| found.value.architecture.clone());
+        slots(host.as_deref(), observed.as_deref(), architecture)
     }
 
     /// The try `name` runs next: one past its failed tries.
     fn attempt(&self, name: &str) -> u32 {
-        let state = self.reads.read(|read| Ok(state_of::<ImageBuildKind>(read, name, &self.home)?));
+        let state = self
+            .reads
+            .read(|read| Ok(read.get::<Resource<Lifecycle<ImageBuildKind>>>(name, &self.home).map(|found| found.value.state().clone())));
         match state {
             Ok(Some(LifecycleState::Requested { failures, .. })) => failures + 1,
             _ => 1,
@@ -293,10 +291,10 @@ impl Actuator<ImageBuildKind> for ImageBuildActuator {
         // A built image is kept where it was delivered; a requested build is built again.
         let state = self
             .reads
-            .read(|read| Ok(state_of::<ImageBuildKind>(read, name, &self.home)?))
+            .read(|read| Ok(read.get::<Resource<Lifecycle<ImageBuildKind>>>(name, &self.home).map(|found| found.value.state().clone())))
             .map_err(|error| Cause::new(CauseCategory::Transient, format!("read image build {name}: {error}")))?;
         Ok(match state {
-            Some(LifecycleState::Realised { identity }) => Backing::Present { identity },
+            Some(LifecycleState::Realised { identity }) => Backing::Present { identity: identity.into() },
             _ => Backing::Absent { reason: None },
         })
     }
@@ -305,7 +303,11 @@ impl Actuator<ImageBuildKind> for ImageBuildActuator {
         let spec = spec_of(request, &self.host);
         let slots = self
             .reads
-            .read(|read| Ok(self.host_slots(read, &spec.architecture)?))
+            .read(|read| {
+                let host = read.get::<HostRecord>(&self.host, &self.home);
+                let observed = read.get::<HostObservation>(&self.host, &self.home).and_then(|found| found.value.architecture.clone());
+                Ok(slots(host.as_ref().map(|found| &*found.value), observed.as_deref(), &spec.architecture))
+            })
             .map_err(|error| infrastructure(format!("read this host's build slots: {error}")))?
             .ok_or_else(|| infrastructure(format!("this host does not build {} images", spec.architecture)))?;
         let _slot = self.running.take(slots).await;
@@ -353,20 +355,20 @@ impl Actuator<ImageBuildKind> for ImageBuildActuator {
         Vec::new()
     }
 
-    fn holder(&self, read: &mut Read<'_>, _: &str, request: &ImageBuildRequest) -> Result<Holding, StoreError> {
+    fn holder(&self, read: &Reading, _: &str, request: &ImageBuildRequest) -> Result<Holding, ReadError> {
         // Held while any home demands the build.
-        Ok(Holding::ended(demands_of(read, &(self.homes)(), &request.launch_of)?.is_empty()))
+        Ok(Holding::ended(demands_of(read, &(self.homes)(), &request.launch_of).is_empty()))
     }
 
-    fn usability(&self, read: &mut Read<'_>, request: &ImageBuildRequest) -> Result<Vec<Usability>, StoreError> {
+    fn usability(&self, read: &Reading, request: &ImageBuildRequest) -> Result<Vec<Usability>, ReadError> {
         let spec = spec_of(request, &self.host);
-        let builds = self.host_slots(read, &spec.architecture)?.is_some();
+        let builds = self.host_slots(read, &spec.architecture).is_some();
         let mut facts = vec![
             Usability { fact: Identity { kind: HOST, name: self.host.clone(), home: self.home.clone() }, usable: builds },
             Usability { fact: Identity { kind: OBSERVATION, name: self.host.clone(), home: self.home.clone() }, usable: builds },
         ];
         // Each demand is followed, so the last one's withdrawal releases the build.
-        facts.extend(demands_of(read, &(self.homes)(), &request.launch_of)?.into_iter().map(|fact| Usability { fact, usable: true }));
+        facts.extend(demands_of(read, &(self.homes)(), &request.launch_of).into_iter().map(|fact| Usability { fact, usable: true }));
         Ok(facts)
     }
 }

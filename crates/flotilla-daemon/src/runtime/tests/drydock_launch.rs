@@ -1340,8 +1340,8 @@ async fn stand_in_built(
             NAMESPACE,
             &empty_meta("claude-max"),
             CredentialSpecSpec {
-                consumer: CredentialConsumer::ClaudeOauth { account_email: "test@example.com".to_string() },
-                source: CredentialSource::Env { name: "TEST_CLAUDE_TOKEN".to_string() },
+                consumer: CredentialConsumer::ClaudeOauth { account_email: "test@example.com".into() },
+                source: CredentialSource::Env { name: "TEST_CLAUDE_TOKEN".into() },
                 lifecycle: CredentialLifecycle::Static,
                 placement: CredentialPlacementRequirements::default(),
                 authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,

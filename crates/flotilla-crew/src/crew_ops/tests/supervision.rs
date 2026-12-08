@@ -504,7 +504,7 @@ async fn read_by_a_repeated_hold(count: usize) -> (u64, u64) {
     let (held, reads) =
         flotilla_store::load_metrics::measure(crew.execute_turn_delivery_hold(&request, &HoldAct::State, "episode limit")).await;
     held.expect("repeated hold");
-    reads.get("Message").map_or((0, 0), |counts| (counts.decoded, counts.converted))
+    reads.get("Message").map_or((0, 0), |counts| (counts.rows, counts.converted))
 }
 
 // Behaviour: a repeated hold finds its crew notice and supervisor signal by their identities,

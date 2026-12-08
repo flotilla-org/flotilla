@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use flotilla_engine_store::{open_home_with, StoreLog};
+use flotilla_engine_store::StoreLog;
 use flotilla_provisioning::engine::{
     environments::{launch_facts, EngineEnvironments},
     launch_log::{LaunchLog, StagedFacts},
@@ -52,8 +52,10 @@ impl EnvironmentFixture {
     pub fn over(home: &str, store: Arc<StoreHandle>) -> Self {
         let staged = StagedFacts::default();
         let log = StoreLog::new(Arc::clone(&store));
-        let lifecycles: Arc<dyn Lifecycles<EnvironmentKind>> =
-            Arc::new(LifecycleHome::new(home, open_home_with(&log, LaunchLog::new(log.clone(), staged.clone())).expect("environments")));
+        let lifecycles: Arc<dyn Lifecycles<EnvironmentKind>> = Arc::new(LifecycleHome::new(
+            home,
+            flotilla_state_machines::Home::with_log(home, LaunchLog::new(log.clone(), staged.clone())).expect("environments"),
+        ));
         let only = home.to_owned();
         let environments = Arc::new(EngineEnvironments::new(Arc::clone(&lifecycles), Arc::clone(&store), move || vec![only.clone()]));
         let reads = Arc::new(
@@ -114,7 +116,11 @@ impl EnvironmentFixture {
 
     /// Ends `name` as `ending` says, realising it first where the ending needs a realised launch.
     pub fn finish(&self, name: &str, ending: Ending<'_>) {
-        let realised = self.lifecycles.get(name).is_some_and(|resource| matches!(resource.state(), LifecycleState::Realised { .. }));
+        let realised = self
+            .lifecycles
+            .get(name)
+            .expect("the engine reads")
+            .is_some_and(|resource| matches!(resource.state(), LifecycleState::Realised { .. }));
         match ending {
             Ending::Ready(identity) => self.ready(name, identity, LaunchFacts::default()),
             Ending::Lost(identity) => {
@@ -138,7 +144,12 @@ impl EnvironmentFixture {
 
     /// Ends `name` lost, as its home's probe reports a backing gone for `reason` (`cgroup_oom`).
     pub fn lose(&self, name: &str, reason: &str) {
-        if !self.lifecycles.get(name).is_some_and(|resource| matches!(resource.state(), LifecycleState::Realised { .. })) {
+        if !self
+            .lifecycles
+            .get(name)
+            .expect("the engine reads")
+            .is_some_and(|resource| matches!(resource.state(), LifecycleState::Realised { .. }))
+        {
             self.ready(name, "backing", LaunchFacts::default());
         }
         self.step(name, Step::Vanished { cause: VanishCause::Lost { reason: Some(reason.into()) } });
@@ -152,11 +163,6 @@ impl EnvironmentFixture {
     /// A failed attempt of `name` that tries no more, kept for its release as a vessel's is.
     pub fn keep_failed(&self, name: &str, cause: &str) {
         self.step(name, Step::Kept(Outcome::Failed { cause: Cause::new(CauseCategory::Refused, cause), retryable: false }));
-    }
-
-    /// Poisons the store's lock, so every read through it fails.
-    pub fn poison(&self) {
-        crate::poison_store(Arc::clone(&self.store));
     }
 
     fn step(&self, name: &str, step: Step) {

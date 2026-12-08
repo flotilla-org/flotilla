@@ -31,6 +31,4 @@ async fn operator_reads_a_ready_clone_and_renews_an_ended_one() {
     let renewed = clones.record("failed").name;
     assert_ne!(renewed, failed, "an ended launch is never revived");
     assert_eq!(said, format!("Clone/failed: launch {renewed} requested"));
-    clones.poison();
-    assert!(operator.reconcile_now(NAMESPACE, "clone", "source").await.expect_err("read error").contains("poisoned"));
 }

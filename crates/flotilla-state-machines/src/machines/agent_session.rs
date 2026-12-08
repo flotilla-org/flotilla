@@ -15,7 +15,7 @@
 
 use std::collections::BTreeSet;
 
-use flotilla_schema::{Described, Part, Reach, Stored, Timestamp};
+use flotilla_schema::{Described, Part, Reach, Stored, Text, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -55,7 +55,7 @@ pub enum EndReason {
 pub struct ActivityObservation {
     pub activity: Activity,
     pub activity_since: Timestamp,
-    pub activity_cause: String,
+    pub activity_cause: Text,
 }
 
 states! {
@@ -66,17 +66,17 @@ states! {
             channel: Channel,
             activity: Option<Activity>,
             activity_since: Option<Timestamp>,
-            activity_cause: Option<String>,
-            harness: Option<String>,
-            thread_id: Option<String>,
+            activity_cause: Option<Text>,
+            harness: Option<Text>,
+            thread_id: Option<Text>,
         } = "li",
         Ended {
             reason: EndReason,
             activity: Option<Activity>,
             activity_since: Option<Timestamp>,
-            activity_cause: Option<String>,
-            harness: Option<String>,
-            thread_id: Option<String>,
+            activity_cause: Option<Text>,
+            harness: Option<Text>,
+            thread_id: Option<Text>,
         } = "en",
         /// Ended, and nothing holds it any more. It keeps what Ended carried, so the session
         /// still reads by name as it ended.
@@ -84,9 +84,9 @@ states! {
             reason: EndReason,
             activity: Option<Activity>,
             activity_since: Option<Timestamp>,
-            activity_cause: Option<String>,
-            harness: Option<String>,
-            thread_id: Option<String>,
+            activity_cause: Option<Text>,
+            harness: Option<Text>,
+            thread_id: Option<Text>,
         } = "re",
     }
 }
@@ -347,7 +347,7 @@ pub struct AgentSessionSpec {
     pub vessel: Option<VesselRef>,
     /// ADR 0047: none only on a session an earlier build created.
     #[store(intern = "rl")]
-    pub role: Option<String>,
+    pub role: Option<Text>,
 }
 
 /// What a session is created with: every new session has its convoy and role.
@@ -435,7 +435,7 @@ impl Machine for AgentSession {
                             .with_observation(Some(ActivityObservation {
                                 activity: edge.activity,
                                 activity_since: h.now(),
-                                activity_cause: edge.cause.clone(),
+                                activity_cause: edge.cause.as_str().into(),
                             }))
                             .with_identity_of(&state)
                     }),
@@ -460,8 +460,8 @@ impl Machine for AgentSession {
                             activity,
                             activity_since,
                             activity_cause,
-                            harness: Some(edge.harness.clone()),
-                            thread_id: Some(edge.thread_id.clone()),
+                            harness: Some(edge.harness.as_str().into()),
+                            thread_id: Some(edge.thread_id.as_str().into()),
                         },
                         ended => ended,
                     }),
@@ -491,7 +491,7 @@ impl Machine for AgentSession {
         _: &mut Admission<'_, AgentSession>,
         AgentSessionRequest { convoy, role, vessel }: AgentSessionRequest,
     ) -> Result<(AgentSessionSpec, AgentSessionState), AgentSessionRefusal> {
-        Ok((AgentSessionSpec { convoy: Some(convoy), vessel, role: Some(role) }, AgentSessionState::live(Channel::Detached)))
+        Ok((AgentSessionSpec { convoy: Some(convoy), vessel, role: Some(role.into()) }, AgentSessionState::live(Channel::Detached)))
     }
 }
 

@@ -877,7 +877,7 @@ impl ResourceManifestReconciler {
             return Err("adoption cannot write a repository-bound charter; commit the desired change to its branch".into());
         }
         let root = match &self.binding {
-            Some(CharterSource::LocalDirectory { directory }) => Path::new(directory),
+            Some(CharterSource::LocalDirectory { directory }) => Path::new(directory.as_str()),
             _ => &self.root,
         };
         let path = root.join(source);
@@ -1200,7 +1200,7 @@ mod tests {
         let cache = tempfile::tempdir().expect("charter cache");
         let backend = EngineReads::open(HOME);
         let source = CharterSource::Repository {
-            repo: repo.path().to_string_lossy().into_owned(),
+            repo: repo.path().to_string_lossy().into_owned().into(),
             branch: "main".into(),
             path: "./charters".into(),
         };
@@ -1270,7 +1270,7 @@ mod tests {
             assert!(refused.source_error.expect("symlink reason").contains("link.yaml"));
         }
         reconciler.binding = Some(CharterSource::Repository {
-            repo: repo.path().to_string_lossy().into_owned(),
+            repo: repo.path().to_string_lossy().into_owned().into(),
             branch: "missing".into(),
             path: "./charters".into(),
         });
@@ -1289,7 +1289,7 @@ mod tests {
         write(&dir.path().join("policy.yaml"), &manifest("laptop", "local"));
         let backend = EngineReads::open(HOME);
         let mut reconciler = ResourceManifestReconciler::new(backend.clone(), roots(&backend), NAMESPACE, cache.path())
-            .with_binding(Some(CharterSource::LocalDirectory { directory: dir.path().to_string_lossy().into_owned() }));
+            .with_binding(Some(CharterSource::LocalDirectory { directory: dir.path().to_string_lossy().into_owned().into() }));
         reconciler.reconcile_once_for_test().await.expect("apply directory");
         let first = test_root(&backend).await.status.expect("status").applied_revision.expect("revision");
         assert!(first.starts_with("local:"));
@@ -1316,9 +1316,13 @@ mod tests {
             let cache = tempfile::tempdir().expect("charter cache");
             let backend = EngineReads::open(HOME);
             let binding = if repository {
-                CharterSource::Repository { repo: repo.path().to_string_lossy().into_owned(), branch: "main".into(), path: String::new() }
+                CharterSource::Repository {
+                    repo: repo.path().to_string_lossy().into_owned().into(),
+                    branch: "main".into(),
+                    path: Default::default(),
+                }
             } else {
-                CharterSource::LocalDirectory { directory: repo.path().to_string_lossy().into_owned() }
+                CharterSource::LocalDirectory { directory: repo.path().to_string_lossy().into_owned().into() }
             };
             let mut reconciler = versioned_reconciler(repo.path(), &backend).await;
             reconciler.root = cache.path().to_path_buf();
@@ -1365,8 +1369,11 @@ mod tests {
         let repo_url = repo.path().to_string_lossy().into_owned();
         let mut reconciler = versioned_reconciler(repo.path(), &backend).await;
         reconciler.root = cache.clone();
-        reconciler =
-            reconciler.with_binding(Some(CharterSource::Repository { repo: repo_url.clone(), branch: "main".into(), path: String::new() }));
+        reconciler = reconciler.with_binding(Some(CharterSource::Repository {
+            repo: repo_url.as_str().into(),
+            branch: "main".into(),
+            path: Default::default(),
+        }));
         reconciler.reconcile_once_for_test().await.expect("apply source");
         let digest = |repo: &str| format!("{:x}", Sha256::digest(repo.as_bytes()));
         let live = cache.join(digest(&repo_url));
@@ -1413,7 +1420,7 @@ mod tests {
         let backend = daemon.resource_reads();
         let mut reconciler = ResourceManifestReconciler::new(backend.clone(), daemon.manifest_roots(), NAMESPACE, source.path())
             .with_declared_source("laptop-charter", daemon.local_host_id().expect("host").to_string())
-            .with_binding(Some(CharterSource::LocalDirectory { directory: source.path().to_string_lossy().into_owned() }));
+            .with_binding(Some(CharterSource::LocalDirectory { directory: source.path().to_string_lossy().into_owned().into() }));
         write(&source.path().join("policy.yaml"), "bad: [");
         assert!(reconciler.reconcile_once_for_test().await.is_err());
         let health = daemon.fleet_health_internal().await.expect("fleet health");
@@ -2429,7 +2436,7 @@ mod registered_charter_tests {
         let good = project(pointer);
         std::fs::write(directory.path().join("project.json"), serde_json::to_string(&good).expect("encode")).expect("write");
         let mut reconciler = ResourceManifestReconciler::new(backend.clone(), roots(&backend), "flotilla", directory.path())
-            .with_binding(Some(CharterSource::LocalDirectory { directory: directory.path().to_string_lossy().into_owned() }));
+            .with_binding(Some(CharterSource::LocalDirectory { directory: directory.path().to_string_lossy().into_owned().into() }));
         reconciler.reconcile_once_for_test().await.expect("initial apply");
         let initial_root = backend.listed::<ManifestRoot>().get("flotilla", &reconciler.root_name()).await.expect("root");
         let initial_project = backend.listed::<Project>().get("flotilla", "app").await.expect("project");
@@ -2612,7 +2619,7 @@ mod registered_charter_tests {
         let mut document = serde_json::json!({"apiVersion": "flotilla.work/v1", "kind": "FulfilmentKind", "metadata": {"name": "fleet-target-host"}, "spec": spec});
         std::fs::write(&path, serde_json::to_string(&document).expect("encode")).expect("fleet policy");
         let mut reconciler = ResourceManifestReconciler::new(fleet_reads, fleet.manifest_roots(), "flotilla", &input)
-            .with_binding(Some(CharterSource::LocalDirectory { directory: input.to_string_lossy().into_owned() }));
+            .with_binding(Some(CharterSource::LocalDirectory { directory: input.to_string_lossy().into_owned().into() }));
         reconciler.reconcile_once_for_test().await.expect("apply fleet policy");
         let topology = spawn_in_memory_request_topology(fleet, host).await.expect("connect daemon stores");
         for cost_class in [flotilla_resources::FulfilmentCostClass::OwnedIdle, flotilla_resources::FulfilmentCostClass::Metered] {

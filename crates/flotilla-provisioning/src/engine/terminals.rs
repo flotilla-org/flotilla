@@ -22,12 +22,12 @@ use flotilla_resources::{
     },
     TerminalSession as OldTerminalSession, TerminalSessionSource,
 };
-use flotilla_schema::{Frozen, Kind, Ref, Timestamp};
-use flotilla_schema_sqlite::{stream::Service, Read, StoreHandle};
+use flotilla_schema::{Frozen, Kind, Ref, Text, Timestamp};
+use flotilla_schema_sqlite::{stream::Service, StoreHandle};
 use flotilla_state_machines::Resource;
 
 use super::{
-    reads::{indexed, keyed, latest, view, ReadError, StoreReads, View},
+    reads::{indexed, keyed, latest, view, ReadError, Reading, StoreReads, View},
     EngineError, Lifecycles,
 };
 use crate::stored::{
@@ -39,20 +39,20 @@ use crate::stored::{
 /// The request `request` makes at `home`.
 pub fn request_of(request: &TerminalLaunchRequest, home: &str) -> Result<TerminalSessionRequest, String> {
     Ok(TerminalSessionRequest {
-        launch_of: request.session.clone(),
+        launch_of: request.session.as_str().into(),
         launch: 0,
         environment: Ref::new(request.environment.clone(), home),
         holder: request.vessel.as_deref().map(Holder::vessel),
-        role: request.role.clone(),
-        pool: request.pool.clone(),
-        cwd: request.cwd.clone(),
-        env: request.env.clone(),
+        role: request.role.as_str().into(),
+        pool: request.pool.as_str().into(),
+        cwd: request.cwd.as_str().into(),
+        env: request.env.iter().map(|(name, value)| (name.into(), value.into())).collect(),
         source: match &request.source {
-            TerminalLaunchSource::Tool { command } => Launch::Tool { command: command.clone() },
+            TerminalLaunchSource::Tool { command } => Launch::Tool { command: command.as_str().into() },
             TerminalLaunchSource::Agent { capability, adapter, model, brief } => Launch::Agent {
-                capability: capability.clone(),
-                adapter: adapter.clone(),
-                model: model.clone(),
+                capability: capability.as_str().into(),
+                adapter: adapter.as_deref().map(Text::from),
+                model: model.as_deref().map(Text::from),
                 brief: Frozen::new(brief.clone()).map_err(|error| format!("freeze the brief: {error}"))?,
             },
         },
@@ -65,14 +65,14 @@ pub fn request_of(request: &TerminalLaunchRequest, home: &str) -> Result<Termina
 pub fn request_of_old(obj: &flotilla_resources::ResourceObject<OldTerminalSession>, home: &str) -> Result<TerminalSessionRequest, String> {
     let spec = &obj.spec;
     let (source, holder) = match &spec.source {
-        TerminalSessionSource::Tool { command } => (Launch::Tool { command: command.clone() }, None),
+        TerminalSessionSource::Tool { command } => (Launch::Tool { command: command.as_str().into() }, None),
         TerminalSessionSource::Agent { selector, brief, context, .. } => {
             let brief = brief.clone();
             (
                 Launch::Agent {
-                    capability: selector.capability.clone(),
-                    adapter: selector.adapter.clone(),
-                    model: selector.model.clone(),
+                    capability: selector.capability.as_str().into(),
+                    adapter: selector.adapter.as_deref().map(Text::from),
+                    model: selector.model.as_deref().map(Text::from),
                     brief: Frozen::new(brief).map_err(|error| format!("freeze the brief: {error}"))?,
                 },
                 Some(Holder::vessel(&context.vessel_ref)),
@@ -80,14 +80,14 @@ pub fn request_of_old(obj: &flotilla_resources::ResourceObject<OldTerminalSessio
         }
     };
     Ok(TerminalSessionRequest {
-        launch_of: obj.metadata.name.clone(),
+        launch_of: obj.metadata.name.as_str().into(),
         launch: 0,
         environment: Ref::new(spec.env_ref.clone(), home),
         holder,
-        role: spec.role.clone(),
-        pool: spec.pool.clone(),
-        cwd: spec.cwd.clone(),
-        env: spec.env.clone(),
+        role: spec.role.as_str().into(),
+        pool: spec.pool.as_str().into(),
+        cwd: spec.cwd.as_str().into(),
+        env: spec.env.iter().map(|(name, value)| (name.into(), value.into())).collect(),
         source,
         agent_session: None,
     })
@@ -101,24 +101,24 @@ pub fn holder_vessel(holder: &Holder) -> Option<&str> {
 /// The launch request `request` shows its readers.
 pub fn launch_request_of(request: &TerminalSessionRequest) -> TerminalLaunchRequest {
     TerminalLaunchRequest {
-        session: request.launch_of.clone(),
-        environment: request.environment.name.clone(),
+        session: request.launch_of.to_string(),
+        environment: request.environment.name.to_string(),
         vessel: request.holder.as_ref().and_then(holder_vessel).map(str::to_owned),
-        role: request.role.clone(),
-        pool: request.pool.clone(),
-        cwd: request.cwd.clone(),
-        env: request.env.clone(),
+        role: request.role.to_string(),
+        pool: request.pool.to_string(),
+        cwd: request.cwd.to_string(),
+        env: request.env.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect(),
         source: source_of(&request.source),
     }
 }
 
 fn source_of(launch: &Launch) -> TerminalLaunchSource {
     match launch {
-        Launch::Tool { command } => TerminalLaunchSource::Tool { command: command.clone() },
+        Launch::Tool { command } => TerminalLaunchSource::Tool { command: command.to_string() },
         Launch::Agent { capability, adapter, model, brief } => TerminalLaunchSource::Agent {
-            capability: capability.clone(),
-            adapter: adapter.clone(),
-            model: model.clone(),
+            capability: capability.to_string(),
+            adapter: adapter.as_deref().map(String::from),
+            model: model.as_deref().map(String::from),
             brief: brief.value().clone(),
         },
     }
@@ -127,11 +127,11 @@ fn source_of(launch: &Launch) -> TerminalLaunchSource {
 /// The facts `facts` show their readers.
 pub fn facts_view(facts: &TerminalLaunchFacts) -> FactsView {
     FactsView {
-        endpoint: facts.endpoint.as_ref().map(|endpoint| (endpoint.runtime_root.clone(), endpoint.daemon.clone())),
+        endpoint: facts.endpoint.as_ref().map(|endpoint| (endpoint.runtime_root.to_string(), endpoint.daemon.to_string())),
         agent: facts.agent.as_ref().map(|agent| AgentLaunch {
-            adapter: agent.adapter.clone(),
-            model: agent.model.clone(),
-            stance: agent.stance.clone(),
+            adapter: agent.adapter.to_string(),
+            model: agent.model.as_deref().map(String::from),
+            stance: agent.stance.to_string(),
         }),
         build_jobs: facts.build_jobs,
     }
@@ -144,11 +144,11 @@ pub fn stored_facts(facts: &FactsView) -> TerminalLaunchFacts {
         endpoint: facts
             .endpoint
             .as_ref()
-            .map(|(runtime_root, daemon)| TerminalEndpoint { runtime_root: runtime_root.clone(), daemon: daemon.clone() }),
+            .map(|(runtime_root, daemon)| TerminalEndpoint { runtime_root: runtime_root.as_str().into(), daemon: daemon.as_str().into() }),
         agent: facts.agent.as_ref().map(|agent| StoredAgent {
-            adapter: agent.adapter.clone(),
-            model: agent.model.clone(),
-            stance: agent.stance.clone(),
+            adapter: agent.adapter.as_str().into(),
+            model: agent.model.as_deref().map(Text::from),
+            stance: agent.stance.as_str().into(),
         }),
         build_jobs: facts.build_jobs,
     }
@@ -159,30 +159,14 @@ fn time(at: Timestamp) -> DateTime<Utc> {
 }
 
 /// `view` as a reader sees it, with the facts its launch was realised with.
-pub(crate) fn record(read: &mut Read<'_>, view: View<TerminalSessionKind>) -> Result<TerminalRecord, ReadError> {
-    let facts = match read.resolve(TerminalLaunchFacts::CODE, &view.name, &view.home)? {
-        Some(id) => read.load::<TerminalLaunchFacts>(id)?.map(|loaded| facts_view(&loaded.value)),
-        None => None,
-    };
+pub(crate) fn record(read: &Reading, view: View<TerminalSessionKind>) -> Result<TerminalRecord, ReadError> {
+    let facts = read.get::<TerminalLaunchFacts>(&view.name, &view.home).map(|found| facts_view(&found.value));
     Ok(record_with(view, facts))
 }
 
 /// The facts of every launch realised at `home`, by launch: one scan, joined by the caller.
-fn facts_at(read: &mut Read<'_>, home: &str) -> Result<HashMap<String, FactsView>, ReadError> {
-    let mut facts = HashMap::new();
-    let mut after = None;
-    loop {
-        let page = read.scan::<TerminalLaunchFacts>(home, after, 64)?;
-        for id in page.ids {
-            if let Some(loaded) = read.load::<TerminalLaunchFacts>(id)? {
-                facts.insert(loaded.name, facts_view(&loaded.value));
-            }
-        }
-        after = page.next;
-        if after.is_none() {
-            return Ok(facts);
-        }
-    }
+fn facts_at(read: &Reading, home: &str) -> Result<HashMap<String, FactsView>, ReadError> {
+    Ok(read.every::<TerminalLaunchFacts>(home).into_iter().map(|found| (found.name, facts_view(&found.value))).collect())
 }
 
 /// `view` as a reader sees it, with `facts`, those its launch was realised with.
@@ -190,13 +174,13 @@ fn record_with(view: View<TerminalSessionKind>, facts: Option<FactsView>) -> Ter
     let requested_at = view.created;
     let request = &view.request;
     TerminalRecord {
-        environment: request.environment.name.clone(),
-        environment_home: request.environment.home.clone(),
+        environment: request.environment.name.to_string(),
+        environment_home: request.environment.home.to_string(),
         vessel: request.holder.as_ref().and_then(holder_vessel).map(str::to_owned),
-        role: request.role.clone(),
-        pool: request.pool.clone(),
-        cwd: request.cwd.clone(),
-        env: request.env.clone(),
+        role: request.role.to_string(),
+        pool: request.pool.to_string(),
+        cwd: request.cwd.to_string(),
+        env: request.env.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect(),
         source: source_of(&request.source),
         requested_at,
         since: time(view.since),
@@ -207,7 +191,7 @@ fn record_with(view: View<TerminalSessionKind>, facts: Option<FactsView>) -> Ter
         agent_session: request
             .agent_session
             .as_ref()
-            .map(|session| session.name.clone())
+            .map(|session| session.name.to_string())
             .or_else(|| matches!(request.source, Launch::Agent { .. }).then(|| view.name.clone())),
         name: view.name,
         home: view.home,
@@ -268,12 +252,9 @@ impl EngineTerminals {
         let changes = self.changes.clone();
         Ok(tokio::spawn(async move {
             loop {
-                let followed = watch.next(|_, followed| Ok(followed.into_iter().map(terminal_change).collect::<Vec<_>>())).await;
-                match followed {
-                    // No follower is no reason to stop: one may subscribe later.
-                    Ok(followed) => followed.into_iter().for_each(|change| drop(changes.send(change))),
-                    Err(error) => tracing::warn!(%error, "the terminal sessions' changes could not be read from the log; retrying"),
-                }
+                watch.woken().await;
+                // No follower is no reason to stop: one may subscribe later.
+                watch.take().into_iter().map(terminal_change).for_each(|change| drop(changes.send(change)));
             }
         }))
     }
@@ -285,7 +266,7 @@ impl EngineTerminals {
     fn records(
         &self,
         what: &str,
-        views: impl FnOnce(&mut Read<'_>) -> Result<Vec<View<TerminalSessionKind>>, ReadError>,
+        views: impl FnOnce(&Reading) -> Result<Vec<View<TerminalSessionKind>>, ReadError>,
     ) -> Result<Vec<TerminalRecord>, String> {
         let records: Vec<TerminalRecord> = self
             .reads
@@ -296,19 +277,10 @@ impl EngineTerminals {
     }
 
     /// Every launch at `home`, joined with the facts of that home's launches read in one scan.
-    fn scan(read: &mut Read<'_>, home: &str) -> Result<Vec<TerminalRecord>, ReadError> {
-        let mut views = Vec::new();
-        let mut after = None;
-        loop {
-            let page = read.scan::<Resource<TerminalSession>>(home, after, 64)?;
-            for id in page.ids {
-                views.extend(view::<TerminalSessionKind>(read, id)?);
-            }
-            after = page.next;
-            if after.is_none() {
-                break;
-            }
-        }
+    fn scan(read: &Reading, home: &str) -> Result<Vec<TerminalRecord>, ReadError> {
+        let mut held = read.every::<Resource<TerminalSession>>(home);
+        held.sort_by_key(|found| found.arrival);
+        let views = held.into_iter().map(|found| view::<TerminalSessionKind>(read, found)).collect::<Result<Vec<_>, _>>()?;
         let mut facts = facts_at(read, home)?;
         Ok(views
             .into_iter()
@@ -323,7 +295,7 @@ impl EngineTerminals {
     fn scanned(
         &self,
         what: &str,
-        scanned: impl FnOnce(&mut Read<'_>) -> Result<Vec<TerminalRecord>, ReadError>,
+        scanned: impl FnOnce(&Reading) -> Result<Vec<TerminalRecord>, ReadError>,
     ) -> Result<Vec<TerminalRecord>, String> {
         let records = self.reads.read(scanned).map_err(|error| format!("engine terminal sessions {what}: {error}"))?;
         self.launches_read.fetch_add(records.len() as u64, Ordering::Relaxed);
@@ -333,7 +305,7 @@ impl EngineTerminals {
     /// One try at the launch that serves `request` for its session.
     fn serve(&self, request: &TerminalSessionRequest) -> Result<String, EngineError> {
         let session = &request.launch_of;
-        match self.lifecycles.newest_launch(session) {
+        match self.lifecycles.newest_launch(session)? {
             Some(held) if held.spec().environment != request.environment || held.spec().holder != request.holder => {
                 Err(EngineError::Failed(format!(
                     "terminal session {session} is held in environment {} for {:?}",
@@ -355,9 +327,8 @@ impl TerminalRecords for EngineTerminals {
     }
 
     fn cursor(&self) -> Option<Box<dyn flotilla_resources::lifecycle_reads::ChangeCursor<TerminalChange>>> {
-        let cursor = super::log_cursor::LogCursor::start(
-            self.reads.clone(),
-            Arc::clone(&self.homes),
+        let cursor = super::kind_cursor::KindCursor::start(
+            &self.reads,
             [<Resource<TerminalSession> as Kind>::CODE, TerminalLaunchFacts::CODE],
             terminal_change,
         );
@@ -423,7 +394,8 @@ impl TerminalRecords for EngineTerminals {
     fn live(&self) -> Result<Vec<TerminalRecord>, String> {
         // The writer holds this home's live launches; each is read by key, so the read follows
         // the launches that can still change, not the history retained beside them.
-        let names: Vec<String> = self.lifecycles.live().iter().map(|launch| launch.name().to_owned()).collect();
+        let names: Vec<String> =
+            self.lifecycles.live().map_err(|error| error.to_string())?.iter().map(|launch| launch.name().to_owned()).collect();
         let home = self.home().to_owned();
         self.scanned("live here", |read| {
             let mut records = Vec::with_capacity(names.len());
@@ -483,7 +455,11 @@ impl TerminalRecords for EngineTerminals {
     }
 
     fn renew(&self, session: &str) -> Result<TerminalRenewal, String> {
-        let held = self.lifecycles.newest_launch(session).ok_or_else(|| format!("terminal session {session} is not held here"))?;
+        let held = self
+            .lifecycles
+            .newest_launch(session)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("terminal session {session} is not held here"))?;
         let newest = held.name().to_owned();
         if held.state().accepting() {
             let record = self.get(&newest, None)?.ok_or_else(|| format!("terminal session {newest} is not held here"))?;

@@ -13,7 +13,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use flotilla_engine_store::{open_home, StoreLog};
+use flotilla_engine_store::StoreLog;
 use flotilla_environment::environment::{
     image::{BuiltImage, FailedImageBuild, ImageBuildRequest, ImageDeliveryTarget, SecretFile},
     registry_auth::{RegistryAuthMaterial, RegistryConfig},
@@ -281,8 +281,10 @@ impl Builder {
             Arc::new(move |_: &Committed<'_>| commits.notify_waiters())
         };
         service.on_commit(Arc::downgrade(&listener));
-        let lifecycles: Arc<dyn Lifecycles<ImageBuildKind>> =
-            Arc::new(LifecycleHome::new(BUILDER_HOME, open_home(StoreLog::new(service.store())).expect("image builds")));
+        let lifecycles: Arc<dyn Lifecycles<ImageBuildKind>> = Arc::new(LifecycleHome::new(
+            BUILDER_HOME,
+            flotilla_state_machines::Home::with_log(BUILDER_HOME, StoreLog::new(service.store())).expect("image builds"),
+        ));
         let builds = Arc::new(EngineImageBuilds::over(Arc::clone(&lifecycles), Arc::clone(&service)));
         let reads: Arc<dyn LifecycleReads> = Arc::new(
             LifecycleReadPort::new(StoreReads::new(service.store()), BUILDER_HOME.to_owned())
@@ -408,7 +410,7 @@ pub fn demands_at(store: Arc<StoreHandle>, home: &str) -> Vec<String> {
 /// Writes host `host`'s Host record at `home`, offering `capacity`, and its observed `architecture`.
 pub fn write_host(store: &StoreHandle, home: &str, host: &str, architecture: &str, capacity: Option<ImageBuildCapacity>) {
     let record = HostRecord::new(&HostSpec { image_build_capacity: capacity, ..Default::default() });
-    let observation = HostObservation { architecture: Some(architecture.to_owned()), ..Default::default() };
+    let observation = HostObservation { architecture: Some(architecture.into()), ..Default::default() };
     let mut store = store.lock().expect("store");
     let mut write = store.write().expect("write");
     let change = write.open_change(&NewChange::new("probe", Timestamp::from_datetime(&flotilla_resources::clock::now()))).expect("change");
@@ -466,8 +468,10 @@ impl ImageBuildFixture {
     }
 
     fn over_homes(home: &str, store: Arc<StoreHandle>, homes: impl Fn() -> Vec<String> + Send + Sync + 'static) -> Self {
-        let lifecycles: Arc<dyn Lifecycles<ImageBuildKind>> =
-            Arc::new(LifecycleHome::new(home, open_home(StoreLog::new(Arc::clone(&store))).expect("image builds")));
+        let lifecycles: Arc<dyn Lifecycles<ImageBuildKind>> = Arc::new(LifecycleHome::new(
+            home,
+            flotilla_state_machines::Home::with_log(home, StoreLog::new(Arc::clone(&store))).expect("image builds"),
+        ));
         let builds = Arc::new(EngineImageBuilds::new(Arc::clone(&lifecycles), Arc::clone(&store), homes));
         let reads: Arc<dyn LifecycleReads> = Arc::new(
             LifecycleReadPort::new(StoreReads::new(Arc::clone(&store)), home.to_owned())
@@ -512,7 +516,7 @@ impl ImageBuildFixture {
     /// Ends build `name`'s newest launch as `ending` says, building it first where the ending
     /// needs a built image.
     pub fn finish(&self, name: &str, ending: Ending<'_>) {
-        let launch = self.lifecycles.newest_launch(name).expect("launched");
+        let launch = self.lifecycles.newest_launch(name).expect("the engine reads").expect("launched");
         let realised = matches!(launch.state(), LifecycleState::Realised { .. });
         let launch = launch.name().to_owned();
         let realise = |identity: &str| {
@@ -535,11 +539,6 @@ impl ImageBuildFixture {
                 self.step(&launch, Step::Attempted(Outcome::Failed { cause: Cause::new(CauseCategory::Refused, cause), retryable: false }))
             }
         }
-    }
-
-    /// Poisons the store's lock, so every read through it fails.
-    pub fn poison(&self) {
-        crate::poison_store(Arc::clone(&self.store));
     }
 
     fn step(&self, launch: &str, step: Step) {

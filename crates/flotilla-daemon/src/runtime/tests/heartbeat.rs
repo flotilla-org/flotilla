@@ -514,8 +514,8 @@ async fn a_credential_declared_after_a_heartbeat_is_held_without_waiting_for_the
             NAMESPACE,
             &empty_meta("lab-forge"),
             CredentialSpecSpec {
-                consumer: CredentialConsumer::GitHttpToken { host: "forge.test".to_string(), username: "crew".to_string() },
-                source: CredentialSource::Env { name: "TEST_FORGE_TOKEN".to_string() },
+                consumer: CredentialConsumer::GitHttpToken { host: "forge.test".into(), username: "crew".into() },
+                source: CredentialSource::Env { name: "TEST_FORGE_TOKEN".into() },
                 lifecycle: CredentialLifecycle::Static,
                 placement: CredentialPlacementRequirements::default(),
                 authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,
@@ -905,18 +905,22 @@ async fn unknown_observation_keeps_a_gui_grant() {
 }
 
 /// What `tick` cost: its output, its reads of Hosts by kind, and the entries this home's log
-/// gained while it ran.
+/// gained while it ran. The port's reads are its calls; a stored kind's are the records decoded
+/// from the store, which the views read only for this home's new entries.
 async fn host_tick_cost<F: std::future::Future>(daemon: &InProcessDaemon, tick: F) -> (F::Output, HostReads, u64) {
     let store = daemon.decided_store();
     let logged = || store.last_sequence(store.home()).expect("this home's sequence");
     let before = logged();
-    // The Hosts' resident records read every earlier write first, so their catching up is not counted.
+    // The Hosts' views read every earlier write first, so their catching up is not counted.
     daemon.resource_reads().listed::<Host>().local(NAMESPACE).await.expect("hosts");
     let (output, reads) = flotilla_store::load_metrics::measure(tick).await;
     let host_reads = reads
         .into_iter()
         .filter(|(kind, _)| kind.starts_with("Host"))
-        .map(|(kind, counts)| (kind, counts.keyed + counts.index + counts.whole_kind))
+        .map(|(kind, counts)| {
+            let reads = if kind.ends_with(" port") { counts.keyed + counts.index + counts.whole_kind } else { counts.decoded };
+            (kind, reads)
+        })
         .filter(|(_, reads)| *reads > 0)
         .collect();
     (output, HostReads(host_reads), logged() - before)

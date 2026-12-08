@@ -28,7 +28,7 @@ pub const COVERING: usize = 48;
 
 pub fn receiver(tc: &TestCase) -> Receiver {
     let kind = code_enum(tc, Pick::Draw, &[ConsumerKind::AgentSession, ConsumerKind::Service]);
-    Receiver { kind, id: name(tc), host: name(tc) }
+    Receiver { kind, id: name(tc).into(), host: name(tc).into() }
 }
 
 /// Agent session `id` on `host`, as a receiver.
@@ -71,7 +71,7 @@ pub fn references(tc: &TestCase, pick: Pick) -> Vec<MessageReference> {
     let mut first = true;
     list(tc, pick, 3, |_| {
         let subject = std::mem::take(&mut first) && tc.draw(gs::booleans());
-        MessageReference { address: address(tc), revision: text(tc), subject }
+        MessageReference { address: address(tc), revision: text(tc).into(), subject }
     })
 }
 
@@ -93,7 +93,7 @@ pub fn reason(tc: &TestCase, pick: Pick) -> DropReason {
         1 => DropReason::Expired,
         2 => DropReason::Superseded { by: address(tc) },
         3 => DropReason::Withdrawn { by: address(tc), authority: address(tc) },
-        4 => DropReason::Failed { detail: text(tc) },
+        4 => DropReason::Failed { detail: text(tc).into() },
         _ => DropReason::ConsumerUnreachable { by: address(tc), authority: address(tc) },
     }
 }
@@ -215,7 +215,7 @@ pub fn candidates(tc: &TestCase, message: &Resource<Message>) -> Vec<Candidate<M
     candidates.push((DropMessage { reason: DropReason::Undeliverable }.into(), boxed(world), now));
     let mut world = MemoryMessageWorld::default();
     world.delivery_failure.put(&own(), ());
-    candidates.push((DropMessage { reason: DropReason::Failed { detail: text(tc) } }.into(), boxed(world), now));
+    candidates.push((DropMessage { reason: DropReason::Failed { detail: text(tc).into() } }.into(), boxed(world), now));
     candidates
 }
 

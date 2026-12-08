@@ -166,6 +166,8 @@ fn pump(from: &Service, from_home: &str, to: &Service, cursor: Option<u64>) -> u
         flotilla_schema_sqlite::stream::Follower::new(store).receive(from_home, |sink| frames.iter().try_for_each(|frame| sink(frame)))
     })
     .expect("follow");
+    // As the daemon's replication does, it writes the home's view.
+    flotilla_engine_store::views::Views::of(&to.store()).and_then(|views| views.bring_up(from_home)).expect("the home's view");
     next
 }
 

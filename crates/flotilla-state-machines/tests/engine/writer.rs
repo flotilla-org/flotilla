@@ -32,7 +32,7 @@ fn cause(detail: &str) -> Cause {
 /// A home with one latch, `l`, loaded with two shots, that fires without
 /// spending itself.
 fn latch() -> Home<LatchMachine> {
-    let mut home = Home::new("kiwi").expect("valid declaration");
+    let home = Home::new("kiwi").expect("valid declaration");
     home.create("l", false, &Table::new(), Timestamp(0)).expect("created");
     home.apply("l", Load { shots: 2 }, &Table::new(), at(0)).expect("loaded");
     home
@@ -62,7 +62,7 @@ fn judge_retry(latch: &Resource<LatchMachine>, policy: &AttemptPolicy, now: Time
 // home's log gives the create (the first: 1).
 #[test]
 fn creation_stores_the_admitted_state() {
-    let mut home = Home::<LatchMachine>::new("kiwi").expect("valid declaration");
+    let home = Home::<LatchMachine>::new("kiwi").expect("valid declaration");
     let created = home.create("l", true, &Table::new(), Timestamp(0)).expect("created").resource;
     assert_eq!((created.state(), created.spec(), created.version()), (&armed(0), &true, Version(1)));
     assert!(home.log().history("l", Version(0), usize::MAX).is_empty(), "a create is no edge");
@@ -73,41 +73,41 @@ fn creation_stores_the_admitted_state() {
 // the gate's reads; the writer goes to the log with it, as its change's (#4024).
 #[test]
 fn an_applied_edge_stores_the_next_state_and_appends_its_event() {
-    let mut home = latch();
+    let home = latch();
     let world = raised("bell");
     let event = home.apply("l", fire("bell"), &world, at(7)).expect("fires");
     assert_eq!((event.edge, &event.arguments.edge), (LatchEdgeKind::Fire, &LatchEdge::Fire(fire("bell"))));
     assert_eq!((event.from, event.to, event.at), (LatchLabel::Armed, LatchLabel::Fired, at(7)));
     assert_eq!(event.arguments.reads, [InputRead { kind: "signal".into(), name: "bell".into(), version: Some(Version(1)) }]);
-    let resource = home.get("l").expect("exists");
+    let resource = home.get("l").expect("the log reads").expect("exists");
     assert_eq!(resource.state(), &Latch::Fired { shots: 1, by: "bell".into() });
     let history = home.log().history("l", Version(0), usize::MAX);
     assert_eq!((resource.label(), resource.version(), history.len()), (LatchLabel::Fired, Version(3), 2));
-    assert_eq!(history[1], (Version(3), &event), "the event the home returned, logged at the version it adopted");
+    assert_eq!(history[1], (Version(3), event.clone()), "the event the home returned, logged at the version it adopted");
 }
 
 // Refusals go back to the caller and are never recorded.
 #[test]
 fn a_refusal_records_nothing() {
-    let mut home = latch();
+    let home = latch();
     let empty = Table::new();
     assert_eq!(home.apply("l", fire("bell"), &empty, at(1)).err(), Some(WriteError::Refused(LatchRefusal::NoSignal)));
     assert_eq!(home.apply("l", ReArm, &empty, at(1)).err(), Some(WriteError::Refused(LatchRefusal::WrongState)));
     assert_eq!(home.apply("l", Load { shots: 0 }, &empty, at(1)).err(), Some(WriteError::Refused(LatchRefusal::NoShots)));
-    let resource = home.get("l").expect("exists");
+    let resource = home.get("l").expect("the log reads").expect("exists");
     assert_eq!((resource.state(), resource.version(), home.log().history("l", Version(0), usize::MAX).len()), (&armed(2), Version(2), 1));
 }
 
 // An end refuses every edge, attempts and notes too, with the end's reason.
 #[test]
 fn an_ended_resource_refuses_every_edge() {
-    let mut home = latch();
+    let home = latch();
     home.apply("l", Withdraw { reason: "no longer wanted".into() }, &Table::new(), at(1)).expect("withdrawn");
     let ended = Some(WriteError::Refused(LatchRefusal::Ended("the latch was withdrawn")));
     assert_eq!(home.apply("l", ReArm, &Table::new(), at(2)).err(), ended);
     assert_eq!(home.apply("l", succeeded(), &Table::new(), at(2)).err(), ended);
     assert_eq!(home.apply("l", note(), &Table::new(), at(2)).err(), ended);
-    let resource = home.get("l").expect("exists");
+    let resource = home.get("l").expect("the log reads").expect("exists");
     assert_eq!(resource.state(), &Latch::Withdrawn { reason: "no longer wanted".into() });
     assert_eq!((resource.version(), home.log().history("l", Version(0), usize::MAX).len()), (Version(3), 2));
 }
@@ -116,11 +116,11 @@ fn an_ended_resource_refuses_every_edge() {
 // declared from, and its event carries its outcome.
 #[test]
 fn an_attempt_is_an_edge_on_its_labels() {
-    let mut home = latch();
+    let home = latch();
     let event = home.apply("l", failed("down", true), &Table::new(), at(1)).expect("attempted");
     assert_eq!((event.edge, event.from, event.to), (LatchEdgeKind::Try, LatchLabel::Armed, LatchLabel::Armed));
     assert_eq!(event.arguments.edge, LatchEdge::Try(failed("down", true)));
-    let state = home.get("l").expect("exists").state().clone();
+    let state = home.get("l").expect("the log reads").expect("exists").state().clone();
     assert_eq!(tally(&state).0, 1);
     home.apply("l", fire("bell"), &raised("bell"), at(2)).expect("fired");
     assert_eq!(home.apply("l", succeeded(), &Table::new(), at(3)).err(), Some(WriteError::Refused(LatchRefusal::WrongState)));
@@ -130,13 +130,13 @@ fn an_attempt_is_an_edge_on_its_labels() {
 // and the version rises, and the declaration names the master it is about.
 #[test]
 fn an_edge_about_a_master_records_only_its_event() {
-    let mut home = latch();
-    let before = home.get("l").expect("exists").state().clone();
+    let home = latch();
+    let before = home.get("l").expect("the log reads").expect("exists").state().clone();
     let event = home.apply("l", note(), &Table::new(), at(1)).expect("noted");
     assert_eq!(home.definition().master(&event.arguments.edge).as_deref(), Some("m"));
     assert_eq!(home.definition().master(&fire("bell").into()), None);
     assert!(home.definition().find(LatchEdgeKind::Note).expect("declared").has_master());
-    let resource = home.get("l").expect("exists");
+    let resource = home.get("l").expect("the log reads").expect("exists");
     assert_eq!((resource.state(), resource.version(), home.log().history("l", Version(0), usize::MAX).len()), (&before, Version(3), 2));
 }
 
@@ -147,27 +147,28 @@ fn an_edge_about_a_master_records_only_its_event() {
 // above the log's sequence moves on past it.
 #[test]
 fn the_memory_log_sequences_its_home_and_pages_history() {
-    let mut home = latch();
+    let home = latch();
     home.create("m", false, &Table::new(), Timestamp(0)).expect("created");
     home.apply("m", Load { shots: 1 }, &Table::new(), at(1)).expect("loaded");
     home.apply("l", note(), &Table::new(), at(2)).expect("noted");
-    let versions = (home.get("l").expect("l").version(), home.get("m").expect("m").version());
+    let versions =
+        (home.get("l").expect("the log reads").expect("l").version(), home.get("m").expect("the log reads").expect("m").version());
     assert_eq!((versions, home.log().last_sequence()), ((Version(5), Version(4)), 5), "l took 1, 2 and 5; m 3 and 4");
     let page =
         |after: u64| home.log().history("l", Version(after), 1).iter().map(|(version, event)| (version.0, event.edge)).collect::<Vec<_>>();
     assert_eq!((page(0), page(2), page(5)), (vec![(2, LatchEdgeKind::Load)], vec![(5, LatchEdgeKind::Note)], vec![]));
 
-    let l = home.get("l").expect("l");
+    let l = home.get("l").expect("the log reads").expect("l");
     let stored = Resource::stored("far", *l.spec(), l.stored_state().clone(), Version(40));
-    let mut restored = Home::<LatchMachine>::new("kiwi").expect("valid declaration");
-    restored.restore(stored).expect("restored");
+    let restored = Home::<LatchMachine>::new("kiwi").expect("valid declaration");
+    restored.log().restore(stored).expect("restored");
     restored.apply("far", note(), &Table::new(), at(3)).expect("noted");
-    assert_eq!(restored.get("far").expect("far").version(), Version(41));
+    assert_eq!(restored.get("far").expect("the log reads").expect("far").version(), Version(41));
 }
 
 #[test]
 fn creation_refuses_a_duplicate_name_and_unknown_names_are_reported() {
-    let mut home = latch();
+    let home = latch();
     assert_eq!(home.create("l", true, &Table::new(), Timestamp(0)).err(), Some(WriteError::Exists("l".into())));
     assert_eq!(home.apply("x", ReArm, &Table::new(), at(1)).err(), Some(WriteError::Unknown("x".into())));
     assert_eq!(home.judge("x", &Table::new(), at(1), |h| h.state().clone()).err(), Some(WriteError::Unknown("x".into())));
@@ -228,26 +229,26 @@ fn admission_outside_the_initial_label_is_a_fault() {
             Ok(((), Latch::Spent { shots: 0 }))
         }
     }
-    let mut home = Home::<Late>::new("kiwi").expect("valid declaration");
+    let home = Home::<Late>::new("kiwi").expect("valid declaration");
     assert_eq!(
         home.create("l", (), &Table::new(), Timestamp(0)).err(),
         Some(WriteError::Fault(Fault::Initial { state: LatchLabel::Spent }))
     );
-    assert!(home.get("l").is_none());
+    assert!(home.get("l").expect("the log reads").is_none());
 }
 
 // A retry judgement reads the state's tally, records no read, and changes nothing.
 #[test]
 fn a_retry_judgement_reads_the_tally_and_writes_nothing() {
-    let mut home = latch();
+    let home = latch();
     home.apply("l", failed("down", true), &Table::new(), at(10)).expect("attempted");
     let policy = AttemptPolicy { max_failures: 3, base: 100, factor: 2, cap: 1_000 };
-    let before = home.get("l").expect("exists").version();
-    let judged = judge_retry(home.get("l").expect("exists"), &policy, at(20));
+    let before = home.get("l").expect("the log reads").expect("exists").version();
+    let judged = judge_retry(&home.get("l").expect("the log reads").expect("exists"), &policy, at(20));
     assert_eq!(judged.value, Retry { failures: 1, schedule: Schedule::At(at(110)), last_cause: Some(cause("down")) });
     assert_eq!(judged.valid_until, Some(at(110)));
     assert!(judged.reads.is_empty(), "the tally is the resource's own state");
-    assert_eq!(home.get("l").expect("exists").version(), before);
+    assert_eq!(home.get("l").expect("the log reads").expect("exists").version(), before);
 }
 
 // A success clears the window's failures; failures exhaust it at the policy's
@@ -255,8 +256,8 @@ fn a_retry_judgement_reads_the_tally_and_writes_nothing() {
 #[test]
 fn the_tally_counts_consecutive_failures_in_the_window() {
     let policy = AttemptPolicy::immediate(2);
-    let mut home = latch();
-    let retry_now = |home: &Home<LatchMachine>| judge_retry(home.get("l").expect("exists"), &policy, at(30)).value;
+    let home = latch();
+    let retry_now = |home: &Home<LatchMachine>| judge_retry(&home.get("l").expect("the log reads").expect("exists"), &policy, at(30)).value;
     home.apply("l", failed("down", true), &Table::new(), at(10)).expect("attempted");
     home.apply("l", succeeded(), &Table::new(), at(11)).expect("attempted");
     assert_eq!(retry_now(&home), Retry { failures: 0, schedule: Schedule::Now, last_cause: None });
@@ -356,7 +357,7 @@ fn the_writer_follows_its_rules_over_any_sequence(tc: hegel::TestCase) {
     let spent = tc.draw(gs::booleans());
     let steps = tc.draw(gs::integers::<usize>().min_value(1).max_value(40));
     let policy = AttemptPolicy { max_failures: tc.draw(gs::integers::<u32>().min_value(1).max_value(3)), base: 50, factor: 2, cap: 300 };
-    let mut home = Home::<LatchMachine>::new("kiwi").expect("valid");
+    let home = Home::<LatchMachine>::new("kiwi").expect("valid");
     home.create("l", spent, &Table::new(), Timestamp(0)).expect("created");
     let mut model = Model { state: armed(0), version: 1, attempts: Vec::new(), before: 0 };
     let mut now = 0i64;
@@ -417,7 +418,7 @@ fn the_writer_follows_its_rules_over_any_sequence(tc: hegel::TestCase) {
             (Err(WriteError::Refused(actual)), Err(wanted)) => assert_eq!(actual, wanted, "{op:?}"),
             (actual, wanted) => panic!("{op:?}: home {actual:?}, model {wanted:?}"),
         }
-        let resource = home.get("l").expect("exists");
+        let resource = home.get("l").expect("the log reads").expect("exists");
         // An armed latch's tally is checked through the retry judgement below.
         match (resource.state(), &model.state) {
             (Latch::Armed { shots: actual, .. }, Latch::Armed { shots: wanted, .. }) => assert_eq!(actual, wanted, "{op:?}"),
@@ -427,27 +428,10 @@ fn the_writer_follows_its_rules_over_any_sequence(tc: hegel::TestCase) {
         // The log holds one event per accepted edge, at the version its write gave.
         let versions: Vec<u64> = home.log().history("l", Version(0), usize::MAX).iter().map(|(version, _)| version.0).collect();
         assert_eq!(versions, (2..=model.version).collect::<Vec<_>>(), "one event per accepted write");
-        let judged = judge_retry(resource, &policy, at(now));
+        let judged = judge_retry(&resource, &policy, at(now));
         assert_eq!(judged.value, model.expected_retry(&policy), "{op:?}");
         assert!(judged.reads.is_empty(), "a retry judgement reads only the state");
     }
-}
-
-// Behaviour: evicting a read replica value preserves its authoritative log and
-// restores the same version before the next edge. Glue: one evict/restore cycle.
-#[test]
-fn eviction_preserves_the_log_and_restore_version() {
-    let mut home = latch();
-    let version = home.get("l").expect("latch").version();
-    let count = home.log().history("l", Version(0), usize::MAX).len();
-    let resource = home.evict("l").expect("evicted value");
-    assert!(home.get("l").is_none());
-    assert!(matches!(home.apply("l", note(), &Table::new(), at(1)), Err(WriteError::Unknown(name)) if name == "l"));
-    assert_eq!(home.log().history("l", Version(0), usize::MAX).len(), count);
-    home.restore(resource).expect("restore");
-    assert_eq!(home.get("l").expect("restored").version(), version);
-    home.apply("l", note(), &Table::new(), at(1)).expect("next edge");
-    assert_eq!(home.get("l").expect("latch").version(), Version(version.0 + 1));
 }
 
 // Behaviour: a selective observation snapshot preserves values and exact read

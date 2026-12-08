@@ -83,17 +83,17 @@ fn events(n: usize) -> [Edge<Resource<Message>>; 2] {
     world.receipts.put(&Ref::new(NAME), [(message::agent(&session, "consumer"), Transport::Turn)].into());
     world.reply.put(&Ref::new(NAME), ());
     let world: Box<dyn MessageWorld> = Box::new(world);
-    let mut home = Home::<Message>::new(LOCAL).expect("valid");
-    home.restore(value(n).with_identity(NAME, 1)).unwrap_or_else(|_| panic!("an empty home"));
+    let home = Home::<Message>::new(LOCAL).expect("valid");
+    home.log().restore(value(n).with_identity(NAME, 1)).unwrap_or_else(|_| panic!("an empty home"));
     let at = Timestamp(n as i64);
-    let pending = home.get(NAME).expect("present").stored_state().clone();
+    let pending = home.get(NAME).expect("the log reads").expect("present").stored_state().clone();
     let deliver = Deliver { receiver: message::agent(&session, "consumer"), transport: Transport::Turn };
     let event = home.apply(NAME, deliver, &*world, at).unwrap_or_else(|_| panic!("delivered")).clone();
-    let first = home.get(NAME).expect("present").stored_edge(&pending, &event).expect("edge");
-    let delivered = home.get(NAME).expect("present").stored_state().clone();
+    let first = home.get(NAME).expect("the log reads").expect("present").stored_edge(&pending, &event).expect("edge");
+    let delivered = home.get(NAME).expect("the log reads").expect("present").stored_state().clone();
     let event =
         home.apply(NAME, Settle { by: Settlement::Answered }, &*world, at.saturating_add(1)).unwrap_or_else(|_| panic!("settled")).clone();
-    let second = home.get(NAME).expect("present").stored_edge(&delivered, &event).expect("edge");
+    let second = home.get(NAME).expect("the log reads").expect("present").stored_edge(&delivered, &event).expect("edge");
     [first, second]
 }
 

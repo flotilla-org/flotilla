@@ -117,7 +117,7 @@ pub trait StateData: Labelled + Sized {
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be interned: the storage derive supports only the attributes child, records, history, frozen, cbor, intern, \
                flatten, state, alias and code (fields and variants) and kind, code, state, index, labels, edges and named_by_address (types)",
-    label = "intern needs String or a newtype of String"
+    label = "intern needs String, Text or a newtype of either"
 )]
 pub trait Intern {
     fn as_str(&self) -> &str;
@@ -285,6 +285,21 @@ scalar!(String, ColumnType::Text, |this| Ok(Value::Text(this.clone())), |value| 
     Value::Text(text) => Ok(text),
     other => Err(DecodeError::unexpected("text", &other)),
 });
+
+scalar!(crate::Text, ColumnType::Text, |this| Ok(Value::Text(this.to_string())), |value| match value {
+    Value::Text(text) => Ok(crate::Text::interned(text)),
+    other => Err(DecodeError::unexpected("text", &other)),
+});
+
+impl Intern for crate::Text {
+    fn as_str(&self) -> &str {
+        self
+    }
+
+    fn from_string(value: String) -> Self {
+        crate::Text::interned(value)
+    }
+}
 
 scalar!(Vec<u8>, ColumnType::Blob, |this| Ok(Value::Blob(this.clone())), |value| match value {
     Value::Blob(bytes) => Ok(bytes),

@@ -95,6 +95,8 @@ pub(super) struct RequestDispatcher<'a> {
     caller: CommandCaller,
     hook_identity_policy: HookIdentityPolicy,
     authenticated_user: bool,
+    /// What this session's commands wrote: its queries read at least that far.
+    written: flotilla_schema::reads::Written,
 }
 
 impl<'a> RequestDispatcher<'a> {
@@ -133,6 +135,7 @@ impl<'a> RequestDispatcher<'a> {
             caller,
             hook_identity_policy: HookIdentityPolicy::NativeSession,
             authenticated_user: false,
+            written: flotilla_schema::reads::Written::new(),
         }
     }
 
@@ -150,19 +153,22 @@ impl<'a> RequestDispatcher<'a> {
     }
 
     pub(super) fn dispatch(&self, id: u64, request: Request) -> std::pin::Pin<Box<impl Future<Output = Message> + '_>> {
-        Box::pin(inherit_or(client_route(&request), async move {
-            if is_interactive_request(&request) {
-                // Attach queries resolve a plan; terminal creation happens after
-                // the client receives that plan, so cancellation cannot leave
-                // a half-created local terminal or session.
-                match tokio::time::timeout(INTERACTIVE_REQUEST_DEADLINE, self.dispatch_inner(id, request)).await {
-                    Ok(response) => response,
-                    Err(_) => Message::error_response(id, "resource store busy: interactive request deadline exceeded"),
+        Box::pin(inherit_or(
+            client_route(&request),
+            self.written.collecting(async move {
+                if is_interactive_request(&request) {
+                    // Attach queries resolve a plan; terminal creation happens after
+                    // the client receives that plan, so cancellation cannot leave
+                    // a half-created local terminal or session.
+                    match tokio::time::timeout(INTERACTIVE_REQUEST_DEADLINE, self.dispatch_inner(id, request)).await {
+                        Ok(response) => response,
+                        Err(_) => Message::error_response(id, "resource store busy: interactive request deadline exceeded"),
+                    }
+                } else {
+                    Box::pin(self.dispatch_inner(id, request)).await
                 }
-            } else {
-                Box::pin(self.dispatch_inner(id, request)).await
-            }
-        }))
+            }),
+        ))
     }
 
     async fn dispatch_request_shutdown(&self, id: u64, request: Request) -> Message {
@@ -406,6 +412,7 @@ impl<'a> RequestDispatcher<'a> {
         if command.action.is_query() {
             // Query commands: execute synchronously (local or remote)
             // and return the result directly as a QueryResult.
+            self.daemon.reached().at_least(&self.written.tokens()).await;
             match self.remote_command_router.dispatch_query(command, self.session_id).await {
                 Ok(value) => Message::ok_response(id, Response::QueryResult { command_id: 0, value }),
                 Err(e) => Message::error_response(id, e),

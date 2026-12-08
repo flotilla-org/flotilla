@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use flotilla_protocol::result_set::CLEAT_PUBLICATION_LABEL;
 use flotilla_resources::TerminalBrief;
-use flotilla_schema::{Described, Frozen, IndexQuery, Part, Ref, Stored};
+use flotilla_schema::{Described, Frozen, IndexQuery, Part, Ref, Stored, Text};
 use flotilla_state_machines::{
     launch_name,
     machines::{
@@ -95,7 +95,7 @@ impl LifecycleKind for TerminalSessionKind {
 
 impl super::Launches for TerminalSessionKind {
     fn by_launch(of: &str) -> IndexQuery<TerminalSessionRequest> {
-        TerminalSessionRequest::by_launch(&of.to_owned())
+        TerminalSessionRequest::by_launch(&Text::from(of))
     }
 }
 
@@ -115,6 +115,8 @@ pub type TerminalSession = Lifecycle<TerminalSessionKind>;
     kind = "TerminalSession",
     code = "ts",
     state = LifecycleState,
+    // Live launches (Requested, Realised or Releasing), oldest state first: a home's live set.
+    index(name = "live", order(state_since), when(state in [Requested, Realised, Releasing])),
     index(name = "by_environment", eq(environment)),
     index(name = "by_holder", eq(holder), when(holder is_some)),
     // A name's launches in launch order: the newest is the last.
@@ -124,7 +126,7 @@ pub type TerminalSession = Lifecycle<TerminalSessionKind>;
 pub struct TerminalSessionRequest {
     /// The name this is a launch of (`terminal-<vessel>-<role>`), interned (domain `ln`).
     #[store(intern = "ln")]
-    pub launch_of: String,
+    pub launch_of: Text,
     /// The home sequence the launch's create took; 0 until its log numbers it.
     pub launch: u64,
     pub environment: Ref<Resource<Environment>>,
@@ -134,16 +136,16 @@ pub struct TerminalSessionRequest {
     /// vessels by convoy, then their sessions by holder.
     pub holder: Option<Holder>,
     #[store(intern = "rl")]
-    pub role: String,
+    pub role: Text,
     /// The terminal pool, interned (domain `tp`).
     #[store(intern = "tp")]
-    pub pool: String,
-    pub cwd: String,
+    pub pool: Text,
+    pub cwd: Text,
     /// Declared, non-secret launch values, replicated with the session.
     /// Credentials are delivered at launch and never stored here. At launch,
     /// credentials and adapter requirements override these values.
     #[store(child)]
-    pub env: BTreeMap<String, String>,
+    pub env: BTreeMap<Text, Text>,
     pub source: Launch,
     /// Set by `numbered` for an agent's launch; ADR 0047: none on one an earlier build created.
     pub agent_session: Option<Ref<Resource<AgentSession>>>,
@@ -154,14 +156,14 @@ pub struct TerminalSessionRequest {
 pub enum Launch {
     /// A tool's command line.
     #[store(code = "tl")]
-    Tool { command: String },
+    Tool { command: Text },
     /// An agent harness chosen by capability, started with its brief.
     #[store(code = "ag")]
     Agent {
         #[store(intern = "cp")]
-        capability: String,
-        adapter: Option<String>,
-        model: Option<String>,
+        capability: Text,
+        adapter: Option<Text>,
+        model: Option<Text>,
         /// The launch brief: its path, body and copies, stored once by content hash.
         #[store(frozen)]
         brief: Frozen<TerminalBrief>,

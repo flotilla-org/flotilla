@@ -9,7 +9,7 @@ use flotilla_protocol::provider::{CheckoutStrategy, EnvironmentClass, MaterialMo
 use flotilla_resources::{
     ConditionValue, FulfilmentFacts, HostCondition, HostConnection, HostSpec, ImageBuildCapacity, ImageBuildReservation,
 };
-use flotilla_schema::{KindCode, KindRegistry, RegistryError, Stored, Timestamp};
+use flotilla_schema::{KindCode, KindRegistry, RegistryError, Stored, Text, Timestamp};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Stored)]
@@ -18,7 +18,7 @@ pub enum Connection {
     Daemon,
     #[store(code = "ss")]
     /// The destination is not carried: its owning daemon reads it from its own profile.
-    SshHost { owning_daemon: String },
+    SshHost { owning_daemon: Text },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Stored)]
@@ -33,7 +33,7 @@ pub enum ImageBuilds {
     None,
     #[store(code = "bu")]
     Builder {
-        architecture: String,
+        architecture: Text,
         slots: u32,
         #[store(flatten)]
         reservation: Reservation,
@@ -43,7 +43,7 @@ pub enum ImageBuilds {
 #[derive(Clone, Debug, PartialEq, Eq, Stored)]
 #[store(kind = "Host", code = "ho")]
 pub struct HostRecord {
-    pub display_name: String,
+    pub display_name: Text,
     pub connection: Connection,
     /// None builds on the placement host, as before ImageBuild.
     pub image_builds: Option<ImageBuilds>,
@@ -55,15 +55,15 @@ impl HostRecord {
     /// `expected_concurrent_rust_crews` is not carried: nothing reads it.
     pub fn new(spec: &HostSpec) -> Self {
         Self {
-            display_name: spec.display_name.clone(),
+            display_name: spec.display_name.as_str().into(),
             connection: match &spec.connection {
                 HostConnection::Daemon => Connection::Daemon,
-                HostConnection::SshHost { owning_daemon, .. } => Connection::SshHost { owning_daemon: owning_daemon.clone() },
+                HostConnection::SshHost { owning_daemon, .. } => Connection::SshHost { owning_daemon: owning_daemon.as_str().into() },
             },
             image_builds: spec.image_build_capacity.as_ref().map(|capacity| match capacity {
                 ImageBuildCapacity::None => ImageBuilds::None,
                 ImageBuildCapacity::Builder { architecture, slots, reservation } => ImageBuilds::Builder {
-                    architecture: architecture.clone(),
+                    architecture: architecture.as_str().into(),
                     slots: *slots,
                     reservation: Reservation { cpu: reservation.cpu, disk_bytes: reservation.disk_bytes },
                 },
@@ -75,17 +75,17 @@ impl HostRecord {
 
     pub fn spec(&self) -> HostSpec {
         HostSpec {
-            display_name: self.display_name.clone(),
+            display_name: self.display_name.to_string(),
             connection: match &self.connection {
                 Connection::Daemon => HostConnection::Daemon,
                 Connection::SshHost { owning_daemon } => {
-                    HostConnection::SshHost { owning_daemon: owning_daemon.clone(), destination: String::new() }
+                    HostConnection::SshHost { owning_daemon: owning_daemon.to_string(), destination: String::new() }
                 }
             },
             image_build_capacity: self.image_builds.as_ref().map(|builds| match builds {
                 ImageBuilds::None => ImageBuildCapacity::None,
                 ImageBuilds::Builder { architecture, slots, reservation } => ImageBuildCapacity::Builder {
-                    architecture: architecture.clone(),
+                    architecture: architecture.to_string(),
                     slots: *slots,
                     reservation: ImageBuildReservation { cpu: reservation.cpu, disk_bytes: reservation.disk_bytes },
                 },
@@ -130,8 +130,8 @@ impl From<Value> for ConditionValue {
 #[derive(Clone, Debug, PartialEq, Eq, Stored)]
 pub struct Condition {
     pub value: Value,
-    pub reason: String,
-    pub message: String,
+    pub reason: Text,
+    pub message: Text,
     pub blocks_readiness: bool,
     pub blocks_forge_observation: bool,
 }
@@ -140,8 +140,8 @@ impl Condition {
     pub fn new(condition: &HostCondition) -> Self {
         Self {
             value: condition.value.into(),
-            reason: condition.reason.clone(),
-            message: condition.message.clone(),
+            reason: condition.reason.as_str().into(),
+            message: condition.message.as_str().into(),
             blocks_readiness: condition.blocks_readiness,
             blocks_forge_observation: condition.blocks_forge_observation,
         }
@@ -182,20 +182,20 @@ pub enum Readiness {
     #[store(code = "rd")]
     Ready,
     #[store(code = "mt")]
-    MissingTool { reason: String },
+    MissingTool { reason: Text },
     #[store(code = "mc")]
-    MissingCredential { reason: String },
+    MissingCredential { reason: Text },
     #[store(code = "un")]
-    Unknown { reason: String },
+    Unknown { reason: Text },
 }
 
 impl From<&ProviderReadiness> for Readiness {
     fn from(readiness: &ProviderReadiness) -> Self {
         match readiness {
             ProviderReadiness::Ready => Readiness::Ready,
-            ProviderReadiness::MissingTool { reason } => Readiness::MissingTool { reason: reason.clone() },
-            ProviderReadiness::MissingCredential { reason } => Readiness::MissingCredential { reason: reason.clone() },
-            ProviderReadiness::Unknown { reason } => Readiness::Unknown { reason: reason.clone() },
+            ProviderReadiness::MissingTool { reason } => Readiness::MissingTool { reason: reason.as_str().into() },
+            ProviderReadiness::MissingCredential { reason } => Readiness::MissingCredential { reason: reason.as_str().into() },
+            ProviderReadiness::Unknown { reason } => Readiness::Unknown { reason: reason.as_str().into() },
         }
     }
 }
@@ -205,7 +205,7 @@ impl From<&ProviderReadiness> for Readiness {
 pub struct Provider {
     pub class: Option<Class>,
     pub readiness: Readiness,
-    pub workspace_root: String,
+    pub workspace_root: Text,
     #[store(cbor)]
     pub material_modes: Vec<MaterialMode>,
     #[store(cbor)]
@@ -214,7 +214,7 @@ pub struct Provider {
     #[store(flatten)]
     pub drydock: Option<Drydock>,
     /// The flotilla host name of the machine the provider's host paths are on; none unless it mounts them.
-    pub storage_host: Option<String>,
+    pub storage_host: Option<Text>,
 }
 
 impl Provider {
@@ -224,11 +224,14 @@ impl Provider {
         Ok(Self {
             class: advertisement.kind.as_ref().map(|kind| Class::new(kind.class)).transpose()?,
             readiness: (&advertisement.readiness).into(),
-            workspace_root: root.to_str().ok_or_else(|| format!("workspace root {} is not UTF-8", root.display()))?.to_owned(),
+            workspace_root: root.to_str().ok_or_else(|| format!("workspace root {} is not UTF-8", root.display()))?.into(),
             material_modes: advertisement.capabilities.material_modes.clone(),
             checkout_strategies: advertisement.capabilities.checkout_strategies.clone(),
-            drydock: advertisement.drydock.as_ref().map(|drydock| Drydock { scope: drydock.scope.clone(), name: drydock.name.clone() }),
-            storage_host: advertisement.capabilities.storage_host.clone(),
+            drydock: advertisement
+                .drydock
+                .as_ref()
+                .map(|drydock| Drydock { scope: drydock.scope.as_str().into(), name: drydock.name.as_str().into() }),
+            storage_host: advertisement.capabilities.storage_host.as_deref().map(Text::from),
         })
     }
 }
@@ -236,8 +239,8 @@ impl Provider {
 /// A drydockd, by the scope and name of the publication it serves its API under.
 #[derive(Clone, Debug, PartialEq, Eq, Stored)]
 pub struct Drydock {
-    pub scope: String,
-    pub name: String,
+    pub scope: Text,
+    pub name: Text,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Stored)]
@@ -250,7 +253,7 @@ pub struct Expiry {
 #[derive(Clone, Debug, PartialEq, Eq, Stored)]
 pub struct ProviderImages {
     #[store(child)]
-    pub images: BTreeSet<String>,
+    pub images: BTreeSet<Text>,
 }
 
 /// What the probe found for one FulfilmentKind here. Its age and free slots are judgements.
@@ -263,10 +266,10 @@ pub struct Facts {
     pub gui_session_logged_in: bool,
     /// Version by harness.
     #[store(child)]
-    pub harnesses: BTreeMap<String, String>,
+    pub harnesses: BTreeMap<Text, Text>,
     /// Version by toolchain.
     #[store(child)]
-    pub toolchains: BTreeMap<String, String>,
+    pub toolchains: BTreeMap<Text, Text>,
 }
 
 impl Facts {
@@ -274,8 +277,8 @@ impl Facts {
         Self {
             crew_pool_missing: facts.crew_pool_missing,
             gui_session_logged_in: facts.gui_session_logged_in,
-            harnesses: facts.harnesses.iter().map(|(harness, facts)| (harness.clone(), facts.version.clone())).collect(),
-            toolchains: facts.toolchains.clone(),
+            harnesses: facts.harnesses.iter().map(|(harness, facts)| (harness.into(), facts.version.as_str().into())).collect(),
+            toolchains: facts.toolchains.iter().map(|(name, version)| (name.into(), version.into())).collect(),
         }
     }
 }
@@ -283,11 +286,11 @@ impl Facts {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Stored)]
 #[store(kind = "HostObservation", code = "ob")]
 pub struct HostObservation {
-    pub daemon_generation: Option<String>,
+    pub daemon_generation: Option<Text>,
     /// The fingerprint of the protocol the daemon speaks; `flotilla fleet spread` groups by it.
-    pub protocol_fingerprint: Option<String>,
+    pub protocol_fingerprint: Option<Text>,
     /// The image architecture (`amd64`, `arm64`); none for an SSH host.
-    pub architecture: Option<String>,
+    pub architecture: Option<Text>,
     /// Free disk is below admission's floor; none when either figure is unknown, which placement
     /// and clones treat as unusable. Stored rows from before it was optional (#4142) hold 0 or 1
     /// and read as known; opening widens the column to nullable.
@@ -299,24 +302,24 @@ pub struct HostObservation {
     pub codex_central_login: Option<bool>,
     /// Only conditions that can block readiness or forge observation; diagnostics are metrics.
     #[store(child)]
-    pub conditions: BTreeMap<String, Condition>,
+    pub conditions: BTreeMap<Text, Condition>,
     #[store(child)]
-    pub providers: BTreeMap<String, Provider>,
+    pub providers: BTreeMap<Text, Provider>,
     #[store(child)]
-    pub agent_adapters: BTreeSet<String>,
+    pub agent_adapters: BTreeSet<Text>,
     /// The adapters of the last daemon generation that did not regress.
     #[store(child)]
-    pub agent_adapter_baseline: BTreeSet<String>,
+    pub agent_adapter_baseline: BTreeSet<Text>,
     #[store(child)]
-    pub held_credentials: BTreeSet<String>,
+    pub held_credentials: BTreeSet<Text>,
     #[store(child)]
-    pub credential_expiry: BTreeMap<String, Expiry>,
+    pub credential_expiry: BTreeMap<Text, Expiry>,
     /// By provider instance.
     #[store(child)]
-    pub image_digests: BTreeMap<String, ProviderImages>,
+    pub image_digests: BTreeMap<Text, ProviderImages>,
     /// By FulfilmentKind name, as text: no reference crosses to the kind.
     #[store(child)]
-    pub facts: BTreeMap<String, Facts>,
+    pub facts: BTreeMap<Text, Facts>,
 }
 
 /// Registers Host (`ho`) and HostObservation (`ob`) into `registry`: plain kinds.

@@ -3,7 +3,7 @@
 //! pass, under the ensure's reconciliation lock. The pass folds each generation's end into it once,
 //! so nothing walks or holds old generations to count strikes or time a backoff.
 
-use flotilla_schema::{KindRegistry, RegistryError, Stored, Timestamp};
+use flotilla_schema::{KindRegistry, RegistryError, Stored, Text, Timestamp};
 
 /// One standing role's strike count and backoff: kind code `sr`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Stored)]
@@ -13,11 +13,11 @@ pub struct StandingRoleRecord {
     /// window is the first of a new run. At the limit the role is held.
     pub strikes: u32,
     /// The configuration the strikes were counted under; a launch under another resets them.
-    pub strike_config: Option<String>,
+    pub strike_config: Option<Text>,
     /// When the last strike ended: the backoff runs from here.
     pub backoff_from: Option<Timestamp>,
     /// The last strike's reason.
-    pub last_failure: Option<String>,
+    pub last_failure: Option<Text>,
     /// The launch number of the last generation whose end is folded in.
     pub counted: Option<u64>,
 }

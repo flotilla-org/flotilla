@@ -46,7 +46,7 @@ fn spec(deadline: Option<Timestamp>) -> AwaitingReplySpec {
 }
 
 fn home(deadline: Option<Timestamp>) -> Home<AwaitingReply> {
-    let mut home = Home::<AwaitingReply>::new("sender-home").expect("valid declaration");
+    let home = Home::<AwaitingReply>::new("sender-home").expect("valid declaration");
     home.create("r", spec(deadline), &MemoryAwaitingReplyWorld::default(), Timestamp(0)).expect("created");
     home
 }
@@ -72,8 +72,8 @@ fn refused(refusal: AwaitingReplyRefusal) -> Option<WriteError<AwaitingReply>> {
     Some(WriteError::Refused(refusal))
 }
 
-fn state(home: &Home<AwaitingReply>) -> &AwaitingReplyState {
-    home.get("r").expect("exists").state()
+fn state(home: &Home<AwaitingReply>) -> AwaitingReplyState {
+    home.get("r").expect("the log reads").expect("exists").state().clone()
 }
 
 // The declaration obeys the engine's rules.
@@ -106,7 +106,7 @@ fn mermaid_is_pinned() {
 #[test]
 fn the_send_writes_the_record_open() {
     let h = home(Some(at(5)));
-    let record = h.get("r").expect("exists");
+    let record = h.get("r").expect("the log reads").expect("exists");
     assert_eq!((record.spec(), record.state(), record.since()), (&spec(Some(at(5))), &AwaitingReplyState::Open, Timestamp(0)));
 }
 
@@ -114,7 +114,7 @@ fn the_send_writes_the_record_open() {
 // inbox is absent), then replying to the awaited message; it records the read.
 #[test]
 fn an_answer_needs_a_reply_to_the_message_in_the_senders_inbox() {
-    let mut h = home(None);
+    let h = home(None);
     let answer = || Answer { reply: reply() };
     let absent = refused(AwaitingReplyRefusal::ReplyAbsent);
     assert_eq!(h.apply("r", answer(), &MemoryAwaitingReplyWorld::default(), at(1)).err(), absent);
@@ -125,7 +125,7 @@ fn an_answer_needs_a_reply_to_the_message_in_the_senders_inbox() {
     assert_eq!(h.apply("r", answer(), &landed(&reply(), SENDER, None), at(1)).err(), not_a_reply);
     let event = h.apply("r", answer(), &landed(&reply(), SENDER, Some(&awaited())), at(2)).expect("answered");
     assert_eq!(event.arguments.reads, [InputRead { kind: "landed".into(), name: "m2@replier-home".into(), version: Some(Version(1)) }]);
-    assert_eq!((state(&h), h.get("r").expect("exists").since()), (&AwaitingReplyState::Answered, at(2)));
+    assert_eq!((state(&h), h.get("r").expect("the log reads").expect("exists").since()), (AwaitingReplyState::Answered, at(2)));
 }
 
 // Expire needs a deadline, then the clock strictly past it, then no reply in
@@ -135,7 +135,7 @@ fn an_answer_needs_a_reply_to_the_message_in_the_senders_inbox() {
 fn expiry_follows_the_deadline_and_never_beats_a_reply() {
     let none = MemoryAwaitingReplyWorld::default();
     assert_eq!(home(None).apply("r", Expire, &none, at(9)).err(), refused(AwaitingReplyRefusal::NoDeadline));
-    let mut h = home(Some(at(5)));
+    let h = home(Some(at(5)));
     assert_eq!(h.apply("r", Expire, &none, at(4)).err(), refused(AwaitingReplyRefusal::NotDue));
     assert_eq!(h.apply("r", Expire, &none, at(5)).err(), refused(AwaitingReplyRefusal::NotDue), "at the deadline is not past it");
     let present = landed(&reply(), SENDER, Some(&awaited()));
@@ -143,31 +143,31 @@ fn expiry_follows_the_deadline_and_never_beats_a_reply() {
     let elsewhere = landed(&reply(), "project:p/role:other", Some(&awaited()));
     let event = h.apply("r", Expire, &elsewhere, at(6)).expect("expired");
     assert_eq!(event.arguments.reads, [InputRead { kind: "replies".into(), name: "m1@receiver-home".into(), version: Some(Version(1)) }]);
-    assert_eq!((state(&h), h.get("r").expect("exists").since()), (&AwaitingReplyState::Expired, at(6)));
+    assert_eq!((state(&h), h.get("r").expect("the log reads").expect("exists").since()), (AwaitingReplyState::Expired, at(6)));
 }
 
 // Withdraw needs the authority and a reason; Withdrawn carries the reason.
 #[test]
 fn a_withdrawal_needs_authority_and_a_reason() {
-    let mut h = home(None);
+    let h = home(None);
     let unauthorised = refused(AwaitingReplyRefusal::Unauthorised);
     assert_eq!(h.apply("r", withdraw("superseded"), &MemoryAwaitingReplyWorld::default(), at(1)).err(), unauthorised);
     assert_eq!(h.apply("r", withdraw("superseded"), &authorised(false), at(1)).err(), unauthorised);
     assert_eq!(h.apply("r", withdraw(""), &authorised(true), at(1)).err(), unauthorised);
     h.apply("r", withdraw("superseded"), &authorised(true), at(2)).expect("withdrawn");
-    assert_eq!(*state(&h), AwaitingReplyState::Withdrawn { reason: "superseded".into() });
+    assert_eq!(state(&h), AwaitingReplyState::Withdrawn { reason: "superseded".into() });
 }
 
 // Once ended, every edge refuses NotOpen, whatever its evidence, and changes nothing.
 #[test]
 fn an_ended_record_refuses_everything_with_not_open() {
     let present = landed(&reply(), SENDER, Some(&awaited()));
-    let mut h = home(Some(at(5)));
+    let h = home(Some(at(5)));
     h.apply("r", Answer { reply: reply() }, &present, at(1)).expect("answered");
-    let before = h.get("r").expect("exists").clone();
+    let before = h.get("r").expect("the log reads").expect("exists").clone();
     let not_open = refused(AwaitingReplyRefusal::NotOpen);
     assert_eq!(h.apply("r", Answer { reply: reply() }, &present, at(9)).err(), not_open);
     assert_eq!(h.apply("r", Expire, &MemoryAwaitingReplyWorld::default(), at(9)).err(), not_open);
     assert_eq!(h.apply("r", withdraw("superseded"), &authorised(true), at(9)).err(), not_open);
-    assert_eq!(h.get("r"), Some(&before));
+    assert_eq!(h.get("r").expect("the log reads"), Some(before));
 }

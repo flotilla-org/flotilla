@@ -300,9 +300,9 @@ async fn a_vessel_lease_is_granted_on_its_pinned_host_and_ends_gone() {
         .name()
         .to_owned();
     assert!(name.starts_with("convoy-a-implement#"), "{name} is a launch of its work");
-    let state = || home.get(&name).map(|vessel| vessel.state().clone());
+    let state = || home.get(&name).expect("the engine reads").map(|vessel| vessel.state().clone());
 
-    let lease = home.get(&name).expect("granted").spec().lease();
+    let lease = home.get(&name).expect("the engine reads").expect("granted").spec().lease();
     assert_eq!(lease.host, Host::new("feta"));
     assert_eq!(lease.request.class.0, PINNED_CLASS);
     assert!(lease.request.shape.is_empty(), "no capacity judged");
@@ -336,7 +336,7 @@ async fn a_vessel_failing_before_ready_returns_its_lease() {
         .to_owned();
     let failed = Outcome::Failed { cause: Cause::new(CauseCategory::External, "placement policy docker not found"), retryable: false };
     home.step(&name, &Step::Attempted(failed), at(flotilla_resources::clock::now())).expect("failed");
-    let state = home.get(&name).expect("failed vessel");
+    let state = home.get(&name).expect("the engine reads").expect("failed vessel");
     assert_eq!(state.state().cause().map(|cause| cause.detail.as_str()), Some("placement policy docker not found"));
     assert!(matches!(state.state(), LifecycleState::GaveUp { .. }));
     home.with_placements(|placements| assert!(placements.ledger().vessel(&VesselId::new(&name)).is_none()));
@@ -364,11 +364,11 @@ fn a_restart_puts_each_live_lease_back_on_its_pinned_host() {
         at(DateTime::UNIX_EPOCH),
     )
     .expect("gave up");
-    assert!(matches!(home.get(&gave_up).expect("held").state(), LifecycleState::GaveUp { .. }));
-    let mut restarted = Home::new(HOME).expect("declaration");
+    assert!(matches!(home.get(&gave_up).expect("the engine reads").expect("held").state(), LifecycleState::GaveUp { .. }));
+    let restarted = Home::new(HOME).expect("declaration");
     home.with_placements(|placements| {
-        for vessel in placements.home().resources() {
-            restarted.restore(vessel.clone()).expect("restore");
+        for vessel in placements.home().resources().expect("the log reads") {
+            restarted.log().restore(flotilla_state_machines::Resource::clone(&vessel)).expect("restore");
         }
     });
     let restored = PlacementLifecycles::new(HOME, restarted).expect("placements");
@@ -398,12 +398,24 @@ fn a_lifecycle_finishes_a_durable_failed_attempt_after_log_errors(tc: hegel::Tes
         remaining: Arc<AtomicUsize>,
     }
     impl Log<Machine> for GiveUpFailures {
-        fn create(&mut self, writer: &str, at: Timestamp, resource: &Resource<Machine>, reads: &[InputRead]) -> Result<Version, LogError> {
+        fn get(&self, name: &str) -> Result<Option<Arc<Resource<Machine>>>, LogError> {
+            self.inner.get(name)
+        }
+
+        fn newest_launch(&self, of: &str, before: Option<u64>) -> Result<Option<Arc<Resource<Machine>>>, LogError> {
+            self.inner.newest_launch(of, before)
+        }
+
+        fn resources(&self) -> Result<Vec<Arc<Resource<Machine>>>, LogError> {
+            self.inner.resources()
+        }
+
+        fn create(&self, writer: &str, at: Timestamp, resource: &Resource<Machine>, reads: &[InputRead]) -> Result<Version, LogError> {
             self.inner.create(writer, at, resource, reads)
         }
 
         fn create_resource(
-            &mut self,
+            &self,
             writer: &str,
             at: Timestamp,
             resource: Resource<Machine>,
@@ -413,7 +425,7 @@ fn a_lifecycle_finishes_a_durable_failed_attempt_after_log_errors(tc: hegel::Tes
         }
 
         fn edge(
-            &mut self,
+            &self,
             writer: &str,
             previous: &StoredState<Machine>,
             next: &Resource<Machine>,
@@ -425,6 +437,12 @@ fn a_lifecycle_finishes_a_durable_failed_attempt_after_log_errors(tc: hegel::Tes
                 return Err(LogError::new("injected GiveUp persistence failure"));
             }
             self.inner.edge(writer, previous, next, event)
+        }
+    }
+
+    impl super::LiveLog<CloneKind> for GiveUpFailures {
+        fn live(&self) -> Result<Vec<Arc<Resource<Machine>>>, LogError> {
+            super::LiveLog::<CloneKind>::live(&self.inner)
         }
     }
 
@@ -450,14 +468,14 @@ fn a_lifecycle_finishes_a_durable_failed_attempt_after_log_errors(tc: hegel::Tes
     for n in 0..failures {
         let error = lifecycles.step(name, &step, Timestamp(2 + n as i64)).expect_err("GiveUp log failure propagates");
         assert!(error.to_string().contains("injected GiveUp persistence failure"));
-        let resource = lifecycles.get(name).expect("durable attempt");
+        let resource = lifecycles.get(name).expect("the engine reads").expect("durable attempt");
         assert!(matches!(resource.state(), LifecycleState::Requested { failures: 1, last_failure: Some(last) }
             if last.cause.detail == message && !last.retryable));
         let version = *attempted_version.get_or_insert(resource.version());
         assert_eq!(resource.version(), version, "retry must not append another Attempted");
         if restart {
-            let mut home = new_home();
-            home.restore(resource).expect("restore durable state");
+            let home = new_home();
+            home.log().inner.restore(resource).expect("restore durable state");
             lifecycles = LifecycleHome::new(HOME, home);
         }
     }

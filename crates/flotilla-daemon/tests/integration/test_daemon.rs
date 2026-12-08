@@ -941,8 +941,8 @@ async fn a_landed_convoy_whose_stalled_crew_lost_its_session_retires_with_the_lo
 /// An access to `convoy`'s coder in its `work`, delivered at `place`.
 fn delivery(convoy: &str, work: &str, place: &str) -> AccessDeliverySpec {
     AccessDeliverySpec {
-        access: access_key("fleet", convoy, work, "coder"),
-        place: place.to_owned(),
+        access: access_key("fleet", convoy, work, "coder").into(),
+        place: place.into(),
         harness: "claude-code".into(),
         home: "/requesters/probe".into(),
         needs: Default::default(),

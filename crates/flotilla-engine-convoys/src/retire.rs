@@ -8,7 +8,11 @@
 
 use std::{collections::BTreeSet, sync::Arc};
 
-use flotilla_engine_store::{follow::Followed, watch::EngineWatch};
+use flotilla_engine_store::{
+    follow::Followed,
+    views::{ViewRead, Views},
+    watch::EngineWatch,
+};
 use flotilla_provisioning::{
     engine::terminals::holder_vessel,
     stored::{account::AccountBinding, checkout::Checkout, environment::Environment, standing_role::StandingRoleRecord},
@@ -17,7 +21,6 @@ use flotilla_resources::{
     access_delivery::convoy_of_access, account_access::requester_parts, convoy::engine::convoy_records, AccessDeliverySpec, Clock,
 };
 use flotilla_schema::{reads, Identity, Kind, KindCode, Timestamp};
-use flotilla_schema_sqlite::{Read, StoreError};
 use flotilla_state_machines::{
     machines::{
         awaiting_reply::AwaitingReply,
@@ -52,24 +55,24 @@ pub fn follow(convoys: Arc<Convoys>, clock: Arc<dyn Clock>) -> Result<tokio::tas
     let caller = reads::caller(FOLLOWER);
     let service = convoys.service();
     let mut watch = EngineWatch::start(Arc::clone(&service), followed_kinds()).map_err(|error| error.to_string())?;
+    let views = Views::of(&service.store()).map_err(|error| error.to_string())?;
     let home = convoys.home().to_owned();
-    let ended = {
-        let home = home.clone();
-        reads::within(&caller, || service.with_reader(move |store| ended_here(&mut store.read()?, &home)))
-            .map_err(|error| error.to_string())?
-    };
+    let ended = reads::within(&caller, || views.read().map(|read| ended_here(&read, &home))).map_err(|error| error.to_string())?;
     // Tried before the follower starts, so what is held at the start is known when it does.
     let mut held = BTreeSet::new();
     keep(&mut held, reads::within(&caller, || retire_each(&convoys, Timestamp::from_datetime(&clock.now()), ended)));
     Ok(tokio::spawn(reads::attributed(caller, async move {
+        // What a pass took and could not read, read at the next.
+        let mut unread = Vec::new();
         loop {
-            let (home, waiting) = (home.clone(), held.clone());
-            match watch.next(move |read, followed| candidates(read, followed, &home, &waiting)).await {
-                Ok(found) => {
-                    let names = found.names(&held);
+            watch.woken().await;
+            unread.extend(watch.take());
+            match views.read() {
+                Ok(read) => {
+                    let names = candidates(&read, std::mem::take(&mut unread), &home, &held).names(&held);
                     try_retire(&convoys, &clock, names, &mut held).await
                 }
-                Err(error) => tracing::warn!(%error, "the convoys' holds could not be read from the log; retrying"),
+                Err(error) => tracing::warn!(%error, "the convoys' holds could not be read from the views; retrying at the next write"),
             }
         }
     })))
@@ -134,23 +137,12 @@ fn keep(held: &mut BTreeSet<String>, tried: Vec<(Result<Retirement, String>, Str
 }
 
 /// Every launch homed here that has ended and not retired.
-fn ended_here(read: &mut Read<'_>, home: &str) -> Result<BTreeSet<String>, StoreError> {
-    let mut ended = BTreeSet::new();
-    let mut after = None;
-    loop {
-        let page = read.scan::<Resource<Convoy>>(home, after, 64)?;
-        for id in page.ids {
-            if let Some(loaded) = read.load::<Resource<Convoy>>(id)? {
-                if matches!(loaded.value.label(), ConvoyLabel::Delivered | ConvoyLabel::Abandoned) {
-                    ended.insert(loaded.name);
-                }
-            }
-        }
-        after = page.next;
-        if after.is_none() {
-            return Ok(ended);
-        }
-    }
+fn ended_here(read: &ViewRead, home: &str) -> BTreeSet<String> {
+    read.every::<Resource<Convoy>>(home)
+        .into_iter()
+        .filter(|launch| matches!(launch.value.label(), ConvoyLabel::Delivered | ConvoyLabel::Abandoned))
+        .map(|launch| launch.name)
+        .collect()
 }
 
 /// What `followed` may have retired: each convoy homed here that was written, and each held one
@@ -160,7 +152,7 @@ fn ended_here(read: &mut Read<'_>, home: &str) -> Result<BTreeSet<String>, Store
 /// A rescan restarts the follower at each home's current sequence, passing over the entries
 /// written since the last pass, this home's convoy ends among them: it tries every ended convoy
 /// homed here, as the start does, not only the held ones.
-fn candidates(read: &mut Read<'_>, followed: Vec<Followed>, home: &str, held: &BTreeSet<String>) -> Result<Found, StoreError> {
+fn candidates(read: &ViewRead, followed: Vec<Followed>, home: &str, held: &BTreeSet<String>) -> Found {
     let convoy = <Resource<Convoy> as Kind>::CODE;
     let mut found = Found::default();
     let mut rescanned = false;
@@ -186,64 +178,53 @@ fn candidates(read: &mut Read<'_>, followed: Vec<Followed>, home: &str, held: &B
             found.every |= identity.home == home;
             continue;
         }
-        match named(read, &identity, home)? {
+        match named(read, &identity, home) {
             Some(names) => found.convoys.extend(names.into_iter().filter(|name| held.contains(name))),
             None => found.every = true,
         }
     }
     if rescanned {
         // Every held convoy among them: a held one has ended and not retired.
-        found.convoys.extend(ended_here(read, home)?);
+        found.convoys.extend(ended_here(read, home));
     }
-    Ok(found)
+    found
 }
 
 /// The convoy `vessel` serves, when it is homed at `home`.
 fn convoy_here(vessel: &Resource<Vessel>, home: &str) -> Vec<String> {
     let convoy = &vessel.spec().convoy;
     if convoy.home == home {
-        vec![convoy.name.clone()]
+        vec![convoy.name.to_string()]
     } else {
         Vec::new()
     }
 }
 
 /// The convoys dependent `identity` names; `None` when it is gone.
-fn named(read: &mut Read<'_>, identity: &Identity, home: &str) -> Result<Option<Vec<String>>, StoreError> {
-    let Some(id) = read.resolve(identity.kind, &identity.name, &identity.home)? else { return Ok(None) };
-    let kind = identity.kind;
-    let names = if kind == <Resource<Message> as Kind>::CODE {
-        read.load::<Resource<Message>>(id)?.map(|loaded| convoy_records(&loaded.value.spec().inbox))
+fn named(read: &ViewRead, identity: &Identity, home: &str) -> Option<Vec<String>> {
+    let (kind, name, at) = (identity.kind, identity.name.as_str(), identity.home.as_str());
+    if kind == <Resource<Message> as Kind>::CODE {
+        read.get::<Resource<Message>>(name, at).map(|message| convoy_records(&message.spec().inbox))
     } else if kind == <Resource<AwaitingReply> as Kind>::CODE {
-        read.load::<Resource<AwaitingReply>>(id)?.map(|loaded| loaded.value.spec().subject.as_ref().map(convoy_records).unwrap_or_default())
+        read.get::<Resource<AwaitingReply>>(name, at).map(|record| record.spec().subject.as_ref().map(convoy_records).unwrap_or_default())
     } else if kind == <Resource<Checkout> as Kind>::CODE {
-        read.load::<Resource<Checkout>>(id)?.map(|loaded| {
-            let holder = loaded.value.spec().holder.as_ref().and_then(|holder| holder.0.strip_prefix("convoy:").map(str::to_owned));
+        read.get::<Resource<Checkout>>(name, at).map(|checkout| {
+            let holder = checkout.spec().holder.as_ref().and_then(|holder| holder.0.strip_prefix("convoy:").map(str::to_owned));
             holder.into_iter().collect()
         })
     } else if kind == <Resource<Vessel> as Kind>::CODE {
-        read.load::<Resource<Vessel>>(id)?.map(|loaded| convoy_here(&loaded.value, home))
+        read.get::<Resource<Vessel>>(name, at).map(|vessel| convoy_here(&vessel, home))
     } else if kind == <Resource<Environment> as Kind>::CODE {
-        match read.load::<Resource<Environment>>(id)? {
-            // Its vessel's lease is homed with it.
-            Some(loaded) => match loaded.value.spec().holder.as_ref().and_then(holder_vessel) {
-                Some(vessel) => match read.resolve(<Resource<Vessel> as Kind>::CODE, vessel, &identity.home)? {
-                    Some(vessel) => {
-                        Some(read.load::<Resource<Vessel>>(vessel)?.map(|loaded| convoy_here(&loaded.value, home)).unwrap_or_default())
-                    }
-                    None => Some(Vec::new()),
-                },
-                None => Some(Vec::new()),
-            },
-            None => None,
-        }
+        let environment = read.get::<Resource<Environment>>(name, at)?;
+        // Its vessel's lease is homed with it.
+        let vessel = environment.spec().holder.as_ref().and_then(holder_vessel).and_then(|vessel| read.get::<Resource<Vessel>>(vessel, at));
+        Some(vessel.map(|vessel| convoy_here(&vessel, home)).unwrap_or_default())
     } else if kind == <AccessDeliverySpec as Kind>::CODE {
-        read.load::<AccessDeliverySpec>(id)?.map(|loaded| convoy_of_access(&loaded.value.access).into_iter().collect())
+        read.get::<AccessDeliverySpec>(name, at).map(|delivery| convoy_of_access(&delivery.access).into_iter().collect())
     } else if kind == <Resource<AccountBinding> as Kind>::CODE {
-        read.load::<Resource<AccountBinding>>(id)?
-            .map(|loaded| requester_parts(&loaded.value.spec().requester).map(|(convoy, _)| convoy).into_iter().collect())
+        read.get::<Resource<AccountBinding>>(name, at)
+            .map(|binding| requester_parts(&binding.spec().requester).map(|(convoy, _)| convoy).into_iter().collect())
     } else {
         Some(Vec::new())
-    };
-    Ok(names)
+    }
 }

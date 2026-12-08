@@ -11,6 +11,7 @@ flotilla-schema = { path = "../flotilla-schema" }
 flotilla-schema-sqlite = { path = "../flotilla-schema-sqlite" }
 flotilla-state-machines = { path = "../flotilla-state-machines" }
 futures = { workspace = true }
+imbl = { workspace = true }
 rusqlite = { version = "0.37", features = ["bundled", "functions", "hooks"] }
 serde = { workspace = true }
 tokio = { workspace = true }
@@ -21,6 +22,7 @@ tokio = { workspace = true, features = ["test-util"] }
 flotilla-quint-testkit = { path = "../flotilla-quint-testkit" }
 hegeltest = { workspace = true }
 serde_json = { workspace = true }
+tempfile = { workspace = true }
 
 [lints]
 workspace = true
@@ -36,3 +38,5 @@ flotilla-build-features-os = { path = "../flotilla-build-features-os" }
 flotilla-build-features-sqlite = { path = "../flotilla-build-features-sqlite" }
 flotilla-build-features-tracing = { path = "../flotilla-build-features-tracing" }
 flotilla-build-features-types = { path = "../flotilla-build-features-types" }
+# imbl's maps take rand_core 0.9; the workspace builds it with these features elsewhere.
+rand_core = { version = "0.9", default-features = false, features = ["os_rng", "std"] }

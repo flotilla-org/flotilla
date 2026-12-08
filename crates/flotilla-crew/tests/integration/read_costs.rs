@@ -647,7 +647,7 @@ fn read_calls(reads: &flotilla_store::load_metrics::ReadCounts) -> BTreeMap<Stri
 }
 
 // Behaviour: a start's first fill of the TerminalSession views reads each Vessel and session
-// launch, and each launch's facts, once: one read of each kind, joined in memory, so the read calls do not grow with the convoys held while the rows read do, one each.
+// launch, and each launch's facts, once, from the engine's views: one read of each kind, joined in memory, so the read calls do not grow with the convoys held while the rows read do, one each.
 // The environments the sessions run in are read once too, shared or each its own.
 #[tokio::test(start_paused = true)]
 async fn a_first_fill_reads_each_joined_row_once() {
@@ -657,12 +657,13 @@ async fn a_first_fill_reads_each_joined_row_once() {
             for kind in ["Vessel", "TerminalSession", "TerminalLaunchFacts"] {
                 let counts = reads.get(kind).copied().unwrap_or_default();
                 assert_eq!((counts.keyed, counts.index, counts.whole_kind), (0, 0, 1), "{kind} is read in one call: {reads:#?}");
-                assert_eq!((counts.rows, counts.decoded), (n, n), "each {kind} row is read and decoded once: {reads:#?}");
+                // The views hold each record decoded: a read decodes none.
+                assert_eq!((counts.rows, counts.decoded), (n, 0), "each {kind} row is read once: {reads:#?}");
             }
             let environments = if own_environments { n } else { 1 };
             let counts = reads.get("Environment").copied().unwrap_or_default();
             assert_eq!((counts.keyed, counts.index, counts.whole_kind), (0, 0, 1), "Environment is read in one call: {reads:#?}");
-            assert_eq!((counts.rows, counts.decoded), (environments, environments), "each Environment once: {reads:#?}");
+            assert_eq!((counts.rows, counts.decoded), (environments, 0), "each Environment once: {reads:#?}");
             assert_eq!(
                 reads.get("EnvironmentLaunchFacts").map_or(0, |counts| counts.keyed),
                 0,

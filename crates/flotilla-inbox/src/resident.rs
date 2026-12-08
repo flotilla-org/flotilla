@@ -51,7 +51,7 @@ pub(crate) fn address(value: &Address) -> usize {
 }
 
 pub(crate) fn receiver(value: &Receiver) -> usize {
-    size_of::<Receiver>() + value.id.capacity() + value.host.capacity() + 96
+    size_of::<Receiver>() + value.id.len() + value.host.len() + 96
 }
 
 pub(crate) fn binding(inbox: &Address, value: &InboxBinding) -> usize {
@@ -104,7 +104,7 @@ pub(crate) fn resource(value: &Resource<Message>, receipts: Option<&BTreeMap<Rec
                 let ConvoyRequest { launch_of, role, workflow_ref, admission, project, promises, duties, seats, priority: _, kinds } =
                     request.as_ref();
                 let nodes = |len: usize, slot: usize| if len == 0 { 0 } else { len.saturating_mul(2).max(11) * slot + (len / 5 + 1) * 96 };
-                let seat = |seat: &SeatName| seat.role.capacity() + seat.seat.capacity();
+                let seat = |seat: &SeatName| seat.role.len() + seat.seat.len();
                 let scope = |duty: &Duty| match &duty.scope {
                     DutyScope::Lifetime => 0,
                     DutyScope::WhileOpen { promises } => nodes(promises.len(), size_of::<PromiseId>()),
@@ -122,11 +122,11 @@ pub(crate) fn resource(value: &Resource<Message>, receipts: Option<&BTreeMap<Rec
                     + seats
                         .iter()
                         .map(|s| {
-                            s.role.capacity()
-                                + s.seat.capacity()
+                            s.role.len()
+                                + s.seat.len()
                                 + s.parent.as_ref().map_or(0, seat)
                                 + heap_address(&s.supervised_by)
-                                + s.failed.as_ref().map_or(0, String::capacity)
+                                + s.failed.as_ref().map_or(0, |failed| failed.len())
                         })
                         .sum::<usize>()
                     // The frozen kinds keep their bytes and their value; a decoded
@@ -141,10 +141,10 @@ pub(crate) fn resource(value: &Resource<Message>, receipts: Option<&BTreeMap<Rec
         };
     bytes += references.capacity() * size_of::<MessageReference>();
     for reference in references {
-        bytes += heap_address(&reference.address) + reference.revision.capacity();
+        bytes += heap_address(&reference.address) + reference.revision.len();
     }
     for reference in [in_reply_to, supersedes].into_iter().flatten() {
-        bytes += reference.name.capacity() + reference.home.capacity();
+        bytes += reference.name.len() + reference.home.len();
     }
     // A condition is its address plus its path, operator and literal text.
     let heap_condition =
@@ -156,7 +156,7 @@ pub(crate) fn resource(value: &Resource<Message>, receipts: Option<&BTreeMap<Rec
         bytes += heap_condition(condition);
     }
     if let Some(receiver) = value.state().receiver() {
-        bytes += receiver.id.capacity() + receiver.host.capacity();
+        bytes += receiver.id.len() + receiver.host.len();
     }
     if let Some(reason) = value.state().drop_reason() {
         match reason {
@@ -164,7 +164,7 @@ pub(crate) fn resource(value: &Resource<Message>, receipts: Option<&BTreeMap<Rec
             DropReason::Withdrawn { by, authority } | DropReason::ConsumerUnreachable { by, authority } => {
                 bytes += heap_address(by) + heap_address(authority)
             }
-            DropReason::Failed { detail } => bytes += detail.capacity(),
+            DropReason::Failed { detail } => bytes += detail.len(),
             DropReason::Undeliverable | DropReason::Expired => {}
         }
     }
@@ -174,7 +174,7 @@ pub(crate) fn resource(value: &Resource<Message>, receipts: Option<&BTreeMap<Rec
         } else {
             rows.len().saturating_mul(2).max(11) * size_of::<(Receiver, Transport)>() + (rows.len() / 5 + 1) * 96
         };
-        128 + value.name().len() + nodes + rows.keys().map(|receiver| receiver.id.capacity() + receiver.host.capacity()).sum::<usize>()
+        128 + value.name().len() + nodes + rows.keys().map(|receiver| receiver.id.len() + receiver.host.len()).sum::<usize>()
     });
     bytes
 }

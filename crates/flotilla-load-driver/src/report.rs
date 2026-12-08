@@ -96,6 +96,8 @@ pub struct HomeReport {
     pub controllers: BTreeMap<String, ControllerReport>,
     pub replication: ReplicationReport,
     pub turn_delivery: LatencySummary,
+    /// Time from each home's commit until the views held it, by home.
+    pub views_lag: BTreeMap<String, LatencySummary>,
     pub database_bytes: Option<u64>,
 }
 
@@ -231,6 +233,11 @@ pub fn window_metrics(start: &TargetSample, end: &TargetSample, window: Duration
                     lag: end.replication_lag.since(&start.replication_lag).summary(),
                 },
                 turn_delivery: end.turn_delivery.since(&start.turn_delivery).summary(),
+                views_lag: end
+                    .views_lag
+                    .iter()
+                    .map(|(home, lag)| (home.clone(), lag.since(start.views_lag.get(home).unwrap_or(&Default::default())).summary()))
+                    .collect(),
                 database_bytes: end.database_bytes,
             }
         })
@@ -345,6 +352,9 @@ impl LoadReport {
                 );
             }
             let _ = writeln!(out, "| Turn delivery (created → receipt) | {} |", latency(&home.turn_delivery));
+            for (viewed, lag) in &home.views_lag {
+                let _ = writeln!(out, "| Views of {viewed} (commit → held) | {} |", latency(lag));
+            }
             let replication = &home.replication;
             let _ = writeln!(out, "| Replication lag (admitted → replica) | {} |", latency(&replication.lag));
             let _ = writeln!(
@@ -395,6 +405,18 @@ impl LoadReport {
                         seconds(holds.write.held_micros)
                     );
                 }
+            }
+        }
+        let refused: Vec<(&String, &String, u64)> = self
+            .reads
+            .iter()
+            .flat_map(|(caller, kinds)| kinds.iter().map(move |(kind, counts)| (caller, kind, counts.refused)))
+            .filter(|(_, _, refused)| *refused > 0)
+            .collect();
+        if !refused.is_empty() {
+            let _ = writeln!(out, "\n| Writer | Kind | Writes refused (a read moved) |\n|---|---|---|");
+            for (caller, kind, refused) in refused {
+                let _ = writeln!(out, "| {caller} | {kind} | {refused} |");
             }
         }
         if !self.open_at_end.is_empty() {

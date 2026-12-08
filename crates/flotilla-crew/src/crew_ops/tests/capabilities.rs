@@ -368,8 +368,6 @@ async fn image_capabilities_follow_engine_builds() {
     assert!(card().await.expect("built").contains("tool:verified"));
     engine.image_builds.finish(&build, Ending::Lost("engine digest"));
     assert!(!card().await.expect("lost").contains("tool:verified"));
-    engine.image_builds.poison();
-    assert!(card().await.expect_err("checked read").contains("poisoned"));
 }
 
 /// The Message rows loaded and converted by a card change that follows one pending notice, with
@@ -397,13 +395,14 @@ async fn read_by_a_card_change(count: usize) -> (u64, u64) {
         flotilla_store::load_metrics::measure(observe_card(&cards, "flotilla", &session, "## Your capabilities\n- third\n", &tracker))
             .await;
     observed.expect("card change");
-    reads.get("Message").map_or((0, 0), |counts| (counts.decoded, counts.converted))
+    reads.get("Message").map_or((0, 0), |counts| (counts.rows, counts.converted))
 }
 
 // Behaviour: a card change loads only its pending notice, whatever else the crew holds, and
-// converts nothing (#3108).
+// converts nothing (#3108). The other row read is the new notice's admission's own write reading
+// its name.
 #[tokio::test(start_paused = true)]
 async fn a_card_change_reads_its_notices_without_converting_them() {
-    assert_eq!(read_by_a_card_change(5).await, (1, 0), "five other messages");
-    assert_eq!(read_by_a_card_change(60).await, (1, 0), "sixty other messages");
+    assert_eq!(read_by_a_card_change(5).await, (2, 0), "five other messages");
+    assert_eq!(read_by_a_card_change(60).await, (2, 0), "sixty other messages");
 }

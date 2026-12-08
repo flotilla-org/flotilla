@@ -21,6 +21,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use flotilla_engine_store::views::{Held, ResourceLog};
 use flotilla_resources::attentions::Reclaiming;
 use flotilla_resources::{
     checkout_records::{launched, CheckoutHolder, CheckoutRecords, Inspection},
@@ -28,8 +29,8 @@ use flotilla_resources::{
     vessel_resource_name, CheckoutSpec, CloneCredentials,
 };
 use flotilla_schema::CodeEnum;
-use flotilla_schema::{reads::carry, Identity, Kind, KindCode};
-use flotilla_schema_sqlite::{Read, ResourceId, StoreError};
+use flotilla_schema::{reads::carry, Identity, Kind, KindCode, Text};
+use flotilla_schema_sqlite::StoreError;
 use flotilla_state_machines::{
     machines::{
         convoy::{Convoy as EngineConvoy, ConvoyId, ConvoyLabel},
@@ -47,7 +48,7 @@ use super::{
     controller::{Actuator, Backing, Holding, ProviderFailure, Usability},
     environment_actuator::{live, state_of},
     launch_log::StagedFacts,
-    reads::StoreReads,
+    reads::{ReadError, Reading, StoreReads},
 };
 use crate::{
     checkout_runtime::{managed_checkout_reason, CheckoutRemoval, CheckoutRemovalOutcome, PreparedCheckout},
@@ -224,62 +225,64 @@ const PAGE: u32 = 64;
 /// The holder of checkout launch `name` at `home`: the engine Convoy its creation change names,
 /// ended at the first entry after the version read that delivers or abandons it. A launch
 /// created under no Convoy is never ended here.
-pub fn convoy_holding(read: &mut Read<'_>, name: &str, home: &str) -> Result<Holding, StoreError> {
-    let Some(id) = read.resolve(CHECKOUT, name, home)? else { return Ok(Holding::open()) };
-    let Some(created) = read.changes(id, 0, 1)?.into_iter().next() else { return Ok(Holding::open()) };
-    let Some(change) = read.change(home, created.change)? else { return Ok(Holding::open()) };
+pub fn convoy_holding(read: &Reading, name: &str, home: &str) -> Result<Holding, ReadError> {
+    let checkout = Identity { kind: CHECKOUT, name: name.to_owned(), home: home.to_owned() };
+    let created = read.history(&checkout, |log| match log.entries(0, 1)?.into_iter().next() {
+        Some(created) => log.change(created.change),
+        None => Ok(None),
+    })?;
+    let Some(change) = created else { return Ok(Holding::open()) };
     let Some(item) = change.items.into_iter().find(|item| item.record.kind == CONVOY) else { return Ok(Holding::open()) };
     let record = item.record;
     let Some(read_at) = item.revision.as_deref().and_then(|version| version.parse::<u64>().ok()) else {
         warn!(checkout = name, convoy = %record.name, revision = ?item.revision, "a checkout's holder has no version read; it is held open");
         return Ok(Holding::followed(false, record));
     };
-    // Not held here yet: its entries wake the checkout once they replicate.
-    let Some(convoy) = read.resolve(CONVOY, &record.name, &record.home)? else { return Ok(Holding::followed(false, record)) };
-    let ended = ended_since(read, convoy, read_at)?;
+    let held = read.views().held(CONVOY, &record.name, &record.home);
+    let ended = read.history(&record, |log| ended_since(log, held, read_at))?;
     Ok(Holding::followed(ended, record))
 }
 
 /// The live terminal sessions held for engine Convoy `convoy`'s vessels: those of each work its
 /// admission names.
-fn crew_sessions(read: &mut Read<'_>, convoy: &Identity) -> Result<Vec<Identity>, StoreError> {
-    let Some(id) = read.resolve(CONVOY, &convoy.name, &convoy.home)? else { return Ok(Vec::new()) };
-    let Some(loaded) = read.load::<Resource<EngineConvoy>>(id)? else { return Ok(Vec::new()) };
-    let admission = AdmissionDocument::decode(&convoy.name, loaded.value.spec().admission.value().bytes())
-        .map_err(|error| StoreError::Stream(format!("convoy {}'s admission: {error}", convoy.name)))?;
+fn crew_sessions(read: &Reading, convoy: &Identity) -> Result<Vec<Identity>, ReadError> {
+    let Some(found) = read.get::<Resource<EngineConvoy>>(&convoy.name, &convoy.home) else { return Ok(Vec::new()) };
+    let admission = AdmissionDocument::decode(&convoy.name, found.value.spec().admission.value().bytes())
+        .map_err(|error| ReadError(format!("convoy {}'s admission: {error}", convoy.name)))?;
     let of = ConvoyId::new(convoy.name.as_str(), convoy.home.as_str());
     let mut sessions = Vec::new();
     for work in &admission.workflow_snapshot.vessels {
         let launch_of = vessel_resource_name(flotilla_resources::convoy::launch_of(&convoy.name), &work.name);
-        for (vessel, _) in live::<VesselKind, _>(read, &VesselSpec::by_launch(&of, &launch_of), VESSEL)? {
+        for vessel in live::<VesselKind, _>(read, &VesselSpec::by_launch(&of, &launch_of.into()), VESSEL)? {
             let held = TerminalSessionRequest::by_holder(&Holder::vessel(&vessel.name));
-            sessions.extend(live::<TerminalSessionKind, _>(read, &held, TERMINAL_SESSION)?.into_iter().map(|(session, _)| session));
+            sessions.extend(live::<TerminalSessionKind, _>(read, &held, TERMINAL_SESSION)?);
         }
     }
     Ok(sessions)
 }
 
-/// Whether engine Convoy `id` has ended since version `read_at`: an entry after it delivers or
-/// abandons it. Its entries are read forward from `read_at` and the read stops at
-/// the first ending, so each judgement reads the entries written since the checkout's request up
-/// to that ending: few for a convoy's own checkouts, more for one requested long ago.
+/// Whether an engine Convoy has ended since version `read_at`, over its own `log`: an entry after it
+/// delivers or abandons it. Its entries are read forward from `read_at` and the read stops at the
+/// first ending, so each judgement reads the entries written since the checkout's request up to
+/// that ending: few for a convoy's own checkouts, more for one requested long ago.
 ///
-/// Entries this store does not hold, because it holds the Convoy from a snapshot taken after
-/// `read_at`, are judged from that snapshot instead (`ended_in_snapshot`).
-fn ended_since(read: &mut Read<'_>, id: ResourceId, read_at: u64) -> Result<bool, StoreError> {
+/// Entries the log does not hold, because it holds the Convoy from a snapshot taken after
+/// `read_at`, are judged from `held`, its record as the views hold it, instead
+/// (`ended_in_snapshot`).
+fn ended_since(log: &mut dyn ResourceLog, held: Option<&Held>, read_at: u64) -> Result<bool, StoreError> {
     let mut after = read_at;
     let mut first = true;
     loop {
-        let entries = read.changes(id, after, PAGE)?;
+        let entries = log.entries(after, PAGE)?;
         let missing = match entries.first() {
-            // An entry that follows one this store does not hold: the snapshot covers the gap.
+            // An entry that follows one the log does not hold: the snapshot covers the gap.
             Some(entry) if first => entry.prev_seq > read_at,
             Some(_) => false,
-            // Nothing after `read_at`: unless the snapshot itself is newer, nothing happened.
-            None if first => read.load_snapshot(id)?.is_some_and(|snapshot| snapshot.version > read_at),
+            // Nothing after `read_at`: unless the record itself is newer, nothing happened.
+            None if first => held.is_some_and(|held| held.version > read_at),
             None => return Ok(false),
         };
-        if missing && ended_in_snapshot(read, id, read_at)? {
+        if missing && held.is_some_and(|held| ended_in_snapshot(held, read_at)) {
             return Ok(true);
         }
         first = false;
@@ -297,17 +300,15 @@ fn ends_convoy(entry: &flotilla_schema::Event) -> bool {
     [ConvoyLabel::Delivered, ConvoyLabel::Abandoned].iter().any(|label| *to == label.code())
 }
 
-/// Whether the snapshot of Convoy `id` this store holds shows it ended since `read_at`, for the
-/// entries before the snapshot that this store never received. Its cause, the change the
-/// snapshot's state came from (kept in `snapshot_cause`), says whether anything was written after
-/// `read_at`; if so, the state says whether it was delivered or abandoned.
-fn ended_in_snapshot(read: &mut Read<'_>, id: ResourceId, read_at: u64) -> Result<bool, StoreError> {
-    let Some(snapshot) = read.load_snapshot(id)? else { return Ok(false) };
-    if snapshot.cause.as_ref().is_some_and(|cause| cause.seq <= read_at) {
-        return Ok(false);
+/// Whether Convoy record `held`, as the views hold it, shows it ended since `read_at`, for the
+/// entries before the snapshot it was restored from that the log never received. Its cause, the
+/// change its state came from, says whether anything was written after `read_at`; if so, the state
+/// says whether it was delivered or abandoned.
+fn ended_in_snapshot(held: &Held, read_at: u64) -> bool {
+    if held.cause.as_ref().is_some_and(|cause| cause.seq <= read_at) {
+        return false;
     }
-    let convoy = snapshot.decode::<Resource<EngineConvoy>>()?;
-    Ok(convoy.state().label() != ConvoyLabel::Open)
+    held.value.downcast_ref::<Resource<EngineConvoy>>().is_some_and(|convoy| convoy.state().label() != ConvoyLabel::Open)
 }
 
 /// How a checkout is removed, with its clone at `clone_path` when it is a worktree's and the clone
@@ -318,41 +319,38 @@ pub fn removal_for(request: &CheckoutRequest, clone_path: Option<String>) -> Opt
     match &request.source {
         Source::Adopted => None,
         Source::Worktree => Some(match clone_path {
-            None => CheckoutRemoval::OrphanedWorktree { branch, target_path },
-            Some(clone_path) => CheckoutRemoval::Worktree { clone_path, branch, target_path },
+            None => CheckoutRemoval::OrphanedWorktree { branch: branch.into(), target_path: target_path.into() },
+            Some(clone_path) => CheckoutRemoval::Worktree { clone_path, branch: branch.into(), target_path: target_path.into() },
         }),
-        Source::FreshClone { .. } if request.clone.is_some() => Some(CheckoutRemoval::LocalClone { target_path }),
-        Source::FreshClone { .. } => Some(CheckoutRemoval::FreshClone { target_path }),
+        Source::FreshClone { .. } if request.clone.is_some() => Some(CheckoutRemoval::LocalClone { target_path: target_path.into() }),
+        Source::FreshClone { .. } => Some(CheckoutRemoval::FreshClone { target_path: target_path.into() }),
     }
 }
 
 /// The clone launch a checkout is made from, as its request names it: a launch name reads that
 /// launch, and a clone's name, from a checkout made before clones had launches, its newest at
 /// `home` (its `by_launch` index).
-fn clone_launch(read: &mut Read<'_>, name: &str, home: &str) -> Result<Option<(String, LifecycleState, CloneRequest)>, StoreError> {
-    let id = if launched(name) != name {
-        read.resolve(CLONE, name, home)?
+fn clone_launch(read: &Reading, name: &str, home: &str) -> Result<Option<(String, LifecycleState, CloneRequest)>, ReadError> {
+    let found = if launched(name) != name {
+        read.get::<Resource<Lifecycle<CloneKind>>>(name, home)
     } else {
-        read.integer_index_keys_before(&CloneKind::by_launch(name), home, i64::MAX, 1)?.first().map(|(id, _)| *id)
+        read.query_at::<_, Resource<Lifecycle<CloneKind>>>(&CloneKind::by_launch(name), home)?.pop()
     };
-    let Some(id) = id else { return Ok(None) };
-    Ok(read
-        .load::<Resource<Lifecycle<CloneKind>>>(id)?
-        .map(|loaded| (loaded.name, loaded.value.state().clone(), loaded.value.spec().clone())))
+    Ok(found.map(|found| (found.name, found.value.state().clone(), found.value.spec().clone())))
 }
 
 /// The home sequence of the change that created checkout launch `name` at `home`: its request
 /// order there. One not held reads as the latest.
-fn created_at(read: &mut Read<'_>, name: &str, home: &str) -> Result<u64, StoreError> {
-    let Some(id) = read.resolve(CHECKOUT, name, home)? else { return Ok(u64::MAX) };
-    Ok(read.changes(id, 0, 1)?.first().map_or(u64::MAX, |entry| entry.home_seq))
+fn created_at(read: &Reading, name: &str, home: &str) -> Result<u64, ReadError> {
+    let checkout = Identity { kind: CHECKOUT, name: name.to_owned(), home: home.to_owned() };
+    read.history(&checkout, |log| Ok(log.entries(0, 1)?.first().map_or(u64::MAX, |entry| entry.home_seq)))
 }
 
-fn transient_cause(message: impl Into<String>) -> Cause {
+fn transient_cause(message: impl Into<Text>) -> Cause {
     Cause::new(CauseCategory::Transient, message)
 }
 
-fn transient(message: impl Into<String>) -> ProviderFailure {
+fn transient(message: impl Into<Text>) -> ProviderFailure {
     ProviderFailure::new(transient_cause(message), true)
 }
 
@@ -412,11 +410,11 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
         let Some(clone) = &request.clone else { return Ok(None) };
         let found = self
             .reads
-            .read(|read| Ok(clone_launch(read, &clone.name, &clone.home)?))
+            .read(|read| clone_launch(read, &clone.name, &clone.home))
             .map_err(|error| transient(format!("read clone {}: {error}", clone.name)))?;
         match found {
             Some((_, LifecycleState::Realised { .. }, clone_request)) if clone_request.environment == request.environment => {
-                Ok(Some(clone_request.path))
+                Ok(Some(clone_request.path.into()))
             }
             Some((launch, LifecycleState::Realised { .. }, _)) => Err(ProviderFailure::new(
                 Cause::new(CauseCategory::Misconfigured, format!("clone {launch} is in another environment than the checkout")),
@@ -434,7 +432,7 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
         let Some(clone) = &request.clone else { return Ok(None) };
         let found = self
             .reads
-            .read(|read| Ok(clone_launch(read, &clone.name, &clone.home)?))
+            .read(|read| clone_launch(read, &clone.name, &clone.home))
             .map_err(|error| transient(format!("read clone {}: {error}", clone.name)))?;
         match found {
             Some((_, state, _)) if !state.live() => Ok(None),
@@ -594,10 +592,10 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
         let outcome = self.provider.remove(environment, &removal).await.map_err(transient_cause)?;
         match outcome {
             CheckoutRemovalOutcome::Archived { archive_path } => {
-                tracing::warn!(target: "flotilla::checkout", event = "CheckoutArchived", home = %self.home, environment, path = %request.path, archive = %archive_path, "checkout work archived before its removal");
+                tracing::warn!(target: "flotilla::checkout", event = "CheckoutArchived", home = %self.home, %environment, path = %request.path, archive = %archive_path, "checkout work archived before its removal");
             }
             CheckoutRemovalOutcome::Removed => {
-                tracing::info!(target: "flotilla::checkout", event = "CheckoutRemoved", home = %self.home, environment, path = %request.path, "checkout removed");
+                tracing::info!(target: "flotilla::checkout", event = "CheckoutRemoved", home = %self.home, %environment, path = %request.path, "checkout removed");
             }
         }
         Ok(())
@@ -664,7 +662,7 @@ where
                 }
                 // A requested launch found already made is realised as it is found.
                 self.staged.stage(name, CheckoutFacts { degraded: None });
-                Ok(Backing::Present { identity: request.path.clone() })
+                Ok(Backing::Present { identity: request.path.to_string() })
             }
             Ok(Some(false)) => Ok(Backing::Absent { reason: None }),
             Ok(None) => Err(Cause::new(CauseCategory::Transient, format!("{} cannot be observed from this host", request.path))),
@@ -684,7 +682,7 @@ where
                 return match self.provider.path_exists(environment, &request.path).await {
                     Ok(Some(true)) => {
                         self.staged.stage(name, CheckoutFacts { degraded: None });
-                        Ok(request.path.clone())
+                        Ok(request.path.to_string())
                     }
                     Ok(Some(false)) => Err(ProviderFailure::new(
                         Cause::new(CauseCategory::Misconfigured, format!("no checkout at {}", request.path)),
@@ -749,9 +747,9 @@ where
                 }
             },
         };
-        self.staged.stage(name, CheckoutFacts { degraded });
+        self.staged.stage(name, CheckoutFacts { degraded: degraded.map(Text::from) });
         // Realised under its path, where the branch was checked out.
-        Ok(request.path.clone())
+        Ok(request.path.to_string())
     }
 
     async fn release(&self, _: &str, request: &CheckoutRequest, _: Option<&str>) -> Result<(), Cause> {
@@ -763,17 +761,19 @@ where
     }
 
     fn dependencies(&self, request: &CheckoutRequest) -> Vec<Identity> {
-        let environment = Identity { kind: ENVIRONMENT, name: request.environment.name.clone(), home: request.environment.home.clone() };
-        let clone = request.clone.as_ref().map(|clone| Identity { kind: CLONE, name: clone.name.clone(), home: clone.home.clone() });
+        let environment =
+            Identity { kind: ENVIRONMENT, name: request.environment.name.to_string(), home: request.environment.home.to_string() };
+        let clone =
+            request.clone.as_ref().map(|clone| Identity { kind: CLONE, name: clone.name.to_string(), home: clone.home.to_string() });
         std::iter::once(environment).chain(clone).collect()
     }
 
-    fn holder(&self, read: &mut Read<'_>, name: &str, _: &CheckoutRequest) -> Result<Holding, StoreError> {
+    fn holder(&self, read: &Reading, name: &str, _: &CheckoutRequest) -> Result<Holding, ReadError> {
         convoy_holding(read, name, &self.home)
     }
 
     /// The live terminal sessions of its convoy's crew.
-    fn release_blockers(&self, read: &mut Read<'_>, name: &str, _: &CheckoutRequest) -> Result<Vec<Identity>, StoreError> {
+    fn release_blockers(&self, read: &Reading, name: &str, _: &CheckoutRequest) -> Result<Vec<Identity>, ReadError> {
         match convoy_holding(read, name, &self.home)?.records.first() {
             Some(convoy) => crew_sessions(read, convoy),
             None => Ok(Vec::new()),
@@ -781,26 +781,26 @@ where
     }
 
     /// A checkout is told of by its record name at this home, through the convoy it was held for.
-    fn told_about(&self, _: &mut Read<'_>, name: &str, request: &CheckoutRequest) -> Result<Option<(String, Reclaiming)>, StoreError> {
+    fn told_about(&self, _: &Reading, name: &str, request: &CheckoutRequest) -> Result<Option<(String, Reclaiming)>, ReadError> {
         let Some(CheckoutHolder::Convoy(convoy)) = request.holder.as_ref().and_then(super::checkouts::checkout_holder) else {
             return Ok(None);
         };
         Ok(Some((convoy, Reclaiming::Checkout { host: self.home.clone(), checkout: launched(name).to_owned() })))
     }
 
-    fn usability(&self, read: &mut Read<'_>, request: &CheckoutRequest) -> Result<Vec<Usability>, StoreError> {
+    fn usability(&self, read: &Reading, request: &CheckoutRequest) -> Result<Vec<Usability>, ReadError> {
         let environment = &request.environment;
         let realised =
-            matches!(state_of::<EnvironmentKind>(read, &environment.name, &environment.home)?, Some(LifecycleState::Realised { .. }));
+            matches!(state_of::<EnvironmentKind>(read, &environment.name, &environment.home), Some(LifecycleState::Realised { .. }));
         let mut facts = vec![Usability {
-            fact: Identity { kind: ENVIRONMENT, name: environment.name.clone(), home: environment.home.clone() },
+            fact: Identity { kind: ENVIRONMENT, name: environment.name.to_string(), home: environment.home.to_string() },
             usable: realised,
         }];
         if let Some(clone) = &request.clone {
             let found = clone_launch(read, &clone.name, &clone.home)?;
-            let launch = found.as_ref().map_or_else(|| clone.name.clone(), |(launch, ..)| launch.clone());
+            let launch = found.as_ref().map_or_else(|| clone.name.to_string(), |(launch, ..)| launch.clone());
             facts.push(Usability {
-                fact: Identity { kind: CLONE, name: launch, home: clone.home.clone() },
+                fact: Identity { kind: CLONE, name: launch, home: clone.home.to_string() },
                 usable: matches!(found, Some((_, LifecycleState::Realised { .. }, _))),
             });
         }

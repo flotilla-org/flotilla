@@ -758,6 +758,12 @@ const ENVIRONMENT_ADOPTION_DEADLINE: std::time::Duration = std::time::Duration::
 pub struct InProcessDaemon {
     change_stream_rounds: change_stream::Rounds,
     decided_store: Arc<flotilla_schema_sqlite::stream::Service>,
+    /// How far the views this daemon's reads are answered from have reached.
+    reached: Arc<dyn flotilla_resources::reached::Reached>,
+    /// The views every reader reads, built from the decided log.
+    views: flotilla_engine_store::views::Views,
+    /// How far behind each home's commits the views are.
+    views_metrics: Arc<flotilla_store::load_metrics::ViewsLoadMetrics>,
     /// The decided store's holds as load metrics: each lock's wait and time held, as a read or a write.
     decided_store_metrics: Arc<flotilla_store::load_metrics::StoreLoadMetrics>,
     change_request_branches: std::sync::OnceLock<Arc<dyn flotilla_resources::engine_records::ChangeRequestBranches>>,
@@ -1163,6 +1169,22 @@ impl InProcessDaemon {
         if !engine.service.with_store(|store| Ok(store.kinds().iter().next().is_some())).map_err(|error| error.to_string())? {
             return Err("decided store has no registered kinds".into());
         }
+        // The views every reader reads, built from the decided log by one materialiser (#4662).
+        let views = {
+            let service = Arc::clone(&engine.service);
+            tokio::task::spawn_blocking(move || flotilla_engine_store::views::Views::of(&service.store()))
+                .await
+                .map_err(|error| format!("the views did not open: {error}"))?
+                .map_err(|error| format!("the views could not read the decided log: {error}"))?
+        };
+        let views_metrics = Arc::new(flotilla_store::load_metrics::ViewsLoadMetrics::default());
+        views.observe_lag({
+            let metrics = Arc::clone(&views_metrics);
+            Arc::new(move |home: &str, lag: std::time::Duration| metrics.lag(home, lag))
+        });
+        let reached: Arc<dyn flotilla_resources::reached::Reached> =
+            Arc::new(flotilla_provisioning::engine::reached::ViewsReached(views.clone()));
+        resource_reads.install_reached(Arc::clone(&reached)).map_err(|error| error.to_string())?;
         // The engine's Convoy and Message paths over the decided store, at this daemon's home
         // (#3317, #3587 layer 6). Blocking: restoring the Message path reads the store.
         let (convoys, open_awaiting, messages) = {
@@ -1539,7 +1561,7 @@ impl InProcessDaemon {
             Arc::clone(&engine.service),
             Arc::clone(convoys.memory()),
             Arc::clone(&open_awaiting),
-        ));
+        )?);
         drop(convoy_records.follow()?);
         // The planners' wakes hear each Host change as it lands.
         let hosts = Arc::clone(&engine.hosts);
@@ -1624,6 +1646,9 @@ impl InProcessDaemon {
             clock: Arc::clone(&clock),
             surfaces: Surfaces::default(),
             decided_store: Arc::clone(&engine.service),
+            reached,
+            views,
+            views_metrics,
             decided_store_metrics: Default::default(),
             change_request_branches: Default::default(),
             observation_records: Default::default(),
@@ -2468,7 +2493,7 @@ impl InProcessDaemon {
         }))?;
         let metrics = Arc::clone(&self.decided_store_metrics);
         service.store().time_holds(Arc::new(move |hold: flotilla_schema_sqlite::Hold| {
-            metrics.hold(&hold.caller, hold.write, hold.wait, hold.held);
+            metrics.hold(&hold.caller, hold.write, hold.wait, hold.held, hold.queued);
         }))?;
         Ok(())
     }
@@ -2672,6 +2697,21 @@ impl InProcessDaemon {
         Arc::clone(&self.decided_store_metrics)
     }
 
+    /// The views every reader reads, built from the decided log.
+    pub fn views(&self) -> &flotilla_engine_store::views::Views {
+        &self.views
+    }
+
+    /// How far behind each home's commits the views have been.
+    pub fn views_metrics(&self) -> Arc<flotilla_store::load_metrics::ViewsLoadMetrics> {
+        Arc::clone(&self.views_metrics)
+    }
+
+    /// How far the views this daemon's reads are answered from have reached.
+    pub fn reached(&self) -> Arc<dyn flotilla_resources::reached::Reached> {
+        Arc::clone(&self.reached)
+    }
+
     /// The decided store composed with this daemon.
     pub fn decided_store(&self) -> Arc<flotilla_schema_sqlite::stream::Service> {
         Arc::clone(&self.decided_store)
@@ -2707,7 +2747,10 @@ impl InProcessDaemon {
     /// Wakes the Convoy controller for this home's launch `name`, writing nothing; a launch
     /// this home does not hold is refused as not found.
     async fn wake_convoy(&self, name: &str) -> Result<String, String> {
-        let launch = self.engine_convoys.launch(name).or_else(|| self.engine_convoys.get(name));
+        let launch = match self.engine_convoys.launch(name)? {
+            Some(launch) => Some(launch),
+            None => self.engine_convoys.get(name)?,
+        };
         let Some(launch) = launch else { return Err(format!("Convoy/{name} not found")) };
         if self.convoy_wakes.send(launch.name().to_owned()).is_err() {
             return Err(format!("Convoy/{name}: the Convoy controller is not running on this daemon"));

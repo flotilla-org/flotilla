@@ -172,7 +172,7 @@ pub struct CrewBriefRenderOptions {
 impl CrewBriefRenderOptions {
     pub fn apply_cascade(&mut self, cascade: Option<&flotilla_resources::ResolvedCascade>, role: &str) {
         let Some(cascade) = cascade else { return };
-        self.declared_template = cascade.roles.get(role).and_then(|definition| definition.brief_template.clone());
+        self.declared_template = cascade.roles.get(role).and_then(|definition| definition.brief_template.as_deref()).map(String::from);
         self.charter_prose = cascade
             .charter
             .get("*")
@@ -1548,7 +1548,7 @@ mod tests {
         let registry = discovered_registry();
         for consumer in [
             flotilla_resources::CredentialConsumer::Claude,
-            flotilla_resources::CredentialConsumer::ClaudeOauth { account_email: "ops@example.com".to_string() },
+            flotilla_resources::CredentialConsumer::ClaudeOauth { account_email: "ops@example.com".into() },
             flotilla_resources::CredentialConsumer::Codex,
         ] {
             let id = consumer.harness_adapter().expect("harness-bound consumer");

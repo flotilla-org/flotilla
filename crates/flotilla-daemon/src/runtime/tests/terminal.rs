@@ -362,8 +362,14 @@ async fn codex_interactive_prompt_is_observed_as_needing_input() {
     let primitives = daemon.message_primitives();
     let record = "codex-crew#1";
     primitives.sessions().ensure(record, agent_session_request(), flotilla_schema::Timestamp(0)).expect("session");
-    let agent_activity =
-        || primitives.sessions().get(record).and_then(|session| session.state().observation()).map(|observation| observation.activity);
+    let agent_activity = || {
+        primitives
+            .sessions()
+            .get(record)
+            .expect("the log reads")
+            .and_then(|session| session.state().observation())
+            .map(|observation| observation.activity)
+    };
     let target = || {
         let mut target = flotilla_resources::TerminalSessionTarget::from(&spec);
         target.agent_session = Some(record);
@@ -639,8 +645,8 @@ async fn host_direct_claude_code_launches_with_http_hooks_while_flotillad_listen
                 NAMESPACE,
                 &empty_meta("claude-max"),
                 CredentialSpecSpec {
-                    consumer: CredentialConsumer::ClaudeOauth { account_email: "test@example.com".to_string() },
-                    source: CredentialSource::Env { name: "TEST_CLAUDE_TOKEN".to_string() },
+                    consumer: CredentialConsumer::ClaudeOauth { account_email: "test@example.com".into() },
+                    source: CredentialSource::Env { name: "TEST_CLAUDE_TOKEN".into() },
                     lifecycle: CredentialLifecycle::Static,
                     placement: CredentialPlacementRequirements::default(),
                     authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,

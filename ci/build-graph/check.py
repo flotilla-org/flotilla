@@ -77,6 +77,8 @@ STATE_MACHINE_DEPENDENTS = frozenset({
     "flotilla-provisioning-testkit",
     # Dev-only: the ensure scenarios run this home's vessels as the daemon runs them.
     "flotilla-orchestration-testkit",
+    # Dev-only: the stored-kind fixtures the store's and the table reads' tests generate.
+    "flotilla-schema-sqlite-testkit",
     # #3108: Convoy on the engine, below the composition root so crew and testkits can seed launches.
     "flotilla-engine-convoys",
 })

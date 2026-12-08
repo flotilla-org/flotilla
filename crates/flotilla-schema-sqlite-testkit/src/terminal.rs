@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use flotilla_schema::{Edge, Frozen, Ref, State, Stored};
+use flotilla_schema::{Edge, Frozen, Ref, State, Stored, Text};
 use flotilla_state_machines::{
     machines::lifecycle::{
         Absence, Attempted, BeginRelease, Blockers, FailedEarly, GiveUp, Holders, Lifecycle, LifecycleKind, LifecycleState, LifecycleWorld,
@@ -33,7 +33,7 @@ use super::{
 
 fn cause(tc: &TestCase, pick: Pick) -> Cause {
     use CauseCategory::*;
-    Cause { category: code_enum(tc, pick, &[Transient, Refused, Misconfigured, MissingCapability, External]), detail: text(tc) }
+    Cause { category: code_enum(tc, pick, &[Transient, Refused, Misconfigured, MissingCapability, External]), detail: text(tc).into() }
 }
 
 /// A coherent attempt tally: a latest failure (the base 2 digit at `place`), retryable or not (the
@@ -124,16 +124,16 @@ pub fn state_value(tc: &TestCase, pick: Pick) -> LifecycleState {
             let (failures, last_failure) = tally(tc, pick, 8);
             LifecycleState::Requested { failures, last_failure }
         }
-        1 => LifecycleState::Realised { identity: text(tc) },
+        1 => LifecycleState::Realised { identity: text(tc).into() },
         2 => LifecycleState::Gone {
             ending: match pick.digit(tc, 3, 16) {
                 0 => flotilla_state_machines::machines::lifecycle::Ending::Released,
                 1 => flotilla_state_machines::machines::lifecycle::Ending::Lost,
-                _ => flotilla_state_machines::machines::lifecycle::Ending::Failed { reason: text(tc) },
+                _ => flotilla_state_machines::machines::lifecycle::Ending::Failed { reason: text(tc).into() },
             },
         },
         _ if pick.digit(tc, 2, 8) == 0 => LifecycleState::GaveUp { cause: cause(tc, pick) },
-        _ => LifecycleState::Releasing { identity: (pick.digit(tc, 3, 16) != 0).then(|| text(tc)) },
+        _ => LifecycleState::Releasing { identity: (pick.digit(tc, 3, 16) != 0).then(|| text(tc)).map(Text::from) },
     }
 }
 

@@ -110,7 +110,7 @@ impl Conformance for LifecycleConformance {
     type Subject = Home<P>;
 
     fn create(_: &Value) -> Home<P> {
-        let mut home = Home::<P>::new("home").expect("valid declaration");
+        let home = Home::<P>::new("home").expect("valid declaration");
         home.create(NAME, (), &MemoryLifecycleWorld::default(), Timestamp(0)).expect("created");
         home
     }
@@ -164,14 +164,13 @@ impl Conformance for LifecycleConformance {
     }
 
     fn encode(home: &Home<P>) -> Value {
-        let resource = home.get(NAME).expect("exists");
-        let attempts =
-            attempt_history(home.log().history(NAME, Version(0), usize::MAX).into_iter().map(|(_, event)| &event.arguments.edge));
+        let resource = home.get(NAME).expect("the log reads").expect("exists");
+        let attempts = attempt_history(home.log().history(NAME, Version(0), usize::MAX).iter().map(|(_, event)| &event.arguments.edge));
         encode_state(resource.state(), &attempts.iter().collect::<Vec<_>>())
     }
 
     fn version(home: &Home<P>) -> u64 {
-        home.get(NAME).expect("exists").version().0
+        home.get(NAME).expect("the log reads").expect("exists").version().0
     }
 }
 

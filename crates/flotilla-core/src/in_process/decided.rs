@@ -184,7 +184,7 @@ mod tests {
             .expect("follow");
         assert!(received.snapshot);
         let stalls = flotilla_engine_messages::awaiting::OpenAwaiting::open(&home_a).expect("open records");
-        let records = EngineConvoyRecords::new("home-a", Arc::clone(&home_a), Arc::default(), stalls);
+        let records = EngineConvoyRecords::new("home-a", Arc::clone(&home_a), Arc::default(), stalls).expect("records");
         let record = records.get(&launch, Some("home-b")).expect("read").expect("the replica");
         assert!(record.retired);
         assert!(record.ended.is_some(), "the replica reads how it ended: {record:?}");

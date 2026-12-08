@@ -9,7 +9,6 @@ use std::{
 
 use async_trait::async_trait;
 use flotilla_engine_store::{
-    open_home, open_home_with,
     plain::{PendingChange, PlainLog},
     StoreLog,
 };
@@ -200,8 +199,10 @@ impl World {
             Arc::new(Service::open(&directory.path().join("decided.sqlite"), HOME, decided_registry().expect("registry")).expect("store"));
         let log = || StoreLog::new(service.store());
         let staged = StagedFacts::default();
-        let lifecycles: Arc<dyn Lifecycles<EnvironmentKind>> =
-            Arc::new(LifecycleHome::new(HOME, open_home_with(&log(), LaunchLog::new(log(), staged.clone())).expect("environments")));
+        let lifecycles: Arc<dyn Lifecycles<EnvironmentKind>> = Arc::new(LifecycleHome::new(
+            HOME,
+            flotilla_state_machines::Home::with_log(HOME, LaunchLog::new(log(), staged.clone())).expect("environments"),
+        ));
         let commits = Arc::new(Notify::new());
         let listener: Arc<CommitListener> = {
             let commits = Arc::clone(&commits);
@@ -231,10 +232,10 @@ impl World {
         tokio::spawn(controller.run(receiver));
         Self {
             environments: Arc::new(EngineEnvironments::over(lifecycles, Arc::clone(&service))),
-            vessels: Arc::new(LifecycleHome::new(HOME, open_home(log()).expect("vessels"))),
-            builds: Arc::new(LifecycleHome::new(HOME, open_home(log()).expect("builds"))),
-            checkouts: Arc::new(LifecycleHome::new(HOME, open_home(log()).expect("checkouts"))),
-            terminals: Arc::new(LifecycleHome::new(HOME, open_home(log()).expect("terminals"))),
+            vessels: Arc::new(LifecycleHome::new(HOME, flotilla_state_machines::Home::with_log(HOME, log()).expect("vessels"))),
+            builds: Arc::new(LifecycleHome::new(HOME, flotilla_state_machines::Home::with_log(HOME, log()).expect("builds"))),
+            checkouts: Arc::new(LifecycleHome::new(HOME, flotilla_state_machines::Home::with_log(HOME, log()).expect("checkouts"))),
+            terminals: Arc::new(LifecycleHome::new(HOME, flotilla_state_machines::Home::with_log(HOME, log()).expect("terminals"))),
             _directory: directory,
             service,
             provider,
@@ -293,7 +294,7 @@ impl World {
     /// Leases a launch of work `name` here; its launch name, which the environment is held for.
     fn vessel(&self, name: &str) -> String {
         let lease = VesselSpec {
-            launch_of: name.to_owned(),
+            launch_of: name.into(),
             launch: 0,
             convoy: ConvoyId::new("convoy", HOME),
             class: VesselClass::new("pinned"),
@@ -435,7 +436,7 @@ fn provider_readiness(readiness: Readiness) -> HostObservation {
         drydock: None,
         storage_host: None,
     };
-    HostObservation { providers: BTreeMap::from([("docker".to_owned(), provider)]), ..HostObservation::default() }
+    HostObservation { providers: BTreeMap::from([("docker".into(), provider)]), ..HostObservation::default() }
 }
 
 // Behaviour: a vessel's environment is launched with its declared env and the env derived from the
@@ -571,7 +572,7 @@ async fn a_vessel_s_end_releases_its_environment_after_its_checkouts() {
     assert!(world.ready("env-v1"), "held while a checkout is made in it");
     assert!(world.provider.asked().destroyed.is_empty());
 
-    let c1 = world.checkouts.newest_launch("c1").expect("a launch");
+    let c1 = world.checkouts.newest_launch("c1").expect("the engine reads").expect("a launch");
     world.checkouts.step(c1.name(), &Step::Released, now()).expect("checkout ended");
     world.until("env-v1 released", |world| world.released("env-v1")).await;
     assert_eq!(world.provider.asked().destroyed, [("env-v1".to_owned(), "ctr-env-v1".to_owned())]);
@@ -595,7 +596,7 @@ async fn a_vessel_s_end_releases_its_environment_after_its_terminal_sessions() {
     assert!(world.ready("env-v1"), "held while a terminal session runs in it");
     assert!(world.provider.asked().destroyed.is_empty());
 
-    let t1 = world.terminals.newest_launch("t1").expect("a launch");
+    let t1 = world.terminals.newest_launch("t1").expect("the engine reads").expect("a launch");
     world.terminals.step(t1.name(), &Step::Released, now()).expect("terminal ended");
     world.until("env-v1 released", |world| world.released("env-v1")).await;
     assert_eq!(world.provider.asked().destroyed, [("env-v1".to_owned(), "ctr-env-v1".to_owned())]);
