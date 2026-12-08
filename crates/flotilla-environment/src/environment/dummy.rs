@@ -38,6 +38,7 @@ use std::{
     time::Duration,
 };
 
+#[cfg(unix)]
 mod fearnought;
 
 use async_trait::async_trait;
@@ -626,6 +627,7 @@ impl super::VesselAgent for DummyVesselAgent {
     async fn forward_socket(&self, guest: &Path) -> Result<PathBuf, String> {
         Err(format!("nothing serves {} inside a dummy vessel", guest.display()))
     }
+    #[cfg(unix)]
     async fn fearnought_socket(&self, guest: &Path) -> Result<PathBuf, String> {
         Ok(self.runner.fearnought.socket(guest.parent().unwrap_or(guest)))
     }
@@ -822,6 +824,7 @@ impl ProvisionedEnvironment for DummyEnvironment {
         Arc::new(DummyVesselAgent { runner: Arc::clone(&self.runner), state: Arc::clone(&self.agent) })
     }
     async fn destroy(&self) -> Result<(), String> {
+        #[cfg(unix)]
         self.runner.fearnought.stop_all();
         if !self.destroyed.swap(true, Ordering::AcqRel) && self.vendor.load(Ordering::Acquire) != VANISHED {
             self.destroyed_count.fetch_add(1, Ordering::Relaxed);
@@ -863,9 +866,12 @@ pub struct DummyCommandRunner {
     /// Bumped at each change to the tree, for the files the vessel's agent follows.
     changed: tokio::sync::watch::Sender<u64>,
     /// What every process in the backing runs with.
+    #[cfg_attr(not(unix), allow(dead_code))]
     environment: HashMap<String, String>,
     /// The runner itself, for the Fearnought servers it starts, which write to its tree.
+    #[cfg_attr(not(unix), allow(dead_code))]
     this: std::sync::Weak<DummyCommandRunner>,
+    #[cfg(unix)]
     fearnought: fearnought::Servers,
 }
 
@@ -992,6 +998,7 @@ impl DummyCommandRunner {
                     });
                     succeeded(lines.collect::<String>())
                 }
+                #[cfg(unix)]
                 ["-c", script, "fearnought", dir, _program] => self.fearnought(script, Path::new(dir)),
                 ["-c", _, REMOVE_CHECKOUT_TREE, path] => {
                     self.change(DummyFileChange::Removed { path: (*path).into() });
@@ -1006,6 +1013,7 @@ impl DummyCommandRunner {
 
     /// One of the scripts the daemon runs a vessel's Fearnought server in `dir` by: start it,
     /// ask whether it runs, read its log's end, or stop it.
+    #[cfg(unix)]
     fn fearnought(&self, script: &str, dir: &Path) -> CommandOutput {
         if script.contains(" serve --socket ") {
             self.change(DummyFileChange::Made { paths: dir.ancestors().map(Path::to_path_buf).collect() });
