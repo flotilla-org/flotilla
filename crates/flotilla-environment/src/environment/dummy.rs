@@ -38,6 +38,9 @@ use std::{
     time::Duration,
 };
 
+#[cfg(unix)]
+mod fearnought;
+
 use async_trait::async_trait;
 use flotilla_protocol::{EnvironmentId, ImageId};
 use flotilla_provider_runtime::{ChannelLabel, CommandOutput, CommandRunner};
@@ -47,6 +50,9 @@ use super::{
     EnvironmentHandle, EnvironmentInput, EnvironmentProvider, LocalImageCache, PrepareOpts, PreparedEnvironment, ProvisionOpts,
     ProvisionedEnvironment, ProvisionedMount, RegistryAuth,
 };
+
+/// The home directory of a dummy environment's user.
+pub const DUMMY_HOME: &str = "/home/crew";
 
 /// Environment variable that marks a dummy environment. Dummy providers inside
 /// an environment activate only when its discovery bag asserts this variable.
@@ -242,8 +248,13 @@ impl DummyEnvironmentProvider {
             descriptor: self.descriptor(&image),
             image: ImageId::new(image),
             mounts,
+            runner: Arc::new_cyclic(|this| DummyCommandRunner {
+                journal,
+                environment: environment.clone(),
+                this: this.clone(),
+                ..DummyCommandRunner::default()
+            }),
             environment,
-            runner: Arc::new(DummyCommandRunner { journal, ..DummyCommandRunner::default() }),
             agent: Arc::default(),
             id,
             destroyed: AtomicBool::new(false),
@@ -341,6 +352,16 @@ impl DummyEnvironmentProvider {
     /// process running in it sees it. `None` when the vendor holds no such backing.
     pub fn runner(&self, environment: &str) -> Option<Arc<dyn CommandRunner>> {
         self.backing(environment).map(|handle| Arc::clone(&handle.runner) as Arc<dyn CommandRunner>)
+    }
+
+    /// Appends `content` to the file at `path` inside `environment`'s backing, as a process
+    /// running in it does. False when the vendor holds no such backing.
+    pub fn append(&self, environment: &str, path: &Path, content: &str) -> bool {
+        let Some(handle) = self.backing(environment) else { return false };
+        let mut written = handle.runner.files().get(path).cloned().unwrap_or_default();
+        written.push_str(content);
+        handle.runner.change(DummyFileChange::Wrote { path: path.into(), content: written });
+        true
     }
 
     /// The vendor deletes `environment`'s backing, as a sandbox vendor evicts
@@ -481,6 +502,7 @@ impl EnvironmentProvider for DummyEnvironmentProvider {
         let mut environment: HashMap<String, String> = opts.tokens.into_iter().collect();
         environment.insert(DUMMY_FLEET_ENV.into(), "1".into());
         environment.insert("FLOTILLA_ENVIRONMENT_ID".into(), id.to_string());
+        environment.insert("HOME".into(), DUMMY_HOME.into());
         let handle = Arc::new(self.backing_of(id.clone(), image, opts.provisioned_mounts, environment));
         let mut handles = self.handles();
         let held = handles.entry(id).or_insert_with(|| {
@@ -605,6 +627,10 @@ impl super::VesselAgent for DummyVesselAgent {
     async fn forward_socket(&self, guest: &Path) -> Result<PathBuf, String> {
         Err(format!("nothing serves {} inside a dummy vessel", guest.display()))
     }
+    #[cfg(unix)]
+    async fn fearnought_socket(&self, guest: &Path) -> Result<PathBuf, String> {
+        Ok(self.runner.fearnought.socket(guest.parent().unwrap_or(guest)))
+    }
     async fn push_tools(&self, tools: &[super::EnvironmentTool]) -> Result<(), String> {
         for tool in tools {
             for asset in &tool.assets {
@@ -678,6 +704,64 @@ impl super::VesselAgent for DummyVesselAgent {
     async fn architecture(&self) -> Result<String, String> {
         Ok("amd64".into())
     }
+    fn follows_files(&self) -> bool {
+        true
+    }
+    async fn list_dir(&self, path: &Path) -> Result<Option<Vec<super::DirEntry>>, String> {
+        if !self.runner.directories().contains(path) {
+            return Ok(None);
+        }
+        let entry = |name: &Path, kind, size| super::DirEntry {
+            name: name.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
+            kind,
+            size,
+            modified_ns: 0,
+        };
+        let mut entries: Vec<_> = self
+            .runner
+            .directories()
+            .iter()
+            .filter(|directory| directory.parent() == Some(path))
+            .map(|directory| entry(directory, super::EntryKind::Directory, 0))
+            .collect();
+        entries.extend(
+            self.runner
+                .files()
+                .iter()
+                .filter(|(file, _)| file.parent() == Some(path))
+                .map(|(file, content)| entry(file, super::EntryKind::File, content.len() as u64)),
+        );
+        Ok(Some(entries))
+    }
+    /// The file's bytes from `start`, then each append as the tree changes; it ends once the
+    /// path holds no file, or one that does not begin with what was sent.
+    #[cfg(unix)]
+    async fn follow_file(&self, path: &Path, start: u64) -> Result<super::FileFollow, String> {
+        let content = self.runner.files().get(path).cloned().ok_or_else(|| format!("{} is absent in the dummy vessel", path.display()))?;
+        let start = usize::try_from(start).map_err(|error| error.to_string())?;
+        if content.len() < start {
+            return Err(format!("{} is shorter than {start} bytes", path.display()));
+        }
+        let runner = Arc::clone(&self.runner);
+        let changes = runner.changed.subscribe();
+        let state = (runner, path.to_path_buf(), changes, content.into_bytes(), start);
+        let followed = futures::stream::unfold(state, |(runner, path, mut changes, mut sent, from)| async move {
+            loop {
+                let now = runner.files().get(&path).map(|content| content.clone().into_bytes())?;
+                if !now.starts_with(&sent) {
+                    return None;
+                }
+                if now.len() > from {
+                    let appended = now[from..].to_vec();
+                    let to = now.len();
+                    sent = now;
+                    return Some((Ok(appended), (runner, path, changes, sent, to)));
+                }
+                changes.changed().await.ok()?;
+            }
+        });
+        Ok(Box::pin(followed))
+    }
 }
 
 impl DummyEnvironment {
@@ -740,6 +824,8 @@ impl ProvisionedEnvironment for DummyEnvironment {
         Arc::new(DummyVesselAgent { runner: Arc::clone(&self.runner), state: Arc::clone(&self.agent) })
     }
     async fn destroy(&self) -> Result<(), String> {
+        #[cfg(unix)]
+        self.runner.fearnought.stop_all();
         if !self.destroyed.swap(true, Ordering::AcqRel) && self.vendor.load(Ordering::Acquire) != VANISHED {
             self.destroyed_count.fetch_add(1, Ordering::Relaxed);
             if let Some(journal) = &self.journal {
@@ -777,6 +863,16 @@ pub struct DummyCommandRunner {
     files: Mutex<HashMap<PathBuf, String>>,
     directories: Mutex<BTreeSet<PathBuf>>,
     journal: Option<FileJournal>,
+    /// Bumped at each change to the tree, for the files the vessel's agent follows.
+    changed: tokio::sync::watch::Sender<u64>,
+    /// What every process in the backing runs with.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    environment: HashMap<String, String>,
+    /// The runner itself, for the Fearnought servers it starts, which write to its tree.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    this: std::sync::Weak<DummyCommandRunner>,
+    #[cfg(unix)]
+    fearnought: fearnought::Servers,
 }
 
 type FileJournal = Box<dyn Fn(DummyFileChange) + Send + Sync>;
@@ -785,6 +881,7 @@ impl DummyCommandRunner {
     /// Make `change` and tell the journal.
     fn change(&self, change: DummyFileChange) {
         self.apply(&change);
+        self.changed.send_modify(|changes| *changes += 1);
         if let Some(journal) = &self.journal {
             journal(change);
         }
@@ -901,6 +998,8 @@ impl DummyCommandRunner {
                     });
                     succeeded(lines.collect::<String>())
                 }
+                #[cfg(unix)]
+                ["-c", script, "fearnought", dir, _program] => self.fearnought(script, Path::new(dir)),
                 ["-c", _, REMOVE_CHECKOUT_TREE, path] => {
                     self.change(DummyFileChange::Removed { path: (*path).into() });
                     succeeded("")
@@ -910,6 +1009,33 @@ impl DummyCommandRunner {
             },
             program => absent(program),
         }
+    }
+
+    /// One of the scripts the daemon runs a vessel's Fearnought server in `dir` by: start it,
+    /// ask whether it runs, read its log's end, or stop it.
+    #[cfg(unix)]
+    fn fearnought(&self, script: &str, dir: &Path) -> CommandOutput {
+        if script.contains(" serve --socket ") {
+            self.change(DummyFileChange::Made { paths: dir.ancestors().map(Path::to_path_buf).collect() });
+            return match self.fearnought.start(self.this.clone(), self.environment.clone(), dir) {
+                Ok(()) => {
+                    for file in ["s", "log"] {
+                        self.change(DummyFileChange::Wrote { path: dir.join(file), content: String::new() });
+                    }
+                    succeeded("")
+                }
+                Err(error) => failed(error),
+            };
+        }
+        if script.contains("kill -0") {
+            return if self.fearnought.running(dir) { succeeded("") } else { failed("") };
+        }
+        if script.contains("tail -n") {
+            return succeeded(self.files().get(&dir.join("log")).cloned().unwrap_or_default());
+        }
+        self.fearnought.stop(dir);
+        self.change(DummyFileChange::Removed { path: dir.to_path_buf() });
+        succeeded("")
     }
 
     /// A `sh -c` script, `positional` being `$0` and its arguments. A shell answers the
@@ -1025,6 +1151,7 @@ impl super::EnvironmentDetection for DummyEnvironmentProvider {
         _scratch: &Path,
     ) -> Result<CommandOutput, String> {
         Ok(match binary {
+            // The version the dummy connector declares its session log at.
             DUMMY_CREW_BINARY => succeeded(format!("{DUMMY_CREW_BINARY} 1.0.0")),
             _ => absent(binary),
         })

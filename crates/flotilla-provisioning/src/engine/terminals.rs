@@ -31,7 +31,7 @@ use super::{
     EngineError, Lifecycles,
 };
 use crate::stored::{
-    terminal_facts::TerminalLaunchFacts,
+    terminal_facts::{AgentLaunch as StoredAgent, TerminalLaunchFacts},
     terminal_session::{Launch, TerminalSession, TerminalSessionKind, TerminalSessionRequest},
     Holder,
 };
@@ -128,29 +128,43 @@ fn source_of(launch: &Launch) -> TerminalLaunchSource {
 pub fn facts_view(facts: &TerminalLaunchFacts) -> FactsView {
     FactsView {
         endpoint: facts.endpoint.as_ref().map(|endpoint| (endpoint.runtime_root.to_string(), endpoint.daemon.to_string())),
-        agent: facts.agent.as_ref().map(|agent| AgentLaunch {
-            adapter: agent.adapter.to_string(),
-            model: agent.model.as_deref().map(String::from),
-            stance: agent.stance.to_string(),
-        }),
+        agent: facts.agent.as_ref().map(agent_view),
         build_jobs: facts.build_jobs,
     }
 }
 
 /// The stored facts `facts` make.
 pub fn stored_facts(facts: &FactsView) -> TerminalLaunchFacts {
-    use crate::stored::terminal_facts::{AgentLaunch as StoredAgent, TerminalEndpoint};
+    use crate::stored::terminal_facts::TerminalEndpoint;
     TerminalLaunchFacts {
         endpoint: facts
             .endpoint
             .as_ref()
             .map(|(runtime_root, daemon)| TerminalEndpoint { runtime_root: runtime_root.as_str().into(), daemon: daemon.as_str().into() }),
-        agent: facts.agent.as_ref().map(|agent| StoredAgent {
-            adapter: agent.adapter.as_str().into(),
-            model: agent.model.as_deref().map(Text::from),
-            stance: agent.stance.as_str().into(),
-        }),
+        agent: facts.agent.as_ref().map(stored_agent),
         build_jobs: facts.build_jobs,
+    }
+}
+
+/// The harness a launch ran, as its readers see it: a terminal's or a feeder's.
+pub(crate) fn agent_view(agent: &StoredAgent) -> AgentLaunch {
+    AgentLaunch {
+        adapter: agent.adapter.to_string(),
+        model: agent.model.as_deref().map(String::from),
+        stance: agent.stance.to_string(),
+        home: agent.home.as_deref().map(String::from),
+        version: agent.version.as_deref().map(String::from),
+    }
+}
+
+/// The stored record of the harness a launch ran.
+pub(crate) fn stored_agent(agent: &AgentLaunch) -> StoredAgent {
+    StoredAgent {
+        adapter: agent.adapter.as_str().into(),
+        model: agent.model.as_deref().map(Text::from),
+        stance: agent.stance.as_str().into(),
+        home: agent.home.as_deref().map(Text::from),
+        version: agent.version.as_deref().map(Text::from),
     }
 }
 

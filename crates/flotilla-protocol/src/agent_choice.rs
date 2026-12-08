@@ -13,16 +13,27 @@ pub fn launcher(harness: &str) -> Option<&'static dyn Launcher> {
     [&CLAUDE_CODE as &'static dyn Launcher, &CODEX, &DUMMY].into_iter().find(|launcher| launcher.harness() == harness)
 }
 
-/// The session log of `harness` at `version`, where its connector recorded that version's.
-pub fn session_log(harness: &str, version: &str) -> Option<&'static dyn SessionLog> {
+fn session_logs(harness: &str) -> Option<&'static dyn SessionLogs> {
     static CLAUDE_CODE: ClaudeCode = ClaudeCode;
     static CODEX: Codex = Codex;
-    let logs: &'static dyn SessionLogs = match harness {
-        _ if harness == CLAUDE_CODE.harness() => &CLAUDE_CODE,
-        _ if harness == CODEX.harness() => &CODEX,
-        _ => return None,
-    };
-    logs.session_log(version)
+    static DUMMY: Dummy = Dummy;
+    match harness {
+        _ if harness == CLAUDE_CODE.harness() => Some(&CLAUDE_CODE),
+        _ if harness == CODEX.harness() => Some(&CODEX),
+        _ if harness == DUMMY.harness() => Some(&DUMMY),
+        _ => None,
+    }
+}
+
+/// The session log of `harness` at `version`, where its connector recorded that version's.
+pub fn session_log(harness: &str, version: &str) -> Option<&'static dyn SessionLog> {
+    session_logs(harness)?.session_log(version)
+}
+
+/// The home `harness` keeps its session logs under, run with the variables `environment` gives,
+/// where its connector declares session logs.
+pub fn harness_home(harness: &str, environment: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    session_logs(harness)?.home(environment)
 }
 
 /// The segments a choice of `harness` carries; a harness with no connector takes a model only.

@@ -11,7 +11,13 @@ use flotilla_resources::terminal_records::{
 fn facts() -> TerminalLaunchFacts {
     TerminalLaunchFacts {
         endpoint: Some(("/run/cleat".into(), "daemon-1".into())),
-        agent: Some(AgentLaunch { adapter: "claude".into(), model: Some("opus".into()), stance: "bypass".into() }),
+        agent: Some(AgentLaunch {
+            adapter: "claude".into(),
+            model: Some("opus".into()),
+            stance: "bypass".into(),
+            home: Some("/home/crew/.claude".into()),
+            version: Some("2.1.337".into()),
+        }),
         build_jobs: Some(4),
     }
 }

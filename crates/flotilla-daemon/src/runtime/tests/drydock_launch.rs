@@ -145,7 +145,7 @@ async fn launch_through_the_provider_path(declared_path: Option<&str>, harness_i
     if !harness_in_image {
         seed_pinned_harness(&root.join("vessel"), "claude-code");
     }
-    held(TerminalControllerRuntime { state: Arc::clone(&stand_in.state) }.ensure_session(
+    let started = held(TerminalControllerRuntime { state: Arc::clone(&stand_in.state) }.ensure_session(
         "terminal-demo-work-coder",
         &first_launch("terminal-demo-work-coder"),
         (&session).into(),
@@ -160,6 +160,8 @@ async fn launch_through_the_provider_path(declared_path: Option<&str>, harness_i
         "coder",
         "claude",
     );
+    let recorded = started.facts.agent.and_then(|agent| agent.home);
+    assert_eq!(recorded.as_deref(), home.to_str(), "the launch records the home its harness runs with");
     let launched = stand_in
         .pool
         .ensured
@@ -591,6 +593,7 @@ async fn a_provisioned_vessels_fearnought_server_is_published_through_its_exposu
         shape: "sdk".into(),
         brief: TerminalBrief { path: "CLAUDE.md".into(), content: "the brief".into(), artifact_digest: None, copies: Vec::new() },
         reading: flotilla_protocol::LifecycleReading::Ready { identity: "1".into() },
+        agent: None,
     };
 
     held(publisher.pass(&carried_servers([feeder]), &stand_in.state)).await;
@@ -626,7 +629,7 @@ async fn a_feeders_transcript_is_followed_in_its_vessel_and_shipped() {
         vec![("memory".into(), store.clone()), ("outage".into(), outage.clone())];
     let settings = Settings { flush_interval: Duration::from_secs(24 * 60 * 60), ..Settings::default() };
     let mut logs = Shippers::new(Arc::clone(&stand_in.state), stores, settings);
-    held(logs.follow(vec![CrewLaunch::feeder(&feeder).expect("a crew's feeder")])).await;
+    held(logs.follow(vec![CrewLaunch::feeder(&feeder).expect("a crew's feeder")], Vec::new())).await;
     logs.turn_ended(&session).await;
     let shipped = read(store.as_ref(), &key).await.expect("a stream");
     assert_eq!(shipped[0].bytes, b"{\"type\":\"session_meta\"}\n", "the torn line waits");
@@ -664,7 +667,7 @@ async fn a_feeders_transcript_is_followed_in_its_vessel_and_shipped() {
     );
 
     append(b"{\"type\":\"turn\",\"n\":2}\n");
-    held(logs.follow(Vec::new())).await;
+    held(logs.follow(Vec::new(), Vec::new())).await;
     settled("the stopped feeder's generation closed", || async {
         read(store.as_ref(), &key).await.is_ok_and(|shipped| shipped.len() == 1 && shipped[0].closed)
     })
@@ -692,7 +695,7 @@ async fn a_vessels_teardown_closes_its_feeders_session_log_first() {
     let store = Arc::new(object_store::memory::InMemory::new());
     let settings = Settings { flush_interval: Duration::from_secs(24 * 60 * 60), ..Settings::default() };
     let mut logs = Shippers::new(Arc::clone(&stand_in.state), vec![("memory".into(), store.clone())], settings);
-    held(logs.follow(vec![CrewLaunch::feeder(&feeder).expect("a crew's feeder")])).await;
+    held(logs.follow(vec![CrewLaunch::feeder(&feeder).expect("a crew's feeder")], Vec::new())).await;
     logs.turn_ended(&session).await;
     append_to(&rollout, b"{\"type\":\"turn\",\"n\":1}\n");
     // The agent finds the append on a timer of its own; nothing ships it before the teardown.
@@ -728,11 +731,11 @@ async fn a_killed_vessels_session_log_stays_open() {
     let store = Arc::new(object_store::memory::InMemory::new());
     let settings = Settings { flush_interval: Duration::from_secs(24 * 60 * 60), ..Settings::default() };
     let mut logs = Shippers::new(Arc::clone(&stand_in.state), vec![("memory".into(), store.clone())], settings);
-    held(logs.follow(vec![CrewLaunch::feeder(&feeder).expect("a crew's feeder")])).await;
+    held(logs.follow(vec![CrewLaunch::feeder(&feeder).expect("a crew's feeder")], Vec::new())).await;
     logs.turn_ended(&session).await;
 
     held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("killed");
-    held(logs.follow(Vec::new())).await;
+    held(logs.follow(Vec::new(), Vec::new())).await;
     settled("the close failed", || async {
         table_rows(&stand_in.state.daemon, "session_logs").await.iter().any(|row| row["store"] == "memory" && row["error"].is_string())
     })
@@ -755,7 +758,7 @@ async fn a_terminal_crews_threads_are_each_followed_and_shipped() {
     use crate::runtime::session_logs::{CrewLaunch, Shippers};
     use flotilla_agent_connector::ThreadId;
     use flotilla_resources::{
-        terminal_records::{TerminalLaunchSource, TerminalRecord},
+        terminal_records::{TerminalLaunchFacts, TerminalLaunchSource, TerminalRecord},
         TerminalBrief,
     };
     use flotilla_session_log_shipper::{read, Settings, StreamKey};
@@ -771,6 +774,13 @@ async fn a_terminal_crews_threads_are_each_followed_and_shipped() {
     let now = || flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now());
     let reads = stand_in.state.daemon.lifecycle_reads();
     sessions.ensure_crew(&session, reads.vessels().expect("vessel records"), Some(&stand_in.vessel), "coder", now()).expect("its session");
+    // The stand-in vessel is this host: Claude Code writes each session's transcript here.
+    let home = flotilla_resources::account_access::requester_home(
+        Path::new(flotilla_environment::environment::runner::CONTAINED_WRITABLE_CONFIG_BASE),
+        &stand_in.convoy,
+        "coder",
+        "claude",
+    );
     let terminal = TerminalRecord {
         name: session.clone(),
         home: "kiwi".into(),
@@ -790,17 +800,10 @@ async fn a_terminal_crews_threads_are_each_followed_and_shipped() {
         requested_at: flotilla_resources::clock::now(),
         since: flotilla_resources::clock::now(),
         reading: flotilla_protocol::LifecycleReading::Ready { identity: "1".into() },
-        facts: None,
+        facts: Some(TerminalLaunchFacts { agent: Some(launched_agent("claude-code", &home)), ..TerminalLaunchFacts::default() }),
         agent_session: Some(session.clone()),
     };
     let launch = CrewLaunch::terminal(&terminal).expect("a crew's terminal");
-    // The stand-in vessel is this host: Claude Code writes each session's transcript here.
-    let home = flotilla_resources::account_access::requester_home(
-        Path::new(flotilla_environment::environment::runner::CONTAINED_WRITABLE_CONFIG_BASE),
-        &stand_in.convoy,
-        "coder",
-        "claude",
-    );
     let transcript = |thread: &str| home.join(format!("projects/-workspace/{thread}.jsonl"));
     fs::create_dir_all(home.join("projects/-workspace")).expect("the project directory");
     let key = |thread: &str| StreamKey::new("claude-code", ThreadId::new(thread).unwrap()).unwrap();
@@ -809,18 +812,18 @@ async fn a_terminal_crews_threads_are_each_followed_and_shipped() {
     let store = Arc::new(object_store::memory::InMemory::new());
     let settings = Settings { flush_interval: Duration::from_secs(24 * 60 * 60), ..Settings::default() };
     let mut logs = Shippers::new(Arc::clone(&stand_in.state), vec![("memory".into(), store.clone())], settings);
-    held(logs.follow(vec![launch.clone()])).await;
+    held(logs.follow(vec![launch.clone()], Vec::new())).await;
     assert!(table_rows(&stand_in.state.daemon, "session_logs").await.is_empty(), "no thread named, no stream");
 
     sessions.identify(&session, "claude-code", THREAD, now()).expect("its hooks name its thread");
-    held(logs.follow(vec![launch.clone()])).await;
+    held(logs.follow(vec![launch.clone()], Vec::new())).await;
     logs.turn_ended(&session).await;
     assert_eq!(read(store.as_ref(), &key(THREAD)).await.expect("a stream")[0].bytes, fs::read(transcript(THREAD)).unwrap());
 
     append_to(&transcript(THREAD), b"{\"type\":\"assistant\"}\n");
     append_to(&transcript(CLEARED), b"{\"type\":\"user\",\"n\":2}\n");
     sessions.identify(&session, "claude-code", CLEARED, now()).expect("a cleared session's new thread");
-    held(logs.follow(vec![launch])).await;
+    held(logs.follow(vec![launch], Vec::new())).await;
     // Whatever the shipper does meanwhile, the line lands later than the new thread is named.
     tokio::time::sleep(Duration::from_secs(1)).await;
     append_to(&transcript(THREAD), b"{\"type\":\"cost-state\"}\n");
@@ -842,84 +845,15 @@ async fn a_terminal_crews_threads_are_each_followed_and_shipped() {
     stand_in.clean_up();
 }
 
-// A crew on this host is shipped from the home its launch placed under the daemon's state
-// directory, wherever that is; a crew whose home is not there says so in its row.
-#[tokio::test(start_paused = true)]
-async fn this_hosts_crews_are_shipped_from_under_the_daemons_state_directory() {
-    use crate::runtime::session_logs::{CrewLaunch, Shippers};
-    use flotilla_session_log_shipper::{read, Settings, StreamKey};
-
-    let stand_in = stand_in(None, true).await;
-    let sessions = Arc::clone(stand_in.state.daemon.message_primitives().sessions());
-    let now = || flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now());
-    let launch = |role: &str| {
-        let session = format!("terminal-{}-{role}#1", stand_in.vessel);
-        let reads = stand_in.state.daemon.lifecycle_reads();
-        sessions.ensure_crew(&session, reads.vessels().expect("vessel records"), Some(&stand_in.vessel), role, now()).expect("its session");
-        sessions.identify(&session, "claude-code", THREAD, now()).expect("its thread");
-        let terminal = host_terminal(&stand_in, &session, role);
-        (session, CrewLaunch::terminal(&terminal).expect("a crew's terminal"))
-    };
-    let (session, shipped) = launch("coder");
-    let home = flotilla_resources::account_access::requester_home(stand_in.state.host_home_base(), &stand_in.convoy, "coder", "claude");
-    assert!(home.starts_with(stand_in.root()), "the stand-in daemon's state directory is its own");
-    let transcript = home.join(format!("projects/-workspace/{THREAD}.jsonl"));
-    fs::create_dir_all(transcript.parent().expect("its directory")).expect("the project directory");
-    append_to(&transcript, b"{\"type\":\"user\"}\n");
-    let (_, homeless) = launch("reviewer");
-
-    let store = Arc::new(object_store::memory::InMemory::new());
-    let settings = Settings { flush_interval: Duration::from_secs(24 * 60 * 60), ..Settings::default() };
-    let mut logs = Shippers::new(Arc::clone(&stand_in.state), vec![("memory".into(), store.clone())], settings);
-    held(logs.follow(vec![shipped, homeless])).await;
-    logs.turn_ended(&session).await;
-    let key = StreamKey::new("claude-code", flotilla_agent_connector::ThreadId::new(THREAD).unwrap()).unwrap();
-    let rows = table_rows(&stand_in.state.daemon, "session_logs").await;
-    assert_eq!(
-        read(store.as_ref(), &key).await.expect("a stream").first().map(|g| g.bytes.clone()),
-        Some(fs::read(&transcript).unwrap()),
-        "{rows:?}"
-    );
-    settled("the homeless crew's row says why", || async {
-        table_rows(&stand_in.state.daemon, "session_logs")
-            .await
-            .iter()
-            .any(|row| row["error"].as_str().is_some_and(|error| error.contains("reviewer/claude does not exist")))
-    })
-    .await;
-    let rows = table_rows(&stand_in.state.daemon, "session_logs").await;
-    assert!(rows.iter().all(|row| row["flushed_at"].is_null() == row["error"].is_string()), "{rows:?}");
-
-    stand_in.clean_up();
-}
-
-/// An agent's terminal launch for `role` in this host's own environment.
-fn host_terminal(stand_in: &StandIn, session: &str, role: &str) -> flotilla_resources::terminal_records::TerminalRecord {
-    use flotilla_resources::{
-        terminal_records::{TerminalLaunchSource, TerminalRecord},
-        TerminalBrief,
-    };
-    TerminalRecord {
-        name: session.to_owned(),
-        home: "kiwi".into(),
-        environment: stand_in.state.host_direct_environment_name.clone(),
-        environment_home: "kiwi".into(),
-        vessel: Some(stand_in.vessel.clone()),
-        role: role.into(),
-        pool: "cleat".into(),
-        cwd: "/workspace".into(),
-        env: Default::default(),
-        source: TerminalLaunchSource::Agent {
-            capability: "coding".into(),
-            adapter: Some("claude-code".into()),
-            model: None,
-            brief: TerminalBrief { path: "CLAUDE.md".into(), content: "the brief".into(), artifact_digest: None, copies: Vec::new() },
-        },
-        requested_at: flotilla_resources::clock::now(),
-        since: flotilla_resources::clock::now(),
-        reading: flotilla_protocol::LifecycleReading::Ready { identity: "1".into() },
-        facts: None,
-        agent_session: Some(session.to_owned()),
+/// The harness `adapter` as a launch records it, run with `home`.
+fn launched_agent(adapter: &str, home: &Path) -> flotilla_resources::terminal_records::AgentLaunch {
+    flotilla_resources::terminal_records::AgentLaunch {
+        adapter: adapter.into(),
+        model: None,
+        stance: "trusted-implicit".into(),
+        home: Some(home.display().to_string()),
+        // The version a stdlib kind's facts give it: its pin.
+        version: flotilla_resources::stdlib::stdlib_harness_pins().get(adapter).cloned(),
     }
 }
 
@@ -949,6 +883,13 @@ async fn seated_feeder(stand_in: &StandIn) -> SeatedFeeder {
     let vessels = reads.vessels().expect("vessel records");
     sessions.ensure_crew(&session, vessels, Some(&stand_in.vessel), "coder", now).expect("the crew's session");
     sessions.identify(&session, "codex", THREAD, now).expect("its thread");
+    // The stand-in vessel is this host: the harness writes its rollout here, under its home.
+    let home = flotilla_resources::account_access::requester_home(
+        Path::new(flotilla_environment::environment::runner::CONTAINED_WRITABLE_CONFIG_BASE),
+        &stand_in.convoy,
+        "coder",
+        "codex",
+    );
     let feeder = FeederRecord {
         name: session.clone(),
         home: "kiwi".into(),
@@ -961,14 +902,8 @@ async fn seated_feeder(stand_in: &StandIn) -> SeatedFeeder {
         shape: "app-server".into(),
         brief: TerminalBrief { path: "AGENTS.md".into(), content: "the brief".into(), artifact_digest: None, copies: Vec::new() },
         reading: flotilla_protocol::LifecycleReading::Ready { identity: "1".into() },
+        agent: Some(launched_agent("codex", &home)),
     };
-    // The stand-in vessel is this host: the harness writes its rollout here, under its home.
-    let home = flotilla_resources::account_access::requester_home(
-        Path::new(flotilla_environment::environment::runner::CONTAINED_WRITABLE_CONFIG_BASE),
-        &stand_in.convoy,
-        "coder",
-        "codex",
-    );
     let rollout = home.join(format!("sessions/2026/12/03/rollout-2026-12-03T11-47-05-{THREAD}.jsonl"));
     fs::create_dir_all(rollout.parent().expect("its directory")).expect("the rollout's directory");
     let key = flotilla_session_log_shipper::StreamKey::new("codex", flotilla_agent_connector::ThreadId::new(THREAD).unwrap()).unwrap();

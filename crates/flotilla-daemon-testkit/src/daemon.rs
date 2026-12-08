@@ -46,9 +46,9 @@ use flotilla_discovery_api::detectors::{parse_first_dotted_version, CommandDetec
 use flotilla_discovery_testkit::{fake_discovery_with_host_directories, TestEnvVars};
 use tender_types::api::PublicationEntry;
 
-use super::{fearnought::OnPath, tender::TestTender};
+use super::{dummy_crew::DummyCrewInstalled, fearnought::OnPath, tender::TestTender};
 use flotilla_dummy_fleet::{
-    catalog::{self, CrewMix, DUMMY_CLOUD_FULFILMENT_KIND, DUMMY_FULFILMENT_KIND},
+    catalog::{self, CrewMix, DUMMY_CLOUD_FULFILMENT_KIND, DUMMY_FEEDER_FULFILMENT_KIND, DUMMY_FULFILMENT_KIND},
     DummyFleet, DummyFleetSnapshot, DummyVendor, DUMMY_AGENT_ADAPTER, DUMMY_FLEET_ENV, DUMMY_TERMINAL_POOL,
 };
 use flotilla_forgejo_providers::factories::{change_request::ForgejoChangeRequestFactory, issue_tracker::ForgejoIssueProviderFactory};
@@ -80,6 +80,8 @@ const LONG_RUNNER_TURNS: u32 = 2;
 /// soon as nothing nearer is due.
 const WAIT: Duration = Duration::from_secs(10 * 60);
 const HARNESS_RESYNC: Duration = Duration::from_secs(1);
+/// The location the session-log store is named by, in the shipper's logs and `session_logs` rows.
+pub const SESSION_LOG_STORE: &str = "memory://session-logs";
 
 /// The test host's directory, its config and state among them. Its going ends the Fearnought
 /// servers its vessels left running, as the host's going would.
@@ -108,6 +110,8 @@ struct Composition {
     host_direct: bool,
     fearnought: bool,
     tender: Option<Arc<TestTender>>,
+    /// The store session logs ship to, kept across restarts as a fleet store outlives a daemon.
+    session_logs: Option<Arc<object_store::memory::InMemory>>,
 }
 
 /// The transports the real forge providers reach their forges through:
@@ -176,6 +180,10 @@ impl TestDaemon {
         tender: bool,
         /// Share this daemon's Tender, as a second flotillad of the same account does.
         tender_of: Option<&TestDaemon>,
+        /// Ship crews' session logs to an in-memory store, read back with
+        /// [`TestDaemon::session_log`], as a host with a `[[blob_stores]]` store ships them.
+        #[builder(default)]
+        session_log_store: bool,
     ) -> Self {
         assert_virtual_time();
         let dir = HostDir(tempfile::TempDir::new().expect("tempdir"));
@@ -197,6 +205,7 @@ impl TestDaemon {
                 Some(daemon) => Some(Arc::clone(daemon.composition.tender.as_ref().expect("a TestDaemon started with Tender"))),
                 None => tender.then(|| Arc::new(TestTender::start(&dir.path().join("t")))),
             },
+            session_logs: session_log_store.then(|| Arc::new(object_store::memory::InMemory::new())),
         };
         let mut discovery = discovery(&dir, &composition);
         let fleet = install_dummy_fleet(&daemon_config, config.state_dir().as_path(), &mut discovery)
@@ -286,7 +295,8 @@ fn discovery(dir: &HostDir, composition: &Composition) -> flotilla_discovery::Di
             ("FLOTILLA_ENVIRONMENT_ID", "host".to_string()),
         ]));
         let detectors = Arc::get_mut(&mut discovery.host_detectors).expect("unshared detectors");
-        detectors.extend([DUMMY_FLEET_ENV, "FLOTILLA_ENVIRONMENT_ID"].map(|key| Box::new(EnvVarDetector::new(key)) as Box<_>));
+        detectors.extend([DUMMY_FLEET_ENV, "FLOTILLA_ENVIRONMENT_ID", "HOME"].map(|key| Box::new(EnvVarDetector::new(key)) as Box<_>));
+        discovery.runner = Arc::new(DummyCrewInstalled(Arc::clone(&discovery.runner)));
     }
     let Some(forges) = composition.forges.as_ref() else { return discovery };
     discovery.runner = Arc::clone(&forges.commands);
@@ -344,17 +354,22 @@ async fn compose(
         environment_sockets: Some(front_door.socket_service()),
         hook_endpoint: Some(hooks),
         tender_runtime: composition.tender.as_ref().map(|tender| Ok(tender.runtime.clone())),
+        session_log_stores: composition
+            .session_logs
+            .as_ref()
+            .map(|store| vec![(SESSION_LOG_STORE.to_owned(), Arc::clone(store) as Arc<dyn object_store::ObjectStore>)]),
         ..harness_options(composition.resync)
     };
     // With Tender beside it, the daemon serves its main socket, which its front door publishes
-    // there; the sender ends it with the environment sockets.
-    let main_socket = composition.tender.as_ref().map(|tender| {
+    // there; running crews host-direct, it serves the socket their launches name. The sender
+    // ends it with the environment sockets.
+    let main_socket = (composition.tender.is_some() || composition.host_direct).then(|| {
         let path = dir.path().join("flotilla.sock");
         // A restart binds afresh where the stopped daemon's socket was, as flotillad does.
         let _ = std::fs::remove_file(&path);
         let listener = tokio::net::UnixListener::bind(&path).expect("main socket");
         let (serving, mut ended) = (Arc::clone(&daemon), shutdown.subscribe());
-        let runtime = Ok(tender.runtime.clone());
+        let runtime = composition.tender.as_ref().map(|tender| tender.runtime.clone()).ok_or_else(|| "no Tender runs here".to_owned());
         tokio::spawn(async move {
             tokio::select! {
                 () = super::front_door::serve_socket(listener, serving, runtime, unanswering_rx) => {}
@@ -371,6 +386,19 @@ async fn compose(
 }
 
 impl TestDaemon {
+    /// The session log of `harness`'s `thread` as the store holds it, each generation whole and
+    /// checked; the daemon must have been started with `.session_log_store(true)`.
+    pub async fn session_log(
+        &self,
+        harness: &str,
+        thread: &str,
+    ) -> Result<Vec<flotilla_session_log_shipper::Generation>, flotilla_session_log_shipper::ReadError> {
+        let store = self.composition.session_logs.as_ref().expect("a TestDaemon started with a session-log store");
+        let thread = flotilla_agent_connector::ThreadId::new(thread).expect("a thread id");
+        let key = flotilla_session_log_shipper::StreamKey::new(harness, thread).expect("a stream key");
+        flotilla_session_log_shipper::read(store.as_ref(), &key).await
+    }
+
     /// The live publications in the account's Tender, as its control API lists them; the daemon
     /// must have been started with one.
     pub async fn publications(&self) -> Vec<PublicationEntry> {
@@ -944,10 +972,12 @@ impl TestDaemon {
         // Admission places a literal image only once its host has probed the image's harnesses.
         let probed = |host: &ResourceObject<Host>| {
             host.status.as_ref().is_some_and(|status| {
-                status.fulfilment_facts.get(DUMMY_FULFILMENT_KIND).is_some_and(|facts| facts.harnesses.contains_key(DUMMY_AGENT_ADAPTER))
+                [DUMMY_FULFILMENT_KIND, DUMMY_FEEDER_FULFILMENT_KIND]
+                    .iter()
+                    .all(|kind| status.fulfilment_facts.get(*kind).is_some_and(|facts| facts.harnesses.contains_key(DUMMY_AGENT_ADAPTER)))
             })
         };
-        self.wait("the dummy kind's harness", probed).await;
+        self.wait("the dummy kinds' harness", probed).await;
     }
 }
 

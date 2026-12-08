@@ -22,7 +22,7 @@ use std::{
 use async_trait::async_trait;
 use flotilla_agent::{
     account_access::{declared_account_access, CLAUDE_OAUTH_TOKEN_FILE_ENV},
-    adapter::may_run_unattended,
+    adapter::{may_run_unattended, TRUSTED_IMPLICIT_STANCE},
 };
 use flotilla_agent_connector::{LaunchRequest, ShapeId};
 use flotilla_capability_contract::SessionCapabilitySource;
@@ -31,11 +31,12 @@ use flotilla_environment::environment::VesselAgent;
 use flotilla_protocol::agent_choice::{launcher, FEARNOUGHT};
 use flotilla_provider_runtime::{ChannelLabel, CommandRunner, HttpClient, ReqwestHttpClient};
 use flotilla_provisioning::engine::{
-    feeder_actuator::{FeederLiveness, FeederProvider},
+    feeder_actuator::{FeederLaunched, FeederLiveness, FeederProvider},
     terminal_actuator::LaunchFailure,
 };
 use flotilla_resources::{
-    feeder_records::FeederRecord, vessel_records::VesselRecord, Artifact, ArtifactSpec, InputMeta, ResourceError, TerminalBrief,
+    feeder_records::FeederRecord, terminal_records::AgentLaunch, vessel_records::VesselRecord, Artifact, ArtifactSpec, InputMeta,
+    ResourceError, TerminalBrief,
 };
 use flotilla_store::kind_ports::KindKeyed;
 use reqwest::{Method, Request};
@@ -51,6 +52,7 @@ use super::{
     credentials::RuntimeSessionCapabilities,
     primitives::Channel,
     state::ControllerRuntimeState,
+    terminal::placed_harness_version,
 };
 use crate::{
     blobs::{BlobDigest, BlobStore},
@@ -346,7 +348,7 @@ impl FearnoughtServers {
         String::from_utf8(body).map_err(|error| format!("brief artifact is not UTF-8: {error}"))
     }
 
-    async fn start_feeder(&self, record: &FeederRecord) -> Result<String, String> {
+    async fn start_feeder(&self, record: &FeederRecord) -> Result<FeederLaunched, String> {
         let launcher = launcher(&record.harness).ok_or_else(|| format!("no connector launches {}", record.harness))?;
         let role = Self::role(record)?.to_owned();
         let vessel = self.vessel(record).await?;
@@ -366,6 +368,19 @@ impl FearnoughtServers {
             args: Vec::new(),
         };
         let plan = launcher.launch(&ShapeId::new(&record.shape), &request)?;
+        let env: Vec<(String, String)> = plan.env.clone().into_iter().collect();
+        let home = self.state.launched_home(&record.environment, &env, |environment| {
+            flotilla_protocol::agent_choice::harness_home(&record.harness, environment)
+        });
+        let reads = self.state.daemon.resource_reads();
+        let version = placed_harness_version(&reads, &self.state.namespace, &convoy, Some(vessel.work()), &record.harness).await;
+        let agent = AgentLaunch {
+            adapter: record.harness.clone(),
+            model: record.model.clone(),
+            stance: TRUSTED_IMPLICIT_STANCE.to_owned(),
+            home,
+            version,
+        };
         let program = match &place.at {
             // A host-direct feeder is the one this host's discovery found, beside its server.
             At::Host { .. } => {
@@ -399,7 +414,7 @@ impl FearnoughtServers {
             }
             return Err(error);
         }
-        Ok(started.id.to_string())
+        Ok(FeederLaunched { feeder: started.id.to_string(), agent })
     }
 
     /// Identifies the feeder's AgentSession with the thread it declared, and gives it its brief.
@@ -526,7 +541,7 @@ impl FearnoughtServers {
 
 #[async_trait]
 impl FeederProvider for FearnoughtServers {
-    async fn launch(&self, record: &FeederRecord) -> Result<String, LaunchFailure> {
+    async fn launch(&self, record: &FeederRecord) -> Result<FeederLaunched, LaunchFailure> {
         let started = self.start_feeder(record).await;
         if started.is_err() {
             self.ended(record).await;

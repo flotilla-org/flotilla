@@ -258,6 +258,30 @@ impl ControllerRuntimeState {
         self.config.state_dir().as_path()
     }
 
+    /// The home `harness` keeps its session logs under when started in environment `env_ref`
+    /// with `env`: each variable as `env` sets it, else as the environment's discovery found it.
+    pub(super) fn launched_home(
+        &self,
+        env_ref: &str,
+        env: &[(String, String)],
+        harness_home: impl Fn(&dyn Fn(&str) -> Option<String>) -> Option<String>,
+    ) -> Option<String> {
+        let bag = if env_ref == self.host_direct_environment_name {
+            self.daemon.local_environment_bag()
+        } else {
+            self.daemon
+                .resolve_environment_ref(env_ref)
+                .and_then(|environment| self.daemon.environment_bag_for_environment(&environment.id))
+        };
+        harness_home(&|key| {
+            env.iter()
+                .rev()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value.clone())
+                .or_else(|| bag.as_ref()?.find_env_var(key).map(str::to_owned))
+        })
+    }
+
     /// The vessel agent at `env_ref` a crew's access layer runs through: its SSH host
     /// vessel's own when given, else the provisioned environment's, else, for an
     /// environment without a provisioned handle, its host's, in process through the host

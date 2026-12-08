@@ -701,6 +701,11 @@ pub trait AgentAdapter: Send + Sync {
     fn posts_claude_code_hooks(&self) -> bool {
         false
     }
+    /// The home its harness keeps its session logs under, run with the variables `environment`
+    /// gives: what the launch records for the session-log shipper.
+    fn harness_home(&self, environment: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+        flotilla_protocol::agent_choice::harness_home(self.id(), environment)
+    }
     /// Why a screen that reads `Unobservable` shows an agent that is idle but
     /// cannot take a turn, so attention can name it (#3460). Never changes the
     /// attention state: delivery still refuses.
