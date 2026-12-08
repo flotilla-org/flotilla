@@ -17,6 +17,8 @@ getrandom04 = { package = "getrandom", version = "0.4", features = ["std", "sys_
 [target.'cfg(target_os = "linux")'.dependencies]
 # getrandom 0.4 (drydock's tungstenite) takes libc on Linux.
 libc = { workspace = true }
+# drydock-agent takes rustix's thread on Linux.
+rustix = { version = "1", features = ["thread"] }
 linux-raw-sys = { version = "0.12", default-features = false, features = ["auxvec", "elf", "errno", "general", "ioctl", "no_std", "prctl", "system"] }
 
 # rustix uses libc/errno on macOS rather than Linux's raw syscall backend.
