@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    code::{code_value, decode_code},
+    code::{code_value, decode_code, decode_open_code},
     codec::{DecodeError, Decoder, EncodeError, Encoder},
     history::Labelled,
     layout::Layout,
@@ -73,7 +73,7 @@ impl<E: StateData> Columns for State<E> {
     }
 
     fn decode(d: &mut Decoder) -> Result<Option<Self>, DecodeError> {
-        let code = decode_code(d, E::CODES)?;
+        let code = if E::OPEN { decode_open_code(d)? } else { decode_code(d, E::CODES)? };
         let since = Timestamp::decode(d).map_err(|error| error.at("since"))?;
         match (code, since) {
             (None, None) => E::decode_absent_data(d).map(|()| None),

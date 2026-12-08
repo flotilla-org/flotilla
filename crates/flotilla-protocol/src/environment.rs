@@ -288,7 +288,7 @@ impl EnvironmentInfo {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 enum EnvironmentInfoTagged {
     Direct {
         id: EnvironmentId,
@@ -308,7 +308,6 @@ enum EnvironmentInfoTagged {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct LegacyProvisionedEnvironmentInfo {
     id: EnvironmentId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -471,12 +470,6 @@ token_env_vars: []
     fn environment_info_requires_image_for_provisioned_environments() {
         serde_json::from_str::<EnvironmentInfo>(r#"{"kind":"provisioned","id":"env-provisioned","status":"Stopped"}"#)
             .expect_err("provisioned environments should require an image");
-    }
-
-    #[test]
-    fn environment_info_rejects_images_for_direct_environments() {
-        serde_json::from_str::<EnvironmentInfo>(r#"{"kind":"direct","id":"env-direct","image":"ubuntu:24.04","status":"Running"}"#)
-            .expect_err("direct environments should not accept an image");
     }
 
     #[test]

@@ -20,7 +20,7 @@ use crate::{
 /// The closed attribute list, named by every refusal. The derive refuses with the same text.
 pub const SUPPORTED_ATTRIBUTES: &str =
     "the storage derive supports only the attributes child, records, history, frozen, cbor, intern, flatten, \
-                                        state, alias and code (fields and variants) and kind, code, state, index, labels, edges and named_by_address (types)";
+                                        state, alias and code (fields and variants), unknown (variants) and kind, code, state, index, labels, edges and named_by_address (types)";
 
 /// Anything that lays out as zero or more columns of the current row, plus nested tables.
 #[doc(hidden)]
@@ -42,7 +42,7 @@ pub trait Columns: Sized {
 /// A type usable as a field with no attribute.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a storage column: the storage derive supports only the attributes child, records, history, frozen, cbor, intern, \
-               flatten, state, alias and code (fields and variants) and kind, code, state, index, labels, edges and named_by_address (types)",
+               flatten, state, alias and code (fields and variants), unknown (variants) and kind, code, state, index, labels, edges and named_by_address (types)",
     label = "needs a column type or one of the storage attributes",
     note = "column types are integers, bool, String, Vec<u8>, Timestamp, DateTime<Utc>, Address, Option of a column, and enums and newtypes deriving Stored"
 )]
@@ -51,7 +51,7 @@ pub trait Column: Columns {}
 /// A struct usable under `#[store(flatten)]`: it derives `Stored` and has no table fields.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be flattened: the storage derive supports only the attributes child, records, history, frozen, cbor, intern, \
-               flatten, state, alias and code (fields and variants) and kind, code, state, index, labels, edges and named_by_address (types)",
+               flatten, state, alias and code (fields and variants), unknown (variants) and kind, code, state, index, labels, edges and named_by_address (types)",
     label = "flatten needs a struct deriving Stored with no table fields"
 )]
 pub trait Flat: Columns {}
@@ -62,7 +62,7 @@ pub trait Flat: Columns {}
 /// whose values span several columns or none.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot key a child table or an index: the storage derive supports only the attributes child, records, history, frozen, cbor, \
-               intern, flatten, state, alias and code (fields and variants) and kind, code, state, index, labels, edges and named_by_address (types)",
+               intern, flatten, state, alias and code (fields and variants), unknown (variants) and kind, code, state, index, labels, edges and named_by_address (types)",
     label = "map keys, set values and index columns are single-column types: scalars, code enums, references and their newtypes"
 )]
 pub trait KeyColumn: Column {}
@@ -85,7 +85,7 @@ pub trait CodeEnum: Column {
 /// `State<S>` lays out the label column and `<field>_since`, and this trait the data after them.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be a state: the storage derive supports only the attributes child, records, history, frozen, cbor, intern, \
-               flatten, state, alias and code (fields and variants) and kind, code, state, index, labels, edges and named_by_address (types)",
+               flatten, state, alias and code (fields and variants), unknown (variants) and kind, code, state, index, labels, edges and named_by_address (types)",
     label = "a state is a code enum, or an enum deriving Stored with #[store(labels = Label)]"
 )]
 #[doc(hidden)]
@@ -98,14 +98,16 @@ pub trait StateData: Labelled + Sized {
     const NAMES: &'static [&'static str];
     /// The data's names in declaration order; empty for a code enum.
     const DATA: &'static [&'static str];
+    /// Whether a label outside [`StateData::CODES`] decodes, to the enum's `Unknown` variant.
+    const OPEN: bool = false;
     /// The label's code, as stored.
     fn code(&self) -> Code;
     /// Declares the data's columns and tables, and one CHECK per label on the label column `label`.
     fn layout_data(layout: &mut Layout, label: &str);
     fn encode_data(&self, e: &mut Encoder) -> Result<(), EncodeError>;
     fn encode_absent_data(e: &mut Encoder) -> Result<(), EncodeError>;
-    /// The value whose label has code `code` (one of [`StateData::CODES`]), reading its data and
-    /// refusing data stored under labels that lack it.
+    /// The value whose label has code `code` (one of [`StateData::CODES`], or any code when
+    /// [`StateData::OPEN`]), reading its data and refusing data stored under labels that lack it.
     fn decode_data(code: Code, d: &mut Decoder) -> Result<Self, DecodeError>;
     fn decode_absent_data(d: &mut Decoder) -> Result<(), DecodeError>;
     /// Records in `delta` the data that differs from `previous` to `next`: each column datum whose
@@ -116,7 +118,7 @@ pub trait StateData: Labelled + Sized {
 /// A `#[store(intern = "tx")]` target: stored as an id in `strings`.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be interned: the storage derive supports only the attributes child, records, history, frozen, cbor, intern, \
-               flatten, state, alias and code (fields and variants) and kind, code, state, index, labels, edges and named_by_address (types)",
+               flatten, state, alias and code (fields and variants), unknown (variants) and kind, code, state, index, labels, edges and named_by_address (types)",
     label = "intern needs String, Text or a newtype of either"
 )]
 pub trait Intern {
@@ -127,7 +129,7 @@ pub trait Intern {
 /// A table row: a struct deriving `Stored`, or a primitive/enum element of a collection.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a storage row: the storage derive supports only the attributes child, records, history, frozen, cbor, intern, \
-               flatten, state, alias and code (fields and variants) and kind, code, state, index, labels, edges and named_by_address (types)",
+               flatten, state, alias and code (fields and variants), unknown (variants) and kind, code, state, index, labels, edges and named_by_address (types)",
     label = "collection elements are structs, enums or newtypes deriving Stored, or column primitives"
 )]
 pub trait Element: Sized {

@@ -149,7 +149,6 @@ impl<'de> Deserialize<'de> for ImageBuildResourceSpec {
 /// ADR 0053 per-stage execution record. ADR 0047: remove one roll after
 /// ADR 0062 builds land.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct RetiredImageBuildRecord {
     #[serde(rename = "recipe_key")]
     _recipe_key: serde::de::IgnoredAny,
@@ -176,7 +175,6 @@ struct RetiredImageBuildRecord {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
-#[serde(deny_unknown_fields)]
 pub struct ImageBuildSpec {
     /// [`image_identity`] of `layers`.
     pub identity: String,
@@ -230,14 +228,13 @@ impl ImageBuildSpec {
 
 /// Where a built image goes. `Local` is single-host mode without a registry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ImageDelivery {
     Registry { repository: String },
     Local,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ImageBuildReservation {
     pub cpu: u32,
     pub disk_bytes: u64,
@@ -246,7 +243,7 @@ pub struct ImageBuildReservation {
 /// An absent declaration preserves placement-host builds for installations
 /// predating ImageBuild. Explicit None forbids building on that host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ImageBuildCapacity {
     None,
     Builder { architecture: String, slots: u32, reservation: ImageBuildReservation },
@@ -275,7 +272,6 @@ pub enum ImageBuildFailureClass {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ImageBuildFailure {
     pub class: ImageBuildFailureClass,
     pub reason: String,
@@ -283,7 +279,6 @@ pub struct ImageBuildFailure {
 
 /// One layer's probe outcome on the composed image.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ImageLayerProbe {
     pub layer: String,
     pub outcome: ImageProbeOutcome,
@@ -352,7 +347,6 @@ impl ImageBuildStatus {
 /// `identity`, `verified_provides`) are accepted and dropped. ADR 0047: remove
 /// them one roll after ADR 0062 builds land.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct ImageBuildStatusRecord {
     #[serde(default)]
     phase: ImageBuildPhase,
@@ -461,7 +455,6 @@ impl StatusPatch<ImageBuildStatus> for ImageBuildStatusPatch {
 /// A placed image's local identity and, when pulled from a registry, its
 /// repository digest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct PlacedImageIdentity {
     pub local_image_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

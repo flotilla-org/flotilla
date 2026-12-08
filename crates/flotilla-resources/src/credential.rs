@@ -381,6 +381,7 @@ pub enum LandingCredentialScope {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
+// A selector field narrows a grant, so one ignored would widen it: an unknown one is refused.
 #[serde(deny_unknown_fields)]
 pub struct CredentialGrantSelector {
     /// Host actions never match work. ADR 0047: retain this default for one roll.
@@ -422,6 +423,7 @@ pub enum HostImageAction {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
+// As `CredentialGrantSelector`: an ignored field would widen the grant.
 #[serde(deny_unknown_fields)]
 pub struct HostActionSelector {
     pub action: HostImageAction,
