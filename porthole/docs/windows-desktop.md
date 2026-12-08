@@ -94,8 +94,22 @@ it does not create a new operator/agent security boundary.
   If the app leaves an unsaved-document prompt or refuses to close, `close_failed`
   is returned after two seconds. No process termination fallback is used.
 - Presence/title waits are implemented; stable/dirty waits are rejected through
-  the shared wait preflight as `adapter_unsupported`. Pointer operations,
-  placement, display enumeration, attention, UIAutomation content rect,
+  the shared wait preflight as `adapter_unsupported`.
+- Pointer input (`click`, `scroll`, `pointer move`, `pointer down`/`up`) uses
+  `SendInput` with absolute moves across the virtual desktop. Window-local
+  logical points are measured from the window rect's top-left and scaled by the
+  window's DPI, the same frame as screenshots: a screenshot pixel divided by its
+  `scale` is a valid point. The daemon sends from a per-monitor-aware thread,
+  because Windows maps absolute moves by the sending thread's awareness; on a
+  mixed-DPI desktop an unaware sender lands off by the primary display's scale.
+  Clicks, scrolls and button downs focus the window first and refuse a point
+  covered by another process's window (`invalid_coordinate`). A held button
+  makes moves drag without refocusing; its up, and `release_held`, are sent
+  even if the window has lost the foreground. Modifiers given to `pointer down`
+  stay held until its up. Scroll deltas are wheel lines, positive down/right,
+  sent as `WHEEL_DELTA` multiples. Only `logical` units are supported:
+  `physical` needs display geometry, which is not implemented on Windows.
+- Placement, display enumeration, attention, UIAutomation content rect,
   CPU (fd-socket) capture sessions and recording remain unsupported and are not
   advertised.
 

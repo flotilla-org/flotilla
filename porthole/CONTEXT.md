@@ -226,7 +226,7 @@ _Avoid_: window-decoration, border, frame-pad.
 
 Different commands use different coordinate frames *intentionally*. The frame matches what the command is about:
 
-- **Input that targets a point inside a window** — `click`, `scroll`, `text` (and future `pointer move`) — takes **window-local** coords. The adapter converts to screen-global before posting input events.
+- **Input that targets a point inside a window** — `click`, `scroll`, `text`, `pointer move` and `pointer down`/`up` — takes **window-local** coords. The adapter converts to screen-global before posting input events.
 - **Commands that move a window** — `place` — takes **screen-global** coords.
 - **Commands that report inner geometry** — `content-rect` — returns **window-local** coords, matching the frame the inner-targeting commands consume.
 

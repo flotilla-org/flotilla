@@ -13,7 +13,7 @@ use porthole::{
 };
 use porthole_core::{
     display::Rect,
-    input::{ClickButton, CoordUnits, Modifier},
+    input::{ClickButton, CoordUnits, Modifier, PressAction},
     placement::{Anchor, DisplayTarget, PlacementSpec},
     wait::WaitCondition,
 };
@@ -386,8 +386,8 @@ enum Command {
         #[arg(long, value_enum, default_value_t = UnitsArg::Logical)]
         units: UnitsArg,
     },
-    /// Pointer motion primitives. Today: just `move`. Reserved namespace
-    /// for future `drag`, etc.
+    /// Pointer primitives: `move`, and `down`/`up` to hold a button, so a
+    /// drag is `down`, `move`s, then `up`.
     Pointer {
         #[command(subcommand)]
         command: PointerCommand,
@@ -579,6 +579,44 @@ enum PointerCommand {
         #[arg(long)]
         session: Option<String>,
     },
+    /// Press and hold a button at a window-local (x, y), with any `--mod`
+    /// keys held until its `up`. Moves while it is held drag.
+    Down(PointerButtonArgs),
+    /// Release a held button at a window-local (x, y).
+    Up(PointerButtonArgs),
+}
+
+#[derive(clap::Args)]
+struct PointerButtonArgs {
+    surface_id: String,
+    #[arg(long)]
+    x: f64,
+    #[arg(long)]
+    y: f64,
+    #[arg(long, value_enum, default_value_t = ButtonArg::Left)]
+    button: ButtonArg,
+    #[arg(long = "mod", value_enum)]
+    modifiers: Vec<ModifierArg>,
+    /// Coordinate units for x/y. Default `logical` (Cocoa points).
+    #[arg(long, value_enum, default_value_t = UnitsArg::Logical)]
+    units: UnitsArg,
+    #[arg(long)]
+    session: Option<String>,
+}
+
+impl PointerButtonArgs {
+    fn into_args(self, action: PressAction) -> porthole::commands::pointer::ButtonArgs {
+        porthole::commands::pointer::ButtonArgs {
+            surface_id: self.surface_id,
+            x: self.x,
+            y: self.y,
+            button: self.button.into(),
+            action,
+            modifiers: self.modifiers.into_iter().map(Modifier::from).collect(),
+            units: self.units.into(),
+            session: self.session,
+        }
+    }
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -1228,6 +1266,8 @@ async fn async_main() -> std::process::ExitCode {
                 units,
                 session,
             } => porthole::commands::pointer::run_move(&client, surface_id, x, y, units.into(), session).await,
+            PointerCommand::Down(args) => porthole::commands::pointer::run_button(&client, args.into_args(PressAction::Down)).await,
+            PointerCommand::Up(args) => porthole::commands::pointer::run_button(&client, args.into_args(PressAction::Up)).await,
         },
         Command::Attention => attention::run(&client).await,
         Command::Displays => displays::run(&client).await,

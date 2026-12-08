@@ -83,6 +83,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/surfaces/{id}/focus", post(close_focus_route::post_focus))
         .route("/surfaces/{id}/content-rect", get(content_rect_route::get_content_rect))
         .route("/surfaces/{id}/pointer/move", post(pointer_route::post_pointer_move))
+        .route("/surfaces/{id}/pointer/button", post(pointer_route::post_pointer_button))
         .route("/system-permissions/request", post(system_permissions_route::post_request))
         .route("/capture-sessions/synthetic", post(capture_sessions_route::post_synthetic))
         .route("/capture-sessions/surfaces/{id}", post(capture_sessions_route::post_surface))
