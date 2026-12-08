@@ -43,12 +43,7 @@ fn remedy(error: &flotilla_schema_sqlite::StoreError) -> String {
     use flotilla_schema_sqlite::StoreError::*;
     if !matches!(
         error,
-        LegacyDictionarySchema
-            | LegacyLogSchema
-            | KindTableDrift { .. }
-            | KindCodeDrift { .. }
-            | KindCodeRemoved { .. }
-            | KindCodeUnreadable { .. }
+        LegacyDictionarySchema | LegacyLogSchema | KindTableDrift { .. } | KindTableUnwritable { .. } | KindCodeDrift { .. }
     ) {
         return String::new();
     }

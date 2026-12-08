@@ -1,0 +1,189 @@
+//! A store and log entries a later build wrote, read by an earlier build: two copies of one kind,
+//! the later one with a column, a list and a state the earlier one lacks, and a kind only the
+//! later build registers.
+
+use flotilla_schema::{Kind, KindRegistry, State, Timestamp, Unknown};
+use flotilla_schema_sqlite::{Applied, Store, StoreError};
+use rusqlite::Connection;
+
+use crate::fixtures::{carry_changes, origin};
+
+mod earlier {
+    use flotilla_schema::{State, Stored, Unknown};
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Stored)]
+    pub enum Phase {
+        #[store(code = "c1")]
+        Open,
+        #[store(code = "c2")]
+        Closed,
+        #[store(unknown)]
+        Unknown(Unknown),
+    }
+
+    #[derive(Debug, Clone, PartialEq, Stored)]
+    #[store(kind = "Ticket", code = "k1")]
+    pub struct Ticket {
+        pub title: String,
+        #[store(state)]
+        pub phase: State<Phase>,
+    }
+}
+
+mod later {
+    use flotilla_schema::{State, Stored, Unknown};
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Stored)]
+    pub enum Phase {
+        #[store(code = "c1")]
+        Open,
+        #[store(code = "c2")]
+        Closed,
+        #[store(code = "c3")]
+        Parked,
+        #[store(unknown)]
+        Unknown(Unknown),
+    }
+
+    #[derive(Debug, Clone, PartialEq, Stored)]
+    #[store(kind = "Ticket", code = "k1")]
+    pub struct Ticket {
+        pub title: String,
+        #[store(state)]
+        pub phase: State<Phase>,
+        pub owner: Option<String>,
+        #[store(child)]
+        pub labels: Vec<String>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Stored)]
+    #[store(kind = "Note", code = "k2")]
+    pub struct Note {
+        pub body: String,
+    }
+}
+
+/// A later build that added a required column with no default, which no build may add.
+mod required {
+    use flotilla_schema::{State, Stored};
+
+    #[derive(Debug, Clone, PartialEq, Stored)]
+    #[store(kind = "Ticket", code = "k1")]
+    pub struct Ticket {
+        pub title: String,
+        #[store(state)]
+        pub phase: State<super::earlier::Phase>,
+        pub rank: u64,
+    }
+}
+
+fn earlier_kinds() -> KindRegistry {
+    let mut kinds = KindRegistry::new();
+    kinds.register::<earlier::Ticket>().expect("earlier ticket");
+    kinds
+}
+
+fn later_kinds() -> KindRegistry {
+    let mut kinds = KindRegistry::new();
+    kinds.register::<later::Ticket>().expect("later ticket");
+    kinds.register::<later::Note>().expect("note");
+    kinds
+}
+
+fn later_ticket(title: &str, phase: later::Phase) -> later::Ticket {
+    later::Ticket {
+        title: title.into(),
+        phase: State::new(phase, Timestamp(1)),
+        owner: Some("robin".into()),
+        labels: vec!["ops".into(), "urgent".into()],
+    }
+}
+
+fn load<K: Kind>(store: &mut Store, name: &str, home: &str) -> K {
+    let mut read = store.read().expect("read");
+    let id = read.resolve(K::CODE, name, home).expect("resolve").expect("stored");
+    read.load::<K>(id).expect("load").expect("present").value
+}
+
+// Behaviour: an earlier build opens a store a later build wrote, whose ticket table has a column,
+// a list (a child table) and a code the earlier build lacks, and a table of a kind it does not
+// register. It reads every ticket, one in the later state as unknown, holding its code; it writes
+// a ticket of its own; and the later build then reads all of them as it wrote them, with the
+// earlier build's ticket holding no owner and no labels.
+#[test]
+fn an_earlier_build_opens_a_later_store_and_keeps_its_records() {
+    let mut store = Store::open(Connection::open_in_memory().expect("SQLite"), "home", later_kinds()).expect("later store");
+    let (open, parked) = (later_ticket("open", later::Phase::Open), later_ticket("parked", later::Phase::Parked));
+    let mut write = store.write().expect("write");
+    write.insert("open", &open, &origin()).expect("open ticket");
+    write.insert("parked", &parked, &origin()).expect("parked ticket");
+    write.insert("note", &later::Note { body: "later".into() }, &origin()).expect("note");
+    write.commit().expect("commit");
+
+    let mut store = Store::open(store.into_connection(), "home", earlier_kinds()).expect("the earlier build opens the later store");
+    assert_eq!(load::<earlier::Ticket>(&mut store, "open", "home").phase.value, earlier::Phase::Open);
+    let read = load::<earlier::Ticket>(&mut store, "parked", "home");
+    assert_eq!(read.title, "parked");
+    let unknown = read.phase.value;
+    assert!(matches!(unknown, earlier::Phase::Unknown(code) if code.code().as_str() == "c3"), "{unknown:?}");
+    assert_eq!(format!("{}", Unknown::new(flotilla_schema::Code::new("c3"))), "unknown (c3)");
+    let own = earlier::Ticket { title: "earlier".into(), phase: State::new(earlier::Phase::Closed, Timestamp(2)) };
+    let mut write = store.write().expect("write");
+    write.insert("earlier", &own, &origin()).expect("the earlier build writes into the later table");
+    write.commit().expect("commit");
+
+    let mut store = Store::open(store.into_connection(), "home", later_kinds()).expect("the later build reopens its store");
+    assert_eq!(load::<later::Ticket>(&mut store, "open", "home"), open);
+    assert_eq!(load::<later::Ticket>(&mut store, "parked", "home"), parked);
+    assert_eq!(load::<later::Note>(&mut store, "note", "home"), later::Note { body: "later".into() });
+    let written = load::<later::Ticket>(&mut store, "earlier", "home");
+    assert_eq!(
+        (written.title.as_str(), &written.phase.value, written.owner, written.labels),
+        ("earlier", &later::Phase::Closed, None, vec![])
+    );
+}
+
+// Behaviour: an earlier build applies a later build's entries: a ticket whose create and edit set
+// a field and a list it does not declare, and a kind it does not register. Each applies without
+// error: the ticket holds the parts the earlier build declares, the note holds no rows, and the
+// replica's log holds every entry whole, so its own followers receive them as written.
+#[test]
+fn a_later_builds_entries_apply_with_their_unknown_parts_left_out() {
+    let mut later = Store::open(Connection::open_in_memory().expect("SQLite"), "far", later_kinds()).expect("later store");
+    let mut write = later.write().expect("write");
+    let stamp = write.insert("t", &later_ticket("first", later::Phase::Open), &origin()).expect("ticket");
+    let current = write.load::<later::Ticket>(stamp.id).expect("load").expect("present");
+    let edited = later::Ticket { title: "edited".into(), owner: Some("sam".into()), labels: vec!["later".into()], ..current.value.clone() };
+    write.update(&current, &edited, &origin()).expect("edit");
+    write.insert("n", &later::Note { body: "later".into() }, &origin()).expect("note");
+    write.commit().expect("commit");
+    let entries = later.read().expect("read").changes_since("far", 0, 10).expect("log");
+    assert_eq!(entries.len(), 3);
+
+    let mut earlier = Store::open(Connection::open_in_memory().expect("SQLite"), "near", earlier_kinds()).expect("earlier store");
+    let mut write = earlier.write().expect("write");
+    carry_changes(&mut later, &mut write, &entries);
+    for entry in &entries {
+        assert!(matches!(write.apply(entry), Ok(Applied::Applied(_))), "{entry:?}: {:?}", write.apply(entry));
+    }
+    write.commit().expect("commit");
+    let ticket = load::<earlier::Ticket>(&mut earlier, "t", "far");
+    assert_eq!((ticket.title.as_str(), &ticket.phase.value), ("edited", &earlier::Phase::Open));
+    assert_eq!(earlier.read().expect("read").resolve(later::Note::CODE, "n", "far").expect("resolve").map(|_| ()), Some(()));
+    assert_eq!(earlier.read().expect("read").changes_since("far", 0, 10).expect("replica log"), entries);
+}
+
+// Behaviour: a later table holding a column that is NOT NULL without a DEFAULT would refuse every
+// row this build writes, so this build refuses the store at open, naming the column.
+#[test]
+fn a_later_table_requiring_a_column_without_a_default_is_refused() {
+    let mut kinds = KindRegistry::new();
+    kinds.register::<required::Ticket>().expect("ticket with a required rank");
+    let store = Store::open(Connection::open_in_memory().expect("SQLite"), "home", kinds).expect("store");
+    let refused = Store::open(store.into_connection(), "home", earlier_kinds());
+    assert!(
+        matches!(&refused, Err(StoreError::KindTableUnwritable { table, columns }) if table == "ticket" && columns == &["rank"]),
+        "{:?}",
+        refused.err()
+    );
+}

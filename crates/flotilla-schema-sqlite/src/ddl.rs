@@ -7,7 +7,7 @@
 //! Stored codes are short (G7), so a table is read through its view: `<table>_view` has the
 //! table's columns in order, with each code column replaced by its variant's Rust name from
 //! `codes` and each interned column by its text from `strings`. A store opening an existing
-//! database upserts the kind's `codes` rows and deletes any others, and recreates only the views
+//! database upserts the kind's `codes` rows, and recreates only the views
 //! whose statement changed ([`render_views`]), so an unchanged schema changes nothing.
 
 use std::fmt::Write as _;
@@ -116,8 +116,9 @@ pub(crate) fn text_literal(text: &str) -> String {
 
 /// The kind's rows of `codes`: its tables' code columns, then, for a kind declaring edges, its
 /// edge codes and its root state's labels under [`LOG_EDGE_FIELD`] and [`LOG_LABEL_FIELD`], which
-/// the store's readable `log_view` names entries by. Opening an existing database upserts them and
-/// deletes the kind's other rows, writing nothing when they are unchanged.
+/// the store's readable `log_view` names entries by. Opening an existing database upserts them,
+/// writing nothing when they are unchanged, and leaves the kind's other rows, a later build's
+/// names for codes this build does not declare, alone.
 fn render_codes(out: &mut String, set: &TableSet, mode: DdlMode) {
     let kind = text_literal(set.code.as_str());
     let mut rows: Vec<(String, String, String)> = set
@@ -160,14 +161,6 @@ fn render_codes(out: &mut String, set: &TableSet, mode: DdlMode) {
         let _ = write!(out, "INSERT INTO \"codes\" (\"kind\", \"field\", \"code\", \"name\") VALUES\n  {}", values.join(",\n  "));
         if mode == DdlMode::IfNotExists {
             out.push_str("\nON CONFLICT (\"kind\", \"field\", \"code\") DO UPDATE SET \"name\" = excluded.\"name\" WHERE \"name\" IS NOT excluded.\"name\"");
-        }
-        out.push_str(";\n");
-    }
-    if mode == DdlMode::IfNotExists {
-        let _ = write!(out, "DELETE FROM \"codes\" WHERE \"kind\" = {kind}");
-        if !rows.is_empty() {
-            let keys: Vec<String> = rows.iter().map(|(field, code, _)| format!("({field}, {code})")).collect();
-            let _ = write!(out, " AND (\"field\", \"code\") NOT IN (VALUES {})", keys.join(", "));
         }
         out.push_str(";\n");
     }
@@ -479,7 +472,7 @@ FROM "convoy_deliverables_evidence";
         assert_eq!(ddl.matches("CREATE TABLE IF NOT EXISTS ").count(), 3);
         assert_eq!(ddl.matches("CREATE INDEX IF NOT EXISTS ").count(), 3);
         assert!(ddl.contains("ON CONFLICT (\"kind\", \"field\", \"code\") DO UPDATE"), "the kind's codes are upserted");
-        assert!(ddl.contains("DELETE FROM \"codes\" WHERE \"kind\" = 'k2' AND (\"field\", \"code\") NOT IN (VALUES ('phase', 'dr'), ('phase', 'op'), ('phase', 'sh'));"), "and only they are kept");
+        assert!(!ddl.contains("DELETE FROM \"codes\""), "a later build's names stay");
         assert_eq!(ddl.matches("CREATE VIEW ").count(), 0, "the store recreates only changed views");
         assert_eq!(super::render_views(&convoy().finish()).len(), 3);
     }

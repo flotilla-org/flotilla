@@ -15,27 +15,23 @@ pub enum StoreError {
     /// It has no migration path; reject it at open.
     #[error("log table names no change: the database predates changes (#4024) and has no migration; open a new store")]
     LegacyLogSchema,
-    /// A kind table exists with other columns than its kind declares, such as one written before
+    /// A kind table lacks columns its kind declares, such as one written before
     /// the parent key was named after its root table (#3627). Opening only creates missing tables,
     /// and SQLite reads an unknown double-quoted column name as a string literal, so a stale table
     /// would read as empty rather than fail; reject it at open.
     #[error("kind table {table} has columns {found:?}, not {expected:?}: the database predates this schema and has no migration; open a new store")]
     KindTableDrift { table: String, expected: Vec<String>, found: Vec<String> },
+    /// A later build's kind table holds a column that is `NOT NULL` without a `DEFAULT`: every row
+    /// this build writes would fail it. A
+    /// build adds only columns that are nullable or carry a `DEFAULT`, so the table is not a later
+    /// build's of this kind.
+    #[error("kind table {table} has columns {columns:?} this build cannot leave out of a row: they are not nullable and carry no default; open the store with the build that wrote them")]
+    KindTableUnwritable { table: String, columns: Vec<String> },
     /// A kind table's stored CHECK on a coded column lacks codes its kind now declares, and the
     /// table differs from its kind's in more than its code lists, so opening cannot rebuild it
     /// with the wider CHECK (#3972); the old CHECK would refuse the first write of a new code.
     #[error("kind table {table} column {column} refuses codes {missing:?}: the table differs in more than its codes and has no migration; open a new store")]
     KindCodeDrift { table: String, column: String, missing: Vec<String> },
-    /// A kind table's stored CHECK on a coded column accepts codes its kind no longer declares:
-    /// rows may hold them, and this build cannot read them back.
-    #[error("kind table {table} column {column} holds codes {removed:?} its kind no longer declares: the database is from a later or other schema; open a new store")]
-    KindCodeRemoved { table: String, column: String, removed: Vec<String> },
-    /// A kind table's coded column has no stored `CHECK (<column> IN (...))` this store can read,
-    /// so whether it accepts the kind's codes is unknown; refused rather than assumed current.
-    #[error(
-        "kind table {table} column {column} has no readable code CHECK: the database predates this schema or was altered; open a new store"
-    )]
-    KindCodeUnreadable { table: String, column: String },
     /// Rebuilding a kind table with wider codes left rows whose foreign keys do not resolve; the
     /// open transaction rolls the rebuild back.
     #[error("kind table {table} has {violations} foreign key violations after widening its codes")]
@@ -140,17 +136,12 @@ pub enum StoreError {
 /// Why `apply` refused an event's shape.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Malformed {
-    #[error("table {table} is not a table of this kind")]
-    UnknownTable { table: String },
     /// A key or value count that does not match the table's columns, or a root key that is not empty.
     #[error("row of table {table} does not match its columns")]
     Shape { table: String },
-    /// A change naming a field the table does not declare, or a `State` naming no state.
+    /// A `State` change naming a field that is no state.
     #[error("table {table} declares no field {field} a change sets")]
     UnknownField { table: String, field: String },
-    /// A change naming a column the table, field or key does not declare.
-    #[error("table {table} declares no column {column} there")]
-    UnknownColumn { table: String, column: String },
     /// Root rows are removed by `DeleteResource` only.
     #[error("root row of table {table} deleted by row")]
     RootDelete { table: String },

@@ -68,7 +68,7 @@ fn convoy_store_codes_are_the_production_codes() {
 // person's first acknowledgement fail; a current store opens.
 #[test]
 fn a_store_whose_receiver_kinds_predate_the_person_consumer_is_widened_at_open() {
-    use flotilla_schema_sqlite::{Store, StoreError};
+    use flotilla_schema_sqlite::Store;
     let current = schema_ddl(&registry().expect("registry"), DdlMode::IfNotExists);
     let previous = current.replace(
         r#""receiver_kind" TEXT CHECK ("receiver_kind" IN ('as', 'pe', 'sv'))"#,
@@ -83,16 +83,6 @@ fn a_store_whose_receiver_kinds_predate_the_person_consumer_is_widened_at_open()
         .query_row("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'message'", [], |row| row.get(0))
         .expect("message table");
     assert!(sql.contains(r#"CHECK ("receiver_kind" IN ('as', 'pe', 'sv'))"#), "widened to the Person consumer: {sql}");
-    // A CHECK that cannot be read fails closed rather than passing as current.
-    let unchecked = current.replace(r#""receiver_kind" TEXT CHECK ("receiver_kind" IN ('as', 'pe', 'sv'))"#, r#""receiver_kind" TEXT"#);
-    let connection = rusqlite::Connection::open_in_memory().expect("connection");
-    connection.execute_batch(&unchecked).expect("unchecked schema");
-    match Store::open(connection, "home", registry().expect("registry")) {
-        Err(StoreError::KindCodeUnreadable { table, column }) => {
-            assert_eq!((table.as_str(), column.as_str()), ("message", "receiver_kind"))
-        }
-        other => panic!("refused at open, not {:?}", other.map(|_| "opened")),
-    }
     let connection = rusqlite::Connection::open_in_memory().expect("connection");
     connection.execute_batch(&current).expect("current schema");
     Store::open(connection, "home", registry().expect("registry")).expect("a current store opens");

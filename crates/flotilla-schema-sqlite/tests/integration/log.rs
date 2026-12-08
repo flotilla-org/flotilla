@@ -5,7 +5,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use flotilla_schema::{Cause, Change, Effect, Event, Hash, Kind, KindCode, Named, Value};
+use flotilla_schema::{Cause, Change, Effect, Event, Hash, Kind, KindCode, Named};
 use flotilla_schema_sqlite::{Applied, Malformed, ResourceId, Snapshot, Stamp, Store, StoreError, StoreOptions, Write};
 use hegel::{generators as gs, TestCase};
 use rusqlite::Connection;
@@ -264,7 +264,7 @@ fn first_change(store: &mut Store, home: &str) -> Event {
 
 // Behaviour (#3320 ownership): a generated write to a resource homed elsewhere is `NotHome`,
 // while `apply` of that resource's change is accepted; `apply` refuses a change homed here
-// (`OwnHome`) and a kind this store does not register (`UnknownKind`), writing nothing.
+// (`OwnHome`), writing nothing.
 #[test]
 fn apply_writes_other_homes_and_generated_writes_do_not() {
     let mut remote = Store::open(Connection::open_in_memory().expect("db"), "remote", registry()).expect("open remote");
@@ -291,8 +291,6 @@ fn apply_writes_other_homes_and_generated_writes_do_not() {
     let own = Event { home: LOCAL.into(), name: "mine".into(), ..changes[0].clone() };
     assert!(matches!(write.apply(&own), Err(StoreError::OwnHome { home }) if home == LOCAL));
     assert_eq!(write.resolve(Resource::<Message>::CODE, "mine", LOCAL).expect("resolve"), None, "a refused apply writes nothing");
-    let unknown = Event { kind: KindCode::new("zz"), ..changes[0].clone() };
-    assert!(matches!(write.apply(&unknown), Err(StoreError::UnknownKind { code }) if code == KindCode::new("zz")));
     write.commit().expect("commit");
 }
 
@@ -359,36 +357,7 @@ fn a_tampered_object_is_refused() {
     assert_eq!(write.resolve(Dossier::CODE, "c", LOCAL).expect("resolve"), None);
 }
 
-// Behaviour (ADR 0047 N→N+1): an entry the previous generation wrote, setting a field this one
-// retired, applies and drops that field; a field never declared is still refused.
-#[test]
-fn an_entry_setting_a_retired_field_applies_and_drops_it() {
-    let mut source = store();
-    let mut write = source.write().expect("write");
-    write.insert("m", &messages::sample(), &origin()).expect("insert");
-    write.commit().expect("commit");
-    let change = first_change(&mut source, LOCAL);
-    let mut effect = change.effect.clone();
-    effect.changes.push(Change::Set {
-        row: vec![],
-        field: "legacy".into(),
-        values: Named::from([("legacy".to_owned(), Value::Text("x".into()))]),
-    });
-    let old = Event { effect, ..change.clone() };
-
-    let mut kinds = registry();
-    let table = kinds.get(Resource::<Message>::CODE).expect("kind").tables[0].name.clone();
-    kinds.retire_columns(Resource::<Message>::CODE, &table, &["legacy"]);
-    let mut target = Store::open(Connection::open_in_memory().expect("in-memory database"), REPLICA, kinds).expect("open replica");
-    let mut write = target.write().expect("write");
-    carry_changes(&mut source, &mut write, std::slice::from_ref(&change));
-    assert!(matches!(write.apply(&old), Ok(Applied::Applied(_))), "{:?}", write.apply(&old));
-    assert!(write.resolve(Resource::<Message>::CODE, "m", LOCAL).expect("resolve").is_some());
-}
-
-// Behaviour (#3392 G8): `apply` refuses an effect that does not fit the kind: a collection the
-// kind does not declare, a field its row does not declare, a column its field does not declare,
-// a key missing its own columns, and a delete carrying changes. Each writes nothing.
+// Behaviour (#3392 G8): `apply` refuses a delete carrying changes, writing nothing.
 #[test]
 fn malformed_events_are_refused() {
     let mut source = store();
@@ -401,18 +370,9 @@ fn malformed_events_are_refused() {
         effect.changes.push(extra);
         Event { effect, ..change.clone() }
     };
-    let text = |text: &str| Value::Text(text.into());
-    let named = |pairs: &[(&str, Value)]| pairs.iter().map(|(name, value)| ((*name).to_owned(), value.clone())).collect::<Named>();
     let mut target = replica();
     let mut write = target.write().expect("write");
     carry_changes(&mut source, &mut write, std::slice::from_ref(&change));
-    let unknown = with(Change::Put { row: vec![], collection: "nope".into(), key: Named::new(), values: Named::new() });
-    assert!(matches!(write.apply(&unknown), Err(StoreError::MalformedEvent(Malformed::UnknownTable { .. }))));
-    let field = with(Change::Set { row: vec![], field: "nope".into(), values: Named::new() });
-    assert!(matches!(write.apply(&field), Err(StoreError::MalformedEvent(Malformed::UnknownField { .. }))));
-    let column = with(Change::Set { row: vec![], field: "inbox".into(), values: named(&[("nope", text("x"))]) });
-    assert!(matches!(write.apply(&column), Err(StoreError::MalformedEvent(Malformed::UnknownColumn { .. }))), "{:?}", write.apply(&column));
-    assert_eq!(write.resolve(Resource::<Message>::CODE, "m", LOCAL).expect("resolve"), None, "a refused apply writes nothing");
     write.apply(&change).expect("the real create applies");
     let delete = Event {
         home_seq: change.home_seq + 1,

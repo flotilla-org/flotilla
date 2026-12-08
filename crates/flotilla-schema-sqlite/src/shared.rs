@@ -414,10 +414,11 @@ fn opening_adds(column: &ColumnDef) -> bool {
     column.nullable || column.previous_generation_default().is_some()
 }
 
-/// Refuses a kind table whose columns differ from its kind's: the backend's own columns (`id` and
-/// `version` on the root, the parent key below it), and the key and data columns. Order is not
-/// compared: statements name their columns, and a table an earlier build altered appends. A
-/// column opening adds is added by [`check_kind_codes`]' rebuild, which runs first.
+/// Refuses a kind table lacking a column its kind declares: the backend's own columns (`id` and
+/// `version` on the root, the parent key below it), and the key and data columns. A column the
+/// kind does not declare is a later build's, and is left alone: this build neither reads nor
+/// writes it. Order is not compared: statements name their columns. A column opening adds is added
+/// by [`check_kind_codes`]' rebuild, which runs first.
 pub(crate) fn check_kind_columns(conn: &Connection, kinds: &KindRegistry) -> Result<(), StoreError> {
     let mut statement = conn.prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")?;
     for set in kinds.iter() {
@@ -427,14 +428,31 @@ pub(crate) fn check_kind_columns(conn: &Connection, kinds: &KindRegistry) -> Res
                 Some(_) => vec![set.parent_key_column().to_owned()],
             };
             expected.extend(table.key.iter().chain(&table.columns).map(|column| column.name.clone()));
-            // A retired column was rebuilt away by `check_kind_codes`; one still here is drift.
             let found = statement.query_map([&table.name], |row| row.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
-            if found.iter().collect::<BTreeSet<_>>() != expected.iter().collect::<BTreeSet<_>>() {
+            if expected.iter().any(|column| !found.contains(column)) {
                 return Err(StoreError::KindTableDrift { table: table.name.clone(), expected, found });
             }
         }
     }
     Ok(())
+}
+
+/// The columns of a stored table that `set`'s `table` neither declares nor retires: a later
+/// build's.
+fn later_columns<'p>(set: &TableSet, table: &Table, present: &'p [String]) -> Vec<&'p String> {
+    let own: &[&str] = match table.parent {
+        None => &["id", "version"],
+        Some(_) => &[],
+    };
+    present
+        .iter()
+        .filter(|name| {
+            !own.contains(&name.as_str())
+                && name.as_str() != set.parent_key_column()
+                && !table.key.iter().chain(&table.columns).any(|column| &column.name == *name)
+                && !table.retired.contains(name)
+        })
+        .collect()
 }
 
 /// Brings each kind table's stored code CHECKs up to its kind's codes (#3972). SQLite cannot change
@@ -449,9 +467,11 @@ pub(crate) fn check_kind_columns(conn: &Connection, kinds: &KindRegistry) -> Res
 /// their default, and one an earlier build's opening altered by `ADD COLUMN` ([`added_in_place`]),
 /// whose text, and lost CHECKs, would otherwise stop it from ever widening.
 ///
-/// Any other difference refuses: a stored code the kind no longer declares, a missing code in a
-/// table that differs in more than its codes, or a coded column whose CHECK cannot be read, which
-/// is never taken as current.
+/// A later build's table is left as stored: one holding columns this build does not declare, or a
+/// code CHECK that accepts codes this build does not declare or that this build cannot read. This
+/// build reads and writes only its own columns, and a later build's columns are nullable or carry
+/// a `DEFAULT`, so this build's rows pass the later table. Any other difference refuses: a missing
+/// code in a table that differs in more than its codes, or in a later build's table.
 ///
 /// A rebuild copies every row of the table while the open transaction holds its `IMMEDIATE`
 /// lock, so the first open after a widening costs time in the table's row count.
@@ -463,6 +483,8 @@ pub(crate) fn check_kind_codes(conn: &Connection, kinds: &KindRegistry) -> Resul
     // Read again after a table is rebuilt, which is rare, so each table's text is as stored.
     let mut tables = stored_schema(conn, "table")?;
     let mut columns = conn.prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")?;
+    // A column every row must name: NOT NULL without a DEFAULT, and not the key a row is stored by.
+    let mut required = conn.prepare("SELECT name, \"notnull\" AND dflt_value IS NULL AND pk = 0 FROM pragma_table_info(?1)")?;
     for set in kinds.iter() {
         for table in &set.tables {
             let Some(sql) = tables.get(&table.name).cloned() else { continue };
@@ -473,24 +495,46 @@ pub(crate) fn check_kind_codes(conn: &Connection, kinds: &KindRegistry) -> Resul
             stored_table.columns.retain(|column| present.contains(&column.name) || !opening_adds(column));
             let mut missing = None;
             let mut added: Vec<(String, String)> = Vec::new();
+            // A later build's table: it holds columns this build does not declare, or a code
+            // CHECK accepting codes this build does not know or that this build cannot read.
+            let later_names = later_columns(set, table, &present);
+            let unwritable: Vec<String> = if later_names.is_empty() {
+                Vec::new()
+            } else {
+                required
+                    .query_map([&table.name], |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)))?
+                    .filter_map(|row| row.map(|(name, required)| (required && later_names.contains(&&name)).then_some(name)).transpose())
+                    .collect::<rusqlite::Result<_>>()?
+            };
+            if !unwritable.is_empty() {
+                return Err(StoreError::KindTableUnwritable { table: table.name.clone(), columns: unwritable });
+            }
+            let mut later = !later_names.is_empty();
             for column in stored_table.key.iter_mut().chain(stored_table.columns.iter_mut()) {
                 let ColumnType::Code(codes) = &mut column.ty else { continue };
                 if !present.contains(&column.name) {
                     continue;
                 }
                 let Some(stored) = stored_codes(&sql, &column.name) else {
-                    return Err(StoreError::KindCodeUnreadable { table: table.name.clone(), column: column.name.clone() });
+                    later = true;
+                    continue;
                 };
-                let removed: Vec<String> = stored.iter().filter(|code| !codes.contains(code)).cloned().collect();
-                if !removed.is_empty() {
-                    return Err(StoreError::KindCodeRemoved { table: table.name.clone(), column: column.name.clone(), removed });
-                }
+                later |= stored.iter().any(|code| !codes.contains(code));
                 let lacking: Vec<String> = codes.iter().filter(|code| !stored.contains(code)).cloned().collect();
                 added.extend(lacking.iter().map(|code| (column.name.clone(), code.clone())));
                 if missing.is_none() && !lacking.is_empty() {
                     missing = Some((column.name.clone(), lacking));
                 }
                 *codes = stored;
+            }
+            // A later build's table is kept as stored: rebuilding it to this build's text would
+            // drop its columns and narrow its CHECKs. One that also refuses a code this build
+            // writes is from another line of builds, not a later one.
+            if later {
+                if let Some((column, missing)) = missing {
+                    return Err(StoreError::KindCodeDrift { table: table.name.clone(), column, missing });
+                }
+                continue;
             }
             // A guard conditioned on a code the stored CHECK refused came with that code: no stored
             // row can be in it, so every one passes it.

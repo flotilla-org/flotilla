@@ -2199,10 +2199,9 @@ impl Ctx<'_> {
 
     /// Applies an event homed elsewhere: see [`Write::apply`].
     fn apply(&mut self, event: &Event) -> Result<Applied, StoreError> {
-        let (root, root_table) = {
-            let sql = self.sql(event.kind)?;
-            (sql.root_version.clone(), sql.tables[0].name.clone())
-        };
+        // A kind this build does not register is a later build's: its entries are logged whole
+        // and hold no rows here.
+        let tables = self.runtime.sql.get(&event.kind).map(|sql| (sql.root_version.clone(), sql.tables[0].name.clone()));
         if event.home == self.runtime.home {
             return Err(StoreError::OwnHome { home: event.home.clone() });
         }
@@ -2242,6 +2241,7 @@ impl Ctx<'_> {
             return Err(StoreError::Gap { expected: current, found: event.prev_seq });
         }
         self.require_change(event)?;
+        let Some((root, root_table)) = tables else { return self.apply_unregistered(event, known, sequence) };
         if let Cause::Edge { edge, from, to } = event.cause {
             self.check_edge(event.kind, edge, from, to)?;
         } else if event.about.is_some() || (event.cause == Cause::Delete && !event.effect.changes.is_empty()) {
@@ -2276,6 +2276,35 @@ impl Ctx<'_> {
         Ok(Applied::Applied(Stamp { id, version: event.home_seq }))
     }
 
+    /// Another home's entry of a kind this build does not register: logged whole, with the objects
+    /// it carries, and the identity's sequence moved, so later entries of the resource follow it
+    /// and a build that registers the kind finds them. No rows are written.
+    fn apply_unregistered(&mut self, event: &Event, known: Option<ResourceId>, sequence: i64) -> Result<Applied, StoreError> {
+        self.require_change(event)?;
+        let identity = event.identity();
+        let id = match known {
+            Some(id) => id,
+            None => self.ensure_identity(&identity)?,
+        };
+        let header = Header {
+            topic: event.topic,
+            cause: event.cause,
+            change: event.change,
+            about: event.about.clone(),
+            arguments: event.arguments.clone(),
+        };
+        self.put_objects(&event.effect.objects)?;
+        let bytes = event.effect.encode()?;
+        self.append_log(&identity, Some(id), header, event.prev_seq, sequence, &bytes)?;
+        self.set_identity_seq(id, sequence)?;
+        if event.cause == Cause::Create {
+            self.set_created(id, &event.home, event.change, event.effect.created)?;
+        }
+        let home = self.intern(HOME_DOMAIN, &event.home)?;
+        self.conn.prepare_cached(SEQUENCE_RAISE)?.execute(params![home, sequence])?;
+        Ok(Applied::Applied(Stamp { id, version: event.home_seq }))
+    }
+
     /// Whether this store logged an expunge of `identity` after `sequence` of its home.
     fn expunged_after(&mut self, identity: &Identity, sequence: i64) -> Result<bool, StoreError> {
         let Some(home) = self.string_id(HOME_DOMAIN, &identity.home)? else { return Ok(false) };
@@ -2294,16 +2323,20 @@ impl Ctx<'_> {
     /// only after its entries were expunged at home) logs the entry alone.
     fn apply_expunge(&mut self, event: &Event, known: Option<ResourceId>, current: u64, sequence: i64) -> Result<Applied, StoreError> {
         let identity = event.identity();
+        let root = self.runtime.sql.get(&event.kind).map(|sql| (sql.tables[0].name.clone(), sql.root_version.clone()));
         if event.effect.expunged.as_ref() != Some(&identity) || !event.effect.changes.is_empty() || event.about.is_some() {
-            return Err(Malformed::Shape { table: self.sql(event.kind)?.tables[0].name.clone() }.into());
+            let table = root.map_or_else(|| event.kind.to_string(), |(table, _)| table);
+            return Err(Malformed::Shape { table }.into());
         }
         if let Some(id) = known {
             if event.prev_seq != current {
                 return Err(StoreError::Gap { expected: current, found: event.prev_seq });
             }
-            let live = self.conn.prepare_cached(&self.sql(event.kind)?.root_version)?.query_row([id.0], |_| Ok(())).optional()?;
-            if live.is_some() {
-                return Err(StoreError::Live { id });
+            // A kind this build does not register holds no rows here.
+            if let Some((_, root_version)) = &root {
+                if self.conn.prepare_cached(root_version)?.query_row([id.0], |_| Ok(())).optional()?.is_some() {
+                    return Err(StoreError::Live { id });
+                }
             }
             self.remove_identity(id, &identity)?;
         }
