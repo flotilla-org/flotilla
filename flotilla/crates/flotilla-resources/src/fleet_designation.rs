@@ -41,7 +41,6 @@ pub struct FleetDesignationSpec {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Stored)]
-#[serde(deny_unknown_fields)]
 pub struct ImageCacheBinding {
     /// Registry host and repository prefix, without a tag or digest.
     pub repository: Text,

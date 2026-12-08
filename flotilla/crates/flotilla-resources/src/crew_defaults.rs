@@ -38,7 +38,6 @@ impl Resource for CrewDefaults {
 
 /// `*` applies to every role; named roles add to that fleet layer.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
-#[serde(deny_unknown_fields)]
 pub struct CrewDefaultsSpec {
     /// Omission is the legacy fleet-root layer. A name binds an ancestor layer.
     #[serde(default)]

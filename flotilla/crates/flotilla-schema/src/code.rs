@@ -156,6 +156,47 @@ pub fn decode_code(d: &mut Decoder, codes: &[Code]) -> Result<Option<Code>, Deco
     }
 }
 
+/// Reads one code column of an enum with an `Unknown` variant: `None` when null, and any code,
+/// which the enum decodes to its variant or, outside its codes, to `Unknown`.
+#[doc(hidden)]
+pub fn decode_open_code(d: &mut Decoder) -> Result<Option<Code>, DecodeError> {
+    match d.take()? {
+        Value::Null => Ok(None),
+        Value::Text(text) => Code::parse(&text).map(Some).map_err(|_| DecodeError::Code { column: String::new(), code: text }),
+        other => Err(DecodeError::unexpected("code", &other)),
+    }
+}
+
+/// A stored value of an enum whose code this build does not declare: a later build's variant,
+/// kept as its raw code. It never matches a known variant and is never taken for one; it shows as
+/// unknown, naming the code.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Unknown(Code);
+
+impl Unknown {
+    #[doc(hidden)]
+    pub fn new(code: Code) -> Unknown {
+        Unknown(code)
+    }
+
+    /// The code as stored.
+    pub fn code(&self) -> Code {
+        self.0
+    }
+}
+
+impl fmt::Debug for Unknown {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Unknown({:?})", self.0.as_str())
+    }
+}
+
+impl fmt::Display for Unknown {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "unknown ({})", self.0.as_str())
+    }
+}
+
 /// A code as the value of its column.
 #[doc(hidden)]
 pub fn code_value(code: Code) -> Value {

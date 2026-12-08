@@ -20,6 +20,12 @@
 //! carries it, and decoding refuses rows otherwise. A state's datum is unattributed (its columns),
 //! `child` (a `BTreeMap` or `BTreeSet`, changed row by row), `intern` or `flatten`; a data enum's
 //! datum may take any field form.
+//!
+//! An enum may declare one `#[store(unknown)]` variant, a tuple variant of one field and no code:
+//! any stored code outside the enum's codes, a later build's variant, decodes to it carrying the
+//! raw code, and it writes that code back. Its field is `flotilla_schema::Unknown`, or for a
+//! machine's state the labels enum `L`, whose own unknown variant holds the code. A later build's
+//! data under an unknown code is read past, never kept: this build cannot name it.
 
 use std::collections::BTreeMap;
 
@@ -65,7 +71,20 @@ pub(crate) fn expand(input: &DeriveInput, data: &DataEnum, type_attrs: TypeAttrs
     let labels = type_attrs.labels.as_ref();
     let mut seen: BTreeMap<String, &Ident> = BTreeMap::new();
     let mut variants = Vec::new();
+    let mut unknown: Option<&Ident> = None;
     for variant in &data.variants {
+        if let Some(span) = attrs::variant_unknown(&variant.attrs)? {
+            if attrs::variant_code(&variant.attrs)?.is_some() {
+                return Err(refuse_at(span, "the unknown variant takes no code: it holds codes this build does not declare"));
+            }
+            if !matches!(&variant.fields, Fields::Unnamed(fields) if fields.unnamed.len() == 1) {
+                return Err(refuse_at(span, "the unknown variant is a tuple variant of one field, `Unknown(flotilla_schema::Unknown)`"));
+            }
+            if unknown.replace(&variant.ident).is_some() {
+                return Err(refuse_at(span, "an enum declares one unknown variant"));
+            }
+            continue;
+        }
         let code = attrs::variant_code(&variant.attrs)?;
         let fields = match &variant.fields {
             Fields::Unnamed(fields) => return Err(refuse(fields, "tuple variants cannot be stored; use named fields")),
@@ -90,12 +109,33 @@ pub(crate) fn expand(input: &DeriveInput, data: &DataEnum, type_attrs: TypeAttrs
     // Ascending by code, each with the Rust name of the variant carrying it.
     let codes: Vec<(String, String)> = seen.into_iter().map(|(code, variant)| (code, variant.unraw().to_string())).collect();
     if let Some(labels) = labels {
-        return labels_enum(input, labels, &variants, &codes);
+        return labels_enum(input, labels, &variants, &codes, unknown);
     }
     if variants.iter().all(|variant| variant.fields.is_none()) {
-        Ok(code_enum(input, &variants, &codes))
+        Ok(code_enum(input, &variants, &codes, unknown))
     } else {
-        data_enum(input, &variants, &codes)
+        data_enum(input, &variants, &codes, unknown)
+    }
+}
+
+/// How a code column of an enum is read: any code when it declares an unknown variant, else only
+/// its own codes.
+fn read_code(codes: &TokenStream, unknown: Option<&Ident>) -> TokenStream {
+    let schema = schema();
+    match unknown {
+        Some(_) => quote!(#schema::decode_open_code(d)?),
+        None => quote!(#schema::decode_code(d, #codes)?),
+    }
+}
+
+/// The fallthrough arm of a decode by code: the unknown variant holding it, or a refusal.
+fn unknown_arm(unknown: Option<&Ident>, hold: TokenStream) -> TokenStream {
+    let schema = schema();
+    match unknown {
+        Some(ident) => quote!(_ => Self::#ident(#hold)),
+        None => {
+            quote!(_ => return ::core::result::Result::Err(#schema::DecodeError::Code { column: ::std::string::String::new(), code: code.to_string() }))
+        }
     }
 }
 
@@ -117,9 +157,10 @@ fn names_expr(codes: &[(String, String)]) -> TokenStream {
     quote!(&[#(#names),*])
 }
 
-/// Arms mapping each variant to its code.
-fn code_arms(variants: &[Variant<'_>]) -> Vec<TokenStream> {
-    variants
+/// Arms mapping each variant to its code; the unknown variant's is the code it holds, which
+/// `code_of` reads from its field (bound as `unknown`).
+fn code_arms(variants: &[Variant<'_>], unknown: Option<(&Ident, TokenStream)>) -> Vec<TokenStream> {
+    let mut arms: Vec<TokenStream> = variants
         .iter()
         .map(|variant| {
             let (ident, code) = (variant.ident, code_expr(&variant.code));
@@ -128,22 +169,35 @@ fn code_arms(variants: &[Variant<'_>]) -> Vec<TokenStream> {
                 Some(_) => quote!(Self::#ident { .. } => #code),
             }
         })
-        .collect()
+        .collect();
+    if let Some((ident, code_of)) = unknown {
+        arms.push(quote!(Self::#ident(unknown) => #code_of));
+    }
+    arms
 }
 
-fn code_enum(input: &DeriveInput, variants: &[Variant<'_>], codes: &[(String, String)]) -> TokenStream {
+/// The code an `Unknown` field holds.
+fn unknown_code(unknown: Option<&Ident>) -> Option<(&Ident, TokenStream)> {
+    let schema = schema();
+    unknown.map(|ident| (ident, quote!(#schema::Unknown::code(unknown))))
+}
+
+fn code_enum(input: &DeriveInput, variants: &[Variant<'_>], codes: &[(String, String)], unknown: Option<&Ident>) -> TokenStream {
     let schema = schema();
     let ident = &input.ident;
     let generics = Generics::new(&input.generics, []);
     let Generics { impl_generics, ty_generics, where_clause } = &generics;
     let element = columns_element(ident, &generics);
-    let arms = code_arms(variants);
+    let arms = code_arms(variants, unknown_code(unknown));
     let all = codes_expr(codes);
     let names = names_expr(codes);
+    let read = read_code(&quote!(<Self as #schema::CodeEnum>::CODES), unknown);
+    let open = unknown.is_some();
     let decode_arms = variants.iter().map(|variant| {
         let (ident, code) = (variant.ident, &variant.code);
-        quote!(#code => ::core::result::Result::Ok(Self::#ident))
+        quote!(#code => Self::#ident)
     });
+    let fallthrough = unknown_arm(unknown, quote!(#schema::Unknown::new(code)));
     quote! {
         #[automatically_derived]
         impl #impl_generics #schema::Columns for #ident #ty_generics #where_clause {
@@ -164,7 +218,7 @@ fn code_enum(input: &DeriveInput, variants: &[Variant<'_>], codes: &[(String, St
             }
 
             fn decode(d: &mut #schema::Decoder) -> ::core::result::Result<::core::option::Option<Self>, #schema::DecodeError> {
-                match #schema::decode_code(d, <Self as #schema::CodeEnum>::CODES)? {
+                match #read {
                     ::core::option::Option::Some(code) => <Self as #schema::StateData>::decode_data(code, d).map(::core::option::Option::Some),
                     ::core::option::Option::None => ::core::result::Result::Ok(::core::option::Option::None),
                 }
@@ -212,6 +266,7 @@ fn code_enum(input: &DeriveInput, variants: &[Variant<'_>], codes: &[(String, St
             const CODES: &'static [#schema::Code] = #all;
             const NAMES: &'static [&'static str] = #names;
             const DATA: &'static [&'static str] = &[];
+            const OPEN: bool = #open;
 
             fn code(&self) -> #schema::Code {
                 <Self as #schema::CodeEnum>::code(self)
@@ -228,10 +283,10 @@ fn code_enum(input: &DeriveInput, variants: &[Variant<'_>], codes: &[(String, St
             }
 
             fn decode_data(code: #schema::Code, _d: &mut #schema::Decoder) -> ::core::result::Result<Self, #schema::DecodeError> {
-                match code.as_str() {
+                ::core::result::Result::Ok(match code.as_str() {
                     #(#decode_arms,)*
-                    _ => ::core::result::Result::Err(#schema::DecodeError::Code { column: ::std::string::String::new(), code: code.to_string() }),
-                }
+                    #fallthrough,
+                })
             }
 
             fn decode_absent_data(_d: &mut #schema::Decoder) -> ::core::result::Result<(), #schema::DecodeError> {
@@ -317,7 +372,7 @@ impl<'v, 'a> Datum<'v, 'a> {
     /// Binds the datum's locals for the variant whose code is `code` (a `Code`): each
     /// declaration's local is `Some` under its variant, and the datum's columns are refused when
     /// present under a variant lacking it.
-    fn decode(&self, code: &TokenStream) -> TokenStream {
+    fn decode(&self, code: &TokenStream, known: &TokenStream) -> TokenStream {
         let schema = schema();
         let name = &self.decls[0].field.name;
         let declare = (0..self.decls.len()).map(|index| {
@@ -335,10 +390,14 @@ impl<'v, 'a> Datum<'v, 'a> {
             }
         });
         let absent = self.field().decode_absent();
+        // Under a code this build does not declare, the datum is a later variant's: read past.
+        let via = self.field().via();
         quote! {
             #(#declare)*
-            #(#branches)* {
+            #(#branches)* if #known.contains(&#code) {
                 #absent
+            } else {
+                #via::decode(d).map_err(|error| error.at(#name))?;
             }
         }
     }
@@ -486,7 +545,12 @@ fn construct_arms(variants: &[Variant<'_>], datums: &[Datum<'_, '_>]) -> Vec<Tok
         .collect()
 }
 
-fn data_enum(input: &DeriveInput, variants: &[Variant<'_>], codes: &[(String, String)]) -> syn::Result<TokenStream> {
+fn data_enum(
+    input: &DeriveInput,
+    variants: &[Variant<'_>],
+    codes: &[(String, String)],
+    unknown: Option<&Ident>,
+) -> syn::Result<TokenStream> {
     let schema = schema();
     let ident = &input.ident;
     let datums = datums(variants, false)?;
@@ -495,7 +559,7 @@ fn data_enum(input: &DeriveInput, variants: &[Variant<'_>], codes: &[(String, St
     let Generics { impl_generics, ty_generics, where_clause } = &generics;
     let element = columns_element(ident, &generics);
     let tables = datums.iter().map(|datum| datum.field().tables());
-    let arms = code_arms(variants);
+    let arms = code_arms(variants, unknown_code(unknown));
     let all = codes_expr(codes);
     let names = names_expr(codes);
 
@@ -503,8 +567,10 @@ fn data_enum(input: &DeriveInput, variants: &[Variant<'_>], codes: &[(String, St
     let guards = tag_guards(variants, &datums, &quote!(tag));
     let encode = datums.iter().map(|datum| datum.encode(&quote!(self)));
     let encode_absent = datums.iter().map(|datum| datum.field().encode_absent());
-    let decode = datums.iter().map(|datum| datum.decode(&quote!(code)));
+    let decode = datums.iter().map(|datum| datum.decode(&quote!(code), &quote!(CODES)));
     let construct = construct_arms(variants, &datums);
+    let read = read_code(&quote!(CODES), unknown);
+    let fallthrough = unknown_arm(unknown, quote!(#schema::Unknown::new(code)));
     let decode_absent: Vec<TokenStream> = datums.iter().map(|datum| datum.field().decode_absent()).collect();
 
     Ok(quote! {
@@ -539,14 +605,14 @@ fn data_enum(input: &DeriveInput, variants: &[Variant<'_>], codes: &[(String, St
 
             fn decode(d: &mut #schema::Decoder) -> ::core::result::Result<::core::option::Option<Self>, #schema::DecodeError> {
                 const CODES: &[#schema::Code] = #all;
-                let ::core::option::Option::Some(code) = #schema::decode_code(d, CODES)? else {
+                let ::core::option::Option::Some(code) = #read else {
                     #(#decode_absent)*
                     return ::core::result::Result::Ok(::core::option::Option::None);
                 };
                 #(#decode)*
                 ::core::result::Result::Ok(::core::option::Option::Some(match code.as_str() {
                     #(#construct,)*
-                    _ => return ::core::result::Result::Err(#schema::DecodeError::Code { column: ::std::string::String::new(), code: code.to_string() }),
+                    #fallthrough,
                 }))
             }
 
@@ -569,7 +635,13 @@ fn data_enum(input: &DeriveInput, variants: &[Variant<'_>], codes: &[(String, St
 
 /// A machine's state enum (`#[store(labels = L)]`): `Labelled` with label `L`, and `StateData`,
 /// which `State<Self>` stores after the label column and `<field>_since`.
-fn labels_enum(input: &DeriveInput, labels: &syn::Path, variants: &[Variant<'_>], codes: &[(String, String)]) -> syn::Result<TokenStream> {
+fn labels_enum(
+    input: &DeriveInput,
+    labels: &syn::Path,
+    variants: &[Variant<'_>],
+    codes: &[(String, String)],
+    unknown: Option<&Ident>,
+) -> syn::Result<TokenStream> {
     let schema = schema();
     let ident = &input.ident;
     let datums = datums(variants, true)?;
@@ -578,16 +650,25 @@ fn labels_enum(input: &DeriveInput, labels: &syn::Path, variants: &[Variant<'_>]
     let Generics { impl_generics, ty_generics, where_clause } = &generics;
     let names: Vec<&syn::LitStr> = datums.iter().map(|datum| &datum.decls[0].field.name).collect();
     let tables = datums.iter().map(|datum| datum.field().tables());
-    let arms = code_arms(variants);
+    let arms = code_arms(variants, unknown.map(|ident| (ident, quote!(<#labels as #schema::CodeEnum>::code(unknown)))));
     let all = codes_expr(codes);
     let label_names = names_expr(codes);
-    let label_arms = variants.iter().map(|variant| {
-        let variant_ident = variant.ident;
-        match variant.fields {
-            None => quote!(Self::#variant_ident => &<#labels>::#variant_ident),
-            Some(_) => quote!(Self::#variant_ident { .. } => &<#labels>::#variant_ident),
-        }
-    });
+    let mut label_arms: Vec<TokenStream> = variants
+        .iter()
+        .map(|variant| {
+            let variant_ident = variant.ident;
+            match variant.fields {
+                None => quote!(Self::#variant_ident => &<#labels>::#variant_ident),
+                Some(_) => quote!(Self::#variant_ident { .. } => &<#labels>::#variant_ident),
+            }
+        })
+        .collect();
+    let open = unknown.is_some();
+    if let Some(ident) = unknown {
+        label_arms.push(quote!(Self::#ident(label) => label));
+    }
+    // The unknown variant holds the label: the labels enum's own unknown variant, holding the code.
+    let fallthrough = unknown_arm(unknown, quote!(<#labels as #schema::StateData>::decode_data(code, d)?));
 
     // Each label of `L` is a variant with the same code: the label column stores the variant's
     // code, and indexes and edge events name `L`'s.
@@ -617,7 +698,7 @@ fn labels_enum(input: &DeriveInput, labels: &syn::Path, variants: &[Variant<'_>]
 
     let encode = datums.iter().map(|datum| datum.encode(&quote!(self)));
     let encode_absent = datums.iter().map(|datum| datum.field().encode_absent());
-    let decode = datums.iter().map(|datum| datum.decode(&quote!(code)));
+    let decode = datums.iter().map(|datum| datum.decode(&quote!(code), &quote!(<Self as #schema::StateData>::CODES)));
     let construct = construct_arms(variants, &datums);
     let decode_absent = datums.iter().map(|datum| datum.field().decode_absent());
     let delta = datums.iter().map(|datum| {
@@ -655,6 +736,7 @@ fn labels_enum(input: &DeriveInput, labels: &syn::Path, variants: &[Variant<'_>]
             const CODES: &'static [#schema::Code] = #all;
             const NAMES: &'static [&'static str] = #label_names;
             const DATA: &'static [&'static str] = &[#(#names),*];
+            const OPEN: bool = #open;
 
             fn code(&self) -> #schema::Code {
                 match self {
@@ -684,7 +766,7 @@ fn labels_enum(input: &DeriveInput, labels: &syn::Path, variants: &[Variant<'_>]
                 #(#decode)*
                 ::core::result::Result::Ok(match code.as_str() {
                     #(#construct,)*
-                    _ => return ::core::result::Result::Err(#schema::DecodeError::Code { column: ::std::string::String::new(), code: code.to_string() }),
+                    #fallthrough,
                 })
             }
 

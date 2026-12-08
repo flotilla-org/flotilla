@@ -127,7 +127,6 @@ impl VesselStorage {
 /// A vessel's frozen image: the composed identity, then the built digest once
 /// provisioning resolves it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct VesselImage {
     pub identity: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

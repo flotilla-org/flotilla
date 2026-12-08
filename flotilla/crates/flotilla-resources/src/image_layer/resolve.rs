@@ -15,7 +15,6 @@ use super::{image_identity, ImageLayerResourceSpec, ImageLayerSource, ImageLayer
 
 /// A project's (or the installation default's) image selection.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
-#[serde(deny_unknown_fields)]
 pub struct ImageSelection {
     /// Base layer name (`base-ubuntu-24.04`, optionally `@version`).
     #[serde(default, skip_serializing_if = "Option::is_none")]

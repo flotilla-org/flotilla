@@ -110,7 +110,6 @@ impl<'de> Deserialize<'de> for ImageLayerResourceSpec {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct RetiredMarker {
     pub(crate) retired: bool,
 }
@@ -141,7 +140,6 @@ pub(crate) fn retired_dispatch(value: &serde_json::Value, current: &str, retired
 /// Accepted and dropped for one generation; ADR 0047: remove one roll after
 /// ADR 0062 image layers land.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct RetiredImageLayerRecord {
     #[serde(rename = "stage")]
     _stage: serde::de::IgnoredAny,
@@ -169,7 +167,6 @@ struct RetiredImageLayerRecord {
 
 /// One layer definition. The spec, not the resource name, is authoritative.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
-#[serde(deny_unknown_fields)]
 pub struct ImageLayerSpec {
     /// Logical layer name, such as `rust` or `harness-codex`.
     pub name: String,
@@ -269,7 +266,6 @@ impl std::fmt::Display for ImageLayerTier {
 /// and the vessel agent's fetch read the same entries; there are no URL
 /// templates.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, bon::Builder)]
-#[serde(deny_unknown_fields)]
 pub struct ImageLayerPin {
     pub version: String,
     /// Keyed by architecture (`amd64`, `arm64`), or the single key
@@ -285,7 +281,6 @@ pub const ANY_ARCHITECTURE: &str = "any";
 
 /// One downloadable artifact, checked by its digest before use.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct PinArtifact {
     pub url: String,
     /// Lowercase hex SHA-256 of the downloaded bytes.
@@ -340,7 +335,6 @@ impl<'de> Deserialize<'de> for ImageLayerPin {
 /// ADR 0047: remove `url`, `sha256`, [`ImagePinDigest`] and
 /// [`legacy_artifacts`] one fleet roll after explicit artifacts land.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct PinRecord {
     version: String,
     #[serde(default)]
@@ -393,7 +387,6 @@ pub fn is_legacy_template(url: &str) -> bool {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ImageContextFile {
     pub content: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

@@ -64,7 +64,7 @@ pub struct MissionAttributes {
 // N→N+1 shim for #3313. Remove after the generation deploying Priority/Weight.
 // Accept and discard retired stored attributes; writers emit only the new shape.
 #[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 struct MissionAttributesRecord {
     priority: Priority,
     weight: MissionWeight,
@@ -93,7 +93,7 @@ pub struct MissionFields {
 
 // Remove in N+2, one roll after #3313's Priority/Weight observation generation.
 #[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 struct MissionFieldsRecord {
     priority: Option<Priority>,
     weight: Option<MissionWeight>,
@@ -225,11 +225,10 @@ mod tests {
         let fields: MissionFields = serde_json::from_value(old).expect("old observation");
         assert_eq!(fields, MissionFields::default());
         assert_eq!(serde_json::to_value(fields).expect("new observation"), serde_json::json!({"priority":null, "weight":null}));
-        assert!(serde_json::from_value::<MissionFields>(serde_json::json!({"unknown":1})).is_err());
     }
 
     // #3313: finite nonnegative weights round trip; retired attributes decode
-    // without being written back, and genuinely unknown fields stay errors.
+    // without being written back.
     #[test]
     fn weights_and_stored_shim() {
         for value in [0.0, -0.0, f64::MIN_POSITIVE, 0.25, 1.0, f64::MAX] {
@@ -243,6 +242,5 @@ mod tests {
         let decoded: MissionAttributes = serde_json::from_value(old).expect("previous generation");
         assert_eq!(decoded, MissionAttributes::default());
         assert_eq!(serde_json::to_value(decoded).expect("new shape"), serde_json::json!({"priority":"medium", "weight":1.0}));
-        assert!(serde_json::from_value::<MissionAttributes>(serde_json::json!({"unknown":1})).is_err());
     }
 }

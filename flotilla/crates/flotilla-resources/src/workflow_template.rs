@@ -84,7 +84,6 @@ pub enum SupervisionTarget {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
-#[serde(deny_unknown_fields)]
 pub struct StallNudgePolicy {
     /// Maximum nudges for one unmet actor obligation (the historical field name is retained).
     pub max_per_episode: u32,
@@ -422,7 +421,6 @@ pub struct VesselRequirement {
 /// status) still carry it. It is accepted and dropped, and never serialized,
 /// so a record loses it on its next write.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct VesselRequirementRecord {
     name: String,
     #[serde(default)]
@@ -561,7 +559,6 @@ impl WorkflowTemplateSpec {
 
 /// A declaration has an explicit role owner even before vessel allocation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct TemplatePromise {
     pub kind: crate::promises::PromiseKind,
     pub owner: String,
@@ -722,7 +719,7 @@ impl ArtifactSubjectBinding {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged, deny_unknown_fields)]
+#[serde(untagged)]
 pub enum CrewSource {
     Agent {
         selector: Selector,
@@ -1543,13 +1540,6 @@ mod tests {
 
         let decoded: CrewSpec = serde_json::from_value(stored).expect("r879 crew decodes");
         assert_eq!(serde_json::to_value(&decoded).expect("serialize crew"), written);
-    }
-
-    #[test]
-    fn unknown_vessel_fields_other_than_legacy_stance_are_refused() {
-        let mut typo = serde_json::to_value(VesselRequirement::builder().name("work".to_string()).crew(vec![]).build()).expect("serialize");
-        typo["neds"] = serde_json::json!([]);
-        assert!(serde_json::from_value::<VesselRequirement>(typo).is_err());
     }
 
     // ADR 0062: a leg declares capability needs; previous records omit them,

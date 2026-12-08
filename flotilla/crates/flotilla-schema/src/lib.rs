@@ -88,8 +88,8 @@ mod value;
 mod view;
 
 #[doc(hidden)]
-pub use code::{code_value, decode_code};
-pub use code::{Code, CodeError, ADDRESS_DOMAIN, HOME_DOMAIN, RESOURCE_NAME_DOMAIN, WRITER_DOMAIN};
+pub use code::{code_value, decode_code, decode_open_code};
+pub use code::{Code, CodeError, Unknown, ADDRESS_DOMAIN, HOME_DOMAIN, RESOURCE_NAME_DOMAIN, WRITER_DOMAIN};
 pub use codec::{DecodeError, Decoder, EncodeError, Encoder};
 pub use descriptor::{
     ColumnDef, ColumnType, Condition, Described, DescriptorError, Expansion, FieldColumns, Guard, Index, IndexProblem, Part, Reach,

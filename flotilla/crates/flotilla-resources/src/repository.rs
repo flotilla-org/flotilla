@@ -107,7 +107,6 @@ pub struct RepositorySpec {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct RepositoryVcsSpec {
     #[serde(default, skip_serializing_if = "RepositoryGitSpec::is_empty")]
     pub git: RepositoryGitSpec,
@@ -120,7 +119,6 @@ impl RepositoryVcsSpec {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct RepositoryGitSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkout_path: Option<String>,
@@ -133,7 +131,6 @@ impl RepositoryGitSpec {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct RepositoryProviderPreference {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backend: Option<String>,

@@ -6,7 +6,6 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct StoreQuery {
     #[serde(default)]
     pub labels: BTreeMap<String, String>,
@@ -50,7 +49,6 @@ pub struct StoreQuery {
     pub suppress_self_origin: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct FieldQuery {
     /// Omitted means the target kind; all joins stay in this namespace.
     #[serde(default)]
@@ -90,7 +88,6 @@ pub fn sort_query_rows<I>(items: &mut [I], key: impl Fn(&I) -> (&str, &crate::Re
 
 /// Owner identity uses the stored reference's API version, kind and name (there is no UID).
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct OwnerQuery {
     pub api_version: String,
     pub kind: String,

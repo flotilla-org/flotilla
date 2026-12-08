@@ -454,7 +454,7 @@ impl StatusPatch<EnvironmentStatus> for EnvironmentStatusPatch {
 /// crew's cap (about 12 GiB on a 61 GiB host). Caps are limits, not
 /// reservations: a 7.7 GiB cap OOM-killed workspace test builds (#2751).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct EnvironmentMemoryPolicy {
     pub host_memory_percent: u8,
     pub expected_concurrent_crews: u32,
