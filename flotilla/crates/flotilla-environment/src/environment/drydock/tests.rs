@@ -439,3 +439,44 @@ fn a_protocol_error_keeps_the_providers_explanation() {
         "drydock provider not ready: missing credential: no key"
     );
 }
+
+/// Whom a vessel's processes run as, and what it mounted, given its capture and mounts on an
+/// engine that keeps users as they are and checkouts owned by the guest's root.
+async fn crew_user(
+    capture: Option<&str>,
+    mounts: Vec<flotilla_resources::EnvironmentMount>,
+) -> (Option<flotilla_resources::EnvironmentUser>, Vec<String>) {
+    let fixture = Fixture::new();
+    fixture.api.declaration.lock().unwrap().capabilities.remaps_users = Some(false);
+    let provider = fixture.provider();
+    let mut input = spec();
+    let sandbox = input.cloud_sandbox.as_mut().expect("cloud sandbox");
+    sandbox.capture = capture.map(Into::into);
+    sandbox.mounts = mounts;
+    sandbox.user = Some(flotilla_resources::EnvironmentUser { uid: 0, gid: 0 });
+    let prepared = provider.prepare(&input, &Default::default()).await.unwrap();
+    let vessel = provider.provision(EnvironmentId::new("crew"), &prepared, Default::default()).await.unwrap();
+    vessel.runner().run("true", &[], Path::new("/"), &flotilla_provider_runtime::ChannelLabel::Default).await.unwrap();
+    let users = fixture.agent.users();
+    assert!(users.windows(2).all(|pair| pair[0] == pair[1]), "every process runs as one user: {users:?}");
+    (users.last().copied().flatten(), vessel.provider_descriptor().expect("descriptor").mounted)
+}
+
+// A captured vessel's crew never runs as the guest's root, which keeps the agent's
+// CAP_NET_ADMIN and can read the purser client secret (#4718): mounts it could work in only as
+// root are left unmet, so it clones, and it runs as an unprivileged user. An open vessel runs
+// as its mounts' owner.
+#[tokio::test]
+async fn a_captured_vessels_crew_is_never_root() {
+    let checkout = flotilla_resources::EnvironmentMount {
+        source_path: "/srv/checkouts/crew".into(),
+        target_path: "/srv/checkouts/crew".into(),
+        mode: flotilla_resources::EnvironmentMountMode::Rw,
+    };
+    let unprivileged = Some(flotilla_resources::EnvironmentUser { uid: 1000, gid: 1000 });
+    let root = Some(flotilla_resources::EnvironmentUser { uid: 0, gid: 0 });
+
+    assert_eq!(crew_user(Some("purser:lab"), Vec::new()).await, (unprivileged, Vec::new()));
+    assert_eq!(crew_user(Some("purser:lab"), vec![checkout.clone()]).await, (unprivileged, Vec::new()));
+    assert_eq!(crew_user(None, vec![checkout.clone()]).await, (root, vec![checkout.target_path]));
+}
