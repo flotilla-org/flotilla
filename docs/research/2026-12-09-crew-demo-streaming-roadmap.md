@@ -1,0 +1,81 @@
+# Crew demos: capture, offer and stream to Wheelhouse
+
+**Date:** 2026-12-09
+**Status:** draft roadmap from a design discussion with Robert. Decisions below are agreed; open questions wait on the Wheelhouse and governance owners. No code changes.
+**Repos:** flotilla, drydock, rigging (Tender), jackstay, porthole, katzensteg, wheelhouse, luchs
+
+## Goal
+
+1. A flotilla crew builds a demo program and captures it (screen or window) with porthole or katzensteg. The crew may be host-direct or in a drydock container or VM with a GUI.
+2. The demo is offered, either running or latent (startable on demand).
+3. A person watching the crew in Wheelhouse opens the offer and views, then interacts with, the demo over a Jackstay stream.
+
+Simpler offers (a demo web server, a recorded video) share most of the machinery and come first.
+
+## Where things stand
+
+Code that exists today:
+
+- **Reaching another host:** Tender (rigging `crates/tender`) publishes a local socket under a scope (`vessel/<name>` or `tender/<fingerprint>`) with a protocol label it never interprets. A Binding is a local socket at a computed path on another host, carried over SSH. Tender never starts or stops the service behind a publication, and it republishes an endpoint once it answers. flotillad publishes its front door, each vessel's Cleat and the agent view this way (#4401), and Wheelhouse opens those Bindings.
+- **Getting out of a vessel:** drydock exposures carry a vessel's Unix socket or `127.0.0.1` port to a socket on drydock's machine. They persist, read `not_running` while a vessel is stopped, and come back on resume. flotilla already uses them for the vessel agent, Cleat and Fearnought.
+- **GUI in a vessel:** the `display-x11` image layer (ADR 0062) runs Xvfb on `:99` with software Mesa, requested with `--need display:x11`. Host-direct crews hold `display:gui-session` while a probe sees a display. Nothing captures from either yet.
+- **Outputs:** the Artifact resource and `flotilla artifact put|get|list`, including a `recording` kind kept 14 days, with view URLs from the blob store. The `demo-video` promise kind is named in CONTEXT.md but refused by the code today.
+- **Vocabulary:** CONTEXT.md already has Lend ("a process with an open port, a jackstay stream" can be lent), Latent (opening one expresses a Regard) and Regard.
+- **Wheelhouse:** consumes Jackstay locally only (CPU on every platform, D3D11 on Windows, an IOSurface spike on macOS). It selects video, input and affordances tracks, not audio. It finds a source by a typed address, a saved layout, or a provider's suggested-layout slot with a `jackstay` recipe; there is no picker. Remote Jackstay is listed as later.
+- **Jackstay:** shared-memory frames, a v3 offer/select track handshake, an input channel with one controller at a time (working in katzensteg and porthole), playback audio tracks (ABI 0.19). Local only by design.
+- **Katzensteg:** publishes SDL apps' frames, input and audio into Jackstay, and runs headless with SDL's dummy driver.
+- **Porthole:** window capture on macOS (ScreenCaptureKit), KWin (portal and PipeWire) and Windows (WGC). Its `jackstay-bridge` carries a stream between hosts: VideoToolbox HEVC 4:4:4 over SSH-forwarded sockets, with clock mapping, keyframe requests and input relay. It builds only on macOS and takes only Mac-native sources.
+
+The gap: Jackstay's shared memory cannot cross hosts, so a remote viewer needs an encoded stream, and the only encoder runs on macOS. Nothing encodes or decodes video on Linux or Windows, and nothing captures from Xvfb.
+
+## Decisions
+
+1. **First viewer is Robert**, watching his own crews over his own hosts. More viewers (shared demos, multiplayer) are not precluded and need care later: auth, audience, internet reach.
+2. **Interaction comes in stages:** view first, then control through Jackstay's existing input channel.
+3. **First crew setup is a Linux container**, which forces the non-Mac story and avoids macOS permission prompts.
+4. **The encoded stream is a Jackstay crate** (working name `jackstay-net`): wire format, clock mapping, input relay, the sender (encoder) and the receiver (decoder that republishes local Jackstay). Most of porthole's bridge moves there. Add-on parts stay in porthole, including the macOS binary where permissions require it. The stream speaks over any byte socket and knows nothing of Tender; flotilla publishes the socket.
+5. **The viewer side starts with a receiver process** that republishes a local Jackstay source, so Wheelhouse opens it like any local source. Wheelhouse decoding the stream itself is deferred.
+6. **Linux capture:** a porthole X11 adapter on the `display-x11` Xvfb now, reading Xvfb's `-shmem` framebuffer directly, with XDamage for changes and XTest for input, as tembo/voxl does. The crew's agent and the human viewer then drive the same thing through the same layer. The end state is a small headless wlroots compositor with Xwayland in porthole, publishing frames from its own buffers with its own damage and input. wlroots' pixman renderer keeps it GPU-optional. Katzensteg remains the route for SDL demos, and the gamescope fork a katzensteg route for games on GPU hosts.
+7. **Codecs are negotiated and easy to swap.** The baseline is VP9 in software through libvpx (BSD), 4:2:0 by default and 4:4:4 when both ends support it, as RustDesk does. The fast path is hardware H.264 or HEVC where both ends have it (VideoToolbox Mac to Mac today; NVENC or VAAPI later). H.264 is for a browser viewer later. x264 is optional (GPL), built separately if VP9's CPU cost is too high. A spike settles the numbers.
+8. **Order:** a demo web server first, then a recorded demo, then a view-only live stream, then interaction, then latent offers. The media work runs in parallel from the start.
+
+## Roadmap
+
+### Track A: offers (flotilla, drydock, Tender, Wheelhouse)
+
+1. **An offer model.** A crew's outputs appear as rows on its vessel or convoy, each one an artifact, a web server or a stream, and either running or latent. Wheelhouse shows them on the crew's entity and opens them by kind, with no typed addresses. Open: question 1 below.
+2. **Demo web server.** The crew runs a server in its container; a drydock exposure carries the port out; flotillad publishes it through Tender under the vessel's scope with an `http` label; Wheelhouse opens the Binding in Luchs (macOS renders pages today).
+3. **Recorded demo.** porthole or katzensteg records the capture to an mp4 `recording` artifact; Wheelhouse plays it (probably an HTML video page in Luchs). This makes the `demo-video` promise kind real.
+4. **Live stream offer (view-only).** The crew's sender socket goes out through a drydock exposure and Tender with a `jackstay` label; on the viewer's host a receiver binds it and republishes local Jackstay; Wheelhouse opens it from the offer.
+5. **Interaction.** View-only by default, with an explicit take-control that hands Jackstay's single-controller input from the agent to the human and back.
+6. **Latent offers.** Opening a latent offer is a Regard: flotilla resumes the drydock vessel, starts the demo and publishes it. Tender reports the Binding unavailable until the demo answers. Idle suspends it again.
+
+### Track B: media (jackstay, porthole, katzensteg)
+
+1. **Codec spike** on feta: libvpx VP9 (4:2:0 and 4:4:4) against x264 on recorded demo content (scrolling text, animated UI). Measure CPU per frame, encode latency, bitrate and text sharpness.
+2. **Move the bridge into `jackstay-net`:** the wire format, clock mapping, keyframe requests and input relay, made platform-neutral; the macOS VideoToolbox path becomes one codec profile.
+3. **CPU-source sender:** any Jackstay CPU publication (katzensteg, the X11 adapter, porthole CPU sessions) can be encoded, not just Mac-native sources.
+4. **Receiver on macOS first**, republishing a local Jackstay CPU source for Wheelhouse, with VP9 decode in software or VideoToolbox.
+5. **Porthole X11 adapter:** Xvfb shared memory, XDamage, XTest, publishing a Jackstay CPU source, and a headless Linux mode for porthole's daemon.
+6. **Flow control:** ack pacing and adaptive bitrate (porthole#198), skipping unchanged frames, and repainting still regions at higher quality.
+7. **Audio over the stream:** Jackstay playback tracks encoded (Opus) and republished.
+8. **Later:** the headless wlroots compositor; Mac host-direct crews through ScreenCaptureKit; Windows; a browser viewer over WebCodecs; Wheelhouse decoding directly; Linux GPU frames (jackstay#136); the consumer follower (jackstay#137).
+
+The stream joins Track A at A4. Until then each track is usable on its own.
+
+## Open questions
+
+1. **Offer model ownership (governance):** a new resource kind, or built on Promise, Artifact and Lend; how running and latent show; who may publish what to whom. Asked of the governance session.
+2. **Discovery in Wheelhouse:** offers as rows or facets on the crew's entity, using the existing `jackstay` suggested-layout recipe. Asked of the Wheelhouse navigation session.
+3. **Control handoff:** whether a human taking control pauses the agent, and how the agent learns of it. Needed by A5.
+4. **Viewer auth beyond Robert:** expiring viewer tickets, view-only links, the Trusted Group as audience. Needed before any shared demo.
+5. **Porthole on headless Linux:** what its agent-approval flow and daemon look like without a desktop session.
+
+## Prior art consulted
+
+- tembo/voxl: H.264 over one WebSocket into WebCodecs, Xvfb shared-memory capture, damage-driven x264, ack-based adaptive bitrate, change-driven `wait`.
+- RustDesk (`libs/scrap/src/common/codec.rs`): VP9 or AV1 in software with optional 4:4:4, hardware H.264 or H.265 when every viewer supports it.
+- Agent sandboxes (E2B Desktop, Daytona, Anthropic's computer-use demo, Cua): Xvfb with VNC/noVNC or WebCodecs viewers; agent API separate from the human viewer; view-only by default.
+- Selkies 2, Neko, Sunshine/Moonlight, Wolf: WebSocket or WebRTC transports, per-viewer backpressure, explicit control grants, per-session compositors.
+- Fly Machines and E2B: suspend and resume with memory, woken by a viewer's connection.
+- Porthole's `docs/2026-09-24-capture-experience-research.md`: capture, input and audio isolation per platform.
