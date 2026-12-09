@@ -189,13 +189,16 @@ impl CredentialGrantDefinition {
     pub fn spec(&self) -> CredentialGrantSpec {
         CredentialGrantSpec {
             selector: CredentialGrantSelector {
-                host_action: self
-                    .host_action
-                    .map(|action| HostActionSelector { action, hosts: self.host_action_hosts.iter().map(Text::to_string).collect() }),
+                host_action: self.host_action.map(|action| HostActionSelector {
+                    action,
+                    hosts: self.host_action_hosts.iter().map(Text::to_string).collect(),
+                    unknown: BTreeMap::new(),
+                }),
                 projects: self.projects.iter().map(Text::to_string).collect(),
                 repositories: self.repositories.iter().map(|key| RepositoryKey(key.to_string())).collect(),
                 roles: self.roles.iter().map(Text::to_string).collect(),
                 repository_trust: self.repository_trust,
+                unknown: BTreeMap::new(),
             },
             credentials: self.credentials.iter().map(Text::to_string).collect(),
             permissions: self.permissions.clone(),
