@@ -229,7 +229,8 @@ fn pointer(tc: &TestCase) -> PointerEvent {
 
 #[hegel::composite]
 fn action(tc: &TestCase) -> Action {
-    match tc.draw(gs::integers::<u8>().max_value(13)) {
+    match tc.draw(gs::integers::<u8>().max_value(14)) {
+        14 => Action::OpenRowMenu,
         13 => Action::Copy,
         12 => Action::LeaveOutline,
         10 => Action::Activate,
@@ -1020,7 +1021,7 @@ fn c_action(action: &Action) -> BinnacleAction {
         Action::LeaveOutline => BINNACLE_ACTION_LEAVE_OUTLINE,
         Action::FindNext => BINNACLE_ACTION_FIND_NEXT,
         Action::FindPrevious => BINNACLE_ACTION_FIND_PREVIOUS,
-        Action::OpenRowMenu => unreachable!("the C API carries the row menu from #437"),
+        Action::OpenRowMenu => BINNACLE_ACTION_OPEN_ROW_MENU,
     };
     c
 }

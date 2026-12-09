@@ -9,7 +9,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use binnacle_core::{Axis, Blanks, Condition, DistinctQuery, Effect, FilterSpec, Key};
 use binnacle_described::{
-    Column, DescribedSource, HostRequest, Message, Received, Scope, decode_cbor_item,
+    Column, DescribedSource, HostRequest, Message, Received, Scope, Verbs, decode_cbor_item,
     decode_json_line,
 };
 use binnacle_format::{
@@ -18,6 +18,7 @@ use binnacle_format::{
 };
 use binnacle_memory::{PumpSource, pump};
 
+use crate::actions::values_from_json;
 use crate::{
     BinnacleGrid, BinnacleText, BinnacleWindowRequest, BinnacleWindowRequests, axis, borrowed,
     flag, write_out,
@@ -28,6 +29,8 @@ pub const BINNACLE_ENCODING_CBOR_SEQ: u32 = 2;
 
 pub const BINNACLE_REQUEST_OTHER: u32 = 0;
 pub const BINNACLE_REQUEST_OPEN_WATCH: u32 = 1;
+pub const BINNACLE_REQUEST_INVOKE_VERB: u32 = 2;
+pub const BINNACLE_REQUEST_FOLLOW_COMMAND: u32 = 3;
 
 pub const BINNACLE_TEXT_ALIGN_START: u32 = 0;
 pub const BINNACLE_TEXT_ALIGN_END: u32 = 1;
@@ -173,6 +176,8 @@ pub struct BinnacleWatchRequest {
     pub wheres: *const BinnacleText,
     pub wheres_len: usize,
     pub limit: u64,
+    pub invocation: BinnacleText,
+    pub body: BinnacleText,
 }
 
 impl Default for BinnacleWatchRequest {
@@ -187,6 +192,8 @@ impl Default for BinnacleWatchRequest {
             wheres: std::ptr::null(),
             wheres_len: 0,
             limit: 0,
+            invocation: BinnacleText::default(),
+            body: BinnacleText::default(),
         }
     }
 }
@@ -775,27 +782,7 @@ pub unsafe extern "C" fn binnacle_described_source_poll_request(
             }
             let request = h.source.poll_request()?;
             h.clear();
-            let c = match request {
-                HostRequest::OpenWatch(w) => {
-                    let wheres: Vec<BinnacleText> = (w.scope.wheres().iter())
-                        .chain(&w.wheres)
-                        .map(|clause| h.keep(clause.as_str()))
-                        .collect();
-                    h.wheres = wheres;
-                    BinnacleWatchRequest {
-                        kind: BINNACLE_REQUEST_OPEN_WATCH,
-                        table: h.keep(w.table.as_str()),
-                        path: h.keep(w.path()),
-                        query: h.keep(w.query()),
-                        target: h.keep(w.target()),
-                        namespace_name: h.keep(w.scope.namespace()),
-                        wheres: h.wheres.as_ptr(),
-                        wheres_len: h.wheres.len(),
-                        limit: w.limit,
-                    }
-                }
-                _ => BinnacleWatchRequest::default(),
-            };
+            let c = request_to_c(request, &mut h.texts, &mut h.wheres);
             write_out(out, c)
         })
     }
@@ -1186,6 +1173,314 @@ pub unsafe extern "C" fn binnacle_described_distinct(
                     narrowed: flag(distinct.narrowed),
                 },
             )
+        })
+    }
+}
+
+/// `request` in C, its texts kept in `texts` and `wheres`.
+fn request_to_c(
+    request: HostRequest,
+    texts: &mut Texts,
+    wheres: &mut Vec<BinnacleText>,
+) -> BinnacleWatchRequest {
+    match request {
+        HostRequest::OpenWatch(w) => {
+            *wheres = (w.scope.wheres().iter())
+                .chain(&w.wheres)
+                .map(|clause| texts.keep(clause.as_str()))
+                .collect();
+            BinnacleWatchRequest {
+                kind: BINNACLE_REQUEST_OPEN_WATCH,
+                table: texts.keep(w.table.as_str()),
+                path: texts.keep(w.path()),
+                query: texts.keep(w.query()),
+                target: texts.keep(w.target()),
+                namespace_name: texts.keep(w.scope.namespace()),
+                wheres: wheres.as_ptr(),
+                wheres_len: wheres.len(),
+                limit: w.limit,
+                ..BinnacleWatchRequest::default()
+            }
+        }
+        HostRequest::InvokeVerb(v) => BinnacleWatchRequest {
+            kind: BINNACLE_REQUEST_INVOKE_VERB,
+            path: texts.keep(v.path()),
+            target: texts.keep(v.path()),
+            invocation: texts.keep(v.invocation.as_str()),
+            body: texts.keep(v.body()),
+            ..BinnacleWatchRequest::default()
+        },
+        HostRequest::FollowCommand(c) => BinnacleWatchRequest {
+            kind: BINNACLE_REQUEST_FOLLOW_COMMAND,
+            path: texts.keep(c.path()),
+            target: texts.keep(c.path()),
+            invocation: texts.keep(c.invocation.as_str()),
+            ..BinnacleWatchRequest::default()
+        },
+        _ => BinnacleWatchRequest::default(),
+    }
+}
+
+/// A server's verbs catalogue, shared by the described sources it is set
+/// on.
+pub struct BinnacleVerbs {
+    verbs: Verbs,
+    texts: Texts,
+    wheres: Vec<BinnacleText>,
+}
+
+/// A new verbs catalogue for the server whose tables are read within
+/// `namespace_name`; NULL for an empty namespace or text that is not
+/// UTF-8. Free it with [`binnacle_verbs_free`].
+///
+/// # Safety
+/// The text's non-NULL `data` is valid for its `len` reads.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn binnacle_verbs_new(namespace_name: BinnacleText) -> *mut BinnacleVerbs {
+    let made = guarded(|| {
+        // SAFETY: the caller's contract.
+        let namespace = unsafe { text_in(namespace_name) }.filter(|n| !n.is_empty())?;
+        Some(Box::into_raw(Box::new(BinnacleVerbs {
+            verbs: Verbs::new(Scope::new(namespace)),
+            texts: Texts::default(),
+            wheres: Vec::new(),
+        })))
+    });
+    made.flatten().unwrap_or(std::ptr::null_mut())
+}
+
+/// # Safety
+/// `verbs` is NULL or a live handle, not used again. Sources it was set on
+/// keep their share.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn binnacle_verbs_free(verbs: *mut BinnacleVerbs) {
+    if !verbs.is_null() {
+        // SAFETY: the caller's contract.
+        let _ = guarded(|| drop(unsafe { Box::from_raw(verbs) }));
+    }
+}
+
+/// Runs `f` on a live verbs handle: 1 if it gives `Some`, 0 for NULL, or
+/// if `f` gives `None` or panics.
+///
+/// # Safety
+/// `verbs` is NULL or a live handle.
+unsafe fn with_verbs(
+    verbs: *mut BinnacleVerbs,
+    f: impl FnOnce(&mut BinnacleVerbs) -> Option<()>,
+) -> i32 {
+    // SAFETY: the caller's contract.
+    let Some(v) = (unsafe { verbs.as_mut() }) else {
+        return 0;
+    };
+    guarded(|| f(v)).flatten().is_some().into()
+}
+
+/// The next watch the catalogue asks the host to open (OPEN_WATCH, each of
+/// `verbs` and `verbs_params`, first and again after its stream ends);
+/// 0 when none waits. Texts are valid until the next call on `verbs`.
+///
+/// # Safety
+/// `verbs` is NULL or a live handle; `out` is NULL or valid for a write.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn binnacle_verbs_poll_request(
+    verbs: *mut BinnacleVerbs,
+    out: *mut BinnacleWatchRequest,
+) -> i32 {
+    // SAFETY: the caller's contract.
+    unsafe {
+        with_verbs(verbs, |v| {
+            if out.is_null() {
+                return None;
+            }
+            let request = v.verbs.poll_request()?;
+            v.texts.0.clear();
+            let c = request_to_c(request, &mut v.texts, &mut v.wheres);
+            write_out(out, c)
+        })
+    }
+}
+
+/// Feeds one message of table `table`'s stream (the table of the watch it
+/// came on). Declare each source again after (binnacle_described_source_declare)
+/// so their row menus offer what changed.
+///
+/// # Safety
+/// `verbs` is NULL or a live handle; the text and a non-NULL `bytes` are
+/// valid for their lengths.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn binnacle_verbs_receive(
+    verbs: *mut BinnacleVerbs,
+    table: BinnacleText,
+    encoding: u32,
+    bytes: *const u8,
+    len: usize,
+) -> i32 {
+    // SAFETY: the caller's contract.
+    unsafe {
+        with_verbs(verbs, |v| {
+            let table = text_in(table)?;
+            if bytes.is_null() {
+                return None;
+            }
+            let bytes = borrowed(bytes, len);
+            let message = match encoding {
+                BINNACLE_ENCODING_NDJSON => decode_json_line(bytes),
+                BINNACLE_ENCODING_CBOR_SEQ => decode_cbor_item(bytes),
+                _ => return None,
+            }
+            .ok()?;
+            v.verbs.receive(table, message);
+            Some(())
+        })
+    }
+}
+
+/// Table `table`'s stream ended: the catalogue asks to open it again.
+///
+/// # Safety
+/// `verbs` is NULL or a live handle; the text is valid for its length.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn binnacle_verbs_ended(
+    verbs: *mut BinnacleVerbs,
+    table: BinnacleText,
+) -> i32 {
+    // SAFETY: the caller's contract.
+    unsafe {
+        with_verbs(verbs, |v| {
+            v.verbs.ended(text_in(table)?);
+            Some(())
+        })
+    }
+}
+
+/// Gives `src` the server's verbs: each row's menu offers the verbs of its
+/// subject kind once the catalogue has synced. `src` keeps its share after
+/// binnacle_verbs_free.
+///
+/// # Safety
+/// `src` and `verbs` are NULL or live handles.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn binnacle_described_source_set_verbs(
+    src: *mut BinnacleDescribedSource,
+    verbs: *const BinnacleVerbs,
+) -> i32 {
+    // SAFETY: the caller's contract.
+    let Some(verbs) = (unsafe { verbs.as_ref() }) else {
+        return 0;
+    };
+    let verbs = verbs.verbs.clone();
+    // SAFETY: the caller's contract.
+    unsafe {
+        with_source(src, |h| {
+            h.source.set_verbs(verbs);
+            Some(())
+        })
+    }
+}
+
+/// Declares the source's catalogue and supports to `grid` again: after the
+/// verbs catalogue changes.
+///
+/// # Safety
+/// `src` and `grid` are NULL or live handles.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn binnacle_described_source_declare(
+    src: *mut BinnacleDescribedSource,
+    grid: *mut BinnacleGrid,
+) -> i32 {
+    // SAFETY: the caller's contract.
+    unsafe {
+        with_both(src, grid, |h, g| {
+            h.source.declare(&mut g.grid);
+            Some(())
+        })
+    }
+}
+
+/// Runs an ACTION_INVOKED on the source: `action`, its `rows`, and its
+/// `values` as the Effect's detail gives them (a JSON object). If the
+/// action is one of the source's verbs, `*taken` is 1 and an INVOKE_VERB
+/// request waits for the host (a verb that writes marks its targets
+/// Pending); else `*taken` is 0 and the action is the host's to run.
+///
+/// # Safety
+/// `src` and `grid` are NULL or live handles; texts and a non-NULL `rows`
+/// are valid for their lengths; `taken` is NULL or valid for a write.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn binnacle_described_source_invoke(
+    src: *mut BinnacleDescribedSource,
+    grid: *mut BinnacleGrid,
+    action: BinnacleText,
+    rows: *const u64,
+    rows_len: usize,
+    values: BinnacleText,
+    taken: *mut u32,
+) -> i32 {
+    // SAFETY: the caller's contract.
+    unsafe {
+        with_both(src, grid, |h, g| {
+            if taken.is_null() || (rows.is_null() && rows_len > 0) {
+                return None;
+            }
+            let action = text_in(action)?;
+            let rows: Vec<Key> = borrowed(rows, rows_len).iter().map(|&k| Key(k)).collect();
+            let values = match text_in(values)? {
+                "" => Vec::new(),
+                json => values_from_json(&serde_json::from_str(json).ok()?)?,
+            };
+            let invoked = h.source.invoke(&mut g.grid, action, &rows, &values);
+            write_out(taken, flag(invoked))
+        })
+    }
+}
+
+/// The host's answer to an INVOKE_VERB or FOLLOW_COMMAND request of run
+/// `invocation`: its HTTP `status` and `body`. Outcomes set the targets'
+/// marks and may emit OPENED or ACTION_RESULT; a 202 asks to follow its
+/// command (FOLLOW_COMMAND) until each subject has its outcome.
+///
+/// # Safety
+/// `src` and `grid` are NULL or live handles; the text and a non-NULL
+/// `body` are valid for their lengths.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn binnacle_described_source_verb_answered(
+    src: *mut BinnacleDescribedSource,
+    grid: *mut BinnacleGrid,
+    invocation: BinnacleText,
+    status: u32,
+    body: *const u8,
+    len: usize,
+) -> i32 {
+    // SAFETY: the caller's contract.
+    unsafe {
+        with_both(src, grid, |h, g| {
+            let invocation = text_in(invocation)?;
+            let status = u16::try_from(status).ok()?;
+            h.source
+                .verb_answered(&mut g.grid, invocation, status, borrowed(body, len));
+            Some(())
+        })
+    }
+}
+
+/// No answer came to run `invocation`'s request (a transport error): its
+/// targets still waiting are marked FAILED, "lost contact".
+///
+/// # Safety
+/// `src` and `grid` are NULL or live handles; the text is valid for its
+/// length.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn binnacle_described_source_verb_lost(
+    src: *mut BinnacleDescribedSource,
+    grid: *mut BinnacleGrid,
+    invocation: BinnacleText,
+) -> i32 {
+    // SAFETY: the caller's contract.
+    unsafe {
+        with_both(src, grid, |h, g| {
+            h.source.verb_lost(&mut g.grid, text_in(invocation)?);
+            Some(())
         })
     }
 }

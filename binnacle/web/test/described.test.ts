@@ -80,6 +80,7 @@ describe("requests", () => {
     const d = described("crews", undefined, NDJSON, { namespace: "flotilla", wheres: ['status.phase == "Active"'] });
     const query = "watch&limit=10000&namespace=flotilla&count=exact&scope=status.phase%20%3D%3D%20%22Active%22";
     expect(d.pollRequest()).toEqual({
+      kind: "openWatch",
       table: "crews",
       path: "/tables/crews/rows",
       query,

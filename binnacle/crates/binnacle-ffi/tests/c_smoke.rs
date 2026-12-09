@@ -163,7 +163,7 @@ fn rust_layouts() -> Vec<Layout> {
         BinnacleViewEdit { kind, axis, key, multi, keys, keys_len, expand_all, expand_depth, form, level, value }
         BinnacleTotal { known, count }
         BinnacleTotals { axes }
-        BinnacleEffect { generation, kind, text, row, col, view, edit, axis, key, size, has_find, find, has_from, from, direction, keys, keys_len, to, edge, has_drill_down, drill_down, drill_down_len, copy_runs, copy_runs_len, copy_labels }
+        BinnacleEffect { generation, kind, text, row, col, view, edit, axis, key, size, has_find, find, has_from, from, direction, keys, keys_len, to, edge, has_drill_down, drill_down, drill_down_len, copy_runs, copy_runs_len, copy_labels, detail }
         BinnacleSizeOverrides { keys, sizes, len }
         BinnaclePointerEvent { kind, x, y, button, modifiers, clicks }
         BinnacleNamedKey { id, key }
@@ -186,13 +186,21 @@ fn rust_layouts() -> Vec<Layout> {
         BinnacleGroupViewed { applied, totals, notices, notices_len }
         BinnacleGroupItem { key, outline }
         BinnacleGroupSummary { kind, path, path_len, children, figures, figures_len }
+        BinnacleActionParam { name, label, param_type, options, options_len, required, default_text }
+        BinnacleRowAction { id, kind, label, help, key, picks, confirm, destructive, is_default, broken, params, params_len }
+        BinnacleAvailability { id, availability, reason }
+        BinnacleRowMenuEntry { id, origin, kind, text, key, availability, destructive }
+        BinnacleRowMenu { row, entries, entries_len, cursor, answered }
+        BinnacleRowConfirm { label, destructive, lines, lines_len }
+        BinnacleFormField { name, label, param_type, options, options_len, required, text, has_problem, problem }
+        BinnacleRowForm { label, fields, fields_len, field }
         BinnacleBytes { data, len }
         BinnacleCategory { value, has_label, label }
         BinnacleInvalid { raw, expected }
         BinnacleTypedValue { kind, data }
         BinnacleTypedValueData { boolean, int64, uint64, number, text, bytes, datetime, category, nested, invalid }
         BinnacleCell { size, text, align, style, value }
-        BinnacleWatchRequest { kind, table, path, query, target, namespace_name, wheres, wheres_len, limit }
+        BinnacleWatchRequest { kind, table, path, query, target, namespace_name, wheres, wheres_len, limit, invocation, body }
         BinnacleDescribedStatus { described, synced, partial, has_count, count, estimate, rows, mismatches }
         BinnacleColumnInfo { size, key, name, has_title, title, header, type_name, value_kind, has_unit, unit, nullable, role_bits, roles, roles_len, has_categories, categories, categories_len, has_reference, has_resource, resource, reference_field, mismatches }
         BinnacleDistinctValue { text, has_count, count }

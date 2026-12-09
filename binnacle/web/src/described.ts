@@ -51,6 +51,7 @@ export interface DescribedOptions {
 
 /** The watch a Described Table asks its host to open: `GET {target}`. */
 export interface DescribedRequest {
+  kind: "openWatch";
   table: string;
   path: string;
   query: string;

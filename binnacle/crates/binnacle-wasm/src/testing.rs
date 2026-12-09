@@ -4,11 +4,12 @@
 
 use binnacle_core::{
     Action, Aggregate, AggregateValue, Axis, AxisConfig, ChangeNotice, Compared, Comparison,
-    Condition, ConditionState, Cursor, Depth, DrillDown, DropTarget, Edge, Effect, FilterSpec,
-    FindDirection, FindMatch, FindQuery, FocusStep, Form, Grid, GroupOf, Grouping, HeaderPlacement,
-    Key, Level, Mode, Modifiers, MoveRefusal, OpenState, Outline, ParamValue, Placement,
-    Placements, PointerEvent, Rect, Scalar, Searched, Snapshot, SortColumn, SortSpec, Stamped,
-    Support, TextQuery, TextSupport, Totals, Value, ViewEdit, ViewSpec, Viewport,
+    Condition, ConditionState, Cursor, Depth, DrillDown, DropTarget, Edge, Effect, FacetOpening,
+    FacetSubject, FilterSpec, FindDirection, FindMatch, FindQuery, FocusStep, Form, Grid, GroupOf,
+    Grouping, HeaderPlacement, Key, Level, Mode, Modifiers, MoveRefusal, OpenState, Outline,
+    ParamValue, Placement, Placements, PointerEvent, Rect, Scalar, Searched, Snapshot, SortColumn,
+    SortSpec, Stamped, Support, TextQuery, TextSupport, Totals, Value, ViewEdit, ViewSpec,
+    Viewport,
 };
 use serde::Serialize;
 
@@ -852,6 +853,23 @@ pub fn every_effect() -> Vec<WireStamped> {
             ],
         },
         Effect::ActionMarkDismissed { row },
+        Effect::FacetOpened {
+            subject: Some(FacetSubject::Related {
+                resource: Some("agentsessions".into()),
+                fields: vec![("metadata.name".into(), "s1".into())],
+            }),
+            presentation: None,
+            opening: FacetOpening::Command(vec!["flotilla".into(), "attach".into()]),
+        },
+        Effect::Opened {
+            subject: "convoy:a2".into(),
+        },
+        Effect::ActionResult {
+            action: "convoy.look".into(),
+            invocation: "i1".into(),
+            subject: "convoy:a".into(),
+            result: r#"{"held":3}"#.into(),
+        },
     ]
     .into_iter()
     .enumerate()
@@ -1842,6 +1860,6 @@ mod tests {
             .collect();
         let mut unique = seen.clone();
         unique.dedup();
-        assert_eq!(unique.len(), 20, "{seen:?}");
+        assert_eq!(unique.len(), 23, "{seen:?}");
     }
 }

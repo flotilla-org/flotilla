@@ -720,6 +720,225 @@ static void described_mixed_subject(void) {
   binnacle_grid_free(grid);
 }
 
+/* Each cell a confirm template names: the convoy's name. */
+static int cell_name(void *context, uint64_t row, BinnacleText column, BinnacleText *out) {
+  (void)context;
+  (void)row;
+  if (!text_is(column, "name")) return 0;
+  *out = ctext("a");
+  return 1;
+}
+
+/* The menu's entry for action id, which must be there. */
+static size_t entry(BinnacleGrid *grid, const char *id) {
+  uint32_t open = 0;
+  BinnacleRowMenu menu;
+  CHECK(binnacle_grid_row_menu(grid, &open, &menu) && open && menu.answered);
+  for (size_t i = 0; i < menu.entries_len; i++)
+    if (text_is(menu.entries[i].id, id)) return i;
+  CHECK(0);
+  return 0;
+}
+
+/* The next Effect of kind, skipping others. */
+static BinnacleEffect next_effect(BinnacleDescribedSource *src, BinnacleGrid *grid, uint32_t kind) {
+  BinnacleEffect e;
+  CHECK(binnacle_described_source_pump(src, grid));
+  while (binnacle_grid_poll_effect(grid, &e))
+    if (e.kind == kind) return e;
+  CHECK(0);
+  return e;
+}
+
+/* The source's next verb request, posting sent (unless NULL), answered with
+ * status and body. */
+static void answer_verb(BinnacleDescribedSource *src, BinnacleGrid *grid, uint32_t kind,
+                        const char *target, const char *sent, uint32_t status,
+                        const char *body) {
+  BinnacleWatchRequest request;
+  CHECK(binnacle_described_source_poll_request(src, &request));
+  CHECK(request.kind == kind && text_is(request.target, target));
+  CHECK(sent == NULL || has(request.body, sent));
+  char invocation[64];
+  CHECK(request.invocation.len < sizeof invocation);
+  memcpy(invocation, request.invocation.data, request.invocation.len);
+  invocation[request.invocation.len] = 0;
+  CHECK(binnacle_described_source_verb_answered(src, grid, ctext(invocation), status,
+                                                (const uint8_t *)body, strlen(body)));
+}
+
+static uint32_t mark_of(BinnacleGrid *grid, uint64_t row, BinnacleText *text) {
+  uint32_t mark = 99;
+  CHECK(binnacle_grid_action_mark(grid, row, &mark, text));
+  return mark;
+}
+
+/* Row Actions end to end: a server's verbs reach a convoy's menu once its
+ * catalogue syncs; Abandon goes through its form and prompt, is posted, and
+ * its outcome clears the mark; Split is followed through its command to a
+ * subject to open; a refusal marks the row failed; a Facet opens. */
+static void row_actions(void) {
+  BinnacleDescribedSource *src =
+      binnacle_described_source_new(ctext("convoys"), ctext("flotilla"), NULL, 0);
+  BinnacleVerbs *verbs = binnacle_verbs_new(ctext("flotilla"));
+  CHECK(src != NULL && verbs != NULL);
+  CHECK(binnacle_verbs_new(ctext("")) == NULL);
+  BinnacleAxisConfig rows = {.count = 0, .default_size = 1, .header = 1, .gap = 0};
+  BinnacleAxisConfig cols = {.count = 0, .default_size = 10, .header = 1, .gap = 0};
+  BinnacleGrid *grid = binnacle_grid_new(rows, cols);
+  CHECK(grid != NULL);
+  CHECK(binnacle_described_source_set_verbs(src, verbs));
+  binnacle_verbs_free(verbs); /* the source keeps its share */
+  verbs = binnacle_verbs_new(ctext("flotilla"));
+  CHECK(binnacle_described_source_set_verbs(src, verbs));
+
+  BinnacleWatchRequest request;
+  for (int i = 0; i < 2; i++) {
+    CHECK(binnacle_verbs_poll_request(verbs, &request));
+    CHECK(request.kind == BINNACLE_REQUEST_OPEN_WATCH);
+    CHECK(text_is(request.table, i == 0 ? "verbs" : "verbs_params"));
+  }
+  CHECK(!binnacle_verbs_poll_request(verbs, &request));
+
+  CHECK(binnacle_described_source_poll_request(src, &request));
+  described_line(src, grid,
+                 "{\"type\":\"table\",\"table\":\"convoys\",\"schema\":{\"fields\":["
+                 "{\"name\":\"name\",\"type\":\"string\"},"
+                 "{\"name\":\"address\",\"type\":\"string\"},"
+                 "{\"name\":\"status.phase\",\"type\":\"string\",\"roles\":[\"state\"]}],"
+                 "\"primaryKey\":[\"name\"],"
+                 "\"subject\":{\"kind\":\"convoy\",\"field\":\"address\"},"
+                 "\"facets\":[{\"recipe\":\"command\",\"label\":\"Attach\","
+                 "\"argv\":[\"flotilla\",\"attach\",\"{address}\"]}]}}");
+  described_line(src, grid,
+                 "{\"type\":\"rows\",\"rows\":[{\"name\":\"a\",\"address\":\"convoy:a\","
+                 "\"status.phase\":\"Running\"}]}");
+  described_line(src, grid, "{\"type\":\"synced\"}");
+
+  const char *verb_lines[][2] = {
+      {"verbs",
+       "{\"type\":\"table\",\"table\":\"verbs\",\"schema\":{\"fields\":["
+       "{\"name\":\"name\",\"type\":\"string\"}],\"primaryKey\":[\"name\"]}}"},
+      {"verbs",
+       "{\"type\":\"rows\",\"rows\":["
+       "{\"name\":\"convoy.abandon\",\"subject\":\"convoy\",\"label\":\"Abandon\","
+       "\"key\":\"a\",\"default\":false,\"effect\":\"destructive\",\"idempotent\":false,"
+       "\"picks\":\"each\",\"when\":[\".status.phase != Landed\"],"
+       "\"confirm\":\"Abandon {name}?\",\"reads\":[\"status.phase\"],\"source\":\"builtin\"},"
+       "{\"name\":\"convoy.split\",\"subject\":\"convoy\",\"label\":\"Split\","
+       "\"default\":true,\"effect\":\"write\",\"idempotent\":false,\"picks\":\"one\","
+       "\"when\":[],\"reads\":[],\"result_subject\":\"convoy\",\"source\":\"builtin\"}]}"},
+      {"verbs", "{\"type\":\"synced\"}"},
+      {"verbs_params",
+       "{\"type\":\"table\",\"table\":\"verbs_params\",\"schema\":{\"fields\":["
+       "{\"name\":\"verb\",\"type\":\"string\"},{\"name\":\"name\",\"type\":\"string\"}],"
+       "\"primaryKey\":[\"verb\",\"name\"]}}"},
+      {"verbs_params",
+       "{\"type\":\"rows\",\"rows\":[{\"verb\":\"convoy.abandon\",\"name\":\"reason\","
+       "\"label\":\"Reason\",\"type\":\"text\",\"required\":true}]}"},
+      {"verbs_params", "{\"type\":\"synced\"}"},
+  };
+  for (size_t i = 0; i < sizeof verb_lines / sizeof verb_lines[0]; i++) {
+    const char *line = verb_lines[i][1];
+    CHECK(binnacle_verbs_receive(verbs, ctext(verb_lines[i][0]), BINNACLE_ENCODING_NDJSON,
+                                 (const uint8_t *)line, strlen(line)));
+  }
+  CHECK(!binnacle_verbs_receive(verbs, ctext("verbs"), 9, (const uint8_t *)"{}", 2));
+  CHECK(binnacle_described_source_declare(src, grid));
+  described_frame(src, grid);
+
+  BinnacleSnapshot snap;
+  CHECK(binnacle_grid_snapshot(grid, &snap));
+  uint64_t row = snap.axes[BINNACLE_ROWS].strip[0].key;
+  uint64_t col = snap.axes[BINNACLE_COLS].strip[0].key;
+  CHECK(binnacle_grid_focus(grid, row, col));
+  CHECK(act(grid, BINNACLE_ACTION_OPEN_ROW_MENU));
+  described_frame(src, grid);
+
+  /* Abandon: its form, then its prompt filled from the row. */
+  uint32_t open = 0;
+  BinnacleRowForm form;
+  CHECK(binnacle_grid_choose_row_action(grid, entry(grid, "convoy.abandon")));
+  CHECK(binnacle_grid_row_form(grid, &open, &form) && open);
+  CHECK(text_is(form.label, "Abandon") && form.fields_len == 1);
+  CHECK(text_is(form.fields[0].name, "reason") && form.fields[0].has_problem);
+  CHECK(binnacle_grid_fill_param(grid, 0, ctext("stale")));
+  CHECK(binnacle_grid_row_form(grid, &open, &form) && open && !form.fields[0].has_problem);
+  CHECK(text_is(form.fields[0].text, "stale"));
+  CHECK(binnacle_grid_submit_params(grid));
+  BinnacleRowConfirm confirm;
+  CHECK(binnacle_grid_row_confirm(grid, cell_name, NULL, &open, &confirm) && open);
+  CHECK(confirm.destructive && confirm.lines_len == 1 && text_is(confirm.lines[0], "Abandon a?"));
+  CHECK(!binnacle_grid_confirm_row_action(grid, 2));
+  CHECK(binnacle_grid_confirm_row_action(grid, 1));
+  BinnacleEffect e = next_effect(src, grid, BINNACLE_EFFECT_ACTION_INVOKED);
+  CHECK(text_is(e.text, "convoy.abandon") && e.keys_len == 1 && e.keys[0] == row);
+  CHECK(text_is(e.detail, "{\"reason\":\"stale\"}"));
+  char action[32], values[64];
+  memcpy(action, e.text.data, e.text.len);
+  action[e.text.len] = 0;
+  memcpy(values, e.detail.data, e.detail.len);
+  values[e.detail.len] = 0;
+  uint32_t taken = 0;
+  CHECK(binnacle_described_source_invoke(src, grid, ctext(action), &row, 1, ctext(values), &taken));
+  CHECK(taken);
+  BinnacleText said;
+  CHECK(mark_of(grid, row, &said) == BINNACLE_MARK_PENDING);
+  answer_verb(src, grid, BINNACLE_REQUEST_INVOKE_VERB, "/verbs/convoy.abandon",
+              "\"params\":{\"reason\":\"stale\"}", 200,
+              "{\"invocation\":\"i\",\"outcomes\":[{\"subject\":\"convoy:a\",\"status\":\"done\"}]}");
+  CHECK(mark_of(grid, row, &said) == BINNACLE_MARK_NONE);
+
+  /* An action no verb names is the host's. */
+  CHECK(binnacle_described_source_invoke(src, grid, ctext("host.thing"), &row, 1, ctext(""),
+                                         &taken));
+  CHECK(!taken);
+
+  /* Split, followed through its command to the subject it made. */
+  CHECK(binnacle_described_source_invoke(src, grid, ctext("convoy.split"), &row, 1, ctext("{}"),
+                                         &taken));
+  answer_verb(src, grid, BINNACLE_REQUEST_INVOKE_VERB, "/verbs/convoy.split", NULL, 202,
+              "{\"invocation\":\"i\",\"command\":\"c1\"}");
+  answer_verb(src, grid, BINNACLE_REQUEST_FOLLOW_COMMAND, "/v1/commands/c1", NULL, 200,
+              "{\"invocation\":\"i\",\"outcomes\":[{\"subject\":\"convoy:a\",\"status\":\"done\","
+              "\"result\":\"convoy:a2\"}]}");
+  e = next_effect(src, grid, BINNACLE_EFFECT_OPENED);
+  CHECK(text_is(e.text, "convoy:a2"));
+
+  /* A refusal marks the row failed with why; a lost answer too. */
+  CHECK(binnacle_described_source_invoke(src, grid, ctext("convoy.abandon"), &row, 1,
+                                         ctext("{\"reason\":\"x\"}"), &taken));
+  answer_verb(src, grid, BINNACLE_REQUEST_INVOKE_VERB, "/verbs/convoy.abandon", NULL, 200,
+              "{\"invocation\":\"i\",\"outcomes\":[{\"subject\":\"convoy:a\","
+              "\"status\":\"refused\",\"reason\":\"policy\"}]}");
+  CHECK(mark_of(grid, row, &said) == BINNACLE_MARK_FAILED && text_is(said, "policy"));
+  CHECK(binnacle_described_source_invoke(src, grid, ctext("convoy.abandon"), &row, 1,
+                                         ctext("{\"reason\":\"x\"}"), &taken));
+  CHECK(binnacle_described_source_poll_request(src, &request));
+  CHECK(binnacle_described_source_verb_lost(src, grid, request.invocation));
+  CHECK(mark_of(grid, row, &said) == BINNACLE_MARK_FAILED && text_is(said, "lost contact"));
+  CHECK(binnacle_grid_set_action_mark(grid, row, BINNACLE_MARK_NONE, ctext("")));
+  CHECK(mark_of(grid, row, &said) == BINNACLE_MARK_NONE);
+
+  /* A Facet opens with the command its row fills. */
+  CHECK(act(grid, BINNACLE_ACTION_OPEN_ROW_MENU));
+  described_frame(src, grid);
+  BinnacleRowMenu menu;
+  CHECK(binnacle_grid_row_menu(grid, &open, &menu) && open);
+  size_t facet = menu.entries_len;
+  for (size_t i = 0; i < menu.entries_len; i++)
+    if (menu.entries[i].kind == BINNACLE_ROW_ACTION_OPEN) facet = i;
+  CHECK(facet < menu.entries_len && text_is(menu.entries[facet].text, "Attach"));
+  CHECK(binnacle_grid_choose_row_action(grid, facet));
+  e = next_effect(src, grid, BINNACLE_EFFECT_FACET_OPENED);
+  CHECK(has(e.detail, "\"command\":[\"flotilla\",\"attach\",\"convoy:a\"]"));
+  CHECK(binnacle_grid_row_menu(grid, &open, &menu) && !open);
+
+  binnacle_described_source_free(src);
+  binnacle_verbs_free(verbs);
+  binnacle_grid_free(grid);
+}
+
 int main(int argc, char **argv) {
   CHECK(argc == 2);
   CHECK(binnacle_abi_version() == BINNACLE_ABI_VERSION);
@@ -1328,6 +1547,7 @@ int main(int argc, char **argv) {
   described_zone();
   described_subject();
   described_mixed_subject();
+  row_actions();
   printf("ok\n");
   return 0;
 }

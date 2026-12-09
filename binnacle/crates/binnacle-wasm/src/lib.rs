@@ -19,7 +19,7 @@ mod memory;
 pub mod snapshot;
 pub mod testing;
 
-pub use described::WebDescribed;
+pub use described::{WebDescribed, WebVerbs};
 pub use format::{WebColumnFormat, fewest_decimals};
 pub use grid::{WebAxis, WebGrid, debug_every_effect, debug_notice, debug_scenarios};
 pub use layer::WebGroupingLayer;

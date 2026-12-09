@@ -89,7 +89,23 @@ export type Effect = Stamped<
   | { type: "ActionInvoked"; action: string; rows: bigint[]; values: Record<string, string | number | boolean> }
   /** The user dismissed the Failed Action Mark of `row`: the Table Source clears it with `set_action_mark`. */
   | { type: "ActionMarkDismissed"; row: bigint }
+  /** Open a Facet of `subject` by running `opening`: a recipe with its endpoint fields, or a command line, without a shell. */
+  | { type: "FacetOpened"; subject: FacetSubject | null; presentation: string | null; opening: FacetOpening }
+  /** A verb's run named the subject at address `subject` to open. */
+  | { type: "Opened"; subject: string }
+  /** What the run `invocation` of verb `action` gave for `subject`: `result`, the JSON the server sent. */
+  | { type: "ActionResult"; action: string; invocation: string; subject: string; result: string }
 >;
+
+/** What a Facet opens: the row's subject, or a related row's key fields as name and value pairs. */
+export type FacetSubject =
+  | { kind: "address"; address: string }
+  | { kind: "related"; resource: string | null; fields: [string, string][] };
+
+/** What the host runs to open a Facet. */
+export type FacetOpening =
+  | { kind: "endpoint"; recipe: string; fields: Record<string, string> }
+  | { kind: "command"; argv: string[] };
 
 export type EffectType = Effect["type"];
 
@@ -109,7 +125,10 @@ type Field =
   | "direction"
   | "conditions?"
   | "runs"
-  | "values";
+  | "values"
+  | "string?"
+  | "subject?"
+  | "opening";
 
 const FIELDS: { [T in EffectType]: Record<string, Field> } = {
   TextTyped: { text: "string" },
@@ -132,7 +151,27 @@ const FIELDS: { [T in EffectType]: Record<string, Field> } = {
   RowActionsRequested: { rows: "keys" },
   ActionInvoked: { action: "string", rows: "keys", values: "values" },
   ActionMarkDismissed: { row: "key" },
+  FacetOpened: { subject: "subject?", presentation: "string?", opening: "opening" },
+  Opened: { subject: "string" },
+  ActionResult: { action: "string", invocation: "string", subject: "string", result: "string" },
 };
+
+function isStrings(v: unknown): v is string[] {
+  return Array.isArray(v) && v.every((s) => typeof s === "string");
+}
+
+function isFacetSubject(v: unknown): v is FacetSubject {
+  if (!isRecord(v)) return false;
+  if (v.kind === "address") return typeof v.address === "string";
+  const pairs = Array.isArray(v.fields) && v.fields.every((f) => isStrings(f) && f.length === 2);
+  return v.kind === "related" && (v.resource === null || typeof v.resource === "string") && pairs;
+}
+
+function isFacetOpening(v: unknown): v is FacetOpening {
+  if (!isRecord(v)) return false;
+  if (v.kind === "command") return isStrings(v.argv);
+  return v.kind === "endpoint" && typeof v.recipe === "string" && isRecord(v.fields) && isStrings(Object.values(v.fields));
+}
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null;
@@ -312,6 +351,12 @@ function fits(field: Field, v: unknown): boolean {
       return v === null || isFindMatch(v);
     case "direction":
       return v === "next" || v === "previous";
+    case "string?":
+      return v === null || typeof v === "string";
+    case "subject?":
+      return v === null || isFacetSubject(v);
+    case "opening":
+      return isFacetOpening(v);
   }
 }
 

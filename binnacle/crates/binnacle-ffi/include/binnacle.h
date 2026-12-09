@@ -33,7 +33,7 @@ extern "C" {
  * a struct's fields or layout, a constant's value, a function's signature,
  * or a declaration added or removed. binnacle-ffi's tests/abi.rs fails until
  * the version is bumped and the new header pinned. */
-#define BINNACLE_ABI_VERSION 27u
+#define BINNACLE_ABI_VERSION 28u
 
 /* The BINNACLE_ABI_VERSION of the header the library was built with. */
 uint32_t binnacle_abi_version(void);
@@ -197,6 +197,29 @@ uint32_t binnacle_abi_version(void);
  * copied row, or head each column. Fill the clipboard, or copy something
  * else instead. */
 #define BINNACLE_EFFECT_COPY_REQUESTED 17
+/* The row menu opened, Activate looks for the row's default action, or a
+ * confirmed action looks again: give the host's part of each row's
+ * availability in keys with binnacle_grid_row_actions_answered
+ * (BINNACLE_ORIGIN_HOST). A described source answers its own in its pump. */
+#define BINNACLE_EFFECT_ROW_ACTIONS_REQUESTED 18
+/* Run the action named text on the rows with keys, with the form's values
+ * in detail (a JSON object of string, number or boolean by name). On a
+ * described source, binnacle_described_source_invoke takes its verbs. */
+#define BINNACLE_EFFECT_ACTION_INVOKED 19
+/* The user dismissed row's FAILED Action Mark: clear it with
+ * binnacle_grid_set_action_mark if it is the host's. */
+#define BINNACLE_EFFECT_ACTION_MARK_DISMISSED 20
+/* Open a Facet: detail is a JSON object {"subject", "presentation",
+ * "opening"}. subject is null, {"address": ...} or {"resource": ...,
+ * "fields": {...}}; opening is {"recipe": ..., "fields": {...}} (run the
+ * recipe with its fields) or {"command": [argv...]} (run the command). */
+#define BINNACLE_EFFECT_FACET_OPENED 21
+/* A verb's run named the subject at address text to open. */
+#define BINNACLE_EFFECT_OPENED 22
+/* What verb text's run gave: detail is a JSON object {"invocation",
+ * "subject", "result"}, result as the server sent it (a string where the text
+ * the source holds is not JSON). Show it as you like. */
+#define BINNACLE_EFFECT_ACTION_RESULT 23
 
 /* binnacle_grid_edit_ended: the host kept the new value, or threw it away. */
 #define BINNACLE_EDIT_COMMIT 0
@@ -1162,6 +1185,11 @@ typedef struct {
   const BinnacleRange *copy_runs[2];
   size_t copy_runs_len[2];
   uint32_t copy_labels[2];
+  /* ACTION_INVOKED, FACET_OPENED and ACTION_RESULT: JSON, valid as text is.
+   * ACTION_INVOKED, OPENED and ACTION_RESULT use text, and
+   * ROW_ACTIONS_REQUESTED and ACTION_INVOKED keys; ACTION_MARK_DISMISSED
+   * uses row. */
+  BinnacleText detail;
 } BinnacleEffect;
 
 /* Every Size Override on an axis, in Key order: keys[i] has sizes[i]. Valid
@@ -1669,7 +1697,12 @@ int binnacle_grid_edit_ended(BinnacleGrid *grid, uint32_t end);
  * args.scroll_by scrolls axis by whole items, landing on an item start.
  * LEAVE_OUTLINE (Tab): focus leaves the outline column for the body.
  * FIND_NEXT and FIND_PREVIOUS: FIND_STEP_REQUESTED from the current match,
- * else the focused cell. */
+ * else the focused cell.
+ * OPEN_ROW_MENU (x, the context-menu key, a right-click): opens the row
+ * menu on the focused row, or closes it. While the menu, the form or the
+ * prompt is open, the Grid takes the keys: MOVE_FOCUS along the rows moves
+ * the cursor or the field, ACTIVATE runs or submits, CANCEL closes, and
+ * TYPE_TEXT runs the entry whose key it is, or answers y or n. */
 #define BINNACLE_ACTION_TYPE_TEXT 1
 #define BINNACLE_ACTION_ACTIVATE 2
 #define BINNACLE_ACTION_BEGIN_EDIT 3
@@ -1685,6 +1718,7 @@ int binnacle_grid_edit_ended(BinnacleGrid *grid, uint32_t end);
 #define BINNACLE_ACTION_LEAVE_OUTLINE 13
 #define BINNACLE_ACTION_FIND_NEXT 14
 #define BINNACLE_ACTION_FIND_PREVIOUS 15
+#define BINNACLE_ACTION_OPEN_ROW_MENU 16
 
 typedef struct {
   uint32_t axis;
@@ -2000,6 +2034,207 @@ int binnacle_group_layer_fits(const BinnacleGroupLayer *layer, uint32_t axis, ui
 uint64_t binnacle_group_layer_held(const BinnacleGroupLayer *layer);
 
 /*
+ * Row Actions: what a row's menu offers to do with the row, or with the
+ * picks the view shows. A Table Source (a described source, for its Facets
+ * and verbs) and the host each give a catalogue (binnacle_grid_set_row_actions,
+ * by BINNACLE_ORIGIN_*). The Grid owns the menu, the targets, the
+ * parameter form and the Confirming prompt, and asks each origin only for
+ * the targets' availability (ROW_ACTIONS_REQUESTED).
+ *
+ * Drawing the states: each frame, after the pump, ask for the menu
+ * (binnacle_grid_row_menu), the form (binnacle_grid_row_form) and the prompt
+ * (binnacle_grid_row_confirm); at most one is open. Draw the menu by the
+ * focused row: each entry's text, greyed unless AVAILABLE, the one at cursor
+ * highlighted, and a placeholder until answered. Draw the form as labelled
+ * fields with each field's text and its problem, the one at field focused;
+ * the host edits the text and gives it with binnacle_grid_fill_param.
+ * Draw the prompt as its label and lines, with yes and no, no the default
+ * when destructive. Clicks map to binnacle_grid_choose_row_action,
+ * binnacle_grid_submit_params, binnacle_grid_confirm_row_action and
+ * binnacle_grid_close_row_menu; keys go through binnacle_grid_action.
+ * Draw a row's Action Mark (binnacle_grid_action_mark) in its row band:
+ * PENDING after it has held about 150 ms, FAILED with its reason until
+ * cleared.
+ *
+ * Running Facet openings: FACET_OPENED's detail names the opening. Run a
+ * recipe with its fields (a terminal session, a URL), or the command line
+ * as given, without a shell.
+ */
+
+/* BinnacleRowAction.kind, BINNACLE_ORIGIN_*, picks, parameter types,
+ * availability and Action Marks. */
+#define BINNACLE_ROW_ACTION_INVOKE 0
+#define BINNACLE_ROW_ACTION_OPEN 1
+#define BINNACLE_ORIGIN_SOURCE 0
+#define BINNACLE_ORIGIN_HOST 1
+#define BINNACLE_PICKS_ONE 0
+#define BINNACLE_PICKS_EACH 1
+#define BINNACLE_PICKS_SET 2
+#define BINNACLE_PARAM_TEXT 0
+#define BINNACLE_PARAM_NUMBER 1
+#define BINNACLE_PARAM_BOOLEAN 2
+#define BINNACLE_PARAM_ENUM 3
+#define BINNACLE_PARAM_SUBJECT 4
+#define BINNACLE_AVAILABLE 0
+#define BINNACLE_INAPPLICABLE 1
+#define BINNACLE_BROKEN 2
+#define BINNACLE_MARK_NONE 0
+#define BINNACLE_MARK_PENDING 1
+#define BINNACLE_MARK_FAILED 2
+
+/* One parameter of an action's form: options for an ENUM, and an empty
+ * default_text for none. */
+typedef struct {
+  BinnacleText name;
+  BinnacleText label;
+  uint32_t param_type;
+  const BinnacleText *options;
+  size_t options_len;
+  uint32_t required;
+  BinnacleText default_text;
+} BinnacleActionParam;
+
+/* One action of a catalogue. id names it in ACTION_INVOKED. Empty help,
+ * confirm (a template whose {column}s are filled from each target) and
+ * broken (why it can't run on any row) are none; key is a Unicode scalar
+ * value, 0 for none; is_default makes it what ACTIVATE runs. */
+typedef struct {
+  BinnacleText id;
+  uint32_t kind;
+  BinnacleText label;
+  BinnacleText help;
+  uint32_t key;
+  uint32_t picks;
+  BinnacleText confirm;
+  uint32_t destructive;
+  uint32_t is_default;
+  BinnacleText broken;
+  const BinnacleActionParam *params;
+  size_t params_len;
+} BinnacleRowAction;
+
+/* A row's availability for action id: INAPPLICABLE with the failing
+ * condition, or BROKEN with why, in reason. */
+typedef struct {
+  BinnacleText id;
+  uint32_t availability;
+  BinnacleText reason;
+} BinnacleAvailability;
+
+/* One entry of the row menu: text is what it reads ("Abandon 3 of 5 (2
+ * don't apply)", "Abandon (.status.phase != Landed)"). */
+typedef struct {
+  BinnacleText id;
+  uint32_t origin;
+  uint32_t kind;
+  BinnacleText text;
+  uint32_t key;
+  uint32_t availability;
+  uint32_t destructive;
+} BinnacleRowMenuEntry;
+
+/* The open row menu on row: answered 0 until every origin has answered. */
+typedef struct {
+  uint64_t row;
+  const BinnacleRowMenuEntry *entries;
+  size_t entries_len;
+  size_t cursor;
+  uint32_t answered;
+} BinnacleRowMenu;
+
+/* The Confirming prompt: the action's label and the lines to show. */
+typedef struct {
+  BinnacleText label;
+  uint32_t destructive;
+  const BinnacleText *lines;
+  size_t lines_len;
+} BinnacleRowConfirm;
+
+/* One field of the parameter form: its parameter, its text, and why it holds
+ * no value yet ("required", "not a number", "not true or false", "not an
+ * option") when has_problem is 1. */
+typedef struct {
+  BinnacleText name;
+  BinnacleText label;
+  uint32_t param_type;
+  const BinnacleText *options;
+  size_t options_len;
+  uint32_t required;
+  BinnacleText text;
+  uint32_t has_problem;
+  BinnacleText problem;
+} BinnacleFormField;
+
+/* The open parameter form: the action's label, its fields, and the field the
+ * cursor is on. */
+typedef struct {
+  BinnacleText label;
+  const BinnacleFormField *fields;
+  size_t fields_len;
+  size_t field;
+} BinnacleRowForm;
+
+/* Fills out with the text of row's cell in the column named column and
+ * returns 1, or returns 0 for none; the text need only stay valid until it
+ * returns. Text that is not UTF-8 counts as none. It must not call any
+ * binnacle_grid_* function on the same grid, and must return normally: no
+ * longjmp or exception through it. */
+typedef int (*BinnacleCellText)(void *context, uint64_t row, BinnacleText column,
+                                BinnacleText *out);
+
+/* Sets origin's catalogue. A catalogue that changes closes the form and the
+ * prompt; an open menu asks for its targets' availability again. */
+int binnacle_grid_set_row_actions(BinnacleGrid *grid, uint32_t origin,
+                                  const BinnacleRowAction *actions, size_t len);
+
+/* Answers origin's part of ROW_ACTIONS_REQUESTED for row: each action it
+ * takes, leaving out those it doesn't. */
+int binnacle_grid_row_actions_answered(BinnacleGrid *grid, uint32_t origin, uint64_t row,
+                                       const BinnacleAvailability *answers, size_t len);
+
+/* The open row menu: *open 0 when none is, else 1 and out filled, valid until
+ * the next binnacle_grid_row_menu. */
+int binnacle_grid_row_menu(BinnacleGrid *grid, uint32_t *open, BinnacleRowMenu *out);
+
+/* Runs the menu's entry at index, as a click does: nothing if it is greyed. */
+int binnacle_grid_choose_row_action(BinnacleGrid *grid, size_t index);
+
+/* Closes the row menu, the form and the prompt. */
+int binnacle_grid_close_row_menu(BinnacleGrid *grid);
+
+/* The Confirming prompt: *open 0 when none is asking, else 1 and out filled,
+ * its lines filled from cell (NULL leaves each {column} as written, as does a
+ * cell with none), valid until the next binnacle_grid_row_confirm. cell runs
+ * inside this call, so it must not call back into grid. */
+int binnacle_grid_row_confirm(BinnacleGrid *grid, BinnacleCellText cell, void *context,
+                              uint32_t *open, BinnacleRowConfirm *out);
+
+/* Answers the prompt: yes (1) runs the action on its targets still
+ * available, once each origin has answered again; no (0) closes it. */
+int binnacle_grid_confirm_row_action(BinnacleGrid *grid, uint32_t yes);
+
+/* The open parameter form: *open 0 when none is, else 1 and out filled, valid
+ * until the next binnacle_grid_row_form. */
+int binnacle_grid_row_form(BinnacleGrid *grid, uint32_t *open, BinnacleRowForm *out);
+
+/* Sets the text of the form's field index. */
+int binnacle_grid_fill_param(BinnacleGrid *grid, size_t index, BinnacleText text);
+
+/* Submits the form once every field holds a value of its type: the action
+ * goes on to its prompt, else runs on its targets answered again. */
+int binnacle_grid_submit_params(BinnacleGrid *grid);
+
+/* Sets row's Action Mark: PENDING with text as its progress (empty for
+ * none), FAILED with text as its reason, or NONE. */
+int binnacle_grid_set_action_mark(BinnacleGrid *grid, uint64_t row, uint32_t mark,
+                                  BinnacleText text);
+
+/* row's Action Mark into *mark and its progress or reason into *text, valid
+ * until the next binnacle_grid_action_mark. */
+int binnacle_grid_action_mark(BinnacleGrid *grid, uint64_t row, uint32_t *mark,
+                              BinnacleText *text);
+
+/*
  * The Described Table source (binnacle-described) for a native renderer: a
  * table whose schema comes on the wire, its rows held, sorted, filtered,
  * found and grouped by binnacle, each cell given its Typed Value and its
@@ -2050,9 +2285,18 @@ typedef struct BinnacleDescribedSource BinnacleDescribedSource;
 #define BINNACLE_ENCODING_CBOR_SEQ 2
 
 /* BinnacleWatchRequest.kind: a request this header does not know (its other
- * fields empty), or to open the rows stream and feed each message back. */
+ * fields empty), or to open the rows stream and feed each message back.
+ * For the two verb kinds path and target are the same text: use target.
+ * INVOKE_VERB: POST body (JSON) to target, then feed the status and body
+ * back with binnacle_described_source_verb_answered, or call
+ * binnacle_described_source_verb_lost if no answer came. FOLLOW_COMMAND: GET
+ * target, fed back the same way; the source asks again while a subject waits,
+ * so pace these reads and give up with binnacle_described_source_verb_lost.
+ * Both name their run by invocation. */
 #define BINNACLE_REQUEST_OTHER 0
 #define BINNACLE_REQUEST_OPEN_WATCH 1
+#define BINNACLE_REQUEST_INVOKE_VERB 2
+#define BINNACLE_REQUEST_FOLLOW_COMMAND 3
 
 /* BinnacleCell.align: where the text sits in its cell. Not BINNACLE_ALIGN_*,
  * which is for binnacle_grid_reveal. */
@@ -2159,6 +2403,8 @@ typedef struct {
   const BinnacleText *wheres;
   size_t wheres_len;
   uint64_t limit;
+  BinnacleText invocation;
+  BinnacleText body;
 } BinnacleWatchRequest;
 
 /* How far the rows have come. described: the table message came; synced: a
@@ -2366,6 +2612,70 @@ int binnacle_described_source_row_subject_kind(BinnacleDescribedSource *src, uin
  * has, or a column the source lists no values for. */
 int binnacle_described_distinct(BinnacleDescribedSource *src, BinnacleGrid *grid, uint64_t col,
                                 BinnacleText search, size_t limit, BinnacleDistinct *out);
+
+/*
+ * A server's verbs catalogue (its verbs and verbs_params tables), shared by
+ * every described source of that server (binnacle_described_source_set_verbs).
+ * The host opens each watch it asks for (binnacle_verbs_poll_request, again
+ * after an end), feeds each message back by its table (binnacle_verbs_receive),
+ * and declares each source again (binnacle_described_source_declare). Until
+ * both tables have synced it holds no verbs. Texts a call fills are valid
+ * until the next call on the same handle. Not thread-safe.
+ *
+ * A source runs a verb when the host gives it the ACTION_INVOKED
+ * (binnacle_described_source_invoke): a verb that writes marks its targets
+ * PENDING, and the source asks the host to post it (INVOKE_VERB). Each
+ * subject's outcome clears its mark (done) or marks it FAILED with why; a
+ * result emits OPENED (a subject to open) or ACTION_RESULT.
+ */
+typedef struct BinnacleVerbs BinnacleVerbs;
+
+/* A new catalogue for the server whose tables are read within namespace_name;
+ * NULL for an empty namespace. Free it with binnacle_verbs_free. */
+BinnacleVerbs *binnacle_verbs_new(BinnacleText namespace_name);
+
+/* Sources it was set on keep their share. */
+void binnacle_verbs_free(BinnacleVerbs *verbs);
+
+/* Takes the catalogue's next request (OPEN_WATCH) into out: 1 if there was
+ * one, 0 when none waits. */
+int binnacle_verbs_poll_request(BinnacleVerbs *verbs, BinnacleWatchRequest *out);
+
+/* Feeds one message of table's stream (the table of the watch it came on). A
+ * message that does not decode returns 0 and changes nothing; the stream goes on. */
+int binnacle_verbs_receive(BinnacleVerbs *verbs, BinnacleText table, uint32_t encoding,
+                           const uint8_t *bytes, size_t len);
+
+/* Table's stream ended: the catalogue asks to open it again. */
+int binnacle_verbs_ended(BinnacleVerbs *verbs, BinnacleText table);
+
+/* Gives src the server's verbs: each row's menu offers its subject kind's. */
+int binnacle_described_source_set_verbs(BinnacleDescribedSource *src,
+                                        const BinnacleVerbs *verbs);
+
+/* Declares the source's catalogue and supports to grid again, as after the
+ * verbs catalogue changed. */
+int binnacle_described_source_declare(BinnacleDescribedSource *src, BinnacleGrid *grid);
+
+/* Runs an ACTION_INVOKED: its text as action, its keys as rows and its
+ * detail as values. *taken 1: the action is a verb, and an INVOKE_VERB
+ * request waits; 0: it is the host's to run. */
+int binnacle_described_source_invoke(BinnacleDescribedSource *src, BinnacleGrid *grid,
+                                     BinnacleText action, const uint64_t *rows,
+                                     size_t rows_len, BinnacleText values, uint32_t *taken);
+
+/* The answer to run invocation's INVOKE_VERB or FOLLOW_COMMAND: its HTTP
+ * status and body. A 202 asks to follow its command until every subject has
+ * its outcome. */
+int binnacle_described_source_verb_answered(BinnacleDescribedSource *src,
+                                            BinnacleGrid *grid, BinnacleText invocation,
+                                            uint32_t status, const uint8_t *body,
+                                            size_t len);
+
+/* No answer came to run invocation's request: its targets still waiting are
+ * marked FAILED, "lost contact". */
+int binnacle_described_source_verb_lost(BinnacleDescribedSource *src, BinnacleGrid *grid,
+                                        BinnacleText invocation);
 
 #ifdef __cplusplus
 }

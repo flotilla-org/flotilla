@@ -460,3 +460,22 @@ fn a_transport_error_marks_each_target_still_pending_lost_contact() {
     });
     assert_eq!(mark(&mut s, "a"), failed("lost contact"));
 }
+
+#[test]
+fn each_invocation_id_takes_the_sources_random_bytes() {
+    let mut s =
+        scenario(DescribedSource::new("convoys", Scope::new("flotilla")).random(|| [7; 16]));
+    let verbs = Verbs::new(Scope::new("flotilla"));
+    let mut host = Host::new(server(convoys()));
+    s.source.0.set_verbs(verbs.clone());
+    host.run(&mut s, &verbs, |h, _| h.synced.len() == 3);
+    while s.source.0.poll_request().is_some() {}
+    invoke(&mut s, "convoy.look", &["a"]);
+    let Some(HostRequest::InvokeVerb(posted)) = s.source.0.poll_request() else {
+        panic!("no verb posted")
+    };
+    assert_eq!(
+        posted.invocation,
+        rigging_verbs::wire::new_invocation_id([7; 16])
+    );
+}

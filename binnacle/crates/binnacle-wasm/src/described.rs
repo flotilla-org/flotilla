@@ -4,12 +4,15 @@
 //! `TypedValue` in `web/src/format.ts` writes them. Rows and columns are
 //! named by the source's Keys (`bigint`).
 
+use std::collections::BTreeMap;
+
 use binnacle_core::{
-    Axis, Blanks, Compared, Distinct, DistinctQuery, FilterSpec, FindDirection, FindMatch,
-    FindQuery, Key, Located, TextQuery, TextSupport, Totals, ViewSpec,
+    ActionOrigin, Axis, Blanks, Compared, Distinct, DistinctQuery, FilterSpec, FindDirection,
+    FindMatch, FindQuery, Key, Located, ParamValue, TextQuery, TextSupport, Totals, ViewSpec,
 };
 use binnacle_described::{
     Category, Column, Decoder, DescribedSource, Encoding, HostRequest, Message, Received, Scope,
+    Verbs,
 };
 use binnacle_format::Value;
 use binnacle_layout::IdMap;
@@ -20,16 +23,74 @@ use wasm_bindgen::prelude::*;
 use crate::codes::{MAX_COUNT, axis, encode_notices, position};
 use crate::effect::{WireCondition, WireFilter, WireFindMatch, WireFindQuery, WireViewSpec};
 use crate::format::JsZone;
-use crate::grid::to_js;
+use crate::grid::{WebGrid, to_js};
 
-/// What a watch asks for: `GET {target}`, the path and query apart too.
+/// What the host is asked to do, by `kind`: `openWatch`, `GET {target}`
+/// (the path and query apart too) and feed the stream back; `invokeVerb`,
+/// `POST {target}` with `body` (JSON); `followCommand`, `GET {target}`.
+/// The answers to the last two go back by `invocation`.
 #[derive(Serialize)]
-struct WireRequest {
-    table: String,
-    path: String,
-    query: String,
-    target: String,
-    limit: f64,
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum WireRequest {
+    OpenWatch {
+        table: String,
+        path: String,
+        query: String,
+        target: String,
+        limit: f64,
+    },
+    InvokeVerb {
+        invocation: String,
+        target: String,
+        body: String,
+    },
+    FollowCommand {
+        invocation: String,
+        target: String,
+    },
+}
+
+/// `request` for TypeScript, `undefined` for one this build does not know.
+fn request(request: Option<HostRequest>) -> JsValue {
+    match request {
+        Some(HostRequest::OpenWatch(w)) => to_js(&WireRequest::OpenWatch {
+            table: w.table.clone(),
+            path: w.path(),
+            query: w.query(),
+            target: w.target(),
+            limit: w.limit as f64,
+        }),
+        Some(HostRequest::InvokeVerb(v)) => to_js(&WireRequest::InvokeVerb {
+            target: v.path(),
+            body: String::from_utf8_lossy(&v.body()).into_owned(),
+            invocation: v.invocation,
+        }),
+        Some(HostRequest::FollowCommand(c)) => to_js(&WireRequest::FollowCommand {
+            target: c.path(),
+            invocation: c.invocation,
+        }),
+        _ => JsValue::UNDEFINED,
+    }
+}
+
+/// Random bytes from `Math.random`: std's keys repeat on every page load.
+/// Fit for invocation ids, not for secrets.
+fn js_random() -> [u8; 16] {
+    let mut random = [0; 16];
+    for bytes in random.chunks_mut(4) {
+        let word = (js_sys::Math::random() * 4_294_967_296.0) as u32;
+        bytes.copy_from_slice(&word.to_le_bytes());
+    }
+    random
+}
+
+/// A parameter's value as `ActionInvoked` gives it.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum WireParamInput {
+    Text(String),
+    Number(f64),
+    Boolean(bool),
 }
 
 /// Each axis's unfiltered count, where known.
@@ -362,27 +423,91 @@ impl WebDescribed {
             return Err(JsError::new("a described table needs a namespace"));
         }
         let scope = (wheres.into_iter()).fold(Scope::new(namespace), Scope::with_where);
-        let source = DescribedSource::new(table, scope).zone(JsZone(zone));
+        let source = (DescribedSource::new(table, scope).zone(JsZone(zone))).random(js_random);
         Ok(WebDescribed {
             source,
             decoder: None,
         })
     }
 
-    /// The watch to open next, `{ table, path, query, target, limit }`, or
-    /// `undefined`.
+    /// The next request: the watch to open, `{ kind: "openWatch", table,
+    /// path, query, target, limit }`, or a verb run's (`invokeVerb`,
+    /// `followCommand`); `undefined` when none waits.
     #[wasm_bindgen(js_name = pollRequest)]
     pub fn poll_request(&mut self) -> JsValue {
-        match self.source.poll_request() {
-            Some(HostRequest::OpenWatch(w)) => to_js(&WireRequest {
-                table: w.table.clone(),
-                path: w.path(),
-                query: w.query(),
-                target: w.target(),
-                limit: w.limit as f64,
-            }),
-            _ => JsValue::UNDEFINED,
+        request(self.source.poll_request())
+    }
+
+    /// Gives the source its server's verbs: each row's menu offers its
+    /// subject kind's, once `declare` has given them to the Grid.
+    #[wasm_bindgen(js_name = setVerbs)]
+    pub fn set_verbs(&mut self, verbs: &WebVerbs) {
+        self.source.set_verbs(verbs.verbs.clone());
+    }
+
+    /// Declares to `grid` what each column supports, and the Row Actions of
+    /// the source's Facets and verbs: again after the verbs change.
+    pub fn declare(&mut self, grid: &mut WebGrid) {
+        self.source.declare(&mut grid.grid);
+    }
+
+    /// Answers the source's part of a `RowActionsRequested` for `rows`.
+    #[wasm_bindgen(js_name = answerRowActions)]
+    pub fn answer_row_actions(&mut self, grid: &mut WebGrid, rows: Vec<u64>) {
+        for row in rows.into_iter().map(Key) {
+            grid.grid
+                .facet_routes_answered(row, self.source.facet_routes(row));
+            let actions = self.source.row_actions(row);
+            grid.grid
+                .row_actions_answered(ActionOrigin::Source, row, actions);
         }
+    }
+
+    /// Runs an `ActionInvoked`: true if `action` is one of the source's
+    /// verbs, which marks its targets pending if it writes and asks for an
+    /// `invokeVerb` request; false if it is the host's to run.
+    pub fn invoke(
+        &mut self,
+        grid: &mut WebGrid,
+        action: &str,
+        rows: Vec<u64>,
+        values: JsValue,
+    ) -> Result<bool, JsError> {
+        let values: BTreeMap<String, WireParamInput> = serde_wasm_bindgen::from_value(values)
+            .map_err(|e| JsError::new(&format!("not parameter values: {e}")))?;
+        let values: Vec<(String, ParamValue)> = (values.into_iter())
+            .map(|(name, value)| {
+                let value = match value {
+                    WireParamInput::Text(t) => ParamValue::Text(t),
+                    WireParamInput::Number(n) => ParamValue::Number(n),
+                    WireParamInput::Boolean(b) => ParamValue::Boolean(b),
+                };
+                (name, value)
+            })
+            .collect();
+        let rows: Vec<Key> = rows.into_iter().map(Key).collect();
+        Ok(self.source.invoke(&mut grid.grid, action, &rows, &values))
+    }
+
+    /// The answer to run `invocation`'s request: its HTTP `status` and body.
+    /// Outcomes set the targets' marks and may queue `Opened` or
+    /// `ActionResult`; a 202 asks to follow its command.
+    #[wasm_bindgen(js_name = verbAnswered)]
+    pub fn verb_answered(
+        &mut self,
+        grid: &mut WebGrid,
+        invocation: &str,
+        status: u16,
+        body: &[u8],
+    ) {
+        (self.source).verb_answered(&mut grid.grid, invocation, status, body);
+    }
+
+    /// No answer came to run `invocation`'s request: its targets still
+    /// waiting are marked failed, "lost contact".
+    #[wasm_bindgen(js_name = verbLost)]
+    pub fn verb_lost(&mut self, grid: &mut WebGrid, invocation: &str) {
+        self.source.verb_lost(&mut grid.grid, invocation);
     }
 
     /// Whether a request waits for `pollRequest`: after a View Spec whose
@@ -712,6 +837,75 @@ impl Fed {
             &js_sys::Float64Array::from(&quads[..]),
         );
         out
+    }
+}
+
+/// A server's verbs catalogue, shared by the described sources it is set
+/// on. Its host opens each watch `pollRequest` asks for and feeds each
+/// stream back by table, then declares each source again.
+#[wasm_bindgen]
+pub struct WebVerbs {
+    verbs: Verbs,
+    decoders: BTreeMap<String, Decoder>,
+}
+
+#[wasm_bindgen]
+impl WebVerbs {
+    /// The verbs of the server whose tables are read in `namespace`; an
+    /// empty namespace throws.
+    #[wasm_bindgen(constructor)]
+    pub fn new(namespace: String) -> Result<WebVerbs, JsError> {
+        if namespace.is_empty() {
+            return Err(JsError::new("verbs need a namespace"));
+        }
+        Ok(WebVerbs {
+            verbs: Verbs::new(Scope::new(namespace)),
+            decoders: BTreeMap::new(),
+        })
+    }
+
+    /// The next watch to open, as `WebDescribed.pollRequest` gives it, or
+    /// `undefined`.
+    #[wasm_bindgen(js_name = pollRequest)]
+    pub fn poll_request(&mut self) -> JsValue {
+        request(self.verbs.poll_request())
+    }
+
+    /// A response body of `table`'s watch begins, of `content_type`.
+    pub fn open(&mut self, table: String, content_type: &str) -> Result<(), JsError> {
+        let encoding = Encoding::from_content_type(content_type)
+            .ok_or_else(|| JsError::new(&format!("no rows stream is {content_type}")))?;
+        self.decoders.insert(table, Decoder::new(encoding));
+        Ok(())
+    }
+
+    /// The next bytes of `table`'s body: every whole message is taken.
+    /// Returns how many did not decode.
+    pub fn feed(&mut self, table: &str, bytes: &[u8]) -> Result<u32, JsError> {
+        let decoder =
+            (self.decoders.get_mut(table)).ok_or_else(|| JsError::new("open a body first"))?;
+        decoder.feed(bytes);
+        let mut errors = 0;
+        while let Some(message) = decoder.next() {
+            match message {
+                Ok(message) => self.verbs.receive(table, message),
+                Err(_) => errors += 1,
+            }
+        }
+        Ok(errors)
+    }
+
+    /// `table`'s body ended: the catalogue asks to open it again.
+    pub fn ended(&mut self, table: &str) {
+        let last = self
+            .decoders
+            .remove(table)
+            .as_mut()
+            .and_then(Decoder::finish);
+        if let Some(Ok(message)) = last {
+            self.verbs.receive(table, message);
+        }
+        self.verbs.ended(table);
     }
 }
 

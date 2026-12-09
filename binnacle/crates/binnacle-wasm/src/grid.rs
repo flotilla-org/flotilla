@@ -67,7 +67,7 @@ impl WebAxis {
 
 #[wasm_bindgen]
 pub struct WebGrid {
-    grid: Grid,
+    pub(crate) grid: Grid,
     encoded: Encoded,
 }
 

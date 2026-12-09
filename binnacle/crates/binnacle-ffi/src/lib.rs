@@ -9,8 +9,10 @@
 use std::collections::VecDeque;
 use std::slice;
 
+mod actions;
 mod described;
 mod layer;
+pub use actions::*;
 pub use described::*;
 pub use layer::*;
 
@@ -29,7 +31,7 @@ use binnacle_core::{
 
 /// The version of the ABI `binnacle.h` describes; see the header for when it
 /// changes.
-pub const BINNACLE_ABI_VERSION: u32 = 27;
+pub const BINNACLE_ABI_VERSION: u32 = 28;
 
 pub const BINNACLE_EDGE_LEADING: u32 = 0;
 pub const BINNACLE_EDGE_TRAILING: u32 = 1;
@@ -98,6 +100,12 @@ pub const BINNACLE_EFFECT_EDIT_CANCELLED: u32 = 14;
 pub const BINNACLE_EFFECT_SIZE_CHANGED: u32 = 15;
 pub const BINNACLE_EFFECT_AUTO_SIZE_REQUESTED: u32 = 16;
 pub const BINNACLE_EFFECT_COPY_REQUESTED: u32 = 17;
+pub const BINNACLE_EFFECT_ROW_ACTIONS_REQUESTED: u32 = 18;
+pub const BINNACLE_EFFECT_ACTION_INVOKED: u32 = 19;
+pub const BINNACLE_EFFECT_ACTION_MARK_DISMISSED: u32 = 20;
+pub const BINNACLE_EFFECT_FACET_OPENED: u32 = 21;
+pub const BINNACLE_EFFECT_OPENED: u32 = 22;
+pub const BINNACLE_EFFECT_ACTION_RESULT: u32 = 23;
 
 pub const BINNACLE_EDIT_COMMIT: u32 = 0;
 pub const BINNACLE_EDIT_CANCEL: u32 = 1;
@@ -238,6 +246,7 @@ pub const BINNACLE_ACTION_SCROLL_BY: u32 = 12;
 pub const BINNACLE_ACTION_LEAVE_OUTLINE: u32 = 13;
 pub const BINNACLE_ACTION_FIND_NEXT: u32 = 14;
 pub const BINNACLE_ACTION_FIND_PREVIOUS: u32 = 15;
+pub const BINNACLE_ACTION_OPEN_ROW_MENU: u32 = 16;
 
 pub const BINNACLE_ACTION_DONE: i32 = 1;
 pub const BINNACLE_ACTION_REFUSED: i32 = 2;
@@ -334,6 +343,10 @@ pub struct BinnacleGrid {
     /// keeps, and the last saved Layout's JSON.
     loaded: Option<Layout<JsonId, JsonId>>,
     layout_json: Vec<u8>,
+    /// The last polled Effect's detail, as JSON.
+    detail: String,
+    /// What the last row menu, prompt, form and mark calls listed.
+    actions: actions::Listed,
 }
 
 /// Values in C form, with the aggregate names and parameters they point
@@ -1483,6 +1496,7 @@ impl BinnacleAction {
             BINNACLE_ACTION_LEAVE_OUTLINE => Action::LeaveOutline,
             BINNACLE_ACTION_FIND_NEXT => Action::FindNext,
             BINNACLE_ACTION_FIND_PREVIOUS => Action::FindPrevious,
+            BINNACLE_ACTION_OPEN_ROW_MENU => Action::OpenRowMenu,
             _ => return None,
         })
     }
@@ -1516,6 +1530,7 @@ pub struct BinnacleEffect {
     pub copy_runs: [*const BinnacleRange; 2],
     pub copy_runs_len: [usize; 2],
     pub copy_labels: [u32; 2],
+    pub detail: BinnacleText,
 }
 
 /// Every Size Override on an axis, in Key order: `keys[i]` has `sizes[i]`.
@@ -1555,6 +1570,7 @@ impl Default for BinnacleEffect {
             copy_runs: [std::ptr::null(); 2],
             copy_runs_len: [0; 2],
             copy_labels: [0; 2],
+            detail: BinnacleText::default(),
         }
     }
 }
@@ -2373,6 +2389,8 @@ impl BinnacleGrid {
             refusal: String::new(),
             loaded: None,
             layout_json: Vec::new(),
+            detail: String::new(),
+            actions: actions::Listed::default(),
         })
     }
 
@@ -3783,7 +3801,7 @@ impl BinnacleGrid {
                 effect.keys = self.move_keys.as_ptr();
                 effect.keys_len = self.move_keys.len();
             }
-            _ => effect.kind = BINNACLE_EFFECT_OTHER,
+            other => self.action_effect(other, &mut effect),
         }
         Some(effect)
     }
