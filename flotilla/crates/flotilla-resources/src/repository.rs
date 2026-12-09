@@ -149,7 +149,14 @@ impl RepositorySpec {
     fn validate_forge_remotes(&self, remotes: &[String]) -> Result<(), String> {
         if let RepositoryIdentity::Forge { owner, repo_name, .. } = &self.identity {
             let expected = format!("{owner}/{repo_name}");
+            let forge_host = self.forge.as_ref().map(|forge| service_host(&forge.service_url));
             for remote in remotes {
+                // A remote on another service is a mirror of this repository (the lab
+                // Forgejo's copy of a GitHub repository), under whatever path that
+                // service gives it. Only remotes on the forge's own service must name it.
+                if forge_host.is_some_and(|host| service_host(remote) != host) {
+                    continue;
+                }
                 // The logical service can include an installation prefix. Its
                 // canonical remote carries that prefix, while transport aliases
                 // may still name owner/repo directly.
@@ -824,6 +831,13 @@ pub fn resolve_default_branch(observations: &[DefaultBranchObservation]) -> (Opt
     (None, diagnostics)
 }
 
+/// The host of a URL (`https://github.com/a/b` gives `github.com`), or the whole string when it has
+/// no scheme.
+fn service_host(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    rest.split('/').next().unwrap_or(rest)
+}
+
 fn forge_from_canonical_remote(canonical_remote: &str) -> Result<ForgeIdentity, String> {
     let (scheme, rest) =
         canonical_remote.split_once("://").ok_or_else(|| format!("canonical repository remote has no scheme: {canonical_remote}"))?;
@@ -961,5 +975,43 @@ mod slug_component_tests {
         let (ka, kb) = (a.key(), b.key());
         let slugs = repository_workspace_slugs([(&ka, &a), (&kb, &b)]);
         assert_ne!(slugs[&ka], slugs[&kb]);
+    }
+}
+
+#[cfg(test)]
+mod mirror_remote_tests {
+    use super::*;
+
+    fn github() -> crate::ForgeSpec {
+        crate::ForgeSpec::builder()
+            .forge_id("github".into())
+            .kind(crate::ForgeKind::Github)
+            .hosts(BTreeSet::from(["github.com".into()]))
+            .https_url("https://github.com".into())
+            .git_ssh_host("github.com".into())
+            .build()
+    }
+
+    // Behaviour: a repository that also lists a mirror on another service (the lab Forgejo's
+    // `lab/flotilla`) takes its forge identity, and the record that writes reads back. A fleet
+    // store held such a record; a daemon starting over it wrote one it could not decode.
+    #[test]
+    fn a_forge_repository_with_a_mirror_on_another_service_round_trips() {
+        let spec = RepositorySpec::remote("https://github.com/flotilla-org/flotilla")
+            .expect("remote")
+            .with_declared_remotes(["https://github.com/flotilla-org/flotilla", "https://forgejo.lab.flotilla.work/lab/flotilla"])
+            .expect("mirror declared")
+            .on_forge(&github())
+            .expect("forge identity");
+        let decoded: RepositorySpec = serde_json::from_value(serde_json::to_value(&spec).expect("encode")).expect("decode");
+        assert_eq!(decoded, spec);
+        assert_eq!(decoded.remotes(), ["https://github.com/flotilla-org/flotilla", "https://forgejo.lab.flotilla.work/lab/flotilla"]);
+    }
+
+    // Behaviour: a remote on the forge's own service that names another repository is still refused.
+    #[test]
+    fn a_remote_on_the_forge_naming_another_repository_is_refused() {
+        let spec = RepositorySpec::remote("https://github.com/flotilla-org/flotilla").expect("remote").on_forge(&github()).expect("forge");
+        assert!(spec.with_declared_remotes(["https://github.com/flotilla-org/flotilla", "https://github.com/other/flotilla"]).is_err());
     }
 }

@@ -23,6 +23,9 @@ fn digest(index: usize) -> String {
 struct DockerStandIn {
     held: Mutex<BTreeSet<String>>,
     repo_digests: Vec<String>,
+    /// Images with no tag, as a vessel's derived image is. The containerd image store lists them
+    /// only under `--all`.
+    untagged: Vec<String>,
     fail: bool,
     corrupt: bool,
     calls: Mutex<Vec<Vec<String>>>,
@@ -50,10 +53,11 @@ impl CommandRunner for DockerStandIn {
         }
         let mut held = self.held.lock().expect("held");
         match args {
-            ["image", "ls", "--no-trunc", "--digests", "--format", "{{.ID}} {{.Digest}}"] => Ok(held
+            ["image", "ls", "--all", "--no-trunc", "--digests", "--format", "{{.ID}} {{.Digest}}"] => Ok(held
                 .iter()
                 .cloned()
                 .chain(self.repo_digests.iter().map(|r| r.rsplit_once('@').expect("digest").1.to_string()))
+                .chain(self.untagged.iter().map(|id| format!("{id} <none>")))
                 .collect::<Vec<_>>()
                 .join("\n")),
             ["image", "ls", "--no-trunc", "--digests", "--format", "{{.Repository}}@{{.Digest}}"] => Ok(self.repo_digests.join("\n")),
@@ -133,6 +137,15 @@ fn cache_actions_preserve_instance_isolation(tc: hegel::TestCase) {
             }
         }
     });
+}
+
+// Behaviour: the inventory holds an untagged image (a vessel's image derived at launch), so the
+// pre-roll gate finds a live Docker crew's image among this host's.
+#[tokio::test]
+async fn inventory_holds_untagged_images() {
+    let untagged = digest(7);
+    let cache = DockerImageCache::new(Arc::new(DockerStandIn { untagged: vec![untagged.clone()], ..DockerStandIn::default() }));
+    assert_eq!(cache.inventory().await.expect("inventory"), BTreeSet::from([untagged]));
 }
 
 // Runtime errors remain errors; invalid/mutable cache references are rejected
