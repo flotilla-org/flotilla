@@ -1326,6 +1326,9 @@ internal WH_Renderer *wh_renderer_from_content(WH_ContentKinds content);
 internal WH_Handler *wh_handler_from_url(String8 url);
 // A conversation's contract JSON Lines (wheelhouse#548): `*.events.jsonl`.
 #define WH_CONVERSATION_MEDIA_TYPE "application/vnd.wheelhouse.conversation+jsonl"
+// An agent thread's state documents (#700), as the conversation contract names them.
+#define WH_CHECKLIST_MEDIA_TYPE "application/vnd.flotilla.checklist+json"
+#define WH_TASKS_MEDIA_TYPE "application/vnd.flotilla.tasks+json"
 internal String8 wh_media_type_from_path(String8 path);
 internal WH_Handler *wh_handler_from_media_type(WH_ContentKinds content, String8 media_type);
 internal String8 wh_url_from_address(Arena *arena, String8 address);

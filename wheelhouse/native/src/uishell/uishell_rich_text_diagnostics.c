@@ -2126,6 +2126,105 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
     scratch_end(scratch);
   }
 
+  //- An agent thread's state documents (#700): their media types resolve to
+  // the Checklist and Agent Tasks Renderers, whose tabs carry their icons.
+  // The Checklist shows a step in progress by its activeForm; Agent Tasks
+  // lists running tasks first, folds the finished one, and opens the fold on
+  // a click.
+  {
+    Temp scratch = scratch_begin(&arena, 1);
+    RichCheck(str8_match(wh_handler_from_media_type(WH_Content_AgentDocument, str8_lit(WH_CHECKLIST_MEDIA_TYPE))->renderer, str8_lit("checklist"), 0) &&
+              str8_match(wh_handler_from_media_type(WH_Content_AgentDocument, str8_lit(WH_TASKS_MEDIA_TYPE))->renderer, str8_lit("agent_tasks"), 0),
+              "a checklist's and a tasks document's media types resolve to their Renderers");
+    String8 path = push_str8f(scratch.arena, "%S/state.events.jsonl", dir);
+    write_data_to_file_path(path, str8_lit(
+      "{\"type\":\"Hello\",\"contract\":2}\n"
+      "{\"type\":\"StateSnapshot\",\"threadId\":\"g\",\"seq\":1,\"key\":\"checklist\",\"mediaType\":\"application/vnd.flotilla.checklist+json\",\"snapshot\":["
+      "{\"id\":\"1\",\"content\":\"Chart the channel\",\"status\":\"completed\"},"
+      "{\"id\":\"2\",\"content\":\"Take soundings\",\"status\":\"in_progress\",\"activeForm\":\"Taking soundings\"},"
+      "{\"id\":\"3\",\"content\":\"Mark the shoals\",\"status\":\"pending\"}]}\n"
+      "{\"type\":\"StateSnapshot\",\"threadId\":\"g\",\"seq\":2,\"key\":\"tasks\",\"mediaType\":\"application/vnd.flotilla.tasks+json\",\"snapshot\":["
+      "{\"id\":\"t1\",\"kind\":\"shell\",\"title\":\"Pump the bilge\",\"status\":\"completed\",\"startedAt\":1000,\"endedAt\":4000,\"toolCallId\":\"c1\"},"
+      "{\"id\":\"t2\",\"kind\":\"subagent\",\"title\":\"Survey the reef\",\"status\":\"running\",\"startedAt\":2000,\"toolCallId\":\"c2\",\"childThreadId\":\"g-2\",\"awaited\":true}]}\n"));
+    String8 kinds[] = {str8_lit("checklist"), str8_lit("agent_tasks")};
+    RD_IconKind icons[] = {RD_IconKind_CheckFilled, RD_IconKind_Threads};
+    String8 names[] = {str8_lit("Checklist"), str8_lit("Agent Tasks")};
+    B32 drawn[2] = {0}, iconned[2] = {0}, titled[2] = {0};
+    for(U64 k = 0; k < ArrayCount(kinds); k += 1)
+    {
+      CFG_Node *window = cfg_node_from_id(d->ws->cfg_id);
+      CFG_Node *host = cfg_node_new(rd_state->cfg, window, str8_lit("workspace"));
+      d->panel = rd_fixture_leaf(rd_fixture_owner(host));
+      // A document's View has no file of its own: a file's icon would win.
+      CFG_Node *bare = rd_fixture_view(d->panel, kinds[k], str8_zero(), 0);
+      DR_FStrList title = rd_title_fstrs_from_cfg(scratch.arena, bare, 0);
+      iconned[k] = title.first && str8_match(title.first->v.string, rd_icon_kind_text_table[icons[k]], 0);
+      // A docked document carries its thread's endpoint, which titles a conversation.
+      CFG_Node *endpoint = cfg_node_new(rd_state->cfg, bare, str8_lit("agent_endpoint"));
+      cfg_node_new(rd_state->cfg, endpoint, str8_lit("/run/agent.sock"));
+      titled[k] = str8_match(rd_view_label_from_cfg(bare), names[k], 0);
+      d->view = rd_fixture_view(d->panel, kinds[k], rd_eval_string_from_file_path(scratch.arena, path), 1);
+      d->address = rd_view_address_from_cfg(d->view);
+      B32 fold_found = 0, finished_hidden = 0, finished_shown = 0;
+      // A click on the fold: its press and release, a frame each.
+      UI_Event click[2] = {0};
+      U32 clicking = 0;
+      for(U32 frame = 0; frame < 8; frame += 1)
+      {
+        UI_EventNode node = {0};
+        UI_EventList events = {0};
+        if(clicking < ArrayCount(click) && click[clicking].kind != UI_EventKind_Null)
+        {
+          d->now_us += 20000;
+          node.v = click[clicking++];
+          node.v.timestamp_us = d->now_us;
+          events = (UI_EventList){&node, &node, 1};
+        }
+        ui_begin_build(d->ws->os, &events, &d->ws->ui->icon_info, d->ws->theme, &d->animation, 1.f/60, 1.f/60);
+        ui_state->mouse = d->mouse;
+        UIShell_RegsScope(.window = d->ws->cfg_id, .panel = d->panel, .tab = d->address, .view = d->address)
+        UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(12)
+        { wh_view_ui_direct(wh_renderer_from_name(kinds[k]), d->address, d->rect); }
+        ui_end_build();
+        if(k == 0)
+        {
+          drawn[k] |= uishell_rt_diag_label_with(str8_lit("Taking soundings")) && !uishell_rt_diag_label_with(str8_lit("Take soundings")) &&
+                      uishell_rt_diag_label_with(str8_lit("Chart the channel")) && uishell_rt_diag_label_with(str8_lit("Mark the shoals"));
+        }
+        else if(uishell_rt_diag_label_with(str8_lit("1 finished")))
+        {
+          // The fold's label: a click on it lands on its row.
+          UI_Box *fold = &ui_nil_box;
+          for(UI_Box *f = ui_state->root; !ui_box_is_nil(f); f = ui_box_rec_df_pre(f, ui_state->root).next)
+          { if((f->flags & UI_BoxFlag_DrawText) && str8_match(f->string, str8_lit("1 finished"), 0)) { fold = f; } }
+          if(!fold_found)
+          {
+            fold_found = 1;
+            finished_hidden = uishell_rt_diag_label_with(str8_lit("Survey the reef")) && !uishell_rt_diag_label_with(str8_lit("Pump the bilge"));
+            d->mouse = center_2f32(fold->rect);
+            click[0] = (UI_Event){.kind = UI_EventKind_Press, .key = WM_Key_LeftMouseButton, .pos = d->mouse};
+            click[1] = (UI_Event){.kind = UI_EventKind_Release, .key = WM_Key_LeftMouseButton, .pos = d->mouse};
+          }
+          else { finished_shown |= uishell_rt_diag_label_with(str8_lit("Pump the bilge")); }
+        }
+        sleep_ms(5);
+      }
+      if(k == 1) { drawn[k] = fold_found && finished_hidden && finished_shown; }
+      d->mouse = v2f32(0, 0);
+    }
+    // What a conversation's View Dock offers: the documents its thread has.
+    uishell_rt_diag_open(d, path);
+    String8Array offered = uishell_rt_documents(scratch.arena, d->address);
+    RichCheck(offered.count == 2 && str8_match(offered.v[0], str8_lit("checklist"), 0) && str8_match(offered.v[1], str8_lit("tasks"), 0),
+              "a conversation lists its thread's state documents, for its View Dock to offer");
+    RichCheck(iconned[0] && iconned[1], "the Checklist's and Agent Tasks' tabs carry their icons");
+    RichCheck(titled[0] && titled[1], "the Checklist's and Agent Tasks' tabs are titled by their document");
+    RichCheck(drawn[0], "the Checklist shows each step, one in progress by its activeForm");
+    RichCheck(drawn[1], "Agent Tasks shows running tasks, folds finished ones, and a click opens the fold");
+    d->mouse = v2f32(0, 0);
+    scratch_end(scratch);
+  }
+
   //- The composer's completion (#701): `/` opens the producer's commands
   // above the card, Down and Tab insert one with its hint ghosted after it,
   // typing clears the hint, Esc closes the popup and keeps the draft, a

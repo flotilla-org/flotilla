@@ -5562,6 +5562,27 @@ uishell_rt_agent_follow(UIShell_RichTextState *s, String8 transport, String8 hos
   if(connection == WHEELHOUSE_AGENT_FAILED) { uishell_rt_set_notice(s, push_str8f(rd_frame_arena(), "Can't watch this thread: %S", reason)); }
 }
 
+// The keys of the state documents of the conversation `view` shows, as far
+// as it has read them; none for a View that isn't a conversation.
+internal String8Array
+uishell_rt_documents(Arena *arena, RD_ViewAddress view)
+{
+  String8Array result = {0};
+  if(!str8_match(rd_cfg_from_view(view)->string, str8_lit("rich_text"), 0)) { return result; }
+  UIShell_RichTextState *s = (UIShell_RichTextState *)rd_view_state_from_view(view, 0)->user_data;
+  if(s == 0 || s->doc == 0 || !s->conversation) { return result; }
+  char *error = 0;
+  WheelhouseAgentDocuments *documents = wheelhouse_rich_text_conversation_documents(s->doc, &error);
+  uishell_rt_error(&error);
+  if(documents == 0) { return result; }
+  result.count = documents->document_count;
+  result.v = push_array(arena, String8, result.count);
+  for(U64 i = 0; i < result.count; i += 1)
+  { result.v[i] = push_str8_copy(arena, str8(documents->documents[i].key.data, documents->documents[i].key.len)); }
+  wheelhouse_agent_documents_free(documents);
+  return result;
+}
+
 // A conversation follows its file (#617). It reads the file itself, not
 // through the content cache, so it knows how much the core has, and then
 // reads only what was appended, never the whole file again. A file that

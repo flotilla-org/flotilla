@@ -2576,6 +2576,58 @@ entry_point(CmdLine *cmdline)
     state_check_committed(ws);
   }
 
+  //- A conversation's View Dock shows a state document of its thread
+  // (#700): the slot follows the host, and its plan resolves it to the
+  // host's thread, which the dock's Checklist View watches, after a restart
+  // too.
+  {
+    CFG_Node *dock_ws = state_workspace_labelled(window, str8_lit("critic"));
+    RD_PanelAddress main_panel = rd_panel_from_cfg(state_slot_view(dock_ws, str8_lit("primary")));
+    RD_Arrangement *a = rd_arrangement_from_panel_owner(scratch.arena, main_panel.owner);
+    CFG_Node *chat = rd_cfg_from_view(rd_new_view_tab(a, main_panel.id, str8_lit("rich_text"), str8_zero()));
+    CFG_Node *endpoint = cfg_node_new(rd_state->cfg, chat, str8_lit("agent_endpoint"));
+    cfg_node_new(rd_state->cfg, endpoint, str8_lit("/run/agent.sock"));
+    CFG_Node *thread = cfg_node_new(rd_state->cfg, chat, str8_lit("agent_thread"));
+    cfg_node_new(rd_state->cfg, thread, str8_lit("t1"));
+    rd_arrangement_set(a);
+    state_frame(ws);
+    state_frame(ws);
+    String8 chat_key = push_str8_copy(scratch.arena, uishell_store_setting(chat, str8_lit("slot")));
+    StateCheck(chat_key.size != 0);
+    RD_PanelAddress dock_panel = rd_fixture_leaf(rd_dock_owner_from_view(rd_view_address_from_cfg(chat)));
+    uishell_store_show_document(dock_panel, str8_lit("checklist"));
+    for(U32 i = 0; i < 4; i++) { state_frame(ws); }
+    WheelhouseWorkspaceId id = uishell_sidebar_workspace(uishell_workspace_id_from_cfg(dock_ws));
+    WheelhouseSlots *slots = wheelhouse_slots_get(state->core, id, 0);
+    String8 document_key = str8_zero();
+    for(U64 i = 0; slots && i < slots->slot_count; i++)
+    {
+      WheelhouseViewSpec const *spec = &slots->slots[i].spec;
+      if(spec->content == WHEELHOUSE_SLOT_HOST_DOCUMENT && str8_match(uishell_sidebar_string(spec->relative_to), chat_key, 0) &&
+         str8_match(uishell_sidebar_string(spec->document_key), str8_lit("checklist"), 0))
+      { document_key = push_str8_copy(scratch.arena, uishell_sidebar_string(slots->slots[i].key)); }
+    }
+    wheelhouse_slots_free(slots);
+    StateCheck(document_key.size != 0);
+    CFG_Node *checklist = state_slot_view(dock_ws, document_key);
+    StateCheck(str8_match(checklist->string, str8_lit("checklist"), 0) &&
+               rd_panel_owner_match(rd_panel_from_cfg(checklist).owner, dock_panel.owner) &&
+               str8_match(uishell_store_setting(checklist, str8_lit("agent_endpoint")), str8_lit("/run/agent.sock"), 0) &&
+               str8_match(uishell_store_setting(checklist, str8_lit("agent_thread")), str8_lit("t1"), 0));
+    state_check_committed(ws);
+    ws = state_restart(ws, &theme, str8_zero());
+    state = ws->sidebar;
+    window = cfg_node_from_id(ws->cfg_id);
+    dock_ws = state_workspace_labelled(window, str8_lit("critic"));
+    for(U32 i = 0; i < 2; i++) { state_frame(ws); }
+    checklist = state_slot_view(dock_ws, document_key);
+    chat = state_slot_view(dock_ws, chat_key);
+    StateCheck(str8_match(checklist->string, str8_lit("checklist"), 0) &&
+               rd_panel_owner_match(rd_panel_from_cfg(checklist).owner, rd_dock_owner_from_view(rd_view_address_from_cfg(chat))) &&
+               str8_match(uishell_store_setting(checklist, str8_lit("agent_thread")), str8_lit("t1"), 0));
+    state_check_committed(ws);
+  }
+
   //- A restart restores them all from the workspace records, and the
   // sidebar, the drag's sizes included, from the dashboard record.
   {

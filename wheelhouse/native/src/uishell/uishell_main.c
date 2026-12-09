@@ -110,6 +110,7 @@
 #include "uishell/uishell_views.c"
 #include "uishell/uishell_table.c"
 #include "uishell/uishell_rich_text.c"
+#include "uishell/uishell_agent_documents.c"
 #include "uishell/uishell_jackstay.c"
 #include "shell/shell_inc.c"
 #include "uishell/uishell_automation.c"

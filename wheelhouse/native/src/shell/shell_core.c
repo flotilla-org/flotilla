@@ -4505,7 +4505,10 @@ rd_view_label_from_cfg(CFG_Node *view)
   String8 entity = cfg_node_child_from_string(view, str8_lit("entity_label"))->first->string;
   if(entity.size) { return entity; }
   String8 own = rd_label_from_cfg(view);
-  if(own.size == 0 && cfg_node_child_from_string(view, str8_lit("agent_endpoint"))->first->string.size) { return str8_lit("Conversation"); }
+  if(own.size) { return own; }
+  // A state document's View says which document it shows (#700).
+  if(wh_renderer_from_name(view->string)->content & WH_Content_AgentDocument) { return rd_display_from_code_name(view->string); }
+  if(cfg_node_child_from_string(view, str8_lit("agent_endpoint"))->first->string.size) { return str8_lit("Conversation"); }
   return own;
 }
 
@@ -7410,6 +7413,22 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
                   }
                 }
                 scratch_end(slots_scratch);
+              }
+              // A conversation's dock: the state documents its thread has (#700).
+              if(panel->address.owner.kind == RD_PanelOwnerKind_Dock)
+              {
+                Temp documents_scratch = scratch_begin(0, 0);
+                String8Array documents = uishell_store_dock_documents(documents_scratch.arena, panel->address);
+                for(U64 i = 0; i < documents.count; i++)
+                {
+                  String8 kind = uishell_store_document_kind(documents.v[i]);
+                  if(ui_clicked(ui_buttonf("Show %S###show_document_%S", rd_display_from_code_name(kind), documents.v[i])))
+                  {
+                    uishell_store_show_document(panel->address, documents.v[i]);
+                    ui_ctx_menu_close();
+                  }
+                }
+                scratch_end(documents_scratch);
               }
               String8 close_cmds[] = {{0}, str8_lit("close_panel")};
               U32 close_codepoints[ArrayCount(close_cmds)] = {0, 'o'};

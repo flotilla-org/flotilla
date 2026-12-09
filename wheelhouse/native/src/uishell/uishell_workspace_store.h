@@ -33,6 +33,10 @@ struct UIShell_ViewSpec
   // on this machine, or over ssh on `agent_host` when `agent_transport` is
   // "ssh". A local one's transport and host are empty.
   String8 agent_thread, agent_transport, agent_host;
+  // A state document (#700): by key of the thread host Slot `relative_to`
+  // shows (WHEELHOUSE_SLOT_HOST_DOCUMENT), or of the agent thread above
+  // (WHEELHOUSE_SLOT_AGENT_DOCUMENT).
+  String8 relative_to, document_key;
 };
 
 // What a Renderer is told about `view`'s Slot: its address, its View Spec
@@ -71,6 +75,11 @@ struct UIShell_SlotNotice
   String8 text;
   UIShell_SlotAction actions[2];
 };
+
+// Opens agent thread `thread`, at the endpoint state document View `from`
+// watches, as a conversation beside the host of `from`'s View Dock
+// (uishell_workspace_store.c, "Agent state documents").
+internal void uishell_store_open_thread(CFG_Node *from, String8 thread);
 
 internal U64 uishell_store_notices(Arena *arena, CFG_Node *view, UIShell_SlotNotice *out, U64 cap);
 internal void uishell_store_act(CFG_Node *view, UIShell_SlotAction action);

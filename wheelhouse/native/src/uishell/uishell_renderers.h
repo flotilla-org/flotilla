@@ -7,7 +7,7 @@
 #ifndef UISHELL_RENDERERS_H
 #define UISHELL_RENDERERS_H
 
-// The View Spec content a Renderer can show. The first seven follow
+// The View Spec content a Renderer can show. The first nine follow
 // WHEELHOUSE_SLOT_*'s order (checked in uishell_workspace_store.c).
 typedef U32 WH_ContentKinds;
 enum
@@ -19,14 +19,16 @@ enum
   WH_Content_Facet     = 1<<4, // a provider facet
   WH_Content_CleatSession = 1<<5, // local recipe: a Cleat endpoint's session
   WH_Content_AgentSession = 1<<6, // local recipe: an agent thread's watch stream
+  WH_Content_HostDocument = 1<<7, // a state document of the agent thread a host Slot shows
+  WH_Content_AgentDocument = 1<<8, // local recipe: a state document of an agent thread
   // `wheelhouse:<kind>`: this frontend's own page of the Renderer's kind.
-  WH_Content_Page      = 1<<7,
+  WH_Content_Page      = 1<<9,
   // Content no other Renderer here can show, named rather than dropped.
-  WH_Content_Unshown   = 1<<8,
+  WH_Content_Unshown   = 1<<10,
   // A control view: the Dashboard's arrangement, not a Slot's content.
-  WH_Content_Dashboard = 1<<9,
+  WH_Content_Dashboard = 1<<11,
   // A Rich Text Embed's content, by its media type: an Embedded View.
-  WH_Content_Embed     = 1<<10,
+  WH_Content_Embed     = 1<<12,
 };
 
 // Presentation-settings schemas: the config schema of a Renderer's Views.
@@ -81,6 +83,16 @@ enum
   "@optional @display_name('Container Styles') @description(\"How Containers present: document or chat; by default chat for a conversation.\") 'container_styles': string," \
   "@no_callee_helper @no_revert @default(0) @display_name('Transient') @description(\"Controls whether or not this tab will be automatically replaced.\") 'auto': bool," \
   "}"
+#define UISHELL_AGENT_DOCUMENT_SETTINGS \
+  "@inherit(tab)" \
+  "x:{" \
+  "@optional @description(\"A conversation file whose thread's state document this shows, instead of a watched agent thread.\") 'expression': expr_string," \
+  "@optional @display_name('Document') @description(\"The state document's key, such as checklist.\") 'document': string," \
+  "@optional @display_name('Agent Endpoint') @description(\"The socket of the producer whose thread this watches.\") 'agent_endpoint': string," \
+  "@optional @display_name('Agent Thread') @description(\"The thread watched at the agent endpoint.\") 'agent_thread': string," \
+  "@optional @display_name('Agent Transport') @description(\"How the agent endpoint is reached: local, or ssh to the agent host.\") 'agent_transport': string," \
+  "@optional @display_name('Agent Host') @description(\"The ssh destination of a remote agent endpoint.\") 'agent_host': string," \
+  "}"
 #define UISHELL_NO_SETTINGS ""
 
 // Column helpers, so an entry can say it has none.
@@ -132,6 +144,12 @@ enum
   X(rich_text, rich_text, WH_STATE(UIShell_RichTextState), WH_Content_File|WH_Content_AgentSession|WH_Content_Page, \
     RD_ViewTrait_Content|RD_ViewTrait_LiveDragPreview|RD_ViewTrait_Visualizer|RD_ViewTrait_VersionedSurface|RD_ViewTrait_Listed, \
     0, WorkspaceRegion, WH_NO_EXPAND, UISHELL_RICH_TEXT_SETTINGS, WH_NO_PLACEHOLDER) \
+  X(checklist, checklist, WH_STATE(UIShell_AgentDocumentState), WH_Content_HostDocument|WH_Content_AgentDocument|WH_Content_Page, \
+    RD_ViewTrait_Content|RD_ViewTrait_Visualizer|RD_ViewTrait_Listed, \
+    0, WorkspaceRegion, WH_NO_EXPAND, UISHELL_AGENT_DOCUMENT_SETTINGS, WH_NO_PLACEHOLDER) \
+  X(agent_tasks, agent_tasks, WH_STATE(UIShell_AgentDocumentState), WH_Content_HostDocument|WH_Content_AgentDocument|WH_Content_Page, \
+    RD_ViewTrait_Content|RD_ViewTrait_Visualizer|RD_ViewTrait_Listed, \
+    0, WorkspaceRegion, WH_NO_EXPAND, UISHELL_AGENT_DOCUMENT_SETTINGS, WH_NO_PLACEHOLDER) \
   X(jackstay, jackstay, WH_NO_STATE, WH_Content_Jackstay|WH_Content_Page, \
     RD_ViewTrait_Content|RD_ViewTrait_Visualizer|RD_ViewTrait_ExpressionDrop|RD_ViewTrait_VersionedSurface, \
     0, WorkspaceRegion, WH_NO_EXPAND, UISHELL_NO_SETTINGS, WH_NO_PLACEHOLDER) \
@@ -199,7 +217,9 @@ enum
   X(markdown, WH_Content_File, "", "text/markdown", rich_text, "", "") \
   X(conversation, WH_Content_File, "", WH_CONVERSATION_MEDIA_TYPE, rich_text, "", "") \
   X(table_embed, WH_Content_Embed, "", "application/vnd.flotilla.table", table, "", "") \
-  X(code_embed, WH_Content_Embed, "", "application/vnd.flotilla.code", text, "", "")
+  X(code_embed, WH_Content_Embed, "", "application/vnd.flotilla.code", text, "", "") \
+  X(checklist, WH_Content_AgentDocument, "", WH_CHECKLIST_MEDIA_TYPE, checklist, "", "") \
+  X(agent_tasks, WH_Content_AgentDocument, "", WH_TASKS_MEDIA_TYPE, agent_tasks, "", "")
 
 // Each Renderer's place in the list.
 typedef enum WH_RendererIndex

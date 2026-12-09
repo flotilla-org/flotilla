@@ -46,6 +46,8 @@ UIShell_VocabTable:
   {terminal            ""                     "Terminal"                         ""                        Machine}
   {terminal_fixture    ""                     "Terminal Fixture"                 ""                        Machine}
   {sessions            ""                     "Sessions"                         ""                        List}
+  {checklist           ""                     "Checklist"                        ""                        CheckFilled}
+  {agent_tasks         ""                     "Agent Tasks"                      ""                        Threads}
   {binary              ""                     "Binary"                           ""                        Grid}
   {output              _                      "Output"                           _                         List}
   {command             _                      "Command"                          _                         Palette}
