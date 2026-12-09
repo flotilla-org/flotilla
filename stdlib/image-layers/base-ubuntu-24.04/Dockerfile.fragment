@@ -1,39 +1,23 @@
 # OS base (ADR 0062, A2). The generator replaces ${BASE} with this layer's
-# digest-pinned `from` and emits PIN_APT_SNAPSHOT_VERSION after this line.
+# digest-pinned `from` and emits PIN_APT_REFRESH_VERSION after this line.
 FROM ${BASE}
 ARG DEBIAN_FRONTEND=noninteractive
 
-# apt reads only the dated snapshot, for this layer and every layer above it.
-# One URI serves amd64 and arm64: Launchpad's primary archive snapshot carries
-# the ports architectures too, so the image's archive/ports split is dropped.
-#
-# ca-certificates bootstrap: the stock image has no CA bundle, and
-# snapshot.ubuntu.com is HTTPS-only (plain HTTP redirects to HTTPS). The first
-# update and the ca-certificates install therefore skip TLS peer verification.
-# This does not weaken integrity: apt still verifies the snapshot's InRelease
-# signature against the image's ubuntu-archive-keyring and every package
-# against the signed hashes, exactly as it does over the archive's plain-HTTP
-# default. Every later apt call, here and in other layers, verifies TLS.
+# apt reads the stock image's sources: Ubuntu's archive and security mirrors
+# (ports for arm64), over plain HTTP; apt verifies the signed InRelease and
+# every package hash. Packages are whatever the archive holds when this layer
+# builds; the pushed image's digest is the reproducible artifact. The refresh
+# date is part of this layer's identity and is used below, so bumping it
+# rebuilds the layer (and every image above it) against the current archive.
 # Timeout bounds both connection establishment and stalled reads; retries
-# absorb brief archive outages. Write this before the CA bootstrap as well.
+# absorb brief archive outages.
 RUN set -eu; \
     printf '%s\n' \
         'Acquire::Retries "3";' \
         'Acquire::http::Timeout "30";' \
         'Acquire::https::Timeout "30";' \
         > /etc/apt/apt.conf.d/80flotilla-network; \
-    rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*; \
-    printf '%s\n' \
-        'Types: deb' \
-        "URIs: https://snapshot.ubuntu.com/ubuntu/${PIN_APT_SNAPSHOT_VERSION}/" \
-        'Suites: noble noble-updates noble-security' \
-        'Components: main restricted universe multiverse' \
-        'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' \
-        'Check-Valid-Until: no' \
-        > /etc/apt/sources.list.d/ubuntu.sources; \
-    apt-get -o Acquire::https::Verify-Peer=false -o Acquire::https::Verify-Host=false update; \
-    apt-get -o Acquire::https::Verify-Peer=false -o Acquire::https::Verify-Host=false \
-        install -y --no-install-recommends ca-certificates; \
+    printf '%s\n' "${PIN_APT_REFRESH_VERSION}" > /etc/apt/flotilla-refresh; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
         bash \
