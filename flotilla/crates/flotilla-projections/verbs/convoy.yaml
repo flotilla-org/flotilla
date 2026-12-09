@@ -1,0 +1,5 @@
+# yaml-language-server: $schema=../../../verbs/verbs.schema.json
+- verb: convoy.explain
+  label: Explain convoy
+  help: Why the convoy is where it is, and what it waits on
+  picks: each

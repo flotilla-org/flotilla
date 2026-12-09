@@ -1,7 +1,8 @@
-//! The verb catalog: each registered verb's declaration and presentation, checked once, at load
-//! (#4182 rulings 2 revised and 10). The declaring crates register them (#4267 ruling 1). A verb whose declaration fails the
-//! check is listed with the reason in `broken`, never dropped, and the route refuses to run it.
-//! Checks of the presentation entry itself come with the entries baked from YAML (#4198).
+//! The verb catalog: each registered verb's declaration and presentation, checked once, at load.
+//! The declaring crates register them and the entries their build scripts baked from
+//! `verbs/<kind>.yaml`. A verb whose declaration or entry fails the check is listed with the
+//! reason in `broken`, never dropped, and the route refuses to run it. An entry naming no
+//! registered verb is logged and set aside.
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -11,7 +12,9 @@ use async_trait::async_trait;
 use flotilla_address::{Address, Kind};
 use flotilla_protocol::table::Row;
 use flotilla_schema::{ColumnType, Layout, Table, TableRole, TableSet};
-use flotilla_verbs::{Handler, ParamDeclaration, ParamType, Picks, Presentation, Registered, VerbDeclaration, VerbEffect, VerbRegistry};
+use flotilla_verbs::{
+    Handler, ParamDeclaration, ParamType, Picks, Presentation, Registered, VerbDeclaration, VerbEffect, VerbRegistry, Verbs,
+};
 use serde_json::{json, Map, Value};
 
 use super::when::Condition;
@@ -42,7 +45,7 @@ pub(crate) struct Entry {
 
 impl Entry {
     pub(crate) fn label(&self) -> String {
-        self.presentation.label.map(str::to_owned).unwrap_or_else(|| generated_label(self.declaration.name))
+        self.presentation.label.clone().unwrap_or_else(|| generated_label(self.declaration.name))
     }
 
     pub(crate) fn picks(&self) -> Picks {
@@ -71,8 +74,22 @@ pub(crate) struct Catalog {
 impl Catalog {
     /// Lists every registered verb and checks its meaning against `subjects`' tables.
     pub(crate) fn new(registry: VerbRegistry, subjects: &dyn Subjects) -> Self {
+        Self::checked(registry, subjects).0
+    }
+
+    /// [`Catalog::new`], and the presentation entries naming no registered verb, which are
+    /// logged and otherwise set aside.
+    pub(crate) fn checked(registry: VerbRegistry, subjects: &dyn Subjects) -> (Self, Vec<String>) {
+        let Verbs { verbs, unmatched } = registry.into_verbs();
         let mut entries = BTreeMap::new();
-        for Registered { handler, presentation } in registry.into_verbs() {
+        // Each kind's default is the first of its defaults by name; any other is broken.
+        let mut first_defaults: BTreeMap<Kind, &'static str> = BTreeMap::new();
+        for registered in verbs.iter().filter(|registered| registered.presentation.default) {
+            let declaration = registered.handler.declaration();
+            let first = first_defaults.entry(declaration.subject).or_insert(declaration.name);
+            *first = (*first).min(declaration.name);
+        }
+        for Registered { handler, presentation } in verbs {
             let declaration = handler.declaration();
             let mut problems = Vec::new();
             let when = presentation
@@ -86,8 +103,22 @@ impl Catalog {
                     for condition in when.iter().filter(|condition| !columns.contains(condition.column.as_str())) {
                         problems.push(format!("`{}` is not a column of `{}`", condition.column, table.name));
                     }
+                    for column in presentation.confirm_columns().into_iter().filter(|column| !columns.contains(column)) {
+                        problems.push(format!("confirm names `{column}`, which is not a column of `{}`", table.name));
+                    }
                 }
                 None => problems.push(format!("no table serves `{}` subjects", declaration.subject)),
+            }
+            if declaration.effect == VerbEffect::Destructive && presentation.confirm.is_none() {
+                problems.push("a destructive verb needs a confirm".into());
+            }
+            if presentation.picks == Picks::Set && !declaration.set {
+                problems.push("the verb takes one subject at a time, so it cannot pick a set".into());
+            }
+            if let Some(first) =
+                first_defaults.get(&declaration.subject).filter(|first| presentation.default && **first != declaration.name)
+            {
+                problems.push(format!("`{first}` is already the `{}` default", declaration.subject));
             }
             let mut defaults = Map::new();
             for param in &declaration.params {
@@ -103,7 +134,11 @@ impl Catalog {
             let broken = (!problems.is_empty()).then(|| problems.join("; "));
             entries.insert(entry.declaration.name, Entry { broken, ..entry });
         }
-        Self { entries }
+        let unmatched = unmatched.into_iter().map(|entry| entry.verb).collect::<Vec<_>>();
+        for verb in &unmatched {
+            tracing::warn!(%verb, "a verb presentation entry names no registered verb");
+        }
+        (Self { entries }, unmatched)
     }
 
     pub(crate) fn get(&self, name: &str) -> Option<&Entry> {

@@ -121,7 +121,7 @@ fn source_fingerprint(workspace_root: &Path) -> Result<String, String> {
     Ok(format!("{hash:016x}"))
 }
 
-fn main() {
+pub(crate) fn main() {
     println!("cargo::rerun-if-env-changed=FLOTILLA_BUILD_ID");
 
     let manifest_dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("Cargo sets CARGO_MANIFEST_DIR"));

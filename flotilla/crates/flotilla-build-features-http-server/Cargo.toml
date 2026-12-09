@@ -23,7 +23,7 @@ memchr = { version = "2" }
 mio = { version = "1", features = ["net", "os-ext", "os-poll"] }
 once_cell = { version = "1", features = ["std", "critical-section", "portable-atomic", "race"] }
 percent-encoding = { version = "2" }
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["alloc", "derive", "rc"] }
 serde_core = { version = "1", features = ["alloc", "rc"] }
 serde_json = { version = "1", features = ["alloc", "float_roundtrip", "raw_value"] }
 smallvec = { version = "1", default-features = false, features = ["const_generics", "const_new"] }

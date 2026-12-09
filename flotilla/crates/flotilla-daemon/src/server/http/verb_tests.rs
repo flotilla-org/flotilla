@@ -130,12 +130,17 @@ async fn fixture() -> Fixture {
     let rows = [(RUNNING, "Running"), (OTHER, "Running"), (LANDED, "Landed")]
         .map(|(address, phase)| (address.to_owned(), Row::from([("status.phase".into(), json!(phase))])));
     let subjects = Arc::new(Rows(rows.into()));
-    let presentation =
-        Presentation { label: Some("Touch convoy"), picks: Picks::Each, when: vec![".status.phase != Landed"], ..Presentation::default() };
+    let presentation = Presentation {
+        label: Some("Touch convoy".into()),
+        picks: Picks::Each,
+        when: vec![".status.phase != Landed".into()],
+        ..Presentation::new("convoy.touch")
+    };
     let mut registry = VerbRegistry::new();
     let counted = Counted { runs: Arc::clone(&runs), touched: Arc::clone(&touched), callers: Arc::clone(&callers) };
-    registry.register(counted, presentation).unwrap();
-    registry.register(Looked, Presentation::default()).unwrap();
+    registry.register(counted).unwrap();
+    registry.register(Looked).unwrap();
+    registry.present([presentation]).unwrap();
     let verbs = verbs::serve(registry, subjects);
     let router = HttpRouter::builder()
         .reads(flotilla_read_surface::ResourceReads::new())
@@ -570,7 +575,7 @@ async fn a_convoy_rows_address_acts_on_that_rows_convoy() {
     let retired = retired.expect("the landed convoy");
     let mut registry = VerbRegistry::new();
     flotilla_store::register_subjects(&mut registry).unwrap();
-    registry.register(Records, Presentation::default()).unwrap();
+    registry.register(Records).unwrap();
     let router = HttpRouter::builder()
         .reads(reads)
         .daemon(Arc::clone(&daemon))
@@ -647,7 +652,7 @@ async fn an_engine_kinds_row_address_acts_on_that_rows_record() {
     }
     let mut registry = VerbRegistry::new();
     registry.register_subject(sessions_of_coder()).unwrap();
-    registry.register(SessionNames, Presentation::default()).unwrap();
+    registry.register(SessionNames).unwrap();
     let router = HttpRouter::builder()
         .reads(flotilla_read_surface::ResourceReads::new())
         .daemon(Arc::clone(&daemon))
