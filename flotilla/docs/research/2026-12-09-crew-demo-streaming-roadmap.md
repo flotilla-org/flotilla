@@ -1,7 +1,7 @@
 # Crew demos: capture, offer and stream to Wheelhouse
 
 **Date:** 2026-12-09
-**Status:** draft roadmap from a design discussion with Robert. Decisions below are agreed; the offer model was settled with the governor (decision 9). Open questions wait on the Wheelhouse owner. No code changes.
+**Status:** draft roadmap from a design discussion with Robert. Decisions below are agreed. Of the open questions, discovery waits on the Wheelhouse owner; the others are for later steps. No code changes.
 **Repos:** flotilla, drydock, rigging (Tender), jackstay, porthole, katzensteg, wheelhouse, luchs
 
 ## Goal
@@ -38,11 +38,11 @@ The gap: Jackstay's shared memory cannot cross hosts, so a remote viewer needs a
 6. **Linux capture:** a porthole X11 adapter on the `display-x11` Xvfb now, reading Xvfb's `-shmem` framebuffer directly, with XDamage for changes and XTest for input, as tembo/voxl does. The crew's agent and the human viewer then drive the same thing through the same layer. The end state is a small headless wlroots compositor with Xwayland in porthole, publishing frames from its own buffers with its own damage and input. wlroots' pixman renderer keeps it GPU-optional. Katzensteg remains the route for SDL demos, and the gamescope fork a katzensteg route for games on GPU hosts.
 7. **Codecs are negotiated and easy to swap.** The baseline is VP9 in software through libvpx (BSD), 4:2:0 by default and 4:4:4 when both ends support it, as RustDesk does. The fast path is hardware H.264 or HEVC where both ends have it (VideoToolbox Mac to Mac today; NVENC or VAAPI later). H.264 is for a browser viewer later. x264 is optional (GPL), built separately if VP9's CPU cost is too high. A spike settles the numbers.
 8. **Order:** a demo web server first, then a recorded demo, then a view-only live stream, then interaction, then latent offers. The media work runs in parallel from the start.
-9. **No offer resource kind** (the governor's recommendation, [#4747](https://github.com/flotilla-org/flotilla/pull/4747#issuecomment-7561883042)). Each offer maps onto something that already exists:
+9. **No offer resource kind** (Robert's decision, on the governor's recommendation in [#4747](https://github.com/flotilla-org/flotilla/pull/4747#issuecomment-7561883042)). Each offer maps onto something that already exists:
    - **Running offers** (a web server, a live stream) are the Tender publications under the vessel's scope, labelled `http` or `jackstay`. Surfaces derive offer rows from them when they read, and show them on the vessel or convoy. Nothing is stored.
    - **Recorded offers** are `recording` Artifacts linked to the vessel. A real `demo-video` promise kind is how the crew says the demo is done.
    - **Latent offers** need one declared fact: what to start and which socket to publish. It lives on the crew's promise, a live-demo promise kind. Opening it is a Regard, and resume, start and publish follow from that.
-   - **Who may view or control** is a Lend to a role or a person, with a mode and an expiry. Read-only is view and shared-write is take-control. Because an owner's release waits while an unexpired lend exists, lending a latent demo also keeps its vessel (suspended) until the lend expires or is returned.
+   - **Who may view or control** is a Lend to a role or a person, with a mode and an expiry. Read-only is view and shared-write is take-control. What is lent is the demo: its process and the socket it publishes, which CONTEXT.md's Lend already names as lendable ("a process with an open port, a jackstay stream"). The owner's release of that process waits while an unexpired lend exists.
 
    A dedicated kind would only be justified by state none of these hold.
 
@@ -55,7 +55,7 @@ The gap: Jackstay's shared memory cannot cross hosts, so a remote viewer needs a
 3. **Recorded demo.** porthole or katzensteg records the capture to an mp4 `recording` artifact; Wheelhouse plays it (probably an HTML video page in Luchs). This makes the `demo-video` promise kind real.
 4. **Live stream offer (view-only).** The crew's sender socket goes out through a drydock exposure and Tender with a `jackstay` label; on the viewer's host a receiver binds it and republishes local Jackstay; Wheelhouse opens it from the offer.
 5. **Interaction.** View-only by default, with an explicit take-control that hands Jackstay's single-controller input from the agent to the human and back.
-6. **Latent offers.** A live-demo promise kind declares the start command and the socket to publish, and what of that persists once the promise is kept. Opening the offer is a Regard: flotilla resumes the drydock vessel, starts the demo and publishes it. Tender reports the Binding unavailable until the demo answers. Idle suspends it again. A Lend on the demo holds the vessel past the convoy's end until the lend expires or is returned.
+6. **Latent offers.** A live-demo promise kind declares the start command and the socket to publish, and what of that persists once the promise is kept. Opening the offer is a Regard: flotilla resumes the drydock vessel, starts the demo and publishes it. Tender reports the Binding unavailable until the demo answers. Idle suspends it again. Whether the vessel outlives its convoy for this is open (question 5).
 
 ### Track B: media (jackstay, porthole, katzensteg)
 
@@ -76,6 +76,7 @@ The stream joins Track A at A4. Until then each track is usable on its own.
 2. **Control handoff:** whether a human taking control pauses the agent, and how the agent learns of it. Needed by A5.
 3. **Viewer reach beyond Robert:** with access as Lend terms (decision 9), what remains is reach: Tender's audience is the Trusted Group, so a viewer outside it needs another route. Needed before any shared demo.
 4. **Porthole on headless Linux:** what its agent-approval flow and daemon look like without a desktop session.
+5. **Keeping a latent demo's vessel past its convoy:** a Lend holds the release of the lent process, which keeps its vessel only if lending the process holds the vessel too. It also needs the vessel suspended rather than destroyed when the convoy ends ([#4743](https://github.com/flotilla-org/flotilla/issues/4743), not landed). Needed by A6.
 
 ## Prior art consulted
 
