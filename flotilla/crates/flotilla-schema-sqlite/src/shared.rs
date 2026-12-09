@@ -529,9 +529,10 @@ pub(crate) fn check_kind_tables(conn: &Connection, kinds: &KindRegistry, home: &
 
 /// Before `table` is rebuilt, removes each record of another home holding a row the rebuilt table's
 /// guards refuse: a code the earlier build did not know, applied without the datum this build
-/// requires of it. The record's rows go from every table of its kind and its identity's sequence
-/// returns to zero, so that home's records of the kind are taken again. A row of this store's own
-/// home is left to fail the rebuild, which refuses the open.
+/// requires of it. The record's rows go from every table of its kind, its identity's sequence
+/// returns to zero, and its home's stream watermark goes, so the next round from that home is a
+/// snapshot that takes it again. A row of this store's own home is left to fail the rebuild, which
+/// refuses the open.
 fn leave_out_refused(conn: &Connection, set: &TableSet, table: &Table, present: &[String], home: &str) -> Result<(), StoreError> {
     if table.guards.is_empty() {
         return Ok(());
@@ -547,7 +548,7 @@ fn leave_out_refused(conn: &Connection, set: &TableSet, table: &Table, present: 
         .collect();
     let passes: Vec<String> = table.guards.iter().map(|guard| format!("coalesce(({}), 1)", crate::ddl::GuardSql::check(guard))).collect();
     let refused = format!(
-        "SELECT DISTINCT r.{owner} FROM (SELECT {columns} FROM {name}) AS r \
+        "SELECT DISTINCT r.{owner}, i.home FROM (SELECT {columns} FROM {name}) AS r \
          JOIN resource_identity i ON i.id = r.{owner} JOIN strings s ON s.id = i.home \
          WHERE s.s <> ?1 AND NOT ({passes})",
         owner = owner(table),
@@ -555,12 +556,16 @@ fn leave_out_refused(conn: &Connection, set: &TableSet, table: &Table, present: 
         name = quote_ident(&table.name),
         passes = passes.join(" AND "),
     );
-    let ids = conn.prepare(&refused)?.query_map([home], |row| row.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-    for id in ids {
+    let refused = conn
+        .prepare(&refused)?
+        .query_map([home], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (id, home) in refused {
         for kind_table in &set.tables {
             conn.execute(&format!("DELETE FROM {} WHERE {} = ?1", quote_ident(&kind_table.name), owner(kind_table)), [id])?;
         }
         conn.execute("UPDATE resource_identity SET seq = 0 WHERE id = ?1", [id])?;
+        conn.execute(HOME_MARK_RESET, [home])?;
     }
     Ok(())
 }
