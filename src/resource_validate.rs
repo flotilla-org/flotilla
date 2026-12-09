@@ -591,7 +591,8 @@ fn validate_ops_files(files: &[OperationalEntryFile]) -> Result<usize> {
     let mut errors = Vec::new();
     for file in files {
         match parse_operational_entry(&file.contents) {
-            Ok(Some(_)) => count += 1,
+            Ok(Some(entry)) if entry.unknown_fields.is_empty() => count += 1,
+            Ok(Some(entry)) => errors.extend(entry.unknown_fields.iter().map(|field| format!("{}: unknown field `{field}`", file.path))),
             Ok(None) => {}
             Err(error) => errors.push(format!("{}: {error}", file.path)),
         }

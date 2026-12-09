@@ -31,8 +31,8 @@ use tracing::{info, warn};
 // Declared in flotilla-resources for the definitions import (#3824 layer 2b); this path goes with
 // the annotation writers when the definitions move onto the engine (layer 2b-ii).
 pub use flotilla_resources::definition_provenance::{
-    MANIFEST_MANAGED_BY_VALUE, MANIFEST_PATH_ANNOTATION, MANIFEST_RECONCILER_ROOT_ANNOTATION, MANIFEST_REVISION_ANNOTATION,
-    MANIFEST_SOURCE_ANNOTATION,
+    IGNORED_FIELDS_ANNOTATION, MANIFEST_MANAGED_BY_VALUE, MANIFEST_PATH_ANNOTATION, MANIFEST_RECONCILER_ROOT_ANNOTATION,
+    MANIFEST_REVISION_ANNOTATION, MANIFEST_SOURCE_ANNOTATION,
 };
 pub const LAST_APPLIED_HASH_ANNOTATION: &str = "flotilla.work/last-applied-hash";
 pub const MANIFEST_BASELINE_HASH_ANNOTATION: &str = "flotilla.work/manifest-baseline-hash";
@@ -940,8 +940,24 @@ impl ResourceManifestReconciler {
     /// Applies `document`. Ownership enforcement can preserve protected fields, so the stored spec
     /// may differ from the requested manifest: the root records the hash of what was persisted
     /// ([`Self::stored_spec_hash`]) as the baseline, so the next pass does not read that
-    /// preservation as drift.
-    async fn apply_manifest_document(&self, document: Value) -> Result<(), String> {
+    /// preservation as drift. Each field `document`, or the operational entry it was read from,
+    /// holds and this build does not declare is logged as it is written.
+    async fn apply_manifest_document(&self, mut document: Value) -> Result<(), String> {
+        let carried = document
+            .pointer_mut("/metadata/annotations")
+            .and_then(Value::as_object_mut)
+            .and_then(|annotations| annotations.remove(IGNORED_FIELDS_ANNOTATION));
+        let undeclared = read_resource_document(&document).map_err(|error| error.to_string())?;
+        let path = document.pointer("/metadata/annotations").and_then(|annotations| annotations.get(MANIFEST_PATH_ANNOTATION)).cloned();
+        for field in carried
+            .as_ref()
+            .and_then(Value::as_str)
+            .into_iter()
+            .flat_map(|fields| fields.split(", "))
+            .chain(undeclared.iter().map(String::as_str))
+        {
+            warn!(path = ?path, kind = ?document.get("kind"), name = ?document.pointer("/metadata/name"), field, "ignoring a manifest field this build does not declare");
+        }
         self.reads.apply(&self.default_namespace, document).await.map_err(|error| error.to_string())?;
         Ok(())
     }
