@@ -679,6 +679,7 @@ impl ArtifactSubjectBinding {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
+#[serde(try_from = "CrewSourceRecord")]
 pub enum CrewSource {
     Agent {
         selector: Selector,
@@ -690,6 +691,33 @@ pub enum CrewSource {
     Tool {
         command: String,
     },
+}
+
+/// A crew member is an agent or a tool by which of `selector` and `command` it names, so a
+/// field neither variant declares does not change which one it is.
+#[derive(Deserialize)]
+struct CrewSourceRecord {
+    selector: Option<Selector>,
+    #[serde(default)]
+    prompt: Option<String>,
+    #[serde(default)]
+    brief_template: Option<String>,
+    command: Option<String>,
+}
+
+impl TryFrom<CrewSourceRecord> for CrewSource {
+    type Error = &'static str;
+
+    fn try_from(record: CrewSourceRecord) -> Result<Self, Self::Error> {
+        match record {
+            CrewSourceRecord { selector: Some(selector), prompt, brief_template, command: None } => {
+                Ok(Self::Agent { selector, prompt, brief_template })
+            }
+            CrewSourceRecord { selector: None, prompt: None, brief_template: None, command: Some(command) } => Ok(Self::Tool { command }),
+            CrewSourceRecord { selector: None, command: None, .. } => Err("a crew member names a selector or a command"),
+            CrewSourceRecord { command: Some(_), .. } => Err("a crew member with a command names no selector, prompt or brief_template"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
