@@ -993,7 +993,6 @@ impl Write<'_> {
             if identity.home == ctx.runtime.home {
                 return Err(StoreError::OwnHome { home: identity.home.clone() });
             }
-            ctx.sql(identity.kind)?;
             let id = ctx.ensure_identity(identity)?;
             let seq = i64::try_from(home_seq).map_err(|_| Malformed::Sequence { home_seq })?;
             ctx.set_identity_seq(id, seq)
@@ -1308,9 +1307,10 @@ impl Write<'_> {
     /// begins (#3208 snapshot plus tail): the rows as the snapshot holds them, records stamps
     /// included, and the objects they name. The identity's sequence becomes the snapshot's version,
     /// so the resource's entries after it apply in order. A snapshot is no event: nothing is
-    /// logged, and the entries before it stay with their home. Refused as `OwnHome` for this
-    /// store's own resources, `UnknownKind`, and `Exists` when the resource's rows or an entry at
-    /// or past the version are already here.
+    /// logged, and the entries before it stay with their home. A kind this build does not register
+    /// writes no rows: its identity, sequence and carried entries only, as an entry of it applies.
+    /// Refused as `OwnHome` for this store's own resources, and `Exists` when the resource's rows or
+    /// an entry at or past the version are already here.
     pub fn restore(&mut self, snapshot: &Snapshot) -> Result<Stamp, StoreError> {
         let stamp = self.guarded(|ctx| ctx.restore(snapshot))?;
         self.pending.applied.insert(snapshot.kind);
@@ -2280,7 +2280,6 @@ impl Ctx<'_> {
     /// it carries, and the identity's sequence moved, so later entries of the resource follow it
     /// and a build that registers the kind finds them. No rows are written.
     fn apply_unregistered(&mut self, event: &Event, known: Option<ResourceId>, sequence: i64) -> Result<Applied, StoreError> {
-        self.require_change(event)?;
         let identity = event.identity();
         let id = match known {
             Some(id) => id,
@@ -2351,7 +2350,7 @@ impl Ctx<'_> {
 
     /// Seeds a resource from its snapshot: see [`Write::restore`].
     fn restore(&mut self, snapshot: &Snapshot) -> Result<Stamp, StoreError> {
-        let root = self.sql(snapshot.kind)?.root_version.clone();
+        let root = self.runtime.sql.get(&snapshot.kind).map(|sql| sql.root_version.clone());
         if snapshot.home == self.runtime.home {
             return Err(StoreError::OwnHome { home: snapshot.home.clone() });
         }
@@ -2362,22 +2361,25 @@ impl Ctx<'_> {
         let identity = Identity { kind: snapshot.kind, name: snapshot.name.clone(), home: snapshot.home.clone() };
         let exists = || StoreError::Exists { kind: identity.kind, name: identity.name.clone() };
         let id = self.ensure_identity(&identity)?;
-        if self.identity_seq(id)? >= snapshot.version
-            || self.conn.prepare_cached(&root)?.query_row([id.0], |_| Ok(())).optional()?.is_some()
-        {
+        if self.identity_seq(id)? >= snapshot.version {
             return Err(exists());
         }
-        let tables = self.sql(snapshot.kind)?.tables.len();
-        if snapshot.rows.tables.len() != tables || snapshot.rows.tables[0].len() != 1 {
-            return Err(Malformed::Shape { table: self.sql(snapshot.kind)?.tables[0].name.clone() }.into());
+        if let Some(root) = &root {
+            if self.conn.prepare_cached(root)?.query_row([id.0], |_| Ok(())).optional()?.is_some() {
+                return Err(exists());
+            }
+            let tables = self.sql(snapshot.kind)?.tables.len();
+            if snapshot.rows.tables.len() != tables || snapshot.rows.tables[0].len() != 1 {
+                return Err(Malformed::Shape { table: self.sql(snapshot.kind)?.tables[0].name.clone() }.into());
+            }
+            let mut ops = vec![Op::Root { values: snapshot.rows.tables[0][0].values.clone() }];
+            for (table, rows) in snapshot.rows.tables.iter().enumerate().skip(1) {
+                ops.extend(rows.iter().map(|row| Op::Insert { table, key: row.key.clone(), values: row.values.clone() }));
+            }
+            self.put_objects(&snapshot.rows.objects)?;
+            self.check_objects(&ops, &snapshot.rows.objects)?;
+            self.execute(snapshot.kind, id, &ops, sequence, None)?;
         }
-        let mut ops = vec![Op::Root { values: snapshot.rows.tables[0][0].values.clone() }];
-        for (table, rows) in snapshot.rows.tables.iter().enumerate().skip(1) {
-            ops.extend(rows.iter().map(|row| Op::Insert { table, key: row.key.clone(), values: row.values.clone() }));
-        }
-        self.put_objects(&snapshot.rows.objects)?;
-        self.check_objects(&ops, &snapshot.rows.objects)?;
-        self.execute(snapshot.kind, id, &ops, sequence, None)?;
         self.set_identity_seq(id, sequence)?;
         if let Some(created_at) = snapshot.created_at {
             self.conn.prepare_cached(IDENTITY_RESTORE_CREATED)?.execute(params![created_at.0, id.0])?;
