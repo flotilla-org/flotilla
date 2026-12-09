@@ -558,10 +558,13 @@ fn stored_codes(sql: &str, column: &str) -> Option<Vec<String>> {
 /// Rebuilds `table` with its current definition, following SQLite's procedure for other table
 /// schema changes (https://sqlite.org/lang_altertable.html#otheralter): create it under a
 /// temporary name, copy every row, drop the old table, rename the new one to the old name, and
-/// recreate the indexes and triggers the drop removed and the views that name the table. Tables
-/// whose foreign keys reference it name it, not its storage, so they reference the new table.
-/// `present` are the old table's columns, which are copied; a column it lacks takes its default.
+/// recreate the indexes and triggers the drop removed. Tables whose foreign keys reference it
+/// name it, not its storage, so they reference the new table. `present` are the old table's
+/// columns, which are copied; a column it lacks takes its default.
 ///
+/// The views that name the table are dropped and not recreated here: their stored statements are
+/// the earlier build's, and may name a column this rebuild retires. [`sync_views`], which runs
+/// after the column check, creates every view this build declares from its own definition.
 /// Dependent views are found by the quoted table name, as `ddl.rs` and `shared.rs` write every
 /// view. A view naming the table unquoted, and a trigger on another table naming it, are not
 /// found; the rename then fails with "no such table" and the open transaction rolls back.
@@ -585,7 +588,7 @@ fn widen_table(conn: &Connection, set: &TableSet, table: &Table, present: &[Stri
         temporary_name = quote_ident(&temporary.name),
         copied = present.iter().filter(|column| !table.retired.contains(column)).map(|column| quote_ident(column)).collect::<Vec<_>>().join(", "),
     ));
-    for (_, _, sql) in &dependents {
+    for (_, _, sql) in dependents.iter().filter(|(kind, _, _)| kind != "view") {
         batch.push_str(&format!("{sql};\n"));
     }
     conn.execute_batch(&batch)?;
