@@ -356,13 +356,7 @@ pub(super) async fn check(inventory: &[Value], retired: &BTreeSet<(String, Strin
                             } else {
                                 check_identity(probes, local, status.registry_digest.as_deref()).await
                             };
-                            report.record(
-                                Category::Images,
-                                &identity,
-                                status.registry_digest.as_deref().unwrap_or(local),
-                                result,
-                                waiver,
-                            );
+                            report.record(Category::Images, &identity, status.registry_digest.as_deref().unwrap_or(local), result, waiver);
                         } else if let Some(registry) = &status.registry_digest {
                             report.record(Category::Images, &identity, registry, probes.image(registry).await, waiver);
                         } else if docker.image_build_ref.is_none() {
