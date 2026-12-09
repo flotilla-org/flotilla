@@ -86,7 +86,20 @@ pub(in crate::server) async fn respond(method: &str, target: &str, reads: &Resou
         };
     }
 
-    if path == "/apis/flotilla.work/v1" {
+    let Some(versioned) = path.strip_prefix("/apis/") else {
+        return Reply::error(404, "unknown resource API path");
+    };
+    let (stated, rest) = match versioned.split_once('/') {
+        Some((group, rest)) => match rest.split_once('/') {
+            Some((version, rest)) => (format!("{group}/{version}"), Some(rest)),
+            None => (versioned.trim_end_matches('/').to_owned(), None),
+        },
+        None => return Reply::error(404, "unknown resource API path"),
+    };
+    if let Err(refusal) = flotilla_protocol::versions::agree_api_version(&stated, "flotilla.work") {
+        return Reply::error(404, &refusal);
+    }
+    if rest.is_none_or(str::is_empty) {
         let mut namespaces = match reads.namespaces().await {
             Ok(namespaces) => namespaces,
             Err(error) => return Reply::resource_error(error),
@@ -123,8 +136,8 @@ pub(in crate::server) async fn respond(method: &str, target: &str, reads: &Resou
     };
     let segments = segments.iter().map(|segment| segment.as_ref()).collect::<Vec<_>>();
     let (namespace, kind, name) = match segments.as_slice() {
-        ["apis", "flotilla.work", "v1", "namespaces", namespace, kind] => (*namespace, *kind, None),
-        ["apis", "flotilla.work", "v1", "namespaces", namespace, kind, name] => (*namespace, *kind, Some(*name)),
+        ["apis", "flotilla.work", _, "namespaces", namespace, kind] => (*namespace, *kind, None),
+        ["apis", "flotilla.work", _, "namespaces", namespace, kind, name] => (*namespace, *kind, Some(*name)),
         _ => return Reply::error(404, "unknown resource API path"),
     };
     // Administrative read-only inventory, alongside kind discovery on the

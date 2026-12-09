@@ -301,7 +301,7 @@ wait_fired
 
 | `type` | From | Fields |
 |---|---|---|
-| `hello` | server, first frame | `build`, `fingerprint`, `incarnation` (this daemon run) |
+| `hello` | server, first frame | `build`, `versions` (each interface's `oldest` and `current`), `incarnation` (this daemon run) |
 | `subscribe` | client | `id`, `table` or `query` (or both, to pick a named query's child table), the row parameters `scope`, `where`, `sort`, `columns` and `values` (each a list), `namespace`, `count`, and `cursor` `{incarnation, sequence}` to resume |
 | `unsubscribe` | client | `id` of the subscribe |
 | `cancel` | client | `id` of any open request |

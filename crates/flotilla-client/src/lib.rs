@@ -13,10 +13,10 @@ use std::{
 use async_trait::async_trait;
 pub use endpoint::{DaemonEndpoint, SshEndpoint};
 use flotilla_daemon_api::daemon::DaemonHandle;
+use flotilla_protocol::versions::{Interface, VersionRange};
 use flotilla_protocol::{
     Command, ConnectionRole, DaemonEvent, LeafFire, LeafWaitFailure, Message, NodeId, QueryCursor, QueryId, ReplayCursor, RepoInfo,
-    Request, Response, ResponseResult, StatusResponse, StreamKey, SurfaceDeclaration, TopologyResponse, PROTOCOL_FINGERPRINT,
-    PROTOCOL_VERSION,
+    Request, Response, ResponseResult, StatusResponse, StreamKey, SurfaceDeclaration, TopologyResponse,
 };
 #[cfg(unix)]
 use flotilla_transport::message::connect_unix_message_session;
@@ -35,12 +35,22 @@ pub mod sibling;
 pub mod systemd;
 pub use flotilla_daemon_api::build_info::build_id;
 
-/// The `--version` of `flotilla` and its siblings: `package_version (wire=<build>, proto=<protocol>)`.
-/// A release checks each sibling by its `wire=`, so they all report this one form. A process is one
-/// binary, so the first call's `package_version` is the one kept.
+/// The `--version` of `flotilla` and its siblings: `package_version (wire=<build>, client=<oldest>-<current>, ...)`,
+/// with every interface's range. A release checks each sibling by its `wire=`, so they all report
+/// this one form. A process is one binary, so the first call's `package_version` is the one kept.
 pub fn binary_version(package_version: &str) -> &'static str {
     static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    VERSION.get_or_init(|| format!("{package_version} (wire={}, proto={})", build_id(), flotilla_protocol::PROTOCOL_VERSION))
+    VERSION.get_or_init(|| format!("{package_version} (wire={}, {})", build_id(), flotilla_protocol::versions::ranges()))
+}
+
+/// The interface this process speaks on a daemon socket. A process inside a vessel, which carries
+/// `FLOTILLA_CONTAINED_HOST_DAEMON`, speaks the vessel interface on its environment socket.
+fn client_interface() -> Interface {
+    if std::env::var_os("FLOTILLA_CONTAINED_HOST_DAEMON").is_some() {
+        Interface::Vessel
+    } else {
+        Interface::ClientSocket
+    }
 }
 
 /// Std RwLock for local seq tracking — the critical sections are single HashMap
@@ -72,14 +82,14 @@ impl SpawnLockGuard {
 
 /// Perform the client-side Hello handshake on a `MessageSession`.
 ///
-/// Sends a `Hello` with `ConnectionRole::Client` and a fresh `session_id`,
-/// then waits for the server's Hello reply.
+/// Sends a `Hello` with `ConnectionRole::Client`, a fresh `session_id` and this client's version
+/// range, then waits for the server's Hello reply and agrees the newest version both speak.
 async fn do_client_hello(session: &MessageSession) -> Result<Option<String>, String> {
-    do_client_hello_with_surface(session, None, WireGenerationPolicy::RequireMatch, process_crew_claims()).await
+    do_client_hello_with_surface(session, None, process_crew_claims()).await
 }
 
 async fn do_client_hello_with_declared_surface(session: &MessageSession, surface: SurfaceDeclaration) -> Result<Option<String>, String> {
-    do_client_hello_with_surface(session, Some(surface), WireGenerationPolicy::RequireMatch, process_crew_claims()).await
+    do_client_hello_with_surface(session, Some(surface), process_crew_claims()).await
 }
 
 /// This process's crew identity variables. Over a forwarded environment socket the daemon
@@ -88,26 +98,20 @@ fn process_crew_claims() -> BTreeMap<String, String> {
     flotilla_protocol::crew_claims_from(|key| std::env::var(key).ok())
 }
 
-#[derive(Clone, Copy)]
-enum WireGenerationPolicy {
-    RequireMatch,
-    AllowMismatchForShutdown,
-}
-
 async fn do_client_hello_with_surface(
     session: &MessageSession,
     surface: Option<SurfaceDeclaration>,
-    wire_generation_policy: WireGenerationPolicy,
     crew_claims: BTreeMap<String, String>,
 ) -> Result<Option<String>, String> {
-    let client_build = build_id();
-    let session_id = uuid::Uuid::new_v4();
+    let interface = client_interface();
+    let range = interface.range();
     session
         .write(Message::Hello {
-            protocol_version: PROTOCOL_VERSION,
+            protocol_version: range.current,
+            oldest_version: Some(range.oldest),
             node_id: NodeId::new("client"),
-            display_name: flotilla_protocol::hello_display_name("client", build_id(), PROTOCOL_FINGERPRINT),
-            session_id,
+            display_name: flotilla_protocol::hello_display_name("client", build_id()),
+            session_id: uuid::Uuid::new_v4(),
             connection_role: Some(ConnectionRole::Client),
             surface,
             crew_claims,
@@ -116,46 +120,28 @@ async fn do_client_hello_with_surface(
         .map_err(|e| format!("failed to send Hello: {e}"))?;
 
     match session.read().await.map_err(|e| format!("failed to read Hello reply: {e}"))? {
-        Some(Message::Hello { protocol_version, display_name, .. }) if protocol_version != PROTOCOL_VERSION => {
-            let daemon_info = flotilla_protocol::hello_build_info(&display_name);
-            let daemon_build = daemon_info.map_or("unknown", |info| info.build_id);
-            let daemon_fingerprint = daemon_info.map_or("unknown", |info| info.protocol_fingerprint);
-            Err(format!(
-                "daemon protocol version mismatch: client fingerprint {PROTOCOL_FINGERPRINT} speaks proto {PROTOCOL_VERSION} (build \
-                 {client_build}); daemon fingerprint {daemon_fingerprint} speaks proto {protocol_version} (build {daemon_build})"
-            ))
+        Some(Message::Hello { protocol_version, oldest_version, display_name, .. }) => {
+            let daemon_build = flotilla_protocol::hello_build_id(&display_name);
+            let daemon = VersionRange::from_hello(protocol_version, oldest_version);
+            let them = format!("the daemon (build {})", daemon_build.unwrap_or("unknown"));
+            let version =
+                interface.agree(daemon, &format!("this client (build {})", build_id()), &them).map_err(|refusal| refusal.to_string())?;
+            debug!(version, %daemon, "agreed daemon socket version");
+            Ok(daemon_build.map(str::to_owned))
         }
-        Some(Message::Hello { display_name, .. }) => {
-            let daemon_info = flotilla_protocol::hello_build_info(&display_name);
-            let daemon_build = daemon_info.map_or("unknown", |info| info.build_id);
-            let daemon_fingerprint = daemon_info.map_or("unknown", |info| info.protocol_fingerprint);
-            if daemon_fingerprint != PROTOCOL_FINGERPRINT && matches!(wire_generation_policy, WireGenerationPolicy::RequireMatch) {
-                return Err(format!(
-                    "wire generation mismatch: client fingerprint {PROTOCOL_FINGERPRINT} speaks proto {PROTOCOL_VERSION} (build \
-                     {client_build}); daemon fingerprint {daemon_fingerprint} speaks proto {PROTOCOL_VERSION} (build {daemon_build})"
-                ));
-            }
-            Ok(Some(daemon_build.to_owned()))
-        }
+        Some(Message::Response { response, .. }) => match *response {
+            ResponseResult::Err { message, .. } => Err(message),
+            ResponseResult::Ok { .. } => Err("expected Hello reply, got a response".into()),
+        },
         Some(other) => Err(format!("expected Hello reply, got: {other:?}")),
         None => Err("connection closed before Hello reply".into()),
     }
 }
 
-/// Stop an existing daemon through the same-protocol deployment seam.
-///
-/// Normal client sessions require an identical protocol fingerprint. This path
-/// permits a fingerprint mismatch only long enough to send the typed shutdown
-/// request and receive its typed acknowledgement. Protocol-version mismatches
-/// remain rejected by the Hello handshake.
+/// Stop an existing daemon whose client socket shares a version with this client.
 pub async fn shutdown_existing(socket_path: &Path) -> Result<(), String> {
     let session = connect_unix_message_session(socket_path).await?;
-    tokio::time::timeout(
-        HELLO_HANDSHAKE_TIMEOUT,
-        do_client_hello_with_surface(&session, None, WireGenerationPolicy::AllowMismatchForShutdown, process_crew_claims()),
-    )
-    .await
-    .map_err(|_| {
+    tokio::time::timeout(HELLO_HANDSHAKE_TIMEOUT, do_client_hello(&session)).await.map_err(|_| {
         format!(
             "daemon at {} accepted the connection but did not complete the Hello handshake within {}s",
             socket_path.display(),
@@ -287,7 +273,7 @@ impl SocketDaemon {
     /// takes from a crew's launch environment.
     pub async fn connect_with_crew_claims(socket_path: &Path, crew_claims: BTreeMap<String, String>) -> Result<Arc<Self>, String> {
         let session = connect_unix_message_session(socket_path).await?;
-        let hello = do_client_hello_with_surface(&session, None, WireGenerationPolicy::RequireMatch, crew_claims);
+        let hello = do_client_hello_with_surface(&session, None, crew_claims);
         let daemon_build_id = tokio::time::timeout(HELLO_HANDSHAKE_TIMEOUT, hello).await.map_err(|_| {
             format!(
                 "daemon at {} accepted the connection but did not complete the Hello handshake within {}s",
@@ -1422,9 +1408,10 @@ mod spawn_lock_tests {
                 assert!(matches!(session.read().await.expect("client hello"), Some(Message::Hello { .. })));
                 session
                     .write(Message::Hello {
-                        protocol_version: PROTOCOL_VERSION,
+                        protocol_version: Interface::ClientSocket.range().current,
+                        oldest_version: None,
                         node_id: NodeId::new("daemon"),
-                        display_name: flotilla_protocol::hello_display_name("daemon", build_id(), PROTOCOL_FINGERPRINT),
+                        display_name: flotilla_protocol::hello_display_name("daemon", build_id()),
                         session_id: uuid::Uuid::nil(),
                         connection_role: Some(ConnectionRole::Client),
                         surface: None,

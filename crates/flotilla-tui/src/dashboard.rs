@@ -112,7 +112,6 @@ pub(crate) async fn run_tui(cli: Cli, scoped_view: Option<flotilla_protocol::Vie
     flotilla_tui::terminal::install_sigterm_handler();
     let daemon = match daemon_task.await {
         Ok(Ok(daemon)) => {
-            std::env::remove_var(flotilla_client::reconnect::REEXEC_BUILD_ENV);
             info!(elapsed = ?startup.elapsed(), "daemon ready");
             daemon
         }

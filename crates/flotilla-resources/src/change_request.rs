@@ -17,7 +17,8 @@ impl Resource for ChangeRequest {
     type Status = ChangeRequestStatus;
     type StatusPatch = ChangeRequestStatusPatch;
 
-    const API_PATHS: ApiPaths = ApiPaths { group: "flotilla.work", version: "v1", plural: "changerequests", kind: "ChangeRequest" };
+    const API_PATHS: ApiPaths =
+        ApiPaths { group: "flotilla.work", version: crate::resource::API_VERSION, plural: "changerequests", kind: "ChangeRequest" };
     const QUERYABLE_FIELDS: &'static [&'static str] = &["metadata.name", "status.state.value", "spec.service", "spec.scope", "spec.number"];
     const QUERYABLE_NUMERIC_FIELDS: &'static [&'static str] = &["spec.number"];
     const REPLICATION_CLASS: ReplicationClass = ReplicationClass::Observations;

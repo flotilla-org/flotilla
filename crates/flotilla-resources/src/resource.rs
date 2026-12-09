@@ -1,6 +1,7 @@
 use std::{borrow::Cow, collections::BTreeMap, fmt::Debug};
 
 use chrono::{DateTime, Utc};
+pub use flotilla_protocol::versions::RESOURCE_API_VERSION as API_VERSION;
 use flotilla_protocol::NodeId;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
@@ -23,7 +24,7 @@ macro_rules! define_resource {
             const QUERYABLE_FIELDS: &'static [&'static str] = $fields;
 
             const API_PATHS: $crate::resource::ApiPaths =
-                $crate::resource::ApiPaths { group: "flotilla.work", version: "v1", plural: $plural, kind: stringify!($name) };
+                $crate::resource::ApiPaths { group: "flotilla.work", version: $crate::resource::API_VERSION, plural: $plural, kind: stringify!($name) };
             const REPLICATION_CLASS: $crate::ReplicationClass = $replication;
 
             $(fn canonicalize_spec<'a>(labels: &std::collections::BTreeMap<String, String>, spec: std::borrow::Cow<'a, Self::Spec>) -> Result<std::borrow::Cow<'a, Self::Spec>, $crate::ResourceError> {
@@ -50,7 +51,7 @@ macro_rules! define_resource {
             const QUERYABLE_FIELDS: &'static [&'static str] = $fields;
 
             const API_PATHS: $crate::resource::ApiPaths =
-                $crate::resource::ApiPaths { group: "flotilla.work", version: "v1", plural: $plural, kind: stringify!($name) };
+                $crate::resource::ApiPaths { group: "flotilla.work", version: $crate::resource::API_VERSION, plural: $plural, kind: stringify!($name) };
             const REPLICATION_CLASS: $crate::ReplicationClass = $replication;
 
             fn validate_spec_update(current: &Self::Spec, requested: &Self::Spec) -> Result<(), $crate::ResourceError> {
@@ -73,7 +74,7 @@ macro_rules! define_resource {
             const QUERYABLE_FIELDS: &'static [&'static str] = &["metadata.name"];
 
             const API_PATHS: $crate::resource::ApiPaths =
-                $crate::resource::ApiPaths { group: "flotilla.work", version: "v1", plural: $plural, kind: stringify!($name) };
+                $crate::resource::ApiPaths { group: "flotilla.work", version: $crate::resource::API_VERSION, plural: $plural, kind: stringify!($name) };
             const REPLICATION_CLASS: $crate::ReplicationClass = $replication;
 
             fn validate_spec_update(current: &Self::Spec, requested: &Self::Spec) -> Result<(), $crate::ResourceError> {
@@ -92,7 +93,7 @@ macro_rules! define_resource {
             const QUERYABLE_FIELDS: &'static [&'static str] = &["metadata.name"];
 
             const API_PATHS: $crate::resource::ApiPaths =
-                $crate::resource::ApiPaths { group: "flotilla.work", version: "v1", plural: $plural, kind: stringify!($name) };
+                $crate::resource::ApiPaths { group: "flotilla.work", version: $crate::resource::API_VERSION, plural: $plural, kind: stringify!($name) };
 
             fn validate_spec_update(current: &Self::Spec, requested: &Self::Spec) -> Result<(), $crate::ResourceError> {
                 $validator(current, requested)
@@ -110,7 +111,7 @@ macro_rules! define_resource {
             const QUERYABLE_FIELDS: &'static [&'static str] = $fields;
 
             const API_PATHS: $crate::resource::ApiPaths =
-                $crate::resource::ApiPaths { group: "flotilla.work", version: "v1", plural: $plural, kind: stringify!($name) };
+                $crate::resource::ApiPaths { group: "flotilla.work", version: $crate::resource::API_VERSION, plural: $plural, kind: stringify!($name) };
             const REPLICATION_CLASS: $crate::ReplicationClass = $replication;
             const EVENT_HISTORY: $crate::EventHistory = $history;
         }
@@ -126,7 +127,7 @@ macro_rules! define_resource {
             const QUERYABLE_FIELDS: &'static [&'static str] = &["metadata.name"];
 
             const API_PATHS: $crate::resource::ApiPaths =
-                $crate::resource::ApiPaths { group: "flotilla.work", version: "v1", plural: $plural, kind: stringify!($name) };
+                $crate::resource::ApiPaths { group: "flotilla.work", version: $crate::resource::API_VERSION, plural: $plural, kind: stringify!($name) };
             const REPLICATION_CLASS: $crate::ReplicationClass = $replication;
             const EVENT_HISTORY: $crate::EventHistory = $history;
         }
@@ -142,7 +143,7 @@ macro_rules! define_resource {
             const QUERYABLE_FIELDS: &'static [&'static str] = &["metadata.name"];
 
             const API_PATHS: $crate::resource::ApiPaths =
-                $crate::resource::ApiPaths { group: "flotilla.work", version: "v1", plural: $plural, kind: stringify!($name) };
+                $crate::resource::ApiPaths { group: "flotilla.work", version: $crate::resource::API_VERSION, plural: $plural, kind: stringify!($name) };
             const REPLICATION_CLASS: $crate::ReplicationClass = $replication;
         }
     };
@@ -157,7 +158,7 @@ macro_rules! define_resource {
             const QUERYABLE_FIELDS: &'static [&'static str] = &["metadata.name"];
 
             const API_PATHS: $crate::resource::ApiPaths =
-                $crate::resource::ApiPaths { group: "flotilla.work", version: "v1", plural: $plural, kind: stringify!($name) };
+                $crate::resource::ApiPaths { group: "flotilla.work", version: $crate::resource::API_VERSION, plural: $plural, kind: stringify!($name) };
 
             fn validate_spec_update(current: &Self::Spec, requested: &Self::Spec) -> Result<(), $crate::ResourceError> {
                 let current = serde_json::to_value(current)
@@ -183,7 +184,7 @@ macro_rules! define_resource {
             const QUERYABLE_FIELDS: &'static [&'static str] = &["metadata.name"];
 
             const API_PATHS: $crate::resource::ApiPaths =
-                $crate::resource::ApiPaths { group: "flotilla.work", version: "v1", plural: $plural, kind: stringify!($name) };
+                $crate::resource::ApiPaths { group: "flotilla.work", version: $crate::resource::API_VERSION, plural: $plural, kind: stringify!($name) };
         }
     };
 }
@@ -511,13 +512,7 @@ impl<T: Resource> ResourceObject<T> {
     }
 
     pub fn from_k8s_object(value: K8sResourceObject<T>) -> Result<Self, ResourceError> {
-        let expected_api_version = api_version(T::API_PATHS);
-        if value.api_version != expected_api_version {
-            return Err(ResourceError::decode(format!(
-                "unexpected apiVersion '{}', expected '{}'",
-                value.api_version, expected_api_version
-            )));
-        }
+        flotilla_protocol::versions::agree_api_version(&value.api_version, T::API_PATHS.group).map_err(ResourceError::decode)?;
         if value.kind != T::API_PATHS.kind {
             return Err(ResourceError::decode(format!("unexpected kind '{}', expected '{}'", value.kind, T::API_PATHS.kind)));
         }

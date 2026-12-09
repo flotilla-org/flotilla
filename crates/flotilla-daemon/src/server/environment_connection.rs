@@ -9,6 +9,7 @@ use flotilla_core::in_process::InProcessDaemon;
 use flotilla_daemon_api::action_support::empty_repo_identity;
 use flotilla_daemon_api::event_sink::CompletionCapture;
 use flotilla_protocol::{
+    versions::{Interface, VersionRange},
     CallerCrew, CommandAction, CommandCaller, CrewCommandContext, DaemonEvent, EnvironmentId, Message, PrincipalRef, Request, Response,
     ResponseResult,
 };
@@ -153,26 +154,38 @@ pub(super) async fn serve(
         result = tokio::time::timeout(super::HELLO_HANDSHAKE_TIMEOUT, session.read()) => result,
         _ = shutdown.changed() => return,
     };
-    let Ok(Ok(Some(Message::Hello {
-        protocol_version,
-        display_name,
-        connection_role: Some(flotilla_protocol::ConnectionRole::Client),
-        crew_claims,
-        ..
-    }))) = first
-    else {
-        return;
+    let (versions, display_name, crew_claims) = match first {
+        Ok(Ok(Some(Message::Hello {
+            protocol_version,
+            oldest_version,
+            display_name,
+            connection_role: Some(flotilla_protocol::ConnectionRole::Client),
+            crew_claims,
+            ..
+        }))) => (VersionRange::from_hello(protocol_version, oldest_version), display_name, crew_claims),
+        Ok(Ok(Some(other))) => {
+            let refusal = "an environment socket serves only a client's Hello";
+            tracing::warn!(msg = ?other, environment = %environment, "{refusal}");
+            let _ = session.write(Message::error_response(0, refusal)).await;
+            return;
+        }
+        Ok(Ok(None)) => return,
+        Ok(Err(error)) => {
+            tracing::warn!(%error, environment = %environment, "environment client's Hello unreadable");
+            return;
+        }
+        Err(_) => {
+            tracing::warn!(environment = %environment, "environment client did not send Hello in time");
+            return;
+        }
     };
-    let build_id = flotilla_daemon_api::build_info::build_id();
+    let range = Interface::Vessel.range();
     if session
         .write(Message::Hello {
-            protocol_version: flotilla_protocol::PROTOCOL_VERSION,
+            protocol_version: range.current,
+            oldest_version: Some(range.oldest),
             node_id: daemon.node_id().clone(),
-            display_name: flotilla_protocol::hello_display_name(
-                daemon.host_name().as_str(),
-                build_id,
-                flotilla_protocol::PROTOCOL_FINGERPRINT,
-            ),
+            display_name: flotilla_protocol::hello_display_name(daemon.host_name().as_str(), flotilla_daemon_api::build_info::build_id()),
             session_id: daemon.session_id(),
             connection_role: Some(flotilla_protocol::ConnectionRole::Client),
             surface: None,
@@ -183,11 +196,13 @@ pub(super) async fn serve(
     {
         return;
     }
-    if protocol_version != flotilla_protocol::PROTOCOL_VERSION
-        || flotilla_protocol::hello_build_info(&display_name)
-            .is_none_or(|info| info.protocol_fingerprint != flotilla_protocol::PROTOCOL_FINGERPRINT)
-    {
-        return;
+    let client = format!("vessel client (build {})", flotilla_protocol::hello_build_id(&display_name).unwrap_or("unknown"));
+    match Interface::Vessel.agree(versions, "this daemon", &client) {
+        Ok(version) => tracing::debug!(version, environment = %environment, "agreed vessel version"),
+        Err(refusal) => {
+            tracing::warn!(%refusal, environment = %environment, "refusing vessel client");
+            return;
+        }
     }
     loop {
         let message = tokio::select! {

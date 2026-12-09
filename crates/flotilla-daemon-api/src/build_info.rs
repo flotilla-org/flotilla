@@ -11,7 +11,7 @@ pub fn initialize_build_id(build_id: &'static str) {
     assert_eq!(*BUILD_ID.get_or_init(|| build_id), build_id, "cannot change initialized build identity");
 }
 
-/// Return the executable's diagnostic identity. Compatibility uses PROTOCOL_FINGERPRINT.
+/// Return the executable's diagnostic identity. Compatibility uses each interface's version range.
 pub fn build_id() -> &'static str {
     BUILD_ID.get().copied().unwrap_or("unknown")
 }

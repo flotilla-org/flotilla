@@ -4,7 +4,6 @@ use serde::{de::IntoDeserializer, Deserialize};
 use serde_json::Value;
 
 use crate::{
-    api_version,
     host::HostStatus,
     replica::{LAST_SYNCED_AT_ANNOTATION, ORIGIN_ROOT_ANNOTATION},
     AccessDelivery, AccountBinding, AccountProvision, Artifact, ChangeRequest, Checkout, Clone as CloneResource, Convoy, ConvoyEnsure,
@@ -259,10 +258,7 @@ pub fn read_resource_document(document: &Value) -> Result<Vec<String>, ResourceE
         .and_then(Value::as_str)
         .ok_or_else(|| ResourceError::decode("decode resource document: missing or non-string apiVersion"))?;
     let registered = lookup_resource_kind(&decoded.kind)?;
-    let expected = dispatch_resource_kind!(registered.resource, api_version_typed());
-    if version != expected {
-        return Err(ResourceError::decode(format!("apiVersion: expected {expected}, got {version}")));
-    }
+    agree_api_version(version, dispatch_resource_kind!(registered.resource, api_group_typed()))?;
     let status = document.get("status").filter(|status| !status.is_null());
     if let Some(status) = status {
         dispatch_resource_kind!(registered.resource, validate_observation_decisions(status))?;
@@ -308,10 +304,7 @@ pub fn decode_stored_resource_document(document: &Value) -> Result<(), ResourceE
     let version =
         document.get("apiVersion").and_then(Value::as_str).ok_or_else(|| ResourceError::decode("apiVersion: missing or non-string"))?;
     let registered = lookup_resource_kind(kind)?;
-    let expected = dispatch_resource_kind!(registered.resource, api_version_typed());
-    if version != expected {
-        return Err(ResourceError::decode(format!("apiVersion: expected {expected}, got {version}")));
-    }
+    agree_api_version(version, dispatch_resource_kind!(registered.resource, api_group_typed()))?;
     let spec = document.get("spec").ok_or_else(|| ResourceError::decode("spec: missing"))?;
     dispatch_resource_kind!(registered.resource, validate_typed_spec(spec))?;
     if let Some(status) = document.get("status").filter(|status| !status.is_null()) {
@@ -474,8 +467,12 @@ fn apply_host_heartbeat_readiness<T: Resource>(value: &mut Value) -> Result<(), 
     Ok(())
 }
 
-fn api_version_typed<T: Resource>() -> String {
-    api_version(T::API_PATHS)
+fn api_group_typed<T: Resource>() -> &'static str {
+    T::API_PATHS.group
+}
+
+fn agree_api_version(version: &str, group: &str) -> Result<u32, ResourceError> {
+    flotilla_protocol::versions::agree_api_version(version, group).map_err(ResourceError::decode)
 }
 
 #[cfg(test)]
@@ -483,6 +480,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::api_version;
 
     // Finite authoring contract: missing, null and string decisions are invalid;
     // both boolean choices work. Stored legacy records remain readable.

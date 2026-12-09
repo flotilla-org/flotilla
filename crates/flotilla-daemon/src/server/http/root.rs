@@ -41,7 +41,7 @@ struct Root {
     #[serde(skip_serializing_if = "Option::is_none")]
     fleet: Option<String>,
     build_id: String,
-    protocol_fingerprint: &'static str,
+    versions: std::collections::BTreeMap<&'static str, flotilla_protocol::versions::VersionRange>,
     #[serde(skip_serializing_if = "Option::is_none")]
     link_prefix: Option<String>,
     links: Vec<Link>,
@@ -117,7 +117,7 @@ pub(super) async fn handle(
     let root = Root {
         fleet,
         build_id: flotilla_daemon_api::build_info::build_id().to_owned(),
-        protocol_fingerprint: flotilla_protocol::PROTOCOL_FINGERPRINT,
+        versions: flotilla_protocol::versions::all(),
         link_prefix,
         links: links(&state),
     };

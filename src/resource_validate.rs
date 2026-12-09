@@ -176,8 +176,7 @@ pub async fn validate_daemon(_socket: &Path, _local_roots: Option<&[PathBuf]>, _
     Err(eyre!("daemon resource-socket validation is only supported on Unix"))
 }
 
-/// Query JSON directly over the daemon's resource socket. The command protocol's
-/// fingerprint deliberately rejects mixed generations during a fleet roll.
+/// Query JSON directly over the daemon's resource socket.
 #[cfg(all(unix, test))]
 pub async fn validate_daemon(socket: &Path, local_roots: Option<&[PathBuf]>, skill_catalog: Option<&Path>) -> Result<usize> {
     validate_daemon_with_options(socket, local_roots, skill_catalog, &ValidationOptions::default()).await

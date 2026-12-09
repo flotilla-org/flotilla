@@ -4,10 +4,13 @@ use std::sync::{
 };
 
 use flotilla_core::in_process::InProcessDaemon;
-use flotilla_protocol::{GoodbyeReason, Message, NodeId, NodeInfo, PeerConnectionState, PeerWireMessage, PROTOCOL_VERSION};
+use flotilla_protocol::{
+    versions::{Interface, VersionRange},
+    GoodbyeReason, Message, NodeId, NodeInfo, PeerConnectionState, PeerWireMessage,
+};
 use flotilla_transport::message::MessageSession;
 use tokio::sync::{mpsc, watch, Mutex};
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 use super::{
     peer_runtime::disconnect_peer_and_rebuild, sync_peer_query_state, ConnectionDirection, ConnectionMeta, PeerConnectedNotice,
@@ -43,24 +46,18 @@ impl PeerConnection {
     pub(super) async fn run(
         mut self,
         session: Arc<MessageSession>,
-        protocol_version: u32,
+        versions: VersionRange,
         node_id: NodeId,
         display_name: String,
         session_id: uuid::Uuid,
     ) {
-        if protocol_version != PROTOCOL_VERSION {
-            warn!(
-                peer = %node_id,
-                expected = PROTOCOL_VERSION,
-                got = protocol_version,
-                "peer protocol version mismatch"
-            );
-            return;
-        }
-
+        // The reply carries this host's range even when no version is shared, so the connecting
+        // host can name both ranges.
+        let range = Interface::Hosts.range();
         if session
             .write(Message::Hello {
-                protocol_version: PROTOCOL_VERSION,
+                protocol_version: range.current,
+                oldest_version: Some(range.oldest),
                 node_id: self.daemon.node_id().clone(),
                 display_name: self.daemon.host_name().to_string(),
                 session_id: self.daemon.session_id(),
@@ -72,6 +69,13 @@ impl PeerConnection {
             .is_err()
         {
             return;
+        }
+        match Interface::Hosts.agree(versions, "this host", &format!("peer {node_id}")) {
+            Ok(version) => debug!(version, peer = %node_id, "agreed hosts version"),
+            Err(refusal) => {
+                warn!(%refusal, "refusing peer");
+                return;
+            }
         }
 
         let remote_session_id = Some(session_id);

@@ -33,9 +33,9 @@ use flotilla_config::ConfigStore;
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_discovery::DiscoveryRuntime;
 use flotilla_protocol::{
-    ConfigLabel, ConnectionRole, EnvironmentId, GoodbyeReason, HostName, Message, NodeId, PROTOCOL_FINGERPRINT, PROTOCOL_VERSION,
+    versions::{Interface, VersionRange},
+    ConfigLabel, ConnectionRole, EnvironmentId, GoodbyeReason, HostName, Message, NodeId,
 };
-
 use flotilla_store::load_metrics::{attributed, caller as reads_caller};
 use flotilla_transport::message::{unix_message_session_with_prefix, MessageSession};
 use tokio::{
@@ -1186,7 +1186,16 @@ async fn handle_client_session_with_identity(
     match first_msg {
         // The main socket derives identity from kernel peer evidence; in-band
         // claims are honoured only by environment sockets.
-        Message::Hello { protocol_version, node_id, display_name, session_id, connection_role, surface, crew_claims: _ } => {
+        Message::Hello {
+            protocol_version,
+            oldest_version,
+            node_id,
+            display_name,
+            session_id,
+            connection_role,
+            surface,
+            crew_claims: _,
+        } => {
             if environment_context.is_some() {
                 warn!("peer/client hello on per-environment socket is unsupported");
                 return;
@@ -1230,13 +1239,15 @@ async fn handle_client_session_with_identity(
                 };
                 // Stateful client handshake: reply with server Hello, then enter
                 // stateful client loop (session_id used for cursor ownership).
-                // The reply is sent even on a generation/version mismatch so
-                // the client can report which two binaries disagreed.
+                // The reply carries this daemon's range even when no version is
+                // shared, so the client can name both ranges.
+                let range = Interface::ClientSocket.range();
                 if session
                     .write(Message::Hello {
-                        protocol_version: PROTOCOL_VERSION,
+                        protocol_version: range.current,
+                        oldest_version: Some(range.oldest),
                         node_id: daemon.node_id().clone(),
-                        display_name: flotilla_protocol::hello_display_name(daemon.host_name().as_str(), build_id, PROTOCOL_FINGERPRINT),
+                        display_name: flotilla_protocol::hello_display_name(daemon.host_name().as_str(), build_id),
                         session_id: daemon.session_id(),
                         connection_role: Some(ConnectionRole::Client),
                         surface: None,
@@ -1247,24 +1258,13 @@ async fn handle_client_session_with_identity(
                 {
                     return;
                 }
-                let client_info = flotilla_protocol::hello_build_info(&display_name);
-                let client_build = client_info.map_or("unknown", |info| info.build_id);
-                let client_fingerprint = client_info.map_or("unknown", |info| info.protocol_fingerprint);
-                if protocol_version != PROTOCOL_VERSION {
-                    warn!(expected = PROTOCOL_VERSION, got = protocol_version, %node_id, "rejecting client with protocol version mismatch");
-                    return;
-                }
-                if client_fingerprint != PROTOCOL_FINGERPRINT {
-                    warn!(
-                        expected_fingerprint = PROTOCOL_FINGERPRINT,
-                        got_fingerprint = client_fingerprint,
-                        expected_build = build_id,
-                        got_build = client_build,
-                        %node_id,
-                        "restricting client with protocol fingerprint mismatch to shutdown"
-                    );
-                    run_shutdown_only_session(&session, &shutdown_request_tx, &mut shutdown_rx).await;
-                    return;
+                let client = format!("client {node_id} (build {})", flotilla_protocol::hello_build_id(&display_name).unwrap_or("unknown"));
+                match Interface::ClientSocket.agree(VersionRange::from_hello(protocol_version, oldest_version), "this daemon", &client) {
+                    Ok(version) => debug!(version, %node_id, "agreed client socket version"),
+                    Err(refusal) => {
+                        warn!(%refusal, "refusing client");
+                        return;
+                    }
                 }
                 let mut surface = match surface {
                     Some(surface) => surface,
@@ -1305,46 +1305,14 @@ async fn handle_client_session_with_identity(
                 }
                 // Peer path (ConnectionRole::Peer or None) — existing behavior.
                 PeerConnection::new(daemon, shutdown_rx, inbound_peer_tx, peer_manager, peer_connected_tx, client_count, client_notify)
-                    .run(session, protocol_version, node_id, display_name, session_id)
+                    .run(session, VersionRange::from_hello(protocol_version, oldest_version), node_id, display_name, session_id)
                     .await;
             }
         }
         other => {
             warn!(msg = ?other, "rejecting connection without Hello handshake");
+            let _ = session.write(Message::error_response(0, "a connection begins with Hello")).await;
         }
-    }
-}
-
-/// Serve the stable deployment seam available to same-protocol clients from a
-/// different build. No other request crosses the wire-generation gate.
-async fn run_shutdown_only_session(
-    session: &MessageSession,
-    shutdown_request_tx: &mpsc::UnboundedSender<()>,
-    shutdown_rx: &mut watch::Receiver<bool>,
-) {
-    tokio::select! {
-        message = session.read() => {
-            match message {
-                Ok(Some(Message::Request { id, request: flotilla_protocol::Request::Shutdown })) => {
-                    if session.write(Message::ok_response(id, flotilla_protocol::Response::Shutdown)).await.is_ok() {
-                        info!("graceful shutdown requested by same-version client with a different protocol fingerprint");
-                        let _ = shutdown_request_tx.send(());
-                    }
-                }
-                Ok(Some(Message::Request { id, .. })) => {
-                    let _ = session
-                        .write(Message::error_response(
-                            id,
-                            "protocol fingerprint mismatch: only daemon shutdown is available",
-                        ))
-                        .await;
-                }
-                Ok(Some(other)) => warn!(msg = ?other, "unexpected message from shutdown-only client"),
-                Ok(None) => {}
-                Err(error) => warn!(%error, "failed to read request from shutdown-only client"),
-            }
-        }
-        _ = shutdown_rx.changed() => {}
     }
 }
 

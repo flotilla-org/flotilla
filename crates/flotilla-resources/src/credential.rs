@@ -38,8 +38,12 @@ impl crate::Resource for CredentialGrant {
     type Spec = CredentialGrantSpec;
     type Status = ();
     type StatusPatch = NoStatusPatch;
-    const API_PATHS: crate::ApiPaths =
-        crate::ApiPaths { group: "flotilla.work", version: "v1", plural: "credentialgrants", kind: "CredentialGrant" };
+    const API_PATHS: crate::ApiPaths = crate::ApiPaths {
+        group: "flotilla.work",
+        version: crate::resource::API_VERSION,
+        plural: "credentialgrants",
+        kind: "CredentialGrant",
+    };
     const QUERYABLE_FIELDS: &'static [&'static str] = &[
         "metadata.name",
         "spec.selector.projects.*",
