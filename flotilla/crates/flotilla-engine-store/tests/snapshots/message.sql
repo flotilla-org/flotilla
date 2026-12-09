@@ -64,12 +64,12 @@ CREATE TABLE "awaiting_reply" (
   "recipient" INTEGER NOT NULL REFERENCES "strings" ("id"),
   "subject" INTEGER REFERENCES "strings" ("id"),
   "kind" INTEGER NOT NULL REFERENCES "strings" ("id"),
-  "awaited" TEXT NOT NULL CHECK ("awaited" IN ('ou', 're')),
+  "awaited" TEXT NOT NULL,
   "deadline" INTEGER,
   "report" TEXT,
-  "stall_reason" TEXT CHECK ("stall_reason" IN ('ac', 'de', 'in', 'ot', 'sc')),
-  "proposed_disposition" TEXT CHECK ("proposed_disposition" IN ('fa', 're', 'rs')),
-  "state" TEXT NOT NULL CHECK ("state" IN ('an', 'ex', 'op', 'wd')),
+  "stall_reason" TEXT,
+  "proposed_disposition" TEXT,
+  "state" TEXT NOT NULL,
   "state_since" INTEGER NOT NULL,
   "reason" TEXT,
   CHECK (CASE WHEN "state" = 'op'
@@ -134,15 +134,15 @@ CREATE TABLE "agent_session" (
   "convoy" INTEGER REFERENCES "resource_identity" ("id"),
   "vessel" INTEGER REFERENCES "resource_identity" ("id"),
   "role" INTEGER REFERENCES "strings" ("id"),
-  "state" TEXT NOT NULL CHECK ("state" IN ('en', 'li', 're')),
+  "state" TEXT NOT NULL,
   "state_since" INTEGER NOT NULL,
-  "channel" TEXT CHECK ("channel" IN ('at', 'de')),
-  "activity" TEXT CHECK ("activity" IN ('id', 'in', 'ni', 'wo')),
+  "channel" TEXT,
+  "activity" TEXT,
   "activity_since" INTEGER,
   "activity_cause" TEXT,
   "harness" TEXT,
   "thread_id" TEXT,
-  "reason" TEXT CHECK ("reason" IN ('co', 'lo')),
+  "reason" TEXT,
   CHECK (CASE WHEN "state" = 'li'
       THEN "channel" IS NOT NULL
       AND "reason" IS NULL
@@ -207,10 +207,10 @@ CREATE TABLE "convoy" (
   "project" INTEGER NOT NULL REFERENCES "strings" ("id"),
   "priority" INTEGER NOT NULL,
   "kinds" BLOB NOT NULL REFERENCES "objects" ("hash"),
-  "state" TEXT NOT NULL CHECK ("state" IN ('ab', 'de', 'op', 're')),
+  "state" TEXT NOT NULL,
   "state_since" INTEGER NOT NULL,
   "disposition" TEXT,
-  "cause" TEXT CHECK ("cause" IN ('fa', 'op')),
+  "cause" TEXT,
   "reason" TEXT,
   CHECK (CASE WHEN "state" = 'op'
       THEN "disposition" IS NULL
@@ -238,7 +238,7 @@ CREATE TABLE "convoy_subjects" (
   "pos" INTEGER NOT NULL,
   "version" INTEGER NOT NULL,
   "subject" INTEGER NOT NULL REFERENCES "strings" ("id"),
-  "source" TEXT NOT NULL CHECK ("source" IN ('br', 'cl', 'op', 'rl')),
+  "source" TEXT NOT NULL,
   "unlinked" INTEGER NOT NULL CHECK ("unlinked" IN (0, 1)),
   PRIMARY KEY ("convoy", "pos"),
   FOREIGN KEY ("convoy") REFERENCES "convoy" ("id") ON DELETE CASCADE
@@ -248,7 +248,7 @@ CREATE TABLE "convoy_duties" (
   "key" INTEGER NOT NULL,
   "owner_role" INTEGER NOT NULL REFERENCES "strings" ("id"),
   "owner_seat" INTEGER NOT NULL REFERENCES "strings" ("id"),
-  "scope" TEXT NOT NULL CHECK ("scope" IN ('lt', 'wo')),
+  "scope" TEXT NOT NULL,
   "terms" BLOB NOT NULL,
   PRIMARY KEY ("convoy", "key"),
   FOREIGN KEY ("convoy") REFERENCES "convoy" ("id") ON DELETE CASCADE
@@ -287,10 +287,10 @@ CREATE TABLE "convoy_promises" (
   "label" INTEGER NOT NULL REFERENCES "strings" ("id"),
   "kind" INTEGER NOT NULL REFERENCES "strings" ("id"),
   "target" INTEGER NOT NULL REFERENCES "strings" ("id"),
-  "source" TEXT NOT NULL CHECK ("source" IN ('cr', 'dp', 'tp')),
+  "source" TEXT NOT NULL,
   "owner_role" INTEGER NOT NULL REFERENCES "strings" ("id"),
   "owner_seat" INTEGER NOT NULL REFERENCES "strings" ("id"),
-  "progress" TEXT NOT NULL CHECK ("progress" IN ('ke', 'pe', 'rt', 'su')),
+  "progress" TEXT NOT NULL,
   "progress_since" INTEGER NOT NULL,
   PRIMARY KEY ("convoy", "pos"),
   FOREIGN KEY ("convoy") REFERENCES "convoy" ("id") ON DELETE CASCADE
@@ -446,22 +446,22 @@ CREATE TABLE "message" (
   "sender" INTEGER NOT NULL REFERENCES "strings" ("id"),
   "inbox" INTEGER NOT NULL REFERENCES "strings" ("id"),
   "admitted_seq" INTEGER NOT NULL,
-  "relation" TEXT NOT NULL CHECK ("relation" IN ('de', 'dy', 'pe', 'su', 'sy')),
+  "relation" TEXT NOT NULL,
   "body" BLOB NOT NULL REFERENCES "objects" ("hash"),
   "in_reply_to" INTEGER REFERENCES "resource_identity" ("id"),
   "supersedes" INTEGER REFERENCES "resource_identity" ("id"),
-  "expectation" TEXT NOT NULL CHECK ("expectation" IN ('no', 'ou', 're')),
+  "expectation" TEXT NOT NULL,
   "expectation_condition" INTEGER REFERENCES "strings" ("id"),
   "deadline" INTEGER,
   "unbound_after" INTEGER NOT NULL,
   "delivery_condition" INTEGER REFERENCES "strings" ("id"),
-  "state" TEXT NOT NULL CHECK ("state" IN ('aw', 'dr', 'pe', 'se')),
+  "state" TEXT NOT NULL,
   "state_since" INTEGER NOT NULL,
-  "receiver_kind" TEXT CHECK ("receiver_kind" IN ('as', 'pe', 'sv')),
+  "receiver_kind" TEXT,
   "receiver_id" INTEGER REFERENCES "strings" ("id"),
   "receiver_host" INTEGER REFERENCES "strings" ("id"),
   "delivered_at" INTEGER,
-  "reason" TEXT CHECK ("reason" IN ('cu', 'ex', 'fa', 'su', 'un', 'wi')),
+  "reason" TEXT,
   "reason_by" INTEGER REFERENCES "strings" ("id"),
   "reason_authority" INTEGER REFERENCES "strings" ("id"),
   "reason_detail" TEXT,
@@ -625,7 +625,7 @@ FROM "message_references";
 CREATE TABLE "person" (
   "id" INTEGER PRIMARY KEY REFERENCES "resource_identity" ("id"),
   "version" INTEGER NOT NULL,
-  "state" TEXT NOT NULL CHECK ("state" IN ('ac')),
+  "state" TEXT NOT NULL,
   "state_since" INTEGER NOT NULL
 ) STRICT;
 INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
@@ -641,7 +641,7 @@ FROM "person";
 CREATE TABLE "service" (
   "id" INTEGER PRIMARY KEY REFERENCES "resource_identity" ("id"),
   "version" INTEGER NOT NULL,
-  "state" TEXT NOT NULL CHECK ("state" IN ('re', 'ru')),
+  "state" TEXT NOT NULL,
   "state_since" INTEGER NOT NULL
 ) STRICT;
 INSERT INTO "codes" ("kind", "field", "code", "name") VALUES

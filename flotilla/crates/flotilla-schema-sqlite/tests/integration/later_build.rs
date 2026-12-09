@@ -176,6 +176,25 @@ fn a_later_builds_entries_apply_with_their_unknown_parts_left_out() {
     assert_eq!(earlier.read().expect("read").changes_since("far", 0, 10).expect("replica log"), entries);
 }
 
+// Behaviour: an earlier build applies a later home's ticket in a state it does not know: the
+// code is kept as the home recorded it, and the ticket reads in an unknown state holding it.
+#[test]
+fn a_later_homes_unknown_code_is_kept_and_reads_as_unknown() {
+    let mut later = Store::open(Connection::open_in_memory().expect("SQLite"), "far", later_kinds()).expect("later store");
+    let mut write = later.write().expect("write");
+    write.insert("parked", &later_ticket("parked", later::Phase::Parked), &origin()).expect("ticket");
+    write.commit().expect("commit");
+    let entries = later.read().expect("read").changes_since("far", 0, 10).expect("log");
+
+    let mut earlier = Store::open(Connection::open_in_memory().expect("SQLite"), "near", earlier_kinds()).expect("earlier store");
+    let mut write = earlier.write().expect("write");
+    carry_changes(&mut later, &mut write, &entries);
+    assert!(matches!(write.apply(&entries[0]), Ok(Applied::Applied(_))));
+    write.commit().expect("commit");
+    let phase = load::<earlier::Ticket>(&mut earlier, "parked", "far").phase.value;
+    assert!(matches!(phase, earlier::Phase::Unknown(code) if code.code().as_str() == "c3"), "{phase:?}");
+}
+
 // Behaviour: an earlier build seeds its replica of a later home from that home's snapshot, which
 // holds a kind the earlier build does not register, live and deleted. The round installs, the
 // replica knows both notes at their versions, and the home's next entry of that kind follows on.

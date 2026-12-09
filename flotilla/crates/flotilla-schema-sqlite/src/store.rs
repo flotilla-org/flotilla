@@ -28,14 +28,14 @@ use crate::{
     error::{Malformed, StoreError},
     query::{page_limit, Cursor, Page},
     shared::{
-        check_kind_codes, check_kind_columns, has_string_domain, log_predates_changes, schema_ddl, sync_indexes, sync_views, CHANGE_APPEND,
-        CHANGE_EXISTS, CHANGE_GET, CHANGE_ITEMS, CHANGE_ITEM_APPEND, CHANGE_NAMED, CHANGE_NAMING, CHANGE_SEQS, FLOOR_GET, FLOOR_RAISE,
-        FLOOR_SET, HOME_IDS_RESET, HOME_LOG_CLEAR, HOME_MARK_RESET, HOME_SEQ_RESET, IDENTITIES_PAGE, IDENTITY_CREATED, IDENTITY_DELETE,
-        IDENTITY_INSERT, IDENTITY_NAMED, IDENTITY_OF, IDENTITY_RESOLVE, IDENTITY_RESTORE_CREATED, IDENTITY_SEQ, IDENTITY_SET_CREATED,
-        IDENTITY_SET_SEQ, LOG_ABOUT_AFTER, LOG_ABOUT_FIRST, LOG_APPEND, LOG_BY_HOME, LOG_BY_RESOURCE, LOG_CAUSE, LOG_EXPUNGE,
-        LOG_EXPUNGED_AFTER, LOG_LAST_CHANGE, LOG_LAST_EDGE, OBJECT_BYTES, OBJECT_EXISTS, OBJECT_PUT, REMOVED_MAX, SEQUENCE_LAST,
-        SEQUENCE_NEXT, SEQUENCE_RAISE, SHARED_STATEMENTS, SNAPSHOT_CAUSE_DELETE, SNAPSHOT_CAUSE_GET, SNAPSHOT_CAUSE_PUT, STRING_ID,
-        STRING_INSERT, WATERMARK_PUT,
+        check_kind_columns, check_kind_tables, has_string_domain, log_predates_changes, schema_ddl, sync_indexes, sync_views,
+        CHANGE_APPEND, CHANGE_EXISTS, CHANGE_GET, CHANGE_ITEMS, CHANGE_ITEM_APPEND, CHANGE_NAMED, CHANGE_NAMING, CHANGE_SEQS, FLOOR_GET,
+        FLOOR_RAISE, FLOOR_SET, HOME_IDS_RESET, HOME_LOG_CLEAR, HOME_MARK_RESET, HOME_SEQ_RESET, IDENTITIES_PAGE, IDENTITY_CREATED,
+        IDENTITY_DELETE, IDENTITY_INSERT, IDENTITY_NAMED, IDENTITY_OF, IDENTITY_RESOLVE, IDENTITY_RESTORE_CREATED, IDENTITY_SEQ,
+        IDENTITY_SET_CREATED, IDENTITY_SET_SEQ, LOG_ABOUT_AFTER, LOG_ABOUT_FIRST, LOG_APPEND, LOG_BY_HOME, LOG_BY_RESOURCE, LOG_CAUSE,
+        LOG_EXPUNGE, LOG_EXPUNGED_AFTER, LOG_LAST_CHANGE, LOG_LAST_EDGE, OBJECT_BYTES, OBJECT_EXISTS, OBJECT_PUT, REMOVED_MAX,
+        SEQUENCE_LAST, SEQUENCE_NEXT, SEQUENCE_RAISE, SHARED_STATEMENTS, SNAPSHOT_CAUSE_DELETE, SNAPSHOT_CAUSE_GET, SNAPSHOT_CAUSE_PUT,
+        STRING_ID, STRING_INSERT, WATERMARK_PUT,
     },
     sql::{KindSql, TableSql},
 };
@@ -315,7 +315,7 @@ impl Store {
         }
         // Codes first: a table lacking a column opening adds is rebuilt there with every column,
         // which the column check then finds.
-        check_kind_codes(&tx, &kinds)?;
+        check_kind_tables(&tx, &kinds)?;
         check_kind_columns(&tx, &kinds)?;
         sync_indexes(&tx, &kinds)?;
         sync_views(&tx, &kinds)?;
@@ -1281,16 +1281,16 @@ impl Write<'_> {
         })
     }
 
-    /// Applies an event homed elsewhere, as replication receives it: the kind must be registered
-    /// (`UnknownKind`), the home must not be this store's (`OwnHome`), and an event at or below
+    /// Applies an event homed elsewhere, as replication receives it: an entry of a kind this build
+    /// does not register is logged whole and writes no rows; the home must not be this store's (`OwnHome`), and an event at or below
     /// the identity's sequence is `Duplicate` and changes nothing, so replaying a log is
     /// idempotent. The identity's sequence survives a delete, so a replayed event never
     /// resurrects a deleted resource. An expunged identity's entry stays as its tombstone, so a
     /// replayed expunge, or an event of an unknown identity older than a logged expunge of it, is
     /// `AlreadyExpunged`. An event whose `prev_seq` is not the identity's sequence follows one this
     /// store has not applied: it is a `Gap`, and the caller fetches the missing events first. An
-    /// edge's codes are checked against the kind as the writer checks them. Otherwise the effect
-    /// is lowered and executed exactly as a local write's is, objects verified against their
+    /// edge's codes are not checked: its home judged it. Otherwise the effect is lowered and
+    /// executed as a local write's is, the parts this build does not declare left out, objects verified against their
     /// hashes and a named object neither carried nor stored refused (`MissingObject`); the resource's version and the identity's sequence become `home_seq`,
     /// the event is logged under its own home, and that home's `home_sequence` rises to at least
     /// `home_seq`. An expunge removes the identity's entries and identity if this store holds
@@ -2242,9 +2242,11 @@ impl Ctx<'_> {
         }
         self.require_change(event)?;
         let Some((root, root_table)) = tables else { return self.apply_unregistered(event, known, sequence) };
-        if let Cause::Edge { edge, from, to } = event.cause {
-            self.check_edge(event.kind, edge, from, to)?;
-        } else if event.about.is_some() || (event.cause == Cause::Delete && !event.effect.changes.is_empty()) {
+        // An edge's codes are not checked: its home, the record's one writer, judged it, and a
+        // later home's edge or label this build does not know reads as unknown.
+        if !matches!(event.cause, Cause::Edge { .. })
+            && (event.about.is_some() || (event.cause == Cause::Delete && !event.effect.changes.is_empty()))
+        {
             return Err(Malformed::Shape { table: root_table }.into());
         }
         let id = match known {

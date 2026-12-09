@@ -131,7 +131,7 @@ where
         for (field, name, default) in M::STORED_DEFAULTS {
             let table = tables.tables.iter_mut().find(|table| table.field == *field).expect("compatibility default names a table");
             let column = table.columns.iter_mut().find(|column| column.name == *name).expect("compatibility default names a column");
-            column.properties.insert("previous_generation_default".into(), (*default).into());
+            column.properties.insert("default".into(), (*default).into());
         }
         tables.tables[0].described.extend_from_slice(M::DESCRIBED);
         for (field, described) in M::DESCRIBED_CHILDREN {
