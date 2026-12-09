@@ -2,10 +2,12 @@
 //! (a `bigint` in JS), Positions and generations as `f64`, axes and
 //! directions as strings. `web/src/effects.ts` holds the matching union.
 
+use std::collections::BTreeMap;
+
 use binnacle_core::{
-    Axis, Comparison, Condition, ConditionKind, Edge, Effect, FilterSpec, FindDirection, FindMatch,
-    FindQuery, Key, Scalar, Searched, SortColumn, SortDirection, SortSpec, Stamped, TextQuery,
-    Value, ViewEdit, ViewSpec,
+    Axis, Comparison, Condition, ConditionKind, Edge, Effect, FacetOpening, FacetSubject,
+    FilterSpec, FindDirection, FindMatch, FindQuery, Key, Scalar, Searched, SortColumn,
+    SortDirection, SortSpec, Stamped, TextQuery, Value, ViewEdit, ViewSpec,
 };
 use serde::{Deserialize, Serialize};
 
@@ -711,6 +713,37 @@ pub enum WireEffect {
     ActionMarkDismissed {
         row: u64,
     },
+    FacetOpened {
+        subject: Option<WireFacetSubject>,
+        presentation: Option<String>,
+        opening: WireFacetOpening,
+    },
+}
+
+/// What a Facet opens, as `FacetOpened` carries it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum WireFacetSubject {
+    Address {
+        address: String,
+    },
+    Related {
+        resource: Option<String>,
+        fields: Vec<(String, String)>,
+    },
+}
+
+/// What the host runs to open a Facet, as `FacetOpened` carries it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum WireFacetOpening {
+    Endpoint {
+        recipe: String,
+        fields: BTreeMap<String, String>,
+    },
+    Command {
+        argv: Vec<String>,
+    },
 }
 
 impl From<Stamped> for WireStamped {
@@ -817,6 +850,25 @@ impl From<Effect> for WireEffect {
                 rows: rows.into_iter().map(k).collect(),
             },
             Effect::ActionMarkDismissed { row } => WireEffect::ActionMarkDismissed { row: k(row) },
+            Effect::FacetOpened {
+                subject,
+                presentation,
+                opening,
+            } => WireEffect::FacetOpened {
+                subject: subject.map(|s| match s {
+                    FacetSubject::Address(address) => WireFacetSubject::Address { address },
+                    FacetSubject::Related { resource, fields } => {
+                        WireFacetSubject::Related { resource, fields }
+                    }
+                }),
+                presentation,
+                opening: match opening {
+                    FacetOpening::Endpoint { recipe, fields } => {
+                        WireFacetOpening::Endpoint { recipe, fields }
+                    }
+                    FacetOpening::Command(argv) => WireFacetOpening::Command { argv },
+                },
+            },
         }
     }
 }

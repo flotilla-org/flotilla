@@ -1830,6 +1830,7 @@ mod tests {
                 crate::effect::WireEffect::RowActionsRequested { .. } => "RowActionsRequested",
                 crate::effect::WireEffect::ActionInvoked { .. } => "ActionInvoked",
                 crate::effect::WireEffect::ActionMarkDismissed { .. } => "ActionMarkDismissed",
+                crate::effect::WireEffect::FacetOpened { .. } => "FacetOpened",
             })
             .collect();
         let mut unique = seen.clone();

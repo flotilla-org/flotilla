@@ -1,5 +1,6 @@
 use std::ops::Range;
 
+use crate::actions::{FacetOpening, FacetSubject};
 use crate::find::{FindDirection, FindMatch, FindQuery};
 use crate::grouping::DrillDown;
 use crate::types::{Axis, Edge, Generation, Key, Position};
@@ -126,6 +127,15 @@ pub enum Effect {
     /// clears it with [`crate::Grid::set_action_mark`]. Each Cancel until
     /// then emits another, so clearing must take a repeat.
     ActionMarkDismissed { row: Key },
+    /// The user chose an Open action (a Facet) whose route the row gave
+    /// through [`crate::Grid::facet_routes_answered`], from the row menu or
+    /// by Activate: the host opens `presentation` of `subject` by running
+    /// `opening`. binnacle runs nothing.
+    FacetOpened {
+        subject: Option<FacetSubject>,
+        presentation: Option<String>,
+        opening: FacetOpening,
+    },
 }
 
 /// An Effect stamped with the generation of the Snapshot it was based on.

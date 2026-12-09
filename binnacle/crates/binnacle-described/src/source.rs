@@ -7,9 +7,10 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use binnacle_core::{
-    Aggregate, Axis, Blanks, ChangeNotice, Compared, Condition, ConditionTree, Distinct,
-    DistinctQuery, DistinctValue, FindDirection, FindMatch, FindQuery, Grid, Key, Located,
-    Position, SortColumn, SortSpec, Support, TextQuery, TextSupport, Totals, ViewSpec,
+    ActionOrigin, Aggregate, Availability, Axis, Blanks, ChangeNotice, Compared, Condition,
+    ConditionTree, Distinct, DistinctQuery, DistinctValue, FacetOpening, FacetRoute, FacetSubject,
+    FindDirection, FindMatch, FindQuery, Grid, Key, Located, Position, RowAction, SortColumn,
+    SortSpec, Support, TextQuery, TextSupport, Totals, ViewSpec,
 };
 use binnacle_format::{
     FixedOffset, FormatContext, FormatOptions, Role, Timestamp, Value, ValueType, Zone,
@@ -100,6 +101,15 @@ pub fn group_by_presentation<'a>(
         }
     }
     groups
+}
+
+/// The Row Action id of the presentation `presentation`, or, for a Facet
+/// that names none, of the Facet at `index` of the schema's.
+fn facet_action_id(presentation: Option<&str>, index: usize) -> String {
+    match presentation {
+        Some(presentation) => format!("facet:{presentation}"),
+        None => format!("facet#{index}"),
+    }
 }
 
 /// What a row gives a Facet's recipe.
@@ -773,6 +783,66 @@ impl DescribedSource {
             .collect()
     }
 
+    /// An Open Row Action for each of the schema's Facets, labelled by its
+    /// label, else its presentation, else its recipe. Facets naming one
+    /// presentation share an id, so the first of them stands for it.
+    fn facet_actions(&self) -> Vec<RowAction> {
+        let facets = self.schema.as_ref().map_or(&[][..], |s| &s.facets);
+        (facets.iter().enumerate())
+            .map(|(index, facet)| {
+                let id = facet_action_id(facet.presentation.as_deref(), index);
+                let label = (facet.label.clone())
+                    .or_else(|| facet.presentation.clone())
+                    .unwrap_or_else(|| facet.recipe.clone());
+                RowAction::open(id, label)
+            })
+            .collect()
+    }
+
+    /// Row `row`'s Facets grouped by presentation, each group with the id
+    /// of its Open Row Action.
+    fn row_facet_groups(&self, row: Key) -> Vec<(String, PresentationRoutes<'_>)> {
+        let facets = self.schema.as_ref().map_or(&[][..], |s| &s.facets);
+        (group_by_presentation(self.row_facets(row)).into_iter())
+            .map(|group| {
+                let first = group.routes[0].facet;
+                let index = (facets.iter().position(|f| std::ptr::eq(f, first)))
+                    .expect("a row's Facets are the schema's");
+                let id = facet_action_id(group.presentation, index);
+                (id, group)
+            })
+            .collect()
+    }
+
+    /// What opening `route` on row `row` takes: the row it is a Facet of,
+    /// else the row's own subject, and its opening with each value as text
+    /// (a value that reads as none is left out).
+    fn facet_route(&self, row: Key, route: RowFacet<'_>) -> FacetRoute {
+        let subject = match &route.of {
+            Some(of) => Some(FacetSubject::Related {
+                resource: of.resource().map(String::from),
+                fields: (of.key.reference_fields.iter().zip(&of.values))
+                    .filter_map(|(field, value)| Some((field.clone(), facet::text(value)?)))
+                    .collect(),
+            }),
+            None => (self.row_subject(row)).map(|a| FacetSubject::Address(a.into())),
+        };
+        let opening = match route.opening {
+            Opening::Endpoint(fields) => FacetOpening::Endpoint {
+                recipe: route.facet.recipe.clone(),
+                fields: (fields.into_iter())
+                    .filter_map(|(name, value)| Some((name.into(), facet::text(value)?)))
+                    .collect(),
+            },
+            Opening::Command(argv) => FacetOpening::Command(argv),
+        };
+        FacetRoute {
+            subject,
+            presentation: route.facet.presentation.clone(),
+            opening,
+        }
+    }
+
     /// The Key of the column for field `name`, if the schema has it.
     pub fn column_key(&self, name: &str) -> Option<Key> {
         let key = self.column_ids.key(name.as_bytes())?;
@@ -824,8 +894,10 @@ impl DescribedSource {
     }
 
     /// Declares to `grid` what each column supports (sorting, filters,
-    /// grouping and aggregates), what each axis hides, and find.
+    /// grouping and aggregates), what each axis hides, find, and the Open
+    /// Row Actions of its Facets.
     pub fn declare(&mut self, grid: &mut Grid) {
+        grid.set_row_actions(ActionOrigin::Source, self.facet_actions());
         for c in 0..self.columns.len() {
             let key = self.columns[c].key;
             grid.set_support(Axis::Rows, key, self.support(Axis::Rows, key));
@@ -1675,5 +1747,34 @@ impl PumpSource for DescribedSource {
 
     fn move_items(&mut self, axis: Axis, keys: &[Key], to: Position) -> Result<Moved, String> {
         self.over().move_items(axis, keys, to)
+    }
+
+    /// Each presentation of the row's Facets: available if one of its
+    /// routes can be reached, else greyed with the first reason the row
+    /// gives.
+    fn row_actions(&mut self, row: Key) -> Vec<(String, Availability)> {
+        (self.row_facet_groups(row).into_iter())
+            .map(|(id, group)| {
+                let availability = match group.routes.iter().any(|r| r.reachable) {
+                    true => Availability::Available,
+                    false => Availability::Inapplicable {
+                        condition: (group.routes.iter().find_map(|r| r.reason))
+                            .unwrap_or("unreachable")
+                            .into(),
+                    },
+                };
+                (id, availability)
+            })
+            .collect()
+    }
+
+    /// Each reachable presentation's first reachable route.
+    fn facet_routes(&mut self, row: Key) -> Vec<(String, FacetRoute)> {
+        (self.row_facet_groups(row).into_iter())
+            .filter_map(|(id, group)| {
+                let route = group.routes.into_iter().find(|r| r.reachable)?;
+                Some((id, self.facet_route(row, route)))
+            })
+            .collect()
     }
 }

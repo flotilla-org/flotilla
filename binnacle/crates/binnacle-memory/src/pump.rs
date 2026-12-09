@@ -1,7 +1,7 @@
 use binnacle_core::{
-    ActionOrigin, Availability, Axis, ChangeNotice, Distinct, DistinctQuery, Effect, FindDirection,
-    FindMatch, FindQuery, Grid, Key, Located, Position, Stamped, Support, TextSupport, Totals,
-    ViewSpec,
+    ActionOrigin, Availability, Axis, ChangeNotice, Distinct, DistinctQuery, Effect, FacetRoute,
+    FindDirection, FindMatch, FindQuery, Grid, Key, Located, Position, Stamped, Support,
+    TextSupport, Totals, ViewSpec,
 };
 
 /// A Table Source's answer to a requested View Spec: the spec it now applies
@@ -148,6 +148,14 @@ pub trait PumpSource {
     fn row_actions(&mut self, _row: Key) -> Vec<(String, Availability)> {
         Vec::new()
     }
+
+    /// The route each available Open action of the Table Source's
+    /// catalogue takes on the row with `row`, by action id, which [`pump`]
+    /// gives the Grid ahead of [`PumpSource::row_actions`]. The default
+    /// gives none, so its Open actions emit `ActionInvoked`.
+    fn facet_routes(&mut self, _row: Key) -> Vec<(String, FacetRoute)> {
+        Vec::new()
+    }
 }
 
 /// Has `grid` forget the Keys it holds state on that `source` retired.
@@ -200,11 +208,12 @@ pub fn answer_move(
 /// `Locate` with `located`, `MoveRequested` as [`answer_move`] does, and
 /// `FindStepRequested` with `find_stepped` (`find_stepped_within` where
 /// the match has ancestors), and `RowActionsRequested` with the Table
-/// Source's part through `row_actions_answered` (the host answers its own
-/// part, from `seen`). Answers can queue more Effects,
-/// which the same loop drains. Movability is declared from
-/// [`PumpSource::movable`] before draining and after each answer. `seen`
-/// gets every Effect drained, in order, after the pump has answered it.
+/// Source's part through `facet_routes_answered` and
+/// `row_actions_answered` (the host answers its own part, from `seen`).
+/// Answers can queue more Effects, which the same loop drains. Movability
+/// is declared from [`PumpSource::movable`] before draining and after each
+/// answer. `seen` gets every Effect drained, in order, after the pump has
+/// answered it.
 pub fn pump(
     grid: &mut Grid,
     source: &mut (impl PumpSource + ?Sized),
@@ -243,6 +252,7 @@ pub fn pump(
             },
             Effect::RowActionsRequested { rows } => {
                 for &row in rows {
+                    grid.facet_routes_answered(row, source.facet_routes(row));
                     let actions = source.row_actions(row);
                     grid.row_actions_answered(ActionOrigin::Source, row, actions);
                 }

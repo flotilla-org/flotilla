@@ -3,9 +3,9 @@ use std::fmt::Write;
 use std::ops::Range;
 
 use binnacle_core::{
-    Availability, Axis, AxisConfig, ChangeNotice, Distinct, DistinctQuery, Effect, FindDirection,
-    FindMatch, FindQuery, Grid, Grouping, Key, Located, Modifiers, Outline, PointerEvent, Position,
-    Snapshot, Stamped, Support, ViewSpec, Viewport,
+    Availability, Axis, AxisConfig, ChangeNotice, Distinct, DistinctQuery, Effect, FacetRoute,
+    FindDirection, FindMatch, FindQuery, Grid, Grouping, Key, Located, Modifiers, Outline,
+    PointerEvent, Position, Snapshot, Stamped, Support, ViewSpec, Viewport,
 };
 use binnacle_memory::{
     FindStep, IdentitySource, MemorySource, MovePolicy, Moved, PumpSource, Transposed, Viewed,
@@ -546,6 +546,14 @@ impl<S: ScenarioSource> PumpSource for Answering<'_, S> {
     fn row_actions(&mut self, row: Key) -> Vec<(String, Availability)> {
         let answer = self.source.row_actions(row);
         let _ = writeln!(self.log.borrow_mut(), "  row actions {row:?}: {answer:?}");
+        answer
+    }
+
+    fn facet_routes(&mut self, row: Key) -> Vec<(String, FacetRoute)> {
+        let answer = self.source.facet_routes(row);
+        if !answer.is_empty() {
+            let _ = writeln!(self.log.borrow_mut(), "  facet routes {row:?}: {answer:?}");
+        }
         answer
     }
 }

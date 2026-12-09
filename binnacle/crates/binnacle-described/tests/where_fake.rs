@@ -4,40 +4,12 @@
 
 mod support;
 
-use std::time::{Duration, Instant};
-
 use binnacle_core::{Condition, Value as Listed};
 use binnacle_described::{DescribedSource, Scope, Wire};
-use binnacle_described_http::{Blocking, Endpoint, Event, Options};
+use binnacle_described_http::{Blocking, Endpoint, Options};
 use binnacle_memory::PumpSource;
-use binnacle_testkit::Scenario;
 use binnacle_testkit::fake_tables::{FakeTable, FakeTables};
-use support::{Table, scenario};
-
-/// Feeds the scenario's source what `transport` brings, opening each watch
-/// it asks for, until it is synced.
-fn until_synced(s: &mut Scenario<Table>, transport: &Blocking) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        if let Some(request) = s.source.0.poll_request() {
-            transport.open(request);
-        }
-        let left = deadline.saturating_duration_since(Instant::now());
-        match transport.recv_timeout(left).expect("an event in time") {
-            Event::Message(message) => {
-                support::feed(s, message);
-            }
-            Event::Ended => {
-                let received = s.source.0.ended();
-                support::apply(s, received);
-            }
-            other => panic!("{other:?}"),
-        }
-        if s.source.0.status().synced && !s.source.0.has_request() {
-            return;
-        }
-    }
-}
+use support::{scenario, until_synced};
 
 #[test]
 fn a_slicer_on_a_table_past_the_cap_ends_with_every_matching_row() {

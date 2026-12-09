@@ -6,14 +6,17 @@
 use std::fmt::Write;
 use std::ops::Range;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use binnacle_core::{
-    Axis, AxisConfig, ChangeNotice, Distinct, DistinctQuery, FindDirection, FindMatch, FindQuery,
-    Grid, Key, Located, Outline, Position, Support, TextSupport, ViewSpec, Viewport,
+    Availability, Axis, AxisConfig, ChangeNotice, Distinct, DistinctQuery, FacetRoute,
+    FindDirection, FindMatch, FindQuery, Grid, Key, Located, Outline, Position, Support,
+    TextSupport, ViewSpec, Viewport,
 };
 use binnacle_described::{
     Decoder, DescribedSource, Encoding, HostRequest, Message, Received, Scope,
 };
+use binnacle_described_http::{Blocking, Event};
 use binnacle_format::{FixedOffset, FormatContext, FormatOptions, Timestamp, Value, format_stable};
 use binnacle_memory::{FindStep, Moved, PumpSource, Viewed};
 use binnacle_testkit::{Scenario, ScenarioSource};
@@ -159,6 +162,14 @@ impl PumpSource for Table {
     fn move_items(&mut self, axis: Axis, keys: &[Key], to: Position) -> Result<Moved, String> {
         self.0.move_items(axis, keys, to)
     }
+
+    fn row_actions(&mut self, row: Key) -> Vec<(String, Availability)> {
+        self.0.row_actions(row)
+    }
+
+    fn facet_routes(&mut self, row: Key) -> Vec<(String, FacetRoute)> {
+        self.0.facet_routes(row)
+    }
 }
 
 /// Feeds `message` to the scenario's source, then tells the Grid what
@@ -279,4 +290,29 @@ pub fn column_down(scenario: &mut Scenario<Table>, name: &str) -> Vec<String> {
         .filter(|&k| source.cell(k, col).is_some())
         .map(|k| text(source, k, col))
         .collect()
+}
+
+/// Feeds the scenario's source what `transport` brings, opening each watch
+/// it asks for, until it is synced.
+pub fn until_synced(s: &mut Scenario<Table>, transport: &Blocking) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(request) = s.source.0.poll_request() {
+            transport.open(request);
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        match transport.recv_timeout(left).expect("an event in time") {
+            Event::Message(message) => {
+                feed(s, message);
+            }
+            Event::Ended => {
+                let received = s.source.0.ended();
+                apply(s, received);
+            }
+            other => panic!("{other:?}"),
+        }
+        if s.source.0.status().synced && !s.source.0.has_request() {
+            return;
+        }
+    }
 }

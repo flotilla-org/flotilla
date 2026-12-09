@@ -4,11 +4,12 @@
 //! availability only for the targets (the picks the view shows, else the
 //! focused row), when the row menu opens or Activate is pressed, and never
 //! for every row. It holds the catalogue, the open menu and the Confirming
-//! state, and emits `ActionInvoked` for the action run. The Action Marks
+//! state, and emits `ActionInvoked` for the action run, or `FacetOpened`
+//! for an Open action with a route. The Action Marks
 //! the Table Source sets on rows it holds by Key, so they survive sorting,
 //! filtering and Resync.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::effect::Effect;
 use crate::gesture::Gesture;
@@ -191,6 +192,38 @@ impl RowMenuEntry<'_> {
     }
 }
 
+/// What a Facet opens: a subject's address, or the row a `facet-of` key
+/// refers to, by its table (`None` for this one) and each referred field
+/// with the value the key holds for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FacetSubject {
+    Address(String),
+    Related {
+        resource: Option<String>,
+        fields: Vec<(String, String)>,
+    },
+}
+
+/// What the host runs to open a Facet: its recipe with the recipe's fields
+/// by name, or a command line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FacetOpening {
+    Endpoint {
+        recipe: String,
+        fields: BTreeMap<String, String>,
+    },
+    Command(Vec<String>),
+}
+
+/// The route an Open action takes on a row: the subject it opens (`None`
+/// when the row names none), the presentation, and the opening.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FacetRoute {
+    pub subject: Option<FacetSubject>,
+    pub presentation: Option<String>,
+    pub opening: FacetOpening,
+}
+
 /// The open row menu, as a Snapshot gives it: the row it is on, its
 /// entries in menu order (the Open actions, then the Table Source's, then
 /// the host's), and the entry the cursor is on. `answered` is false while
@@ -274,8 +307,8 @@ fn fill(template: &str, mut cell: impl FnMut(&str) -> Option<String>) -> String 
 /// One origin's availability for one row, once answered.
 type Answer = Option<Vec<(String, Availability)>>;
 
-/// The targets whose availability was asked for, and each origin's answer
-/// for each so far.
+/// The targets whose availability was asked for, each origin's answer for
+/// each so far, and the routes of each one's Open actions.
 #[derive(Clone, Debug)]
 struct Asked {
     /// The row the menu is on or Activate was pressed on; none for a
@@ -283,15 +316,18 @@ struct Asked {
     row: Option<Key>,
     targets: Vec<Key>,
     answers: Vec<[Answer; 2]>,
+    routes: Vec<Vec<(String, FacetRoute)>>,
 }
 
 impl Asked {
     fn new(row: Option<Key>, targets: Vec<Key>) -> Self {
         let answers = vec![Default::default(); targets.len()];
+        let routes = vec![Vec::new(); targets.len()];
         Asked {
             row,
             targets,
             answers,
+            routes,
         }
     }
 
@@ -527,6 +563,38 @@ impl Grid {
         }
     }
 
+    /// Gives the routes of `row`'s Open actions, by action id, ahead of
+    /// their availability through [`Grid::row_actions_answered`]: choosing
+    /// one on that row alone emits `FacetOpened` with its route in place of
+    /// `ActionInvoked`. Ignored for a row not asked about; a new answer
+    /// replaces the last.
+    pub fn facet_routes_answered(&mut self, row: Key, routes: Vec<(String, FacetRoute)>) {
+        self.follow_row_menu();
+        if let Some(asked) = self.actions.asked.as_mut()
+            && let Some(t) = asked.targets.iter().position(|&k| k == row)
+        {
+            asked.routes[t] = routes;
+        }
+    }
+
+    /// What running the action `id` on `rows` emits: `FacetOpened` if it
+    /// runs on one row that gave a route for it, else `ActionInvoked`.
+    fn run_effect(&self, id: String, rows: Vec<Key>) -> Effect {
+        let route = match (self.actions.asked.as_ref(), rows.as_slice()) {
+            (Some(asked), [row]) => (asked.targets.iter().position(|k| k == row))
+                .and_then(|t| asked.routes[t].iter().find(|(r, _)| *r == id)),
+            _ => None,
+        };
+        match route {
+            Some((_, route)) => Effect::FacetOpened {
+                subject: route.subject.clone(),
+                presentation: route.presentation.clone(),
+                opening: route.opening.clone(),
+            },
+            None => Effect::ActionInvoked { action: id, rows },
+        }
+    }
+
     /// The targets the row menu acts on: the picks the view shows, else the
     /// focused row. A pick a `Refiltered` may have left is not shown until
     /// it is located.
@@ -588,6 +656,10 @@ impl Grid {
             self.actions.confirming = None;
             self.pending_damage.selection = true;
         }
+        self.close_menu();
+    }
+
+    fn close_menu(&mut self) {
         if self.actions.menu.take().is_some() {
             self.actions.release();
             self.pending_damage.selection = true;
@@ -611,13 +683,13 @@ impl Grid {
         };
         let (origin, id) = (entry.origin, entry.action.id.clone());
         let targets = self.actions.applying(origin, &id);
-        self.close_row_menu();
+        // Run while the routes asked for are held, then close only the menu.
         self.run(origin, id, targets);
+        self.close_menu();
     }
 
     /// Runs action `id` of `origin` on `targets`, or opens the Confirming
     /// prompt first if it has a confirm template.
-    // TODO(#436): an Open action emits `FacetOpened` instead.
     fn run(&mut self, origin: ActionOrigin, id: String, targets: Vec<Key>) {
         if (self.actions.find(origin, &id)).is_some_and(|a| a.confirm.is_some()) {
             self.actions.confirming = Some(Confirming {
@@ -628,10 +700,8 @@ impl Grid {
             });
             self.pending_damage.selection = true;
         } else {
-            self.push(Effect::ActionInvoked {
-                action: id,
-                rows: targets,
-            });
+            let effect = self.run_effect(id, targets);
+            self.push(effect);
         }
     }
 
@@ -664,13 +734,14 @@ impl Grid {
             return;
         };
         let still = self.actions.applying(c.origin, &c.id);
-        self.actions.asked = None;
         let (shown, focused) = (self.targets(), self.focused_row());
         let rows: Vec<Key> = (c.targets.into_iter())
             .filter(|k| still.contains(k) && (shown.contains(k) || focused == Some(*k)))
             .collect();
-        if !rows.is_empty() {
-            self.push(Effect::ActionInvoked { action: c.id, rows });
+        let effect = (!rows.is_empty()).then(|| self.run_effect(c.id, rows));
+        self.actions.asked = None;
+        if let Some(effect) = effect {
+            self.push(effect);
         }
     }
 
@@ -753,8 +824,7 @@ impl Grid {
 
     /// Runs the asked row's default action if it is available, else its
     /// first available Open action, else emits `Activated` as without
-    /// actions. An Open action emits `ActionInvoked` as an Invoke one does,
-    /// until the Facets slice (#436) gives Facets their own Effect.
+    /// actions.
     fn activate_with(&mut self, row: Key, col: Key) {
         let entries = self.actions.entries();
         let available = |e: &&RowMenuEntry| e.availability.is_available();
