@@ -6,7 +6,7 @@ use std::{
 };
 
 use crate::{quote_ident, render_ddl_with, render_indexes, render_views, DdlMode, StoreError, CODES_DDL, LOG_EDGE_FIELD, LOG_LABEL_FIELD};
-use flotilla_schema::{ColumnDef, ColumnType, KindRegistry, Table, TableSet, When};
+use flotilla_schema::{ColumnDef, ColumnType, KindRegistry, Table, TableSet};
 use rusqlite::Connection;
 
 /// `strings` interns names and interned columns; `resource_identity` holds every resource's
@@ -411,14 +411,14 @@ pub(crate) fn has_string_domain(conn: &Connection) -> rusqlite::Result<bool> {
 /// or a NOT NULL column declaring a previous-generation default. A NOT NULL column without one
 /// has no value to give those rows, so its table is refused.
 fn opening_adds(column: &ColumnDef) -> bool {
-    column.nullable || column.previous_generation_default().is_some()
+    column.nullable || column.default().is_some()
 }
 
 /// Refuses a kind table lacking a column its kind declares: the backend's own columns (`id` and
 /// `version` on the root, the parent key below it), and the key and data columns. A column the
 /// kind does not declare is a later build's, and is left alone: this build neither reads nor
 /// writes it. Order is not compared: statements name their columns. A column opening adds is added
-/// by [`check_kind_codes`]' rebuild, which runs first.
+/// by [`check_kind_tables`]' rebuild, which runs first.
 pub(crate) fn check_kind_columns(conn: &Connection, kinds: &KindRegistry) -> Result<(), StoreError> {
     let mut statement = conn.prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")?;
     for set in kinds.iter() {
@@ -455,23 +455,18 @@ fn later_columns<'p>(set: &TableSet, table: &Table, present: &'p [String]) -> Ve
         .collect()
 }
 
-/// Brings each kind table's stored code CHECKs up to its kind's codes (#3972). SQLite cannot change
-/// a CHECK in place, so a table whose stored code lists are each a subset of its kind's, at least
-/// one strictly, and which is otherwise exactly the table this build renders, is rebuilt with the
-/// current definition by [`widen_table`]. "Otherwise exactly" is an exact match of the stored
-/// `CREATE TABLE` text. A table whose stored text differs only in holding NOT NULL on columns this
-/// build declares nullable is widened the same way (ADR 0047 N→N+1), with or without missing codes.
+/// Brings each kind table an earlier build stored up to this build's text, by [`widen_table`]:
+/// SQLite cannot change a CHECK in place. A table is an earlier build's when its stored text is
+/// this build's table but for one or more of: a code CHECK on a code column (code columns hold any
+/// code), fewer table guards, NOT NULL on a column this build declares nullable, lacking columns
+/// opening adds ([`opening_adds`]), holding retired columns, or columns an earlier opening added
+/// by `ADD COLUMN` ([`added_in_place`]). Any other difference is left as stored, and
+/// [`check_kind_columns`] refuses a table lacking a column this build needs.
 ///
-/// Two more tables are rebuilt to this build's text (ADR 0047 N→N+1), whatever their codes: one
-/// lacking only columns opening adds ([`opening_adds`]), which the rebuild adds as NULL or with
-/// their default, and one an earlier build's opening altered by `ADD COLUMN` ([`added_in_place`]),
-/// whose text, and lost CHECKs, would otherwise stop it from ever widening.
-///
-/// A later build's table is left as stored: one holding columns this build does not declare, or a
-/// code CHECK that accepts codes this build does not declare or that this build cannot read. This
-/// build reads and writes only its own columns, and a later build's columns are nullable or carry
-/// a `DEFAULT`, so this build's rows pass the later table. Any other difference refuses: a missing
-/// code in a table that differs in more than its codes, or in a later build's table.
+/// A later build's table, one holding columns this build does not declare, is left as stored:
+/// this build reads and writes only its own columns. It is refused (`KindTableUnwritable`) when
+/// one of those columns is NOT NULL without a `DEFAULT`, which every row this build writes would
+/// fail.
 ///
 /// A rebuild copies every row of the table while the open transaction holds its `IMMEDIATE`
 /// lock, so the first open after a widening costs time in the table's row count.
@@ -479,7 +474,7 @@ fn later_columns<'p>(set: &TableSet, table: &Table, present: &'p [String]) -> Ve
 /// Rebuilding drops the old table, so the caller runs this with foreign keys off (inside a
 /// transaction `PRAGMA foreign_keys` cannot change): with them on, the drop would delete each
 /// child table's rows through their `ON DELETE CASCADE`.
-pub(crate) fn check_kind_codes(conn: &Connection, kinds: &KindRegistry) -> Result<(), StoreError> {
+pub(crate) fn check_kind_tables(conn: &Connection, kinds: &KindRegistry) -> Result<(), StoreError> {
     // Read again after a table is rebuilt, which is rare, so each table's text is as stored.
     let mut tables = stored_schema(conn, "table")?;
     let mut columns = conn.prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")?;
@@ -489,114 +484,62 @@ pub(crate) fn check_kind_codes(conn: &Connection, kinds: &KindRegistry) -> Resul
         for table in &set.tables {
             let Some(sql) = tables.get(&table.name).cloned() else { continue };
             let present = columns.query_map([&table.name], |row| row.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
-            // The table as this build renders it with the stored code lists and without the
-            // columns opening may add, and the first column missing codes.
-            let mut stored_table = table.clone();
-            stored_table.columns.retain(|column| present.contains(&column.name) || !opening_adds(column));
-            let mut missing = None;
-            let mut added: Vec<(String, String)> = Vec::new();
-            // A later build's table: it holds columns this build does not declare, or a code
-            // CHECK accepting codes this build does not know or that this build cannot read.
-            let later_names = later_columns(set, table, &present);
-            let unwritable: Vec<String> = if later_names.is_empty() {
-                Vec::new()
-            } else {
-                required
+            let later = later_columns(set, table, &present);
+            if !later.is_empty() {
+                let unwritable: Vec<String> = required
                     .query_map([&table.name], |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)))?
-                    .filter_map(|row| row.map(|(name, required)| (required && later_names.contains(&&name)).then_some(name)).transpose())
-                    .collect::<rusqlite::Result<_>>()?
-            };
-            if !unwritable.is_empty() {
-                return Err(StoreError::KindTableUnwritable { table: table.name.clone(), columns: unwritable });
-            }
-            let mut later = !later_names.is_empty();
-            for column in stored_table.key.iter_mut().chain(stored_table.columns.iter_mut()) {
-                let ColumnType::Code(codes) = &mut column.ty else { continue };
-                if !present.contains(&column.name) {
-                    continue;
-                }
-                let Some(stored) = stored_codes(&sql, &column.name) else {
-                    later = true;
-                    continue;
-                };
-                later |= stored.iter().any(|code| !codes.contains(code));
-                let lacking: Vec<String> = codes.iter().filter(|code| !stored.contains(code)).cloned().collect();
-                added.extend(lacking.iter().map(|code| (column.name.clone(), code.clone())));
-                if missing.is_none() && !lacking.is_empty() {
-                    missing = Some((column.name.clone(), lacking));
-                }
-                *codes = stored;
-            }
-            // A later build's table is kept as stored: rebuilding it to this build's text would
-            // drop its columns and narrow its CHECKs. One that also refuses a code this build
-            // writes is from another line of builds, not a later one.
-            if later {
-                if let Some((column, missing)) = missing {
-                    return Err(StoreError::KindCodeDrift { table: table.name.clone(), column, missing });
+                    .filter_map(|row| row.map(|(name, required)| (required && later.contains(&&name)).then_some(name)).transpose())
+                    .collect::<rusqlite::Result<_>>()?;
+                if !unwritable.is_empty() {
+                    return Err(StoreError::KindTableUnwritable { table: table.name.clone(), columns: unwritable });
                 }
                 continue;
             }
-            // A guard conditioned on a code the stored CHECK refused came with that code: no stored
-            // row can be in it, so every one passes it.
-            stored_table.guards.retain(|guard| match &guard.when {
-                When::Is(code) => !added.iter().any(|(column, added)| *column == guard.column && added == code),
-                When::Present => true,
-            });
-            // A column this build declares nullable that the stored table holds NOT NULL is a
-            // widening too (ADR 0047 N→N+1): every stored row is still valid, and the rebuild
-            // lets the column hold NULL. Taken only when the stored text is otherwise this
-            // build's table, as for codes.
+            let stored = without_code_checks(&sql, table);
+            // This build's table as the earlier one held it: without the columns opening adds
+            // that it lacks, and with only the guards it stored.
+            let mut stored_table = table.clone();
+            stored_table.columns.retain(|column| present.contains(&column.name) || !opening_adds(column));
+            stored_table
+                .guards
+                .retain(|guard| stored.contains(&format!("CHECK ({})", crate::ddl::GuardSql::check_with(guard, "\n      "))));
             let mut was_required = stored_table.clone();
             for column in was_required.columns.iter_mut().filter(|column| column.nullable && present.contains(&column.name)) {
                 let required = ColumnDef { nullable: false, ..column.clone() };
-                if sql.contains(&crate::ddl::column(&required)) {
+                if stored.contains(&crate::ddl::column(&required)) {
                     *column = required;
                 }
             }
-            let nullability_widens = was_required != stored_table && crate::ddl::create_table(set, &was_required, "") == sql;
-            // A table lacking only columns opening adds is rebuilt with them (ADR 0047 N→N+1),
-            // never altered in place: `ADD COLUMN` would leave text this build does not render.
+            let nullability_widens = was_required != stored_table && crate::ddl::create_table(set, &was_required, "") == stored;
             let absent: Vec<&ColumnDef> = table.columns.iter().filter(|column| !present.contains(&column.name)).collect();
             let lacks_columns = !absent.is_empty() && absent.iter().all(|column| opening_adds(column));
-            // A retired column is dropped by the same rebuild (ADR 0047 N→N+1): the stored text
-            // names it, so no other comparison holds.
             let holds_retired = present.iter().any(|column| table.retired.contains(column));
-            // A table an earlier build's `ADD COLUMN` changed is rebuilt once to this build's text.
-            let altered = absent.is_empty()
-                && !nullability_widens
-                && crate::ddl::create_table(set, &stored_table, "") != sql
-                && added_in_place(set, &stored_table, &present, &sql);
-            if lacks_columns || altered || holds_retired {
+            let same = crate::ddl::create_table(set, &stored_table, "") == stored;
+            let altered = absent.is_empty() && !nullability_widens && !same && added_in_place(set, &stored_table, &present, &stored);
+            let narrower = same && (stored != sql || stored_table.guards.len() < table.guards.len());
+            if lacks_columns || altered || holds_retired || nullability_widens || narrower {
                 widen_table(conn, set, table, &present)?;
                 tables = stored_schema(conn, "table")?;
-                continue;
             }
-            let Some((column, missing)) = missing else {
-                if nullability_widens {
-                    widen_table(conn, set, table, &present)?;
-                    tables = stored_schema(conn, "table")?;
-                }
-                continue;
-            };
-            if crate::ddl::create_table(set, &stored_table, "") != sql && !nullability_widens {
-                return Err(StoreError::KindCodeDrift { table: table.name.clone(), column, missing });
-            }
-            // Every coded column is rebuilt with its kind's codes, not only the first one missing some.
-            widen_table(conn, set, table, &present)?;
-            tables = stored_schema(conn, "table")?;
         }
     }
     Ok(())
 }
 
-/// The codes a stored `CHECK (<column> IN ('a', 'b'))` accepts, in stored order, with the column
-/// quoted (as `ddl::column` renders it; keep the two in step) or bare (a hand-written upgrade).
-fn stored_codes(sql: &str, column: &str) -> Option<Vec<String>> {
-    let start = [format!("CHECK ({} IN (", quote_ident(column)), format!("CHECK ({column} IN (")]
-        .iter()
-        .find_map(|prefix| sql.find(prefix.as_str()).map(|at| at + prefix.len()))?;
-    let list = &sql[start..start + sql[start..].find(')')?];
-    Some(list.split(',').map(|code| code.trim().trim_matches('\'').to_owned()).collect())
+/// `sql`, a stored table's text, without the `CHECK (<column> IN ('a', 'b'))` an earlier build
+/// put on each of `table`'s code columns, with the column quoted or bare.
+fn without_code_checks(sql: &str, table: &Table) -> String {
+    let mut sql = sql.to_owned();
+    let coded = table.key.iter().chain(&table.columns).filter(|column| matches!(column.ty, ColumnType::Code(_)));
+    for column in coded {
+        for prefix in [format!(" CHECK ({} IN (", quote_ident(&column.name)), format!(" CHECK ({} IN (", column.name)] {
+            let Some(start) = sql.find(&prefix) else { continue };
+            if let Some(length) = sql[start + prefix.len()..].find("))") {
+                sql.replace_range(start..start + prefix.len() + length + 2, "");
+            }
+        }
+    }
+    sql
 }
 
 /// Rebuilds `table` with its current definition, following SQLite's procedure for other table
@@ -635,7 +578,7 @@ fn widen_table(conn: &Connection, set: &TableSet, table: &Table, present: &[Stri
     conn.execute_batch(&batch)?;
     let violations: usize = conn.query_row("SELECT count(*) FROM pragma_foreign_key_check(?1)", [&table.name], |row| row.get(0))?;
     if violations > 0 {
-        return Err(StoreError::KindCodeWidening { table: table.name.clone(), violations });
+        return Err(StoreError::KindTableWidening { table: table.name.clone(), violations });
     }
     Ok(())
 }
@@ -706,8 +649,8 @@ pub(crate) const WATERMARK_STARTUP: &str =
 
 #[cfg(test)]
 mod tests {
-    use super::{stored_codes, SHARED_DDL};
-    use flotilla_schema::{ColumnDef, ColumnType, KindCode, Layout};
+    use super::SHARED_DDL;
+    use flotilla_schema::{KindCode, Layout};
     use rusqlite::Connection;
 
     #[test]
@@ -733,35 +676,8 @@ mod tests {
             })
             .collect();
         assert_eq!(described, stored);
-        let sql: String =
-            conn.query_row("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'log'", [], |row| row.get(0)).unwrap();
         let cause = log.columns.iter().find(|column| column.name == "cause").unwrap();
-        let ColumnType::Code(codes) = &cause.ty else { panic!("cause is a code column") };
-        assert_eq!(stored_codes(&sql, "cause").as_ref(), Some(codes));
+        let flotilla_schema::ColumnType::Code(codes) = &cause.ty else { panic!("cause is a code column") };
         assert_eq!(cause.categories.iter().map(|(code, _)| code).collect::<Vec<_>>(), codes.iter().collect::<Vec<_>>());
-    }
-
-    // Behaviour (#3972): the codes `ddl::column` writes into a coded column's CHECK read back in
-    // order, beside other CHECKs in the table, and a hand-written bare-column CHECK reads too.
-    #[test]
-    fn stored_codes_reads_back_what_the_column_renders() {
-        let codes: Vec<String> = ["as", "co", "pe2", "x_y"].into_iter().map(String::from).collect();
-        let column = ColumnDef {
-            name: "receiver_kind".into(),
-            ty: ColumnType::Code(codes.clone()),
-            nullable: true,
-            categories: Vec::new(),
-            reference: None,
-            address: false,
-            properties: Default::default(),
-        };
-        let sql =
-            format!("CREATE TABLE \"t\" (\n  {},\n  \"done\" INTEGER CHECK (\"done\" IN (0, 1))\n) STRICT", crate::ddl::column(&column));
-        assert_eq!(stored_codes(&sql, "receiver_kind"), Some(codes));
-        assert_eq!(
-            stored_codes("CREATE TABLE t (activity TEXT CHECK (activity IN ('id', 'wo')))", "activity"),
-            Some(vec!["id".into(), "wo".into()])
-        );
-        assert_eq!(stored_codes(&sql, "missing"), None);
     }
 }

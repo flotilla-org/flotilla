@@ -27,15 +27,10 @@ pub enum StoreError {
     /// build's of this kind.
     #[error("kind table {table} has columns {columns:?} this build cannot leave out of a row: they are not nullable and carry no default; open the store with the build that wrote them")]
     KindTableUnwritable { table: String, columns: Vec<String> },
-    /// A kind table's stored CHECK on a coded column lacks codes its kind now declares, and the
-    /// table differs from its kind's in more than its code lists, so opening cannot rebuild it
-    /// with the wider CHECK (#3972); the old CHECK would refuse the first write of a new code.
-    #[error("kind table {table} column {column} refuses codes {missing:?}: the table differs in more than its codes and has no migration; open a new store")]
-    KindCodeDrift { table: String, column: String, missing: Vec<String> },
-    /// Rebuilding a kind table with wider codes left rows whose foreign keys do not resolve; the
-    /// open transaction rolls the rebuild back.
-    #[error("kind table {table} has {violations} foreign key violations after widening its codes")]
-    KindCodeWidening { table: String, violations: usize },
+    /// Rebuilding an earlier build's kind table to this build's text left rows whose foreign keys
+    /// do not resolve; the open transaction rolls the rebuild back.
+    #[error("kind table {table} has {violations} foreign key violations after widening it")]
+    KindTableWidening { table: String, violations: usize },
     #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),
     #[error(transparent)]

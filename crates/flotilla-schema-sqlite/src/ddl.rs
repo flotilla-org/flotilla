@@ -259,14 +259,15 @@ pub(crate) fn column(column: &ColumnDef) -> String {
         ColumnType::Bool => {
             let _ = write!(out, " CHECK ({name} IN (0, 1))");
         }
-        ColumnType::Code(codes) => {
-            // `check_kind_codes` (shared.rs) parses this spelling back at open; keep the two in step.
-            let codes: Vec<String> = codes.iter().map(|code| text_literal(code)).collect();
-            let _ = write!(out, " CHECK ({name} IN ({}))", codes.join(", "));
-        }
-        ColumnType::Integer | ColumnType::Number | ColumnType::Text | ColumnType::Blob | ColumnType::Cbor | ColumnType::Timestamp => {}
+        ColumnType::Code(_)
+        | ColumnType::Integer
+        | ColumnType::Number
+        | ColumnType::Text
+        | ColumnType::Blob
+        | ColumnType::Cbor
+        | ColumnType::Timestamp => {}
     }
-    if let Some(default) = column.previous_generation_default() {
+    if let Some(default) = column.default() {
         let _ = write!(out, " DEFAULT {default}");
     }
     out
@@ -411,7 +412,7 @@ mod tests {
   "version" INTEGER NOT NULL,
   "name" INTEGER NOT NULL REFERENCES "strings" ("id"),
   "done" INTEGER NOT NULL CHECK ("done" IN (0, 1)),
-  "phase" TEXT CHECK ("phase" IN ('dr', 'op', 'sh')),
+  "phase" TEXT,
   "workflow" BLOB NOT NULL REFERENCES "objects" ("hash")
 ) STRICT;
 CREATE TABLE "convoy_deliverables" (

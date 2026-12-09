@@ -41,10 +41,7 @@ pub fn opener(state_dir: impl Into<PathBuf>) -> EngineOpener {
 /// host's writes since the roll, so deleting it throws them away: the remedy is a build that opens it.
 fn remedy(error: &flotilla_schema_sqlite::StoreError) -> String {
     use flotilla_schema_sqlite::StoreError::*;
-    if !matches!(
-        error,
-        LegacyDictionarySchema | LegacyLogSchema | KindTableDrift { .. } | KindTableUnwritable { .. } | KindCodeDrift { .. }
-    ) {
+    if !matches!(error, LegacyDictionarySchema | LegacyLogSchema | KindTableDrift { .. } | KindTableUnwritable { .. }) {
         return String::new();
     }
     "; do not delete it: deleting it throws away every write since the roll; keep it, back it up, and install a generation that opens it"

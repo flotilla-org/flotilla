@@ -63,34 +63,9 @@ fn convoy_store_codes_are_the_production_codes() {
     }
 }
 
-// Behaviour (#3938, #3972): a decided store created before the Person consumer keeps the old CHECK
-// on `message.receiver_kind`. Opening rebuilds the table with the wider CHECK rather than letting a
-// person's first acknowledgement fail; a current store opens.
-#[test]
-fn a_store_whose_receiver_kinds_predate_the_person_consumer_is_widened_at_open() {
-    use flotilla_schema_sqlite::Store;
-    let current = schema_ddl(&registry().expect("registry"), DdlMode::IfNotExists);
-    let previous = current.replace(
-        r#""receiver_kind" TEXT CHECK ("receiver_kind" IN ('as', 'pe', 'sv'))"#,
-        r#""receiver_kind" TEXT CHECK ("receiver_kind" IN ('as', 'sv'))"#,
-    );
-    assert_ne!(previous, current, "the previous generation's CHECK is reconstructed");
-    let connection = rusqlite::Connection::open_in_memory().expect("connection");
-    connection.execute_batch(&previous).expect("previous schema");
-    let store = Store::open(connection, "home", registry().expect("registry")).expect("the previous generation opens");
-    let sql: String = store
-        .into_connection()
-        .query_row("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'message'", [], |row| row.get(0))
-        .expect("message table");
-    assert!(sql.contains(r#"CHECK ("receiver_kind" IN ('as', 'pe', 'sv'))"#), "widened to the Person consumer: {sql}");
-    let connection = rusqlite::Connection::open_in_memory().expect("connection");
-    connection.execute_batch(&current).expect("current schema");
-    Store::open(connection, "home", registry().expect("registry")).expect("a current store opens");
-}
-
-// Behaviour (#4478 `fa`): a store created before DropReason::Failed has no `reason_detail` column
-// and the old CHECK on `message.reason`. Opening widens the table, so a service's failed request
-// drops with its reason rather than failing when it is first written.
+// Behaviour: a store created before DropReason::Failed has no `reason_detail` column and no guard
+// for `fa`. Opening widens the table to this build's, so a service's failed request drops with its
+// reason rather than failing when it is first written.
 #[test]
 fn a_store_whose_drop_reasons_predate_failed_is_widened_at_open() {
     use flotilla_schema_sqlite::Store;
@@ -99,16 +74,10 @@ fn a_store_whose_drop_reasons_predate_failed_is_widened_at_open() {
         current.split("CREATE TABLE IF NOT EXISTS \"message\" (").nth(1).expect("message table").split("\n);").next().expect("end");
     let failed_check = message.find("  CHECK (CASE WHEN \"reason\" = 'fa'").expect("the Failed CHECK");
     let failed_check = &message[failed_check..failed_check + message[failed_check..].find("END),\n").expect("its end") + "END),\n".len()];
-    let previous_message = message
-        .replace(failed_check, "")
-        .replace(
-            r#""reason" TEXT CHECK ("reason" IN ('cu', 'ex', 'fa', 'su', 'un', 'wi'))"#,
-            r#""reason" TEXT CHECK ("reason" IN ('cu', 'ex', 'su', 'un', 'wi'))"#,
-        )
-        .replace("  \"reason_detail\" TEXT,\n", "")
-        .replace("\n      AND \"reason_detail\" IS NULL", "");
+    let previous_message =
+        message.replace(failed_check, "").replace("  \"reason_detail\" TEXT,\n", "").replace("\n      AND \"reason_detail\" IS NULL", "");
     let previous = current.replace(message, &previous_message).replace("  ('ms', 'reason', 'fa', 'Failed'),\n", "");
-    assert!(!previous.contains("reason_detail") && !previous.contains("'fa', 'su'"), "the previous generation's table is reconstructed");
+    assert!(!previous.contains("reason_detail") && !previous.contains("= 'fa'"), "the previous generation's table is reconstructed");
     let connection = rusqlite::Connection::open_in_memory().expect("connection");
     connection.execute_batch(&previous).expect("previous schema");
     let store = Store::open(connection, "home", registry().expect("registry")).expect("the previous generation opens");
@@ -116,27 +85,26 @@ fn a_store_whose_drop_reasons_predate_failed_is_widened_at_open() {
         .into_connection()
         .query_row("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'message'", [], |row| row.get(0))
         .expect("message table");
-    assert!(sql.contains(r#"CHECK ("reason" IN ('cu', 'ex', 'fa', 'su', 'un', 'wi'))"#), "widened to Failed: {sql}");
+    assert!(sql.contains("CHECK (CASE WHEN \"reason\" = 'fa'"), "widened to Failed: {sql}");
     assert!(sql.contains(r#""reason_detail" TEXT"#), "gains the failure's reason: {sql}");
 }
 
-// Behaviour (#3108, TL-3 `br`): a decided store created before LinkSource::Branch keeps the old
-// CHECK on `convoy_subjects.source`. Opening rebuilds the table with `br` rather than letting a
-// convoy's first branch link fail later, and a Branch link is then written.
+// Behaviour: a decided store an earlier build created holds a CHECK listing the codes of
+// `convoy_subjects.source`, without `br`. Opening rebuilds the table without it, as code columns
+// hold any code, and a Branch link is then written.
 #[tokio::test]
-async fn a_store_whose_link_sources_predate_branch_is_widened_at_open() {
+async fn an_earlier_stores_code_checks_are_dropped_at_open() {
     use flotilla_engine_store::StoreLog;
     use flotilla_schema::{Frozen, Timestamp};
     use flotilla_schema_sqlite::{Store, StoreHandle};
     use flotilla_state_machines::{machines::convoy::*, Home, Ref};
     use std::{collections::BTreeMap, sync::Arc};
     let current = schema_ddl(&convoy_registry().expect("registry"), DdlMode::IfNotExists);
-    let previous = current
-        .replace(
-            r#""source" TEXT NOT NULL CHECK ("source" IN ('br', 'cl', 'op', 'rl'))"#,
-            r#""source" TEXT NOT NULL CHECK ("source" IN ('cl', 'op', 'rl'))"#,
-        )
-        .replace("  ('cv', 'subjects.source', 'br', 'Branch'),\n", "");
+    let subjects =
+        current.split("CREATE TABLE IF NOT EXISTS \"convoy_subjects\" (").nth(1).expect("subjects table").split("\n)").next().expect("end");
+    let previous_subjects =
+        subjects.replace(r#""source" TEXT NOT NULL,"#, r#""source" TEXT NOT NULL CHECK ("source" IN ('cl', 'op', 'rl')),"#);
+    let previous = current.replace(subjects, &previous_subjects);
     assert_ne!(previous, current, "the previous generation's CHECK is reconstructed");
     let connection = rusqlite::Connection::open_in_memory().expect("connection");
     connection.execute_batch(&previous).expect("previous schema");
@@ -148,7 +116,7 @@ async fn a_store_whose_link_sources_predate_branch_is_widened_at_open() {
         .connection()
         .query_row("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'convoy_subjects'", [], |row| row.get(0))
         .expect("subjects table");
-    assert!(sql.contains(r#"CHECK ("source" IN ('br', 'cl', 'op', 'rl'))"#), "widened to Branch: {sql}");
+    assert!(!sql.contains("CHECK (\"source\""), "the code CHECK is dropped: {sql}");
 
     let home = Home::<Convoy, _>::with_log("home", StoreLog::new(Arc::clone(&store))).expect("home");
     let project: flotilla_schema::Address = "project:flotilla".parse().expect("project");
