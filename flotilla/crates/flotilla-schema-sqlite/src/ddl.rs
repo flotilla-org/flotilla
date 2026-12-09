@@ -202,6 +202,13 @@ fn readable(set: &TableSet, table: &Table) -> (String, String) {
 
 /// One table's `CREATE TABLE` statement, without its `;`. Without `IF NOT EXISTS` it is the text
 /// SQLite keeps in `sqlite_schema`, which widening an existing table compares against.
+/// The columns the store supplies a table beyond its identity: a closed kind's root `unread`.
+/// They follow the declared columns, so a table an earlier build created gains them at the end.
+pub(crate) fn store_columns(table: &Table) -> impl Iterator<Item = &ColumnDef> {
+    let identity = if table.parent.is_none() { 2 } else { 1 };
+    table.generated.iter().skip(identity)
+}
+
 pub(crate) fn create_table(set: &TableSet, table: &Table, exists: &str) -> String {
     let owner = quote_ident(set.parent_key_column());
     let mut lines = Vec::new();
@@ -217,7 +224,7 @@ pub(crate) fn create_table(set: &TableSet, table: &Table, exists: &str) -> Strin
         }
         Some(_) => lines.push(format!("{owner} INTEGER NOT NULL")),
     }
-    lines.extend(table.key.iter().chain(&table.columns).map(column));
+    lines.extend(table.key.iter().chain(&table.columns).chain(store_columns(table)).map(column));
     if let Some(parent_index) = table.parent {
         let parent = &set.tables[parent_index];
         let mut key = vec![owner.clone()];

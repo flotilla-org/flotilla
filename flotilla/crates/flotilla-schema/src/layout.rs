@@ -20,6 +20,10 @@ use crate::{
     value::KindCode,
 };
 
+/// The root column marking a record of a closed kind ([`Layout::closed`]) as holding a part this
+/// build does not declare.
+pub const UNREAD: &str = "unread";
+
 /// The read field holding the address that names a record of a kind named by address.
 const NAMED_ADDRESS: &str = "address";
 
@@ -236,6 +240,14 @@ impl Layout {
         let root = &mut self.set.tables[0];
         root.described.push(Described::NamedByAddress { column: NAMED_ADDRESS });
         root.subject = Some(Subject { kind: Some(kind), field: NAMED_ADDRESS.to_owned() });
+    }
+
+    /// Declares the kind closed: its root gains the store's nullable `unread` column, which marks a
+    /// record another home wrote with a part this build does not declare.
+    pub fn closed(&mut self) {
+        let mut unread = ColumnDef::new(UNREAD, ColumnType::Integer, true);
+        unread.add_role("unread");
+        self.set.tables[0].generated.push(unread);
     }
 
     /// Declares the current table's own key: columns declared inside `f` become key columns.

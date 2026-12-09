@@ -147,7 +147,7 @@ impl From<&LandingScope> for LandingCredentialScope {
 /// A credential grant, as the engine stores it: kind code `gt`. The selector's sets are child
 /// tables, which the grant query selects by.
 #[derive(Clone, Debug, PartialEq, Eq, Stored)]
-#[store(kind = "CredentialGrant", code = "gt")]
+#[store(kind = "CredentialGrant", code = "gt", closed)]
 pub struct CredentialGrantDefinition {
     /// The host action a host-action grant selects; none for a work grant.
     pub host_action: Option<HostImageAction>,
