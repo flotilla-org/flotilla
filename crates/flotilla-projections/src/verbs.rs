@@ -1,24 +1,20 @@
 //! The verbs whose effects this crate performs (#4267 ruling 1): `convoy.explain`, over the
-//! explanation projection. The composition root registers them with [`register_verbs`].
+//! explanation projection, presented by `verbs/convoy.yaml`. The composition root registers them
+//! with [`register_verbs`].
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use flotilla_verbs::{Call, Duplicate, NativeVerb, Picks, Presentation, Verb, VerbRegistry};
+use flotilla_verbs::{Call, Duplicate, NativeVerb, Verb, VerbRegistry};
 use serde_json::Value;
 
 use crate::projections_actions::ProjectionsActionPort;
 
-/// Registers this crate's verbs, each over `port`.
+flotilla_verbs::baked!();
+
+/// Registers this crate's verbs, each over `port`, with their presentation.
 pub fn register_verbs(registry: &mut VerbRegistry, port: Arc<dyn ProjectionsActionPort>) -> Result<(), Duplicate> {
-    registry.register(
-        ExplainConvoy { port },
-        Presentation {
-            label: Some("Explain convoy"),
-            help: Some("Why the convoy is where it is, and what it waits on"),
-            picks: Picks::Each,
-            ..Presentation::default()
-        },
-    )
+    registry.register(ExplainConvoy { port })?;
+    registry.present(flotilla_verbs::presentations(VERBS))
 }
 
 /// Explains a convoy: why it is where it is, and what it waits on.

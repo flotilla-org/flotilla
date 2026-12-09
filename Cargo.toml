@@ -82,6 +82,8 @@ members = [
     "crates/flotilla-log-testkit",
     "crates/flotilla-state-machines",
     "crates/flotilla-verbs",
+    "crates/flotilla-presentation",
+    "crates/flotilla-presentation-bake",
     "crates/flotilla-store",
     "crates/flotilla-review-bundle-object-store",
     "crates/flotilla-store-testkit",

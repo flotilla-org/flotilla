@@ -1,7 +1,8 @@
 //! The verbs a composition root collects. Each crate that performs verbs' effects exposes a
 //! `register_verbs(&mut VerbRegistry, …)` taking the ports its handlers need, and the composition
-//! root calls each, as it calls `register_crew` for kinds (#4267 ruling 1). The crate owning a
-//! subject kind registers its [`SubjectTable`] here too (#4355).
+//! root calls each, as it calls `register_crew` for kinds. Each also presents
+//! its verbs from the files its build script baked. The crate owning a subject kind registers its
+//! [`SubjectTable`] here too.
 use std::{fmt, sync::Arc};
 
 use flotilla_address::Kind;
@@ -15,11 +16,12 @@ pub struct Registered {
     pub presentation: Presentation,
 }
 
-/// A second registration of a verb name or a subject kind: a programming error in the declaring
-/// crates.
+/// A second registration of a verb name, a presentation entry or a subject kind: a programming
+/// error in the declaring crates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Duplicate {
     Verb(&'static str),
+    Presentation(String),
     Subject(Kind),
 }
 
@@ -27,6 +29,7 @@ impl fmt::Display for Duplicate {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Verb(name) => write!(formatter, "verb `{name}` is registered twice"),
+            Self::Presentation(name) => write!(formatter, "verb `{name}` is presented twice"),
             Self::Subject(kind) => write!(formatter, "the `{kind}` subject table is registered twice"),
         }
     }
@@ -34,10 +37,21 @@ impl fmt::Display for Duplicate {
 
 impl std::error::Error for Duplicate {}
 
-/// Native verbs by registration order, each name once, and subject tables, each kind once.
+/// What a registry holds once every declaring crate has filled it.
+pub struct Verbs {
+    /// Every registered verb, in registration order, each with its entry or, lacking one, an
+    /// entry naming only the verb.
+    pub verbs: Vec<Registered>,
+    /// Entries naming no registered verb.
+    pub unmatched: Vec<Presentation>,
+}
+
+/// Native verbs by registration order, each name once; their presentation entries, each verb
+/// once; and subject tables, each kind once.
 #[derive(Clone, Default)]
 pub struct VerbRegistry {
-    verbs: Vec<Registered>,
+    verbs: Vec<Arc<dyn Handler>>,
+    presentations: Vec<Presentation>,
     subjects: Vec<SubjectTable>,
 }
 
@@ -46,14 +60,26 @@ impl VerbRegistry {
         Self::default()
     }
 
-    /// Registers `verb` with its presentation. A name registered twice is refused.
-    pub fn register(&mut self, verb: impl NativeVerb, presentation: Presentation) -> Result<(), Duplicate> {
+    /// Registers `verb`. A name registered twice is refused.
+    pub fn register(&mut self, verb: impl NativeVerb) -> Result<(), Duplicate> {
         let handler: Arc<dyn Handler> = Arc::new(verb);
         let name = handler.declaration().name;
-        if self.verbs.iter().any(|registered| registered.handler.declaration().name == name) {
+        if self.verbs.iter().any(|registered| registered.declaration().name == name) {
             return Err(Duplicate::Verb(name));
         }
-        self.verbs.push(Registered { handler, presentation });
+        self.verbs.push(handler);
+        Ok(())
+    }
+
+    /// Adds presentation entries, as a crate's baked `verbs/*.yaml` hold them. A verb presented
+    /// twice is refused.
+    pub fn present(&mut self, entries: impl IntoIterator<Item = Presentation>) -> Result<(), Duplicate> {
+        for entry in entries {
+            if self.presentations.iter().any(|presented| presented.verb == entry.verb) {
+                return Err(Duplicate::Presentation(entry.verb));
+            }
+            self.presentations.push(entry);
+        }
         Ok(())
     }
 
@@ -71,9 +97,22 @@ impl VerbRegistry {
         &self.subjects
     }
 
-    /// The registered verbs, in registration order.
-    pub fn into_verbs(self) -> Vec<Registered> {
-        self.verbs
+    /// The registered verbs, each with its presentation, and the entries no verb claimed.
+    pub fn into_verbs(self) -> Verbs {
+        let mut presentations = self.presentations;
+        let verbs = self
+            .verbs
+            .into_iter()
+            .map(|handler| {
+                let name = handler.declaration().name;
+                let presentation = match presentations.iter().position(|entry| entry.verb == name) {
+                    Some(index) => presentations.remove(index),
+                    None => Presentation::new(name),
+                };
+                Registered { handler, presentation }
+            })
+            .collect();
+        Verbs { verbs, unmatched: presentations }
     }
 }
 
@@ -101,19 +140,27 @@ mod tests {
         }
     }
 
-    // Behaviour (#4267 ruling 1): verbs from several declaring crates meet in one registry, each
-    // name once; a second verb under a registered name is refused and the first is kept.
+    // Behaviour: verbs and their entries from several declaring crates meet in
+    // one registry, each name once; a verb without an entry is presented by its name alone, and an
+    // entry naming no verb is set aside for the load check to report.
     #[test]
-    fn a_name_is_registered_once() {
+    fn verbs_and_entries_are_registered_once_and_matched_by_name() {
         let mut registry = VerbRegistry::new();
-        registry.register(Looked, Presentation { label: Some("Look"), ..Presentation::default() }).unwrap();
-        assert_eq!(registry.register(Looked, Presentation::default()), Err(Duplicate::Verb("convoy.look")));
-        let verbs = registry.into_verbs();
+        registry.register(Looked).unwrap();
+        assert_eq!(registry.register(Looked), Err(Duplicate::Verb("convoy.look")));
+        let look = Presentation { label: Some("Look".into()), ..Presentation::new("convoy.look") };
+        registry.present([look.clone(), Presentation::new("convoy.gone")]).unwrap();
+        assert_eq!(registry.present([Presentation::new("convoy.look")]), Err(Duplicate::Presentation("convoy.look".into())));
+        let Verbs { verbs, unmatched } = registry.clone().into_verbs();
         assert_eq!(verbs.len(), 1);
-        assert_eq!(verbs[0].presentation.label, Some("Look"));
+        assert_eq!(verbs[0].presentation, look);
+        assert_eq!(unmatched, [Presentation::new("convoy.gone")]);
+        let mut bare = VerbRegistry::new();
+        bare.register(Looked).unwrap();
+        assert_eq!(bare.into_verbs().verbs[0].presentation, Presentation::new("convoy.look"));
     }
 
-    // Behaviour (#4355): one table serves a kind's subjects; a second registration of the kind is
+    // Behaviour: one table serves a kind's subjects; a second registration of the kind is
     // refused and the first is kept.
     #[test]
     fn a_subject_kind_is_registered_once() {

@@ -20,11 +20,15 @@ binnacle-ratatui = { workspace = true }
 flotilla-cli = { path = "../flotilla-cli" }
 flotilla-client = { path = "../flotilla-client" }
 flotilla-daemon-api = { path = "../flotilla-daemon-api" }
+flotilla-presentation = { path = "../flotilla-presentation" }
 rigging-tls = { workspace = true }
 clap = { version = "4", features = ["derive", "string"] }
 color-eyre = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
+
+[build-dependencies]
+flotilla-presentation-bake = { path = "../flotilla-presentation-bake" }
 
 [dev-dependencies]
 ratatui = "0.30"

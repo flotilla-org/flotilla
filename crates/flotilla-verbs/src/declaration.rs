@@ -19,7 +19,7 @@
 //! let declaration = Abandon::declaration();
 //! assert_eq!((declaration.name, declaration.subject), ("convoy.abandon", Kind::Convoy));
 //! assert_eq!(declaration.effect, VerbEffect::Destructive);
-//! assert!(declaration.invocation && !declaration.idempotent);
+//! assert!(declaration.invocation && !declaration.idempotent && !declaration.set);
 //! assert_eq!(declaration.result, None);
 //! assert_eq!(declaration.params[0].ty, ParamType::Text);
 //! assert!(declaration.params[0].required);
@@ -114,6 +114,9 @@ pub struct VerbDeclaration {
     /// Whether repeating the verb with the same arguments changes nothing more: a hint for MCP's
     /// `idempotentHint`, never relied on by the route.
     pub idempotent: bool,
+    /// Whether one run takes every subject the caller picked, so the verb may be presented with
+    /// `picks: set`.
+    pub set: bool,
     /// The address kind of the subject the verb creates, for a create verb on a parent.
     pub result: Option<Kind>,
     pub params: Vec<ParamDeclaration>,

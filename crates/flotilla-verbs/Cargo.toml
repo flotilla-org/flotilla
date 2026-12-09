@@ -10,6 +10,7 @@ description = "Native verbs: declarations, the handler trait, presentation and t
 [dependencies]
 async-trait = { workspace = true }
 flotilla-address = { path = "../flotilla-address" }
+flotilla-presentation = { path = "../flotilla-presentation" }
 flotilla-protocol = { path = "../flotilla-protocol" }
 flotilla-schema = { path = "../flotilla-schema" }
 flotilla-schema-derive = { path = "../flotilla-schema-derive" }

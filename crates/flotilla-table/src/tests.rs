@@ -125,35 +125,6 @@ fn a_table_with_no_view_file_prints_binnacles_default_view() {
     assert_eq!(names(&text), served, "{text}");
 }
 
-// Replaced by #4198, whose baked view files get their meaning check there: this test goes with
-// the include in `VIEWS`.
-#[test]
-fn every_built_in_view_parses_and_names_only_columns_its_table_has() {
-    for view in VIEWS {
-        // Each view's table needs its recorded description, `fixtures/<table>.json`.
-        let description: Json = serde_json::from_slice(&fixture(&format!("{}.json", view.table))).expect("description");
-        let fields: Vec<&str> = description["fields"].as_array().unwrap().iter().filter_map(|field| field["name"].as_str()).collect();
-        let layout = Layout::<JsonId, JsonId>::from_json(view.document.as_bytes()).expect("view file is a binnacle Layout");
-        let mut named: Vec<&JsonId> = Vec::new();
-        if let Some(spec) = &layout.view {
-            named.extend(spec.rows.sort.iter().map(|sort| &sort.id));
-            named.extend(spec.rows.filter.conditions.iter().map(|condition| &condition.id));
-            named.extend(&spec.cols.hidden);
-        }
-        if let Some(order) = &layout.order {
-            named.extend(order.cols.iter().flatten());
-        }
-        if let Some(pins) = &layout.pins {
-            named.extend(pins.cols.leading.iter().chain(&pins.cols.trailing));
-        }
-        assert!(!named.is_empty(), "{}.{} names no columns", view.table, view.name);
-        for id in named {
-            let name = id.value().as_str().unwrap_or_else(|| panic!("{}.{}: column {id} is not a field name", view.table, view.name));
-            assert!(fields.contains(&name), "{}.{} names {name}, which {} lacks", view.table, view.name, view.table);
-        }
-    }
-}
-
 #[test]
 fn the_listing_prints_each_table_with_its_kind_and_views() {
     let listing: Json = serde_json::from_slice(&fixture("listing.json")).expect("listing");
