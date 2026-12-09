@@ -50,7 +50,7 @@ impl SubjectTables {
     /// The composition root's subject tables.
     #[cfg(test)]
     pub(crate) fn registered() -> Self {
-        Self::new(crate::runtime::verb_registry(None).expect("each subject table is registered once").subjects())
+        Self::new(crate::runtime::verb_registry(None, None).expect("each subject table is registered once").subjects())
     }
 
     /// The subject served by the table `name`.

@@ -6,10 +6,10 @@ use flotilla_address::{Address, Kind};
 use flotilla_protocol::{
     table::Row,
     verbs::{Invocation, Invoked, Status},
-    CommandCaller, PrincipalRef,
+    CommandAction, CommandCaller, CommandValue, PrincipalRef,
 };
 use flotilla_schema::Table;
-use flotilla_verbs::{Call, NativeVerb, Picks, Presentation, Verb, VerbRegistry};
+use flotilla_verbs::{Call, Failure, NativeVerb, Picks, Presentation, Verb, VerbRegistry};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -50,7 +50,7 @@ fn inert<P: Verb + DeserializeOwned + Send + Sync + 'static>() -> Inert<P> {
 impl<P: Verb + DeserializeOwned + Send + Sync + 'static> NativeVerb for Inert<P> {
     type Params = P;
 
-    async fn run(&self, _call: Call<'_>, _params: &P) -> Result<Option<Value>, String> {
+    async fn run(&self, _call: Call<'_>, _params: &P) -> Result<Option<Value>, Failure> {
         Ok(None)
     }
 }
@@ -129,7 +129,7 @@ fn the_load_check_lists_broken_verbs_with_their_reasons() {
 #[tokio::test]
 async fn the_registered_verbs_are_not_broken() {
     let (_dir, daemon) = super::super::tests::empty_daemon().await;
-    let registry = crate::runtime::verb_registry(Some(Arc::clone(&daemon))).expect("each verb registered once");
+    let registry = crate::runtime::verb_registry(Some(Arc::clone(&daemon)), Some(Arc::new(Unrouted))).expect("each verb registered once");
     let subjects = tables::SubjectTables::new(registry.subjects());
     let stores = tables::Catalog::stores(daemon.resource_reads(), Some(daemon.decided_store()), subjects, "test".into());
     let (catalog, unmatched) = Catalog::checked(registry, &StoredSubjects::new(stores));
@@ -140,6 +140,8 @@ async fn the_registered_verbs_are_not_broken() {
     let (verbs, _) = catalog.rows();
     let explain = verbs.iter().find(|row| row["name"] == "convoy.explain").expect("convoy.explain");
     assert_eq!((&explain["label"], &explain["picks"]), (&json!("Explain convoy"), &json!("each")));
+    let abandon = verbs.iter().find(|row| row["name"] == "convoy.abandon").expect("convoy.abandon");
+    assert_eq!((&abandon["label"], &abandon["when"][3]), (&json!("Abandon convoy"), &json!(".status.phase != Ended")));
 }
 
 /// A verb over a set of convoys.
@@ -174,7 +176,7 @@ fn echo<P: Verb + DeserializeOwned + Serialize + Send + Sync + 'static>() -> Ech
 impl<P: Verb + DeserializeOwned + Serialize + Send + Sync + 'static> NativeVerb for Echo<P> {
     type Params = P;
 
-    async fn run(&self, call: Call<'_>, params: &P) -> Result<Option<Value>, String> {
+    async fn run(&self, call: Call<'_>, params: &P) -> Result<Option<Value>, Failure> {
         let subjects: Vec<_> = call.subjects.iter().map(|subject| subject.address.to_string()).collect();
         Ok(Some(json!({"subjects": subjects, "params": params})))
     }
@@ -318,4 +320,14 @@ async fn parameter_values_must_fit_their_declared_types() {
     }
     let refused = call(&verbs, "convoy.tag", &[RUNNING], json!({"count": "1"})).await;
     assert_eq!(refused.unwrap_err(), Refusal::Invalid("parameters: invalid type: string \"1\", expected i64".into()));
+}
+
+/// Convoy commands for a catalog that never runs them.
+struct Unrouted;
+
+#[async_trait]
+impl flotilla_crew::verbs::ConvoyCommands for Unrouted {
+    async fn run(&self, _caller: &CommandCaller, _action: CommandAction) -> Result<CommandValue, String> {
+        unreachable!("the load check runs no verb")
+    }
 }

@@ -10,4 +10,5 @@ pub mod manifest;
 pub mod resource;
 pub mod table;
 pub mod targets;
+pub mod verbs;
 pub use resource::dispatch;

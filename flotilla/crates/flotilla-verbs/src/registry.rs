@@ -135,7 +135,7 @@ mod tests {
     impl NativeVerb for Looked {
         type Params = Look;
 
-        async fn run(&self, _call: Call<'_>, _params: &Look) -> Result<Option<Value>, String> {
+        async fn run(&self, _call: Call<'_>, _params: &Look) -> Result<Option<Value>, crate::Failure> {
             Ok(None)
         }
     }

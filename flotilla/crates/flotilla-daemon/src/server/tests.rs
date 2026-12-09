@@ -5618,6 +5618,7 @@ async fn environment_supervisor_authority_is_project_bound_and_revocable() {
             CommandAction::CrewFail { context: context.clone(), message: "failed".into(), force: false },
             CommandAction::ConvoyAbandon { namespace: None, name: convoy.into(), reason: "done".into() },
             CommandAction::ConvoyResume {
+                invocation: None,
                 namespace: None,
                 name: convoy.into(),
                 prompt: "resume".into(),

@@ -29,6 +29,27 @@ pub struct Call<'a> {
     pub invocation: &'a str,
 }
 
+/// Why a run did not answer: the operation refused it, with its reason, or it failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Failure {
+    /// The operation declined, as policy would: the subject's `refused` outcome.
+    Refused(String),
+    /// Something went wrong: the subject's `failed` outcome.
+    Failed(String),
+}
+
+impl From<String> for Failure {
+    fn from(error: String) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl From<&str> for Failure {
+    fn from(error: &str) -> Self {
+        Self::Failed(error.to_owned())
+    }
+}
+
 /// A native verb, called by the route once per subject (`one`, `each`) or once with every
 /// subject (`set`). Its parameters arrive deserialized into the type that declares it.
 #[async_trait]
@@ -36,8 +57,8 @@ pub trait NativeVerb: Send + Sync + 'static {
     /// The parameter struct whose `#[derive(Verb)]` is the verb's declaration.
     type Params: Verb + DeserializeOwned + Send + Sync + 'static;
 
-    /// Runs the verb. `Ok` is the verb's answer to the caller, `Err` why it failed.
-    async fn run(&self, call: Call<'_>, params: &Self::Params) -> Result<Option<Value>, String>;
+    /// Runs the verb. `Ok` is the verb's answer to the caller, `Err` why it refused or failed.
+    async fn run(&self, call: Call<'_>, params: &Self::Params) -> Result<Option<Value>, Failure>;
 }
 
 /// A verb's deserialized parameters, their type erased so one catalog holds every verb.
@@ -52,7 +73,7 @@ pub trait Handler: Send + Sync {
     fn params(&self, params: Map<String, Value>) -> Result<Params, String>;
 
     /// Runs the verb on parameters [`Handler::params`] made.
-    async fn run(&self, call: Call<'_>, params: &Params) -> Result<Option<Value>, String>;
+    async fn run(&self, call: Call<'_>, params: &Params) -> Result<Option<Value>, Failure>;
 }
 
 #[async_trait]
@@ -67,7 +88,7 @@ impl<V: NativeVerb> Handler for V {
             .map_err(|error| error.to_string())
     }
 
-    async fn run(&self, call: Call<'_>, params: &Params) -> Result<Option<Value>, String> {
+    async fn run(&self, call: Call<'_>, params: &Params) -> Result<Option<Value>, Failure> {
         let params = params.downcast_ref::<V::Params>().ok_or("the parameters are another verb's")?;
         NativeVerb::run(self, call, params).await
     }

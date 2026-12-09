@@ -533,6 +533,7 @@ async fn paired_world_trace(home_index: usize, issuer_index: usize) -> Vec<Strin
             .execute(
                 Command::builder()
                     .action(CommandAction::ConvoyResume {
+                        invocation: None,
                         reopen: false,
                         namespace: Some("flotilla".into()),
                         name: name.clone(),
@@ -1149,6 +1150,7 @@ fn generated_convoy_admission_is_homed_on_placement(tc: hegel::TestCase) {
                 .execute(
                     Command::builder()
                         .action(CommandAction::ConvoyResume {
+                            invocation: None,
                             reopen: false,
                             namespace: Some("flotilla".to_string()),
                             name: convoy_name.clone(),
@@ -1364,6 +1366,7 @@ async fn router_delivery_scenario_table_reaches_remote_convoy_authority() {
     let scenarios: [(&str, LaunchAction); 4] = [
         ("ensure-roll", |_| CommandAction::ConvoyEnsureRoll { namespace: "flotilla".into(), name: "remote-ensure".into() }),
         ("resume", |launch| CommandAction::ConvoyResume {
+            invocation: None,
             reopen: false,
             namespace: Some("flotilla".into()),
             name: launch.into(),
@@ -1372,6 +1375,7 @@ async fn router_delivery_scenario_table_reaches_remote_convoy_authority() {
             role: None,
         }),
         ("nudge", |launch| CommandAction::ConvoyResume {
+            invocation: None,
             reopen: false,
             namespace: Some("flotilla".into()),
             name: launch.into(),
@@ -1661,6 +1665,7 @@ async fn in_memory_mutation_preserves_socket_caller_in_status_and_explain() {
         .execute(
             Command::builder()
                 .action(CommandAction::ConvoyResume {
+                    invocation: None,
                     reopen: false,
                     namespace: Some("flotilla".into()),
                     name: address.clone(),
@@ -4052,6 +4057,7 @@ async fn exited_crew_resume_scenario(remote_home: bool, interrupted: bool) {
         .execute(
             Command::builder()
                 .action(CommandAction::ConvoyResume {
+                    invocation: None,
                     reopen: false,
                     namespace: Some("flotilla".into()),
                     name: convoy.clone(),

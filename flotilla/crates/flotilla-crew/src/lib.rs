@@ -15,6 +15,7 @@ mod message_port;
 pub mod ports;
 pub mod reconcilers;
 pub mod review_bundle;
+pub mod verbs;
 
 /// An engine with no checkouts or vessels held, as a daemon's readings always serve them (#3108).
 /// One store serves every unit test: it is only read.

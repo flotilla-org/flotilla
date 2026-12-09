@@ -155,6 +155,10 @@ fn owner_key(caller: &CommandCaller) -> Option<(&str, &str)> {
 
 impl Commands {
     /// The main socket's path, whose directory a contained peer's mounts are checked against.
+    pub(super) fn router(&self) -> &RemoteCommandRouter {
+        &self.router
+    }
+
     pub(super) fn socket_path(&self) -> &std::path::Path {
         &self.socket_path
     }

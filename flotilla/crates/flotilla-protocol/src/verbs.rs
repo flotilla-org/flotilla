@@ -42,7 +42,7 @@ pub struct Outcome {
     /// `not_applicable`: the `when` condition that failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub condition: Option<String>,
-    /// `refused`: why policy refused it.
+    /// `refused`: why policy, or the operation itself, refused it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// `failed`: what went wrong.

@@ -438,7 +438,7 @@ impl ConvoyNoun {
                     return Err("convoy resume requires a non-empty --prompt".to_string());
                 }
                 let action = match prompt {
-                    Some(prompt) => CommandAction::ConvoyResume { reopen, namespace: None, name, prompt, vessel, role },
+                    Some(prompt) => CommandAction::ConvoyResume { invocation: None, reopen, namespace: None, name, prompt, vessel, role },
                     None if withdraw => CommandAction::ConvoyWithdrawPendingBrief { namespace: None, name },
                     None => return Err("convoy resume requires --prompt or --withdraw".to_string()),
                 };
@@ -951,6 +951,7 @@ mod tests {
         crate::test_utils::assert_needs_context(
             resolved,
             CommandAction::ConvoyResume {
+                invocation: None,
                 reopen: false,
                 namespace: None,
                 name: "convoy-a".into(),
@@ -970,6 +971,7 @@ mod tests {
         crate::test_utils::assert_needs_context(
             parse(&["convoy", "resume", "convoy-a", "--prompt", "continue", "--reopen"]).resolve().unwrap(),
             CommandAction::ConvoyResume {
+                invocation: None,
                 namespace: None,
                 name: "convoy-a".into(),
                 prompt: "continue".into(),
