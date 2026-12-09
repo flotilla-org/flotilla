@@ -903,6 +903,7 @@ ui_begin_build(WM_Window window, UI_EventList *events, UI_IconInfo *icon_info, U
     ui_state->build_box_count = 0;
     ui_state->tooltip_open = 0;
     ui_state->ctx_menu_changed = 0;
+    ui_state->first_popup_part = 0;
     ui_state->default_animation_rate = 1 - pow_f32(2, (-60.f * ui_state->animation_dt));
     ui_state->tooltip_can_overflow_window = 0;
     ui_state->tooltip_anchor_key = ui_key_zero();
@@ -1421,6 +1422,15 @@ ui_end_build(void)
     if(!ui_box_is_nil(root))
     {
       Rng2F32 window_rect = wm_client_rect_from_window(ui_window());
+      // A menu in a popup window may reach past the window, to the screen's edges.
+      if(root == ui_state->ctx_menu_root && ui_state->ctx_menu_bounds.x1 > ui_state->ctx_menu_bounds.x0)
+      {
+        window_rect = ui_state->ctx_menu_bounds;
+      }
+      if(root == ui_state->tooltip_root && ui_state->tooltip_bounds.x1 > ui_state->tooltip_bounds.x0)
+      {
+        window_rect = ui_state->tooltip_bounds;
+      }
       Rng2F32 root_rect = root->rect;
       if(root == ui_state->tooltip_root && force_contain[idx])
       {
@@ -2122,6 +2132,21 @@ ui_spacer(UI_Size size)
   UI_Box *box = ui_build_box_from_key(0, ui_key_zero());
   UI_Signal interact = ui_signal_from_box(box);
   return interact;
+}
+
+//- Popup parts
+
+internal void
+ui_popup_part(UI_Key group, U32 layer, UI_Box *box, Rng2F32 rect)
+{
+  if(ui_box_is_nil(box)) { return; }
+  UI_PopupPart *part = push_array(ui_build_arena(), UI_PopupPart, 1);
+  part->group = group;
+  part->layer = layer;
+  part->box = box;
+  part->rect = rect;
+  part->next = ui_state->first_popup_part;
+  ui_state->first_popup_part = part;
 }
 
 //- rjf: tooltips

@@ -18,6 +18,7 @@
 #import <AppKit/NSAccessibility.h>
 #import <AppKit/NSAlert.h>
 #import <AppKit/NSApplication.h>
+#import <AppKit/NSColor.h>
 #import <AppKit/NSCursor.h>
 #import <AppKit/NSDragging.h>
 #import <AppKit/NSEvent.h>
@@ -25,9 +26,13 @@
 #import <AppKit/NSMenu.h>
 #import <AppKit/NSMenuItem.h>
 #import <AppKit/NSOpenPanel.h>
+#import <AppKit/NSPanel.h>
 #import <AppKit/NSPasteboard.h>
 #import <AppKit/NSScreen.h>
 #import <AppKit/NSView.h>
+#import <AppKit/NSVisualEffectView.h>
+#import <AppKit/NSImage.h>
+#import <AppKit/NSBezierPath.h>
 #import <AppKit/NSWindow.h>
 #import <AppKit/NSWorkspace.h>
 #import <QuartzCore/CADisplayLink.h>
@@ -113,6 +118,18 @@ struct MAC_WM_Window
   Rng2F32 title_bar_client_areas[MAC_WM_TITLE_BAR_CLIENT_AREA_CAP];
   B32 close_requested;
   B32 lose_focus_requested;
+  // Popups (wm_window_popup_open) are not in the window list: their events
+  // and lookups resolve to their owner.
+  MAC_WM_Window *first_popup;
+  MAC_WM_Window *next_popup;
+  MAC_WM_Window *owner;
+  U32 popup_layer;
+  // A popup's content view is a system blur view (shown under blurred parts),
+  // with the view it draws into inside it.
+  NSVisualEffectView *popup_blur;
+  MAC_WM_ContentView *popup_view;
+  Rng2F32 popup_rect, popup_blur_rect;
+  F32 popup_blur_radius;
 };
 
 typedef struct MAC_WM_State MAC_WM_State;
@@ -175,6 +192,8 @@ internal B32 mac_wm_window_pos_is_native_title_bar_control_area(MAC_WM_Window *w
 internal B32 mac_wm_window_pos_is_title_bar_client_area(MAC_WM_Window *window, Vec2F32 pos);
 internal Rng2F32 mac_wm_rect_from_ns_rect(NSRect rect);
 internal Vec2F32 mac_wm_client_pos_from_ns_point(MAC_WM_Window *window, NSPoint point);
+internal Vec2F32 mac_wm_client_pos_from_event(MAC_WM_Window *window, NSEvent *event);
+internal NSView *mac_wm_render_view(MAC_WM_Window *window);
 internal NSString *mac_wm_ns_string_from_string8(Arena *arena, String8 string);
 internal WM_Modifiers mac_wm_modifiers_from_ns_flags(NSEventModifierFlags flags);
 internal WM_Key mac_wm_key_from_key_code(unsigned short key_code, B32 *right_sided_out);

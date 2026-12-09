@@ -687,6 +687,19 @@ struct UI_HoverCardMask
   Rng2F32 rect;
 };
 
+// Part of the UI that draws in a popup window of its own.
+// Parts with the same group share one popup. `rect` is the part's extent in
+// window coordinates; empty takes the box's laid-out rect.
+typedef struct UI_PopupPart UI_PopupPart;
+struct UI_PopupPart
+{
+  UI_PopupPart *next;
+  UI_Key group;
+  U32 layer;
+  UI_Box *box;
+  Rng2F32 rect;
+};
+
 typedef struct UI_State UI_State;
 struct UI_State
 {
@@ -808,6 +821,12 @@ struct UI_State
   B32 ctx_menu_anchor_above;
   B32 ctx_menu_open;
   B32 next_ctx_menu_open;
+  Rng2F32 ctx_menu_bounds; // where the menu may go; the window when empty
+  // Where tooltips and other popups may go (the window when
+  // empty), and this build's popup parts.
+  Rng2F32 tooltip_bounds;
+  Rng2F32 popup_bounds;
+  UI_PopupPart *first_popup_part;
   F32 ctx_menu_open_t;
   UI_Key ctx_menu_key;
   B32 ctx_menu_changed;
@@ -980,6 +999,9 @@ internal B32               ui_begin_ctx_menu(UI_Key key);
 internal void              ui_end_ctx_menu(void);
 internal B32               ui_ctx_menu_is_open(UI_Key key);
 internal B32               ui_any_ctx_menu_is_open(void);
+
+//- Popup parts
+internal void              ui_popup_part(UI_Key group, U32 layer, UI_Box *box, Rng2F32 rect);
 
 //- rjf: focus tree coloring
 internal B32               ui_is_focus_hot(void);

@@ -892,6 +892,22 @@ struct RD_WindowState
 
   // rjf: per-frame drawing state
   DR_Bucket *draw_bucket;
+  // Popup windows, each showing a group of this window's
+  // UI parts (a menu, a tooltip, a card). Made on first use and kept, hidden,
+  // for reuse; popups_probed once the window manager was asked whether it has
+  // popups at all.
+  struct
+  {
+    UI_Key group;
+    U32 layer;
+    WM_Window os;
+    R_Handle r;
+    DR_Bucket *bucket; // this frame's drawing, or 0
+    Rng2F32 rect;      // in client coordinates
+    B32 shown;
+  } popups[8];
+  B32 popups_probed;
+  B32 popups_supported;
 
   // surface render-target cache, keyed by content (box key); see
   // UI_BoxFlag_RenderToSurface & the draw-walk surface bracketing

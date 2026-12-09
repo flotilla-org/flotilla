@@ -1066,8 +1066,15 @@ uishell_sidebar_cards_ui_at(RD_WindowState *ws, U64 now, B32 window_focused, B32
     if(action != WHEELHOUSE_NONE) { uishell_sidebar_card_queue_action(state, node, action); rd_request_frame(); }
   }
   U64 card_count = ArrayCount(state->cards);
+  U64 open_count = 0;
+  for(U64 i = 0; i < ArrayCount(state->cards); i++) { open_count += !!state->cards[i].open; }
   for(UIShell_HoverCard *c = state->detached; c; c = c->next)
-  { if(c->open && (c->placement == UIShell_CardPlacement_Float || c->moving)) { card_count++; } }
+  { if(c->open && (c->placement == UIShell_CardPlacement_Float || c->moving)) { card_count++; open_count++; } }
+  // Cards in popup windows may go anywhere on the screen. Each takes a popup
+  // of the window's pool, which keeps one for a menu and one for a tooltip;
+  // with more cards open than it holds, they all stay in the window.
+  B32 in_popups = (ui_state->popup_bounds.x1 > ui_state->popup_bounds.x0 && open_count <= ArrayCount(ws->popups)-2);
+  if(in_popups) { window = ui_state->popup_bounds; }
   UIShell_HoverCard **cards = push_array(ui_build_arena(), UIShell_HoverCard *, card_count);
   for(U64 i = 0; i < ArrayCount(state->cards); i++) { cards[i] = &state->cards[i]; }
   U64 detached_slot = card_count;
@@ -1254,6 +1261,18 @@ uishell_sidebar_cards_ui_at(RD_WindowState *ws, U64 now, B32 window_focused, B32
       uishell_sidebar_card_outline_end(outline, union_2f32(card->rect, card->cap.rect), card->rect.p0, radius);
       uishell_sidebar_card_lift(key, union_2f32(card->rect, card->cap.rect), radius);
     }
+    // The card, its outline and its shadow share a popup.
+    if(in_popups)
+    {
+      Rng2F32 extent = cap ? union_2f32(card->rect, card->cap.rect) : card->rect;
+      ui_popup_part(key, WM_PopupLayer_Card, ui_box_from_key(key), extent);
+      if(cap)
+      {
+        ui_popup_part(key, WM_PopupLayer_Card, outline, extent);
+        for(U64 i = 0; i < 4; i++)
+        { ui_popup_part(key, WM_PopupLayer_Card, ui_box_from_key(ui_key_from_stringf(key, "lift_%I64u", i)), extent); }
+      }
+    }
     // Its masks cover the card and its cap, which is the root's child.
     if(slot >= ArrayCount(state->cards)) { card->mask.rect = uishell_sidebar_card_hit_rect(card); }
     else if(!card->moving) { ui_state->hover_card_rects[slot] = uishell_sidebar_card_hit_rect(card); }
@@ -1310,7 +1329,9 @@ uishell_sidebar_cards_ui(RD_WindowState *ws, B32 sidebar_visible)
   // keyboard target, including while a recorder temporarily owns activation.
   // Restore the shared UI pointer deliberately: source pills and subsequent
   // widgets keep their normal hover feedback; this does not grant keyboard focus.
-  if(ws->sidebar && !wm_window_is_focused(ws->os))
+  // A card in a popup may lie outside the window, where
+  // the window sees no motion; follow the pointer anyway.
+  if(ws->sidebar && (!wm_window_is_focused(ws->os) || ui_state->popup_bounds.x1 > ui_state->popup_bounds.x0))
   {
     for(U64 i = 0; i < ArrayCount(ws->sidebar->cards); i++)
     {

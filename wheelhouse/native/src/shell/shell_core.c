@@ -8251,6 +8251,22 @@ rd_window_frame(void)
       if(rd_state->frame_replay.inject_input) { ws->ui_events = rd_state->frame_replay.events; }
       ui_begin_build(ws->os, &ws->ui_events, &icon_info, ws->theme, &animation_info, rd_state->frame_dt, rd_state->frame_dt);
       ui_state->scroll_bars_reserved = wm_get_system_info()->scroll_bars_always_shown;
+      // With popup windows, menus, tooltips and cards may
+      // reach past the window to the screen's edges.
+      if(!ws->popups_probed)
+      {
+        ws->popups_probed = 1;
+        WM_Window probe = wm_window_popup_open(ws->os, WM_PopupLayer_Menu);
+        ws->popups_supported = !wm_window_match(probe, wm_window_zero());
+        if(ws->popups_supported) { ws->popups[0].os = probe; ws->popups[0].layer = WM_PopupLayer_Menu; }
+      }
+      {
+        B32 popups = ws->popups_supported && rd_setting_b32_from_name(str8_lit("popup_windows"));
+        Rng2F32 bounds = popups ? wm_window_popup_bounds(ws->os) : r2f32p(0, 0, 0, 0);
+        ui_state->ctx_menu_bounds = bounds;
+        ui_state->tooltip_bounds = popups && rd_setting_b32_from_name(str8_lit("popup_tooltips")) ? bounds : r2f32p(0, 0, 0, 0);
+        ui_state->popup_bounds = popups && rd_setting_b32_from_name(str8_lit("popup_cards")) ? bounds : r2f32p(0, 0, 0, 0);
+      }
       if(rd_state->frame_replay.suppress_input) { ui_state->mouse = v2f32(-10000, -10000); }
       if(rd_state->frame_replay.inject_input) { ui_state->mouse = rd_state->frame_replay.mouse; }
       ui_push_font(rd_font_from_slot(RD_FontSlot_Main));
@@ -10492,6 +10508,130 @@ rd_window_frame(void)
   //- rjf: @window_frame_part draw UI
   //
   ws->draw_bucket = dr_bucket_make();
+  // Parts of the UI shown in popups (an open menu, a
+  // tooltip, the cards that registered themselves) draw into their popup's
+  // bucket, in its coordinates. Each group of parts takes a popup of its
+  // layer, the one it had last frame if it can; a popup is its parts' extent
+  // with room for their shadows.
+  // Up to six parts per card (card, outline, four shadow boxes) for every
+  // card the pool takes, and the menu and tooltip.
+  UI_Box *popup_part_boxes[6*ArrayCount(ws->popups)];
+  U64 popup_part_slots[ArrayCount(popup_part_boxes)];
+  U64 popup_part_count = 0;
+  for(U64 i = 0; i < ArrayCount(ws->popups); i++) { ws->popups[i].bucket = 0; }
+  if(ws->popups_supported)
+  {
+    UI_PopupPart builtin[2] = {0};
+    UI_PopupPart *parts = ws->ui->first_popup_part;
+    UI_Box *menu_root = ws->ui->ctx_menu_root;
+    if(ws->ui->ctx_menu_bounds.x1 > ws->ui->ctx_menu_bounds.x0 &&
+       !ui_box_is_nil(menu_root) && (ws->ui->ctx_menu_open || ws->ui->ctx_menu_open_t > 0.01f) &&
+       dim_2f32(menu_root->rect).x > 1 && dim_2f32(menu_root->rect).y > 1)
+    {
+      builtin[0] = (UI_PopupPart){parts, ui_key_from_string(ui_key_zero(), str8_lit("popup_menu")), WM_PopupLayer_Menu, menu_root, menu_root->rect};
+      parts = &builtin[0];
+    }
+    UI_Box *tooltip_root = ws->ui->tooltip_root;
+    if(ws->ui->tooltip_bounds.x1 > ws->ui->tooltip_bounds.x0 &&
+       !ui_box_is_nil(tooltip_root) && !ui_box_is_nil(tooltip_root->first) && tooltip_root->rect.x0 < 10000 &&
+       dim_2f32(tooltip_root->rect).x > 1 && dim_2f32(tooltip_root->rect).y > 1)
+    {
+      builtin[1] = (UI_PopupPart){parts, ui_key_from_string(ui_key_zero(), str8_lit("popup_tooltip")), WM_PopupLayer_Tooltip, tooltip_root, tooltip_root->rect};
+      parts = &builtin[1];
+    }
+    // Each distinct group takes a slot: first its own from last frame, then
+    // a spare of its layer, then a new one.
+    B32 used[ArrayCount(ws->popups)] = {0};
+    Rng2F32 extent[ArrayCount(ws->popups)];
+    for(U64 pass = 0; pass < 3; pass++)
+    {
+      for(UI_PopupPart *part = parts; part != 0; part = part->next)
+      {
+        U64 slot = ArrayCount(ws->popups);
+        for(U64 i = 0; i < ArrayCount(ws->popups); i++)
+        { if(used[i] && ui_key_match(ws->popups[i].group, part->group)) { slot = i; break; } }
+        if(slot == ArrayCount(ws->popups))
+        {
+          for(U64 i = 0; i < ArrayCount(ws->popups) && slot == ArrayCount(ws->popups); i++)
+          {
+            if(used[i] || ws->popups[i].layer != part->layer) { continue; }
+            if(pass == 0 && !wm_window_match(ws->popups[i].os, wm_window_zero()) && ui_key_match(ws->popups[i].group, part->group)) { slot = i; }
+            if(pass == 1 && !wm_window_match(ws->popups[i].os, wm_window_zero())) { slot = i; }
+          }
+          if(pass == 2)
+          {
+            for(U64 i = 0; i < ArrayCount(ws->popups) && slot == ArrayCount(ws->popups); i++)
+            {
+              if(!used[i] && wm_window_match(ws->popups[i].os, wm_window_zero()))
+              {
+                ws->popups[i].os = wm_window_popup_open(ws->os, part->layer);
+                ws->popups[i].layer = part->layer;
+                ws->popups[i].r = r_handle_zero();
+                slot = i;
+              }
+            }
+          }
+          if(slot == ArrayCount(ws->popups)) { continue; }
+          used[slot] = 1;
+          ws->popups[slot].group = part->group;
+          extent[slot] = part->rect;
+          if(popup_part_count < ArrayCount(popup_part_boxes))
+          { popup_part_boxes[popup_part_count] = part->box; popup_part_slots[popup_part_count] = slot; popup_part_count++; }
+          continue;
+        }
+        // Another part of a group already placed this pass or before.
+        B32 seen = 0;
+        for(U64 k = 0; k < popup_part_count; k++) { seen |= (popup_part_boxes[k] == part->box); }
+        if(!seen && popup_part_count < ArrayCount(popup_part_boxes))
+        {
+          popup_part_boxes[popup_part_count] = part->box; popup_part_slots[popup_part_count] = slot; popup_part_count++;
+          extent[slot] = union_2f32(extent[slot], part->rect);
+        }
+      }
+    }
+    for(U64 i = 0; i < ArrayCount(ws->popups); i++)
+    {
+      if(wm_window_match(ws->popups[i].os, wm_window_zero())) { continue; }
+      if(used[i])
+      {
+        F32 margin = 16.f;
+        Rng2F32 r = extent[i];
+        ws->popups[i].rect = r2f32p(floor_f32(r.x0-margin), floor_f32(r.y0-margin), ceil_f32(r.x1+margin), ceil_f32(r.y1+margin));
+        if(r_handle_match(ws->popups[i].r, r_handle_zero())) { ws->popups[i].r = r_window_equip(ws->popups[i].os); }
+        ws->popups[i].bucket = dr_bucket_make();
+        ws->popups[i].shown = 1;
+        // A menu flips and slides around the box it opened from; tooltips and
+        // cards slide into view (where the window manager fits popups).
+        Rng2F32 anchor = r2f32p(0, 0, 0, 0);
+        U32 adjust = WM_PopupAdjust_SlideX|WM_PopupAdjust_SlideY;
+        if(ws->popups[i].layer != WM_PopupLayer_Card) { adjust |= WM_PopupAdjust_FlipY; }
+        if(ws->popups[i].layer == WM_PopupLayer_Menu)
+        {
+          UI_Box *anchor_box = ui_box_from_key(ws->ui->ctx_menu_anchor_key);
+          if(!ui_box_is_nil(anchor_box)) { anchor = anchor_box->rect; }
+        }
+        wm_window_popup_place(ws->popups[i].os, 1, ws->popups[i].rect, anchor, adjust);
+        // The window manager blurs what's behind the blurred part, as the
+        // in-window blur pass can't see past the window.
+        UI_Box *b = &ui_nil_box;
+        for(U64 k = 0; k < popup_part_count && ui_box_is_nil(b); k++)
+        {
+          if(popup_part_slots[k] != i) { continue; }
+          UI_Box *p = popup_part_boxes[k];
+          if(p->flags & UI_BoxFlag_DrawBackgroundBlur) { b = p; }
+          else if(!ui_box_is_nil(p->first) && p->first->flags & UI_BoxFlag_DrawBackgroundBlur) { b = p->first; }
+        }
+        B32 blur = (!ui_box_is_nil(b) && b->blur_size > 0 && rd_setting_b32_from_name(str8_lit("background_blur")));
+        wm_window_popup_blur(ws->popups[i].os, blur ? b->rect : r2f32p(0, 0, 0, 0), blur ? b->corner_radii[Corner_00] : 0,
+                             blur ? Clamp(0.f, 1-b->transparency, 1.f) : 0);
+      }
+      else if(ws->popups[i].shown)
+      {
+        ws->popups[i].shown = 0;
+        wm_window_popup_place(ws->popups[i].os, 0, ws->popups[i].rect, r2f32p(0, 0, 0, 0), 0);
+      }
+    }
+  }
   DR_BucketScope(ws->draw_bucket)
     ProfScope("draw UI")
   {
@@ -10556,8 +10696,26 @@ rd_window_frame(void)
     B32 surface_child_changed_stack[8] = {0};
     U64 surface_box_count = 0;
     if(rd_state->preview_render_budget) { rd_workspace_surface_schedule(ws); }
+    B32 in_popup = 0;
+    UI_Box *popup_box = &ui_nil_box;
+    Vec2F32 popup_origin = {0};
     for(UI_Box *box = ui_root_from_state(ws->ui); !ui_box_is_nil(box);)
     {
+      // A popup part's subtree draws into its popup's bucket.
+      if(!in_popup)
+      {
+        for(U64 k = 0; k < popup_part_count; k++)
+        {
+          if(popup_part_boxes[k] != box || ws->popups[popup_part_slots[k]].bucket == 0) { continue; }
+          popup_origin = ws->popups[popup_part_slots[k]].rect.p0;
+          dr_push_bucket(ws->popups[popup_part_slots[k]].bucket);
+          dr_push_xform2d(make_translate_3x3f32(v2f32(-popup_origin.x, -popup_origin.y)));
+          popup_box = box;
+          in_popup = 1;
+          break;
+        }
+      }
+
       // rjf: get corner radii
       F32 box_corner_radii[Corner_COUNT] =
       {
@@ -10626,7 +10784,9 @@ rd_window_frame(void)
         Mat3x3F32 scale_xform = make_scale_3x3f32(v2f32(1-box->squish, 1-box->squish));
         Mat3x3F32 origin2box_xform = make_translate_3x3f32(v2f32(box->rect.x0 + box_dim.x/2 - anchor_off.x, box->rect.y0 - anchor_off.y));
         Mat3x3F32 xform = mul_3x3f32(origin2box_xform, mul_3x3f32(scale_xform, box2origin_xform));
-        dr_push_xform2d(xform);
+        // Composed with the transform already in place: a popup's offset, or
+        // the identity a bucket's transform stack starts with.
+        dr_push_xform2d(mul_3x3f32(dr_top_xform2d(), xform));
         dr_push_tex2d_sample_kind(R_Tex2DSampleKind_Linear);
       }
       
@@ -10641,7 +10801,7 @@ rd_window_frame(void)
       // rjf: blur background
       // (skipped inside a surface bracket - a blur pass would sever the surface's
       // UI pass & its result would composite under, not into, the surface)
-      if(do_background_blur && box->flags & UI_BoxFlag_DrawBackgroundBlur && surface_box_count == 0)
+      if(do_background_blur && box->flags & UI_BoxFlag_DrawBackgroundBlur && surface_box_count == 0 && !in_popup)
       {
         R_PassParams_Blur *params = dr_blur(pad_2f32(box->rect, 1.f), box->blur_size*(1-box->transparency), 0);
         MemoryCopyArray(params->corner_radii, box_corner_radii);
@@ -10880,6 +11040,8 @@ rd_window_frame(void)
       {
         Rng2F32 top_clip = dr_top_clip();
         Rng2F32 new_clip = (box->flags & UI_BoxFlag_ClipToRect) ? box->rect : pad_2f32(box->rect, -1);
+        // Clips are in the target's pixels, untransformed: a popup's are offset.
+        if(in_popup) { new_clip = shift_2f32(new_clip, v2f32(-popup_origin.x, -popup_origin.y)); }
         if(top_clip.x1 != 0 || top_clip.y1 != 0)
         {
           new_clip = intersect_2f32(new_clip, top_clip);
@@ -11136,6 +11298,15 @@ rd_window_frame(void)
           if(b->transparency != 0)
           {
             dr_pop_transparency();
+          }
+
+          // Leaving the popup's subtree
+          if(b == popup_box && in_popup)
+          {
+            dr_pop_xform2d();
+            dr_pop_bucket();
+            in_popup = 0;
+            popup_box = &ui_nil_box;
           }
         }
       }
@@ -12882,6 +13053,11 @@ rd_window_state_release(RD_WindowState *ws)
   rd_drag_kill_from_window(ws->cfg_id);
   uishell_sidebar_release(ws->sidebar);
   ui_state_release(ws->ui);
+  for(U64 i = 0; i < ArrayCount(ws->popups); i++)
+  {
+    if(!r_handle_match(ws->popups[i].r, r_handle_zero())) { r_window_unequip(ws->popups[i].os, ws->popups[i].r); }
+    if(!wm_window_match(ws->popups[i].os, wm_window_zero())) { wm_window_close(ws->popups[i].os); }
+  }
   r_window_unequip(ws->os, ws->r);
   wm_window_close(ws->os);
   arena_release(ws->drop_completion_arena);
@@ -14116,6 +14292,13 @@ rd_frame(void)
         dr_submit_bucket(w->os, w->r, w->draw_bucket);
         r_window_end_frame(w->os, w->r);
         wm_window_presented(w->os);
+        for(U64 i = 0; i < ArrayCount(w->popups); i++)
+        {
+          if(w->popups[i].bucket == 0 || r_handle_match(w->popups[i].r, r_handle_zero())) { continue; }
+          r_window_begin_frame(w->popups[i].os, w->popups[i].r);
+          dr_submit_bucket(w->popups[i].os, w->popups[i].r, w->popups[i].bucket);
+          r_window_end_frame(w->popups[i].os, w->popups[i].r);
+        }
         w->render_pending = 0;
       }
     }

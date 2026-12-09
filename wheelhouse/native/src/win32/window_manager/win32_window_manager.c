@@ -1501,6 +1501,35 @@ wm_backing_scale_from_window(WM_Window handle)
 }
 
 // Nothing to tell the window manager once a frame is presented.
+// No popups yet: menus, tooltips and cards stay inside their window.
+internal WM_Window
+wm_window_popup_open(WM_Window owner, U32 layer)
+{
+  return wm_window_zero();
+}
+
+internal void
+wm_window_popup_place(WM_Window popup, B32 shown, Rng2F32 rect, Rng2F32 anchor, U32 adjust)
+{
+}
+
+internal Rng2F32
+wm_window_popup_rect(WM_Window popup)
+{
+  return r2f32p(0, 0, 0, 0);
+}
+
+internal void
+wm_window_popup_blur(WM_Window popup, Rng2F32 rect, F32 radius, F32 opacity)
+{
+}
+
+internal Rng2F32
+wm_window_popup_bounds(WM_Window owner)
+{
+  return wm_client_rect_from_window(owner);
+}
+
 internal void
 wm_window_presented(WM_Window handle)
 {

@@ -1449,6 +1449,41 @@ uishell_hover_card_diagnostics(RD_WindowState *ws)
     test->hover_card_extra = 0;
     uishell_sidebar_card_close(lower_float);
     uishell_sidebar_card_close(recycled);
+    fprintf(stderr, "Hover card diagnostics: cards in popups\n");
+    // Cards go in popups, which may lie past the window, only while the
+    // window's popup pool has room for every open card besides a menu and a
+    // tooltip. With more open, they all stay inside the window.
+    {
+      UIShell_HoverCard *floats[8] = {0};
+      for(U64 n = 1; n <= ArrayCount(floats); n++)
+      {
+        floats[n-1] = uishell_sidebar_detached_copy(ws, original);
+        floats[n-1]->placement = UIShell_CardPlacement_Float;
+        for(U64 i = 0; i < n; i++) { floats[i]->rect = r2f32p(-3000, 100, -2600, 400); }
+        UI_EventList popup_events = {0};
+        ui_begin_build(ws->os, &popup_events, &icons, ws->theme, &animation, 1.f/60, 1.f/60);
+        test->mouse = v2f32(-100, -100); test->hover_card_extra = 0; MemoryZeroArray(test->hover_card_keys);
+        test->popup_bounds = r2f32p(-4000, -4000, 4000, 4000);
+        Rng2F32 client = wm_client_rect_from_window(ws->os);
+        UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(12)
+        { uishell_sidebar_cards_ui_at(ws, now_time_us(), 1, 1); }
+        U64 parts = 0;
+        for(UI_PopupPart *part = test->first_popup_part; part != 0; part = part->next) { parts++; }
+        B32 inside = 1;
+        for(U64 i = 0; i < n; i++) { inside = inside && floats[i]->rect.x0 >= client.x0; }
+        ui_end_build();
+        U64 open = n;
+        for(U64 i = 0; i < ArrayCount(fixture.cards); i++) { open += !!fixture.cards[i].open; }
+        B32 room = open <= ArrayCount(ws->popups)-2;
+        CardCheck(room ? (parts > 0 && !inside) : (parts == 0 && inside),
+                  room ? "cards the popup pool has room for go in popups, past the window"
+                       : "with more cards open than the popup pool holds, all stay in the window");
+      }
+      for(U64 i = 0; i < ArrayCount(floats); i++) { uishell_sidebar_card_close(floats[i]); }
+      test->popup_bounds = r2f32p(0, 0, 0, 0);
+      test->hover_card_extra = 0;
+      uishell_sidebar_detached_finish(ws);
+    }
     fprintf(stderr, "Hover card diagnostics: drag control\n");
     // Drive the real drag control through press, motion and release frames.
     uishell_sidebar_card_set(original, entity, ui_key_zero(), str8_zero(), 0, now_time_us());

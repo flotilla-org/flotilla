@@ -43,6 +43,9 @@ struct R_MTL_Window
 {
   R_MTL_Window *next;
   WM_Window os_window;
+  // A popup's window: transparent where nothing draws, so its stage keeps
+  // coverage in alpha and the finalize pass passes it on.
+  B32 transparent;
   CAMetalLayer *layer;
   CAMetalDisplayLink *display_link;
   R_MTL_DisplayDelegate *display_delegate;
@@ -144,6 +147,7 @@ struct R_MTL_State
   id<MTLRenderPipelineState> geo3d_composite_pipeline;
   id<MTLRenderPipelineState> geo3d_composite_surface_pipeline;
   id<MTLRenderPipelineState> finalize_pipeline;
+  id<MTLRenderPipelineState> finalize_alpha_pipeline;
   id<MTLDepthStencilState> mesh_depth_stencil;
   id<MTLSamplerState> samplers[R_Tex2DSampleKind_COUNT];
   R_MTL_Tex2D *white_texture;

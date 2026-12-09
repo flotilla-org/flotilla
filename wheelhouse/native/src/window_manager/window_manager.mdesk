@@ -196,6 +196,11 @@ WM_HookTable:
   {window_presented                             `void` `WM_Window window` `window`}
   {window_frame_ready                           `B32` `WM_Window window` `window`}
   {window_frame_pending                         `B32` `WM_Window window` `window`}
+  {window_popup_open                            `WM_Window` `WM_Window owner, U32 layer` `owner, layer`}
+  {window_popup_place                           `void` `WM_Window popup, B32 shown, Rng2F32 rect, Rng2F32 anchor, U32 adjust` `popup, shown, rect, anchor, adjust`}
+  {window_popup_rect                            `Rng2F32` `WM_Window popup` `popup`}
+  {window_popup_blur                            `void` `WM_Window popup, Rng2F32 rect, F32 radius, F32 opacity` `popup, rect, radius, opacity`}
+  {window_popup_bounds                          `Rng2F32` `WM_Window owner` `owner`}
   {focused_external_window                      `WM_ExtWindow` `void` ` `}
   {focus_external_window                        `void` `WM_ExtWindow ext_window` `ext_window`}
   {push_monitors_array                          `WM_MonitorArray` `Arena *arena` `arena`}

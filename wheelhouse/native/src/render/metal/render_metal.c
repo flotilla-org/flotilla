@@ -318,6 +318,25 @@ r_mtl_build_core_pipelines(void)
   {
     r_mtl_state->finalize_pipeline = r_mtl_render_pipeline_from_libraries(finalize_vs, @"vs_main", finalize_fs, @"fs_main", 0, MTLPixelFormatBGRA8Unorm_sRGB, MTLPixelFormatInvalid, 1, 0);
   }
+  // A popup's finalize keeps the stage's premultiplied
+  // coverage, so the window is see-through where the menu doesn't draw.
+  // Hand-written until it earns a Slang shader.
+  {
+    String8 source = str8_lit("#include <metal_stdlib>\n"
+                              "using namespace metal;\n"
+                              "struct V2P { float4 position [[position]]; float2 texcoord; };\n"
+                              "vertex V2P vs_main(uint vid [[vertex_id]]) {\n"
+                              "  float2 pct = float2((vid >> 1) != 0 ? 1.0 : 0.0, (vid & 1) != 0 ? 0.0 : 1.0);\n"
+                              "  V2P out; out.position = float4(2.0*pct.x - 1.0, 1.0 - 2.0*pct.y, 0.0, 1.0); out.texcoord = pct; return out; }\n"
+                              "fragment float4 fs_main(V2P in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]]) {\n"
+                              "  return t.sample(s, in.texcoord); }\n");
+    id<MTLLibrary> library = r_mtl_library_from_source(source, "popup finalize");
+    if(library != 0)
+    {
+      r_mtl_state->finalize_alpha_pipeline = r_mtl_render_pipeline_from_libraries(library, @"vs_main", library, @"fs_main", 0, MTLPixelFormatBGRA8Unorm_sRGB, MTLPixelFormatInvalid, 0, 0);
+      [library release];
+    }
+  }
   id<MTLLibrary> libraries[] = {rect_vs, rect_fs, blur_vs, blur_fs, mesh_vs, mesh_fs, composite_vs, composite_fs, finalize_vs, finalize_fs};
   for EachElement(idx, libraries)
   {
@@ -845,8 +864,10 @@ r_window_equip(WM_Window window)
       result->os_window = window;
 
       MAC_WM_Window *mac_window = mac_wm_window_from_handle(window);
-      NSView *content_view = [mac_window->ns_window contentView];
+      NSView *content_view = mac_wm_render_view(mac_window);
+      result->transparent = (mac_window->owner != 0);
       result->layer = [CAMetalLayer layer];
+      result->layer.opaque = !result->transparent;
       result->layer.device = r_mtl_state->device;
       result->layer.pixelFormat = MTLPixelFormatBGRA8Unorm_sRGB;
       result->layer.framebufferOnly = YES;
@@ -865,7 +886,8 @@ r_window_equip(WM_Window window)
       [content_view setLayer:result->layer];
       if(@available(macOS 14.0, *))
       {
-        if(!r_mtl_state->legacy_pacing)
+        // A popup draws when its owner does, without pacing of its own.
+        if(!r_mtl_state->legacy_pacing && !result->transparent)
         {
           result->display_delegate = [R_MTL_DisplayDelegate new];
           result->display_delegate->window = result;
@@ -894,7 +916,7 @@ r_window_unequip(WM_Window window, R_Handle window_equip)
       mtl_window->display_delegate = 0;
       mtl_window->ready_drawable = 0;
       MAC_WM_Window *mac_window = mac_wm_window_from_handle(window);
-      NSView *content_view = [mac_window->ns_window contentView];
+      NSView *content_view = mac_wm_render_view(mac_window);
       if([content_view layer] == mtl_window->layer)
       {
         [content_view setLayer:0];
@@ -1406,7 +1428,7 @@ r_window_end_frame(WM_Window window, R_Handle window_equip)
 internal void
 r_mtl_encode_ui_pass(id<MTLCommandBuffer> command_buffer, MTLRenderPassDescriptor *stage_pass, R_PassParams_UI *params,
                      id<MTLTexture> stage_color, Vec2F32 viewport_dim, Vec2S32 drawable_size, F32 scale,
-                     R_MTL_TouchedTargets *touched)
+                     R_MTL_TouchedTargets *touched, B32 stage_coverage)
 {
   if(r_mtl_state->rect_pipeline == 0)
   {
@@ -1463,7 +1485,7 @@ r_mtl_encode_ui_pass(id<MTLCommandBuffer> command_buffer, MTLRenderPassDescripto
   stage_pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
   stage_pass.colorAttachments[0].storeAction = MTLStoreActionStore;
   id<MTLRenderCommandEncoder> encoder = [command_buffer renderCommandEncoderWithDescriptor:stage_pass];
-  [encoder setRenderPipelineState:(to_surface ? r_mtl_state->rect_surface_pipeline : r_mtl_state->rect_pipeline)];
+  [encoder setRenderPipelineState:((to_surface || stage_coverage) ? r_mtl_state->rect_surface_pipeline : r_mtl_state->rect_pipeline)];
 
   for(R_BatchGroup2DNode *group_n = params->rects.first; group_n != 0; group_n = group_n->next)
   {
@@ -1585,7 +1607,8 @@ r_window_submit(WM_Window window, R_Handle window_equip, R_PassList *passes)
       stage_clear_pass.colorAttachments[0].texture = mtl_window->stage_color;
       stage_clear_pass.colorAttachments[0].loadAction = MTLLoadActionClear;
       stage_clear_pass.colorAttachments[0].storeAction = MTLStoreActionStore;
-      stage_clear_pass.colorAttachments[0].clearColor = MTLClearColorMake(0.06, 0.06, 0.065, 1.0);
+      stage_clear_pass.colorAttachments[0].clearColor = (mtl_window->transparent ? MTLClearColorMake(0, 0, 0, 0) :
+                                                         MTLClearColorMake(0.06, 0.06, 0.065, 1.0));
       id<MTLRenderCommandEncoder> clear_encoder = [command_buffer renderCommandEncoderWithDescriptor:stage_clear_pass];
       [clear_encoder endEncoding];
 
@@ -1602,7 +1625,7 @@ r_window_submit(WM_Window window, R_Handle window_equip, R_PassList *passes)
           case R_PassKind_UI:
           {
             r_mtl_encode_ui_pass(command_buffer, mtl_window->stage_pass, render_pass->params_ui, mtl_window->stage_color,
-                                 viewport_dim, mtl_window->drawable_size, scale, &touched);
+                                 viewport_dim, mtl_window->drawable_size, scale, &touched, mtl_window->transparent);
           }break;
           case R_PassKind_Effect:
           {
@@ -1632,15 +1655,18 @@ r_window_submit(WM_Window window, R_Handle window_equip, R_PassList *passes)
         }
       }
 
-      if(r_mtl_state->finalize_pipeline != 0)
+      id<MTLRenderPipelineState> finalize = (mtl_window->transparent && r_mtl_state->finalize_alpha_pipeline != 0 ?
+                                             r_mtl_state->finalize_alpha_pipeline : r_mtl_state->finalize_pipeline);
+      if(finalize != 0)
       {
         MTLRenderPassDescriptor *final_pass = mtl_window->final_pass;
         final_pass.colorAttachments[0].texture = drawable.texture;
         final_pass.colorAttachments[0].loadAction = MTLLoadActionClear;
         final_pass.colorAttachments[0].storeAction = MTLStoreActionStore;
-        final_pass.colorAttachments[0].clearColor = MTLClearColorMake(0.06, 0.06, 0.065, 1.0);
+        final_pass.colorAttachments[0].clearColor = (mtl_window->transparent ? MTLClearColorMake(0, 0, 0, 0) :
+                                                     MTLClearColorMake(0.06, 0.06, 0.065, 1.0));
         id<MTLRenderCommandEncoder> encoder = [command_buffer renderCommandEncoderWithDescriptor:final_pass];
-        [encoder setRenderPipelineState:r_mtl_state->finalize_pipeline];
+        [encoder setRenderPipelineState:finalize];
         [encoder setFragmentTexture:mtl_window->stage_color atIndex:0];
         [encoder setFragmentSamplerState:r_mtl_state->samplers[R_Tex2DSampleKind_Nearest] atIndex:0];
         [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
@@ -1783,7 +1809,7 @@ r_pass_list_readback(Arena *arena, Vec2S32 size, R_PassList *passes)
           if(render_pass->kind == R_PassKind_UI && render_pass->params_ui != 0)
           {
             r_mtl_encode_ui_pass(command_buffer, [MTLRenderPassDescriptor renderPassDescriptor], render_pass->params_ui,
-                                 stage_color, viewport_dim, size, 1.f, &touched);
+                                 stage_color, viewport_dim, size, 1.f, &touched, 0);
           }
           else if(render_pass->kind == R_PassKind_Effect && render_pass->params_effect != 0)
           {
