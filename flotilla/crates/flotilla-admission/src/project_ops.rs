@@ -447,6 +447,9 @@ impl ProjectService<'_> {
         mut inspection: ProjectDeclarationInspection,
     ) -> Result<(Vec<String>, Vec<String>), String> {
         validate_project_name(&declaration.name)?;
+        for field in &declaration.unknown_fields {
+            tracing::warn!(project = %declaration.name, field, "ignoring a {DECLARATION_FILE} field this build does not declare");
+        }
         let namespace = self.provisioning_namespace();
         inspection.repository.spec = self.operations.resolve_forge_identity_in(&namespace, inspection.repository.spec).await?;
         let authoring_lock = flotilla_charter::charter_store::authoring_lock(&namespace);
@@ -1225,6 +1228,10 @@ impl ProjectService<'_> {
                 }
                 OperationalEntryDefinition::VerificationCommand { command } => {
                     outcomes.push(format!("{}: verification command `{}` accepted", file.path, entry.name));
+                    // A Repository's stored provenance has no room for them, so they are logged as read.
+                    for field in &entry.unknown_fields {
+                        tracing::warn!(entry = file.path, field, "ignoring an operational entry field this build does not declare");
+                    }
                     for target in targets {
                         if commands.entry(target.clone()).or_default().insert(entry.name.clone(), command.clone()).is_some() {
                             return Err(format!("duplicate verification command `{}` for repository {target}", entry.name));
