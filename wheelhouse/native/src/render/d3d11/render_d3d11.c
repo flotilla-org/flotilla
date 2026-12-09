@@ -590,11 +590,34 @@ r_init(CmdLine *cmdln)
     }
     
     pshad_source_blob->lpVtbl->Release(pshad_source_blob);
-    
+
     // rjf: store
     r_d3d11_state->pshads[kind] = pshad;
   }
-  
+
+  // A popup's finalize passes the stage's premultiplied coverage on, so the
+  // window is see-through where nothing draws. Hand-written until it earns a
+  // Slang shader; popups stay opaque without it.
+  {
+    String8 source = str8_lit("Texture2D t_stage : register(t0);\n"
+                              "SamplerState s_stage : register(s0);\n"
+                              "struct V2P { float4 position : SV_Position; float2 texcoord : TEXCOORD0; };\n"
+                              "float4 fs_main(V2P i) : SV_TARGET { return t_stage.Sample(s_stage, i.texcoord); }\n");
+    ID3DBlob *blob = 0, *errors = 0;
+    if(SUCCEEDED(D3DCompile(source.str, source.size, "popup_finalize", 0, 0, "fs_main", "ps_5_0", 0, 0, &blob, &errors)))
+    {
+      r_d3d11_state->device->lpVtbl->CreatePixelShader(r_d3d11_state->device, blob->lpVtbl->GetBufferPointer(blob),
+                                                      blob->lpVtbl->GetBufferSize(blob), 0, &r_d3d11_state->finalize_alpha_pshad);
+    }
+    else
+    {
+      fprintf(stderr, "popup: no finalize shader; popups are opaque: %.*s\n",
+              errors ? (int)errors->lpVtbl->GetBufferSize(errors) : 0, errors ? (char *)errors->lpVtbl->GetBufferPointer(errors) : "");
+    }
+    if(blob != 0) { blob->lpVtbl->Release(blob); }
+    if(errors != 0) { errors->lpVtbl->Release(errors); }
+  }
+
   //- constant buffers for the core shaders (each size is a multiple of 16)
   {
     U32 sizes[] = {sizeof(R_CoreRectUniforms), sizeof(R_CoreBlurUniforms), sizeof(R_CoreMeshUniforms),
@@ -640,6 +663,66 @@ r_init(CmdLine *cmdln)
 
 //- rjf: window setup/teardown
 
+internal void
+r_d3d11_release_composition(R_D3D11_Window *window)
+{
+  IUnknown **objects[] = {&window->dcomp_visual, &window->dcomp_target, &window->dcomp_device};
+  for EachElement(idx, objects)
+  {
+    if(*objects[idx] != 0) { (*objects[idx])->lpVtbl->Release(*objects[idx]); *objects[idx] = 0; }
+  }
+}
+
+// A premultiplied swap chain shown as the window's DirectComposition content,
+// for a popup that is transparent where nothing draws. Zero where the system
+// can't: the popup then gets an ordinary, opaque swap chain.
+internal B32
+r_d3d11_composition_swapchain(R_D3D11_Window *window, HWND hwnd)
+{
+  local_persist R_D3D11_DCompCreateDevice create_device = 0;
+  local_persist B32 loaded = 0;
+  if(!loaded)
+  {
+    loaded = 1;
+    HMODULE module = LoadLibraryA("dcomp.dll");
+    if(module != 0) { create_device = (R_D3D11_DCompCreateDevice)GetProcAddress(module, "DCompositionCreateDevice"); }
+  }
+  if(create_device == 0) { return 0; }
+  RECT client = {0};
+  GetClientRect(hwnd, &client);
+  DXGI_SWAP_CHAIN_DESC1 desc = {0};
+  desc.Width            = (UINT)Max(1, client.right - client.left);
+  desc.Height           = (UINT)Max(1, client.bottom - client.top);
+  desc.Format           = DXGI_FORMAT_B8G8R8A8_UNORM;
+  desc.SampleDesc.Count = 1;
+  desc.BufferUsage      = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+  desc.BufferCount      = 2;
+  desc.Scaling          = DXGI_SCALING_STRETCH;
+  desc.SwapEffect       = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+  desc.AlphaMode        = DXGI_ALPHA_MODE_PREMULTIPLIED;
+  static const GUID iid_dcomp_device = {0xC37EA93A, 0xE7AA, 0x450D, {0xB1, 0x6F, 0x97, 0x46, 0xCB, 0x04, 0x07, 0xF3}};
+  B32 ok = SUCCEEDED(r_d3d11_state->dxgi_factory->lpVtbl->CreateSwapChainForComposition(r_d3d11_state->dxgi_factory, (IUnknown *)r_d3d11_state->device,
+                                                                                        &desc, 0, &window->swapchain));
+  ok = ok && SUCCEEDED(create_device((IDXGIDevice *)r_d3d11_state->dxgi_device, &iid_dcomp_device, (void **)&window->dcomp_device));
+  ok = ok && SUCCEEDED(r_d3d11_dcomp_method(window->dcomp_device, R_D3D11_DCOMP_DEVICE_CREATE_TARGET_FOR_HWND, R_D3D11_DCompDevice_CreateTargetForHwnd)
+                       (window->dcomp_device, hwnd, 1, &window->dcomp_target));
+  ok = ok && SUCCEEDED(r_d3d11_dcomp_method(window->dcomp_device, R_D3D11_DCOMP_DEVICE_CREATE_VISUAL, R_D3D11_DCompDevice_CreateVisual)
+                       (window->dcomp_device, &window->dcomp_visual));
+  ok = ok && SUCCEEDED(r_d3d11_dcomp_method(window->dcomp_visual, R_D3D11_DCOMP_VISUAL_SET_CONTENT, R_D3D11_DCompVisual_SetContent)
+                       (window->dcomp_visual, (IUnknown *)window->swapchain));
+  ok = ok && SUCCEEDED(r_d3d11_dcomp_method(window->dcomp_target, R_D3D11_DCOMP_TARGET_SET_ROOT, R_D3D11_DCompTarget_SetRoot)
+                       (window->dcomp_target, window->dcomp_visual));
+  ok = ok && SUCCEEDED(r_d3d11_dcomp_method(window->dcomp_device, R_D3D11_DCOMP_DEVICE_COMMIT, R_D3D11_DCompDevice_Commit)
+                       (window->dcomp_device));
+  if(!ok)
+  {
+    fprintf(stderr, "popup: no DirectComposition swap chain; the popup is opaque\n");
+    r_d3d11_release_composition(window);
+    if(window->swapchain != 0) { window->swapchain->lpVtbl->Release(window->swapchain); window->swapchain = 0; }
+  }
+  return ok;
+}
+
 r_hook R_Handle
 r_window_equip(WM_Window handle)
 {
@@ -666,14 +749,22 @@ r_window_equip(WM_Window handle)
     
     //- rjf: map os window handle -> hwnd
     HWND hwnd = {0};
+    B32 popup = 0;
     {
       W32_WM_Window *w32_layer_window = w32_wm_window_from_handle(handle);
       hwnd = w32_wm_hwnd_from_window(w32_layer_window);
+      popup = (w32_layer_window->owner != 0);
     }
-    
-    //- rjf: create swapchain
-    DXGI_SWAP_CHAIN_DESC1 swapchain_desc = {0};
+
+    if(popup && r_d3d11_state->finalize_alpha_pshad != 0)
     {
+      window->transparent = r_d3d11_composition_swapchain(window, hwnd);
+    }
+
+    //- rjf: create swapchain
+    if(!window->transparent)
+    {
+      DXGI_SWAP_CHAIN_DESC1 swapchain_desc = {0};
       swapchain_desc.Width              = 0; // NOTE(rjf): use window width
       swapchain_desc.Height             = 0; // NOTE(rjf): use window height
       swapchain_desc.Format             = DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -686,18 +777,17 @@ r_window_equip(WM_Window handle)
       swapchain_desc.SwapEffect         = DXGI_SWAP_EFFECT_FLIP_DISCARD;
       swapchain_desc.AlphaMode          = DXGI_ALPHA_MODE_UNSPECIFIED;
       swapchain_desc.Flags              = 0;
+      HRESULT error = r_d3d11_state->dxgi_factory->lpVtbl->CreateSwapChainForHwnd(r_d3d11_state->dxgi_factory, (IUnknown *)r_d3d11_state->device, hwnd, &swapchain_desc, 0, 0, &window->swapchain);
+      if(FAILED(error))
+      {
+        char buffer[256] = {0};
+        raddbg_snprintf(buffer, sizeof(buffer), "DXGI swap chain creation failure (%lx). The process is terminating.", error);
+        wm_graphical_message(1, str8_lit("Fatal Error"), str8_cstring(buffer));
+        abort_self(1);
+      }
+      r_d3d11_state->dxgi_factory->lpVtbl->MakeWindowAssociation(r_d3d11_state->dxgi_factory, hwnd, DXGI_MWA_NO_ALT_ENTER);
     }
-    HRESULT error = r_d3d11_state->dxgi_factory->lpVtbl->CreateSwapChainForHwnd(r_d3d11_state->dxgi_factory, (IUnknown *)r_d3d11_state->device, hwnd, &swapchain_desc, 0, 0, &window->swapchain);
-    if(FAILED(error))
-    {
-      char buffer[256] = {0};
-      raddbg_snprintf(buffer, sizeof(buffer), "DXGI swap chain creation failure (%lx). The process is terminating.", error);
-      wm_graphical_message(1, str8_lit("Fatal Error"), str8_cstring(buffer));
-      abort_self(1);
-    }
-    
-    r_d3d11_state->dxgi_factory->lpVtbl->MakeWindowAssociation(r_d3d11_state->dxgi_factory, hwnd, DXGI_MWA_NO_ALT_ENTER);
-    
+
     //- rjf: create framebuffer & view
     D3D11_RENDER_TARGET_VIEW_DESC framebuffer_rtv_desc = {0};
     framebuffer_rtv_desc.Format        = DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
@@ -729,6 +819,7 @@ r_window_unequip(WM_Window handle, R_Handle equip_handle)
     window->framebuffer_rtv->lpVtbl->Release(window->framebuffer_rtv);
     window->framebuffer->lpVtbl->Release(window->framebuffer);
     window->swapchain->lpVtbl->Release(window->swapchain);
+    r_d3d11_release_composition(window);
     window->generation += 1;
     SLLStackPush(r_d3d11_state->first_free_window, window);
     r_d3d11_state->window_count -= 1;
@@ -1194,7 +1285,12 @@ r_window_begin_frame(WM_Window window, R_Handle window_equip)
       // rjf: resize swapchain & main framebuffer
       wnd->framebuffer_rtv->lpVtbl->Release(wnd->framebuffer_rtv);
       wnd->framebuffer->lpVtbl->Release(wnd->framebuffer);
-      wnd->swapchain->lpVtbl->ResizeBuffers(wnd->swapchain, 0, 0, 0, DXGI_FORMAT_UNKNOWN, 0);
+      // A composition swap chain has no window to take its size from.
+      UINT width = wnd->transparent ? (UINT)Max(1, resolution.x) : 0;
+      UINT height = wnd->transparent ? (UINT)Max(1, resolution.y) : 0;
+      // On failure the buffers keep their old size, and the stage follows them.
+      HRESULT resized = wnd->swapchain->lpVtbl->ResizeBuffers(wnd->swapchain, 0, width, height, DXGI_FORMAT_UNKNOWN, 0);
+      if(FAILED(resized) && wnd->transparent) { fprintf(stderr, "popup: resizing its swap chain failed (0x%08lx)\n", (unsigned long)resized); }
       wnd->swapchain->lpVtbl->GetBuffer(wnd->swapchain, 0, &IID_ID3D11Texture2D, (void **)(&wnd->framebuffer));
       D3D11_RENDER_TARGET_VIEW_DESC framebuffer_rtv_desc = {0};
       framebuffer_rtv_desc.Format        = DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
@@ -1303,12 +1399,15 @@ r_window_end_frame(WM_Window window, R_Handle window_equip)
     {
       ID3D11SamplerState *sampler   = r_d3d11_state->samplers[R_Tex2DSampleKind_Nearest];
       ID3D11VertexShader *vshad     = r_d3d11_state->vshads[R_D3D11_VShadKind_Finalize];
-      ID3D11PixelShader *pshad      = r_d3d11_state->pshads[R_D3D11_PShadKind_Finalize];
-      
+      ID3D11PixelShader *pshad      = (wnd->transparent ? r_d3d11_state->finalize_alpha_pshad :
+                                       r_d3d11_state->pshads[R_D3D11_PShadKind_Finalize]);
+
       // rjf: setup output merger
+      // A popup's stage is already premultiplied: written as is, not blended again.
       d_ctx->lpVtbl->OMSetRenderTargets(d_ctx, 1, &wnd->framebuffer_rtv, 0);
       d_ctx->lpVtbl->OMSetDepthStencilState(d_ctx, r_d3d11_state->noop_depth_stencil, 0);
-      d_ctx->lpVtbl->OMSetBlendState(d_ctx, r_d3d11_state->main_blend_state, 0, 0xffffffff);
+      d_ctx->lpVtbl->OMSetBlendState(d_ctx, wnd->transparent ? r_d3d11_state->no_blend_state : r_d3d11_state->main_blend_state,
+                                     0, 0xffffffff);
       
       // rjf: set up rasterizer
       Vec2S32 resolution = wnd->last_resolution;
@@ -1343,7 +1442,8 @@ r_window_end_frame(WM_Window window, R_Handle window_equip)
     ////////////////////////////
     //- rjf: present
     //
-    HRESULT error = wnd->swapchain->lpVtbl->Present(wnd->swapchain, 1, 0);
+    // A popup draws when its owner does, without pacing of its own.
+    HRESULT error = wnd->swapchain->lpVtbl->Present(wnd->swapchain, wnd->transparent ? 0 : 1, 0);
     if(FAILED(error))
     {
       char buffer[256] = {0};
@@ -1601,9 +1701,11 @@ r_d3d11_blur(R_PassParams_Blur *params, Vec2S32 resolution,
 
 // Draws a UI pass into its surface target, or else into the stage. A surface
 // target's first pass in a submission clears it; touched remembers which.
+// `coverage`: the stage keeps premultiplied coverage in alpha, as a surface
+// does (a popup's stage, which starts transparent).
 internal void
 r_d3d11_ui_pass(R_PassParams_UI *params, ID3D11RenderTargetView *stage_rtv, Vec2S32 stage_resolution,
-                R_D3D11_TouchedTargets *touched)
+                R_D3D11_TouchedTargets *touched, B32 coverage)
 {
   ID3D11DeviceContext1 *d_ctx = r_d3d11_state->device_ctx;
   //- rjf: unpack params
@@ -1721,7 +1823,8 @@ r_d3d11_ui_pass(R_PassParams_UI *params, ID3D11RenderTargetView *stage_rtv, Vec2
     // rjf: setup output merger
     d_ctx->lpVtbl->OMSetRenderTargets(d_ctx, 1, to_surface ? &target->rtv : &stage_rtv, 0);
     d_ctx->lpVtbl->OMSetDepthStencilState(d_ctx, r_d3d11_state->noop_depth_stencil, 0);
-    d_ctx->lpVtbl->OMSetBlendState(d_ctx, to_surface ? r_d3d11_state->surface_blend_state : r_d3d11_state->main_blend_state, 0, 0xffffffff);
+    d_ctx->lpVtbl->OMSetBlendState(d_ctx, (to_surface || coverage) ? r_d3d11_state->surface_blend_state : r_d3d11_state->main_blend_state,
+                                   0, 0xffffffff);
 
     // rjf: setup input assembly
     U32 stride = batches->bytes_per_inst;
@@ -1876,7 +1979,7 @@ r_window_submit(WM_Window window, R_Handle window_equip, R_PassList *passes)
         //
         case R_PassKind_UI:
         {
-          r_d3d11_ui_pass(pass->params_ui, wnd->stage_color_rtv, wnd->last_resolution, &touched);
+          r_d3d11_ui_pass(pass->params_ui, wnd->stage_color_rtv, wnd->last_resolution, &touched, wnd->transparent);
         }break;
         
         ////////////////////////
@@ -2050,7 +2153,7 @@ r_pass_list_readback(Arena *arena, Vec2S32 size, R_PassList *passes)
           }
           if(pass->kind == R_PassKind_UI && pass->params_ui != 0)
           {
-            r_d3d11_ui_pass(pass->params_ui, stage_color_rtv, size, &touched);
+            r_d3d11_ui_pass(pass->params_ui, stage_color_rtv, size, &touched, 0);
             continue;
           }
           if(pass->kind == R_PassKind_Effect && pass->params_effect != 0)

@@ -116,6 +116,7 @@
 #include "uishell/uishell_automation.c"
 #include "uishell/uishell_jackstay_diagnostics.c"
 #include "uishell/uishell_presentation_diagnostics.c"
+#include "uishell/uishell_popup_diagnostics.c"
 #include "uishell/uishell_dashboard.c"
 #include "uishell/uishell_subscriptions.c"
 #include "uishell/uishell_logical_state.c"
@@ -421,6 +422,8 @@ entry_point(CmdLine *cmd_line)
         { abort_self(uishell_presentation_diagnostics() ? 0 : 1); }
         if(cmd_line_has_flag(cmd_line, str8_lit("skipped_frame_diagnostics")))
         { abort_self(uishell_skipped_frame_diagnostics() ? 0 : 1); }
+        if(cmd_line_has_flag(cmd_line, str8_lit("popup_windows_diagnostics")))
+        { abort_self(uishell_popup_windows_diagnostics() ? 0 : 1); }
         if(run_scroll_diagnostics)
         {
           RD_WindowState *ws = rd_state->first_window_state;
@@ -530,6 +533,7 @@ entry_point(CmdLine *cmd_line)
                                     "--jackstay_geometry_diagnostics\nCheck logical viewport and backing-pixel sizes and exit.\n\n"
                                     "--live_resize_diagnostics\nCheck Metal presentation during the native resize tracking loop and exit.\n\n"
                                     "--skipped_frame_diagnostics\nCheck that every built frame is presented, or leaves no surface marked drawn, and exit (macOS).\n\n"
+                                    "--popup_windows_diagnostics\nCheck that a menu past the window's edge shows in a popup window and takes clicks, and exit (Windows).\n\n"
                                     "--jackstay_input_diagnostics\nCheck web address focus and global shortcut routing and exit.\n\n"
                                     "--scroll_region_diagnostics\nRun scroll layout and interaction checks and exit.\n\n"
                                     "--preview_diagnostics\nCheck workspace preview isolation and dimming and exit.\n\n"

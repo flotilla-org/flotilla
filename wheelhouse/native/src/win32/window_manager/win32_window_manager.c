@@ -61,6 +61,19 @@ w32_wm_window_from_hwnd(HWND hwnd)
   return result;
 }
 
+internal W32_WM_Window *
+w32_wm_popup_from_hwnd(HWND hwnd)
+{
+  for(W32_WM_Window *w = w32_wm_state->first_window; w != 0; w = w->next)
+  {
+    for(W32_WM_Window *popup = w->first_popup; popup != 0; popup = popup->next_popup)
+    {
+      if(popup->hwnd == hwnd) { return popup; }
+    }
+  }
+  return 0;
+}
+
 internal HWND
 w32_wm_hwnd_from_window(W32_WM_Window *window)
 {
@@ -89,8 +102,23 @@ w32_wm_window_alloc(void)
 }
 
 internal void
+w32_wm_popup_release(W32_WM_Window *popup)
+{
+  W32_WM_Window *owner = popup->owner;
+  for(W32_WM_Window **p = &owner->first_popup; *p != 0; p = &(*p)->next_popup)
+  {
+    if(*p == popup) { *p = popup->next_popup; break; }
+  }
+  DestroyWindow(popup->hwnd);
+  popup->hwnd = 0;
+  popup->owner = 0;
+  SLLStackPush(w32_wm_state->free_window, popup);
+}
+
+internal void
 w32_wm_window_release(W32_WM_Window *window)
 {
+  while(window->first_popup != 0) { w32_wm_popup_release(window->first_popup); }
   if(window->paint_arena != 0)
   {
     arena_release(window->paint_arena);
@@ -339,6 +367,111 @@ w32_wm_vkey_from_os_key(WM_Key key)
   return result;
 }
 
+// A popup never activates, and what happens on it is its owner's, in owner
+// client coordinates. Nothing here may build a frame: popups are moved and
+// resized from inside one.
+internal LRESULT
+w32_wm_popup_wnd_proc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
+{
+  W32_WM_Window *popup = (w32_wm_state != 0 && w32_wm_event_arena != 0) ? w32_wm_popup_from_hwnd(hwnd) : 0;
+  if(popup == 0)
+  {
+    return uMsg == WM_MOUSEACTIVATE ? MA_NOACTIVATE : DefWindowProcW(hwnd, uMsg, wParam, lParam);
+  }
+  W32_WM_Window *owner = popup->owner;
+  LRESULT result = 0;
+  switch(uMsg)
+  {
+    default:
+    {
+      result = DefWindowProcW(hwnd, uMsg, wParam, lParam);
+    }break;
+    case WM_MOUSEACTIVATE:
+    {
+      result = MA_NOACTIVATE;
+    }break;
+    case WM_PAINT:
+    {
+      ValidateRect(hwnd, 0);
+    }break;
+    case WM_ERASEBKGND:
+    {
+      result = 1;
+    }break;
+    // Its size is the owner's to choose, in the owner's pixels.
+    case WM_DPICHANGED:
+    {
+    }break;
+    case WM_SETCURSOR:
+    {
+      if(LOWORD(lParam) == HTCLIENT) { SetCursor(w32_wm_state->hCursor); result = 1; }
+      else { result = DefWindowProcW(hwnd, uMsg, wParam, lParam); }
+    }break;
+    case WM_LBUTTONDOWN: case WM_MBUTTONDOWN: case WM_RBUTTONDOWN:
+    case WM_LBUTTONUP:   case WM_MBUTTONUP:   case WM_RBUTTONUP:
+    case WM_MOUSEMOVE:
+    {
+      POINT p = {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+      MapWindowPoints(hwnd, owner->hwnd, &p, 1);
+      B32 down = (uMsg == WM_LBUTTONDOWN || uMsg == WM_MBUTTONDOWN || uMsg == WM_RBUTTONDOWN);
+      B32 up = (uMsg == WM_LBUTTONUP || uMsg == WM_MBUTTONUP || uMsg == WM_RBUTTONUP);
+      WM_Event *event = w32_wm_push_event(down ? WM_EventKind_Press : up ? WM_EventKind_Release : WM_EventKind_MouseMove, owner);
+      event->pos = v2f32((F32)p.x, (F32)p.y);
+      if(uMsg == WM_LBUTTONDOWN || uMsg == WM_LBUTTONUP) { event->key = WM_Key_LeftMouseButton; }
+      if(uMsg == WM_MBUTTONDOWN || uMsg == WM_MBUTTONUP) { event->key = WM_Key_MiddleMouseButton; }
+      if(uMsg == WM_RBUTTONDOWN || uMsg == WM_RBUTTONUP) { event->key = WM_Key_RightMouseButton; }
+      popup->popup_last_pos = event->pos;
+      U32 bit = down || up ? (1u << (event->key - WM_Key_LeftMouseButton)) : 0;
+      if(down) { popup->popup_buttons |= bit; SetCapture(hwnd); }
+      if(up)
+      {
+        popup->popup_buttons &= ~bit;
+        if(popup->popup_buttons == 0) { ReleaseCapture(); }
+      }
+    }break;
+    // Capture taken away (an app switch, a system menu) with buttons held:
+    // release them, so nothing stays pressed.
+    case WM_CAPTURECHANGED:
+    {
+      for(U32 i = 0; i < 3; i++)
+      {
+        if(!(popup->popup_buttons & (1u << i))) { continue; }
+        WM_Event *event = w32_wm_push_event(WM_EventKind_Release, owner);
+        event->key = (WM_Key)(WM_Key_LeftMouseButton + i);
+        event->pos = popup->popup_last_pos;
+      }
+      popup->popup_buttons = 0;
+    }break;
+    case WM_MOUSEWHEEL:
+    case WM_MOUSEHWHEEL:
+    {
+      S16 wheel_delta = HIWORD(wParam);
+      POINT p = {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+      ScreenToClient(owner->hwnd, &p);
+      WM_Event *event = w32_wm_push_event(WM_EventKind_Scroll, owner);
+      event->pos = v2f32((F32)p.x, (F32)p.y);
+      event->delta = uMsg == WM_MOUSEWHEEL ? v2f32(0.f, -(F32)wheel_delta) : v2f32((F32)wheel_delta, 0.f);
+    }break;
+  }
+  return result;
+}
+
+internal void
+w32_wm_popups_hide_floating(void)
+{
+  for(W32_WM_Window *w = w32_wm_state->first_window; w != 0; w = w->next)
+  {
+    for(W32_WM_Window *popup = w->first_popup; popup != 0; popup = popup->next_popup)
+    {
+      if(popup->popup_layer != WM_PopupLayer_Card && popup->popup_shown)
+      {
+        ShowWindow(popup->hwnd, SW_HIDE);
+        popup->popup_shown = 0;
+      }
+    }
+  }
+}
+
 internal LRESULT
 w32_wm_wnd_proc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 {
@@ -532,6 +665,16 @@ w32_wm_wnd_proc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
       {
         w32_wm_push_event(WM_EventKind_WindowLoseFocus, window);
         ReleaseCapture();
+      }break;
+
+      // Menus and tooltips float over other apps only while this one is
+      // active; the next frame places them again once it is.
+      case WM_ACTIVATEAPP:
+      {
+        w32_wm_state->app_inactive = !wParam;
+        if(!wParam) { w32_wm_popups_hide_floating(); }
+        else { wm_send_wakeup_event(); }
+        result = DefWindowProcW(hwnd, uMsg, wParam, lParam);
       }break;
       
       case WM_SETCURSOR:
@@ -1217,7 +1360,8 @@ internal void
 wm_window_close(WM_Window handle)
 {
   W32_WM_Window *window = w32_wm_window_from_handle(handle);
-  w32_wm_window_release(window);
+  if(window != 0 && window->owner != 0) { w32_wm_popup_release(window); }
+  else if(window != 0) { w32_wm_window_release(window); }
 }
 
 internal void
@@ -1498,6 +1642,146 @@ internal F32
 wm_backing_scale_from_window(WM_Window handle)
 {
   return 1.f;
+}
+
+// A popup is an owned WS_POPUP window, so it stays above its owner and hides
+// and closes with it. It is drawn through a DirectComposition swap chain with
+// premultiplied alpha (render_d3d11.c), which needs WS_EX_NOREDIRECTIONBITMAP;
+// the OpenGL backend has no such path, so there it keeps everything in the
+// window.
+internal WM_Window
+wm_window_popup_open(WM_Window owner_handle, U32 layer)
+{
+#if defined(R_BACKEND) && R_BACKEND == R_BACKEND_OPENGL
+  return wm_window_zero();
+#else
+  W32_WM_Window *owner = w32_wm_window_from_handle(owner_handle);
+  if(owner == 0 || owner->owner != 0 || owner->hwnd == 0) { return wm_window_zero(); }
+  local_persist B32 class_registered = 0;
+  if(!class_registered)
+  {
+    WNDCLASSEXW wndclass = {sizeof(wndclass)};
+    wndclass.lpfnWndProc = w32_wm_popup_wnd_proc;
+    wndclass.hInstance = w32_wm_state->hInstance;
+    wndclass.lpszClassName = L"graphical-popup";
+    wndclass.hCursor = LoadCursorA(0, IDC_ARROW);
+    class_registered = (RegisterClassExW(&wndclass) != 0);
+  }
+  // A tooltip takes no input. Its window sits under the pointer it follows,
+  // and past the owner's edge it would keep clicks from the app below. Clicks
+  // pass through only a layered window that is also transparent.
+  DWORD ex_style = WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW|WS_EX_NOREDIRECTIONBITMAP;
+  if(layer == WM_PopupLayer_Tooltip) { ex_style |= WS_EX_LAYERED|WS_EX_TRANSPARENT; }
+  HWND hwnd = CreateWindowExW(ex_style, L"graphical-popup", L"", WS_POPUP,
+                              0, 0, 16, 16, owner->hwnd, 0, w32_wm_state->hInstance, 0);
+  if(hwnd == 0) { return wm_window_zero(); }
+  if(layer == WM_PopupLayer_Tooltip) { SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA); }
+  W32_WM_Window *popup = w32_wm_state->free_window;
+  if(popup != 0) { SLLStackPop(w32_wm_state->free_window); }
+  else { popup = push_array_no_zero(w32_wm_state->arena, W32_WM_Window, 1); }
+  MemoryZeroStruct(popup);
+  popup->hwnd = hwnd;
+  popup->dpi = owner->dpi;
+  popup->owner = owner;
+  popup->popup_layer = layer;
+  popup->next_popup = owner->first_popup;
+  owner->first_popup = popup;
+  return w32_wm_handle_from_window(popup);
+#endif
+}
+
+internal void
+wm_window_popup_place(WM_Window popup_handle, B32 shown, Rng2F32 rect, Rng2F32 anchor, U32 adjust)
+{
+  // The UI fits popups inside wm_window_popup_bounds itself, so the rect is
+  // used as is; the anchor and adjustments are for window managers that
+  // place popups themselves (Wayland).
+  W32_WM_Window *popup = w32_wm_window_from_handle(popup_handle);
+  if(popup == 0 || popup->owner == 0) { return; }
+  W32_WM_Window *owner = popup->owner;
+  B32 floating = (popup->popup_layer != WM_PopupLayer_Card);
+  if(floating && w32_wm_state->app_inactive) { shown = 0; }
+  if(!shown)
+  {
+    if(popup->popup_shown) { ShowWindow(popup->hwnd, SW_HIDE); }
+    popup->popup_shown = 0;
+    return;
+  }
+  // Compared on screen as well: the owner may have moved under the popup.
+  POINT origin = {(LONG)rect.x0, (LONG)rect.y0};
+  ClientToScreen(owner->hwnd, &origin);
+  B32 moved = (popup->popup_rect.x0 != rect.x0 || popup->popup_rect.y0 != rect.y0 ||
+               popup->popup_rect.x1 != rect.x1 || popup->popup_rect.y1 != rect.y1 ||
+               popup->popup_screen_origin.x != origin.x || popup->popup_screen_origin.y != origin.y);
+  popup->popup_rect = rect;
+  popup->popup_screen_origin = v2s32(origin.x, origin.y);
+  if(!moved && popup->popup_shown) { return; }
+  S32 width = Max(1, (S32)(rect.x1 - rect.x0));
+  S32 height = Max(1, (S32)(rect.y1 - rect.y0));
+  UINT flags = SWP_NOACTIVATE|SWP_NOOWNERZORDER;
+  HWND after = 0;
+  if(popup->popup_shown)
+  {
+    flags |= SWP_NOZORDER;
+  }
+  else if(floating)
+  {
+    after = HWND_TOPMOST;
+  }
+  else
+  {
+    // Just above the owner, under whatever already covers it: a card shown
+    // while another app is in front stays behind that app. The owner's own
+    // popups are passed over: a menu's is topmost, and a card above it would
+    // be too.
+    HWND above_owner = GetWindow(owner->hwnd, GW_HWNDPREV);
+    while(above_owner != 0 && GetWindow(above_owner, GW_OWNER) == owner->hwnd)
+    { above_owner = GetWindow(above_owner, GW_HWNDPREV); }
+    after = above_owner != 0 ? above_owner : HWND_TOP;
+  }
+  SetWindowPos(popup->hwnd, after, origin.x, origin.y, width, height, flags|SWP_SHOWWINDOW);
+  if(!popup->popup_shown && popup->popup_layer == WM_PopupLayer_Menu)
+  {
+    // Tooltips stay above menus.
+    for(W32_WM_Window *other = owner->first_popup; other != 0; other = other->next_popup)
+    {
+      if(other->popup_layer == WM_PopupLayer_Tooltip && other->popup_shown)
+      {
+        SetWindowPos(other->hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOOWNERZORDER);
+      }
+    }
+  }
+  popup->popup_shown = 1;
+}
+
+internal Rng2F32
+wm_window_popup_rect(WM_Window popup_handle)
+{
+  W32_WM_Window *popup = w32_wm_window_from_handle(popup_handle);
+  return (popup != 0 && popup->owner != 0) ? popup->popup_rect : r2f32p(0, 0, 0, 0);
+}
+
+// No blur. DWM's system backdrop covers a whole window, and a popup is larger
+// than its blurred part by the margin its shadow draws in.
+internal void
+wm_window_popup_blur(WM_Window popup, Rng2F32 rect, F32 radius, F32 opacity)
+{
+}
+
+internal Rng2F32
+wm_window_popup_bounds(WM_Window owner_handle)
+{
+  W32_WM_Window *owner = w32_wm_window_from_handle(owner_handle);
+  if(owner == 0 || owner->hwnd == 0) { return r2f32p(0, 0, 0, 0); }
+  MONITORINFO info = {sizeof(info)};
+  if(!GetMonitorInfoW(MonitorFromWindow(owner->hwnd, MONITOR_DEFAULTTONEAREST), &info))
+  {
+    return wm_client_rect_from_window(owner_handle);
+  }
+  POINT corners[2] = {{info.rcWork.left, info.rcWork.top}, {info.rcWork.right, info.rcWork.bottom}};
+  ScreenToClient(owner->hwnd, &corners[0]);
+  ScreenToClient(owner->hwnd, &corners[1]);
+  return r2f32p((F32)corners[0].x, (F32)corners[0].y, (F32)corners[1].x, (F32)corners[1].y);
 }
 
 // Nothing to tell the window manager once a frame is presented.

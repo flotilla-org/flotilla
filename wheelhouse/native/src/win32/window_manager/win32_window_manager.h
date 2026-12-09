@@ -49,6 +49,17 @@ struct W32_WM_Window
   Arena *paint_arena;
   W32_WM_TitleBarClientArea *first_title_bar_client_area;
   W32_WM_TitleBarClientArea *last_title_bar_client_area;
+  // Popups (wm_window_popup_open) are not in the window list: their input
+  // arrives as their owner's events.
+  W32_WM_Window *owner;
+  W32_WM_Window *first_popup;
+  W32_WM_Window *next_popup;
+  U32 popup_layer;
+  Rng2F32 popup_rect;
+  Vec2S32 popup_screen_origin;
+  B32 popup_shown;
+  U32 popup_buttons; // held: left, middle, right; the popup has the capture while any are
+  Vec2F32 popup_last_pos;
 };
 
 ////////////////////////////////
@@ -84,6 +95,7 @@ struct W32_WM_State
   W32_WM_Window *first_window;
   W32_WM_Window *last_window;
   W32_WM_Window *free_window;
+  B32 app_inactive;
   WM_Key key_from_vkey_table[256];
 };
 
@@ -109,6 +121,7 @@ internal Rng2F32 w32_wm_rng2f32_from_rect(RECT rect);
 internal WM_Window       w32_wm_handle_from_window(W32_WM_Window *window);
 internal W32_WM_Window * w32_wm_window_from_handle(WM_Window window);
 internal W32_WM_Window * w32_wm_window_from_hwnd(HWND hwnd);
+internal W32_WM_Window * w32_wm_popup_from_hwnd(HWND hwnd);
 internal HWND            w32_wm_hwnd_from_window(W32_WM_Window *window);
 internal W32_WM_Window * w32_wm_window_alloc(void);
 internal void            w32_wm_window_release(W32_WM_Window *window);

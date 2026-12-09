@@ -95,6 +95,14 @@ struct R_D3D11_Window
   
   // rjf: last state
   Vec2S32 last_resolution;
+
+  // A popup's window: transparent where nothing draws. Its swap chain is
+  // premultiplied and shown through DirectComposition, as a window's own
+  // swap chain can't be transparent.
+  B32 transparent;
+  IUnknown *dcomp_device;
+  IUnknown *dcomp_target;
+  IUnknown *dcomp_visual;
 };
 
 typedef struct R_D3D11_FlushBuffer R_D3D11_FlushBuffer;
@@ -155,6 +163,7 @@ struct R_D3D11_State
   ID3D11VertexShader *vshads[R_D3D11_VShadKind_COUNT];
   ID3D11InputLayout *ilays[R_D3D11_VShadKind_COUNT];
   ID3D11PixelShader *pshads[R_D3D11_PShadKind_COUNT];
+  ID3D11PixelShader *finalize_alpha_pshad; // a popup's finalize: keeps the stage's coverage
   ID3D11Buffer *core_rect_cbuffer;       // R_CoreRectUniforms, for the rect shader
   ID3D11Buffer *core_blur_cbuffer;       // R_CoreBlurUniforms, for the blur shader
   ID3D11Buffer *core_mesh_cbuffer;       // R_CoreMeshUniforms, b0 of the mesh shader
@@ -166,6 +175,25 @@ struct R_D3D11_State
   R_D3D11_FlushBuffer *first_buffer_to_flush;
   R_D3D11_FlushBuffer *last_buffer_to_flush;
 };
+
+////////////////////////////////
+//~ DirectComposition
+//
+// dcomp.h declares its interfaces for C++ only. These are the methods popups
+// use, called through their slots in the vtables dcomp.h declares.
+
+typedef HRESULT (STDMETHODCALLTYPE *R_D3D11_DCompCreateDevice)(IDXGIDevice *dxgi_device, REFIID iid, void **device);
+typedef HRESULT (STDMETHODCALLTYPE *R_D3D11_DCompDevice_Commit)(IUnknown *device);
+typedef HRESULT (STDMETHODCALLTYPE *R_D3D11_DCompDevice_CreateTargetForHwnd)(IUnknown *device, HWND hwnd, BOOL topmost, IUnknown **target);
+typedef HRESULT (STDMETHODCALLTYPE *R_D3D11_DCompDevice_CreateVisual)(IUnknown *device, IUnknown **visual);
+typedef HRESULT (STDMETHODCALLTYPE *R_D3D11_DCompTarget_SetRoot)(IUnknown *target, IUnknown *visual);
+typedef HRESULT (STDMETHODCALLTYPE *R_D3D11_DCompVisual_SetContent)(IUnknown *visual, IUnknown *content);
+#define R_D3D11_DCOMP_DEVICE_COMMIT                 3
+#define R_D3D11_DCOMP_DEVICE_CREATE_TARGET_FOR_HWND 6
+#define R_D3D11_DCOMP_DEVICE_CREATE_VISUAL          7
+#define R_D3D11_DCOMP_TARGET_SET_ROOT               3
+#define R_D3D11_DCOMP_VISUAL_SET_CONTENT            15
+#define r_d3d11_dcomp_method(object, slot, type) ((type)((*(void ***)(object))[slot]))
 
 ////////////////////////////////
 //~ rjf: Globals

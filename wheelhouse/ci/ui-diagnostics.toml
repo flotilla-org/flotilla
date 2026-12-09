@@ -65,6 +65,12 @@ flag = "skipped_frame"
 prefix = "skipped-frame"
 os = ["macos"]
 
+# Menus in popup windows past the window's edge, clicked there (#851).
+[[diagnostic]]
+flag = "popup_windows"
+prefix = "popup-windows"
+os = ["windows"]
+
 [[diagnostic]]
 flag = "live_resize"
 prefix = "resize"
