@@ -527,7 +527,9 @@ pub(crate) async fn expand_registered_charters(
             annotations.insert(CHARTER_REVISION.into(), json!(document.revision));
             annotations.insert(CHARTER_SCOPE.into(), json!(format!("{scope_ns}/{project}")));
         }
-        flotilla_store::validate_resource_document(&document.value).map_err(|error| format!("{}: {error}", document.path.display()))?;
+        flotilla_store::read_resource_document(&document.value)
+            .map(drop)
+            .map_err(|error| format!("{}: {error}", document.path.display()))?;
         result.push((document.path, Ok(vec![document.value])));
     }
     Ok(Some(result))

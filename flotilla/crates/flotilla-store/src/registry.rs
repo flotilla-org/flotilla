@@ -242,9 +242,16 @@ pub fn resource_document_spec_hash(document: &Value) -> Result<String, ResourceE
     dispatch_resource_kind!(lookup_resource_kind(kind)?.resource, typed_spec_hash(spec, &labels))
 }
 
-/// Decode a complete resource document against this binary's registered types.
+/// Decode a complete resource document against this binary's registered types,
+/// refusing every field in its spec and status that they do not declare.
 /// Manifests without a status remain valid inputs.
 pub fn validate_resource_document(document: &Value) -> Result<(), ResourceError> {
+    refuse_unknown(read_resource_document(document)?)
+}
+
+/// [`validate_resource_document`] for a document this build reads but did not write: the
+/// fields its spec and status hold that this build does not declare are returned, not refused.
+pub fn read_resource_document(document: &Value) -> Result<Vec<String>, ResourceError> {
     let decoded: DynamicApplyDocument = serde_path_to_error::deserialize(document.clone().into_deserializer())
         .map_err(|error| ResourceError::decode(format!("decode resource document at {}: {error}", error.path())))?;
     let version = document
@@ -256,12 +263,35 @@ pub fn validate_resource_document(document: &Value) -> Result<(), ResourceError>
     if version != expected {
         return Err(ResourceError::decode(format!("apiVersion: expected {expected}, got {version}")));
     }
-    dispatch_resource_kind!(registered.resource, validate_typed_spec(&decoded.spec))?;
+    let mut unknown = dispatch_resource_kind!(registered.resource, authored_spec(&decoded.spec))?;
     if let Some(status) = document.get("status").filter(|status| !status.is_null()) {
         dispatch_resource_kind!(registered.resource, validate_observation_decisions(status))?;
-        dispatch_resource_kind!(registered.resource, decode_typed_status(status))?;
+        unknown.extend(dispatch_resource_kind!(registered.resource, authored_status(status))?);
     }
-    Ok(())
+    Ok(unknown)
+}
+
+/// Refuses a document whose spec or status holds a field this build's type for its kind
+/// does not declare, naming each; checks nothing else.
+pub fn refuse_unknown_resource_fields(document: &Value) -> Result<(), ResourceError> {
+    let kind = document.get("kind").and_then(Value::as_str).ok_or_else(|| ResourceError::decode("kind: missing or non-string"))?;
+    let registered = lookup_resource_kind(kind)?;
+    let mut unknown = match document.get("spec") {
+        Some(spec) => dispatch_resource_kind!(registered.resource, authored_spec(spec))?,
+        None => Vec::new(),
+    };
+    if let Some(status) = document.get("status").filter(|status| !status.is_null()) {
+        unknown.extend(dispatch_resource_kind!(registered.resource, authored_status(status))?);
+    }
+    refuse_unknown(unknown)
+}
+
+fn refuse_unknown(unknown: Vec<String>) -> Result<(), ResourceError> {
+    if unknown.is_empty() {
+        Ok(())
+    } else {
+        Err(ResourceError::decode(format!("unknown fields: {}", unknown.join(", "))))
+    }
 }
 
 /// Decode both persisted halves of a resource without applying current write validation.
@@ -309,6 +339,34 @@ fn validate_typed_spec<T: Resource>(spec: &Value) -> Result<(), ResourceError> {
     serde_path_to_error::deserialize::<_, T::Spec>(spec.clone().into_deserializer())
         .map(|_| ())
         .map_err(|error| ResourceError::decode(format!("spec.{}: {error}", error.path())))
+}
+
+fn authored_spec<T: Resource>(spec: &Value) -> Result<Vec<String>, ResourceError> {
+    authored::<T::Spec>(spec, "spec")
+}
+
+fn authored_status<T: Resource>(status: &Value) -> Result<Vec<String>, ResourceError> {
+    authored::<T::Status>(status, "status")
+}
+
+/// Decodes `value`, returning the paths of the fields the type does not declare.
+fn authored<T: serde::de::DeserializeOwned>(value: &Value, part: &str) -> Result<Vec<String>, ResourceError> {
+    let mut unknown = Vec::new();
+    let mut note = |path: serde_ignored::Path<'_>| unknown.push(field_path(part, &path));
+    let ignored = serde_ignored::Deserializer::new(value.clone().into_deserializer(), &mut note);
+    serde_path_to_error::deserialize::<_, T>(ignored)
+        .map_err(|error| ResourceError::decode(format!("{part}.{}: {error}", error.path())))?;
+    Ok(unknown)
+}
+
+fn field_path(part: &str, path: &serde_ignored::Path<'_>) -> String {
+    use serde_ignored::Path;
+    match path {
+        Path::Root => part.to_owned(),
+        Path::Seq { parent, index } => format!("{}[{index}]", field_path(part, parent)),
+        Path::Map { parent, key } => format!("{}.{key}", field_path(part, parent)),
+        Path::Some { parent } | Path::NewtypeStruct { parent } | Path::NewtypeVariant { parent } => field_path(part, parent),
+    }
 }
 
 fn typed_spec_hash<T: Resource>(spec: &Value, labels: &BTreeMap<String, String>) -> Result<String, ResourceError> {
