@@ -666,8 +666,8 @@ struct Resolver<'a> {
     orders: BTreeMap<PlacementLoopKey, Vec<EntityRef>>,
     prior: FastHashMap<*const EvaluatedPlacement, SurfaceMemo>,
     next: FastHashMap<*const EvaluatedPlacement, SurfaceMemo>,
-    /// The region's repository prefixes, by alias (`repository_prefixes`).
-    prefixes: FastHashMap<String, usize>,
+    /// How the region shows each repository (`repository_prefixes`).
+    prefixes: FastHashMap<String, String>,
 }
 
 impl Resolver<'_> {
@@ -743,41 +743,54 @@ impl Resolver<'_> {
     }
 }
 
-/// The repository aliases of the subjects in a region, each with how many of
-/// its characters tell it from the others there. Surfaces may compact a short
-/// reference to the prefix that is unique in the view (flotilla ADR 0049):
-/// `cleat!281` shows as `c!281`, or `!281` when one repository shows.
-fn repository_prefixes(entities: &[Rc<EvaluatedPlacement>]) -> FastHashMap<String, usize> {
-    fn collect<'a>(entities: &'a [Rc<EvaluatedPlacement>], aliases: &mut BTreeSet<&'a str>) {
+/// How each repository of the subjects in a region is shown there. Surfaces
+/// may compact a short reference to the prefix that is unique in the view
+/// (flotilla ADR 0049): a repository goes by its name, or all of itself
+/// where another of the region's has the same name, cut to the fewest
+/// characters no other's shares. `flotilla-org/cleat!281` shows as `c!281`,
+/// or `!281` when one repository shows.
+fn repository_prefixes(entities: &[Rc<EvaluatedPlacement>]) -> FastHashMap<String, String> {
+    fn collect<'a>(entities: &'a [Rc<EvaluatedPlacement>], repositories: &mut BTreeSet<&'a str>) {
         for entity in entities {
             if subject_mark(&entity.entity.kind).is_some() {
-                if let Some(alias) = metadata_text(&entity.metadata, SUBJECT_REPOSITORY) {
-                    aliases.insert(alias);
+                if let Some(repository) = metadata_text(&entity.metadata, KEY_SUBJECT_REPOSITORY) {
+                    repositories.insert(repository);
                 }
             }
-            collect(&entity.children, aliases);
+            collect(&entity.children, repositories);
         }
     }
-    let mut aliases = BTreeSet::new();
-    collect(entities, &mut aliases);
-    let sorted: Vec<&str> = aliases.into_iter().collect();
+    let mut repositories = BTreeSet::new();
+    collect(entities, &mut repositories);
+    let name = |repository: &'_ str| -> String { repository.rsplit('/').next().unwrap_or(repository).to_owned() };
+    let mut names: FastHashMap<String, usize> = FastHashMap::default();
+    for repository in &repositories {
+        *names.entry(name(repository)).or_default() += 1;
+    }
+    let mut aliases: Vec<(String, &str)> = (repositories.iter())
+        .map(|repository| {
+            let alias = name(repository);
+            (if names[&alias] > 1 { (*repository).to_owned() } else { alias }, *repository)
+        })
+        .collect();
+    aliases.sort();
     // In sorted order an alias shares its longest common prefix with a
     // neighbour; one character more tells it apart, unless it is all shared.
     let common = |a: &str, b: &str| a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count();
-    sorted
-        .iter()
-        .enumerate()
-        .map(|(i, alias)| {
-            let before = i.checked_sub(1).map_or(0, |j| common(sorted[j], alias));
-            let after = sorted.get(i + 1).map_or(0, |next| common(alias, next));
-            let length = if sorted.len() == 1 { 0 } else { (before.max(after) + 1).min(alias.chars().count()) };
-            ((*alias).to_owned(), length)
+    (aliases.iter().enumerate())
+        .map(|(i, (alias, repository))| {
+            let before = i.checked_sub(1).map_or(0, |j| common(&aliases[j].0, alias));
+            let after = aliases.get(i + 1).map_or(0, |next| common(alias, &next.0));
+            let length = if aliases.len() == 1 { 0 } else { (before.max(after) + 1).min(alias.chars().count()) };
+            ((*repository).to_owned(), alias.chars().take(length).collect())
         })
         .collect()
 }
 
-const SUBJECT_REPOSITORY: &str = "flotilla.subject.repository_alias";
-const SUBJECT_NUMBER: &str = "flotilla.subject.number";
+/// A subject's repository, as `owner/name` or however its forge names it.
+pub const KEY_SUBJECT_REPOSITORY: &str = "subject.repository";
+/// A change request's or issue's number in its repository.
+pub const KEY_SUBJECT_NUMBER: &str = "subject.number";
 
 /// A change request's short reference marks it `!`, an issue's `#`.
 fn subject_mark(kind: &str) -> Option<char> {
@@ -789,12 +802,11 @@ fn subject_mark(kind: &str) -> Option<char> {
 }
 
 /// A subject's compact reference: its repository prefix, mark and number.
-fn subject_label(entity: &EvaluatedPlacement, prefixes: &FastHashMap<String, usize>) -> Option<String> {
+fn subject_label(entity: &EvaluatedPlacement, prefixes: &FastHashMap<String, String>) -> Option<String> {
     let mark = subject_mark(&entity.entity.kind)?;
-    let alias = metadata_text(&entity.metadata, SUBJECT_REPOSITORY)?;
-    let number = metadata_text(&entity.metadata, SUBJECT_NUMBER)?;
-    let prefix: String = alias.chars().take(*prefixes.get(alias)?).collect();
-    Some(format!("{prefix}{mark}{number}"))
+    let repository = metadata_text(&entity.metadata, KEY_SUBJECT_REPOSITORY)?;
+    let number = metadata_text(&entity.metadata, KEY_SUBJECT_NUMBER)?;
+    Some(format!("{}{mark}{number}", prefixes.get(repository)?))
 }
 
 /// Resolve the declared tier without measuring or shortening producer text.

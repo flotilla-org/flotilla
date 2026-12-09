@@ -33,7 +33,7 @@ fn fixture_description(table: &str) -> Json {
 }
 
 fn cr(repo: &str, number: u32) -> String {
-    format!("forge:fixture/repo:org%2F{repo}/cr:{number}")
+    format!("forge:fixture/repo:flotilla-org%2F{repo}/cr:{number}")
 }
 
 /// What the provider gives for the fixture's rows, one patch a line.
@@ -76,7 +76,7 @@ fn provided() -> String {
             session("s0", "multi", "planner", "Ended"),
         ],
     );
-    let issue = "forge:fixture/repo:org%2Fwheelhouse/issue:137";
+    let issue = "forge:fixture/repo:flotilla-org%2Fwheelhouse/issue:137";
     // Build links three change requests and an issue; readiness links one
     // change request of every other readiness, the last no row observes.
     let mut links = vec![

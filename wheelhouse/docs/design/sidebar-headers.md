@@ -47,9 +47,11 @@ predict.
 - **Roles are rows** under the project, first. They may later be an option,
   reached through the project workspace's strip instead.
 - **PR and issue references stay inline, small.** A reference shows the
-  shortest prefix of its repository's alias that no other repository in the
+  shortest prefix of its repository's name that no other repository in the
   region shares (flotilla ADR 0049): `f!2343`, or `!2343` when one
-  repository shows. Clicking opens it in the browser for now (#754).
+  repository shows. Repositories of one name go by their owners too. The
+  repository and number come from the subject's address (`subject.repository`,
+  `subject.number`). Clicking opens it in the browser for now (#754).
 - **New is on the header.** A group or project header shows `+` while
   hovered, as the Claude app's groups do, and it names a new workspace in
   the group's footer. A header's menu is a right-click on it, or `⋯` in its

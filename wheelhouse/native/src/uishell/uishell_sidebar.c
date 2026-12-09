@@ -3473,7 +3473,11 @@ uishell_sidebar_chip_glyph(String8 icon, B32 *icon_font, String8 kind, String8 s
 internal String8
 uishell_sidebar_chip_label(UIShell_SidebarState *state, UIShell_SidebarNode node)
 {
-  String8 label = uishell_sidebar_string(node.label);
+  // Native templates declare the display label first, where the core puts
+  // a subject's compact reference (`c!281`); node.label stays the full
+  // reference for hover and inspection.
+  String8 label = uishell_sidebar_string(uishell_sidebar_node_field(node, 0).text);
+  if(label.size == 0) { label = uishell_sidebar_string(node.label); }
   if(str8_match(uishell_sidebar_chip_status(state, node), str8_lit("ended"), StringMatchFlag_CaseInsensitive))
   { label = push_str8f(ui_build_arena(), "%S ×", label); }
   return label;

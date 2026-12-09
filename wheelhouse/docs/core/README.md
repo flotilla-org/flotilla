@@ -100,7 +100,7 @@ with the same key. For example, a convoy template can render its subjects:
 ```kdl
 for "subject" kind="cr" layout="row" {
     match "flotilla.subject_of" of="convoy"
-    order "flotilla.subject.number" natural=true
+    order "subject.number" natural=true
     field "label" key="display.label"
     field "readiness" key="flotilla.change_request.readiness"
 }

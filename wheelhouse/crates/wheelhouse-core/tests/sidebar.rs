@@ -226,27 +226,29 @@ fn abbreviation_uses_placement_variable_and_preserves_full_fallback() {
     assert_eq!(after.surface.sections[0].nodes[0].key, node.key);
 }
 
-// A subject's chip names its repository by the shortest prefix no other
-// repository in the region shares (flotilla ADR 0049), and none when one
-// repository shows; a new repository relabels the subjects already there.
+// A subject's chip names its repository by the shortest prefix of its name
+// no other repository in the region shares (flotilla ADR 0049), and none
+// when one repository shows; a new repository relabels the subjects already
+// there. Repositories of one name are told apart by their owners.
 #[test]
 fn subject_labels_compact_to_the_prefix_unique_in_the_region() {
     let config = r#"
 region "tree" root-template="title" form="compact" placement="tree"
 template "title" { field "label" source="literal" value="Subjects"; }
 placement "tree" {
-  for "cr" kind="cr" { order "flotilla.subject.number" natural=true; apply-template "entry"; }
-  for "issue" kind="issue" { order "flotilla.subject.number" natural=true; apply-template "entry"; }
+  for "cr" kind="cr" { order "subject.number" natural=true; apply-template "entry"; }
+  for "issue" kind="issue" { order "subject.number" natural=true; apply-template "entry"; }
 }
 template "entry" { field "label" key="display.label"; }
 "#;
-    let subject = |kind: &str, alias: &str, number: &str| {
+    let subject = |kind: &str, repository: &str, number: &str| {
+        let mark = if kind == "cr" { "!" } else { "#" };
         patch(
-            entity(kind, &format!("{alias}/{number}")),
+            entity(kind, &format!("{repository}/{number}")),
             &[
-                ("display.label", text(&format!("flotilla-org/{alias}#{number}"))),
-                ("flotilla.subject.repository_alias", text(alias)),
-                ("flotilla.subject.number", text(number)),
+                ("display.label", text(&format!("{repository}{mark}{number}"))),
+                ("subject.repository", text(repository)),
+                ("subject.number", text(number)),
             ],
         )
     };
@@ -254,15 +256,22 @@ template "entry" { field "label" key="display.label"; }
         sidebar.snapshot().surface.sections[0].nodes.iter().map(|node| node.content.text()).collect()
     };
     let mut sidebar = Sidebar::new(config).unwrap();
-    sidebar.feed(0, [subject("cr", "flotilla", "2343")]);
+    sidebar.feed(0, [subject("cr", "flotilla-org/flotilla", "2343")]);
     assert_eq!(labels(&mut sidebar), ["!2343"]);
-    sidebar.feed(1, [subject("issue", "drydock", "12"), subject("cr", "rigging", "7")]);
+    sidebar.feed(1, [subject("issue", "flotilla-org/drydock", "12"), subject("cr", "flotilla-org/rigging", "7")]);
     assert_eq!(labels(&mut sidebar), ["r!7", "f!2343", "d#12"]);
-    // An alias that is all prefix of another keeps all of itself.
-    sidebar.feed(2, [subject("cr", "flotilla-web", "5")]);
+    // A name that is all prefix of another keeps all of itself.
+    sidebar.feed(2, [subject("cr", "flotilla-org/flotilla-web", "5")]);
     assert_eq!(labels(&mut sidebar), ["flotilla-!5", "r!7", "flotilla!2343", "d#12"]);
     let snapshot = sidebar.snapshot();
-    assert_eq!(snapshot.surface.sections[0].nodes[2].label, "flotilla-org/flotilla#2343");
+    assert_eq!(snapshot.surface.sections[0].nodes[2].label, "flotilla-org/flotilla!2343");
+    // Two repositories of one name go by their owners.
+    let mut sidebar = Sidebar::new(config).unwrap();
+    sidebar.feed(
+        0,
+        [subject("cr", "flotilla-org/cleat", "1"), subject("cr", "robert/cleat", "2"), subject("cr", "flotilla-org/rigging", "3")],
+    );
+    assert_eq!(labels(&mut sidebar), ["f!1", "ro!2", "ri!3"]);
 }
 
 #[test]

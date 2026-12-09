@@ -54,18 +54,18 @@ window 1
           row convoy/project:p/convoy:multi "Example workspace" live status="ended" collapsed
             row session/host:h/convoy:multi/role:coder/session:s1 "coder" openable
           row convoy/project:p/convoy:readiness "Readiness chips" openable collapsed
-            row cr/forge:fixture/repo:org%2Ffearnought/cr:1 "org/fearnought!1" layout=inline
-            row cr/forge:fixture/repo:org%2Ffearnought/cr:2 "org/fearnought!2" layout=inline
-            row cr/forge:fixture/repo:org%2Ffearnought/cr:3 "org/fearnought!3" layout=inline
-            row cr/forge:fixture/repo:org%2Ffearnought/cr:4 "org/fearnought!4" layout=inline
-            row cr/forge:fixture/repo:org%2Ffearnought/cr:5 "org/fearnought!5" layout=inline
-            row cr/forge:fixture/repo:org%2Ffearnought/cr:6 "org/fearnought!6" layout=inline
-            row cr/forge:fixture/repo:org%2Ffearnought/cr:7 "org/fearnought!7" layout=inline
-            row cr/forge:fixture/repo:org%2Ffearnought/cr:8 "org/fearnought!8" layout=inline
+            row cr/forge:fixture/repo:flotilla-org%2Ffearnought/cr:1 "flotilla-org/fearnought!1" layout=inline
+            row cr/forge:fixture/repo:flotilla-org%2Ffearnought/cr:2 "flotilla-org/fearnought!2" layout=inline
+            row cr/forge:fixture/repo:flotilla-org%2Ffearnought/cr:3 "flotilla-org/fearnought!3" layout=inline
+            row cr/forge:fixture/repo:flotilla-org%2Ffearnought/cr:4 "flotilla-org/fearnought!4" layout=inline
+            row cr/forge:fixture/repo:flotilla-org%2Ffearnought/cr:5 "flotilla-org/fearnought!5" layout=inline
+            row cr/forge:fixture/repo:flotilla-org%2Ffearnought/cr:6 "flotilla-org/fearnought!6" layout=inline
+            row cr/forge:fixture/repo:flotilla-org%2Ffearnought/cr:7 "flotilla-org/fearnought!7" layout=inline
+            row cr/forge:fixture/repo:flotilla-org%2Ffearnought/cr:8 "flotilla-org/fearnought!8" layout=inline
           row convoy/project:p/convoy:build "Ship sidebar subjects" openable collapsed
-            row cr/forge:fixture/repo:org%2Fcleat/cr:1000 "org/cleat!1000" layout=inline
-            row cr/forge:fixture/repo:org%2Fwheelhouse/cr:2508 "org/wheelhouse!2508" layout=inline
-            row cr/forge:fixture/repo:org%2Fwheelhouse/cr:281 "org/wheelhouse!281" layout=inline
+            row cr/forge:fixture/repo:flotilla-org%2Fcleat/cr:1000 "flotilla-org/cleat!1000" layout=inline
+            row cr/forge:fixture/repo:flotilla-org%2Fwheelhouse/cr:2508 "flotilla-org/wheelhouse!2508" layout=inline
+            row cr/forge:fixture/repo:flotilla-org%2Fwheelhouse/cr:281 "flotilla-org/wheelhouse!281" layout=inline
             row session/host:h/convoy:build/role:reviewer/session:s2 "reviewer" live status="ended"
       region "Git"
       region "Local"

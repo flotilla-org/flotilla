@@ -547,7 +547,7 @@ fn a_readiness_that_arrives_later_reaches_the_stream() {
         view.nodes.values().filter(|n| n.entity.kind == "cr" && n.content.presented.status.as_deref() == Some(status)).count()
     };
     assert_eq!(presenting(&followed, "ci_failing"), 1);
-    let cr = EntityRef::new("", "cr", "forge:fixture/repo:org%2Fwheelhouse/cr:281");
+    let cr = EntityRef::new("", "cr", "forge:fixture/repo:flotilla-org%2Fwheelhouse/cr:281");
     let readiness = MetadataPatch {
         target: MetadataTarget::Entity(cr),
         source_id: "flotilla-tables".into(),

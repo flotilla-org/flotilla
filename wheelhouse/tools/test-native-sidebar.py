@@ -163,7 +163,7 @@ def parent(kind, identity):
 
 
 def cr(repo, number):
-    return f'forge:fixture/repo:org%2F{repo}/cr:{number}'
+    return f'forge:fixture/repo:flotilla-org%2F{repo}/cr:{number}'
 
 
 # The test's own entities, by address.
@@ -171,13 +171,13 @@ PROJECT = 'project:p'
 CONVOY = 'project:p/convoy:c'
 OTHER_CONVOY = 'project:p/convoy:c2'
 SESSION = 'host:h/convoy:c/role:coder/session:s1'
-ISSUE = 'forge:fixture/repo:org%2Fwheelhouse/issue:1'
+ISSUE = 'forge:fixture/repo:flotilla-org%2Fwheelhouse/issue:1'
 # The fixture's (data/sidebar/fixture.jsonl).
 BUILD = 'project:p/convoy:build'
 READINESS_CONVOY = 'project:p/convoy:readiness'
 SUPERSEDED = 'project:p/convoy:superseded'
 LANDED = 'project:p/convoy:landed'
-FIXTURE_ISSUE = 'forge:fixture/repo:org%2Fwheelhouse/issue:137'
+FIXTURE_ISSUE = 'forge:fixture/repo:flotilla-org%2Fwheelhouse/issue:137'
 # Every readiness a change request's chip presents (wheelhouse-tables'
 # readiness.rs).
 READINESS = ['ready_to_merge', 'ci_failing', 'awaiting_review_response', 'conflicting', 'draft',
@@ -195,7 +195,7 @@ class NativeSidebarTests(unittest.TestCase):
                             'subject.state': 'Active'}),
                       patch('session', SESSION, **{'display.label': 'coder', 'subject.parent': parent('convoy', CONVOY),
                             'subject.state': 'Live', 'action.primary.recipe': 'flotilla attach terminal'}),
-                      patch('issue', ISSUE, **{'display.label': 'org/wheelhouse#1', 'subject.parent': parent('convoy', CONVOY)})]
+                      patch('issue', ISSUE, **{'display.label': 'flotilla-org/wheelhouse#1', 'subject.parent': parent('convoy', CONVOY)})]
         for item in self.facts:
             self.assertEqual(lib.wheelhouse_apply_patch_json(self.core, 0, Text.of(json.dumps(item)), None), 1)
         self.snapshots = []
@@ -328,10 +328,14 @@ int main(void) {
         self.assertEqual([n.entity_id.string() for n in subjects],
                          [cr('cleat', 1000), cr('wheelhouse', 2508), cr('wheelhouse', 281), FIXTURE_ISSUE])
         self.assertTrue(all(n.layout.string() == 'inline' for n in subjects))
-        # Readiness is presented (the chip's status), not a field.
+        # Readiness is presented (the chip's status), not a field. Each
+        # names its repository by the shortest prefix of its name no other
+        # repository in the tree shares (cleat, fearnought, wheelhouse).
         self.assertEqual([self.values(snapshot, n) for n in subjects], [
-            ['org/cleat!1000', 'cr'], ['org/wheelhouse!2508', 'cr'], ['org/wheelhouse!281', 'cr'],
-            ['org/wheelhouse#137', 'issue']])
+            ['c!1000', 'cr'], ['w!2508', 'cr'], ['w!281', 'cr'], ['w#137', 'issue']])
+        readiness = [n for n in self.children(nodes, READINESS_CONVOY) if n.entity_kind.string() == 'cr']
+        self.assertTrue(readiness)
+        self.assertTrue(all(self.values(snapshot, n)[0].startswith('f!') for n in readiness))
         self.assertEqual([[v for v in self.values(snapshot, n, detail=True) if v.startswith('Readiness:')] for n in subjects], [
             ['Readiness: ci_failing'], ['Readiness: awaiting_review_response'], ['Readiness: ready_to_merge'], []])
         self.assertIn('host:h/convoy:build/role:reviewer/session:s2', [n.entity_id.string() for n in self.children(nodes, BUILD)])
@@ -848,7 +852,7 @@ int main(void) {
                                                                    'subject.state': 'Landed'}),
                      patch('cr', cr('wheelhouse', 12), **{'subject.parent': parent('convoy', CONVOY),
                                                           'change_request.readiness': 'draft'}),
-                     patch('issue', 'forge:fixture/repo:org%2Fwheelhouse/issue:3',
+                     patch('issue', 'forge:fixture/repo:flotilla-org%2Fwheelhouse/issue:3',
                            **{'subject.parent': parent('convoy', OTHER_CONVOY)}),
                      patch('session', 'host:h/session:orphan', **{'subject.state': 'Live'})]:
             self.apply_fact(item)

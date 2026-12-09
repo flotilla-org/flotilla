@@ -51,13 +51,13 @@ template "convoy/line" {
   field "label" key="display.label"
   for "subject" kind="cr" layout="row" {
     match "flotilla.subject_of" of="convoy"
-    order "flotilla.subject.number" natural=true
+    order "subject.number" natural=true
     field "label" key="display.label"
     field "readiness" key="flotilla.change_request.readiness"
   }
   for "issue" kind="issue" layout="row" {
     match "flotilla.subject_of" of="convoy"
-    order "flotilla.subject.number" natural=true
+    order "subject.number" natural=true
     field "label" key="display.label"
     field "state" key="flotilla.issue.state"
   }

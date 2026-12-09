@@ -4533,7 +4533,7 @@ impl ControllerState {
         let template = metadata_entry_text(&forge_values, template_key)?;
         let web_url = metadata_entry_text(&forge_values, "flotilla.forge.web_url")?;
         let scope = metadata_entry_text(&values, "flotilla.subject.scope")?;
-        let number = metadata_entry_text(&values, "flotilla.subject.number")?;
+        let number = metadata_entry_text(&values, crate::presentation::KEY_SUBJECT_NUMBER)?;
         // Substitute only the original template, never placeholders in values.
         let mut url = String::new();
         let mut rest = template;

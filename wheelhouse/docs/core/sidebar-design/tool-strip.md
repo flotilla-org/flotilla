@@ -34,7 +34,7 @@ workspace kind="convoy" {
       for "vessel" kind="vessel" { match "flotilla.convoy" of="convoy"; order "display.label"; };
     };
     linked {
-      for "cr" kind="cr" { match "flotilla.subject_of" of="convoy"; order "flotilla.subject.number" natural=true; };
+      for "cr" kind="cr" { match "flotilla.subject_of" of="convoy"; order "subject.number" natural=true; };
       for "issue" kind="issue" { match "flotilla.subject_of" of="convoy"; };
     };
   }

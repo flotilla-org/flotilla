@@ -16,7 +16,7 @@ workspace kind="convoy" {
       for "vessel" kind="vessel" { match "flotilla.convoy" of="convoy"; order "display.label"; };
     };
     linked {
-      for "cr" kind="cr" { match "flotilla.subject_of" of="convoy"; order "flotilla.subject.number" natural=true; };
+      for "cr" kind="cr" { match "flotilla.subject_of" of="convoy"; order "subject.number" natural=true; };
       for "issue" kind="issue" { match "flotilla.subject_of" of="convoy"; };
     };
   }
@@ -65,7 +65,7 @@ fn vessel(id: &str, label: &str, convoy: &str) -> wheelhouse_core::MetadataPatch
 }
 
 fn subject_of(kind: &str, id: &str, number: &str, convoy: &str) -> wheelhouse_core::MetadataPatch {
-    patch(entity(kind, id), &[("flotilla.subject.number", text(number)), ("flotilla.subject_of", refs(entity("convoy", convoy)))])
+    patch(entity(kind, id), &[("subject.number", text(number)), ("flotilla.subject_of", refs(entity("convoy", convoy)))])
 }
 
 fn listed(sidebar: &Sidebar, subject: EntityRef) -> Vec<(StripSection, String)> {

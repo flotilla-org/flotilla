@@ -1,10 +1,10 @@
 // The fixture's (data/sidebar/fixture.jsonl) change requests and issue
 // under convoy build, and its session reviewer, whose workspace these
 // diagnostics open and end.
-#define ChipCr281 "forge:fixture/repo:org%2Fwheelhouse/cr:281"
-#define ChipCr1000 "forge:fixture/repo:org%2Fcleat/cr:1000"
-#define ChipCr2508 "forge:fixture/repo:org%2Fwheelhouse/cr:2508"
-#define ChipIssue137 "forge:fixture/repo:org%2Fwheelhouse/issue:137"
+#define ChipCr281 "forge:fixture/repo:flotilla-org%2Fwheelhouse/cr:281"
+#define ChipCr1000 "forge:fixture/repo:flotilla-org%2Fcleat/cr:1000"
+#define ChipCr2508 "forge:fixture/repo:flotilla-org%2Fwheelhouse/cr:2508"
+#define ChipIssue137 "forge:fixture/repo:flotilla-org%2Fwheelhouse/issue:137"
 #define ChipSession "host:h/convoy:build/role:reviewer/session:s2"
 #define ChipPatch(kind, id, rest) "{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"" kind "\",\"id\":\"" id "\"}},\"source_id\":\"flotilla-tables\"," rest "}"
 
@@ -300,7 +300,7 @@ uishell_sidebar_chip_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit *sp
   // first width also exercises a wide-glyph compact subject reference.
   String8 unicode_patch = str8_lit(ChipPatch("convoy", UIShell_FixtureBuild, "\"set\":{\"display.label\":{\"value\":{\"type\":\"text\",\"value\":\"chip-icon:列車の作業\"}}},\"unset\":[]"));
   ok = wheelhouse_apply_patch_json(fixture.core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(unicode_patch), 0) && ok;
-  unicode_patch = str8_lit(ChipPatch("cr", ChipCr281, "\"set\":{\"display.label\":{\"value\":{\"type\":\"text\",\"value\":\"漢!281\"}}},\"unset\":[]"));
+  unicode_patch = str8_lit(ChipPatch("cr", ChipCr281, "\"set\":{\"subject.repository\":{\"value\":{\"type\":\"text\",\"value\":\"flotilla-org/漢\"}}},\"unset\":[]"));
   ok = wheelhouse_apply_patch_json(fixture.core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(unicode_patch), 0) && ok;
   uishell_sidebar_refresh(&fixture);
   for(U64 i = 0; i < uishell_sidebar_node_count(&fixture); i++)
@@ -515,7 +515,7 @@ uishell_sidebar_chip_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit *sp
           if(display.size && display.str[0] == '+') { overflow = box; }
           String8 label = ui_box_display_string(box->first);
           if(box->flags & UI_BoxFlag_Clickable &&
-             (str8_match(label, str8_lit("漢!281"), 0) || str8_match(label, str8_lit("org/cleat!1000"), 0)))
+             (str8_match(label, str8_lit("漢!281"), 0) || str8_match(label, str8_lit("c!1000"), 0)))
           { if(ui_box_is_nil(first)) { first = box; } last = box; }
         }
         UI_Box *nav = viewport;
@@ -603,7 +603,7 @@ uishell_sidebar_chip_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit *sp
         for(UI_Box *box = row; !ui_box_is_nil(box); box = ui_box_rec_df_pre(box, row).next)
         {
           String8 text = ui_box_display_string(box);
-          subjects += str8_match(text, str8_lit("漢!281"), 0) || str8_match(text, str8_lit("org/wheelhouse!281"), 0) || str8_match(text, str8_lit("org/cleat!1000"), 0);
+          subjects += str8_match(text, str8_lit("漢!281"), 0) || str8_match(text, str8_lit("w!281"), 0) || str8_match(text, str8_lit("c!1000"), 0);
           if(text.size && text.str[0] == '+' && box->pref_size[Axis2_X].kind == UI_SizeKind_Pixels)
           {
             if(dim_2f32(box->rect).x+1.f < box->pref_size[Axis2_X].value)

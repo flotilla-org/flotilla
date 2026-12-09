@@ -1,7 +1,7 @@
 // The fixture's (data/sidebar/fixture.jsonl) change requests these
 // diagnostics hover.
-#define HoverCr281 "forge:fixture/repo:org%2Fwheelhouse/cr:281"
-#define HoverCr1000 "forge:fixture/repo:org%2Fcleat/cr:1000"
+#define HoverCr281 "forge:fixture/repo:flotilla-org%2Fwheelhouse/cr:281"
+#define HoverCr1000 "forge:fixture/repo:flotilla-org%2Fcleat/cr:1000"
 
 // The kind of the intent a queued card action resolves to, plus one; 0 for none.
 internal U32
@@ -528,7 +528,7 @@ uishell_hover_card_diagnostics(RD_WindowState *ws)
         for(UI_Box *box = test->root; !ui_box_is_nil(box); box = ui_box_rec_df_pre(box, test->root).next)
         {
           String8 text = ui_box_display_string(box);
-          title |= str8_match(text, str8_lit("org/wheelhouse!281"), 0);
+          title |= str8_match(text, str8_lit("flotilla-org/wheelhouse!281"), 0);
           actions |= str8_match(text, str8_lit("Copy URL"), 0);
         }
         CardCheck(title, "structured title is rendered without a prefix");
@@ -707,7 +707,7 @@ uishell_hover_card_diagnostics(RD_WindowState *ws)
                 "a related item without a tree placement is live");
       uishell_sidebar_card_set(card, live, ui_key_zero(), str8_zero(), 0, now_time_us());
       fixture.card_has_action = 0;
-      CardCheck(!uishell_hover_card_test_click(ws, &fixture, card, str8_lit("org/wheelhouse!281"), 0),
+      CardCheck(!uishell_hover_card_test_click(ws, &fixture, card, str8_lit("flotilla-org/wheelhouse!281"), 0),
                 "a card's relation to itself is omitted");
       CardCheck(!uishell_hover_card_test_click(ws, &fixture, card, str8_lit("unavailable"), 0),
                 "an unavailable relation target isn't a live item");
@@ -903,7 +903,7 @@ uishell_hover_card_diagnostics(RD_WindowState *ws)
   {
     struct { char *kind, *id, *title; } cards[] = {
       {"cr", HoverCr281, "Refreshed title"},
-      {"issue", "forge:fixture/repo:org%2Fwheelhouse/issue:137", "org/wheelhouse#137"},
+      {"issue", "forge:fixture/repo:flotilla-org%2Fwheelhouse/issue:137", "flotilla-org/wheelhouse#137"},
       {"convoy", "project:p/convoy:build", "Ship sidebar subjects"},
       {"session", "host:h/convoy:build/role:reviewer/session:s2", "reviewer"},
       {"project", "project:p", "Example project"},

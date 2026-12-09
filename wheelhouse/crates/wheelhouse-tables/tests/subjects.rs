@@ -154,6 +154,31 @@ fn a_change_requests_chip_presents_its_readiness() {
     assert_eq!(readiness(&fleet).as_deref(), Some("unknown"));
 }
 
+/// A change request's or issue's chip shows its compact reference, from the
+/// repository and number its address names: the mark and number while one
+/// repository shows, and the shortest prefix of the repository's name no
+/// other in the tree shares once several do (flotilla ADR 0049). Its card
+/// keeps the caption its forge writes.
+#[test]
+fn subject_chips_show_compact_references_from_their_addresses() {
+    let mut fleet = crewed();
+    let chip = |fleet: &Fleet, address: &str| {
+        let node = find(&fleet.sidebar, address_kind(address), &reference(address)).unwrap_or_else(|| panic!("{address}'s chip"));
+        node.content.fields[0].value.clone()
+    };
+    fleet.rows("convoy_subjects", vec![link("c1", 0, CR, "operator"), link("c1", 1, ISSUE, "branch")]);
+    assert_eq!((chip(&fleet, CR), chip(&fleet, ISSUE)), ("!5".to_owned(), "#7".to_owned()));
+    let cleat = "forge:github/repo:flotilla-org%2Fcleat/cr:1000";
+    fleet.rows("convoy_subjects", vec![link("c1", 2, cleat, "operator")]);
+    assert_eq!([chip(&fleet, CR), chip(&fleet, ISSUE), chip(&fleet, cleat)], ["r!5", "r#7", "c!1000"]);
+    let card = fleet.sidebar.detail_card(&fleet.entity("cr", cleat)).expect("its card");
+    assert_eq!(card.label, "flotilla-org/cleat!1000");
+}
+
+fn address_kind(address: &str) -> &str {
+    address.rsplit('/').next().and_then(|last| last.split_once(':')).map_or("", |(kind, _)| kind)
+}
+
 /// One issue two convoys link is two rows with one subject: one entity,
 /// under both.
 #[test]
