@@ -42,7 +42,7 @@ The gap: Jackstay's shared memory cannot cross hosts, so a remote viewer needs a
    - **Running offers** (a web server, a live stream) are the Tender publications under the vessel's scope, labelled `http` or `jackstay`. Surfaces derive offer rows from them when they read, and show them on the vessel or convoy. Nothing is stored.
    - **Recorded offers** are `recording` Artifacts linked to the vessel. A real `demo-video` promise kind is how the crew says the demo is done.
    - **Latent offers** need one declared fact: what to start and which socket to publish. It lives on the crew's promise, a live-demo promise kind. Opening it is a Regard, and resume, start and publish follow from that.
-   - **Who may view or control** is a Lend to a role or a person, with a mode and an expiry. Read-only is view and shared-write is take-control. What is lent is the demo: its process and the socket it publishes, which CONTEXT.md's Lend already names as lendable ("a process with an open port, a jackstay stream"). The owner's release of that process waits while an unexpired lend exists.
+   - **Who may view or control** is a Lend to a role or a person, with a mode and an expiry. Read-only is view and shared-write is take-control. For a running demo, what is lent is its process and the socket it publishes, which CONTEXT.md's Lend already names as lendable ("a process with an open port, a jackstay stream"). The owner's release of that process waits while an unexpired lend exists. A latent demo has no process yet, so what is lent for it is open (question 5).
 
    A dedicated kind would only be justified by state none of these hold.
 
@@ -50,12 +50,12 @@ The gap: Jackstay's shared memory cannot cross hosts, so a remote viewer needs a
 
 ### Track A: offers (flotilla, drydock, Tender, Wheelhouse)
 
-1. **Offer rows, derived.** Surfaces derive a vessel's or convoy's offers when they read: its Tender publications labelled `http` or `jackstay` (not its `cleat` or `agent-view` ones), its `recording` Artifacts, and its live-demo promises for latent offers (decision 9). Wheelhouse shows them on the crew's entity and opens them by kind, with no typed addresses. Open: question 1 below.
+1. **Offer rows, derived.** Surfaces derive a vessel's or convoy's offers when they read: its Tender publications labelled `http` or `jackstay`, its `recording` Artifacts, and its live-demo promises for latent offers (decision 9). Wheelhouse shows them on the crew's entity and opens them by kind, with no typed addresses. Open: question 1 below.
 2. **Demo web server.** The crew runs a server in its container; a drydock exposure carries the port out; flotillad publishes it through Tender under the vessel's scope with an `http` label; Wheelhouse opens the Binding in Luchs (macOS renders pages today).
 3. **Recorded demo.** porthole or katzensteg records the capture to an mp4 `recording` artifact; Wheelhouse plays it (probably an HTML video page in Luchs). This makes the `demo-video` promise kind real.
 4. **Live stream offer (view-only).** The crew's sender socket goes out through a drydock exposure and Tender with a `jackstay` label; on the viewer's host a receiver binds it and republishes local Jackstay; Wheelhouse opens it from the offer.
 5. **Interaction.** View-only by default, with an explicit take-control that hands Jackstay's single-controller input from the agent to the human and back.
-6. **Latent offers.** A live-demo promise kind declares the start command and the socket to publish, and what of that persists once the promise is kept. Opening the offer is a Regard: flotilla resumes the drydock vessel, starts the demo and publishes it. Tender reports the Binding unavailable until the demo answers. Idle suspends it again. Whether the vessel outlives its convoy for this is open (question 5).
+6. **Latent offers.** A live-demo promise kind declares the start command and the socket to publish (its design is question 5). Opening the offer is a Regard: flotilla resumes the drydock vessel, starts the demo and publishes it. Tender reports the Binding unavailable until the demo answers. Idle suspends it again. Whether the vessel outlives its convoy for this is open (question 5).
 
 ### Track B: media (jackstay, porthole, katzensteg)
 
@@ -72,11 +72,15 @@ The stream joins Track A at A4. Until then each track is usable on its own.
 
 ## Open questions
 
-1. **Discovery in Wheelhouse:** offer rows or facets on the crew's entity, using the existing `jackstay` suggested-layout recipe. Asked of the Wheelhouse navigation session.
-2. **Control handoff:** whether a human taking control pauses the agent, and how the agent learns of it. Needed by A5.
-3. **Viewer reach beyond Robert:** with access as Lend terms (decision 9), what remains is reach: Tender's audience is the Trusted Group, so a viewer outside it needs another route. Needed before any shared demo.
-4. **Porthole on headless Linux:** what its agent-approval flow and daemon look like without a desktop session.
-5. **Keeping a latent demo's vessel past its convoy:** a Lend holds the release of the lent process, which keeps its vessel only if lending the process holds the vessel too. It also needs the vessel suspended rather than destroyed when the convoy ends ([#4743](https://github.com/flotilla-org/flotilla/issues/4743), not landed). Needed by A6.
+1. **Discovery in Wheelhouse:** offer rows or facets on the crew's entity, using the existing `jackstay` suggested-layout recipe. Owned by Wheelhouse (navigation).
+2. **Control handoff** (Jackstay, porthole and the agent connector): whether a human taking control pauses the agent, and how the agent learns of it. Needed by A5.
+3. **Viewer reach beyond Robert** (flotilla and Tender): with access as Lend terms (decision 9), what remains is reach: Tender's audience is the Trusted Group, so a viewer outside it needs another route. Needed before any shared demo.
+4. **Porthole on headless Linux** (porthole): what its agent-approval flow and daemon look like without a desktop session.
+5. **A latent demo after its convoy ends** (flotilla, with the governor). Needed by A6:
+   - **Where the offer lives.** Promises are stored in Convoy status per crew member, so a live-demo promise ends with its convoy unless something carries it on.
+   - **When the promise is kept.** Under ADR 0064 a kind declares what keeps it: a successful start, a publication that answers, or something else.
+   - **What is lent.** A latent demo has no process yet; is the lend on the declared start, on the vessel, or taken out when it starts?
+   - **Keeping the vessel.** A Lend holds the release of the lent thing, so it keeps the vessel only if the vessel, or something in it, is what is lent. It also needs the vessel suspended rather than destroyed when the convoy ends ([#4743](https://github.com/flotilla-org/flotilla/issues/4743), not landed).
 
 ## Prior art consulted
 
