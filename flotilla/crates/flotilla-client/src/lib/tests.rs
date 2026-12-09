@@ -6,7 +6,7 @@ async fn hello_result(daemon: VersionRange) -> Result<Option<String>, String> {
         let Some(Message::Hello { protocol_version, oldest_version, .. }) = server.read().await.expect("read client hello") else {
             panic!("expected client Hello");
         };
-        assert_eq!(VersionRange::from_hello(protocol_version, oldest_version), client_interface().range());
+        assert_eq!(VersionRange::from_hello(protocol_version, oldest_version), Interface::ClientSocket.range());
         server
             .write(Message::Hello {
                 protocol_version: daemon.current,
@@ -21,14 +21,14 @@ async fn hello_result(daemon: VersionRange) -> Result<Option<String>, String> {
             .await
             .expect("write daemon hello");
     });
-    let result = do_client_hello_with_surface(&client, None, BTreeMap::new()).await;
+    let result = SocketDaemon::from_session_stateful(client).await.map(|daemon| daemon.build_id().map(str::to_owned));
     server_task.await.expect("join hello server");
     result
 }
 
 #[tokio::test]
 async fn a_daemon_sharing_a_version_is_spoken_to_and_one_sharing_none_is_refused_naming_both_ranges() {
-    let interface = client_interface();
+    let interface = Interface::ClientSocket;
     let ours = interface.range();
     let newer = VersionRange::new(ours.current, ours.current + 3);
     assert_eq!(hello_result(newer).await, Ok(Some("daemon-build".to_string())));

@@ -43,10 +43,14 @@ pub fn binary_version(package_version: &str) -> &'static str {
     VERSION.get_or_init(|| format!("{package_version} (wire={}, {})", build_id(), flotilla_protocol::versions::ranges()))
 }
 
-/// The interface this process speaks on a daemon socket. A process inside a vessel, which carries
-/// `FLOTILLA_CONTAINED_HOST_DAEMON`, speaks the vessel interface on its environment socket.
-fn client_interface() -> Interface {
-    if std::env::var_os("FLOTILLA_CONTAINED_HOST_DAEMON").is_some() {
+/// The interface spoken on the daemon socket at `socket`: the vessel interface on a vessel's
+/// environment socket, which is the `FLOTILLA_DAEMON_SOCKET` of a process carrying
+/// `FLOTILLA_CONTAINED_HOST_DAEMON`, and the client socket's on any other.
+fn socket_interface(socket: &Path) -> Interface {
+    let environment_socket = std::env::var_os("FLOTILLA_CONTAINED_HOST_DAEMON")
+        .and(std::env::var_os("FLOTILLA_DAEMON_SOCKET"))
+        .is_some_and(|environment_socket| Path::new(&environment_socket) == socket);
+    if environment_socket {
         Interface::Vessel
     } else {
         Interface::ClientSocket
@@ -84,12 +88,8 @@ impl SpawnLockGuard {
 ///
 /// Sends a `Hello` with `ConnectionRole::Client`, a fresh `session_id` and this client's version
 /// range, then waits for the server's Hello reply and agrees the newest version both speak.
-async fn do_client_hello(session: &MessageSession) -> Result<Option<String>, String> {
-    do_client_hello_with_surface(session, None, process_crew_claims()).await
-}
-
-async fn do_client_hello_with_declared_surface(session: &MessageSession, surface: SurfaceDeclaration) -> Result<Option<String>, String> {
-    do_client_hello_with_surface(session, Some(surface), process_crew_claims()).await
+async fn do_client_hello(session: &MessageSession, interface: Interface) -> Result<Option<String>, String> {
+    do_client_hello_with_surface(session, interface, None, process_crew_claims()).await
 }
 
 /// This process's crew identity variables. Over a forwarded environment socket the daemon
@@ -100,10 +100,10 @@ fn process_crew_claims() -> BTreeMap<String, String> {
 
 async fn do_client_hello_with_surface(
     session: &MessageSession,
+    interface: Interface,
     surface: Option<SurfaceDeclaration>,
     crew_claims: BTreeMap<String, String>,
 ) -> Result<Option<String>, String> {
-    let interface = client_interface();
     let range = interface.range();
     session
         .write(Message::Hello {
@@ -141,7 +141,7 @@ async fn do_client_hello_with_surface(
 /// Stop an existing daemon whose client socket shares a version with this client.
 pub async fn shutdown_existing(socket_path: &Path) -> Result<(), String> {
     let session = connect_unix_message_session(socket_path).await?;
-    tokio::time::timeout(HELLO_HANDSHAKE_TIMEOUT, do_client_hello(&session)).await.map_err(|_| {
+    tokio::time::timeout(HELLO_HANDSHAKE_TIMEOUT, do_client_hello(&session, socket_interface(socket_path))).await.map_err(|_| {
         format!(
             "daemon at {} accepted the connection but did not complete the Hello handshake within {}s",
             socket_path.display(),
@@ -273,7 +273,7 @@ impl SocketDaemon {
     /// takes from a crew's launch environment.
     pub async fn connect_with_crew_claims(socket_path: &Path, crew_claims: BTreeMap<String, String>) -> Result<Arc<Self>, String> {
         let session = connect_unix_message_session(socket_path).await?;
-        let hello = do_client_hello_with_surface(&session, None, crew_claims);
+        let hello = do_client_hello_with_surface(&session, socket_interface(socket_path), None, crew_claims);
         let daemon_build_id = tokio::time::timeout(HELLO_HANDSHAKE_TIMEOUT, hello).await.map_err(|_| {
             format!(
                 "daemon at {} accepted the connection but did not complete the Hello handshake within {}s",
@@ -311,12 +311,19 @@ impl SocketDaemon {
     /// handshake with `ConnectionRole::Client` so the server assigns cursor
     /// ownership to our `session_id`.
     pub async fn from_session_stateful(session: MessageSession) -> Result<Arc<Self>, String> {
-        let daemon_build_id = do_client_hello(&session).await?;
-        Self::from_session_with_build_id(session, daemon_build_id)
+        Self::from_session_speaking(session, Interface::ClientSocket, None).await
     }
 
     pub async fn from_session_stateful_with_surface(session: MessageSession, surface: SurfaceDeclaration) -> Result<Arc<Self>, String> {
-        let daemon_build_id = do_client_hello_with_declared_surface(&session, surface).await?;
+        Self::from_session_speaking(session, Interface::ClientSocket, Some(surface)).await
+    }
+
+    async fn from_session_speaking(
+        session: MessageSession,
+        interface: Interface,
+        surface: Option<SurfaceDeclaration>,
+    ) -> Result<Arc<Self>, String> {
+        let daemon_build_id = do_client_hello_with_surface(&session, interface, surface, process_crew_claims()).await?;
         Self::from_session_with_build_id(session, daemon_build_id)
     }
 
@@ -982,19 +989,17 @@ async fn from_session_stateful_bounded(
     session: MessageSession,
     surface: Option<&SurfaceDeclaration>,
 ) -> Result<Arc<SocketDaemon>, String> {
-    hello_within(&socket_path.display().to_string(), HELLO_HANDSHAKE_TIMEOUT, session, surface).await
+    hello_within(&socket_path.display().to_string(), HELLO_HANDSHAKE_TIMEOUT, session, socket_interface(socket_path), surface).await
 }
 
 async fn hello_within(
     endpoint: &str,
     timeout: Duration,
     session: MessageSession,
+    interface: Interface,
     surface: Option<&SurfaceDeclaration>,
 ) -> Result<Arc<SocketDaemon>, String> {
-    let result = match surface {
-        Some(surface) => tokio::time::timeout(timeout, SocketDaemon::from_session_stateful_with_surface(session, surface.clone())).await,
-        None => tokio::time::timeout(timeout, SocketDaemon::from_session_stateful(session)).await,
-    };
+    let result = tokio::time::timeout(timeout, SocketDaemon::from_session_speaking(session, interface, surface.cloned())).await;
     match result {
         Ok(result) => result,
         Err(_) => Err(format!(
@@ -1012,7 +1017,7 @@ const SSH_HELLO_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 /// spawned locally.
 async fn connect_ssh(endpoint: &SshEndpoint, surface: Option<&SurfaceDeclaration>) -> Result<Arc<SocketDaemon>, String> {
     let (session, stderr) = endpoint.open()?;
-    match hello_within(&endpoint.to_string(), SSH_HELLO_HANDSHAKE_TIMEOUT, session, surface).await {
+    match hello_within(&endpoint.to_string(), SSH_HELLO_HANDSHAKE_TIMEOUT, session, Interface::ClientSocket, surface).await {
         Ok(daemon) => Ok(daemon),
         Err(error) => {
             // The failed handshake dropped the session, which kills ssh and
