@@ -5861,6 +5861,7 @@ impl InProcessDaemon {
         document: serde_json::Value,
     ) -> Result<flotilla_read_surface::DynamicResourceObject, ResourceError> {
         if document.get("kind").and_then(serde_json::Value::as_str) != Some("Message") {
+            flotilla_store::refuse_unknown_resource_fields(&document)?;
             return self.resource_reads.apply(namespace, document).await;
         }
         self.admit_message_document(namespace, &document).await
