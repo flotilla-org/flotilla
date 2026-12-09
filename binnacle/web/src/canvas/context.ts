@@ -5,6 +5,7 @@ import type { Content } from "../content";
 import type { Flashes } from "../flash";
 import type { Measure } from "../measure";
 import type { RendererChoice } from "../renderer";
+import type { ActionMark } from "../rowitems";
 import type { AxisName } from "../codes";
 import { itemSpan, type KeyedOutline, type Snapshot, type Span } from "../snapshot";
 import type { Style, Theme } from "../theme";
@@ -41,6 +42,8 @@ export interface PaintContext {
   rowItems: ((key: bigint) => boolean) | null;
   /** Whether the disclosure mark of the group `key` (its Group Item or span) draws pending: toggled, unanswered for long enough. */
   markPending(key: bigint | null): boolean;
+  /** The Action Mark row `key` draws: a Failed one, or a pending one once it has held long enough; `null` for none. */
+  actionMark(key: bigint | null): ActionMark | null;
 }
 
 /** Horizontal text padding inside a cell or header, CSS px. */

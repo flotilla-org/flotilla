@@ -3,7 +3,8 @@
 // actions, then the Table Source's, then the host's, greyed ones with their
 // condition. Its keys and clicks run an entry, reported through `onAction`;
 // Esc closes it. Enter runs the row's default action, else its first Open
-// action, else activates as without actions.
+// action, else activates as without actions. A row's Failed Action Mark
+// heads its menu and is its band's tooltip, until Esc dismisses it.
 
 import { expect, test, type Page } from "@playwright/test";
 
@@ -125,6 +126,23 @@ test("focus leaving the grid closes the row menu", async ({ page }) => {
   await page.mouse.click(800, 500);
   await expect(menu(page)).toHaveCount(0);
   expect(await actions(page)).toEqual([]);
+});
+
+test("a Failed row heads its menu with the reason, shows it on hover, and Esc dismisses it", async ({ page }) => {
+  await run(page, `f.widget.setActionMark("row-5", { type: "failed", reason: "state is done" })`);
+  await focusRow(page, "row-5");
+  await page.keyboard.press("x");
+  await expect(menu(page).locator(".binnacle-row-menu-failed")).toHaveText("Failed: state is done");
+  // The first Esc closes the menu, the next dismisses the mark.
+  await page.keyboard.press("Escape");
+  await expect(menu(page)).toHaveCount(0);
+  const box = (await page.locator("#grid").boundingBox())!;
+  await page.mouse.move(box.x + 10, box.y + HEADER + 5 * ROW + ROW / 2);
+  await expect(page.locator("#grid .binnacle")).toHaveAttribute("title", "Failed: state is done");
+  expect(await run(page, "return f.dismissed")).toEqual([]);
+  await page.keyboard.press("Escape");
+  await expect.poll(() => run(page, "return f.dismissed")).toEqual(["row-5"]);
+  await expect(page.locator("#grid .binnacle")).not.toHaveAttribute("title");
 });
 
 test("without Row Actions, x types into the cell as any letter", async ({ page }) => {

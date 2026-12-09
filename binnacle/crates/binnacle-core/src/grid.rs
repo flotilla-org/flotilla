@@ -678,8 +678,10 @@ impl Grid {
                 if self.gesture.capturing() {
                     self.cancel();
                     self.relocate();
-                } else {
+                } else if matches!(self.gesture, Gesture::Editing { .. }) {
                     self.end_edit();
+                } else {
+                    self.dismiss_mark();
                 }
             }
             Action::Scroll { dx, dy } => {

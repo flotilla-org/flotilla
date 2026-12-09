@@ -280,7 +280,10 @@ export function paintRowNumbers(p: PaintContext): void {
     const inset = paintFilter(p, "rows", h);
     // A row the columns sort by ends in its marker, as a column header does.
     const mark = marker(s, h, "cols");
-    const room = left - 2 * PAD - (mark ? MARKED : 0) - inset;
+    const acting = p.actionMark(h.key);
+    const actingText = acting?.type === "failed" ? "!" : acting ? (acting.progress ?? "⋯") : "";
+    const actingWidth = acting ? measure.width(actingText, theme.headerFont) + PAD : 0;
+    const room = left - 2 * PAD - (mark ? MARKED : 0) - inset - actingWidth;
     const color = loading ? theme.loading : h.hovered ? theme.headerHovered.color : nullGroup(outline) ? theme.dim : (role?.color ?? theme.rowNumber.color);
     const y = h.rect.y + h.rect.height / 2;
     // In header form the spans stand for the groups: a Summary Item's label
@@ -294,7 +297,18 @@ export function paintRowNumbers(p: PaintContext): void {
     else if (outline && !header) paintOutline(p, outline, text, color, y, room, p.markPending(h.key));
     else {
       ctx.fillStyle = color;
-      ctx.fillText(measure.fit(text, theme.font, room), left - PAD - (mark ? MARKED : 0), y);
+      ctx.fillText(measure.fit(text, theme.font, room), left - PAD - (mark ? MARKED : 0) - actingWidth, y);
+    }
+    // A row's Action Mark sits before its marker: `!` while it failed, its
+    // progress (else `⋯`) pulsing while pending.
+    if (acting) {
+      ctx.save();
+      ctx.textAlign = "right";
+      ctx.font = theme.headerFont;
+      ctx.fillStyle = acting.type === "failed" ? theme.error : theme.loading;
+      if (acting.type === "pending") ctx.globalAlpha = markBeat(p);
+      ctx.fillText(actingText, left - PAD - (mark ? MARKED : 0), y);
+      ctx.restore();
     }
     if (mark) paintMarker(p, h, mark, 0);
     ctx.restore();

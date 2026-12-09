@@ -16,8 +16,8 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use binnacle_core::{
-    Action, AggregateValue, Axis, Depth, Edge, FocusStep, Grid, Grouping, ItemKind, Key, Position,
-    Snapshot, VALUES_FIELD,
+    Action, ActionMark, AggregateValue, Axis, Depth, Edge, FocusStep, Grid, Grouping, ItemKind,
+    Key, Position, Snapshot, VALUES_FIELD,
 };
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
@@ -1199,7 +1199,8 @@ pub fn row_menu_key(grid: &mut Grid, event: &KeyEvent) -> bool {
 /// table's), under its row and moved to fit: its entries in menu order,
 /// each with its key, the greyed ones dim with their condition or
 /// "broken: " and the reason, the help of the entry under the cursor, and
-/// the keys. While the row's availability is still due it shows "…".
+/// the keys, under why the row's last action failed if it is marked so.
+/// While the row's availability is still due it shows "…".
 pub fn render_row_menu(
     snapshot: &Snapshot,
     content: &impl Content,
@@ -1212,8 +1213,13 @@ pub fn render_row_menu(
         return;
     };
     let help = (menu.entries.get(menu.cursor)).and_then(|e| e.action.help.as_deref());
+    let failed = match snapshot.action_mark(menu.row) {
+        Some(ActionMark::Failed { reason }) => Some(reason),
+        _ => None,
+    };
+    let notes = u16::from(help.is_some()) + u16::from(failed.is_some());
     let lines = menu.entries.len().max(1) as u16;
-    let height = (lines + 3 + u16::from(help.is_some())).min(area.height);
+    let height = (lines + 3 + notes).min(area.height);
     let width = WIDTH.min(area.width);
     if width < 8 || height < 4 {
         return;
@@ -1252,6 +1258,14 @@ pub fn render_row_menu(
         put(row, &mut x, "│", border);
     };
     let mut row = 1;
+    if let Some(reason) = failed {
+        line(
+            row,
+            &format!(" Failed: {reason}"),
+            theme.body.patch(theme.error),
+        );
+        row += 1;
+    }
     if !menu.answered {
         line(row, " …", theme.body.patch(theme.loading));
         row += 1;
@@ -1259,7 +1273,7 @@ pub fn render_row_menu(
         line(row, " Nothing to do here", theme.body.patch(theme.dim));
         row += 1;
     }
-    let room = usize::from(popup.height.saturating_sub(3 + u16::from(help.is_some()))).max(1);
+    let room = usize::from(popup.height.saturating_sub(3 + notes)).max(1);
     let skip = menu.cursor.saturating_sub(room - 1);
     for (i, entry) in menu.entries.iter().enumerate().skip(skip).take(room) {
         let action = entry.action;

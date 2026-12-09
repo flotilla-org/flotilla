@@ -21,8 +21,8 @@ pub struct RenderContext<'a> {
     pub scrollbars: bool,
     /// Centred in the body when an axis has no items: "No rows" unless set.
     pub empty: &'a str,
-    /// When toggled groups' disclosure marks went pending; without it none
-    /// draws pending.
+    /// When toggled groups' disclosure marks and rows' Action Marks went
+    /// pending; without it none draws pending.
     pub marks: Option<&'a PendingMarks>,
     /// Where cells ask for a later frame (see
     /// [`CellCanvas::request_frame_after`](crate::CellCanvas::request_frame_after)).

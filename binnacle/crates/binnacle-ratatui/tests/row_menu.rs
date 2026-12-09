@@ -2,12 +2,15 @@
 //! focused row, greyed entries dim with their reasons, the help of the
 //! entry under the cursor, and the keys that run its entries.
 
+use std::time::Duration;
+
 use binnacle_core::{
-    ActionOrigin, Availability, AxisConfig, Effect, Grid, Key, RowAction, Viewport,
+    ActionMark, ActionOrigin, Availability, AxisConfig, Effect, Grid, Key, RowAction, Viewport,
 };
 use binnacle_memory::{PumpSource, pump};
 use binnacle_ratatui::{
-    Content, Keymap, RenderContext, Theme, render_row_menu, render_with, row_menu_key,
+    Content, Keymap, MARK_DELAY, PendingMarks, RenderContext, Theme, render_row_menu, render_with,
+    row_menu_key, status,
 };
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -122,11 +125,17 @@ impl Table {
     }
 
     fn screen(&mut self) -> (String, Buffer) {
+        self.screen_at(&mut PendingMarks::default(), Duration::ZERO)
+    }
+
+    /// The screen at `now`, with `marks` brought up to date first.
+    fn screen_at(&mut self, marks: &mut PendingMarks, now: Duration) -> (String, Buffer) {
         self.frame();
         let snapshot = self.grid.snapshot();
+        marks.seen(&snapshot, now);
         let mut buf = Buffer::empty(Rect::new(0, 0, W, H));
         let theme = Theme::classic();
-        let ctx = RenderContext::new(&theme);
+        let ctx = RenderContext::new(&theme).at(now).marks(marks);
         render_with(&snapshot, &Labels, &ctx, buf.area, &mut buf);
         render_row_menu(&snapshot, &Labels, &theme, buf.area, &mut buf);
         (text(&buf), buf)
@@ -236,4 +245,49 @@ fn enter_with_the_menu_closed_runs_the_first_open_action() {
     let mut t = Table::new(every);
     t.press(KeyCode::Enter);
     assert_eq!(t.invoked(), [("notes".to_string(), vec![Key(1)])]);
+}
+
+#[test]
+fn a_pending_mark_draws_after_the_delay_and_a_failed_one_with_its_reason() {
+    let mut t = Table::new(every);
+    let mut marks = PendingMarks::default();
+    t.grid.set_action_mark(
+        Key(1),
+        Some(ActionMark::Pending {
+            progress: Some("2 of 5".into()),
+        }),
+    );
+    t.grid.set_action_mark(
+        Key(3),
+        Some(ActionMark::Failed {
+            reason: "refused".into(),
+        }),
+    );
+    let band = |screen: &str, row: usize| -> String {
+        screen
+            .lines()
+            .nth(row + 1)
+            .unwrap()
+            .chars()
+            .take(4)
+            .collect()
+    };
+    let (screen, _) = t.screen_at(&mut marks, Duration::ZERO);
+    assert_eq!(band(&screen, 1), "2   ", "not pending yet");
+    assert_eq!(band(&screen, 3), "4 ! ");
+    assert_eq!(
+        status(&t.grid.snapshot()),
+        "2 of 5",
+        "the focused row's progress"
+    );
+    let (screen, _) = t.screen_at(&mut marks, MARK_DELAY - Duration::from_millis(1));
+    assert_eq!(band(&screen, 1), "2   ");
+    let (screen, buf) = t.screen_at(&mut marks, MARK_DELAY);
+    assert_eq!(band(&screen, 1), "2 ⋯ ");
+    assert_eq!(buf[(2, 4)].style().fg, Theme::classic().error.fg);
+
+    t.grid.set_focus(Key(3), Key(0));
+    assert_eq!(status(&t.grid.snapshot()), "failed: refused");
+    t.press(KeyCode::Char('x'));
+    insta::assert_snapshot!(t.screen_at(&mut marks, MARK_DELAY).0);
 }

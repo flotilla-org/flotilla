@@ -7,6 +7,7 @@ import { createFlashes, type Flashes } from "../flash";
 import { createMeasure, type Measure } from "../measure";
 import type { Painter } from "../painter";
 import { plainText, type RendererChoice } from "../renderer";
+import type { ActionMark } from "../rowitems";
 import type { Snapshot } from "../snapshot";
 import type { Theme } from "../theme";
 import { paintColumnHeaders, paintRowNumbers } from "./bands";
@@ -40,6 +41,8 @@ export interface CanvasPainter extends Painter {
   filterButtons: { cols: boolean; rows: boolean };
   /** Whether the mounted row menu has the host's items for row `key`, so its header draws the button too; `null` for none. */
   rowItems: ((key: bigint) => boolean) | null;
+  /** The drawn rows' Action Marks by Key, read as each frame paints. */
+  actionMarks: () => ReadonlyMap<bigint, ActionMark>;
 }
 
 export function createCanvasPainter(theme: Theme): CanvasPainter {
@@ -69,6 +72,7 @@ export function createCanvasPainter(theme: Theme): CanvasPainter {
     empty: "No rows",
     filterButtons: { cols: false, rows: false },
     rowItems: null,
+    actionMarks: () => new Map(),
     get due() {
       return due;
     },
@@ -87,7 +91,9 @@ export function createCanvasPainter(theme: Theme): CanvasPainter {
       ctx.textBaseline = "middle";
       ctx.textAlign = "left";
       const now = performance.now();
-      marks.seen(s, now);
+      const actionMarks = painter.actionMarks();
+      const acting = [...actionMarks].flatMap(([key, mark]) => (mark.type === "pending" ? [key] : []));
+      marks.seen(s, now, acting);
       const lastRow = s.rows.strip.at(-1);
       const lastCol = s.cols.strip.at(-1);
       const p: PaintContext = {
@@ -111,6 +117,10 @@ export function createCanvasPainter(theme: Theme): CanvasPainter {
         filterButtons: { ...painter.filterButtons },
         rowItems: painter.rowItems,
         markPending: (key) => marks.pending(key, now),
+        actionMark: (key) => {
+          const mark = key === null ? undefined : actionMarks.get(key);
+          return mark && (mark.type === "failed" || marks.acting(key, now)) ? mark : null;
+        },
       };
       const body = paintBody(p);
       due = body.due;
@@ -131,8 +141,9 @@ export function createCanvasPainter(theme: Theme): CanvasPainter {
       drop = s.dropIndicator ?? drop;
       paintRefusal(p, drop);
       const pending = painter.motion && (pulsing || shimmering(s));
-      // A toggled mark needs frames until it draws pending, then to pulse.
-      return body.again || painter.flashes.sweep(p.now) || pending || marks.waiting;
+      // A toggled or acting mark needs frames until it draws pending, then to pulse; held still, only until it draws.
+      const marking = painter.motion ? marks.waiting : marks.delayed(now);
+      return body.again || painter.flashes.sweep(p.now) || pending || marking;
     },
   };
   return painter;

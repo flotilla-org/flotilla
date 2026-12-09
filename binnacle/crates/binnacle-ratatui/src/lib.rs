@@ -59,9 +59,9 @@ pub use value::{ValueRenderer, WARNING_MARK, hint_style};
 use width::{fit, pad as pad_to, tail, width as text_width, write};
 
 use binnacle_core::{
-    Action, AggregateValue, Axis, Cursor, DropTarget, Edge, GRAND_TOTAL, Grouping, HeaderPlacement,
-    HeaderSort, HeaderSpan, ItemKind, Key, Mode, MoveRefusal, OpenState, Outline, Snapshot,
-    SortDirection, StripItem, VALUES_FIELD, Value,
+    Action, ActionMark, AggregateValue, Axis, Cursor, DropTarget, Edge, GRAND_TOTAL, Grouping,
+    HeaderPlacement, HeaderSort, HeaderSpan, ItemKind, Key, Mode, MoveRefusal, OpenState, Outline,
+    Snapshot, SortDirection, StripItem, VALUES_FIELD, Value,
 };
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{MouseEvent, MouseEventKind};
@@ -498,6 +498,18 @@ pub fn render_with(
         if h.filter.not_applied {
             marker.push('!');
         }
+        // A row's Action Mark leads its marker: `!` while Failed, `⋯` once
+        // Pending a while.
+        let acting = match r.key.and_then(|k| Some((k, snapshot.action_mark(k)?))) {
+            Some((_, ActionMark::Failed { .. })) => Some(("!", theme.error)),
+            Some((k, ActionMark::Pending { .. }))
+                if ctx.marks.is_some_and(|m| m.action_pending(k, ctx.now)) =>
+            {
+                Some(("⋯", theme.loading))
+            }
+            _ => None,
+        };
+        let acting_width = acting.map_or(0, |(m, _)| text_width(m) as usize);
         // In header form the row's own header starts past its spans.
         let x0 = match tiers.is_empty() {
             true => 0.0,
@@ -508,7 +520,7 @@ pub fn render_with(
         // body, unless it has only the one cell.
         let room = width
             .saturating_sub(usize::from(width > 1))
-            .saturating_sub(text_width(&marker) as usize);
+            .saturating_sub(text_width(&marker) as usize + acting_width);
         let lead = (text_width(&indent) + text_width(mark)) as usize;
         let label_room = room.saturating_sub(lead);
         let number = fit(&number, u32::try_from(label_room).unwrap_or(u32::MAX));
@@ -572,8 +584,12 @@ pub fn render_with(
             let style = style.patch(theme.disclosure);
             put(buf, area, (at, r.offset), clip, mark.trim_end(), style);
         }
-        if !marker.is_empty() {
+        if let Some((mark, over)) = acting {
             let at = x0 + room as f32;
+            put(buf, area, (at, r.offset), clip, mark, style.patch(over));
+        }
+        if !marker.is_empty() {
+            let at = x0 + (room + acting_width) as f32;
             let style = style.patch(if h.filter.not_applied {
                 theme.error
             } else {
@@ -1178,8 +1194,9 @@ pub(crate) fn put(
 }
 
 /// A status line for `snapshot`: the gesture in progress, else why the
-/// Table Source refused the last move, or that a move waits for its answer,
-/// else a hint when the pointer is over a header border. A terminal cannot
+/// Table Source refused the last move, the focused row's Action Mark (why
+/// it failed, or its progress), or that a move waits for its answer, else a
+/// hint when the pointer is over a header border. A terminal cannot
 /// change the pointer's shape, so this stands in for the cursor hint. Empty
 /// when there is nothing to say.
 pub fn status(snapshot: &Snapshot) -> String {
@@ -1234,6 +1251,14 @@ pub fn status(snapshot: &Snapshot) -> String {
         Mode::Idle => {
             if let Some((_, reason)) = snapshot.move_refusal() {
                 return reason.to_string();
+            }
+            let focused = snapshot.focus(Axis::Rows).and_then(|f| f.key);
+            match focused.and_then(|k| snapshot.action_mark(k)) {
+                Some(ActionMark::Failed { reason }) => return format!("failed: {reason}"),
+                Some(ActionMark::Pending {
+                    progress: Some(progress),
+                }) => return progress.clone(),
+                _ => {}
             }
             if let Some((axis, keys)) = snapshot.pending_move() {
                 let plural = if keys.len() == 1 { "" } else { "s" };

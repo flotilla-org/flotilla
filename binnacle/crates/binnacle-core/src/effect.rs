@@ -119,6 +119,11 @@ pub enum Effect {
     /// from the row menu or by Activate: the Table Source or the host,
     /// whichever gave the action, carries it out.
     ActionInvoked { action: String, rows: Vec<Key> },
+    /// The user dismissed the Failed Action Mark of the row with `row`
+    /// (Cancel on the row with nothing else to end): the Table Source
+    /// clears it with [`crate::Grid::set_action_mark`]. Each Cancel until
+    /// then emits another, so clearing must take a repeat.
+    ActionMarkDismissed { row: Key },
 }
 
 /// An Effect stamped with the generation of the Snapshot it was based on.
@@ -174,6 +179,7 @@ pub enum Action {
     SelectRow,
     /// Ends the gesture in progress and restores the state from before it:
     /// focus and selection, or the size of an item or band being resized.
+    /// With nothing to end, on a row marked Failed it dismisses the mark.
     Cancel,
     /// Scrolls by a distance in the host's unit along each axis (a wheel or
     /// trackpad): `dx` across the columns, `dy` down the rows.

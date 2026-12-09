@@ -6,8 +6,8 @@
 mod support;
 
 use binnacle_core::{
-    Axis, ChangeNotice, Condition, ConditionState, ConditionTree, Edge, FilterSpec, Key,
-    SortColumn, SortSpec, TextQuery, ViewSpec,
+    ActionMark, Axis, ChangeNotice, Condition, ConditionState, ConditionTree, Edge, FilterSpec,
+    Key, SortColumn, SortSpec, TextQuery, ViewSpec,
 };
 use binnacle_described::{
     DescribedSource, Field, FieldType, HostRequest, Message, Received, RowsMessage, Scope,
@@ -277,6 +277,48 @@ fn a_resync_of_a_thousand_changed_rows_keeps_their_keys_focus_and_picks() {
         Some(forty_two)
     );
     assert_eq!(snapshot.picked(Axis::Rows), [seven]);
+}
+
+// Action Marks are the Grid's, by Key: a sort and a Resync too big to
+// diff, which applies as one Reset, leave each on its row.
+#[test]
+fn action_marks_stay_on_their_rows_through_a_sort_and_a_resync() {
+    let (table, page) = numbered(300, |id| id);
+    let mut source = DescribedSource::new("t", Scope::new("n"));
+    source.receive(table.clone());
+    source.receive(page);
+    source.receive(Message::Synced { sequence: None });
+    let mut s = scenario(source);
+    let key = |s: &Scenario<Table>, id: i64| s.source.0.row_key(&[Wire::Int(id.into())]).unwrap();
+    let (pending, failed) = (
+        ActionMark::Pending { progress: None },
+        ActionMark::Failed {
+            reason: "refused".into(),
+        },
+    );
+    let (three, four) = (key(&s, 3), key(&s, 4));
+    s.input(|g| {
+        g.set_action_mark(three, Some(pending.clone()));
+        g.set_action_mark(four, Some(failed.clone()));
+    });
+    let load = col(&s, "load");
+    let spec = ViewSpec::default().with_sort(
+        Axis::Rows,
+        SortSpec::new(vec![SortColumn::descending(load)]),
+    );
+    s.input(|g| g.request_view(spec));
+    s.frame(VIEWPORT);
+    feed(&mut s, Message::Resync);
+    feed(&mut s, table);
+    let (_, page) = numbered(300, |id| -id);
+    assert_eq!(feed(&mut s, page), [(Axis::Rows, ChangeNotice::Reset(300))]);
+    feed(&mut s, Message::Synced { sequence: None });
+    let keys: Vec<Key> = (0..300).map(|id| key(&s, id)).collect();
+    let snapshot = s.frame(VIEWPORT);
+    let marked: Vec<_> = (keys.iter().enumerate())
+        .filter_map(|(id, &k)| Some((id, snapshot.action_mark(k)?.clone())))
+        .collect();
+    assert_eq!(marked, [(3, pending), (4, failed)]);
 }
 
 #[test]

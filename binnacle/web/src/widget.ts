@@ -23,6 +23,8 @@ import {
   createRowActionMenu,
   isRowMenu,
   ORIGIN_CODE,
+  readActionMarks,
+  type ActionMark,
   type ActionInvoked,
   type ActionOrigin,
   type Availability,
@@ -164,6 +166,11 @@ export interface GridOptions<RowId, ColId, V = unknown> {
   actions?: RowActionProvider<NoInfer<RowId>>;
   /** Called when the user runs a Row Action, the Table Source's or the host's, with the row it runs on. */
   onAction?(invoked: ActionInvoked<NoInfer<RowId>>): void;
+  /**
+   * Called when the user dismisses a row's Failed Action Mark (Esc on the
+   * row): clear it with `setActionMark(rowId, null)`.
+   */
+  onMarkDismissed?(rowId: NoInfer<RowId>): void;
   /**
    * Called when the user copies (Mod+C), with the cells gathered as the grid
    * shows them and their text. Return other text to copy that instead (only
@@ -390,6 +397,10 @@ export class GridWidget<RowId = unknown, ColId = unknown, V = unknown> {
   /** The column levels the column band was last given rows for, as `fitColumnTiers` names them; empty out of header form. */
   private fittedColumnTiers = "";
   private last: Snapshot | null = null;
+  /** The drawn rows' Action Marks, read once a frame. */
+  private frameMarks: Map<bigint, ActionMark> | null = null;
+  /** Whether the widget set its element's `title`, the hovered Failed row's reason. */
+  private titled = false;
   private readonly selectionEvents: (s: Snapshot) => void;
   private readonly cleanup: (() => void)[] = [];
   private raf = 0;
@@ -452,6 +463,7 @@ export class GridWidget<RowId = unknown, ColId = unknown, V = unknown> {
     const renderer = options.renderer ?? options.source.renderer;
     if (renderer) this.painter.renderer = renderer as RendererChoice<unknown, unknown, unknown>;
     this.painter.motion = !this.still.matches;
+    this.painter.actionMarks = () => (this.frameMarks ??= readActionMarks(this.grid.action_marks()));
     this.painter.element.setAttribute("aria-hidden", "true");
     this.layer.append(this.painter.element);
     this.sizer.append(this.layer);
@@ -792,6 +804,18 @@ export class GridWidget<RowId = unknown, ColId = unknown, V = unknown> {
     const col = colId === undefined ? null : this.feed.colKey(colId);
     this.painter.flashes.mark(this.feed.rowKey(rowId), col, performance.now());
     this.repaint = true;
+    this.schedule();
+  }
+
+  /**
+   * Sets the Action Mark of `rowId`, or clears it (`null`): the Table
+   * Source's or the host's, while a Row Action acts on the row. The grid
+   * keeps it on the row through sorts, filters and Resyncs until it is
+   * cleared, drawing a pending one only once it has held about 150 ms.
+   */
+  setActionMark(rowId: RowId, mark: ActionMark | null): void {
+    if (this.destroyed) return;
+    this.grid.set_action_mark(this.feed.rowKey(rowId), mark);
     this.schedule();
   }
 
@@ -1806,6 +1830,7 @@ export class GridWidget<RowId = unknown, ColId = unknown, V = unknown> {
       this.force = true;
     }
     this.painter.empty = this.options.source.emptyMessage?.() ?? this.empty;
+    this.frameMarks = null;
     const { snapshot, painted, again } = runFrame(this.parts, this.force || this.repaint);
     this.force = false;
     this.repaint = again;
@@ -2014,6 +2039,7 @@ export class GridWidget<RowId = unknown, ColId = unknown, V = unknown> {
   private dispatch(effect: Effect): void {
     if (effect.type === "RowActionsRequested") return this.answerRowActions(effect.rows);
     if (effect.type === "ActionInvoked") return this.invoked(effect.action, effect.rows);
+    if (effect.type === "ActionMarkDismissed") return this.markDismissed(effect.row);
     if (effect.type === "Locate") this.aria.locate(effect.axis, effect.key);
     if (effect.type === "CopyRequested") return this.copy(effect.rows, effect.cols, effect.rowLabels);
     if (effect.type === "Activated" && this.activated(effect.row, effect.col, effect.drillDown)) return;
@@ -2082,17 +2108,37 @@ export class GridWidget<RowId = unknown, ColId = unknown, V = unknown> {
     this.options.onAction?.({ action, rowIds });
   }
 
-  /** Draws the Grid's row menu under its row, or above it where it would not fit below. */
+  private markDismissed(row: bigint): void {
+    const rowId = this.feed.rowId(row);
+    if (rowId !== undefined) this.options.onMarkDismissed?.(rowId);
+  }
+
+  /**
+   * Draws the Grid's row menu under its row, or above it where it would not
+   * fit below, headed by why the row's last action failed; and gives the
+   * widget that reason as its tooltip while the pointer is on such a row's
+   * header.
+   */
   private drawRowMenu(s: Snapshot): void {
     const menu: unknown = this.grid.row_menu();
     const r = s.focusRect;
+    const hovered = s.hoveredHeader?.axis === "rows" ? s.rows.strip.find((i) => i.position === s.hoveredHeader?.position) : undefined;
+    const marks = menu !== null || hovered ? this.painter.actionMarks() : null;
+    const failed = (key: bigint | null | undefined) => {
+      const mark = key == null ? undefined : marks?.get(key);
+      return mark?.type === "failed" ? mark.reason : null;
+    };
+    const tip = failed(hovered?.key);
+    if (tip) this.element.title = `Failed: ${tip}`;
+    else if (this.titled) this.element.removeAttribute("title");
+    this.titled = tip !== null;
     if (!isRowMenu(menu) || !r) return this.rowActionMenu.draw(null, { top: 0, bottom: 0, left: 0 }, this.menuColors());
-    this.rowActionMenu.draw(menu, { top: r.y, bottom: r.y + r.height, left: s.cols.header }, this.menuColors());
+    this.rowActionMenu.draw(menu, { top: r.y, bottom: r.y + r.height, left: s.cols.header }, this.menuColors(), failed(menu.row));
   }
 
   private menuColors(): MenuColors {
     const t = this.painter.theme;
-    return { font: t.font, color: t.body.color, background: t.body.background, border: t.border, dim: t.rowNumber.color };
+    return { font: t.font, color: t.body.color, background: t.body.background, border: t.border, dim: t.rowNumber.color, error: t.error };
   }
 
   /** Tells the app of an activation; whether that was all it does (no edit starts). */

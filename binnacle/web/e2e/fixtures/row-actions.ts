@@ -3,7 +3,7 @@
 // and "Abandon", greyed on even rows; the host adds "Copy link". "row-3"
 // takes none of the source's. With `?none` there are no Row Actions at
 // all. `window.fixture` reaches the widget and records every action run,
-// activation and commit.
+// activation, commit and Action Mark dismissed, which it clears.
 
 import { GridWidget, type Availability, type RowActionProvider, type TableSource } from "../../src";
 
@@ -15,6 +15,7 @@ const fixture = {
   actions: [] as { action: string; rowIds: string[] }[],
   activated: [] as string[],
   committed: [] as string[],
+  dismissed: [] as string[],
   /** The last frame's focused cell and edit, by IDs. */
   frame: null as { focusIds: unknown; editing: unknown } | null,
 };
@@ -68,6 +69,10 @@ fixture.widget = await GridWidget.create(host, {
   onAction: (invoked) => void fixture.actions.push(invoked),
   onActivate: ({ rowId }) => void fixture.activated.push(rowId),
   onCommit: (rowId, colId, value) => void fixture.committed.push(`${rowId}.${colId}=${String(value)}`),
+  onMarkDismissed: (rowId) => {
+    fixture.dismissed.push(rowId);
+    fixture.widget.setActionMark(rowId, null);
+  },
   onFrame: (frame) => {
     fixture.frame = { focusIds: frame.focusIds, editing: frame.editing };
     if (frame.painted) host.dataset.painted = "true";

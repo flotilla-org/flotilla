@@ -3,7 +3,10 @@
 //! Grid asks for each action's availability only for the focused row, when
 //! the row menu opens or Activate is pressed, and never for every row. It
 //! holds the catalogue and the open menu, and emits `ActionInvoked` for the
-//! action run.
+//! action run. The Action Marks the Table Source sets on rows it holds by
+//! Key, so they survive sorting, filtering and Resync.
+
+use std::collections::HashMap;
 
 use crate::effect::Effect;
 use crate::gesture::Gesture;
@@ -182,6 +185,17 @@ pub struct RowMenu<'a> {
     pub answered: bool,
 }
 
+/// A row's state while a Row Action acts on it, which the Table Source sets
+/// with [`Grid::set_action_mark`] and clears. Adapters draw `Pending` only
+/// once it has held a moment (about 150 ms), so a fast answer never
+/// flickers, with `progress` when given; `Failed` draws with its reason
+/// until the source clears it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ActionMark {
+    Pending { progress: Option<String> },
+    Failed { reason: String },
+}
+
 /// Each origin's availability for one row, as it is answered.
 #[derive(Clone, Debug, Default)]
 struct Answers([Option<Vec<(String, Availability)>>; 2]);
@@ -198,6 +212,8 @@ pub(crate) struct ActionState {
     menu: Option<usize>,
     /// The column of an Activate waiting on the asked row's availability.
     activating: Option<Key>,
+    /// The Action Marks the Table Source has set, by row Key.
+    marks: HashMap<Key, ActionMark>,
 }
 
 impl ActionState {
@@ -493,6 +509,33 @@ impl Grid {
                 rows: vec![row],
             }),
             None => self.activate(row, col),
+        }
+    }
+
+    /// Sets the Action Mark of the row with `row`, or clears it (`None`).
+    /// The Grid keeps it by Key, through sorts, filters and Resyncs, until
+    /// the Table Source clears it; it never clears one itself, so the source
+    /// clears the marks of rows it removes for good.
+    pub fn set_action_mark(&mut self, row: Key, mark: Option<ActionMark>) {
+        let changed = match mark {
+            Some(mark) => self.actions.marks.insert(row, mark.clone()) != Some(mark),
+            None => self.actions.marks.remove(&row).is_some(),
+        };
+        // A mark changes how rows draw, not where: as with picks.
+        self.pending_damage.selection |= changed;
+    }
+
+    pub(crate) fn action_mark(&self, row: Key) -> Option<&ActionMark> {
+        self.actions.marks.get(&row)
+    }
+
+    /// Cancel with nothing else to end: on a focused row marked Failed, emits
+    /// `ActionMarkDismissed` for the Table Source to clear it.
+    pub(crate) fn dismiss_mark(&mut self) {
+        if let Some(row) = self.focused_row()
+            && matches!(self.action_mark(row), Some(ActionMark::Failed { .. }))
+        {
+            self.push(Effect::ActionMarkDismissed { row });
         }
     }
 

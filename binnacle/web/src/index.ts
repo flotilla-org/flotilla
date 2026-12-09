@@ -18,6 +18,7 @@ export { createFilterBar, type FilterBar, type FilterBarOptions } from "./filter
 export { createColumnMenu, type ColumnMenu } from "./columnmenu";
 export type {
   ActionInvoked,
+  ActionMark,
   ActionKind,
   ActionOrigin,
   Availability,

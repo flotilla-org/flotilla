@@ -59,6 +59,21 @@ export interface ActionInvoked<RowId = unknown> {
   rowIds: RowId[];
 }
 
+/**
+ * A row's state while a Row Action acts on it, set by the Table Source:
+ * pending (drawn once it has held about 150 ms, with `progress` when given)
+ * or failed with the reason, until the source clears it.
+ */
+export type ActionMark = { type: "pending"; progress?: string | null } | { type: "failed"; reason: string };
+
+/** The drawn rows' Action Marks by Key, from `WebGrid.action_marks`. */
+export function readActionMarks(v: unknown): Map<bigint, ActionMark> {
+  const marks = new Map<bigint, ActionMark>();
+  if (!Array.isArray(v)) return marks;
+  for (const item of v as { row: unknown; mark: ActionMark }[]) if (typeof item.row === "bigint") marks.set(item.row, item.mark);
+  return marks;
+}
+
 /** One entry of the open row menu, as `WebGrid.row_menu` gives it. */
 export interface RowMenuEntry {
   id: string;
@@ -100,6 +115,8 @@ export interface MenuColors {
   border: string;
   /** Greyed entries, and the help line. */
   dim: string;
+  /** Why the row's last action failed. */
+  error: string;
 }
 
 export interface RowActionMenu {
@@ -108,9 +125,10 @@ export interface RowActionMenu {
   /**
    * Draws `menu` (`null` closes it) under its row, which spans `top` to
    * `bottom` (CSS px from the widget's top), at `left`; above the row where
-   * it would not fit below.
+   * it would not fit below. `failed` heads it: why the row's last action
+   * failed.
    */
-  draw(menu: RowMenu | null, row: { top: number; bottom: number; left: number }, colors: MenuColors): void;
+  draw(menu: RowMenu | null, row: { top: number; bottom: number; left: number }, colors: MenuColors, failed?: string | null): void;
   destroy(): void;
 }
 
@@ -141,9 +159,9 @@ export function createRowActionMenu(parent: HTMLElement, choose: (index: number)
     get element() {
       return element;
     },
-    draw(menu, row, colors) {
+    draw(menu, row, colors, failed = null) {
       if (!menu) return close();
-      const key = JSON.stringify([menu, row, colors], (_, v: unknown) => (typeof v === "bigint" ? String(v) : v));
+      const key = JSON.stringify([menu, row, colors, failed], (_, v: unknown) => (typeof v === "bigint" ? String(v) : v));
       if (key === drawn) return;
       drawn = key;
       element?.remove();
@@ -165,6 +183,14 @@ export function createRowActionMenu(parent: HTMLElement, choose: (index: number)
         e.preventDefault();
       });
       el.addEventListener("contextmenu", (e) => e.preventDefault());
+      if (failed) {
+        const note = document.createElement("div");
+        note.className = "binnacle-row-menu-failed";
+        note.style.cssText = NOTE_STYLE;
+        note.style.color = colors.error;
+        note.textContent = `Failed: ${failed}`;
+        el.append(note);
+      }
       if (!menu.answered || menu.entries.length === 0) {
         const note = document.createElement("div");
         note.className = "binnacle-row-menu-note";

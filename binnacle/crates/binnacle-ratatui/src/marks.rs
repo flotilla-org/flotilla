@@ -1,23 +1,27 @@
-//! Group Items' disclosure marks: when each went pending, so a toggle the
-//! Table Source answers fast never flickers, and where a click toggles one.
+//! Group Items' disclosure marks and rows' Action Marks: when each went
+//! pending, so a toggle or an action the Table Source answers fast never
+//! flickers, and where a click toggles a group.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use binnacle_core::{Axis, HeaderSpan, ItemKind, Key, OpenState, Snapshot};
+use binnacle_core::{ActionMark, Axis, HeaderSpan, ItemKind, Key, OpenState, Snapshot};
 
-/// How long a toggled group's mark waits before it draws pending.
+/// How long a toggled group's mark, or a row's pending Action Mark, waits
+/// before it draws pending.
 pub const MARK_DELAY: Duration = Duration::from_millis(150);
 
-/// When each Group Item's disclosure mark went pending, by Key. A host
-/// calls [`PendingMarks::seen`] each frame, with the time it passes
-/// [`render_with`](crate::render_with) in its
-/// [`RenderContext`](crate::RenderContext), and hands it over with
+/// When each Group Item's disclosure mark, and each drawn row's Action
+/// Mark, went pending, by Key. A host calls [`PendingMarks::seen`] each
+/// frame, with the time it passes [`render_with`](crate::render_with) in
+/// its [`RenderContext`](crate::RenderContext), and hands it over with
 /// [`RenderContext::marks`](crate::RenderContext::marks). Without it no
-/// mark draws pending.
+/// mark draws pending. A row's mark is timed only while the row is drawn,
+/// so one scrolled out and back waits its delay again.
 #[derive(Clone, Debug, Default)]
 pub struct PendingMarks {
     since: HashMap<Key, Duration>,
+    actions: HashMap<Key, Duration>,
 }
 
 impl PendingMarks {
@@ -37,6 +41,21 @@ impl PendingMarks {
         for key in keys {
             self.since.entry(key).or_insert(now);
         }
+        let acting = |k: &Key| matches!(snapshot.action_mark(*k), Some(ActionMark::Pending { .. }));
+        let rows: HashSet<Key> = (snapshot.drawn(Axis::Rows))
+            .filter_map(|i| i.key)
+            .filter(acting)
+            .collect();
+        self.actions.retain(|k, _| rows.contains(k));
+        for key in rows {
+            self.actions.entry(key).or_insert(now);
+        }
+    }
+
+    /// Whether the pending Action Mark of the row `key` draws at `now`: it
+    /// has been pending at least [`MARK_DELAY`].
+    pub fn action_pending(&self, key: Key, now: Duration) -> bool {
+        (self.actions.get(&key)).is_some_and(|&t| now.saturating_sub(t) >= MARK_DELAY)
     }
 
     /// Whether the mark of the Group Item `key` draws pending at `now`: its

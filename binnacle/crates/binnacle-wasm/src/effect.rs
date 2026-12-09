@@ -708,6 +708,9 @@ pub enum WireEffect {
         action: String,
         rows: Vec<u64>,
     },
+    ActionMarkDismissed {
+        row: u64,
+    },
 }
 
 impl From<Stamped> for WireStamped {
@@ -813,6 +816,7 @@ impl From<Effect> for WireEffect {
                 action,
                 rows: rows.into_iter().map(k).collect(),
             },
+            Effect::ActionMarkDismissed { row } => WireEffect::ActionMarkDismissed { row: k(row) },
         }
     }
 }

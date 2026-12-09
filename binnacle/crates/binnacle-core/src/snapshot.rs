@@ -1,3 +1,4 @@
+use crate::actions::ActionMark;
 use crate::corner::CornerGrid;
 use crate::find::{FindMatch, FindQuery};
 use crate::focus::FocusEnd;
@@ -704,6 +705,11 @@ impl<'a> Snapshot<'a> {
     /// order with each one's availability, and the cursor.
     pub fn row_menu(&self) -> Option<crate::actions::RowMenu<'a>> {
         self.grid.row_menu()
+    }
+
+    /// The Action Mark the Table Source set on the row with `row`, if any.
+    pub fn action_mark(&self, row: Key) -> Option<&'a ActionMark> {
+        self.grid.action_mark(row)
     }
 
     pub fn mode(&self) -> Mode {

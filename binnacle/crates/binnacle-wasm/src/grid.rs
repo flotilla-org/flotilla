@@ -10,7 +10,9 @@ use wasm_bindgen::prelude::*;
 
 use std::collections::BTreeMap;
 
-use crate::actions::{self, WireAvailability, WireRowAction, WireRowMenu};
+use crate::actions::{
+    self, WireActionMark, WireAvailability, WireRowAction, WireRowMark, WireRowMenu,
+};
 use crate::codes::{self, axis, focus_step, position};
 use crate::effect::{
     WireCondition, WireFindMatch, WireFindQuery, WireStamped, WireTextQuery, WireViewSpec,
@@ -689,6 +691,28 @@ impl WebGrid {
     pub fn row_menu(&mut self) -> JsValue {
         let snapshot = self.grid.snapshot();
         to_js(&snapshot.row_menu().as_ref().map(WireRowMenu::from))
+    }
+
+    /// Sets the Action Mark of the row `row`: `{ type: "pending", progress?
+    /// }` or `{ type: "failed", reason }`, or `null` to clear it.
+    pub fn set_action_mark(&mut self, row: u64, mark: JsValue) -> Result<(), JsError> {
+        let mark: Option<WireActionMark> = serde_wasm_bindgen::from_value(mark)
+            .map_err(|e| JsError::new(&format!("binnacle: not an Action Mark: {e}")))?;
+        self.grid.set_action_mark(Key(row), mark.map(Into::into));
+        Ok(())
+    }
+
+    /// The Action Marks of the drawn rows: an array of `{ row, mark }`.
+    pub fn action_marks(&mut self) -> JsValue {
+        let snapshot = self.grid.snapshot();
+        let marks: Vec<WireRowMark> = (snapshot.drawn(binnacle_core::Axis::Rows))
+            .filter_map(|r| {
+                let row = r.key?;
+                let mark = snapshot.action_mark(row)?.into();
+                Some(WireRowMark { row: row.0, mark })
+            })
+            .collect();
+        to_js(&marks)
     }
 
     /// The Copy Action (Ctrl/Cmd+C): `CopyRequested` for the range, or the

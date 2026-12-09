@@ -11,34 +11,47 @@ import { clipCell, PAD, type PaintContext } from "./context";
 /** How long the shimmer takes to sweep a header, and the pulse to beat once, ms. */
 const PERIOD = 1600;
 
-/** How long a toggled group's disclosure mark waits before it draws pending, so a fast source never flickers, ms. */
+/** How long a toggled group's disclosure mark, or a row's pending Action Mark, waits before it draws pending, so a fast source never flickers, ms. */
 export const MARK_DELAY = 150;
 
 /**
  * When each group's disclosure mark (its Group Item's, or in header form
- * its span's) went pending, by Key. Each frame `seen` brings it up to
- * date; `pending` says which have waited long enough to draw so.
+ * its span's), and each drawn row's pending Action Mark, went pending, by
+ * Key. Each frame `seen` brings it up to date; `pending` and `acting` say
+ * which have waited long enough to draw so.
  */
 export interface PendingMarks {
-  seen(s: Snapshot, now: number): void;
+  /** `acting`: the drawn rows whose Action Mark is pending, none if left out. */
+  seen(s: Snapshot, now: number, acting?: Iterable<bigint>): void;
   pending(key: bigint | null, now: number): boolean;
+  acting(key: bigint | null, now: number): boolean;
   /** Whether any mark is pending: another frame is wanted to draw it, or to pulse it. */
   readonly waiting: boolean;
+  /** Whether a mark still waits out its delay at `now`: with motion reduced, frames are wanted only until it draws. */
+  delayed(now: number): boolean;
 }
 
 export function createPendingMarks(): PendingMarks {
   const since = new Map<bigint, number>();
+  const actions = new Map<bigint, number>();
+  const track = (times: Map<bigint, number>, keys: Set<bigint>, now: number) => {
+    for (const key of times.keys()) if (!keys.has(key)) times.delete(key);
+    for (const key of keys) if (!times.has(key)) times.set(key, now);
+  };
+  const held = (times: Map<bigint, number>, key: bigint | null, now: number) => key !== null && now - (times.get(key) ?? Infinity) >= MARK_DELAY;
   return {
-    seen(s, now) {
+    seen(s, now, acting = []) {
       const keys = new Set(s.rows.strip.flatMap((i) => (i.togglePending && i.key !== null ? [i.key] : [])));
       for (const span of [...s.rows.spans, ...s.cols.spans]) if (span.togglePending) keys.add(span.key);
-      for (const key of since.keys()) if (!keys.has(key)) since.delete(key);
-      for (const key of keys) if (!since.has(key)) since.set(key, now);
+      track(since, keys, now);
+      track(actions, new Set(acting), now);
     },
-    pending: (key, now) => key !== null && now - (since.get(key) ?? Infinity) >= MARK_DELAY,
+    pending: (key, now) => held(since, key, now),
+    acting: (key, now) => held(actions, key, now),
     get waiting() {
-      return since.size > 0;
+      return since.size > 0 || actions.size > 0;
     },
+    delayed: (now) => [...since.values(), ...actions.values()].some((t) => now - t < MARK_DELAY),
   };
 }
 

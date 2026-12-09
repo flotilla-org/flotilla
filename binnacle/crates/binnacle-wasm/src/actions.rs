@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use binnacle_core::{
-    ActionKind, ActionOrigin, Availability, Picks, RowAction, RowMenu, RowMenuEntry,
+    ActionKind, ActionMark, ActionOrigin, Availability, Picks, RowAction, RowMenu, RowMenuEntry,
 };
 use serde::{Deserialize, Serialize};
 
@@ -87,6 +87,45 @@ pub struct WireRowMenu {
     pub cursor: f64,
     pub answered: bool,
     pub entries: Vec<WireRowMenuEntry>,
+}
+
+/// An Action Mark: `{ type: "pending", progress? }` or `{ type: "failed",
+/// reason }`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum WireActionMark {
+    Pending {
+        #[serde(default)]
+        progress: Option<String>,
+    },
+    Failed {
+        reason: String,
+    },
+}
+
+impl From<WireActionMark> for ActionMark {
+    fn from(w: WireActionMark) -> Self {
+        match w {
+            WireActionMark::Pending { progress } => ActionMark::Pending { progress },
+            WireActionMark::Failed { reason } => ActionMark::Failed { reason },
+        }
+    }
+}
+
+impl From<&ActionMark> for WireActionMark {
+    fn from(m: &ActionMark) -> Self {
+        match m.clone() {
+            ActionMark::Pending { progress } => WireActionMark::Pending { progress },
+            ActionMark::Failed { reason } => WireActionMark::Failed { reason },
+        }
+    }
+}
+
+/// A drawn row's Action Mark: `{ row, mark }`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct WireRowMark {
+    pub row: u64,
+    pub mark: WireActionMark,
 }
 
 /// An origin's code: 0 the Table Source, 1 the host.

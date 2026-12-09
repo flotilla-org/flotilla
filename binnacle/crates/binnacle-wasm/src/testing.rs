@@ -846,6 +846,7 @@ pub fn every_effect() -> Vec<WireStamped> {
             action: "convoy.abandon".into(),
             rows: vec![row],
         },
+        Effect::ActionMarkDismissed { row },
     ]
     .into_iter()
     .enumerate()
@@ -1828,10 +1829,11 @@ mod tests {
                 crate::effect::WireEffect::FindStepRequested { .. } => "FindStepRequested",
                 crate::effect::WireEffect::RowActionsRequested { .. } => "RowActionsRequested",
                 crate::effect::WireEffect::ActionInvoked { .. } => "ActionInvoked",
+                crate::effect::WireEffect::ActionMarkDismissed { .. } => "ActionMarkDismissed",
             })
             .collect();
         let mut unique = seen.clone();
         unique.dedup();
-        assert_eq!(unique.len(), 19, "{seen:?}");
+        assert_eq!(unique.len(), 20, "{seen:?}");
     }
 }

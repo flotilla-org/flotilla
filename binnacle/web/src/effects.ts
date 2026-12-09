@@ -87,6 +87,8 @@ export type Effect = Stamped<
   | { type: "RowActionsRequested"; rows: bigint[] }
   /** The user ran the Row Action `action` on `rows`. */
   | { type: "ActionInvoked"; action: string; rows: bigint[] }
+  /** The user dismissed the Failed Action Mark of `row`: the Table Source clears it with `set_action_mark`. */
+  | { type: "ActionMarkDismissed"; row: bigint }
 >;
 
 export type EffectType = Effect["type"];
@@ -128,6 +130,7 @@ const FIELDS: { [T in EffectType]: Record<string, Field> } = {
   FindStepRequested: { query: "find", from: "from", direction: "direction" },
   RowActionsRequested: { rows: "keys" },
   ActionInvoked: { action: "string", rows: "keys" },
+  ActionMarkDismissed: { row: "key" },
 };
 
 function isRecord(v: unknown): v is Record<string, unknown> {
