@@ -3,7 +3,10 @@
 //! later build registers.
 
 use flotilla_schema::{Kind, KindRegistry, State, Timestamp, Unknown};
-use flotilla_schema_sqlite::{Applied, Store, StoreError};
+use flotilla_schema_sqlite::{
+    stream::{self, Follower},
+    Applied, Store, StoreError,
+};
 use rusqlite::Connection;
 
 use crate::fixtures::{carry_changes, origin};
@@ -171,6 +174,33 @@ fn a_later_builds_entries_apply_with_their_unknown_parts_left_out() {
     assert_eq!((ticket.title.as_str(), &ticket.phase.value), ("edited", &earlier::Phase::Open));
     assert_eq!(earlier.read().expect("read").resolve(later::Note::CODE, "n", "far").expect("resolve").map(|_| ()), Some(()));
     assert_eq!(earlier.read().expect("read").changes_since("far", 0, 10).expect("replica log"), entries);
+}
+
+// Behaviour: an earlier build seeds its replica of a later home from that home's snapshot, which
+// holds a kind the earlier build does not register, live and deleted. The round installs, the
+// replica knows both notes at their versions, and the home's next entry of that kind follows on.
+#[test]
+fn an_earlier_build_seeds_from_a_later_homes_snapshot() {
+    let mut later = Store::open(Connection::open_in_memory().expect("SQLite"), "far", later_kinds()).expect("later store");
+    let mut write = later.write().expect("write");
+    write.insert("kept", &later::Note { body: "kept".into() }, &origin()).expect("note");
+    let gone = write.insert("gone", &later::Note { body: "gone".into() }, &origin()).expect("note");
+    write.delete::<later::Note>(gone, &origin()).expect("delete");
+    write.commit().expect("commit");
+
+    let mut earlier = Store::open(Connection::open_in_memory().expect("SQLite"), "near", earlier_kinds()).expect("earlier store");
+    let seeded = Follower::new(&mut earlier).receive("far", |sink| stream::serve(&mut later, None, Timestamp(1), sink).map(|_| ()));
+    assert!(seeded.expect("the snapshot installs").snapshot);
+    for name in ["kept", "gone"] {
+        assert!(earlier.read().expect("read").resolve(later::Note::CODE, name, "far").expect("resolve").is_some(), "{name}");
+    }
+
+    let mut write = later.write().expect("write");
+    write.insert("next", &later::Note { body: "next".into() }, &origin()).expect("note");
+    write.commit().expect("commit");
+    let after = earlier.applied_watermark("far").home_seq;
+    let tail = Follower::new(&mut earlier).receive("far", |sink| stream::serve(&mut later, Some(after), Timestamp(2), sink).map(|_| ()));
+    assert_eq!(tail.expect("the tail applies").applied, 1);
 }
 
 // Behaviour: a later table holding a column that is NOT NULL without a DEFAULT would refuse every
