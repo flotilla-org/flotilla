@@ -385,6 +385,12 @@ impl ProjectService<'_> {
         };
         let inspection = self.operations.repository_inspector().await?.inspect_project_declaration(&path).await?;
         let declaration = parse_project_declaration(&inspection.yaml)?;
+        // Registering is authoring: a field this build does not know is refused where it is
+        // written. A refresh rereads what was registered, perhaps for a later build, and logs it.
+        if !declaration.unknown_fields.is_empty() {
+            let fields = declaration.unknown_fields.iter().map(|field| format!("unknown field `{field}`")).collect::<Vec<_>>();
+            return Err(format!("invalid {DECLARATION_FILE}: {}", fields.join(", ")));
+        }
         let name = declaration.name.clone();
         self.materialize_project_declaration(declaration, inspection).await?;
         let project = own_definition(&*self.kinds.projects, &namespace, &name)
