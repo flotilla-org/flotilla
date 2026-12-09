@@ -2204,8 +2204,8 @@ impl CrewService {
     }
 
     /// Whether the invocation already sent its message. A repeat finishes what its first send
-    /// left undone: a queued message whose follow-up was never noted is noted now, so its delivery
-    /// still reopens the work.
+    /// left undone: a queued message still awaiting delivery, with no follow-up noted for the crew
+    /// member, has its follow-up noted now, so its delivery still reopens the work.
     async fn resume_already_sent(
         &self,
         namespace: &str,
@@ -2217,28 +2217,35 @@ impl CrewService {
         let key = attribution.resume_key();
         let sent = self.supervisor_intent(namespace, selected, name, attribution.clone(), "").await?;
         let message_name = intent_record_name(&sent, &key);
-        let Some(admitted) = self.admitted_message(&sent, &message_name).await.map_err(|error| error.to_string())? else {
+        if self.admitted_message(&sent, &message_name).await.map_err(|error| error.to_string())?.is_none() {
             return Ok(false);
-        };
-        let (vessel, role, status) = (&selected.vessel, &selected.role, selected.status());
-        let recorded = status.crew_work.get(vessel).and_then(|crew| crew.get(role)).is_some_and(|state| {
-            state.pending_follow_up.as_ref().is_some_and(|message| message.name == message_name)
-                || state.resume_brief_id.as_deref() == Some(message_name.as_str())
-        });
-        // A reminder to a settled claim only publishes, and a superseded message has nothing to follow.
-        let only_published = intent == ResumeIntent::Reminder && status.crew_claim_is_settled(vessel, role);
-        if !recorded && !only_published && admitted.superseded_by.is_none() {
-            let message = ResourceRef::new("flotilla.work/v1", "Message", namespace, &message_name);
-            flotilla_store::note_convoy(
-                &self.convoy_engine,
-                &*self.reads.convoys,
-                namespace,
-                name,
-                &ConvoyStatusPatch::QueueMessageFollowUp { vessel: vessel.clone(), role: role.clone(), message: Some(message) },
-            )
-            .await
-            .map_err(|error| error.to_string())?;
         }
+        let (vessel, role, status) = (&selected.vessel, &selected.role, selected.status());
+        let follow_up_noted =
+            status.crew_work.get(vessel).and_then(|crew| crew.get(role)).is_some_and(|state| state.pending_follow_up.is_some());
+        // A reminder to a settled claim only publishes.
+        if follow_up_noted || (intent == ResumeIntent::Reminder && status.crew_claim_is_settled(vessel, role)) {
+            return Ok(true);
+        }
+        let receiver = crew_role_address(selected.project(), name, vessel, role);
+        let message = self.message_to(namespace, &receiver, &message_name).await.map_err(|error| error.to_string())?;
+        // A delivered or closed message is past the follow-up: noting it now would reopen the work again.
+        if message.standing.phase.has_delivery_evidence() || message.standing.phase.is_terminal() {
+            return Ok(true);
+        }
+        flotilla_store::note_convoy(
+            &self.convoy_engine,
+            &*self.reads.convoys,
+            namespace,
+            name,
+            &ConvoyStatusPatch::QueueMessageFollowUp {
+                vessel: vessel.clone(),
+                role: role.clone(),
+                message: Some(ResourceRef::new("flotilla.work/v1", "Message", namespace, &message_name)),
+            },
+        )
+        .await
+        .map_err(|error| error.to_string())?;
         Ok(true)
     }
 
