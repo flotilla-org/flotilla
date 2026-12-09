@@ -95,9 +95,6 @@ impl Presentation {
 /// One baked `verbs/<kind>.yaml`: the kind and its entries as CBOR.
 pub type BakedVerbs = (&'static str, &'static [u8]);
 
-/// One baked `views/<kind>.<name>.json`: the kind, the view's name and its Layout as CBOR.
-pub type BakedView = (&'static str, &'static str, &'static [u8]);
-
 /// The entries of baked verb files.
 pub fn presentations(files: &[BakedVerbs]) -> Vec<Presentation> {
     files
@@ -115,7 +112,7 @@ pub fn view<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
 }
 
 /// Includes the files the crate's build script baked: `VERBS`, a [`BakedVerbs`] per verb file,
-/// and `VIEWS`, a [`BakedView`] per view file.
+/// and `VIEWS`, a `(kind, name, layout CBOR)` per view file.
 #[macro_export]
 macro_rules! baked {
     () => {
