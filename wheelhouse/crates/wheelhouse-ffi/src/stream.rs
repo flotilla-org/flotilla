@@ -8,7 +8,7 @@
 use super::*;
 use wheelhouse_core::{
     lifecycle::{CloseKind, Home, HomeEdit},
-    presentation::{Content, Presented},
+    presentation::{Content, Presented, Role},
     sidebar::{Intent, IntentReceipt},
     stream::{ListOp, NodeContent, Parent, SectionContent, SidebarDelta, SidebarOp, SubscriptionId},
 };
@@ -61,6 +61,17 @@ pub const WHEELHOUSE_CLOSE_DETACH: u32 = 1;
 pub const WHEELHOUSE_CLOSE_DESTROY: u32 = 2;
 pub const WHEELHOUSE_CLOSE_REMOVE_PIN: u32 = 3;
 pub const WHEELHOUSE_CLOSE_REMOVE: u32 = 4;
+
+/// How a node or section is drawn (the core's Role): a row of its own; a
+/// card holding the rows below it; a chip inline in its parent's row; a
+/// section; a container of sections, drawn as them; or a section's only
+/// group, whose children show as the section's own.
+pub const WHEELHOUSE_ROLE_ROW: u32 = 0;
+pub const WHEELHOUSE_ROLE_CARD: u32 = 1;
+pub const WHEELHOUSE_ROLE_CHIP: u32 = 2;
+pub const WHEELHOUSE_ROLE_SECTION: u32 = 3;
+pub const WHEELHOUSE_ROLE_CONTAINER: u32 = 4;
+pub const WHEELHOUSE_ROLE_PASS_THROUGH: u32 = 5;
 
 /// wheelhouse_apply_intent's result: the intent was malformed, or the
 /// sidebar unusable (error_out says why), and nothing changed.
@@ -145,6 +156,10 @@ struct StreamNode {
     details: (usize, usize),
     controls: (usize, usize),
     presented: Presented,
+    role: u32,
+    depth: u32,
+    indent: u32,
+    discloses: bool,
 }
 
 struct List {
@@ -303,6 +318,10 @@ impl WheelhouseDelta {
             details: (self.fields.len(), 0),
             controls,
             presented: section.content.presented.clone(),
+            role: role_code(section.role),
+            depth: 0,
+            indent: 0,
+            discloses: false,
         });
         self.nodes.len() - 1
     }
@@ -334,6 +353,10 @@ impl WheelhouseDelta {
             details,
             controls,
             presented: node.content.presented.clone(),
+            role: role_code(node.role),
+            depth: node.depth,
+            indent: node.indent,
+            discloses: node.discloses,
         });
         self.nodes.len() - 1
     }
@@ -447,6 +470,14 @@ pub struct StreamNodeView {
     pub icon: Text,
     pub short_label: Text,
     pub medium_label: Text,
+    /// How it is drawn (WHEELHOUSE_ROLE_*).
+    pub role: u32,
+    /// Steps in from its section.
+    pub depth: u32,
+    /// How far in it is drawn, in half steps.
+    pub indent: u32,
+    /// It has children to show and hide: it draws a disclosure.
+    pub discloses: u32,
 }
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_delta_node(d: *const WheelhouseDelta, index: usize, out: *mut StreamNodeView) -> u32 {
@@ -485,6 +516,10 @@ pub unsafe extern "C" fn wheelhouse_delta_node(d: *const WheelhouseDelta, index:
         icon: text(&n.presented.icon),
         short_label: text(&n.presented.short_label),
         medium_label: text(&n.presented.medium_label),
+        role: n.role,
+        depth: n.depth,
+        indent: n.indent,
+        discloses: n.discloses as u32,
     };
     1
 }
@@ -679,6 +714,17 @@ pub unsafe extern "C" fn wheelhouse_apply_intent(
             WHEELHOUSE_INTENT_REFUSED
         }
         None => WHEELHOUSE_INTENT_INVALID,
+    }
+}
+
+fn role_code(role: Role) -> u32 {
+    match role {
+        Role::Row => WHEELHOUSE_ROLE_ROW,
+        Role::Card => WHEELHOUSE_ROLE_CARD,
+        Role::Chip => WHEELHOUSE_ROLE_CHIP,
+        Role::Section => WHEELHOUSE_ROLE_SECTION,
+        Role::Container => WHEELHOUSE_ROLE_CONTAINER,
+        Role::PassThrough => WHEELHOUSE_ROLE_PASS_THROUGH,
     }
 }
 

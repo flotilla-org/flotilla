@@ -42,6 +42,13 @@ struct UIShell_SidebarNode
   WheelhouseText icon;
   WheelhouseText short_label;
   WheelhouseText medium_label;
+  // How the core says it is drawn (WHEELHOUSE_ROLE_*), how many steps in
+  // from its section, its indentation in half steps, and whether it has
+  // children to show and hide.
+  uint32_t role;
+  uint32_t depth;
+  uint32_t indent;
+  uint32_t discloses;
 };
 
 // What a click asks of the core: an intent on a node's key or entity
@@ -893,6 +900,7 @@ uishell_sidebar_node(UIShell_SidebarState *state, U64 i, UIShell_SidebarNode *ou
     .collapsed = v.collapsed, .pinned = v.pinned, .default_host = v.default_host, .has_order = v.has_order,
     .order = v.order, .field_count = v.field_count, .detail_count = v.detail_count, .control_count = v.control_count,
     .status = v.status, .attention = v.attention, .icon = v.icon, .short_label = v.short_label, .medium_label = v.medium_label,
+    .role = v.role, .depth = v.depth, .indent = v.indent, .discloses = v.discloses,
   };
   return 1;
 }
@@ -1122,6 +1130,8 @@ uishell_sidebar_local_key_id(String8 key)
   return str8_skip(key, uishell_sidebar_local_prefix.size);
 }
 
+// The roles come from the core (WHEELHOUSE_ROLE_*); a section is one
+// someone made only when it is a node, not a region.
 internal void
 uishell_sidebar_roles(UIShell_SidebarState *state)
 {
@@ -1133,31 +1143,21 @@ uishell_sidebar_roles(UIShell_SidebarState *state)
   U64 count = uishell_sidebar_viewing(state) ? uishell_sidebar_node_count(state) : 0;
   state->roles = push_array(state->roles_arena, U8, count);
   state->role_keys = push_array(state->roles_arena, String8, count);
-  U64 *groups = push_array(state->roles_arena, U64, count);
   for(U64 i = 0; i < count; i++)
   {
     UIShell_SidebarNode node = {0}; uishell_sidebar_node(state, i, &node);
-    if(!str8_match(uishell_sidebar_string(node.layout), str8_lit("section"), 0)) { continue; }
-    state->roles[i] = UIShell_SidebarRole_LocalSection;
-    state->role_keys[i] = uishell_sidebar_local_key(state->roles_arena, uishell_sidebar_string(node.entity.id));
-    state->roles_default_section |= str8_match(state->role_keys[i], uishell_sidebar_default_section_key, 0);
-    // The section loop's parent is the container. Sections don't nest: one
-    // placed inside another would make that one a container instead.
-    if(node.parent != WHEELHOUSE_NONE) { state->roles[node.parent] = UIShell_SidebarRole_Container; }
-  }
-  // A section's only group passes through; only `.group` children count.
-  for(U64 i = 0; i < count; i++)
-  {
-    UIShell_SidebarNode node = {0}; uishell_sidebar_node(state, i, &node);
-    B32 group = str8_match(uishell_sidebar_string(node.entity.kind), str8_lit(".group"), 0);
-    if(group && node.parent != WHEELHOUSE_NONE && state->roles[node.parent] == UIShell_SidebarRole_LocalSection) { groups[node.parent]++; }
-  }
-  for(U64 i = 0; i < count; i++)
-  {
-    UIShell_SidebarNode node = {0}; uishell_sidebar_node(state, i, &node);
-    B32 group = str8_match(uishell_sidebar_string(node.entity.kind), str8_lit(".group"), 0);
-    if(group && node.parent != WHEELHOUSE_NONE && state->roles[node.parent] == UIShell_SidebarRole_LocalSection && groups[node.parent] == 1)
-    { state->roles[i] = UIShell_SidebarRole_PassThrough; }
+    switch(node.role)
+    {
+      case WHEELHOUSE_ROLE_SECTION:
+      if(node.is_section) { break; }
+      state->roles[i] = UIShell_SidebarRole_LocalSection;
+      state->role_keys[i] = uishell_sidebar_local_key(state->roles_arena, uishell_sidebar_string(node.entity.id));
+      state->roles_default_section |= str8_match(state->role_keys[i], uishell_sidebar_default_section_key, 0);
+      break;
+      case WHEELHOUSE_ROLE_CONTAINER: state->roles[i] = UIShell_SidebarRole_Container; break;
+      case WHEELHOUSE_ROLE_PASS_THROUGH: state->roles[i] = UIShell_SidebarRole_PassThrough; break;
+      default: break;
+    }
   }
 }
 
@@ -1210,23 +1210,14 @@ uishell_sidebar_shown_nodes(UIShell_SidebarState *state, U64 count)
   state->shown_view = state->view_count;
   state->shown_count = count;
   state->shown = push_array(state->shown_arena, UIShell_SidebarNode, count);
-  Temp scratch = scratch_begin(0, 0);
-  U64 *depth = push_array(scratch.arena, U64, count);
   U64 selected_entry = WHEELHOUSE_NONE;
   for(U64 i = 0; i < count; i++)
   {
     UIShell_SidebarNode *node = &state->shown[i];
     uishell_sidebar_node_at(state, i, node);
-    U64 parent = node->parent;
-    if(parent != WHEELHOUSE_NONE)
-    {
-      B32 parent_passed = state->roles[parent] == UIShell_SidebarRole_PassThrough;
-      depth[i] = depth[parent] + !(state->shown[parent].is_section || parent_passed);
-    }
-    if(node->selected && (selected_entry == WHEELHOUSE_NONE || depth[i] > depth[selected_entry])) { selected_entry = i; }
+    if(node->selected && (selected_entry == WHEELHOUSE_NONE || node->depth > state->shown[selected_entry].depth)) { selected_entry = i; }
   }
   for(U64 i = 0; i < count; i++) { state->shown[i].selected = i == selected_entry; }
-  scratch_end(scratch);
   return state->shown;
 }
 
@@ -4260,7 +4251,6 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
   U64 *inline_next = push_array(scratch.arena, U64, count);
   U64 *inline_count = push_array(scratch.arena, U64, count);
   B32 *inlined = push_array(scratch.arena, B32, count);
-  B32 *row_children = push_array(scratch.arena, B32, count);
   U64 *project_owner = push_array(scratch.arena, U64, count);
   F32 *project_open = push_array(scratch.arena, F32, count);
   F32 *project_child_heights = push_array(scratch.arena, F32, count);
@@ -4305,12 +4295,9 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
       // Nested collapse state still determines their full, unanimated layout.
       hidden[i] = hidden[parent] || (!nodes[parent].is_section &&
         project_owner[parent] != parent && nodes[parent].collapsed);
-      depth[i] = depth[parent] + !(nodes[parent].is_section || passed[parent]);
     }
-    // Project groups, and the groups of a section holding several, are cards.
-    if(!nodes[i].is_section && !passed[i] && depth[i] == 0 &&
-       (str8_match(uishell_sidebar_string(nodes[i].entity.kind), str8_lit("project"), 0) ||
-        str8_match(uishell_sidebar_string(nodes[i].entity.kind), str8_lit(".group"), 0)))
+    depth[i] = nodes[i].depth;
+    if(nodes[i].role == WHEELHOUSE_ROLE_CARD)
     {
       project_owner[i] = i;
       F32 target = nodes[i].collapsed ? 0.f : 1.f;
@@ -4319,27 +4306,16 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
         .reset = state->reveal_workspace_id != 0);
     }
   }
+  // Chips sit inline in their parent's row, in order.
   for(U64 i = 0; i < count; i++)
   {
     U64 parent = nodes[i].parent;
-    B32 leaf = i+1 == count || nodes[i+1].parent != i;
-    // References stay inline. A container keeps its summary actions; an
-    // ordinary row presents workspace children inline while collapsed and as
-    // child rows while expanded. Nested/control-bearing content stays a row.
-    B32 container = parent != WHEELHOUSE_NONE && project_owner[parent] == parent;
-    B32 reference = uishell_sidebar_is_subject(nodes[i]);
-    if(parent != WHEELHOUSE_NONE && !nodes[parent].is_section && leaf &&
-       !nodes[i].control_count && str8_match(uishell_sidebar_string(nodes[i].layout), str8_lit("inline"), 0) &&
-       (container || reference || nodes[parent].collapsed))
-    {
-      inlined[i] = 1;
-      if(inline_last[parent] != WHEELHOUSE_NONE) { inline_next[inline_last[parent]] = i; }
-      else { inline_first[parent] = i; }
-      inline_last[parent] = i;
-      inline_count[parent]++;
-      if(!container && !reference) { row_children[parent] = 1; }
-    }
-    else if(parent != WHEELHOUSE_NONE) { row_children[parent] = 1; }
+    if(nodes[i].role != WHEELHOUSE_ROLE_CHIP || parent == WHEELHOUSE_NONE) { continue; }
+    inlined[i] = 1;
+    if(inline_last[parent] != WHEELHOUSE_NONE) { inline_next[inline_last[parent]] = i; }
+    else { inline_first[parent] = i; }
+    inline_last[parent] = i;
+    inline_count[parent]++;
   }
   // One navigation handle per workspace: uishell_sidebar_shown_nodes keeps
   // one appearance selected.
@@ -4834,7 +4810,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
           if(hidden[i] || inlined[i] || passed[i] ||
              (owner != WHEELHOUSE_NONE && owner != i && project_open[owner] == 0.f)) { continue; }
           UIShell_SidebarNode node = nodes[i];
-          B32 children = row_children[i] || (project_owner[i] == i && inline_count[i]);
+          B32 children = node.discloses;
           String8 node_key = uishell_sidebar_string(node.key);
           // Only a plain row is a spacer: a card's height is its content's,
           // and the focused row is built wherever it is.
@@ -4899,12 +4875,12 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
             chip_measures[c].attention = uishell_sidebar_chip_attention(state, nodes[members[c]]);
           }
           F32 name_width = chip_count ? fnt_dim_from_tag_size_string(ui_top_font(), em, 0, 0, label).x+em : 0;
-          // A group's own rows line up with its title. Each level below steps
-          // in an icon's width, to three, so a child's icon sits under its
-          // parent's label: an expanded convoy shows its vessels as rows under it.
+          // A group's own rows line up with its title. Each step in is an
+          // icon's width, so a child's icon sits under its parent's label: an
+          // expanded convoy shows its vessels as rows under it. The core says
+          // how far in, in half steps, compressing deep levels.
           B32 grouped = owner != WHEELHOUSE_NONE && owner != i;
-          U64 level = Min(depth[i]-(grouped && depth[i] > 0), 3);
-          F32 indent = (grouped ? 0.3f+0.4f : 0.3f)+level*1.2f;
+          F32 indent = (grouped ? 0.3f+0.4f : 0.3f)+node.indent*0.6f;
           // A group's rows sit half an icon in from its title.
           if(owner != WHEELHOUSE_NONE && owner != i) { indent += uishell_sidebar_group_row_inset; }
           F32 status_width = em*(str8_match(kind, str8_lit("cr"), 0) ? 10.f : 1.2f);

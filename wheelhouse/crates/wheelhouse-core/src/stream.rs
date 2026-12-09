@@ -19,7 +19,7 @@ use wheelhouse_stream::{apply_list, list_ops};
 pub use wheelhouse_stream::{ListOp, SubscriptionId, UnknownSubscription};
 
 use crate::lifecycle::CloseKind;
-use crate::presentation::{Content, PlacementNode, PresentationState, Section};
+use crate::presentation::{Content, PlacementNode, PresentationState, Role, Section};
 use crate::sidebar::{ActivationError, Snapshot};
 use crate::template_config::TemplateVariableDefinition;
 use crate::{DisplayVariableValue, EntityRef, PlacementKey, PlacementLoopKey};
@@ -72,6 +72,7 @@ pub struct SectionContent {
     pub default_host: Option<String>,
     pub order: Option<i64>,
     pub pinned: bool,
+    pub role: Role,
     pub content: Content,
 }
 
@@ -95,6 +96,13 @@ pub struct NodeContent {
     /// the pin (lifecycle::close_kind).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub close: Option<CloseKind>,
+    /// How it is drawn, how many steps in, and its indentation in half
+    /// steps (presentation::Role).
+    pub role: Role,
+    pub depth: u32,
+    pub indent: u32,
+    /// It has children to show and hide.
+    pub discloses: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,6 +158,7 @@ impl SectionContent {
             default_host: section.default_host.clone(),
             order: section.order,
             pinned: section.pinned,
+            role: section.role,
             content: section.content.clone(),
         }
     }
@@ -159,6 +168,7 @@ impl SectionContent {
             && self.default_host == section.default_host
             && self.order == section.order
             && self.pinned == section.pinned
+            && self.role == section.role
             && self.content == section.content
     }
 }
@@ -179,6 +189,10 @@ impl NodeContent {
             stale: node.stale,
             has_url: node.has_url,
             close: node.close,
+            role: node.role,
+            depth: node.depth,
+            indent: node.indent,
+            discloses: node.discloses,
         }
     }
 }
@@ -198,6 +212,10 @@ fn same_content(a: &PlacementNode, b: &PlacementNode) -> bool {
         && a.stale == b.stale
         && a.has_url == b.has_url
         && a.close == b.close
+        && a.role == b.role
+        && a.depth == b.depth
+        && a.indent == b.indent
+        && a.discloses == b.discloses
 }
 
 impl StreamView {

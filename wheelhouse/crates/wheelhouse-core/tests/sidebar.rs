@@ -2,7 +2,7 @@ mod common;
 use common::{entity, patch, refs, text, Feed, CONFIG, PROVIDER};
 use std::collections::BTreeMap;
 use std::rc::Rc;
-use wheelhouse_core::presentation::{PlacementNode, PresentationState, SurfaceSnapshot, UNPLACED_WORKSPACES_SECTION};
+use wheelhouse_core::presentation::{PlacementNode, PresentationState, Role, SurfaceSnapshot, UNPLACED_WORKSPACES_SECTION};
 use wheelhouse_core::sidebar::{Action, HostEffect, Workspace};
 use wheelhouse_core::suggested_layout::PRIMARY_SLOT;
 use wheelhouse_core::{
@@ -1651,6 +1651,13 @@ fn local_sections_groups_and_refs_nest_and_present_their_targets() {
     assert_ne!(items[1].key, items[2].key, "each ghost keeps its own key");
     assert_eq!(items[0].state, PresentationState::Live { workspace_id: W42, selected: true });
     assert!(fallback(&sidebar).is_empty(), "the default group covers leftover tabs");
+    // The region holding sections is drawn as them; a section's only group
+    // passes through, so its items, the covered tab too, are its rows.
+    assert_eq!(local_section.role, Role::Container);
+    assert_eq!(made.role, Role::Section);
+    assert_eq!(made.children[0].role, Role::PassThrough);
+    assert!(made.children[0].discloses);
+    assert!(items.iter().all(|n| (n.role, n.depth, n.indent) == (Role::Row, 0, 0)), "{items:?}");
     // Attention places the vessel once; its ghosts aren't placed by its facts.
     let attention = snapshot.surface.sections.iter().find(|s| s.name == "attention").unwrap();
     assert_eq!(attention.nodes.iter().map(|n| n.entity.clone()).collect::<Vec<_>>(), vec![vessel.clone()]);
@@ -1704,6 +1711,32 @@ fn the_first_placed_default_group_covers_leftover_tabs() {
     assert_eq!(group.entity, placed);
     assert_eq!(group.children.iter().map(|n| n.entity.clone()).collect::<Vec<_>>(), vec![common::fallback(42)]);
     assert!(fallback(&sidebar).is_empty());
+}
+
+/// Groups of a section holding several are cards: a tab one covers is a row
+/// a step in, drawn level with the card's title.
+#[test]
+fn a_covered_tab_in_a_card_is_a_row_level_with_its_title() {
+    let mut sidebar = Sidebar::new(LOCAL_SECTIONS_CONFIG).unwrap();
+    let section = entity(".section", "s1");
+    let covering = entity(".group", "a-default");
+    sidebar.feed(
+        100,
+        [
+            patch(section.clone(), &[("display.label", text("Workspaces"))]),
+            patch(covering.clone(), &[(".section", refs(section.clone())), (".default", MetadataValue::Bool(true))]),
+            patch(entity(".group", "b-other"), &[(".section", refs(section.clone()))]),
+        ],
+    );
+    sidebar.observe(vec![workspace()], vec![]);
+    let snapshot = sidebar.snapshot();
+    let local = snapshot.surface.sections.iter().find(|s| s.name == "local").unwrap();
+    let group = local.nodes[0].children.iter().find(|n| n.entity == covering).unwrap();
+    assert_eq!(group.role, Role::Card);
+    assert!(group.discloses);
+    let tab = &group.children[0];
+    assert_eq!(tab.entity, common::fallback(42));
+    assert_eq!((tab.role, tab.depth, tab.indent, tab.in_card), (Role::Row, 1, 0, true));
 }
 
 /// Only the boolean `true` marks a default group; text that says "true"

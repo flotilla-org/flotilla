@@ -43,6 +43,10 @@ pub struct Section {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<i64>,
     pub pinned: bool,
+    /// How it is drawn: as a section, or, holding sections someone made, as
+    /// those sections ([`Role::Container`]).
+    #[serde(default, skip_serializing_if = "Role::is_section")]
+    pub role: Role,
     pub content: Content,
     pub nodes: Vec<Rc<PlacementNode>>,
 }
@@ -90,6 +94,138 @@ impl Section {
     }
 }
 
+/// How a frontend draws a node or section: the core decides, so frontends
+/// draw by role and don't test kinds or depth (docs/design/sidebar-rules.md,
+/// decision 9).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Role {
+    /// A row of its own, under its parent.
+    #[default]
+    Row,
+    /// A top-level project or group: a card holding the rows below it.
+    Card,
+    /// A leaf drawn inline in its parent's row.
+    Chip,
+    /// A section: a region, or one someone made (a `layout="section"` loop).
+    Section,
+    /// Holds sections someone made, and is drawn as them, not itself.
+    Container,
+    /// A section's only group: its children show as the section's own.
+    PassThrough,
+}
+
+impl Role {
+    pub fn is_row(&self) -> bool {
+        *self == Self::Row
+    }
+
+    pub fn is_section(&self) -> bool {
+        *self == Self::Section
+    }
+
+    /// Whether its children sit at its own depth, not a step in.
+    fn adds_no_step(self) -> bool {
+        matches!(self, Self::Section | Self::Container | Self::PassThrough)
+    }
+}
+
+/// Indentation, in half steps, for a node `level` steps in. Past three
+/// steps each further level adds half a step, so deep trees stay readable
+/// without a cap on depth.
+pub fn indent_half_steps(level: u32) -> u32 {
+    if level <= 3 {
+        2 * level
+    } else {
+        6 + (level - 3)
+    }
+}
+
+/// What a node's role and depth take from above it, given by its parent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Seat {
+    /// The parent's role; a region's for a top-level node.
+    parent: Role,
+    parent_collapsed: bool,
+    /// The parent is a section holding exactly one group.
+    sole_group: bool,
+    /// Steps in from its section.
+    depth: u32,
+    /// A card above it holds it.
+    in_card: bool,
+}
+
+impl Seat {
+    /// A top-level node's, in a region drawn as `role`.
+    pub(crate) fn top(role: Role) -> Self {
+        Self { parent: role, parent_collapsed: false, sole_group: false, depth: 0, in_card: false }
+    }
+
+    /// Its children's, for a node already placed.
+    fn under(parent: &PlacementNode) -> Self {
+        let seat = Self { in_card: parent.in_card, depth: parent.depth, ..Self::top(Role::Section) };
+        seat.child(parent.role, parent.collapsed, parent.children.iter().filter(|child| child.entity.kind == system::GROUP).count())
+    }
+
+    /// Its children's, for a node with this role, collapse and number of
+    /// placed `.group` children.
+    fn child(&self, role: Role, collapsed: bool, groups: usize) -> Self {
+        Self {
+            parent: role,
+            parent_collapsed: collapsed,
+            sole_group: role == Role::Section && groups == 1,
+            depth: self.depth + u32::from(!role.adds_no_step()),
+            in_card: self.in_card || role == Role::Card,
+        }
+    }
+
+    /// The role of a node of `kind` and `layout`, before its children are
+    /// known; `holds_sections` when one of them is a section.
+    fn role(&self, kind: &str, layout: Option<&str>, holds_sections: bool) -> Role {
+        if holds_sections {
+            Role::Container
+        } else if layout == Some("section") {
+            Role::Section
+        } else if kind == system::GROUP && self.sole_group {
+            Role::PassThrough
+        } else if self.depth == 0 && (kind == "project" || kind == system::GROUP) {
+            Role::Card
+        } else {
+            Role::Row
+        }
+    }
+
+    /// Whether a row becomes a chip in its parent's row: an inline leaf
+    /// without controls, in a card's row, a subject reference, or under a
+    /// collapsed row.
+    fn chip(&self, node: &PlacementNode) -> bool {
+        !matches!(self.parent, Role::Section | Role::Container)
+            && node.children.is_empty()
+            && node.content.controls.is_empty()
+            && node.layout.as_deref() == Some("inline")
+            && (self.parent == Role::Card || is_subject(&node.entity.kind) || self.parent_collapsed)
+    }
+
+    fn place(&self, node: &mut PlacementNode, role: Role) {
+        node.role = if role.is_row() && self.chip(node) { Role::Chip } else { role };
+        node.depth = self.depth;
+        node.in_card = self.in_card;
+        node.indent = indent_half_steps(self.depth - u32::from(self.in_card && self.depth > 0));
+        // A card opens and closes on any children; a row only on those that
+        // are rows while it's open: a subject chip stays a chip either way.
+        node.discloses = if node.role == Role::Card {
+            !node.children.is_empty()
+        } else {
+            node.children.iter().any(|child| child.role != Role::Chip || !is_subject(&child.entity.kind))
+        };
+    }
+}
+
+/// A subject reference: a change request or an issue, a chip wherever it is.
+fn is_subject(kind: &str) -> bool {
+    matches!(kind, "cr" | "issue")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlacementNode {
     pub key: PlacementKey,
@@ -117,8 +253,29 @@ pub struct PlacementNode {
     /// What its close control offers (lifecycle::close_kind), if anything.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub close: Option<CloseKind>,
+    /// How it is drawn ([`Role`]).
+    #[serde(default, skip_serializing_if = "Role::is_row")]
+    pub role: Role,
+    /// Steps in from its section: a section, container or pass-through adds
+    /// none for its children.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub depth: u32,
+    /// How far in it is drawn, in half steps (`indent_half_steps`): its
+    /// depth, less the card holding it, compressed past three steps.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub indent: u32,
+    /// It has children to show and hide: it draws a disclosure.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub discloses: bool,
+    /// A card above it holds it: what its indent is a step less for.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_card: bool,
     /// Retained even when collapsed, for inspection and native input handling.
     pub children: Vec<Rc<PlacementNode>>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -333,6 +490,11 @@ impl SurfaceSnapshot {
                 // A workspace has no forge URL.
                 has_url: false,
                 stale: is_stale,
+                role: Role::Row,
+                depth: 0,
+                indent: 0,
+                discloses: false,
+                in_card: false,
                 children: Vec::new(),
             }));
         }
@@ -341,14 +503,18 @@ impl SurfaceSnapshot {
         'groups: for group in default_groups {
             for section in &mut self.sections {
                 if let Some(parent) = find_node_mut(&mut section.nodes, group) {
+                    let seat = Seat::under(parent);
                     for mut node in std::mem::take(&mut nodes) {
                         let node_mut = Rc::make_mut(&mut node);
+                        seat.place(node_mut, Role::Row);
                         let mut segments = parent.key.0.clone();
                         segments.push(PlacementSegment { loop_name: UNPLACED_WORKSPACES_SECTION.into(), entity: node_mut.entity.clone() });
                         node_mut.key = PlacementKey(segments);
                         node_mut.loop_key =
                             node_mut.key.loop_key(&section.name).expect("a cover key has the default group's segment and its own");
                         parent.children.push(node);
+                        // A workspace is a row of its own.
+                        parent.discloses = true;
                     }
                     break 'groups;
                 }
@@ -359,6 +525,7 @@ impl SurfaceSnapshot {
             default_host: None,
             order: None,
             pinned: false,
+            role: Role::Section,
             content: Content {
                 fields: vec![TemplateConfigRenderedField {
                     class: TemplateConfigFieldClass::Required,
@@ -406,12 +573,15 @@ impl SurfaceSnapshot {
                 snapshot.diagnostics.push(format!("region {}: {error}", definition.name));
             }
             resolver.prefixes = repository_prefixes(&region.entities);
-            let nodes = region.entities.iter().filter_map(|entity| resolver.node(entity, definition)).collect();
+            let placed = region.entities.iter().filter(|entity| entity.placement.is_some());
+            let role = if holds_sections(placed) { Role::Container } else { Role::Section };
+            let nodes = region.entities.iter().filter_map(|entity| resolver.node(entity, definition, Seat::top(role))).collect();
             snapshot.sections.push(Section {
                 name: definition.name.clone(),
                 default_host: definition.default_host.clone(),
                 order: definition.order,
                 pinned: definition.pinned,
+                role,
                 content,
                 nodes: apply_sibling_orders(nodes, &resolver.orders),
             });
@@ -419,6 +589,11 @@ impl SurfaceSnapshot {
         kept.nodes = resolver.next;
         snapshot
     }
+}
+
+/// Whether any of these placements is a section someone made.
+fn holds_sections<'a>(mut placed: impl Iterator<Item = &'a Rc<EvaluatedPlacement>>) -> bool {
+    placed.any(|entity| entity.annotation.layout.as_deref() == Some("section"))
 }
 
 /// What resolving nodes reads besides their placements.
@@ -439,6 +614,7 @@ pub(crate) struct SurfaceContext<'a> {
 #[derive(Debug)]
 pub(crate) struct SurfaceMemo {
     placement: Rc<EvaluatedPlacement>,
+    seat: Seat,
     variables: Option<Rc<EffectiveNodeVariables>>,
     state: PresentationState,
     collapsed: bool,
@@ -470,15 +646,18 @@ struct Resolver<'a> {
 }
 
 impl Resolver<'_> {
-    fn node(&mut self, entity: &Rc<EvaluatedPlacement>, region: &SurfaceRegionDefinition) -> Option<Rc<PlacementNode>> {
+    fn node(&mut self, entity: &Rc<EvaluatedPlacement>, region: &SurfaceRegionDefinition, seat: Seat) -> Option<Rc<PlacementNode>> {
         let key = entity.placement.as_ref()?;
-        let children: Vec<_> = entity.children.iter().filter_map(|child| self.node(child, region)).collect();
+        // The collapse set holds placements toggled away from their default.
+        let collapsed = entity.annotation.default_collapsed != self.model.collapsed_placements.contains(key);
+        let placed = || entity.children.iter().filter(|child| child.placement.is_some());
+        let role = seat.role(&entity.entity.kind, entity.annotation.layout.as_deref(), holds_sections(placed()));
+        let below = seat.child(role, collapsed, placed().filter(|child| child.entity.kind == system::GROUP).count());
+        let children: Vec<_> = entity.children.iter().filter_map(|child| self.node(child, region, below)).collect();
         let children = apply_sibling_orders(children, &self.orders);
         let address = Rc::as_ptr(entity);
         let variables = self.cx.variables.get(&address).map(|memo| memo.resolved.clone());
         let state = (self.cx.state)(&entity.entity, &entity.metadata);
-        // The collapse set holds placements toggled away from their default.
-        let collapsed = entity.annotation.default_collapsed != self.model.collapsed_placements.contains(key);
         let stale = (self.cx.stale)(&entity.entity);
         let has_url = (self.cx.has_url)(&entity.entity);
         let close = (self.cx.close)(&entity.entity, &state);
@@ -490,6 +669,7 @@ impl Resolver<'_> {
                     (None, None) => true,
                     _ => false,
                 }
+                && memo.seat == seat
                 && memo.state == state
                 && memo.collapsed == collapsed
                 && memo.stale == stale
@@ -504,7 +684,7 @@ impl Resolver<'_> {
                 return Some(node);
             }
         }
-        let node = Rc::new(resolve_node(
+        let mut node = resolve_node(
             entity,
             variables.as_deref(),
             region,
@@ -515,11 +695,14 @@ impl Resolver<'_> {
             close,
             subject_label.as_deref(),
             children,
-        )?);
+        )?;
+        seat.place(&mut node, role);
+        let node = Rc::new(node);
         self.next.insert(
             address,
             SurfaceMemo {
                 placement: entity.clone(),
+                seat,
                 variables,
                 state,
                 collapsed,
@@ -724,6 +907,11 @@ fn resolve_node(
         stale,
         has_url,
         close,
+        role: Role::Row,
+        depth: 0,
+        indent: 0,
+        discloses: false,
+        in_card: false,
         children,
     })
 }

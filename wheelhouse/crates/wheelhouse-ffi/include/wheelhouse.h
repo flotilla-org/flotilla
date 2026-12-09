@@ -947,6 +947,22 @@ typedef struct BinnacleGrid BinnacleGrid;
 
 #define WHEELHOUSE_CLOSE_REMOVE 4
 
+// How a node or section is drawn (the core's Role): a row of its own; a
+// card holding the rows below it; a chip inline in its parent's row; a
+// section; a container of sections, drawn as them; or a section's only
+// group, whose children show as the section's own.
+#define WHEELHOUSE_ROLE_ROW 0
+
+#define WHEELHOUSE_ROLE_CARD 1
+
+#define WHEELHOUSE_ROLE_CHIP 2
+
+#define WHEELHOUSE_ROLE_SECTION 3
+
+#define WHEELHOUSE_ROLE_CONTAINER 4
+
+#define WHEELHOUSE_ROLE_PASS_THROUGH 5
+
 // wheelhouse_apply_intent's result: the intent was malformed, or the
 // sidebar unusable (error_out says why), and nothing changed.
 #define WHEELHOUSE_INTENT_INVALID 0
@@ -2354,6 +2370,14 @@ typedef struct {
   WheelhouseText icon;
   WheelhouseText short_label;
   WheelhouseText medium_label;
+  // How it is drawn (WHEELHOUSE_ROLE_*).
+  uint32_t role;
+  // Steps in from its section.
+  uint32_t depth;
+  // How far in it is drawn, in half steps.
+  uint32_t indent;
+  // It has children to show and hide: it draws a disclosure.
+  uint32_t discloses;
 } WheelhouseStreamNode;
 
 // A list op (WHEELHOUSE_LIST_*): INSERT reads `at` and `key`, REMOVE `at`,

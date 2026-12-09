@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use tsify::Tsify;
 use wheelhouse_core::{
     lifecycle::{CloseKind as CoreCloseKind, Home as CoreHome, HomeEdit as CoreHomeEdit},
-    presentation::{Content, PresentationState, Presented as CorePresented},
+    presentation::{Content, PresentationState, Presented as CorePresented, Role as CoreRole},
     sidebar::{HostEffect, Intent as CoreIntent, IntentReceipt},
     stream::{ListOp as CoreListOp, NodeContent, Parent, SectionContent, SidebarDelta, SidebarOp, StreamView},
     template_config::{TemplateConfigFieldClass, TemplateControlKind},
@@ -32,6 +32,32 @@ impl From<CoreCloseKind> for CloseKind {
             CoreCloseKind::Destroy => Self::Destroy,
             CoreCloseKind::RemovePin => Self::RemovePin,
             CoreCloseKind::Remove => Self::Remove,
+        }
+    }
+}
+
+/// How a node or section is drawn: the core decides, so the page draws by
+/// role and doesn't test kinds or depth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Tsify)]
+#[serde(rename_all = "kebab-case")]
+pub enum Role {
+    Row,
+    Card,
+    Chip,
+    Section,
+    Container,
+    PassThrough,
+}
+
+impl From<CoreRole> for Role {
+    fn from(role: CoreRole) -> Self {
+        match role {
+            CoreRole::Row => Self::Row,
+            CoreRole::Card => Self::Card,
+            CoreRole::Chip => Self::Chip,
+            CoreRole::Section => Self::Section,
+            CoreRole::Container => Self::Container,
+            CoreRole::PassThrough => Self::PassThrough,
         }
     }
 }
@@ -231,12 +257,20 @@ pub struct Section {
     pub default_host: Option<String>,
     pub order: Option<i64>,
     pub pinned: bool,
+    pub role: Role,
     pub content: Rendered,
 }
 
 impl From<&SectionContent> for Section {
     fn from(s: &SectionContent) -> Self {
-        Self { name: s.name.clone(), default_host: s.default_host.clone(), order: s.order, pinned: s.pinned, content: (&s.content).into() }
+        Self {
+            name: s.name.clone(),
+            default_host: s.default_host.clone(),
+            order: s.order,
+            pinned: s.pinned,
+            role: s.role.into(),
+            content: (&s.content).into(),
+        }
     }
 }
 
@@ -262,6 +296,13 @@ pub struct Node {
     /// What its close control offers: close-workspace with `keep` for
     /// detach, without it for destroy; a pin's removes the pin.
     pub close: Option<CloseKind>,
+    pub role: Role,
+    /// Steps in from its section.
+    pub depth: u32,
+    /// How far in it is drawn, in half steps.
+    pub indent: u32,
+    /// It has children to show and hide.
+    pub discloses: bool,
 }
 
 impl From<&NodeContent> for Node {
@@ -280,6 +321,10 @@ impl From<&NodeContent> for Node {
             stale: n.stale,
             has_url: n.has_url,
             close: n.close.map(Into::into),
+            role: n.role.into(),
+            depth: n.depth,
+            indent: n.indent,
+            discloses: n.discloses,
         }
     }
 }

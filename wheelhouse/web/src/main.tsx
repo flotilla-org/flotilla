@@ -70,9 +70,9 @@ function NodeRow(props: { section: SectionModel; nodeKey: string }) {
   const children = () => props.section.children[props.nodeKey] ?? [];
   const state = () => node().state;
   return (
-    <li classList={{ stale: node().stale, attention: node().content.presented.attention }} data-key={props.nodeKey}>
+    <li classList={{ stale: node().stale, attention: node().content.presented.attention }} data-key={props.nodeKey} data-role={node().role}>
       <div class="row">
-        <Show when={children().length > 0} fallback={<span class="caret" />}>
+        <Show when={node().discloses} fallback={<span class="caret" />}>
           <button class="caret" aria-label="toggle" onClick={() => intend({ intent: "toggle-placement", key: props.nodeKey })}>
             {node().collapsed ? "▸" : "▾"}
           </button>
