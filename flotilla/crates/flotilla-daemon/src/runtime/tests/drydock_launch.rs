@@ -438,6 +438,108 @@ async fn a_vessel_on_the_host_filesystem_takes_its_layer_below_its_own_prefix() 
     stand_in.clean_up();
 }
 
+// #4750: a drydock container vessel whose processes run as a non-root user (#4705) starts its
+// crew's terminal session, and cleat, running as that user, creates its runtime root where the
+// vessel's environment names it. That is below the vessel's own writable prefix, which its agent
+// made for that user, not the contained tools' fixed `/var/lib/flotilla/cleat`, which only the
+// built-in Docker route mounts and nothing in a drydock vessel makes the user's.
+#[tokio::test(start_paused = true)]
+async fn a_drydock_container_vessel_running_as_a_non_root_user_starts_its_crews_terminal_session() {
+    use std::os::unix::fs::MetadataExt;
+    let mut stand_in = stand_in(None, true).await;
+    let root = stand_in.root().to_path_buf();
+    // The stand-in vessel is this host, so its processes run as this test's user: the vessel
+    // names that user, as a drydock vessel on its storage host names the checkouts' owner.
+    let metadata = fs::metadata(&root).expect("root metadata");
+    let user = flotilla_resources::EnvironmentUser { uid: metadata.uid(), gid: metadata.gid() };
+    if user.uid == 0 {
+        eprintln!("skipped: run as root, every directory is the vessel user's");
+        stand_in.clean_up();
+        return;
+    }
+    stand_in.spec.cloud_sandbox.as_mut().expect("drydock spec").user = Some(user);
+    let env_id = stand_in.env_id.clone();
+    let provisioning =
+        held(DockerControllerRuntime { state: Arc::clone(&stand_in.state) }.provision_environment(env_id.as_str(), &stand_in.spec))
+            .await
+            .expect("a drydock vessel is provisioned");
+    let flotilla_provisioning::reconcilers::EnvironmentProvisioning::Cloud(cloud) = provisioning else {
+        panic!("a cloud sandbox is provisioned as one")
+    };
+    assert!(!cloud.provider_descriptor.capabilities.host_filesystem, "a container vessel");
+    engine_environments(&stand_in.state.daemon).ready(
+        env_id.as_str(),
+        &cloud.backing_id,
+        flotilla_resources::environment_records::LaunchFacts {
+            image_ref: Some(cloud.image_ref.clone()),
+            provider_descriptor: Some(*cloud.provider_descriptor.clone()),
+            ..Default::default()
+        },
+    );
+    let handle = stand_in.handle().await.expect("provisioned handle");
+    assert_eq!(vessel_user(&stand_in, &root).await.expect("a process"), format!("{}:{}", user.uid, user.gid));
+
+    let session = flotilla_resources::TerminalSessionSpec {
+        env_ref: env_id.to_string(),
+        role: "coder".to_string(),
+        source: TerminalSessionSource::Agent {
+            selector: Selector { capability: "code".to_string(), adapter: Some("claude-code".to_string()), model: None, shape: None },
+            brief: flotilla_resources::TerminalBrief {
+                artifact_digest: None,
+                path: ".flotilla/briefs/coder.md".to_string(),
+                content: "Implement the issue.".to_string(),
+                copies: Vec::new(),
+            },
+            context: Box::new(flotilla_resources::TerminalCrewContext {
+                namespace: NAMESPACE.to_string(),
+                convoy: stand_in.convoy.clone(),
+                vessel_ref: stand_in.vessel.clone(),
+            }),
+        },
+        cwd: root.join("skill-source").display().to_string(),
+        env: BTreeMap::new(),
+        pool: "fake-terminals".to_string(),
+    };
+    held(TerminalControllerRuntime { state: Arc::clone(&stand_in.state) }.ensure_session(
+        "terminal-demo-work-coder",
+        &first_launch("terminal-demo-work-coder"),
+        (&session).into(),
+        &[],
+    ))
+    .await
+    .expect("the crew's terminal session starts");
+    assert_eq!(stand_in.pool.ensured.lock().await.len(), 1, "one launch");
+
+    // Cleat, launched in the vessel with its environment and as its user, creates its runtime
+    // root and keeps its state there, as `cleat launch` does before its daemon starts.
+    let commands = handle.agent().commands();
+    let created = held(commands.run(
+        "sh",
+        &[
+            "-c",
+            "mkdir -p \"$CLEAT_RUNTIME_DIR/default\" && : > \"$CLEAT_RUNTIME_DIR/default/daemon.pid\" && printf %s \"$CLEAT_RUNTIME_DIR\"",
+        ],
+        Path::new("/"),
+        &ChannelLabel::Default,
+    ))
+    .await;
+    let runtime_root = PathBuf::from(created.expect("cleat creates its runtime root as the vessel's user"));
+    let digest = format!("{:x}", sha2::Sha256::digest(env_id.as_str().as_bytes()));
+    let base = held(handle.agent().writable_base()).await.expect("writable base");
+    assert_eq!(runtime_root, base.join("vessel-layers").join(&digest[..16]).join("cleat"), "below the vessel's own prefix");
+    let owner = fs::metadata(&runtime_root).expect("runtime root");
+    assert_eq!((owner.uid(), owner.gid()), (user.uid, user.gid), "the vessel's user owns cleat's state");
+    held(handle.destroy()).await.expect("destroy");
+    let home = flotilla_resources::account_access::requester_home(
+        Path::new(flotilla_environment::environment::runner::CONTAINED_WRITABLE_CONFIG_BASE),
+        &stand_in.convoy,
+        "coder",
+        "claude",
+    );
+    let _ = fs::remove_dir_all(home.parent().and_then(Path::parent).expect("convoy homes"));
+    stand_in.clean_up();
+}
+
 // #4703: a vessel's environment that drydock made but the adapter refused a handle for (here, a
 // drydock that records no platform) is kept, failed, rather than given up. Abandoning its convoy
 // ends the vessel, and the environment's own release destroys what drydock made by provider and
@@ -1437,6 +1539,8 @@ impl EnvironmentToolFactory for GenerationCli {
             )));
         }
         let guest = self.root.join("vessel/opt/flotilla/bin");
+        let cleat_state = self.root.join("contained-cleat");
+        fs::create_dir_all(&cleat_state).map_err(|error| error.to_string())?;
         Ok(EnvironmentTool::new("flotilla", guest.join("flotilla"))
             .with_environment(EnvironmentVariableUpdate::prepend_path("PATH", guest.to_string_lossy()))
             .with_asset(EnvironmentToolAsset::new(
@@ -1453,7 +1557,17 @@ impl EnvironmentToolFactory for GenerationCli {
                 EnvironmentToolAssetAccess::SharedWritable,
                 "the daemon socket",
             ))
-            .with_environment(EnvironmentVariableUpdate::set(DAEMON_SOCKET_ENV, "/run/flotilla-daemon/flotilla.sock", "the daemon socket")))
+            .with_environment(EnvironmentVariableUpdate::set(DAEMON_SOCKET_ENV, "/run/flotilla-daemon/flotilla.sock", "the daemon socket"))
+            // Cleat's state as the contained cleat tool declares it: a writable directory at
+            // the fixed path, which the built-in Docker route mounts from this host.
+            .with_asset(EnvironmentToolAsset::new(
+                cleat_state,
+                ENVIRONMENT_CLEAT_RUNTIME_DIR,
+                EnvironmentToolAssetKind::Directory,
+                EnvironmentToolAssetAccess::SharedWritable,
+                "durable cleat state",
+            ))
+            .with_environment(EnvironmentVariableUpdate::set("CLEAT_RUNTIME_DIR", ENVIRONMENT_CLEAT_RUNTIME_DIR, "durable cleat state")))
     }
 }
 
