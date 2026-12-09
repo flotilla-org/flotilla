@@ -102,7 +102,7 @@ fn count(conn: &Connection, table: &str) -> i64 {
 
 // Behaviour: a store created before a state that carries data, here a message's Dropped, opens
 // under the build that adds it: the state's code comes with a row guard the stored table lacks,
-// which no stored row can fail. Its messages are kept, and a dropped message is written.
+// which none of this store's own rows can fail. Its messages are kept, and a dropped message is written.
 #[test]
 fn a_store_from_before_a_guarded_state_opens_with_it() {
     let older = narrowed(registry().expect("registry"), &[("message", "state", "dr")]);

@@ -80,6 +80,50 @@ mod required {
     }
 }
 
+/// A desk whose hold an earlier build knows two ways of, and a later build a third, whose datum
+/// the table guards.
+mod desk_earlier {
+    use flotilla_schema::{Stored, Unknown};
+
+    #[derive(Debug, Clone, PartialEq, Eq, Stored)]
+    pub enum Hold {
+        #[store(code = "c1")]
+        Free,
+        #[store(code = "c2")]
+        Parked { until: u64 },
+        #[store(unknown)]
+        Unknown(Unknown),
+    }
+
+    #[derive(Debug, Clone, PartialEq, Stored)]
+    #[store(kind = "Desk", code = "k3")]
+    pub struct Desk {
+        pub hold: Hold,
+    }
+}
+
+mod desk_later {
+    use flotilla_schema::{Stored, Unknown};
+
+    #[derive(Debug, Clone, PartialEq, Eq, Stored)]
+    pub enum Hold {
+        #[store(code = "c1")]
+        Free,
+        #[store(code = "c2")]
+        Parked { until: u64 },
+        #[store(code = "c3")]
+        Snoozed { reason: String },
+        #[store(unknown)]
+        Unknown(Unknown),
+    }
+
+    #[derive(Debug, Clone, PartialEq, Stored)]
+    #[store(kind = "Desk", code = "k3")]
+    pub struct Desk {
+        pub hold: Hold,
+    }
+}
+
 fn earlier_kinds() -> KindRegistry {
     let mut kinds = KindRegistry::new();
     kinds.register::<earlier::Ticket>().expect("earlier ticket");
@@ -193,6 +237,43 @@ fn a_later_homes_unknown_code_is_kept_and_reads_as_unknown() {
     write.commit().expect("commit");
     let phase = load::<earlier::Ticket>(&mut earlier, "parked", "far").phase.value;
     assert!(matches!(phase, earlier::Phase::Unknown(code) if code.code().as_str() == "c3"), "{phase:?}");
+}
+
+// Behaviour: a later build opens an earlier build's replica holding a later home's desk in a hold
+// the earlier build did not know, so without the datum the later build's table requires. The store
+// opens: its own desk is kept, and the other home's desk, whose row the later table refuses, is left
+// out of the rebuilt table, its identity waiting at sequence zero for that home's records again.
+#[test]
+fn a_later_build_opens_a_replica_holding_a_row_its_guards_refuse() {
+    let kinds = |later: bool| {
+        let mut kinds = KindRegistry::new();
+        if later {
+            kinds.register::<desk_later::Desk>().expect("later desk");
+        } else {
+            kinds.register::<desk_earlier::Desk>().expect("earlier desk");
+        }
+        kinds
+    };
+    let mut far = Store::open(Connection::open_in_memory().expect("SQLite"), "far", kinds(true)).expect("later home");
+    let mut write = far.write().expect("write");
+    let snoozed = desk_later::Desk { hold: desk_later::Hold::Snoozed { reason: "lunch".into() } };
+    write.insert("snoozed", &snoozed, &origin()).expect("desk");
+    write.commit().expect("commit");
+    let entries = far.read().expect("read").changes_since("far", 0, 10).expect("log");
+
+    let mut near = Store::open(Connection::open_in_memory().expect("SQLite"), "near", kinds(false)).expect("earlier replica");
+    let mut write = near.write().expect("write");
+    let own = desk_earlier::Desk { hold: desk_earlier::Hold::Parked { until: 9 } };
+    write.insert("own", &own, &origin()).expect("own desk");
+    carry_changes(&mut far, &mut write, &entries);
+    assert!(matches!(write.apply(&entries[0]), Ok(Applied::Applied(_))));
+    write.commit().expect("commit");
+
+    let mut near = Store::open(near.into_connection(), "near", kinds(true)).expect("the later build opens the replica");
+    assert_eq!(load::<desk_later::Desk>(&mut near, "own", "near").hold, desk_later::Hold::Parked { until: 9 });
+    let mut read = near.read().expect("read");
+    let id = read.resolve(desk_later::Desk::CODE, "snoozed", "far").expect("resolve").expect("the identity stays");
+    assert!(read.load::<desk_later::Desk>(id).expect("load").is_none(), "the refused row is left out");
 }
 
 // Behaviour: an earlier build seeds its replica of a later home from that home's snapshot, which
