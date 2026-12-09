@@ -89,10 +89,6 @@ pub struct StallNudgePolicy {
     /// Continuous idle required before nudging; defaults to three minutes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_grace_seconds: Option<u32>,
-    /// Shim `stall-max-refusals`: the retired refusal policy, read and never written or enforced.
-    /// Retires when no stored workflow snapshot holds it.
-    #[serde(default, skip_serializing)]
-    pub max_refusals: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]

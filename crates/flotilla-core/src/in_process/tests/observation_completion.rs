@@ -382,7 +382,7 @@ async fn pr_submission_observation_case(rate_limited: bool, missing_artifact: bo
         cascade: None,
         stall_nudges: indexmap::IndexMap::from([(
             "work/coder".to_string(),
-            flotilla_resources::StallNudgePolicy { max_per_episode: 2, max_refusals: None, idle_grace_seconds: Some(0) },
+            flotilla_resources::StallNudgePolicy { max_per_episode: 2, idle_grace_seconds: Some(0) },
         )]),
         supervision: Some(vec![flotilla_resources::SupervisionTarget::ConvoyCrew {
             vessel: "work".to_string(),
@@ -481,7 +481,6 @@ async fn pr_submission_observation_case(rate_limited: bool, missing_artifact: bo
     assert_eq!(runner.calls.lock().unwrap().len(), calls, "a submission does not poll the forge");
     let status = convoys.get("flotilla", &refused).await.unwrap().status.unwrap();
     assert!(status.subjects.iter().any(|entry| entry.subject.id == "2200"));
-    assert!(status.crew_work["work"]["coder"].completion_refusal.is_none());
     assert_eq!(status.crew_work["work"]["coder"].phase, CrewWorkPhase::Working);
     assert!(status.stalled.is_none());
     assert!(turns.0.lock().unwrap().is_empty());

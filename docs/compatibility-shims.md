@@ -31,7 +31,6 @@ An optional field that an older record omits is not a shim: absent stays absent.
 | `convoy-spec-issues-change-request` | `crates/flotilla-resources/src/convoy.rs`, `ConvoySpecRecord` | The pre-subject `issues` and `change_request` fields | No stored convoy spec holds them |
 | `convoy-unstored-role` | `crates/flotilla-state-machines/src/machines/convoy.rs`, `ConvoySpec::role`; `crates/flotilla-engine-convoys/src/convoy_records.rs` | A launch admitted before its role was stored | No open convoy lacks a role |
 | `crew-completion-conditions-decoder` | `crates/flotilla-resources/src/workflow_template.rs`, `CrewSpecRecord` | `completion_conditions` and `completion_expectations` | No stored template or frozen convoy snapshot holds them |
-| `crew-completion-refusal` | `crates/flotilla-resources/src/convoy.rs`, `completion_refusal` | Retired completion refusal records, never written | No stored claim holds one |
 | `crew-home-key-label` | `crates/flotilla-resources/src/workflow_template.rs`, `RETIRED_CREW_HOME_KEY_LABEL` | The interim caller-home label on frozen crews | No stored frozen crew carries it |
 | `crew-home-keys-env` | `crates/flotilla-resources/src/credential.rs`, `RETIRED_CREW_HOME_KEYS_ENV`; `crates/flotilla-provisioning/src/stored/environment.rs` | The interim role-to-home-key map in an Environment's env | No stored Environment carries it |
 | `definition-legacy-field-dot` | `crates/flotilla-store/src/definition.rs`, `legacy_field` | Definition fields with no merge entry | Retires with the old-store import |
@@ -64,7 +63,6 @@ An optional field that an older record omits is not a shim: absent stays absent.
 | `retire-host-observation-tender-instance` | `crates/flotilla-provisioning/src/stored/host.rs`, `register` | The retired `tender_instance` column, dropped on open | No store holds it |
 | `retired-cloud-sandbox-realisation` | `crates/flotilla-resources/src/fulfilment_kind.rs`, `RetiredCloudSandbox`; `crates/flotilla-provisioning/src/stored/placement.rs` | Cloud sandbox kinds from before kinds named their drydockd | No stored FulfilmentKind holds one |
 | `retired-staged-image-build` | `crates/flotilla-resources/src/image_build.rs`, `ImageBuildResourceSpec::Retired`, `RetiredImageBuildRecord` | Per-stage image build records | No stored ImageBuild holds one |
-| `stall-max-refusals` | `crates/flotilla-resources/src/workflow_template.rs`, `StallNudgePolicy::max_refusals` | The retired refusal policy, never written or enforced | No stored workflow snapshot holds it |
 | `supervision-message-reconstruct` | `crates/flotilla-resources/src/convoy.rs`, `supervision_message` | Stall conditions without a supervision message, whose key is reconstructed | No stored stall condition lacks one |
 | `vanish-cause-bare-lost` | `crates/flotilla-state-machines/src/machines/lifecycle.rs`, `VanishCauseRecord` | A bare `Lost` vanish cause | No log holds one |
 | `vessel-policy-ref-aliases` | `crates/flotilla-resources/src/vessel.rs`, `VesselSpec`, `VesselStatus` | `placement_policy_ref`, `observed_policy_ref`, `observed_policy_version` | No stored vessel holds them |
@@ -99,7 +97,6 @@ An optional field that an older record omits is not a shim: absent stays absent.
 | `codex-notify-payload` | `crates/flotilla-agent/src/hooks.rs`; `crates/flotilla-resources/src/terminal_session.rs`, `codex_native_hooks`, `codex_completed_after` | Crews and homes installed with Codex's notify hook | No crew home or running crew uses notify |
 | `pre-env-socket-vessel-identity` | `crates/flotilla-daemon/src/server/caller.rs`, `legacy_crew_identity` | Vessels that mount the main run directory instead of an environment socket | No such vessel remains |
 | `skill-source-dir` | `crates/flotilla-environment/src/environment/runner.rs`, `skill_source_dir` | Stale skill source tokens in older vessels, kept out of session capture | No such vessel remains |
-| `tui-handoff-command-echo` | `crates/flotilla-tui/src/app/mod.rs`, `_previous_command_echo` | The older TUI handoff shape | No handoff written by an older build is read |
 
 ## Host-local config
 

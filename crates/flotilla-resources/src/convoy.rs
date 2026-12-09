@@ -1855,10 +1855,6 @@ pub struct CrewWorkState {
     /// producers migrate onto the evidence-backed protocol.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claim_evidence: Option<SettlementClaimEvidence>,
-    /// Shim `crew-completion-refusal`: reads a retired refusal record and never writes one;
-    /// promise settlement has no claim refusal path. Retires when no stored claim holds it.
-    #[serde(default, skip_serializing)]
-    pub completion_refusal: Option<CrewCompletionRefusal>,
 }
 
 /// Machine-readable remedies, independent of the human-facing expectation.
@@ -1867,18 +1863,6 @@ pub struct CrewWorkState {
 pub enum CrewCompletionRefusalCause {
     ConflictingChangeRequest { service: String, scope: String, number: u64 },
     MissingChangeRequestObservation { service: String, scope: String, number: u64 },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
-pub struct CrewCompletionRefusal {
-    pub expectation: String,
-    /// Previous-generation refusals have no typed causes. Remove the default
-    /// one fleet roll after deployment (ADR 0047). Always write the new shape.
-    #[serde(default)]
-    pub causes: Vec<CrewCompletionRefusalCause>,
-    pub consecutive_count: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2577,7 +2561,6 @@ impl ConvoyStatusPatch {
                     state.finished_at = None;
                     state.message = None;
                     state.completion_turn = None;
-                    state.completion_refusal = None;
                 } else {
                     return;
                 }
@@ -2602,7 +2585,6 @@ impl ConvoyStatusPatch {
                 clear_nudge_budget(status, vessel, role);
                 let completion_turn = preceding_turn(status, vessel, role, *finished_at);
                 if let Some(state) = status.crew_work.get_mut(vessel).and_then(|crew| crew.get_mut(role)) {
-                    state.completion_refusal = None;
                     // Duplicate settlement is sticky; changing the settled outcome records its own time.
                     if state.phase != CrewWorkPhase::Done
                         || disposition.as_ref().is_some_and(|disposition| state.disposition.as_ref() != Some(disposition))

@@ -280,24 +280,36 @@ fn retracted_unlinked_submission_does_not_recreate_observation(tc: hegel::TestCa
         let address = flotilla_resources::address::stored_change_request_address("github.com", "flotilla-org/rigging", 70, &[]).unwrap();
         let subject = flotilla_resources::address::subject_for(&address).unwrap();
         let status = ConvoyStatus { workflow_snapshot: Some(stock_snapshot("single-agent")), ..Default::default() };
-        let mistaken = home.admit("mistaken-submission", ConvoySpec::builder().project_ref("flotilla".into()).workflow_ref("single-agent".into()).build(), status).await;
+        let mistaken = home
+            .admit(
+                "mistaken-submission",
+                ConvoySpec::builder().project_ref("flotilla".into()).workflow_ref("single-agent".into()).build(),
+                status,
+            )
+            .await;
         let mistaken = mistaken.as_str();
         let vessel = home.vessel(mistaken, "work", "env");
         home.seat(mistaken, (&vessel, "work"), ("coder", "mistaken-coder"), CrewWorkPhase::Working).await;
         // The coder submitted the wrong PR, and an operator retracted it. Its audit history stays.
         let operations = [
-            (Actor::Crew, PromiseOperation::Submit {
-                id: "mistaken-pr".into(),
-                kind: PromiseKind::Pr,
-                source: PromiseSource::Crew,
-                submission: Submission {
-                    reference: "cr/github.com/flotilla-org/rigging/70".into(),
-                    metadata: BTreeMap::new(),
-                    submitted_at: Some(flotilla_resources::clock::now()),
-                    verdict: None,
+            (
+                Actor::Crew,
+                PromiseOperation::Submit {
+                    id: "mistaken-pr".into(),
+                    kind: PromiseKind::Pr,
+                    source: PromiseSource::Crew,
+                    submission: Submission {
+                        reference: "cr/github.com/flotilla-org/rigging/70".into(),
+                        metadata: BTreeMap::new(),
+                        submitted_at: Some(flotilla_resources::clock::now()),
+                        verdict: None,
+                    },
                 },
-            }),
-            (Actor::Operator { principal: "operator".into() }, PromiseOperation::Retract { id: "mistaken-pr".into(), reason: "incorrect PR number".into() }),
+            ),
+            (
+                Actor::Operator { principal: "operator".into() },
+                PromiseOperation::Retract { id: "mistaken-pr".into(), reason: "incorrect PR number".into() },
+            ),
         ];
         for (actor, operation) in &operations {
             let convoy = convoys.get("flotilla", mistaken).await.unwrap();
@@ -310,14 +322,7 @@ fn retracted_unlinked_submission_does_not_recreate_observation(tc: hegel::TestCa
         // The coder owes nothing else: the operator rules its other promises kept.
         home.keep(mistaken, "work", "coder").await;
         let status = convoys.get("flotilla", mistaken).await.unwrap().status.unwrap();
-        // Decode the old refusal shape, which the current writer no longer emits.
-        let mut stored = serde_json::to_value(&status).unwrap();
-        stored["crew_work"]["work"]["coder"]["completion_refusal"] = serde_json::json!({
-            "expectation": "cr/github.com/flotilla-org/rigging/70", "consecutive_count": 2,
-            "causes": [{"kind": "missing_change_request_observation", "service": "github.com", "scope": "flotilla-org/rigging", "number": 70}]
-        });
-        let restored: ConvoyStatus = serde_json::from_value(stored).unwrap();
-        assert!(restored.crew_work["work"]["coder"].completion_refusal.is_some());
+        let restored = status;
         let convoy = convoys.get("flotilla", mistaken).await.unwrap();
         assert!(flotilla_resources::expected_change_request_leaves(&convoy, &[]).unwrap().is_empty());
         assert!(
@@ -336,19 +341,25 @@ fn retracted_unlinked_submission_does_not_recreate_observation(tc: hegel::TestCa
         }
         let name = cr_name("github.com", "flotilla-org/rigging", 70);
         let requests = surface.listed::<ChangeRequest>();
-        requests.create("flotilla", &InputMeta::builder().name(name.clone()).build(), ChangeRequestSpec::builder()
+        requests
+            .create(
+                "flotilla",
+                &InputMeta::builder().name(name.clone()).build(),
+                ChangeRequestSpec::builder()
                     .service("github.com".into())
                     .scope("flotilla-org/rigging".into())
                     .number(70)
                     .observing_authority("test-host".into())
-                    .build())
+                    .build(),
+            )
             .await
             .unwrap();
         let wake = supervision_wake(&home);
         let refresher = &wake.subscriptions.inner.change_requests;
         refresher.sweep_undemanded().await.unwrap();
         for _ in 0..reconciliations {
-            let mut snapshot = convoys.local("flotilla").await.unwrap().into_iter().map(|c| (c.metadata.name.clone(), c)).collect::<HashMap<_, _>>();
+            let mut snapshot =
+                convoys.local("flotilla").await.unwrap().into_iter().map(|c| (c.metadata.name.clone(), c)).collect::<HashMap<_, _>>();
             // Exercise the old decoded refusal: the current writer omits it.
             snapshot.get_mut(mistaken).unwrap().status = Some(restored.clone());
             wake.sync_rows("flotilla", &snapshot).await.unwrap();
