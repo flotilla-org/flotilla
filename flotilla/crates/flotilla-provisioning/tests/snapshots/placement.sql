@@ -61,7 +61,7 @@ CREATE TABLE "fulfilment_kind" (
   "version" INTEGER NOT NULL,
   "host_ref" TEXT NOT NULL,
   "pool" TEXT NOT NULL,
-  "cost_class" TEXT NOT NULL CHECK ("cost_class" IN ('me', 'oi', 'si')),
+  "cost_class" TEXT NOT NULL,
   "realisation" BLOB NOT NULL
 ) STRICT;
 CREATE TABLE "fulfilment_kind_grants" (
