@@ -103,6 +103,9 @@ pub struct NodeContent {
     pub indent: u32,
     /// It has children to show and hide.
     pub discloses: bool,
+    /// It shows its subject away from the subject's home.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reference: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -193,6 +196,7 @@ impl NodeContent {
             depth: node.depth,
             indent: node.indent,
             discloses: node.discloses,
+            reference: node.reference,
         }
     }
 }
@@ -216,6 +220,7 @@ fn same_content(a: &PlacementNode, b: &PlacementNode) -> bool {
         && a.depth == b.depth
         && a.indent == b.indent
         && a.discloses == b.discloses
+        && a.reference == b.reference
 }
 
 impl StreamView {

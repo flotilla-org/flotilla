@@ -34,7 +34,9 @@ test.beforeEach(async ({ page }) => {
 
 test("the page shows the fixture as the core presents it", async ({ page }) => {
   const view = await compare(page);
-  expect(shown(view)).toBeGreaterThan(5);
+  // The fixture's projects and their convoys, which start collapsed on
+  // their sessions and sub-convoys.
+  expect(shown(view)).toBeGreaterThan(3);
   await expect(page.locator("li[data-key]")).toHaveCount(shown(view));
 });
 

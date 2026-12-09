@@ -8,22 +8,24 @@
 #define ChipSession "host:h/convoy:build/role:reviewer/session:s2"
 #define ChipPatch(kind, id, rest) "{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"" kind "\",\"id\":\"" id "\"}},\"source_id\":\"flotilla-tables\"," rest "}"
 
-// The daily driver with a convoy's sessions inline under it too, first, so
-// a convoy has an inline workspace child, which its collapse turns into a
-// row.
+// The convoy rule's entry for its change requests, in daily-driver.kdl.
+#define ChipCrEntry "kind \"cr\" role=\"chip\" inline=true tier=\"medium\" order=\"display.label\""
+
+// The daily driver with a convoy's sessions, ended ones too, inline under
+// it, first, so a convoy has an inline workspace child, which its collapse
+// turns into a row.
 internal String8
 uishell_chip_config(Arena *arena)
 {
   String8 config = str8_cstring((char *)uishell_sidebar_daily_config);
-  String8 loop = str8_lit("  for \"cr\" kind=\"cr\" tier=\"medium\" layout=\"inline\"");
-  U64 at = str8_find_needle(config, 0, loop, 0);
+  U64 at = str8_find_needle(config, 0, str8_lit(ChipCrEntry), 0);
   if(at >= config.size)
   {
-    fprintf(stderr, "FAIL chip fixture: daily-driver.kdl's convoy template has no change request loop to put sessions before\n");
+    fprintf(stderr, "FAIL chip fixture: daily-driver.kdl's convoy rule has no change request entry to put sessions before\n");
     return config;
   }
-  return push_str8f(arena, "%S  for \"session\" kind=\"session\" layout=\"inline\" {\n    match \"subject.parent\" of=\"convoy\"\n"
-    "    order \"display.label\"\n    apply-template \"session/native\"\n  }\n%S", str8_prefix(config, at), str8_skip(config, at));
+  return push_str8f(arena, "%Skind \"session\" name=\"inline-session\" inline=true order=\"display.label\"\n    %S",
+    str8_prefix(config, at), str8_skip(config, at));
 }
 
 // What a box draws: its text, its font and its text's colour.
@@ -76,7 +78,7 @@ uishell_tool_strip_chip_diagnostics(RD_WindowState *ws, UIShell_SidebarState *fi
     "\"set\":{\"presentation.icon\":{\"value\":{\"type\":\"text\",\"value\":\"code\"}}},\"unset\":[]"));
   ok = wheelhouse_apply_patch_json(fixture->core, 0, provider, uishell_sidebar_text(code_patch), 0) && ok;
   uishell_sidebar_refresh(fixture);
-  String8 loop = str8_lit("for \"cr\" kind=\"cr\" tier=\"medium\" layout=\"inline\"");
+  String8 loop = str8_lit(ChipCrEntry);
   U64 loop_at = str8_find_needle(config, 0, loop, 0);
   ok = loop_at < config.size && ok;
   WheelhouseEntity convoy = uishell_sidebar_entity(uishell_sidebar_host_provider, str8_lit("convoy"), str8_lit(UIShell_FixtureBuild));
@@ -115,12 +117,13 @@ uishell_tool_strip_chip_diagnostics(RD_WindowState *ws, UIShell_SidebarState *fi
     }
     if(phase == 3 && loop_at < config.size)
     {
-      // Nothing places a change request, so its kind's own compact template
-      // says what its chip presents.
-      String8 unplaced_config = push_str8f(scratch.arena, "%Sfor \"cr\" kind=\"unplaced\"%S"
+      // Nothing places a change request (the convoy's entry for them matches
+      // none, so they aren't left to the default rule), so its kind's own
+      // compact template says what its chip presents.
+      String8 unplaced_config = push_str8f(scratch.arena, "%Skind \"cr\" {\n      match \"entity.kind\" value=\"unplaced\"\n    }%S"
         "template \"cr/compact\" slot=\"compact\" node-kind=\"entity\" {\n  use \"wheelhouse/chip-presentation\"\n"
         "  field \"readiness\" key=\"change_request.readiness\" presents=\"status\"\n}\n",
-        str8_prefix(config, loop_at), str8_skip(config, loop_at+str8_lit("for \"cr\" kind=\"cr\"").size));
+        str8_prefix(config, loop_at), str8_skip(config, loop_at+loop.size));
       String8 live = str8_lit(ChipPatch("session", ChipSession,
         "\"set\":{\"subject.state\":{\"value\":{\"type\":\"text\",\"value\":\"Live\"}}},\"unset\":[]"));
       ok = wheelhouse_apply_patch_json(fixture->core, 0, provider, uishell_sidebar_text(live), 0) && ok;

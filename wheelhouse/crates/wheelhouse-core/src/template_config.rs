@@ -56,6 +56,7 @@ pub fn parse_template_config_kdl(input: &str) -> Result<ExternalTemplateConfig, 
         .filter(|node| node.name().value() == "visibility")
         .map(parse_kdl_visibility)
         .collect::<Result<Vec<_>, _>>()?;
+    let tree = parse_kdl_tree(&document)?;
     let workspaces = document
         .nodes()
         .iter()
@@ -77,6 +78,7 @@ pub fn parse_template_config_kdl(input: &str) -> Result<ExternalTemplateConfig, 
         placements,
         visibility,
         workspaces,
+        tree,
     };
     config.validate()?;
     Ok(config)
@@ -105,6 +107,9 @@ pub struct ExternalTemplateConfig {
     pub visibility: Vec<PlacementVisibility>,
     #[serde(default)]
     pub workspaces: Vec<WorkspaceDefinition>,
+    /// The sidebar's tree, drawn by rules.
+    #[serde(default)]
+    pub tree: TreeRules,
 }
 
 /// An entity kind whose entities are workspace subjects: each opens a
@@ -348,7 +353,32 @@ impl ExternalTemplateConfig {
                     )));
                 }
             }
+            if let Some(roots) = region.roots.as_deref() {
+                if region.placement.is_some() {
+                    return Err(TemplateConfigError::Validation(format!("region {} names both a placement and roots", region.name)));
+                }
+                if !self.tree.roots.iter().any(|declared| declared.name == roots) {
+                    return Err(TemplateConfigError::Validation(format!(
+                        "region {} names roots {roots}, which are not declared",
+                        region.name
+                    )));
+                }
+                // Each subject has one home: two regions drawing the same
+                // roots would place each twice.
+                if let Some(other) = self
+                    .regions
+                    .iter()
+                    .take_while(|other| !std::ptr::eq(*other, region))
+                    .find(|other| other.roots.as_deref() == Some(roots))
+                {
+                    return Err(TemplateConfigError::Validation(format!(
+                        "regions {} and {} both name roots {roots}; each roots block is drawn once",
+                        other.name, region.name
+                    )));
+                }
+            }
         }
+        self.tree.validate(&visibility_names)?;
         Ok(())
     }
 }
@@ -530,6 +560,10 @@ pub struct TemplateConfigCatalog {
     placements: Vec<PlacementDefinition>,
     visibility: Vec<PlacementVisibility>,
     workspace_kinds: BTreeSet<String>,
+    /// The tree's rules, from the layer whose regions are used.
+    tree: TreeRules,
+    /// Each roots block's entries as loops, for matching them in the index.
+    root_loops: Vec<Vec<PlacementLoop>>,
 }
 
 impl Default for TemplateConfigCatalog {
@@ -559,8 +593,11 @@ impl TemplateConfigCatalog {
             .filter(|variable| seen_display_variables.insert(variable.name.clone()))
             .cloned()
             .collect();
-        let regions =
-            layers.iter().find_map(|layer| (!layer.config.regions.is_empty()).then(|| layer.config.regions.clone())).unwrap_or_default();
+        // A layer's regions come with the tree rules beside them.
+        let (regions, tree) = layers
+            .iter()
+            .find_map(|layer| (!layer.config.regions.is_empty()).then(|| (layer.config.regions.clone(), layer.config.tree.clone())))
+            .unwrap_or_default();
         let mut seen_placements = BTreeSet::new();
         let placements: Vec<PlacementDefinition> = layers
             .iter()
@@ -572,6 +609,7 @@ impl TemplateConfigCatalog {
         for placement in &placements {
             collect_visibility_names(&placement.loops, &mut referenced_visibility);
         }
+        referenced_visibility.extend(tree.entries().filter_map(|entry| entry.visibility.clone()));
         for layer in &layers {
             for template in &layer.config.templates {
                 collect_visibility_names(&template.loops, &mut referenced_visibility);
@@ -590,7 +628,8 @@ impl TemplateConfigCatalog {
             .cloned()
             .collect();
         let workspace_kinds = layers.iter().flat_map(|layer| &layer.config.workspaces).map(|workspace| workspace.kind.clone()).collect();
-        Self { layers, display_variables, regions, placements, visibility, workspace_kinds }
+        let root_loops = tree.roots.iter().map(|roots| roots.entries.iter().map(ChildEntry::as_loop).collect()).collect();
+        Self { layers, display_variables, regions, placements, visibility, workspace_kinds, tree, root_loops }
     }
 
     /// Whether entities of `kind` are workspace subjects (`workspace kind=…`),
@@ -688,6 +727,10 @@ impl TemplateConfigCatalog {
                 walk(&template.loops, &mut names);
             }
         }
+        if !self.tree.is_empty() {
+            names.extend(self.tree.entries().map(|entry| entry.name.clone()));
+            names.extend([TREE_DEFAULT_SEGMENT.to_owned(), TREE_ORPHAN_SEGMENT.to_owned()]);
+        }
         names
     }
 
@@ -719,6 +762,16 @@ impl TemplateConfigCatalog {
         }
         for policy in &self.visibility {
             for rule in &policy.rules {
+                keys.extend(rule.predicates.iter().map(|p| p.key.clone()));
+            }
+        }
+        if !self.tree.is_empty() {
+            keys.extend(TREE_PARENT_KEYS.iter().map(|key| (*key).to_owned()));
+            for entry in self.tree.entries() {
+                keys.extend(entry.predicates.iter().map(|p| p.key.clone()));
+                keys.extend(entry.order.iter().map(|o| o.key.clone()));
+            }
+            for rule in self.tree.rules.iter().chain(&self.tree.default) {
                 keys.extend(rule.predicates.iter().map(|p| p.key.clone()));
             }
         }
@@ -783,6 +836,18 @@ impl TemplateConfigCatalog {
         &self.regions
     }
 
+    /// The tree's rules (`roots`, `rule`, `default`).
+    pub fn tree(&self) -> &TreeRules {
+        &self.tree
+    }
+
+    /// The roots block `name`: its entries, each with the loop that matches
+    /// it in the placement index.
+    pub(crate) fn roots(&self, name: &str) -> Option<(&[ChildEntry], &[PlacementLoop])> {
+        let at = self.tree.roots.iter().position(|roots| roots.name == name)?;
+        Some((&self.tree.roots[at].entries, &self.root_loops[at]))
+    }
+
     pub fn placement(&self, name: &str) -> Option<&PlacementDefinition> {
         self.placements.iter().find(|placement| placement.name == name)
     }
@@ -820,7 +885,13 @@ impl TemplateConfigCatalog {
             }
             walk(loops, kind, &meets)
         };
-        self.placements.iter().find_map(|placement| first(&placement.loops)).or_else(|| {
+        // The tree's own rule for the kind, when it has one; the default
+        // rule's template is not a kind's own.
+        let ruled = self.tree.rules.iter().find_map(|rule| {
+            let of_kind = rule.predicates.iter().any(|p| p.key == "entity.kind" && p.value.as_deref() == Some(kind));
+            (of_kind && rule.predicates.iter().all(meets)).then(|| rule.apply_template.clone()).flatten()
+        });
+        ruled.or_else(|| self.placements.iter().find_map(|placement| first(&placement.loops))).or_else(|| {
             self.layer_stack(facts).iter().flat_map(|layer| &layer.config.templates).find_map(|template| first(&template.loops))
         })
     }
@@ -926,6 +997,10 @@ pub struct SurfaceRegionDefinition {
     /// Optional entity query for this section; sections may contain only fields or controls.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement: Option<String>,
+    /// Or the roots of the tree it shows, drawn by the tree's rules
+    /// (`roots "<name>"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roots: Option<String>,
     #[serde(default)]
     pub pinned: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1086,6 +1161,314 @@ pub struct PlacementPredicate {
     pub value: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub of: Option<String>,
+}
+
+/// The fact keys that link a node to its parent in the sidebar's tree:
+/// a subject's parents (`subject.parent`), a local group's section
+/// (`.section`), a workspace's or reference's group (`.group`), and the
+/// project a local workspace lives with (`flotilla.project`, its ID).
+pub const TREE_PARENT_KEYS: [&str; 4] = ["subject.parent", ".section", ".group", "flotilla.project"];
+/// The key segment of a child no entry of its parent's rule lists.
+pub const TREE_DEFAULT_SEGMENT: &str = "default";
+/// The key segment of a node shown at the top, or in the default group,
+/// because its parent isn't shown.
+pub const TREE_ORPHAN_SEGMENT: &str = "orphan";
+
+/// The sidebar's tree, drawn by rules (docs/design/sidebar-rules.md,
+/// decision 8). A region with `roots=` shows the tree from those roots. A
+/// node's children are the entities whose parent links name it; each takes
+/// its placement (role, collapse, order) from the first entry of its
+/// parent's rule that lists it, else the default rule's, and its template
+/// and children from its own rule: the first that matches it, else the
+/// default.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct TreeRules {
+    #[serde(default)]
+    pub roots: Vec<RootsDefinition>,
+    #[serde(default)]
+    pub rules: Vec<RuleDefinition>,
+    #[serde(default)]
+    pub default: Option<RuleDefinition>,
+}
+
+/// A named list of what a tree starts from.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct RootsDefinition {
+    pub name: String,
+    pub entries: Vec<ChildEntry>,
+}
+
+/// How nodes a rule matches are drawn, and how their children show.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct RuleDefinition {
+    pub name: String,
+    /// What it matches: `kind=` and constant matches. Empty for the default.
+    #[serde(default)]
+    pub predicates: Vec<PlacementPredicate>,
+    /// How its nodes draw, unless the entry placing one says otherwise.
+    #[serde(default)]
+    pub role: Option<RuleRole>,
+    /// The template giving its nodes' fields.
+    #[serde(default)]
+    pub apply_template: Option<String>,
+    /// How its nodes' children show, first matching entry first.
+    #[serde(default)]
+    pub children: Vec<ChildEntry>,
+    /// The default rule's only: the order of the children no entry lists.
+    #[serde(default)]
+    pub order: Vec<PlacementOrder>,
+}
+
+/// One kind of child (or `any`), or one kind of root: which ones, and how
+/// they show.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct ChildEntry {
+    /// Its key segment and sibling-order run: the kind without a leading
+    /// `.`, or `item` for `any`, unless named.
+    pub name: String,
+    /// None: any kind.
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// Constant matches besides the kind: a child of the kind that fails
+    /// them is not shown.
+    #[serde(default)]
+    pub predicates: Vec<PlacementPredicate>,
+    #[serde(default)]
+    pub role: Option<RuleRole>,
+    /// Drawn in its parent's row (`layout="inline"`).
+    #[serde(default)]
+    pub inline: bool,
+    #[serde(default)]
+    pub collapsed: bool,
+    /// Listed, so not given the default, but not shown.
+    #[serde(default)]
+    pub hidden: bool,
+    #[serde(default)]
+    pub visibility: Option<String>,
+    #[serde(default)]
+    pub order: Vec<PlacementOrder>,
+    #[serde(default)]
+    pub tier: Option<AbbreviationTier>,
+}
+
+/// How a rule's node is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RuleRole {
+    Card,
+    Row,
+    Chip,
+    Section,
+}
+
+impl TreeRules {
+    pub fn is_empty(&self) -> bool {
+        self.roots.is_empty() && self.rules.is_empty() && self.default.is_none()
+    }
+
+    /// Every entry: roots' and rules' children.
+    pub fn entries(&self) -> impl Iterator<Item = &ChildEntry> {
+        self.roots.iter().flat_map(|roots| &roots.entries).chain(self.rules.iter().chain(&self.default).flat_map(|rule| &rule.children))
+    }
+
+    fn validate(&self, visibility: &BTreeSet<String>) -> Result<(), TemplateConfigError> {
+        let invalid = |message: String| Err(TemplateConfigError::Validation(message));
+        let mut roots = BTreeSet::new();
+        for block in &self.roots {
+            if !roots.insert(&block.name) {
+                return invalid(format!("roots {} are declared twice", block.name));
+            }
+            if let Some(entry) = block.entries.iter().find(|entry| entry.kind.is_none()) {
+                return invalid(format!("roots {} entry {} must name a kind", block.name, entry.name));
+            }
+            validate_entries(&format!("roots {}", block.name), &block.entries, visibility)?;
+        }
+        let mut names = BTreeSet::new();
+        for rule in &self.rules {
+            if rule.name.trim().is_empty() || !names.insert(&rule.name) {
+                return invalid(format!("rule names must be nonempty and unique: {:?}", rule.name));
+            }
+            if rule.predicates.is_empty() {
+                return invalid(format!("rule {} matches every node; declare kind= or a match, or make it the default", rule.name));
+            }
+            if !rule.order.is_empty() {
+                return invalid(format!("rule {} declares an order; an entry orders what it lists", rule.name));
+            }
+            validate_entries(&format!("rule {}", rule.name), &rule.children, visibility)?;
+        }
+        if let Some(default) = &self.default {
+            if !default.predicates.is_empty() {
+                return invalid("the default rule matches every node; it takes no kind= or match".into());
+            }
+            validate_entries("the default rule", &default.children, visibility)?;
+        }
+        Ok(())
+    }
+}
+
+fn validate_entries(owner: &str, entries: &[ChildEntry], visibility: &BTreeSet<String>) -> Result<(), TemplateConfigError> {
+    let mut names = BTreeSet::new();
+    for entry in entries {
+        if entry.name.is_empty() || [TREE_DEFAULT_SEGMENT, TREE_ORPHAN_SEGMENT].contains(&entry.name.as_str()) {
+            return Err(TemplateConfigError::Validation(format!("{owner} has an entry named {:?}, which is reserved", entry.name)));
+        }
+        if !names.insert(&entry.name) {
+            return Err(TemplateConfigError::Validation(format!("{owner} has two entries named {}; name= one of them", entry.name)));
+        }
+        if entry.visibility.as_ref().is_some_and(|name| !visibility.contains(name)) {
+            return Err(TemplateConfigError::Validation(format!("{owner} entry {} names an undeclared visibility policy", entry.name)));
+        }
+    }
+    Ok(())
+}
+
+impl ChildEntry {
+    /// The loop matching what this entry lists in the placement index: its
+    /// kind and constant matches, visibility and order.
+    pub(crate) fn as_loop(&self) -> PlacementLoop {
+        let mut predicates = self.predicates.clone();
+        if let Some(kind) = &self.kind {
+            predicates.insert(0, PlacementPredicate { key: "entity.kind".into(), value: Some(kind.clone()), of: None });
+        }
+        PlacementLoop {
+            binding: self.name.clone(),
+            in_key: None,
+            of: None,
+            visibility: self.visibility.clone(),
+            predicates,
+            order: self.order.clone(),
+            fields: vec![],
+            layout: None,
+            default_collapsed: self.collapsed,
+            tier: self.tier,
+            loops: vec![],
+            apply_template: None,
+        }
+    }
+}
+
+fn parse_kdl_tree(document: &KdlDocument) -> Result<TreeRules, TemplateConfigError> {
+    let mut tree = TreeRules::default();
+    for node in document.nodes() {
+        match node.name().value() {
+            "roots" => {
+                let name = kdl_node_arg_string(node, 0).unwrap_or("tree").to_owned();
+                let entries = node.children().map(|children| parse_kdl_entries(children, &format!("roots {name}"))).transpose()?;
+                tree.roots.push(RootsDefinition { name, entries: entries.unwrap_or_default() });
+            }
+            "rule" => {
+                let name = kdl_required_arg_string(node, 0, "rule name")?;
+                tree.rules.push(parse_kdl_rule(node, name)?);
+            }
+            "default" => {
+                if tree.default.is_some() {
+                    return Err(TemplateConfigError::Validation("the default rule is declared twice".into()));
+                }
+                tree.default = Some(parse_kdl_rule(node, TREE_DEFAULT_SEGMENT.to_owned())?);
+            }
+            _ => {}
+        }
+    }
+    Ok(tree)
+}
+
+fn parse_kdl_rule(node: &KdlNode, name: String) -> Result<RuleDefinition, TemplateConfigError> {
+    let invalid = |message: String| TemplateConfigError::Validation(message);
+    let mut rule = RuleDefinition { name, predicates: vec![], role: None, apply_template: None, children: vec![], order: vec![] };
+    if let Some(kind) = kdl_optional_string(node, "kind")? {
+        rule.predicates.push(PlacementPredicate { key: "entity.kind".into(), value: Some(kind), of: None });
+    }
+    for child in node.children().map(|children| children.nodes()).unwrap_or_default() {
+        match child.name().value() {
+            "role" => rule.role = Some(parse_kdl_rule_role(&kdl_required_arg_string(child, 0, "role")?)?),
+            "apply-template" => {
+                if rule.apply_template.is_some() {
+                    return Err(invalid(format!("rule {} applies more than one template", rule.name)));
+                }
+                rule.apply_template = Some(kdl_required_arg_string(child, 0, "template name")?);
+            }
+            "match" => rule.predicates.push(parse_kdl_placement_predicate(child, &rule.name, &BTreeSet::new())?),
+            "order" => rule.order.push(parse_kdl_placement_order(child)?),
+            "children" => {
+                let entries = child.children().map(|children| parse_kdl_entries(children, &format!("rule {}", rule.name))).transpose()?;
+                rule.children.extend(entries.unwrap_or_default());
+            }
+            other => return Err(invalid(format!("rule {} has unsupported child {other}", rule.name))),
+        }
+    }
+    Ok(rule)
+}
+
+fn parse_kdl_rule_role(value: &str) -> Result<RuleRole, TemplateConfigError> {
+    match value {
+        "card" => Ok(RuleRole::Card),
+        "row" => Ok(RuleRole::Row),
+        "chip" => Ok(RuleRole::Chip),
+        "section" => Ok(RuleRole::Section),
+        other => Err(TemplateConfigError::Validation(format!("unsupported role {other}: card, row, chip or section"))),
+    }
+}
+
+/// `kind "<kind>" …` or `any …`, each with `name=`, `role=`, `inline=`,
+/// `collapsed=`, `hidden=`, `visibility=`, `order=` (with `natural=`) and
+/// `tier=`, and a block of constant `match`es and `order`s.
+fn parse_kdl_entries(children: &KdlDocument, owner: &str) -> Result<Vec<ChildEntry>, TemplateConfigError> {
+    let invalid = |message: String| TemplateConfigError::Validation(message);
+    let flag = |node: &KdlNode, key: &str| -> Result<bool, TemplateConfigError> {
+        node.get(key)
+            .map(|entry| entry.value().as_bool().ok_or_else(|| invalid(format!("{owner}: {key} must be a boolean"))))
+            .transpose()
+            .map(Option::unwrap_or_default)
+    };
+    let mut entries = vec![];
+    for node in children.nodes() {
+        let kind = match node.name().value() {
+            "kind" => Some(kdl_required_arg_string(node, 0, "kind")?),
+            "any" => None,
+            other => return Err(invalid(format!("{owner} lists {other}; an entry is kind \"<kind>\" or any"))),
+        };
+        let name = match kdl_optional_string(node, "name")? {
+            Some(name) => name,
+            None => kind.as_deref().map(|kind| kind.trim_start_matches('.').to_owned()).unwrap_or_else(|| "item".to_owned()),
+        };
+        let mut order = vec![];
+        if let Some(key) = kdl_optional_string(node, "order")? {
+            order.push(PlacementOrder { key, natural: flag(node, "natural")?, direction: Default::default(), absent: Default::default() });
+        }
+        let mut predicates = vec![];
+        for child in node.children().map(|children| children.nodes()).unwrap_or_default() {
+            match child.name().value() {
+                "match" => predicates.push(parse_kdl_placement_predicate(child, &name, &BTreeSet::new())?),
+                "order" => order.push(parse_kdl_placement_order(child)?),
+                other => return Err(invalid(format!("{owner} entry {name} has unsupported child {other}"))),
+            }
+        }
+        let tier = kdl_optional_string(node, "tier")?
+            .map(|tier| match tier.as_str() {
+                "full" => Ok(AbbreviationTier::Full),
+                "medium" => Ok(AbbreviationTier::Medium),
+                "short" => Ok(AbbreviationTier::Short),
+                other => Err(invalid(format!("{owner} entry {name} has unsupported abbreviation tier {other}"))),
+            })
+            .transpose()?;
+        entries.push(ChildEntry {
+            role: kdl_optional_string(node, "role")?.map(|role| parse_kdl_rule_role(&role)).transpose()?,
+            inline: flag(node, "inline")?,
+            collapsed: flag(node, "collapsed")?,
+            hidden: flag(node, "hidden")?,
+            visibility: kdl_optional_string(node, "visibility")?,
+            name,
+            kind,
+            predicates,
+            order,
+            tier,
+        });
+    }
+    Ok(entries)
 }
 
 /// The text a value is indexed under. Predicates compare against this, so a
@@ -2417,6 +2800,7 @@ fn parse_kdl_region(node: &KdlNode) -> Result<SurfaceRegionDefinition, TemplateC
             .transpose()?,
         form: kdl_prop_string(node, "form").unwrap_or_else(|| "full".to_owned()),
         placement: kdl_prop_string(node, "placement"),
+        roots: kdl_prop_string(node, "roots"),
         pinned: node.get("pinned").and_then(|entry| entry.value().as_bool()).unwrap_or(false),
         promotions: node
             .children()
@@ -3248,6 +3632,7 @@ region "attention" root-template="r" form="full"
             placements: vec![],
             visibility: vec![],
             workspaces: vec![],
+            tree: TreeRules::default(),
         };
         let catalog = TemplateConfigCatalog::from_layers(vec![
             TemplateConfigLayer::bundled("bundled.kdl", empty()),

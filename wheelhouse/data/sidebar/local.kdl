@@ -1,12 +1,14 @@
 // No producer catalog: the core supplies coverage for observed local workspaces.
-region "tree" root-template="tree/title" form="compact" placement="tree"
+// The sidebar is one tree, drawn by rules (docs/design/sidebar-rules.md).
+region "tree" root-template="tree/title" form="compact" roots="tree"
 template "tree/title" slot="compact" node-kind="entity" {
   field "label" source="literal" value="Projects"
 }
-placement "tree" {
-  for "project" kind="project" {
-    apply-template
-  }
+roots "tree" {
+  kind "project"
+}
+rule "project" kind="project" {
+  apply-template "project/line"
 }
 template "project/line" {
   field "label" key="display.label"
@@ -14,32 +16,38 @@ template "project/line" {
 
 // Sections and groups people make (drag-model.md, "Sections and groups as
 // data"). Wheelhouse publishes them; each .section is its own sidebar section.
-// A group's workspaces and references share one item loop, so one order.
-region "local" root-template="local/title" form="compact" placement="local"
+// A group's workspaces and references share one entry, so one order.
+region "local" root-template="local/title" form="compact" roots="local"
 template "local/title" slot="compact" node-kind="entity" {
   field "label" source="literal" value="Local"
 }
-placement "local" {
-  for "section" kind=".section" layout="section" {
-    order ".position" natural=true
-    apply-template "section/local"
+roots "local" {
+  kind ".section" order=".position" natural=true
+}
+rule "section" kind=".section" {
+  role "section"
+  apply-template "section/local"
+  children {
+    kind ".group" order=".position" natural=true
   }
+}
+rule "group" kind=".group" {
+  role "card"
+  apply-template "group/local"
+  children {
+    any order=".position" natural=true
+  }
+}
+// Anything no rule names: a local workspace, a reference.
+default {
+  role "row"
+  apply-template "local/item"
 }
 template "section/local" {
   field "label" key="display.label"
-  for "group" kind=".group" {
-    match ".section" of="section"
-    order ".position" natural=true
-    apply-template "group/local"
-  }
 }
 template "group/local" {
   field "label" key="display.label"
-  for "item" {
-    match ".group" of="group"
-    order ".position" natural=true
-    apply-template "local/item"
-  }
 }
 template "local/item" {
   field "label" key="display.label"

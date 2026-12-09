@@ -217,9 +217,9 @@ class NativeSidebarTests(unittest.TestCase):
         _, nodes = self.snapshot()
         hints_seen = [(n.key.string(), n.default_host.string(), n.has_order, n.order) for n in nodes if n.is_section]
         # The workspace fallback is always emitted, unhinted; Wheelhouse places it last.
-        self.assertEqual(hints_seen, [('tree', 'sidebar', 1, 10), ('sessions', 'sidebar', 1, 20),
-                                     ('git', 'sidebar', 1, 40), ('local', 'sidebar', 1, 50),
-                                     ('.unplaced', '', 0, 0)])
+        # Running sessions are rows of their convoys: there is no Sessions region.
+        self.assertEqual(hints_seen, [('tree', 'sidebar', 1, 10), ('git', 'sidebar', 1, 40),
+                                     ('local', 'sidebar', 1, 50), ('.unplaced', '', 0, 0)])
 
     def open_workspace(self, identity, workspace_id):
         snapshot, nodes = self.snapshot()
@@ -320,7 +320,7 @@ int main(void) {
     # The fixture through the real core: a convoy's change requests and issue
     # are inline chips under it, joined by their parents, each kind by label;
     # one linked to two convoys is under both; finished convoys and issues
-    # follow their toggles; only running sessions are rows.
+    # follow their toggles; only running sessions are rows, under their convoys.
     def test_fixture_chips_join_their_convoys_by_parent(self):
         self.publish_fixture()
         snapshot, nodes = self.snapshot()
@@ -334,9 +334,9 @@ int main(void) {
             ['org/wheelhouse#137', 'issue']])
         self.assertEqual([[v for v in self.values(snapshot, n, detail=True) if v.startswith('Readiness:')] for n in subjects], [
             ['Readiness: ci_failing'], ['Readiness: awaiting_review_response'], ['Readiness: ready_to_merge'], []])
-        sessions = [n.entity_id.string() for n in self.section(nodes, 'sessions')]
+        self.assertIn('host:h/convoy:build/role:reviewer/session:s2', [n.entity_id.string() for n in self.children(nodes, BUILD)])
+        sessions = [n.entity_id.string() for n in nodes if n.entity_kind.string() == 'session']
         self.assertIn('host:h/convoy:multi/role:coder/session:s1', sessions)
-        self.assertIn('host:h/convoy:build/role:reviewer/session:s2', sessions)
         ids = [n.entity_id.string() for n in nodes]
         self.assertNotIn('host:h/convoy:multi/role:planner/session:s0', ids)
         self.assertNotIn(SUPERSEDED, ids)
@@ -587,8 +587,10 @@ int main(void) {
         self.assertEqual([(n.workspace_id, n.label.string()) for n in nodes if not n.is_section], [(70, 'Renamed')])
 
     def test_coverage_after_withdrawal_restart_and_unplaced_kind(self):
-        # Unobserved subjects and unplaced kinds retain exact inventory IDs in
-        # Other workspaces, including after a fresh core simulates daemon restart.
+        # Unobserved subjects retain exact inventory IDs at the top of the
+        # tree, including after a fresh core simulates daemon restart; a kind
+        # no rule lists is a row under its parent, by the default rule.
+        # Nothing lands in Other workspaces.
         for scenario in ('withdrawn', 'restart', 'unplaced-kind'):
             with self.subTest(scenario=scenario):
                 if scenario == 'restart':
@@ -603,6 +605,8 @@ int main(void) {
                     withdrawal = dict(item, set={}, unset=list(item['set']))
                     self.assertTrue(lib.wheelhouse_apply_patch_json(self.core, 12, Text.of(json.dumps(withdrawal)), None))
                 elif scenario == 'unplaced-kind':
+                    # Its parent, which the restart took away.
+                    self.assertTrue(lib.wheelhouse_apply_patch_json(self.core, 12, Text.of(json.dumps(self.facts[0])), None))
                     self.assertTrue(lib.wheelhouse_apply_patch_json(self.core, 12, Text.of(json.dumps(item)), None))
                 binding = patch(kind, identity)
                 binding['target'] = {'kind': 'tab', 'value': workspace_text(70)}
@@ -612,8 +616,13 @@ int main(void) {
                 snapshot, nodes = self.snapshot()
                 entries = [n for n in nodes if n.workspace_id == 70]
                 self.assertEqual(len(entries), 1)
-                self.assertEqual((entries[0].entity_kind.string(), entries[0].selected), ('.workspace', 1))
-                self.assertEqual(self.values(snapshot, nodes[entries[0].parent]), ['Other workspaces'])
+                if scenario == 'unplaced-kind':
+                    self.assertEqual((entries[0].entity_kind.string(), entries[0].selected), ('unplaced', 1))
+                    self.assertEqual(nodes[entries[0].parent].entity_id.string(), PROJECT)
+                else:
+                    self.assertEqual((entries[0].entity_kind.string(), entries[0].selected), ('.workspace', 1))
+                    self.assertEqual(self.values(snapshot, nodes[entries[0].parent]), ['Projects'])
+                self.assertEqual(self.section(nodes, '.unplaced'), [])
                 kind, request, identity, _ = self.dispatch(snapshot, entries[0].activate)
                 self.assertEqual((kind, identity), (0, 70))
                 self.assertTrue(lib.wheelhouse_complete(self.core, request, 0, 0, Text.of(''), None))
@@ -679,8 +688,8 @@ int main(void) {
         self.assertEqual(nodes[find(CONVOY).parent].entity_id.string(), PROJECT)
         self.assertEqual(nodes[find(OTHER_CONVOY).parent].entity_id.string(), PROJECT)
         self.assertEqual(nodes[find(ISSUE).parent].entity_id.string(), CONVOY)
-        # A running session is a row of the Sessions region, not of its convoy.
-        self.assertEqual([n.entity_id.string() for n in self.section(nodes, 'sessions')], [SESSION])
+        # A running session is a row of its convoy.
+        self.assertEqual(nodes[find(SESSION).parent].entity_id.string(), CONVOY)
         self.assertTrue(find(CONVOY).openable)
         self.assertTrue(find(SESSION).openable)
         self.assertFalse(find(ISSUE).openable)

@@ -51,7 +51,8 @@ window 1
     rows
       region "Projects"
         row project/project:p "Example project" openable collapsed
-          row convoy/project:p/convoy:multi "Example workspace" live status="ended"
+          row convoy/project:p/convoy:multi "Example workspace" live status="ended" collapsed
+            row session/host:h/convoy:multi/role:coder/session:s1 "coder" openable
           row convoy/project:p/convoy:readiness "Readiness chips" openable collapsed
             row cr/forge:fixture/repo:org%2Ffearnought/cr:1 "org/fearnought!1" layout=inline
             row cr/forge:fixture/repo:org%2Ffearnought/cr:2 "org/fearnought!2" layout=inline
@@ -65,9 +66,7 @@ window 1
             row cr/forge:fixture/repo:org%2Fcleat/cr:1000 "org/cleat!1000" layout=inline
             row cr/forge:fixture/repo:org%2Fwheelhouse/cr:2508 "org/wheelhouse!2508" layout=inline
             row cr/forge:fixture/repo:org%2Fwheelhouse/cr:281 "org/wheelhouse!281" layout=inline
-      region "Sessions"
-        row session/host:h/convoy:multi/role:coder/session:s1 "coder" openable
-        row session/host:h/convoy:build/role:reviewer/session:s2 "reviewer" live status="ended"
+            row session/host:h/convoy:build/role:reviewer/session:s2 "reviewer" live status="ended"
       region "Git"
       region "Local"
         section "Workspaces"
@@ -93,16 +92,14 @@ window 1
   sidebar arrangement
     docked
       panel split=y
-        panel weight=0.38
+        panel weight=0.64
           section "Projects" view=dashboard:"tree" selected
-        panel weight=0.04
-          section "Sessions" view=dashboard:"sessions" selected collapsed
         panel weight=0.32
           section "Workspaces" view=dashboard:".section" selected
-        panel weight=0.22
+        panel weight=0.28
           section "Other workspaces" view=dashboard:".unplaced" selected hidden
-        panel weight=0.26
-          section "Builds" view=dashboard:".section" selected
+        panel weight=0.04
+          section "Builds" view=dashboard:".section" selected collapsed
     closed "Git"
 presentation
   window 1

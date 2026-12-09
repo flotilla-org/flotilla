@@ -20,6 +20,27 @@ import workspace_seed
 TEXT = {'content': {'Local': {'Url': {'url': 'wheelhouse:text'}}}, 'presentation': 'text'}
 
 
+def evidence(root):
+    """What a failure leaves to go on: each file under `root`, each workspace
+    record's URLs, the presentation file, and the UI log's end."""
+    lines = ['files:'] + ['  %s %d' % (p.relative_to(root), p.stat().st_size) for p in sorted(root.rglob('*')) if p.is_file()]
+    # The seed writes JSON with spaces after its separators, the core without:
+    # a record still the seed's was never saved by Wheelhouse.
+    for record in sorted(root.glob('**/workspace-*.record')):
+        try:
+            text = record.read_text()
+            slots = json.loads(text)['slots']['user']
+            lines.append('%s (%s): %s' % (record.name, 'the seed\'s' if '", "' in text else 'saved',
+                                          [s['spec']['content'] for s in slots]))
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            lines.append('%s: unreadable (%s)' % (record.name, error))
+    for path in sorted(root.glob('presentation/*.wheelhouse')):
+        lines += ['%s:' % path.name, path.read_text(errors='replace')]
+    for path in sorted(root.glob('logs/*.uishell_log')):
+        lines += ['%s (end):' % path.name, path.read_text(errors='replace')[-4000:]]
+    return '\n'.join(lines)
+
+
 class TableAtStartup(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
@@ -40,7 +61,8 @@ class TableAtStartup(unittest.TestCase):
                                         '--project:%s/project' % root, '--table:records'], stdout=log, stderr=log)
             try:
                 urls = []
-                deadline = time.monotonic() + 30
+                started = time.monotonic()
+                deadline = started + 30
                 while time.monotonic() < deadline and process.poll() is None:
                     try:
                         slots = json.loads(record.read_text())['slots']['user']
@@ -55,7 +77,8 @@ class TableAtStartup(unittest.TestCase):
                 self.assertNotIn('no panel was available', errors)
                 log.seek(0)
                 self.assertIn('wheelhouse:table?expression=records', urls,
-                              'no table tab saved; log:\n' + log.read().decode(errors='replace'))
+                              'no table tab saved after %.1fs (exited: %s); log:\n%s\n%s' % (
+                                  time.monotonic() - started, process.poll(), log.read().decode(errors='replace'), evidence(root)))
                 self.assertIn('wheelhouse:text', urls)
             finally:
                 process.terminate()

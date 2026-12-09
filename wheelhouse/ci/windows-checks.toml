@@ -141,3 +141,10 @@ group = "native"
 run = ["python", "tools/test-table-startup.py"]
 env = { WHEELHOUSE_TEST_BINARY = "build/wheelhouse" }
 needs = ["build"]
+
+[[check]]
+name = "fresh-sidebar"
+group = "native"
+run = ["python", "tools/test-fresh-sidebar.py"]
+env = { WHEELHOUSE_TEST_BINARY = "build/wheelhouse" }
+needs = ["build"]

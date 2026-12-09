@@ -163,6 +163,7 @@ uishell_sidebar_records_save(UIShell_SidebarState *state, U64 now, B32 flush)
   {
     state->records_due = 0;
     uishell_dashboard_make_directories(state->records_dir);
+    B32 failed = 0;
     index = 0;
     for(String8Node *n = names.first; n; n = n->next, index++)
     {
@@ -171,6 +172,7 @@ uishell_sidebar_records_save(UIShell_SidebarState *state, U64 now, B32 flush)
       String8 text = uishell_sidebar_record_get(scratch.arena, state->core, n->string);
       if(text.size && uishell_sidebar_record_write(uishell_sidebar_record_file(scratch.arena, state->records_dir, n->string), text))
       { uishell_sidebar_record_note(state, n->string, generations[index]); }
+      else if(text.size) { failed = 1; }
     }
     String8List gone = {0};
     for(UIShell_SidebarRecord *r = state->records; r; r = r->next)
@@ -183,6 +185,15 @@ uishell_sidebar_records_save(UIShell_SidebarState *state, U64 now, B32 flush)
     {
       String8 path = uishell_sidebar_record_file(scratch.arena, state->records_dir, n->string);
       if(delete_file_at_path(path) || !file_path_exists(path)) { uishell_sidebar_record_note(state, n->string, 0); }
+      else { failed = 1; }
+    }
+    // A write that failed (on Windows, a reader holding the file keeps it
+    // from being replaced) is tried again a second later: nothing else
+    // may move a generation to bring it back.
+    if(failed && !flush)
+    {
+      state->records_due = now+UIShell_RecordsDelayMs;
+      rd_request_frame();
     }
   }
   scratch_end(scratch);

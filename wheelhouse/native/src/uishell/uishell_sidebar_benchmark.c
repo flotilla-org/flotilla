@@ -87,7 +87,7 @@ uishell_sidebar_benchmark_build(RD_WindowState *ws, CFG_Node *window, UIShell_Co
 
 // Rows out of view are spacers (#500): at the top, middle and end of the
 // Projects body, every row a full build shows is built where it was, and
-// far fewer rows are built. A row given keyboard focus out of view scrolls
+// no plain row is built further than a row out of view. A row given keyboard focus out of view scrolls
 // in, and stays built when the view scrolls away from it.
 internal B32
 uishell_sidebar_benchmark_culling(RD_WindowState *ws, CFG_Node *window, UIShell_ControlledSplit *split)
@@ -151,8 +151,20 @@ uishell_sidebar_benchmark_culling(RD_WindowState *ws, CFG_Node *window, UIShell_
           break;
         }
       }
+      // Every plain row built is in view or within a row of it: the rest
+      // built (cards, the focused row) are built wherever they are.
+      for(UIShell_SidebarBuiltRow *r = uishell_sidebar_row_log; ok && r; r = r->next)
+      {
+        F32 margin = dim_2f32(r->slot->rect).y+0.5f;
+        if(r->plain && uishell_sidebar_benchmark_within(r->slot, body) &&
+           (r->slot->rect.y1 < body->rect.y0-margin || r->slot->rect.y0 > body->rect.y1+margin))
+        {
+          ok = 0;
+          fprintf(stderr, "FAIL sidebar culling at %g: a row out of view (%g..%g) is built\n", offsets[o], r->slot->rect.y0, r->slot->rect.y1);
+        }
+      }
     }
-    if(!shown || built[1]*4 > built[0])
+    if(!shown || built[1] >= built[0])
     { ok = 0; fprintf(stderr, "FAIL sidebar culling at %g: %llu rows shown, %llu built of %llu\n", offsets[o], (unsigned long long)shown, (unsigned long long)built[1], (unsigned long long)built[0]); }
     fprintf(stderr, "SIDEBAR_CULL offset=%g shown=%llu built=%llu full=%llu\n", offsets[o], (unsigned long long)shown, (unsigned long long)built[1], (unsigned long long)built[0]);
   }
@@ -250,7 +262,8 @@ uishell_sidebar_benchmark(RD_WindowState *ws)
       start = end+1;
     }
     // Ten projects, and for each issue a convoy under one of them that links
-    // it, with a live session: rows in Projects, chips, and rows in Sessions.
+    // it, with a live session: rows in Projects, chips, and session rows
+    // under the convoys.
     for(U64 i = 0; i < sizes[size_index]+10; i++)
     {
       B32 project = i < 10;
@@ -304,8 +317,8 @@ uishell_sidebar_benchmark(RD_WindowState *ws)
     state.window = window->id;
     uishell_sidebar_dock_layout(&split);
     // The shipped KDL may add regions (such as local sections); the benchmark
-    // needs the three it measures.
-    String8 measured[] = {str8_lit("tree"), str8_lit("sessions"), str8_lit("git")};
+    // needs the two it measures.
+    String8 measured[] = {str8_lit("tree"), str8_lit("git")};
     for(U64 i = 0; i < ArrayCount(measured); i++)
     {
       if(uishell_sidebar_region_view(window, measured[i]) == &cfg_nil_node)
@@ -316,8 +329,8 @@ uishell_sidebar_benchmark(RD_WindowState *ws)
     {
       if(merged)
       {
-        // Pair Projects/Git, keeping both expensive views (Projects and
-        // Sessions) visible while exercising the production merged-tab host.
+        // Pair Projects/Git, keeping the expensive view (Projects) visible
+        // while exercising the production merged-tab host.
         String8 destinations[] = {str8_lit("tree")};
         String8 sources[] = {str8_lit("git")};
         for(U64 pair = 0; pair < ArrayCount(destinations); pair++)
@@ -393,20 +406,14 @@ uishell_sidebar_benchmark(RD_WindowState *ws)
           uishell_sidebar_benchmark_active = 0;
         }
         UI_Key tree_key = ui_key_from_stringf(ui_key_zero(), "wheelhouse_section_%S", str8_lit("tree"));
-        UI_Key sessions_key = ui_key_from_stringf(ui_key_zero(), "wheelhouse_section_%S", str8_lit("sessions"));
         UI_Box *tree_body = ui_box_from_key(ui_key_from_stringf(tree_key, "section_body_%S", str8_lit("tree")));
-        UI_Box *sessions_body = ui_box_from_key(ui_key_from_stringf(sessions_key, "section_body_%S", str8_lit("sessions")));
-        // Precise events must move Projects while Sessions keeps its own offset,
-        // with both expensive sections visible in each panel arrangement.
-        B32 layout_ok = !ui_box_is_nil(tree_body) && !ui_box_is_nil(sessions_body) &&
-          dim_2f32(tree_body->rect).y > 0 && dim_2f32(sessions_body->rect).y > 0 &&
-          (scrolling ? tree_body->view_off_target.y > 0 : tree_body->view_off_target.y == 0) &&
-          sessions_body->view_off_target.y == 0;
+        // Precise events must move Projects, visible in each panel arrangement.
+        B32 layout_ok = !ui_box_is_nil(tree_body) && dim_2f32(tree_body->rect).y > 0 &&
+          (scrolling ? tree_body->view_off_target.y > 0 : tree_body->view_off_target.y == 0);
         ok &= layout_ok;
-        if(!layout_ok) { fprintf(stderr, "FAIL sidebar benchmark visible sections/independent scroll\n"); }
-        fprintf(stderr, "SIDEBAR_LAYOUT panels=%s input=%s tree_scroll=%g sessions_scroll=%g tree_height=%g sessions_height=%g\n",
-          merged ? "merged" : "separate", scrolling ? "precise" : "idle", tree_body->view_off_target.y,
-          sessions_body->view_off_target.y, dim_2f32(tree_body->rect).y, dim_2f32(sessions_body->rect).y);
+        if(!layout_ok) { fprintf(stderr, "FAIL sidebar benchmark visible section/scroll\n"); }
+        fprintf(stderr, "SIDEBAR_LAYOUT panels=%s input=%s tree_scroll=%g tree_height=%g\n",
+          merged ? "merged" : "separate", scrolling ? "precise" : "idle", tree_body->view_off_target.y, dim_2f32(tree_body->rect).y);
         fprintf(stderr, "SIDEBAR_BENCH issues=%llu nodes=%llu panels=%s input=%s frames=%u frame_us=%.2f analysis_us=%.2f context_us=%.2f\n",
           (unsigned long long)sizes[size_index], (unsigned long long)uishell_sidebar_node_count(&state), merged ? "merged" : "separate",
           scrolling ? "precise" : "idle", frames-warmup, elapsed/(F64)(frames-warmup), analysis/(F64)(frames-warmup), context/(F64)(frames-warmup));

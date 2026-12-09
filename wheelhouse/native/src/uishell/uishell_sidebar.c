@@ -43,12 +43,15 @@ struct UIShell_SidebarNode
   WheelhouseText short_label;
   WheelhouseText medium_label;
   // How the core says it is drawn (WHEELHOUSE_ROLE_*), how many steps in
-  // from its section, its indentation in half steps, and whether it has
-  // children to show and hide.
+  // from its section, its indentation in half steps, whether it has
+  // children to show and hide, and whether it shows its subject away from
+  // the subject's home (a reference). Nothing draws `reference` yet: the
+  // row is drawn as at home until #835 (part 2) marks it.
   uint32_t role;
   uint32_t depth;
   uint32_t indent;
   uint32_t discloses;
+  uint32_t reference;
 };
 
 // What a click asks of the core: an intent on a node's key or entity
@@ -89,7 +92,7 @@ global U64 uishell_sidebar_rows_built;
 // Set by a diagnostic: each row built, by its key's hash, with its slot (whose
 // rect is its layout once the build ends).
 typedef struct UIShell_SidebarBuiltRow UIShell_SidebarBuiltRow;
-struct UIShell_SidebarBuiltRow { UIShell_SidebarBuiltRow *next; U64 key; UI_Box *slot; };
+struct UIShell_SidebarBuiltRow { UIShell_SidebarBuiltRow *next; U64 key; UI_Box *slot; B32 plain; }; // plain: culled out of view
 global Arena *uishell_sidebar_row_log_arena;
 global UIShell_SidebarBuiltRow *uishell_sidebar_row_log;
 // Optional fixture-only hit rectangles for the external mouse/clipboard test.
@@ -900,7 +903,7 @@ uishell_sidebar_node(UIShell_SidebarState *state, U64 i, UIShell_SidebarNode *ou
     .collapsed = v.collapsed, .pinned = v.pinned, .default_host = v.default_host, .has_order = v.has_order,
     .order = v.order, .field_count = v.field_count, .detail_count = v.detail_count, .control_count = v.control_count,
     .status = v.status, .attention = v.attention, .icon = v.icon, .short_label = v.short_label, .medium_label = v.medium_label,
-    .role = v.role, .depth = v.depth, .indent = v.indent, .discloses = v.discloses,
+    .role = v.role, .depth = v.depth, .indent = v.indent, .discloses = v.discloses, .reference = v.reference,
   };
   return 1;
 }
@@ -4814,8 +4817,9 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
           String8 node_key = uishell_sidebar_string(node.key);
           // Only a plain row is a spacer: a card's height is its content's,
           // and the focused row is built wherever it is.
-          if(cull && !node.is_section && project_owner[i] != i && u64_hash_from_str8(node_key) != states[n]->nav_row &&
-             !uishell_sidebar_inline_height(state, node_key))
+          B32 plain = !node.is_section && project_owner[i] != i && u64_hash_from_str8(node_key) != states[n]->nav_row &&
+            !uishell_sidebar_inline_height(state, node_key);
+          if(cull && plain)
           {
             UIShell_LocalPin *ghost = uishell_sidebar_tree_ghost(split->owner_cfg, node);
             // The height the sizing pass gave it.
@@ -5025,7 +5029,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
             if(uishell_sidebar_row_log_arena)
             {
               UIShell_SidebarBuiltRow *logged = push_array(uishell_sidebar_row_log_arena, UIShell_SidebarBuiltRow, 1);
-              logged->key = u64_hash_from_str8(node_key); logged->slot = slot;
+              logged->key = u64_hash_from_str8(node_key); logged->slot = slot; logged->plain = plain;
               SLLStackPush(uishell_sidebar_row_log, logged);
             }
             // A row that has just taken keyboard focus out of view scrolls in.
@@ -6027,13 +6031,34 @@ uishell_sidebar_motion_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit *
   return ok;
 }
 
-// Real section bodies keep pixel fractions independently, across idle frames.
+// Repositories for the Git section, from a provider of their own so they
+// can be taken away again (`present` 0): enough that it scrolls, as the
+// fixture's Projects does.
+internal void
+uishell_sidebar_fixture_repos(UIShell_SidebarState *state, B32 present)
+{
+  WheelhouseText provider = uishell_sidebar_text(str8_lit("scroll-fixture"));
+  for(U32 i = 0; present && i < 12; i++)
+  {
+    Temp temp = scratch_begin(0, 0);
+    String8 patch = push_str8f(temp.arena, "{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"repo\",\"id\":\"scroll-repo-%u\"}},"
+      "\"source_id\":\"scroll-fixture\",\"set\":{\"display.label\":{\"value\":{\"type\":\"text\",\"value\":\"repo %u\"}}},\"unset\":[]}", i, i);
+    wheelhouse_apply_patch_json(state->core, 0, provider, uishell_sidebar_text(patch), 0);
+    scratch_end(temp);
+  }
+  if(!present) { wheelhouse_provider_retract(state->core, provider, 0); }
+  uishell_sidebar_refresh(state);
+}
+
+// Real section bodies keep pixel fractions independently, across idle frames:
+// Projects and Git, given repositories to scroll.
 internal B32
 uishell_sidebar_scroll_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit *split)
 {
   UI_State *saved = ui_state, *test = ui_state_alloc();
   ui_select_state(test);
   UIShell_SidebarState *state = uishell_sidebar_init(ws);
+  uishell_sidebar_fixture_repos(state, 1);
   UI_Key keys[2] = {0};
   F32 expected[2] = {0};
   U32 found = 0, failures = 0;
@@ -6083,6 +6108,7 @@ uishell_sidebar_scroll_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit *
       }
     }
   }
+  uishell_sidebar_fixture_repos(state, 0);
   ui_select_state(saved);
   ui_state_release(test);
   fprintf(stderr, "Sidebar precise scroll diagnostics: %u failures\n", failures);

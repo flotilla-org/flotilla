@@ -2,8 +2,10 @@
 # written by main's build of tools/test-state-behaviour.py (its migrate phase), not by --update-goldens.
 # Since #810 the fixture is flotillad's tables' and its sidebar the daily driver's, which main's build
 # can't open the profile with: the sidebar's rows below are this build's, the rest still main's. The
-# profile's vessels and role have no rows, so their workspaces are local, and its Attention region is
-# flagged, as the template no longer has it.
+# profile's role has no row, so its workspace is local, and its Attention region is flagged, as the
+# template no longer has it. Since #834 the sidebar is one tree drawn by rules: the open vessels, whose
+# parents aren't shown, sit at the top of Projects, a local workspace with a project is under it, the
+# session is under its convoy (hidden, as the convoy has landed), and the Sessions region is flagged.
 subscriptions none
 window 1
   workspaces
@@ -55,7 +57,8 @@ window 1
     display show-finished=off
     rows
       region "Projects"
-        row project/p "Example project" openable
+        row project/p "Example project" openable collapsed
+          row .workspace "Notes" live
         row project/project:p "Example project" openable
           row convoy/project:p/convoy:readiness "Readiness chips" openable collapsed
             row cr/forge:fixture/repo:org%2Ffearnought/cr:1 "org/fearnought!1" layout=inline
@@ -70,17 +73,14 @@ window 1
             row cr/forge:fixture/repo:org%2Fcleat/cr:1000 "org/cleat!1000" layout=inline
             row cr/forge:fixture/repo:org%2Fwheelhouse/cr:2508 "org/wheelhouse!2508" layout=inline
             row cr/forge:fixture/repo:org%2Fwheelhouse/cr:281 "org/wheelhouse!281" layout=inline
-      region "Sessions"
-        row session/host:h/convoy:multi/role:coder/session:s1 "coder" openable
+        row vessel/chip-v "Subject workspace" live
+        row vessel/multi "Example workspace" live status="ended"
       region "Git"
       region "Local"
         section "Workspaces"
           row .group "Workspaces" untitled
             row .workspace "Workspace" live
             row .workspace "Workspace 1" live
-            row .workspace "Notes" live
-            row .workspace "Example workspace" live
-            row .workspace "Subject workspace" live
         section "Builds"
           row .group "Builds" untitled
             row .workspace "Build logs" live
@@ -102,7 +102,7 @@ window 1
         panel weight=0.23
           section "Projects" view=dashboard:"tree" selected
         panel weight=0.32
-          section "Sessions" view=dashboard:"sessions" selected
+          section "sessions" view=dashboard:"sessions" selected flagged
         panel weight=0.04
           section "attention" view=dashboard:"attention" selected collapsed flagged
         panel weight=0.25

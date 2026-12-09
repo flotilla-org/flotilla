@@ -2378,6 +2378,8 @@ typedef struct {
   uint32_t indent;
   // It has children to show and hide: it draws a disclosure.
   uint32_t discloses;
+  // It shows its subject away from the subject's home: a reference.
+  uint32_t reference;
 } WheelhouseStreamNode;
 
 // A list op (WHEELHOUSE_LIST_*): INSERT reads `at` and `key`, REMOVE `at`,

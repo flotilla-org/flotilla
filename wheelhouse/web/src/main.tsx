@@ -65,6 +65,8 @@ function intend(intent: Intent): Receipt {
   return receipt;
 }
 
+// A row away from its subject's home (node().reference) is drawn as at home
+// for now: marking it is #835, part 2.
 function NodeRow(props: { section: SectionModel; nodeKey: string }) {
   const node = (): Node => props.section.nodes[props.nodeKey];
   const children = () => props.section.children[props.nodeKey] ?? [];

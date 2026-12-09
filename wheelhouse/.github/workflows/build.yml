@@ -201,8 +201,10 @@ jobs:
             python3 tools/test-native-sidebar.py "target/$host/debug/libwheelhouse_ffi.so"
             xvfb-run -a python3 tools/test-ingress.py "target/$host/debug"
             xvfb-run -a python3 tools/test-table-startup.py
+            xvfb-run -a python3 tools/test-fresh-sidebar.py
           else
             python3 tools/test-native-sidebar.py "target/$host/debug/libwheelhouse_ffi.dylib"
             python3 tools/test-ingress.py "target/$host/debug"
             python3 tools/test-table-startup.py
+            python3 tools/test-fresh-sidebar.py
           fi

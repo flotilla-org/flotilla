@@ -160,6 +160,7 @@ struct StreamNode {
     depth: u32,
     indent: u32,
     discloses: bool,
+    reference: bool,
 }
 
 struct List {
@@ -322,6 +323,7 @@ impl WheelhouseDelta {
             depth: 0,
             indent: 0,
             discloses: false,
+            reference: false,
         });
         self.nodes.len() - 1
     }
@@ -357,6 +359,7 @@ impl WheelhouseDelta {
             depth: node.depth,
             indent: node.indent,
             discloses: node.discloses,
+            reference: node.reference,
         });
         self.nodes.len() - 1
     }
@@ -478,6 +481,8 @@ pub struct StreamNodeView {
     pub indent: u32,
     /// It has children to show and hide: it draws a disclosure.
     pub discloses: u32,
+    /// It shows its subject away from the subject's home: a reference.
+    pub reference: u32,
 }
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_delta_node(d: *const WheelhouseDelta, index: usize, out: *mut StreamNodeView) -> u32 {
@@ -520,6 +525,7 @@ pub unsafe extern "C" fn wheelhouse_delta_node(d: *const WheelhouseDelta, index:
         depth: n.depth,
         indent: n.indent,
         discloses: n.discloses as u32,
+        reference: n.reference as u32,
     };
     1
 }

@@ -810,13 +810,35 @@ state_has_view_state(RD_ViewAddress view)
   return 0;
 }
 
-// Opens session coder's workspace from its row, kept or not.
+// Turns the sidebar's Show finished over, as its control does.
+internal void
+state_toggle_finished(RD_WindowState *ws)
+{
+  UIShell_DisplayControlIterator it = {ws->sidebar};
+  WheelhouseControl control = {0}; WheelhouseText name = {0};
+  UIShell_SidebarIntent toggle = {0};
+  while(uishell_sidebar_next_persistent_control(&it, &control, &name))
+  { if(str8_match(uishell_sidebar_string(name), str8_lit("show-finished"), 0)) { toggle = uishell_sidebar_control_intent(control); break; } }
+  state_click(ws, toggle);
+}
+
+// Opens session coder's workspace from its row, kept or not. Its convoy
+// has landed by now, and a session is a row of its convoy: the row shows
+// with Show finished, which is put back after.
 internal CFG_Node *
 state_open_v(RD_WindowState *ws)
 {
   UIShell_SidebarNode node = {0};
-  StateCheck(state_find(ws->sidebar, str8_lit("session"), str8_lit(StateCoder), &node) && node.openable);
+  B32 found = state_find(ws->sidebar, str8_lit("session"), str8_lit(StateCoder), &node);
+  B32 finished = !found;
+  if(finished)
+  {
+    state_toggle_finished(ws);
+    found = state_find(ws->sidebar, str8_lit("session"), str8_lit(StateCoder), &node);
+  }
+  StateCheck(found && node.openable);
   state_click(ws, uishell_sidebar_activate_intent(node));
+  if(finished) { state_toggle_finished(ws); }
   CFG_Node *workspace = cfg_node_from_id(ws->root_controlled_split_selected_workspace_id);
   StateCheck(str8_match(workspace->string, str8_lit("workspace"), 0) &&
              str8_match(cfg_node_child_from_string(workspace, str8_lit("sidebar_entity_id"))->first->string, str8_lit(StateCoder), 0));
@@ -1387,13 +1409,13 @@ entry_point(CmdLine *cmdline)
       StateCheck(!state_sidebar_has_empty_leaf(window));
       state_check_sidebar_committed(ws);
     }
-    CFG_Node *attention = uishell_sidebar_region_view(window, state_section_key(scratch.arena, state, str8_lit("Sessions")));
+    CFG_Node *attention = uishell_sidebar_region_view(window, state_section_key(scratch.arena, state, str8_lit("Builds")));
     StateCheck(attention != &cfg_nil_node);
     // The section header's disclosure.
     uishell_sidebar_section_set_collapsed(attention, 1);
     state_frame(ws);
     // The sidebar's panel tree, as its render builds and sizes it, sees the
-    // collapse: Sessions' leaf keeps only its header, and the leaves still
+    // collapse: Builds' leaf keeps only its header, and the leaves still
     // fill the sidebar.
     UIShell_ControlledSplit split = uishell_root_controlled_split_from_window(scratch.arena, window);
     uishell_sidebar_dock_layout(&split);
@@ -1662,22 +1684,25 @@ entry_point(CmdLine *cmdline)
     state = ws->sidebar;
     window = cfg_node_from_id(ws->cfg_id);
     String8 daily = state_config(scratch.arena);
-    U64 at = str8_find_needle(daily, 0, str8_lit("region \"sessions\""), 0);
+    U64 at = str8_find_needle(daily, 0, str8_lit("region \"tree\""), 0);
     U64 end = str8_find_needle(daily, at, str8_lit("\n"), 0);
     StateCheck(at < daily.size);
     String8 drifted = push_str8f(scratch.arena, "%S%S", str8_prefix(daily, at), str8_skip(daily, end+1));
-    CFG_Node *sessions = uishell_sidebar_region_view(window, str8_lit("sessions"));
-    StateCheck(sessions != &cfg_nil_node);
+    CFG_Node *tree = uishell_sidebar_region_view(window, str8_lit("tree"));
+    StateCheck(tree != &cfg_nil_node);
     StateCheck(wheelhouse_configure(state->core, uishell_sidebar_text(drifted), 0));
     uishell_sidebar_refresh(state);
     state_frame(ws);
-    StateCheck(uishell_sidebar_region_view(window, str8_lit("sessions")) == sessions && uishell_sidebar_section_gone(state, str8_lit("sessions")));
+    StateCheck(uishell_sidebar_region_view(window, str8_lit("tree")) == tree && uishell_sidebar_section_gone(state, str8_lit("tree")));
     String8 text = state_sidebar_text(scratch.arena);
-    StateCheck(str8_find_needle(text, 0, str8_lit("section \"Sessions\" view=dashboard:\"sessions\" selected collapsed flagged"), 0) < text.size);
+    String8 line = str8_lit("section \"Projects\" view=dashboard:\"tree\" selected");
+    U64 shown = str8_find_needle(text, 0, line, 0);
+    U64 shown_end = str8_find_needle(text, shown, str8_lit("\n"), 0);
+    StateCheck(shown < text.size && str8_find_needle(str8_substr(text, r1u64(shown, shown_end)), 0, str8_lit(" flagged"), 0) < shown_end-shown);
     StateCheck(wheelhouse_configure(state->core, uishell_sidebar_text(daily), 0));
     uishell_sidebar_refresh(state);
     state_frame(ws);
-    StateCheck(uishell_sidebar_region_view(window, str8_lit("sessions")) == sessions && !uishell_sidebar_section_gone(state, str8_lit("sessions")));
+    StateCheck(uishell_sidebar_region_view(window, str8_lit("tree")) == tree && !uishell_sidebar_section_gone(state, str8_lit("tree")));
     state_check_sidebar_committed(ws);
   }
 
@@ -2601,6 +2626,26 @@ entry_point(CmdLine *cmdline)
     String8 after = data_from_file_path(scratch.arena, path);
     // Its bytes are the core's; only that they changed is Wheelhouse's to see.
     StateCheck(after.size && !str8_match(after, before, 0));
+
+    // A write that fails (here a directory where the record goes; on
+    // Windows, a reader holding the file) is tried again a second later,
+    // with nothing else changing.
+    state_click(ws, toggle);
+    delete_file_at_path(path);
+    String8 blocker = push_str8f(scratch.arena, "%S/blocker", path);
+    make_directory(path);
+    write_data_to_file_path(blocker, str8_lit("x"));
+    now += 10000;
+    uishell_sidebar_records_save(state, now, 0);
+    uishell_sidebar_records_save(state, now+1000, 0);
+    StateCheck(folder_path_exists(path));
+    delete_file_at_path(blocker);
+    rmdir((char *)path.str);
+    uishell_sidebar_records_save(state, now+1500, 0);
+    StateCheck(!file_path_exists(path));
+    uishell_sidebar_records_save(state, now+2000, 0);
+    String8 retried = data_from_file_path(scratch.arena, path);
+    StateCheck(retried.size && !str8_match(retried, after, 0));
   }
 
   //- The Dashboard directory named on the command line holds the records;

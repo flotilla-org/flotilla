@@ -230,7 +230,7 @@ uishell_sidebar_tab_overflow_diagnostics(RD_WindowState *ws)
   return ok;
 }
 
-// Reproduce saved manual layouts with zero-height Sessions and Git panels.
+// Reproduce saved manual layouts with a zero-height Git panel.
 // Their headers must remain visible without a boundary drag after startup.
 internal B32
 uishell_sidebar_saved_header_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit *split, B32 manual_sizing)
@@ -255,7 +255,7 @@ uishell_sidebar_saved_header_diagnostics(RD_WindowState *ws, UIShell_ControlledS
   // arrangement is built for it.
   fixture.window = owner->id;
   uishell_sidebar_dock_layout(split);
-  String8 keys[] = {str8_lit("sessions"), str8_lit("git")};
+  String8 keys[] = {str8_lit("git")};
   for(U32 i = 0; i < ArrayCount(keys); i++)
   {
     if(uishell_sidebar_region_view(owner, keys[i]) == &cfg_nil_node)
@@ -268,7 +268,9 @@ uishell_sidebar_saved_header_diagnostics(RD_WindowState *ws, UIShell_ControlledS
     {
       count += 1;
       String8 key = uishell_sidebar_section_key(uishell_sidebar_docking_section(rd_panel_address(sidebar_owner, panel->id)));
-      panel->weight = str8_match(key, keys[0], 0) || str8_match(key, keys[1], 0) ? 0.f : 1.f/Max(1, count);
+      B32 zero = 0;
+      for(U32 i = 0; i < ArrayCount(keys); i++) { zero |= str8_match(key, keys[i], 0); }
+      panel->weight = zero ? 0.f : 1.f/Max(1, count);
     }
     // Normalize only the fixture's healthy shares. Keep the reported zeros.
     F32 total = 0;
@@ -479,6 +481,8 @@ uishell_sidebar_docking_diagnostics(RD_WindowState *ws)
   DockFailure(uishell_sidebar_docking_gen() != before_unavailable);
   ws->sidebar = 0;
   UIShell_SidebarState *state = uishell_sidebar_init(ws);
+  // Git, after the tree, scrolls too.
+  uishell_sidebar_fixture_repos(state, 1);
   uishell_sidebar_dock_layout(&split);
   DockFailure(rd_arrangement_live(sidebar_owner)->root == &rd_nil_arrangement_panel);
   DockFailure(!uishell_sidebar_restore_menu_diagnostics(ws, &split));

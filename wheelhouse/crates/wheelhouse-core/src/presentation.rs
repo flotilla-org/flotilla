@@ -180,14 +180,22 @@ impl Seat {
     }
 
     /// The role of a node of `kind` and `layout`, before its children are
-    /// known; `holds_sections` when one of them is a section.
-    fn role(&self, kind: &str, layout: Option<&str>, holds_sections: bool) -> Role {
+    /// known; `holds_sections` when one of them is a section. A tree rule's
+    /// `declared` role stands, except that only a top-level node is a card
+    /// and a chip is one only as `place` decides.
+    fn role(&self, kind: &str, layout: Option<&str>, declared: Option<Role>, holds_sections: bool) -> Role {
         if holds_sections {
             Role::Container
         } else if layout == Some("section") {
             Role::Section
         } else if kind == system::GROUP && self.sole_group {
             Role::PassThrough
+        } else if let Some(declared) = declared {
+            match declared {
+                Role::Card if self.depth == 0 => Role::Card,
+                Role::Card | Role::Chip => Role::Row,
+                other => other,
+            }
         } else if self.depth == 0 && (kind == "project" || kind == system::GROUP) {
             Role::Card
         } else {
@@ -196,18 +204,20 @@ impl Seat {
     }
 
     /// Whether a row becomes a chip in its parent's row: an inline leaf
-    /// without controls, in a card's row, a subject reference, or under a
-    /// collapsed row.
-    fn chip(&self, node: &PlacementNode) -> bool {
+    /// without controls, in a card's row, a subject reference (or one a
+    /// rule makes a chip: `always`), or under a collapsed row.
+    fn chip(&self, node: &PlacementNode, always: bool) -> bool {
         !matches!(self.parent, Role::Section | Role::Container)
             && node.children.is_empty()
             && node.content.controls.is_empty()
             && node.layout.as_deref() == Some("inline")
-            && (self.parent == Role::Card || is_subject(&node.entity.kind) || self.parent_collapsed)
+            && (self.parent == Role::Card || always || is_subject(&node.entity.kind) || self.parent_collapsed)
     }
 
-    fn place(&self, node: &mut PlacementNode, role: Role) {
-        node.role = if role.is_row() && self.chip(node) { Role::Chip } else { role };
+    /// Give `node` its role, depth and indent here, as `role` (from
+    /// `Seat::role`), a chip where it can be one: always when `chip`.
+    fn place(&self, node: &mut PlacementNode, role: Role, chip: bool) {
+        node.role = if role.is_row() && self.chip(node, chip) { Role::Chip } else { role };
         node.depth = self.depth;
         node.in_card = self.in_card;
         node.indent = indent_half_steps(self.depth - u32::from(self.in_card && self.depth > 0));
@@ -270,6 +280,11 @@ pub struct PlacementNode {
     /// A card above it holds it: what its indent is a step less for.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub in_card: bool,
+    /// It shows its subject away from the subject's home: a lighter row
+    /// leading to the same subject and workspace (sidebar-rules.md,
+    /// decision 3). Its children are at home.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reference: bool,
     /// Retained even when collapsed, for inspection and native input handling.
     pub children: Vec<Rc<PlacementNode>>,
 }
@@ -433,12 +448,16 @@ impl SurfaceSnapshot {
     /// When a default group (`.default`) is placed, uncovered tabs become its
     /// children instead, in a `.unplaced` loop after its own items, and the
     /// fallback section is emitted empty. With several default groups, the
-    /// first placed one (in catalog order) covers them.
+    /// first placed one (in catalog order) covers them. Without one, a
+    /// template whose sidebar is a tree (`tree`: its first tree region)
+    /// covers them at the top of that tree, and the fallback section is
+    /// emitted empty too: no workspace lands in it.
     pub(crate) fn cover_workspaces(
         &mut self,
         workspaces: &[ControllerTab],
         host_entities: &BTreeMap<WorkspaceId, EntityRef>,
         default_groups: &[EntityRef],
+        tree: Option<&str>,
         stale: &dyn Fn(&EntityRef) -> bool,
         close: &dyn Fn(&EntityRef, &PresentationState) -> Option<CloseKind>,
     ) {
@@ -495,6 +514,7 @@ impl SurfaceSnapshot {
                 indent: 0,
                 discloses: false,
                 in_card: false,
+                reference: false,
                 children: Vec::new(),
             }));
         }
@@ -506,7 +526,7 @@ impl SurfaceSnapshot {
                     let seat = Seat::under(parent);
                     for mut node in std::mem::take(&mut nodes) {
                         let node_mut = Rc::make_mut(&mut node);
-                        seat.place(node_mut, Role::Row);
+                        seat.place(node_mut, Role::Row, false);
                         let mut segments = parent.key.0.clone();
                         segments.push(PlacementSegment { loop_name: UNPLACED_WORKSPACES_SECTION.into(), entity: node_mut.entity.clone() });
                         node_mut.key = PlacementKey(segments);
@@ -518,6 +538,15 @@ impl SurfaceSnapshot {
                     }
                     break 'groups;
                 }
+            }
+        }
+        if let Some(section) = tree.and_then(|name| self.sections.iter_mut().find(|section| section.name == name)) {
+            let seat = Seat::top(section.role);
+            for mut node in std::mem::take(&mut nodes) {
+                let node_mut = Rc::make_mut(&mut node);
+                seat.place(node_mut, Role::Row, false);
+                node_mut.loop_key = node_mut.key.loop_key(&section.name).expect("a cover key has its one segment");
+                section.nodes.push(node);
             }
         }
         self.sections.push(Section {
@@ -651,7 +680,8 @@ impl Resolver<'_> {
         // The collapse set holds placements toggled away from their default.
         let collapsed = entity.annotation.default_collapsed != self.model.collapsed_placements.contains(key);
         let placed = || entity.children.iter().filter(|child| child.placement.is_some());
-        let role = seat.role(&entity.entity.kind, entity.annotation.layout.as_deref(), holds_sections(placed()));
+        let declared = entity.annotation.role;
+        let role = seat.role(&entity.entity.kind, entity.annotation.layout.as_deref(), declared, holds_sections(placed()));
         let below = seat.child(role, collapsed, placed().filter(|child| child.entity.kind == system::GROUP).count());
         let children: Vec<_> = entity.children.iter().filter_map(|child| self.node(child, region, below)).collect();
         let children = apply_sibling_orders(children, &self.orders);
@@ -696,7 +726,7 @@ impl Resolver<'_> {
             subject_label.as_deref(),
             children,
         )?;
-        seat.place(&mut node, role);
+        seat.place(&mut node, role, declared == Some(Role::Chip));
         let node = Rc::new(node);
         self.next.insert(
             address,
@@ -912,6 +942,7 @@ fn resolve_node(
         indent: 0,
         discloses: false,
         in_card: false,
+        reference: entity.annotation.reference,
         children,
     })
 }

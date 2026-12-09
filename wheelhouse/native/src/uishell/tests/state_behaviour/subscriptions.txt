@@ -6,24 +6,24 @@ subscriptions
   subscription 2 flotilla publication="tender/beta:flotilla/http" stale status="waiting: Tender isn't answering here (No such file or directory (os error 2))"
     workspace "coder" subject=session/host:feta/convoy:c1/role:coder/session:s1 provider=1
         row project/project:fleet "Fleet" openable provider=1
-          row convoy/project:fleet/convoy:c1 "coder" openable provider=1
-        row session/host:feta/convoy:c1/role:coder/session:s1 "coder" live provider=1
+          row convoy/project:fleet/convoy:c1 "coder" openable collapsed provider=1
+            row session/host:feta/convoy:c1/role:coder/session:s1 "coder" live provider=1
 ## flotillad down: its rows kept, stale
 subscriptions
   subscription 1 flotilla stale
   subscription 2 flotilla publication="tender/beta:flotilla/http" stale status="waiting: Tender isn't answering here (No such file or directory (os error 2))"
     workspace "coder" subject=session/host:feta/convoy:c1/role:coder/session:s1 provider=1
         row project/project:fleet "Fleet" openable provider=1 stale
-          row convoy/project:fleet/convoy:c1 "coder" openable provider=1 stale
-        row session/host:feta/convoy:c1/role:coder/session:s1 "coder" live provider=1 stale
+          row convoy/project:fleet/convoy:c1 "coder" openable collapsed provider=1 stale
+            row session/host:feta/convoy:c1/role:coder/session:s1 "coder" live provider=1 stale
 ## flotillad back: its tables read again
 subscriptions
   subscription 1 flotilla
   subscription 2 flotilla publication="tender/beta:flotilla/http" stale status="waiting: Tender isn't answering here (No such file or directory (os error 2))"
     workspace "coder" subject=session/host:feta/convoy:c1/role:coder/session:s1 provider=1
         row project/project:fleet "Fleet" openable provider=1
-          row convoy/project:fleet/convoy:c1 "coder" openable provider=1
-        row session/host:feta/convoy:c1/role:coder/session:s1 "coder" live provider=1
+          row convoy/project:fleet/convoy:c1 "coder" openable collapsed provider=1
+            row session/host:feta/convoy:c1/role:coder/session:s1 "coder" live provider=1
 ## after a restart: both reconnected from the Dashboard, and one saved over ssh not read
 subscriptions
   subscription 1 flotilla
@@ -31,8 +31,8 @@ subscriptions
   subscription 3 flotilla daemon="ssh://gamma" stale status="a daemon reached over ssh isn't read any more: subscribe to its host's Tender publication, tender/<fingerprint>:flotilla/http, instead"
     workspace "coder" subject=session/host:feta/convoy:c1/role:coder/session:s1 provider=1
         row project/project:fleet "Fleet" openable provider=1
-          row convoy/project:fleet/convoy:c1 "coder" openable provider=1
-        row session/host:feta/convoy:c1/role:coder/session:s1 "coder" live provider=1
+          row convoy/project:fleet/convoy:c1 "coder" openable collapsed provider=1
+            row session/host:feta/convoy:c1/role:coder/session:s1 "coder" live provider=1
           pin project/project:fleet "Fleet" card provider=1
 ## the default removed: its facts retracted, its open workspace kept
 subscriptions
@@ -40,5 +40,6 @@ subscriptions
   subscription 2 flotilla daemon="ssh://gamma" stale status="a daemon reached over ssh isn't read any more: subscribe to its host's Tender publication, tender/<fingerprint>:flotilla/http, instead"
     workspace "coder" subject=session/host:feta/convoy:c1/role:coder/session:s1 provider=removed
         row project/project:fleet "Fleet" openable provider=removed
-        row session/host:feta/convoy:c1/role:coder/session:s1 "coder" live provider=removed
+          row convoy/project:fleet/convoy:c1 "coder" openable collapsed provider=removed
+            row session/host:feta/convoy:c1/role:coder/session:s1 "coder" live provider=removed
           pin project/project:fleet "Fleet" card provider=removed

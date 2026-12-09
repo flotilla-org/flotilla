@@ -80,67 +80,86 @@ display-variable "show-issues" type="bool" default=true label="Issues" icon="I" 
 
 display-variable "show-finished" type="bool" default=false label="Show finished" icon="F" persist=true
 
-// First matching rule wins: finished subjects follow Show finished. Hidden
-// open workspaces remain in the fallback.
+// First matching rule wins: finished subjects follow Show finished, issues
+// Show issues. An open subject stays at its home whatever this says, and a
+// subject hidden with its parent shows at the top of the tree while open.
 visibility "wheelhouse/activity" {
   when kind="convoy" visible-when="show-finished" { match "subject.state" value="Landed"; }
   when kind="convoy" visible-when="show-finished" { match "subject.state" value="Abandoned"; }
   when kind="issue" visible-when="show-issues"
 }
 
-region "tree" root-template="wheelhouse/projects" form="compact" placement="tree" default-host="sidebar" order=10
-region "sessions" root-template="wheelhouse/sessions" form="compact" placement="sessions" default-host="sidebar" order=20
+// The sidebar is one tree, drawn by rules (docs/design/sidebar-rules.md):
+// it starts from its roots, and a node's children are the entities whose
+// parent links name it (a subject's `subject.parent`; a local group's
+// `.section`, a workspace's or reference's `.group`, and the project a local
+// workspace lives with). Each child is placed by the first entry of its
+// parent's rule that lists its kind and whose matches it meets (none: not
+// shown), or by the default rule when no entry lists it; it takes its
+// template and children from its own rule, the first that matches it, else
+// the default. A subject under several parents is home under the first by
+// address, and a reference under the others. An open subject whose parent
+// isn't shown sits at the top, a local one in the default group.
+region "tree" root-template="wheelhouse/projects" form="compact" roots="tree" default-host="sidebar" order=10
 
 template "wheelhouse/projects" slot="compact" node-kind="entity" {
   field "label" source="literal" value="Projects"
   control "display-variable" variable="show-issues"
   control "display-variable" variable="show-finished"
 }
-template "wheelhouse/sessions" slot="compact" node-kind="entity" {
-  field "label" source="literal" value="Sessions"
-}
 
-placement "tree" {
-  for "project" kind="project" {
-    order "display.label"
-    apply-template "project/native"
+roots "tree" {
+  kind "project" order="display.label"
+}
+rule "project" kind="project" {
+  role "card"
+  apply-template "project/native"
+  children {
+    kind "convoy" collapsed=true visibility="wheelhouse/activity" order="display.label"
   }
 }
+// A convoy's row is its workspace. The change requests and issues it links
+// are its chips; its running sessions and its sub-convoys are rows under it.
+rule "convoy" kind="convoy" {
+  role "row"
+  apply-template "convoy/native"
+  children {
+    kind "cr" role="chip" inline=true tier="medium" order="display.label"
+    kind "issue" role="chip" inline=true tier="medium" visibility="wheelhouse/activity" order="display.label"
+    // Running sessions only: the tables keep ended ones.
+    kind "session" order="display.label" {
+      match "subject.state" value="Live"
+    }
+    kind "convoy" collapsed=true visibility="wheelhouse/activity" order="display.label"
+  }
+}
+rule "session" kind="session" {
+  apply-template "session/native"
+}
+rule "cr" kind="cr" {
+  apply-template "cr/native"
+}
+rule "issue" kind="issue" {
+  apply-template "link/native"
+}
+// Anything no rule names (a local workspace, a reference), and any child no
+// entry lists: a row, local workspaces in their tab order.
+default {
+  role "row"
+  apply-template "wheelhouse/entry"
+  order ".position" natural=true
+  order "display.label"
+}
+
 template "project/native" {
   field "label" key="display.label"
   use "wheelhouse/subject-chip"
-  for "convoy" kind="convoy" visibility="wheelhouse/activity" default-collapsed=true {
-    match "subject.parent" of="project"
-    order "display.label"
-    apply-template "convoy/native"
-  }
 }
-// A convoy's row is its workspace. Its sessions are a detail inside it (the
-// workspace's agents and strip), not rows of their own; the change requests
-// and issues it links are its chips.
 template "convoy/native" {
   field "label" key="display.label"
   field "kind" key="entity.kind"
   field "status" key="status.state"
   use "wheelhouse/subject-chip"
-  for "cr" kind="cr" tier="medium" layout="inline" {
-    match "subject.parent" of="convoy"
-    order "display.label"
-    apply-template "cr/native"
-  }
-  for "issue" kind="issue" visibility="wheelhouse/activity" tier="medium" layout="inline" {
-    match "subject.parent" of="convoy"
-    order "display.label"
-    apply-template "link/native"
-  }
-}
-// Running sessions only: the tables keep ended ones.
-placement "sessions" {
-  for "session" kind="session" {
-    match "subject.state" value="Live"
-    order "display.label"
-    apply-template "session/native"
-  }
 }
 template "session/native" {
   field "label" key="display.label"
@@ -252,30 +271,31 @@ template "worktree/detail" slot="detail" node-kind="entity" {
 
 // Sections and groups people make (drag-model.md, "Sections and groups as
 // data"). Wheelhouse publishes them; each .section is its own sidebar section.
-// A group's workspaces and references share one item loop, so one order.
-region "local" root-template="local/title" form="compact" placement="local" default-host="sidebar" order=50
+// A group's workspaces and references share one entry, so one order.
+region "local" root-template="local/title" form="compact" roots="local" default-host="sidebar" order=50
 template "local/title" slot="compact" node-kind="entity" {
   field "label" source="literal" value="Local"
 }
-placement "local" {
-  for "section" kind=".section" layout="section" {
-    order ".position" natural=true
-    apply-template "section/local"
+roots "local" {
+  kind ".section" order=".position" natural=true
+}
+rule "section" kind=".section" {
+  role "section"
+  apply-template "section/local"
+  children {
+    kind ".group" order=".position" natural=true
+  }
+}
+rule "group" kind=".group" {
+  role "card"
+  apply-template "group/local"
+  children {
+    any order=".position" natural=true
   }
 }
 template "section/local" {
   field "label" key="display.label"
-  for "group" kind=".group" {
-    match ".section" of="section"
-    order ".position" natural=true
-    apply-template "group/local"
-  }
 }
 template "group/local" {
   field "label" key="display.label"
-  for "item" {
-    match ".group" of="group"
-    order ".position" natural=true
-    apply-template "wheelhouse/entry"
-  }
 }

@@ -289,7 +289,7 @@ impl Remote {
     }
 
     fn fleet(&self) -> bool {
-        shown(&self.sidebar) == tree(&[(0, "project", "Wheelhouse"), (1, "convoy", "coder")])
+        shown(&self.sidebar) == tree(&[(0, "project", "Wheelhouse"), (1, "convoy", "coder"), (2, "session", "coder")])
     }
 
     fn following(&self) -> bool {
