@@ -40,6 +40,9 @@ const FLOTILLA_LAUNCHER: &str = "#!/bin/sh\nexec /opt/flotilla/bin/flotilla \"$@
 pub(crate) const ENVIRONMENT_CLEAT_PATH: &str = "/opt/flotilla/crew-bin/cleat";
 pub(crate) const ENVIRONMENT_CLEAT_LIBRARY_DIR: &str = "/opt/flotilla/lib";
 pub(crate) const ENVIRONMENT_CLEAT_GHOSTTY_LIBRARY_PATH: &str = "/opt/flotilla/lib/libghostty-vt.so.0";
+/// Cleat's state in a vessel the built-in Docker route makes, where it is a mount of this host's
+/// `contained-cleat/<environment>`. A vessel layer delivered through its agent (drydock) names
+/// its own prefix instead, which the vessel's user owns (#4750).
 pub(crate) const ENVIRONMENT_CLEAT_RUNTIME_DIR: &str = "/var/lib/flotilla/cleat";
 const CLEAT_GHOSTTY_LIBRARY: &str = "libghostty-vt.so.0";
 #[cfg(test)]

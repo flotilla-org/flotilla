@@ -225,12 +225,17 @@ async fn deliver_vessel_layer(
     let cpus = spec.cloud_sandbox.as_ref().map(|cloud| cloud.size.cpus as usize);
     let mut environment = BTreeMap::new();
     let host_filesystem = handle.provider_descriptor().is_some_and(|descriptor| descriptor.capabilities.host_filesystem);
+    // The vessel's own writable prefix, made through its agent and so owned by the user its
+    // processes run as. Cleat's state lives below it whichever layout the tools take (#4750):
+    // a drydock vessel's processes need not run as root (#4705), and nothing else in the vessel
+    // makes a fixed directory such as `/var/lib/flotilla/cleat` theirs.
+    let prefix = base.join("vessel-layers").join(&digest[..16]);
+    agent.create_dir(&prefix, 0o700).await?;
+    let cleat_state = prefix.join("cleat");
     let mut tools = if host_filesystem {
         // A vessel on this machine's own filesystem (drydock's `local` module)
-        // cannot take a container's fixed `/opt/flotilla`: its layer, and its
-        // cleat state, go under its own writable prefix, as an SSH host's do.
-        let prefix = base.join("vessel-layers").join(&digest[..16]);
-        agent.create_dir(&prefix, 0o700).await?;
+        // cannot take a container's fixed `/opt/flotilla`: its layer goes under
+        // its own writable prefix too, as an SSH host's does.
         let composition = flotilla_environment::composition::flotilla_tools();
         let mut updates = composition
             .path_entries(&prefix)
@@ -241,13 +246,12 @@ async fn deliver_vessel_layer(
         updates.extend(
             composition.variables(&prefix).into_iter().map(|(name, value)| EnvironmentVariableUpdate::set(name, value, "generation tools")),
         );
-        updates.push(EnvironmentVariableUpdate::set("CLEAT_RUNTIME_DIR", prefix.join("cleat").to_string_lossy(), "durable cleat state"));
         updates.push(EnvironmentVariableUpdate::set(DAEMON_SOCKET_ENV, guest.to_string_lossy(), "the daemon socket"));
         updates.push(EnvironmentVariableUpdate::set(CONTAINED_DAEMON_REQUIRED_ENV, "1", "the contained host-daemon requirement"));
         for update in &updates {
             apply(&mut environment, update, &guest.to_string_lossy(), agent.as_ref()).await?;
         }
-        state.environment_tools.prepare(SHARED_TOOL_LAYOUT, id.as_str(), &SharedFilesystem { prefix }).await?
+        state.environment_tools.prepare(SHARED_TOOL_LAYOUT, id.as_str(), &SharedFilesystem { prefix: prefix.clone() }).await?
     } else {
         state.environment_tools.prepare(CONTAINED_TOOL_LAYOUT, id.as_str(), &DeclaredSize { state, cpus }).await?
     };
@@ -258,6 +262,10 @@ async fn deliver_vessel_layer(
             apply(&mut environment, update, &guest.to_string_lossy(), agent.as_ref()).await?;
         }
     }
+    // Over the contained tools' fixed `/var/lib/flotilla/cleat`, which is a mount only the
+    // built-in Docker route makes; the agent pushes no writable material.
+    let cleat_state = EnvironmentVariableUpdate::set("CLEAT_RUNTIME_DIR", cleat_state.to_string_lossy(), "durable cleat state");
+    apply(&mut environment, &cleat_state, &guest.to_string_lossy(), agent.as_ref()).await?;
     agent.forward_controller_socket(&guest, None, controller.as_path()).await.map_err(|error| format!("forward crew socket: {error}"))?;
     agent.push_tools(&tools).await.map_err(|error| format!("push vessel tools: {error}"))?;
     agent.extend_environment(environment).await.map_err(|error| format!("configure vessel environment: {error}"))
