@@ -11,7 +11,7 @@ use wasm_bindgen::prelude::*;
 use std::collections::BTreeMap;
 
 use crate::actions::{
-    self, WireActionMark, WireAvailability, WireRowAction, WireRowMark, WireRowMenu,
+    self, WireActionMark, WireAvailability, WireRowAction, WireRowConfirm, WireRowMark, WireRowMenu,
 };
 use crate::codes::{self, axis, focus_step, position};
 use crate::effect::{
@@ -713,6 +713,31 @@ impl WebGrid {
             })
             .collect();
         to_js(&marks)
+    }
+
+    /// The Confirming prompt, or `null`: `{ label, destructive, targets,
+    /// lines }`, each line filled by `cell(row, column)`, a target's text in
+    /// the column a `{column}` of the confirm template names (a string, or
+    /// `undefined` to leave it as written).
+    pub fn row_confirm(&mut self, cell: &js_sys::Function) -> JsValue {
+        let snapshot = self.grid.snapshot();
+        let prompt = snapshot.row_confirm().map(|p| {
+            WireRowConfirm::new(&p, |row, name| {
+                let text = cell.call2(
+                    &JsValue::NULL,
+                    &JsValue::from(row.0),
+                    &JsValue::from_str(name),
+                );
+                text.ok()?.as_string()
+            })
+        });
+        to_js(&prompt)
+    }
+
+    /// Answers the Confirming prompt: yes runs the action once its targets'
+    /// availability is answered again, no cancels it.
+    pub fn confirm_row_action(&mut self, yes: bool) {
+        self.grid.confirm_row_action(yes);
     }
 
     /// The Copy Action (Ctrl/Cmd+C): `CopyRequested` for the range, or the

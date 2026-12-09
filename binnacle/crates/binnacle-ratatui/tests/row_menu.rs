@@ -1,16 +1,18 @@
 //! The row menu in the terminal: drawn from the Grid's state under the
 //! focused row, greyed entries dim with their reasons, the help of the
-//! entry under the cursor, and the keys that run its entries.
+//! entry under the cursor, and the keys that run its entries; the confirm
+//! prompt inline at the foot.
 
 use std::time::Duration;
 
 use binnacle_core::{
-    ActionMark, ActionOrigin, Availability, AxisConfig, Effect, Grid, Key, RowAction, Viewport,
+    ActionMark, ActionOrigin, Availability, Axis, AxisConfig, Effect, Grid, Key, Picks, RowAction,
+    Viewport,
 };
 use binnacle_memory::{PumpSource, pump};
 use binnacle_ratatui::{
-    Content, Keymap, MARK_DELAY, PendingMarks, RenderContext, Theme, render_row_menu, render_with,
-    row_menu_key, status,
+    Content, Keymap, MARK_DELAY, PendingMarks, RenderContext, Theme, render_row_confirm,
+    render_row_menu, render_with, row_menu_key, status,
 };
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -290,4 +292,45 @@ fn a_pending_mark_draws_after_the_delay_and_a_failed_one_with_its_reason() {
     assert_eq!(status(&t.grid.snapshot()), "failed: refused");
     t.press(KeyCode::Char('x'));
     insta::assert_snapshot!(t.screen_at(&mut marks, MARK_DELAY).0);
+}
+
+#[test]
+fn the_confirm_prompt_draws_inline_and_takes_y_n_and_enter() {
+    let mut t = Table::new(|_| vec![("abandon".into(), Availability::Available)]);
+    let abandon = RowAction::invoke("abandon", "Abandon")
+        .key('a')
+        .picks(Picks::Each)
+        .destructive(true)
+        .confirm("{name} at {port}");
+    t.grid.set_row_actions(ActionOrigin::Source, vec![abandon]);
+    for row in 0..6 {
+        t.grid.pick(Axis::Rows, Key(row));
+    }
+    let picked: Vec<Key> = (0..6).map(Key).collect();
+    t.press(KeyCode::Char('x'));
+    t.press(KeyCode::Char('a'));
+    let snapshot = t.grid.snapshot();
+    let mut buf = Buffer::empty(Rect::new(0, 0, W, H));
+    let theme = Theme::classic();
+    render_with(
+        &snapshot,
+        &Labels,
+        &RenderContext::new(&theme),
+        buf.area,
+        &mut buf,
+    );
+    render_row_confirm(&snapshot, &theme, buf.area, &mut buf, |row, name| {
+        let col = ["name", "port"].iter().position(|c| *c == name)?;
+        Some(Labels.cell(row, Key(col as u64)))
+    });
+    insta::assert_snapshot!(text(&buf));
+
+    // Enter cancels a destructive action; y runs it.
+    assert!(t.press(KeyCode::Enter));
+    assert!(t.grid.snapshot().row_confirm().is_none());
+    assert_eq!(t.invoked(), vec![]);
+    t.press(KeyCode::Char('x'));
+    t.press(KeyCode::Char('a'));
+    assert!(t.press(KeyCode::Char('y')));
+    assert_eq!(t.invoked(), [("abandon".to_string(), picked)]);
 }

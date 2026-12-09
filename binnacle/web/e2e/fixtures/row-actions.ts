@@ -1,9 +1,10 @@
 // Row Actions: 20 rows with string IDs over two columns, editable. The
 // Table Source gives "Restart" (the default where available), "Open logs"
-// and "Abandon", greyed on even rows; the host adds "Copy link". "row-3"
-// takes none of the source's. With `?none` there are no Row Actions at
-// all. `window.fixture` reaches the widget and records every action run,
-// activation, commit and Action Mark dismissed, which it clears.
+// and "Abandon" (on each pick, asking first), greyed on even rows; the host
+// adds "Copy link". "row-3" takes none of the source's. With `?none` there
+// are no Row Actions at all. `window.fixture` reaches the widget and records
+// every action run, activation, commit and Action Mark dismissed, which it
+// clears.
 
 import { GridWidget, type Availability, type RowActionProvider, type TableSource } from "../../src";
 
@@ -40,7 +41,15 @@ const sourceActions: RowActionProvider<string> = {
   catalogue: () => [
     { id: "restart", kind: "invoke", label: "Restart", key: "r", default: true, help: "Starts it again" },
     { id: "logs", kind: "open", label: "Open logs", key: "l" },
-    { id: "abandon", kind: "invoke", label: "Abandon", key: "a", destructive: true },
+    {
+      id: "abandon",
+      kind: "invoke",
+      label: "Abandon",
+      key: "a",
+      destructive: true,
+      picks: "each",
+      confirm: "{state} since {since}",
+    },
   ],
   rowActions: (rowId) => {
     if (rowId === "row-3") return {};

@@ -1,7 +1,8 @@
 //! Seam 1 scenarios for Row Actions: a Table Source's catalogue and a
 //! host's, availability asked only for the focused row when the row menu
 //! opens or Activate is pressed, greyed entries with their reasons, the
-//! menu's order and keys, the Activate chain, and `ActionInvoked`.
+//! menu's order and keys, the Activate chain, and `ActionInvoked`; the
+//! Confirming prompt's keys and lines, and targets changing under it.
 
 use std::cell::RefCell;
 use std::ops::Range;
@@ -9,7 +10,7 @@ use std::rc::Rc;
 
 use binnacle_core::{
     Action, ActionOrigin, Availability, Axis, AxisConfig, Button, Effect, FocusStep, Grid, Key,
-    PointerEvent, Position, RowAction, Viewport,
+    Picks, PointerEvent, Position, RowAction, RowConfirm, Viewport,
 };
 use binnacle_memory::PumpSource;
 use binnacle_testkit::{KeyedTable, Scenario, ScenarioSource};
@@ -473,4 +474,152 @@ fn a_catalogue_change_closes_the_menu_and_drops_a_waiting_activate() {
     });
     let snapshot = s.grid.snapshot();
     assert_eq!(snapshot.focus(Axis::Rows).unwrap().key, Some(Key(3)));
+}
+
+/// Abandon (destructive) and Retry (not), each taking each row and asking
+/// first; rows 1, 3 and 4 picked, row 2 focused.
+fn confirming(rule: Rule) -> Scenario<ActionTable> {
+    let catalogue = vec![
+        RowAction::invoke("abandon", "Abandon")
+            .key('a')
+            .picks(Picks::Each)
+            .destructive(true)
+            .confirm("Abandon {name}"),
+        RowAction::invoke("retry", "Retry")
+            .key('r')
+            .picks(Picks::Each)
+            .confirm("Retry {name}"),
+    ];
+    let mut s = table(catalogue, rule);
+    s.input(|g| {
+        for k in [1, 3, 4] {
+            g.pick(Axis::Rows, Key(k));
+        }
+    });
+    s.frame(V);
+    s
+}
+
+fn picked() -> Vec<Key> {
+    vec![Key(1), Key(3), Key(4)]
+}
+
+#[test]
+fn y_confirms_n_and_esc_cancel_and_enter_cancels_only_a_destructive_action() {
+    let both = || -> Rule { Rc::new(|_| available(&["abandon", "retry"])) };
+    let cases = [
+        ('a', Action::TypeText("y".into()), true),
+        ('a', Action::TypeText("n".into()), false),
+        ('a', Action::Cancel, false),
+        ('a', Action::Activate, false),
+        ('r', Action::Activate, true),
+        ('r', Action::Cancel, false),
+    ];
+    for (key, answer, runs) in cases {
+        let mut s = confirming(both());
+        s.input(|g| g.action(Action::OpenRowMenu));
+        s.frame(V);
+        s.input(|g| g.action(Action::TypeText(key.into())));
+        assert!(invoked(&s.effects()).is_empty(), "it asks first");
+        let snapshot = s.frame(V);
+        let prompt = snapshot.row_confirm().expect("the prompt is open");
+        assert_eq!(prompt.targets, picked());
+
+        // The prompt holds the keys.
+        s.input(|g| {
+            g.action(Action::MoveFocus {
+                axis: Axis::Rows,
+                by: FocusStep::Item,
+                forward: true,
+                extend: false,
+            });
+            g.action(Action::TypeText("a".into()));
+        });
+        assert_eq!(
+            s.frame(V).focus(Axis::Rows).and_then(|f| f.key),
+            Some(Key(2))
+        );
+
+        s.input(|g| g.action(answer.clone()));
+        let effects = s.effects();
+        let id = if key == 'a' { "abandon" } else { "retry" };
+        let want = match runs {
+            true => vec![(id.to_string(), picked())],
+            false => Vec::new(),
+        };
+        assert_eq!(invoked(&effects), want, "{key} then {answer:?}");
+        let asked_again = effects.contains(&Effect::RowActionsRequested { rows: picked() });
+        assert_eq!(asked_again, runs, "a confirmed action looks again");
+        assert!(s.frame(V).row_confirm().is_none());
+    }
+}
+
+#[test]
+fn targets_that_change_while_the_prompt_is_open_are_dropped_on_confirm() {
+    let applies = Rc::new(RefCell::new(vec![Key(1), Key(3), Key(4)]));
+    let rule: Rule = {
+        let applies = applies.clone();
+        Rc::new(move |row| match applies.borrow().contains(&row) {
+            true => available(&["retry"]),
+            false => Vec::new(),
+        })
+    };
+    let mut s = confirming(rule);
+    s.input(|g| g.action(Action::OpenRowMenu));
+    s.frame(V);
+    s.input(|g| g.action(Action::TypeText("r".into())));
+    s.frame(V);
+    // Row 3 no longer takes it, and row 4 leaves the view.
+    applies.borrow_mut().retain(|&k| k != Key(3));
+    let removed = s.source.table.remove(Axis::Rows, 4, 1);
+    s.input(|g| g.notify(Axis::Rows, removed));
+    s.frame(V);
+    assert!(
+        s.grid.snapshot().row_confirm().is_some(),
+        "the prompt stays"
+    );
+    s.input(|g| g.action(Action::TypeText("y".into())));
+    assert_eq!(invoked(&s.effects()), [("retry".to_string(), vec![Key(1)])]);
+
+    // None left runs nothing.
+    s.input(|g| g.action(Action::OpenRowMenu));
+    s.frame(V);
+    s.input(|g| g.action(Action::TypeText("r".into())));
+    s.frame(V);
+    applies.borrow_mut().clear();
+    s.input(|g| g.action(Action::TypeText("y".into())));
+    assert!(invoked(&s.effects()).is_empty());
+}
+
+#[test]
+fn the_prompt_counts_several_targets_then_shows_five_lines() {
+    let action = RowAction::invoke("abandon", "Abandon").confirm("{name} on {port} {nope");
+    let cell = |row: Key, name: &str| match name {
+        "name" => Some(format!("n{}", row.0)),
+        "port" => Some(format!("p{}", row.0)),
+        _ => None,
+    };
+    let targets: Vec<Key> = (1..=7).map(Key).collect();
+    let several = RowConfirm {
+        action: &action,
+        targets: &targets,
+    };
+    assert_eq!(
+        several.lines(cell),
+        [
+            "7 rows",
+            "n1 on p1 {nope",
+            "n2 on p2 {nope",
+            "n3 on p3 {nope",
+            "n4 on p4 {nope",
+            "n5 on p5 {nope",
+            "…and 2 more",
+        ]
+    );
+    let action = action.confirm("Abandon {name} {other}?");
+    let one = RowConfirm {
+        action: &action,
+        targets: &targets[..1],
+    };
+    assert_eq!(one.lines(cell), ["Abandon n1 {other}?"]);
 }

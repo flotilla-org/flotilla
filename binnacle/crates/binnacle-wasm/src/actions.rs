@@ -5,7 +5,8 @@
 use std::collections::BTreeMap;
 
 use binnacle_core::{
-    ActionKind, ActionMark, ActionOrigin, Availability, Picks, RowAction, RowMenu, RowMenuEntry,
+    ActionKind, ActionMark, ActionOrigin, Availability, Picks, RowAction, RowConfirm, RowMenu,
+    RowMenuEntry,
 };
 use serde::{Deserialize, Serialize};
 
@@ -78,6 +79,9 @@ pub struct WireRowMenuEntry {
     pub destructive: bool,
     pub origin: WireOrigin,
     pub availability: WireAvailability,
+    /// How many of the targets it is available for, of `targets`.
+    pub applies: f64,
+    pub targets: f64,
 }
 
 /// The open row menu: `{ row, cursor, answered, entries }`.
@@ -214,6 +218,8 @@ impl From<&RowMenuEntry<'_>> for WireRowMenuEntry {
                 ActionOrigin::Host => WireOrigin::Host,
             },
             availability: (&e.availability).into(),
+            applies: e.applies as f64,
+            targets: e.targets as f64,
         }
     }
 }
@@ -225,6 +231,30 @@ impl From<&RowMenu<'_>> for WireRowMenu {
             cursor: m.cursor as f64,
             answered: m.answered,
             entries: m.entries.iter().map(WireRowMenuEntry::from).collect(),
+        }
+    }
+}
+
+/// The Confirming prompt: `{ label, destructive, targets, lines }`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct WireRowConfirm {
+    pub label: String,
+    pub destructive: bool,
+    pub targets: Vec<u64>,
+    pub lines: Vec<String>,
+}
+
+impl WireRowConfirm {
+    /// `prompt` with its lines filled by `cell`.
+    pub fn new(
+        prompt: &RowConfirm<'_>,
+        cell: impl FnMut(binnacle_core::Key, &str) -> Option<String>,
+    ) -> Self {
+        WireRowConfirm {
+            label: prompt.action.label.clone(),
+            destructive: prompt.action.destructive,
+            targets: prompt.targets.iter().map(|k| k.0).collect(),
+            lines: prompt.lines(cell),
         }
     }
 }

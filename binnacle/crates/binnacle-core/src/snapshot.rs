@@ -712,6 +712,11 @@ impl<'a> Snapshot<'a> {
         self.grid.action_mark(row)
     }
 
+    /// The Confirming prompt, if any: the action asking and its targets.
+    pub fn row_confirm(&self) -> Option<crate::actions::RowConfirm<'a>> {
+        self.grid.row_confirm()
+    }
+
     pub fn mode(&self) -> Mode {
         self.grid.gesture.mode()
     }

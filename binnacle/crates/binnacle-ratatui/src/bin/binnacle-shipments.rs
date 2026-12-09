@@ -73,8 +73,8 @@ use std::time::{Duration, Instant};
 use binnacle_core::{
     ActionOrigin, AggregateValue, Availability, Axis, AxisConfig, Condition, ConditionKind, Depth,
     DrillDown, EditEnd, Effect, Expand, FindQuery, Form, GRAND_TOTAL, Grid, Grouping, HeaderSpan,
-    ItemKind, Key, Level, Outline, Placement, Position, RowAction, VALUES_FIELD, Value, ViewSpec,
-    Viewport,
+    ItemKind, Key, Level, Outline, Picks, Placement, Position, RowAction, VALUES_FIELD, Value,
+    ViewSpec, Viewport,
 };
 use binnacle_group::{Figure, GroupedMemory, SUMMARY_KEY_BIT};
 use binnacle_memory::{FindStep, MemorySource, PumpSource, pump};
@@ -82,7 +82,8 @@ use binnacle_ratatui::{
     COPY_LIMIT, Chooser, ColorSupport, ColumnFilter, Content, ContentText, Control, Controls,
     FindBar, FindStatus, HeaderMenu, Keymap, Layout, Mouse, PendingMarks, Preset, RenderContext,
     Theme, begin_frame, column_disclosure_at, corner_level_at, disclosure_at, gather,
-    render_conditions, render_editor, render_row_menu, render_with, row_menu_key, status, wheel,
+    render_conditions, render_editor, render_row_confirm, render_row_menu, render_with,
+    row_menu_key, status, wheel,
 };
 use ratatui::crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers,
@@ -309,7 +310,9 @@ impl Tracking {
         vec![
             RowAction::invoke("track", "Track")
                 .key('k')
-                .help("Where the shipment is now"),
+                .help("Where the shipment is now")
+                .picks(Picks::Each)
+                .confirm("Track {id} from {port}"),
         ]
     }
 
@@ -737,6 +740,10 @@ fn main() -> io::Result<()> {
                     layout.grid,
                     frame.buffer_mut(),
                 );
+                render_row_confirm(&snapshot, &themes[theme], layout.grid, frame.buffer_mut(), |row, name| {
+                    let col = HEADERS.iter().position(|h| *h == name)?;
+                    Some(text.cell(row, Key(col as u64)))
+                });
                 chooser.fetch(&snapshot, &text, |_, _| listed);
                 chooser.render(&snapshot, &themes[theme], layout.grid, frame.buffer_mut());
                 let applied = snapshot.applied_view().grouping.as_ref();

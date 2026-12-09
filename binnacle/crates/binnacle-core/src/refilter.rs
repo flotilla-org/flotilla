@@ -73,6 +73,11 @@ pub(crate) struct Refiltering {
 }
 
 impl Refiltering {
+    /// Whether `key` is a pick of `axis` not yet known to be still there.
+    pub(crate) fn unsure(&self, axis: Axis, key: Key) -> bool {
+        self.picks[axis.index()].iter().any(|a| a.key == key)
+    }
+
     /// Whether the range waits to learn where its corners went.
     pub(crate) fn locating_corners(&self) -> bool {
         self.corners.iter().any(Option::is_some)

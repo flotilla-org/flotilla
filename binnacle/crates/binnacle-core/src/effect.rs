@@ -107,17 +107,19 @@ pub enum Effect {
         from: Option<FindMatch>,
         direction: FindDirection,
     },
-    /// The row menu opened, or Activate was pressed, on `rows` (the focused
-    /// row, never every row): each origin with a Row Action catalogue
-    /// answers with each action a row takes and its availability, through
-    /// [`crate::Grid::row_actions_answered`]. Each must answer, empty when
-    /// it has nothing for the row: Activate waits on every one. Asked again
-    /// about a row it holds answers for, the Grid shows those until the new
-    /// ones come.
+    /// The row menu opened on `rows` (its targets: the picks the view
+    /// shows, else the focused row), Activate was pressed on one row, or a
+    /// confirmed action looks at its targets again: each origin with a Row
+    /// Action catalogue answers for each row with each action it takes and
+    /// its availability, through [`crate::Grid::row_actions_answered`].
+    /// Each must answer, empty when it has nothing for a row: Activate
+    /// waits on every one. Asked again about rows it holds answers for, the
+    /// Grid shows those until the new ones come.
     RowActionsRequested { rows: Vec<Key> },
-    /// The user ran the Row Action `action` on `rows` (the focused row),
-    /// from the row menu or by Activate: the Table Source or the host,
-    /// whichever gave the action, carries it out.
+    /// The user ran the Row Action `action` on `rows` (the targets it is
+    /// available for, in Key order), from the row menu or by Activate, and
+    /// confirmed it if it asks: the Table Source or the host, whichever
+    /// gave the action, carries it out.
     ActionInvoked { action: String, rows: Vec<Key> },
     /// The user dismissed the Failed Action Mark of the row with `row`
     /// (Cancel on the row with nothing else to end): the Table Source

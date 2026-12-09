@@ -48,7 +48,7 @@ export interface InputHost {
   markPress(x: number, y: number): boolean;
   /** Opens the focused column's menu: `false` if there is none to open. */
   openColumnMenu(): boolean;
-  /** Whether the Grid's row menu of Row Actions is open, holding the keys. */
+  /** Whether the Grid's row menu of Row Actions, or its confirm prompt, is open, holding the keys. */
   rowMenuOpen(): boolean;
   /** Opens the focused row's menu: `false` if there is none to open. */
   openRowMenu(): boolean;
@@ -235,7 +235,8 @@ export function createInput(host: InputHost): Input {
     const action = host.keymap.lookup(e);
     if (host.rowMenuOpen()) {
       // The row menu holds the keys: a focus move along the rows moves its
-      // cursor, Enter runs, Esc closes and a character runs its entry.
+      // cursor, Enter runs, Esc closes and a character runs its entry. Its
+      // confirm prompt holds them too, taking y, n, Enter and Esc.
       e.preventDefault();
       const held = ["MoveFocus", "Activate", "Cancel", "OpenRowActions"];
       if (action && held.includes(action.type)) perform(grid, action);

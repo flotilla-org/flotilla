@@ -1,17 +1,19 @@
-//! Row Actions: what a row's menu offers to do with the row. A Table Source
-//! gives a catalogue per table and a host action provider adds its own; the
-//! Grid asks for each action's availability only for the focused row, when
-//! the row menu opens or Activate is pressed, and never for every row. It
-//! holds the catalogue and the open menu, and emits `ActionInvoked` for the
-//! action run. The Action Marks the Table Source sets on rows it holds by
-//! Key, so they survive sorting, filtering and Resync.
+//! Row Actions: what a row's menu offers to do with the row, or with the
+//! picks the view shows. A Table Source gives a catalogue per table and a
+//! host action provider adds its own; the Grid asks for each action's
+//! availability only for the targets (the picks the view shows, else the
+//! focused row), when the row menu opens or Activate is pressed, and never
+//! for every row. It holds the catalogue, the open menu and the Confirming
+//! state, and emits `ActionInvoked` for the action run. The Action Marks
+//! the Table Source sets on rows it holds by Key, so they survive sorting,
+//! filtering and Resync.
 
 use std::collections::HashMap;
 
 use crate::effect::Effect;
 use crate::gesture::Gesture;
 use crate::grid::Grid;
-use crate::types::Key;
+use crate::types::{Axis, Key};
 
 /// What a Row Action does: a verb or a host's own action run on the row, or
 /// one of the row's ways of being opened (a Facet).
@@ -151,22 +153,38 @@ impl Availability {
     }
 }
 
-/// One line of the row menu: an action the row takes, where it came from,
-/// and whether it can run now.
+/// What a `one` action says while two or more rows are its targets.
+const ONE_ROW: &str = "acts on one row";
+/// How many targets' lines a confirm prompt shows.
+const CONFIRM_LINES: usize = 5;
+
+/// One line of the row menu: an action a target takes, where it came from,
+/// whether it can run now, and on how many of the targets it would.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RowMenuEntry<'a> {
     pub action: &'a RowAction,
     pub origin: ActionOrigin,
     pub availability: Availability,
+    /// How many of the targets it is available for.
+    pub applies: usize,
+    pub targets: usize,
 }
 
 impl RowMenuEntry<'_> {
-    /// The entry's text: its label, with the condition, or "broken: " and
-    /// the reason, when it is greyed.
+    /// The entry's text: its label, with the split when there are several
+    /// targets ("Abandon 3 of 5 (2 don't apply)"), or with the condition,
+    /// or "broken: " and the reason, when it is greyed.
     pub fn text(&self) -> String {
         let label = &self.action.label;
+        let (applies, targets) = (self.applies, self.targets);
         match &self.availability {
-            Availability::Available => label.clone(),
+            Availability::Available if targets < 2 => label.clone(),
+            Availability::Available if applies == targets => format!("{label} {targets}"),
+            Availability::Available => {
+                let left = targets - applies;
+                let verb = if left == 1 { "doesn't" } else { "don't" };
+                format!("{label} {applies} of {targets} ({left} {verb} apply)")
+            }
             Availability::Inapplicable { condition } => format!("{label} ({condition})"),
             Availability::Broken { reason } => format!("{label} (broken: {reason})"),
         }
@@ -196,24 +214,125 @@ pub enum ActionMark {
     Failed { reason: String },
 }
 
-/// Each origin's availability for one row, as it is answered.
-#[derive(Clone, Debug, Default)]
-struct Answers([Option<Vec<(String, Availability)>>; 2]);
+/// The Confirming state, as a Snapshot gives it: the action asking, and the
+/// targets it would run on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RowConfirm<'a> {
+    pub action: &'a RowAction,
+    pub targets: &'a [Key],
+}
+
+impl RowConfirm<'_> {
+    /// The prompt's lines: each target's line is the action's confirm
+    /// template with each `{column}` filled by `cell`, the target's text in
+    /// the column named so (a name it gives none for stays as written).
+    /// With several targets the count comes first, then the first five
+    /// lines and "…and N more".
+    pub fn lines(&self, mut cell: impl FnMut(Key, &str) -> Option<String>) -> Vec<String> {
+        let template = self.action.confirm.as_deref().unwrap_or_default();
+        let n = self.targets.len();
+        let mut lines = Vec::new();
+        if n > 1 {
+            lines.push(format!("{n} rows"));
+        }
+        for &row in self.targets.iter().take(CONFIRM_LINES) {
+            lines.push(fill(template, |name| cell(row, name)));
+        }
+        if n > CONFIRM_LINES {
+            lines.push(format!("…and {} more", n - CONFIRM_LINES));
+        }
+        lines
+    }
+}
+
+/// `template` with each `{name}` that `cell` gives text for filled with it.
+fn fill(template: &str, mut cell: impl FnMut(&str) -> Option<String>) -> String {
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        let name = after.find('}').map(|close| &after[..close]);
+        match name.filter(|n| !n.contains('{')).map(|n| (n, cell(n))) {
+            Some((name, text)) => {
+                match text {
+                    Some(text) => out.push_str(&text),
+                    None => out.push_str(&rest[open..open + name.len() + 2]),
+                }
+                rest = &after[name.len() + 1..];
+            }
+            None => {
+                out.push('{');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// One origin's availability for one row, once answered.
+type Answer = Option<Vec<(String, Availability)>>;
+
+/// The targets whose availability was asked for, and each origin's answer
+/// for each so far.
+#[derive(Clone, Debug)]
+struct Asked {
+    /// The row the menu is on or Activate was pressed on; none for a
+    /// confirmed action's second look.
+    row: Option<Key>,
+    targets: Vec<Key>,
+    answers: Vec<[Answer; 2]>,
+}
+
+impl Asked {
+    fn new(row: Option<Key>, targets: Vec<Key>) -> Self {
+        let answers = vec![Default::default(); targets.len()];
+        Asked {
+            row,
+            targets,
+            answers,
+        }
+    }
+
+    /// What `origin` answered for action `id` on each target.
+    fn takes<'a>(
+        &'a self,
+        origin: ActionOrigin,
+        id: &'a str,
+    ) -> impl Iterator<Item = Option<&'a Availability>> + 'a {
+        self.answers.iter().map(move |a| {
+            let answer = a[origin.index()].as_ref()?;
+            answer.iter().find(|(i, _)| i == id).map(|(_, a)| a)
+        })
+    }
+}
+
+/// An action waiting on the user's yes or no, then, once `confirmed`, on
+/// its targets' availability again.
+#[derive(Clone, Debug)]
+struct Confirming {
+    origin: ActionOrigin,
+    id: String,
+    targets: Vec<Key>,
+    confirmed: bool,
+}
 
 /// The Grid's Row Action state.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ActionState {
     /// Each origin's catalogue, in the order given.
     catalogue: [Vec<RowAction>; 2],
-    /// The row whose availability was asked for and each origin's answer
-    /// so far, held while the menu is open on it or an Activate waits on it.
-    asked: Option<(Key, Answers)>,
+    /// The targets asked about, held while the menu is open on them, an
+    /// Activate waits on them or a confirmed action looks again.
+    asked: Option<Asked>,
     /// The open row menu's cursor; the menu is on the asked row.
     menu: Option<usize>,
     /// The column of an Activate waiting on the asked row's availability.
     activating: Option<Key>,
     /// The Action Marks the Table Source has set, by row Key.
     marks: HashMap<Key, ActionMark>,
+    confirming: Option<Confirming>,
 }
 
 impl ActionState {
@@ -221,20 +340,30 @@ impl ActionState {
         self.catalogue.iter().any(|c| !c.is_empty())
     }
 
-    /// Whether every origin with a catalogue has answered for the asked row.
+    /// Whether every origin with a catalogue has answered for every target.
     fn ready(&self) -> bool {
-        self.asked.as_ref().is_some_and(|(_, answers)| {
-            ActionOrigin::ALL
-                .iter()
-                .all(|o| self.catalogue[o.index()].is_empty() || answers.0[o.index()].is_some())
+        self.asked.as_ref().is_some_and(|asked| {
+            ActionOrigin::ALL.iter().all(|o| {
+                self.catalogue[o.index()].is_empty()
+                    || asked.answers.iter().all(|a| a[o.index()].is_some())
+            })
         })
     }
 
-    /// The asked row's entries in menu order, once every origin has answered.
+    /// The standing action `id` of `origin`.
+    fn find(&self, origin: ActionOrigin, id: &str) -> Option<&RowAction> {
+        self.catalogue[origin.index()].iter().find(|a| a.id == id)
+    }
+
+    /// The menu's entries over the asked targets in menu order, once every
+    /// origin has answered: each action some target takes, available if it
+    /// is for any target, though a `one` action is greyed while there are
+    /// several.
     fn entries(&self) -> Vec<RowMenuEntry<'_>> {
-        let Some((_, answers)) = self.asked.as_ref().filter(|_| self.ready()) else {
+        let Some(asked) = self.asked.as_ref().filter(|_| self.ready()) else {
             return Vec::new();
         };
+        let targets = asked.targets.len();
         let mut entries = Vec::new();
         let groups = [
             (ActionKind::Open, ActionOrigin::Source),
@@ -243,30 +372,48 @@ impl ActionState {
             (ActionKind::Invoke, ActionOrigin::Host),
         ];
         for (kind, origin) in groups {
-            let Some(answer) = &answers.0[origin.index()] else {
-                continue;
-            };
             for (i, action) in self.catalogue[origin.index()].iter().enumerate() {
                 if action.kind != kind || !self.stands(origin, i) {
                     continue;
                 }
-                let Some((_, availability)) = answer.iter().find(|(id, _)| *id == action.id) else {
+                let mut taken = asked.takes(origin, &action.id).flatten().peekable();
+                let Some(&first) = taken.peek() else {
                     continue;
                 };
+                let applies = taken.filter(|a| a.is_available()).count();
                 let availability = match &action.broken {
                     Some(reason) => Availability::Broken {
                         reason: reason.clone(),
                     },
-                    None => availability.clone(),
+                    None if action.picks == Picks::One && targets > 1 => {
+                        Availability::Inapplicable {
+                            condition: ONE_ROW.into(),
+                        }
+                    }
+                    None if applies > 0 => Availability::Available,
+                    None => first.clone(),
                 };
                 entries.push(RowMenuEntry {
                     action,
                     origin,
                     availability,
+                    applies,
+                    targets,
                 });
             }
         }
         entries
+    }
+
+    /// The asked targets action `id` of `origin` is available for.
+    fn applying(&self, origin: ActionOrigin, id: &str) -> Vec<Key> {
+        let Some(asked) = &self.asked else {
+            return Vec::new();
+        };
+        (asked.targets.iter().zip(asked.takes(origin, id)))
+            .filter(|(_, a)| a.is_some_and(Availability::is_available))
+            .map(|(&k, _)| k)
+            .collect()
     }
 
     /// Whether the action at `index` of `origin`'s catalogue is the one its
@@ -282,9 +429,15 @@ impl ActionState {
                     .any(|a| a.id == *id))
     }
 
-    /// Lets the asked row go once neither the menu nor an Activate wants it.
+    fn prompting(&self) -> Option<&Confirming> {
+        self.confirming.as_ref().filter(|c| !c.confirmed)
+    }
+
+    /// Lets the asked targets go once neither the menu, an Activate nor a
+    /// confirmed action wants them.
     fn release(&mut self) {
-        if self.menu.is_none() && self.activating.is_none() {
+        let looking = self.confirming.as_ref().is_some_and(|c| c.confirmed);
+        if self.menu.is_none() && self.activating.is_none() && !looking {
             self.asked = None;
         }
     }
@@ -298,7 +451,7 @@ impl Grid {
     /// row), or Activate waits on it. While neither the Table Source nor the
     /// host declares any, Activate emits `Activated` at once and the row
     /// menu does not open. A catalogue that changes closes the row menu and
-    /// drops an Activate waiting on availability.
+    /// the Confirming prompt, and drops an action waiting on availability.
     pub fn set_row_actions(&mut self, origin: ActionOrigin, actions: Vec<RowAction>) {
         if self.actions.catalogue[origin.index()] == actions {
             return;
@@ -306,6 +459,7 @@ impl Grid {
         self.actions.catalogue[origin.index()] = actions;
         self.close_row_menu();
         self.actions.activating = None;
+        self.actions.confirming = None;
         self.actions.asked = None;
     }
 
@@ -323,14 +477,15 @@ impl Grid {
 
     /// Answers a `RowActionsRequested` for `row` with `origin`'s part: each
     /// action of its catalogue the row takes, with its availability. The
-    /// menu shows, or Activate goes on, once every origin with a catalogue
-    /// has answered, so every origin that declares one must answer, an
-    /// empty answer when it has nothing: until then Activate waits (Cancel,
-    /// or focus leaving the row, drops it). Answers are matched by row
-    /// alone; one for a row not asked about is ignored, and so is an id
-    /// the origin's catalogue lacks. Asked about the same row again, the
-    /// Grid keeps the answers it has until each origin answers anew, its
-    /// new answer replacing its old one.
+    /// menu shows, or Activate or a confirmed action goes on, once every
+    /// origin with a catalogue has answered for every row asked about, so
+    /// every origin that declares one must answer, an empty answer when it
+    /// has nothing: until then Activate waits (Cancel, or focus leaving the
+    /// row, drops it). Answers are matched by row alone; one for a row not
+    /// asked about is ignored, and so is an id the origin's catalogue
+    /// lacks. Asked about the same rows again, the Grid keeps the answers
+    /// it has until each origin answers anew, its new answer replacing its
+    /// old one.
     pub fn row_actions_answered(
         &mut self,
         origin: ActionOrigin,
@@ -343,36 +498,65 @@ impl Grid {
         }
         // Focus may have left the asked row since the last Snapshot.
         self.follow_row_menu();
-        let Some((_, answers)) = self.actions.asked.as_mut().filter(|(r, _)| *r == row) else {
+        let Some(asked) = self.actions.asked.as_mut() else {
             return;
         };
-        answers.0[origin.index()] = Some(actions);
+        let Some(t) = asked.targets.iter().position(|&k| k == row) else {
+            return;
+        };
+        asked.answers[t][origin.index()] = Some(actions);
+        let activated = asked.row;
         if self.actions.menu.is_some() {
             self.place_cursor();
             self.pending_damage.selection = true;
         }
-        if let Some(col) = self.actions.activating
-            && self.actions.ready()
-        {
+        if !self.actions.ready() {
+            return;
+        }
+        if let (Some(col), Some(row)) = (self.actions.activating, activated) {
             self.activate_with(row, col);
             self.actions.activating = None;
             self.actions.release();
+        } else if self
+            .actions
+            .confirming
+            .as_ref()
+            .is_some_and(|c| c.confirmed)
+        {
+            self.run_confirmed();
         }
     }
 
-    /// Asks for `row`'s availability, keeping the answers already given if
-    /// it is the row asked about; another row's menu or waiting Activate is
-    /// dropped.
-    fn ask(&mut self, row: Key) {
-        if self.actions.asked.as_ref().is_none_or(|(r, _)| *r != row) {
+    /// The targets the row menu acts on: the picks the view shows, else the
+    /// focused row. A pick a `Refiltered` may have left is not shown until
+    /// it is located.
+    fn targets(&self) -> Vec<Key> {
+        let picks: Vec<Key> = (self.selection.picks[Axis::Rows.index()].iter())
+            .copied()
+            .filter(|&k| !self.refiltering.unsure(Axis::Rows, k))
+            .collect();
+        match picks.is_empty() {
+            true => self.focused_row().into_iter().collect(),
+            false => picks,
+        }
+    }
+
+    /// Asks for `targets`' availability for the menu or an Activate on
+    /// `row`, keeping the answers already given if they are the targets
+    /// asked about; anything else waiting is dropped.
+    fn ask(&mut self, row: Key, targets: Vec<Key>) {
+        let same = (self.actions.asked.as_ref())
+            .is_some_and(|a| a.row == Some(row) && a.targets == targets);
+        if !same {
             self.close_row_menu();
             self.actions.activating = None;
-            self.actions.asked = Some((row, Answers::default()));
+            self.actions.confirming = None;
+            self.actions.asked = Some(Asked::new(Some(row), targets.clone()));
         }
-        self.push(Effect::RowActionsRequested { rows: vec![row] });
+        self.push(Effect::RowActionsRequested { rows: targets });
     }
 
-    /// Opens the row menu on the focused row and asks for its actions'
+    /// Opens the row menu on the focused row and asks for its targets'
     /// availability: nothing happens without a catalogue or a focused row,
     /// or while an edit is open.
     pub(crate) fn open_row_menu(&mut self) {
@@ -382,7 +566,8 @@ impl Grid {
         let Some(row) = self.focused_row() else {
             return;
         };
-        self.ask(row);
+        let targets = self.targets();
+        self.ask(row, targets);
         self.actions.menu = Some(0);
         self.pending_damage.selection = true;
     }
@@ -397,8 +582,12 @@ impl Grid {
         self.focus.and_then(|f| f[0].key)
     }
 
-    /// Closes the row menu, running nothing.
+    /// Closes the row menu, or the Confirming prompt, running nothing.
     pub fn close_row_menu(&mut self) {
+        if self.actions.prompting().is_some() {
+            self.actions.confirming = None;
+            self.pending_damage.selection = true;
+        }
         if self.actions.menu.take().is_some() {
             self.actions.release();
             self.pending_damage.selection = true;
@@ -406,44 +595,116 @@ impl Grid {
     }
 
     pub(crate) fn row_menu_open(&self) -> bool {
-        self.actions.menu.is_some()
+        self.actions.menu.is_some() || self.actions.prompting().is_some()
     }
 
-    /// Runs the open row menu's entry at `index` (a click on it): nothing
-    /// if it is greyed or there is none.
+    /// Runs the open row menu's entry at `index` (a click on it) on the
+    /// targets it is available for: nothing if it is greyed or there is
+    /// none.
     pub fn choose_row_action(&mut self, index: usize) {
-        let (Some(_), Some((row, _))) = (self.actions.menu, &self.actions.asked) else {
+        if self.actions.menu.is_none() {
             return;
-        };
-        let row = *row;
+        }
         let entries = self.actions.entries();
         let Some(entry) = entries.get(index).filter(|e| e.availability.is_available()) else {
             return;
         };
-        let id = entry.action.id.clone();
+        let (origin, id) = (entry.origin, entry.action.id.clone());
+        let targets = self.actions.applying(origin, &id);
         self.close_row_menu();
-        // TODO(#436): an Open action emits `FacetOpened` instead.
-        self.push(Effect::ActionInvoked {
-            action: id,
-            rows: vec![row],
-        });
+        self.run(origin, id, targets);
     }
 
-    /// Takes an Action while the row menu is open, which it holds: the
-    /// cursor moves along the rows, Activate runs the entry under it, text
-    /// runs the entry whose key it is, and Cancel (or the menu key again)
-    /// closes it. Scrolling passes through; anything else is ignored.
-    /// Returns whether it took the Action.
+    /// Runs action `id` of `origin` on `targets`, or opens the Confirming
+    /// prompt first if it has a confirm template.
+    // TODO(#436): an Open action emits `FacetOpened` instead.
+    fn run(&mut self, origin: ActionOrigin, id: String, targets: Vec<Key>) {
+        if (self.actions.find(origin, &id)).is_some_and(|a| a.confirm.is_some()) {
+            self.actions.confirming = Some(Confirming {
+                origin,
+                id,
+                targets,
+                confirmed: false,
+            });
+            self.pending_damage.selection = true;
+        } else {
+            self.push(Effect::ActionInvoked {
+                action: id,
+                rows: targets,
+            });
+        }
+    }
+
+    /// Answers the Confirming prompt: yes asks for its targets'
+    /// availability again, and once every origin has answered runs the
+    /// action on those still available that are still picks the view shows
+    /// or the focused row (none left runs nothing); no closes it. Nothing
+    /// happens without a prompt.
+    pub fn confirm_row_action(&mut self, yes: bool) {
+        if self.actions.prompting().is_none() {
+            return;
+        }
+        self.pending_damage.selection = true;
+        if !yes {
+            self.actions.confirming = None;
+            return;
+        }
+        let Some(c) = self.actions.confirming.as_mut() else {
+            return;
+        };
+        c.confirmed = true;
+        let targets = c.targets.clone();
+        self.actions.asked = Some(Asked::new(None, targets.clone()));
+        self.push(Effect::RowActionsRequested { rows: targets });
+    }
+
+    /// Runs a confirmed action, its targets answered again.
+    fn run_confirmed(&mut self) {
+        let Some(c) = self.actions.confirming.take() else {
+            return;
+        };
+        let still = self.actions.applying(c.origin, &c.id);
+        self.actions.asked = None;
+        let (shown, focused) = (self.targets(), self.focused_row());
+        let rows: Vec<Key> = (c.targets.into_iter())
+            .filter(|k| still.contains(k) && (shown.contains(k) || focused == Some(*k)))
+            .collect();
+        if !rows.is_empty() {
+            self.push(Effect::ActionInvoked { action: c.id, rows });
+        }
+    }
+
+    /// Takes an Action while the row menu or the Confirming prompt is open,
+    /// which holds it. In the menu the cursor moves along the rows, Activate
+    /// runs the entry under it, text runs the entry whose key it is, and
+    /// Cancel (or the menu key again) closes it. In the prompt `y` confirms,
+    /// `n` and Cancel cancel, and Activate cancels a destructive action and
+    /// confirms any other. Scrolling passes through; anything else is
+    /// ignored. Returns whether it took the Action.
     pub(crate) fn row_menu_action(&mut self, action: &crate::effect::Action) -> bool {
         use crate::effect::{Action, FocusStep};
+        if matches!(
+            action,
+            Action::Scroll { .. } | Action::ScrollTo { .. } | Action::ScrollBy { .. }
+        ) {
+            return false;
+        }
+        if let Some(c) = self.actions.prompting() {
+            let destructive = (self.actions.find(c.origin, &c.id)).is_some_and(|a| a.destructive);
+            match action {
+                Action::Cancel => self.confirm_row_action(false),
+                Action::Activate => self.confirm_row_action(!destructive),
+                Action::TypeText(text) if text == "y" => self.confirm_row_action(true),
+                Action::TypeText(text) if text == "n" => self.confirm_row_action(false),
+                _ => {}
+            }
+            return true;
+        }
         let Some(cursor) = self.actions.menu else {
             return false;
         };
         let entries = self.actions.entries();
         match action {
-            Action::Scroll { .. } | Action::ScrollTo { .. } | Action::ScrollBy { .. } => {
-                return false;
-            }
             Action::Cancel | Action::OpenRowMenu => self.close_row_menu(),
             Action::Activate => self.choose_row_action(cursor),
             // The menu holds every key: text that is not one character runs
@@ -458,7 +719,7 @@ impl Grid {
                 }
             }
             &Action::MoveFocus {
-                axis: crate::types::Axis::Rows,
+                axis: Axis::Rows,
                 by,
                 forward,
                 ..
@@ -486,7 +747,7 @@ impl Grid {
         if !self.actions.any() {
             return self.activate(row, col);
         }
-        self.ask(row);
+        self.ask(row, vec![row]);
         self.actions.activating = Some(col);
     }
 
@@ -502,12 +763,9 @@ impl Grid {
             .or_else(|| {
                 (entries.iter().filter(available)).find(|e| e.action.kind == ActionKind::Open)
             })
-            .map(|e| e.action.id.clone());
+            .map(|e| (e.origin, e.action.id.clone()));
         match chosen {
-            Some(action) => self.push(Effect::ActionInvoked {
-                action,
-                rows: vec![row],
-            }),
+            Some((origin, id)) => self.run(origin, id, vec![row]),
             None => self.activate(row, col),
         }
     }
@@ -542,25 +800,42 @@ impl Grid {
     /// The open row menu, for the Snapshot.
     pub(crate) fn row_menu(&self) -> Option<RowMenu<'_>> {
         let cursor = self.actions.menu?;
-        let (row, _) = self.actions.asked.as_ref()?;
+        let row = self.actions.asked.as_ref()?.row?;
         let entries = self.actions.entries();
         Some(RowMenu {
-            row: *row,
+            row,
             answered: self.actions.ready(),
             cursor: cursor.min(entries.len().saturating_sub(1)),
             entries,
         })
     }
 
+    /// The Confirming prompt, for the Snapshot.
+    pub(crate) fn row_confirm(&self) -> Option<RowConfirm<'_>> {
+        let c = self.actions.prompting()?;
+        Some(RowConfirm {
+            action: self.actions.find(c.origin, &c.id)?,
+            targets: &c.targets,
+        })
+    }
+
     /// Closes the row menu, and drops a waiting Activate, once focus has
-    /// left their row.
+    /// left their row; closes the menu once its targets change.
     pub(crate) fn follow_row_menu(&mut self) {
-        if let Some((row, _)) = self.actions.asked
-            && self.focused_row() != Some(row)
-        {
+        let Some(Asked {
+            row: Some(row),
+            targets,
+            ..
+        }) = &self.actions.asked
+        else {
+            return;
+        };
+        if self.focused_row() != Some(*row) {
             self.close_row_menu();
             self.actions.activating = None;
             self.actions.asked = None;
+        } else if self.actions.menu.is_some() && self.targets() != *targets {
+            self.close_row_menu();
         }
     }
 

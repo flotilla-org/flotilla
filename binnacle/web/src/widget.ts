@@ -18,9 +18,11 @@ import { drainEffects, runFrame, type FrameParts } from "./frame";
 import { createInput, type Input } from "./input";
 import { createKeymap, type KeyBindings, type Platform } from "./keymap";
 import { createScrollMapping, type ScrollMapping, type ScrollPort } from "./scroller";
-import { plainText, type RendererChoice } from "./renderer";
+import { cellText, plainText, type RendererChoice } from "./renderer";
 import {
+  createConfirmDialog,
   createRowActionMenu,
+  isRowConfirm,
   isRowMenu,
   ORIGIN_CODE,
   readActionMarks,
@@ -28,6 +30,7 @@ import {
   type ActionInvoked,
   type ActionOrigin,
   type Availability,
+  type ConfirmDialog,
   type MenuColors,
   type RowActionMenu,
   type RowActionProvider,
@@ -436,6 +439,11 @@ export class GridWidget<RowId = unknown, ColId = unknown, V = unknown> {
   /** The last hide refused past its axis's cap, until the next input. */
   private capped: { axis: AxisName; cap: number } | null = null;
   private readonly rowActionMenu: RowActionMenu;
+  private readonly confirmDialog: ConfirmDialog;
+  /** The text of each cell the Confirming prompt names, by row Key and column, `null` where the source gave none. */
+  private readonly confirmCells = new Map<string, string | null>();
+  /** The cells the prompt has asked the source for. */
+  private readonly confirmAsked = new Set<string>();
 
   /** Loads the wasm module if needed, then mounts a grid into `container`. */
   static async create<RowId, ColId, V>(
@@ -560,7 +568,7 @@ export class GridWidget<RowId = unknown, ColId = unknown, V = unknown> {
         if (!at) return false;
         return at.axis === "cols" ? this.openColumnMenu(at.id as ColId) : this.openRowMenu(at.id as RowId);
       },
-      rowMenuOpen: () => this.grid.row_menu() !== null,
+      rowMenuOpen: () => this.grid.row_menu() !== null || this.grid.row_confirm(() => undefined) !== null,
       openColumnMenu: () => {
         if (!this.columnMenu) return false;
         // After the next frame, so a focus move just made has landed.
@@ -666,6 +674,11 @@ export class GridWidget<RowId = unknown, ColId = unknown, V = unknown> {
       drainEffects(this.parts);
       this.schedule();
     });
+    this.confirmDialog = createConfirmDialog(this.element, (yes) => {
+      this.grid.confirm_row_action(yes);
+      drainEffects(this.parts);
+      this.schedule();
+    });
 
     // A capped sizer's offsets are placed once the scroll ends: on `scrollend`, which waits out
     // an animation however slow its frames, or else once the scroller has been still a while.
@@ -720,6 +733,7 @@ export class GridWidget<RowId = unknown, ColId = unknown, V = unknown> {
     for (const undo of this.cleanup) undo();
     this.input.destroy();
     this.rowActionMenu.destroy();
+    this.confirmDialog.destroy();
     this.aria.destroy();
     this.feed.destroy();
     this.listeners.clear();
@@ -1837,6 +1851,7 @@ export class GridWidget<RowId = unknown, ColId = unknown, V = unknown> {
     this.last = snapshot;
     this.input.place(snapshot);
     this.drawRowMenu(snapshot);
+    this.drawRowConfirm();
     this.aria.frame(snapshot, painted, () => this.feed.content(snapshot));
     if (again) this.schedule();
     else if (painted) this.wakeAt(this.painter.due);
@@ -2134,6 +2149,59 @@ export class GridWidget<RowId = unknown, ColId = unknown, V = unknown> {
     this.titled = tip !== null;
     if (!isRowMenu(menu) || !r) return this.rowActionMenu.draw(null, { top: 0, bottom: 0, left: 0 }, this.menuColors());
     this.rowActionMenu.draw(menu, { top: r.y, bottom: r.y + r.height, left: s.cols.header }, this.menuColors(), failed(menu.row));
+  }
+
+  /** Draws the Grid's Confirming prompt, once the cells its lines name have come from the source. */
+  private drawRowConfirm(): void {
+    const missing = new Map<bigint, Set<string>>();
+    const prompt: unknown = this.grid.row_confirm((row: bigint, name: string) => {
+      const text = this.confirmCells.get(`${row}:${name}`);
+      if (text === undefined) missing.set(row, (missing.get(row) ?? new Set<string>()).add(name));
+      return text ?? undefined;
+    });
+    if (!isRowConfirm(prompt)) {
+      this.confirmCells.clear();
+      this.confirmAsked.clear();
+      return this.confirmDialog.draw(null, this.menuColors());
+    }
+    if (missing.size === 0) return this.confirmDialog.draw(prompt, this.menuColors());
+    for (const [row, names] of missing) this.fetchConfirmCells(row, [...names]);
+  }
+
+  /**
+   * Asks the source for row `row`'s cells in the columns `names` names, by
+   * column ID, for the Confirming prompt; a cell it can't give leaves its
+   * `{column}` as written.
+   */
+  private fetchConfirmCells(row: bigint, names: string[]): void {
+    const fresh = names.filter((name) => !this.confirmAsked.has(`${row}:${name}`));
+    if (fresh.length === 0) return;
+    for (const name of fresh) this.confirmAsked.add(`${row}:${name}`);
+    const id = this.feed.rowId(row);
+    const cols = fresh as unknown as ColId[];
+    const renderer = this.painter.renderer as RendererChoice<RowId, ColId, V>;
+    const store = (values: V[][] | null) => {
+      fresh.forEach((name, j) => {
+        const value = values?.[0]?.[j];
+        let text: string | null = null;
+        try {
+          if (id !== undefined && value !== undefined) text = cellText(renderer(id, cols[j] as ColId), value);
+        } catch (error) {
+          console.warn(error);
+        }
+        this.confirmCells.set(`${row}:${name}`, text);
+      });
+      this.schedule();
+    };
+    if (id === undefined) return store(null);
+    try {
+      const values = this.options.source.cells([id], cols, new AbortController().signal);
+      if (values instanceof Promise) values.then(store, () => store(null));
+      else store(values);
+    } catch (error) {
+      console.warn(error);
+      store(null);
+    }
   }
 
   private menuColors(): MenuColors {

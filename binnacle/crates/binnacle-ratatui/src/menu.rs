@@ -1165,14 +1165,21 @@ impl HeaderMenu {
     }
 }
 
-/// Takes a key while the Grid's row menu is open ([`Snapshot::row_menu`]),
-/// as the Grid's Actions: Up and Down move its cursor (Home and End to the
+/// Takes a key while the Grid's row menu ([`Snapshot::row_menu`]) or its
+/// Confirming prompt ([`Snapshot::row_confirm`]) is open, as the Grid's
+/// Actions: in the menu Up and Down move its cursor (Home and End to the
 /// ends), Enter runs the entry under it, Esc closes it, and a character runs
-/// the entry with that key. It takes every key while the menu is open, so
-/// check it before the [`crate::Controls`] and the [`crate::Keymap`];
-/// returns whether it took the key.
+/// the entry with that key; in the prompt `y` confirms, `n` and Esc cancel,
+/// and Enter cancels a destructive action and confirms any other. It takes
+/// every key while either is open, so check it before the
+/// [`crate::Controls`] and the [`crate::Keymap`]; returns whether it took
+/// the key.
 pub fn row_menu_key(grid: &mut Grid, event: &KeyEvent) -> bool {
-    if event.kind == KeyEventKind::Release || grid.snapshot().row_menu().is_none() {
+    let open = {
+        let snapshot = grid.snapshot();
+        snapshot.row_menu().is_some() || snapshot.row_confirm().is_some()
+    };
+    if event.kind == KeyEventKind::Release || !open {
         return false;
     }
     let step = |by, forward| Action::MoveFocus {
@@ -1306,6 +1313,67 @@ pub fn render_row_menu(
     row += 1;
     let mut x = popup.x;
     put(row, &mut x, &format!("└{}┘", "─".repeat(inner)), border);
+}
+
+/// Draws the Grid's Confirming prompt ([`Snapshot::row_confirm`]) inline
+/// across the foot of `area`: the action's label and its first line (the
+/// count, with several targets), the other lines under it, then the keys.
+/// `cell` gives a target's text in the column a `{column}` of the confirm
+/// template names.
+pub fn render_row_confirm(
+    snapshot: &Snapshot,
+    theme: &Theme,
+    area: Rect,
+    buf: &mut Buffer,
+    cell: impl FnMut(Key, &str) -> Option<String>,
+) {
+    let area = area.intersection(buf.area);
+    let Some(prompt) = snapshot.row_confirm().filter(|_| area.height >= 2) else {
+        return;
+    };
+    let lines = prompt.lines(cell);
+    let enter = match prompt.action.destructive {
+        true => "Enter cancels",
+        false => "Enter confirms",
+    };
+    let keys = format!(" y confirm  n cancel  {enter}");
+    let height = (lines.len() as u16 + 1).min(area.height);
+    let top = area.bottom() - height;
+    for y in top..area.bottom() {
+        let mut x = area.x;
+        put_text(
+            buf,
+            &mut x,
+            y,
+            area.right(),
+            &" ".repeat(area.width.into()),
+            theme.body,
+        );
+    }
+    let mut x = area.x;
+    let bold = theme.body.add_modifier(Modifier::BOLD);
+    put_text(
+        buf,
+        &mut x,
+        top,
+        area.right(),
+        &format!(" {}", prompt.action.label),
+        bold,
+    );
+    for (i, line) in lines.iter().enumerate() {
+        let y = top + i as u16;
+        if y + 1 >= area.bottom() {
+            break;
+        }
+        let mut x = match i {
+            0 => x + 1,
+            _ => area.x + 3,
+        };
+        put_text(buf, &mut x, y, area.right(), line, theme.body);
+    }
+    let mut x = area.x;
+    let dim = theme.body.patch(theme.row_number);
+    put_text(buf, &mut x, area.bottom() - 1, area.right(), &keys, dim);
 }
 
 fn capital(noun: &str) -> String {

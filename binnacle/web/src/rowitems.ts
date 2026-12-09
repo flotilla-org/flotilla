@@ -1,8 +1,10 @@
 // Row Actions and the row menu: the catalogue a Table Source or the host
-// gives, each action's availability for one row, and the popover the widget
+// gives, each action's availability for one row, the popover the widget
 // draws from the Grid's row menu (`WebGrid.row_menu`), which `x`, a right
-// press on a cell or the context menu key opens. The Grid owns the menu: its
-// keys, cursor and entries; this module only draws it and passes clicks on.
+// press on a cell or the context menu key opens, and the dialog it draws
+// from the Confirming prompt (`WebGrid.row_confirm`). The Grid owns both:
+// their keys, cursor, entries and targets; this module only draws them and
+// passes clicks on.
 //
 // Row Menu Items, the hook Row Actions replace, are here too: the items a
 // host adds to the column menu's row menu. They are deprecated.
@@ -55,7 +57,7 @@ export type ActionOrigin = "source" | "host";
 /** An action the user ran, as `GridOptions.onAction` gets it. */
 export interface ActionInvoked<RowId = unknown> {
   action: string;
-  /** The rows it runs on: the focused row. */
+  /** The rows it runs on: the targets (the picks the view shows, else the focused row) it applies to. */
   rowIds: RowId[];
 }
 
@@ -86,6 +88,9 @@ export interface RowMenuEntry {
   destructive: boolean;
   origin: ActionOrigin;
   availability: Availability;
+  /** How many of the targets it is available for, of `targets`. */
+  applies: number;
+  targets: number;
 }
 
 /** The open row menu, as `WebGrid.row_menu` gives it. */
@@ -97,6 +102,15 @@ export interface RowMenu {
   entries: RowMenuEntry[];
 }
 
+/** The Confirming prompt, as `WebGrid.row_confirm` gives it. */
+export interface RowConfirm {
+  label: string;
+  destructive: boolean;
+  targets: bigint[];
+  /** With several targets the count, then the first five targets' lines, then "…and N more". */
+  lines: string[];
+}
+
 /** An origin's code for `WebGrid.set_row_actions` and `row_actions_answered`. */
 export const ORIGIN_CODE: Record<ActionOrigin, number> = { source: 0, host: 1 };
 
@@ -105,6 +119,13 @@ export function isRowMenu(v: unknown): v is RowMenu {
   if (typeof v !== "object" || v === null) return false;
   const m = v as Record<string, unknown>;
   return typeof m.row === "bigint" && typeof m.cursor === "number" && typeof m.answered === "boolean" && Array.isArray(m.entries);
+}
+
+/** Whether `v` is a Confirming prompt as `WebGrid.row_confirm` gives it. */
+export function isRowConfirm(v: unknown): v is RowConfirm {
+  if (typeof v !== "object" || v === null) return false;
+  const c = v as Record<string, unknown>;
+  return typeof c.label === "string" && typeof c.destructive === "boolean" && Array.isArray(c.targets) && Array.isArray(c.lines);
 }
 
 /** The colours the row menu draws in, from the widget's Theme. */
@@ -240,6 +261,92 @@ export function createRowActionMenu(parent: HTMLElement, choose: (index: number)
       if (row.bottom + el.offsetHeight > parent.clientHeight) {
         el.style.top = `${Math.max(0, row.top - el.offsetHeight)}px`;
       }
+    },
+    destroy: close,
+  };
+}
+
+export interface ConfirmDialog {
+  /** The dialog while the prompt is open, else `null`. */
+  readonly element: HTMLElement | null;
+  /** Draws `prompt` (`null` closes it) centred over the widget. */
+  draw(prompt: RowConfirm | null, colors: MenuColors): void;
+  destroy(): void;
+}
+
+const DIALOG_STYLE =
+  "position: absolute; z-index: 41; top: 50%; left: 50%; transform: translate(-50%, -50%); min-width: 260px; " +
+  "max-width: min(440px, 90%); box-sizing: border-box; padding: 12px 14px; border-radius: 8px; " +
+  "box-shadow: 0 10px 30px rgb(15 23 42 / 0.18), 0 2px 6px rgb(15 23 42 / 0.08);";
+const BUTTON_STYLE = "font: inherit; color: inherit; padding: 4px 12px; border-radius: 6px; cursor: pointer;";
+
+/**
+ * The Confirming prompt's dialog in `parent`. Its buttons call `answer`;
+ * the keys stay with the grid, which takes `y`, `n`, Esc and Enter. A press
+ * on it goes no further, so the Grid does not take it for a press on the
+ * cells under it.
+ */
+export function createConfirmDialog(parent: HTMLElement, answer: (yes: boolean) => void): ConfirmDialog {
+  let element: HTMLElement | null = null;
+  let drawn = "";
+  const close = () => {
+    element?.remove();
+    element = null;
+    drawn = "";
+  };
+  return {
+    get element() {
+      return element;
+    },
+    draw(prompt, colors) {
+      if (!prompt) return close();
+      const key = JSON.stringify([prompt, colors], (_, v: unknown) => (typeof v === "bigint" ? String(v) : v));
+      if (key === drawn) return;
+      drawn = key;
+      element?.remove();
+      const el = document.createElement("div");
+      el.className = "binnacle-row-confirm";
+      el.setAttribute("role", "alertdialog");
+      el.setAttribute("aria-label", prompt.label);
+      el.style.cssText = DIALOG_STYLE;
+      Object.assign(el.style, {
+        font: colors.font,
+        color: colors.color,
+        background: colors.background,
+        border: `1px solid ${colors.border}`,
+      });
+      el.addEventListener("pointerdown", (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+      });
+      const title = document.createElement("div");
+      title.style.fontWeight = "600";
+      title.textContent = prompt.label;
+      el.append(title);
+      prompt.lines.forEach((line) => {
+        const p = document.createElement("div");
+        p.className = "binnacle-row-confirm-line";
+        p.style.marginTop = "4px";
+        p.textContent = line;
+        el.append(p);
+      });
+      const buttons = document.createElement("div");
+      buttons.style.cssText = "display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px;";
+      const button = (text: string, yes: boolean) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.textContent = text;
+        b.dataset.answer = yes ? "yes" : "no";
+        b.style.cssText = BUTTON_STYLE;
+        b.style.background = colors.background;
+        b.style.border = `1px solid ${colors.border}`;
+        b.addEventListener("click", () => answer(yes));
+        return b;
+      };
+      buttons.append(button("Cancel (n)", false), button(`${prompt.label} (y)`, true));
+      el.append(buttons);
+      parent.append(el);
+      element = el;
     },
     destroy: close,
   };
