@@ -29,6 +29,9 @@ pub(super) trait Probes {
         credentials: &BTreeMap<String, CredentialSpecSpec>,
     ) -> Result<Vec<String>, String>;
     async fn image(&self, reference: &str) -> Result<(), String>;
+    /// Whether this host's own image store holds the image with this ID. Evidence only for a
+    /// vessel whose Environment is on this host.
+    async fn held_on_this_host(&self, image_id: &str) -> bool;
 }
 
 pub(super) struct CandidateProbes<'a> {
@@ -63,6 +66,10 @@ impl Probes for CandidateProbes<'_> {
             cache.path().join("objects"),
         );
         flotilla_daemon::validate_frozen_vessel_skills(&trees, source, selected, credentials, &self.options.credential_tokens).await
+    }
+
+    async fn held_on_this_host(&self, image_id: &str) -> bool {
+        self.images.inspect_reference(image_id).await.is_ok_and(|image| image.is_some_and(|image| image.local_image_id == image_id))
     }
 
     async fn image(&self, reference: &str) -> Result<(), String> {
@@ -341,11 +348,19 @@ pub(super) async fn check(inventory: &[Value], retired: &BTreeSet<(String, Strin
                     // the vessel's launch records the identity it realised.
                     if let Some(docker) = &environment.spec.docker {
                         if let Some(local) = &status.local_image_id {
+                            // The Environment is this host's, so its image store is evidence.
+                            // A vessel's derived image is untagged, and a store generation
+                            // that listed only tagged images never published it.
+                            let result = if probes.held_on_this_host(local).await {
+                                Ok(())
+                            } else {
+                                check_identity(probes, local, status.registry_digest.as_deref()).await
+                            };
                             report.record(
                                 Category::Images,
                                 &identity,
                                 status.registry_digest.as_deref().unwrap_or(local),
-                                check_identity(probes, local, status.registry_digest.as_deref()).await,
+                                result,
                                 waiver,
                             );
                         } else if let Some(registry) = &status.registry_digest {
@@ -522,6 +537,9 @@ mod tests {
         }
         async fn image(&self, _reference: &str) -> Result<(), String> {
             self.image_available.then_some(()).ok_or_else(|| "digest unavailable".into())
+        }
+        async fn held_on_this_host(&self, _image_id: &str) -> bool {
+            false
         }
     }
 
@@ -922,6 +940,27 @@ mod tests {
                 assert!(error.contains("absent from host digest inventories") && error.contains("manifest unknown"), "{error}");
             }
         });
+    }
+
+    // Behaviour: this host's own image store is evidence for an image ID it holds, with no
+    // published inventory and no registry digest (a vessel's untagged derived image); an ID the
+    // store does not hold is not.
+    #[tokio::test]
+    async fn an_image_this_host_holds_is_found_without_inventory_or_registry() {
+        let local = format!("sha256:{}", "a".repeat(64));
+        for held in [true, false] {
+            let runner = std::sync::Arc::new(RegistryRunner {
+                reference: local.clone(),
+                available: false,
+                local: Some(held),
+                calls: std::sync::Mutex::new(0),
+            });
+            let images = flotilla_environment::environment::command_image_cache(runner.clone());
+            let options = super::super::ValidationOptions::default();
+            let probes = CandidateProbes { options: &options, inventory: &[], runner: runner.clone(), images: images.as_ref() };
+            assert_eq!(probes.held_on_this_host(&local).await, held);
+            assert!(check_identity(&probes, &local, None).await.is_err(), "the fleet-wide probe still needs published evidence");
+        }
     }
 
     // Mutable baseline validation reads the owning provider cache first, then
