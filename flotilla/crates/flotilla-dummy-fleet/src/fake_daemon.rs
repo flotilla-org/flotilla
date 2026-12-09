@@ -86,9 +86,9 @@ impl FakeDaemon {
         let Ok(Some(Message::Hello { display_name, crew_claims, .. })) = session.read().await else { return };
         self.claims.lock().expect("claims").push(crew_claims);
         let hello = Message::Hello {
-            protocol_version: flotilla_protocol::PROTOCOL_VERSION,
+            protocol_version: flotilla_protocol::versions::Interface::ClientSocket.range().current,
+            oldest_version: Some(flotilla_protocol::versions::Interface::ClientSocket.range().oldest),
             node_id: NodeId::new("fake-daemon"),
-            // The same build answers, as the fleet rolls as a unit.
             display_name,
             session_id: uuid::Uuid::new_v4(),
             connection_role: Some(flotilla_protocol::ConnectionRole::Client),

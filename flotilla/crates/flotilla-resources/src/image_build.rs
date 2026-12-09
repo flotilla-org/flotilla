@@ -22,7 +22,8 @@ impl Resource for ImageBuild {
     type Spec = ImageBuildResourceSpec;
     type Status = ImageBuildStatus;
     type StatusPatch = ImageBuildStatusPatch;
-    const API_PATHS: ApiPaths = ApiPaths { group: "flotilla.work", version: "v1", plural: "imagebuilds", kind: "ImageBuild" };
+    const API_PATHS: ApiPaths =
+        ApiPaths { group: "flotilla.work", version: crate::resource::API_VERSION, plural: "imagebuilds", kind: "ImageBuild" };
     const QUERYABLE_FIELDS: &'static [&'static str] = &["metadata.name", "spec.identity"];
     const REPLICATION_CLASS: ReplicationClass = ReplicationClass::HomeBoundRuntime;
 

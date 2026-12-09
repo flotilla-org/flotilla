@@ -4,8 +4,7 @@
 use color_eyre::{eyre::eyre, Result};
 use flotilla_cli::cli::args::{Cli, SubCommand, TuiArgs, ViewArgs};
 use flotilla_client::{
-    binary_version, build_id,
-    reconnect::{incompatible_daemon_reexec_failure, reexec_current_process, should_reexec_for_incompatible_daemon, REEXEC_BUILD_ENV},
+    binary_version,
     sibling::{check_parent_build, PARENT_BUILD_ENV},
 };
 
@@ -17,8 +16,6 @@ fn main() -> Result<()> {
     color_eyre::install()?;
     let parent = std::env::var(PARENT_BUILD_ENV).ok();
     check_parent_build("flotilla-tui", parent.as_deref(), env!("FLOTILLA_BUILD_ID")).map_err(|error| eyre!(error))?;
-    // Checked once: a re-exec into a newer build below runs it on its own.
-    std::env::remove_var(PARENT_BUILD_ENV);
     let mut cli = Cli::try_parse_with_version(env!("CARGO_PKG_VERSION"), binary_version(env!("CARGO_PKG_VERSION")))
         .unwrap_or_else(|error| error.exit());
     let scoped_view = match cli.command.take() {
@@ -28,22 +25,9 @@ fn main() -> Result<()> {
         }
         command => scoped_view(command)?,
     };
-    let remote_daemon_selected = cli.remote_daemon().is_ok_and(|endpoint| endpoint.is_some());
-
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     let result = runtime.block_on(Box::pin(dashboard::run_tui(cli, scoped_view)));
     drop(runtime);
-
-    if let Err(error) = &result {
-        let message = format!("{error:?}");
-        let already_reexecuted = std::env::var(REEXEC_BUILD_ENV).ok();
-        if should_reexec_for_incompatible_daemon(&message, already_reexecuted.as_deref(), remote_daemon_selected) {
-            std::env::set_var(REEXEC_BUILD_ENV, build_id());
-            if let Err(reexec_error) = reexec_current_process() {
-                return Err(eyre!(incompatible_daemon_reexec_failure(&message, &reexec_error)));
-            }
-        }
-    }
     result
 }
 

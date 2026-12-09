@@ -31,7 +31,8 @@ impl Resource for ImageLayer {
     type Spec = ImageLayerResourceSpec;
     type Status = ();
     type StatusPatch = NoStatusPatch;
-    const API_PATHS: ApiPaths = ApiPaths { group: "flotilla.work", version: "v1", plural: "imagelayers", kind: "ImageLayer" };
+    const API_PATHS: ApiPaths =
+        ApiPaths { group: "flotilla.work", version: crate::resource::API_VERSION, plural: "imagelayers", kind: "ImageLayer" };
     const REPLICATION_CLASS: ReplicationClass = ReplicationClass::Definitions;
     /// Retired records stay admissible so that previous-generation manifests in
     /// ops repositories apply during the roll; they are inert for resolution.

@@ -19,7 +19,8 @@ impl Resource for Project {
     type Spec = ProjectSpec;
     type Status = ProjectStatus;
     type StatusPatch = ProjectStatusPatch;
-    const API_PATHS: ApiPaths = ApiPaths { group: "flotilla.work", version: "v1", plural: "projects", kind: "Project" };
+    const API_PATHS: ApiPaths =
+        ApiPaths { group: "flotilla.work", version: crate::resource::API_VERSION, plural: "projects", kind: "Project" };
     const REPLICATION_CLASS: ReplicationClass = ReplicationClass::Definitions;
     const QUERYABLE_FIELDS: &'static [&'static str] =
         &["metadata.name", "spec.repositories[].repo", "spec.charter", "spec.repositories.*.charter_store.host"];

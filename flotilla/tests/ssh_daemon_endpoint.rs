@@ -9,7 +9,8 @@ use std::{fs, os::unix::fs::PermissionsExt, path::Path, time::Duration};
 use flotilla_client::{DaemonEndpoint, SocketDaemon, SshEndpoint};
 use flotilla_daemon_api::daemon::DaemonHandle;
 use flotilla_protocol::{
-    ConnectionRole, Message, NodeId, Request, Response, ResponseResult, SurfaceDeclaration, PROTOCOL_FINGERPRINT, PROTOCOL_VERSION,
+    versions::{Interface, VersionRange},
+    ConnectionRole, Message, NodeId, Request, Response, ResponseResult, SurfaceDeclaration,
 };
 use flotilla_test_support::TestSocketDir;
 use tokio::{
@@ -53,17 +54,24 @@ fn flotilla_cli() -> tokio::process::Command {
     command
 }
 
-fn daemon_hello(fingerprint: &str) -> Message {
+fn daemon_hello(versions: VersionRange) -> Message {
     Message::Hello {
-        protocol_version: PROTOCOL_VERSION,
+        protocol_version: versions.current,
+        oldest_version: Some(versions.oldest),
         node_id: NodeId::new("test-daemon"),
-        // A distinct build ID is diagnostic; matching protocol sources suffice.
-        display_name: flotilla_protocol::hello_display_name("daemon", "different-build-id", fingerprint),
+        // A distinct build ID is diagnostic; a shared version suffices.
+        display_name: flotilla_protocol::hello_display_name("daemon", "different-build-id"),
         session_id: uuid::Uuid::nil(),
         connection_role: None,
         surface: None,
         crew_claims: Default::default(),
     }
+}
+
+/// A daemon whose client socket shares no version with this client's.
+fn newer_daemon() -> VersionRange {
+    let ours = Interface::ClientSocket.range();
+    VersionRange::new(ours.current + 1, ours.current + 1)
 }
 
 async fn successful_connection_contract(stream: UnixStream, surface: SurfaceDeclaration) {
@@ -76,7 +84,7 @@ async fn successful_connection_contract(stream: UnixStream, surface: SurfaceDecl
         }
         other => panic!("expected client Hello, received {other:?}"),
     }
-    write_message(&mut writer, daemon_hello(PROTOCOL_FINGERPRINT)).await;
+    write_message(&mut writer, daemon_hello(Interface::ClientSocket.range())).await;
     let Some(Message::Request { id, request: Request::ListRepos }) = read_message(&mut reader).await else {
         panic!("expected ListRepos request");
     };
@@ -139,7 +147,7 @@ async fn incompatible_remote_daemon_is_one_failed_cli_attempt() {
             let (reader, mut writer) = stream.into_split();
             let mut reader = BufReader::new(reader);
             assert!(matches!(read_message(&mut reader).await, Some(Message::Hello { .. })));
-            write_message(&mut writer, daemon_hello("incompatible-protocol-sources")).await;
+            write_message(&mut writer, daemon_hello(newer_daemon())).await;
         }
     });
     let path = std::env::join_paths(
@@ -149,7 +157,7 @@ async fn incompatible_remote_daemon_is_one_failed_cli_attempt() {
     let output = flotilla_cli().args(["--daemon", "ssh://contract", "status"]).env("PATH", path).output().await.expect("run remote CLI");
     server.abort();
     assert!(!output.status.success(), "remote incompatibility must return failure");
-    assert!(String::from_utf8_lossy(&output.stderr).contains("wire generation mismatch"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("interface version mismatch"));
     assert_eq!(fs::read_to_string(directory.path().join("attempts")).expect("attempt log"), "attempt\n");
 }
 
@@ -177,12 +185,12 @@ async fn absent_remote_daemon_does_not_touch_local_daemon_state() {
     assert!(!absent.exists() && !config.exists() && !state.exists(), "remote failure must not enter local daemon startup");
 }
 
-// The real installer CLI must reject an incompatible wire generation in one
-// attempt, retaining the socket and creating no daemon state. A protocol stand-in
-// occupies only the socket boundary; child-process execution exercises re-exec.
+// The real installer CLI must reject a daemon sharing no version in one attempt,
+// retaining the socket and creating no daemon state. A protocol stand-in occupies
+// only the socket boundary.
 // Real clock on purpose: the CLI is a real subprocess and sockets the paused runtime cannot see, so its bounds are real seconds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn installer_health_rejects_incompatible_wire_without_reexec_or_spawn() {
+async fn installer_health_rejects_a_daemon_sharing_no_version_without_retry_or_spawn() {
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
         Arc,
@@ -203,7 +211,7 @@ async fn installer_health_rejects_incompatible_wire_without_reexec_or_spawn() {
                 let mut reader = BufReader::new(reader);
                 assert!(matches!(read_message(&mut reader).await, Some(Message::Hello { .. })));
                 observed.fetch_add(1, Ordering::SeqCst);
-                write_message(&mut writer, daemon_hello("incompatible-protocol-sources")).await;
+                write_message(&mut writer, daemon_hello(newer_daemon())).await;
             }
         });
         let mut command = flotilla_cli();
@@ -219,12 +227,12 @@ async fn installer_health_rejects_incompatible_wire_without_reexec_or_spawn() {
         let output = tokio::time::timeout(Duration::from_secs(5), command.output()).await.expect("CLI finishes").expect("CLI output");
         server.abort();
         let _ = server.await;
-        assert_eq!(attempts.load(Ordering::SeqCst), 1, "installer CLI must not re-exec: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(attempts.load(Ordering::SeqCst), 1, "installer CLI must not retry: {}", String::from_utf8_lossy(&output.stderr));
         assert!(socket.exists(), "installer CLI must not remove the daemon socket");
         assert!(!config.exists() && !state.exists(), "installer CLI must not create daemon state");
-        assert!(String::from_utf8_lossy(&output.stderr).contains("wire generation mismatch"));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("interface version mismatch"));
         if subcommand == "check" {
-            assert!(!output.status.success(), "incompatible wire generation is not ready");
+            assert!(!output.status.success(), "a daemon sharing no version is not ready");
         } else {
             assert!(output.status.success(), "status diagnostics remain best effort");
             assert!(String::from_utf8_lossy(&output.stdout).contains("daemon query failed"));

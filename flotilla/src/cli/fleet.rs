@@ -34,8 +34,8 @@ fn ls_crew_scope(project: Option<&str>, all: bool, env: impl Fn(&str) -> Option<
 pub(crate) async fn query_installer_health(cli: &Cli) -> Result<CommandValue, String> {
     cli.require_local_daemon("fleet health").map_err(|error| error.to_string())?;
     let CliPaths { config_dir, state_dir, socket_path } = cli.client_paths()?;
-    // Readiness belongs to this wire generation: never spawn, restart or
-    // re-exec during install confirmation to bypass a fingerprint mismatch.
+    // Readiness belongs to the daemon already running: never spawn or restart one during install
+    // confirmation.
     let daemon = connect_cli_socket(None, &socket_path, &config_dir, &state_dir, true).await?;
     daemon
         .execute_query(

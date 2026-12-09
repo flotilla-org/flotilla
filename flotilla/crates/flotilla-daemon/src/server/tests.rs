@@ -22,11 +22,12 @@ use flotilla_protocol::{
     commands::{CrewPromiseOperation, DaemonLogQuery},
     qualified_path::QualifiedPath,
     result_set::{QueryChanges, QueryId, ResultDelta},
+    versions::{Interface, VersionRange},
     AgentEventType, AgentHarness, AgentHookEvent, AgentStatus, AttachBinding, AttachableId, CheckoutTarget, Command, CommandAction,
     CommandPeerEvent, CommandValue, ConfigLabel, ConvoyStartIntent, CrewCommandContext, DaemonEvent, EnvironmentId, HostName,
     HostProviderStatus, HostSummary, Message, NodeId, NodeInfo, PeerConnectionState, PeerWireMessage, QueryCursor, RepoIdentity,
     RepoSelector, Request, ResourceCursor, Response, ResponseResult, RoutedPeerMessage, StepAction, StepExecutionContext, StepOutcome,
-    StepStatus, StreamKey, AGENT_ADAPTER_PROVIDER_CATEGORY, PROTOCOL_VERSION, TERMINAL_POOL_PROVIDER_CATEGORY,
+    StepStatus, StreamKey, AGENT_ADAPTER_PROVIDER_CATEGORY, TERMINAL_POOL_PROVIDER_CATEGORY,
 };
 use flotilla_resources::{
     Convoy, ConvoySpec, FulfilmentFacts, FulfilmentKind, FulfilmentKindSpec, HarnessFacts, HostSpec, HostStatus, InputMeta,
@@ -311,13 +312,10 @@ async fn read_session_message(session: &MessageSession) -> Message {
 
 fn current_client_hello() -> Message {
     Message::Hello {
-        protocol_version: PROTOCOL_VERSION,
+        protocol_version: Interface::ClientSocket.range().current,
+        oldest_version: Some(Interface::ClientSocket.range().oldest),
         node_id: NodeId::new("client"),
-        display_name: flotilla_protocol::hello_display_name(
-            "client",
-            "intentionally-different-client-build",
-            flotilla_protocol::PROTOCOL_FINGERPRINT,
-        ),
+        display_name: flotilla_protocol::hello_display_name("client", "intentionally-different-client-build"),
         session_id: uuid::Uuid::nil(),
         connection_role: Some(flotilla_protocol::ConnectionRole::Client),
         surface: None,
@@ -327,14 +325,12 @@ fn current_client_hello() -> Message {
 
 async fn complete_client_hello(session: &MessageSession) {
     session.write(current_client_hello()).await.expect("write client hello");
-    // The daemon advertises the executable identity independently of protocol compatibility.
-    let Message::Hello { protocol_version, display_name, .. } = read_session_message(session).await else {
+    // The daemon advertises the executable identity independently of version agreement.
+    let Message::Hello { protocol_version, oldest_version, display_name, .. } = read_session_message(session).await else {
         panic!("expected daemon Hello");
     };
-    assert_eq!(protocol_version, PROTOCOL_VERSION);
-    let info = flotilla_protocol::hello_build_info(&display_name).expect("daemon build metadata");
-    assert_eq!(info.build_id, flotilla_daemon_api::build_info::build_id());
-    assert_eq!(info.protocol_fingerprint, flotilla_protocol::PROTOCOL_FINGERPRINT);
+    assert_eq!(VersionRange::from_hello(protocol_version, oldest_version), Interface::ClientSocket.range());
+    assert_eq!(flotilla_protocol::hello_build_id(&display_name), Some(flotilla_daemon_api::build_info::build_id()));
 }
 
 pub(super) async fn empty_daemon() -> (tempfile::TempDir, Arc<InProcessDaemon>) {
@@ -432,7 +428,7 @@ async fn main_socket_serves_http_and_framed_connections_side_by_side() {
     tokio::io::AsyncReadExt::read_to_string(&mut http, &mut response).await.expect("response");
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     let body: serde_json::Value = serde_json::from_str(response.split_once("\r\n\r\n").expect("body").1).expect("hello JSON");
-    assert_eq!(body["protocol_fingerprint"], flotilla_protocol::PROTOCOL_FINGERPRINT);
+    assert_eq!(body["versions"], serde_json::to_value(flotilla_protocol::versions::all()).expect("ranges"));
     let client = rigging_tls::client_builder().unix_socket(socket_path.as_path()).build().expect("resource client");
     let paths = <Convoy as flotilla_resources::Resource>::API_PATHS;
     let listed = client
@@ -3393,7 +3389,8 @@ async fn handle_client_forwards_peer_link_state_and_registers_peer() {
     let mut writer = BufWriter::new(write_half);
 
     let hello = Message::Hello {
-        protocol_version: PROTOCOL_VERSION,
+        protocol_version: Interface::Hosts.range().current,
+        oldest_version: None,
         node_id: NodeId::new("remote-host"),
         display_name: "remote-host".into(),
         session_id: uuid::Uuid::nil(),
@@ -3406,8 +3403,8 @@ async fn handle_client_forwards_peer_link_state_and_registers_peer() {
     let line = reader.next_line().await.expect("read hello response").expect("hello line");
     let hello_back: Message = serde_json::from_str(&line).expect("parse hello");
     match hello_back {
-        Message::Hello { protocol_version, node_id, .. } => {
-            assert_eq!(protocol_version, PROTOCOL_VERSION);
+        Message::Hello { protocol_version, oldest_version, node_id, .. } => {
+            assert_eq!(VersionRange::from_hello(protocol_version, oldest_version), Interface::Hosts.range());
             assert_eq!(node_id, expected_local_host);
         }
         other => panic!("expected hello response, got {other:?}"),
@@ -3455,7 +3452,8 @@ async fn silent_peer_session_is_reaped_at_idle_deadline() {
     let mut reader = BufReader::new(read_half).lines();
     let mut writer = BufWriter::new(write_half);
     let hello = Message::Hello {
-        protocol_version: PROTOCOL_VERSION,
+        protocol_version: Interface::Hosts.range().current,
+        oldest_version: None,
         node_id: NodeId::new("silent-peer"),
         display_name: "silent-peer".into(),
         session_id: uuid::Uuid::nil(),
@@ -3568,10 +3566,7 @@ async fn handle_client_streams_daemon_events_to_request_clients() {
 
     flotilla_protocol::framing::write_message_line(&mut writer, &current_client_hello()).await.expect("write client hello");
     let hello_line = reader.next_line().await.expect("read hello response").expect("hello response line");
-    assert!(matches!(
-        serde_json::from_str::<Message>(&hello_line).expect("parse hello response"),
-        Message::Hello { protocol_version: PROTOCOL_VERSION, .. }
-    ));
+    assert!(matches!(serde_json::from_str::<Message>(&hello_line).expect("parse hello response"), Message::Hello { .. }));
 
     let request = Message::Request { id: 1, request: Request::ListRepos };
     flotilla_protocol::framing::write_message_line(&mut writer, &request).await.expect("write request");
@@ -3891,7 +3886,7 @@ async fn handle_client_session_streams_daemon_events_to_request_clients() {
     assert_eq!(client_count.load(Ordering::SeqCst), 0, "request client should be removed after disconnect");
 }
 
-async fn assert_client_hello_rejected(protocol_version: u32, display_name: String, mismatch: &str) {
+async fn assert_client_hello_rejected(versions: VersionRange) {
     let (_tmp, daemon) = empty_daemon().await;
     let (peer_data_tx, _peer_data_rx) = mpsc::channel(16);
     let peer_manager = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
@@ -3930,9 +3925,10 @@ async fn assert_client_hello_rejected(protocol_version: u32, display_name: Strin
     let mut writer = BufWriter::new(write_half);
 
     let hello = Message::Hello {
-        protocol_version,
+        protocol_version: versions.current,
+        oldest_version: Some(versions.oldest),
         node_id: NodeId::new("client"),
-        display_name,
+        display_name: "client".into(),
         session_id: uuid::Uuid::nil(),
         connection_role: Some(flotilla_protocol::ConnectionRole::Client),
         surface: None,
@@ -3940,12 +3936,14 @@ async fn assert_client_hello_rejected(protocol_version: u32, display_name: Strin
     };
     flotilla_protocol::framing::write_message_line(&mut writer, &hello).await.expect("write hello");
 
-    // The server replies with its own Hello (so the client can report which
-    // versions disagreed), then closes without entering the session loop.
+    // The server replies with its own Hello (so the client can name both
+    // ranges), then closes without entering the session loop.
     let line = reader.next_line().await.expect("read hello response").expect("hello line");
     let hello_back: Message = serde_json::from_str(&line).expect("parse hello");
     match hello_back {
-        Message::Hello { protocol_version, .. } => assert_eq!(protocol_version, PROTOCOL_VERSION),
+        Message::Hello { protocol_version, oldest_version, .. } => {
+            assert_eq!(VersionRange::from_hello(protocol_version, oldest_version), Interface::ClientSocket.range())
+        }
         other => panic!("expected hello response, got {other:?}"),
     }
 
@@ -3953,7 +3951,7 @@ async fn assert_client_hello_rejected(protocol_version: u32, display_name: Strin
         .await
         .expect("server should close the mismatched connection promptly")
         .expect("read after hello");
-    assert!(eof.is_none(), "expected EOF after {mismatch}-mismatch hello, got {eof:?}");
+    assert!(eof.is_none(), "expected EOF after a hello sharing no version, got {eof:?}");
     tokio::time::timeout(Duration::from_secs(2), handle)
         .await
         .expect("rejected connection handler should exit")
@@ -3961,75 +3959,9 @@ async fn assert_client_hello_rejected(protocol_version: u32, display_name: Strin
 }
 
 #[tokio::test]
-async fn handle_client_rejects_client_hello_with_version_mismatch() {
-    assert_client_hello_rejected(PROTOCOL_VERSION + 1, "client".into(), "version").await;
-}
-
-#[tokio::test]
-async fn wire_generation_mismatched_client_can_request_shutdown() {
-    let (_tmp, client_stream, handle, client_count, mut shutdown_requests) = spawn_test_client_handler().await;
-    let (read_half, write_half) = client_stream.into_split();
-    let mut reader = BufReader::new(read_half).lines();
-    let mut writer = BufWriter::new(write_half);
-
-    let hello = Message::Hello {
-        protocol_version: PROTOCOL_VERSION,
-        node_id: NodeId::new("newer-client"),
-        display_name: flotilla_protocol::hello_display_name("client", "newer-client-generation", "newer-client-fingerprint"),
-        session_id: uuid::Uuid::nil(),
-        connection_role: Some(flotilla_protocol::ConnectionRole::Client),
-        surface: None,
-        crew_claims: Default::default(),
-    };
-    flotilla_protocol::framing::write_message_line(&mut writer, &hello).await.expect("write client hello");
-    let hello = reader.next_line().await.expect("read hello").expect("hello payload");
-    assert!(matches!(serde_json::from_str::<Message>(&hello).expect("parse hello"), Message::Hello { .. }));
-
-    flotilla_protocol::framing::write_message_line(&mut writer, &Message::Request { id: 7, request: Request::Shutdown })
-        .await
-        .expect("write shutdown request");
-    let response = reader.next_line().await.expect("read response").expect("shutdown response payload");
-    assert!(matches!(ok_response(serde_json::from_str(&response).expect("parse shutdown response"), 7), Response::Shutdown));
-    assert_eq!(shutdown_requests.recv().await, Some(()), "server should begin shutdown only after acknowledging the request");
-
-    let eof = reader.next_line().await.expect("read shutdown EOF");
-    assert!(eof.is_none(), "shutdown requester should receive a clean EOF");
-    handle.await.expect("join shutdown connection");
-    assert_eq!(client_count.load(Ordering::SeqCst), 0);
-}
-
-#[tokio::test]
-async fn wire_generation_mismatched_client_cannot_request_rich_rpc() {
-    let (_tmp, client_stream, handle, _client_count, mut shutdown_requests) = spawn_test_client_handler().await;
-    let (read_half, write_half) = client_stream.into_split();
-    let mut reader = BufReader::new(read_half).lines();
-    let mut writer = BufWriter::new(write_half);
-
-    let hello = Message::Hello {
-        protocol_version: PROTOCOL_VERSION,
-        node_id: NodeId::new("newer-client"),
-        display_name: flotilla_protocol::hello_display_name("client", "newer-client-generation", "newer-client-fingerprint"),
-        session_id: uuid::Uuid::nil(),
-        connection_role: Some(flotilla_protocol::ConnectionRole::Client),
-        surface: None,
-        crew_claims: Default::default(),
-    };
-    flotilla_protocol::framing::write_message_line(&mut writer, &hello).await.expect("write client hello");
-    let _hello = reader.next_line().await.expect("read hello").expect("hello payload");
-
-    flotilla_protocol::framing::write_message_line(&mut writer, &Message::Request { id: 8, request: Request::ListRepos })
-        .await
-        .expect("write rich request");
-    let response = reader.next_line().await.expect("read response").expect("error response payload");
-    match serde_json::from_str::<Message>(&response).expect("parse response") {
-        Message::Response { id: 8, response } => match *response {
-            ResponseResult::Err { message, .. } => assert!(message.contains("only daemon shutdown"), "unexpected error: {message}"),
-            other => panic!("expected error response, got {other:?}"),
-        },
-        other => panic!("expected response, got {other:?}"),
-    }
-    assert!(shutdown_requests.try_recv().is_err(), "rich request must not initiate shutdown");
-    handle.await.expect("join restricted connection");
+async fn handle_client_rejects_a_client_hello_sharing_no_version() {
+    let ours = Interface::ClientSocket.range();
+    assert_client_hello_rejected(VersionRange::new(ours.current + 1, ours.current + 1)).await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -4497,7 +4429,8 @@ async fn handle_client_relays_outbound_peer_messages() {
     let mut writer = BufWriter::new(write_half);
 
     let hello = Message::Hello {
-        protocol_version: PROTOCOL_VERSION,
+        protocol_version: Interface::Hosts.range().current,
+        oldest_version: None,
         node_id: NodeId::new("remote-host"),
         display_name: "remote-host".into(),
         session_id: uuid::Uuid::nil(),
@@ -4617,7 +4550,8 @@ async fn duplicate_inbound_peer_receives_goodbye_on_rejection() {
         let mut reader = BufReader::new(read_half).lines();
         let mut writer = BufWriter::new(write_half);
         let hello = Message::Hello {
-            protocol_version: PROTOCOL_VERSION,
+            protocol_version: Interface::Hosts.range().current,
+            oldest_version: None,
             node_id: NodeId::new("peer"),
             display_name: "peer".into(),
             session_id: uuid::Uuid::nil(),
