@@ -12,7 +12,10 @@ use flotilla_charter::{
         charter_image_layer_source, CharterSnapshot, LayerDirectorySnapshot, CHARTER_IMAGE_LAYER_PATH, PROJECT_IMAGE_LAYER_PATH,
         PROJECT_IMAGE_MANAGER,
     },
-    ops_entry::{materialized_workflow_name, parse_operational_entry, OperationalEntryDefinition, MATERIALIZED_PROJECT_ANNOTATION},
+    ops_entry::{
+        materialized_workflow_name, parse_operational_entry, OperationalEntryDefinition, IGNORED_FIELDS_ANNOTATION,
+        MATERIALIZED_PROJECT_ANNOTATION,
+    },
 };
 use flotilla_resources::{
     CharterPointer, CharterSource, ConvoyEnsureSpec, FleetDesignation, Project, ProjectRepositoryRole, ProjectSpec, ResourceError,
@@ -670,7 +673,11 @@ fn parse_charter_file(path: &str, contents: &str, project: &str, spec: &ProjectS
             if targets.is_empty() {
                 return Err("operational entry has no code-role repositories".into());
             }
-            let annotations = json!({MATERIALIZED_PROJECT_ANNOTATION: project});
+            let mut annotations = json!({MATERIALIZED_PROJECT_ANNOTATION: project});
+            // Carried to the write, which logs them; the definition does not store it.
+            if !entry.unknown_fields.is_empty() {
+                annotations[IGNORED_FIELDS_ANNOTATION] = json!(entry.unknown_fields.join(", "));
+            }
             match entry.definition {
                 OperationalEntryDefinition::WorkflowTemplate(mut workflow) => {
                     workflow.repository_refs = Some(targets.clone());

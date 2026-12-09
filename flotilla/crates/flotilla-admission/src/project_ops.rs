@@ -11,8 +11,9 @@ use std::{
 use async_trait::async_trait;
 use flotilla_charter::{
     ops_entry::{
-        parse_operational_entry, OperationalEntryDefinition, MATERIALIZED_PROJECT_ANNOTATION, SOURCE_COMMIT_ANNOTATION,
-        SOURCE_ENTRY_PATH_ANNOTATION, SOURCE_REPOSITORY_ANNOTATION, VERIFICATION_PROJECT_ANNOTATION, VERIFICATION_PROVENANCE_ANNOTATION,
+        parse_operational_entry, OperationalEntryDefinition, IGNORED_FIELDS_ANNOTATION, MATERIALIZED_PROJECT_ANNOTATION,
+        SOURCE_COMMIT_ANNOTATION, SOURCE_ENTRY_PATH_ANNOTATION, SOURCE_REPOSITORY_ANNOTATION, VERIFICATION_PROJECT_ANNOTATION,
+        VERIFICATION_PROVENANCE_ANNOTATION,
     },
     project_declaration::{
         parse_project_declaration, ProjectDeclaration, BOOTSTRAP_COMMIT_ANNOTATION, BOOTSTRAP_PATH_ANNOTATION,
@@ -66,12 +67,22 @@ pub fn validate_project_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Logs each field the entry behind `desired` holds and this build ignores, as its definition is
+/// written.
+fn log_ignored_fields(desired: &BTreeMap<String, String>) {
+    let Some(ignored) = desired.get(IGNORED_FIELDS_ANNOTATION) else { return };
+    let entry = desired.get(SOURCE_ENTRY_PATH_ANNOTATION).map(String::as_str).unwrap_or("operational entry");
+    for field in ignored.split(", ") {
+        tracing::warn!(entry, field, "ignoring an operational entry field this build does not declare");
+    }
+}
+
 /// Whether a materialised definition already carries the stamps an operational entry gives it. The
 /// entry's path is read with the entry and named in its refusals; the stored record's change does
 /// not hold it, so it is left out of the comparison and a refresh that changes nothing writes
 /// nothing.
 fn stamped_alike(stored: &BTreeMap<String, String>, desired: &BTreeMap<String, String>) -> bool {
-    let kept = |(key, _): &(&String, &String)| key.as_str() != SOURCE_ENTRY_PATH_ANNOTATION;
+    let kept = |(key, _): &(&String, &String)| ![SOURCE_ENTRY_PATH_ANNOTATION, IGNORED_FIELDS_ANNOTATION].contains(&key.as_str());
     stored.iter().filter(kept).eq(desired.iter().filter(kept))
 }
 
@@ -887,6 +898,7 @@ impl ProjectService<'_> {
                 .is_none_or(|current| current.spec != *spec || !stamped_alike(&current.metadata.annotations, &meta.annotations))
             {
                 templates.apply(&namespace, ApplyMeta::of(&stored_meta), spec.clone()).await.map_err(|error| error.to_string())?;
+                log_ignored_fields(&meta.annotations);
                 changes.push(format!("WorkflowTemplate/{name}"));
             }
         }
@@ -964,6 +976,7 @@ impl ProjectService<'_> {
                 .is_none_or(|current| current.spec != *spec || !stamped_alike(&current.metadata.annotations, &meta.annotations))
             {
                 convoy_ensures.apply(&namespace, ApplyMeta::of(meta), spec.clone()).await.map_err(|error| error.to_string())?;
+                log_ignored_fields(&meta.annotations);
                 changes.push(format!("ConvoyEnsure/{name}"));
             }
         }
@@ -1179,6 +1192,8 @@ impl ProjectService<'_> {
             if let Some(root) = &source.source_root {
                 provenance["manifestRoot"] = serde_json::json!(root);
             }
+            let ignored =
+                (!entry.unknown_fields.is_empty()).then(|| (IGNORED_FIELDS_ANNOTATION.to_string(), entry.unknown_fields.join(", ")));
             match entry.definition {
                 OperationalEntryDefinition::WorkflowTemplate(mut spec) => {
                     outcomes.push(format!("{}: WorkflowTemplate/{} accepted", file.path, entry.name));
@@ -1201,6 +1216,7 @@ impl ProjectService<'_> {
                             ])
                             .into_iter()
                             .chain(source.source_root.as_ref().map(|root| ("flotilla.work/manifest-reconciler-root".into(), root.clone())))
+                            .chain(ignored.clone())
                             .collect(),
                         )
                         .build();
@@ -1232,6 +1248,7 @@ impl ProjectService<'_> {
                             ])
                             .into_iter()
                             .chain(source.source_root.as_ref().map(|root| ("flotilla.work/manifest-reconciler-root".into(), root.clone())))
+                            .chain(ignored.clone())
                             .collect(),
                         )
                         .build();

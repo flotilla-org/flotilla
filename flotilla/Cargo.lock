@@ -2172,6 +2172,7 @@ dependencies = [
  "hegeltest",
  "libc",
  "serde",
+ "serde_ignored",
  "serde_json",
  "serde_yml",
  "sha2",

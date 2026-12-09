@@ -920,19 +920,21 @@ async fn ops_entries_materialization_scenario() {
     };
     assert_eq!(ensures.get(NAMESPACE, &ensure_name).await.expect("refreshed ensure").spec.agent_overrides, vec![expected_override]);
 
-    std::fs::write(&ensure_path, "---\nkind: ensure\nrole: quartermaster\n---\nworkflow: all-code\nunknown_option: true\n")
+    std::fs::write(&ensure_path, "---\nkind: ensure\nrole: quartermaster\n---\nworkflow: all-code\nagents: ['quartermaster=']\n")
         .expect("declare invalid ensure");
     let refused = execute_project_command(&daemon, &mut rx, CommandAction::ProjectRefresh { name: "demo".into() }).await;
     assert!(matches!(refused, CommandValue::Error { .. }));
     let project = backend.keyed::<Project>().get(NAMESPACE, "demo").await.expect("project");
     let refusal = project.status.expect("status").declaration_refused.expect("visible refusal condition");
-    assert!(refusal.message.contains("unknown_option"));
+    assert!(refusal.message.contains("agent override must be"), "{}", refusal.message);
     assert_eq!(refusal.entry_path, "quartermaster: named.entry");
     ensures.get(NAMESPACE, &ensure_name).await.expect("last accepted ensure remains");
     // The standing role shows its project's refusal, read from the Project.
     let role =
         flotilla_projections::ports::StandingRoles::reading(&*daemon, NAMESPACE, "demo", "quartermaster").await.expect("the role reads");
-    assert!(role.last_failure.is_some_and(|failure| failure.starts_with("DeclarationRefused:") && failure.contains("unknown_option")));
+    assert!(role
+        .last_failure
+        .is_some_and(|failure| failure.starts_with("DeclarationRefused:") && failure.contains("agent override must be")));
     let refused = |fleet: flotilla_protocol::FleetListResponse| {
         fleet
             .declaration_attention

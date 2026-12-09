@@ -6,8 +6,8 @@ use serde::Deserialize;
 // Declared in flotilla-resources for the definitions import (#3824 layer 2b); this path goes with
 // the annotation writers when the definitions move onto the engine (layer 2b-ii).
 pub use flotilla_resources::definition_provenance::{
-    MATERIALIZED_PROJECT_ANNOTATION, SOURCE_COMMIT_ANNOTATION, SOURCE_ENTRY_PATH_ANNOTATION, SOURCE_REPOSITORY_ANNOTATION,
-    VERIFICATION_PROJECT_ANNOTATION, VERIFICATION_PROVENANCE_ANNOTATION,
+    IGNORED_FIELDS_ANNOTATION, MATERIALIZED_PROJECT_ANNOTATION, SOURCE_COMMIT_ANNOTATION, SOURCE_ENTRY_PATH_ANNOTATION,
+    SOURCE_REPOSITORY_ANNOTATION, VERIFICATION_PROJECT_ANNOTATION, VERIFICATION_PROVENANCE_ANNOTATION,
 };
 pub const ENSURE_PROVENANCE_ANNOTATION: &str = "flotilla.work/ensure-provenance";
 pub const PRESENTS_AS_ANNOTATION: &str = "flotilla.work/presents-as";
@@ -32,6 +32,9 @@ pub struct OperationalEntry {
     pub name: String,
     pub repos: Option<Vec<String>>,
     pub definition: OperationalEntryDefinition,
+    /// The fields the entry holds that this build does not declare, by path. A reader applies
+    /// the entry without them; a validator refuses it, naming each.
+    pub unknown_fields: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,12 +55,7 @@ pub struct EnsureEntry {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct EnsureBody {
-    // ADR 0047: accept and drop the retired ops field for one generation.
-    // Remove after the roll following this compatibility repair.
-    #[serde(default, rename = "stance")]
-    _retired_stance: Option<serde::de::IgnoredAny>,
     #[serde(default)]
     workflow: String,
     #[serde(default)]
@@ -71,7 +69,6 @@ struct EnsureBody {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct EntryFrontmatter {
     kind: EntryKind,
     name: Option<String>,
@@ -89,7 +86,6 @@ enum EntryKind {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct VerificationCommandBody {
     command: String,
 }
@@ -101,7 +97,8 @@ pub fn parse_operational_entry(contents: &str) -> Result<Option<OperationalEntry
     let Some((frontmatter, body)) = rest.split_once("\n---\n") else {
         return Ok(None);
     };
-    let frontmatter: EntryFrontmatter = match serde_yml::from_str(frontmatter) {
+    let mut unknown_fields = Vec::new();
+    let frontmatter: EntryFrontmatter = match decode(frontmatter, &mut unknown_fields) {
         Ok(frontmatter) => frontmatter,
         Err(_) if !frontmatter.lines().any(|line| line.trim_start().starts_with("kind:")) => return Ok(None),
         Err(error) => return Err(format!("invalid operational entry frontmatter: {error}")),
@@ -132,15 +129,15 @@ pub fn parse_operational_entry(contents: &str) -> Result<Option<OperationalEntry
         .transpose()?;
     let definition = match frontmatter.kind {
         EntryKind::WorkflowTemplate => OperationalEntryDefinition::WorkflowTemplate(Box::new(
-            serde_yml::from_str(body).map_err(|error| format!("invalid workflow template `{name}`: {error}"))?,
+            decode(body, &mut unknown_fields).map_err(|error| format!("invalid workflow template `{name}`: {error}"))?,
         )),
         EntryKind::VerificationCommand => {
             let body: VerificationCommandBody =
-                serde_yml::from_str(body).map_err(|error| format!("invalid verification command `{name}`: {error}"))?;
+                decode(body, &mut unknown_fields).map_err(|error| format!("invalid verification command `{name}`: {error}"))?;
             OperationalEntryDefinition::VerificationCommand { command: required(body.command, "command")? }
         }
         EntryKind::Ensure => {
-            let body: EnsureBody = serde_yml::from_str(if body.trim().is_empty() { "{}" } else { body })
+            let body: EnsureBody = decode(if body.trim().is_empty() { "{}" } else { body }, &mut unknown_fields)
                 .map_err(|error| format!("invalid ensure entry `{name}`: {error}"))?;
             let mut body = EnsureEntry {
                 driver: frontmatter.driver.map(|value| required(value, "driver")).transpose()?,
@@ -159,7 +156,12 @@ pub fn parse_operational_entry(contents: &str) -> Result<Option<OperationalEntry
             OperationalEntryDefinition::Ensure(body)
         }
     };
-    Ok(Some(OperationalEntry { name, repos, definition }))
+    Ok(Some(OperationalEntry { name, repos, definition, unknown_fields }))
+}
+
+/// Decodes `yaml`, adding the path of each field `T` does not declare to `unknown`.
+fn decode<T: serde::de::DeserializeOwned>(yaml: &str, unknown: &mut Vec<String>) -> Result<T, serde_yml::Error> {
+    serde_ignored::deserialize(serde_yml::Deserializer::from_str(yaml), |path| unknown.push(path.to_string()))
 }
 
 fn required(value: String, field: &str) -> Result<String, String> {
@@ -176,12 +178,15 @@ mod tests {
     use super::{parse_operational_entry, OperationalEntryDefinition};
 
     #[test]
-    fn retired_stance_is_accepted_and_dropped_for_one_generation() {
-        let entry = parse_operational_entry("---\nkind: ensure\nrole: governor\n---\nworkflow: govern\nstance: trusted\n")
-            .expect("previous-generation ops entry remains decodable")
-            .expect("ensure entry");
+    fn fields_this_build_does_not_declare_are_named_and_left_out() {
+        let entry = parse_operational_entry(
+            "---\nkind: ensure\nrole: governor\ncolour: blue\n---\nworkflow: govern\nstance: trusted\ndriver: udder\n",
+        )
+        .expect("an entry with undeclared fields parses")
+        .expect("ensure entry");
+        assert_eq!(entry.unknown_fields, ["colour", "stance", "driver"]);
         let OperationalEntryDefinition::Ensure(ensure) = entry.definition else { panic!("expected ensure") };
-        assert_eq!(ensure.workflow, "govern");
+        assert_eq!((ensure.workflow.as_str(), ensure.driver), ("govern", None));
     }
 
     #[test]
@@ -222,13 +227,6 @@ mod tests {
                 agent_overrides,
             }) if driver == "udder" && workflow == "quartermaster" && placement == "feta" && presents_as == "fleet" && agent_overrides.is_empty()
         ));
-    }
-
-    #[test]
-    fn driver_is_ensure_frontmatter_not_body() {
-        let error = parse_operational_entry("---\nkind: ensure\nrole: quartermaster\n---\nworkflow: quartermaster\ndriver: udder\n")
-            .expect_err("body driver must be rejected");
-        assert!(error.contains("unknown field `driver`"));
     }
 
     #[test]
@@ -300,8 +298,5 @@ mod tests {
             let contents = format!("---\nkind: ensure\nrole: governor\n---\nworkflow: governor\nagents: ['{token}']\n");
             assert!(parse_operational_entry(&contents).expect_err("invalid agent override").contains("agent override must be"));
         }
-        let error = parse_operational_entry("---\nkind: ensure\nrole: governor\n---\nworkflow: governor\nagent: claude-code\n")
-            .expect_err("unknown agent field");
-        assert!(error.contains("unknown field `agent`"));
     }
 }

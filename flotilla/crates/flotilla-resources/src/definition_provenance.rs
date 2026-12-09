@@ -15,6 +15,10 @@ pub const MATERIALIZED_PROJECT_ANNOTATION: &str = "flotilla.work/materialized-pr
 pub const SOURCE_REPOSITORY_ANNOTATION: &str = "flotilla.work/source-repository";
 pub const SOURCE_COMMIT_ANNOTATION: &str = "flotilla.work/source-commit";
 pub const SOURCE_ENTRY_PATH_ANNOTATION: &str = "flotilla.work/source-entry-path";
+/// The fields, comma-separated, that the operational entry a definition was read from holds and
+/// this build does not declare. It carries them to the definition's write, which logs them; like
+/// the entry path, it is not stored.
+pub const IGNORED_FIELDS_ANNOTATION: &str = "flotilla.work/ignored-fields";
 pub const PROJECT_IMAGE_MANAGER: &str = "project-image";
 /// The managed-by value of the FulfilmentKinds a daemon seeds for its own host.
 pub const SEEDING_MANAGER: &str = "seeding";
