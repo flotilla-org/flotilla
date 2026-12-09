@@ -26,7 +26,7 @@ window 1
     workspace "Example workspace" subject=convoy/project:p/convoy:multi
       panel split=x
         panel weight=0.60
-          tab terminal "Primary" view=workspace:"primary" command="/bin/sh -c 'printf '\\''Convoy fixture\\n'\\''; exec /bin/sh'" selected
+          tab terminal "Primary" view=workspace:"u:primary" command="printf 'Wheelhouse Primary terminal\\n'; exec /bin/sh" selected
         panel weight=0.40
           tab terminal "Shell" view=workspace:"u:shell" command="printf 'Wheelhouse Shell terminal\\n'; exec /bin/sh"
           tab terminal "Tools" view=workspace:"u:tools" command="printf 'Wheelhouse Tools terminal\\n'; exec /bin/sh" selected
@@ -79,7 +79,7 @@ window 1
         section "Builds"
           row .group "Builds" untitled
             row .workspace "Build logs" live
-            row .ref "Example project" openable
+            row .ref "Example project"
     orders
       order under "Workspaces"
         .workspace "Notes"

@@ -167,3 +167,79 @@ fn an_ended_feeders_conversation_is_unavailable_and_the_primary_falls_back() {
     fleet.rows("terminal_session", vec![terminal("t1", "s1", "Realised")]);
     assert_eq!(opened(&mut fleet, workspace), (vec!["primary".to_owned()], binding()));
 }
+
+/// A convoy's slot of member `name`, the session in role `role`.
+fn member(name: &str, role: &str) -> String {
+    format!("host-feta-convoy-c1-role-{role}-session-{name}")
+}
+
+/// What `workspace`'s slot `key` opens now.
+fn opens(fleet: &mut Fleet, workspace: WorkspaceId, key: &str) -> LocalRecipe {
+    fleet.sidebar.plan_slot(workspace, key, "").unwrap().update.expect("the slot opens").resolution.recipe
+}
+
+/// A convoy has no route of its own: each of its sessions is a slot of
+/// its workspace, which opens as opening that session directly does.
+#[test]
+fn a_convoy_opens_each_member_as_opening_it_directly_does() {
+    let mut fleet = crewed();
+    fleet.rows("agent_session", vec![session("s2", "c1", "reviewer", "Live")]);
+    fleet.rows("terminal_session", vec![terminal("t1", "s1", "Realised")]);
+    fleet.rows("process", vec![feeder("p2", "s2", "Realised")]);
+    let convoy = fleet.entity("convoy", "project:wheelhouse/convoy:c1");
+    let workspace = open(&mut fleet, &convoy);
+    let slots: Vec<String> = fleet.sidebar.slots(workspace).unwrap().into_iter().map(|slot| slot.key).collect();
+    assert_eq!(slots, [member("s1", "coder"), member("s2", "reviewer")], "the members, and no primary of the convoy's");
+    assert_eq!(opens(&mut fleet, workspace, &member("s2", "reviewer")), conversing());
+    assert_eq!(opens(&mut fleet, workspace, &member("s1", "coder")), binding());
+    fleet.sidebar.set_direct_attach(false);
+    assert_eq!(opens(&mut fleet, workspace, &member("s1", "coder")), attaching(&session_address("s1", "c1", "coder")));
+    // Opened directly, each opens the same. The helper's workspace takes
+    // the convoy's place.
+    fleet.sidebar.set_direct_attach(true);
+    for (name, role, through_convoy) in [("s1", "coder", binding()), ("s2", "reviewer", conversing())] {
+        let session = fleet.entity("session", &session_address(name, "c1", role));
+        let direct = open(&mut fleet, &session);
+        assert_eq!(opened(&mut fleet, direct).1, through_convoy, "{name} opens as it does through its convoy");
+    }
+}
+
+/// A member opens on the Facet Agent Opens As names, and switches in place
+/// on the convoy's workspace; choosing the one it opens on follows Agent
+/// Opens As again.
+#[test]
+fn a_convoys_member_opens_as_agent_opens_as_says_and_switches_in_place() {
+    let mut fleet = crewed();
+    fleet.rows("terminal_session", vec![terminal("t1", "s1", "Realised")]);
+    fleet.rows("process", vec![feeder("p1", "s1", "Realised")]);
+    let convoy = fleet.entity("convoy", "project:wheelhouse/convoy:c1");
+    let workspace = open(&mut fleet, &convoy);
+    let coder = member("s1", "coder");
+    fleet.sidebar.set_agent_opens_as(AgentOpensAs::Terminal);
+    assert_eq!(opens(&mut fleet, workspace, &coder), binding());
+    fleet.sidebar.set_agent_opens_as(AgentOpensAs::Conversation);
+    assert_eq!(opens(&mut fleet, workspace, &coder), conversing());
+    let facets: Vec<(String, bool)> =
+        fleet.sidebar.slot_facets(workspace, &coder).unwrap().into_iter().map(|facet| (facet.name, facet.ready)).collect();
+    assert_eq!(facets, ready(&[("terminal", true), ("conversation", true)]));
+    assert!(fleet.sidebar.set_slot_facet(workspace, &coder, "terminal").unwrap());
+    assert_eq!(opens(&mut fleet, workspace, &coder), binding());
+    assert!(fleet.sidebar.set_slot_facet(workspace, &coder, "conversation").unwrap());
+    fleet.sidebar.set_agent_opens_as(AgentOpensAs::Terminal);
+    assert_eq!(opens(&mut fleet, workspace, &coder), binding(), "back on the Facet it opens on, it follows Agent Opens As");
+}
+
+/// A session that opens nothing yet is no member, and one that has gone
+/// takes its slot with it.
+#[test]
+fn a_convoys_members_come_and_go_with_their_sessions() {
+    let mut fleet = crewed();
+    let convoy = fleet.entity("convoy", "project:wheelhouse/convoy:c1");
+    let patches = fleet.rows("agent_session", vec![session("s2", "c1", "reviewer", "Live")]);
+    let slots = |patches: &[MetadataPatch]| published(patches, &convoy, "layout.slots");
+    assert_eq!(slots(&patches), Some(MetadataValue::StringList(vec![member("s1", "coder"), member("s2", "reviewer")])));
+    fleet.send("agent_session", json!({"type": "delete", "key": ["feta", "s2"]}));
+    let workspace = open(&mut fleet, &convoy);
+    let keys: Vec<String> = fleet.sidebar.slots(workspace).unwrap().into_iter().map(|slot| slot.key).collect();
+    assert_eq!(keys, [member("s1", "coder")]);
+}

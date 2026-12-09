@@ -25,8 +25,6 @@ fn shell(label: &str, presentation: &str, said: &str) -> Json {
 fn fixture_description(table: &str) -> Json {
     let mut described = description(table);
     let facet = match table {
-        "projects" => shell("Overview", "agents", "Project fixture"),
-        "convoys" => shell("Attach", "agents", "Convoy fixture"),
         "agent_session" => shell("Attach", "terminal", "Session fixture"),
         _ => return described,
     };

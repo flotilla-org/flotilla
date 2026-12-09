@@ -7,10 +7,14 @@
 //! primary: its command route is the primary's recipe and its
 //! `cleat-session` route the primary's direct Cleat endpoint, between which
 //! the core chooses by the Direct Cleat Attach setting.
+//!
+//! A subject's members (a convoy's sessions) follow as slots of their own,
+//! each showing its member's primary, which the core resolves from the
+//! member as opening it directly would.
 
 use binnacle_described::{group_by_presentation, Opening, PresentationRoutes, RowFacet, Wire};
 use wheelhouse_core::suggested_layout::{
-    is_slot_key, AGENT_VIEW_PUBLICATION_LABEL, CLEAT_PUBLICATION_LABEL, CONVERSATION_FACET, KEY_PRIMARY_OPENS,
+    default_primary_role, is_slot_key, AGENT_VIEW_PUBLICATION_LABEL, CLEAT_PUBLICATION_LABEL, KEY_PRIMARY_OPENS, PRIMARY_SLOT,
 };
 use wheelhouse_core::MetadataValue;
 
@@ -95,20 +99,15 @@ fn known(facet: &RowFacet<'_>) -> bool {
     matches!(facet.facet.recipe.as_str(), "command" | "cleat-session" | "agent-session")
 }
 
-/// The key of the Facet `group` opens.
-fn presentation<'a>(group: &PresentationRoutes<'a>) -> Option<&'a str> {
-    // Until flotilla#4624 names the feeder's conversation Facet's presentation.
-    group.presentation.or_else(|| (group.routes[0].facet.recipe == "agent-session").then_some(CONVERSATION_FACET))
-}
-
 /// A subject's opens as its facts, from its `facets` in described order:
-/// its own, then those of the rows that are its Facets.
-pub(crate) fn publish_opens<'a>(subject: &Subject, facets: impl IntoIterator<Item = RowFacet<'a>>, facts: &mut Facts) {
+/// its own, then those of the rows that are its Facets; then a slot for
+/// each of its `members`.
+pub(crate) fn publish_opens<'a>(subject: &Subject, facets: impl IntoIterator<Item = RowFacet<'a>>, members: &[Subject], facts: &mut Facts) {
     let groups = group_by_presentation(facets);
     publish_primary(&groups, facts);
     let mut keys: Vec<String> = Vec::new();
     for group in &groups {
-        let Some(key) = presentation(group).filter(|key| is_slot_key(key) && !keys.iter().any(|k| k == key)) else { continue };
+        let Some(key) = group.presentation.filter(|key| is_slot_key(key) && !keys.iter().any(|k| k == key)) else { continue };
         if !group.routes.iter().any(known) {
             continue;
         }
@@ -133,17 +132,42 @@ pub(crate) fn publish_opens<'a>(subject: &Subject, facets: impl IntoIterator<Ite
         }
         keys.push(key.to_owned());
     }
+    for member in members {
+        let key = member_key(member);
+        if keys.contains(&key) {
+            continue;
+        }
+        let at = |field: &str| format!("layout.slot.{key}.{field}");
+        facts.insert(at("entity"), MetadataValue::EntityRefs(vec![member.entity()]));
+        facts.insert(at("facet"), text(PRIMARY_SLOT));
+        if let Some(role) = default_primary_role(&member.kind) {
+            facts.insert(at("role"), text(role));
+        }
+        keys.push(key);
+    }
     if !keys.is_empty() {
         facts.insert(KEY_LAYOUT_VERSION.into(), text(&keys.join(",")));
         facts.insert(KEY_LAYOUT_SLOTS.into(), MetadataValue::StringList(keys));
     }
 }
 
+/// A member's slot key, from its address: its letters and digits, the
+/// rest dashes, and a long one cut short with a hash of the whole.
+fn member_key(member: &Subject) -> String {
+    let slug: String = member.address.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
+    let slug = slug.trim_start_matches('-');
+    if slug.len() <= 64 && !slug.is_empty() {
+        return slug.to_owned();
+    }
+    let hash = member.address.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    format!("{}-{hash:016x}", &slug[..slug.len().min(47)])
+}
+
 /// The primary: the first presentation with a command or Cleat route. Of
 /// each kind of route, the presentation's first is the one it opens through.
 fn publish_primary(groups: &[PresentationRoutes<'_>], facts: &mut Facts) {
     let Some(opened) = groups.iter().find(|group| group.routes.iter().any(|facet| route(facet).is_some())) else { return };
-    if let Some(key) = presentation(opened) {
+    if let Some(key) = opened.presentation {
         facts.insert(KEY_PRIMARY_OPENS.into(), text(key));
     }
     for facet in &opened.routes {

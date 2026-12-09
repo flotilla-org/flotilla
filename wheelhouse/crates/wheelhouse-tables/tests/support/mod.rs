@@ -25,8 +25,9 @@ pub fn listing() -> Listing {
     .unwrap()
 }
 
-/// `flotilla attach`, a route to `presentation`: a session's terminal, or
-/// a convoy's or project's agents together.
+/// `flotilla attach`, a route to `presentation`: a session's terminal. A
+/// convoy or project has no route of its own; its agents are its sessions
+/// (flotilla#4668).
 pub fn attach(presentation: &str) -> Json {
     json!({"recipe": "command", "label": "Attach", "presentation": presentation, "argv": ["flotilla", "attach", "{address}"]})
 }
@@ -38,7 +39,6 @@ pub fn description(table: &str) -> Json {
             "fields": [field("metadata.name", &[]), field("spec.display_name", &["caption"]), field("status.phase", &["state"]), field("address", &[])],
             "primaryKey": ["metadata.name"],
             "subject": {"kind": "project", "field": "address"},
-            "facets": [attach("agents")],
         }),
         "convoys" => json!({
             "fields": [field("metadata.name", &[]), field("spec.project_ref", &[]), field("spec.role", &["caption"]), field("status.phase", &["state"]),
@@ -46,7 +46,6 @@ pub fn description(table: &str) -> Json {
             "primaryKey": ["metadata.name"],
             "subject": {"kind": "convoy", "field": "address"},
             "foreignKeys": [{"fields": ["spec.project_ref"], "reference": {"resource": "projects", "fields": ["metadata.name"]}, "relation": "parent"}],
-            "facets": [attach("agents")],
         }),
         "agent_session" => json!({
             "fields": [field("resource.home", &["key"]), field("resource.name", &["key"]), field("convoy", &[]), field("role", &["caption"]),
@@ -90,7 +89,7 @@ pub fn description(table: &str) -> Json {
                 "session": "identity", "host": "resource.home", "runtime_root": "runtime_root", "daemon": "daemon"},
                 "state": "state", "reachable": ["Realised"], "reason": "ending"}],
         }),
-        // A feeder: its conversation names no presentation yet.
+        // A feeder: its conversation.
         "process" => json!({
             "fields": [field("resource.home", &["key"]), field("resource.name", &["key"]), field("agent_session.home", &[]), field("agent_session", &[]),
                 field("state", &["state"]), field("thread", &[]), field("scope", &[]), field("name", &[]), field("label", &[]),
@@ -98,7 +97,7 @@ pub fn description(table: &str) -> Json {
             "primaryKey": ["resource.home", "resource.name"],
             "foreignKeys": [{"fields": ["agent_session.home", "agent_session"],
                 "reference": {"resource": "agent_session", "fields": ["resource.home", "resource.name"]}, "relation": "facet-of"}],
-            "facets": [{"recipe": "agent-session", "label": "Conversation", "endpoint": {"scope": "scope", "name": "name", "label": "label", "thread": "thread"},
+            "facets": [{"recipe": "agent-session", "label": "Conversation", "presentation": "conversation", "endpoint": {"scope": "scope", "name": "name", "label": "label", "thread": "thread"},
                 "state": "openable", "reachable": ["Realised"], "reason": "unreachable"}],
         }),
         other => panic!("no table {other}"),

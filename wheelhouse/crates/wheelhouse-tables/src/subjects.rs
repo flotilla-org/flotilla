@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use binnacle_core::Key;
 use binnacle_described::{deterministic_cbor, DescribedSource, HostRequest, Listing, Message, Related, Scope, Wire};
 use binnacle_format::Value;
+use wheelhouse_core::suggested_layout::default_primary_role;
 use wheelhouse_core::{EntityRef, MetadataPatch, MetadataTarget, MetadataValue, MetadataValueUpdate};
 
 use crate::opens::publish_opens;
@@ -28,6 +29,8 @@ pub const KEY_PARENT: &str = "subject.parent";
 pub const KEY_STATE: &str = "subject.state";
 /// The row's `badge`-role values, in the description's order.
 pub const KEY_BADGES: &str = "card.badges";
+/// The role of the subjects a parent opens as its members.
+const AGENT_ROLE: &str = "agent";
 /// The kind of a change request's address (`…/cr:5`).
 const CHANGE_REQUEST_KIND: &str = "cr";
 const KEY_KIND: &str = "entity.kind";
@@ -95,9 +98,11 @@ struct Read {
 pub struct Subjects {
     tables: Vec<Table>,
     ids: u64,
-    /// Each subject's rows, and the rows with opens of it.
+    /// Each subject's rows, the rows with opens of it, and the rows whose
+    /// parent it is.
     rows_of: BTreeMap<Subject, BTreeSet<RowId>>,
     opens_of: BTreeMap<Subject, BTreeSet<RowId>>,
+    children_of: BTreeMap<Subject, BTreeSet<RowId>>,
     /// The rows whose keys refer to each row.
     referred: BTreeMap<RowRef, BTreeSet<RowId>>,
     /// The rows to read again, and the entities to give again.
@@ -115,6 +120,7 @@ impl Subjects {
             ids: 0,
             rows_of: BTreeMap::new(),
             opens_of: BTreeMap::new(),
+            children_of: BTreeMap::new(),
             referred: BTreeMap::new(),
             changed: BTreeSet::new(),
             touched: BTreeSet::new(),
@@ -230,6 +236,13 @@ impl Subjects {
                 rows.extend(referring);
             }
         }
+        // A parent's members are the children with opens, which change
+        // with them.
+        let parents: Vec<Subject> = (self.touched.iter())
+            .flat_map(|subject| self.rows_of.get(subject).into_iter().flatten())
+            .filter_map(|row| self.read_of(*row)?.parent.clone())
+            .collect();
+        self.touched.extend(parents);
         let mut patches = Vec::new();
         for subject in std::mem::take(&mut self.touched) {
             let now = self.facts(&subject);
@@ -293,6 +306,10 @@ impl Subjects {
         if let Some(subject) = &read.subject {
             self.rows_of.entry(subject.clone()).or_default().insert(row);
             self.touched.insert(subject.clone());
+            if let Some(parent) = &read.parent {
+                self.children_of.entry(parent.clone()).or_default().insert(row);
+                self.touched.insert(parent.clone());
+            }
         }
         for subject in &read.opens {
             self.opens_of.entry(subject.clone()).or_default().insert(row);
@@ -307,6 +324,10 @@ impl Subjects {
         if let Some(subject) = &read.subject {
             remove_row(&mut self.rows_of, subject, row);
             self.touched.insert(subject.clone());
+            if let Some(parent) = &read.parent {
+                remove_row(&mut self.children_of, parent, row);
+                self.touched.insert(parent.clone());
+            }
         }
         for subject in &read.opens {
             remove_row(&mut self.opens_of, subject, row);
@@ -420,8 +441,21 @@ impl Subjects {
                 }
             }
         }
-        publish_opens(subject, own.into_iter().chain(of), &mut facts);
+        publish_opens(subject, own.into_iter().chain(of), &self.members(subject), &mut facts);
         Some(facts)
+    }
+
+    /// The agents among `subject`'s children that open something, in their
+    /// subjects' order: a convoy's sessions, each opened through its own
+    /// Facets (flotilla#4668).
+    fn members(&self, subject: &Subject) -> Vec<Subject> {
+        let children = (self.children_of.get(subject).into_iter().flatten()).filter_map(|row| self.read_of(*row)?.subject.clone());
+        let members = children.filter(|child| {
+            default_primary_role(&child.kind) == Some(AGENT_ROLE) && self.opens_of.get(child).is_some_and(|rows| !rows.is_empty())
+        });
+        let mut members: Vec<Subject> = distinct(members);
+        members.sort();
+        members
     }
 
     fn read_of(&self, (id, key): RowId) -> Option<&Read> {

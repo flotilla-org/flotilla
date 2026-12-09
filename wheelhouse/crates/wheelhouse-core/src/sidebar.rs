@@ -1343,7 +1343,8 @@ impl Sidebar {
     /// (see [`WorkspaceSlots::set_facet`](crate::slots::WorkspaceSlots::set_facet)):
     /// a baseline slot keeps following its provider. The Facet a primary
     /// opens on is its provider's: choosing it drops the edit, so the primary
-    /// follows Agent Opens As again, whichever Facet that picks later.
+    /// follows Agent Opens As again, whichever Facet that picks later. So
+    /// does a slot showing another entity's primary, as a convoy's member.
     pub fn set_slot_facet(&mut self, workspace: WorkspaceId, key: &str, facet: &str) -> Result<bool, String> {
         if !self.slot_facets(workspace, key)?.iter().any(|f| f.name == facet) {
             return Err(format!("slot {key:?}'s entity has no Facet {facet:?}"));
@@ -1351,7 +1352,8 @@ impl Sidebar {
         let opens = self
             .shown_layout(workspace, key)?
             .and_then(|(entity, _, layout)| layout.default_facet(&entity, self.state.agent_opens_as()).map(str::to_owned));
-        let facet = if key == PRIMARY_SLOT && opens.as_deref() == Some(facet) { PRIMARY_SLOT } else { facet };
+        let follows_primary = key == PRIMARY_SLOT || self.workspace(workspace)?.baseline_facet(key) == Some(PRIMARY_SLOT);
+        let facet = if follows_primary && opens.as_deref() == Some(facet) { PRIMARY_SLOT } else { facet };
         self.with_workspace(workspace, |record, clock, _, _| record.set_slot_facet(clock, key, facet))
     }
 

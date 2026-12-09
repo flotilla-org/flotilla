@@ -134,16 +134,33 @@ impl WorkspaceRecord {
         self.slots.get().slot(key).ok_or_else(|| format!("no slot {key:?}"))
     }
 
+    /// The Facet the baseline's slot `key` shows, if it shows one.
+    pub fn baseline_facet(&self, key: &str) -> Option<&str> {
+        match &self.slots.get().baseline.as_ref()?.slot(key)?.spec.content {
+            Content::ProviderFacet { facet, .. } => Some(facet),
+            _ => None,
+        }
+    }
+
     /// Where a slot's resolution comes from: a baseline slot that follows
     /// its provider, showing the provider's Facet, resolves from the
     /// subject's layout; any other slot from its spec, as a local recipe or
     /// a provider facet (`facet` of the entity's own layout, `primary` for
     /// the `workspace.primary.*` facts).
+    /// A baseline slot showing another entity's Facet that the subject
+    /// doesn't resolve resolves from that entity, as opening it would: a
+    /// convoy names its members, and each opens through its own Facets.
     /// A host-relative document resolves through its host's agent session
     /// now; it is held while the host has none, or is itself relative.
     pub fn slot_source(&self, slot: &SlotInfo, managed: &ManagedContent) -> SlotSource {
         let Content::HostDocument { relative_to, key } = &slot.spec.content else {
-            return self.own_source(slot);
+            let own = self.own_source(slot);
+            return match &slot.spec.content {
+                Content::ProviderFacet { entity, facet } if self.subject() != Some(entity) && managed.desired(&own).is_none() => {
+                    SlotSource::Provider { entity: entity.clone(), slot: facet.clone() }
+                }
+                _ => own,
+            };
         };
         let host = self.slot(relative_to).ok().filter(|host| !matches!(host.spec.content, Content::HostDocument { .. }));
         match host.and_then(|host| managed.agent_session(&self.own_source(&host))).and_then(|session| session.document(key)) {

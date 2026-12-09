@@ -128,6 +128,17 @@ Facet its `action.primary.*` facts open; when that one is picked, the
 primary opens through them, as below, and otherwise through the picked
 Facet's slot. A switch back to the picked Facet drops the facet edit.
 
+A slot may show another entity's Facet. When the suggesting entity gives it
+no resolution (no `state`), it resolves from that entity, as opening that
+entity would. A convoy's **members** work this way. Flotilla gives a convoy
+no route of its own (flotilla#4668); its sessions are its children. Each
+session that opens something is a slot of the convoy's layout, keyed by its
+address, with `.entity` the session, `.facet` `primary` and `.role` `agent`.
+Each member then opens on the Facet Agent Opens As picks, through its Cleat
+binding or its command as Direct Cleat Attach says, and switches in place.
+A workspace subject whose layout shows only other entities' Facets, and that
+has nothing of its own to open, has no primary slot.
+
 Unknown slot fields and unknown `layout.*` facts are ignored, so producers can
 add fields ahead of readers. Unknown presentation values are carried through;
 a frontend that cannot render one shows a placeholder naming the content, and
@@ -315,11 +326,10 @@ generation.
 
 The Wheelhouse decisions leave these open. The schema does not settle them.
 
-- **Facet vocabulary and resolution location.** Facet names (`terminal`,
-  `review`, `checks`, `artifact`) are an open vocabulary for now. Resolution
-  facts live on the slot of the suggesting entity. Whether a facet should
-  instead resolve from facts on the referenced entity, shared by every layout
-  that shows it, is undecided.
+- **Facet vocabulary.** Facet names (`terminal`, `review`, `checks`,
+  `artifact`) are an open vocabulary for now. Resolution facts on the
+  suggesting entity's slot win; a slot without them resolves from the
+  referenced entity (#815).
 - **Explicit provider.** The decision writes a facet as `{provider, kind, id}`.
   The provider is implied by the publishing source; there is no `provider`
   field until cross-provider facets exist.

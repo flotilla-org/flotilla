@@ -672,6 +672,21 @@ pub fn parse(entity: &EntityRef, facts: &FactMap, primary: PrimarySlot) -> Resul
             _ => provider_slot(&f, key)?,
         });
     }
+    // A workspace subject whose layout only shows other entities' Facets,
+    // with nothing of its own to open, has no primary: a convoy's members
+    // fill its workspace.
+    let unopened = |slot: &Slot| slot.key == PRIMARY_SLOT && slot.resolution == SlotResolution::Unavailable;
+    let shows_others =
+        slots.iter().skip(1).all(|slot| matches!(&slot.spec.content, Content::ProviderFacet { entity: shown, .. } if shown != entity));
+    if always
+        && !facts.contains_key(KEY_PRIMARY_STATE)
+        && !listed.contains(PRIMARY_SLOT)
+        && slots.first().is_some_and(unopened)
+        && slots.len() > 1
+        && shows_others
+    {
+        slots.remove(0);
+    }
     let known: BTreeSet<&str> = slots.iter().map(|s| s.key.as_str()).collect();
     let arrangement = arrangement(&f, &known)?;
     Ok(Some(SuggestedLayout { version: BaselineVersion::Published(version.to_owned()), slots, arrangement }))
