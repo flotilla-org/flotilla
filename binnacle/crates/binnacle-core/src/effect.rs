@@ -132,6 +132,19 @@ pub enum Effect {
     /// clears it with [`crate::Grid::set_action_mark`]. Each Cancel until
     /// then emits another, so clearing must take a repeat.
     ActionMarkDismissed { row: Key },
+    /// A Row Action's run named a subject to open, by its address: the host
+    /// opens it. Reported by the Table Source through [`crate::Grid::opened`].
+    Opened { subject: String },
+    /// What Row Action `action`'s run `invocation` gave for `subject` (an
+    /// address), `result` as the server sent it (JSON): the host shows it
+    /// as it likes, and binnacle draws nothing. Reported by the Table Source
+    /// through [`crate::Grid::action_result`].
+    ActionResult {
+        action: String,
+        invocation: String,
+        subject: String,
+        result: String,
+    },
     /// The user chose an Open action (a Facet) whose route the row gave
     /// through [`crate::Grid::facet_routes_answered`], from the row menu or
     /// by Activate: the host opens `presentation` of `subject` by running

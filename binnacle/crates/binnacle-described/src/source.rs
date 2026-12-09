@@ -7,10 +7,11 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use binnacle_core::{
-    ActionOrigin, Aggregate, Availability, Axis, Blanks, ChangeNotice, Compared, Condition,
-    ConditionTree, Distinct, DistinctQuery, DistinctValue, FacetOpening, FacetRoute, FacetSubject,
-    FindDirection, FindMatch, FindQuery, Grid, Key, Located, Position, RowAction, SortColumn,
-    SortSpec, Support, TextQuery, TextSupport, Totals, ViewSpec,
+    ActionMark, ActionOrigin, ActionParam, Aggregate, Availability, Axis, Blanks, ChangeNotice,
+    Compared, Condition, ConditionTree, Distinct, DistinctQuery, DistinctValue, FacetOpening,
+    FacetRoute, FacetSubject, FindDirection, FindMatch, FindQuery, Grid, Key, Located, ParamType,
+    ParamValue, Picks, Position, RowAction, SortColumn, SortSpec, Support, TextQuery, TextSupport,
+    Totals, ViewSpec,
 };
 use binnacle_format::{
     FixedOffset, FormatContext, FormatOptions, Role, Timestamp, Value, ValueType, Zone,
@@ -25,7 +26,8 @@ use crate::clause::{clauses, native_sent};
 use crate::facet::{self, ADDRESS, Endpoint, Facet, Relation};
 use crate::keys::StableKeys;
 use crate::message::{Category, Field, FieldType, ForeignKey, Message, Row, RowsMessage, Schema};
-use crate::scope::{HostRequest, ROW_CAP, Scope, WatchRequest};
+use crate::scope::{CommandRequest, HostRequest, ROW_CAP, Scope, VerbRequest, WatchRequest};
+use crate::verbs::Verbs;
 use crate::wire::{Wire, deterministic_cbor};
 
 /// One row's Typed Values, in column order.
@@ -333,6 +335,21 @@ pub struct DescribedSource {
     /// How many `rows` messages came since the `table`.
     pages: u64,
     mismatches: u64,
+    verbs: Option<Verbs>,
+    /// The verbs run whose outcomes have not all come.
+    running: Vec<Running>,
+}
+
+/// A verb's run waiting on its subjects' outcomes.
+struct Running {
+    invocation: String,
+    verb: String,
+    /// A result names a subject to open.
+    opens: bool,
+    /// The command a `202` named, to follow.
+    command: Option<String>,
+    /// Each target still waiting, by its subject.
+    waiting: Vec<(String, Key)>,
 }
 
 impl DescribedSource {
@@ -367,9 +384,18 @@ impl DescribedSource {
             status: Status::default(),
             pages: 0,
             mismatches: 0,
+            verbs: None,
+            running: Vec::new(),
         };
         source.open_watch();
         source
+    }
+
+    /// This source with its server's verbs: each row's menu offers the
+    /// verbs of its subject kind.
+    pub fn verbs(mut self, verbs: Verbs) -> DescribedSource {
+        self.verbs = Some(verbs);
+        self
     }
 
     /// This source with its dates' Stable Text (what filters and find
@@ -701,6 +727,147 @@ impl DescribedSource {
         self.raw[*self.row_at.get(&row)?].get(field)?.as_str()
     }
 
+    /// Runs verb `action` on the subjects of `rows` with `values`, as
+    /// `ActionInvoked` asks: an `InvokeVerb` request for the host, a new
+    /// invocation id each time. A verb that writes marks each of its
+    /// targets Pending until its subject's outcome comes. A row with no
+    /// subject is left out, and with none left nothing is sent. `false`
+    /// where `action` is no verb, for the host to run.
+    pub fn invoke(
+        &mut self,
+        grid: &mut Grid,
+        action: &str,
+        rows: &[Key],
+        values: &[(String, ParamValue)],
+    ) -> bool {
+        let Some(verb) = (self.verbs.as_ref())
+            .and_then(|verbs| verbs.read(|catalogue, _| catalogue.verb(action).cloned()))
+            .flatten()
+        else {
+            return false;
+        };
+        let waiting: Vec<(String, Key)> = (rows.iter())
+            .filter_map(|&row| Some((self.row_subject(row)?.to_string(), row)))
+            .collect();
+        if waiting.is_empty() {
+            return true;
+        }
+        if verb.effect != rigging_verbs::Effect::Read {
+            for &(_, row) in &waiting {
+                grid.set_action_mark(row, Some(ActionMark::Pending { progress: None }));
+            }
+        }
+        let invocation = invocation_id();
+        let params = (values.iter())
+            .map(|(name, value)| (name.clone(), param_json(value)))
+            .collect();
+        self.requests
+            .push_back(HostRequest::InvokeVerb(VerbRequest {
+                name: verb.name.clone(),
+                invocation: invocation.clone(),
+                subjects: waiting.iter().map(|(subject, _)| subject.clone()).collect(),
+                params,
+            }));
+        self.running.push(Running {
+            invocation,
+            verb: verb.name,
+            opens: verb.result_subject.is_some(),
+            command: None,
+            waiting,
+        });
+        true
+    }
+
+    /// The host's answer to an `InvokeVerb` or a `FollowCommand` of run
+    /// `invocation`: HTTP `status` and its `body`. Each outcome clears its
+    /// targets' marks when `done`, and marks them Failed with the reason,
+    /// error or condition otherwise, a verb that reads as well; a `done` result names a subject to
+    /// open (`Opened`) where the verb has a `result_subject`, and is
+    /// reported whole (`ActionResult`) otherwise. A `202` asks to follow
+    /// its command, again until every subject has its outcome. Any other
+    /// answer fails the targets still waiting.
+    pub fn verb_answered(&mut self, grid: &mut Grid, invocation: &str, status: u16, body: &[u8]) {
+        let Some(at) = self.running.iter().position(|r| r.invocation == invocation) else {
+            return;
+        };
+        let answered = format!("the server answered {status}");
+        let outcomes = match status {
+            202 => match serde_json::from_slice::<rigging_verbs::wire::Accepted>(body) {
+                Ok(accepted) => {
+                    self.running[at].command = Some(accepted.command);
+                    Vec::new()
+                }
+                Err(_) => return self.verb_failed(grid, at, answered),
+            },
+            200 => match serde_json::from_slice::<rigging_verbs::wire::Invoked>(body) {
+                Ok(invoked) => invoked.outcomes,
+                Err(_) => return self.verb_failed(grid, at, answered),
+            },
+            _ => return self.verb_failed(grid, at, answered),
+        };
+        for outcome in outcomes {
+            use rigging_verbs::wire::Status;
+            let run = &mut self.running[at];
+            let (done, waiting): (Vec<_>, Vec<_>) =
+                (run.waiting.drain(..)).partition(|(subject, _)| *subject == outcome.subject);
+            run.waiting = waiting;
+            if done.is_empty() {
+                continue;
+            }
+            let reason = match outcome.status {
+                Status::Done => None,
+                Status::NotApplicable => Some(outcome.condition.unwrap_or("not applicable".into())),
+                Status::Refused => Some(outcome.reason.unwrap_or("refused".into())),
+                Status::Failed => Some(outcome.error.unwrap_or("failed".into())),
+            };
+            for &(_, row) in &done {
+                let mark = (reason.clone()).map(|reason| ActionMark::Failed { reason });
+                grid.set_action_mark(row, mark);
+            }
+            match (outcome.status, outcome.result) {
+                (Status::Done, Some(serde_json::Value::String(subject))) if run.opens => {
+                    grid.opened(subject)
+                }
+                (Status::Done, Some(result)) => grid.action_result(
+                    &run.verb,
+                    &run.invocation,
+                    outcome.subject,
+                    result.to_string(),
+                ),
+                _ => {}
+            }
+        }
+        let run = &self.running[at];
+        match (&run.command, run.waiting.is_empty()) {
+            (_, true) => {
+                self.running.remove(at);
+            }
+            (Some(command), false) => {
+                let request = CommandRequest {
+                    invocation: run.invocation.clone(),
+                    command: command.clone(),
+                };
+                self.requests.push_back(HostRequest::FollowCommand(request));
+            }
+            (None, false) => self.verb_failed(grid, at, "no outcome".into()),
+        }
+    }
+
+    /// No answer came to run `invocation`'s request: its targets still
+    /// waiting are marked Failed, "lost contact".
+    pub fn verb_lost(&mut self, grid: &mut Grid, invocation: &str) {
+        if let Some(at) = self.running.iter().position(|r| r.invocation == invocation) {
+            self.verb_failed(grid, at, "lost contact".into());
+        }
+    }
+
+    fn verb_failed(&mut self, grid: &mut Grid, at: usize, reason: String) {
+        for (_, row) in self.running.remove(at).waiting {
+            let reason = reason.clone();
+            grid.set_action_mark(row, Some(ActionMark::Failed { reason }));
+        }
+    }
+
     /// Row `row` as it came, by field name.
     fn raw_row(&self, row: Key) -> Option<&Row> {
         Some(&self.raw[*self.row_at.get(&row)?])
@@ -893,11 +1060,31 @@ impl DescribedSource {
         self.grouped.aggregates(Axis::Rows, col)
     }
 
+    /// An Invoke Row Action for each verb of the subject kind the schema
+    /// names, or of every kind where each row's is its address's.
+    fn verb_actions(&self) -> Vec<RowAction> {
+        let Some(verbs) = &self.verbs else {
+            return Vec::new();
+        };
+        let kind = self.subject().and_then(|(kind, _)| kind);
+        (verbs.read(|catalogue, kinds| {
+            let kinds =
+                kind.map_or_else(|| kinds.iter().map(String::as_str).collect(), |k| vec![k]);
+            (kinds.into_iter())
+                .flat_map(|kind| catalogue.verbs_for(kind))
+                .map(|verb| verb_action(catalogue, verb))
+                .collect()
+        }))
+        .unwrap_or_default()
+    }
+
     /// Declares to `grid` what each column supports (sorting, filters,
-    /// grouping and aggregates), what each axis hides, find, and the Open
-    /// Row Actions of its Facets.
+    /// grouping and aggregates), what each axis hides, find, the Open Row
+    /// Actions of its Facets and the Invoke ones of its verbs.
     pub fn declare(&mut self, grid: &mut Grid) {
-        grid.set_row_actions(ActionOrigin::Source, self.facet_actions());
+        let mut actions = self.facet_actions();
+        actions.extend(self.verb_actions());
+        grid.set_row_actions(ActionOrigin::Source, actions);
         for c in 0..self.columns.len() {
             let key = self.columns[c].key;
             grid.set_support(Axis::Rows, key, self.support(Axis::Rows, key));
@@ -1751,9 +1938,10 @@ impl PumpSource for DescribedSource {
 
     /// Each presentation of the row's Facets: available if one of its
     /// routes can be reached, else greyed with the first reason the row
-    /// gives.
+    /// gives; then each verb of its subject kind, greyed with the first
+    /// condition of its `when` the row fails.
     fn row_actions(&mut self, row: Key) -> Vec<(String, Availability)> {
-        (self.row_facet_groups(row).into_iter())
+        let mut actions: Vec<_> = (self.row_facet_groups(row).into_iter())
             .map(|(id, group)| {
                 let availability = match group.routes.iter().any(|r| r.reachable) {
                     true => Availability::Available,
@@ -1765,7 +1953,29 @@ impl PumpSource for DescribedSource {
                 };
                 (id, availability)
             })
-            .collect()
+            .collect();
+        if let (Some(verbs), Some(kind), Some(raw)) =
+            (&self.verbs, self.row_subject_kind(row), self.raw_row(row))
+        {
+            let fields = (raw.iter())
+                .map(|(name, wire)| (name.clone(), wire.to_json()))
+                .collect();
+            let verbs = verbs.read(|catalogue, _| {
+                (catalogue.verbs_for(kind))
+                    .map(|verb| {
+                        let availability = match rigging_verbs::applies(verb, &fields) {
+                            rigging_verbs::Applicability::Applies => Availability::Available,
+                            rigging_verbs::Applicability::NotApplicable { condition } => {
+                                Availability::Inapplicable { condition }
+                            }
+                        };
+                        (verb.name.clone(), availability)
+                    })
+                    .collect::<Vec<_>>()
+            });
+            actions.extend(verbs.unwrap_or_default());
+        }
+        actions
     }
 
     /// Each reachable presentation's first reachable route.
@@ -1777,4 +1987,70 @@ impl PumpSource for DescribedSource {
             })
             .collect()
     }
+}
+
+/// Verb `verb` as an Invoke Row Action, its parameters in its form.
+fn verb_action(catalogue: &rigging_verbs::Catalogue, verb: &rigging_verbs::Verb) -> RowAction {
+    let picks = match verb.picks {
+        rigging_verbs::Picks::One => Picks::One,
+        rigging_verbs::Picks::Each => Picks::Each,
+        rigging_verbs::Picks::Set => Picks::Set,
+    };
+    let default = (catalogue.default_for(&verb.subject)).is_some_and(|d| d.name == verb.name);
+    let mut action = RowAction::invoke(&verb.name, &verb.label)
+        .picks(picks)
+        .destructive(verb.effect == rigging_verbs::Effect::Destructive)
+        .default_action(default);
+    let mut key = verb.key.iter().flat_map(|k| k.chars());
+    if let (Some(key), None) = (key.next(), key.next()) {
+        action = action.key(key);
+    }
+    if let Some(help) = &verb.help {
+        action = action.help(help);
+    }
+    if let Some(confirm) = &verb.confirm {
+        action = action.confirm(confirm);
+    }
+    if let Some(broken) = &verb.broken {
+        action = action.broken(broken);
+    }
+    for param in catalogue.params(&verb.name) {
+        let ty = match param.ty.as_str() {
+            "string" | "text" => ParamType::Text,
+            "integer" | "number" => ParamType::Number,
+            "bool" => ParamType::Boolean,
+            "enum" => ParamType::Enum(param.options.clone().unwrap_or_default()),
+            _ => ParamType::Subject,
+        };
+        let mut field = ActionParam::new(&param.name, &param.label, ty).required(param.required);
+        if let Some(default) = &param.default {
+            field = field.default_text(default);
+        }
+        action = action.param(field);
+    }
+    action
+}
+
+/// A parameter's value as the invocation sends it: a whole number as an
+/// integer.
+fn param_json(value: &ParamValue) -> serde_json::Value {
+    match *value {
+        ParamValue::Text(ref text) => text.clone().into(),
+        ParamValue::Boolean(flag) => flag.into(),
+        ParamValue::Number(n) if n.fract() == 0.0 && n.abs() < 2f64.powi(53) => (n as i64).into(),
+        ParamValue::Number(n) => n.into(),
+    }
+}
+
+/// A new invocation id from std's per-process random keys.
+fn invocation_id() -> String {
+    use std::hash::{BuildHasher, Hasher, RandomState};
+    let state = RandomState::new();
+    let mut random = [0; 16];
+    for (half, bytes) in random.chunks_mut(8).enumerate() {
+        let mut hasher = state.build_hasher();
+        hasher.write_usize(half);
+        bytes.copy_from_slice(&hasher.finish().to_le_bytes());
+    }
+    rigging_verbs::wire::new_invocation_id(random)
 }

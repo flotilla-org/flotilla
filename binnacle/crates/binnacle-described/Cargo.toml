@@ -14,6 +14,7 @@ binnacle-layout.workspace = true
 binnacle-memory.workspace = true
 ciborium.workspace = true
 rigging-condition.workspace = true
+rigging-verbs.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 

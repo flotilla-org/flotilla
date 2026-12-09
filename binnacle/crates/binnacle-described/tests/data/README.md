@@ -1,6 +1,6 @@
 # Described-table wire samples from flotillad
 
-> Copied for binnacle#298 from the branch `research/described-table-wire` (folder `docs/research/data/described-tables/`, with this README and `capture.sh`), unchanged. The source's fixture replay, decoding agreement and the `binnacle-tables` example read them. `../fixtures/crews.ndjson` is not a capture: it is made by hand, with the nulls, empty texts and invalid values these lack.
+> Copied for binnacle#298 from the branch `research/described-table-wire` (folder `docs/research/data/described-tables/`, with this README and `capture.sh`), unchanged. The source's fixture replay, decoding agreement and the `binnacle-tables` example read them. `../fixtures/crews.ndjson` is not a capture: it is made by hand, with the nulls, empty texts and invalid values these lack. Nor are `../fixtures/verbs.ndjson` and `../fixtures/verbs_params.ndjson`: they follow flotillad's layout for the verbs catalogue (`Catalog::description` and `rows` in flotilla's `server/verbs/catalog.rs`) until `capture.sh`, which asks for both tables since binnacle#435, is run on a flotillad host.
 
 These were captured on 2026-10-28 for binnacle#282, read-only, from feta's live daemon over its Unix socket (`~/.config/flotilla/run/flotilla.sock`). Feta runs generation r909, flotilla `84d0d2f2eff6`. Its table code is the same as main at `d8c6677f6`. `[primitives]` is off on feta.
 

@@ -179,6 +179,7 @@ dependencies = [
  "insta",
  "ratatui",
  "rigging-condition",
+ "rigging-verbs",
  "serde",
  "serde_json",
  "unicode-width",
@@ -1912,10 +1913,21 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 [[package]]
 name = "rigging-condition"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#261a4460166fc79e1b6442a693f62d4e41bef8d4"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#c68e22025148658f376ffb7f362b0e1c52ec97e3"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "rigging-verbs"
+version = "0.1.0"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#c68e22025148658f376ffb7f362b0e1c52ec97e3"
+dependencies = [
+ "rigging-condition",
+ "serde",
+ "serde_json",
+ "uuid",
 ]
 
 [[package]]

@@ -1836,6 +1836,8 @@ mod tests {
                 crate::effect::WireEffect::ActionInvoked { .. } => "ActionInvoked",
                 crate::effect::WireEffect::ActionMarkDismissed { .. } => "ActionMarkDismissed",
                 crate::effect::WireEffect::FacetOpened { .. } => "FacetOpened",
+                crate::effect::WireEffect::Opened { .. } => "Opened",
+                crate::effect::WireEffect::ActionResult { .. } => "ActionResult",
             })
             .collect();
         let mut unique = seen.clone();

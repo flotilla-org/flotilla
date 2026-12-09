@@ -619,19 +619,60 @@ impl Grid {
     /// [`Grid::row_actions_answered`] (empty when it has nothing for the
     /// row), or Activate waits on it. While neither the Table Source nor the
     /// host declares any, Activate emits `Activated` at once and the row
-    /// menu does not open. A catalogue that changes closes the row menu and
-    /// the form and the Confirming prompt, and drops an action waiting on
-    /// availability.
+    /// menu does not open. A catalogue that changes closes the form and the
+    /// Confirming prompt and drops an action waiting on availability; an
+    /// open row menu asks for its targets' availability again and shows the
+    /// new catalogue once answered, or closes when no catalogue is left.
     pub fn set_row_actions(&mut self, origin: ActionOrigin, actions: Vec<RowAction>) {
         if self.actions.catalogue[origin.index()] == actions {
             return;
         }
         self.actions.catalogue[origin.index()] = actions;
-        self.close_row_menu();
         self.actions.activating = None;
         self.actions.form = None;
         self.actions.confirming = None;
-        self.actions.asked = None;
+        let asked = self.actions.asked.take();
+        match asked.filter(|a| self.actions.menu.is_some() && a.row.is_some() && self.actions.any())
+        {
+            Some(asked) => {
+                self.actions.asked = Some(Asked::new(asked.row, asked.targets.clone()));
+                self.actions.menu = Some(0);
+                self.pending_damage.selection = true;
+                self.push(Effect::RowActionsRequested {
+                    rows: asked.targets,
+                });
+            }
+            None => {
+                if self.actions.menu.take().is_some() {
+                    self.pending_damage.selection = true;
+                }
+            }
+        }
+    }
+
+    /// Reports that a Row Action's run named `subject` to open: emits
+    /// `Opened` for the host.
+    pub fn opened(&mut self, subject: impl Into<String>) {
+        self.push(Effect::Opened {
+            subject: subject.into(),
+        });
+    }
+
+    /// Reports what Row Action `action`'s run `invocation` gave for
+    /// `subject`: emits `ActionResult` with `result` as it came (JSON).
+    pub fn action_result(
+        &mut self,
+        action: impl Into<String>,
+        invocation: impl Into<String>,
+        subject: impl Into<String>,
+        result: impl Into<String>,
+    ) {
+        self.push(Effect::ActionResult {
+            action: action.into(),
+            invocation: invocation.into(),
+            subject: subject.into(),
+            result: result.into(),
+        });
     }
 
     /// Puts an answered menu's cursor on its first available entry.

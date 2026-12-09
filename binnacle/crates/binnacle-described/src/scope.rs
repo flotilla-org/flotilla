@@ -65,6 +65,56 @@ pub enum HostRequest {
     /// message back. A host opening it again drops the stream open before
     /// it feeds the new one's messages.
     OpenWatch(WatchRequest),
+    /// Run a verb: `POST {path}` with the body, then feed back the answer
+    /// (`DescribedSource::verb_answered`), or that none came
+    /// (`DescribedSource::verb_lost`).
+    InvokeVerb(VerbRequest),
+    /// Read how a verb's run the server took on with a `202` goes: `GET
+    /// {path}`, fed back as an `InvokeVerb`'s answer is. The source asks
+    /// again after each answer that leaves a subject waiting: the host
+    /// paces these reads, and gives up with `DescribedSource::verb_lost`.
+    FollowCommand(CommandRequest),
+}
+
+/// One run of verb `name` on `subjects` (ADR 0066 addresses), its
+/// invocation id new each time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerbRequest {
+    pub name: String,
+    pub invocation: String,
+    pub subjects: Vec<String>,
+    pub params: serde_json::Map<String, serde_json::Value>,
+}
+
+impl VerbRequest {
+    /// `/verbs/{name}`, the name percent-encoded.
+    pub fn path(&self) -> String {
+        format!("/verbs/{}", encode(&self.name))
+    }
+
+    /// The invocation as JSON.
+    pub fn body(&self) -> Vec<u8> {
+        let invocation = rigging_verbs::wire::Invocation {
+            invocation: self.invocation.clone(),
+            subjects: self.subjects.clone(),
+            params: self.params.clone(),
+        };
+        serde_json::to_vec(&invocation).expect("an invocation is JSON")
+    }
+}
+
+/// Command `command`, which carries on invocation `invocation`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandRequest {
+    pub invocation: String,
+    pub command: String,
+}
+
+impl CommandRequest {
+    /// `/v1/commands/{command}`, the id percent-encoded.
+    pub fn path(&self) -> String {
+        format!("/v1/commands/{}", encode(&self.command))
+    }
 }
 
 /// A request for a table's rows and their changes as they come: `GET

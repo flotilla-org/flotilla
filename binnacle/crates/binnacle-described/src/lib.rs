@@ -20,6 +20,7 @@ mod listing;
 mod message;
 mod scope;
 mod source;
+mod verbs;
 mod wire;
 
 pub use facet::{Endpoint, Facet, Relation};
@@ -29,9 +30,10 @@ pub use message::{
     Message, Row, RowsMessage, Schema, Subject, TableMessage, address_kind, decode_cbor_item,
     decode_json_line, encode_cbor_item, encode_json_line,
 };
-pub use scope::{HostRequest, ROW_CAP, Scope, WatchRequest};
+pub use scope::{CommandRequest, HostRequest, ROW_CAP, Scope, VerbRequest, WatchRequest};
 pub use source::{
     Column, DescribedSource, Opening, PresentationRoutes, Received, Reference, Related, RowFacet,
     Status, Unhandled, Values, group_by_presentation, typed,
 };
+pub use verbs::Verbs;
 pub use wire::{Wire, deterministic_cbor};

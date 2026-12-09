@@ -443,7 +443,7 @@ fn an_activate_left_unanswered_is_dropped_by_cancel_or_a_focus_move() {
 }
 
 #[test]
-fn a_catalogue_change_closes_the_menu_and_drops_a_waiting_activate() {
+fn a_catalogue_change_drops_a_waiting_activate_and_asks_an_open_menu_again() {
     let mut s = table(shipments(), Rc::new(|_| available(&["notes"])));
     let host = vec![RowAction::invoke("copy-link", "Copy link")];
     // The host never answers, so Activate waits until its catalogue changes.
@@ -458,13 +458,29 @@ fn a_catalogue_change_closes_the_menu_and_drops_a_waiting_activate() {
     s.grid.set_row_actions(ActionOrigin::Host, host.clone());
     s.input(|g| g.action(Action::OpenRowMenu));
     s.frame(V);
+    s.effects();
     s.input(|g| g.set_row_actions(ActionOrigin::Host, host));
     assert!(
-        s.grid.snapshot().row_menu().is_some(),
-        "the same catalogue again keeps it"
+        s.effects().is_empty(),
+        "the same catalogue again asks nothing"
     );
-    s.input(|g| g.set_row_actions(ActionOrigin::Host, Vec::new()));
-    assert!(s.grid.snapshot().row_menu().is_none());
+    let share = vec![RowAction::invoke("share", "Share")];
+    s.input(|g| g.set_row_actions(ActionOrigin::Host, share));
+    let effects = s.effects();
+    assert!(effects.contains(&Effect::RowActionsRequested { rows: vec![Key(2)] }));
+    s.input(|g| g.row_actions_answered(ActionOrigin::Host, Key(2), available(&["share"])));
+    s.frame(V);
+    assert_eq!(
+        menu_labels(&mut s),
+        ["Open notes", "Share"],
+        "the menu shows the new catalogue"
+    );
+
+    s.input(|g| {
+        g.set_row_actions(ActionOrigin::Host, Vec::new());
+        g.set_row_actions(ActionOrigin::Source, Vec::new());
+    });
+    assert!(s.grid.snapshot().row_menu().is_none(), "no catalogue left");
     // The keys are the grid's again.
     s.input(|g| {
         g.action(Action::MoveFocus {

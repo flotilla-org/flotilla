@@ -719,6 +719,15 @@ pub enum WireEffect {
         presentation: Option<String>,
         opening: WireFacetOpening,
     },
+    Opened {
+        subject: String,
+    },
+    ActionResult {
+        action: String,
+        invocation: String,
+        subject: String,
+        result: String,
+    },
 }
 
 /// A parameter's value, as `ActionInvoked` carries it: a string, a number
@@ -875,6 +884,18 @@ impl From<Effect> for WireEffect {
                     .collect(),
             },
             Effect::ActionMarkDismissed { row } => WireEffect::ActionMarkDismissed { row: k(row) },
+            Effect::Opened { subject } => WireEffect::Opened { subject },
+            Effect::ActionResult {
+                action,
+                invocation,
+                subject,
+                result,
+            } => WireEffect::ActionResult {
+                action,
+                invocation,
+                subject,
+                result,
+            },
             Effect::FacetOpened {
                 subject,
                 presentation,
