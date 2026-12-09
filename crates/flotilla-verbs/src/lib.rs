@@ -28,6 +28,6 @@ pub use declaration::{Param, ParamDeclaration, ParamType, Verb, VerbDeclaration,
 pub use flotilla_address::Kind;
 pub use flotilla_presentation::{baked, presentations, BakedVerbs, Picks, Presentation};
 pub use flotilla_schema_derive::Verb;
-pub use native::{Call, Handler, NativeVerb, Params, Subject};
+pub use native::{Call, Failure, Handler, NativeVerb, Params, Subject};
 pub use registry::{Duplicate, Registered, VerbRegistry, Verbs};
 pub use subject::SubjectTable;

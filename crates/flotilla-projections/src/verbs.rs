@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use flotilla_verbs::{Call, Duplicate, NativeVerb, Verb, VerbRegistry};
+use flotilla_verbs::{Call, Duplicate, Failure, NativeVerb, Verb, VerbRegistry};
 use serde_json::Value;
 
 use crate::projections_actions::ProjectionsActionPort;
@@ -31,11 +31,11 @@ struct ExplainConvoy {
 impl NativeVerb for ExplainConvoy {
     type Params = Explain;
 
-    async fn run(&self, call: Call<'_>, _params: &Explain) -> Result<Option<Value>, String> {
+    async fn run(&self, call: Call<'_>, _params: &Explain) -> Result<Option<Value>, Failure> {
         let [subject] = call.subjects else { return Err("convoy.explain runs on one convoy at a time".into()) };
         let name = subject.row.get("metadata.name").and_then(Value::as_str).ok_or("the convoy row has no name")?;
         let namespace = subject.row.get("metadata.namespace").and_then(Value::as_str);
         let explanation = self.port.explain_convoy_internal(namespace, name).await?;
-        serde_json::to_value(explanation).map(Some).map_err(|error| error.to_string())
+        serde_json::to_value(explanation).map(Some).map_err(|error| Failure::Failed(error.to_string()))
     }
 }

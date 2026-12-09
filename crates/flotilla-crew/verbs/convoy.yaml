@@ -1,0 +1,17 @@
+# yaml-language-server: $schema=../../../verbs/verbs.schema.json
+- verb: convoy.abandon
+  label: Abandon convoy
+  help: Archive work best-effort and tear the convoy down
+  key: A
+  picks: each
+  when:
+    - .status.phase != Landed
+    - .status.phase != Failed
+    - .status.phase != Abandoned
+    - .status.phase != Ended
+  confirm: "Abandon {metadata.name}? Uncommitted work may be lost."
+- verb: convoy.resume
+  label: Resume convoy
+  help: Send the crew a prompt
+  key: r
+  picks: one

@@ -1007,15 +1007,20 @@ pub(crate) fn decided_registry() -> Result<flotilla_schema::KindRegistry, flotil
 
 /// The native verbs, each registered by the crate performing its effect (#4267 ruling 1), and
 /// the subject tables, each registered by the crate owning its kind (#4355); the daemon declares
-/// neither. Without the daemon (resource-handler tests) no verb is registered.
+/// neither. Without the daemon (resource-handler tests) no verb is registered; the convoy verbs
+/// that run as commands need `commands`, the daemon's command routing.
 pub(crate) fn verb_registry(
     daemon: Option<std::sync::Arc<flotilla_core::in_process::InProcessDaemon>>,
+    commands: Option<std::sync::Arc<dyn flotilla_crew::verbs::ConvoyCommands>>,
 ) -> Result<flotilla_verbs::VerbRegistry, flotilla_verbs::Duplicate> {
     let mut registry = flotilla_verbs::VerbRegistry::new();
     flotilla_store::register_subjects(&mut registry)?;
     flotilla_engine_messages::register_subjects(&mut registry)?;
     if let Some(daemon) = daemon {
         flotilla_projections::register_verbs(&mut registry, daemon)?;
+    }
+    if let Some(commands) = commands {
+        flotilla_crew::verbs::register_verbs(&mut registry, commands)?;
     }
     Ok(registry)
 }

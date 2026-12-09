@@ -569,6 +569,7 @@ async fn operator_turn_scenario(noted: bool) {
     let sent = if noted {
         fleet
             .execute(CommandAction::ConvoyResume {
+                invocation: None,
                 namespace: Some(NAMESPACE.into()),
                 name: name.clone(),
                 prompt: "Operator note: the API is stable now.".into(),
@@ -583,6 +584,35 @@ async fn operator_turn_scenario(noted: bool) {
     assert!(!matches!(sent, CommandValue::Error { .. }), "{sent:?}");
     fleet.wait("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
     assert_eq!(fleet.counts().turns_received, turns + 1, "the operator's turn reached the crew");
+}
+
+// Behaviour: a resume names its message from the caller's invocation, so the same
+// invocation sent again, before or after a restart, finds the message it sent: the crew receives
+// one turn from it, and each send answers without error.
+#[tokio::test(start_paused = true)]
+async fn a_repeated_resume_invocation_delivers_one_message() {
+    let mut fleet = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
+    let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    fleet.wait("a supervisable stall", stalled(&name)).await;
+    let turns = fleet.counts().turns_received;
+    let resume = || CommandAction::ConvoyResume {
+        namespace: Some(NAMESPACE.into()),
+        name: name.clone(),
+        prompt: "Operator note: the API is stable now.".into(),
+        vessel: None,
+        role: None,
+        reopen: false,
+        invocation: Some("invocation-1".into()),
+    };
+    for restart in [false, false, true] {
+        if restart {
+            fleet = fleet.restart().await;
+        }
+        let sent = fleet.execute(resume()).await;
+        assert!(!matches!(sent, CommandValue::Error { .. }), "{sent:?}");
+    }
+    fleet.wait("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
+    assert_eq!(fleet.counts().turns_received, turns + 1, "the invocation's one turn reached the crew");
 }
 
 // A standing Ensure binds an admitted convoy. Abandoning that convoy must let

@@ -1073,6 +1073,9 @@ pub enum CommandAction {
         role: Option<String>,
         #[serde(default)]
         reopen: bool,
+        /// The caller's invocation id, naming the message so a repeat sends no other.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        invocation: Option<String>,
     },
     ConvoyWithdrawPendingBrief {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1921,6 +1924,7 @@ mod tests {
                 .build(),
             Command::builder()
                 .action(CommandAction::ConvoyResume {
+                    invocation: None,
                     reopen: false,
                     namespace: Some("flotilla".into()),
                     name: "convoy-a".into(),

@@ -8,7 +8,9 @@
 //!   `verb.invocation` span that records the intent.
 //! - [`when`]: applicability conditions over a subject's row.
 //! - [`subjects`]: subjects' rows, from the table describing each kind's rows.
+//! - [`commands`]: a verb's command, routed as the command route routes it.
 pub(crate) mod catalog;
+pub(crate) mod commands;
 pub(crate) mod invoke;
 pub(crate) mod subjects;
 pub(crate) mod when;
