@@ -136,33 +136,12 @@ pub(crate) fn retired_dispatch(value: &serde_json::Value, current: &str, retired
     }
 }
 
-/// ADR 0053 layer record (stage chain, repository revision, path fragment).
-/// Accepted and dropped for one generation; ADR 0047: remove one roll after
-/// ADR 0062 image layers land.
+/// ADR 0053 layer record, known by its `stage`. Accepted and dropped for one
+/// generation; ADR 0047: remove one roll after ADR 0062 image layers land.
 #[derive(Deserialize)]
 struct RetiredImageLayerRecord {
     #[serde(rename = "stage")]
     _stage: serde::de::IgnoredAny,
-    #[serde(default, rename = "parent")]
-    _parent: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "repository")]
-    _repository: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "revision")]
-    _revision: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "fragment")]
-    _fragment: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "args")]
-    _args: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "pins")]
-    _pins: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "provides")]
-    _provides: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "requires")]
-    _requires: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "probes")]
-    _probes: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "input_stability")]
-    _input_stability: Option<serde::de::IgnoredAny>,
 }
 
 /// One layer definition. The spec, not the resource name, is authoritative.

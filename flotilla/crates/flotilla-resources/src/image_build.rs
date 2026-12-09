@@ -146,32 +146,12 @@ impl<'de> Deserialize<'de> for ImageBuildResourceSpec {
     }
 }
 
-/// ADR 0053 per-stage execution record. ADR 0047: remove one roll after
-/// ADR 0062 builds land.
+/// ADR 0053 per-stage execution record, known by its `recipe_key`. ADR 0047:
+/// remove one roll after ADR 0062 builds land.
 #[derive(Deserialize)]
 struct RetiredImageBuildRecord {
     #[serde(rename = "recipe_key")]
     _recipe_key: serde::de::IgnoredAny,
-    #[serde(default, rename = "execution_nonce")]
-    _execution_nonce: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "inputs")]
-    _inputs: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "layer")]
-    _layer: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "host_ref")]
-    _host_ref: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "reservation")]
-    _reservation: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "parent_build_ref")]
-    _parent_build_ref: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "previous_build_ref")]
-    _previous_build_ref: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "attempt")]
-    _attempt: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "not_before")]
-    _not_before: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "reason")]
-    _reason: Option<serde::de::IgnoredAny>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
@@ -293,8 +273,8 @@ pub enum ImageProbeOutcome {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "ImageBuildStatusRecord")]
 pub struct ImageBuildStatus {
+    #[serde(default)]
     pub phase: ImageBuildPhase,
     /// Attempts started, including the current one.
     #[serde(default)]
@@ -339,55 +319,6 @@ impl ImageBuildStatus {
             ImageBuildPhase::Built => true,
             ImageBuildPhase::Failed => !self.will_retry(),
             ImageBuildPhase::Queued | ImageBuildPhase::Building => false,
-        }
-    }
-}
-
-/// Accepted stored status. ADR 0053 fields (`availability`, `parent_digest`,
-/// `identity`, `verified_provides`) are accepted and dropped. ADR 0047: remove
-/// them one roll after ADR 0062 builds land.
-#[derive(Deserialize)]
-struct ImageBuildStatusRecord {
-    #[serde(default)]
-    phase: ImageBuildPhase,
-    #[serde(default)]
-    attempt: u32,
-    #[serde(default)]
-    not_before: Option<DateTime<Utc>>,
-    #[serde(default)]
-    started_at: Option<DateTime<Utc>>,
-    #[serde(default)]
-    finished_at: Option<DateTime<Utc>>,
-    #[serde(default)]
-    digest: Option<String>,
-    #[serde(default)]
-    probes: Vec<ImageLayerProbe>,
-    #[serde(default)]
-    log_ref: Option<String>,
-    #[serde(default)]
-    failure: Option<ImageBuildFailure>,
-    #[serde(default, rename = "availability")]
-    _availability: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "parent_digest")]
-    _parent_digest: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "identity")]
-    _identity: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "verified_provides")]
-    _verified_provides: Option<serde::de::IgnoredAny>,
-}
-
-impl From<ImageBuildStatusRecord> for ImageBuildStatus {
-    fn from(record: ImageBuildStatusRecord) -> Self {
-        Self {
-            phase: record.phase,
-            attempt: record.attempt,
-            not_before: record.not_before,
-            started_at: record.started_at,
-            finished_at: record.finished_at,
-            digest: record.digest,
-            probes: record.probes,
-            log_ref: record.log_ref,
-            failure: record.failure,
         }
     }
 }
