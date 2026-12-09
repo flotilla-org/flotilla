@@ -16,9 +16,9 @@ pub const CREDENTIAL_PERMISSIONS_ENV: &str = "FLOTILLA_CREDENTIAL_PERMISSIONS";
 pub const CREDENTIAL_PERMISSIONS_SESSION_TAG: &str = "flotilla-credential-permissions";
 /// Per-role skill selections composed at crew launch, never stored in an Environment recipe.
 pub const CREW_SKILLS_ENV: &str = "FLOTILLA_CREW_SKILLS";
-/// The interim role-to-home-key map #3953 put in an Environment's env (r879). Vessel delivery
-/// (#3964) derives each crew's home at launch instead. ADR 0047: accepted and dropped wherever
-/// the env is read; remove one roll after #3964.
+/// Shim `crew-home-keys-env`: the interim role-to-home-key map some Environments carry in their
+/// env, dropped wherever the env is read; vessel delivery derives each crew's home at launch.
+/// Retires when no stored Environment carries it.
 pub const RETIRED_CREW_HOME_KEYS_ENV: &str = "FLOTILLA_CREW_HOME_KEYS";
 /// Selected skills delivered to one crew at launch.
 pub const RESOLVED_SKILLS_ENV: &str = "FLOTILLA_RESOLVED_SKILLS";
@@ -399,7 +399,7 @@ pub enum LandingCredentialScope {
 /// selector holding one, here or in its host action, matches nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
 pub struct CredentialGrantSelector {
-    /// Host actions never match work. ADR 0047: retain this default for one roll.
+    /// Host actions never match work.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_action: Option<HostActionSelector>,
     #[builder(default)]

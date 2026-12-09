@@ -279,7 +279,7 @@ pub fn leaf_for(address: &Address) -> Result<LeafAddress, String> {
 /// `address`: the `cr/<service>/<scope>/<n>` form of [`leaf_for`].
 ///
 /// Submissions live in stored convoy statuses, so the text keeps the shape
-/// the previous generation parses (ADR 0047); readers resolve it with
+/// older builds parse; readers resolve it with
 /// [`Submission::subject_address`](crate::promises::Submission::subject_address).
 pub fn submission_subject_text(address: &Address) -> Result<String, String> {
     leaf_for(address).map(|leaf| leaf.to_string())

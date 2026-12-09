@@ -36,8 +36,8 @@ pub use flotilla_resources::definition_provenance::{
 };
 pub const LAST_APPLIED_HASH_ANNOTATION: &str = "flotilla.work/last-applied-hash";
 pub const MANIFEST_BASELINE_HASH_ANNOTATION: &str = "flotilla.work/manifest-baseline-hash";
-// ADR 0047: one-roll read/cleanup compatibility for metadata written before
-// ManifestRoot. Remove this list after the next fleet roll.
+// Shim `legacy-manifest-state-annotations`: state annotations written before ManifestRoot, read
+// and cleaned up. Retires when no stored definition carries them.
 const LEGACY_STATE_ANNOTATIONS: [&str; 5] = [
     "flotilla.work/manifest-refusal",
     "flotilla.work/manifest-live-hash",
@@ -513,9 +513,8 @@ impl ResourceManifestReconciler {
                 .collect();
             return Ok((snapshot.revision, files));
         }
-        // ADR 0047: previous-generation clean-checkout configuration remains
-        // readable for one roll. Remove this fallback after that fleet roll has
-        // migrated all declared manifest sources to explicit bindings.
+        // Shim `clean-checkout-manifest-fallback`: unbound clean-checkout configuration still
+        // reads. Retires when every declared manifest source has an explicit binding.
         let revision = match &self.fixed_revision {
             Some(revision) => revision.clone(),
             None => self.vcs.as_ref().ok_or("manifest VCS provider unavailable")?.clean_revision().await?,
@@ -977,9 +976,9 @@ fn orphan_cause(reason: &str) -> &'static str {
     }
 }
 
-/// A definition's baseline as its annotations record it. ADR 0047 N→N+1: the annotations stay the
-/// first source while definitions carry them (they move onto the engine without them, #3824 layer
-/// 2b-ii); the root's baseline record, the same hash, answers for a definition without them.
+/// A definition's baseline as its annotations record it. Shim `baseline-annotation-first`: the
+/// annotations stay the first source while definitions carry them; the root's baseline record,
+/// the same hash, answers for a definition without them. Retires when no definition carries them.
 fn baseline_annotation(annotations: &BTreeMap<String, String>) -> Option<String> {
     annotations.get(MANIFEST_BASELINE_HASH_ANNOTATION).or_else(|| annotations.get(LAST_APPLIED_HASH_ANNOTATION)).cloned()
 }

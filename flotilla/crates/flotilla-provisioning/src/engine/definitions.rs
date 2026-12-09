@@ -396,7 +396,7 @@ impl<R: Defined> KindRecords<R> for EngineDefinitions {
     ) -> Result<Record<R>, WriteError> {
         let origin = provenance::resolve_stamped_root(&self.reads, &self.home, origin(labels, annotations)?)?;
         if R::Stored::retired(spec) {
-            // ADR 0053's retired layers stay admissible for one roll, so that previous-generation
+            // Shim `retired-staged-image-layer`: retired layers stay admissible, so that older
             // manifests still apply, and are inert for resolution. The import drops them; so does
             // a write: this home's copy is removed, and the written value is returned unstored.
             self.remove::<R::Stored>(name)?;

@@ -626,8 +626,8 @@ mod tests {
         assert_eq!(evaluate_leaf(&leaf, Some(&subject), None).expect("evaluate").result, ThreeValue::False);
     }
 
-    // ADR 0047 (#3824 layer 0): a condition the previous generation stored on a usage subject
-    // still decodes, and evaluating it is the admission refusal, since Usage retired.
+    // A stored condition on a usage subject still decodes, and evaluating it is the admission
+    // refusal, since Usage retired.
     #[test]
     fn a_stored_usage_condition_decodes_and_is_refused() {
         let stored = serde_json::json!({

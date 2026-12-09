@@ -147,7 +147,8 @@ pub struct TerminalSessionRequest {
     #[store(child)]
     pub env: BTreeMap<Text, Text>,
     pub source: Launch,
-    /// Set by `numbered` for an agent's launch; ADR 0047: none on one an earlier build created.
+    /// Set by `numbered` for an agent's launch; none on one an older build created (shim
+    /// `launch-session-fallback`).
     pub agent_session: Option<Ref<Resource<AgentSession>>>,
 }
 

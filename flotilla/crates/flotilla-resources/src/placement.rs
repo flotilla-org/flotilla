@@ -26,11 +26,9 @@ pub enum PlacementImageSource {
     },
 }
 
-/// Decode an optional image source, dropping the ADR 0053
-/// `{composition: {selection…}}` form as omitted. ADR 0047: remove the
-/// composition shim one roll after ADR 0062 images land. A retired
-/// CrewImageBaseline reference decodes as omitted too; remove that arm one roll
-/// after CrewImageBaseline retires.
+/// Decode an optional image source. Shim `placement-composition-image`: the old
+/// `{composition: {selection…}}` form decodes as omitted, and a retired CrewImageBaseline
+/// reference too. Retires when no stored record holds either.
 pub fn decode_optional_image_source<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<PlacementImageSource>, D::Error> {
     let value = Option::<serde_json::Value>::deserialize(deserializer)?;
     match value {
@@ -49,11 +47,10 @@ pub fn decode_optional_image_source<'de, D: serde::Deserializer<'de>>(deserializ
     }
 }
 
-/// The image an ADR 0053 composition already carried, with the previous
+/// The image an old composition already carried, with the previous
 /// resolution precedence: a bound identity (registry digest, else local ID),
 /// then a literal base, then a generation-1 baseline image. A selection-only
-/// composition carried none and decodes as omitted. ADR 0047: remove with the
-/// composition shim one roll after ADR 0062 images land.
+/// composition carried none and decodes as omitted. Part of shim `placement-composition-image`.
 fn retired_composition_image(composition: &serde_json::Value) -> Option<PlacementImageSource> {
     fn text(value: Option<&serde_json::Value>) -> Option<&str> {
         value.and_then(serde_json::Value::as_str).filter(|text| !text.trim().is_empty())

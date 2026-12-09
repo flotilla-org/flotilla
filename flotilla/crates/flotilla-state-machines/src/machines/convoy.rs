@@ -390,9 +390,9 @@ pub struct ConvoySpec {
     pub launch_of: Text,
     /// The home sequence the launch's create took; 0 until its log numbers it.
     pub launch: u64,
-    /// The role admission froze, interned (domain `rl`). None only on a launch admitted before
-    /// the role was stored (ADR 0047 N->N+1): remove the `Option` and the shims reading the role
-    /// from the admission document once no open convoy lacks one.
+    /// The role admission froze, interned (domain `rl`). Shim `convoy-unstored-role`: None only on
+    /// a launch admitted before the role was stored. Retires, with the `Option` and the readers
+    /// taking the role from the admission document, when no open convoy lacks one.
     #[store(intern = "rl")]
     #[serde(default)]
     pub role: Option<Text>,
@@ -528,8 +528,8 @@ pub struct AdmittedPromise {
 pub struct ConvoyRequest {
     /// The name the convoy is a launch of; its log numbers the launch.
     pub launch_of: String,
-    /// The role admission froze. Defaulted for a request a previous generation stored in a
-    /// Message (ADR 0047 N->N+1; remove the default one roll later).
+    /// The role admission froze. Shim `convoy-request-role-default`: empty for a request an older
+    /// build stored in a Message. Retires when no stored Message holds such a request.
     #[serde(default)]
     pub role: String,
     /// The workflow template the caller resolved.

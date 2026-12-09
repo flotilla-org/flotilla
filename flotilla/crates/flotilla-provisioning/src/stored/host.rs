@@ -332,8 +332,8 @@ pub struct HostObservation {
 pub fn register(registry: &mut KindRegistry) -> Result<(), RegistryError> {
     registry.register::<HostRecord>()?;
     registry.register::<HostObservation>()?;
-    // #4584 retired `tender_instance`. A store the previous generation wrote still holds the column;
-    // opening rebuilds the table without it. Remove this one fleet roll after no host holds it.
+    // Shim `retire-host-observation-tender-instance`: an older store still holds the retired
+    // column; opening rebuilds the table without it. Retires when no store holds it.
     registry.retire_columns(KindCode::new("ob"), "host_observation", &["tender_instance"]);
     Ok(())
 }

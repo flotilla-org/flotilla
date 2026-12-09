@@ -59,7 +59,7 @@ impl SessionLogs for ClaudeCode {
     fn session_log(&self, version: &str) -> Option<&'static dyn SessionLog> {
         match version {
             "2.1.337" => Some(&Transcripts),
-            // Goes once no host runs a 2.1.287 image, one roll after 2.1.337 ships.
+            // Shim `claude-2-1-287-session-log`: retires when no host runs a 2.1.287 image.
             "2.1.287" => Some(&Transcripts),
             _ => None,
         }

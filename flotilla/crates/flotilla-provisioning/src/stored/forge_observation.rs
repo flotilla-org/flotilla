@@ -376,9 +376,9 @@ impl IssueRecord {
 /// Registers the two kinds into `registry` under their codes, `cq` and `iu`: plain kinds.
 pub fn register(registry: &mut KindRegistry) -> Result<(), RegistryError> {
     registry.register::<ChangeRequestRecord>()?;
-    // #4707 retired `web_url`: a change request's page is derived on read, never observed. A store
-    // the previous generation wrote still holds the column; opening rebuilds the table without it.
-    // Remove this one fleet roll after no store holds it.
+    // Shim `retire-change-request-web-url-column`: a change request's page is derived on read; an
+    // older store still holds the column, and opening rebuilds the table without it. Retires when
+    // no store holds it.
     registry.retire_columns(ChangeRequestRecord::CODE, "change_request", &["web_url"]);
     registry.describe(ChangeRequestRecord::CODE, "change_request", CHANGE_REQUEST_PAGE);
     registry.register::<IssueRecord>()

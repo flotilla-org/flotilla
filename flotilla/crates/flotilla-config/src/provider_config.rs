@@ -49,7 +49,6 @@ pub struct CloudAgentConfig {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct AiUtilityConfig {
     /// Full API model ID shared by the naming API and CLI (not a CLI alias such as `haiku`).
-    // ADR 0047: decode previous config; retain the default while this setting is optional.
     #[serde(default = "default_naming_model")]
     pub model: String,
     #[serde(flatten)]
@@ -64,7 +63,8 @@ pub struct ClaudeAiUtilityConfig {
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct TerminalPoolConfig {
-    /// Retired (#3961): accepted for one roll; crew deliveries always use a 2s cleat guard.
+    /// Shim `controller-idle-ms`: the retired setting, accepted and unused; crew deliveries always
+    /// use a 2s cleat guard. Retires when no host's config holds it.
     pub controller_idle_ms: Option<u64>,
     #[serde(flatten)]
     pub preference: ProviderPreference,

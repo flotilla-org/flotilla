@@ -87,7 +87,8 @@ pub fn image_build_name(identity: &str, architecture: &str, delivery: &ImageDeli
 /// retired per-stage execution record that controllers ignore. Retired values
 /// serialize as `{"retired": true}`.
 ///
-/// ADR 0047: remove `Retired` one fleet roll after ADR 0062 builds land.
+/// Shim `retired-staged-image-build`: `Retired` and its decoder. Retires when no stored
+/// ImageBuild holds a per-stage record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImageBuildResourceSpec {
     Current(Box<ImageBuildSpec>),
@@ -147,8 +148,7 @@ impl<'de> Deserialize<'de> for ImageBuildResourceSpec {
     }
 }
 
-/// ADR 0053 per-stage execution record, known by its `recipe_key`. ADR 0047:
-/// remove one roll after ADR 0062 builds land.
+/// Shim `retired-staged-image-build`: a per-stage execution record, known by its `recipe_key`.
 #[derive(Deserialize)]
 struct RetiredImageBuildRecord {
     #[serde(rename = "recipe_key")]
@@ -245,7 +245,8 @@ pub enum ImageBuildPhase {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ImageBuildFailureClass {
-    // ADR 0047: remove the ADR 0053 aliases one roll after ADR 0062 builds land.
+    // Shim `image-build-failure-class-aliases`: reads the old names `transient` and
+    // `deterministic`. Retires when no stored ImageBuild holds them.
     #[serde(alias = "transient")]
     Infrastructure,
     #[serde(alias = "deterministic")]
@@ -402,9 +403,9 @@ impl PlacedImageIdentity {
     }
 }
 
-/// Stored host inventory. Legacy host-only lists decode without attributing
-/// their contents to an arbitrary provider. Remove the list decoder one roll
-/// after B1 (ADR 0047).
+/// Stored host inventory. Shim `local-image-inventory-list`: an old host-only list decodes
+/// without attributing its contents to an arbitrary provider. Retires when no stored host
+/// inventory is a list.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub struct LocalImageInventories(pub BTreeMap<String, BTreeSet<String>>);

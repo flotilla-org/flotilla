@@ -372,9 +372,9 @@ impl MessageSpec {
         }
         let mut left = self.clone();
         let mut right = other.clone();
-        // Retry an admission stored before #2927 without changing its immutable
-        // spec. Delivery recovers the old guard from the workflow receipt.
-        // Remove this compatibility comparison after one fleet roll.
+        // Shim `message-delivery-condition-compare`: an admission stored without a delivery
+        // condition retries without changing its immutable spec; delivery recovers the old guard
+        // from the workflow receipt. Retires when no stored Message lacks a delivery condition.
         if left.delivery_condition.is_none() || right.delivery_condition.is_none() {
             left.delivery_condition = None;
             right.delivery_condition = None;

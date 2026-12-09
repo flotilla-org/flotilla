@@ -57,7 +57,7 @@ pub struct EngineConvoyRecords {
     stalls: Arc<OpenAwaiting>,
     changes: tokio::sync::broadcast::Sender<ConvoyChange>,
     /// Whether the views held an open launch without a stored role when first asked: one admitted
-    /// before the role was stored (ADR 0047 N->N+1). Remove with the `Option` on the spec's role.
+    /// before the role was stored. Part of shim `convoy-unstored-role`.
     unstored_roles: Arc<std::sync::OnceLock<bool>>,
 }
 
@@ -72,8 +72,8 @@ type Launch = Found<Resource<Convoy>>;
 impl EngineConvoyRecords {
     /// The port at `home` over `service`'s views, with the home's notes in `memory`, which its
     /// writers share, and the store's open AwaitingReply records in `stalls`. Whether the views
-    /// hold an open launch without a stored role is read here, at startup (ADR 0047 N->N+1;
-    /// remove with the `Option` on the spec's role). Blocking when it opens the views.
+    /// hold an open launch without a stored role is read here, at startup (shim
+    /// `convoy-unstored-role`). Blocking when it opens the views.
     pub fn new(home: &str, service: Arc<Service>, memory: Arc<ConvoyMemory>, stalls: Arc<OpenAwaiting>) -> Result<Self, String> {
         let views = Views::of(&service.store()).map_err(|error| format!("engine convoys' views: {error}"))?;
         let records = Self {
@@ -109,7 +109,7 @@ impl EngineConvoyRecords {
     }
 
     /// Whether the views hold an open launch without a stored role, read once over every launch
-    /// at every home (ADR 0047 N->N+1; remove with the `Option` on the spec's role).
+    /// at every home. Part of shim `convoy-unstored-role`.
     fn unstored_roles(&self, read: &ViewRead) -> bool {
         *self.unstored_roles.get_or_init(|| {
             read.homes().any(|home| {
@@ -227,10 +227,10 @@ impl ConvoyRecords for EngineConvoyRecords {
         let mut listing = self.listing_of(
             read.query(&ConvoySpec::open_by_role(&address, &role.into())).map_err(|error| format!("engine convoys {what}: {error}"))?,
         )?;
-        // ADR 0047 N->N+1: a launch admitted before its role was stored has none in the index.
+        // Shim `convoy-unstored-role`: a launch admitted before its role was stored has none in the index.
         // While the views held one at the first ask, the project's open launches without one
         // are read and judged by the role their admission names. A launch written since
-        // always stores its role. Remove with the `Option` on the spec's role.
+        // always stores its role.
         if !self.unstored_roles(&read) {
             return Ok(listing);
         }

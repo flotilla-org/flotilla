@@ -6,7 +6,7 @@ use serde::Deserialize;
 pub use flotilla_resources::definition_provenance::{
     BOOTSTRAP_COMMIT_ANNOTATION, BOOTSTRAP_REPOSITORY_ANNOTATION, DECLARATION_FILE, DECLARATION_FILE_ANNOTATION,
 };
-// ADR 0047: retired key used only for cleanup; remove one fleet roll after #2484 ships.
+// Shim `bootstrap-path-annotation`: the retired key, used only for cleanup.
 pub use flotilla_resources::BOOTSTRAP_PATH_ANNOTATION;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

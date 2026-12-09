@@ -139,11 +139,12 @@ pub(crate) fn stamped_root(origin: &DefinitionOrigin) -> Option<&str> {
     }
 }
 
-/// ADR 0047 N→N+1: previous-generation provenance named the declaring host, not its ManifestRoot.
+/// Shim `manifest-provenance-legacy-root`: older provenance named the declaring host, not its ManifestRoot.
 /// For a manifest `origin` whose root names no root at any home, the stamp is read as such a host:
 /// the root becomes the one among `here`, the live roots of the record's home, with that host and
 /// the origin's source, as the convoy-ensure reconciler's fallback matches it. No such root, or
-/// several, is refused with which. Remove after one roll, with that fallback.
+/// several, is refused with which. Retires, with that fallback, when no stored definition's stamp
+/// names a host.
 pub(crate) fn legacy_root(mut origin: DefinitionOrigin, here: &[DeclaringRoot]) -> Result<DefinitionOrigin, String> {
     let DefinitionOrigin::Manifest { root, source, .. } = &mut origin else { return Ok(origin) };
     let source = source.as_deref().unwrap_or_default();

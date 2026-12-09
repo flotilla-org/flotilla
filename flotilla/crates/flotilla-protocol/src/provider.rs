@@ -147,7 +147,7 @@ impl std::fmt::Display for PublicationId {
 }
 
 /// Readiness is observed on the advertising host, including cloud credentials.
-/// ADR 0047: omitted previous-generation readiness stays unknown for one roll.
+/// Omitted readiness is unknown.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum ProviderReadiness {

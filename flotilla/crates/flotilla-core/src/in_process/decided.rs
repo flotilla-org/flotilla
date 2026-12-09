@@ -57,7 +57,7 @@ pub fn open(state_dir: &Path, identity: EngineIdentity) -> Result<ComposedEngine
     std::fs::create_dir_all(state_dir).map_err(|error| format!("create state directory {}: {error}", state_dir.display()))?;
     let path = state_dir.join(ENGINE_STORE);
     if path.exists() {
-        // ADR 0047 N→N+1: the previous generation's retired tables go before the store opens.
+        // Shim `drop-convoy-quota-table`: retired tables go before the store opens.
         rusqlite::Connection::open(&path)
             .and_then(|connection| flotilla_engine_store::drop_retired_tables(&connection))
             .map_err(|error| format!("drop retired tables from decided store {}: {error}", path.display()))?;

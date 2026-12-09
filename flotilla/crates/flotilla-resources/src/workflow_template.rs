@@ -22,7 +22,6 @@ define_resource!(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
 pub struct WorkflowTemplateSpec {
     /// Admission freezes both values and their winning layers for explain/launch.
-    // Previous-generation workflow snapshots omit this field (ADR 0047).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cascade: Option<Box<crate::ResolvedCascade>>,
     #[builder(default)]
@@ -88,12 +87,10 @@ pub struct StallNudgePolicy {
     /// Maximum nudges for one unmet actor obligation (the historical field name is retained).
     pub max_per_episode: u32,
     /// Continuous idle required before nudging; defaults to three minutes.
-    /// Remove the decoder default one fleet roll after this field lands (ADR 0047).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_grace_seconds: Option<u32>,
-    /// Legacy refusal policy, decoded for one generation; no longer enforced.
-    /// The default for previous-generation snapshots is two. The default shim
-    /// can be removed one fleet roll after this field lands.
+    /// Shim `stall-max-refusals`: the retired refusal policy, read and never written or enforced.
+    /// Retires when no stored workflow snapshot holds it.
     #[serde(default, skip_serializing)]
     pub max_refusals: Option<u32>,
 }
@@ -122,8 +119,8 @@ pub struct TurnDeliveryTarget {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum HoldAct {
-    /// State-only hold. The alias accepts previous-generation workflow snapshots;
-    /// remove it one fleet roll after #2758 (ADR 0047). Unknown legacy body is dropped.
+    /// State-only hold. Shim `hold-act-cr-comment-alias`: reads the old name
+    /// `change-request-comment`, dropping its body. Retires when no stored workflow snapshot holds it.
     #[serde(alias = "change-request-comment")]
     State,
 }
@@ -463,7 +460,6 @@ impl std::fmt::Display for Stance {
 #[serde(from = "CrewSpecRecord")]
 pub struct CrewSpec {
     pub role: String,
-    // Decoder default for pre-selection snapshots; remove after one roll.
     #[builder(default)]
     #[serde(default)]
     pub skills: crate::ResolvedSkills,
@@ -529,9 +525,9 @@ impl TemplatePromise {
     }
 }
 
-// ADR 0047: remove completion_conditions/completion_expectations decoding after
-// the fleet roll following the generation deploying #2986, once the stored
-// corpus has been refreshed. This record also decodes frozen Convoy snapshots.
+// Shim `crew-completion-conditions-decoder`: reads `completion_conditions` (and its old name
+// `completion_expectations`) into promises. Retires when no stored workflow template or frozen
+// convoy snapshot holds them. This record also decodes frozen Convoy snapshots.
 #[derive(Deserialize)]
 struct CrewSpecRecord {
     role: String,
@@ -555,9 +551,9 @@ struct CrewSpecRecord {
     labels: BTreeMap<String, String>,
 }
 
-/// The interim caller-home label #3953 wrote on frozen crews (r879). Vessel delivery
-/// (#3964) derives each crew's home at launch instead. ADR 0047: accepted and dropped
-/// on decode; remove one roll after #3964.
+/// Shim `crew-home-key-label`: the interim caller-home label some frozen crews carry, dropped on
+/// decode; vessel delivery derives each crew's home at launch. Retires when no stored frozen
+/// crew carries it.
 const RETIRED_CREW_HOME_KEY_LABEL: &str = "flotilla.work/requester-home-key";
 
 impl From<CrewSpecRecord> for CrewSpec {
@@ -743,10 +739,9 @@ impl Selector {
     }
 }
 
-/// Compatibility for Project and dispatch references authored before the builtin
-/// consolidation. These retired global names remain reserved builtin aliases;
-/// project-scoped materialized workflows keep precedence at admission. Added 2026-10-05; remove one fleet roll after those references
-/// have been rewritten to `single-agent` (ADR 0047).
+/// Shim `builtin-workflow-name-alias`: Project and dispatch references to the retired builtin
+/// names read as `single-agent`; project-scoped materialized workflows keep precedence at
+/// admission. Retires when no stored Project or authored manifest names them.
 pub fn current_builtin_workflow_name(name: &str) -> &str {
     match name {
         "single-agent-contained" | "single-agent-trusted" => "single-agent",
