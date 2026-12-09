@@ -5,10 +5,10 @@
 
 use std::{fmt, str::FromStr};
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 /// The versions one side speaks of an interface, `oldest` to `current` inclusive.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct VersionRange {
     pub oldest: u32,
     pub current: u32,
@@ -71,8 +71,7 @@ const fn api_number(version: &str) -> u32 {
 /// agreed with this build's range. Any other group, or no `vN`, is refused.
 pub fn agree_api_version(stated: &str, group: &str) -> Result<u32, String> {
     let malformed = || format!("apiVersion: expected {group}/{RESOURCE_API_VERSION}, got {stated}");
-    let version =
-        if group.is_empty() { stated } else { stated.strip_prefix(group).and_then(|rest| rest.strip_prefix('/')).ok_or_else(malformed)? };
+    let version = stated.strip_prefix(group).and_then(|rest| rest.strip_prefix('/')).ok_or_else(malformed)?;
     let number = version.strip_prefix('v').and_then(|number| number.parse::<u32>().ok()).ok_or_else(malformed)?;
     Interface::ResourceApi
         .agree(VersionRange { oldest: number, current: number }, "this build", stated)
