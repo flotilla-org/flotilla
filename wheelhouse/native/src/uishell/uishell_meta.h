@@ -79,6 +79,8 @@ read_only global UIShell_NameSchemaInfo uishell_name_schema_info_table[] =
     "@default(1.f) @display_name('Panel Border') @description(\"Thickness of panel frame borders, in pixels (rounded down to whole pixels; values below 1 hide the borders).\") 'panel_border_px': @range[0.f, 4.f] f32,"
     "@default(0.4f) @display_name('Tab Gap') @description(\"Space between adjacent tabs, in ems. 0 = flush; larger values expose the tab bar background between tabs.\") 'tab_gap': @range[0.f, 1.f] f32,"
     "@default('auto') @display_name('Panel Actions') @description(\"When a panel's ⋯ menu button shows: auto, while the panel has focus or the pointer is over its header; always.\") 'panel_actions': string,"
+    "@default('body') @display_name('Tab Style') @description(\"How workspace panels draw their tabs: body, the selected tab opens into the panel; line, uppercase labels over an accent underline; segmented, the selected tab raised like a segmented control.\") 'tab_style': string,"
+    "@default('line') @display_name('Sidebar Tab Style') @description(\"How sidebar section headers draw their tab lists: body, line or segmented.\") 'sidebar_tab_style': string,"
     "@default(0) @display_name('Tabs In Title Bar') @description(\"Renders the main workspace's top-row panel tabs in the window title bar, alongside whatever menu form is shown.\") 'tabs_in_title_bar': bool,"
     "@default(2) @display_name('User Tab Width') 'tab_width': @range[1, 32] u64,"
     "@default(1) @display_name('Focus Menu Bar With Alt') @description(\"Mimics standard Windows behavior of focusing the menu bar using the Alt key.\") 'focus_menu_bar_with_alt': bool,"

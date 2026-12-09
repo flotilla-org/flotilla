@@ -4,8 +4,55 @@
 ////////////////////////////////
 //~ rjf: UI Widgets: Fancy Title Strings
 
+// The icon a cfg's title starts with: by its kind, or by what its
+// expression names.
+internal RD_IconKind
+rd_icon_kind_from_cfg(CFG_Node *cfg)
+{
+  Temp scratch = scratch_begin(0, 0);
+  RD_IconKind icon_kind = rd_icon_kind_from_code_name(cfg->string);
+  String8 expr_string = rd_expr_from_cfg(cfg);
+  // A table View's expression is its link, not a query (#577).
+  if(str8_match(cfg->string, str8_lit("table"), 0)) { expr_string = str8_zero(); }
+  if(expr_string.size != 0)
+  {
+    String8 query_name = rd_query_from_eval_string(scratch.arena, expr_string);
+    if(query_name.size != 0)
+    {
+      String8 query_code_name = query_name;
+      if(rd_display_from_code_name(query_code_name).size == 0)
+      {
+        query_code_name = rd_singular_from_code_name_plural(query_name);
+      }
+      RD_IconKind query_icon_kind = rd_icon_kind_from_code_name(query_code_name);
+      if(query_icon_kind != RD_IconKind_Null)
+      {
+        icon_kind = query_icon_kind;
+      }
+    }
+    else if(rd_file_path_from_eval_string(scratch.arena, expr_string).size != 0)
+    {
+      icon_kind = RD_IconKind_FileOutline;
+    }
+  }
+  if(str8_match(cfg->string, str8_lit("rich_text"), 0) && rd_cfg_setting_child(cfg, str8_lit("agent_thread")) != &cfg_nil_node)
+  {
+    icon_kind = RD_IconKind_Conversation;
+  }
+  scratch_end(scratch);
+  return icon_kind;
+}
+
 internal DR_FStrList
 rd_title_fstrs_from_cfg(Arena *arena, CFG_Node *cfg, B32 include_extras)
+{
+  return rd_title_fstrs_from_cfg_ex(arena, cfg, include_extras, 1);
+}
+
+// `include_icon` off leaves the icon to the caller (the tab list renderer
+// draws it from the tab's record).
+internal DR_FStrList
+rd_title_fstrs_from_cfg_ex(Arena *arena, CFG_Node *cfg, B32 include_extras, B32 include_icon)
 {
   DR_FStrList result = {0};
   {
@@ -111,7 +158,7 @@ rd_title_fstrs_from_cfg(Arena *arena, CFG_Node *cfg, B32 include_extras)
     }
     
     //- rjf: push icon
-    if(icon_kind != RD_IconKind_Null)
+    if(include_icon && icon_kind != RD_IconKind_Null)
     {
       dr_fstrs_push_new(arena, &result, &params, rd_icon_kind_text_table[icon_kind], .font = rd_font_from_slot(RD_FontSlot_Icons), .raster_flags = rd_raster_flags_from_slot(RD_FontSlot_Icons), .color = rgba_secondary);
       dr_fstrs_push_new(arena, &result, &params, str8_lit("  "));

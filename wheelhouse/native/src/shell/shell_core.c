@@ -6153,6 +6153,8 @@ rd_dock_target_width(Arena *arena, RD_PanelAddress destination, Dir2 dir, RD_Vie
   return width;
 }
 
+#include "shell/shell_tab_list.c"
+
 internal void
 rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_WindowState *ws, UIShell_WorkspaceMount *mount, B32 window_is_focused, B32 query_is_open, F32 tab_strip_inset_left, F32 tab_strip_inset_right, B32 tabs_in_title_bar)
 {
@@ -6169,15 +6171,6 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
     rd_dock_host_kind_from_panel_owner(ws->active_panel.owner) : RD_DockHostKind_WorkspaceRegion;
   Rng2F32 panel_area_rect = content_rect; // captured before the per-panel `content_rect` shadows it (for tabs-in-title-bar edge detection)
 
-  typedef struct TabTask TabTask;
-  struct TabTask
-  {
-    TabTask *next;
-    RD_ViewAddress tab;
-    DR_FStrList fstrs;
-    F32 tab_width;
-  };
-
   typedef struct RD_PanelChromePlan RD_PanelChromePlan;
   struct RD_PanelChromePlan
   {
@@ -6193,12 +6186,13 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
     B32 selected_tab_visible;
     B32 register_title_bar_tab_strip;
     F32 panel_inset_px;
-    F32 tab_bar_rheight;
     F32 tab_bar_vheight;
-    F32 tab_bar_rv_diff;
-    TabTask *first_tab_task;
-    TabTask *last_tab_task;
-    U64 tab_task_count;
+    // The tab list renderer's records and layout, made before anything is
+    // built (shell_tab_list.c), and where a dragged tab would drop.
+    RD_TabListParams tab_list;
+    RD_TabListLayout tab_layout;
+    B32 tab_drop_active;
+    RD_ViewAddress tab_drop_prev;
     RD_DockPresentation presentation;
   };
   
@@ -6422,8 +6416,7 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
     Vec4F32 panel_body_bg     = ui_color_from_name(str8_lit("background"));
     Vec4F32 panel_frame_color = ui_color_from_name(str8_lit("border"));
     F32 panel_inset_px = rd_panel_inset_px(ui_top_font_size());
-    F32 tab_gap_px = floor_f32(ui_top_font_size()*Clamp(0.f, rd_setting_f32_from_name(str8_lit("tab_gap")), 1.f));
-    F32 selected_tab_edge_softness = 1.f;
+    RD_TabStyle *tab_style = rd_tab_style_from_name(rd_setting_from_name(str8_lit("tab_style")));
     if(content_rect.x1 > content_rect.x0 && content_rect.y1 > content_rect.y0)
     {
       Vec2F32 content_rect_dim = dim_2f32(content_rect);
@@ -6480,14 +6473,11 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
 
         plan->presentation = rd_dock_presentation(rd_dock_host_kind_from_panel_owner(panel->address.owner), panel->tabs.count);
         plan->panel_inset_px = panel_inset_px;
-        plan->tab_bar_rheight = floor_f32(ui_top_font_size()*3.5f);
-        plan->tab_bar_vheight = floor_f32(ui_top_font_size()*rd_setting_f32_from_name(str8_lit("tab_height")));
+        plan->tab_bar_vheight = rd_tab_style_height_px(tab_style);
         if(plan->presentation != RD_DockPresentation_Tabs)
         {
           plan->tab_bar_vheight = plan->presentation == RD_DockPresentation_SectionHeader ? 0 : floor_f32(ui_top_font_size()*2.2f);
-          plan->tab_bar_rheight = plan->tab_bar_vheight;
         }
-        plan->tab_bar_rv_diff = plan->tab_bar_rheight - plan->tab_bar_vheight;
         plan->tab_bar_rect = r2f32p(plan->panel_rect.x0, plan->panel_rect.y0, plan->panel_rect.x1, plan->panel_rect.y0 + plan->tab_bar_vheight);
         plan->content_rect = r2f32p(plan->panel_rect.x0, plan->panel_rect.y0+plan->tab_bar_vheight, plan->panel_rect.x1, plan->panel_rect.y1);
         if(panel->tab_side == Side_Max)
@@ -6520,11 +6510,19 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
           plan->tab_bar_rect.x1 = plan->actions_rect.x0;
         }
 
+        //- The tab records: every field the renderer draws, supplied here.
+        RD_TabListParams *tl = &plan->tab_list;
+        tl->key = ui_key_from_stringf(rd_panel_ui_key(panel->address), "tab_bar");
+        tl->rect = plan->tab_bar_rect;
+        tl->side = panel->tab_side;
+        tl->style = tab_style;
+        tl->body_rect = plan->content_rect;
+        tl->body_bg = panel_body_bg;
+        tl->frame_color = panel_frame_color;
+        tl->border_px = panel_border_px;
+        tl->items = push_array(scratch.arena, RD_TabItem, panel->tabs.count+1);
         if(plan->content_rect.x1 > plan->content_rect.x0 && plan->content_rect.y1 > plan->content_rect.y0) UI_TagF("tab")
         {
-          B32 reset = (window_layout_reset || ws->frames_alive < 5 || is_changing_panel_boundaries);
-          F32 tab_close_width_px = ui_top_font_size()*2.5f;
-          F32 max_tab_width_px = ui_top_font_size()*20.f;
           for(RD_ViewAddressNode *n = panel->tabs.first; n != 0; n = n->next)
           {
             RD_ViewAddress tab = n->v;
@@ -6532,69 +6530,89 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
             {
               continue;
             }
-            B32 tab_is_selected = rd_view_address_match(tab, panel->selected_tab);
+            CFG_Node *cfg = rd_cfg_from_view(tab);
+            RD_TabItem *item = &tl->items[tl->count++];
+            item->view = tab;
+            item->selected = rd_view_address_match(tab, panel->selected_tab);
             // Selected tabs are integrated with the panel body, so title text
             // resolves from body text rather than tab text.
-            UI_TagF(tab_is_selected ? "." : "inactive")
-            {
-              TabTask *t = push_array(scratch.arena, TabTask, 1);
-              t->tab = tab;
-              t->fstrs = rd_title_fstrs_from_cfg(scratch.arena, rd_cfg_from_view(tab), 0);
-              F32 tab_width_target = dr_dim_from_fstrs(ui_top_tab_size(), &t->fstrs).x + tab_close_width_px + ui_top_font_size()*(1.f+UIShell_GripWidthEM);
-              tab_width_target = Min(max_tab_width_px, tab_width_target);
-              t->tab_width = floor_f32(ui_anim(ui_key_from_stringf(rd_view_ui_key(tab), "tab_width"), tab_width_target, .initial = reset ? tab_width_target : 0, .rate = rd_state->menu_animation_rate));
-              SLLQueuePush(plan->first_tab_task, plan->last_tab_task, t);
-              plan->tab_task_count += 1;
-            }
+            UI_TagF(item->selected ? "." : "inactive")
+            { item->title = rd_title_fstrs_from_cfg_ex(scratch.arena, cfg, 0, 0); }
+            item->icon = rd_icon_kind_from_cfg(cfg);
+            // No short title, lifecycle or live signal has a source yet.
+            item->lifecycle = RD_TabLifecycle_Live;
+            UIShell_RegsScope(.panel = panel->address, .view = tab, .tab = tab)
+            { item->transient = rd_view_setting_b32_from_name(str8_lit("auto")); }
+            item->closable = rd_dock_can_close(rd_dock_view_from_address(tab));
           }
         }
-
-        if(plan->presentation != RD_DockPresentation_SectionHeader && panel_border_px >= 1.f && plan->tab_task_count != 0)
+        tl->dragged = tl->count;
+        tl->drop_at = tl->count;
+        // An empty strip still lays out: it is where tabs drop into an empty panel.
+        if(plan->presentation != RD_DockPresentation_SectionHeader) UI_TagF("tab")
         {
-          UI_Key tab_bar_key = ui_key_from_stringf(rd_panel_ui_key(panel->address), "tab_bar");
-          UI_Box *prev_tab_bar_box = ui_box_from_key(tab_bar_key);
-          F32 tab_bar_view_off_x = ui_box_is_nil(prev_tab_bar_box) ? 0.f : floor_f32(prev_tab_bar_box->view_off.x);
-          F32 tab_x = plan->tab_bar_rect.x0 + tab_gap_px - tab_bar_view_off_x;
-          for(TabTask *task = plan->first_tab_task; task != 0; task = task->next)
+          UI_Box *prev_strip = ui_box_from_key(tl->key);
+          tl->scroll_off = ui_box_is_nil(prev_strip) ? 0.f : prev_strip->view_off.x;
+          if(rd_drag_is_active() && rd_state->drag_drop_regs_slot == UIShell_ContextRegSlot_View)
           {
-            F32 tab_x0 = tab_x;
-            F32 tab_x1 = tab_x + task->tab_width;
-            if(rd_view_address_match(task->tab, panel->selected_tab))
+            for(U64 i = 0; i < tl->count; i++)
             {
-              F32 visible_x0 = Max(tab_x0, plan->tab_bar_rect.x0);
-              F32 visible_x1 = Min(tab_x1, plan->tab_bar_rect.x1);
-              U64 tab_key = rd_view_ui_key(task->tab).u64[0];
-              UI_Key tab_column_key = ui_key_from_stringf(tab_bar_key, "tab_column_%I64x", tab_key);
-              UI_Key tab_box_key = ui_key_from_stringf(tab_column_key, "tab_%I64x", tab_key);
-              UI_Box *prev_tab_box = ui_box_from_key(tab_box_key);
-              if(!ui_box_is_nil(prev_tab_box))
-              {
-                visible_x0 = Max(prev_tab_box->rect.x0, plan->tab_bar_rect.x0);
-                visible_x1 = Min(prev_tab_box->rect.x1, plan->tab_bar_rect.x1);
-              }
-              if(visible_x1 > visible_x0)
-              {
-                F32 notch_x0 = Max(visible_x0 + panel_border_px, plan->content_rect.x0);
-                F32 notch_x1 = Min(visible_x1 - panel_border_px, plan->content_rect.x1);
-                if(notch_x1 < notch_x0)
-                {
-                  F32 notch_center = (notch_x0 + notch_x1)*0.5f;
-                  notch_x0 = notch_center;
-                  notch_x1 = notch_center;
-                }
-                if(panel->tab_side == Side_Max)
-                {
-                  plan->selected_tab_rect = r2f32p(notch_x0, plan->content_rect.y1 - panel_border_px, notch_x1, plan->tab_bar_rect.y1 - 1.f);
-                }
-                else
-                {
-                  plan->selected_tab_rect = r2f32p(notch_x0, plan->tab_bar_rect.y0 + 1.f, notch_x1, plan->content_rect.y0 + panel_border_px);
-                }
-                plan->selected_tab_visible = 1;
-              }
-              break;
+              if(rd_view_address_match(tl->items[i].view, rd_state->drag_drop_regs->view)) { tl->dragged = i; }
             }
-            tab_x = tab_x1 + tab_gap_px;
+          }
+          plan->tab_layout = rd_tab_list_layout(scratch.arena, tl);
+
+          //- A tab dragged over the strip lands in the gap nearest the
+          // pointer, unless that would leave it where it is.
+          UI_Key catchall_drop_site_key = rd_panel_catchall_drop_site_key(panel->address);
+          if(rd_drag_is_active() && rd_state->drag_drop_regs_slot == UIShell_ContextRegSlot_View && ui_key_match(ui_drop_hot_key(), catchall_drop_site_key))
+          {
+            U64 at = rd_tab_list_drop_at(tl, &plan->tab_layout, ui_mouse().x);
+            plan->tab_drop_prev = at > 0 ? tl->items[at-1].view : rd_nil_view_address;
+            plan->tab_drop_active = 1;
+            if(rd_panel_address_match(rd_state->drag_drop_regs->panel, panel->address) && tl->dragged < tl->count &&
+               (at == tl->dragged || at == tl->dragged+1))
+            {
+              plan->tab_drop_active = 0;
+            }
+            if(plan->tab_drop_active)
+            {
+              tl->drop_slot = 1;
+              tl->drop_at = at;
+              tl->drop_group_key = catchall_drop_site_key;
+              plan->tab_layout = rd_tab_list_layout(scratch.arena, tl);
+            }
+          }
+
+          if(rd_tab_list_plan_hook != 0) { rd_tab_list_plan_hook(panel->address, tl, &plan->tab_layout); }
+
+          //- The selected tab's notch in the body edge, from the layout.
+          RD_TabListLayout *lay = &plan->tab_layout;
+          if(tab_style->selected == RD_TabTreatment_Body && panel_border_px >= 1.f && lay->selected < tl->count)
+          {
+            Rng2F32 r = rd_tab_list_item_rect(tl, lay, lay->selected);
+            F32 visible_x0 = Max(r.x0, plan->tab_bar_rect.x0);
+            F32 visible_x1 = Min(r.x1, plan->tab_bar_rect.x1);
+            if(visible_x1 > visible_x0)
+            {
+              F32 notch_x0 = Max(visible_x0 + panel_border_px, plan->content_rect.x0);
+              F32 notch_x1 = Min(visible_x1 - panel_border_px, plan->content_rect.x1);
+              if(notch_x1 < notch_x0)
+              {
+                F32 notch_center = (notch_x0 + notch_x1)*0.5f;
+                notch_x0 = notch_center;
+                notch_x1 = notch_center;
+              }
+              if(panel->tab_side == Side_Max)
+              {
+                plan->selected_tab_rect = r2f32p(notch_x0, plan->content_rect.y1 - panel_border_px, notch_x1, plan->tab_bar_rect.y1 - 1.f);
+              }
+              else
+              {
+                plan->selected_tab_rect = r2f32p(notch_x0, plan->tab_bar_rect.y0 + 1.f, notch_x1, plan->content_rect.y0 + panel_border_px);
+              }
+              plan->selected_tab_visible = 1;
+            }
           }
         }
       }
@@ -6701,9 +6719,6 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
           Rng2F32 panel_rect = chrome_plan->panel_rect;
           Rng2F32 tab_bar_rect = chrome_plan->tab_bar_rect;
           Rng2F32 content_rect = chrome_plan->content_rect;
-          F32 tab_bar_rheight = chrome_plan->tab_bar_rheight;
-          F32 tab_bar_vheight = chrome_plan->tab_bar_vheight;
-          F32 tab_bar_rv_diff = chrome_plan->tab_bar_rv_diff;
           B32 register_title_bar_tab_strip = chrome_plan->register_title_bar_tab_strip;
           
           //////////////////////////
@@ -6996,306 +7011,43 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
           }
           
           //////////////////////////
-          //- rjf: unpack tab build tasks
+          //- The tab strip: the renderer draws it from the plan's records and
+          // layout, and the panel turns what it reports into commands.
           //
-          TabTask *first_tab_task = chrome_plan->first_tab_task;
-          F32 tab_close_width_px = ui_top_font_size()*2.5f;
-          
-          //////////////////////////
-          //- rjf: build tab bar container
-          //
-          UI_Box *tab_bar_box = &ui_nil_box;
-          F32 tabs_end_x = tab_bar_rect.x0;
           UI_Key panel_menu_key = rd_panel_menu_key(panel->address);
-          if(build_panel && chrome_plan->presentation != RD_DockPresentation_SectionHeader) UI_CornerRadius(0) UI_Rect(tab_bar_rect)
-          {
-            tab_bar_box = ui_build_box_from_key(UI_BoxFlag_Clip|
-                                                UI_BoxFlag_AllowOverflowY|
-                                                UI_BoxFlag_ViewClampX|
-                                                UI_BoxFlag_ViewScrollX|
-                                                UI_BoxFlag_Clickable,
-                                                ui_key_from_stringf(rd_panel_ui_key(panel->address), "tab_bar"));
-            if(panel->tab_side == Side_Max)
-            {
-              tab_bar_box->view_off.y = tab_bar_box->view_off_target.y = (tab_bar_rheight - tab_bar_vheight);
-            }
-            else
-            {
-              tab_bar_box->view_off.y = tab_bar_box->view_off_target.y = 0;
-            }
-          }
-          
-          //////////////////////////
-          //- rjf: determine tab drop site
-          //
-          // A sidebar section's header places its own tab drops.
-          B32 tab_drop_is_active = rd_drag_is_active() && ui_key_match(ui_drop_hot_key(), catchall_drop_site_key) &&
+          B32 tab_drop_is_active = chrome_plan->tab_drop_active && rd_drag_is_active() &&
             chrome_plan->presentation != RD_DockPresentation_SectionHeader;
-          RD_ViewAddress tab_drop_prev = rd_nil_view_address;
-          if(build_panel)
+          RD_ViewAddress tab_drop_prev = chrome_plan->tab_drop_prev;
+          if(build_panel && chrome_plan->presentation != RD_DockPresentation_SectionHeader) UI_TagF("tab")
           {
-            F32 best_prev_distance_px = 1000000.f;
-            TabTask start_boundary_tab_task = {first_tab_task};
-            F32 off = tab_gap_px;
-            for(TabTask *task = &start_boundary_tab_task; task != 0; task = task->next)
+            RD_TabListParams *tl = &chrome_plan->tab_list;
+            RD_TabListSignal sig = rd_tab_list_ui(scratch.arena, tl, &chrome_plan->tab_layout);
+            enum { Hit_Press, Hit_Drag, Hit_Menu, Hit_Middle, Hit_Close, Hit_COUNT };
+            U64 hits[Hit_COUNT] = {sig.pressed, sig.drag_started, sig.right_clicked, sig.middle_clicked, sig.close_clicked};
+            for EachElement(h, hits)
             {
-              if(!rd_view_address_is_nil(task->tab) && task != first_tab_task)
+              U64 i = hits[h];
+              if(i >= tl->count) { continue; }
+              RD_ViewAddress tab = tl->items[i].view;
+              UIShell_RegsScope(.panel = panel->address, .view = tab, .tab = tab)
               {
-                off += tab_gap_px;
-              }
-              off += task->tab_width;
-              Vec2F32 anchor_pt = v2f32(tab_bar_box->rect.x0 + off, tab_bar_box->rect.y1);
-              F32 distance = length_2f32(sub_2f32(ui_mouse(), anchor_pt));
-              if(distance < best_prev_distance_px)
-              {
-                best_prev_distance_px = distance;
-                tab_drop_prev = task->tab;
-              }
-            }
-          }
-          
-          //////////////////////////
-          //- rjf: turn off drop visualization if this drag would be a no-op
-          //
-          if(tab_drop_is_active && rd_panel_address_match(rd_state->drag_drop_regs->panel, panel->address))
-          {
-            TabTask start_boundary_tab_task = {first_tab_task};
-            if(rd_view_address_match(tab_drop_prev, rd_state->drag_drop_regs->view))
-            {
-              tab_drop_is_active = 0;
-            }
-            if(tab_drop_is_active) for(TabTask *t = &start_boundary_tab_task; t != 0; t = t->next)
-            {
-              if(rd_view_address_match(t->tab, tab_drop_prev) && t->next != 0 && rd_view_address_match(t->next->tab, rd_state->drag_drop_regs->view))
-              {
-                tab_drop_is_active = 0;
-                break;
-              }
-            }
-          }
-          
-          //////////////////////////
-          //- rjf: build tab bar contents
-          //
-          if(build_panel && chrome_plan->presentation != RD_DockPresentation_SectionHeader) UI_Focus(UI_FocusKind_Off) UI_Parent(tab_bar_box) UI_Padding(ui_px(tab_gap_px, 1.f)) UI_PrefHeight(ui_pct(1, 0)) UI_TagF("tab")
-          {
-            F32 corner_radius = ui_top_font_size()*0.6f;
-            tabs_end_x = tab_bar_rect.x0;
-            TabTask start_boundary_tab_task = {first_tab_task};
-            UI_CornerRadius00(panel->tab_side == Side_Min ? corner_radius : 0)
-              UI_CornerRadius01(panel->tab_side == Side_Min ? 0 : corner_radius)
-              UI_CornerRadius10(panel->tab_side == Side_Min ? corner_radius : 0)
-              UI_CornerRadius11(panel->tab_side == Side_Min ? 0 : corner_radius)
-              for(TabTask *tab_task = &start_boundary_tab_task; tab_task != 0; tab_task = tab_task->next)
-            {
-              RD_ViewAddress tab = tab_task->tab;
-              U64 tab_key = rd_view_ui_key(tab).u64[0];
-              
-              //- rjf: build tab
-              DR_FStrList tab_fstrs = tab_task->fstrs;
-              F32 tab_width_px = tab_task->tab_width;
-              if(!rd_view_address_is_nil(tab)) UIShell_RegsScope(.panel = panel->address, .view = tab, .tab = tab)
-              {
-                // rjf: gather info for this tab
-                B32 tab_is_selected = rd_view_address_match(tab, panel->selected_tab);
-                B32 tab_is_auto = rd_view_setting_b32_from_name(str8_lit("auto"));
-                
-                // rjf: begin vertical region for this tab
-                ui_set_next_child_layout_axis(Axis2_Y);
-                ui_set_next_pref_width(ui_px(tab_width_px, 1));
-                UI_Box *tab_column_box = ui_build_box_from_stringf(!is_changing_panel_boundaries*UI_BoxFlag_AnimatePosX, "tab_column_%I64x", tab_key);
-                tabs_end_x = Max(tabs_end_x, tab_column_box->rect.x1);
-                
-                // rjf: choose palette
-                B32 omit_name = 0;
-                if(rd_drag_is_active() && rd_view_address_match(rd_state->drag_drop_regs->view, tab) && rd_state->drag_drop_regs_slot == UIShell_ContextRegSlot_View)
+                switch(h)
                 {
-                  omit_name = 1;
-                }
-                
-                // rjf: build tab container box
-                UI_Parent(tab_column_box)
-                  UI_PrefHeight(ui_px(tab_bar_vheight, 1))
-                  UI_TagF(omit_name ? "hollow" : "")
-                  UI_TagF(!omit_name && !tab_is_selected ? "inactive" : "")
-                  UI_TagF(!omit_name && tab_is_auto ? "auto" : "")
-                {
-                  if(panel->tab_side == Side_Max)
+                  case Hit_Press: { uishell_cmd("focus_tab"); uishell_cmd("focus_panel"); }break;
+                  case Hit_Drag: { rd_drag_begin(UIShell_ContextRegSlot_View); }break;
+                  case Hit_Menu:
                   {
-                    ui_spacer(ui_px(tab_bar_rv_diff-1.f, 1.f));
-                  }
-                  else
-                  {
-                    ui_spacer(ui_px(1.f, 1.f));
-                  }
-                  // uishell: selected tab takes the body background and a custom
-                  // rounded open outline. The panel frame pass owns the notched body
-                  // edge and adjacency dedupe; inactive tab boundaries stay theme-driven.
-                  if(tab_is_selected)
-                  {
-                    ui_set_next_background_color(panel_body_bg);
-                  }
-                  else if(!omit_name)
-                  {
-                    F32 inactive_tab_bg_dim = 0.7f; // TODO(rjf): theme metric.
-                    Vec4F32 recessed = panel_body_bg;
-                    recessed.x *= inactive_tab_bg_dim; recessed.y *= inactive_tab_bg_dim; recessed.z *= inactive_tab_bg_dim;
-                    ui_set_next_background_color(recessed);
-                  }
-                  UI_Box *tab_box = ui_build_box_from_stringf(UI_BoxFlag_DrawHotEffects|
-                                                              UI_BoxFlag_DrawBackground|
-                                                              (UI_BoxFlag_DrawBorder * (!tab_is_selected && !omit_name))|
-                                                              (UI_BoxFlag_DrawDropShadow * (tab_is_selected && !omit_name))|
-                                                              UI_BoxFlag_DisableFocusBorder|
-                                                              UI_BoxFlag_Clickable,
-                                                              "tab_%I64x", tab_key);
-                  if(tab_is_selected && panel_border_px >= 1.f && !omit_name)
-                  {
-                    RD_SelectedTabFrameDrawData *frame_draw = push_array(ui_build_arena(), RD_SelectedTabFrameDrawData, 1);
-                    frame_draw->clip_rect = tab_bar_rect;
-                    frame_draw->color = panel_frame_color;
-                    frame_draw->border_thickness = panel_border_px;
-                    frame_draw->edge_softness = selected_tab_edge_softness;
-                    frame_draw->tab_side = panel->tab_side;
-                    if(panel->tab_side == Side_Max)
-                    {
-                      frame_draw->body_edge_p = content_rect.y1;
-                      frame_draw->clip_rect.y0 = content_rect.y1 - panel_border_px;
-                    }
-                    else
-                    {
-                      frame_draw->body_edge_p = content_rect.y0;
-                      frame_draw->clip_rect.y1 = content_rect.y0 + panel_border_px;
-                    }
-                    ui_box_equip_custom_draw(tab_box, rd_selected_tab_frame_draw, frame_draw);
-                  }
-
-                  // rjf: build tab contents
-                  if(!omit_name) UI_Parent(tab_box)
-                  {
-                    UI_WidthFill UI_Row
-                    {
-                      UI_PrefWidth(ui_em(UIShell_GripWidthEM, 1))
-                      {
-                        UI_Signal grip = uishell_sidebar_grip(str8_lit("tab_drag"), str8_lit("Drag tab"));
-                        if(ui_pressed(grip)) { uishell_cmd("focus_tab"); uishell_cmd("focus_panel"); }
-                        if(ui_dragging(grip) && !rd_drag_is_active() && length_2f32(ui_drag_delta()) > UIShell_DragThresholdPT)
-                        { rd_drag_begin(UIShell_ContextRegSlot_View); }
-                      }
-                      UI_PrefWidth(ui_text_dim(10, 0))
-                      {
-                        UI_Box *name_box = ui_build_box_from_key(UI_BoxFlag_DrawText, ui_key_zero());
-                        ui_box_equip_display_fstrs(name_box, &tab_fstrs);
-                      }
-                    }
-                    // The close button hovers as a circle, inset from the tab's
-                    // edges, as upstream's does.
-                    F32 tab_button_margin_x = ceil_f32(ui_top_font_size()*0.5f);
-                    F32 tab_button_inner = Max(0.f, tab_close_width_px - 2*tab_button_margin_x);
-                    F32 tab_button_margin_y = Max(0.f, floor_f32((chrome_plan->tab_bar_vheight - tab_button_inner)*0.5f));
-                    F32 tab_button_radius = tab_button_inner*0.5f;
-                    UI_PrefWidth(ui_px(tab_close_width_px, 1.f)) UI_TextAlignment(UI_TextAlign_Center)
-                      RD_Font(RD_FontSlot_Icons)
-                      UI_FontSize(ui_top_font_size()*0.75f)
-                      UI_TagF(".") UI_TagF("tab") UI_TagF("weak") UI_TagF("implicit")
-                      UI_VisualMarginX(tab_button_margin_x)
-                      UI_VisualMarginY(tab_button_margin_y)
-                      UI_CornerRadius(tab_button_radius)
-                    {
-                      UI_Box *close_box = ui_build_box_from_stringf((rd_dock_can_close(rd_dock_view_from_address(tab)) ? 0 : UI_BoxFlag_Disabled)|UI_BoxFlag_Clickable|
-                                                                    UI_BoxFlag_DrawBorder|
-                                                                    UI_BoxFlag_DrawBackground|
-                                                                    UI_BoxFlag_DrawText|
-                                                                    UI_BoxFlag_DrawHotEffects|
-                                                                    UI_BoxFlag_DrawActiveEffects,
-                                                                    "%S###close_view_%I64x", rd_icon_kind_text_table[RD_IconKind_X], tab_key);
-                      UI_Signal sig = ui_signal_from_box(close_box);
-                      if(ui_clicked(sig) || ui_middle_clicked(sig))
-                      {
-                        uishell_cmd("close_tab");
-                      }
-                    }
-                  }
-                  
-                  // rjf: consume events for tab clicking
-                  {
-                    UI_Signal sig = ui_signal_from_box(tab_box);
-                    if(ui_pressed(sig))
-                    {
-                      uishell_cmd("focus_tab");
-                      uishell_cmd("focus_panel");
-                    }
-                    else if(ui_dragging(sig) && !rd_drag_is_active() && length_2f32(ui_drag_delta()) > UIShell_DragThresholdPT)
-                    {
-                      rd_drag_begin(UIShell_ContextRegSlot_View);
-                    }
-                    else if(ui_right_clicked(sig))
-                    {
-                      ws->panel_menu_view = tab;
-                      ui_ctx_menu_open(panel_menu_key, ui_key_zero(), ui_mouse());
-                    }
-                    else if(ui_middle_clicked(sig))
-                    {
-                      uishell_cmd("close_tab");
-                    }
-                  }
-                }
-                
-                // rjf: space for next tab
-                // uishell: this is the single source of inter-tab spacing. The
-                // chrome prepass and tab drop-site math use the same `tab_gap_px`.
-                {
-                  ui_spacer(ui_px(tab_gap_px, 1.f));
-                }
-              }
-              
-              //- rjf: if this is the currently active drop site's previous tab, then build empty space
-              // to visualize where tab will be moved once dropped
-              if(tab_drop_is_active &&
-                 rd_drag_is_active() &&
-                 rd_state->drag_drop_regs_slot == UIShell_ContextRegSlot_View &&
-                 rd_view_address_match(tab, tab_drop_prev))
-              {
-                // rjf: begin vertical region for this spot
-                ui_set_next_child_layout_axis(Axis2_Y);
-                ui_set_next_pref_width(ui_px(ui_top_font_size()*4.f, 1));
-                UI_Box *tab_column_box = ui_build_box_from_stringf(!is_changing_panel_boundaries*UI_BoxFlag_AnimatePosX, "tab_column_%I64x", tab_key);
-                
-                // rjf: build spot container box
-                UI_Parent(tab_column_box)
-                  UI_PrefHeight(ui_px(tab_bar_vheight, 1))
-                  UI_TagF("hollow")
-                {
-                  if(panel->tab_side == Side_Max)
-                  {
-                    ui_spacer(ui_px(tab_bar_rv_diff-1.f, 1.f));
-                  }
-                  else
-                  {
-                    ui_spacer(ui_px(1.f, 1.f));
-                  }
-                  // The slot takes the drop targets' accent (rd_drop_accent).
-                  ui_set_next_group_key(catchall_drop_site_key);
-                  ui_set_next_background_color(rd_drop_accent(0.18f));
-                  ui_push_border_color(rd_drop_accent(1.f));
-                  UI_Box *tab_box = ui_build_box_from_key(UI_BoxFlag_DrawHotEffects|
-                                                          UI_BoxFlag_DrawBackground|
-                                                          UI_BoxFlag_DrawBorder|
-                                                          UI_BoxFlag_Clickable,
-                                                          ui_key_zero());
-                  ui_pop_border_color();
-                }
-                
-                // rjf: space for next tab
-                {
-                  ui_spacer(ui_px(tab_gap_px, 1.f));
+                    // The panel menu, for this tab's View, without selecting it.
+                    ws->panel_menu_view = tab;
+                    ui_ctx_menu_open(panel_menu_key, ui_key_zero(), ui_mouse());
+                  }break;
+                  case Hit_Middle: case Hit_Close: { uishell_cmd("close_tab"); }break;
                 }
               }
             }
-            
-            // rjf: interact with tab bar. Right-click on empty strip space
-            // opens the panel menu for the selected View.
-            if(ui_right_clicked(ui_signal_from_box(tab_bar_box)))
+            // Right-click on empty strip space opens the panel menu for the
+            // selected View.
+            if(sig.strip_right_clicked)
             {
               ws->panel_menu_view = panel->selected_tab;
               ui_ctx_menu_open(panel_menu_key, ui_key_zero(), ui_mouse());
@@ -7312,8 +7064,7 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
                                             ws->active_workspace_surface_entry->composite);
             if(register_title_bar_tab_strip && render_is_title_bar_host)
             {
-              F32 occupied_x1 = tabs_end_x;
-              occupied_x1 = Clamp(tab_bar_rect.x0, occupied_x1, tab_bar_rect.x1);
+              F32 occupied_x1 = Clamp(tab_bar_rect.x0, sig.content_end, tab_bar_rect.x1);
               Rng2F32 strip_client_rect = r2f32p(tab_bar_rect.x0, tab_bar_rect.y0, occupied_x1, tab_bar_rect.y1);
               wm_window_push_custom_title_bar_client_area(ws->os, strip_client_rect);
             }

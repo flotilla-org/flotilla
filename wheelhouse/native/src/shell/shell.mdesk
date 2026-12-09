@@ -128,6 +128,7 @@ RD_ThemePresetTable:
     ```theme:
     {
       theme_color:{tags: background, value: 0x1f1f1fff}
+      theme_color:{tags: "tab recessed", value: 0x191919ff}
       theme_color:{tags: "alt background", value: 0x222222ff}
       theme_color:{tags: "pop background", value: 0x675331ff}
       theme_color:{tags: "fresh background", value: 0x3d3631ff}
@@ -200,6 +201,7 @@ RD_ThemePresetTable:
     ```theme:
     {
       theme_color:{tags: background , value: 0xf4f4f4ff}
+      theme_color:{tags: "tab recessed", value: 0xd0d0d0ff}
       theme_color:{tags: "alt background" , value: 0xe7e7e7ff}
       theme_color:{tags: "pop background" , value: 0xe7b96bff}
       theme_color:{tags: "fresh background" , value: 0xe7d7d0ff}
@@ -274,6 +276,7 @@ RD_ThemePresetTable:
     ```theme:
     {
       theme_color:{  tags: background  , value: 0x1f1f1fff }
+      theme_color:{tags: "tab recessed", value: 0x191919ff}
       theme_color:{  tags: "alt background"  , value: 0x222222ff }
       theme_color:{  tags: "pop background"  , value: 0x383167ff }
       theme_color:{  tags: "fresh background"  , value: 0x31393dff }
@@ -348,6 +351,7 @@ RD_ThemePresetTable:
     ```theme:
     {
       theme_color:{tags: background, value: 0xffffffff}
+      theme_color:{tags: "tab recessed", value: 0xdadadaff}
       theme_color:{tags: "alt background", value: 0xefefefff}
       theme_color:{tags: "pop background", value: 0xe3eaf2ff}
       theme_color:{tags: "fresh background", value: 0xeccbbeff}
@@ -423,6 +427,7 @@ RD_ThemePresetTable:
     ```theme:
     {
       theme_color:{tags: background, value: 0x002a35ff}
+      theme_color:{tags: "tab recessed", value: 0x00222cff}
       theme_color:{tags: "alt background", value: 0x053542ff}
       theme_color:{tags: "pop background", value: 0x355b6eff}
       theme_color:{tags: "fresh background", value: 0x31393dff}
@@ -487,6 +492,7 @@ RD_ThemePresetTable:
     ```theme:
     {
       theme_color:{tags: background, value: 0xfdf6e3ff}
+      theme_color:{tags: "tab recessed", value: 0xd8d2c2ff}
       theme_color:{tags: "alt background", value: 0xeee8d5ff}
       theme_color:{tags: "pop background", value: 0x29a19890}
       theme_color:{tags: "fresh background", value: 0xf7d38dff}
@@ -552,6 +558,7 @@ RD_ThemePresetTable:
     ```theme:
     {
       theme_color:{tags: background, value: 0x0c0c0cff}
+      theme_color:{tags: "tab recessed", value: 0x080808ff}
       theme_color:{tags: "alt background", value: 0x161616ff}
       theme_color:{tags: "pop background", value: 0x355b6eff}
       theme_color:{tags: "fresh background", value: 0x31393dff}
@@ -626,6 +633,7 @@ RD_ThemePresetTable:
     ```theme:
     {
       theme_color:{tags: background, value: 0x042327ff}
+      theme_color:{tags: "tab recessed", value: 0x031c20ff}
       theme_color:{tags: "alt background", value: 0x11b1fff}
       theme_color:{tags: "pop background", value: 0x355b6eff}
       theme_color:{tags: "pop text", value: 0xbad7e6ff}
@@ -702,6 +710,7 @@ RD_ThemePresetTable:
     ```theme:
     {
       theme_color:{tags: background,value: 0xc0c0cff}
+      theme_color:{tags: "tab recessed", value: 0x080808ff}
       theme_color:{tags: "alt background", value: 0x131313ff}
       theme_color:{tags: "pop background", value: 0x4c00ff}
       theme_color:{tags: "fresh background", value: 0x4c00ff}
@@ -767,6 +776,7 @@ RD_ThemePresetTable:
     ```theme:
     {
       theme_color:{  tags: background  , value: 0x1b1f22ff }
+      theme_color:{tags: "tab recessed", value: 0x15191bff}
       theme_color:{  tags: "alt background"  , value: 0x232929ff }
       theme_color:{  tags: "pop background"  , value: 0x2f4838ff }
       theme_color:{  tags: "fresh background"  , value: 0x31393dff }
@@ -843,6 +853,7 @@ RD_ThemePresetTable:
     ```theme:
     {
       theme_color:{tags: background, value: 0x000080ff}
+      theme_color:{tags: "tab recessed", value: 0x00006cff}
       theme_color:{tags: "pop background", value: 0x8080ff}
       theme_color:{tags: "fresh background", value: 0x31393dff}
       theme_color:{tags: "match background", value: 0x31393dff}
