@@ -1,8 +1,9 @@
 # Fearnought (flotilla-org/fearnought): the Agent View server a vessel runs its
 # crews' conversations on, and the Claude Agent SDK and Codex app-server
-# feeders it starts them with. Built from the source archive of the commit
-# flotilla's Cargo.lock holds; the SDK feeder's Node dependencies come from its
-# package-lock.json (npm verifies each package's sha512 integrity).
+# feeders it starts them with. Built from the commit flotilla's Cargo.lock holds,
+# which the build writes in as the pin's version and git checks on fetch;
+# the SDK feeder's Node dependencies come from its package-lock.json (npm
+# verifies each package's sha512 integrity).
 name: fearnought
 version: 0.1.0
 tier: agent_runtime
@@ -10,12 +11,7 @@ provides: [tool:fearnought, tool:fearnought@0.1.0]
 requires: [toolchain:node, toolchain:rust]
 pins:
   fearnought:
-    version: 49d9b2877c5d99b29a265c18df991978fad5c9b6
-    artifacts:
-      any:
-        url: https://github.com/flotilla-org/fearnought/archive/49d9b2877c5d99b29a265c18df991978fad5c9b6.tar.gz
-        sha256: b75da9c152aa3c8f12074e3c343a587d65836507073459e7dc3a8f648f430559
-        unpack: tar.gz
+    version: "{cargo-lock:fearnought}"
 probe: |
   set -eu
   test "$(command -v fearnought)" = /opt/flotilla/fearnought/bin/fearnought
