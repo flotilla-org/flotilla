@@ -1,6 +1,6 @@
 # Crew utilities (ADR 0062, A8 as amended by C1): what every crew needs beside
-# its harness. python3 and the small tools come from the base's dated apt
-# snapshot; gh, tea and uv are pinned release binaries. A project's own
+# its harness. python3 and the small tools come from the Ubuntu archive
+# as of the base's refresh date; gh, tea and uv are pinned release binaries. A project's own
 # Python belongs in a shared or project layer, not here. Each architecture's
 # artifact is listed explicitly. The version is this
 # definition's revision: the layer bundles several independently versioned

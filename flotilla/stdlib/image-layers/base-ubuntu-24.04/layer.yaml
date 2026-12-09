@@ -1,25 +1,24 @@
-# OS base (ADR 0062, decision A2). The version is `<release>.<apt snapshot
-# date>`: bumping either the index digest or the snapshot is a new version.
-# Resolve both when the definition is updated, never at admission:
+# OS base (ADR 0062, decision A2). The version is `<release>.<apt refresh
+# date>`: bumping either the index digest or the refresh date is a new version.
+# Resolve `from` when the definition is updated, never at admission:
 #   from: Docker-Content-Digest of registry-1.docker.io/v2/library/ubuntu/manifests/24.04
-#         requested as an OCI image index (multi-arch), not a per-platform manifest;
-#   apt-snapshot: a timestamp served by https://snapshot.ubuntu.com/ubuntu/<timestamp>/.
+#         requested as an OCI image index (multi-arch), not a per-platform manifest.
+# Bump the refresh date at each fleet roll to pick up the archive's updates.
 name: base-ubuntu-24.04
-version: 24.04.20261012
+version: 24.04.20261209
 tier: base
 from: ubuntu:24.04@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
 provides: [os:ubuntu, os:ubuntu@24.04]
 requires: []
 pins:
-  apt-snapshot:
-    # Every layer's apt reads this snapshot through the sources the base
-    # writes, so package versions are part of the base definition.
-    version: 20261012T000000Z
+  apt-refresh:
+    # The date this layer's packages were last taken from the archive.
+    version: "20261209"
 probe: |
   set -eu
   . /etc/os-release
   test "$VERSION_ID" = 24.04
-  grep -q 'https://snapshot.ubuntu.com/ubuntu/20261012T000000Z' /etc/apt/sources.list.d/ubuntu.sources
+  test "$(cat /etc/apt/flotilla-refresh)" = 20261209
   test -s /etc/ssl/certs/ca-certificates.crt
   grep -Eqx '[0-9a-f]{32}' /etc/machine-id
   for setting in Acquire::Retries=3 Acquire::http::Timeout=30 Acquire::https::Timeout=30; do
