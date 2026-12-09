@@ -560,7 +560,7 @@ vessels:
 
     let error = serde_yml::from_str::<WorkflowTemplateSpec>(yaml).expect_err("parse should fail");
     let message = error.to_string();
-    assert!(message.contains("data did not match any variant"), "unexpected error: {message}");
+    assert!(message.contains("a crew member names a selector or a command"), "unexpected error: {message}");
 }
 
 #[test]
@@ -578,7 +578,7 @@ vessels:
 
     let error = serde_yml::from_str::<WorkflowTemplateSpec>(yaml).expect_err("parse should fail");
     let message = error.to_string();
-    assert!(message.contains("data did not match any variant"), "unexpected error: {message}");
+    assert!(message.contains("a crew member with a command names no selector"), "unexpected error: {message}");
 }
 
 #[test]
@@ -595,7 +595,7 @@ vessels:
 
     let error = serde_yml::from_str::<WorkflowTemplateSpec>(yaml).expect_err("parse should fail");
     let message = error.to_string();
-    assert!(message.contains("data did not match any variant"), "unexpected error: {message}");
+    assert!(message.contains("a crew member with a command names no selector"), "unexpected error: {message}");
 }
 
 #[test]
