@@ -163,7 +163,8 @@ impl LocalImageCache for DockerImageCache {
     }
     async fn inventory(&self) -> Result<BTreeSet<String>, String> {
         let output =
-            run(self.runner.as_ref(), &["image", "ls", "--no-trunc", "--digests", "--format", "{{.ID}} {{.Digest}}"], None).await?;
+            run(self.runner.as_ref(), &["image", "ls", "--all", "--no-trunc", "--digests", "--format", "{{.ID}} {{.Digest}}"], None)
+                .await?;
         Ok(output.split_whitespace().filter(|s| is_image_digest(s)).map(String::from).collect())
     }
     async fn remove(&self, digest: &str) -> Result<(), String> {
