@@ -362,3 +362,22 @@ async fn fresh_idle_admission_keeps_delivery_evidence_receiver_owned() {
 
 // A live capability source is queried on every orientation, and changes create
 // superseding system Messages without delivering duplicate launch observations.
+
+// A repeated resume finishes its first send: a message admitted to a working crew member whose
+// follow-up was never noted is noted, so its delivery still reopens the work.
+#[tokio::test(start_paused = true)]
+async fn a_repeated_resume_notes_the_follow_up_its_first_send_left() {
+    let (crew, _surface, _probe, held) = fixture(CrewWorkPhase::Working).await;
+    let attribution = MessageAttribution { invocation: Some("invocation-1".into()), ..MessageAttribution::operator(None) };
+    let selected = crew.resume_selection("flotilla", &held.launch, (None, None)).await.expect("one crew member");
+    let intent = crew.supervisor_intent("flotilla", &selected, &held.launch, attribution.clone(), "continue").await.expect("intent");
+    let message = super::super::intent_record_name(&intent, &attribution.resume_key());
+    crew.publish_message_intent("flotilla", &message, &intent).await.expect("first send admitted");
+    let repeat = crew
+        .convoy_resume_with_sender_internal("flotilla", &held.launch, "continue", (None, None), attribution, ResumeIntent::Reopen)
+        .await
+        .expect("repeat");
+    assert_eq!(repeat, super::super::ConvoyResumeOutcome::Repeated);
+    let coder = held.convoy().await.status.unwrap().crew_work["work"]["coder"].clone();
+    assert_eq!(coder.pending_follow_up.map(|reference| reference.name), Some(message));
+}

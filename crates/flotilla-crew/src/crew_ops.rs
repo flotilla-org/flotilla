@@ -2142,7 +2142,9 @@ impl CrewService {
         intent: ResumeIntent,
     ) -> Result<ConvoyResumeOutcome, String> {
         let selected = off_frame(|| self.resume_selection(namespace, name, target)).await?;
-        if attribution.invocation.is_some() && off_frame(|| self.resume_already_sent(namespace, name, &selected, &attribution)).await? {
+        if attribution.invocation.is_some()
+            && off_frame(|| self.resume_already_sent(namespace, name, &selected, &attribution, intent)).await?
+        {
             return Ok(ConvoyResumeOutcome::Repeated);
         }
         if intent == ResumeIntent::Reminder && selected.status().crew_claim_is_settled(&selected.vessel, &selected.role) {
@@ -2201,19 +2203,43 @@ impl CrewService {
         Ok(ResumeSelection { convoy, vessel, role })
     }
 
-    /// Whether the message `attribution`'s invocation names is already admitted to the selected
-    /// crew member: the invocation ran before, here or before a restart.
+    /// Whether the invocation already sent its message. A repeat finishes what its first send
+    /// left undone: a queued message whose follow-up was never noted is noted now, so its delivery
+    /// still reopens the work.
     async fn resume_already_sent(
         &self,
         namespace: &str,
         name: &str,
         selected: &ResumeSelection,
         attribution: &MessageAttribution,
+        intent: ResumeIntent,
     ) -> Result<bool, String> {
         let key = attribution.resume_key();
-        let intent = self.supervisor_intent(namespace, selected, name, attribution.clone(), "").await?;
-        let message_name = intent_record_name(&intent, &key);
-        Ok(self.admitted_message(&intent, &message_name).await.map_err(|error| error.to_string())?.is_some())
+        let sent = self.supervisor_intent(namespace, selected, name, attribution.clone(), "").await?;
+        let message_name = intent_record_name(&sent, &key);
+        let Some(admitted) = self.admitted_message(&sent, &message_name).await.map_err(|error| error.to_string())? else {
+            return Ok(false);
+        };
+        let (vessel, role, status) = (&selected.vessel, &selected.role, selected.status());
+        let recorded = status.crew_work.get(vessel).and_then(|crew| crew.get(role)).is_some_and(|state| {
+            state.pending_follow_up.as_ref().is_some_and(|message| message.name == message_name)
+                || state.resume_brief_id.as_deref() == Some(message_name.as_str())
+        });
+        // A reminder to a settled claim only publishes, and a superseded message has nothing to follow.
+        let only_published = intent == ResumeIntent::Reminder && status.crew_claim_is_settled(vessel, role);
+        if !recorded && !only_published && admitted.superseded_by.is_none() {
+            let message = ResourceRef::new("flotilla.work/v1", "Message", namespace, &message_name);
+            flotilla_store::note_convoy(
+                &self.convoy_engine,
+                &*self.reads.convoys,
+                namespace,
+                name,
+                &ConvoyStatusPatch::QueueMessageFollowUp { vessel: vessel.clone(), role: role.clone(), message: Some(message) },
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        }
+        Ok(true)
     }
 
     /// A reminder to a crew member whose claim is settled: only the message is published.
