@@ -13,8 +13,8 @@ pub struct CloneKind;
 
 impl LifecycleKind for CloneKind {
     const NAME: &'static str = "Clone";
-    // ADR 0047 N→N+1: a clone stored before `discovered` reads as not discovered. Remove one
-    // roll after the column lands.
+    // Shim `clone-discovered-stored-default`: a clone stored before `discovered` reads as not
+    // discovered. Retires when every stored clone holds the column.
     const STORED_DEFAULTS: &'static [(&'static str, &'static str, i64)] = &[("", "discovered", 0)];
     type Request = CloneRequest;
     /// Three tries, each as soon as what it waits on changes (owner's ruling, #3108): an

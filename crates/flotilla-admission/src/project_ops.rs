@@ -78,9 +78,9 @@ fn log_ignored_fields(desired: &BTreeMap<String, String>) {
 }
 
 /// Whether a materialised definition already carries the stamps an operational entry gives it. The
-/// entry's path is read with the entry and named in its refusals; the stored record's change does
-/// not hold it, so it is left out of the comparison and a refresh that changes nothing writes
-/// nothing.
+/// entry's path and ignored fields are read with the entry, for its refusals and its write's log;
+/// the stored record's change holds neither, so they are left out of the comparison and a refresh
+/// that changes nothing writes nothing.
 fn stamped_alike(stored: &BTreeMap<String, String>, desired: &BTreeMap<String, String>) -> bool {
     let kept = |(key, _): &(&String, &String)| ![SOURCE_ENTRY_PATH_ANNOTATION, IGNORED_FIELDS_ANNOTATION].contains(&key.as_str());
     stored.iter().filter(kept).eq(desired.iter().filter(kept))
@@ -585,8 +585,7 @@ impl ProjectService<'_> {
         for (annotation, value) in provenance {
             meta.annotations.insert(annotation, value);
         }
-        // ADR 0047: accept old annotations, but never rewrite the retired path.
-        // Remove this cleanup one fleet roll after #2484 ships.
+        // Shim `bootstrap-path-annotation`: accept old annotations, but never rewrite the retired path.
         meta.annotations.remove(BOOTSTRAP_PATH_ANNOTATION);
         converged |=
             existing_project.as_ref().is_none_or(|project| project.spec != spec || project.metadata.annotations != meta.annotations);
@@ -812,8 +811,8 @@ impl ProjectService<'_> {
                 });
                 continue;
             }
-            // ADR 0047: remove incidental-checkout loading after one fleet roll
-            // has migrated existing ops members to explicit charter bindings.
+            // Shim `incidental-checkout-loading`: an ops member without an explicit charter binding
+            // loads from a local checkout. Retires when every Project's ops members are bound.
             let repository = if let Some(bootstrap) = bootstrap.filter(|bootstrap| member.repo == bootstrap.repository.key()) {
                 bootstrap.repository.clone()
             } else {

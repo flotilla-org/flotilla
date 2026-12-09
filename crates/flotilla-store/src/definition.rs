@@ -226,9 +226,9 @@ fn covers(seen: &BTreeMap<NodeId, u64>, dot: &CausalDot) -> bool {
     seen.get(&dot.author_root).is_some_and(|counter| *counter >= dot.author_counter)
 }
 
-/// The dot of a field a copy carries no merge entry for: its copy's version at its origin. The
-/// 73aa22b9b store holds this shape (Project, WorkflowTemplate and ImageLayer spec fields added
-/// after their copies were written); goes with the import.
+/// Shim `definition-legacy-field-dot`: the dot of a field a copy carries no merge entry for is its
+/// copy's version at its origin. Older stores hold this shape (Project, WorkflowTemplate and
+/// ImageLayer spec fields added after their copies were written). Retires with the import.
 fn legacy_field<T: Resource>(source: &DefinitionSource<T>) -> FieldMergeMetadata {
     FieldMergeMetadata {
         dot: CausalDot { author_root: source.origin.clone(), author_counter: legacy_counter(&source.object) },

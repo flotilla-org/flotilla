@@ -60,7 +60,7 @@ impl PinnedHarness {
         };
         let artifact =
             pin.artifact(architecture).ok_or_else(|| format!("harness pin `{name}` has no artifact for architecture `{architecture}`"))?;
-        // A previous-shape template names no fetchable bytes (ADR 0047 shim).
+        // A previous-shape template names no fetchable bytes (shim `image-pin-url-sha256`).
         if is_legacy_template(&artifact.url) {
             return Err(format!("harness pin `{name}` still has an `{{arch}}` url template"));
         }

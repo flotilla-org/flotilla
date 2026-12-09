@@ -200,8 +200,8 @@ fn record_with(view: View<TerminalSessionKind>, facts: Option<FactsView>) -> Ter
         since: time(view.since),
         reading: view.judgement.reading(),
         facts,
-        // ADR 0047: an agent's launch an earlier build created declares no session; its session is
-        // named as the launch. Remove this fallback one roll after #4438 lands.
+        // Shim `launch-session-fallback`: an agent's launch an older build created declares no
+        // session; its session is named as the launch. Retires when no stored launch lacks one.
         agent_session: request
             .agent_session
             .as_ref()

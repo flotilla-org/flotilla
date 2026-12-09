@@ -132,7 +132,8 @@ pub fn adopted_checkout(convoy: &crate::ResourceObject<Convoy>) -> Result<Option
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VesselPlacementPin {
-    // Drop the alias one roll after the rename.
+    // Shim `pin-policy-ref-alias`: reads the field's old name `policy_ref`. Retires when no stored
+    // convoy status holds it.
     #[serde(alias = "policy_ref")]
     pub kind_ref: String,
     pub decision: PlacementDecision,
@@ -329,11 +330,10 @@ pub fn subject_relationship_conflicts(convoy: &ResourceObject<Convoy>) -> Vec<Su
         .collect()
 }
 
-/// One-generation decoder for the pre-subject `issues` and `change_request`
-/// fields. Remove those two read-only fields after the next fleet roll.
+/// Shim `convoy-spec-issues-change-request`: reads the pre-subject `issues` and `change_request`
+/// fields into subjects. Retires when no stored convoy spec holds them.
 #[derive(Serialize, Deserialize)]
 struct ConvoySpecRecord {
-    // N→N+1: this decoder default can be removed one roll after #2873.
     // The optional intent is absent for fresh provisioning.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     continuation: Option<RepositoryKey>,
@@ -1192,10 +1192,9 @@ impl Serialize for ConvoyStatus {
 impl<'de> Deserialize<'de> for ConvoyStatus {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let mut status = Self::deserialize(deserializer)?;
-        // ADR 0047: previous-generation abandonment left crew phases active.
-        // Remove this normalization one fleet roll after #3112, once stored
-        // abandoned records have been rewritten or reaped. Never invent an
-        // authority: only abandoned vessel work carries attributable evidence.
+        // Shim `abandoned-crew-phase-normalize`: older abandonment left crew phases active. Retires
+        // when no stored abandoned convoy holds an active crew phase. Never invent an authority:
+        // only abandoned vessel work carries attributable evidence.
         if status.phase == ConvoyPhase::Abandoned {
             for (vessel, crew) in &mut status.crew_work {
                 let work = status.work.get(vessel).filter(|work| work.phase == WorkPhase::Abandoned);
@@ -1364,7 +1363,8 @@ pub struct StalledCondition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supervisor: Option<StallSupervisor>,
     /// Canonical receiver-homed escalation identity, available before replication.
-    // Previous-generation conditions reconstruct their producer key for one roll.
+    // Shim `supervision-message-reconstruct`: a stall condition without it reconstructs its
+    // producer key. Retires when no stored stall condition lacks it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supervision_message: Option<flotilla_protocol::ResourceRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1549,8 +1549,9 @@ impl TurnDeliveryStatus {
         self.episodes.drain(..excess);
     }
 
-    /// The source's standing hold: the explicit state field, or a previous-generation
-    /// refusal that is still the latest episode. A later delivery supersedes a refusal.
+    /// The source's standing hold: the explicit state field, or (shim `refusal-episode-as-hold`)
+    /// an older status's refusal that is still the latest episode, which retires when no stored
+    /// delivery holds a refusal episode. A later delivery supersedes a refusal.
     pub fn held(&self, source: &str) -> Option<ConvoyAttention> {
         self.hold.clone().or_else(|| match self.episodes.last().map(|episode| &episode.outcome) {
             Some(TurnDeliveryOutcome::Refused { reason, refused_at, .. }) => {
@@ -1621,8 +1622,8 @@ fn clear_stall_for_crew(status: &mut ConvoyStatus, vessel: &str, role: &str) {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
 pub struct TurnDeliveryEpisode {
-    /// Stored as `head_sha` before issue subjects generalised the revision
-    /// (#2135); the alias keeps those convoy records decodable.
+    /// Shim `episode-head-sha-alias`: reads the field's old name `head_sha`. Retires when no
+    /// stored delivery episode holds it.
     #[serde(alias = "head_sha")]
     pub subject_revision: String,
     pub evidence_at: DateTime<Utc>,
@@ -1706,12 +1707,12 @@ pub enum ConvoyPhase {
     Pending,
     Active,
     Interrupted,
-    // ADR 0047: remove Anchored alias one fleet roll after #2917.
+    // Shim `convoy-phase-anchored-cancelled-alias`: reads the old phase names `Anchored` and
+    // `Cancelled`. Retires when no stored convoy holds them.
     #[serde(alias = "Anchored")]
     Landing,
     Landed,
     Failed,
-    // ADR 0047: remove Cancelled alias one fleet roll after #2917.
     #[serde(alias = "Cancelled")]
     Abandoned,
     /// Ended, where how it ended is not held here: a retired launch restored without its end's
@@ -1854,8 +1855,8 @@ pub struct CrewWorkState {
     /// producers migrate onto the evidence-backed protocol.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claim_evidence: Option<SettlementClaimEvidence>,
-    /// Decode retired refusal records for one generation after #3586.
-    /// Never write them; promise settlement has no claim refusal path.
+    /// Shim `crew-completion-refusal`: reads a retired refusal record and never writes one;
+    /// promise settlement has no claim refusal path. Retires when no stored claim holds it.
     #[serde(default, skip_serializing)]
     pub completion_refusal: Option<CrewCompletionRefusal>,
 }

@@ -29,8 +29,8 @@ pub enum KindRealisation {
         image_build_ref: String,
     },
     HostDirect,
-    /// Rows of the three cloud sandbox realisations kinds held before they named their drydockd.
-    /// Read, never written or selected; remove one roll after the drydock realisation lands.
+    /// Shim `retired-cloud-sandbox-realisation`: rows of the three cloud sandbox realisations kinds
+    /// held before they named their drydockd. Read, never written or selected.
     #[serde(alias = "cloud_sandbox_per_vessel", alias = "cloud_sandbox_composed", alias = "cloud_sandbox_built")]
     RetiredCloudSandbox {},
 }

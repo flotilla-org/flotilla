@@ -44,13 +44,10 @@ impl Resource for ImageLayer {
     }
 }
 
-/// The stored spec of an ImageLayer: a current definition, or a retired
-/// ADR 0053 record that decodes for one generation and is ignored by
-/// resolution. Retired values serialize as `{"retired": true}`, never as the
-/// old shape.
-///
-/// ADR 0047: remove `Retired` (and its decoders) one fleet roll after ADR 0062
-/// image layers land.
+/// The stored spec of an ImageLayer: a current definition, or (shim `retired-staged-image-layer`)
+/// a retired staged-layer record that is ignored by resolution. Retired values serialize as
+/// `{"retired": true}`, never as the old shape. The shim retires when no stored ImageLayer or ops
+/// manifest holds a staged record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImageLayerResourceSpec {
     Current(Box<ImageLayerSpec>),
@@ -137,8 +134,8 @@ pub(crate) fn retired_dispatch(value: &serde_json::Value, current: &str, retired
     }
 }
 
-/// ADR 0053 layer record, known by its `stage`. Accepted and dropped for one
-/// generation; ADR 0047: remove one roll after ADR 0062 image layers land.
+/// Shim `retired-staged-image-layer`: a staged layer record, known by its `stage`, accepted and
+/// dropped.
 #[derive(Deserialize)]
 struct RetiredImageLayerRecord {
     #[serde(rename = "stage")]
@@ -312,8 +309,8 @@ impl<'de> Deserialize<'de> for ImageLayerPin {
 /// optional `{arch}` template, and one `sha256` or one per architecture) is
 /// accepted and converted; only `artifacts` is written.
 ///
-/// ADR 0047: remove `url`, `sha256`, [`ImagePinDigest`] and
-/// [`legacy_artifacts`] one fleet roll after explicit artifacts land.
+/// Shim `image-pin-url-sha256`: `url`, `sha256`, [`ImagePinDigest`] and [`legacy_artifacts`].
+/// Retires when no stored ImageLayer or layer manifest holds a pin without `artifacts`.
 #[derive(Deserialize)]
 struct PinRecord {
     version: String,
@@ -360,8 +357,8 @@ fn legacy_artifacts(url: Option<String>, sha256: Option<ImagePinDigest>) -> BTre
     }
 }
 
-/// Whether `url` still carries a previous-shape `{arch}` template.
-/// ADR 0047: remove with [`legacy_artifacts`].
+/// Whether `url` still carries a previous-shape `{arch}` template: part of shim
+/// `image-pin-url-sha256`.
 pub fn is_legacy_template(url: &str) -> bool {
     url.contains("{arch}")
 }

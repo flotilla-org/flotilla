@@ -105,12 +105,12 @@ pub struct ObservedCheckoutSpec {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CheckoutPhase {
     #[default]
-    // ADR 0047: remove Preparing alias one fleet roll after #2917.
+    // Shim `checkout-preparing-terminating-alias`: reads the old phase names `Preparing` and
+    // `Terminating`. Retires when no stored checkout holds them.
     #[serde(alias = "Preparing")]
     Pending,
     Ready,
     Failed,
-    // ADR 0047: remove Terminating alias one fleet roll after #2917.
     #[serde(alias = "Terminating")]
     Gone,
 }
@@ -129,10 +129,8 @@ impl CheckoutBranchProvenance {
     }
 }
 
-// ADR 0047: `clone_retry` retired with the old Clone controller (#3108); the engine's clone
-// reading holds a clone's retries. A status stored with it still decodes (unknown fields are
-// dropped, `stored_clone_retry_is_accepted_and_dropped`); remove that test one fleet roll after
-// this lands.
+// `clone_retry` is retired: the engine's clone reading holds a clone's retries. A status stored
+// with it still decodes, as unknown fields are dropped.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
 pub struct CheckoutStatus {
     /// ADR 0047: absent in the previous generation; retain the default for one roll.
@@ -313,8 +311,7 @@ impl StatusPatch<CheckoutStatus> for CheckoutStatusPatch {
 mod tests {
     use super::*;
 
-    // ADR 0047: a status stored by the previous generation, with its retired `clone_retry`,
-    // decodes and drops it. Remove one fleet roll after `clone_retry` was retired (#3108).
+    // A stored status with the retired `clone_retry` decodes and drops it.
     #[test]
     fn stored_clone_retry_is_accepted_and_dropped() {
         let stored = serde_json::json!({

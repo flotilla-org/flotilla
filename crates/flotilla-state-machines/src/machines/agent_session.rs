@@ -343,10 +343,10 @@ pub struct Identify {
     index(name = "by_vessel", eq(vessel), when(vessel is_some))
 )]
 pub struct AgentSessionSpec {
-    /// ADR 0047: none only on a session an earlier build created.
+    /// None only on a session an older build created.
     pub convoy: Option<ConvoyId>,
     pub vessel: Option<VesselRef>,
-    /// ADR 0047: none only on a session an earlier build created.
+    /// None only on a session an older build created.
     #[store(intern = "rl")]
     pub role: Option<Text>,
 }

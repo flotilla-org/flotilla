@@ -43,7 +43,7 @@ impl Factory for CleatTerminalPoolFactory {
     ) -> Result<Arc<dyn TerminalPool>, Vec<UnmetRequirement>> {
         if let Some(binary) = env.find_binary("cleat") {
             config.load_config_for_probe().await.map_err(|error| vec![UnmetRequirement::MissingConfig(error)])?;
-            // The retired controller_idle_ms setting still decodes for one roll.
+            // The retired controller_idle_ms setting still decodes (shim `controller-idle-ms`).
             // Crew deliveries always use the owner's bounded two-second guard.
             // Cleat's VT engine chooses the child's terminal identity at launch.
             Ok(Arc::new(CleatTerminalPool::new(runner, binary.as_path().display().to_string(), env)))

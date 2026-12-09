@@ -342,13 +342,12 @@ pub struct MergeMetadata {
     pub conflicts: BTreeMap<String, Vec<MergeConflictSibling>>,
 }
 
-// ADR 0047: this reserved key is retired across every kind's metadata, including
-// Projects from the previous generation. Remove it one fleet roll after #2484 ships.
+// Shim `bootstrap-path-annotation`: a retired, reserved key, stripped from every kind's metadata.
+// Retires when no stored record's metadata holds it.
 pub const BOOTSTRAP_PATH_ANNOTATION: &str = "flotilla.work/project-bootstrap-path";
 
-// ADR 0047: previous-generation metadata carried a host-local bootstrap path.
-// The reserved key is stripped for all resource kinds, not only Projects.
-// Accept and drop it; remove this decode shim one fleet roll after #2484 ships.
+// Shim `bootstrap-path-annotation`: older metadata carried a host-local bootstrap path; the key
+// is dropped on decode for all resource kinds, not only Projects.
 fn decode_annotations<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<BTreeMap<String, String>, D::Error> {
     let mut annotations = BTreeMap::<String, String>::deserialize(decoder)?;
     annotations.remove(BOOTSTRAP_PATH_ANNOTATION);
@@ -835,7 +834,7 @@ impl From<&ObjectMeta> for InputMeta {
 mod retired_annotation_tests {
     use super::*;
 
-    // ADR 0047: old metadata decodes, retired paths never reserialize, and all
+    // Old metadata decodes, retired paths never reserialize, and all
     // unrelated annotations survive. Cover empty and populated maps, both
     // presence states of the retired key, and path/value lengths including zero.
     #[hegel::test]

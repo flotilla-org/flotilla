@@ -163,7 +163,7 @@ pub const LAUNCH_DERIVED_ENV: [&str; 6] = [
     flotilla_resources::CREDENTIAL_PERMISSIONS_ENV,
     flotilla_resources::CREW_SKILLS_ENV,
     flotilla_resources::RESOLVED_SKILLS_ENV,
-    // ADR 0047: dropped from r879 records; remove one roll after #3964.
+    // Shim `crew-home-keys-env`.
     flotilla_resources::RETIRED_CREW_HOME_KEYS_ENV,
 ];
 

@@ -74,8 +74,8 @@ impl Probes for CandidateProbes<'_> {
             if inventory
                 .and_then(|value| serde_json::from_value::<flotilla_resources::LocalImageInventories>(value.clone()).ok())
                 .is_some_and(|inventory| inventory.0.values().any(|held| held.contains(reference) || held.contains(digest)))
-                // ADR 0047: remove one roll after B1. Old host-only evidence can
-                // establish fleet-wide existence, but never a specific cache.
+                // Shim `local-image-inventory-list`: old host-only evidence can establish
+                // fleet-wide existence, but never a specific cache.
                 || inventory.and_then(Value::as_array).is_some_and(|held| held.iter().any(|value| value == reference || value == digest))
             {
                 return Ok(());

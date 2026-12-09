@@ -74,7 +74,7 @@ pub struct RollReport {
     pub generation: String,
     pub attempts: Vec<DrainAttempt>,
     pub errors: Vec<String>,
-    /// ADR 0047: absent in previous roll reports; remove default after one roll.
+    /// Absent in older roll reports.
     #[serde(default)]
     #[builder(default)]
     pub information: Vec<String>,
