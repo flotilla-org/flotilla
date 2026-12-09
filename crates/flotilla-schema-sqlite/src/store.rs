@@ -315,7 +315,7 @@ impl Store {
         }
         // Codes first: a table lacking a column opening adds is rebuilt there with every column,
         // which the column check then finds.
-        check_kind_tables(&tx, &kinds)?;
+        check_kind_tables(&tx, &kinds, home)?;
         check_kind_columns(&tx, &kinds)?;
         sync_indexes(&tx, &kinds)?;
         sync_views(&tx, &kinds)?;

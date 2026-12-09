@@ -474,7 +474,7 @@ fn later_columns<'p>(set: &TableSet, table: &Table, present: &'p [String]) -> Ve
 /// Rebuilding drops the old table, so the caller runs this with foreign keys off (inside a
 /// transaction `PRAGMA foreign_keys` cannot change): with them on, the drop would delete each
 /// child table's rows through their `ON DELETE CASCADE`.
-pub(crate) fn check_kind_tables(conn: &Connection, kinds: &KindRegistry) -> Result<(), StoreError> {
+pub(crate) fn check_kind_tables(conn: &Connection, kinds: &KindRegistry, home: &str) -> Result<(), StoreError> {
     // Read again after a table is rebuilt, which is rare, so each table's text is as stored.
     let mut tables = stored_schema(conn, "table")?;
     let mut columns = conn.prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")?;
@@ -518,10 +518,49 @@ pub(crate) fn check_kind_tables(conn: &Connection, kinds: &KindRegistry) -> Resu
             let altered = absent.is_empty() && !nullability_widens && !same && added_in_place(set, &stored_table, &present, &stored);
             let narrower = same && (stored != sql || stored_table.guards.len() < table.guards.len());
             if lacks_columns || altered || holds_retired || nullability_widens || narrower {
+                leave_out_refused(conn, set, table, &present, home)?;
                 widen_table(conn, set, table, &present)?;
                 tables = stored_schema(conn, "table")?;
             }
         }
+    }
+    Ok(())
+}
+
+/// Before `table` is rebuilt, removes each record of another home holding a row the rebuilt table's
+/// guards refuse: a code the earlier build did not know, applied without the datum this build
+/// requires of it. The record's rows go from every table of its kind and its identity's sequence
+/// returns to zero, so that home's records of the kind are taken again. A row of this store's own
+/// home is left to fail the rebuild, which refuses the open.
+fn leave_out_refused(conn: &Connection, set: &TableSet, table: &Table, present: &[String], home: &str) -> Result<(), StoreError> {
+    if table.guards.is_empty() {
+        return Ok(());
+    }
+    let owner = |table: &Table| if table.parent.is_none() { "id".to_owned() } else { quote_ident(set.parent_key_column()) };
+    // The rows as the rebuilt table receives them: a column the stored table lacks takes its default.
+    let columns: Vec<String> = present
+        .iter()
+        .map(|column| quote_ident(column))
+        .chain(table.columns.iter().filter(|column| !present.contains(&column.name)).map(|column| {
+            format!("{} AS {}", column.default().map_or("NULL".to_owned(), |default| default.to_string()), quote_ident(&column.name))
+        }))
+        .collect();
+    let passes: Vec<String> = table.guards.iter().map(|guard| format!("coalesce(({}), 1)", crate::ddl::GuardSql::check(guard))).collect();
+    let refused = format!(
+        "SELECT DISTINCT r.{owner} FROM (SELECT {columns} FROM {name}) AS r \
+         JOIN resource_identity i ON i.id = r.{owner} JOIN strings s ON s.id = i.home \
+         WHERE s.s <> ?1 AND NOT ({passes})",
+        owner = owner(table),
+        columns = columns.join(", "),
+        name = quote_ident(&table.name),
+        passes = passes.join(" AND "),
+    );
+    let ids = conn.prepare(&refused)?.query_map([home], |row| row.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    for id in ids {
+        for kind_table in &set.tables {
+            conn.execute(&format!("DELETE FROM {} WHERE {} = ?1", quote_ident(&kind_table.name), owner(kind_table)), [id])?;
+        }
+        conn.execute("UPDATE resource_identity SET seq = 0 WHERE id = ?1", [id])?;
     }
     Ok(())
 }
