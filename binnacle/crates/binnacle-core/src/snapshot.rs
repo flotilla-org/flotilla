@@ -712,6 +712,12 @@ impl<'a> Snapshot<'a> {
         self.grid.action_mark(row)
     }
 
+    /// The parameter form, if any: the action asking, each parameter's
+    /// field text and the field the cursor is on.
+    pub fn row_form(&self) -> Option<crate::actions::RowForm<'a>> {
+        self.grid.row_form()
+    }
+
     /// The Confirming prompt, if any: the action asking and its targets.
     pub fn row_confirm(&self) -> Option<crate::actions::RowConfirm<'a>> {
         self.grid.row_confirm()

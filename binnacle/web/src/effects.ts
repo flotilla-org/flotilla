@@ -85,8 +85,8 @@ export type Effect = Stamped<
   | { type: "FindStepRequested"; query: KeyedFindQuery; from: FindMatch | null; direction: "next" | "previous" }
   /** The row menu opened, or Activate was pressed, on `rows`: answer each with `row_actions_answered`, per origin with a catalogue. */
   | { type: "RowActionsRequested"; rows: bigint[] }
-  /** The user ran the Row Action `action` on `rows`. */
-  | { type: "ActionInvoked"; action: string; rows: bigint[] }
+  /** The user ran the Row Action `action` on `rows`, with its form's `values` by parameter name. */
+  | { type: "ActionInvoked"; action: string; rows: bigint[]; values: Record<string, string | number | boolean> }
   /** The user dismissed the Failed Action Mark of `row`: the Table Source clears it with `set_action_mark`. */
   | { type: "ActionMarkDismissed"; row: bigint }
 >;
@@ -108,7 +108,8 @@ type Field =
   | "from"
   | "direction"
   | "conditions?"
-  | "runs";
+  | "runs"
+  | "values";
 
 const FIELDS: { [T in EffectType]: Record<string, Field> } = {
   TextTyped: { text: "string" },
@@ -129,7 +130,7 @@ const FIELDS: { [T in EffectType]: Record<string, Field> } = {
   FindRequested: { query: "find?" },
   FindStepRequested: { query: "find", from: "from", direction: "direction" },
   RowActionsRequested: { rows: "keys" },
-  ActionInvoked: { action: "string", rows: "keys" },
+  ActionInvoked: { action: "string", rows: "keys", values: "values" },
   ActionMarkDismissed: { row: "key" },
 };
 
@@ -289,6 +290,8 @@ function fits(field: Field, v: unknown): boolean {
       return v === null || (Array.isArray(v) && v.every(isCondition));
     case "runs":
       return Array.isArray(v) && v.every((r) => isRecord(r) && typeof r.start === "number" && typeof r.end === "number");
+    case "values":
+      return isRecord(v) && Object.values(v).every((x) => ["string", "number", "boolean"].includes(typeof x));
     case "key":
       return typeof v === "bigint";
     case "axis":

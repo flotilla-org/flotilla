@@ -118,10 +118,15 @@ pub enum Effect {
     /// Grid shows those until the new ones come.
     RowActionsRequested { rows: Vec<Key> },
     /// The user ran the Row Action `action` on `rows` (the targets it is
-    /// available for, in Key order), from the row menu or by Activate, and
-    /// confirmed it if it asks: the Table Source or the host, whichever
-    /// gave the action, carries it out.
-    ActionInvoked { action: String, rows: Vec<Key> },
+    /// available for, in Key order), from the row menu or by Activate, with
+    /// the `values` its form gave by parameter name (the same for every
+    /// target; empty fields left out), and confirmed it if it asks: the
+    /// Table Source or the host, whichever gave the action, carries it out.
+    ActionInvoked {
+        action: String,
+        rows: Vec<Key>,
+        values: Vec<(String, crate::actions::ParamValue)>,
+    },
     /// The user dismissed the Failed Action Mark of the row with `row`
     /// (Cancel on the row with nothing else to end): the Table Source
     /// clears it with [`crate::Grid::set_action_mark`]. Each Cancel until

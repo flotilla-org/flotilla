@@ -21,6 +21,7 @@ export type {
   ActionMark,
   ActionKind,
   ActionOrigin,
+  ActionParam,
   Availability,
   ColumnMenuOptions,
   RowAction,

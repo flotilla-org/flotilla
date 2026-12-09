@@ -1,10 +1,10 @@
 // Row Actions and the row menu: the catalogue a Table Source or the host
 // gives, each action's availability for one row, the popover the widget
 // draws from the Grid's row menu (`WebGrid.row_menu`), which `x`, a right
-// press on a cell or the context menu key opens, and the dialog it draws
-// from the Confirming prompt (`WebGrid.row_confirm`). The Grid owns both:
-// their keys, cursor, entries and targets; this module only draws them and
-// passes clicks on.
+// press on a cell or the context menu key opens, and the dialogs it draws
+// from the parameter form (`WebGrid.row_form`) and the Confirming prompt
+// (`WebGrid.row_confirm`). The Grid owns them: their keys, cursor, entries,
+// fields and targets; this module only draws them and passes input on.
 //
 // Row Menu Items, the hook Row Actions replace, are here too: the items a
 // host adds to the column menu's row menu. They are deprecated.
@@ -31,6 +31,23 @@ export interface RowAction {
   default?: boolean;
   /** Why it can't run on any row: greyed wherever a row takes it. */
   broken?: string | null;
+  /** What its form asks for before it runs. */
+  params?: ActionParam[];
+}
+
+/**
+ * A parameter an action's form asks for, named `name` in `onAction`'s
+ * `values`: text, a number, `true` or `false`, one of `options`, or a
+ * subject, which greys the action ("needs a picker") until there is a
+ * picker. `default` fills its field when the form opens.
+ */
+export interface ActionParam {
+  name: string;
+  label: string;
+  type: "text" | "number" | "boolean" | "enum" | "subject";
+  options?: string[];
+  required?: boolean;
+  default?: string | null;
 }
 
 /** Whether a row can take an action now. */
@@ -59,6 +76,8 @@ export interface ActionInvoked<RowId = unknown> {
   action: string;
   /** The rows it runs on: the targets (the picks the view shows, else the focused row) it applies to. */
   rowIds: RowId[];
+  /** Its form's values by parameter name, the same for every row; empty fields are left out. */
+  values: Record<string, string | number | boolean>;
 }
 
 /**
@@ -109,6 +128,25 @@ export interface RowConfirm {
   targets: bigint[];
   /** With several targets the count, then the first five targets' lines, then "…and N more". */
   lines: string[];
+}
+
+/** The parameter form, as `WebGrid.row_form` gives it. */
+export interface RowForm {
+  label: string;
+  params: { name: string; label: string; type: ActionParam["type"]; options: string[]; required: boolean }[];
+  /** Each parameter's field text. */
+  fields: string[];
+  /** The field the Grid's cursor is on. */
+  field: number;
+  /** Why each field holds no value yet ("required", "not a number", …), `null` where it does. */
+  problems: (string | null)[];
+}
+
+/** Whether `v` is a parameter form as `WebGrid.row_form` gives it. */
+export function isRowForm(v: unknown): v is RowForm {
+  if (typeof v !== "object" || v === null) return false;
+  const f = v as Record<string, unknown>;
+  return typeof f.label === "string" && Array.isArray(f.params) && Array.isArray(f.fields) && Array.isArray(f.problems);
 }
 
 /** An origin's code for `WebGrid.set_row_actions` and `row_actions_answered`. */
@@ -347,6 +385,147 @@ export function createConfirmDialog(parent: HTMLElement, answer: (yes: boolean) 
       el.append(buttons);
       parent.append(el);
       element = el;
+    },
+    destroy: close,
+  };
+}
+
+export interface FormDialog {
+  /** The dialog while the form is open, else `null`. */
+  readonly element: HTMLElement | null;
+  /** Draws `form` (`null` closes it) centred over the widget. */
+  draw(form: RowForm | null, colors: MenuColors): void;
+  destroy(): void;
+}
+
+/** What the form dialog's input does: fill field `index`, submit, or cancel. */
+export interface FormAnswers {
+  fill(index: number, text: string): void;
+  submit(): void;
+  cancel(): void;
+}
+
+/**
+ * The parameter form's dialog in `parent`: a text field for each text or
+ * number parameter and a list for each boolean or enum one, each with why
+ * it holds no value yet. It takes its own keys: Enter submits and Esc
+ * cancels. It is built once for a form and then only updated, so a field
+ * keeps focus while it is typed in; closing it hands focus to `back`.
+ */
+export function createFormDialog(parent: HTMLElement, answers: FormAnswers, back: () => void): FormDialog {
+  let element: HTMLElement | null = null;
+  let built = "";
+  let controls: (HTMLInputElement | HTMLSelectElement)[] = [];
+  let notes: HTMLElement[] = [];
+  let submit: HTMLButtonElement | null = null;
+  const close = () => {
+    if (element?.contains(document.activeElement)) back();
+    element?.remove();
+    element = null;
+    built = "";
+  };
+  const build = (form: RowForm, colors: MenuColors) => {
+    element?.remove();
+    const el = document.createElement("div");
+    el.className = "binnacle-row-form";
+    el.setAttribute("role", "dialog");
+    el.setAttribute("aria-label", form.label);
+    el.style.cssText = DIALOG_STYLE;
+    Object.assign(el.style, {
+      font: colors.font,
+      color: colors.color,
+      background: colors.background,
+      border: `1px solid ${colors.border}`,
+    });
+    // Presses stay in the dialog, so the Grid does not take them for the cells under it.
+    el.addEventListener("pointerdown", (e) => e.stopPropagation());
+    el.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter") {
+        e.preventDefault();
+        answers.submit();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        answers.cancel();
+      }
+    });
+    const title = document.createElement("div");
+    title.style.fontWeight = "600";
+    title.textContent = form.label;
+    el.append(title);
+    const field = { background: colors.background, color: colors.color, border: `1px solid ${colors.border}` };
+    controls = [];
+    notes = [];
+    form.params.forEach((param, i) => {
+      const row = document.createElement("label");
+      row.style.cssText = "display: grid; grid-template-columns: 8em 1fr; gap: 2px 8px; align-items: center; margin-top: 8px;";
+      const name = document.createElement("span");
+      name.textContent = param.required ? `${param.label} *` : param.label;
+      const choices = param.type === "boolean" ? ["true", "false"] : param.type === "enum" ? param.options : null;
+      let control: HTMLInputElement | HTMLSelectElement;
+      if (choices) {
+        const select = document.createElement("select");
+        for (const choice of ["", ...choices]) select.append(new Option(choice, choice));
+        select.addEventListener("change", () => answers.fill(i, select.value));
+        control = select;
+      } else {
+        const input = document.createElement("input");
+        input.type = "text";
+        if (param.type === "number") input.inputMode = "decimal";
+        input.addEventListener("input", () => answers.fill(i, input.value));
+        control = input;
+      }
+      control.className = "binnacle-row-form-field";
+      control.name = param.name;
+      control.style.cssText = "font: inherit; padding: 2px 4px; border-radius: 4px;";
+      Object.assign(control.style, field);
+      control.value = form.fields[i] ?? "";
+      const note = document.createElement("span");
+      note.className = "binnacle-row-form-problem";
+      note.style.cssText = "grid-column: 2; font-size: 0.85em; opacity: 0.8;";
+      row.append(name, control, note);
+      el.append(row);
+      controls.push(control);
+      notes.push(note);
+    });
+    const buttons = document.createElement("div");
+    buttons.style.cssText = "display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px;";
+    const button = (text: string, run: () => void) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = text;
+      b.style.cssText = BUTTON_STYLE;
+      Object.assign(b.style, { background: colors.background, border: `1px solid ${colors.border}` });
+      b.addEventListener("click", run);
+      return b;
+    };
+    submit = button(form.label, () => answers.submit());
+    submit.dataset.answer = "submit";
+    buttons.append(button("Cancel", () => answers.cancel()), submit);
+    el.append(buttons);
+    parent.append(el);
+    element = el;
+    controls[form.field]?.focus();
+  };
+  return {
+    get element() {
+      return element;
+    },
+    draw(form, colors) {
+      if (!form) return close();
+      const key = JSON.stringify([form.label, form.params, colors]);
+      if (key !== built) {
+        built = key;
+        build(form, colors);
+      }
+      form.problems.forEach((problem, i) => {
+        const control = controls[i];
+        if (control && control !== document.activeElement && control.value !== form.fields[i]) {
+          control.value = form.fields[i] ?? "";
+        }
+        if (notes[i]) notes[i].textContent = problem ?? "";
+      });
+      if (submit) submit.disabled = form.problems.some((p) => p !== null);
     },
     destroy: close,
   };

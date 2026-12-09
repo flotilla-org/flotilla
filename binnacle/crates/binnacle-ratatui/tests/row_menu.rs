@@ -1,18 +1,18 @@
 //! The row menu in the terminal: drawn from the Grid's state under the
 //! focused row, greyed entries dim with their reasons, the help of the
-//! entry under the cursor, and the keys that run its entries; the confirm
-//! prompt inline at the foot.
+//! entry under the cursor, and the keys that run its entries; the
+//! parameter form and the confirm prompt inline at the foot.
 
 use std::time::Duration;
 
 use binnacle_core::{
-    ActionMark, ActionOrigin, Availability, Axis, AxisConfig, Effect, Grid, Key, Picks, RowAction,
-    Viewport,
+    ActionMark, ActionOrigin, ActionParam, Availability, Axis, AxisConfig, Effect, Grid, Key,
+    ParamType, ParamValue, Picks, RowAction, Viewport,
 };
 use binnacle_memory::{PumpSource, pump};
 use binnacle_ratatui::{
     Content, Keymap, MARK_DELAY, PendingMarks, RenderContext, Theme, render_row_confirm,
-    render_row_menu, render_with, row_menu_key, status,
+    render_row_form, render_row_menu, render_with, row_menu_key, status,
 };
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -146,7 +146,7 @@ impl Table {
     fn invoked(&mut self) -> Vec<(String, Vec<Key>)> {
         (self.effects.drain(..))
             .filter_map(|e| match e {
-                Effect::ActionInvoked { action, rows } => Some((action, rows)),
+                Effect::ActionInvoked { action, rows, .. } => Some((action, rows)),
                 _ => None,
             })
             .collect()
@@ -333,4 +333,64 @@ fn the_confirm_prompt_draws_inline_and_takes_y_n_and_enter() {
     t.press(KeyCode::Char('a'));
     assert!(t.press(KeyCode::Char('y')));
     assert_eq!(t.invoked(), [("abandon".to_string(), picked)]);
+}
+
+#[test]
+fn the_form_draws_inline_and_takes_text_choices_and_enter() {
+    let mut t = Table::new(|_| vec![("hold".into(), Availability::Available)]);
+    let hold = RowAction::invoke("hold", "Hold")
+        .key('h')
+        .param(ActionParam::new("reason", "Reason", ParamType::Text).required(true))
+        .param(
+            ActionParam::new(
+                "level",
+                "Level",
+                ParamType::Enum(vec!["low".into(), "high".into()]),
+            )
+            .default_text("low"),
+        );
+    t.grid.set_row_actions(ActionOrigin::Source, vec![hold]);
+    t.press(KeyCode::Char('x'));
+    t.press(KeyCode::Char('h'));
+    t.press(KeyCode::Tab);
+    t.press(KeyCode::Right);
+    let snapshot = t.grid.snapshot();
+    let mut buf = Buffer::empty(Rect::new(0, 0, W, H));
+    let theme = Theme::classic();
+    render_with(
+        &snapshot,
+        &Labels,
+        &RenderContext::new(&theme),
+        buf.area,
+        &mut buf,
+    );
+    render_row_form(&snapshot, &theme, buf.area, &mut buf);
+    insta::assert_snapshot!(text(&buf));
+
+    assert!(t.press(KeyCode::Enter), "the reason is required");
+    assert_eq!(t.invoked(), vec![]);
+    t.press(KeyCode::BackTab);
+    for c in "dock".chars() {
+        t.press(KeyCode::Char(c));
+    }
+    let chord = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL);
+    assert!(
+        row_menu_key(&mut t.grid, &chord),
+        "the form holds a chord, typing nothing"
+    );
+    t.press(KeyCode::Backspace);
+    assert!(t.press(KeyCode::Enter));
+    let values: Vec<_> = (t.effects.drain(..))
+        .filter_map(|e| match e {
+            Effect::ActionInvoked { values, .. } => Some(values),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        values,
+        [vec![
+            ("reason".to_string(), ParamValue::Text("doc".into())),
+            ("level".to_string(), ParamValue::Text("high".into())),
+        ]]
+    );
 }

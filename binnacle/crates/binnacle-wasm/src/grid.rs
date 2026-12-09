@@ -11,7 +11,8 @@ use wasm_bindgen::prelude::*;
 use std::collections::BTreeMap;
 
 use crate::actions::{
-    self, WireActionMark, WireAvailability, WireRowAction, WireRowConfirm, WireRowMark, WireRowMenu,
+    self, WireActionMark, WireAvailability, WireRowAction, WireRowConfirm, WireRowForm,
+    WireRowMark, WireRowMenu,
 };
 use crate::codes::{self, axis, focus_step, position};
 use crate::effect::{
@@ -732,6 +733,29 @@ impl WebGrid {
             })
         });
         to_js(&prompt)
+    }
+
+    /// The parameter form, or `null`: `{ label, params, fields, field,
+    /// problems }`.
+    pub fn row_form(&mut self) -> JsValue {
+        to_js(
+            &self
+                .grid
+                .snapshot()
+                .row_form()
+                .as_ref()
+                .map(WireRowForm::from),
+        )
+    }
+
+    /// Sets the text of the form's field `index`.
+    pub fn fill_param(&mut self, index: usize, text: &str) {
+        self.grid.fill_param(index, text);
+    }
+
+    /// Submits the form once every field holds a value of its type.
+    pub fn submit_params(&mut self) {
+        self.grid.submit_params();
     }
 
     /// Answers the Confirming prompt: yes runs the action once its targets'

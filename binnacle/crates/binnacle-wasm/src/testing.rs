@@ -6,9 +6,9 @@ use binnacle_core::{
     Action, Aggregate, AggregateValue, Axis, AxisConfig, ChangeNotice, Compared, Comparison,
     Condition, ConditionState, Cursor, Depth, DrillDown, DropTarget, Edge, Effect, FilterSpec,
     FindDirection, FindMatch, FindQuery, FocusStep, Form, Grid, GroupOf, Grouping, HeaderPlacement,
-    Key, Level, Mode, Modifiers, MoveRefusal, OpenState, Outline, Placement, Placements,
-    PointerEvent, Rect, Scalar, Searched, Snapshot, SortColumn, SortSpec, Stamped, Support,
-    TextQuery, TextSupport, Totals, Value, ViewEdit, ViewSpec, Viewport,
+    Key, Level, Mode, Modifiers, MoveRefusal, OpenState, Outline, ParamValue, Placement,
+    Placements, PointerEvent, Rect, Scalar, Searched, Snapshot, SortColumn, SortSpec, Stamped,
+    Support, TextQuery, TextSupport, Totals, Value, ViewEdit, ViewSpec, Viewport,
 };
 use serde::Serialize;
 
@@ -845,6 +845,11 @@ pub fn every_effect() -> Vec<WireStamped> {
         Effect::ActionInvoked {
             action: "convoy.abandon".into(),
             rows: vec![row],
+            values: vec![
+                ("reason".into(), ParamValue::Text("stale".into())),
+                ("after".into(), ParamValue::Number(2.5)),
+                ("force".into(), ParamValue::Boolean(true)),
+            ],
         },
         Effect::ActionMarkDismissed { row },
     ]

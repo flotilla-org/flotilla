@@ -71,10 +71,10 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use binnacle_core::{
-    ActionOrigin, AggregateValue, Availability, Axis, AxisConfig, Condition, ConditionKind, Depth,
-    DrillDown, EditEnd, Effect, Expand, FindQuery, Form, GRAND_TOTAL, Grid, Grouping, HeaderSpan,
-    ItemKind, Key, Level, Outline, Picks, Placement, Position, RowAction, VALUES_FIELD, Value,
-    ViewSpec, Viewport,
+    ActionOrigin, ActionParam, AggregateValue, Availability, Axis, AxisConfig, Condition,
+    ConditionKind, Depth, DrillDown, EditEnd, Effect, Expand, FindQuery, Form, GRAND_TOTAL, Grid,
+    Grouping, HeaderSpan, ItemKind, Key, Level, Outline, ParamType, ParamValue, Picks, Placement,
+    Position, RowAction, VALUES_FIELD, Value, ViewSpec, Viewport,
 };
 use binnacle_group::{Figure, GroupedMemory, SUMMARY_KEY_BIT};
 use binnacle_memory::{FindStep, MemorySource, PumpSource, pump};
@@ -82,8 +82,8 @@ use binnacle_ratatui::{
     COPY_LIMIT, Chooser, ColorSupport, ColumnFilter, Content, ContentText, Control, Controls,
     FindBar, FindStatus, HeaderMenu, Keymap, Layout, Mouse, PendingMarks, Preset, RenderContext,
     Theme, begin_frame, column_disclosure_at, corner_level_at, disclosure_at, gather,
-    render_conditions, render_editor, render_row_confirm, render_row_menu, render_with,
-    row_menu_key, status, wheel,
+    render_conditions, render_editor, render_row_confirm, render_row_form, render_row_menu,
+    render_with, row_menu_key, status, wheel,
 };
 use ratatui::crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers,
@@ -312,6 +312,7 @@ impl Tracking {
                 .key('k')
                 .help("Where the shipment is now")
                 .picks(Picks::Each)
+                .param(ActionParam::new("note", "Note", ParamType::Text))
                 .confirm("Track {id} from {port}"),
         ]
     }
@@ -641,9 +642,16 @@ fn main() -> io::Result<()> {
                             ..
                         } => note = described(&d),
                         Effect::EditCancelled { .. } => editor = None,
-                        Effect::ActionInvoked { action, rows: keys } => {
+                        Effect::ActionInvoked {
+                            action,
+                            rows: keys,
+                            values,
+                        } => {
                             if let Some(s) = keys.first().and_then(|k| rows.get(k.0 as usize)) {
                                 note = format!("{action}: {}", s.id);
+                                if let Some((_, ParamValue::Text(text))) = values.first() {
+                                    note = format!("{note} ({text})");
+                                }
                             }
                         }
                         _ => {}
@@ -740,6 +748,7 @@ fn main() -> io::Result<()> {
                     layout.grid,
                     frame.buffer_mut(),
                 );
+                render_row_form(&snapshot, &themes[theme], layout.grid, frame.buffer_mut());
                 render_row_confirm(&snapshot, &themes[theme], layout.grid, frame.buffer_mut(), |row, name| {
                     let col = HEADERS.iter().position(|h| *h == name)?;
                     Some(text.cell(row, Key(col as u64)))

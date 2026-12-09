@@ -1,6 +1,6 @@
 // Row Actions: 20 rows with string IDs over two columns, editable. The
 // Table Source gives "Restart" (the default where available), "Open logs"
-// and "Abandon" (on each pick, asking first), greyed on even rows; the host
+// and "Abandon" (on each pick, with a form, asking first), greyed on even rows; the host
 // adds "Copy link". "row-3" takes none of the source's. With `?none` there
 // are no Row Actions at all. `window.fixture` reaches the widget and records
 // every action run, activation, commit and Action Mark dismissed, which it
@@ -13,7 +13,7 @@ const COLS = ["state", "since"];
 
 const fixture = {
   widget: null as unknown as GridWidget<string, string, string>,
-  actions: [] as { action: string; rowIds: string[] }[],
+  actions: [] as { action: string; rowIds: string[]; values: Record<string, unknown> }[],
   activated: [] as string[],
   committed: [] as string[],
   dismissed: [] as string[],
@@ -49,6 +49,10 @@ const sourceActions: RowActionProvider<string> = {
       destructive: true,
       picks: "each",
       confirm: "{state} since {since}",
+      params: [
+        { name: "reason", label: "Reason", type: "text" },
+        { name: "after", label: "After (hours)", type: "number" },
+      ],
     },
   ],
   rowActions: (rowId) => {

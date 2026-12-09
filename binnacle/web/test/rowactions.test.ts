@@ -1,11 +1,12 @@
 // Seam 2 for Row Actions: catalogues and availability cross into the wasm
-// Grid, and its row menu, Confirming prompt and Effects come back as
+// Grid, and its row menu, parameter form, Confirming prompt and Effects
+// come back as
 // `rowitems.ts` reads them.
 
 import { beforeAll, expect, test } from "vitest";
 import { isEffect, type Effect } from "../src/effects";
 import { createKeymap } from "../src/keymap";
-import { isRowConfirm, isRowMenu, ORIGIN_CODE, type Availability, type RowAction } from "../src/rowitems";
+import { isRowConfirm, isRowForm, isRowMenu, ORIGIN_CODE, type Availability, type RowAction } from "../src/rowitems";
 import { fromRows } from "../src/rows";
 import { Harness } from "./harness";
 import { loadForTests } from "./wasm";
@@ -126,7 +127,61 @@ test("over picks the menu splits, and the prompt fills its lines and runs on tho
   h.grid.row_actions_answered(ORIGIN_CODE.source, 0n, { abandon: { type: "available" } });
   h.grid.row_actions_answered(ORIGIN_CODE.source, 3n, {});
   const invoked = effects(h).filter((e) => e.type === "ActionInvoked");
-  expect(invoked).toEqual([{ type: "ActionInvoked", action: "abandon", rows: [0n], generation: expect.any(Number) }]);
+  expect(invoked).toEqual([{ type: "ActionInvoked", action: "abandon", rows: [0n], values: {}, generation: expect.any(Number) }]);
   expect(h.grid.row_confirm(() => undefined)).toBeNull();
+  h.destroy();
+});
+
+test("the form crosses with its parameters, and its typed values come back with the action", () => {
+  const h = harness();
+  const hold: RowAction = {
+    id: "hold",
+    kind: "invoke",
+    label: "Hold",
+    key: "h",
+    params: [
+      { name: "hours", label: "Hours", type: "number", required: true },
+      { name: "urgent", label: "Urgent", type: "boolean", default: "false" },
+      { name: "level", label: "Level", type: "enum", options: ["low", "high"] },
+    ],
+  };
+  h.grid.set_row_actions(ORIGIN_CODE.source, [hold]);
+  h.grid.open_row_menu();
+  h.grid.row_actions_answered(ORIGIN_CODE.source, 1n, { hold: { type: "available" } });
+  h.grid.type_text("h");
+  const form: unknown = h.grid.row_form();
+  if (!isRowForm(form)) throw new Error("no form");
+  expect(form).toEqual({
+    label: "Hold",
+    params: [
+      { name: "hours", label: "Hours", type: "number", options: [], required: true, default: null },
+      { name: "urgent", label: "Urgent", type: "boolean", options: [], required: false, default: "false" },
+      { name: "level", label: "Level", type: "enum", options: ["low", "high"], required: false, default: null },
+    ],
+    fields: ["", "false", ""],
+    field: 0,
+    problems: ["required", null, null],
+  });
+
+  h.grid.fill_param(0, "two");
+  h.grid.submit_params();
+  expect(effects(h).filter((e) => e.type === "ActionInvoked")).toEqual([]);
+  expect((h.grid.row_form() as { problems: unknown[] }).problems[0]).toBe("not a number");
+  h.grid.fill_param(0, "2.5");
+  h.grid.fill_param(2, "high");
+  h.grid.submit_params();
+  // With no prompt it runs as a confirmed action does, its target asked again.
+  h.grid.row_actions_answered(ORIGIN_CODE.source, 1n, { hold: { type: "available" } });
+  const invoked = effects(h).filter((e) => e.type === "ActionInvoked");
+  expect(invoked).toEqual([
+    {
+      type: "ActionInvoked",
+      action: "hold",
+      rows: [1n],
+      values: { hours: 2.5, urgent: false, level: "high" },
+      generation: expect.any(Number),
+    },
+  ]);
+  expect(h.grid.row_form()).toBeNull();
   h.destroy();
 });

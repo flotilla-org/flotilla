@@ -4,11 +4,13 @@
 //! host's, each greyed as answered or as its catalogue breaks it; and
 //! Activate runs what a naive reading of the chain picks. Over any picks
 //! and filter, the menu acts on the picks the view shows, else the focused
-//! row, and runs an action only on the targets it applies to.
+//! row, and runs an action only on the targets it applies to. Over any
+//! parameters and any text typed, the form opens with the defaults and
+//! submits only values of each parameter's type.
 
 use binnacle_core::{
-    Action, ActionKind, ActionOrigin, Availability, Axis, AxisConfig, ChangeNotice, Effect, Grid,
-    Key, Located, Picks, RowAction, Viewport,
+    Action, ActionKind, ActionOrigin, ActionParam, Availability, Axis, AxisConfig, ChangeNotice,
+    Effect, Grid, Key, Located, ParamType, ParamValue, Picks, RowAction, Viewport,
 };
 use hegel::TestCase;
 use hegel::generators as gs;
@@ -187,6 +189,7 @@ fn activate_runs_the_available_default_else_open_else_activates(tc: TestCase) {
         Some((id, ..)) => Effect::ActionInvoked {
             action: id.clone(),
             rows: vec![ROW],
+            values: Vec::new(),
         },
         None => Effect::Activated {
             row: ROW,
@@ -361,7 +364,113 @@ fn the_menu_acts_on_the_picks_the_view_shows_else_the_focused_row(tc: TestCase) 
         [Effect::ActionInvoked {
             action: want[index].0.clone(),
             rows: want[index].2.clone(),
+            values: Vec::new(),
         }],
         "only the targets it applies to"
     );
+}
+
+/// Texts a field may hold: empty, of some type, or of none.
+const TEXTS: [&str; 9] = [
+    "", "x", "low", "true", "false", "2", " 2.5 ", "1e400", "nan",
+];
+
+/// A drawn parameter, and the text typed into its field, if any.
+#[hegel::composite]
+fn param(tc: &TestCase) -> (ActionParam, Option<String>) {
+    let ty = tc.draw(gs::sampled_from(vec![
+        ParamType::Text,
+        ParamType::Number,
+        ParamType::Boolean,
+        ParamType::Enum(vec!["low".into(), "high".into()]),
+    ]));
+    let text = || gs::sampled_from(TEXTS.iter().map(|t| t.to_string()).collect::<Vec<_>>());
+    let mut param = ActionParam::new("", "Field", ty).required(tc.draw(gs::booleans()));
+    if let Some(default) = tc.draw(gs::optional(text())) {
+        param = param.default_text(default);
+    }
+    (param, tc.draw(gs::optional(text())))
+}
+
+/// What a naive reading of the types makes of `text`: no value when it is
+/// empty and not required, else a value, else none at all.
+fn value(param: &ActionParam, text: &str) -> Result<Option<ParamValue>, ()> {
+    if text.is_empty() {
+        return if param.required { Err(()) } else { Ok(None) };
+    }
+    let value = match &param.ty {
+        ParamType::Text => ParamValue::Text(text.into()),
+        ParamType::Number => match text.trim().parse::<f64>() {
+            Ok(n) if n.is_finite() => ParamValue::Number(n),
+            _ => return Err(()),
+        },
+        ParamType::Boolean if text == "true" || text == "false" => {
+            ParamValue::Boolean(text == "true")
+        }
+        ParamType::Enum(options) if options.iter().any(|o| o == text) => {
+            ParamValue::Text(text.into())
+        }
+        _ => return Err(()),
+    };
+    Ok(Some(value))
+}
+
+#[hegel::test(test_cases = 500)]
+fn the_form_opens_with_the_defaults_and_submits_only_values_of_each_type(tc: TestCase) {
+    let drawn: Vec<(ActionParam, Option<String>)> =
+        tc.draw(gs::vecs(param()).min_size(1).max_size(4));
+    let mut action = RowAction::invoke("act", "Act");
+    for (i, (param, _)) in drawn.iter().enumerate() {
+        let mut param = param.clone();
+        param.name = format!("p{i}");
+        action = action.param(param);
+    }
+    let entries = [Drawn {
+        origin: ActionOrigin::Source,
+        action: action.clone(),
+        answer: Some(Availability::Available),
+    }];
+    let mut grid = grid(&entries);
+    grid.action(Action::OpenRowMenu);
+    answer(&mut grid, &entries);
+    grid.choose_row_action(0);
+    let defaults: Vec<String> = (action.params.iter())
+        .map(|p| p.default.clone().unwrap_or_default())
+        .collect();
+    assert_eq!(grid.snapshot().row_form().unwrap().fields, defaults);
+
+    let mut texts = defaults;
+    for (i, (_, typed)) in drawn.iter().enumerate() {
+        if let Some(text) = typed {
+            grid.fill_param(i, text.clone());
+            texts[i] = text.clone();
+        }
+    }
+    while grid.poll_effect().is_some() {}
+    grid.action(Action::Activate);
+    // Submitted, it asks its target again first.
+    answer(&mut grid, &entries);
+    let checked: Result<Vec<_>, ()> = (action.params.iter().zip(&texts))
+        .map(|(p, t)| Ok(value(p, t)?.map(|v| (p.name.clone(), v))))
+        .collect();
+    let invoked: Vec<Effect> = std::iter::from_fn(|| grid.poll_effect())
+        .map(|s| s.effect)
+        .filter(|e| !matches!(e, Effect::RowActionsRequested { .. }))
+        .collect();
+    match checked {
+        Ok(values) => {
+            let values = values.into_iter().flatten().collect();
+            let want = Effect::ActionInvoked {
+                action: "act".into(),
+                rows: vec![ROW],
+                values,
+            };
+            assert_eq!(invoked, [want], "fields {texts:?}");
+            assert!(grid.snapshot().row_form().is_none());
+        }
+        Err(()) => {
+            assert_eq!(invoked, [], "fields {texts:?} hold no values");
+            assert!(grid.snapshot().row_form().is_some(), "the form stays open");
+        }
+    }
 }

@@ -5,13 +5,13 @@
 use std::collections::BTreeMap;
 
 use binnacle_core::{
-    ActionKind, ActionMark, ActionOrigin, Availability, Picks, RowAction, RowConfirm, RowMenu,
-    RowMenuEntry,
+    ActionKind, ActionMark, ActionOrigin, ActionParam, Availability, ParamType, Picks, RowAction,
+    RowConfirm, RowForm, RowMenu, RowMenuEntry,
 };
 use serde::{Deserialize, Serialize};
 
 /// A Row Action as JS gives it: `{ id, kind, label, help?, key?, picks?,
-/// confirm?, destructive?, default?, broken? }`.
+/// confirm?, destructive?, default?, broken?, params? }`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WireRowAction {
     pub id: String,
@@ -31,6 +31,72 @@ pub struct WireRowAction {
     pub default: bool,
     #[serde(default)]
     pub broken: Option<String>,
+    #[serde(default)]
+    pub params: Vec<WireActionParam>,
+}
+
+/// A parameter as JS gives it: `{ name, label, type, options?, required?,
+/// default? }`, `type` one of "text", "number", "boolean", "enum" (with
+/// `options`) or "subject".
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WireActionParam {
+    pub name: String,
+    pub label: String,
+    #[serde(rename = "type")]
+    pub ty: WireParamType,
+    #[serde(default)]
+    pub options: Vec<String>,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default)]
+    pub default: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WireParamType {
+    Text,
+    Number,
+    Boolean,
+    Enum,
+    Subject,
+}
+
+impl From<&ActionParam> for WireActionParam {
+    fn from(p: &ActionParam) -> Self {
+        let (ty, options) = match &p.ty {
+            ParamType::Text => (WireParamType::Text, Vec::new()),
+            ParamType::Number => (WireParamType::Number, Vec::new()),
+            ParamType::Boolean => (WireParamType::Boolean, Vec::new()),
+            ParamType::Enum(options) => (WireParamType::Enum, options.clone()),
+            ParamType::Subject => (WireParamType::Subject, Vec::new()),
+        };
+        WireActionParam {
+            name: p.name.clone(),
+            label: p.label.clone(),
+            ty,
+            options,
+            required: p.required,
+            default: p.default.clone(),
+        }
+    }
+}
+
+impl From<WireActionParam> for ActionParam {
+    fn from(w: WireActionParam) -> Self {
+        let ty = match w.ty {
+            WireParamType::Text => ParamType::Text,
+            WireParamType::Number => ParamType::Number,
+            WireParamType::Boolean => ParamType::Boolean,
+            WireParamType::Enum => ParamType::Enum(w.options),
+            WireParamType::Subject => ParamType::Subject,
+        };
+        let param = ActionParam::new(w.name, w.label, ty).required(w.required);
+        match w.default {
+            Some(text) => param.default_text(text),
+            None => param,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,6 +232,9 @@ impl From<WireRowAction> for RowAction {
         if let Some(reason) = w.broken {
             action = action.broken(reason);
         }
+        for param in w.params {
+            action = action.param(param.into());
+        }
         action
     }
 }
@@ -255,6 +324,31 @@ impl WireRowConfirm {
             destructive: prompt.action.destructive,
             targets: prompt.targets.iter().map(|k| k.0).collect(),
             lines: prompt.lines(cell),
+        }
+    }
+}
+
+/// The parameter form: `{ label, params, fields, field, problems }`, each
+/// field's text and why it holds no value yet (`null` where it does).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct WireRowForm {
+    pub label: String,
+    pub params: Vec<WireActionParam>,
+    pub fields: Vec<String>,
+    pub field: f64,
+    pub problems: Vec<Option<String>>,
+}
+
+impl From<&RowForm<'_>> for WireRowForm {
+    fn from(f: &RowForm<'_>) -> Self {
+        WireRowForm {
+            label: f.action.label.clone(),
+            params: f.action.params.iter().map(WireActionParam::from).collect(),
+            fields: f.fields.to_vec(),
+            field: f.field as f64,
+            problems: (0..f.fields.len())
+                .map(|i| f.problem(i).map(String::from))
+                .collect(),
         }
     }
 }

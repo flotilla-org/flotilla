@@ -17,10 +17,10 @@ use std::sync::Arc;
 
 use binnacle_core::{
     Action, ActionMark, AggregateValue, Axis, Depth, Edge, FocusStep, Grid, Grouping, ItemKind,
-    Key, Position, Snapshot, VALUES_FIELD,
+    Key, ParamType, Position, Snapshot, VALUES_FIELD,
 };
 use ratatui::buffer::Buffer;
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 
@@ -1165,19 +1165,33 @@ impl HeaderMenu {
     }
 }
 
-/// Takes a key while the Grid's row menu ([`Snapshot::row_menu`]) or its
-/// Confirming prompt ([`Snapshot::row_confirm`]) is open, as the Grid's
-/// Actions: in the menu Up and Down move its cursor (Home and End to the
-/// ends), Enter runs the entry under it, Esc closes it, and a character runs
-/// the entry with that key; in the prompt `y` confirms, `n` and Esc cancel,
-/// and Enter cancels a destructive action and confirms any other. It takes
-/// every key while either is open, so check it before the
-/// [`crate::Controls`] and the [`crate::Keymap`]; returns whether it took
-/// the key.
+/// Takes a key while the Grid's row menu ([`Snapshot::row_menu`]), its
+/// parameter form ([`Snapshot::row_form`]) or its Confirming prompt
+/// ([`Snapshot::row_confirm`]) is open, as the Grid's Actions: in the menu
+/// Up and Down move its cursor (Home and End to the ends), Enter runs the
+/// entry under it, Esc closes it, and a character runs the entry with that
+/// key; in the form Up, Down and Tab move between fields, characters and
+/// Backspace edit the field, Left and Right step a boolean or enum field
+/// through its choices, Enter submits and Esc closes it; in the prompt `y`
+/// confirms, `n` and Esc cancel, and Enter cancels a destructive action and
+/// confirms any other. It takes every key while any is open, so check it
+/// before the [`crate::Controls`] and the [`crate::Keymap`]; returns
+/// whether it took the key.
 pub fn row_menu_key(grid: &mut Grid, event: &KeyEvent) -> bool {
-    let open = {
+    let (open, edit) = {
         let snapshot = grid.snapshot();
-        snapshot.row_menu().is_some() || snapshot.row_confirm().is_some()
+        let form = snapshot.row_form();
+        let edit = form.as_ref().and_then(|form| {
+            let (i, text) = (form.field, form.fields.get(form.field)?);
+            let choices = match &form.action.params.get(i)?.ty {
+                ParamType::Boolean => vec!["true".to_string(), "false".to_string()],
+                ParamType::Enum(options) => options.clone(),
+                _ => Vec::new(),
+            };
+            Some((i, text.clone(), choices))
+        });
+        let open = snapshot.row_menu().is_some() || snapshot.row_confirm().is_some();
+        (open || form.is_some(), edit)
     };
     if event.kind == KeyEventKind::Release || !open {
         return false;
@@ -1188,6 +1202,42 @@ pub fn row_menu_key(grid: &mut Grid, event: &KeyEvent) -> bool {
         forward,
         extend: false,
     };
+    if let Some((i, mut text, choices)) = edit {
+        let choose = |by: isize| {
+            let n = choices.len() as isize;
+            let next = match choices.iter().position(|c| *c == text) {
+                Some(at) => (at as isize + by).rem_euclid(n),
+                None if by > 0 => 0,
+                None => n - 1,
+            };
+            choices[next as usize].clone()
+        };
+        let chord = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        let filled = match event.code {
+            KeyCode::Char(c) if !event.modifiers.intersects(chord) => {
+                text.push(c);
+                Some(text)
+            }
+            KeyCode::Backspace => {
+                text.pop();
+                Some(text)
+            }
+            KeyCode::Right if !choices.is_empty() => Some(choose(1)),
+            KeyCode::Left if !choices.is_empty() => Some(choose(-1)),
+            KeyCode::Tab | KeyCode::BackTab => {
+                grid.action(step(FocusStep::Item, event.code == KeyCode::Tab));
+                return true;
+            }
+            // The keys the form shares with the menu, below.
+            KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End => None,
+            KeyCode::Enter | KeyCode::Esc => None,
+            _ => return true,
+        };
+        if let Some(text) = filled {
+            grid.fill_param(i, text);
+            return true;
+        }
+    }
     let action = match event.code {
         KeyCode::Up => step(FocusStep::Item, false),
         KeyCode::Down => step(FocusStep::Item, true),
@@ -1374,6 +1424,60 @@ pub fn render_row_confirm(
     let mut x = area.x;
     let dim = theme.body.patch(theme.row_number);
     put_text(buf, &mut x, area.bottom() - 1, area.right(), &keys, dim);
+}
+
+/// Draws the Grid's parameter form ([`Snapshot::row_form`]) inline across
+/// the foot of `area`: the action's label, then each parameter's label and
+/// field, the field under the cursor marked, with why a field holds no
+/// value yet, then the keys.
+pub fn render_row_form(snapshot: &Snapshot, theme: &Theme, area: Rect, buf: &mut Buffer) {
+    let area = area.intersection(buf.area);
+    let Some(form) = snapshot.row_form().filter(|_| area.height >= 3) else {
+        return;
+    };
+    let params = &form.action.params;
+    let height = (params.len() as u16 + 2).min(area.height);
+    let top = area.bottom() - height;
+    for y in top..area.bottom() {
+        let mut x = area.x;
+        let blank = " ".repeat(area.width.into());
+        put_text(buf, &mut x, y, area.right(), &blank, theme.body);
+    }
+    let mut x = area.x;
+    let bold = theme.body.add_modifier(Modifier::BOLD);
+    let label = format!(" {}", form.action.label);
+    put_text(buf, &mut x, top, area.right(), &label, bold);
+    for (i, param) in params.iter().enumerate() {
+        let y = top + 1 + i as u16;
+        if y + 1 >= area.bottom() {
+            break;
+        }
+        let mut x = area.x;
+        let marker = if i == form.field { " > " } else { "   " };
+        let star = if param.required { "*" } else { "" };
+        let head = format!("{marker}{}{star}: ", param.label);
+        put_text(buf, &mut x, y, area.right(), &head, theme.body);
+        let text = form.fields.get(i).map_or("", String::as_str);
+        let style = match i == form.field {
+            true => theme.focus,
+            false => theme.body,
+        };
+        put_text(buf, &mut x, y, area.right(), &format!("{text} "), style);
+        if let Some(problem) = form.problem(i) {
+            put_text(
+                buf,
+                &mut x,
+                y,
+                area.right(),
+                &format!(" {problem}"),
+                theme.error,
+            );
+        }
+    }
+    let mut x = area.x;
+    let dim = theme.body.patch(theme.row_number);
+    let keys = " ↑↓ field  ←→ choose  Enter submit  Esc cancel";
+    put_text(buf, &mut x, area.bottom() - 1, area.right(), keys, dim);
 }
 
 fn capital(noun: &str) -> String {

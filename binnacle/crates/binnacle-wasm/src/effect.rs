@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use binnacle_core::{
     Axis, Comparison, Condition, ConditionKind, Edge, Effect, FacetOpening, FacetSubject,
-    FilterSpec, FindDirection, FindMatch, FindQuery, Key, Scalar, Searched, SortColumn,
+    FilterSpec, FindDirection, FindMatch, FindQuery, Key, ParamValue, Scalar, Searched, SortColumn,
     SortDirection, SortSpec, Stamped, TextQuery, Value, ViewEdit, ViewSpec,
 };
 use serde::{Deserialize, Serialize};
@@ -709,6 +709,7 @@ pub enum WireEffect {
     ActionInvoked {
         action: String,
         rows: Vec<u64>,
+        values: BTreeMap<String, WireParamValue>,
     },
     ActionMarkDismissed {
         row: u64,
@@ -718,6 +719,16 @@ pub enum WireEffect {
         presentation: Option<String>,
         opening: WireFacetOpening,
     },
+}
+
+/// A parameter's value, as `ActionInvoked` carries it: a string, a number
+/// or a boolean.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum WireParamValue {
+    Text(String),
+    Number(f64),
+    Boolean(bool),
 }
 
 /// What a Facet opens, as `FacetOpened` carries it.
@@ -845,9 +856,23 @@ impl From<Effect> for WireEffect {
             Effect::RowActionsRequested { rows } => WireEffect::RowActionsRequested {
                 rows: rows.into_iter().map(k).collect(),
             },
-            Effect::ActionInvoked { action, rows } => WireEffect::ActionInvoked {
+            Effect::ActionInvoked {
+                action,
+                rows,
+                values,
+            } => WireEffect::ActionInvoked {
                 action,
                 rows: rows.into_iter().map(k).collect(),
+                values: (values.into_iter())
+                    .map(|(name, v)| {
+                        let v = match v {
+                            ParamValue::Text(t) => WireParamValue::Text(t),
+                            ParamValue::Number(n) => WireParamValue::Number(n),
+                            ParamValue::Boolean(b) => WireParamValue::Boolean(b),
+                        };
+                        (name, v)
+                    })
+                    .collect(),
             },
             Effect::ActionMarkDismissed { row } => WireEffect::ActionMarkDismissed { row: k(row) },
             Effect::FacetOpened {

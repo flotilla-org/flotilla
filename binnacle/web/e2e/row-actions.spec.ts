@@ -2,8 +2,8 @@
 // key open the row menu the Grid holds, drawn under the row: the Open
 // actions, then the Table Source's, then the host's, greyed ones with their
 // condition. Its keys and clicks run an entry, reported through `onAction`;
-// Esc closes it. Over picks it splits each entry, and an action that asks
-// first opens a dialog. Enter runs the row's default action, else its first
+// Esc closes it. Over picks it splits each entry; an action with
+// parameters opens a form first, and one that asks first a dialog. Enter runs the row's default action, else its first
 // Open action, else activates as without actions. A row's Failed Action
 // Mark heads its menu and is its band's tooltip, until Esc dismisses it.
 
@@ -18,6 +18,7 @@ const run = <T = unknown>(page: Page, body: string) =>
 
 const menu = (page: Page) => page.getByRole("menu", { name: "Row actions" });
 const dialog = (page: Page) => page.getByRole("alertdialog", { name: "Abandon" });
+const form = (page: Page) => page.getByRole("dialog", { name: "Abandon" });
 
 /** Focuses the first cell of `rowId`, the grid holding the keyboard. */
 async function focusRow(page: Page, rowId: string) {
@@ -25,7 +26,8 @@ async function focusRow(page: Page, rowId: string) {
   await page.locator("#grid textarea").focus();
 }
 
-const actions = (page: Page) => run<{ action: string; rowIds: string[] }[]>(page, "return f.actions");
+const actions = (page: Page) =>
+  run<{ action: string; rowIds: string[]; values: Record<string, unknown> }[]>(page, "return f.actions");
 
 test.beforeEach(async ({ page }) => {
   await page.goto("/e2e/fixtures/row-actions.html");
@@ -59,6 +61,8 @@ test("a key runs its entry, the source's or the host's", async ({ page }) => {
   await expect(menu(page).getByRole("menuitem")).toHaveCount(4);
   await page.keyboard.press("a");
   await expect(menu(page)).toHaveCount(0);
+  await expect(form(page)).toBeVisible();
+  await page.keyboard.press("Enter");
   await expect(dialog(page)).toContainText("row-5.state since row-5.since");
   await page.keyboard.press("y");
   await expect(dialog(page)).toHaveCount(0);
@@ -68,8 +72,8 @@ test("a key runs its entry, the source's or the host's", async ({ page }) => {
   await page.keyboard.press("c");
   await expect(menu(page)).toHaveCount(0);
   expect(await actions(page)).toEqual([
-    { action: "abandon", rowIds: ["row-5"] },
-    { action: "copy-link", rowIds: ["row-5"] },
+    { action: "abandon", rowIds: ["row-5"], values: {} },
+    { action: "copy-link", rowIds: ["row-5"], values: {} },
   ]);
   // No key typed into the menu started an edit.
   expect(await run(page, "return f.frame.editing")).toBeNull();
@@ -85,7 +89,7 @@ test("the arrows move the menu's cursor and Enter runs the entry under it", asyn
   await expect(menu(page)).toContainText("Starts it again");
   await page.keyboard.press("Enter");
   await expect(menu(page)).toHaveCount(0);
-  expect(await actions(page)).toEqual([{ action: "restart", rowIds: ["row-5"] }]);
+  expect(await actions(page)).toEqual([{ action: "restart", rowIds: ["row-5"], values: {} }]);
   // Focus stayed on the row the menu was on.
   expect(await run(page, "return f.frame.focusIds")).toEqual({ row: "row-5", col: "state" });
 });
@@ -109,6 +113,7 @@ test("over picks the menu splits, and the dialog runs on the picks an action app
     "cCopy link (acts on one row)",
   ]);
   await page.keyboard.press("a");
+  await page.keyboard.press("Enter");
   await expect(dialog(page).locator(".binnacle-row-confirm-line")).toHaveText([
     "3 rows",
     "row-5.state since row-5.since",
@@ -122,9 +127,42 @@ test("over picks the menu splits, and the dialog runs on the picks an action app
   await page.keyboard.press("x");
   await expect(menu(page).getByRole("menuitem")).toHaveCount(4);
   await page.keyboard.press("a");
+  await form(page).getByRole("button", { name: "Abandon" }).click();
   await dialog(page).getByRole("button", { name: "Abandon (y)" }).click();
   await expect(dialog(page)).toHaveCount(0);
-  await expect.poll(() => actions(page)).toEqual([{ action: "abandon", rowIds: ["row-5", "row-7", "row-9"] }]);
+  await expect.poll(() => actions(page)).toEqual([{ action: "abandon", rowIds: ["row-5", "row-7", "row-9"], values: {} }]);
+});
+
+test("the form takes its fields' keys, checks their types, and its values follow the prompt", async ({ page }) => {
+  await focusRow(page, "row-5");
+  await page.keyboard.press("x");
+  await page.keyboard.press("a");
+  await expect(form(page).getByRole("textbox", { name: "Reason" })).toBeFocused();
+  // Esc cancels the form.
+  await page.keyboard.press("Escape");
+  await expect(form(page)).toHaveCount(0);
+  await page.locator("#grid textarea").focus();
+  await page.keyboard.press("x");
+  await page.keyboard.press("a");
+  await expect(form(page).getByRole("textbox", { name: "Reason" })).toBeFocused();
+  // Typing fills the field, not the cells or the menu.
+  await page.keyboard.type("stale");
+  await page.keyboard.press("Tab");
+  await page.keyboard.type("two");
+  await expect(form(page).locator(".binnacle-row-form-problem").nth(1)).toHaveText("not a number");
+  await expect(form(page).getByRole("button", { name: "Abandon" })).toBeDisabled();
+  await page.keyboard.press("Enter");
+  await expect(dialog(page)).toHaveCount(0);
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.type("2");
+  await page.keyboard.press("Enter");
+  await expect(form(page)).toHaveCount(0);
+  await expect(dialog(page)).toBeVisible();
+  await page.keyboard.press("y");
+  await expect.poll(() => actions(page)).toEqual([{ action: "abandon", rowIds: ["row-5"], values: { reason: "stale", after: 2 } }]);
+  expect(await run(page, "return f.frame.editing")).toBeNull();
 });
 
 test("a right press on a cell focuses its row and opens its menu; a click runs an entry", async ({ page }) => {
@@ -135,7 +173,7 @@ test("a right press on a cell focuses its row and opens its menu; a click runs a
   await expect(menu(page).getByRole("menuitem")).toHaveCount(4);
   await menu(page).getByRole("menuitem", { name: /Open logs/ }).click();
   await expect(menu(page)).toHaveCount(0);
-  expect(await actions(page)).toEqual([{ action: "logs", rowIds: ["row-7"] }]);
+  expect(await actions(page)).toEqual([{ action: "logs", rowIds: ["row-7"], values: {} }]);
 });
 
 test("the context menu key opens the row menu", async ({ page }) => {
@@ -149,12 +187,12 @@ test("the context menu key opens the row menu", async ({ page }) => {
 test("Enter runs the default action, else the first Open action, else activates", async ({ page }) => {
   await focusRow(page, "row-1");
   await page.keyboard.press("Enter");
-  await expect.poll(() => actions(page)).toEqual([{ action: "restart", rowIds: ["row-1"] }]);
+  await expect.poll(() => actions(page)).toEqual([{ action: "restart", rowIds: ["row-1"], values: {} }]);
   // On an even row Restart is greyed: Open logs runs.
   await focusRow(page, "row-2");
   await page.keyboard.press("Enter");
   await expect.poll(async () => (await actions(page)).length).toBe(2);
-  expect((await actions(page))[1]).toEqual({ action: "logs", rowIds: ["row-2"] });
+  expect((await actions(page))[1]).toEqual({ action: "logs", rowIds: ["row-2"], values: {} });
   // row-3 takes none of the source's: Enter activates.
   await focusRow(page, "row-3");
   await page.keyboard.press("Enter");

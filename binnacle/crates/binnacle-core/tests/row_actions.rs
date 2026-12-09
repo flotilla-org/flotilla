@@ -2,15 +2,17 @@
 //! host's, availability asked only for the focused row when the row menu
 //! opens or Activate is pressed, greyed entries with their reasons, the
 //! menu's order and keys, the Activate chain, and `ActionInvoked`; the
-//! Confirming prompt's keys and lines, and targets changing under it.
+//! Confirming prompt's keys and lines, and targets changing under it; the
+//! parameter form ahead of the prompt.
 
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
 
 use binnacle_core::{
-    Action, ActionOrigin, Availability, Axis, AxisConfig, Button, Effect, FocusStep, Grid, Key,
-    Picks, PointerEvent, Position, RowAction, RowConfirm, Viewport,
+    Action, ActionOrigin, ActionParam, Availability, Axis, AxisConfig, Button, Effect, FocusStep,
+    Grid, Key, ParamType, ParamValue, Picks, PointerEvent, Position, RowAction, RowConfirm,
+    Viewport,
 };
 use binnacle_memory::PumpSource;
 use binnacle_testkit::{KeyedTable, Scenario, ScenarioSource};
@@ -98,7 +100,7 @@ fn menu_labels(s: &mut Scenario<ActionTable>) -> Vec<String> {
 fn invoked(effects: &[Effect]) -> Vec<(String, Vec<Key>)> {
     (effects.iter())
         .filter_map(|e| match e {
-            Effect::ActionInvoked { action, rows } => Some((action.clone(), rows.clone())),
+            Effect::ActionInvoked { action, rows, .. } => Some((action.clone(), rows.clone())),
             _ => None,
         })
         .collect()
@@ -622,4 +624,114 @@ fn the_prompt_counts_several_targets_then_shows_five_lines() {
         targets: &targets[..1],
     };
     assert_eq!(one.lines(cell), ["Abandon n1 {other}?"]);
+}
+
+#[test]
+fn the_form_comes_before_the_prompt_and_its_values_go_to_every_target() {
+    let catalogue = vec![
+        RowAction::invoke("abandon", "Abandon")
+            .key('a')
+            .picks(Picks::Each)
+            .confirm("Abandon {name}")
+            .param(ActionParam::new("reason", "Reason", ParamType::Text).required(true))
+            .param(ActionParam::new("force", "Force", ParamType::Boolean).default_text("false")),
+    ];
+    let mut s = table(catalogue, Rc::new(|_| available(&["abandon"])));
+    s.input(|g| {
+        for k in [1, 3, 4] {
+            g.pick(Axis::Rows, Key(k));
+        }
+    });
+    s.frame(V);
+    let down = |forward| Action::MoveFocus {
+        axis: Axis::Rows,
+        by: FocusStep::Item,
+        forward,
+        extend: false,
+    };
+    let open = |s: &mut Scenario<ActionTable>| {
+        s.input(|g| g.action(Action::OpenRowMenu));
+        s.frame(V);
+        s.input(|g| g.action(Action::TypeText("a".into())));
+    };
+
+    open(&mut s);
+    s.input(|g| g.action(Action::Cancel));
+    assert!(s.frame(V).row_form().is_none(), "Esc cancels the form");
+
+    open(&mut s);
+    s.input(|g| {
+        g.action(down(true));
+        g.action(Action::Activate);
+    });
+    let snapshot = s.frame(V);
+    let form = snapshot.row_form().expect("the reason is required");
+    assert_eq!(form.field, 1, "a move along the rows moves between fields");
+    assert!(snapshot.row_confirm().is_none());
+    s.input(|g| {
+        g.action(down(false));
+        g.fill_param(0, "stale");
+        g.action(Action::Activate);
+    });
+    assert!(invoked(&s.effects()).is_empty(), "it asks first");
+    assert!(s.frame(V).row_confirm().is_some(), "then the prompt");
+    s.input(|g| g.action(Action::TypeText("y".into())));
+    let values = (s.effects().into_iter())
+        .find_map(|e| match e {
+            Effect::ActionInvoked { rows, values, .. } => Some((rows, values)),
+            _ => None,
+        })
+        .expect("it runs once confirmed");
+    assert_eq!(
+        values,
+        (
+            picked(),
+            vec![
+                ("reason".into(), ParamValue::Text("stale".into())),
+                ("force".into(), ParamValue::Boolean(false)),
+            ]
+        )
+    );
+}
+
+#[test]
+fn a_form_with_no_prompt_runs_on_the_targets_still_picked_once_submitted() {
+    let catalogue = vec![
+        RowAction::invoke("note", "Note")
+            .picks(Picks::Each)
+            .param(ActionParam::new("text", "Text", ParamType::Text)),
+    ];
+    let mut s = table(catalogue, Rc::new(|_| available(&["note"])));
+    s.input(|g| {
+        for k in [1, 3, 4] {
+            g.pick(Axis::Rows, Key(k));
+        }
+        g.action(Action::OpenRowMenu);
+    });
+    s.frame(V);
+    s.input(|g| {
+        g.choose_row_action(0);
+        g.unpick(Axis::Rows, Key(3));
+        g.submit_params();
+    });
+    let effects = s.effects();
+    assert_eq!(
+        invoked(&effects),
+        [(String::from("note"), vec![Key(1), Key(4)])]
+    );
+}
+
+#[test]
+fn a_subject_parameter_greys_the_action_with_needs_a_picker() {
+    let catalogue = vec![
+        RowAction::invoke("assign", "Assign").param(ActionParam::new(
+            "to",
+            "To",
+            ParamType::Subject,
+        )),
+    ];
+    let mut s = table(catalogue, Rc::new(|_| available(&["assign"])));
+    s.input(|g| g.action(Action::OpenRowMenu));
+    s.frame(V);
+    assert_eq!(menu_labels(&mut s), ["Assign (needs a picker)"]);
 }

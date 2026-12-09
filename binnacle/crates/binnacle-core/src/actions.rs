@@ -3,9 +3,9 @@
 //! host action provider adds its own; the Grid asks for each action's
 //! availability only for the targets (the picks the view shows, else the
 //! focused row), when the row menu opens or Activate is pressed, and never
-//! for every row. It holds the catalogue, the open menu and the Confirming
-//! state, and emits `ActionInvoked` for the action run, or `FacetOpened`
-//! for an Open action with a route. The Action Marks
+//! for every row. It holds the catalogue, the open menu, the parameter
+//! form and the Confirming state, and emits `ActionInvoked` for the action
+//! run, or `FacetOpened` for an Open action with a route. The Action Marks
 //! the Table Source sets on rows it holds by Key, so they survive sorting,
 //! filtering and Resync.
 
@@ -74,6 +74,8 @@ pub struct RowAction {
     pub destructive: bool,
     pub default: bool,
     pub broken: Option<String>,
+    /// What its form asks for before it runs.
+    pub params: Vec<ActionParam>,
 }
 
 impl RowAction {
@@ -99,6 +101,7 @@ impl RowAction {
             destructive: false,
             default: false,
             broken: None,
+            params: Vec::new(),
         }
     }
 
@@ -137,6 +140,98 @@ impl RowAction {
         self.broken = Some(reason.into());
         self
     }
+
+    /// Adds `param` to its form, after those before. Names are unique:
+    /// `ActionInvoked` gives each value by its name.
+    pub fn param(mut self, param: ActionParam) -> Self {
+        self.params.push(param);
+        self
+    }
+}
+
+/// What a parameter takes: any text (spaces count as text), a number
+/// (surrounding spaces ignored), exactly `true` or `false`, exactly one of
+/// `options`, or a subject, which no form can ask for yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ParamType {
+    Text,
+    Number,
+    Boolean,
+    Enum(Vec<String>),
+    Subject,
+}
+
+/// A parameter a Row Action's form asks for, named `name` in
+/// `ActionInvoked`, with its field's text filled from `default` when the
+/// form opens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ActionParam {
+    pub name: String,
+    pub label: String,
+    pub ty: ParamType,
+    pub required: bool,
+    pub default: Option<String>,
+}
+
+impl ActionParam {
+    pub fn new(name: impl Into<String>, label: impl Into<String>, ty: ParamType) -> Self {
+        ActionParam {
+            name: name.into(),
+            label: label.into(),
+            ty,
+            required: false,
+            default: None,
+        }
+    }
+
+    pub fn required(mut self, required: bool) -> Self {
+        self.required = required;
+        self
+    }
+
+    pub fn default_text(mut self, text: impl Into<String>) -> Self {
+        self.default = Some(text.into());
+        self
+    }
+
+    /// The value `text` gives it: none when empty and not required, else
+    /// the reason it is not one (only its type is checked).
+    fn check(&self, text: &str) -> Result<Option<ParamValue>, &'static str> {
+        if text.is_empty() {
+            return match self.required {
+                true => Err("required"),
+                false => Ok(None),
+            };
+        }
+        match &self.ty {
+            ParamType::Text => Ok(ParamValue::Text(text.into())),
+            ParamType::Number => (text.trim().parse::<f64>().ok())
+                .filter(|n| n.is_finite())
+                .map(ParamValue::Number)
+                .ok_or("not a number"),
+            ParamType::Boolean => match text {
+                "true" => Ok(ParamValue::Boolean(true)),
+                "false" => Ok(ParamValue::Boolean(false)),
+                _ => Err("not true or false"),
+            },
+            ParamType::Enum(options) => match options.iter().any(|o| o == text) {
+                true => Ok(ParamValue::Text(text.into())),
+                false => Err("not an option"),
+            },
+            ParamType::Subject => Err(NEEDS_PICKER),
+        }
+        .map(Some)
+    }
+}
+
+/// A parameter's value as `ActionInvoked` carries it; an enum's option is
+/// its text.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ParamValue {
+    Text(String),
+    Number(f64),
+    Boolean(bool),
 }
 
 /// Whether a row can take a Row Action now: it can, it can't because
@@ -156,6 +251,8 @@ impl Availability {
 
 /// What a `one` action says while two or more rows are its targets.
 const ONE_ROW: &str = "acts on one row";
+/// What an action with a subject-typed parameter says.
+const NEEDS_PICKER: &str = "needs a picker";
 /// How many targets' lines a confirm prompt shows.
 const CONFIRM_LINES: usize = 5;
 
@@ -245,6 +342,25 @@ pub struct RowMenu<'a> {
 pub enum ActionMark {
     Pending { progress: Option<String> },
     Failed { reason: String },
+}
+
+/// The parameter form, as a Snapshot gives it: the action asking, each
+/// parameter's field text in the order the action gives them, and the
+/// field the cursor is on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RowForm<'a> {
+    pub action: &'a RowAction,
+    pub fields: &'a [String],
+    pub field: usize,
+}
+
+impl RowForm<'_> {
+    /// Why field `index` holds no value for its parameter, if it doesn't:
+    /// "required", "not a number", "not true or false" or "not an option".
+    pub fn problem(&self, index: usize) -> Option<&'static str> {
+        let (param, text) = (self.action.params.get(index)?, self.fields.get(index)?);
+        param.check(text).err()
+    }
 }
 
 /// The Confirming state, as a Snapshot gives it: the action asking, and the
@@ -351,7 +467,18 @@ struct Confirming {
     origin: ActionOrigin,
     id: String,
     targets: Vec<Key>,
+    values: Vec<(String, ParamValue)>,
     confirmed: bool,
+}
+
+/// An action whose form is open: its targets, and each parameter's field.
+#[derive(Clone, Debug)]
+struct Filling {
+    origin: ActionOrigin,
+    id: String,
+    targets: Vec<Key>,
+    fields: Vec<String>,
+    field: usize,
 }
 
 /// The Grid's Row Action state.
@@ -368,6 +495,7 @@ pub(crate) struct ActionState {
     activating: Option<Key>,
     /// The Action Marks the Table Source has set, by row Key.
     marks: HashMap<Key, ActionMark>,
+    form: Option<Filling>,
     confirming: Option<Confirming>,
 }
 
@@ -421,6 +549,11 @@ impl ActionState {
                     Some(reason) => Availability::Broken {
                         reason: reason.clone(),
                     },
+                    None if action.params.iter().any(|p| p.ty == ParamType::Subject) => {
+                        Availability::Inapplicable {
+                            condition: NEEDS_PICKER.into(),
+                        }
+                    }
                     None if action.picks == Picks::One && targets > 1 => {
                         Availability::Inapplicable {
                             condition: ONE_ROW.into(),
@@ -487,7 +620,8 @@ impl Grid {
     /// row), or Activate waits on it. While neither the Table Source nor the
     /// host declares any, Activate emits `Activated` at once and the row
     /// menu does not open. A catalogue that changes closes the row menu and
-    /// the Confirming prompt, and drops an action waiting on availability.
+    /// the form and the Confirming prompt, and drops an action waiting on
+    /// availability.
     pub fn set_row_actions(&mut self, origin: ActionOrigin, actions: Vec<RowAction>) {
         if self.actions.catalogue[origin.index()] == actions {
             return;
@@ -495,6 +629,7 @@ impl Grid {
         self.actions.catalogue[origin.index()] = actions;
         self.close_row_menu();
         self.actions.activating = None;
+        self.actions.form = None;
         self.actions.confirming = None;
         self.actions.asked = None;
     }
@@ -577,9 +712,10 @@ impl Grid {
         }
     }
 
-    /// What running the action `id` on `rows` emits: `FacetOpened` if it
-    /// runs on one row that gave a route for it, else `ActionInvoked`.
-    fn run_effect(&self, id: String, rows: Vec<Key>) -> Effect {
+    /// What running the action `id` on `rows` with `values` emits:
+    /// `FacetOpened` if it runs on one row that gave a route for it, else
+    /// `ActionInvoked`.
+    fn run_effect(&self, id: String, rows: Vec<Key>, values: Vec<(String, ParamValue)>) -> Effect {
         let route = match (self.actions.asked.as_ref(), rows.as_slice()) {
             (Some(asked), [row]) => (asked.targets.iter().position(|k| k == row))
                 .and_then(|t| asked.routes[t].iter().find(|(r, _)| *r == id)),
@@ -591,7 +727,11 @@ impl Grid {
                 presentation: route.presentation.clone(),
                 opening: route.opening.clone(),
             },
-            None => Effect::ActionInvoked { action: id, rows },
+            None => Effect::ActionInvoked {
+                action: id,
+                rows,
+                values,
+            },
         }
     }
 
@@ -650,10 +790,14 @@ impl Grid {
         self.focus.and_then(|f| f[0].key)
     }
 
-    /// Closes the row menu, or the Confirming prompt, running nothing.
+    /// Closes the row menu, the form or the Confirming prompt, running
+    /// nothing.
     pub fn close_row_menu(&mut self) {
         if self.actions.prompting().is_some() {
             self.actions.confirming = None;
+            self.pending_damage.selection = true;
+        }
+        if self.actions.form.take().is_some() {
             self.pending_damage.selection = true;
         }
         self.close_menu();
@@ -667,7 +811,9 @@ impl Grid {
     }
 
     pub(crate) fn row_menu_open(&self) -> bool {
-        self.actions.menu.is_some() || self.actions.prompting().is_some()
+        self.actions.menu.is_some()
+            || self.actions.form.is_some()
+            || self.actions.prompting().is_some()
     }
 
     /// Runs the open row menu's entry at `index` (a click on it) on the
@@ -688,20 +834,83 @@ impl Grid {
         self.close_menu();
     }
 
-    /// Runs action `id` of `origin` on `targets`, or opens the Confirming
-    /// prompt first if it has a confirm template.
+    /// Runs action `id` of `origin` on `targets`: opens its form first if
+    /// it has parameters, with each field's default filled, else its
+    /// Confirming prompt if it has a confirm template.
     fn run(&mut self, origin: ActionOrigin, id: String, targets: Vec<Key>) {
-        if (self.actions.find(origin, &id)).is_some_and(|a| a.confirm.is_some()) {
+        // An action no catalogue holds any more runs nothing.
+        let Some(action) = self.actions.find(origin, &id) else {
+            return;
+        };
+        self.pending_damage.selection = true;
+        if !action.params.is_empty() {
+            let fields = (action.params.iter())
+                .map(|p| p.default.clone().unwrap_or_default())
+                .collect();
+            self.actions.form = Some(Filling {
+                origin,
+                id,
+                targets,
+                fields,
+                field: 0,
+            });
+        } else if action.confirm.is_some() {
             self.actions.confirming = Some(Confirming {
                 origin,
                 id,
                 targets,
+                values: Vec::new(),
                 confirmed: false,
             });
-            self.pending_damage.selection = true;
         } else {
-            let effect = self.run_effect(id, targets);
+            let effect = self.run_effect(id, targets, Vec::new());
             self.push(effect);
+        }
+    }
+
+    /// Sets the text of the open form's field `index`. Adapters hold the
+    /// text being typed, as with a cell edit, and give it here.
+    pub fn fill_param(&mut self, index: usize, text: impl Into<String>) {
+        if let Some(field) = (self.actions.form.as_mut()).and_then(|f| f.fields.get_mut(index)) {
+            *field = text.into();
+            self.pending_damage.selection = true;
+        }
+    }
+
+    /// Submits the open form once every field holds a value of its
+    /// parameter's type (or is empty and not required): the action goes on
+    /// to its Confirming prompt, else runs, as a confirmed action does, on
+    /// its targets still available and still picks the view shows, with
+    /// the values, the same for every target. Nothing happens otherwise.
+    pub fn submit_params(&mut self) {
+        let Some(form) = &self.actions.form else {
+            return;
+        };
+        let Some(action) = self.actions.find(form.origin, &form.id) else {
+            return;
+        };
+        let mut values = Vec::new();
+        for (param, text) in action.params.iter().zip(&form.fields) {
+            match param.check(text) {
+                Ok(Some(value)) => values.push((param.name.clone(), value)),
+                Ok(None) => {}
+                Err(_) => return,
+            }
+        }
+        let confirmed = action.confirm.is_none();
+        let Some(form) = self.actions.form.take() else {
+            return;
+        };
+        self.pending_damage.selection = true;
+        self.actions.confirming = Some(Confirming {
+            origin: form.origin,
+            id: form.id,
+            targets: form.targets,
+            values,
+            confirmed: false,
+        });
+        if confirmed {
+            self.look_again();
         }
     }
 
@@ -719,6 +928,12 @@ impl Grid {
             self.actions.confirming = None;
             return;
         }
+        self.look_again();
+    }
+
+    /// Confirms the Confirming action and asks for its targets'
+    /// availability again, to run once every origin has answered.
+    fn look_again(&mut self) {
         let Some(c) = self.actions.confirming.as_mut() else {
             return;
         };
@@ -738,17 +953,19 @@ impl Grid {
         let rows: Vec<Key> = (c.targets.into_iter())
             .filter(|k| still.contains(k) && (shown.contains(k) || focused == Some(*k)))
             .collect();
-        let effect = (!rows.is_empty()).then(|| self.run_effect(c.id, rows));
+        let effect = (!rows.is_empty()).then(|| self.run_effect(c.id, rows, c.values));
         self.actions.asked = None;
         if let Some(effect) = effect {
             self.push(effect);
         }
     }
 
-    /// Takes an Action while the row menu or the Confirming prompt is open,
-    /// which holds it. In the menu the cursor moves along the rows, Activate
-    /// runs the entry under it, text runs the entry whose key it is, and
-    /// Cancel (or the menu key again) closes it. In the prompt `y` confirms,
+    /// Takes an Action while the row menu, the form or the Confirming prompt
+    /// is open, which holds it. In the menu the cursor moves along the rows,
+    /// Activate runs the entry under it, text runs the entry whose key it
+    /// is, and Cancel (or the menu key again) closes it. In the form a move
+    /// along the rows moves between fields, Activate submits and Cancel
+    /// closes it. In the prompt `y` confirms,
     /// `n` and Cancel cancel, and Activate cancels a destructive action and
     /// confirms any other. Scrolling passes through; anything else is
     /// ignored. Returns whether it took the Action.
@@ -767,6 +984,29 @@ impl Grid {
                 Action::Activate => self.confirm_row_action(!destructive),
                 Action::TypeText(text) if text == "y" => self.confirm_row_action(true),
                 Action::TypeText(text) if text == "n" => self.confirm_row_action(false),
+                _ => {}
+            }
+            return true;
+        }
+        if let Some(form) = self.actions.form.as_mut() {
+            match action {
+                Action::Cancel => self.close_row_menu(),
+                Action::Activate => self.submit_params(),
+                &Action::MoveFocus {
+                    axis: Axis::Rows,
+                    by,
+                    forward,
+                    ..
+                } => {
+                    let last = form.fields.len().saturating_sub(1);
+                    form.field = match (by, forward) {
+                        (FocusStep::Item, true) => (form.field + 1).min(last),
+                        (FocusStep::Item, false) => form.field.saturating_sub(1),
+                        (_, true) => last,
+                        (_, false) => 0,
+                    };
+                    self.pending_damage.selection = true;
+                }
                 _ => {}
             }
             return true;
@@ -877,6 +1117,16 @@ impl Grid {
             answered: self.actions.ready(),
             cursor: cursor.min(entries.len().saturating_sub(1)),
             entries,
+        })
+    }
+
+    /// The parameter form, for the Snapshot.
+    pub(crate) fn row_form(&self) -> Option<RowForm<'_>> {
+        let form = self.actions.form.as_ref()?;
+        Some(RowForm {
+            action: self.actions.find(form.origin, &form.id)?,
+            fields: &form.fields,
+            field: form.field,
         })
     }
 

@@ -21,8 +21,10 @@ import { createScrollMapping, type ScrollMapping, type ScrollPort } from "./scro
 import { cellText, plainText, type RendererChoice } from "./renderer";
 import {
   createConfirmDialog,
+  createFormDialog,
   createRowActionMenu,
   isRowConfirm,
+  isRowForm,
   isRowMenu,
   ORIGIN_CODE,
   readActionMarks,
@@ -31,6 +33,7 @@ import {
   type ActionOrigin,
   type Availability,
   type ConfirmDialog,
+  type FormDialog,
   type MenuColors,
   type RowActionMenu,
   type RowActionProvider,
@@ -440,6 +443,7 @@ export class GridWidget<RowId = unknown, ColId = unknown, V = unknown> {
   private capped: { axis: AxisName; cap: number } | null = null;
   private readonly rowActionMenu: RowActionMenu;
   private readonly confirmDialog: ConfirmDialog;
+  private readonly formDialog: FormDialog;
   /** The text of each cell the Confirming prompt names, by row Key and column, `null` where the source gave none. */
   private readonly confirmCells = new Map<string, string | null>();
   /** The cells the prompt has asked the source for. */
@@ -568,7 +572,8 @@ export class GridWidget<RowId = unknown, ColId = unknown, V = unknown> {
         if (!at) return false;
         return at.axis === "cols" ? this.openColumnMenu(at.id as ColId) : this.openRowMenu(at.id as RowId);
       },
-      rowMenuOpen: () => this.grid.row_menu() !== null || this.grid.row_confirm(() => undefined) !== null,
+      rowMenuOpen: () =>
+        this.grid.row_menu() !== null || this.grid.row_form() !== null || this.grid.row_confirm(() => undefined) !== null,
       openColumnMenu: () => {
         if (!this.columnMenu) return false;
         // After the next frame, so a focus move just made has landed.
@@ -679,6 +684,21 @@ export class GridWidget<RowId = unknown, ColId = unknown, V = unknown> {
       drainEffects(this.parts);
       this.schedule();
     });
+    const answered = (run: () => void) => () => {
+      run();
+      drainEffects(this.parts);
+      this.schedule();
+    };
+    // In the layer, so focus in its fields stays in the widget.
+    this.formDialog = createFormDialog(
+      this.layer,
+      {
+        fill: (index, text) => answered(() => this.grid.fill_param(index, text))(),
+        submit: answered(() => this.grid.submit_params()),
+        cancel: answered(() => this.grid.close_row_menu()),
+      },
+      () => this.layer.querySelector<HTMLElement>(".binnacle-input")?.focus({ preventScroll: true }),
+    );
 
     // A capped sizer's offsets are placed once the scroll ends: on `scrollend`, which waits out
     // an animation however slow its frames, or else once the scroller has been still a while.
@@ -734,6 +754,7 @@ export class GridWidget<RowId = unknown, ColId = unknown, V = unknown> {
     this.input.destroy();
     this.rowActionMenu.destroy();
     this.confirmDialog.destroy();
+    this.formDialog.destroy();
     this.aria.destroy();
     this.feed.destroy();
     this.listeners.clear();
@@ -1851,6 +1872,8 @@ export class GridWidget<RowId = unknown, ColId = unknown, V = unknown> {
     this.last = snapshot;
     this.input.place(snapshot);
     this.drawRowMenu(snapshot);
+    const form: unknown = this.grid.row_form();
+    this.formDialog.draw(isRowForm(form) ? form : null, this.menuColors());
     this.drawRowConfirm();
     this.aria.frame(snapshot, painted, () => this.feed.content(snapshot));
     if (again) this.schedule();
@@ -2053,7 +2076,7 @@ export class GridWidget<RowId = unknown, ColId = unknown, V = unknown> {
 
   private dispatch(effect: Effect): void {
     if (effect.type === "RowActionsRequested") return this.answerRowActions(effect.rows);
-    if (effect.type === "ActionInvoked") return this.invoked(effect.action, effect.rows);
+    if (effect.type === "ActionInvoked") return this.invoked(effect.action, effect.rows, effect.values);
     if (effect.type === "ActionMarkDismissed") return this.markDismissed(effect.row);
     if (effect.type === "Locate") this.aria.locate(effect.axis, effect.key);
     if (effect.type === "CopyRequested") return this.copy(effect.rows, effect.cols, effect.rowLabels);
@@ -2115,12 +2138,12 @@ export class GridWidget<RowId = unknown, ColId = unknown, V = unknown> {
   }
 
   /** Tells the app of a Row Action run on `rows`. */
-  private invoked(action: string, rows: bigint[]): void {
+  private invoked(action: string, rows: bigint[], values: ActionInvoked["values"]): void {
     const rowIds = rows.flatMap((row) => {
       const id = this.feed.rowId(row);
       return id === undefined ? [] : [id];
     });
-    this.options.onAction?.({ action, rowIds });
+    this.options.onAction?.({ action, rowIds, values });
   }
 
   private markDismissed(row: bigint): void {
