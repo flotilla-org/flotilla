@@ -263,12 +263,11 @@ pub fn read_resource_document(document: &Value) -> Result<Vec<String>, ResourceE
     if version != expected {
         return Err(ResourceError::decode(format!("apiVersion: expected {expected}, got {version}")));
     }
-    let mut unknown = dispatch_resource_kind!(registered.resource, authored_spec(&decoded.spec))?;
-    if let Some(status) = document.get("status").filter(|status| !status.is_null()) {
+    let status = document.get("status").filter(|status| !status.is_null());
+    if let Some(status) = status {
         dispatch_resource_kind!(registered.resource, validate_observation_decisions(status))?;
-        unknown.extend(dispatch_resource_kind!(registered.resource, authored_status(status))?);
     }
-    Ok(unknown)
+    undeclared_fields(registered, Some(&decoded.spec), status)
 }
 
 /// Refuses a document whose spec or status holds a field this build's type for its kind
@@ -276,14 +275,23 @@ pub fn read_resource_document(document: &Value) -> Result<Vec<String>, ResourceE
 pub fn refuse_unknown_resource_fields(document: &Value) -> Result<(), ResourceError> {
     let kind = document.get("kind").and_then(Value::as_str).ok_or_else(|| ResourceError::decode("kind: missing or non-string"))?;
     let registered = lookup_resource_kind(kind)?;
-    let mut unknown = match document.get("spec") {
+    refuse_unknown(undeclared_fields(registered, document.get("spec"), document.get("status").filter(|status| !status.is_null()))?)
+}
+
+/// The paths of the fields `spec` and `status` hold that `registered`'s types do not declare.
+fn undeclared_fields(
+    registered: &RegisteredResourceKind,
+    spec: Option<&Value>,
+    status: Option<&Value>,
+) -> Result<Vec<String>, ResourceError> {
+    let mut unknown = match spec {
         Some(spec) => dispatch_resource_kind!(registered.resource, authored_spec(spec))?,
         None => Vec::new(),
     };
-    if let Some(status) = document.get("status").filter(|status| !status.is_null()) {
+    if let Some(status) = status {
         unknown.extend(dispatch_resource_kind!(registered.resource, authored_status(status))?);
     }
-    refuse_unknown(unknown)
+    Ok(unknown)
 }
 
 fn refuse_unknown(unknown: Vec<String>) -> Result<(), ResourceError> {
