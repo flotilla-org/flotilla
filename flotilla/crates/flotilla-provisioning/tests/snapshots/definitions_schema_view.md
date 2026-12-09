@@ -12,7 +12,7 @@ Kind tables only; the shared tables are in `definitions.sql`.
 | `fleet_designation` | root | 7 | – | – | – |
 | `forge` | root | 6 | – | `forge_hosts` (child) | – |
 | `forge_hosts` | child | 2 | – | – | – |
-| `credential_grant` | root | 5 | – | `credential_grant_host_action_hosts` (child), `credential_grant_projects` (child), `credential_grant_repositories` (child), `credential_grant_roles` (child), `credential_grant_credentials` (child), `credential_grant_landing_credentials` (child) | – |
+| `credential_grant` | root | 6 | – | `credential_grant_host_action_hosts` (child), `credential_grant_projects` (child), `credential_grant_repositories` (child), `credential_grant_roles` (child), `credential_grant_credentials` (child), `credential_grant_landing_credentials` (child) | – |
 | `credential_grant_host_action_hosts` | child | 2 | – | – | – |
 | `credential_grant_projects` | child | 2 | – | – | – |
 | `credential_grant_repositories` | child | 2 | – | – | – |
