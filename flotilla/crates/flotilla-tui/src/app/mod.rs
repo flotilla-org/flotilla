@@ -538,10 +538,6 @@ pub struct AppHandoff {
     dismissed_status_ids: HashSet<usize>,
     show_debug: bool,
     help_scroll: u16,
-    /// Shim `tui-handoff-command-echo`: reads the older handoff shape. Retires when no handoff
-    /// written by an older build is read.
-    #[serde(default, rename = "command_echo", skip_serializing)]
-    _previous_command_echo: Option<String>,
     /// Added with the notification stack; one-generation handoffs omit it.
     #[serde(default)]
     notifications: Notifications,
@@ -557,7 +553,6 @@ impl App {
             dismissed_status_ids: self.ui.status_bar.dismissed_status_ids.clone(),
             show_debug: self.ui.show_debug,
             help_scroll: self.ui.help_scroll,
-            _previous_command_echo: None,
             notifications: self.ui.notifications.clone(),
             event_log: crate::event_log::handoff_entries(),
         }

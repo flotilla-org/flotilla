@@ -194,7 +194,7 @@ async fn idle_crew_nudges_are_bounded_and_credential_staged() {
             snapshot.exit = Some(flotilla_resources::ExitDeclaration::standard_table());
             snapshot.stall_nudges.insert(
                 "work/coder".to_string(),
-                flotilla_resources::StallNudgePolicy { max_per_episode: limit, max_refusals: None, idle_grace_seconds: Some(0) },
+                flotilla_resources::StallNudgePolicy { max_per_episode: limit, idle_grace_seconds: Some(0) },
             );
         })
         .await;
@@ -1119,10 +1119,9 @@ async fn coder() -> Coder {
             .subpaths(Vec::new())
             .build()];
         snapshot.exit = Some(flotilla_resources::ExitDeclaration::standard_table());
-        snapshot.stall_nudges.insert(
-            "work/coder".to_string(),
-            flotilla_resources::StallNudgePolicy { max_per_episode: 2, max_refusals: None, idle_grace_seconds: Some(0) },
-        );
+        snapshot
+            .stall_nudges
+            .insert("work/coder".to_string(), flotilla_resources::StallNudgePolicy { max_per_episode: 2, idle_grace_seconds: Some(0) });
         snapshot.turn_delivery.insert(
             REVIEW_RULE.to_string(),
             flotilla_resources::TurnDeliveryRule::builder()
