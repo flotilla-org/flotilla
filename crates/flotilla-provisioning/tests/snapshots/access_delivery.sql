@@ -79,7 +79,7 @@ CREATE TABLE "access_delivery" (
 CREATE TABLE "access_delivery_needs" (
   "access_delivery" INTEGER NOT NULL,
   "key" TEXT NOT NULL,
-  "mechanism" TEXT NOT NULL CHECK ("mechanism" IN ('fd', 'fu', 'hrl', 'hrs', 'hwl', 'hws', 'pu')),
+  "mechanism" TEXT NOT NULL,
   "digest" TEXT NOT NULL,
   "at" INTEGER NOT NULL,
   PRIMARY KEY ("access_delivery", "key"),
