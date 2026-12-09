@@ -124,6 +124,28 @@ mod desk_later {
     }
 }
 
+/// A pass a later build declares closed: one whose record holds a part the build does not declare
+/// reads as unread, not as the parts it does.
+mod pass_open {
+    use flotilla_schema::Stored;
+
+    #[derive(Debug, Clone, PartialEq, Eq, Stored)]
+    #[store(kind = "Pass", code = "k4")]
+    pub struct Pass {
+        pub holder: String,
+    }
+}
+
+mod pass_closed {
+    use flotilla_schema::Stored;
+
+    #[derive(Debug, Clone, PartialEq, Eq, Stored)]
+    #[store(kind = "Pass", code = "k4", closed)]
+    pub struct Pass {
+        pub holder: String,
+    }
+}
+
 fn earlier_kinds() -> KindRegistry {
     let mut kinds = KindRegistry::new();
     kinds.register::<earlier::Ticket>().expect("earlier ticket");
@@ -304,6 +326,37 @@ fn a_later_build_opens_a_replica_holding_a_row_its_guards_refuse() {
         Ok(())
     })
     .expect("read");
+}
+
+// Behaviour: a build declaring a kind closed opens a store whose table for it an earlier build
+// created, adding the store's `unread` column and keeping the table's records.
+#[test]
+fn a_closed_kinds_table_gains_its_unread_column_at_open() {
+    let kinds = |closed: bool| {
+        let mut kinds = KindRegistry::new();
+        if closed {
+            kinds.register::<pass_closed::Pass>().expect("closed pass");
+        } else {
+            kinds.register::<pass_open::Pass>().expect("pass");
+        }
+        kinds
+    };
+    let mut store = Store::open(Connection::open_in_memory().expect("SQLite"), "home", kinds(false)).expect("earlier store");
+    let mut write = store.write().expect("write");
+    write.insert("front", &pass_open::Pass { holder: "robin".into() }, &origin()).expect("pass");
+    write.commit().expect("commit");
+
+    let mut store = Store::open(store.into_connection(), "home", kinds(true)).expect("the closed build opens the store");
+    assert_eq!(load::<pass_closed::Pass>(&mut store, "front", "home"), pass_closed::Pass { holder: "robin".into() });
+    let connection = store.into_connection();
+    let columns: Vec<String> = connection
+        .prepare("SELECT name FROM pragma_table_info('pass')")
+        .expect("columns")
+        .query_map([], |row| row.get(0))
+        .expect("columns")
+        .collect::<rusqlite::Result<_>>()
+        .expect("columns");
+    assert_eq!(columns, ["id", "version", "holder", "unread"]);
 }
 
 /// One round of `far`'s stream into `near`, from where `near` holds it, as the daemon asks.

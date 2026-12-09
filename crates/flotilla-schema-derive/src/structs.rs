@@ -34,6 +34,9 @@ pub(crate) fn expand(input: &DeriveInput, fields: &FieldsNamed, type_attrs: Type
         if let Some(named) = &type_attrs.named_by_address {
             return Err(refuse(named, "`named_by_address` belongs on a plain kind, not a spec"));
         }
+        if let Some(closed) = &type_attrs.closed {
+            return Err(refuse(closed, "`closed` belongs on a plain kind, not a spec"));
+        }
         return spec_impls(input, &fields, kind, code, state, &type_attrs.indexes);
     }
     if let Some(state) = &type_attrs.state {
@@ -44,13 +47,16 @@ pub(crate) fn expand(input: &DeriveInput, fields: &FieldsNamed, type_attrs: Type
             check_kind_name(kind)?;
             let indexes = Indexes::parse(&type_attrs.indexes, &fields, None, false)?;
             let handles = handles(input, &fields, true)?;
-            let kind = kind_impls(input, &fields, kind, &code, &indexes, type_attrs.edges.as_ref(), type_attrs.named_by_address.as_ref());
+            let kind = kind_impls(input, &fields, kind, &code, &indexes, &type_attrs);
             Ok(quote!(#kind #handles))
         }
         (Some(kind), None) => Err(syn::Error::new_spanned(kind, "a kind needs a stable `code = \"..\"`")),
         (None, Some((_, span))) => Err(syn::Error::new(span, "`code` on a struct needs `kind = \"Name\"`")),
         (None, None) => {
             refuse_edges(&type_attrs)?;
+            if let Some(closed) = &type_attrs.closed {
+                return Err(refuse(closed, "`closed` belongs on a kind, with `kind = \"Name\"`"));
+            }
             let indexes = Indexes::parse(&type_attrs.indexes, &fields, None, true)?;
             let handles = handles(input, &fields, false)?;
             let part = part_impls(input, &fields, &indexes);
@@ -165,8 +171,7 @@ fn kind_impls(
     kind: &LitStr,
     code: &str,
     indexes: &Indexes<'_, '_>,
-    edges: Option<&syn::Path>,
-    named_by_address: Option<&syn::Ident>,
+    type_attrs: &TypeAttrs,
 ) -> TokenStream {
     let schema = schema();
     let ident = &input.ident;
@@ -176,8 +181,12 @@ fn kind_impls(
     let Generics { impl_generics, ty_generics, where_clause } = Generics::new(&input.generics, generic);
     let index_layout = indexes.layout();
     let constructors = indexes.constructors(input);
-    let edges = edges.map(|edges| quote!(layout.edges(<#edges as #schema::CodeEnum>::CODES, <#edges as #schema::CodeEnum>::NAMES);));
-    let named_by_address = named_by_address.map(|kind| quote!(layout.named_by_address(#schema::AddressKind::#kind);));
+    let edges = type_attrs
+        .edges
+        .as_ref()
+        .map(|edges| quote!(layout.edges(<#edges as #schema::CodeEnum>::CODES, <#edges as #schema::CodeEnum>::NAMES);));
+    let named_by_address = type_attrs.named_by_address.as_ref().map(|kind| quote!(layout.named_by_address(#schema::AddressKind::#kind);));
+    let closed = type_attrs.closed.as_ref().map(|_| quote!(layout.closed();));
     quote! {
         #element
 
@@ -192,6 +201,7 @@ fn kind_impls(
                 #index_layout
                 #edges
                 #named_by_address
+                #closed
                 layout.finish()
             }
         }

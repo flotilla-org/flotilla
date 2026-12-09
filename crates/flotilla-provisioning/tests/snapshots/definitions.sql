@@ -449,7 +449,8 @@ CREATE TABLE "credential_grant" (
   "version" INTEGER NOT NULL,
   "host_action" TEXT,
   "repository_trust" TEXT,
-  "permissions" BLOB NOT NULL
+  "permissions" BLOB NOT NULL,
+  "unread" INTEGER
 ) STRICT;
 CREATE TABLE "credential_grant_host_action_hosts" (
   "credential_grant" INTEGER NOT NULL,

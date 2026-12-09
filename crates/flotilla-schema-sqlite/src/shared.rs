@@ -5,7 +5,10 @@ use std::{
     fmt::Write as _,
 };
 
-use crate::{quote_ident, render_ddl_with, render_indexes, render_views, DdlMode, StoreError, CODES_DDL, LOG_EDGE_FIELD, LOG_LABEL_FIELD};
+use crate::{
+    ddl::store_columns, quote_ident, render_ddl_with, render_indexes, render_views, DdlMode, StoreError, CODES_DDL, LOG_EDGE_FIELD,
+    LOG_LABEL_FIELD,
+};
 use flotilla_schema::{ColumnDef, ColumnType, KindRegistry, Table, TableSet};
 use rusqlite::Connection;
 
@@ -427,7 +430,7 @@ pub(crate) fn check_kind_columns(conn: &Connection, kinds: &KindRegistry) -> Res
                 None => vec!["id".into(), "version".into()],
                 Some(_) => vec![set.parent_key_column().to_owned()],
             };
-            expected.extend(table.key.iter().chain(&table.columns).map(|column| column.name.clone()));
+            expected.extend(table.key.iter().chain(&table.columns).chain(store_columns(table)).map(|column| column.name.clone()));
             let found = statement.query_map([&table.name], |row| row.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
             if expected.iter().any(|column| !found.contains(column)) {
                 return Err(StoreError::KindTableDrift { table: table.name.clone(), expected, found });
@@ -449,7 +452,7 @@ fn later_columns<'p>(set: &TableSet, table: &Table, present: &'p [String]) -> Ve
         .filter(|name| {
             !own.contains(&name.as_str())
                 && name.as_str() != set.parent_key_column()
-                && !table.key.iter().chain(&table.columns).any(|column| &column.name == *name)
+                && !table.key.iter().chain(&table.columns).chain(store_columns(table)).any(|column| &column.name == *name)
                 && !table.retired.contains(name)
         })
         .collect()
@@ -500,6 +503,8 @@ pub(crate) fn check_kind_tables(conn: &Connection, kinds: &KindRegistry, home: &
             // that it lacks, and with only the guards it stored.
             let mut stored_table = table.clone();
             stored_table.columns.retain(|column| present.contains(&column.name) || !opening_adds(column));
+            let supplied: Vec<&str> = store_columns(table).map(|column| column.name.as_str()).collect();
+            stored_table.generated.retain(|column| !supplied.contains(&column.name.as_str()) || present.contains(&column.name));
             stored_table
                 .guards
                 .retain(|guard| stored.contains(&format!("CHECK ({})", crate::ddl::GuardSql::check_with(guard, "\n      "))));
@@ -511,7 +516,8 @@ pub(crate) fn check_kind_tables(conn: &Connection, kinds: &KindRegistry, home: &
                 }
             }
             let nullability_widens = was_required != stored_table && crate::ddl::create_table(set, &was_required, "") == stored;
-            let absent: Vec<&ColumnDef> = table.columns.iter().filter(|column| !present.contains(&column.name)).collect();
+            let absent: Vec<&ColumnDef> =
+                table.columns.iter().chain(store_columns(table)).filter(|column| !present.contains(&column.name)).collect();
             let lacks_columns = !absent.is_empty() && absent.iter().all(|column| opening_adds(column));
             let holds_retired = present.iter().any(|column| table.retired.contains(column));
             let same = crate::ddl::create_table(set, &stored_table, "") == stored;
