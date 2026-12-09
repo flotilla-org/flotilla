@@ -627,6 +627,14 @@ r_window_equip(WM_Window window)
     w = push_array(r_ogl_state->arena, R_OGL_Window, 1);
   }
   MemoryZeroStruct(w);
+#if OS_LINUX
+  WM_NativeSurface native = wm_native_surface(window);
+  if(native.kind == WM_NativeSurfaceKind_Wayland)
+  {
+    w->transparent = native.wayland.popup;
+    w->opaque_wayland = !native.wayland.popup;
+  }
+#endif
   w->os = r_ogl_os_window_equip(window);
   R_Handle result = {(U64)w};
   return result;
@@ -993,6 +1001,20 @@ r_window_end_frame(WM_Window os, R_Handle r)
                       GL_NEAREST);
   }
   
+  if(window->opaque_wayland)
+  {
+    // The EGL config is shared with popups. Keep the toplevel opaque even
+    // when its staging target has areas where nothing drew.
+    glBindFramebufferScope(GL_DRAW_FRAMEBUFFER, 0)
+    {
+      glDisable(GL_SCISSOR_TEST);
+      glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE);
+      glClearColor(0, 0, 0, 1);
+      glClear(GL_COLOR_BUFFER_BIT);
+      glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    }
+  }
+
   //- rjf: swap buffers
   r_ogl_os_window_swap(os, window->os);
 }
@@ -1007,7 +1029,7 @@ r_window_end_frame(WM_Window os, R_Handle r)
 // first pass in a submission clears it; touched remembers which.
 internal void
 r_ogl_ui_pass(R_PassParams_UI *params, GLuint stage_fbo, Vec2F32 viewport_dim, Vec2S32 pixel_dim, F32 backing_scale,
-              R_OGL_TouchedTargets *touched)
+              R_OGL_TouchedTargets *touched, B32 stage_coverage)
 {
   //- rjf: unpack params
   R_BatchGroup2DList *rect_batch_groups = &params->rects;
@@ -1075,9 +1097,10 @@ r_ogl_ui_pass(R_PassParams_UI *params, GLuint stage_fbo, Vec2F32 viewport_dim, V
         glClearColor(0, 0, 0, 0);
         glClear(GL_COLOR_BUFFER_BIT);
       }
-      // NOTE: accumulate source-over coverage in dst alpha, so transparent-cleared
-      // surfaces end up holding premultiplied color + coverage; the stage's alpha
-      // is never read again, so the plain blend func is fine there
+    }
+    if(to_surface || stage_coverage)
+    {
+      // The compositor consumes premultiplied color and source-over coverage.
       glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     }
     glViewport(0, 0, pass_attachment_size.x, pass_attachment_size.y);
@@ -1172,6 +1195,9 @@ r_ogl_ui_pass(R_PassParams_UI *params, GLuint stage_fbo, Vec2F32 viewport_dim, V
   if(to_surface)
   {
     glViewport(0, 0, pixel_dim.x, pixel_dim.y);
+  }
+  if(to_surface || stage_coverage)
+  {
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
   }
 }
@@ -1250,7 +1276,7 @@ r_window_submit(WM_Window window, R_Handle window_equip, R_PassList *passes)
       //
       case R_PassKind_UI:
       {
-        r_ogl_ui_pass(pass->params_ui, w->stage_target.fbo, viewport_dim, pixel_dim, backing_scale, &touched);
+        r_ogl_ui_pass(pass->params_ui, w->stage_target.fbo, viewport_dim, pixel_dim, backing_scale, &touched, w->transparent);
       }break;
       
       ////////////////////////
@@ -1353,7 +1379,7 @@ r_pass_list_readback(Arena *arena, Vec2S32 size, R_PassList *passes)
           }
           if(pass->kind == R_PassKind_UI && pass->params_ui != 0)
           {
-            r_ogl_ui_pass(pass->params_ui, fbo, viewport_dim, size, 1.f, &touched);
+            r_ogl_ui_pass(pass->params_ui, fbo, viewport_dim, size, 1.f, &touched, 0);
           }
           else if(pass->kind == R_PassKind_Effect && pass->params_effect != 0)
           {

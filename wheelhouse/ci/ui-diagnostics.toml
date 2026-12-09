@@ -21,6 +21,10 @@
 format = 1
 
 [[diagnostic]]
+command = "xvfb-run -a -s '-screen 0 1280x800x24' python3 tools/test-wayland-popups.py --skip-unavailable build/wheelhouse"
+os = ["linux"]
+
+[[diagnostic]]
 flag = "shared_ui"
 prefix = "shared"
 args = ['--shared_ui_fixture_dir:"$task_dir"']

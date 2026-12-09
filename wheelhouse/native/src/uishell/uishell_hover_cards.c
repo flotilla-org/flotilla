@@ -1111,6 +1111,7 @@ uishell_sidebar_cards_ui_at(RD_WindowState *ws, U64 now, B32 window_focused, B32
     {
       Vec2F32 size = dim_2f32(card->rect), position = add_2f32(card->move_origin, ui_drag_delta());
       card->rect = r2f32(position, add_2f32(position, size));
+      card->popup_offset = v2f32(0, 0);
       rd_request_frame();
     }
     B32 floating = card->placement == UIShell_CardPlacement_Float || card->moving;
@@ -1144,6 +1145,7 @@ uishell_sidebar_cards_ui_at(RD_WindowState *ws, U64 now, B32 window_focused, B32
     if(!card->open) { continue; }
     if(card->left_at && card->placement == UIShell_CardPlacement_Transient) { rd_request_frame_at(card->left_at + UIShell_HoverCardLeaveDelayUS); }
     UI_Key key = slot >= ArrayCount(state->cards) ? card->mask.key : ui_key_from_stringf(ui_key_zero(), "###sidebar_card_%I64u", slot);
+    Vec2F32 popup_offset = in_popups ? ui_popup_offset(key, WM_PopupLayer_Card) : v2f32(0, 0);
     UI_Key content_key = ui_key_from_stringf(key, "content");
     UI_Box *old_content = ui_box_from_key(content_key);
     F32 em = ui_top_font_size(), width = Min(floating ? dim_2f32(card->rect).x : em*34, dim_2f32(window).x-20);
@@ -1160,9 +1162,11 @@ uishell_sidebar_cards_ui_at(RD_WindowState *ws, U64 now, B32 window_focused, B32
                           uishell_sidebar_card_target_y(card, height, window, !outside && !beside));
     F32 t = Clamp(0.f, (F32)(now-card->changed_at)/UIShell_HoverCardTransitionUS, 1.f), glide = 1-(1-t)*(1-t)*(1-t);
     if(!card->previous.id.len) { card->glide_from = target; }
-    Vec2F32 pos = floating || card->moving ? card->rect.p0 : mix_2f32(card->glide_from, target, glide);
+    Vec2F32 pos = floating || card->moving ? sub_2f32(card->rect.p0, card->popup_offset) : mix_2f32(card->glide_from, target, glide);
     if(floating && !card->moving)
     { pos.x = Clamp(window.x0+10, pos.x, window.x1-width-10); pos.y = Clamp(window.y0+10, pos.y, window.y1-height-10); }
+    pos = add_2f32(pos, popup_offset);
+    card->popup_offset = popup_offset;
     card->rect = r2f32p(pos.x, pos.y, pos.x+width, pos.y+height);
     if(slot >= ArrayCount(state->cards)) { card->mask.rect = card->rect; }
     else { ui_state->hover_card_keys[slot] = card->moving ? ui_key_zero() : key; ui_state->hover_card_rects[slot] = card->rect; }
@@ -1234,7 +1238,7 @@ uishell_sidebar_cards_ui_at(RD_WindowState *ws, U64 now, B32 window_focused, B32
           height = measured_height;
           target.y = uishell_sidebar_card_target_y(card, height, window, !outside && slot == 0);
           if(!card->previous.id.len) { card->glide_from = target; }
-          pos = floating || card->moving ? card->rect.p0 : mix_2f32(card->glide_from, target, glide);
+          pos = floating || card->moving ? card->rect.p0 : add_2f32(mix_2f32(card->glide_from, target, glide), popup_offset);
           root->fixed_position = pos; root->fixed_size.y = height;
           scroll.content_box->fixed_size.y = height-16;
           card->rect = r2f32p(pos.x, pos.y, pos.x+width, pos.y+height);

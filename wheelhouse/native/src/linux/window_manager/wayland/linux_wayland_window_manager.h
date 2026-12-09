@@ -116,6 +116,23 @@ struct WAY_WM_Window
   struct wl_surface *surface;
   struct xdg_surface *xdg_surface;
   struct xdg_toplevel *toplevel;
+  struct xdg_popup *popup;
+  WAY_WM_Window *owner;
+  WAY_WM_Window *popup_top;
+  WAY_WM_Window *popup_below;
+  U32 popup_layer;
+  U32 popup_adjust;
+  U32 popup_token;
+  Rng2F32 popup_request;
+  Rng2F32 popup_anchor;
+  Rng2F32 popup_pending_rect;
+  Rng2F32 popup_rect;
+  Vec2F32 popup_presented_pos;
+  B32 popup_dismissed;
+
+  U32 menu_press_serial;
+  U32 menu_press_frames;
+  B32 minimize_requested;
   struct zxdg_toplevel_decoration_v1 *decoration;
   WAY_WM_Output *output;
 
@@ -190,7 +207,7 @@ struct WAY_WM_State
 
   // Pointer
   WAY_WM_Window *pointer_window;
-  Vec2F32 pointer_pos;
+  Vec2F32 pointer_pos; // surface-local
   U32 pointer_enter_serial;
   U32 last_input_serial;
   Vec2F32 scroll_value;
@@ -201,6 +218,7 @@ struct WAY_WM_State
 
   // Keyboard
   WAY_WM_Window *keyboard_window;
+  WAY_WM_Window *keyboard_left;
   struct xkb_context *xkb_context;
   struct xkb_keymap *xkb_keymap;
   struct xkb_state *xkb_state;

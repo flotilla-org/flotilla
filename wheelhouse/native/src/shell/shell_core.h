@@ -903,7 +903,8 @@ struct RD_WindowState
     WM_Window os;
     R_Handle r;
     DR_Bucket *bucket; // this frame's drawing, or 0
-    Rng2F32 rect;      // in client coordinates
+    Rng2F32 requested_rect;
+    Rng2F32 actual_rect;
     B32 shown;
   } popups[8];
   B32 popups_probed;

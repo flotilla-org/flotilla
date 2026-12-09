@@ -196,7 +196,7 @@ struct UIShell_HoverCard
   U64 candidate_since, changed_at, left_at;
   UI_Key source, dismissed;
   Rng2F32 source_rect, rect;
-  Vec2F32 departure, last_mouse, glide_from;
+  Vec2F32 departure, last_mouse, glide_from, popup_offset;
   // The pointer's x when the card opened for its subject: Near placement's
   // horizontal anchor.
   F32 anchor_x;

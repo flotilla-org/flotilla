@@ -77,8 +77,7 @@ r_ogl_os_init(CmdLine *cmdln)
   // The same buffers GLX asked for. X11 windows are created with the root's
   // visual, and NVIDIA refuses a window surface whose config has another, so
   // the config must match it. A Wayland compositor blends by a buffer's
-  // alpha, so there the config must have none. One that also makes pbuffers
-  // is preferred.
+  // alpha, so use an alpha-capable config for the shared owner and popup context.
   {
     EGLint options[] =
     {
@@ -106,7 +105,7 @@ r_ogl_os_init(CmdLine *cmdln)
       eglGetConfigAttrib(r_ogl_lnx_state->display, configs[idx], EGL_NATIVE_VISUAL_ID, &visual_id);
       eglGetConfigAttrib(r_ogl_lnx_state->display, configs[idx], EGL_SURFACE_TYPE, &surface_type);
       eglGetConfigAttrib(r_ogl_lnx_state->display, configs[idx], EGL_ALPHA_SIZE, &alpha_size);
-      B32 matches = native.kind == WM_NativeSurfaceKind_X11 ? (U64)visual_id == native.x11.visual_id : alpha_size == 0;
+      B32 matches = native.kind == WM_NativeSurfaceKind_X11 ? (U64)visual_id == native.x11.visual_id : alpha_size >= 8;
       S32 score = 2*matches + !!(surface_type & EGL_PBUFFER_BIT);
       if(score > best_score)
       {

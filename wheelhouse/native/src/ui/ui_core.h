@@ -826,6 +826,13 @@ struct UI_State
   // empty), and this build's popup parts.
   Rng2F32 tooltip_bounds;
   Rng2F32 popup_bounds;
+  struct
+  {
+    UI_Key group;
+    U32 layer;
+    Vec2F32 delta;
+  } popup_offsets[8];
+  U64 popup_offset_count;
   UI_PopupPart *first_popup_part;
   F32 ctx_menu_open_t;
   UI_Key ctx_menu_key;
@@ -1001,6 +1008,7 @@ internal B32               ui_ctx_menu_is_open(UI_Key key);
 internal B32               ui_any_ctx_menu_is_open(void);
 
 //- Popup parts
+internal Vec2F32          ui_popup_offset(UI_Key group, U32 layer);
 internal void              ui_popup_part(UI_Key group, U32 layer, UI_Box *box, Rng2F32 rect);
 
 //- rjf: focus tree coloring

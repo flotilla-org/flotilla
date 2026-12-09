@@ -321,6 +321,8 @@ struct R_OGL_Window
   Vec2F32 last_client_rect_dim;
   Vec2S32 last_pixel_dim;
   F32 last_backing_scale;
+  B32 transparent;
+  B32 opaque_wayland;
   R_OGL_RenderTarget stage_target;
   R_OGL_RenderTarget stage_scratch_target;
   R_OGL_RenderTarget geo3d_target; // Geo3D passes draw here, then composite into the stage or a surface

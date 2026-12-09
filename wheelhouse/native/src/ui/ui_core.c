@@ -1470,6 +1470,9 @@ ui_end_build(void)
           { root_rect = shift_2f32(root_rect, v2f32(0, above-root_rect.y0)); }
         }
       }
+      U32 layer = root == ui_state->ctx_menu_root ? WM_PopupLayer_Menu : WM_PopupLayer_Tooltip;
+      UI_Key group = layer == WM_PopupLayer_Menu ? ui_state->ctx_menu_key : root->key;
+      root_rect = shift_2f32(root_rect, ui_popup_offset(group, layer));
       Vec2F32 shift_down =
       {
         -ClampBot(0, root_rect.x1 - window_rect.x1) * (force_contain[idx]),
@@ -2135,6 +2138,19 @@ ui_spacer(UI_Size size)
 }
 
 //- Popup parts
+
+internal Vec2F32
+ui_popup_offset(UI_Key group, U32 layer)
+{
+  for(U64 i = 0; i < ui_state->popup_offset_count; i++)
+  {
+    if(ui_state->popup_offsets[i].layer == layer && ui_key_match(ui_state->popup_offsets[i].group, group))
+    {
+      return ui_state->popup_offsets[i].delta;
+    }
+  }
+  return v2f32(0, 0);
+}
 
 internal void
 ui_popup_part(UI_Key group, U32 layer, UI_Box *box, Rng2F32 rect)

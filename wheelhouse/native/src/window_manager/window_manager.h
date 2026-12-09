@@ -70,7 +70,7 @@ struct WM_NativeSurface
     // visual's, which every window shares with the root.
     struct { void *display; U64 window; U64 visual_id; } x11;
     // display is a wl_display *, surface a wl_surface *.
-    struct { void *display; void *surface; } wayland;
+    struct { void *display; void *surface; B32 popup; } wayland;
     struct { void *hwnd; } win32;
     // view is an NSView *, layer its CAMetalLayer *.
     struct { void *view; void *layer; } cocoa;
@@ -136,6 +136,7 @@ typedef enum WM_EventKind
   // A pinch on a trackpad: `delta.x` is how much it grew (0.1 is a tenth
   // bigger), at `pos`. macOS only for now.
   WM_EventKind_Magnify,
+  WM_EventKind_PopupDismissed, // the compositor dismissed the owner's popup menu
   WM_EventKind_COUNT
 }
 WM_EventKind;
@@ -372,6 +373,7 @@ internal void           wm_window_popup_place(WM_Window popup, B32 shown, Rng2F3
 // Where the popup really is, in owner client coordinates. It may differ from
 // the rect asked for, and lag it, where the window manager fits popups
 // itself; the UI then moves what it shows to match. Empty while unknown.
+// Empty until the first configure on an asynchronous backend.
 internal Rng2F32        wm_window_popup_rect(WM_Window popup);
 // Blurs what lies behind `rect` (owner client coordinates, rounded by
 // `radius`), seen through the popup at `opacity`; an empty rect blurs nothing.

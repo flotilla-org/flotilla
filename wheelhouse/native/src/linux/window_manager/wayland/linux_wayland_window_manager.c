@@ -40,6 +40,21 @@ way_wm_handle_from_window(WAY_WM_Window *w)
   return handle;
 }
 
+internal WAY_WM_Window *
+way_wm_owner(WAY_WM_Window *w)
+{
+  return w && w->owner ? w->owner : w;
+}
+
+internal Vec2F32
+way_wm_pointer_client_pos(WAY_WM_Window *w)
+{
+  WAY_WM_State *s = way_wm_state;
+  // A configure answers the next buffer commit. Until that frame is
+  // presented, the compositor still routes input at the previous origin.
+  return w && w->owner ? add_2f32(s->pointer_pos, w->popup_presented_pos) : s->pointer_pos;
+}
+
 internal WM_Event *
 way_wm_push_event(WM_EventKind kind, WAY_WM_Window *w)
 {
@@ -47,7 +62,7 @@ way_wm_push_event(WM_EventKind kind, WAY_WM_Window *w)
   // nowhere to put events.
   if(way_wm_state->events == 0) { return 0; }
   WM_Event *e = wm_event_list_push_new(way_wm_state->events_arena, way_wm_state->events, kind);
-  e->window = way_wm_handle_from_window(w);
+  e->window = way_wm_handle_from_window(way_wm_owner(w));
   e->modifiers = way_wm_state->modifiers;
   return e;
 }
@@ -97,7 +112,7 @@ way_wm_resize_edge_from_moveresize_code(int code)
 internal void
 way_wm_window_update_scale(WAY_WM_Window *w)
 {
-  S32 scale = 1;
+  S32 scale = w->owner ? w->owner->scale : 1;
   if(w->preferred_buffer_scale > 0) { scale = w->preferred_buffer_scale; }
   else if(w->output != 0)           { scale = Max(w->output->scale, 1); }
   if(scale == w->scale) { return; }
@@ -200,10 +215,28 @@ internal void
 way_wm_xdg_surface_configure(void *data, struct xdg_surface *xdg_surface, uint32_t serial)
 {
   WAY_WM_Window *w = (WAY_WM_Window *)data;
+  if(w->owner)
+  {
+    w->popup_rect = w->popup_pending_rect;
+    Vec2F32 dim = dim_2f32(w->popup_rect);
+    w->size = v2s32((S32)dim.x, (S32)dim.y);
+    w->configured = 1;
+    xdg_surface_ack_configure(xdg_surface, serial);
+    way_wm_push_event(WM_EventKind_Wakeup, w);
+    return;
+  }
   if(w->configure_size.x > 0 && w->configure_size.y > 0) { w->size = w->configure_size; }
   else if(!w->configured)                                 { w->size = w->requested_size; }
   w->maximized = w->configure_maximized;
   w->fullscreen = w->configure_fullscreen;
+  if(w->configure_activated && !w->activated)
+  {
+    w->minimize_requested = 0;
+    for(WAY_WM_Window *popup = way_wm_state->first_window; popup; popup = popup->next)
+    {
+      if(popup->owner == w && popup->popup_layer == WM_PopupLayer_Card) { popup->popup_dismissed = 0; }
+    }
+  }
   w->activated = w->configure_activated;
   w->configured = 1;
   // The next frame is drawn at this size, so it answers this configure.
@@ -281,6 +314,11 @@ way_wm_pointer_enter(void *data, struct wl_pointer *pointer, uint32_t serial, st
   s->pointer_enter_serial = serial;
   s->pointer_pos = v2f32((F32)wl_fixed_to_double(x), (F32)wl_fixed_to_double(y));
   way_wm_apply_cursor(1);
+  if(s->pointer_window && s->pointer_window->owner)
+  {
+    WM_Event *e = way_wm_push_event(WM_EventKind_MouseMove, s->pointer_window);
+    if(e) { e->pos = way_wm_pointer_client_pos(s->pointer_window); }
+  }
 }
 
 // The pointer leaves with a button held only when the compositor takes the
@@ -299,7 +337,7 @@ way_wm_pointer_leave(void *data, struct wl_pointer *pointer, uint32_t serial, st
     if(e != 0)
     {
       e->key = buttons[idx];
-      e->pos = s->pointer_pos;
+      e->pos = way_wm_pointer_client_pos(w);
     }
   }
   s->scroll_value = s->scroll_value120 = v2f32(0, 0);
@@ -314,8 +352,8 @@ way_wm_pointer_motion(void *data, struct wl_pointer *pointer, uint32_t time, wl_
   s->pointer_pos = v2f32((F32)wl_fixed_to_double(x), (F32)wl_fixed_to_double(y));
   WAY_WM_Window *w = s->pointer_window;
   WM_Event *e = way_wm_push_event(WM_EventKind_MouseMove, w);
-  if(e != 0) { e->pos = s->pointer_pos; }
-  if(w != 0)
+  if(e != 0) { e->pos = way_wm_pointer_client_pos(w); }
+  if(w != 0 && !w->owner)
   {
     s->cursor = lnx_wm_cursor_from_moveresize_code(way_wm_moveresize_code_from_pos(w, s->pointer_pos), s->cursor);
     way_wm_apply_cursor(0);
@@ -331,7 +369,7 @@ way_wm_pointer_button(void *data, struct wl_pointer *pointer, uint32_t serial, u
   s->last_input_serial = serial;
 
   // A press on the title bar or an edge goes to the compositor.
-  if(w != 0 && pressed && (button == BTN_LEFT || button == BTN_RIGHT))
+  if(w != 0 && !w->owner && pressed && (button == BTN_LEFT || button == BTN_RIGHT))
   {
     int code = way_wm_moveresize_code_from_pos(w, s->pointer_pos);
     if(button == BTN_RIGHT && code == _NET_WM_MOVERESIZE_MOVE)
@@ -374,11 +412,18 @@ way_wm_pointer_button(void *data, struct wl_pointer *pointer, uint32_t serial, u
   }
   if(key == WM_Key_Null) { return; }
   way_wm_set_key_down(key, pressed);
+  if(w && pressed)
+  {
+    WAY_WM_Window *owner = way_wm_owner(w);
+    owner->menu_press_serial = serial;
+    // The press sets next_ctx_menu_open. Its layout appears one build later.
+    owner->menu_press_frames = 2;
+  }
   WM_Event *e = way_wm_push_event(pressed ? WM_EventKind_Press : WM_EventKind_Release, w);
   if(e != 0)
   {
     e->key = key;
-    e->pos = s->pointer_pos;
+    e->pos = way_wm_pointer_client_pos(w);
   }
 }
 
@@ -404,7 +449,7 @@ way_wm_pointer_frame(void *data, struct wl_pointer *pointer)
     if(e != 0)
     {
       e->delta = delta;
-      e->pos = s->pointer_pos;
+      e->pos = way_wm_pointer_client_pos(s->pointer_window);
     }
   }
   s->scroll_value = s->scroll_value120 = v2f32(0, 0);
@@ -494,23 +539,47 @@ way_wm_keyboard_keymap(void *data, struct wl_keyboard *keyboard, uint32_t format
   close(fd);
 }
 
+internal void way_wm_popup_unmap(WAY_WM_Window *w);
+
+internal void
+way_wm_keyboard_finish_leave(void)
+{
+  WAY_WM_State *s = way_wm_state;
+  WAY_WM_Window *w = s->keyboard_left;
+  if(!w) { return; }
+  s->keyboard_left = 0;
+  // Presses released while another window has focus never reach us.
+  MemoryZeroArray(s->key_down);
+  w->menu_press_serial = 0;
+  s->modifiers = 0;
+  s->repeat_keycode = 0;
+  way_wm_push_event(WM_EventKind_WindowLoseFocus, w);
+  while(w->popup_top && w->popup_top->popup_layer != WM_PopupLayer_Card)
+  {
+    WAY_WM_Window *popup = w->popup_top;
+    way_wm_popup_unmap(popup);
+    popup->popup_dismissed = 1;
+    if(popup->popup_layer == WM_PopupLayer_Menu) { way_wm_push_event(WM_EventKind_PopupDismissed, w); }
+  }
+}
+
 internal void
 way_wm_keyboard_enter(void *data, struct wl_keyboard *keyboard, uint32_t serial, struct wl_surface *surface, struct wl_array *keys)
 {
-  way_wm_state->keyboard_window = surface ? (WAY_WM_Window *)wl_surface_get_user_data(surface) : 0;
+  WAY_WM_State *s = way_wm_state;
+  WAY_WM_Window *w = surface ? way_wm_owner(wl_surface_get_user_data(surface)) : 0;
+  if(w == s->keyboard_left) { s->keyboard_left = 0; }
+  way_wm_keyboard_finish_leave();
+  s->keyboard_window = w;
 }
 
 internal void
 way_wm_keyboard_leave(void *data, struct wl_keyboard *keyboard, uint32_t serial, struct wl_surface *surface)
 {
   WAY_WM_State *s = way_wm_state;
-  WAY_WM_Window *w = surface ? (WAY_WM_Window *)wl_surface_get_user_data(surface) : 0;
-  // Keys released while another window has focus never reach us.
-  MemoryZeroArray(s->key_down);
-  s->modifiers = 0;
-  s->repeat_keycode = 0;
+  // A menu grab can move protocol focus between two surfaces of this owner.
+  if(s->keyboard_window) { s->keyboard_left = s->keyboard_window; }
   s->keyboard_window = 0;
-  way_wm_push_event(WM_EventKind_WindowLoseFocus, w);
 }
 
 internal void
@@ -687,7 +756,7 @@ way_wm_registry_global(void *data, struct wl_registry *registry, uint32_t name, 
   }
   else if(str8_match(iface, str8_cstring((char *)xdg_wm_base_interface.name), 0))
   {
-    s->wm_base = (struct xdg_wm_base *)wl_registry_bind(registry, name, &xdg_wm_base_interface, Min(version, 2));
+    s->wm_base = (struct xdg_wm_base *)wl_registry_bind(registry, name, &xdg_wm_base_interface, Min(version, 3));
     xdg_wm_base_add_listener(s->wm_base, &way_wm_wm_base_listener, 0);
   }
   else if(str8_match(iface, str8_cstring((char *)wl_seat_interface.name), 0) && s->seat == 0)
@@ -884,8 +953,8 @@ wm_apply_clipboard_write(U32 destination, B32 clear, String8 text)
 ////////////////////////////////
 //~ @os_hooks Windows (Implemented Per-OS)
 
-internal WM_Window
-wm_window_open(Rng2F32 rect, WM_WindowFlags flags, String8 title)
+internal WAY_WM_Window *
+way_wm_window_alloc(void)
 {
   WAY_WM_State *s = way_wm_state;
   WAY_WM_Window *w = s->free_window;
@@ -894,6 +963,14 @@ wm_window_open(Rng2F32 rect, WM_WindowFlags flags, String8 title)
   MemoryZeroStruct(w);
   DLLPushBack(s->first_window, s->last_window, w);
 
+  return w;
+}
+
+internal WM_Window
+wm_window_open(Rng2F32 rect, WM_WindowFlags flags, String8 title)
+{
+  WAY_WM_State *s = way_wm_state;
+  WAY_WM_Window *w = way_wm_window_alloc();
   Vec2F32 dim = dim_2f32(rect);
   w->requested_size = v2s32(Max((S32)dim.x, 1), Max((S32)dim.y, 1));
   w->size = w->requested_size;
@@ -925,19 +1002,47 @@ wm_window_open(Rng2F32 rect, WM_WindowFlags flags, String8 title)
 }
 
 internal void
+way_wm_popup_unmap(WAY_WM_Window *w)
+{
+  if(!w->popup) { return; }
+  // xdg-shell requires reverse creation order, including when a lower
+  // popup is replaced. Visible groups above it are placed again by the shell.
+  for(WAY_WM_Window *top = w->owner->popup_top; top; top = w->owner->popup_top)
+  {
+    if(way_wm_state->pointer_window == top) { way_wm_state->pointer_window = 0; }
+    wl_surface_attach(top->surface, 0, 0, 0);
+    wl_surface_commit(top->surface);
+    xdg_popup_destroy(top->popup);
+    xdg_surface_destroy(top->xdg_surface);
+    w->owner->popup_top = top->popup_below;
+    top->popup = 0;
+    top->xdg_surface = 0;
+    top->configured = 0;
+    if(top == w) { break; }
+  }
+}
+
+internal void
 wm_window_close(WM_Window handle)
 {
   if(wm_window_match(handle, wm_window_zero())) {return;}
   WAY_WM_State *s = way_wm_state;
   WAY_WM_Window *w = way_wm_window_from_handle(handle);
+  for(WAY_WM_Window *child = s->last_window, *prev = 0; child; child = prev)
+  {
+    prev = child->prev;
+    if(child->owner == w) { wm_window_close(way_wm_handle_from_window(child)); }
+  }
+  way_wm_popup_unmap(w);
   if(w->frame_next != 0) { wl_callback_destroy(w->frame_next); }
   if(w->frame_wait != 0) { wl_callback_destroy(w->frame_wait); }
   if(w->decoration != 0) { zxdg_toplevel_decoration_v1_destroy(w->decoration); }
-  xdg_toplevel_destroy(w->toplevel);
-  xdg_surface_destroy(w->xdg_surface);
+  if(w->toplevel) { xdg_toplevel_destroy(w->toplevel); }
+  if(w->xdg_surface) { xdg_surface_destroy(w->xdg_surface); }
   wl_surface_destroy(w->surface);
   if(s->pointer_window == w)  { s->pointer_window = 0; }
   if(s->keyboard_window == w) { s->keyboard_window = 0; }
+  if(s->keyboard_left == w) { s->keyboard_left = 0; }
   DLLRemove(s->first_window, s->last_window, w);
   SLLStackPush(s->free_window, w);
   wl_display_flush(s->display);
@@ -1021,7 +1126,13 @@ internal void
 wm_window_set_minimized(WM_Window handle, B32 minimized)
 {
   if(wm_window_match(handle, wm_window_zero())) {return;}
-  if(minimized) { xdg_toplevel_set_minimized(way_wm_window_from_handle(handle)->toplevel); }
+  if(minimized)
+  {
+    WAY_WM_Window *w = way_wm_window_from_handle(handle);
+    w->minimize_requested = 1;
+    while(w->popup_top) { way_wm_popup_unmap(w->popup_top); }
+    xdg_toplevel_set_minimized(w->toplevel);
+  }
 }
 
 internal void
@@ -1125,7 +1236,9 @@ wm_native_surface(WM_Window handle)
   result.wayland.display = way_wm_state->display;
   if(!wm_window_match(handle, wm_window_zero()))
   {
-    result.wayland.surface = way_wm_window_from_handle(handle)->surface;
+    WAY_WM_Window *w = way_wm_window_from_handle(handle);
+    result.wayland.surface = w->surface;
+    result.wayland.popup = w->owner != 0;
   }
   return result;
 }
@@ -1145,25 +1258,139 @@ wm_window_frame_pending(WM_Window handle)
   return !wm_window_frame_ready(handle);
 }
 
-// The frame just committed carried the callback requested after the frame
-// before it; the one requested now goes out with the next. Requested any
-// earlier, it would go out with whatever commit came first.
-// No popups yet: menus, tooltips and cards stay inside their window.
+internal void
+way_wm_popup_configure(void *data, struct xdg_popup *popup, int32_t x, int32_t y, int32_t width, int32_t height)
+{
+  WAY_WM_Window *w = data;
+  // The owner's window geometry is its entire surface, at client origin.
+  w->popup_pending_rect = r2f32p(x, y, x + width, y + height);
+}
+
+internal void
+way_wm_popup_done(void *data, struct xdg_popup *popup)
+{
+  WAY_WM_Window *w = data;
+  way_wm_popup_unmap(w);
+  w->popup_dismissed = 1;
+  way_wm_push_event(w->popup_layer == WM_PopupLayer_Menu ? WM_EventKind_PopupDismissed : WM_EventKind_Wakeup, w);
+}
+
+internal void
+way_wm_popup_repositioned(void *data, struct xdg_popup *popup, uint32_t token)
+{
+}
+
+read_only global struct xdg_popup_listener way_wm_popup_listener =
+{
+  way_wm_popup_configure,
+  way_wm_popup_done,
+  way_wm_popup_repositioned,
+};
+
 internal WM_Window
 wm_window_popup_open(WM_Window owner, U32 layer)
 {
-  return wm_window_zero();
+  if(wm_window_match(owner, wm_window_zero())) { return wm_window_zero(); }
+  WAY_WM_Window *w = way_wm_window_alloc();
+  w->owner = way_wm_window_from_handle(owner);
+  w->popup_layer = layer;
+  w->size = v2s32(1, 1);
+  w->scale = w->owner->scale;
+  w->surface = wl_compositor_create_surface(way_wm_state->compositor);
+  wl_surface_add_listener(w->surface, &way_wm_surface_listener, w);
+  return way_wm_handle_from_window(w);
 }
 
 internal void
 wm_window_popup_place(WM_Window popup, B32 shown, Rng2F32 rect, Rng2F32 anchor, U32 adjust)
 {
+  WAY_WM_State *s = way_wm_state;
+  WAY_WM_Window *w = way_wm_window_from_handle(popup);
+  WAY_WM_Window *owner = w->owner;
+  if(!shown)
+  {
+    way_wm_popup_unmap(w);
+    w->popup_dismissed = 0;
+    return;
+  }
+  if(w->popup_dismissed || owner->minimize_requested) { return; }
+  if(w->popup && MemoryMatchStruct(&rect, &w->popup_request) &&
+     MemoryMatchStruct(&anchor, &w->popup_anchor) && adjust == w->popup_adjust) { return; }
+
+  w->popup_request = rect;
+  w->popup_anchor = anchor;
+  w->popup_adjust = adjust;
+  if(anchor.x1 <= anchor.x0 || anchor.y1 <= anchor.y0) { anchor = rect; }
+  // The protocol requires the anchor rectangle to be inside the parent.
+  S32 ax = Clamp(0, (S32)floor_f32(anchor.x0), owner->size.x - 1);
+  S32 ay = Clamp(0, (S32)floor_f32(anchor.y0), owner->size.y - 1);
+  S32 aw = Clamp(1, (S32)ceil_f32(anchor.x1) - ax, owner->size.x - ax);
+  S32 ah = Clamp(1, (S32)ceil_f32(anchor.y1) - ay, owner->size.y - ay);
+  S32 width = Max(1, (S32)(rect.x1 - rect.x0));
+  S32 height = Max(1, (S32)(rect.y1 - rect.y0));
+  B32 right = rect.x0 + width*0.5f >= ax + aw*0.5f;
+  B32 below = rect.y0 + height*0.5f >= ay + ah*0.5f;
+  U32 corners[2][2] =
+  {
+    {XDG_POSITIONER_ANCHOR_TOP_LEFT, XDG_POSITIONER_ANCHOR_TOP_RIGHT},
+    {XDG_POSITIONER_ANCHOR_BOTTOM_LEFT, XDG_POSITIONER_ANCHOR_BOTTOM_RIGHT},
+  };
+  U32 gravities[2][2] =
+  {
+    {XDG_POSITIONER_GRAVITY_TOP_LEFT, XDG_POSITIONER_GRAVITY_TOP_RIGHT},
+    {XDG_POSITIONER_GRAVITY_BOTTOM_LEFT, XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT},
+  };
+  U32 constraints = 0;
+  if(adjust & WM_PopupAdjust_SlideX) { constraints |= XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_X; }
+  if(adjust & WM_PopupAdjust_SlideY) { constraints |= XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_Y; }
+  if(adjust & WM_PopupAdjust_FlipX)  { constraints |= XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_X; }
+  if(adjust & WM_PopupAdjust_FlipY)  { constraints |= XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_Y; }
+  struct xdg_positioner *positioner = xdg_wm_base_create_positioner(s->wm_base);
+  xdg_positioner_set_size(positioner, width, height);
+  xdg_positioner_set_anchor_rect(positioner, ax, ay, aw, ah);
+  xdg_positioner_set_anchor(positioner, corners[below][right]);
+  xdg_positioner_set_gravity(positioner, gravities[below][right]);
+  xdg_positioner_set_offset(positioner, (S32)rect.x0 - ax - (right ? aw : -width),
+                                       (S32)rect.y0 - ay - (below ? ah : -height));
+  xdg_positioner_set_constraint_adjustment(positioner, constraints);
+  if(xdg_positioner_get_version(positioner) >= XDG_POSITIONER_SET_REACTIVE_SINCE_VERSION)
+  {
+    xdg_positioner_set_reactive(positioner);
+  }
+  if(w->popup && xdg_popup_get_version(w->popup) >= XDG_POPUP_REPOSITION_SINCE_VERSION)
+  {
+    xdg_popup_reposition(w->popup, positioner, ++w->popup_token);
+  }
+  else
+  {
+    B32 first_show = !w->popup;
+    way_wm_popup_unmap(w);
+    while(owner->popup_top && owner->popup_top->popup_layer > w->popup_layer)
+    {
+      way_wm_popup_unmap(owner->popup_top);
+    }
+    w->xdg_surface = xdg_wm_base_get_xdg_surface(s->wm_base, w->surface);
+    xdg_surface_add_listener(w->xdg_surface, &way_wm_xdg_surface_listener, w);
+    w->popup = xdg_surface_get_popup(w->xdg_surface, owner->xdg_surface, positioner);
+    w->popup_below = owner->popup_top;
+    owner->popup_top = w;
+    xdg_popup_add_listener(w->popup, &way_wm_popup_listener, w);
+    if(first_show && w->popup_layer == WM_PopupLayer_Menu && owner->menu_press_serial && s->seat)
+    {
+      xdg_popup_grab(w->popup, s->seat, owner->menu_press_serial);
+      owner->menu_press_serial = 0;
+    }
+    wl_surface_set_buffer_scale(w->surface, w->scale);
+    wl_surface_commit(w->surface);
+  }
+  xdg_positioner_destroy(positioner);
 }
 
 internal Rng2F32
 wm_window_popup_rect(WM_Window popup)
 {
-  return r2f32p(0, 0, 0, 0);
+  WAY_WM_Window *w = way_wm_window_from_handle(popup);
+  return w->configured ? w->popup_rect : (Rng2F32){0};
 }
 
 internal void
@@ -1174,14 +1401,21 @@ wm_window_popup_blur(WM_Window popup, Rng2F32 rect, F32 radius, F32 opacity)
 internal Rng2F32
 wm_window_popup_bounds(WM_Window owner)
 {
-  return wm_client_rect_from_window(owner);
+  return r2f32p(-32768, -32768, 32768, 32768);
 }
 
+// Only top-levels participate in frame pacing.
 internal void
 wm_window_presented(WM_Window handle)
 {
   if(wm_window_match(handle, wm_window_zero())) {return;}
   WAY_WM_Window *w = way_wm_window_from_handle(handle);
+  if(w->owner)
+  {
+    w->popup_presented_pos = w->popup_rect.p0;
+    return;
+  }
+  if(w->menu_press_frames && --w->menu_press_frames == 0) { w->menu_press_serial = 0; }
   if(w->frame_wait != 0) { wl_callback_destroy(w->frame_wait); }
   w->frame_wait = w->frame_next;
   w->frame_wait_since_us = now_time_us();
@@ -1310,6 +1544,7 @@ wm_get_events(Arena *arena, B32 wait)
   {
     way_wm_push_key_repeats();
     if(wl_display_dispatch_pending(s->display) < 0) { break; }
+    way_wm_keyboard_finish_leave();
     if(evts.count != 0 || evts.frame_ready) { break; }
     if(!first && !wait) { break; }
     U64 now = now_time_us();
@@ -1353,6 +1588,7 @@ wm_get_events(Arena *arena, B32 wait)
     fprintf(stderr, "Lost the connection to the Wayland compositor.\n");
     exit(1);
   }
+  way_wm_keyboard_finish_leave();
   wl_display_flush(s->display);
   s->events = 0;
   s->events_arena = 0;
@@ -1374,7 +1610,9 @@ wm_key_is_down(WM_Key key)
 internal Vec2F32
 wm_mouse_from_window(WM_Window handle)
 {
-  return way_wm_state->pointer_pos;
+  WAY_WM_Window *w = way_wm_state->pointer_window;
+  if(w && w->owner && w->owner != way_wm_window_from_handle(handle)) { return v2f32(-100, -100); }
+  return way_wm_pointer_client_pos(w);
 }
 
 ////////////////////////////////
