@@ -54,60 +54,19 @@ impl Default for MissionWeight {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "MissionAttributesRecord")]
+#[serde(default)]
 #[derive(flotilla_schema::Describe)]
 pub struct MissionAttributes {
     pub priority: Priority,
     pub weight: MissionWeight,
 }
 
-// N→N+1 shim for #3313. Remove after the generation deploying Priority/Weight.
-// Accept and discard retired stored attributes; writers emit only the new shape.
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct MissionAttributesRecord {
-    priority: Priority,
-    weight: MissionWeight,
-    #[serde(rename = "value")]
-    _value: Option<serde::de::IgnoredAny>,
-    #[serde(rename = "class_of_service")]
-    _class_of_service: Option<serde::de::IgnoredAny>,
-    #[serde(rename = "crew_limit")]
-    _crew_limit: Option<serde::de::IgnoredAny>,
-}
-impl From<MissionAttributesRecord> for MissionAttributes {
-    fn from(record: MissionAttributesRecord) -> Self {
-        let MissionAttributesRecord { priority, weight, _value: _, _class_of_service: _, _crew_limit: _ } = record;
-        Self { priority, weight }
-    }
-}
-
-/// Tracker observations also live in ForgeRead.status.value. Keep their stored
-/// decoder strict, with the same one-generation retirement as Project attributes.
+/// Tracker observations also live in ForgeRead.status.value.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "MissionFieldsRecord")]
+#[serde(default)]
 pub struct MissionFields {
     pub priority: Option<Priority>,
     pub weight: Option<MissionWeight>,
-}
-
-// Remove in N+2, one roll after #3313's Priority/Weight observation generation.
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct MissionFieldsRecord {
-    priority: Option<Priority>,
-    weight: Option<MissionWeight>,
-    #[serde(rename = "value")]
-    _value: Option<serde::de::IgnoredAny>,
-    #[serde(rename = "class_of_service")]
-    _class_of_service: Option<serde::de::IgnoredAny>,
-    #[serde(rename = "crew_limit")]
-    _crew_limit: Option<serde::de::IgnoredAny>,
-}
-impl From<MissionFieldsRecord> for MissionFields {
-    fn from(record: MissionFieldsRecord) -> Self {
-        Self { priority: record.priority, weight: record.weight }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder, flotilla_schema::Describe)]
@@ -217,20 +176,9 @@ mod tests {
         assert_eq!(compare_share(0, f64::MIN_POSITIVE, 1, f64::MIN_POSITIVE * 2.0), Ordering::Equal);
     }
 
-    // The previous generation stored normalized mission fields inside generic
-    // ForgeRead values. Retired fields decode but never appear in new writes.
+    // Finite nonnegative weights round trip; others are refused.
     #[test]
-    fn stored_mission_field_observations_drop_retired_attributes() {
-        let old = serde_json::json!({"value":3, "class_of_service":"expedite", "crew_limit":0});
-        let fields: MissionFields = serde_json::from_value(old).expect("old observation");
-        assert_eq!(fields, MissionFields::default());
-        assert_eq!(serde_json::to_value(fields).expect("new observation"), serde_json::json!({"priority":null, "weight":null}));
-    }
-
-    // #3313: finite nonnegative weights round trip; retired attributes decode
-    // without being written back.
-    #[test]
-    fn weights_and_stored_shim() {
+    fn finite_nonnegative_weights_round_trip() {
         for value in [0.0, -0.0, f64::MIN_POSITIVE, 0.25, 1.0, f64::MAX] {
             let weight = MissionWeight::try_from(value).expect("weight");
             assert_eq!(serde_json::from_value::<MissionWeight>(serde_json::to_value(weight).expect("encode")).expect("decode"), weight);
@@ -238,9 +186,5 @@ mod tests {
         for value in [-1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             assert!(MissionWeight::try_from(value).is_err());
         }
-        let old = serde_json::json!({"value": 10, "class_of_service": "expedite", "crew_limit": 0});
-        let decoded: MissionAttributes = serde_json::from_value(old).expect("previous generation");
-        assert_eq!(decoded, MissionAttributes::default());
-        assert_eq!(serde_json::to_value(decoded).expect("new shape"), serde_json::json!({"priority":"medium", "weight":1.0}));
     }
 }

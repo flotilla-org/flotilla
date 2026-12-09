@@ -390,7 +390,6 @@ pub struct InputDefinition {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
-#[serde(from = "VesselRequirementRecord")]
 pub struct VesselRequirement {
     pub name: String,
     #[builder(default)]
@@ -413,46 +412,6 @@ pub struct VesselRequirement {
     #[builder(default)]
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub needs: BTreeSet<crate::CapabilityNeed>,
-}
-
-/// The accepted stored form of a [`VesselRequirement`]. Unknown fields are
-/// refused, except `stance`: records written before ADR 0046 (stored
-/// templates, frozen workflow snapshots, and the snapshot inside every convoy
-/// status) still carry it. It is accepted and dropped, and never serialized,
-/// so a record loses it on its next write.
-#[derive(Deserialize)]
-struct VesselRequirementRecord {
-    name: String,
-    #[serde(default)]
-    depends_on: Vec<String>,
-    #[serde(default)]
-    repository_refs: Option<Vec<RepositoryKey>>,
-    #[serde(default)]
-    credential_refs: BTreeSet<String>,
-    #[serde(default)]
-    credential_scopes: BTreeMap<String, BTreeSet<RepositoryKey>>,
-    #[serde(default)]
-    credential_permissions: BTreeMap<String, BTreeMap<String, String>>,
-    crew: Vec<CrewSpec>,
-    #[serde(default)]
-    needs: BTreeSet<crate::CapabilityNeed>,
-    #[serde(default, rename = "stance")]
-    _legacy_stance: Option<serde::de::IgnoredAny>,
-}
-
-impl From<VesselRequirementRecord> for VesselRequirement {
-    fn from(record: VesselRequirementRecord) -> Self {
-        Self {
-            name: record.name,
-            depends_on: record.depends_on,
-            repository_refs: record.repository_refs,
-            credential_refs: record.credential_refs,
-            credential_scopes: record.credential_scopes,
-            credential_permissions: record.credential_permissions,
-            crew: record.crew,
-            needs: record.needs,
-        }
-    }
 }
 
 impl VesselRequirement {
@@ -1512,20 +1471,6 @@ mod tests {
         let mut stored = serde_json::to_value(&snapshot).expect("snapshot without rules");
         stored.as_object_mut().expect("snapshot object").remove("turn_delivery");
         assert_eq!(serde_json::from_value::<crate::WorkflowSnapshot>(stored).expect("decode snapshot without rules"), snapshot);
-    }
-
-    #[test]
-    fn pre_adr_0046_vessel_stance_is_accepted_and_dropped() {
-        let written =
-            serde_json::to_value(VesselRequirement::builder().name("work".to_string()).crew(vec![crew("coder", agent("code"))]).build())
-                .expect("serialize vessel");
-        let mut stored = written.clone();
-        stored["stance"] = serde_json::json!("contained");
-
-        let vessel: VesselRequirement = serde_json::from_value(stored).expect("pre-ADR-0046 vessel decodes");
-        let rewritten = serde_json::to_value(&vessel).expect("serialize vessel");
-        assert!(rewritten.get("stance").is_none(), "stance must not be written back: {rewritten}");
-        assert_eq!(rewritten, written);
     }
 
     // ADR 0047, #3964: a frozen crew written by r879 carries #3953's caller-home label.
