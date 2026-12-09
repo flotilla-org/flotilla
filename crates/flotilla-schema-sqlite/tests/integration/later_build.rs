@@ -4,7 +4,7 @@
 
 use flotilla_schema::{Kind, KindRegistry, State, Timestamp, Unknown};
 use flotilla_schema_sqlite::{
-    stream::{self, Follower},
+    stream::{self, Follower, Service},
     Applied, Store, StoreError,
 };
 use rusqlite::Connection;
@@ -242,7 +242,7 @@ fn a_later_homes_unknown_code_is_kept_and_reads_as_unknown() {
 // Behaviour: a later build opens an earlier build's replica holding a later home's desk in a hold
 // the earlier build did not know, so without the datum the later build's table requires. The store
 // opens: its own desk is kept, and the other home's desk, whose row the later table refuses, is left
-// out of the rebuilt table, its identity waiting at sequence zero for that home's records again.
+// out, its home's next round a snapshot that takes it again, after which that home's entries follow.
 #[test]
 fn a_later_build_opens_a_replica_holding_a_row_its_guards_refuse() {
     let kinds = |later: bool| {
@@ -261,19 +261,56 @@ fn a_later_build_opens_a_replica_holding_a_row_its_guards_refuse() {
     write.commit().expect("commit");
     let entries = far.read().expect("read").changes_since("far", 0, 10).expect("log");
 
-    let mut near = Store::open(Connection::open_in_memory().expect("SQLite"), "near", kinds(false)).expect("earlier replica");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("near.sqlite");
+    let mut near = Store::open(Connection::open(&path).expect("SQLite"), "near", kinds(false)).expect("earlier replica");
     let mut write = near.write().expect("write");
     let own = desk_earlier::Desk { hold: desk_earlier::Hold::Parked { until: 9 } };
     write.insert("own", &own, &origin()).expect("own desk");
     carry_changes(&mut far, &mut write, &entries);
     assert!(matches!(write.apply(&entries[0]), Ok(Applied::Applied(_))));
+    write.advance_watermark("far", stream::Watermark { home_seq: 1, applied_through: Timestamp(1) }).expect("watermark");
     write.commit().expect("commit");
+    drop(near);
 
-    let mut near = Store::open(near.into_connection(), "near", kinds(true)).expect("the later build opens the replica");
-    assert_eq!(load::<desk_later::Desk>(&mut near, "own", "near").hold, desk_later::Hold::Parked { until: 9 });
-    let mut read = near.read().expect("read");
-    let id = read.resolve(desk_later::Desk::CODE, "snoozed", "far").expect("resolve").expect("the identity stays");
-    assert!(read.load::<desk_later::Desk>(id).expect("load").is_none(), "the refused row is left out");
+    let near = Service::open(&path, "near", kinds(true)).expect("the later build opens the replica");
+    near.with_store(|near| {
+        assert_eq!(load::<desk_later::Desk>(near, "own", "near").hold, desk_later::Hold::Parked { until: 9 });
+        let mut read = near.read()?;
+        let id = read.resolve(desk_later::Desk::CODE, "snoozed", "far")?.expect("the identity stays");
+        assert!(read.load::<desk_later::Desk>(id)?.is_none(), "the refused row is left out");
+        Ok(())
+    })
+    .expect("read");
+    round(&near, &mut far);
+    near.with_store(|near| {
+        assert_eq!(load::<desk_later::Desk>(near, "snoozed", "far").hold, desk_later::Hold::Snoozed { reason: "lunch".into() });
+        Ok(())
+    })
+    .expect("read");
+
+    let current = {
+        let mut read = far.read().expect("read");
+        let id = read.resolve(desk_later::Desk::CODE, "snoozed", "far").expect("resolve").expect("stored");
+        read.load::<desk_later::Desk>(id).expect("load").expect("present")
+    };
+    let woken = desk_later::Desk { hold: desk_later::Hold::Free };
+    let mut write = far.write().expect("write");
+    write.update(&current, &woken, &origin()).expect("wake the desk");
+    write.commit().expect("commit");
+    round(&near, &mut far);
+    near.with_store(|near| {
+        assert_eq!(load::<desk_later::Desk>(near, "snoozed", "far").hold, desk_later::Hold::Free);
+        Ok(())
+    })
+    .expect("read");
+}
+
+/// One round of `far`'s stream into `near`, from where `near` holds it, as the daemon asks.
+fn round(near: &Service, far: &mut Store) {
+    let after = near.has_watermark("far").then(|| near.watermark("far").expect("watermark").home_seq);
+    near.with_store(|near| Follower::new(near).receive("far", |sink| stream::serve(far, after, Timestamp(2), sink).map(|_| ())))
+        .expect("the round installs");
 }
 
 // Behaviour: an earlier build seeds its replica of a later home from that home's snapshot, which
