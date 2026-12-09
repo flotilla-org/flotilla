@@ -31,6 +31,9 @@ memchr = { version = "2" }
 serde_core = { version = "1", features = ["alloc", "rc"] }
 serde = { version = "1", features = ["alloc"] }
 serde_json = { version = "1", features = ["alloc", "float_roundtrip", "raw_value"] }
+digest = { version = "0.10", features = ["mac", "oid", "std"] }
+sha2 = { workspace = true, features = ["oid"] }
+subtle = { version = "2", features = ["i128"] }
 
 # sha2's Apple Silicon cpufeatures path reaches libc without default/std.
 [target.'cfg(all(target_arch = "aarch64", target_os = "macos"))'.dependencies]
