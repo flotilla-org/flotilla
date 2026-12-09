@@ -112,7 +112,10 @@ impl ExecutorActions<'_> {
             // Artifact reservations and Message admission can race status writers.
             // Both mutations are replay-safe; retain a bounded conflict budget.
             let kind = document.get("kind").and_then(serde_json::Value::as_str).unwrap_or("");
-            let applied = retry_resource_apply(kind, || self.port.apply_intent_document(namespace, document.clone())).await;
+            let applied = match flotilla_store::refuse_unknown_resource_fields(document) {
+                Ok(()) => retry_resource_apply(kind, || self.port.apply_intent_document(namespace, document.clone())).await,
+                Err(error) => Err(error),
+            };
             let result = match applied {
                 Ok(applied) => CommandValue::ResourceObject(Box::new(ResourceJsonResponse {
                     kind: applied.kind,

@@ -21,7 +21,7 @@ use flotilla_resources::{
     CharterSource, DocumentKey, DocumentPhase, DocumentState, ManifestRootSpec, ResolutionAction, ResolutionOutcome, ResourceError,
     MANAGED_BY_LABEL,
 };
-use flotilla_store::{resource_document_spec_hash, validate_resource_document};
+use flotilla_store::{read_resource_document, resource_document_spec_hash};
 use flotilla_vcs::vcs::Vcs;
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -359,7 +359,7 @@ impl ResourceManifestReconciler {
             let mut identities = HashSet::new();
             let validation = files.iter().try_for_each(|(path, parsed)| {
                 for document in parsed.as_ref().map_err(|error| format!("{}: {error}", path.display()))? {
-                    validate_resource_document(document).map_err(|error| format!("{}: {error}", path.display()))?;
+                    read_resource_document(document).map(drop).map_err(|error| format!("{}: {error}", path.display()))?;
                     let identity = document_identity(document, &self.default_namespace)?;
                     if !identities.insert(identity.clone()) {
                         return Err(format!("duplicate charter document {identity}"));
