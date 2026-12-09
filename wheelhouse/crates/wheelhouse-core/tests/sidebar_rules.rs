@@ -10,7 +10,9 @@ use common::{entity, patch, refs, text, Feed};
 use wheelhouse_core::presentation::{PlacementNode, PresentationState, Role, Section, SurfaceSnapshot, UNPLACED_WORKSPACES_SECTION};
 use wheelhouse_core::sidebar::{Action, Workspace};
 use wheelhouse_core::stream::StreamView;
-use wheelhouse_core::{tab_workspace_id, DisplayVariableValue, EntityRef, MetadataPatch, MetadataTarget, MetadataValue, Sidebar};
+use wheelhouse_core::{
+    tab_workspace_id, DisplayVariableValue, EntityRef, MetadataPatch, MetadataTarget, MetadataValue, PlacementKey, Sidebar,
+};
 
 const DAILY_DRIVER: &str = include_str!("../../../data/sidebar/daily-driver.kdl");
 
@@ -51,8 +53,14 @@ fn appearances(snapshot: &SurfaceSnapshot, entity: &EntityRef) -> Vec<PlacementN
     common::nodes(snapshot).into_iter().filter(|node| node.entity == *entity).cloned().collect()
 }
 
+/// The rule entry (or loop) that placed `node`.
 fn segment(node: &PlacementNode) -> &str {
-    &node.key.0.last().expect("a placed node has a key").loop_name
+    &node.loop_key.binding
+}
+
+/// The subject of the row `node` sits under.
+fn parent_of(node: &PlacementNode) -> &EntityRef {
+    node.loop_key.parent.subject().expect("a node under another")
 }
 
 fn workspace(tab: u64, name: &str) -> Workspace {
@@ -349,6 +357,7 @@ enum Step {
     Feed(u64, Vec<MetadataPatch>),
     Observe(Vec<Workspace>),
     Variable(&'static str, bool),
+    Toggle(PlacementKey),
 }
 
 /// A sidebar kept across steps, and what was done to it: after each step,
@@ -369,6 +378,9 @@ impl Twin {
             Step::Feed(now, patches) => sidebar.feed(*now, patches.clone()),
             Step::Observe(workspaces) => sidebar.observe(workspaces.clone(), vec![]),
             Step::Variable(name, value) => sidebar.set_display_variable(name, Some(DisplayVariableValue::Bool(*value))).unwrap(),
+            Step::Toggle(key) => {
+                sidebar.dispatch(Action::TogglePlacement { key: key.clone() }).unwrap();
+            }
         }
     }
 
@@ -382,6 +394,10 @@ impl Twin {
         }
         let kept = self.sidebar.snapshot();
         assert_eq!(StreamView::of(&kept), StreamView::of(&fresh.snapshot()), "kept and fresh differ after {what}");
+        // Each row has a key of its own, which its state is kept by.
+        let keys = common::nodes(&kept.surface).into_iter().map(|node| &node.key).collect::<Vec<_>>();
+        let unique = keys.iter().collect::<std::collections::HashSet<_>>();
+        assert_eq!(unique.len(), keys.len(), "two rows share a key after {what}");
         kept.surface
     }
 
@@ -466,14 +482,16 @@ fn home_is_the_first_parent_shown() {
     );
     let home = homes(&shown, &sub);
     assert_eq!(home.len(), 1);
-    assert_eq!(home[0].key.0.iter().map(|segment| segment.entity.id.as_str()).collect::<Vec<_>>(), ["p", "b", "sub"]);
+    assert_eq!(home[0].key, PlacementKey::Subject(sub.clone()));
+    assert_eq!(parent_of(&home[0]), &b);
     assert_eq!(child(&home[0], &cr).role, Role::Chip, "its children come with it");
 
     let shown = twin.step("its first parent shown", Step::Variable("show-finished", true));
     let home = homes(&shown, &sub);
-    assert_eq!(home[0].key.0[1].entity, a, "home under the first parent by address once it is shown");
+    assert_eq!(parent_of(&home[0]), &a, "home under the first parent by address once it is shown");
     let under_b = child(&child(&tree(&shown).nodes[0], &b), &sub);
     assert!(under_b.reference && under_b.children.is_empty());
+    assert_eq!(under_b.key, PlacementKey::Reference { parent: b.clone(), subject: sub.clone() });
     twin.step("Show finished off", Step::Variable("show-finished", false));
 
     // A shown parent that sorts first comes, and goes.
@@ -483,10 +501,10 @@ fn home_is_the_first_parent_shown() {
         200,
         [convoy("a0", p.clone()), subject("convoy", "sub", "sub", [a0.clone(), a.clone(), b.clone()], "Active")],
     );
-    assert_eq!(homes(&shown, &sub)[0].key.0[1].entity, a0);
+    assert_eq!(parent_of(&homes(&shown, &sub)[0]), &a0);
     assert!(child(&child(&tree(&shown).nodes[0], &b), &sub).reference);
     let shown = twin.feed("that parent landing", 300, [landed("a0", p.clone())]);
-    assert_eq!(homes(&shown, &sub)[0].key.0[1].entity, b);
+    assert_eq!(parent_of(&homes(&shown, &sub)[0]), &b);
     assert_eq!(appearances(&shown, &sub).len(), 1);
 }
 
@@ -526,7 +544,38 @@ fn kept_evaluation_matches_a_fresh_one() {
     twin.step("the issue closed", Step::Observe(vec![]));
     twin.step("Issues on", Step::Variable("show-issues", true));
     let shown = twin.feed("the cr closing its links", 700, [subject("cr", "r", "R", [b.clone()], "Open")]);
-    assert_eq!(homes(&shown, &r)[0].key.0[1].entity, b);
+    assert_eq!(parent_of(&homes(&shown, &r)[0]), &b);
+}
+
+/// A row's expanded state is kept by its subject at home, so it follows the
+/// subject when its home moves; a reference's is its own (decision 14).
+#[test]
+fn expanded_state_follows_the_subject() {
+    let p = entity("project", "p");
+    let (a, b, sub) = (entity("convoy", "a"), entity("convoy", "b"), entity("convoy", "sub"));
+    let mut twin = Twin::new();
+    twin.feed(
+        "a sub-convoy with a change request",
+        100,
+        [
+            project(),
+            convoy("a", p.clone()),
+            convoy("b", p.clone()),
+            subject("convoy", "sub", "sub", [b.clone()], "Active"),
+            subject("cr", "r", "R", [sub.clone()], "Open"),
+        ],
+    );
+    let collapsed = |shown: &SurfaceSnapshot| homes(shown, &sub)[0].collapsed;
+    let before = homes(&twin.sidebar.snapshot().surface, &sub)[0].collapsed;
+    let shown = twin.step("the sub-convoy toggled", Step::Toggle(PlacementKey::Subject(sub.clone())));
+    assert_ne!(collapsed(&shown), before);
+    let shown = twin.feed("moved under a", 200, [subject("convoy", "sub", "sub", [a.clone(), b.clone()], "Active")]);
+    assert_eq!(parent_of(&homes(&shown, &sub)[0]), &a);
+    assert_ne!(collapsed(&shown), before, "the toggle went with it");
+    let reference = PlacementKey::Reference { parent: b.clone(), subject: sub.clone() };
+    let shown = twin.step("its reference toggled", Step::Toggle(reference.clone()));
+    assert_ne!(collapsed(&shown), before, "the reference's toggle is its own");
+    assert!(appearances(&shown, &sub).iter().any(|node| node.key == reference));
 }
 
 /// Each roots block is drawn by one region, and an entity two roots entries

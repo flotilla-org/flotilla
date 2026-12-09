@@ -751,7 +751,7 @@ fn a_host_following_the_stream_has_what_the_snapshot_presents() {
         wheelhouse_effects_release(effects);
 
         // A key no node has is refused; one that isn't a key is invalid.
-        let mut intent = IntentView { key: text("5:other1:x1:y1:z"), ..intent };
+        let mut intent = IntentView { key: text("1:s5:other1:x1:y"), ..intent };
         assert_eq!(wheelhouse_apply_intent(h, &intent, &mut request, &mut error), WHEELHOUSE_INTENT_REFUSED);
         assert!(CStr::from_ptr(error).to_string_lossy().contains("unknown placement"));
         wheelhouse_string_free(error);

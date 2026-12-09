@@ -2,6 +2,11 @@
 pub(crate) struct EvaluatedPlacement {
     pub entity: EntityRef,
     pub placement: Option<PlacementKey>,
+    /// The row it sits under (the top of its region, for an outermost row)
+    /// and the loop or rule entry placing it: its siblings share an order
+    /// under these.
+    pub parent: PlacementKey,
+    pub binding: String,
     pub label: String,
     pub form: String,
     pub tier: Option<AbbreviationTier>,
@@ -69,11 +74,10 @@ use crate::{
     ControllerBootstrapSnapshot, ControllerViewModel, DisplayVariableValue, EffectiveKdl, EffectiveNodeVariables, EffectiveVariableValue,
     EntityRef, LatentMaterializationState, LatentTab, MaterializeLatentRequest, MetadataControls, MetadataEntry, MetadataIdentity,
     MetadataPatch, MetadataSourceEntry, MetadataTarget, MetadataTriState, MetadataValue, MetadataValueUpdate, NodeKey,
-    NodeVariableOverrides, ObservedMetadataIdentity, PaneTarget, PlacementKey, PlacementLoopKey, PlacementSegment, PluginPlacement,
-    PluginRegistrationHello, Priority, RailConfig, RailUiAction, RailUiRevision, RailUiState, ReachableMetadataIdentity, RendererHello,
-    ResolvedMetadata, ResolvedMetadataTarget, ResolvedTemplateSlot, ResolvedTemplateSlots, SetPaneStatus, SortMode, TabCard,
-    TabStatusSummary, TemplateConfigDiagnostics, VariableSetterProvenance, DISPLAY_FORM_COMPACT, LOCAL_PROVIDER,
-    NODE_VARIABLE_CONFIG_OVERRIDE_SETTER,
+    NodeVariableOverrides, ObservedMetadataIdentity, PaneTarget, PlacementKey, PlacementLoopKey, PluginPlacement, PluginRegistrationHello,
+    Priority, RailConfig, RailUiAction, RailUiRevision, RailUiState, ReachableMetadataIdentity, RendererHello, ResolvedMetadata,
+    ResolvedMetadataTarget, ResolvedTemplateSlot, ResolvedTemplateSlots, SetPaneStatus, SortMode, TabCard, TabStatusSummary,
+    TemplateConfigDiagnostics, VariableSetterProvenance, DISPLAY_FORM_COMPACT, LOCAL_PROVIDER, NODE_VARIABLE_CONFIG_OVERRIDE_SETTER,
 };
 
 const SOURCE_ZELLIJ: &str = "zellij";
@@ -2504,6 +2508,8 @@ impl ControllerState {
         EvaluatedPlacement {
             entity: entity.entity.clone(),
             placement: None,
+            parent: PlacementKey::TOP,
+            binding: String::new(),
             tier: None,
             label: metadata_entry_text(&entity.facts, KEY_DISPLAY_LABEL).map(str::to_owned).unwrap_or_else(|| entity.entity.id.clone()),
             form: DISPLAY_FORM_COMPACT.into(),
@@ -2705,7 +2711,8 @@ impl ControllerState {
         let reusable = prior.take_if(|node| {
             Rc::ptr_eq(&node.facts, &entity.facts)
                 && node.placed_by == placed_by
-                && node.placement.placement.as_ref().is_some_and(|key| key.0.split_last().is_some_and(|(_, above)| above == parent.0))
+                && node.placement.placement.is_some()
+                && node.placement.parent == *parent
                 && {
                     let related = Scope::default();
                     let related = related.within(&node.related_binding, entity, true);
@@ -2749,8 +2756,20 @@ impl ControllerState {
         let mut display = self.display_entity(entity);
         display.form = cx.form.to_owned();
         display.tier = placed_by.tier;
-        let mut key = parent.clone();
-        key.0.push(PlacementSegment { loop_name: placed_by.name.clone(), entity: entity.entity.clone() });
+        // Kept by its subject at home, and by its parent and subject
+        // elsewhere (sidebar-rules.md, decision 14). Unique: a subject is
+        // home once; only its home row has children (a reference has
+        // none), so a parent entity is one row; and under it each child is
+        // placed once (`tree_children` takes each once, by one entry).
+        // Only `tree_children` makes references, so one has a parent.
+        let key = if placed_by.reference {
+            let parent = ancestors.last().expect("a reference is placed under a parent").clone();
+            PlacementKey::Reference { parent, subject: entity.entity.clone() }
+        } else {
+            PlacementKey::Subject(entity.entity.clone())
+        };
+        display.parent = parent.clone();
+        display.binding = placed_by.name.clone();
         let (related_detail, related, related_binding) = self.related_detail_fields(&display, entity, &cx.catalog.entities, cx.index);
         // The entry placing it says how it draws, else its own rule.
         let role = placed_by.role.or(rule.and_then(|rule| rule.role));
@@ -3021,7 +3040,7 @@ impl ControllerState {
                             node = Some(&nodes[index]);
                             nodes = &nodes[index].children;
                         }
-                        Some((at, path, node?.placement.clone()?))
+                        Some((at, path, node?.placement.clone()?, line.clone()))
                     })
                 })
         });
@@ -3030,12 +3049,11 @@ impl ControllerState {
         for position in orphans {
             let entity = &catalog.entities[position];
             let in_group = entity.entity.kind == system::WORKSPACE && group.is_some();
-            let (form, parent) = match &group {
-                Some((at, _, key)) if in_group => (sections[*at].definition.form.as_str(), key.clone()),
-                _ => (sections[top_at].definition.form.as_str(), PlacementKey::default()),
+            let (form, parent, mut ancestors) = match &group {
+                Some((at, _, key, line)) if in_group => (sections[*at].definition.form.as_str(), key.clone(), line.clone()),
+                _ => (sections[top_at].definition.form.as_str(), PlacementKey::TOP, vec![]),
             };
             let cx = TreeContext { catalog, index, form, tree, open, roots, homes };
-            let mut ancestors = parent.0.iter().map(|segment| segment.entity.clone()).collect();
             let placed_by = PlacedBy::default(tree, TREE_ORPHAN_SEGMENT, false);
             let (node, _) = self.evaluate_tree_node(&cx, position, placed_by, &parent, &mut ancestors, prior.remove(&entity.entity));
             if in_group {
@@ -3046,7 +3064,7 @@ impl ControllerState {
         }
         sections[top_at].entities.extend(top.iter().map(|node| node.placement.clone()));
         kept.graft = match group.filter(|_| !grouped.is_empty()) {
-            Some((at, path, _)) => {
+            Some((at, path, _, _)) => {
                 let original = sections[at].entities[path[0]].clone();
                 let orphans: Vec<_> = grouped.iter().map(|node| node.placement.clone()).collect();
                 let grafted = match kept.graft.take() {
@@ -3185,8 +3203,9 @@ impl ControllerState {
                 display.templates.detail = display.templates.compact.clone();
             }
         }
-        let mut key = parent.clone();
-        key.0.push(PlacementSegment { loop_name: definition.binding.clone(), entity: entity.entity.clone() });
+        let key = parent.child_path(&definition.binding, &entity.entity);
+        display.parent = parent.clone();
+        display.binding = definition.binding.clone();
         let related_phase = profile::span("placement-related-detail");
         let (related_detail, related, related_binding) = self.related_detail_fields(&display, entity, cx.entities, cx.index);
         drop(related_phase);
@@ -4805,7 +4824,7 @@ fn node_metadata(node: &NodeKey, resolved_metadata: &[ResolvedMetadata]) -> Fact
         NodeKey::Tab(tab_id) => ResolvedMetadataTarget::Tab(*tab_id),
         NodeKey::Entity(entity) => ResolvedMetadataTarget::Entity(entity.clone()),
         NodeKey::Placement(key) => {
-            key.0.last().map(|segment| ResolvedMetadataTarget::Entity(segment.entity.clone())).unwrap_or(ResolvedMetadataTarget::Root)
+            key.subject().map(|subject| ResolvedMetadataTarget::Entity(subject.clone())).unwrap_or(ResolvedMetadataTarget::Root)
         }
     };
     resolved_metadata
@@ -5141,6 +5160,8 @@ impl EvaluatedPlacement {
         if let Some(key) = &self.placement {
             census.key(&format!("{prefix}: keys"), key);
         }
+        census.key(&format!("{prefix}: keys"), &self.parent);
+        census.string(&format!("{prefix}: bindings"), &self.binding);
         census.string(&format!("{prefix}: labels"), &self.label);
         census.string(&format!("{prefix}: forms"), &self.form);
         if census.first(&self.metadata) {
@@ -5723,9 +5744,8 @@ placement "identity-descending" {
     #[test]
     fn placement_state_is_independent_per_appearance_and_survives_model_pushes() {
         let entity = EntityRef::local("vessel", "dev/focus/worker@lab");
-        let key = |loop_name: &str| PlacementKey(vec![PlacementSegment { loop_name: loop_name.to_owned(), entity: entity.clone() }]);
-        let tree = key("tree-item");
-        let attention = key("attention-item");
+        let tree = PlacementKey::Subject(entity.clone());
+        let attention = PlacementKey::Reference { parent: EntityRef::local(".group", "attention"), subject: entity };
         let mut state = directory_entity_state();
 
         assert!(state.apply_rail_ui_action(RailUiAction::TogglePlacement { key: tree.clone() }));
@@ -5739,11 +5759,8 @@ placement "identity-descending" {
     #[test]
     fn placement_layout_variables_are_scoped_by_the_full_key() {
         let entity = EntityRef::local("vessel", "dev/focus/worker@lab");
-        let placement = |loop_name: &str| {
-            NodeKey::Placement(PlacementKey(vec![PlacementSegment { loop_name: loop_name.to_owned(), entity: entity.clone() }]))
-        };
-        let tree = placement("tree-item");
-        let attention = placement("attention-item");
+        let tree = NodeKey::Placement(PlacementKey::Subject(entity.clone()));
+        let attention = NodeKey::Placement(PlacementKey::Reference { parent: EntityRef::local(".group", "attention"), subject: entity });
         let mut state = ControllerState::default();
         assert!(state.set_node_variable(tree.clone(), "child-layout".to_owned(), Some("cards".to_owned()),));
         assert!(state.set_node_variable(attention.clone(), "child-layout".to_owned(), Some("strip".to_owned()),));
@@ -5758,9 +5775,8 @@ placement "identity-descending" {
     #[test]
     fn renaming_a_loop_deliberately_resets_its_placement_subtree_state() {
         let entity = EntityRef::local("vessel", "dev/focus/worker@lab");
-        let key = |loop_name: &str| PlacementKey(vec![PlacementSegment { loop_name: loop_name.to_owned(), entity: entity.clone() }]);
-        let old = key("vessel");
-        let renamed = key("worker");
+        let old = PlacementKey::TOP.child_path("vessel", &entity);
+        let renamed = PlacementKey::TOP.child_path("worker", &entity);
         let mut state = ControllerState::default();
         state.apply_rail_ui_action(RailUiAction::TogglePlacement { key: old.clone() });
 
@@ -6212,7 +6228,7 @@ placement "identity-descending" {
 
     #[test]
     fn sibling_orders_round_trip_through_rail_ui_state_json() {
-        let key = |binding: &str| PlacementLoopKey { region: "tree".to_owned(), parent: PlacementKey(vec![]), binding: binding.to_owned() };
+        let key = |binding: &str| PlacementLoopKey { region: "tree".to_owned(), parent: PlacementKey::TOP, binding: binding.to_owned() };
         let vessel = |id: &str| EntityRef::local("vessel", id);
         let mut source = ControllerState::default();
         source.apply_rail_ui_action(RailUiAction::SetSiblingOrder { loop_key: key("vessel"), order: vec![vessel("b"), vessel("a")] });

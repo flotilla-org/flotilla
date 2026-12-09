@@ -1582,9 +1582,18 @@ impl Sidebar {
     fn unresolved_dashboard_keys(&self, declared: &Declared) -> Vec<String> {
         let (loops, display) = self.state.template_names();
         let loop_resolves = |name: &str| loops.contains(name) || name == UNPLACED_WORKSPACES_SECTION;
-        let key_resolves = |key: &PlacementKey| key.0.iter().all(|s| loop_resolves(&s.loop_name));
-        let key_text = |key: &PlacementKey| {
-            key.0.iter().map(|s| format!("{}={}", s.loop_name, s.entity.action_target())).collect::<Vec<_>>().join("/")
+        // A subject's key names no loop: only a loop's path can stop
+        // resolving.
+        let key_resolves = |key: &PlacementKey| match key {
+            PlacementKey::Path(segments) => segments.iter().all(|s| loop_resolves(&s.loop_name)),
+            PlacementKey::Subject(_) | PlacementKey::Reference { .. } => true,
+        };
+        let key_text = |key: &PlacementKey| match key {
+            PlacementKey::Path(segments) => {
+                segments.iter().map(|s| format!("{}={}", s.loop_name, s.entity.action_target())).collect::<Vec<_>>().join("/")
+            }
+            PlacementKey::Subject(subject) => subject.action_target(),
+            PlacementKey::Reference { parent, subject } => format!("{}>{}", parent.action_target(), subject.action_target()),
         };
         let mut unresolved = Vec::new();
         for name in self.state.recorded_display_variables().keys() {

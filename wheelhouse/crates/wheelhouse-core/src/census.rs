@@ -102,9 +102,18 @@ impl Census {
     }
 
     pub(crate) fn key(&mut self, kind: &str, key: &PlacementKey) {
-        for segment in &key.0 {
-            self.string(kind, &segment.loop_name);
-            self.entity(kind, &segment.entity);
+        match key {
+            PlacementKey::Subject(subject) => self.entity(kind, subject),
+            PlacementKey::Reference { parent, subject } => {
+                self.entity(kind, parent);
+                self.entity(kind, subject);
+            }
+            PlacementKey::Path(segments) => {
+                for segment in segments {
+                    self.string(kind, &segment.loop_name);
+                    self.entity(kind, &segment.entity);
+                }
+            }
         }
     }
 

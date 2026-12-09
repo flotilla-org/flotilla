@@ -13,30 +13,40 @@ pub const OTHER_WORKSPACES: &str = "Other workspaces";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OverviewEntry {
     pub section: String,
-    pub key: PlacementKey,
-    /// The label of each node on `key`'s path, outermost first.
-    pub labels: Vec<String>,
+    /// The nodes from the section's top down to the workspace's own.
+    pub path: Vec<OverviewStep>,
+    /// It is a row of the workspaces nothing places, at the top of
+    /// `section`.
+    pub unplaced: bool,
     pub workspace_id: WorkspaceId,
     pub presented: Presented,
+}
+
+/// One node on an entry's path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OverviewStep {
+    pub key: PlacementKey,
+    pub entity: EntityRef,
+    pub label: String,
 }
 
 /// Every place `surface` shows a live workspace, in sidebar order: sections
 /// in order, each walked depth first. Collapsed nodes' children count too.
 pub fn entries(surface: &SurfaceSnapshot) -> Vec<OverviewEntry> {
-    fn walk(section: &str, nodes: &[Rc<PlacementNode>], labels: &mut Vec<String>, out: &mut Vec<OverviewEntry>) {
+    fn walk(section: &str, nodes: &[Rc<PlacementNode>], path: &mut Vec<OverviewStep>, out: &mut Vec<OverviewEntry>) {
         for node in nodes {
-            labels.push(node.label.clone());
+            path.push(OverviewStep { key: node.key.clone(), entity: node.entity.clone(), label: node.label.clone() });
             if let PresentationState::Live { workspace_id, .. } = node.state {
                 out.push(OverviewEntry {
                     section: section.to_owned(),
-                    key: node.key.clone(),
-                    labels: labels.clone(),
+                    unplaced: path.len() == 1 && node.loop_key.binding == UNPLACED_WORKSPACES_SECTION,
+                    path: path.clone(),
                     workspace_id,
                     presented: node.content.presented.clone(),
                 });
             }
-            walk(section, &node.children, labels, out);
-            labels.pop();
+            walk(section, &node.children, path, out);
+            path.pop();
         }
     }
     let mut out = vec![];
@@ -106,7 +116,7 @@ pub struct Tile {
 pub fn logical_layout(entries: &[OverviewEntry], current: Option<WorkspaceId>, collapsed: &BTreeSet<PlacementKey>) -> LogicalLayout {
     let mut chosen: BTreeMap<WorkspaceId, usize> = BTreeMap::new();
     for (index, entry) in entries.iter().enumerate() {
-        let deeper = chosen.get(&entry.workspace_id).is_none_or(|&at| entry.key.0.len() > entries[at].key.0.len());
+        let deeper = chosen.get(&entry.workspace_id).is_none_or(|&at| entry.path.len() > entries[at].path.len());
         if deeper {
             chosen.insert(entry.workspace_id, index);
         }
@@ -117,24 +127,23 @@ pub fn logical_layout(entries: &[OverviewEntry], current: Option<WorkspaceId>, c
     let mut layout = LogicalLayout::default();
     for index in order {
         let entry = &entries[index];
-        let segments = &entry.key.0;
-        let unplaced =
-            entry.section == UNPLACED_WORKSPACES_SECTION || segments.first().is_some_and(|s| s.loop_name == UNPLACED_WORKSPACES_SECTION);
-        let start = segments.iter().take_while(|s| s.entity.kind == LOCAL_SECTION_KIND).count();
-        let (key, heading, cluster_key) = if unplaced || segments.len() == start {
-            (GroupKey { head: None }, OTHER_WORKSPACES.to_owned(), entry.key.clone())
+        let path = &entry.path;
+        let own = path.last().expect("an entry's path ends at its own node");
+        let unplaced = entry.section == UNPLACED_WORKSPACES_SECTION || entry.unplaced;
+        let start = path.iter().take_while(|step| step.entity.kind == LOCAL_SECTION_KIND).count();
+        let (key, heading, cluster_key) = if unplaced || path.len() == start {
+            (GroupKey { head: None }, OTHER_WORKSPACES.to_owned(), own.key.clone())
         } else {
-            let heading = entry.labels.get(start).cloned().unwrap_or_default();
-            // The cluster keeps the sections, so it is the sidebar node's own
-            // key, the one collapsing goes by.
-            let cluster = PlacementKey(segments[..segments.len().min(start + 2)].to_vec());
-            (GroupKey { head: Some(segments[start].entity.clone()) }, heading, cluster)
+            // The cluster is the sidebar node one below the group's head (or
+            // the head itself): its key is the one collapsing goes by.
+            let cluster = path[path.len().min(start + 2) - 1].key.clone();
+            (GroupKey { head: Some(path[start].entity.clone()) }, path[start].label.clone(), cluster)
         };
-        let is_group_head = key.head.is_some() && segments.len() == start + 1;
+        let is_group_head = key.head.is_some() && path.len() == start + 1;
         let tile = Tile {
             workspace_id: entry.workspace_id,
-            title: entry.labels.last().cloned().unwrap_or_default(),
-            kind: segments.last().map(|s| s.entity.kind.clone()).unwrap_or_default(),
+            title: own.label.clone(),
+            kind: own.entity.kind.clone(),
             presented: entry.presented.clone(),
             current: Some(entry.workspace_id) == current,
         };

@@ -232,11 +232,20 @@ fn segment(loop_name: &str, entity: EntityRef) -> PlacementSegment {
     PlacementSegment { loop_name: loop_name.to_owned(), entity }
 }
 
+/// An entry at the end of `segments`: each a node keyed by its subject,
+/// named by the loop or rule placing it.
 fn entry(section: &str, segments: Vec<PlacementSegment>, workspace: u64) -> OverviewEntry {
     OverviewEntry {
         section: section.to_owned(),
-        labels: segments.iter().map(|s| format!("{} {}", s.entity.kind, s.entity.id)).collect(),
-        key: PlacementKey(segments),
+        unplaced: segments.len() == 1 && segments[0].loop_name == UNPLACED_WORKSPACES_SECTION,
+        path: segments
+            .iter()
+            .map(|s| OverviewStep {
+                key: PlacementKey::Subject(s.entity.clone()),
+                entity: s.entity.clone(),
+                label: format!("{} {}", s.entity.kind, s.entity.id),
+            })
+            .collect(),
         workspace_id: tab_workspace_id(workspace),
         presented: Presented { status: Some("running".into()), ..Presented::default() },
     }
@@ -277,8 +286,8 @@ fn draw_entries(tc: &TestCase) -> Vec<OverviewEntry> {
     let mut attention = vec![];
     for listed in &tree {
         if tc.draw(gs::booleans()) {
-            let last = listed.key.0.last().unwrap().clone();
-            let mut flat = entry("attention", vec![segment("attention", last.entity)], 0);
+            let last = listed.path.last().unwrap();
+            let mut flat = entry("attention", vec![segment("attention", last.entity.clone())], 0);
             flat.workspace_id = listed.workspace_id;
             attention.push(flat);
         }
@@ -295,8 +304,8 @@ fn draw_entries(tc: &TestCase) -> Vec<OverviewEntry> {
 }
 
 /// How many local sections a path starts with.
-fn sections(key: &PlacementKey) -> usize {
-    key.0.iter().take_while(|s| s.entity.kind == LOCAL_SECTION_KIND).count()
+fn sections(path: &[OverviewStep]) -> usize {
+    path.iter().take_while(|s| s.entity.kind == LOCAL_SECTION_KIND).count()
 }
 
 fn shown(layout: &LogicalLayout) -> Vec<WorkspaceId> {
@@ -330,18 +339,18 @@ fn each_workspace_is_placed_once_by_its_hierarchy(tc: TestCase) {
     for (workspace, (group, cluster)) in seen {
         // The first of its deepest places.
         let places = || entries.iter().filter(|e| e.workspace_id == workspace);
-        let depth = places().map(|e| e.key.0.len()).max().unwrap();
-        let deepest = places().find(|e| e.key.0.len() == depth).unwrap();
+        let depth = places().map(|e| e.path.len()).max().unwrap();
+        let deepest = places().find(|e| e.path.len() == depth).unwrap();
         if deepest.section == UNPLACED_WORKSPACES_SECTION {
             assert_eq!(group.head, None);
             let heading = &layout.groups.iter().find(|g| g.key == group).unwrap().heading;
             assert_eq!(heading, OTHER_WORKSPACES);
         } else {
-            let start = sections(&deepest.key);
-            assert_eq!(group.head.as_ref(), deepest.key.0.get(start).map(|s| &s.entity));
-            assert_eq!(cluster.0, deepest.key.0[..deepest.key.0.len().min(start + 2)]);
+            let start = sections(&deepest.path);
+            assert_eq!(group.head.as_ref(), deepest.path.get(start).map(|s| &s.entity));
+            assert_eq!(cluster, deepest.path[deepest.path.len().min(start + 2) - 1].key);
             let heading = &layout.groups.iter().find(|g| g.key == group).unwrap().heading;
-            assert_eq!(heading, &deepest.labels[start]);
+            assert_eq!(heading, &deepest.path[start].label);
         }
     }
     // A group head's own workspace is its own cluster; no two clusters share a key.
@@ -349,7 +358,8 @@ fn each_workspace_is_placed_once_by_its_hierarchy(tc: TestCase) {
         let keys: BTreeSet<_> = group.clusters.iter().map(|c| &c.key).collect();
         assert_eq!(keys.len(), group.clusters.len());
         for cluster in &group.clusters {
-            assert_eq!(cluster.is_group_head, group.key.head.is_some() && cluster.key.0.len() == sections(&cluster.key) + 1);
+            let head = group.key.head.clone().map(PlacementKey::Subject);
+            assert_eq!(cluster.is_group_head, head.as_ref() == Some(&cluster.key));
         }
     }
 }
@@ -360,8 +370,8 @@ fn tiles_keep_sidebar_order_within_their_cluster(tc: TestCase) {
     let entries = draw_entries(&tc);
     let layout = logical_layout(&entries, None, &BTreeSet::new());
     let place = |id: WorkspaceId| {
-        let deepest = entries.iter().filter(|e| e.workspace_id == id).map(|e| e.key.0.len()).max().unwrap();
-        entries.iter().position(|e| e.workspace_id == id && e.key.0.len() == deepest).unwrap()
+        let deepest = entries.iter().filter(|e| e.workspace_id == id).map(|e| e.path.len()).max().unwrap();
+        entries.iter().position(|e| e.workspace_id == id && e.path.len() == deepest).unwrap()
     };
     for cluster in layout.groups.iter().flat_map(|g| g.clusters.iter()) {
         let order: Vec<_> = cluster.tiles.iter().map(|t| place(t.workspace_id)).collect();
@@ -435,7 +445,7 @@ fn a_sidebars_workspaces_group_by_project() {
     };
     let (group, cluster, tile) = find(1);
     assert_eq!(group.heading, "project 0");
-    assert_eq!(cluster.key.0.last().unwrap().entity.id, "fleet/convoy-00000000");
+    assert_eq!(cluster.key.subject().unwrap().id, "fleet/convoy-00000000");
     assert_eq!((tile.title.as_str(), tile.kind.as_str(), tile.current), ("work", "vessel", true));
     assert_eq!(find(2).0.heading, "project 1");
     assert_eq!(find(3).0.heading, OTHER_WORKSPACES);

@@ -7,8 +7,7 @@ use wheelhouse_core::sidebar::{Action, HostEffect, Workspace};
 use wheelhouse_core::suggested_layout::PRIMARY_SLOT;
 use wheelhouse_core::{
     managed::{Resolved, SlotPlan},
-    tab_workspace_id, EntityRef, MetadataPatch, MetadataTarget, MetadataValue, PlacementKey, PlacementLoopKey, PlacementSegment, Sidebar,
-    WorkspaceId,
+    tab_workspace_id, EntityRef, MetadataPatch, MetadataTarget, MetadataValue, PlacementKey, PlacementLoopKey, Sidebar, WorkspaceId,
 };
 
 // Workspace IDs, named for use in patterns.
@@ -1381,11 +1380,10 @@ fn host_sibling_order_reorders_a_run_and_merges_changes_by_data_order() {
 
 #[test]
 fn placement_loop_keys_round_trip_through_their_host_text() {
-    let key = PlacementLoopKey {
-        region: "tree".into(),
-        parent: PlacementKey(vec![PlacementSegment { loop_name: "project".into(), entity: entity("project", "a:b 3:x é") }]),
-        binding: "vessel".into(),
-    };
+    let key =
+        PlacementLoopKey {
+            region: "tree".into(), parent: PlacementKey::Subject(entity("project", "a:b 3:x é")), binding: "vessel".into()
+        };
     let text = key.encode();
     assert_eq!(PlacementLoopKey::decode(&text), Some(key));
     for bad in ["", "4:tree", "x:tree", "9:tree5:vessel", "4:tree1:a1:b5:vessel", "99999999999999999999:tree5:vessel"] {

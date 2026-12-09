@@ -38,10 +38,8 @@ fn draw_intent(tc: &TestCase) -> Intent {
     let maybe = |tc: &TestCase| tc.draw(gs::booleans());
     let kind = tc.draw(gs::integers::<u8>().max_value(14));
     if kind >= 9 {
-        let row = Row {
-            region: tc.draw(gs::sampled_from(vec!["projects", "agents"])).into(),
-            key: PlacementKey(Vec::new()).encode() + "8:p:x/y:z",
-        };
+        let row =
+            Row { region: tc.draw(gs::sampled_from(vec!["projects", "agents"])).into(), key: PlacementKey::TOP.encode() + "8:p:x/y:z" };
         let intent = match kind {
             9 => Sidebar::CopySubjectUrl { entity: draw_entity(tc) },
             10 => Sidebar::ActivatePlacement { row },
@@ -131,7 +129,7 @@ fn the_names_are_the_cores() {
     ];
     assert_eq!(ours.iter().map(Arrangement::name).collect::<Vec<_>>(), core.iter().map(arrangement::Intent::name).collect::<Vec<_>>());
     let entity = EntityRef::new("p", "k", "i");
-    let key = PlacementKey(Vec::new());
+    let key = PlacementKey::TOP;
     let row = Row { region: "r".into(), key: key.encode() };
     let core = [
         sidebar::Intent::CopySubjectUrl { entity: entity.clone() },

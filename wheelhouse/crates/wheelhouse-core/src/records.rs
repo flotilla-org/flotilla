@@ -59,13 +59,17 @@ pub struct DashboardRecord {
 pub struct DashboardState {
     /// Persisted display variables.
     pub display: BTreeMap<String, DisplayVariableValue>,
+    // The three below were saved as `collapsed`, `orders` and `variables`
+    // under path keys. Their names changed with the keys (#834), so what was
+    // saved under the old keys is dropped, not migrated.
     /// Collapsed rows, by placement key.
+    #[serde(rename = "collapsed_rows", default)]
     pub collapsed: BTreeSet<PlacementKey>,
     /// Sibling orders, by loop key.
-    #[serde(with = "pairs")]
+    #[serde(rename = "row_orders", default, with = "pairs")]
     pub orders: BTreeMap<PlacementLoopKey, Vec<EntityRef>>,
     /// Placement variables set on rows (`SetVariable`).
-    #[serde(with = "pairs")]
+    #[serde(rename = "row_variables", default, with = "pairs")]
     pub variables: BTreeMap<PlacementKey, BTreeMap<String, String>>,
     /// Local sections, groups and refs, with their facts.
     #[serde(with = "pairs")]
@@ -142,7 +146,6 @@ mod tests {
         sidebar_arrangement::SidebarDoc,
         slots::{ArrangementDoc, Panel, PanelNode},
         suggested_layout::Axis,
-        PlacementSegment,
     };
 
     fn entity(kind: &str, id: &str) -> EntityRef {
@@ -150,7 +153,7 @@ mod tests {
     }
 
     fn dashboard() -> DashboardRecord {
-        let project = PlacementKey(vec![PlacementSegment { loop_name: "project".into(), entity: entity("project", "p") }]);
+        let project = PlacementKey::Subject(entity("project", "p"));
         let tabs = |id: &str, keys: &[&str]| Panel {
             id: id.into(),
             weight: 0.5,
@@ -202,6 +205,18 @@ mod tests {
     fn records_round_trip() {
         let record = dashboard();
         assert_eq!(DashboardRecord::decode(&record.encode()), Ok(record));
+    }
+
+    /// A record saved before rows were keyed by subject (#834) still
+    /// loads; its collapsed rows, orders and row variables are dropped.
+    #[test]
+    fn row_state_saved_under_path_keys_is_dropped() {
+        let path = r#"[{"loop_name":"project","entity":{"provider":"sub-1","kind":"project","id":"p"}}]"#;
+        let text = format!(
+            r#"{{"display":{{}},"collapsed":[{path}],"orders":[[{{"region":"tree","parent":{path},"binding":"vessel"}},[]]],"variables":[[{path},{{"density":"compact"}}]],"local":[],"sidebar":null}}"#
+        );
+        let record = DashboardRecord::decode(&text).unwrap();
+        assert_eq!(record, DashboardRecord::default());
     }
 
     #[test]

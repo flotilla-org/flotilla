@@ -520,12 +520,26 @@ impl fmt::Debug for EntityRef {
     }
 }
 
-/// The identity of one rendered appearance of an entity.
-///
-/// Each segment records the loop that selected the entity at that depth.
-/// Placement identity remains outside metadata's target space.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct PlacementKey(pub Vec<PlacementSegment>);
+/// The identity of one row, which its expanded state, variables and
+/// sibling order are kept by (sidebar-rules.md, decision 14). A row keeps
+/// its key while the template or the nesting around it changes.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum PlacementKey {
+    /// A subject at its home: a tree rule's row, or a workspace no rule
+    /// places.
+    Subject(EntityRef),
+    /// A subject shown under `parent`, away from its home.
+    Reference { parent: EntityRef, subject: EntityRef },
+    /// A row a template loop places (the Git region): its path through the
+    /// loops, outermost first. The empty path is the top of a region.
+    Path(Vec<PlacementSegment>),
+}
+
+impl Default for PlacementKey {
+    fn default() -> Self {
+        Self::TOP
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct PlacementSegment {
@@ -533,8 +547,8 @@ pub struct PlacementSegment {
     pub entity: EntityRef,
 }
 
-/// One invocation of a declared loop beneath a particular parent appearance.
-/// Siblings share this identity; a different parent or binding creates another.
+/// A run of siblings sharing an order: those under one parent row placed by
+/// the same loop or rule entry.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct PlacementLoopKey {
     pub region: String,
@@ -563,53 +577,89 @@ fn unframe(text: &str) -> Option<Vec<String>> {
     Some(parts)
 }
 
-fn segments(parts: &[String]) -> Vec<PlacementSegment> {
-    parts.chunks(4).map(|c| PlacementSegment { loop_name: c[0].clone(), entity: EntityRef::new(&c[1], &c[2], &c[3]) }).collect()
+fn entity_parts(entity: &EntityRef) -> [&String; 3] {
+    [&entity.provider, &entity.kind, &entity.id]
 }
 
+fn entity_from(parts: &[String]) -> EntityRef {
+    EntityRef::new(&parts[0], &parts[1], &parts[2])
+}
+
+const KEY_SUBJECT: &str = "s";
+const KEY_REFERENCE: &str = "r";
+const KEY_PATH: &str = "p";
+
 impl PlacementKey {
-    /// Stable text for hosts: each segment's loop name, entity provider, kind
-    /// and id, length-prefixed (`len:text`), collision-free even when IDs
-    /// contain separators. Hosts treat it as opaque, compare it for equality
-    /// and give it back in intents; only the core decodes it.
+    /// The top of a region: the parent of its outermost rows.
+    pub const TOP: Self = Self::Path(Vec::new());
+
+    /// Stable text for hosts: a tag, then each entity's provider, kind and
+    /// id (with each loop name before its entity, for a path),
+    /// length-prefixed (`len:text`), collision-free even when IDs contain
+    /// separators. Hosts treat it as opaque, compare it for equality and give
+    /// it back in intents; only the core decodes it.
     pub fn encode(&self) -> String {
-        frame(self.0.iter().flat_map(|s| [&s.loop_name, &s.entity.provider, &s.entity.kind, &s.entity.id]))
+        let tag = |tag: &str| tag.to_owned();
+        match self {
+            Self::Subject(subject) => frame(std::iter::once(&tag(KEY_SUBJECT)).chain(entity_parts(subject))),
+            Self::Reference { parent, subject } => {
+                frame(std::iter::once(&tag(KEY_REFERENCE)).chain(entity_parts(parent)).chain(entity_parts(subject)))
+            }
+            Self::Path(segments) => frame(
+                std::iter::once(&tag(KEY_PATH))
+                    .chain(segments.iter().flat_map(|s| std::iter::once(&s.loop_name).chain(entity_parts(&s.entity)))),
+            ),
+        }
     }
 
     /// Inverse of [`encode`](Self::encode), for keys a host hands back.
     pub fn decode(text: &str) -> Option<Self> {
         let parts = unframe(text)?;
-        (parts.len() % 4 == 0).then(|| Self(segments(&parts)))
+        let (tag, rest) = parts.split_first()?;
+        match (tag.as_str(), rest.len()) {
+            (KEY_SUBJECT, 3) => Some(Self::Subject(entity_from(rest))),
+            (KEY_REFERENCE, 6) => Some(Self::Reference { parent: entity_from(&rest[..3]), subject: entity_from(&rest[3..]) }),
+            (KEY_PATH, n) if n % 4 == 0 => Some(Self::Path(
+                rest.chunks(4).map(|c| PlacementSegment { loop_name: c[0].clone(), entity: entity_from(&c[1..]) }).collect(),
+            )),
+            _ => None,
+        }
     }
 
-    pub fn loop_key(&self, region: &str) -> Option<PlacementLoopKey> {
-        let (last, parent) = self.0.split_last()?;
-        Some(PlacementLoopKey { region: region.to_owned(), parent: PlacementKey(parent.to_vec()), binding: last.loop_name.clone() })
+    /// The subject the row shows, or none for the top.
+    pub fn subject(&self) -> Option<&EntityRef> {
+        match self {
+            Self::Subject(subject) | Self::Reference { subject, .. } => Some(subject),
+            Self::Path(segments) => segments.last().map(|segment| &segment.entity),
+        }
+    }
+
+    /// A loop's row under `self`: `self`'s path with one more segment. Only
+    /// loops place rows under rows, so `self` is a path.
+    pub fn child_path(&self, loop_name: &str, entity: &EntityRef) -> Self {
+        debug_assert!(matches!(self, Self::Path(_)), "a loop's row under a rule's: {self:?}");
+        let mut segments = match self {
+            Self::Path(segments) => segments.clone(),
+            _ => vec![],
+        };
+        segments.push(PlacementSegment { loop_name: loop_name.to_owned(), entity: entity.clone() });
+        Self::Path(segments)
     }
 }
 
 impl PlacementLoopKey {
-    /// Stable text for hosts: each part length-prefixed (`len:text`), in the
-    /// order region, then each parent segment's loop name, entity provider,
-    /// kind and id, then the loop binding. Hosts treat it as opaque and
-    /// compare it for equality; only the core decodes it.
+    /// Stable text for hosts: the region, the parent's
+    /// [`encode`](PlacementKey::encode) and the binding, each length-prefixed
+    /// (`len:text`). Hosts treat it as opaque and compare it for equality;
+    /// only the core decodes it.
     pub fn encode(&self) -> String {
-        frame(
-            std::iter::once(&self.region)
-                .chain(self.parent.0.iter().flat_map(|s| [&s.loop_name, &s.entity.provider, &s.entity.kind, &s.entity.id]))
-                .chain(std::iter::once(&self.binding)),
-        )
+        frame([&self.region, &self.parent.encode(), &self.binding])
     }
 
     /// Inverse of [`encode`](Self::encode), for keys a host hands back.
     pub fn decode(text: &str) -> Option<Self> {
-        let mut parts = unframe(text)?;
-        if parts.len() < 2 || (parts.len() - 2) % 4 != 0 {
-            return None;
-        }
-        let binding = parts.pop()?;
-        let region = parts.remove(0);
-        Some(Self { region, parent: PlacementKey(segments(&parts)), binding })
+        let [region, parent, binding]: [String; 3] = unframe(text)?.try_into().ok()?;
+        Some(Self { region, parent: PlacementKey::decode(&parent)?, binding })
     }
 }
 
@@ -1382,14 +1432,26 @@ mod tests {
     }
 
     #[test]
-    fn placement_key_round_trips_as_an_ordered_loop_entity_path() {
-        let key = PlacementKey(vec![
-            PlacementSegment { loop_name: "project".to_owned(), entity: EntityRef::local("project", "andamento") },
-            PlacementSegment { loop_name: "vessel".to_owned(), entity: EntityRef::local("vessel", "andamento/work") },
-        ]);
-        let encoded = serde_json::to_string(&key).unwrap();
-        let decoded: PlacementKey = serde_json::from_str(&encoded).unwrap();
-        assert_eq!(decoded, key);
+    fn placement_keys_round_trip_as_json_and_text() {
+        let project = EntityRef::local("project", "andamento");
+        let vessel = EntityRef::new("sub-1", "vessel", "andamento/work");
+        let keys = [
+            PlacementKey::Subject(vessel.clone()),
+            PlacementKey::Reference { parent: project.clone(), subject: vessel.clone() },
+            PlacementKey::TOP,
+            PlacementKey::TOP.child_path("project", &project).child_path("vessel", &vessel),
+        ];
+        for key in &keys {
+            let decoded: PlacementKey = serde_json::from_str(&serde_json::to_string(key).unwrap()).unwrap();
+            assert_eq!(&decoded, key);
+            assert_eq!(PlacementKey::decode(&key.encode()).as_ref(), Some(key));
+        }
+        let texts: std::collections::HashSet<_> = keys.iter().map(PlacementKey::encode).collect();
+        assert_eq!(texts.len(), keys.len(), "each shape has its own text");
+        assert_eq!(keys[0].encode(), "1:s5:sub-16:vessel14:andamento/work");
+        for bad in ["", "1:s", "1:s5:local7:project", "1:x5:local7:project1:p", "1:p7:project", "9:s"] {
+            assert_eq!(PlacementKey::decode(bad), None, "{bad}");
+        }
     }
 
     #[test]
@@ -1412,17 +1474,16 @@ mod tests {
     fn loop_keys_carry_providers() {
         let key = PlacementLoopKey {
             region: "tree".into(),
-            parent: PlacementKey(vec![PlacementSegment { loop_name: "project".into(), entity: EntityRef::new("sub-1", "project", "p") }]),
+            parent: PlacementKey::Subject(EntityRef::new("sub-1", "project", "p")),
             binding: "vessel".into(),
         };
         let text = key.encode();
-        assert_eq!(text, "4:tree7:project5:sub-17:project1:p6:vessel");
+        assert_eq!(text, "4:tree22:1:s5:sub-17:project1:p6:vessel");
         assert_eq!(PlacementLoopKey::decode(&text), Some(key.clone()));
         // The same kind and ID under another provider is another key.
-        let mut other = key.clone();
-        other.parent.0[0].entity.provider = "sub-2".into();
+        let other = PlacementLoopKey { parent: PlacementKey::Subject(EntityRef::new("sub-2", "project", "p")), ..key.clone() };
         assert_ne!(other.encode(), text);
-        for bad in ["", "4:tree", "4:tree7:project7:project1:p6:vessel", "9:tree"] {
+        for bad in ["", "4:tree", "4:tree7:project6:vessel", "9:tree"] {
             assert_eq!(PlacementLoopKey::decode(bad), None, "{bad}");
         }
     }

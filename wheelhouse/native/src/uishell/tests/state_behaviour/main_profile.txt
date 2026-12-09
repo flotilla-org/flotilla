@@ -6,6 +6,8 @@
 # template no longer has it. Since #834 the sidebar is one tree drawn by rules: the open vessels, whose
 # parents aren't shown, sit at the top of Projects, a local workspace with a project is under it, the
 # session is under its convoy (hidden, as the convoy has landed), and the Sessions region is flagged.
+# Since #834's re-keying, rows are kept by subject, not by their path through the loops: the profile's
+# collapsed project and its order under Workspaces were saved under path keys, and are dropped.
 subscriptions none
 window 1
   workspaces
@@ -57,7 +59,7 @@ window 1
     display show-finished=off
     rows
       region "Projects"
-        row project/p "Example project" openable collapsed
+        row project/p "Example project" openable
           row .workspace "Notes" live
         row project/project:p "Example project" openable
           row convoy/project:p/convoy:readiness "Readiness chips" openable collapsed
@@ -86,10 +88,6 @@ window 1
             row .workspace "Build logs" live
             row .ref "Example project"
     orders
-      order under "Workspaces"
-        .workspace "Notes"
-        .workspace "Workspace 1"
-        .workspace "Workspace"
     local
       section "Workspaces"
         group "Workspaces" default

@@ -21,7 +21,7 @@ use crate::template_config::{
 };
 use crate::{
     ControllerViewModel, DisplayVariableValue, EffectiveKdl, EffectiveNodeVariables, EntityRef, FactMap, MetadataValue, NodeKey,
-    PlacementKey, PlacementLoopKey, PlacementSegment, ResolvedTemplateSlot, WorkspaceId, DISPLAY_FORM_COMPACT,
+    PlacementKey, PlacementLoopKey, ResolvedTemplateSlot, WorkspaceId, DISPLAY_FORM_COMPACT,
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -481,12 +481,12 @@ impl SurfaceSnapshot {
                 .filter(|host| hosts_used.insert((*host).clone()))
                 .cloned()
                 .unwrap_or_else(|| EntityRef::local(system::WORKSPACE, workspace.tab_id.to_string()));
-            let key = PlacementKey(vec![PlacementSegment { loop_name: UNPLACED_WORKSPACES_SECTION.into(), entity: entity.clone() }]);
+            let key = PlacementKey::Subject(entity.clone());
             let is_stale = stale(&entity);
             let state = PresentationState::Live { workspace_id: workspace.tab_id, selected: workspace.active };
             nodes.push(Rc::new(PlacementNode {
                 close: close(&entity, &state),
-                loop_key: key.loop_key(UNPLACED_WORKSPACES_SECTION).expect("a cover key has its one segment"),
+                loop_key: cover_siblings(UNPLACED_WORKSPACES_SECTION, PlacementKey::TOP),
                 key,
                 entity,
                 label: workspace.name.clone(),
@@ -527,11 +527,7 @@ impl SurfaceSnapshot {
                     for mut node in std::mem::take(&mut nodes) {
                         let node_mut = Rc::make_mut(&mut node);
                         seat.place(node_mut, Role::Row, false);
-                        let mut segments = parent.key.0.clone();
-                        segments.push(PlacementSegment { loop_name: UNPLACED_WORKSPACES_SECTION.into(), entity: node_mut.entity.clone() });
-                        node_mut.key = PlacementKey(segments);
-                        node_mut.loop_key =
-                            node_mut.key.loop_key(&section.name).expect("a cover key has the default group's segment and its own");
+                        node_mut.loop_key = cover_siblings(&section.name, parent.key.clone());
                         parent.children.push(node);
                         // A workspace is a row of its own.
                         parent.discloses = true;
@@ -545,7 +541,7 @@ impl SurfaceSnapshot {
             for mut node in std::mem::take(&mut nodes) {
                 let node_mut = Rc::make_mut(&mut node);
                 seat.place(node_mut, Role::Row, false);
-                node_mut.loop_key = node_mut.key.loop_key(&section.name).expect("a cover key has its one segment");
+                node_mut.loop_key = cover_siblings(&section.name, PlacementKey::TOP);
                 section.nodes.push(node);
             }
         }
@@ -841,6 +837,11 @@ fn effective_metadata(variables: Option<&EffectiveNodeVariables>, metadata: &mut
     Some(variables.clone())
 }
 
+/// The run cover rows under `parent` in `region` share.
+fn cover_siblings(region: &str, parent: PlacementKey) -> PlacementLoopKey {
+    PlacementLoopKey { region: region.to_owned(), parent, binding: UNPLACED_WORKSPACES_SECTION.to_owned() }
+}
+
 /// Apply host-owned sibling orders to each run of siblings sharing a loop
 /// invocation. Named entities come first in the saved order; an entity the
 /// order doesn't name goes after its nearest data-order predecessor already
@@ -910,7 +911,7 @@ fn resolve_node(
         .clone();
     let slot = if form == DISPLAY_FORM_COMPACT { entity.templates.compact.as_deref() } else { entity.templates.detail.as_deref() };
     let mut display_facts = facts.clone();
-    let declared = declared_abbreviation(&display_facts, &key.0.last()?.loop_name, entity.tier)
+    let declared = declared_abbreviation(&display_facts, &entity.binding, entity.tier)
         .map(|(label, _)| label)
         .filter(|label| metadata_text(&display_facts, "display.label") != Some(label))
         .map(str::to_owned);
@@ -926,7 +927,7 @@ fn resolve_node(
         },
         layout: entity.annotation.layout.clone(),
         state,
-        loop_key: key.loop_key(&region.name)?,
+        loop_key: PlacementLoopKey { region: region.name.clone(), parent: entity.parent.clone(), binding: entity.binding.clone() },
         key,
         entity: entity.entity.clone(),
         label: entity.label.clone(),

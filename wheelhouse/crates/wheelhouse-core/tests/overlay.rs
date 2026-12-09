@@ -526,10 +526,10 @@ fn template_a() -> String {
 #[test]
 fn dashboard_keys_that_no_longer_resolve_are_flagged_and_kept() {
     use wheelhouse_core::records::{DashboardRecord, DashboardState};
-    use wheelhouse_core::{DisplayVariableValue, PlacementKey, PlacementLoopKey, PlacementSegment};
+    use wheelhouse_core::{DisplayVariableValue, PlacementKey, PlacementLoopKey};
     let template_a = template_a();
     let mut sidebar = Sidebar::new(&template_a).unwrap();
-    let board = PlacementKey(vec![PlacementSegment { loop_name: "board".into(), entity: entity("project", "p") }]);
+    let board = PlacementKey::TOP.child_path("board", &entity("project", "p"));
     let order =
         |region: &str, binding: &str| PlacementLoopKey { region: region.into(), parent: PlacementKey::default(), binding: binding.into() };
     let record = DashboardState {

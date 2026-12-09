@@ -177,7 +177,7 @@ fn intents_with_bad_keys_are_rejected() {
     let mut sidebar = Sidebar::new(CONFIG).unwrap();
     sidebar.apply(0, PROVIDER, patches(FACTS).unwrap()).unwrap();
     assert!(Intent::TogglePlacement { key: "9:short".into() }.read().is_err());
-    let unknown = Intent::TogglePlacement { key: "1:a1:b1:c1:d".into() }.read().unwrap();
+    let unknown = Intent::TogglePlacement { key: "1:s1:b1:c1:d".into() }.read().unwrap();
     assert!(matches!(sidebar.apply_intent(unknown), IntentReceipt::Refused { .. }));
 }
 

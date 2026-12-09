@@ -1,4 +1,5 @@
 use ansi_term::{Color, Style};
+use std::collections::HashMap;
 use std::rc::Rc;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use wheelhouse_core::presentation::{Content, PlacementNode, PresentationState, Section, SurfaceSnapshot};
@@ -562,12 +563,24 @@ fn contains_selected(node: &PlacementNode) -> bool {
     matches!(node.state, PresentationState::Live { selected: true, .. }) || node.children.iter().any(|child| contains_selected(child))
 }
 
-fn show_metadata(model: &ControllerViewModel, node: &PlacementNode) -> bool {
-    let controls = &model.metadata_controls;
-    let mut inherited = controls.propagates_to_children(&NodeKey::Root, false);
-    for depth in 1..node.key.0.len() {
-        inherited = controls.propagates_to_children(&NodeKey::Placement(PlacementKey(node.key.0[..depth].to_vec())), inherited);
+/// What each node under `nodes` inherits from the rows above it: whether
+/// they show their children's metadata.
+fn inherited_metadata<'a>(model: &ControllerViewModel, nodes: &'a [Rc<PlacementNode>]) -> HashMap<&'a PlacementKey, bool> {
+    fn walk<'a>(controls: &MetadataControls, nodes: &'a [Rc<PlacementNode>], inherited: bool, out: &mut HashMap<&'a PlacementKey, bool>) {
+        for node in nodes {
+            out.insert(&node.key, inherited);
+            let below = controls.propagates_to_children(&NodeKey::Placement(node.key.clone()), inherited);
+            walk(controls, &node.children, below, out);
+        }
     }
+    let controls = &model.metadata_controls;
+    let mut out = HashMap::new();
+    walk(controls, nodes, controls.propagates_to_children(&NodeKey::Root, false), &mut out);
+    out
+}
+
+fn show_metadata(model: &ControllerViewModel, node: &PlacementNode, inherited: bool) -> bool {
+    let controls = &model.metadata_controls;
     let placement = NodeKey::Placement(node.key.clone());
     let target = if controls.per_node.contains_key(&placement) { placement } else { NodeKey::Entity(node.entity.clone()) };
     controls.effective_show(&target, inherited)
@@ -578,6 +591,7 @@ fn buffer_section(model: &ControllerViewModel, section: &Section, cols: usize) -
     if lines.first().is_some_and(|l| l.text.is_empty() && l.inline_hits.is_empty()) {
         lines.remove(0);
     }
+    let inherited = inherited_metadata(model, &section.nodes);
     let mut buffered = Vec::new();
     for line in lines {
         let nodes = line.entity.into_iter().chain(line.inline_hits.iter().map(|(node, _)| *node)).collect::<Vec<_>>();
@@ -629,7 +643,7 @@ fn buffer_section(model: &ControllerViewModel, section: &Section, cols: usize) -
                     });
                 }
             }
-            if show_metadata(model, node) {
+            if show_metadata(model, node, inherited.get(&node.key).copied().unwrap_or(false)) {
                 for (key, value) in node.facts.iter() {
                     buffered.push(BufferedLine { text: format!("    {key}: {value:?}"), hits: vec![], active: false, card: None });
                 }
