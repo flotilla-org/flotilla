@@ -1345,16 +1345,14 @@ async fn stand_in_built(
     let agent_home = root.join("agent-home");
     fs::create_dir(&agent_home).expect("agent home");
     let identity = ["HOME", "USER", "LOGNAME"];
-    let agent_environment = std::env::vars_os()
-        .filter(|(name, _)| !identity.iter().any(|variable| name == variable))
-        .chain([("HOME".into(), agent_home.into_os_string()), ("USER".into(), "root".into()), ("LOGNAME".into(), "root".into())]);
-    let gateway = Gateway::start_with_environment(
-        &root.join("vessel"),
-        BUILD,
-        drydock_protocol::Platform::new("linux", "amd64"),
-        agent_environment,
-    )
-    .expect("gateway");
+    let agent_environment = std::env::vars_os().filter(|(name, _)| !identity.iter().any(|variable| name == variable)).chain([
+        ("HOME".into(), agent_home.into_os_string()),
+        ("USER".into(), "root".into()),
+        ("LOGNAME".into(), "root".into()),
+    ]);
+    let gateway =
+        Gateway::start_with_environment(&root.join("vessel"), BUILD, drydock_protocol::Platform::new("linux", "amd64"), agent_environment)
+            .expect("gateway");
     let seams = Seams {
         dialer: gateway.clone(),
         builds: Arc::new(Build),
