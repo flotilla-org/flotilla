@@ -1,7 +1,7 @@
 # Crew demos: capture, offer and stream to Wheelhouse
 
 **Date:** 2026-12-09
-**Status:** draft roadmap from a design discussion with Robert. Decisions below are agreed. Of the open questions, discovery waits on the Wheelhouse owner; the others are for later steps. No code changes.
+**Status:** draft roadmap from a design discussion with Robert. Decisions below are agreed. The open questions are for later steps. No code changes.
 **Repos:** flotilla, drydock, rigging (Tender), jackstay, porthole, katzensteg, wheelhouse, luchs
 
 ## Goal
@@ -39,23 +39,28 @@ The gap: Jackstay's shared memory cannot cross hosts, so a remote viewer needs a
 7. **Codecs are negotiated and easy to swap.** The baseline is VP9 in software through libvpx (BSD), 4:2:0 by default and 4:4:4 when both ends support it, as RustDesk does. The fast path is hardware H.264 or HEVC where both ends have it (VideoToolbox Mac to Mac today; NVENC or VAAPI later). H.264 is for a browser viewer later. x264 is optional (GPL), built separately if VP9's CPU cost is too high. A spike settles the numbers.
 8. **Order:** a demo web server first, then a recorded demo, then a view-only live stream, then interaction, then latent offers. The media work runs in parallel from the start.
 9. **No offer resource kind** (Robert's decision, on the governor's recommendation in [#4747](https://github.com/flotilla-org/flotilla/pull/4747#issuecomment-7561883042)). Each offer maps onto something that already exists:
-   - **Running offers** (a web server, a live stream) are the Tender publications under the vessel's scope, labelled `http` or `jackstay`. Surfaces derive offer rows from them when they read, and show them on the vessel or convoy. Nothing is stored.
+   - **Running offers** (a web server, a live stream) are the Tender publications under the vessel's scope, labelled `http` or `jackstay`. flotillad derives offer rows from them when read and shows them on the vessel or convoy (decision 10). Nothing is stored.
    - **Recorded offers** are `recording` Artifacts linked to the vessel. A real `demo-video` promise kind is how the crew says the demo is done.
    - **Latent offers** need one declared fact: what to start and which socket to publish. It lives on the crew's promise, a live-demo promise kind. Opening it is a Regard, and resume, start and publish follow from that.
-   - **Who may view or control** is a Lend to a role or a person, with a mode and an expiry. Read-only is view and shared-write is take-control. For a running demo, what is lent is its process and the socket it publishes, which CONTEXT.md's Lend already names as lendable ("a process with an open port, a jackstay stream"). The owner's release of that process waits while an unexpired lend exists. A latent demo has no process yet, so what is lent for it is open (question 5).
+   - **Who may view or control** is a Lend to a role or a person, with a mode and an expiry. Read-only is view and shared-write is take-control. For a running demo, what is lent is its process and the socket it publishes, which CONTEXT.md's Lend already names as lendable ("a process with an open port, a jackstay stream"). The owner's release of that process waits while an unexpired lend exists. A latent demo has no process yet, so what is lent for it is open (question 4).
 
    A dedicated kind would only be justified by state none of these hold.
+10. **Offers reach Wheelhouse as Facets** (Wheelhouse navigation's answer in [wheelhouse#891](https://github.com/flotilla-org/wheelhouse/issues/891)). flotillad's table description puts each offer as a Facet, with a recipe per kind, on the vessel's or convoy's row. Wheelhouse opens Facets as Slots of the crew's workspace and lists them in its Tool Strip, as it already does for Cleat sessions and the agent view. The derivation happens once, in flotillad, so the TUI and a web surface get the same offers. By kind:
+    - **`http`:** Tender binds an `http` publication to a loopback TCP port as well as its socket, so Luchs can load it as an ordinary URL. Tender exposing HTTP this way is already planned, for example flotillad for Wheelhouse web.
+    - **`jackstay`:** a receiver that Wheelhouse supervises, as it does Luchs, binds the publication, decodes, and republishes a local endpoint, which the existing `jackstay` recipe opens unchanged.
+    - **`recording`:** the Artifact's view URL opens in Luchs through the existing `url` recipe.
+    - **Latent:** deferred until question 4 settles; Wheelhouse has no path that expresses a Regard yet.
 
 ## Roadmap
 
 ### Track A: offers (flotilla, drydock, Tender, Wheelhouse)
 
-1. **Offer rows, derived.** Surfaces derive a vessel's or convoy's offers when they read: its Tender publications labelled `http` or `jackstay`, its `recording` Artifacts, and its live-demo promises for latent offers (decision 9). Wheelhouse shows them on the crew's entity and opens them by kind, with no typed addresses. Open: question 1 below.
-2. **Demo web server.** The crew runs a server in its container; a drydock exposure carries the port out; flotillad publishes it through Tender under the vessel's scope with an `http` label; Wheelhouse opens the Binding in Luchs (macOS renders pages today).
-3. **Recorded demo.** porthole or katzensteg records the capture to an mp4 `recording` artifact; Wheelhouse plays it (probably an HTML video page in Luchs). This makes the `demo-video` promise kind real.
-4. **Live stream offer (view-only).** The crew's sender socket goes out through a drydock exposure and Tender with a `jackstay` label; on the viewer's host a receiver binds it and republishes local Jackstay; Wheelhouse opens it from the offer.
+1. **Offer Facets, derived.** flotillad's table description derives a vessel's or convoy's offers when read, from its Tender publications labelled `http` or `jackstay`, its `recording` Artifacts and, later, its live-demo promises (decision 9), and publishes them as Facets with recipes for `http` and `jackstay` Bindings (scope, name, label) and recording URLs (decision 10). Wheelhouse opens them as Slots of the crew's workspace, with no typed addresses.
+2. **Demo web server.** The crew runs a server in its container; a drydock exposure carries the port out; flotillad publishes it through Tender under the vessel's scope with an `http` label; Tender binds it to a loopback port on the viewer's host; Wheelhouse opens that URL in Luchs (macOS renders pages today).
+3. **Recorded demo.** porthole or katzensteg records the capture to an mp4 `recording` artifact; Wheelhouse opens its view URL in Luchs, provided the viewer's host can reach the blob store's view URL. This makes the `demo-video` promise kind real.
+4. **Live stream offer (view-only).** The crew's sender socket goes out through a drydock exposure and Tender with a `jackstay` label; on the viewer's host a receiver that Wheelhouse supervises binds it and republishes local Jackstay, which Wheelhouse opens through its existing `jackstay` recipe.
 5. **Interaction.** View-only by default, with an explicit take-control that hands Jackstay's single-controller input from the agent to the human and back.
-6. **Latent offers.** A live-demo promise kind declares the start command and the socket to publish (its design is question 5). Opening the offer is a Regard: flotilla resumes the drydock vessel, starts the demo and publishes it. Tender reports the Binding unavailable until the demo answers. Idle suspends it again. Whether the vessel outlives its convoy for this is open (question 5).
+6. **Latent offers.** A live-demo promise kind declares the start command and the socket to publish (its design is question 4). Opening the offer is a Regard: flotilla resumes the drydock vessel, starts the demo and publishes it. Tender reports the Binding unavailable until the demo answers. Idle suspends it again. Whether the vessel outlives its convoy for this is open (question 4).
 
 ### Track B: media (jackstay, porthole, katzensteg)
 
@@ -72,11 +77,10 @@ The stream joins Track A at A4. Until then each track is usable on its own.
 
 ## Open questions
 
-1. **Discovery in Wheelhouse:** offer rows or facets on the crew's entity, using the existing `jackstay` suggested-layout recipe. Owned by Wheelhouse (navigation).
-2. **Control handoff** (Jackstay, porthole and the agent connector): whether a human taking control pauses the agent, and how the agent learns of it. Needed by A5.
-3. **Viewer reach beyond Robert** (flotilla and Tender): with access as Lend terms (decision 9), what remains is reach: Tender's audience is the Trusted Group, so a viewer outside it needs another route. Needed before any shared demo.
-4. **Porthole on headless Linux** (porthole): what its agent-approval flow and daemon look like without a desktop session.
-5. **A latent demo after its convoy ends** (flotilla, with the governor). Needed by A6:
+1. **Control handoff** (Jackstay, porthole and the agent connector): whether a human taking control pauses the agent, and how the agent learns of it. Needed by A5.
+2. **Viewer reach beyond Robert** (flotilla and Tender): with access as Lend terms (decision 9), what remains is reach: Tender's audience is the Trusted Group, so a viewer outside it needs another route. Needed before any shared demo.
+3. **Porthole on headless Linux** (porthole): what its agent-approval flow and daemon look like without a desktop session.
+4. **A latent demo after its convoy ends** (flotilla, with the governor). Needed by A6:
    - **Where the offer lives.** Promises are stored in Convoy status per crew member, so a live-demo promise ends with its convoy unless something carries it on.
    - **When the promise is kept.** Under ADR 0064 a kind declares what keeps it: a successful start, a publication that answers, or something else.
    - **What is lent.** A latent demo has no process yet; is the lend on the declared start, on the vessel, or taken out when it starts?
