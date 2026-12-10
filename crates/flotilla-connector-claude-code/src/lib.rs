@@ -10,6 +10,8 @@ pub const HARNESS: &str = "claude-code";
 pub const SDK_SHAPE: &str = "sdk";
 /// The Claude Agent SDK feeder, installed beside `fearnought`.
 pub const SDK_FEEDER: &str = "fearnought-claude-sdk-feeder";
+/// Claude Code's own program, which its TUI is.
+pub const PROGRAM: &str = "claude";
 
 pub struct ClaudeCode;
 
@@ -18,25 +20,53 @@ impl Launcher for ClaudeCode {
         HARNESS
     }
 
+    /// Both shapes resume a session by its id, its transcript found by that id alone.
     fn shapes(&self) -> Vec<SessionShape> {
         vec![
-            SessionShape { id: ShapeId::new(TUI_SHAPE), interactive: true },
-            SessionShape { id: ShapeId::new(SDK_SHAPE), interactive: false },
+            SessionShape { id: ShapeId::new(TUI_SHAPE), interactive: true, resumes: true },
+            SessionShape { id: ShapeId::new(SDK_SHAPE), interactive: false, resumes: true },
         ]
     }
 
-    /// The SDK feeder starts a new session under the id the host chose, so its thread is known
-    /// before launch. The TUI is launched by its terminal adapter.
+    /// A new session starts under the id the host chose, so its thread is known before launch;
+    /// a resumed one continues the thread it names.
     fn launch(&self, shape: &ShapeId, request: &LaunchRequest) -> Result<LaunchPlan, String> {
-        if shape.as_str() != SDK_SHAPE {
-            return Err(format!("{HARNESS} launches only its {SDK_SHAPE} shape here; `{shape}` is launched by its terminal adapter"));
+        let thread = request.resume.as_ref().map_or(request.session.as_str(), ThreadId::as_str).to_owned();
+        if thread.is_empty() {
+            return Err(format!("{HARNESS} starts a new session only under an id the host chose"));
         }
-        let args = vec!["--new".to_owned(), "--session-id".to_owned(), request.session.clone()];
-        Ok(feeder(args, request, &request.session))
+        match shape.as_str() {
+            TUI_SHAPE => Ok(tui(request, thread)),
+            SDK_SHAPE => {
+                let start = match &request.resume {
+                    Some(resumed) => vec!["--session".to_owned(), resumed.to_string()],
+                    None => vec!["--new".to_owned(), "--session-id".to_owned(), thread.clone()],
+                };
+                Ok(feeder(start, request, thread))
+            }
+            _ => Err(format!("{HARNESS} has no shape `{shape}`")),
+        }
     }
 }
 
-fn feeder(mut args: Vec<String>, request: &LaunchRequest, thread: &str) -> LaunchPlan {
+fn tui(request: &LaunchRequest, thread: String) -> LaunchPlan {
+    let mut args = Vec::new();
+    if request.autonomous {
+        args.push("--dangerously-skip-permissions".to_owned());
+    }
+    if let Some(model) = &request.model {
+        args.extend(["--model".to_owned(), model.clone()]);
+    }
+    match &request.resume {
+        Some(resumed) => args.extend(["--resume".to_owned(), resumed.to_string()]),
+        None => args.extend(["--session-id".to_owned(), thread.clone()]),
+    }
+    args.extend(request.args.iter().cloned());
+    args.extend(request.prompt.iter().cloned());
+    LaunchPlan { program: PROGRAM.to_owned(), args, env: request.env.clone(), thread: Some(thread) }
+}
+
+fn feeder(mut args: Vec<String>, request: &LaunchRequest, thread: String) -> LaunchPlan {
     args.extend(["--cwd".to_owned(), request.cwd.clone()]);
     if let Some(model) = &request.model {
         args.extend(["--model".to_owned(), model.clone()]);
@@ -48,7 +78,7 @@ fn feeder(mut args: Vec<String>, request: &LaunchRequest, thread: &str) -> Launc
     // The Claude Code the SDK runs never updates itself.
     let mut env = request.env.clone();
     env.insert("DISABLE_AUTOUPDATER".to_owned(), "1".to_owned());
-    LaunchPlan { program: SDK_FEEDER.to_owned(), args, env, thread: Some(thread.to_owned()) }
+    LaunchPlan { program: SDK_FEEDER.to_owned(), args, env, thread: Some(thread) }
 }
 
 impl SessionLogs for ClaudeCode {
@@ -86,36 +116,67 @@ impl SessionLog for Transcripts {
     fn traits(&self) -> FormatTraits {
         FormatTraits { resume_appends: true, fork: Fork::Copies, compaction_appends: true, replacements: Vec::new() }
     }
-
-    fn resume(&self, shape: &ShapeId, thread: &ThreadId, request: &LaunchRequest) -> Result<LaunchPlan, String> {
-        if shape.as_str() != SDK_SHAPE {
-            return Err(format!("{HARNESS} resumes only its {SDK_SHAPE} shape here; `{shape}` is launched by its terminal adapter"));
-        }
-        Ok(feeder(vec!["--session".to_owned(), thread.to_string()], request, thread.as_str()))
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_sdk_feeder_starts_a_new_session_under_the_chosen_id() {
-        let request = LaunchRequest {
-            session: "0b9f5d0e-8f5c-4b8e-9a43-2a1c1c7b6f10".into(),
+    const THREAD: &str = "0b9f5d0e-8f5c-4b8e-9a43-2a1c1c7b6f10";
+
+    fn request(resume: Option<&str>) -> LaunchRequest {
+        LaunchRequest {
+            session: "5c1d7a52-1d2e-4f43-9a5e-6f0f3d1b2c4a".into(),
             cwd: "/workspace".into(),
             model: Some("opus".into()),
             autonomous: true,
+            args: vec!["--settings".into(), "overlay.json".into()],
+            resume: resume.map(|thread| ThreadId::new(thread).expect("a thread id")),
+            prompt: Some("Read your brief.".into()),
             ..LaunchRequest::default()
-        };
-        let plan = ClaudeCode.launch(&ShapeId::new(SDK_SHAPE), &request).expect("sdk launches");
+        }
+    }
+
+    #[test]
+    fn a_new_tui_session_starts_under_the_chosen_id() {
+        let plan = ClaudeCode.launch(&ShapeId::new(TUI_SHAPE), &request(None)).expect("the TUI launches");
+        assert_eq!(plan.program, PROGRAM);
+        assert_eq!(
+            plan.args,
+            [
+                "--dangerously-skip-permissions",
+                "--model",
+                "opus",
+                "--session-id",
+                "5c1d7a52-1d2e-4f43-9a5e-6f0f3d1b2c4a",
+                "--settings",
+                "overlay.json",
+                "Read your brief."
+            ]
+        );
+        assert_eq!(plan.thread.as_deref(), Some("5c1d7a52-1d2e-4f43-9a5e-6f0f3d1b2c4a"));
+    }
+
+    #[test]
+    fn a_resumed_tui_session_continues_its_thread() {
+        let plan = ClaudeCode.launch(&ShapeId::new(TUI_SHAPE), &request(Some(THREAD))).expect("the TUI resumes");
+        assert_eq!(
+            plan.args,
+            ["--dangerously-skip-permissions", "--model", "opus", "--resume", THREAD, "--settings", "overlay.json", "Read your brief."]
+        );
+        assert_eq!(plan.thread.as_deref(), Some(THREAD));
+    }
+
+    #[test]
+    fn the_sdk_feeder_starts_a_new_session_under_the_chosen_id() {
+        let plan = ClaudeCode.launch(&ShapeId::new(SDK_SHAPE), &LaunchRequest { args: Vec::new(), ..request(None) }).expect("sdk launches");
         assert_eq!(plan.program, SDK_FEEDER);
         assert_eq!(
             plan.args,
             [
                 "--new",
                 "--session-id",
-                "0b9f5d0e-8f5c-4b8e-9a43-2a1c1c7b6f10",
+                "5c1d7a52-1d2e-4f43-9a5e-6f0f3d1b2c4a",
                 "--cwd",
                 "/workspace",
                 "--model",
@@ -125,21 +186,14 @@ mod tests {
             ]
         );
         assert_eq!(plan.env.get("DISABLE_AUTOUPDATER").map(String::as_str), Some("1"), "its Claude Code never updates itself");
-        assert!(ClaudeCode.launch(&ShapeId::new(TUI_SHAPE), &request).is_err());
     }
 
     #[test]
     fn the_sdk_feeder_resumes_a_session_by_its_id() {
-        let log = ClaudeCode.session_log(&flotilla_session_log_testkit::pinned_version(HARNESS)).expect("the pinned version is declared");
-        let thread = ThreadId::new("0b9f5d0e-8f5c-4b8e-9a43-2a1c1c7b6f10").expect("a thread id");
-        let request = LaunchRequest { cwd: "/workspace".into(), autonomous: true, ..LaunchRequest::default() };
-        let plan = log.resume(&ShapeId::new(SDK_SHAPE), &thread, &request).expect("sdk resumes");
+        let resumed = LaunchRequest { args: Vec::new(), model: None, ..request(Some(THREAD)) };
+        let plan = ClaudeCode.launch(&ShapeId::new(SDK_SHAPE), &resumed).expect("sdk resumes");
         assert_eq!(plan.program, SDK_FEEDER);
-        assert_eq!(
-            plan.args,
-            ["--session", "0b9f5d0e-8f5c-4b8e-9a43-2a1c1c7b6f10", "--cwd", "/workspace", "--permission-mode", "bypassPermissions"]
-        );
-        assert_eq!(plan.thread.as_deref(), Some(thread.as_str()));
-        assert!(log.resume(&ShapeId::new(TUI_SHAPE), &thread, &request).is_err());
+        assert_eq!(plan.args, ["--session", THREAD, "--cwd", "/workspace", "--permission-mode", "bypassPermissions"]);
+        assert_eq!(plan.thread.as_deref(), Some(THREAD));
     }
 }

@@ -5,8 +5,8 @@ use std::{
 };
 
 use async_trait::async_trait;
+use flotilla_agent_connector::{LaunchRequest, ShapeId, ThreadId, TUI_SHAPE};
 use flotilla_discovery_api::{EnvironmentAssertion, EnvironmentBag};
-use flotilla_protocol::arg::{flatten, Arg};
 use flotilla_resources::{account_access::AccessName, Convoy, FulfilmentGrant, ResourceObject, TerminalAttentionState, TerminalBrief};
 use serde::Serialize;
 use tokio::sync::Mutex;
@@ -500,6 +500,9 @@ pub struct AgentLaunchRequest {
     pub environment: TerminalEnvVars,
     /// Grants of the selected fulfilment kind; standalone launches may omit it.
     pub fulfilment_grants: Option<BTreeSet<FulfilmentGrant>>,
+    /// The harness thread an earlier launch of this crew left, which this launch continues;
+    /// given only where the harness's terminal shape resumes. None starts a new thread.
+    pub resume: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -507,6 +510,9 @@ pub struct AgentLaunchPlan {
     pub command: String,
     pub env: Vec<(String, String)>,
     pub stance: String,
+    /// The harness thread the launch runs, where it is known before the harness starts: the one
+    /// it resumes, or the one chosen for a new session. Otherwise its hooks name it.
+    pub thread: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -770,15 +776,6 @@ pub const CLAUDE_CODE_VERIFIED: &str = "2.1.337";
 /// `ci/crew-image/test-harness-pins.py` fails when the stdlib pin moves past it.
 pub const CODEX_VERIFIED: &str = "0.174.0";
 
-/// Keep the launch environment, `PATH` included, in Codex's tool commands (#4173).
-/// At [`CODEX_VERIFIED`], `allow_login_shell` (default true,
-/// codex-rs/config/src/config_toml.rs) runs model commands as `$shell -lc`, and the
-/// stable `shell_snapshot` feature (codex-rs/features/src/lib.rs) replays the exports of
-/// a login shell taken from passwd, `PATH` included, over every command. Both are needed:
-/// the snapshot is taken with a login shell whatever `allow_login_shell` says
-/// (codex-rs/core/src/environment_selection.rs).
-pub const CODEX_LAUNCH_ENVIRONMENT_OVERRIDES: &[&str] = &["allow_login_shell=false", "features.shell_snapshot=false"];
-
 /// Names the flotilla environment a session runs in. Docker vessels and
 /// SSH hosts with daemon reach applied carry it; a host-direct session on
 /// the daemon's own host does not.
@@ -798,16 +795,6 @@ impl AdapterFlavor {
         match self {
             Self::ClaudeCode { .. } => CLAUDE_CODE_ADAPTER_ID,
             Self::Codex { .. } => "codex",
-        }
-    }
-
-    fn autonomy_args(&self, grants: Option<&BTreeSet<FulfilmentGrant>>) -> &'static [&'static str] {
-        if !may_run_unattended(grants) {
-            return &[];
-        }
-        match self {
-            Self::ClaudeCode { .. } => &["--dangerously-skip-permissions"],
-            Self::Codex { .. } => &["--dangerously-bypass-approvals-and-sandbox"],
         }
     }
 
@@ -842,26 +829,45 @@ struct ClaudeStateConfig {
 }
 
 impl CliAgentAdapter {
-    fn command(&self, request: &AgentLaunchRequest) -> String {
-        let mut args = vec![Arg::Literal(self.binary.clone())];
-        args.extend(self.flavor.autonomy_args(request.fulfilment_grants.as_ref()).iter().map(|arg| Arg::Literal((*arg).into())));
-        if matches!(&self.flavor, AdapterFlavor::ClaudeCode { .. }) {
-            args.extend([Arg::Literal("--settings".into()), Arg::Literal(CLAUDE_MANAGED_SETTINGS_PATH.into())]);
+    /// The arguments this host adds to its harness's own: Claude Code's settings overlay, and
+    /// Codex's hooks. Both are this host's subscriptions, not the harness's launch.
+    fn host_args(&self) -> Vec<String> {
+        match &self.flavor {
+            AdapterFlavor::ClaudeCode { .. } => vec!["--settings".into(), CLAUDE_MANAGED_SETTINGS_PATH.into()],
+            AdapterFlavor::Codex { .. } => crate::codex_hook_overrides().into_iter().flat_map(|value| ["-c".to_owned(), value]).collect(),
         }
-        if matches!(&self.flavor, AdapterFlavor::Codex { .. }) {
-            args.push(Arg::Literal("--no-daemon".into()));
-            for override_value in CODEX_LAUNCH_ENVIRONMENT_OVERRIDES {
-                args.extend([Arg::Literal("-c".into()), Arg::Literal((*override_value).into())]);
-            }
-            for override_value in crate::codex_hook_overrides() {
-                args.extend([Arg::Literal("-c".into()), Arg::Quoted(override_value)]);
-            }
-        }
-        if let Some(model) = &request.model {
-            args.extend([Arg::Literal("--model".into()), Arg::Quoted(model.clone())]);
-        }
-        args.push(Arg::Quoted(self.deliver_brief(&request.brief)));
-        flatten(&args, 0)
+    }
+
+    /// The command its connector plans for the TUI, run with the binary discovery found.
+    fn command(&self, request: &AgentLaunchRequest) -> Result<(String, Option<String>), String> {
+        let launcher = flotilla_protocol::agent_choice::launcher(self.flavor.id())
+            .ok_or_else(|| format!("no connector launches {}", self.flavor.id()))?;
+        let resume = request.resume.clone().map(ThreadId::new).transpose()?;
+        let plan = launcher.launch(
+            &ShapeId::new(TUI_SHAPE),
+            &LaunchRequest {
+                session: uuid::Uuid::new_v4().to_string(),
+                autonomous: may_run_unattended(request.fulfilment_grants.as_ref()),
+                model: request.model.clone(),
+                args: self.host_args(),
+                resume,
+                prompt: Some(self.deliver_brief(&request.brief)),
+                ..LaunchRequest::default()
+            },
+        )?;
+        let words: Vec<String> =
+            std::iter::once(self.binary.as_str()).chain(plan.args.iter().map(String::as_str)).map(shell_word).collect();
+        Ok((words.join(" "), plan.thread))
+    }
+}
+
+/// `word` as one shell word: as it is where the shell reads it so, otherwise single-quoted.
+fn shell_word(word: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_./=:,@+%".contains(c);
+    if !word.is_empty() && word.chars().all(plain) {
+        word.to_owned()
+    } else {
+        flotilla_protocol::arg::shell_quote(word)
     }
 }
 
@@ -982,13 +988,14 @@ impl AgentAdapter for CliAgentAdapter {
             env.retain(|(name, _)| name != "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION");
             env.push(("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION".to_string(), "false".to_string()));
             // The default transcript directory encodes the cwd, which differs between
-            // vessels; the crew id is the same wherever the crew's transcript is restored.
+            // vessels; the crew's session, its id without the launch number, is the same
+            // wherever its transcript is restored and for every launch that resumes it.
             env.retain(|(name, _)| name != CLAUDE_PROJECT_DIR_NAME_ENV);
             if let Some(crew_id) = env.iter().find(|(name, _)| name == "FLOTILLA_CREW_ID").map(|(_, id)| id.clone()) {
-                env.push((CLAUDE_PROJECT_DIR_NAME_ENV.to_string(), crew_id));
+                env.push((CLAUDE_PROJECT_DIR_NAME_ENV.to_string(), flotilla_resources::terminal_records::launched(&crew_id).to_owned()));
             }
         }
-        let mut command = self.command(request);
+        let (mut command, thread) = self.command(request)?;
         if claude {
             // #3907: the harness home is always the requester's bound home, and
             // the plan's token file is its only token source.
@@ -998,7 +1005,7 @@ impl AgentAdapter for CliAgentAdapter {
             env.retain(|(name, _)| !CLAUDE_CODE_ACCOUNT_STATE.secrets.contains(&name.as_str()));
             command = format!("{} {command}", crate::account_access::claude_token_prefix(&token_file));
         }
-        Ok(AgentLaunchPlan { command, env, stance: TRUSTED_IMPLICIT_STANCE.into() })
+        Ok(AgentLaunchPlan { command, env, stance: TRUSTED_IMPLICIT_STANCE.into(), thread })
     }
 }
 
@@ -2449,6 +2456,7 @@ mod tests {
         let plan = codex
             .launch(&AgentLaunchRequest {
                 fulfilment_grants: None,
+                resume: None,
                 role: "coder".into(),
                 model: None,
                 brief: brief.clone(),
@@ -2457,13 +2465,14 @@ mod tests {
             .expect("codex launch plan");
         assert!(plan.command.starts_with("/tools/codex --dangerously-bypass-approvals-and-sandbox --no-daemon"));
         for override_value in crate::codex_hook_overrides() {
-            assert!(plan.command.contains(&format!("-c '{override_value}'")));
+            assert!(plan.command.contains(&format!("-c {}", super::shell_word(&override_value))), "{}", plan.command);
         }
         assert!(plan.command.contains("Implement the issue"));
         assert_eq!(plan.stance, "trusted-implicit");
         let restricted = codex
             .launch(&AgentLaunchRequest {
                 fulfilment_grants: Some(BTreeSet::from([flotilla_resources::FulfilmentGrant::platform("linux".to_string())])),
+                resume: None,
                 role: "coder".into(),
                 model: None,
                 brief: brief.clone(),
@@ -2476,15 +2485,17 @@ mod tests {
         let plan = claude
             .launch(&AgentLaunchRequest {
                 fulfilment_grants: None,
+                resume: None,
                 role: "reviewer".into(),
                 model: Some("opus".into()),
                 brief: brief.clone(),
                 environment: bound_claude("/homes/reviewer/claude"),
             })
             .expect("claude launch plan");
+        let thread = plan.thread.clone().expect("a new Claude Code session's id is chosen before launch");
         assert_eq!(
             plan.command,
-            "CLAUDE_CODE_OAUTH_TOKEN=\"$(cat -- '/homes/reviewer/claude/.flotilla-oauth-token')\" /tools/claude --dangerously-skip-permissions --settings .flotilla/claude-settings.json --model 'opus' 'protocol preamble\n\nImplement the issue.\n\nThis is also at `.flotilla/briefs/coder.md`; re-read that file after a context compaction.'"
+            format!("CLAUDE_CODE_OAUTH_TOKEN=\"$(cat -- '/homes/reviewer/claude/.flotilla-oauth-token')\" /tools/claude --dangerously-skip-permissions --model opus --session-id {thread} --settings .flotilla/claude-settings.json 'protocol preamble\n\nImplement the issue.\n\nThis is also at `.flotilla/briefs/coder.md`; re-read that file after a context compaction.'")
         );
         assert!(plan.command.contains("Implement the issue"));
 
@@ -2494,6 +2505,7 @@ mod tests {
         let plan = claude
             .launch(&AgentLaunchRequest {
                 fulfilment_grants: None,
+                resume: None,
                 role: "reviewer".into(),
                 model: Some("opus; touch /tmp/pwned".into()),
                 brief,
@@ -2501,6 +2513,53 @@ mod tests {
             })
             .expect("claude launch plan");
         assert!(plan.command.contains("--model 'opus; touch /tmp/pwned'"));
+    }
+
+    /// A crew relaunched with its earlier thread, through its adapter as the terminal runtime
+    /// launches it.
+    fn relaunched(adapter: &str, environment: Vec<(String, String)>) -> super::AgentLaunchPlan {
+        let env = EnvironmentBag::new()
+            .with(EnvironmentAssertion::binary("claude", "/tools/claude"))
+            .with(EnvironmentAssertion::binary("codex", "/tools/codex"));
+        let registry = AgentAdapterRegistry::discover(&env, Arc::new(MockRunner::new(Vec::new())));
+        let brief = flotilla_resources::TerminalBrief {
+            artifact_digest: None,
+            path: ".flotilla/briefs/coder.md".into(),
+            content: "Implement the issue.".into(),
+            copies: Vec::new(),
+        };
+        registry
+            .get(adapter)
+            .expect("adapter")
+            .launch(&AgentLaunchRequest {
+                fulfilment_grants: None,
+                role: "coder".into(),
+                model: None,
+                brief,
+                environment,
+                resume: Some("0b9f5d0e-8f5c-4b8e-9a43-2a1c1c7b6f10".into()),
+            })
+            .expect("relaunch plan")
+    }
+
+    #[test]
+    fn a_relaunched_claude_code_tui_resumes_its_earlier_session() {
+        let plan = relaunched("claude-code", bound_claude("/homes/coder/claude"));
+        assert!(
+            plan.command.contains(" /tools/claude --dangerously-skip-permissions --resume 0b9f5d0e-8f5c-4b8e-9a43-2a1c1c7b6f10 "),
+            "{}",
+            plan.command
+        );
+        assert!(!plan.command.contains("--session-id"), "{}", plan.command);
+        assert_eq!(plan.thread.as_deref(), Some("0b9f5d0e-8f5c-4b8e-9a43-2a1c1c7b6f10"));
+    }
+
+    #[test]
+    fn a_relaunched_codex_tui_resumes_its_earlier_thread() {
+        let plan = relaunched("codex", Vec::new());
+        assert!(plan.command.starts_with("/tools/codex --dangerously-bypass-approvals-and-sandbox --no-daemon "), "{}", plan.command);
+        assert!(plan.command.contains(" resume 0b9f5d0e-8f5c-4b8e-9a43-2a1c1c7b6f10 'Implement the issue."), "{}", plan.command);
+        assert_eq!(plan.thread.as_deref(), Some("0b9f5d0e-8f5c-4b8e-9a43-2a1c1c7b6f10"));
     }
 
     #[test]
@@ -2519,6 +2578,7 @@ mod tests {
             .expect("claude adapter")
             .launch(&AgentLaunchRequest {
                 fulfilment_grants: None,
+                resume: None,
                 role: "coder".into(),
                 model: None,
                 brief,
@@ -2552,7 +2612,7 @@ mod tests {
         let invocation_environment = vec![
             ("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION".to_string(), "true".to_string()),
             ("FLOTILLA_ENVIRONMENT_ID".to_string(), "contained-claude".to_string()),
-            ("FLOTILLA_CREW_ID".to_string(), "crew-7".to_string()),
+            ("FLOTILLA_CREW_ID".to_string(), "terminal-work-coder#7".to_string()),
         ]
         .into_iter()
         .chain(bound_claude(&claude_config.display().to_string()))
@@ -2567,6 +2627,7 @@ mod tests {
         let plan = claude
             .launch(&AgentLaunchRequest {
                 fulfilment_grants: None,
+                resume: None,
                 role: "coder".into(),
                 model: None,
                 brief: brief.clone(),
@@ -2574,7 +2635,8 @@ mod tests {
             })
             .expect("launch plan");
         assert!(plan.command.contains("--settings .flotilla/claude-settings.json"), "{}", plan.command);
-        assert!(plan.env.contains(&("CLAUDE_CODE_PROJECT_DIR_NAME".to_string(), "crew-7".to_string())));
+        // Every launch of the crew's session keeps its transcript in one project directory.
+        assert!(plan.env.contains(&("CLAUDE_CODE_PROJECT_DIR_NAME".to_string(), "terminal-work-coder".to_string())));
         assert!(
             plan.env.iter().any(|(name, value)| name == "CLAUDE_CONFIG_DIR" && value == &claude_config.display().to_string()),
             "the adapter launch plan must preserve explicit trusted config"
@@ -2649,6 +2711,7 @@ mod tests {
             let plan = claude
                 .launch(&AgentLaunchRequest {
                     fulfilment_grants: None,
+                    resume: None,
                     role: "coder".into(),
                     model: None,
                     brief: brief.clone(),
@@ -2692,6 +2755,7 @@ mod tests {
         let launch = |environment: Vec<(String, String)>| {
             claude.launch(&AgentLaunchRequest {
                 fulfilment_grants: None,
+                resume: None,
                 role: "coder".into(),
                 model: None,
                 brief: brief.clone(),
@@ -2848,7 +2912,14 @@ mod tests {
                 .expect("prepare contained session");
         }
         let plan = adapter
-            .launch(&AgentLaunchRequest { fulfilment_grants: None, role: "coder".into(), model: None, brief, environment: session })
+            .launch(&AgentLaunchRequest {
+                fulfilment_grants: None,
+                role: "coder".into(),
+                model: None,
+                brief,
+                environment: session,
+                resume: None,
+            })
             .expect("launch contained session");
 
         for file in &host_files {
@@ -2891,6 +2962,7 @@ mod tests {
         let plan = claude
             .launch(&AgentLaunchRequest {
                 fulfilment_grants: None,
+                resume: None,
                 role: "coder".into(),
                 model: None,
                 brief,
@@ -3008,6 +3080,7 @@ mod tests {
             .expect("adapter")
             .launch(&AgentLaunchRequest {
                 fulfilment_grants: restricted.then(BTreeSet::new),
+                resume: None,
                 role: "coder".into(),
                 model,
                 brief: flotilla_resources::TerminalBrief {
@@ -3054,7 +3127,14 @@ mod tests {
         codex.prepare_with_environment(&ExecutionEnvironmentPath::new(&workspace), &brief, &session).await.expect("prepare");
 
         let plan = codex
-            .launch(&AgentLaunchRequest { fulfilment_grants: None, role: "coder".into(), model: None, brief, environment: session })
+            .launch(&AgentLaunchRequest {
+                fulfilment_grants: None,
+                role: "coder".into(),
+                model: None,
+                brief,
+                environment: session,
+                resume: None,
+            })
             .expect("contained Codex launch");
         assert!(plan.command.contains("--no-daemon"));
         // #3051: invocation hooks remain wired if the home config is later rewritten.
@@ -3104,7 +3184,14 @@ mod tests {
             };
             adapter.prepare_with_environment(&ExecutionEnvironmentPath::new(&workspace), &brief, &session).await.unwrap();
             let plan = adapter
-                .launch(&AgentLaunchRequest { fulfilment_grants: None, role: "coder".into(), model: None, brief, environment: session })
+                .launch(&AgentLaunchRequest {
+                    fulfilment_grants: None,
+                    role: "coder".into(),
+                    model: None,
+                    brief,
+                    environment: session,
+                    resume: None,
+                })
                 .unwrap();
             let config = std::fs::read_to_string(&config_path).unwrap();
             assert!(config.contains("custom"), "preserve the user's hook");

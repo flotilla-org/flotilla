@@ -45,6 +45,7 @@ async fn main() {
             brief,
             environment,
             fulfilment_grants: restricted.then(Default::default),
+            resume: None,
         })
         .unwrap();
     std::fs::write(
