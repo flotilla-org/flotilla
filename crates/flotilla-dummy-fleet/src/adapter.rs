@@ -53,7 +53,7 @@ impl AgentAdapter for DummyAgentAdapter {
         )?;
         let mut env = request.environment.clone();
         env.push((DUMMY_SCRIPT_ENV.into(), script.render()));
-        Ok(AgentLaunchPlan { command: plan.program, env, stance: TRUSTED_IMPLICIT_STANCE.into(), thread: plan.thread })
+        Ok(AgentLaunchPlan { command: plan.program, env, stance: TRUSTED_IMPLICIT_STANCE.into() })
     }
 
     /// A dummy crew stands in for Claude Code, which reports its attention only through its

@@ -27,7 +27,6 @@ impl AgentAdapter for FleetCanaryAdapter {
             command: format!("{} .flotilla/fleet-canary-agent.sh", HARNESS.binary),
             env: request.environment.clone(),
             stance: TRUSTED_IMPLICIT_STANCE.into(),
-            thread: None,
         })
     }
 }

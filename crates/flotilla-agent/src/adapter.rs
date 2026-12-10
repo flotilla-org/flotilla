@@ -519,9 +519,6 @@ pub struct AgentLaunchPlan {
     pub command: String,
     pub env: Vec<(String, String)>,
     pub stance: String,
-    /// The harness thread the launch runs, where it is known before the harness starts: the one
-    /// it resumes, or the one chosen for a new session. Otherwise its hooks name it.
-    pub thread: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -848,7 +845,7 @@ impl CliAgentAdapter {
     }
 
     /// The command its connector plans for the TUI, run with the binary discovery found.
-    fn command(&self, request: &AgentLaunchRequest) -> Result<(String, Option<String>), String> {
+    fn command(&self, request: &AgentLaunchRequest) -> Result<String, String> {
         let launcher = flotilla_protocol::agent_choice::launcher(self.flavor.id())
             .ok_or_else(|| format!("no connector launches {}", self.flavor.id()))?;
         let plan = launcher.launch(
@@ -864,7 +861,7 @@ impl CliAgentAdapter {
             },
         )?;
         let words: Vec<String> = std::iter::once(self.binary.clone()).chain(plan.args.iter().map(|arg| shell_quote(arg))).collect();
-        Ok((words.join(" "), plan.thread))
+        Ok(words.join(" "))
     }
 }
 
@@ -994,7 +991,7 @@ impl AgentAdapter for CliAgentAdapter {
                 env.push((CLAUDE_PROJECT_DIR_NAME_ENV.to_string(), directory));
             }
         }
-        let (mut command, thread) = self.command(request)?;
+        let mut command = self.command(request)?;
         if claude {
             // #3907: the harness home is always the requester's bound home, and
             // the plan's token file is its only token source.
@@ -1004,7 +1001,7 @@ impl AgentAdapter for CliAgentAdapter {
             env.retain(|(name, _)| !CLAUDE_CODE_ACCOUNT_STATE.secrets.contains(&name.as_str()));
             command = format!("{} {command}", crate::account_access::claude_token_prefix(&token_file));
         }
-        Ok(AgentLaunchPlan { command, env, stance: TRUSTED_IMPLICIT_STANCE.into(), thread })
+        Ok(AgentLaunchPlan { command, env, stance: TRUSTED_IMPLICIT_STANCE.into() })
     }
 }
 
@@ -2491,7 +2488,8 @@ mod tests {
                 environment: bound_claude("/homes/reviewer/claude"),
             })
             .expect("claude launch plan");
-        let thread = plan.thread.clone().expect("a new Claude Code session's id is chosen before launch");
+        // A new session starts under an id chosen for it, which its hooks report once it runs.
+        let thread = plan.command.split("'--session-id' '").nth(1).and_then(|rest| rest.split('\'').next()).expect("a chosen session id");
         assert_eq!(
             plan.command,
             format!("CLAUDE_CODE_OAUTH_TOKEN=\"$(cat -- '/homes/reviewer/claude/.flotilla-oauth-token')\" /tools/claude '--dangerously-skip-permissions' '--model' 'opus' '--session-id' '{thread}' '--settings' '.flotilla/claude-settings.json' 'protocol preamble\n\nImplement the issue.\n\nThis is also at `.flotilla/briefs/coder.md`; re-read that file after a context compaction.'")
@@ -2553,7 +2551,6 @@ mod tests {
             plan.command
         );
         assert!(!plan.command.contains("--session-id"), "{}", plan.command);
-        assert_eq!(plan.thread.as_deref(), Some("0b9f5d0e-8f5c-4b8e-9a43-2a1c1c7b6f10"));
         // Claude Code finds the transcript where the launch that started the thread wrote it.
         assert!(plan.env.contains(&("CLAUDE_CODE_PROJECT_DIR_NAME".into(), "terminal-work-coder#1".into())), "{:?}", plan.env);
     }
@@ -2563,7 +2560,6 @@ mod tests {
         let plan = relaunched("codex", Vec::new());
         assert!(plan.command.starts_with("/tools/codex '--dangerously-bypass-approvals-and-sandbox' '--no-daemon' "), "{}", plan.command);
         assert!(plan.command.contains(" 'resume' '0b9f5d0e-8f5c-4b8e-9a43-2a1c1c7b6f10' 'Implement the issue."), "{}", plan.command);
-        assert_eq!(plan.thread.as_deref(), Some("0b9f5d0e-8f5c-4b8e-9a43-2a1c1c7b6f10"));
     }
 
     #[test]
