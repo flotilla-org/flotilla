@@ -5235,6 +5235,43 @@ impl InProcessDaemon {
             .map(|host| host.object))
     }
 
+    /// The home of `host`'s daemon: where the Host record of that name, written by its daemon, is
+    /// homed. `None` when no such record is held here.
+    pub async fn home_of_host(&self, host: &flotilla_protocol::qualified_path::HostId) -> Result<Option<NodeId>, String> {
+        let namespace = self.provisioning_namespace().await;
+        let hosts =
+            self.resource_reads.listed::<flotilla_resources::Host>().sources(&namespace).await.map_err(|error| error.to_string())?;
+        Ok(hosts
+            .into_iter()
+            .filter(|source| matches!(source.object.spec.connection, flotilla_resources::HostConnection::Daemon))
+            .find(|source| source.object.metadata.name == host.as_str())
+            .map(|source| match source.provenance {
+                ResourceProvenance::Local => self.node_id.clone(),
+                ResourceProvenance::Replica { origin_root, .. } => NodeId::new(origin_root.as_str()),
+            }))
+    }
+
+    /// The range of the host-to-host interface `home`'s daemon declares in its Host record, when
+    /// that record is held here and states one.
+    pub async fn home_hosts_versions(&self, home: &str) -> Option<flotilla_protocol::versions::VersionRange> {
+        let host = self.home_host(home).await.ok()??;
+        flotilla_protocol::versions::Interface::Hosts.stated_in(host.status?.interface_versions.as_deref()?)
+    }
+
+    /// A command this daemon follows while it runs elsewhere: its id among this daemon's
+    /// commands, and the token [`Self::cancel_typed`] cancels it with.
+    pub async fn start_followed_command(&self) -> (u64, CancellationToken) {
+        let id = self.next_command_id.fetch_add(1, Ordering::Relaxed);
+        let token = CancellationToken::new();
+        self.active_commands.lock().await.insert(id, token.clone());
+        (id, token)
+    }
+
+    /// Ends following command `id`, once its outcome is known.
+    pub async fn end_followed_command(&self, id: u64) {
+        self.active_commands.lock().await.remove(&id);
+    }
+
     /// How `home` is named to a person: its daemon's host. With no Host of it held here, the name
     /// the way to it gives (Tender's trusted-member name), and the home itself when neither is known.
     pub async fn home_named(&self, home: &str) -> String {

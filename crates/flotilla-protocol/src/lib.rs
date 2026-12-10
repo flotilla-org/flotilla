@@ -3,6 +3,7 @@ pub use dispatch::{compare_dispatch_rows, DispatchScore, MissionAttributes, Miss
 pub mod agent_choice;
 pub mod arg;
 pub mod attach_plan;
+pub mod call;
 pub mod commands;
 pub mod delta;
 pub mod environment;
@@ -116,8 +117,8 @@ pub struct CommandCaller {
     pub process: Option<CallerProcess>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crew: Option<CallerCrew>,
-    /// Another host's flotillad, arriving through this host's front door. Nothing names the person
-    /// or crew it acts for, so it reaches only the calls one host makes of another.
+    /// Another host's flotillad, arriving through this host's front door, acting for the person or
+    /// crew named beside it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<CallerHost>,
 }
