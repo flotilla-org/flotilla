@@ -177,26 +177,6 @@ fn screen_activity(state: TerminalAttentionState) -> Option<Activity> {
 }
 
 impl TerminalControllerRuntime {
-    /// Identifies the crew's AgentSession with the thread its launch runs, where that was known
-    /// before the harness started, so the next launch can continue it even if no hook names it.
-    /// Its hooks name it again; an error is logged and never fails the launch.
-    async fn identify_launched(&self, spec: TerminalSessionTarget<'_>, launch: &str, harness: &str, thread: &str) {
-        let sessions = Arc::clone(self.state.daemon.message_primitives().sessions());
-        let (reads, name, role, vessel) =
-            (self.state.daemon.lifecycle_reads(), launch.to_owned(), spec.role.clone(), spec.vessel_ref.map(str::to_owned));
-        let (harness, thread) = (harness.to_owned(), thread.to_owned());
-        let now = flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now());
-        let identify = move || {
-            sessions.ensure_crew(&name, reads.vessels()?, vessel.as_deref(), &role, now)?;
-            sessions.identify(&name, &harness, &thread, now)
-        };
-        match tokio::task::spawn_blocking(flotilla_schema::reads::carry(identify)).await {
-            Ok(Ok(_)) => {}
-            Ok(Err(error)) => warn!(%launch, %error, "failed to identify the agent session with its launch's thread"),
-            Err(error) => warn!(%launch, %error, "agent session identification did not finish"),
-        }
-    }
-
     /// Records the agent's screen-read activity on its AgentSession, created
     /// for its role aboard its vessel if need be. Another observer: its errors
     /// are logged and never fail the terminal's own observation.
@@ -631,7 +611,7 @@ impl TerminalControllerRuntime {
                     ("FLOTILLA_NAMESPACE".to_string(), context.namespace.clone()),
                     ("FLOTILLA_TERMINAL_SESSION".to_string(), name.to_string()),
                 ]);
-                (flotilla_agent::process::monitored_command(&plan.command, launch), env, Some((crew, adapter, plan.thread)))
+                (flotilla_agent::process::monitored_command(&plan.command, launch), env, Some((crew, adapter)))
             }
         };
         // Crews rebuild one checkout across edits, rebases and review fixes. Set this explicitly: Cargo turns
@@ -676,8 +656,7 @@ impl TerminalControllerRuntime {
             pool.kill_session(&session_id).await?;
         }
         let initial_size = is_agent_session.then_some(CREW_SESSION_SIZE);
-        let thread = crew.as_ref().and_then(|(crew, _, thread)| Some((crew.adapter.clone(), thread.clone()?)));
-        let crew = crew.map(|(crew, adapter, _)| AgentLaunch {
+        let crew = crew.map(|(crew, adapter)| AgentLaunch {
             home: self.state.launched_home(&spec.env_ref, &env, |environment| adapter.harness_home(environment)),
             ..crew
         });
@@ -689,9 +668,6 @@ impl TerminalControllerRuntime {
         // #4173: flotilla's own launches run with exactly their declared
         // environment; no login shell rebuilds it from a profile.
         pool.ensure_declared_session(&session_id, &command, &cwd, &env, &pool_tags, initial_size).await?;
-        if let Some((harness, thread)) = thread {
-            self.identify_launched(spec, launch, &harness, &thread).await;
-        }
         if recovered_from_lost {
             if let Err(error) = pool.retain_recovered_recording(name).await {
                 tracing::warn!(%error, session = name, "retain old cleat recording after recovery failed");
