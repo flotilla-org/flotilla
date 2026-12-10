@@ -5,7 +5,7 @@
 //   node feeders/claude-sdk/test-claude-sdk-feeder.mjs
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -51,6 +51,7 @@ function startFeeder(args, env = {}) {
     return until(() => replies.at(-1) && !replies.at(-1).more && replies, `the replies to ${control.control}`);
   };
   feeder.ask = async (control) => (await feeder.askAll(control))[0];
+  feeder.release = () => writeFileSync(`${record}.release`, '');
   feeder.recorded = () => (existsSync(record) ? readFileSync(record, 'utf-8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
   feeder.events = () => feeder.lines.filter((e) => e.type !== 'Hello');
   return feeder;
@@ -77,7 +78,7 @@ test('the feeder declares itself and its session, on OAuth credentials', async (
   assert.deepEqual(feeder.lines[0], { type: 'Hello', contract: 2, capabilities: { input: true } });
   const declared = await until(() => feeder.lines.findLast((e) => e.type === 'Hello' && e.title), 'the session title');
   assert.deepEqual(declared, { type: 'Hello', contract: 2, threadId: thread, cwd: '/w', title: 'Synthetic session',
-    capabilities: { input: true, modes: ['steer', 'queue'], commands: true, roots: [{ path: '/w', local: true }] } });
+    capabilities: { input: true, modes: ['steer', 'queue'], withdraw: true, commands: true, roots: [{ path: '/w', local: true }] } });
   const [opened] = feeder.recorded().filter((r) => r.call === 'query');
   assert.deepEqual(opened, { call: 'query', cwd: '/w', sessionId: thread, permissionMode: 'default', apiKey: false });
   const commands = await latest('commands');
@@ -155,6 +156,32 @@ test('stop while an approval waits denies it and drops a queued prompt', async (
   assert.deepEqual(decisions[1].decision, { behavior: 'deny', message: 'The user stopped the turn.' });
   await idle();
   assert.ok(!feeder.recorded().some((r) => r.call === 'prompt' && r.message.message.content === 'later'), 'the queued prompt never went');
+});
+
+test('a queued prompt is withdrawn before it starts, and not after', async () => {
+  const run = (id, text, mode) => feeder.ask({ control: 'run', threadId: thread, input: { mode, messages: [{ id, role: 'user', content: text }] } });
+  const withdraw = (messageId) => feeder.ask({ control: 'withdraw', threadId: thread, messageId });
+  const prompted = () => feeder.recorded().filter((r) => r.call === 'prompt').map((r) => r.message.message.content);
+  const interrupts = () => feeder.recorded().filter((r) => r.call === 'interrupt').length;
+  const [before, interrupted] = [prompted().length, interrupts()];
+  await run('m-w-hold', 'hold');
+  await until(() => prompted().length === before + 1, 'the held turn');
+  await run('m-w-first', 'first', 'queue');
+  await run('m-w-second', 'hold', 'queue');
+  assert.deepEqual((await withdraw('m-w-first')).result, { withdrawn: true });
+  assert.deepEqual((await withdraw('m-w-first')).result, { withdrawn: false });
+  feeder.release();
+  await until(() => prompted().length === before + 2, 'the second prompt');
+  assert.deepEqual(prompted().slice(before), ['hold', 'hold']);
+  assert.ok(!feeder.events().some((e) => e.messageId === 'm-w-first'), 'the withdrawn prompt never showed');
+
+  assert.deepEqual((await withdraw('m-w-second')).result, { withdrawn: false });
+  assert.deepEqual((await withdraw('m-nowhere')).result, { withdrawn: false });
+  assert.equal(documents('status').at(-1), 'running');
+  assert.equal(interrupts(), interrupted, 'the started turn runs on');
+  feeder.release();
+  await idle();
+  assert.deepEqual(prompted().slice(before), ['hold', 'hold']);
 });
 
 test('stop interrupts the turn, which ends cancelled', async () => {

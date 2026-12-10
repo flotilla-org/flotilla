@@ -38,6 +38,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/threads/{id}/events", get(events))
         .route("/threads/{id}/run", post(run))
         .route("/threads/{id}/stop", post(stop))
+        .route("/threads/{id}/withdraw", post(withdraw))
         .route("/threads/{id}/files", get(files))
         .route("/threads/{id}/tasks/{task}/stop", post(stop_task))
         .route("/threads/{id}/tasks/{task}/output", get(output))
@@ -55,6 +56,7 @@ fn refused(id: &str, refusal: Refused) -> Response {
     match refusal {
         Refused::NoThread => refuse(StatusCode::NOT_FOUND, format!("no thread {id}")),
         Refused::NoInput => refuse(StatusCode::CONFLICT, format!("thread {id} takes no input")),
+        Refused::NoWithdraw => refuse(StatusCode::CONFLICT, format!("thread {id} can't withdraw a queued prompt")),
         Refused::FeederExited(why) => refuse(StatusCode::SERVICE_UNAVAILABLE, format!("thread {id}'s feeder has exited: {why}")),
         Refused::NoInterrupt(interrupt) => refuse(StatusCode::NOT_FOUND, format!("no interrupt {interrupt}")),
         Refused::Answered(by) => (StatusCode::CONFLICT, Json(json!({"error": "answered", "by": by}))).into_response(),
@@ -177,6 +179,23 @@ async fn run(State(server): State<Arc<Server>>, Path(id): Path<String>, Wire(inp
 
 async fn stop(State(server): State<Arc<Server>>, Path(id): Path<String>) -> Response {
     control(&server, &id, ControlKind::Stop { thread_id: id.clone() }).await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Withdraw {
+    message_id: String,
+}
+
+async fn withdraw(State(server): State<Arc<Server>>, Path(id): Path<String>, Wire(asked): Wire<Withdraw>) -> Response {
+    let feeder = match server.withdrawer(&id) {
+        Ok(feeder) => feeder,
+        Err(refusal) => return refused(&id, refusal),
+    };
+    match ask(&feeder, ControlKind::Withdraw { thread_id: id, message_id: asked.message_id }).await {
+        Ok((result, _, _)) => Json(result).into_response(),
+        Err(unanswered) => unanswered.into_response(),
+    }
 }
 
 async fn stop_task(State(server): State<Arc<Server>>, Path((id, task)): Path<(String, String)>) -> Response {

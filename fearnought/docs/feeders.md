@@ -37,9 +37,11 @@ Every line is one JSON object: a contract event, or a reply.
   line is anything else, or whose contract differs, is refused and killed.
 
   ```json
-  {"type":"Hello","contract":2,"capabilities":{"input":true,"modes":["steer","queue"],"commands":true,"roots":[{"path":"/w","local":true,"search":true}]}}
+  {"type":"Hello","contract":2,"capabilities":{"input":true,"modes":["steer","queue"],"withdraw":true,"commands":true,"roots":[{"path":"/w","local":true,"search":true}]}}
   ```
 
+  With `"withdraw": true`, a watcher can take back a prompt it queued
+  behind a running turn (`"mode": "queue"`) before that prompt starts.
   A root with `"search": true` is searched through the server, which names
   the route in the `Hello` it serves. Capabilities left out are off. A
   feeder's own `input` says whether it takes controls at all: a watch-only
@@ -72,9 +74,25 @@ control it doesn't know with `not_found`.
 |---|---|---|
 | `run` | `threadId`, `input`: the body of `POST /threads/{id}/run`, as AG-UI's `RunAgentInput` (`messages`, `resume`, `mode`) | anything; the server answers 202 |
 | `stop` | `threadId` | `{"stopped": bool}` |
+| `withdraw` | `threadId`, `messageId`: the `id` of a run's queued user message | `{"withdrawn": bool}`: `false` if it had already started or was never queued, which is no error |
 | `stop-task` | `threadId`, `taskId` | `{"stopped": bool}` |
 | `read-output` | `threadId`, `taskId` | `{"data": "…", "mediaType": "text/x-ansi"}`, in as many replies as it likes; the first names the media type |
 | `search` | `threadId`, `query`, `limit` (1 to 500) | `[{"path": "src/lib.rs", "kind": "file"}]` |
+
+Each control comes from one of the server's routes:
+
+| Route | Control |
+|---|---|
+| `POST /threads/{id}/run` | `run` |
+| `POST /threads/{id}/stop` | `stop` |
+| `POST /threads/{id}/withdraw`, with `{"messageId": "…"}` | `withdraw` |
+| `POST /threads/{id}/tasks/{taskId}/stop` | `stop-task` |
+| `GET /threads/{id}/tasks/{taskId}/output` | `read-output` |
+| `GET /threads/{id}/files?q=…&limit=…` | `search` |
+
+The server refuses `withdraw` (409) for a thread whose capabilities lack it.
+A watcher withdraws only what it queued itself; the queue is not shown to
+other watchers.
 
 The server checks a run before passing it on: a message to a thread that
 takes no input, an answer to an interrupt it never saw, and a second answer

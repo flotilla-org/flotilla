@@ -73,6 +73,7 @@ pub enum Refused {
     NoThread,
     /// The feeder takes no controls, or the thread no messages.
     NoInput,
+    NoWithdraw,
     FeederExited(String),
     NoInterrupt(String),
     Answered(Value),
@@ -209,6 +210,17 @@ impl Server {
         thread.controller()
     }
 
+    /// The feeder that takes `id`'s controls, if the thread declares `withdraw`.
+    pub fn withdrawer(&self, id: &str) -> Result<Arc<Feeder>, Refused> {
+        let state = self.state.lock().unwrap();
+        let thread = state.threads.get(id).ok_or(Refused::NoThread)?;
+        let feeder = thread.controller()?;
+        match thread.declared_capabilities().get("withdraw").and_then(Value::as_bool) {
+            Some(true) => Ok(feeder),
+            _ => Err(Refused::NoWithdraw),
+        }
+    }
+
     /// Checks a run's `message` and `resume` answers against the thread, and
     /// holds those answers as given until [`Server::settle`] says how the
     /// feeder took them.
@@ -318,6 +330,15 @@ impl Thread {
         own.cloned().or_else(feeder).unwrap_or(Value::Null)
     }
 
+    /// The thread's own declaration replaces its feeder's whole, as a
+    /// watcher's `Hello` shows it.
+    fn declared_capabilities(&self) -> Value {
+        match self.declared.get("capabilities") {
+            Some(own) => own.clone(),
+            None => self.feeder.capabilities().unwrap_or_else(|_| json!({})),
+        }
+    }
+
     /// What a watcher may do now: nothing that needs the feeder once it has
     /// exited, or if it takes no controls. A root that searches is searched
     /// through this server.
@@ -325,13 +346,11 @@ impl Thread {
         let id = self.id.as_str();
         let exited = self.feeder.capabilities().is_err();
         let controlled = self.controller().is_ok();
-        let mut capabilities = match self.declared.get("capabilities") {
-            Some(own) => own.clone(),
-            None => self.feeder.capabilities().unwrap_or_else(|_| json!({})),
-        };
+        let mut capabilities = self.declared_capabilities();
         if exited {
             capabilities["input"] = Value::Bool(false);
             capabilities["modes"] = json!([]);
+            capabilities["withdraw"] = Value::Bool(false);
         }
         if let Some(roots) = capabilities.get_mut("roots").and_then(Value::as_array_mut) {
             for root in roots.iter_mut().filter_map(Value::as_object_mut) {

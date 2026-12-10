@@ -238,6 +238,31 @@ test('the root search goes to fuzzyFileSearch', async () => {
   assert.deepEqual((await feeder.ask({ control: 'search', threadId: MAIN, query: 'lib', limit: 1 })).result, [{ path: 'src/lib.rs', kind: 'file' }]);
 });
 
+test('a queued prompt is withdrawn before it starts, and not after', async () => {
+  assert.equal(feeder.declared(MAIN).capabilities.withdraw, true);
+  const queue = (id, text) => feeder.ask({ control: 'run', threadId: MAIN, input: { mode: 'queue', messages: [{ id, role: 'user', content: text }] } });
+  const withdraw = (messageId) => feeder.ask({ control: 'withdraw', threadId: MAIN, messageId });
+  const started = (id) => app.requests.some((r) => r.method === 'turn/start' && r.params.clientUserMessageId === id);
+  app.notify('turn/started', { threadId: MAIN, turn: { id: 't-w1', items: [], status: 'inProgress' } });
+  await latest(MAIN, 'status', (s) => s === 'running');
+  await queue('m-w-first', 'first');
+  await queue('m-w-second', 'second');
+  assert.deepEqual((await withdraw('m-w-first')).result, { withdrawn: true });
+  assert.deepEqual((await withdraw('m-w-first')).result, { withdrawn: false });
+  app.notify('turn/completed', { threadId: MAIN, turn: { id: 't-w1', items: [], status: 'completed' } });
+  await requested('turn/start', (p) => p.clientUserMessageId === 'm-w-second');
+  assert.ok(!started('m-w-first'), 'the withdrawn prompt never went');
+
+  app.notify('turn/started', { threadId: MAIN, turn: { id: 't-w2', items: [], status: 'inProgress' } });
+  await until(() => feeder.thread(MAIN).some((e) => e.type === 'RunStarted' && e.runId === 't-w2'), 'the second turn');
+  assert.deepEqual((await withdraw('m-w-second')).result, { withdrawn: false });
+  assert.deepEqual((await withdraw('m-nowhere')).result, { withdrawn: false });
+  assert.ok(!app.requests.some((r) => r.method === 'turn/interrupt' && r.params.turnId === 't-w2'), 'the started turn runs on');
+  assert.equal(documents(feeder.thread(MAIN), 'status').at(-1), 'running');
+  app.notify('turn/completed', { threadId: MAIN, turn: { id: 't-w2', items: [], status: 'completed' } });
+  await latest(MAIN, 'status', (s) => s === 'idle');
+});
+
 test('a resumed thread reads its subagents\' history as their own threads', async () => {
   const turns = {
     'th-old': [{ id: 'ot1', status: 'completed', startedAt: 5, items: [

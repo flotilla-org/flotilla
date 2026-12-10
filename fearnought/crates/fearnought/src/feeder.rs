@@ -19,6 +19,9 @@ pub enum ControlKind {
     Run { thread_id: String, input: Value },
     #[serde(rename_all = "camelCase")]
     Stop { thread_id: String },
+    /// `message_id` is the queued run message's `id`.
+    #[serde(rename_all = "camelCase")]
+    Withdraw { thread_id: String, message_id: String },
     #[serde(rename_all = "camelCase")]
     StopTask { thread_id: String, task_id: String },
     #[serde(rename_all = "camelCase")]

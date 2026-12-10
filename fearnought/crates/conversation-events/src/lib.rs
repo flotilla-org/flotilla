@@ -136,6 +136,9 @@ pub struct Capabilities {
     /// The input modes besides the producer's own choice: `steer`, `queue`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modes: Vec<String>,
+    /// Whether a watcher can withdraw a prompt it queued before it starts.
+    #[serde(default)]
+    pub withdraw: bool,
     /// Whether the thread publishes a `commands` state document.
     #[serde(default)]
     pub commands: bool,

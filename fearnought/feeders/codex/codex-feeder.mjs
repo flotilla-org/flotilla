@@ -100,7 +100,7 @@ function declare(thread) {
   const title = thread.title ?? thread.listed;
   write({ type: 'Hello', contract: 2, threadId: thread.id, cwd,
     capabilities: !thread.parent
-      ? { input: true, modes: ['steer', 'queue'], commands: true, roots: [{ path: cwd, local: true, search: true }] }
+      ? { input: true, modes: ['steer', 'queue'], withdraw: true, commands: true, roots: [{ path: cwd, local: true, search: true }] }
       : { input: false, roots: [{ path: cwd, local: true, search: true }] },
     ...(title ? { title } : {}), ...(thread.parent ? { parent: thread.parent } : {}) });
 }
@@ -548,6 +548,14 @@ function startQueued(thread) {
   prompt(thread, next.text, next.clientId).catch((err) => { say(`\n[error] ${err.message}\n`); startQueued(thread); });
 }
 
+// A queued prompt is the feeder's alone until it starts, so withdrawing one
+// only takes it out of the queue; one already started is past withdrawing.
+function withdraw(queued, messageId) {
+  const at = messageId == null ? -1 : queued.findIndex((q) => q.clientId === messageId);
+  if (at >= 0) queued.splice(at, 1);
+  return at >= 0;
+}
+
 // The bridge's own command texts become app-server calls; any other text,
 // slash or not, goes to Codex as typed.
 function command(text) {
@@ -644,6 +652,7 @@ async function control(c) {
       if (stopping) await request('turn/interrupt', { threadId: thread.id, turnId: stopping });
       return { result: { stopped: !!stopping } };
     }
+    case 'withdraw': return { result: { withdrawn: withdraw(thread.queued, c.messageId) } };
     case 'stop-task': return { result: { stopped: await stopTask(thread, task) } };
     case 'read-output':
       if (!task.output?.url) return refused('not_found', `task ${c.taskId} serves no output`);

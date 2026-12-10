@@ -297,6 +297,25 @@ fn a_watch_only_feeder_is_served_but_takes_no_input() {
 }
 
 #[test]
+fn a_queued_prompt_is_withdrawn_through_its_feeder() {
+    let served = Served::start(&[test_feeder("--thread t1"), test_feeder("--thread t2 --no-withdraw")], &[]);
+    served.until("/threads", "both threads", |v| v.as_array().is_some_and(|t| t.len() == 2));
+    let endpoint = served.endpoint();
+    let mut watcher = Watcher::open(&endpoint, "t1");
+    watcher.until("a hello", |seen| seen.iter().any(|u| matches!(u, Update::Hello(_))));
+    assert!(hello_of(&watcher).capabilities.unwrap().withdraw);
+    assert_eq!(prompt(&endpoint, "t1", "hang"), PostStatus::Accepted);
+    let queued = json!({"mode": "queue", "messages": [{"id": "q1", "role": "user", "content": "later"}]});
+    assert_eq!(served.post("/threads/t1/run", queued).0, 202);
+    let withdraw = |thread: &str, message: &str| served.post(&format!("/threads/{thread}/withdraw"), json!({"messageId": message}));
+    assert_eq!(withdraw("t1", "q1"), (200, json!({"withdrawn": true})));
+    assert_eq!(withdraw("t1", "q1"), (200, json!({"withdrawn": false})));
+    assert_eq!(withdraw("t1", "nowhere"), (200, json!({"withdrawn": false})));
+    assert_eq!(withdraw("t2", "q1"), (409, json!({"error": "thread t2 can't withdraw a queued prompt"})));
+    assert_eq!(withdraw("t3", "q1").0, 404);
+}
+
+#[test]
 fn an_answer_whose_sender_lets_go_is_still_settled_by_its_feeder() {
     let served = Served::start(&[test_feeder("--thread t1")], &[]);
     served.until("/threads", "the thread", |v| v.as_array().is_some_and(|t| !t.is_empty()));
