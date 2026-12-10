@@ -1492,7 +1492,7 @@ uishell_section_placement_diagnostics(String8 source_path)
   uishell_section_placement_frame(&p);
   CFG_ID ordinary_id = ordinary->id;
   rd_panel_focus_mark(leaf);
-  rd_panel_flag_set(leaf, str8_lit("tabs_on_bottom"), 1);
+  rd_panel_tab_edge_set(leaf, RD_TabEdge_Bottom);
   uishell_section_placement_frame(&p);
   PlacementCheck(uishell_sidebar_restore_region(&p.split, str8_lit("x")));
   x = uishell_sidebar_region_view(restored, str8_lit("x"));
@@ -1502,7 +1502,7 @@ uishell_section_placement_diagnostics(String8 source_path)
     PlacementCheck(ordinary->id == ordinary_id && ordinary_panel != dock->root->id && ordinary_panel != uishell_section_placement_panel(restored, x));
     RD_PanelTree lifted = rd_panel_tree_from_arrangement(scratch.arena, dock_owner, dock);
     RD_PanelNode *lifted_leaf = rd_panel_node_from_id(lifted.root, ordinary_panel);
-    PlacementCheck(lifted_leaf->tab_side == Side_Max && rd_view_address_match(lifted_leaf->selected_tab, rd_view_address_from_cfg(ordinary)));
+    PlacementCheck(lifted_leaf->tab_edge == RD_TabEdge_Bottom && rd_view_address_match(lifted_leaf->selected_tab, rd_view_address_from_cfg(ordinary)));
     PlacementCheck(lifted.focused == lifted_leaf);
     PlacementCheck(abs_f32(rd_arrangement_panel_from_id(dock, ordinary_panel)->weight-.5f) < .00001f);
     PlacementCheck(abs_f32(rd_arrangement_panel_from_id(dock, uishell_section_placement_panel(restored, x))->weight-.5f) < .00001f);

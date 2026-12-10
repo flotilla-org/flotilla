@@ -95,6 +95,8 @@ read_only global UIShell_AppCmdInfo uishell_shell_tab_cmd_info_table[] =
   UISHELL_SHELL_CMD_IN("view", "move_view", "Move View", Null, "Moves the current view.", "tab,panel", UISHELL_SHELL_CMD_FLAG_UI, UISHELL_SHELL_Q_NONE),
   UISHELL_SHELL_CMD_IN("panel", "tab_bar_top", "Anchor Tab Bar To Top", UpArrow, "Moves tab bars to the top.", "tab", UISHELL_SHELL_CMD_FLAG_UI, UISHELL_SHELL_Q_NONE),
   UISHELL_SHELL_CMD_IN("panel", "tab_bar_bottom", "Anchor Tab Bar To Bottom", DownArrow, "Moves tab bars to the bottom.", "tab", UISHELL_SHELL_CMD_FLAG_UI, UISHELL_SHELL_Q_NONE),
+  UISHELL_SHELL_CMD_IN("panel", "tab_bar_left", "Anchor Tab Bar To Left", LeftArrow, "Moves tab bars to the left edge.", "tab", UISHELL_SHELL_CMD_FLAG_UI, UISHELL_SHELL_Q_NONE),
+  UISHELL_SHELL_CMD_IN("panel", "tab_bar_right", "Anchor Tab Bar To Right", RightArrow, "Moves tab bars to the right edge.", "tab", UISHELL_SHELL_CMD_FLAG_UI, UISHELL_SHELL_Q_NONE),
   UISHELL_SHELL_CMD_IN("view", "tab_settings", "View Settings", Gear, "Opens settings for a View.", "tab,view,options", UISHELL_SHELL_CMD_FLAG_UI, UISHELL_SHELL_Q_NONE),
 };
 

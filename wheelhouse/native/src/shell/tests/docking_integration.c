@@ -778,7 +778,7 @@ entry_point(CmdLine *cmdline)
     RD_PanelOwner owner = rd_fixture_owner(workspace);
     RD_PanelAddress root = rd_fixture_leaf(owner);
     CFG_Node *view = rd_fixture_view(root, str8_lit("terminal"), str8_zero(), 1);
-    String8 flag = str8_lit("tabs_on_bottom");
+    String8 flag = str8_lit("section_collapsed");
     rd_panel_flag_set(root, flag, 1);
     // A panel lifted out of the root with its tabs takes the root's record.
     RD_Arrangement *a = rd_arrangement_from_panel_owner(scratch.arena, owner);
@@ -808,7 +808,22 @@ entry_point(CmdLine *cmdline)
     CFG_Node *orphan_view = cfg_node_new(rd_state->cfg, views, rd_view_owner_kind_name(RD_ViewOwnerKind_Workspace));
     cfg_node_new(rd_state->cfg, cfg_node_new(rd_state->cfg, orphan_view, str8_lit("key")), str8_lit("u:99"));
     cfg_node_new(rd_state->cfg, cfg_node_new(rd_state->cfg, orphan_view, str8_lit("font_size")), str8_lit("20"));
+    // A record saved before #858 marks a bottom edge `tabs_on_bottom`: it
+    // reads as the bottom edge, and the sweep rewrites it as `tab_edge`.
+    CFG_Node *old_edge = cfg_node_new(rd_state->cfg, rd_panel_presentation_from_panel(lifted), str8_lit("tabs_on_bottom"));
+    IntegrationCheck(old_edge != &cfg_nil_node && rd_panel_presentation(lifted).tab_edge == RD_TabEdge_Bottom);
     rd_presentation_sweep(workspace);
+    IntegrationCheck(!rd_panel_flag(lifted, str8_lit("tabs_on_bottom")) && str8_match(rd_panel_value(lifted, str8_lit("tab_edge")), str8_lit("bottom"), 0));
+    IntegrationCheck(rd_panel_presentation(lifted).tab_edge == RD_TabEdge_Bottom);
+    // Edges and a side strip's width are values; the top edge and the default
+    // width are none.
+    rd_panel_tab_edge_set(lifted, RD_TabEdge_Left);
+    rd_panel_tab_strip_set(lifted, 9.5f);
+    IntegrationCheck(rd_panel_presentation(lifted).tab_edge == RD_TabEdge_Left && abs_f32(rd_panel_presentation(lifted).tab_strip_em - 9.5f) < 0.01f);
+    rd_panel_tab_edge_set(lifted, RD_TabEdge_Top);
+    rd_panel_tab_strip_set(lifted, 0);
+    IntegrationCheck(rd_panel_value(lifted, str8_lit("tab_edge")).size == 0 && rd_panel_value(lifted, str8_lit("tab_strip_width")).size == 0 &&
+                     rd_panel_presentation(lifted).tab_edge == RD_TabEdge_Top && rd_panel_flag(lifted, flag));
     IntegrationCheck(rd_panel_presentation_from_panel(orphan_panel) == &cfg_nil_node);
     IntegrationCheck(rd_panel_flag(lifted, flag));
     B32 floating_records = 0;

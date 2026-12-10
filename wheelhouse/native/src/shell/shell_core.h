@@ -1048,6 +1048,7 @@ struct RD_State
   B32 quit_after_success;
   // One-shot native diagnostics requiring the live frame evaluation context.
   B32 (*frame_diagnostic)(RD_WindowState *ws);
+  U32 frame_diagnostic_defer; // set by a diagnostic to run again that many frames on
   RD_FrameMetrics *frame_metrics;
   RD_FrameReplay frame_replay;
   B32 preview_render_budget;
@@ -1196,6 +1197,9 @@ struct RD_State
   String8 drag_drop_creation_name;
   void (*drag_drop_commit)(RD_PanelAddress destination, Dir2 direction, RD_ViewAddress previous_tab);
   RD_BoundaryResize boundary_resize;
+  // A side tab strip's divider being dragged: the width it shows, set in
+  // the panel's Presentation State when the drag ends.
+  struct { B32 active; RD_PanelAddress panel; F32 em; } tab_strip_drag;
 
   // rjf: cfg state
   CFG_State *cfg;
@@ -1727,12 +1731,18 @@ internal void rd_fixture_restore(RD_FixtureSaved saved);
 internal U32 rd_dock_instances(CFG_ID controlled_split, RD_ViewRegistration *registration);
 // A panel's Presentation State (shell_core.c, "Panel Presentation State"):
 // its record, which a panel without any has none of; a flag of it, such as
-// `tabs_on_bottom` or `section_collapsed`, which setting makes a record for;
-// and the focus mark, which one panel of its arrangement has.
+// `section_collapsed`, or a value, such as `tab_edge`, which setting makes a
+// record for; and the focus mark, which one panel of its arrangement has.
 #define RD_PANEL_PRESENTATION_ROOT str8_lit("panel_presentation")
 internal CFG_Node *rd_panel_presentation_from_panel(RD_PanelAddress panel);
 internal B32 rd_panel_flag(RD_PanelAddress panel, String8 name);
 internal void rd_panel_flag_set(RD_PanelAddress panel, String8 name, B32 on);
+internal String8 rd_panel_value(RD_PanelAddress panel, String8 name);
+internal void rd_panel_value_set(RD_PanelAddress panel, String8 name, String8 value);
+internal void rd_panel_presentation_migrate(CFG_Node *record);
+// A panel's tab edge, and a side strip's width in ems (0: the default).
+internal void rd_panel_tab_edge_set(RD_PanelAddress panel, RD_TabEdge edge);
+internal void rd_panel_tab_strip_set(RD_PanelAddress panel, F32 em);
 internal void rd_panel_focus_mark(RD_PanelAddress panel);
 internal RD_PanelPresentation rd_panel_presentation(RD_PanelAddress panel);
 // The panel that has View `cfg`, or `view`, as a tab.

@@ -135,6 +135,21 @@ flag = "panel"
 prefix = "panel"
 os = ["linux", "macos", "windows"]
 
+# A panel's tab edge and side strip width survive a relaunch (#858): the
+# first run sets and saves them; the second, on the same profile, finds them.
+# Not on Windows, whose runner passes no args.
+[[diagnostic]]
+flag = "tab_edge"
+prefix = "tab-edge"
+args = ["--tab_edge_phase:set"]
+os = ["linux", "macos"]
+
+[[diagnostic]]
+flag = "tab_edge"
+prefix = "tab-edge"
+args = ["--tab_edge_phase:check"]
+os = ["linux", "macos"]
+
 [[diagnostic]]
 flag = "table"
 prefix = "table"

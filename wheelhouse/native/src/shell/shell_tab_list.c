@@ -1,5 +1,5 @@
-// The tab list renderer (#825, #857): one way to draw a list of tabs, for
-// every panel's strip, top or bottom.
+// The tab list renderer (#825, #857, #858): one way to draw a list of tabs,
+// for every panel's strip, on whichever edge of the panel it sits.
 //
 // The host makes an RD_TabItem per View, picks a style and a strip, and gets
 // back what was pressed. The renderer never looks anything up: every field it
@@ -8,6 +8,11 @@
 // tab's notch (ADR 0007) from the same numbers the build lays its boxes out
 // with, and nothing reads last frame's tab boxes. Measuring and building both
 // go through one description of a tab's parts (rd_tab_parts).
+//
+// Everything is edge-relative: a strip's thickness is across its edge, and
+// its items run along it. On a side edge a style either keeps its labels
+// upright, one row per tab, or turns them to run along the edge (rotated:
+// bottom to top on the left, top to bottom on the right).
 
 ////////////////////////////////
 //~ The tab item record
@@ -77,6 +82,14 @@ typedef enum RD_TabTreatment
 }
 RD_TabTreatment;
 
+// How labels read on a side edge.
+typedef enum RD_TabSideText
+{
+  RD_TabSideText_Upright,  // a row per tab
+  RD_TabSideText_Rotated,  // along the edge
+}
+RD_TabSideText;
+
 typedef struct RD_TabStyle RD_TabStyle;
 struct RD_TabStyle
 {
@@ -95,6 +108,7 @@ struct RD_TabStyle
   B32 show_close;
   B32 recessed_unselected; // unselected tabs take the "tab recessed" theme colour
   B32 single_plain;        // one item draws as a plain weak title, with no selected mark
+  RD_TabSideText side_text;
 };
 
 read_only global RD_TabStyle rd_tab_style_presets[] =
@@ -105,6 +119,10 @@ read_only global RD_TabStyle rd_tab_style_presets[] =
   {str8_lit_comp("line"),      RD_TabTreatment_Underline, 0.f,  1, 0.45f, -1.f, 20.f, 1, 1, 0.82f, 0, 0, 0, 0, 1},
   // A segmented control.
   {str8_lit_comp("segmented"), RD_TabTreatment_Raised,    0.4f, 1, 0.f,   -1.f, 20.f, 0, 0, 1.f,   1, 0, 1, 0, 0},
+  // A list: rows with a filled selection, upright on a side edge.
+  {str8_lit_comp("side_list"), RD_TabTreatment_Filled,    0.3f, 0, 0.15f, -1.f, 20.f, 0, 0, 1.f,   1, 0, 1, 0, 0, RD_TabSideText_Upright},
+  // Today's strip, its labels along a side edge (JetBrains' reading direction).
+  {str8_lit_comp("rotated"),   RD_TabTreatment_Body,      0.6f, 0, -1.f,  -1.f, 20.f, 0, 0, 1.f,   1, 0, 1, 1, 0, RD_TabSideText_Rotated},
 };
 
 // Unknown names take the first preset, today's look.
@@ -148,6 +166,55 @@ rd_tab_recessed_color(Vec4F32 body_bg)
 }
 
 ////////////////////////////////
+//~ Edges
+
+// The axis a strip's thickness is on.
+internal Axis2
+rd_tab_edge_across(RD_TabEdge edge)
+{
+  return (edge == RD_TabEdge_Left || edge == RD_TabEdge_Right) ? Axis2_X : Axis2_Y;
+}
+
+// Which end of that axis the strip is at.
+internal Side
+rd_tab_edge_side(RD_TabEdge edge)
+{
+  return (edge == RD_TabEdge_Bottom || edge == RD_TabEdge_Right) ? Side_Max : Side_Min;
+}
+
+internal B32
+rd_tab_edge_is_side(RD_TabEdge edge)
+{
+  return rd_tab_edge_across(edge) == Axis2_X;
+}
+
+// Whether `style` turns its labels on `edge`.
+internal B32
+rd_tab_style_rotated(RD_TabStyle *style, RD_TabEdge edge)
+{
+  return rd_tab_edge_is_side(edge) && style->side_text == RD_TabSideText_Rotated;
+}
+
+#define RD_TabSideListDefaultEM 12.f
+
+// A side strip's width, in ems, when its panel has none of its own: a
+// rotated strip is as thick as a top one; an upright one fits a label.
+
+internal F32
+rd_tab_style_side_default_em(RD_TabStyle *style)
+{
+  return style->side_text == RD_TabSideText_Rotated ? rd_tab_style_height_px(style)/ui_top_font_size() : RD_TabSideListDefaultEM;
+}
+
+// Whether corner `c` of a tab box faces the body.
+internal B32
+rd_tab_corner_faces_body(Corner c, Axis2 across, Side side)
+{
+  U32 bit = (across == Axis2_Y) ? (c & 1) : (c >> 1);
+  return bit == (side == Side_Min ? 1u : 0u);
+}
+
+////////////////////////////////
 //~ A tab's parts: what the build draws and what layout measures
 
 typedef struct RD_TabParts RD_TabParts;
@@ -180,8 +247,9 @@ rd_tab_tone_color(RD_TabTone tone)
   return c;
 }
 
+// `rotated`: the parts run along a side edge, which has no grip.
 internal RD_TabParts
-rd_tab_parts(Arena *arena, RD_TabStyle *style, RD_TabItem *item, B32 plain)
+rd_tab_parts(Arena *arena, RD_TabStyle *style, RD_TabItem *item, B32 plain, B32 rotated)
 {
   RD_TabParts parts = {0};
   F32 em = ui_top_font_size();
@@ -214,7 +282,7 @@ rd_tab_parts(Arena *arena, RD_TabStyle *style, RD_TabItem *item, B32 plain)
   }
 
   //- The parts around it.
-  parts.grip = style->show_grip && !plain;
+  parts.grip = style->show_grip && !plain && !rotated;
   parts.close = style->show_close && !plain;
   parts.lead = parts.grip ? em*UIShell_GripWidthEM : floor_f32(em*0.5f);
   parts.label_len = dr_dim_from_fstrs(ui_top_tab_size(), &parts.label).x + em;
@@ -247,7 +315,7 @@ struct RD_TabListParams
 {
   UI_Key key;            // the strip's
   Rng2F32 rect;          // the strip, on screen
-  Side side;             // Side_Min: the strip is above the body; Side_Max: below
+  RD_TabEdge edge;       // the edge of the body it sits on
   RD_TabStyle *style;
   RD_TabItem *items;
   U64 count;
@@ -268,6 +336,11 @@ struct RD_TabListParams
 typedef struct RD_TabListLayout RD_TabListLayout;
 struct RD_TabListLayout
 {
+  Axis2 across;          // the strip's thickness is on this axis
+  Axis2 run;             // its items run along this one
+  Side side;             // which end of `across` the strip is at
+  B32 rotated;           // labels run along a side edge
+  B32 rows;              // upright labels on a side edge: one row per item
   F32 thickness;
   F32 gap;
   F32 step;              // between two items: the gap, or a separator and the gap either side
@@ -284,7 +357,14 @@ rd_tab_list_layout(Arena *arena, RD_TabListParams *p)
 {
   RD_TabListLayout l = {0};
   RD_TabStyle *style = p->style;
-  l.thickness = dim_2f32(p->rect).y;
+  l.across = rd_tab_edge_across(p->edge);
+  l.run = axis2_flip(l.across);
+  l.side = rd_tab_edge_side(p->edge);
+  l.rotated = rd_tab_style_rotated(style, p->edge);
+  l.rows = rd_tab_edge_is_side(p->edge) && !l.rotated;
+  l.thickness = dim_2f32(p->rect).v[l.across];
+  // A row is as long as a top strip is thick.
+  F32 row_len = rd_tab_style_height_px(style);
   l.gap = rd_tab_style_gap_px(style);
   l.plain = (style->single_plain && p->count == 1);
   l.step = (style->separators && !l.plain) ? 2*l.gap + 1.f : l.gap;
@@ -297,13 +377,13 @@ rd_tab_list_layout(Arena *arena, RD_TabListParams *p)
   {
     if(p->drop_slot && p->drop_at == i)
     {
-      l.slot_span = r1f32(at, at + floor_f32(ui_top_font_size()*4.f));
+      l.slot_span = r1f32(at, at + (l.rows ? row_len : floor_f32(ui_top_font_size()*4.f)));
       at = l.slot_span.max + l.step;
     }
     if(i == p->count) { break; }
     RD_TabItem *item = &p->items[i];
     if(item->selected) { l.selected = i; }
-    l.len[i] = rd_tab_parts(scratch.arena, style, item, l.plain).len;
+    l.len[i] = l.rows ? row_len : rd_tab_parts(scratch.arena, style, item, l.plain, l.rotated).len;
     l.span[i] = r1f32(at, at + l.len[i]);
     at = l.span[i].max + l.step;
   }
@@ -313,13 +393,13 @@ rd_tab_list_layout(Arena *arena, RD_TabListParams *p)
   return l;
 }
 
-// Where along the strip a tab dropped at `x` (on screen) lands: before the
-// item returned, `count` for after the last. Measured from a layout with no
-// slot open, so the slot opening doesn't move its own target.
+// Where along the strip a tab dropped at `x` (on screen, along the run)
+// lands: before the item returned, `count` for after the last. Measured from
+// a layout with no slot open, so the slot opening doesn't move its own target.
 internal U64
 rd_tab_list_drop_at(RD_TabListParams *p, RD_TabListLayout *l, F32 x)
 {
-  F32 origin = p->rect.x0 - floor_f32(p->scroll_off);
+  F32 origin = p->rect.p0.v[l->run] - floor_f32(p->scroll_off);
   U64 best = 0;
   F32 best_distance = abs_f32(x - (origin + l->gap));
   for(U64 i = 0; i < p->count; i++)
@@ -334,8 +414,11 @@ rd_tab_list_drop_at(RD_TabListParams *p, RD_TabListLayout *l, F32 x)
 internal Rng2F32
 rd_tab_list_item_rect(RD_TabListParams *p, RD_TabListLayout *l, U64 i)
 {
-  F32 origin = p->rect.x0 - floor_f32(p->scroll_off);
-  return r2f32p(origin + l->span[i].min, p->rect.y0, origin + l->span[i].max, p->rect.y1);
+  F32 origin = p->rect.p0.v[l->run] - floor_f32(p->scroll_off);
+  Rng2F32 r = p->rect;
+  r.p0.v[l->run] = origin + l->span[i].min;
+  r.p1.v[l->run] = origin + l->span[i].max;
+  return r;
 }
 
 // Diagnostics watch the prepass's layout through this, to check the build
@@ -394,17 +477,20 @@ struct RD_TabListSignal
   U64 close_clicked;
   U64 drag_started;
   B32 strip_right_clicked;
-  F32 content_end;       // the last item's end, on screen
+  F32 content_end;       // the last item's end along the strip, on screen
 };
 
+// The live signal's slot, `parts->signal_len` along `run`.
 internal void
-rd_tab_signal_ui(RD_TabParts *parts, RD_TabItem *item)
+rd_tab_signal_ui(RD_TabParts *parts, RD_TabItem *item, Axis2 run)
 {
   if(parts->signal_len <= 0) { return; }
   F32 em = ui_top_font_size();
   Vec4F32 color = rd_tab_tone_color(item->signal.tone);
   UI_Box *slot;
-  UI_PrefWidth(ui_px(parts->signal_len, 1)) UI_PrefHeight(ui_pct(1, 0)) UI_ChildLayoutAxis(Axis2_Y)
+  ui_set_next_pref_size(run, ui_px(parts->signal_len, 1));
+  ui_set_next_pref_size(axis2_flip(run), ui_pct(1, 0));
+  UI_ChildLayoutAxis(Axis2_Y)
   { slot = ui_build_box_from_key(0, ui_key_zero()); }
   UI_Parent(slot)
   {
@@ -416,7 +502,7 @@ rd_tab_signal_ui(RD_TabParts *parts, RD_TabItem *item)
     else
     {
       F32 dot = floor_f32(em*0.45f);
-      F32 w = (item->signal.kind == RD_TabSignalKind_Progress) ? parts->signal_len - floor_f32(em*0.4f) : dot;
+      F32 w = (item->signal.kind == RD_TabSignalKind_Progress) ? Min(parts->signal_len, em*1.6f) - floor_f32(em*0.4f) : dot;
       ui_spacer(ui_pct(1, 0));
       UI_Row UI_PrefHeight(ui_px(dot, 1))
       {
@@ -448,18 +534,85 @@ rd_tab_list_space_ui(RD_TabListLayout *l, F32 len, B32 separator)
 {
   if(len <= 0) { return; }
   UI_Box *space;
-  UI_PrefWidth(ui_px(len, 1)) UI_PrefHeight(ui_px(l->thickness, 1))
-  { space = ui_build_box_from_key(0, ui_key_zero()); }
+  ui_set_next_pref_size(l->run, ui_px(len, 1));
+  ui_set_next_pref_size(l->across, ui_px(l->thickness, 1));
+  space = ui_build_box_from_key(0, ui_key_zero());
   if(separator && l->step > l->gap)
   {
     Vec4F32 color = {0};
     UI_TagF("weak") { color = ui_color_from_name(str8_lit("text")); }
     color.w *= 0.35f;
-    F32 x = floor_f32(len*0.5f);
-    Rng2F32 line = r2f32p(x, floor_f32(l->thickness*0.3f), x + 1.f, ceil_f32(l->thickness*0.7f));
+    F32 at = floor_f32(len*0.5f);
+    Rng2F32 line = {0};
+    line.p0.v[l->run] = at;
+    line.p1.v[l->run] = at + 1.f;
+    line.p0.v[l->across] = floor_f32(l->thickness*0.3f);
+    line.p1.v[l->across] = ceil_f32(l->thickness*0.7f);
     UI_Parent(space) UI_Rect(line) UI_BackgroundColor(color)
     { ui_build_box_from_key(UI_BoxFlag_DrawBackground|UI_BoxFlag_Floating, ui_key_zero()); }
   }
+}
+
+//- Rotated labels. Each is laid out as an upright run in the strip's own
+// turned frame, and the whole strip's labels draw under that one transform:
+// a quarter turn about a whole-pixel corner of the strip, composed with the
+// transform already active (a preview's, a squish). Boxes stay axis-aligned,
+// so hit-testing and clipping need nothing new.
+
+typedef struct RD_TabRotatedLabel RD_TabRotatedLabel;
+struct RD_TabRotatedLabel
+{
+  UI_Box *box;           // where the label goes; its rect is read as it draws
+  DR_FStrList label;
+};
+
+typedef struct RD_TabRotatedLabels RD_TabRotatedLabels;
+struct RD_TabRotatedLabels
+{
+  UI_Box *strip;
+  B32 bottom_to_top;     // the left edge reads bottom to top, the right top to bottom
+  F32 pad;               // before the text, along it
+  RD_TabRotatedLabel *labels;
+  U64 count;
+};
+
+internal UI_BOX_CUSTOM_DRAW(rd_tab_rotated_labels_draw)
+{
+  RD_TabRotatedLabels *d = (RD_TabRotatedLabels *)user_data;
+  Rng2F32 strip = d->strip->rect;
+  // In the turned frame, u runs along the reading direction and v down the
+  // glyphs. The left edge maps u to -y and v to +x from its bottom-left
+  // corner; the right maps u to +y and v to -x from its top-right.
+  Mat3x3F32 turn = mat_3x3f32(1.f);
+  Vec2F32 origin = d->bottom_to_top ? v2f32(round_f32(strip.x0), round_f32(strip.y1)) : v2f32(round_f32(strip.x1), round_f32(strip.y0));
+  F32 s = d->bottom_to_top ? 1.f : -1.f;
+  turn.v[0][0] = 0;   turn.v[0][1] = -s;
+  turn.v[1][0] = s;   turn.v[1][1] = 0;
+  turn.v[2][0] = origin.x; turn.v[2][1] = origin.y;
+  Rng2F32 clip = strip;
+  Rng2F32 top_clip = dr_top_clip();
+  if(top_clip.x1 != 0 || top_clip.y1 != 0) { clip = intersect_2f32(clip, top_clip); }
+  Temp scratch = scratch_begin(0, 0);
+  DR_ClipScope(clip) DR_XForm2DScope(mul_3x3f32(dr_top_xform2d(), turn))
+  {
+    for(U64 i = 0; i < d->count; i++)
+    {
+      RD_TabRotatedLabel *label = &d->labels[i];
+      if(label->label.last == 0) { continue; }
+      Rng2F32 r = label->box->rect;
+      F32 u0 = d->bottom_to_top ? origin.y - r.y1 : r.y0 - origin.y;
+      F32 v0 = d->bottom_to_top ? r.x0 - origin.x : origin.x - r.x1;
+      F32 len = r.y1 - r.y0, thick = r.x1 - r.x0;
+      DR_FStrParams *params = &label->label.last->v.params;
+      F32 size = params->size ? params->size : ui_top_font_size();
+      FNT_Metrics m = fnt_metrics_from_tag_size(params->font, size);
+      F32 baseline = v0 + floor_f32(thick/2.f + m.ascent/2.f - m.descent/2.f);
+      DR_FRunList fruns = dr_fruns_from_fstrs(scratch.arena, ui_top_tab_size(), &label->label);
+      FNT_Run trailer = dr_fnt_run_from_string(params->font, size, 0, ui_top_tab_size(), params->raster_flags, str8_lit("..."));
+      dr_truncated_fancy_run_list(v2f32(u0 + d->pad, baseline), &fruns, Max(0.f, len - d->pad), trailer);
+    }
+  }
+  scratch_end(scratch);
 }
 
 internal RD_TabListSignal
@@ -472,30 +625,60 @@ rd_tab_list_ui(Arena *arena, RD_TabListParams *p, RD_TabListLayout *l)
   result.pressed = result.clicked = result.double_clicked = result.right_clicked =
     result.middle_clicked = result.close_clicked = result.drag_started = p->count;
   for(U64 i = 0; i < p->count; i++) { result.boxes[i] = &ui_nil_box; }
-  Side side = p->side;
+  Axis2 across = l->across, run = l->run;
+  Side side = l->side;
   F32 radius = em*style->corner_radius_em;
+  B32 body = (style->selected == RD_TabTreatment_Body);
   // A segmented control's items sit inside its track, clear of its edges.
   F32 inset = (style->selected == RD_TabTreatment_Raised) ? floor_f32(l->thickness*0.15f) : 0;
   F32 item_thickness = l->thickness - 2*inset;
   Vec4F32 recessed = rd_tab_recessed_color(p->body_bg);
-
-  //- The strip. It scrolls along its length; below the body it sits a
-  // pixel up so each tab keeps a pixel clear of the strip's far edge, as
-  // above the body.
-  UI_Box *strip;
-  UI_Rect(p->rect) UI_CornerRadius(0) UI_ChildLayoutAxis(Axis2_X)
+  // The corners away from the body round; a tab that opens into the body is
+  // square where it meets it.
+  F32 radii[Corner_COUNT];
+  for EachIndex(c, Corner_COUNT) { radii[c] = (body && rd_tab_corner_faces_body((Corner)c, across, side)) ? 0 : radius; }
+  // Each tab keeps a pixel clear of the strip's far edge and overhangs the
+  // body by one: the far side's lead, or, with the far side at the end of
+  // the axis, a pixel's view offset.
+  F32 lead = (side == Side_Min) ? 1.f + inset : inset;
+  RD_TabRotatedLabels *rotated = 0;
+  if(l->rotated)
   {
-    strip = ui_build_box_from_key(UI_BoxFlag_Clip|UI_BoxFlag_AllowOverflowY|UI_BoxFlag_ViewClampX|UI_BoxFlag_ViewScrollX|UI_BoxFlag_Clickable, p->key);
+    rotated = push_array(ui_build_arena(), RD_TabRotatedLabels, 1);
+    rotated->bottom_to_top = (p->edge == RD_TabEdge_Left);
+    rotated->pad = ui_top_text_padding();
+    rotated->labels = push_array(ui_build_arena(), RD_TabRotatedLabel, p->count+1);
+    // The strip's rotated labels, over its tabs, under one transform. Built
+    // first, it draws last (siblings draw last to first); it takes no input.
+    UI_Box *labels;
+    UI_Rect(p->rect) { labels = ui_build_box_from_key(0, ui_key_from_stringf(p->key, "rotated_labels")); }
+    ui_box_equip_custom_draw(labels, rd_tab_rotated_labels_draw, rotated);
   }
-  strip->view_off.y = strip->view_off_target.y = (side == Side_Max && inset == 0) ? 1.f : 0.f;
+
+  //- The strip. It scrolls along its run.
+  UI_Box *strip;
+  UI_Rect(p->rect) UI_CornerRadius(0) UI_ChildLayoutAxis(run)
+  {
+    strip = ui_build_box_from_key(UI_BoxFlag_Clip|(UI_BoxFlag_AllowOverflowX << across)|(UI_BoxFlag_ViewClampX << run)|
+                                  (UI_BoxFlag_ViewScrollX << run)|UI_BoxFlag_Clickable, p->key);
+  }
+  strip->view_off.v[across] = strip->view_off_target.v[across] = (side == Side_Max && inset == 0) ? 1.f : 0.f;
   result.strip = strip;
+  F32 origin = p->rect.p0.v[run] - floor_f32(p->scroll_off);
 
   //- A segmented control's track, under its items.
   if(style->selected == RD_TabTreatment_Raised && p->count > 0)
   {
-    F32 origin = p->rect.x0 - floor_f32(p->scroll_off);
-    Rng2F32 track = r2f32p(origin + l->span[0].min, p->rect.y0 + inset, origin + l->span[p->count-1].max, p->rect.y1 - inset);
-    if(p->drop_slot) { track.x0 = Min(track.x0, origin + l->slot_span.min); track.x1 = Max(track.x1, origin + l->slot_span.max); }
+    Rng2F32 track = p->rect;
+    track.p0.v[run] = origin + l->span[0].min;
+    track.p1.v[run] = origin + l->span[p->count-1].max;
+    track.p0.v[across] += inset;
+    track.p1.v[across] -= inset;
+    if(p->drop_slot)
+    {
+      track.p0.v[run] = Min(track.p0.v[run], origin + l->slot_span.min);
+      track.p1.v[run] = Max(track.p1.v[run], origin + l->slot_span.max);
+    }
     // It is outside the strip's clip, so it clips itself to the strip.
     track = intersect_2f32(pad_2f32(track, 1.f), p->rect);
     UI_Rect(track) UI_CornerRadius(radius + 1.f) UI_BackgroundColor(recessed)
@@ -503,28 +686,31 @@ rd_tab_list_ui(Arena *arena, RD_TabListParams *p, RD_TabListLayout *l)
   }
 
   F32 at = 0;
-  UI_Parent(strip) UI_Focus(UI_FocusKind_Off) UI_PrefHeight(ui_px(l->thickness, 1))
+  UI_Parent(strip) UI_Focus(UI_FocusKind_Off)
   {
     B32 any = 0;
     for(U64 i = 0; i <= p->count; i++)
     {
-      //- The drop slot: where a dragged tab would land.
+      //- The drop slot: where a dragged tab would land, drawn as a dragged
+      // tab is, hollow, wherever the strip is.
       if(p->drop_slot && p->drop_at == i)
       {
         rd_tab_list_space_ui(l, l->slot_span.min - at, 0);
         UI_Box *column;
-        UI_PrefWidth(ui_px(dim_1f32(l->slot_span), 1)) UI_ChildLayoutAxis(Axis2_Y)
+        ui_set_next_pref_size(run, ui_px(dim_1f32(l->slot_span), 1));
+        ui_set_next_pref_size(across, ui_px(l->thickness, 1));
+        UI_ChildLayoutAxis(across)
         { column = ui_build_box_from_key(0, ui_key_from_stringf(p->key, "drop_slot")); }
         UI_Parent(column) UI_TagF("hollow")
         {
-          ui_spacer(ui_px(side == Side_Min ? 1.f + inset : inset, 1));
+          ui_spacer(ui_px(lead, 1));
           ui_set_next_group_key(p->drop_group_key);
-          UI_PrefHeight(ui_px(item_thickness, 1)) UI_BackgroundColor(rd_drop_accent(0.18f))
+          ui_set_next_pref_size(across, ui_px(item_thickness, 1));
+          ui_set_next_pref_size(run, ui_pct(1, 0));
+          UI_BackgroundColor(rd_drop_accent(0.18f))
             DeferLoop(ui_push_border_color(rd_drop_accent(1.f)), ui_pop_border_color())
-            UI_CornerRadius00(style->selected == RD_TabTreatment_Body && side == Side_Max ? 0 : radius)
-            UI_CornerRadius10(style->selected == RD_TabTreatment_Body && side == Side_Max ? 0 : radius)
-            UI_CornerRadius01(style->selected == RD_TabTreatment_Body && side == Side_Min ? 0 : radius)
-            UI_CornerRadius11(style->selected == RD_TabTreatment_Body && side == Side_Min ? 0 : radius)
+            UI_CornerRadius00(radii[Corner_00]) UI_CornerRadius01(radii[Corner_01])
+            UI_CornerRadius10(radii[Corner_10]) UI_CornerRadius11(radii[Corner_11])
           { ui_build_box_from_key(UI_BoxFlag_DrawHotEffects|UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawBorder|UI_BoxFlag_Clickable, ui_key_zero()); }
         }
         at = l->slot_span.max;
@@ -542,11 +728,13 @@ rd_tab_list_ui(Arena *arena, RD_TabListParams *p, RD_TabListLayout *l)
       rd_tab_list_space_ui(l, l->span[i].min - at, any && !beside_raised);
       at = l->span[i].max;
       any = 1;
-      RD_TabParts parts = rd_tab_parts(ui_build_arena(), style, item, l->plain);
+      RD_TabParts parts = rd_tab_parts(ui_build_arena(), style, item, l->plain, l->rotated);
 
       //- The item's column: a pixel clear of the strip's far edge, then the tab.
       UI_Box *column;
-      UI_PrefWidth(ui_px(l->len[i], 1)) UI_ChildLayoutAxis(Axis2_Y)
+      ui_set_next_pref_size(run, ui_px(l->len[i], 1));
+      ui_set_next_pref_size(across, ui_px(l->thickness, 1));
+      UI_ChildLayoutAxis(across)
       { column = ui_build_box_from_stringf(0, "tab_column_%I64x", item_key); }
       UI_Box *tab = &ui_nil_box;
       UI_Parent(column)
@@ -554,7 +742,7 @@ rd_tab_list_ui(Arena *arena, RD_TabListParams *p, RD_TabListLayout *l)
         UI_TagF(!hollow && !item->selected ? "inactive" : "")
         UI_TagF(!hollow && item->transient ? "auto" : "")
       {
-        if(side == Side_Min || inset > 0) { ui_spacer(ui_px(side == Side_Min ? 1.f + inset : inset, 1)); }
+        if(side == Side_Min || inset > 0) { ui_spacer(ui_px(lead, 1)); }
         UI_BoxFlags flags = UI_BoxFlag_Clickable|UI_BoxFlag_DrawHotEffects|UI_BoxFlag_DisableFocusBorder;
         switch(style->selected)
         {
@@ -575,13 +763,11 @@ rd_tab_list_ui(Arena *arena, RD_TabListParams *p, RD_TabListLayout *l)
           default:{}break;
         }
         if(hollow) { flags |= UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawBorder; }
-        // The corners away from the body round; a tab that opens into the
-        // body is square where it meets it.
-        B32 body = (style->selected == RD_TabTreatment_Body);
-        F32 r_top = (body && side == Side_Max) ? 0 : radius;
-        F32 r_bottom = (body && side == Side_Min) ? 0 : radius;
-        UI_PrefHeight(ui_px(item_thickness, 1))
-          UI_CornerRadius00(r_top) UI_CornerRadius10(r_top) UI_CornerRadius01(r_bottom) UI_CornerRadius11(r_bottom)
+        ui_set_next_pref_size(across, ui_px(item_thickness, 1));
+        ui_set_next_pref_size(run, ui_pct(1, 0));
+        UI_CornerRadius00(radii[Corner_00]) UI_CornerRadius01(radii[Corner_01])
+          UI_CornerRadius10(radii[Corner_10]) UI_CornerRadius11(radii[Corner_11])
+          UI_ChildLayoutAxis(l->rotated ? Axis2_Y : Axis2_X)
         {
           // A raised segment's edge is the panel frame's, not the tab theme's accent.
           if(style->selected == RD_TabTreatment_Raised) { ui_set_next_border_color(p->frame_color); }
@@ -596,58 +782,119 @@ rd_tab_list_ui(Arena *arena, RD_TabListParams *p, RD_TabListLayout *l)
           frame->color = p->frame_color;
           frame->border_thickness = p->border_px;
           frame->edge_softness = 1.f;
+          frame->across = across;
           frame->tab_side = side;
           if(side == Side_Max)
           {
-            frame->body_edge_p = p->body_rect.y1;
-            frame->clip_rect.y0 = p->body_rect.y1 - p->border_px;
+            frame->body_edge_p = p->body_rect.p1.v[across];
+            frame->clip_rect.p0.v[across] = frame->body_edge_p - p->border_px;
           }
           else
           {
-            frame->body_edge_p = p->body_rect.y0;
-            frame->clip_rect.y1 = p->body_rect.y0 + p->border_px;
+            frame->body_edge_p = p->body_rect.p0.v[across];
+            frame->clip_rect.p1.v[across] = frame->body_edge_p + p->border_px;
           }
           ui_box_equip_custom_draw(tab, rd_selected_tab_frame_draw, frame);
         }
       }
       result.boxes[i] = tab;
 
-      //- The tab's parts.
+      //- The tab's parts: across an upright tab, along a rotated one.
       if(!hollow) UI_Parent(tab) UIShell_RegsScope(.view = item->view, .tab = item->view)
       {
-        UI_WidthFill UI_Row
+        // The close button hovers as a circle, inset from the tab's edges.
+        F32 close_margin = ceil_f32(em*0.5f);
+        F32 close_inner = Max(0.f, parts.close_len - 2*close_margin);
+        if(!l->rotated)
         {
-          if(parts.grip) UI_PrefWidth(ui_px(parts.lead, 1))
+          UI_WidthFill UI_Row
           {
-            UI_Signal grip = uishell_sidebar_grip(str8_lit("tab_drag"), str8_lit("Drag tab"));
-            if(ui_pressed(grip)) { result.pressed = i; }
-            if(ui_dragging(grip) && !rd_drag_is_active() && length_2f32(ui_drag_delta()) > UIShell_DragThresholdPT) { result.drag_started = i; }
+            if(parts.grip) UI_PrefWidth(ui_px(parts.lead, 1))
+            {
+              UI_Signal grip = uishell_sidebar_grip(str8_lit("tab_drag"), str8_lit("Drag tab"));
+              if(ui_pressed(grip)) { result.pressed = i; }
+              if(ui_dragging(grip) && !rd_drag_is_active() && length_2f32(ui_drag_delta()) > UIShell_DragThresholdPT) { result.drag_started = i; }
+            }
+            else { ui_spacer(ui_px(parts.lead, 1)); }
+            UI_PrefWidth(ui_text_dim(10, 0))
+            {
+              UI_Box *name = ui_build_box_from_key(UI_BoxFlag_DrawText, ui_key_zero());
+              ui_box_equip_display_fstrs(name, &parts.label);
+            }
           }
-          else { ui_spacer(ui_px(parts.lead, 1)); }
-          UI_PrefWidth(ui_text_dim(10, 0))
+          rd_tab_signal_ui(&parts, item, Axis2_X);
+          if(parts.close)
           {
-            UI_Box *name = ui_build_box_from_key(UI_BoxFlag_DrawText, ui_key_zero());
-            ui_box_equip_display_fstrs(name, &parts.label);
+            F32 tab_h = (across == Axis2_Y) ? item_thickness : l->len[i];
+            F32 my = Max(0.f, floor_f32((tab_h - close_inner)*0.5f));
+            UI_PrefWidth(ui_px(parts.close_len, 1)) UI_TextAlignment(UI_TextAlign_Center)
+              RD_Font(RD_FontSlot_Icons) UI_FontSize(em*0.75f)
+              UI_TagF(".") UI_TagF("tab") UI_TagF("weak") UI_TagF("implicit")
+              UI_VisualMarginX(close_margin) UI_VisualMarginY(my) UI_CornerRadius(close_inner*0.5f)
+            {
+              UI_Box *close = ui_build_box_from_stringf((item->closable ? 0 : UI_BoxFlag_Disabled)|UI_BoxFlag_Clickable|
+                                                        UI_BoxFlag_DrawBorder|UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawText|
+                                                        UI_BoxFlag_DrawHotEffects|UI_BoxFlag_DrawActiveEffects,
+                                                        "%S###close_view_%I64x", rd_icon_kind_text_table[RD_IconKind_X], item_key);
+              UI_Signal sig = ui_signal_from_box(close);
+              if(ui_clicked(sig) || ui_middle_clicked(sig)) { result.close_clicked = i; }
+            }
           }
         }
-        rd_tab_signal_ui(&parts, item);
-        if(parts.close)
+        else
         {
-          // The close button hovers as a circle, inset from the tab's edges.
-          F32 mx = ceil_f32(em*0.5f);
-          F32 inner = Max(0.f, parts.close_len - 2*mx);
-          F32 my = Max(0.f, floor_f32((item_thickness - inner)*0.5f));
-          UI_PrefWidth(ui_px(parts.close_len, 1)) UI_TextAlignment(UI_TextAlign_Center)
-            RD_Font(RD_FontSlot_Icons) UI_FontSize(em*0.75f)
-            UI_TagF(".") UI_TagF("tab") UI_TagF("weak") UI_TagF("implicit")
-            UI_VisualMarginX(mx) UI_VisualMarginY(my) UI_CornerRadius(inner*0.5f)
+          // Top to bottom on screen: the lead, label, signal and close as the
+          // right edge reads them; the left edge reads up, so the reverse.
+          for(U32 k = 0; k < 4; k++)
           {
-            UI_Box *close = ui_build_box_from_stringf((item->closable ? 0 : UI_BoxFlag_Disabled)|UI_BoxFlag_Clickable|
-                                                      UI_BoxFlag_DrawBorder|UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawText|
-                                                      UI_BoxFlag_DrawHotEffects|UI_BoxFlag_DrawActiveEffects,
-                                                      "%S###close_view_%I64x", rd_icon_kind_text_table[RD_IconKind_X], item_key);
-            UI_Signal sig = ui_signal_from_box(close);
-            if(ui_clicked(sig) || ui_middle_clicked(sig)) { result.close_clicked = i; }
+            U32 part = rotated->bottom_to_top ? 3-k : k;
+            switch(part)
+            {
+              case 0:
+              {
+                ui_set_next_pref_size(Axis2_Y, ui_px(parts.lead, 1));
+                ui_set_next_pref_size(Axis2_X, ui_pct(1, 0));
+                ui_build_box_from_key(0, ui_key_zero());
+              }break;
+              case 1:
+              {
+                ui_set_next_pref_size(Axis2_Y, ui_px(parts.label_len, 0));
+                ui_set_next_pref_size(Axis2_X, ui_pct(1, 0));
+                UI_Box *label = ui_build_box_from_key(0, ui_key_zero());
+                RD_TabRotatedLabel *r = &rotated->labels[rotated->count++];
+                r->box = label;
+                // A box equipped with these fills in the font, size and
+                // colour a fragment leaves unset; drawn without one, so here.
+                Vec4F32 text_color = {0};
+                UI_TagF(item->selected ? "." : "inactive") { text_color = ui_color_from_name(str8_lit("text")); }
+                for(DR_FStrNode *n = parts.label.first; n != 0; n = n->next)
+                {
+                  DR_FStr fstr = n->v;
+                  if(fnt_tag_match(fstr.params.font, fnt_tag_zero())) { fstr.params.font = ui_top_font(); fstr.params.raster_flags = ui_top_text_raster_flags(); }
+                  if(fstr.params.size == 0) { fstr.params.size = em; }
+                  if(fstr.params.color.w == 0) { fstr.params.color = text_color; }
+                  dr_fstrs_push(ui_build_arena(), &r->label, &fstr);
+                }
+              }break;
+              case 2: { rd_tab_signal_ui(&parts, item, Axis2_Y); }break;
+              case 3:
+              {
+                if(!parts.close) { break; }
+                F32 mx = Max(0.f, floor_f32((item_thickness - close_inner)*0.5f));
+                UI_PrefHeight(ui_px(parts.close_len, 1)) UI_PrefWidth(ui_pct(1, 0)) UI_TextAlignment(UI_TextAlign_Center)
+                  RD_Font(RD_FontSlot_Icons) UI_FontSize(em*0.75f)
+                  UI_TagF(".") UI_TagF("tab") UI_TagF("weak") UI_TagF("implicit")
+                  UI_VisualMarginX(mx) UI_VisualMarginY(close_margin) UI_CornerRadius(close_inner*0.5f)
+                {
+                  UI_Box *close = ui_build_box_from_stringf((item->closable ? 0 : UI_BoxFlag_Disabled)|UI_BoxFlag_Clickable|
+                                                            UI_BoxFlag_DrawBorder|UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawText|
+                                                            UI_BoxFlag_DrawHotEffects|UI_BoxFlag_DrawActiveEffects,
+                                                            "%S###close_view_%I64x", rd_icon_kind_text_table[RD_IconKind_X], item_key);
+                  UI_Signal sig = ui_signal_from_box(close);
+                  if(ui_clicked(sig) || ui_middle_clicked(sig)) { result.close_clicked = i; }
+                }
+              }break;
+            }
           }
         }
       }
@@ -655,11 +902,15 @@ rd_tab_list_ui(Arena *arena, RD_TabListParams *p, RD_TabListLayout *l)
       //- Underline: the selected tab sits over an accent bar on the body side.
       if(style->selected == RD_TabTreatment_Underline && selected && !hollow)
       {
-        F32 pad = ui_top_text_padding();
+        F32 pad = (across == Axis2_Y) ? ui_top_text_padding() : floor_f32(em*0.3f);
         // The tab overhangs the strip by a pixel on the body side; the bar
         // sits just inside the strip.
-        F32 y = (side == Side_Min) ? item_thickness - 3.f : 1.f;
-        Rng2F32 bar = r2f32p(pad, y, Max(pad, l->len[i] - pad), y + 2.f);
+        F32 a0 = (side == Side_Min) ? item_thickness - 3.f : 1.f;
+        Rng2F32 bar = {0};
+        bar.p0.v[run] = pad;
+        bar.p1.v[run] = Max(pad, l->len[i] - pad);
+        bar.p0.v[across] = a0;
+        bar.p1.v[across] = a0 + 2.f;
         Vec4F32 accent = {0};
         UI_TagF(".") { accent = rd_accent_color(); }
         UI_Parent(tab) UI_Rect(bar) UI_BackgroundColor(accent) UI_CornerRadius(1.f)
@@ -679,19 +930,21 @@ rd_tab_list_ui(Arena *arena, RD_TabListParams *p, RD_TabListLayout *l)
     rd_tab_list_space_ui(l, l->content_len - at, 0);
   }
   if(ui_right_clicked(ui_signal_from_box(strip))) { result.strip_right_clicked = 1; }
-  result.content_end = p->rect.x0 - floor_f32(p->scroll_off) + at;
+  result.content_end = origin + at;
+
+  if(rotated != 0) { rotated->strip = strip; }
 
   //- A newly selected tab scrolls into view.
   if(l->selected < p->count &&
      rd_tab_list_selection_changed(p->key, rd_view_ui_key(p->items[l->selected].view).u64[0]))
   {
-    F32 visible = dim_2f32(p->rect).x;
+    F32 visible = dim_2f32(p->rect).v[run];
     Rng1F32 span = l->span[l->selected];
-    F32 target = strip->view_off_target.x;
+    F32 target = strip->view_off_target.v[run];
     if(span.max + l->gap > target + visible) { target = span.max + l->gap - visible; }
     if(span.min - l->gap < target) { target = span.min - l->gap; }
     target = Clamp(0.f, target, Max(0.f, l->content_len - visible));
-    strip->view_off_target.x = target;
+    strip->view_off_target.v[run] = target;
   }
   return result;
 }

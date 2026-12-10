@@ -202,6 +202,17 @@ read_only global RD_ArrangementPanel rd_nil_arrangement_panel =
 };
 
 // The renderer's view of an arrangement (rd_panel_tree_from_arrangement).
+// The edge of its panel a tab strip sits on. Top is the zero value.
+typedef enum RD_TabEdge
+{
+  RD_TabEdge_Top,
+  RD_TabEdge_Bottom,
+  RD_TabEdge_Left,
+  RD_TabEdge_Right,
+  RD_TabEdge_COUNT
+}
+RD_TabEdge;
+
 typedef struct RD_PanelNode RD_PanelNode;
 struct RD_PanelNode
 {
@@ -217,8 +228,10 @@ struct RD_PanelNode
   Axis2 split_axis;
   F32 pct_of_parent;
 
-  // rjf: tab params
-  Side tab_side;
+  // The edge its tab strip sits on, and a side strip's width in ems (0:
+  // the style's default), from its Presentation State.
+  RD_TabEdge tab_edge;
+  F32 tab_strip_em;
 
   // rjf: which tabs are attached
   RD_ViewAddressList tabs;
@@ -283,7 +296,10 @@ struct RD_PanelPresentation
 {
   // The focus mark: the last marked panel in tree order has focus.
   B32 focused;
-  B32 tabs_on_bottom;
+  // The edge its tab strip sits on, and a side strip's width in ems (0:
+  // the style's default).
+  RD_TabEdge tab_edge;
+  F32 tab_strip_em;
 };
 typedef RD_PanelPresentation RD_PanelPresentationHook(RD_PanelAddress panel);
 global RD_PanelPresentationHook *rd_panel_presentation_hook = 0;

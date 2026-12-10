@@ -4561,12 +4561,17 @@ rd_cfg_setting_home(CFG_Node *cfg, String8 name)
 // which the Dashboard's presentation file saves with it:
 //
 //   panel_presentation: {
-//     workspace: {panel: 3 focused tabs_on_bottom}
+//     workspace: {panel: 3 focused tab_edge: left tab_strip_width: 12}
 //     sidebar: {panel: 2 section_collapsed}
 //   }
 //
 // `focused` is the focus mark (the last marked panel in tree order has
-// focus). A panel's record goes when its arrangement is saved without it,
+// focus). `tab_edge` is the edge its tab strip sits on (top when absent), and
+// `tab_strip_width` a side strip's width in ems (the style's default when
+// absent). A record saved before #858 marks a bottom edge with the flag
+// `tabs_on_bottom`; it reads as `tab_edge: bottom`, and is rewritten so
+// before the presentation file is saved (rd_panel_presentation_migrate).
+// A panel's record goes when its arrangement is saved without it,
 // and moves with the tabs of a panel lifted into a split
 // (rd_arrangement_add). A `floating` record, from before Floating Panels
 // were removed, goes at the next sweep (rd_presentation_sweep).
@@ -4619,6 +4624,16 @@ rd_panel_flag(RD_PanelAddress panel, String8 name)
   return cfg_node_child_from_string(rd_panel_presentation_from_panel(panel), name) != &cfg_nil_node;
 }
 
+// A record left with only what names it goes.
+internal void
+rd_panel_presentation_release_if_empty(CFG_Node *record)
+{
+  B32 empty = 1;
+  for(CFG_Node *c = record->first; c != &cfg_nil_node && empty; c = c->next)
+  { empty = str8_match(c->string, str8_lit("panel"), 0); }
+  if(empty && record != &cfg_nil_node) { cfg_node_release(rd_state->cfg, record); }
+}
+
 internal void
 rd_panel_flag_set(RD_PanelAddress panel, String8 name, B32 on)
 {
@@ -4626,11 +4641,79 @@ rd_panel_flag_set(RD_PanelAddress panel, String8 name, B32 on)
   CFG_Node *record = rd_panel_presentation_alloc(panel);
   if(on) { cfg_node_new(rd_state->cfg, record, name); return; }
   cfg_node_release(rd_state->cfg, cfg_node_child_from_string(record, name));
-  // Only what names it is left.
-  B32 empty = 1;
-  for(CFG_Node *c = record->first; c != &cfg_nil_node && empty; c = c->next)
-  { empty = str8_match(c->string, str8_lit("panel"), 0); }
-  if(empty) { cfg_node_release(rd_state->cfg, record); }
+  rd_panel_presentation_release_if_empty(record);
+}
+
+// A value of the panel's Presentation State, such as `tab_edge: left`; empty
+// when it has none.
+internal String8
+rd_panel_value(RD_PanelAddress panel, String8 name)
+{
+  return cfg_node_child_from_string(rd_panel_presentation_from_panel(panel), name)->first->string;
+}
+
+// Setting an empty value removes it.
+internal void
+rd_panel_value_set(RD_PanelAddress panel, String8 name, String8 value)
+{
+  // Nothing to do when the value is already there: the same non-empty value,
+  // or an empty one with no entry. (An entry with an empty value still goes.)
+  if(str8_match(value, rd_panel_value(panel, name), 0) &&
+     (value.size != 0 || cfg_node_child_from_string(rd_panel_presentation_from_panel(panel), name) == &cfg_nil_node)) { return; }
+  if(value.size == 0)
+  {
+    CFG_Node *record = rd_panel_presentation_from_panel(panel);
+    cfg_node_release(rd_state->cfg, cfg_node_child_from_string(record, name));
+    rd_panel_presentation_release_if_empty(record);
+    return;
+  }
+  CFG_Node *record = rd_panel_presentation_alloc(panel);
+  if(record == &cfg_nil_node) { return; }
+  cfg_node_new_replacef(rd_state->cfg, cfg_node_child_from_string_or_alloc(rd_state->cfg, record, name), "%S", value);
+}
+
+//- The tab edge
+
+read_only global String8 rd_tab_edge_names[RD_TabEdge_COUNT] =
+{
+  str8_lit_comp("top"), str8_lit_comp("bottom"), str8_lit_comp("left"), str8_lit_comp("right"),
+};
+
+// Unknown names are the top edge.
+internal RD_TabEdge
+rd_tab_edge_from_name(String8 name)
+{
+  for EachIndex(e, RD_TabEdge_COUNT) { if(str8_match(rd_tab_edge_names[e], name, StringMatchFlag_CaseInsensitive)) { return (RD_TabEdge)e; } }
+  return RD_TabEdge_Top;
+}
+
+// A record saved before #858 marks a bottom edge with `tabs_on_bottom`; it
+// becomes `tab_edge: bottom`.
+internal void
+rd_panel_presentation_migrate(CFG_Node *record)
+{
+  CFG_Node *old = cfg_node_child_from_string(record, str8_lit("tabs_on_bottom"));
+  if(old == &cfg_nil_node) { return; }
+  cfg_node_release(rd_state->cfg, old);
+  if(cfg_node_child_from_string(record, str8_lit("tab_edge")) == &cfg_nil_node)
+  { cfg_node_new(rd_state->cfg, cfg_node_new(rd_state->cfg, record, str8_lit("tab_edge")), rd_tab_edge_names[RD_TabEdge_Bottom]); }
+}
+
+internal void
+rd_panel_tab_edge_set(RD_PanelAddress panel, RD_TabEdge edge)
+{
+  CFG_Node *record = rd_panel_presentation_from_panel(panel);
+  if(record != &cfg_nil_node) { rd_panel_presentation_migrate(record); }
+  rd_panel_value_set(panel, str8_lit("tab_edge"), edge == RD_TabEdge_Top ? str8_zero() : rd_tab_edge_names[edge]);
+}
+
+// A side strip's width, in ems; 0 goes back to the style's default.
+internal void
+rd_panel_tab_strip_set(RD_PanelAddress panel, F32 em)
+{
+  Temp scratch = scratch_begin(0, 0);
+  rd_panel_value_set(panel, str8_lit("tab_strip_width"), em > 0 ? push_str8f(scratch.arena, "%.2f", em) : str8_zero());
+  scratch_end(scratch);
 }
 
 internal void
@@ -4653,7 +4736,12 @@ rd_panel_presentation(RD_PanelAddress panel)
   RD_PanelPresentation result = {0};
   CFG_Node *record = rd_panel_presentation_from_panel(panel);
   result.focused = cfg_node_child_from_string(record, str8_lit("focused")) != &cfg_nil_node;
-  result.tabs_on_bottom = cfg_node_child_from_string(record, str8_lit("tabs_on_bottom")) != &cfg_nil_node;
+  String8 edge = cfg_node_child_from_string(record, str8_lit("tab_edge"))->first->string;
+  result.tab_edge = rd_tab_edge_from_name(edge);
+  if(edge.size == 0 && cfg_node_child_from_string(record, str8_lit("tabs_on_bottom")) != &cfg_nil_node) { result.tab_edge = RD_TabEdge_Bottom; }
+  String8 width = cfg_node_child_from_string(record, str8_lit("tab_strip_width"))->first->string;
+  result.tab_strip_em = width.size ? (F32)f64_from_str8(width) : 0.f;
+  if(!(result.tab_strip_em > 0.f && result.tab_strip_em < 1000.f)) { result.tab_strip_em = 0.f; }
   return result;
 }
 
@@ -4725,6 +4813,7 @@ rd_presentation_sweep(CFG_Node *host)
     next = c->next;
     // A Floating Panel's, saved before they were removed, goes.
     if(str8_match(c->string, str8_lit("floating"), 0)) { cfg_node_release(rd_state->cfg, c); continue; }
+    rd_panel_presentation_migrate(c);
     RD_PanelOwnerKind kinds[] = {RD_PanelOwnerKind_Workspace, RD_PanelOwnerKind_Sidebar};
     RD_PanelOwnerKind kind = RD_PanelOwnerKind_Null;
     for(U64 i = 0; i < ArrayCount(kinds); i++) { if(str8_match(c->string, rd_panel_owner_kind_name(kinds[i]), 0)) { kind = kinds[i]; } }
@@ -5428,10 +5517,13 @@ struct RD_SelectedTabFrameDrawData
   Vec4F32 color;
   F32 border_thickness;
   F32 edge_softness;
-  Side tab_side;
-  F32 body_edge_p;
+  Axis2 across;       // the axis the strip's thickness is on
+  Side tab_side;      // which end of it the strip is at
+  F32 body_edge_p;    // the body's edge facing the strip, on `across`
 };
 
+// The selected tab's open outline: its rounded frame, cut where it meets the
+// body, and two joins down the body's edge at its ends.
 internal UI_BOX_CUSTOM_DRAW(rd_selected_tab_frame_draw)
 {
   RD_SelectedTabFrameDrawData *data = (RD_SelectedTabFrameDrawData *)user_data;
@@ -5439,13 +5531,14 @@ internal UI_BOX_CUSTOM_DRAW(rd_selected_tab_frame_draw)
   Rng2F32 clip = data->clip_rect;
   Rng2F32 cap_clip = clip;
   F32 thickness = data->border_thickness;
+  Axis2 a = data->across, run = axis2_flip(a);
   if(data->tab_side == Side_Max)
   {
-    cap_clip.y0 = Max(cap_clip.y0, data->body_edge_p + thickness);
+    cap_clip.p0.v[a] = Max(cap_clip.p0.v[a], data->body_edge_p + thickness);
   }
   else
   {
-    cap_clip.y1 = Min(cap_clip.y1, data->body_edge_p - thickness);
+    cap_clip.p1.v[a] = Min(cap_clip.p1.v[a], data->body_edge_p - thickness);
   }
   if(top_clip.x1 != 0 || top_clip.y1 != 0)
   {
@@ -5465,9 +5558,13 @@ internal UI_BOX_CUSTOM_DRAW(rd_selected_tab_frame_draw)
   }
   DR_ClipScope(clip)
   {
-    Rng1F32 join_span = r1f32(data->body_edge_p - thickness, data->body_edge_p + thickness);
-    dr_rect(r2f32p(box->rect.x0, join_span.min, box->rect.x0 + thickness, join_span.max), data->color, 0, 0, 0);
-    dr_rect(r2f32p(box->rect.x1 - thickness, join_span.min, box->rect.x1, join_span.max), data->color, 0, 0, 0);
+    Rng2F32 j0 = box->rect, j1 = box->rect;
+    j0.p0.v[a] = j1.p0.v[a] = data->body_edge_p - thickness;
+    j0.p1.v[a] = j1.p1.v[a] = data->body_edge_p + thickness;
+    j0.p1.v[run] = box->rect.p0.v[run] + thickness;
+    j1.p0.v[run] = box->rect.p1.v[run] - thickness;
+    dr_rect(j0, data->color, 0, 0, 0);
+    dr_rect(j1, data->color, 0, 0, 0);
   }
 }
 
@@ -6192,6 +6289,7 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
     // built (shell_tab_list.c), and where a dragged tab would drop.
     RD_TabListParams tab_list;
     RD_TabListLayout tab_layout;
+    RD_TabEdge tab_edge;   // the panel's, or the top for a panel not shown as tabs
     B32 tab_drop_active;
     RD_ViewAddress tab_drop_prev;
     RD_DockPresentation presentation;
@@ -6418,6 +6516,10 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
     Vec4F32 panel_frame_color = ui_color_from_name(str8_lit("border"));
     F32 panel_inset_px = rd_panel_inset_px(ui_top_font_size());
     RD_TabStyle *tab_style = rd_tab_style_from_name(rd_setting_from_name(str8_lit("tab_style")));
+    // A side strip's divider drag ends, keeping nothing, if its panel closes
+    // mid-drag (or, below, its strip leaves the side): nothing builds the
+    // divider to end it.
+    if(rd_state->tab_strip_drag.active && !rd_panel_exists(rd_state->tab_strip_drag.panel)) { rd_state->tab_strip_drag.active = 0; }
     if(content_rect.x1 > content_rect.x0 && content_rect.y1 > content_rect.y0)
     {
       Vec2F32 content_rect_dim = dim_2f32(content_rect);
@@ -6475,23 +6577,45 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
         plan->presentation = rd_dock_presentation(rd_dock_host_kind_from_panel_owner(panel->address.owner), panel->tabs.count);
         plan->panel_inset_px = panel_inset_px;
         plan->tab_bar_vheight = rd_tab_style_height_px(tab_style);
+        // The strip's edge, and its thickness across it. Only tabs go on a
+        // side: a panel shown any other way keeps its strip top or bottom.
+        RD_TabEdge tab_edge = panel->tab_edge;
         if(plan->presentation != RD_DockPresentation_Tabs)
         {
           plan->tab_bar_vheight = plan->presentation == RD_DockPresentation_SectionHeader ? 0 : floor_f32(ui_top_font_size()*2.2f);
+          if(rd_tab_edge_is_side(tab_edge)) { tab_edge = RD_TabEdge_Top; }
         }
-        plan->tab_bar_rect = r2f32p(plan->panel_rect.x0, plan->panel_rect.y0, plan->panel_rect.x1, plan->panel_rect.y0 + plan->tab_bar_vheight);
-        plan->content_rect = r2f32p(plan->panel_rect.x0, plan->panel_rect.y0+plan->tab_bar_vheight, plan->panel_rect.x1, plan->panel_rect.y1);
-        if(panel->tab_side == Side_Max)
+        plan->tab_edge = tab_edge;
+        if(rd_state->tab_strip_drag.active && rd_panel_address_match(rd_state->tab_strip_drag.panel, panel->address) && !rd_tab_edge_is_side(tab_edge))
+        { rd_state->tab_strip_drag.active = 0; }
+        Axis2 tab_across = rd_tab_edge_across(tab_edge);
+        Side tab_side = rd_tab_edge_side(tab_edge);
+        F32 tab_thickness = plan->tab_bar_vheight;
+        if(rd_tab_edge_is_side(tab_edge))
         {
-          plan->tab_bar_rect.y0 = plan->panel_rect.y1 - plan->tab_bar_vheight;
-          plan->tab_bar_rect.y1 = plan->panel_rect.y1;
-          plan->content_rect.y0 = plan->panel_rect.y0;
-          plan->content_rect.y1 = plan->panel_rect.y1 - plan->tab_bar_vheight;
+          // A side strip's width is the panel's own, set by its divider, or
+          // the style's default; a divider being dragged shows its width.
+          F32 em = ui_top_font_size();
+          F32 strip_em = panel->tab_strip_em > 0 ? panel->tab_strip_em : rd_tab_style_side_default_em(tab_style);
+          if(rd_state->tab_strip_drag.active && rd_panel_address_match(rd_state->tab_strip_drag.panel, panel->address)) { strip_em = rd_state->tab_strip_drag.em; }
+          tab_thickness = floor_f32(Clamp(em, em*strip_em, Max(em, floor_f32(dim_2f32(plan->panel_rect).x*0.7f))));
+        }
+        plan->tab_bar_rect = plan->panel_rect;
+        plan->content_rect = plan->panel_rect;
+        if(tab_side == Side_Min)
+        {
+          plan->tab_bar_rect.p1.v[tab_across] = plan->panel_rect.p0.v[tab_across] + tab_thickness;
+          plan->content_rect.p0.v[tab_across] = plan->tab_bar_rect.p1.v[tab_across];
+        }
+        else
+        {
+          plan->tab_bar_rect.p0.v[tab_across] = plan->panel_rect.p1.v[tab_across] - tab_thickness;
+          plan->content_rect.p1.v[tab_across] = plan->tab_bar_rect.p0.v[tab_across];
         }
         plan->tab_bar_rect = intersect_2f32(plan->tab_bar_rect, plan->panel_rect);
         plan->content_rect = intersect_2f32(plan->content_rect, plan->panel_rect);
 
-        if(tabs_in_title_bar && panel->tab_side == Side_Min && plan->settled_panel_rect.p0.y <= panel_area_rect.p0.y + edge_tol)
+        if(tabs_in_title_bar && tab_edge == RD_TabEdge_Top && plan->settled_panel_rect.p0.y <= panel_area_rect.p0.y + edge_tol)
         {
           plan->tab_bar_rect.p0.x = plan->settled_panel_rect.p0.x;
           plan->tab_bar_rect.p1.x = plan->settled_panel_rect.p1.x;
@@ -6503,19 +6627,23 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
 
         // The trailing slot keeps its width whatever has focus or is
         // selected, so actions never push tabs along (#827).
+        // It ends the strip's run: at the right of a top or bottom strip,
+        // the foot of a side one, as long as a top strip is thick.
         plan->header_rect = plan->tab_bar_rect;
         if(plan->presentation != RD_DockPresentation_SectionHeader && plan->tab_bar_vheight > 0)
         {
-          F32 actions_w = floor_f32(plan->tab_bar_vheight);
-          plan->actions_rect = r2f32p(Max(plan->tab_bar_rect.x0, plan->tab_bar_rect.x1 - actions_w), plan->tab_bar_rect.y0, plan->tab_bar_rect.x1, plan->tab_bar_rect.y1);
-          plan->tab_bar_rect.x1 = plan->actions_rect.x0;
+          Axis2 tab_run = axis2_flip(tab_across);
+          F32 actions_len = floor_f32(plan->tab_bar_vheight);
+          plan->actions_rect = plan->tab_bar_rect;
+          plan->actions_rect.p0.v[tab_run] = Max(plan->tab_bar_rect.p0.v[tab_run], plan->tab_bar_rect.p1.v[tab_run] - actions_len);
+          plan->tab_bar_rect.p1.v[tab_run] = plan->actions_rect.p0.v[tab_run];
         }
 
         //- The tab records: every field the renderer draws, supplied here.
         RD_TabListParams *tl = &plan->tab_list;
         tl->key = ui_key_from_stringf(rd_panel_ui_key(panel->address), "tab_bar");
         tl->rect = plan->tab_bar_rect;
-        tl->side = panel->tab_side;
+        tl->edge = tab_edge;
         tl->style = tab_style;
         tl->body_rect = plan->content_rect;
         tl->body_bg = panel_body_bg;
@@ -6561,7 +6689,7 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
         if(plan->presentation != RD_DockPresentation_SectionHeader) UI_TagF("tab")
         {
           UI_Box *prev_strip = ui_box_from_key(tl->key);
-          tl->scroll_off = ui_box_is_nil(prev_strip) ? 0.f : prev_strip->view_off.x;
+          tl->scroll_off = ui_box_is_nil(prev_strip) ? 0.f : prev_strip->view_off.v[axis2_flip(tab_across)];
           if(rd_drag_is_active() && rd_state->drag_drop_regs_slot == UIShell_ContextRegSlot_View)
           {
             for(U64 i = 0; i < tl->count; i++)
@@ -6572,11 +6700,15 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
           plan->tab_layout = rd_tab_list_layout(scratch.arena, tl);
 
           //- A tab dragged over the strip lands in the gap nearest the
-          // pointer, unless that would leave it where it is.
+          // pointer, unless that would leave it where it is. The strip's drop
+          // site is built later this frame, and the drop-hot key is cleared as
+          // a build begins, so the pointer is tested against the site's rect
+          // (the header) and the panel's own drop rule here.
           UI_Key catchall_drop_site_key = rd_panel_catchall_drop_site_key(panel->address);
-          if(rd_drag_is_active() && rd_state->drag_drop_regs_slot == UIShell_ContextRegSlot_View && ui_key_match(ui_drop_hot_key(), catchall_drop_site_key))
+          if(rd_drag_is_active() && rd_state->drag_drop_regs_slot == UIShell_ContextRegSlot_View && contains_2f32(plan->header_rect, ui_mouse()) &&
+             rd_panel_drag_target(rd_state->drag_drop_regs->view, panel->address, rd_dock_width_from_geometry(&dock_geometry, panel->address, Dir2_Invalid)))
           {
-            U64 at = rd_tab_list_drop_at(tl, &plan->tab_layout, ui_mouse().x);
+            U64 at = rd_tab_list_drop_at(tl, &plan->tab_layout, ui_mouse().v[plan->tab_layout.run]);
             plan->tab_drop_prev = at > 0 ? tl->items[at-1].view : rd_nil_view_address;
             plan->tab_drop_active = 1;
             if(rd_panel_address_match(rd_state->drag_drop_regs->panel, panel->address) && tl->dragged < tl->count &&
@@ -6595,31 +6727,39 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
 
           if(rd_tab_list_plan_hook != 0) { rd_tab_list_plan_hook(panel->address, tl, &plan->tab_layout); }
 
-          //- The selected tab's notch in the body edge, from the layout.
+          //- The selected tab's notch in the body edge facing the strip, from
+          // the layout (ADR 0007).
           RD_TabListLayout *lay = &plan->tab_layout;
           if(tab_style->selected == RD_TabTreatment_Body && panel_border_px >= 1.f && lay->selected < tl->count)
           {
+            Axis2 run = lay->run, across = lay->across;
             Rng2F32 r = rd_tab_list_item_rect(tl, lay, lay->selected);
-            F32 visible_x0 = Max(r.x0, plan->tab_bar_rect.x0);
-            F32 visible_x1 = Min(r.x1, plan->tab_bar_rect.x1);
-            if(visible_x1 > visible_x0)
+            F32 visible0 = Max(r.p0.v[run], plan->tab_bar_rect.p0.v[run]);
+            F32 visible1 = Min(r.p1.v[run], plan->tab_bar_rect.p1.v[run]);
+            if(visible1 > visible0)
             {
-              F32 notch_x0 = Max(visible_x0 + panel_border_px, plan->content_rect.x0);
-              F32 notch_x1 = Min(visible_x1 - panel_border_px, plan->content_rect.x1);
-              if(notch_x1 < notch_x0)
+              F32 notch0 = Max(visible0 + panel_border_px, plan->content_rect.p0.v[run]);
+              F32 notch1 = Min(visible1 - panel_border_px, plan->content_rect.p1.v[run]);
+              if(notch1 < notch0)
               {
-                F32 notch_center = (notch_x0 + notch_x1)*0.5f;
-                notch_x0 = notch_center;
-                notch_x1 = notch_center;
+                F32 notch_center = (notch0 + notch1)*0.5f;
+                notch0 = notch_center;
+                notch1 = notch_center;
               }
-              if(panel->tab_side == Side_Max)
+              Rng2F32 notch = {0};
+              notch.p0.v[run] = notch0;
+              notch.p1.v[run] = notch1;
+              if(lay->side == Side_Max)
               {
-                plan->selected_tab_rect = r2f32p(notch_x0, plan->content_rect.y1 - panel_border_px, notch_x1, plan->tab_bar_rect.y1 - 1.f);
+                notch.p0.v[across] = plan->content_rect.p1.v[across] - panel_border_px;
+                notch.p1.v[across] = plan->tab_bar_rect.p1.v[across] - 1.f;
               }
               else
               {
-                plan->selected_tab_rect = r2f32p(notch_x0, plan->tab_bar_rect.y0 + 1.f, notch_x1, plan->content_rect.y0 + panel_border_px);
+                notch.p0.v[across] = plan->tab_bar_rect.p0.v[across] + 1.f;
+                notch.p1.v[across] = plan->content_rect.p0.v[across] + panel_border_px;
               }
+              plan->selected_tab_rect = notch;
               plan->selected_tab_visible = 1;
             }
           }
@@ -6637,38 +6777,31 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
 
         // A pill-styled View Dock draws its own shapes.
         if(panel->address.owner.kind == RD_PanelOwnerKind_Dock && rd_state->dock_style != 0) { continue; }
-        B32 top_tabbed = (panel->tab_side != Side_Max);
+        // The body's four edges; the one facing the strip splits around the
+        // selected tab's notch (ADR 0007).
         B32 omit_workspace_edges = (panel_inset_px < 0.5f);
-        rd_panel_frame_segment_list_push_edge(scratch.arena, &raw_frame_segments, panel, Axis2_X, Side_Min, body.x0, r1f32(body.y0, body.y1), panel_border_px, panel_area_rect, edge_tol, omit_workspace_edges);
-        rd_panel_frame_segment_list_push_edge(scratch.arena, &raw_frame_segments, panel, Axis2_X, Side_Max, body.x1, r1f32(body.y0, body.y1), panel_border_px, panel_area_rect, edge_tol, omit_workspace_edges);
-        if(top_tabbed)
+        Axis2 strip_axis = rd_tab_edge_across(plan->tab_edge);
+        Side strip_side = rd_tab_edge_side(plan->tab_edge);
+        for EachIndex(ax_idx, Axis2_COUNT)
         {
-          rd_panel_frame_segment_list_push_edge(scratch.arena, &raw_frame_segments, panel, Axis2_Y, Side_Max, body.y1, r1f32(body.x0, body.x1), panel_border_px, panel_area_rect, edge_tol, omit_workspace_edges);
-          if(plan->selected_tab_visible)
+          Axis2 ax = (Axis2)ax_idx, along = axis2_flip(ax);
+          for EachIndex(sd_idx, Side_COUNT)
           {
-            rd_panel_frame_segment_list_push_edge(scratch.arena, &raw_frame_segments, panel, Axis2_Y, Side_Min, body.y0, r1f32(body.x0, plan->selected_tab_rect.x0), panel_border_px, panel_area_rect, edge_tol, omit_workspace_edges);
-            rd_panel_frame_segment_list_push_edge(scratch.arena, &raw_frame_segments, panel, Axis2_Y, Side_Min, body.y0, r1f32(plan->selected_tab_rect.x1, body.x1), panel_border_px, panel_area_rect, edge_tol, omit_workspace_edges);
-          }
-          else
-          {
-            rd_panel_frame_segment_list_push_edge(scratch.arena, &raw_frame_segments, panel, Axis2_Y, Side_Min, body.y0, r1f32(body.x0, body.x1), panel_border_px, panel_area_rect, edge_tol, omit_workspace_edges);
-          }
-        }
-        else
-        {
-          rd_panel_frame_segment_list_push_edge(scratch.arena, &raw_frame_segments, panel, Axis2_Y, Side_Min, body.y0, r1f32(body.x0, body.x1), panel_border_px, panel_area_rect, edge_tol, omit_workspace_edges);
-          if(plan->selected_tab_visible)
-          {
-            rd_panel_frame_segment_list_push_edge(scratch.arena, &raw_frame_segments, panel, Axis2_Y, Side_Max, body.y1, r1f32(body.x0, plan->selected_tab_rect.x0), panel_border_px, panel_area_rect, edge_tol, omit_workspace_edges);
-            rd_panel_frame_segment_list_push_edge(scratch.arena, &raw_frame_segments, panel, Axis2_Y, Side_Max, body.y1, r1f32(plan->selected_tab_rect.x1, body.x1), panel_border_px, panel_area_rect, edge_tol, omit_workspace_edges);
-          }
-          else
-          {
-            rd_panel_frame_segment_list_push_edge(scratch.arena, &raw_frame_segments, panel, Axis2_Y, Side_Max, body.y1, r1f32(body.x0, body.x1), panel_border_px, panel_area_rect, edge_tol, omit_workspace_edges);
+            Side sd = (Side)sd_idx;
+            F32 p = body.v[sd].v[ax];
+            Rng1F32 span = r1f32(body.p0.v[along], body.p1.v[along]);
+            if(ax == strip_axis && sd == strip_side && plan->selected_tab_visible)
+            {
+              rd_panel_frame_segment_list_push_edge(scratch.arena, &raw_frame_segments, panel, ax, sd, p, r1f32(span.min, plan->selected_tab_rect.p0.v[along]), panel_border_px, panel_area_rect, edge_tol, omit_workspace_edges);
+              rd_panel_frame_segment_list_push_edge(scratch.arena, &raw_frame_segments, panel, ax, sd, p, r1f32(plan->selected_tab_rect.p1.v[along], span.max), panel_border_px, panel_area_rect, edge_tol, omit_workspace_edges);
+            }
+            else
+            {
+              rd_panel_frame_segment_list_push_edge(scratch.arena, &raw_frame_segments, panel, ax, sd, p, span, panel_border_px, panel_area_rect, edge_tol, omit_workspace_edges);
+            }
           }
         }
-
-        }
+      }
 
       for(RD_PanelFrameSegment *seg = raw_frame_segments.first; seg != 0; seg = seg->next)
       {
@@ -6740,10 +6873,12 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
           // section has no strip; its header row is one (sidebar-headers.md).
           //
           Rng2F32 tab_drop_strip = chrome_plan->header_rect;
-          Side tab_drop_side = panel->tab_side;
+          Axis2 tab_drop_axis = rd_tab_edge_across(chrome_plan->tab_edge);
+          Side tab_drop_side = rd_tab_edge_side(chrome_plan->tab_edge);
           if(chrome_plan->presentation == RD_DockPresentation_SectionHeader)
           {
             tab_drop_strip = r2f32p(panel_rect.x0, panel_rect.y0, panel_rect.x1, Min(panel_rect.y1, panel_rect.y0 + uishell_sidebar_row_height()));
+            tab_drop_axis = Axis2_Y;
             tab_drop_side = Side_Min;
           }
           
@@ -6774,8 +6909,8 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
                 S32 inward = side == Side_Min ? 1 : -1;
                 F32 edge = rd_drop_bars_inner_edge(&drop_bars, axis, edges.v[side].v[axis], r1f32(edges.p0.v[across], edges.p1.v[across]), inward);
                 edge = inward > 0 ? Max(edge, panel_rect.p0.v[axis] + gap) : Min(edge, panel_rect.p1.v[axis] - gap);
-                if(axis == Axis2_Y && side == tab_drop_side && dim_2f32(tab_drop_strip).y > 0)
-                { edge = inward > 0 ? Max(edge, tab_drop_strip.y1 + gap) : Min(edge, tab_drop_strip.y0 - gap); }
+                if(axis == tab_drop_axis && side == tab_drop_side && dim_2f32(tab_drop_strip).v[axis] > 0)
+                { edge = inward > 0 ? Max(edge, tab_drop_strip.p1.v[axis] + gap) : Min(edge, tab_drop_strip.p0.v[axis] - gap); }
                 F32 centre = (panel_rect.p0.v[across] + panel_rect.p1.v[across])*0.5f;
                 Rng2F32 rect = {0};
                 rect.p0.v[axis] = inward > 0 ? edge : edge - pill_thickness;
@@ -6855,12 +6990,14 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
           // to its rect and shifts its contents up a pixel, so the View's own
           // clip lands on that row; the frame, built before the panel box and
           // so painted over it, covers the row except under the notch. The
-          // panel box keeps its rect, so the tab bar keeps its clicks. Not for
-          // bottom tabs: there the row would show whatever scrolls past the
-          // View's last pixel, and a table's row rule would close the notch.
-          B32 view_reaches_tab = (panel_border_px >= 1.f && chrome_plan->selected_tab_visible && panel->tab_side != Side_Max);
+          // panel box keeps its rect, so the tab bar keeps its clicks. The same
+          // holds on the left, across. Not for bottom or right tabs: there the
+          // row would show whatever scrolls past the View's last pixel, and a
+          // table's row rule would close the notch.
+          Axis2 tab_across = rd_tab_edge_across(chrome_plan->tab_edge);
+          B32 view_reaches_tab = (panel_border_px >= 1.f && chrome_plan->selected_tab_visible && rd_tab_edge_side(chrome_plan->tab_edge) == Side_Min);
           Rng2F32 view_rect = content_rect;
-          if(view_reaches_tab) { view_rect.y0 -= 1.f; }
+          if(view_reaches_tab) { view_rect.p0.v[tab_across] -= 1.f; }
           UI_Box *panel_box = &ui_nil_box;
           if(build_panel) UI_Rect(content_rect) UI_ChildLayoutAxis(Axis2_Y) UI_CornerRadius(0) UI_Focus(UI_FocusKind_On)
           {
@@ -6875,7 +7012,8 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
                                               UI_BoxFlag_DisableFocusBorder|
                                               ((DEV_draw_panel_surface && panel_tree.focused == panel)*UI_BoxFlag_RenderToSurface),
                                               panel_key);
-            panel_box->view_off.y = panel_box->view_off_target.y = view_reaches_tab ? 1.f : 0.f;
+            panel_box->view_off.x = panel_box->view_off_target.x = (view_reaches_tab && tab_across == Axis2_X) ? 1.f : 0.f;
+            panel_box->view_off.y = panel_box->view_off_target.y = (view_reaches_tab && tab_across == Axis2_Y) ? 1.f : 0.f;
           }
           
           //////////////////////////
@@ -7029,6 +7167,47 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
           RD_ViewAddress tab_drop_prev = chrome_plan->tab_drop_prev;
           if(build_panel && chrome_plan->presentation != RD_DockPresentation_SectionHeader) UI_TagF("tab")
           {
+            //- A side strip's divider, on its seam with the body: dragging it
+            // sets the strip's width, kept in the panel's Presentation State
+            // when the drag ends (as a boundary drag sets its arrangement).
+            // Built before the strip, so the tabs beside it don't take its
+            // press.
+            if(rd_tab_edge_is_side(chrome_plan->tab_list.edge))
+            {
+              Rng2F32 header = chrome_plan->header_rect;
+              B32 left = (chrome_plan->tab_list.edge == RD_TabEdge_Left);
+              // On the strip's side of the seam: the panel's body, built
+              // earlier, takes presses on its own side.
+              F32 seam = left ? header.x1 : header.x0;
+              Rng2F32 grab = left ? r2f32p(seam - 5.f, header.y0, seam, header.y1) : r2f32p(seam, header.y0, seam + 5.f, header.y1);
+              ui_set_next_hover_cursor(WM_Cursor_LeftRight);
+              UI_Rect(grab)
+              {
+                UI_Box *divider = ui_build_box_from_key(UI_BoxFlag_Clickable, ui_key_from_stringf(rd_panel_ui_key(panel->address), "tab_strip_divider"));
+                UI_Signal dsig = ui_signal_from_box(divider);
+                F32 em = ui_top_font_size();
+                if(ui_pressed(dsig))
+                {
+                  F32 initial = dim_2f32(header).x;
+                  ui_store_drag_struct(&initial);
+                }
+                if(ui_dragging(dsig))
+                {
+                  F32 w = *ui_get_drag_struct(F32) + (left ? 1.f : -1.f)*ui_drag_delta().x;
+                  w = Clamp(em, w, Max(em, floor_f32(dim_2f32(panel_rect).x*0.7f)));
+                  rd_state->tab_strip_drag.active = 1;
+                  rd_state->tab_strip_drag.panel = panel->address;
+                  rd_state->tab_strip_drag.em = Max(1.f, w/em);
+                  rd_request_frame();
+                }
+                else if(rd_state->tab_strip_drag.active && rd_panel_address_match(rd_state->tab_strip_drag.panel, panel->address))
+                {
+                  rd_panel_tab_strip_set(panel->address, rd_state->tab_strip_drag.em);
+                  rd_state->tab_strip_drag.active = 0;
+                }
+              }
+            }
+
             RD_TabListParams *tl = &chrome_plan->tab_list;
             RD_TabListSignal sig = rd_tab_list_ui(scratch.arena, tl, &chrome_plan->tab_layout);
             enum { Hit_Press, Hit_Drag, Hit_Menu, Hit_Middle, Hit_Close, Hit_COUNT };
@@ -7154,10 +7333,19 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
                 U32 view_codepoints[ArrayCount(view_cmds)] = {'s', 'd', 'c', 'x', 0};
                 rd_cmd_list_menu_buttons(ArrayCount(view_cmds), view_cmds, view_codepoints);
               }
-              String8 panel_cmds[] = {str8_lit("new_panel_right"), str8_lit("new_panel_down"),
-                                      panel->tab_side == Side_Max ? str8_lit("tab_bar_top") : str8_lit("tab_bar_bottom")};
-              U32 panel_codepoints[ArrayCount(panel_cmds)] = {'r', 'w', 't'};
-              rd_cmd_list_menu_buttons(ArrayCount(panel_cmds), panel_cmds, panel_codepoints);
+              // Every edge but the strip's own.
+              String8 edge_cmds[RD_TabEdge_COUNT] = {str8_lit("tab_bar_top"), str8_lit("tab_bar_bottom"), str8_lit("tab_bar_left"), str8_lit("tab_bar_right")};
+              U32 edge_codepoints[RD_TabEdge_COUNT] = {'t', 'b', 'l', 'i'};
+              String8 panel_cmds[2 + RD_TabEdge_COUNT] = {str8_lit("new_panel_right"), str8_lit("new_panel_down")};
+              U32 panel_codepoints[ArrayCount(panel_cmds)] = {'r', 'w'};
+              U64 panel_cmd_count = 2;
+              for EachIndex(e, RD_TabEdge_COUNT)
+              {
+                if(e == panel->tab_edge) { continue; }
+                panel_codepoints[panel_cmd_count] = edge_codepoints[e];
+                panel_cmds[panel_cmd_count++] = edge_cmds[e];
+              }
+              rd_cmd_list_menu_buttons(panel_cmd_count, panel_cmds, panel_codepoints);
               // A Workspace Layout's slots it leaves out: shown in this panel.
               CFG_Node *layout_host = panel->address.owner.kind == RD_PanelOwnerKind_Workspace ? rd_cfg_from_panel_owner(panel->address.owner) : &cfg_nil_node;
               if(layout_host != &cfg_nil_node)
@@ -14054,8 +14242,19 @@ rd_frame(void)
       if(!presented) { rd_window_surface_drawn_marks_restore(w, drawn); }
       if(rd_state->frame_metrics != 0)
       { rd_state->frame_metrics->window_us += now_time_us()-window_begin_us; }
+      // A diagnostic runs on the first frame and the process exits with its
+      // result, unless it asks to run again `frame_diagnostic_defer` frames on
+      // (to let the launch settle, or its own commands run).
       if(rd_state->frame_diagnostic != 0)
-      { abort_self(rd_state->frame_diagnostic(w) ? 0 : 1); }
+      {
+        if(rd_state->frame_diagnostic_defer > 0) { rd_state->frame_diagnostic_defer -= 1; rd_request_frame(); }
+        else
+        {
+          B32 ok = rd_state->frame_diagnostic(w);
+          if(rd_state->frame_diagnostic_defer == 0) { abort_self(ok ? 0 : 1); }
+          rd_request_frame();
+        }
+      }
       MemoryZeroStruct(&w->ui_events);
       UIShell_Regs *window_regs = uishell_pop_regs();
       if(rd_state->last_focused_window == w->cfg_id)

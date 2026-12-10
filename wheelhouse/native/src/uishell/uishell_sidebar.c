@@ -2605,8 +2605,8 @@ internal void uishell_sidebar_local_section_menu(UIShell_SidebarState *state, CF
                                                  String8 loop, UI_Key menu);
 
 //~ A sidebar section, its panel, collapses as a whole (sidebar-headers.md):
-// the state is a flag of the panel's Presentation State, like tabs_on_bottom
-// (rd_panel_flag), which goes with the panel's tabs when the arrangement
+// the state is a flag of the panel's Presentation State (rd_panel_flag),
+// like its tab edge, which goes with the panel's tabs when the arrangement
 // lifts them into a split.
 
 internal B32

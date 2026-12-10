@@ -38,7 +38,7 @@ global RD_PanelID test_focused, test_tabs_on_bottom;
 internal RD_PanelPresentation
 test_presentation(RD_PanelAddress panel)
 {
-  RD_PanelPresentation result = {panel.id == test_focused, panel.id == test_tabs_on_bottom};
+  RD_PanelPresentation result = {panel.id == test_focused, panel.id == test_tabs_on_bottom ? RD_TabEdge_Bottom : RD_TabEdge_Top};
   return result;
 }
 
@@ -191,7 +191,7 @@ entry_point(CmdLine *cmdline)
     test_tabs_on_bottom = tree.root->first->address.id;
     test_focused = nested->id;
     tree = rd_panel_tree_from_arrangement(arena, test_owner, arrangement);
-    Check(tree.root->first->tab_side == Side_Max && tree.root->last->tab_side == Side_Min);
+    Check(tree.root->first->tab_edge == RD_TabEdge_Bottom && tree.root->last->tab_edge == RD_TabEdge_Top);
     Check(tree.focused->address.id == test_focused);
     test_focused = test_tabs_on_bottom = 0;
   }

@@ -250,12 +250,12 @@ rd_panel_tree_from_arrangement(Arena *arena, RD_PanelOwner owner, RD_Arrangement
     d->address = rd_panel_address(owner, s->id);
     d->split_axis = axis;
     d->pct_of_parent = s->weight;
-    d->tab_side = Side_Min;
     if(rd_panel_presentation_hook)
     {
       RD_PanelPresentation presentation = rd_panel_presentation_hook(d->address);
       if(presentation.focused) { tree.focused = d; }
-      if(presentation.tabs_on_bottom) { d->tab_side = Side_Max; }
+      d->tab_edge = presentation.tab_edge;
+      d->tab_strip_em = presentation.tab_strip_em;
     }
     for(RD_ArrangementTab *tab = s->first_tab; tab != 0; tab = tab->next)
     {

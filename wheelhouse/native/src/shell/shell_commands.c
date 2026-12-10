@@ -94,6 +94,8 @@ uishell_shell_panel_menu_specs(void)
     UIShell_MenuSep(),
     UIShell_MenuCmd("tab_bar_top", 0),
     UIShell_MenuCmd("tab_bar_bottom", 0),
+    UIShell_MenuCmd("tab_bar_left", 0),
+    UIShell_MenuCmd("tab_bar_right", 0),
   };
   local_persist RD_AppMenuSpec specs[] =
   {
@@ -1015,15 +1017,13 @@ uishell_dispatch_tab_command(String8 name)
     wm_set_clipboard_text(full_path);
     scratch_end(scratch);
   }
-  // The tab bar's side is the panel's Presentation State, beside the
+  // The tab bar's edge is the panel's Presentation State, beside the
   // arrangement rather than in it.
-  else if(str8_match(name, str8_lit("tab_bar_top"), 0))
+  else if(str8_match(name, str8_lit("tab_bar_top"), 0) || str8_match(name, str8_lit("tab_bar_bottom"), 0) ||
+          str8_match(name, str8_lit("tab_bar_left"), 0) || str8_match(name, str8_lit("tab_bar_right"), 0))
   {
-    rd_panel_flag_set(uishell_regs()->panel, str8_lit("tabs_on_bottom"), 0);
-  }
-  else if(str8_match(name, str8_lit("tab_bar_bottom"), 0))
-  {
-    if(rd_panel_exists(uishell_regs()->panel)) { rd_panel_flag_set(uishell_regs()->panel, str8_lit("tabs_on_bottom"), 1); }
+    RD_TabEdge edge = rd_tab_edge_from_name(str8_skip(name, str8_lit("tab_bar_").size));
+    if(rd_panel_exists(uishell_regs()->panel)) { rd_panel_tab_edge_set(uishell_regs()->panel, edge); }
   }
   else if(str8_match(name, str8_lit("tab_settings"), 0))
   {
@@ -1187,11 +1187,15 @@ uishell_dispatch_panel_command(String8 name)
         }
       }
 
-      if(panel->tab_side == Side_Max && split_axis == Axis2_X)
+      // A strip that runs along the split carries on into the new panel, so
+      // the two strips make one line: a bottom strip split side by side, a
+      // side strip split one above the other. A top strip is the default.
+      Axis2 strip_run = (panel->tab_edge == RD_TabEdge_Left || panel->tab_edge == RD_TabEdge_Right) ? Axis2_Y : Axis2_X;
+      if(panel->tab_edge != RD_TabEdge_Top && split_axis == strip_run)
       {
         UIShell_RegsScope(.panel = new_panel_address)
         {
-          uishell_push_cmd_current(str8_lit("tab_bar_bottom"));
+          uishell_push_cmd_current(push_str8f(scratch.arena, "tab_bar_%S", rd_tab_edge_names[panel->tab_edge]));
         }
       }
     }

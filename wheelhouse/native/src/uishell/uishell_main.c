@@ -386,6 +386,11 @@ entry_point(CmdLine *cmd_line)
 #endif
       if(cmd_line_has_flag(cmd_line, str8_lit("panel_diagnostics")))
       { rd_state->frame_diagnostic = uishell_panel_diagnostics; }
+      if(cmd_line_has_flag(cmd_line, str8_lit("tab_edge_diagnostics")))
+      {
+        rd_state->frame_diagnostic = uishell_tab_edge_diagnostics;
+        uishell_tab_edge_phase = cmd_line_string(cmd_line, str8_lit("tab_edge_phase"));
+      }
       if(cmd_line_has_flag(cmd_line, str8_lit("preview_diagnostics")))
       { rd_state->frame_diagnostic = uishell_preview_diagnostics; }
       if(cmd_line_has_flag(cmd_line, str8_lit("table_diagnostics")))

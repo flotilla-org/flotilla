@@ -184,49 +184,76 @@ uishell_panel_header_diagnostics(RD_WindowState *ws)
   return failures;
 }
 
-// The tab list renderer (#857): what the prepass laid out for the panel
-// under test, captured through rd_tab_list_plan_hook.
+// The tab list renderer (#857, #858): what the prepass laid out for the
+// panel under test, captured through rd_tab_list_plan_hook.
 global RD_PanelAddress uishell_tab_list_watch = {0};
 global Rng2F32 uishell_tab_list_strip = {0};
+global Rng2F32 uishell_tab_list_body = {0};
+global Axis2 uishell_tab_list_run = Axis2_X;
+global Axis2 uishell_tab_list_across = Axis2_Y;
+global Side uishell_tab_list_side = Side_Min;
 global F32 uishell_tab_list_scroll = 0;
 global F32 uishell_tab_list_thickness = 0;
 global F32 uishell_tab_list_content = 0;
 global U64 uishell_tab_list_count = 0;
-global Rng1F32 uishell_tab_list_spans[16];
+global Rng1F32 uishell_tab_list_spans[32];
+global B32 uishell_tab_list_drop_slot = 0;
+global U64 uishell_tab_list_drop_at = 0;
 
 internal void
 uishell_tab_list_capture(RD_PanelAddress panel, RD_TabListParams *params, RD_TabListLayout *layout)
 {
   if(!rd_panel_address_match(panel, uishell_tab_list_watch)) { return; }
   uishell_tab_list_strip = params->rect;
+  uishell_tab_list_body = params->body_rect;
+  uishell_tab_list_run = layout->run;
+  uishell_tab_list_across = layout->across;
+  uishell_tab_list_side = layout->side;
   uishell_tab_list_scroll = params->scroll_off;
   uishell_tab_list_thickness = layout->thickness;
   uishell_tab_list_content = layout->content_len;
   uishell_tab_list_count = Min(params->count, ArrayCount(uishell_tab_list_spans));
   for(U64 i = 0; i < uishell_tab_list_count; i++) { uishell_tab_list_spans[i] = layout->span[i]; }
+  uishell_tab_list_drop_slot = params->drop_slot;
+  uishell_tab_list_drop_at = params->drop_at;
+}
+
+// Builds the panel area `frames` times with the pointer at `mouse`, the
+// first frame given `event` (none when its kind is Null).
+internal void
+uishell_tab_list_frames(Temp scratch, RD_WindowState *ws, CFG_Node *window, CFG_Node *owner, U32 frames, Vec2F32 mouse, UI_Event event)
+{
+  UI_IconInfo icons = ws->ui->icon_info;
+  UI_AnimationInfo animation = {0};
+  animation.menu_animation_rate = 1.f;
+  animation.scroll_animation_rate = 1.f;
+  F32 saved_rate = rd_state->menu_animation_rate;
+  rd_state->menu_animation_rate = 1.f;
+  for(U32 frame = 0; frame < frames; frame++)
+  {
+    UI_EventList events = {0};
+    UI_EventNode node = {0};
+    if(frame == 0 && event.kind != UI_EventKind_Null)
+    {
+      node.v = event;
+      events.first = events.last = &node;
+      events.count = 1;
+    }
+    UIShell_WorkspaceMount mount = uishell_workspace_mount_from_owner_cfg(scratch.arena, window, owner);
+    ui_begin_build(ws->os, &events, &icons, ws->theme, &animation, 1.f/60, 1.f/60);
+    ui_state->mouse = mouse;
+    UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(12)
+    { rd_panel_area_ui(scratch, r2f32p(0, 0, 1000, 480), r2f32p(0, 0, 1000, 480), ws, &mount, 1, 0, 0, 0, 0); }
+    ui_end_build();
+  }
+  rd_state->menu_animation_rate = saved_rate;
 }
 
 // Builds the panel area until scrolling and animations settle.
 internal void
 uishell_tab_list_settle(Temp scratch, RD_WindowState *ws, CFG_Node *window, CFG_Node *owner)
 {
-  UI_IconInfo icons = ws->ui->icon_info;
-  UI_AnimationInfo animation = {0};
-  animation.menu_animation_rate = 1.f;
-  animation.scroll_animation_rate = 1.f;
-  UI_EventList events = {0};
-  F32 saved_rate = rd_state->menu_animation_rate;
-  rd_state->menu_animation_rate = 1.f;
-  for(U32 frame = 0; frame < 8; frame++)
-  {
-    UIShell_WorkspaceMount mount = uishell_workspace_mount_from_owner_cfg(scratch.arena, window, owner);
-    ui_begin_build(ws->os, &events, &icons, ws->theme, &animation, 1.f/60, 1.f/60);
-    ui_state->mouse = v2f32(-100, -100);
-    UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(12)
-    { rd_panel_area_ui(scratch, r2f32p(0, 0, 1000, 480), r2f32p(0, 0, 1000, 480), ws, &mount, 1, 0, 0, 0, 0); }
-    ui_end_build();
-  }
-  rd_state->menu_animation_rate = saved_rate;
+  uishell_tab_list_frames(scratch, ws, window, owner, 8, v2f32(-100, -100), (UI_Event){0});
 }
 
 internal UI_Box *
@@ -245,24 +272,11 @@ uishell_tab_list_click_closes(Temp scratch, RD_WindowState *ws, CFG_Node *window
 {
   UIShell_CmdList saved = rd_state->cmds[0];
   rd_state->cmds[0] = (UIShell_CmdList){0};
-  UI_IconInfo icons = ws->ui->icon_info;
   UI_EventKind kinds[] = {UI_EventKind_Null, UI_EventKind_Press, UI_EventKind_Release, UI_EventKind_Null};
   for EachElement(f, kinds)
   {
-    UI_AnimationInfo animation = {0};
-    UI_EventList events = {0}; UI_EventNode event = {0};
     uishell_tab_list_clock_us += 1000000;
-    if(kinds[f] != UI_EventKind_Null)
-    {
-      event.v = (UI_Event){.kind = kinds[f], .key = button, .pos = at, .timestamp_us = uishell_tab_list_clock_us};
-      events.first = events.last = &event; events.count = 1;
-    }
-    UIShell_WorkspaceMount mount = uishell_workspace_mount_from_owner_cfg(scratch.arena, window, owner);
-    ui_begin_build(ws->os, &events, &icons, ws->theme, &animation, 1.f/60, 1.f/60);
-    ui_state->mouse = at;
-    UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(12)
-    { rd_panel_area_ui(scratch, r2f32p(0, 0, 1000, 480), r2f32p(0, 0, 1000, 480), ws, &mount, 1, 0, 0, 0, 0); }
-    ui_end_build();
+    uishell_tab_list_frames(scratch, ws, window, owner, 1, at, (UI_Event){.kind = kinds[f], .key = button, .pos = at, .timestamp_us = uishell_tab_list_clock_us});
   }
   U32 closes = 0;
   for(UIShell_CmdNode *c = rd_state->cmds[0].first; c != 0; c = c->next)
@@ -273,9 +287,51 @@ uishell_tab_list_click_closes(Temp scratch, RD_WindowState *ws, CFG_Node *window
   return closes;
 }
 
-// A crowded strip under each preset, top and bottom: the build puts every
-// tab where the prepass's layout said, the selected tab is fully visible,
-// and focus and selection move no tab.
+// The stretches of the body's edge facing the strip that its frame leaves
+// open, as the panel's frame segments are built: the notch. Returns how
+// many; the first is in `*open`.
+internal U32
+uishell_tab_list_open_seam(Rng1F32 *open)
+{
+  Axis2 run = uishell_tab_list_run, across = uishell_tab_list_across;
+  Rng2F32 body = uishell_tab_list_body;
+  F32 seam = (uishell_tab_list_side == Side_Min) ? body.p0.v[across] : body.p1.v[across];
+  Rng1F32 span = r1f32(body.p0.v[run], body.p1.v[run]);
+  Rng1F32 covered[64];
+  U32 covered_count = 0;
+  for(UI_Box *b = ui_state->root; !ui_box_is_nil(b); b = ui_box_rec_df_pre(b, ui_state->root).next)
+  {
+    if(!ui_key_match(b->key, ui_key_zero()) || !(b->flags & UI_BoxFlag_DrawBackground)) { continue; }
+    Rng2F32 r = b->rect;
+    if(dim_2f32(r).v[across] > 4.f || r.p0.v[across] > seam + 2.f || r.p1.v[across] < seam - 2.f) { continue; }
+    Rng1F32 c = intersect_1f32(r1f32(r.p0.v[run], r.p1.v[run]), span);
+    if(dim_1f32(c) < 0.5f || covered_count == ArrayCount(covered)) { continue; }
+    covered[covered_count++] = c;
+  }
+  // Walk the edge, skipping what is covered.
+  U32 count = 0;
+  F32 at = span.min;
+  for(;;)
+  {
+    F32 next = at;
+    for(U32 i = 0; i < covered_count; i++) { if(covered[i].min <= at + 0.5f && covered[i].max > next) { next = covered[i].max; } }
+    if(next > at) { at = next; continue; }
+    if(at >= span.max - 0.5f) { break; }
+    F32 resume = span.max;
+    for(U32 i = 0; i < covered_count; i++) { if(covered[i].min > at && covered[i].min < resume) { resume = covered[i].min; } }
+    if(count == 0) { *open = r1f32(at, resume); }
+    count += 1;
+    at = resume;
+  }
+  return count;
+}
+
+// Every preset on every edge, in a crowded panel: the build puts every tab
+// where the prepass's layout said, the selected tab is fully visible, the
+// body's edge is notched under it (for the body treatment) and nowhere
+// else, and focus and selection move no tab. On a side edge the strip also
+// scrolls by wheel and trackpad, its divider sets its width, and a tab from
+// another panel drops at the slot under the pointer.
 internal U32
 uishell_tab_list_diagnostics(RD_WindowState *ws)
 {
@@ -290,20 +346,28 @@ uishell_tab_list_diagnostics(RD_WindowState *ws)
   String8 old_setting = str8_copy(scratch.arena, setting->first->string);
   if(!had_setting) { setting = cfg_node_new(rd_state->cfg, user, str8_lit("tab_style")); }
   rd_tab_list_plan_hook = uishell_tab_list_capture;
+  F32 border = Max(1.f, floor_f32(rd_setting_f32_from_name(str8_lit("panel_border_px"))));
   for EachElement(style_idx, rd_tab_style_presets)
   {
-    String8 style = rd_tab_style_presets[style_idx].name;
+    RD_TabStyle *style_info = &rd_tab_style_presets[style_idx];
+    String8 style = style_info->name;
     cfg_node_new_replacef(rd_state->cfg, setting, "%S", style);
-    for(U32 bottom = 0; bottom < 2; bottom++)
+    for EachIndex(edge_idx, RD_TabEdge_COUNT)
     {
-      char *edge = bottom ? "bottom" : "top";
+      RD_TabEdge edge_kind = (RD_TabEdge)edge_idx;
+      String8 edge = rd_tab_edge_names[edge_kind];
+      B32 side_edge = rd_tab_edge_is_side(edge_kind);
       CFG_Node *owner = cfg_node_new(rd_state->cfg, window, str8_lit("workspace"));
       RD_PanelAddress left = rd_fixture_leaf(rd_fixture_owner(owner));
       RD_PanelAddress right = rd_fixture_split(left, Dir2_Right);
-      CFG_Node *views[12];
+      CFG_Node *views[20];
       for(U32 i = 0; i < ArrayCount(views); i++) { views[i] = rd_fixture_view(left, str8_lit("text"), str8_zero(), i == 0); }
-      rd_fixture_view(right, str8_lit("text"), str8_zero(), 1);
-      if(bottom) { rd_panel_flag_set(left, str8_lit("tabs_on_bottom"), 1); }
+      CFG_Node *right_views[2];
+      for(U32 i = 0; i < ArrayCount(right_views); i++) { right_views[i] = rd_fixture_view(right, str8_lit("text"), str8_zero(), i == 0); }
+      // By command, as the panel menu and Automation set it.
+      UIShell_RegsScope(.window = ws->cfg_id, .panel = left)
+      { uishell_dispatch_tab_command(push_str8f(scratch.arena, "tab_bar_%S", edge)); }
+      B32 kept = rd_panel_presentation(left).tab_edge == edge_kind;
       uishell_tab_list_watch = left;
       UIShell_RegsScope(.window = ws->cfg_id)
       {
@@ -311,47 +375,70 @@ uishell_tab_list_diagnostics(RD_WindowState *ws)
         rd_panel_focus_mark(right);
         rd_fixture_select(views[ArrayCount(views)-1], 1);
         uishell_tab_list_settle(scratch, ws, window, owner);
+        Axis2 run = uishell_tab_list_run, across = uishell_tab_list_across;
         Rng2F32 strip = uishell_tab_list_strip;
-        B32 crowded = uishell_tab_list_count == ArrayCount(views) && uishell_tab_list_content > dim_2f32(strip).x;
-        fprintf(stderr, "%s tab list %.*s %s: the strip is crowded (%.0f along %.0f)\n", crowded ? "PASS" : "FAIL", str8_varg(style), edge,
-                uishell_tab_list_content, dim_2f32(strip).x);
+        B32 placed_edge = kept && rd_tab_edge_across(edge_kind) == across && rd_tab_edge_side(edge_kind) == uishell_tab_list_side &&
+          (uishell_tab_list_side == Side_Min ? strip.p1.v[across] <= uishell_tab_list_body.p0.v[across] + 0.5f
+                                             : strip.p0.v[across] >= uishell_tab_list_body.p1.v[across] - 0.5f);
+        fprintf(stderr, "%s tab list %.*s %.*s: tab_bar_%.*s puts the strip on that edge of the body\n", placed_edge ? "PASS" : "FAIL",
+                str8_varg(style), str8_varg(edge), str8_varg(edge));
+        failures += !placed_edge;
+        B32 crowded = uishell_tab_list_count == ArrayCount(views) && uishell_tab_list_content > dim_2f32(strip).v[run];
+        fprintf(stderr, "%s tab list %.*s %.*s: the strip is crowded (%.0f along %.0f)\n", crowded ? "PASS" : "FAIL", str8_varg(style), str8_varg(edge),
+                uishell_tab_list_content, dim_2f32(strip).v[run]);
         failures += !crowded;
 
         //- The prepass's layout is where the build put each tab.
         U32 placed = 0;
-        F32 origin = strip.x0 - floor_f32(uishell_tab_list_scroll);
+        F32 origin = strip.p0.v[run] - floor_f32(uishell_tab_list_scroll);
         for(U64 i = 0; i < uishell_tab_list_count; i++)
         {
           UI_Box *tab = uishell_tab_list_box(left, views[i]);
-          B32 ok = !ui_box_is_nil(tab) && abs_f32(tab->rect.x0 - (origin + uishell_tab_list_spans[i].min)) < 0.5f &&
-            abs_f32(tab->rect.x1 - (origin + uishell_tab_list_spans[i].max)) < 0.5f &&
-            tab->rect.y0 >= strip.y0 - 1.f && tab->rect.y1 <= strip.y1 + 1.f && dim_2f32(tab->rect).y <= uishell_tab_list_thickness;
+          B32 ok = !ui_box_is_nil(tab) && abs_f32(tab->rect.p0.v[run] - (origin + uishell_tab_list_spans[i].min)) < 0.5f &&
+            abs_f32(tab->rect.p1.v[run] - (origin + uishell_tab_list_spans[i].max)) < 0.5f &&
+            tab->rect.p0.v[across] >= strip.p0.v[across] - 1.f && tab->rect.p1.v[across] <= strip.p1.v[across] + 1.f &&
+            dim_2f32(tab->rect).v[across] <= uishell_tab_list_thickness;
           placed += ok;
           if(!ok)
           {
-            fprintf(stderr, "  tab %llu built at %.1f..%.1f, %.1f..%.1f; laid out at %.1f..%.1f in %.1f..%.1f\n", (unsigned long long)i,
+            fprintf(stderr, "  tab %llu built at %.1f..%.1f x %.1f..%.1f; laid out at %.1f..%.1f along the strip %.1f,%.1f..%.1f,%.1f\n", (unsigned long long)i,
                     tab->rect.x0, tab->rect.x1, tab->rect.y0, tab->rect.y1, origin + uishell_tab_list_spans[i].min,
-                    origin + uishell_tab_list_spans[i].max, strip.y0, strip.y1);
+                    origin + uishell_tab_list_spans[i].max, strip.x0, strip.y0, strip.x1, strip.y1);
           }
         }
         B32 same = placed == ArrayCount(views);
-        fprintf(stderr, "%s tab list %.*s %s: the build places every tab where the prepass laid it out (%u of %u)\n", same ? "PASS" : "FAIL",
-                str8_varg(style), edge, placed, (U32)ArrayCount(views));
+        fprintf(stderr, "%s tab list %.*s %.*s: the build places every tab where the prepass laid it out (%u of %u)\n", same ? "PASS" : "FAIL",
+                str8_varg(style), str8_varg(edge), placed, (U32)ArrayCount(views));
         failures += !same;
 
         //- The selected tab is fully visible.
         UI_Box *last = uishell_tab_list_box(left, views[ArrayCount(views)-1]);
-        B32 visible = !ui_box_is_nil(last) && last->rect.x0 >= strip.x0 && last->rect.x1 <= strip.x1;
-        fprintf(stderr, "%s tab list %.*s %s: the selected tab is fully visible (%.1f..%.1f in %.1f..%.1f)\n", visible ? "PASS" : "FAIL",
-                str8_varg(style), edge, last->rect.x0, last->rect.x1, strip.x0, strip.x1);
+        B32 visible = !ui_box_is_nil(last) && last->rect.p0.v[run] >= strip.p0.v[run] && last->rect.p1.v[run] <= strip.p1.v[run];
+        fprintf(stderr, "%s tab list %.*s %.*s: the selected tab is fully visible (%.1f..%.1f in %.1f..%.1f)\n", visible ? "PASS" : "FAIL",
+                str8_varg(style), str8_varg(edge), last->rect.p0.v[run], last->rect.p1.v[run], strip.p0.v[run], strip.p1.v[run]);
         failures += !visible;
+
+        //- The body's edge facing the strip is open under the selected tab,
+        // and only there (ADR 0007); without the body treatment it is whole.
+        {
+          Rng1F32 open = {0};
+          U32 opens = uishell_tab_list_open_seam(&open);
+          Rng1F32 tab = r1f32(last->rect.p0.v[run], last->rect.p1.v[run]);
+          B32 notched = (style_info->selected == RD_TabTreatment_Body)
+            ? (opens == 1 && open.min >= tab.min - 0.5f && open.max <= tab.max + 0.5f && dim_1f32(open) >= dim_1f32(tab) - 2*border - 2.f)
+            : (opens == 0);
+          fprintf(stderr, "%s tab list %.*s %.*s: %s (%u open, %.1f..%.1f; tab %.1f..%.1f)\n", notched ? "PASS" : "FAIL", str8_varg(style), str8_varg(edge),
+                  style_info->selected == RD_TabTreatment_Body ? "the body's edge is notched under the selected tab, and only there" : "the body's edge facing the strip is whole",
+                  opens, open.min, open.max, tab.min, tab.max);
+          failures += !notched;
+        }
 
         //- Focus and selection move no tab.
         F32 before[2*ArrayCount(views)], after[2*ArrayCount(views)];
         for(U32 i = 0; i < ArrayCount(views); i++)
         {
           Rng2F32 r = uishell_tab_list_box(left, views[i])->rect;
-          before[2*i] = r.x0; before[2*i+1] = r.x1;
+          before[2*i] = r.p0.v[run]; before[2*i+1] = r.p1.v[run];
         }
         char *steps[] = {"focusing the panel", "selecting another visible tab", "focusing the other panel"};
         for EachElement(s, steps)
@@ -364,33 +451,140 @@ uishell_tab_list_diagnostics(RD_WindowState *ws)
           for(U32 i = 0; i < ArrayCount(views); i++)
           {
             Rng2F32 r = uishell_tab_list_box(left, views[i])->rect;
-            after[2*i] = r.x0; after[2*i+1] = r.x1;
+            after[2*i] = r.p0.v[run]; after[2*i+1] = r.p1.v[run];
             still &= abs_f32(after[2*i] - before[2*i]) < 0.5f && abs_f32(after[2*i+1] - before[2*i+1]) < 0.5f;
           }
-          fprintf(stderr, "%s tab list %.*s %s: %s moves no tab\n", still ? "PASS" : "FAIL", str8_varg(style), edge, steps[s]);
+          fprintf(stderr, "%s tab list %.*s %.*s: %s moves no tab\n", still ? "PASS" : "FAIL", str8_varg(style), str8_varg(edge), steps[s]);
           failures += !still;
         }
 
         //- A middle click closes a tab once, on its close button or on the tab.
-        CFG_Node *target = views[ArrayCount(views)-3];
-        UI_Box *tab = uishell_tab_list_box(left, target);
-        U64 k = rd_view_ui_key(rd_view_address_from_cfg(target)).u64[0];
-        UI_Box *close = ui_box_from_key(ui_key_from_stringf(tab->key, "###close_view_%I64x", k));
-        F32 y = center_2f32(tab->rect).y;
-        if(rd_tab_style_presets[style_idx].show_close)
         {
-          U32 by_button = ui_box_is_nil(close) ? 0 : uishell_tab_list_click_closes(scratch, ws, window, owner, center_2f32(close->rect), WM_Key_MiddleMouseButton, target);
-          U32 by_left = ui_box_is_nil(close) ? 0 : uishell_tab_list_click_closes(scratch, ws, window, owner, center_2f32(close->rect), WM_Key_LeftMouseButton, target);
-          B32 once = by_button == 1 && by_left == 1;
-          fprintf(stderr, "%s tab list %.*s %s: a middle or left click on the close button closes the tab once (%u, %u)\n", once ? "PASS" : "FAIL",
-                  str8_varg(style), edge, by_button, by_left);
-          failures += !once;
+          CFG_Node *target = views[ArrayCount(views)-3];
+          UI_Box *tab = uishell_tab_list_box(left, target);
+          U64 k = rd_view_ui_key(rd_view_address_from_cfg(target)).u64[0];
+          UI_Box *close = ui_box_from_key(ui_key_from_stringf(tab->key, "###close_view_%I64x", k));
+          if(rd_tab_style_presets[style_idx].show_close)
+          {
+            U32 by_button = ui_box_is_nil(close) ? 0 : uishell_tab_list_click_closes(scratch, ws, window, owner, center_2f32(close->rect), WM_Key_MiddleMouseButton, target);
+            U32 by_left = ui_box_is_nil(close) ? 0 : uishell_tab_list_click_closes(scratch, ws, window, owner, center_2f32(close->rect), WM_Key_LeftMouseButton, target);
+            B32 once = by_button == 1 && by_left == 1;
+            fprintf(stderr, "%s tab list %.*s %.*s: a middle or left click on the close button closes the tab once (%u, %u)\n", once ? "PASS" : "FAIL",
+                    str8_varg(style), str8_varg(edge), by_button, by_left);
+            failures += !once;
+          }
+          // On the tab, just short of its close button, clear of the label and grip.
+          Vec2F32 on_tab = center_2f32(tab->rect);
+          if(!ui_box_is_nil(close)) { on_tab.v[run] = (close->rect.p0.v[run] > tab->rect.p0.v[run] + 8.f) ? close->rect.p0.v[run] - 4.f : close->rect.p1.v[run] + 4.f; }
+          U32 by_tab = uishell_tab_list_click_closes(scratch, ws, window, owner, on_tab, WM_Key_MiddleMouseButton, target);
+          fprintf(stderr, "%s tab list %.*s %.*s: a middle click on the tab closes it once (%u)\n", by_tab == 1 ? "PASS" : "FAIL",
+                  str8_varg(style), str8_varg(edge), by_tab);
+          failures += (by_tab != 1);
         }
-        F32 x = ui_box_is_nil(close) ? tab->rect.x1 - 4.f : close->rect.x0 - 4.f;
-        U32 by_tab = uishell_tab_list_click_closes(scratch, ws, window, owner, v2f32(x, y), WM_Key_MiddleMouseButton, target);
-        fprintf(stderr, "%s tab list %.*s %s: a middle click on the tab closes it once (%u)\n", by_tab == 1 ? "PASS" : "FAIL",
-                str8_varg(style), edge, by_tab);
-        failures += (by_tab != 1);
+
+        if(side_edge)
+        {
+          UI_Key strip_key = ui_key_from_stringf(rd_panel_ui_key(left), "tab_bar");
+          Vec2F32 middle = center_2f32(uishell_tab_list_strip);
+
+          //- A wheel's vertical delta and a trackpad's sideways one both
+          // scroll a side strip along its length.
+          {
+            F32 at0 = ui_box_from_key(strip_key)->view_off_target.y;
+            uishell_tab_list_frames(scratch, ws, window, owner, 1, middle, (UI_Event){.kind = UI_EventKind_Scroll, .pos = middle, .delta_2f32 = v2f32(0, -40)});
+            F32 at1 = ui_box_from_key(strip_key)->view_off_target.y;
+            uishell_tab_list_frames(scratch, ws, window, owner, 1, middle, (UI_Event){.kind = UI_EventKind_Scroll, .pos = middle, .delta_2f32 = v2f32(30, 0), .scroll_is_precise = 1});
+            F32 at2 = ui_box_from_key(strip_key)->view_off_target.y;
+            B32 scrolls = at0 > 40.f && abs_f32(at1 - (at0 - 40.f)) < 0.5f && abs_f32(at2 - (at1 + 30.f)) < 0.5f;
+            fprintf(stderr, "%s tab list %.*s %.*s: a wheel and a trackpad scroll the strip along its length (%.1f, %.1f, %.1f)\n", scrolls ? "PASS" : "FAIL",
+                    str8_varg(style), str8_varg(edge), at0, at1, at2);
+            failures += !scrolls;
+            uishell_tab_list_settle(scratch, ws, window, owner);
+          }
+
+          //- Dragging the divider on the strip's seam sets the strip's width,
+          // kept in the panel's Presentation State when the drag ends.
+          {
+            F32 width0 = dim_2f32(uishell_tab_list_strip).x;
+            UI_Box *divider = ui_box_from_key(ui_key_from_stringf(rd_panel_ui_key(left), "tab_strip_divider"));
+            Vec2F32 grab = center_2f32(divider->rect);
+            F32 outward = (edge_kind == RD_TabEdge_Left) ? 24.f : -24.f;
+            Vec2F32 to = v2f32(grab.x + outward, grab.y);
+            UI_Event press = {.kind = UI_EventKind_Press, .key = WM_Key_LeftMouseButton, .pos = grab, .timestamp_us = 30000000};
+            UI_Event move = {.kind = UI_EventKind_MouseMove, .pos = to, .timestamp_us = 30020000};
+            UI_Event release = {.kind = UI_EventKind_Release, .key = WM_Key_LeftMouseButton, .pos = to, .timestamp_us = 30040000};
+            uishell_tab_list_frames(scratch, ws, window, owner, 1, grab, press);
+            uishell_tab_list_frames(scratch, ws, window, owner, 2, to, move);
+            F32 dragging = dim_2f32(uishell_tab_list_strip).x;
+            uishell_tab_list_frames(scratch, ws, window, owner, 1, to, release);
+            uishell_tab_list_settle(scratch, ws, window, owner);
+            F32 width1 = dim_2f32(uishell_tab_list_strip).x;
+            F32 kept_em = rd_panel_presentation(left).tab_strip_em;
+            B32 resized = !ui_box_is_nil(divider) && abs_f32(dragging - (width0 + 24.f)) <= 1.f && abs_f32(width1 - (width0 + 24.f)) <= 1.f &&
+              abs_f32(kept_em*12.f - width1) <= 1.f;
+            fprintf(stderr, "%s tab list %.*s %.*s: dragging the divider widens the strip and keeps its width (%.0f -> %.0f, %.0f; %.2fem)\n",
+                    resized ? "PASS" : "FAIL", str8_varg(style), str8_varg(edge), width0, dragging, width1, kept_em);
+            failures += !resized;
+
+            //- A divider drag whose strip leaves the side mid-drag ends there:
+            // the strip, back on the side, keeps its width.
+            Vec2F32 grab2 = center_2f32(ui_box_from_key(ui_key_from_stringf(rd_panel_ui_key(left), "tab_strip_divider"))->rect);
+            Vec2F32 to2 = v2f32(grab2.x + outward, grab2.y);
+            uishell_tab_list_frames(scratch, ws, window, owner, 1, grab2, (UI_Event){.kind = UI_EventKind_Press, .key = WM_Key_LeftMouseButton, .pos = grab2, .timestamp_us = 40000000});
+            uishell_tab_list_frames(scratch, ws, window, owner, 2, to2, (UI_Event){.kind = UI_EventKind_MouseMove, .pos = to2, .timestamp_us = 40020000});
+            B32 was_dragging = rd_state->tab_strip_drag.active;
+            rd_panel_tab_edge_set(left, RD_TabEdge_Top);
+            uishell_tab_list_frames(scratch, ws, window, owner, 1, to2, (UI_Event){.kind = UI_EventKind_Release, .key = WM_Key_LeftMouseButton, .pos = to2, .timestamp_us = 40040000});
+            rd_panel_tab_edge_set(left, edge_kind);
+            uishell_tab_list_settle(scratch, ws, window, owner);
+            F32 width2 = dim_2f32(uishell_tab_list_strip).x;
+            B32 ended = was_dragging && !rd_state->tab_strip_drag.active && abs_f32(width2 - width1) <= 1.f &&
+              abs_f32(rd_panel_presentation(left).tab_strip_em - kept_em) < 0.01f;
+            fprintf(stderr, "%s tab list %.*s %.*s: a divider drag ends when the strip leaves the side mid-drag (%.0f -> %.0f)\n",
+                    ended ? "PASS" : "FAIL", str8_varg(style), str8_varg(edge), width1, width2);
+            failures += !ended;
+          }
+
+          //- A tab dragged from the other panel opens a slot where the
+          // pointer is, and lands there.
+          {
+            rd_fixture_select(views[0], 1);
+            uishell_tab_list_settle(scratch, ws, window, owner);
+            U64 slot_at = 3;
+            Rng2F32 before_tab = uishell_tab_list_box(left, views[slot_at-1])->rect;
+            Vec2F32 point = center_2f32(uishell_tab_list_strip);
+            point.v[run] = before_tab.p1.v[run] + 1.f;
+            UIShell_CmdNode *queued = rd_state->cmds[0].last;
+            UIShell_RegsScope(.panel = right, .view = rd_view_address_from_cfg(right_views[0]), .tab = rd_view_address_from_cfg(right_views[0]))
+            { rd_drag_begin(UIShell_ContextRegSlot_View); }
+            uishell_tab_list_frames(scratch, ws, window, owner, 6, point, (UI_Event){0});
+            UI_Box *slot = ui_box_from_key(ui_key_from_stringf(ui_key_from_stringf(rd_panel_ui_key(left), "tab_bar"), "drop_slot"));
+            Rng2F32 after_tab = uishell_tab_list_box(left, views[slot_at])->rect;
+            B32 opened = uishell_tab_list_drop_slot && uishell_tab_list_drop_at == slot_at && !ui_box_is_nil(slot) &&
+              slot->rect.p0.v[run] >= before_tab.p1.v[run] - 0.5f && slot->rect.p1.v[run] <= after_tab.p0.v[run] + 0.5f &&
+              !ui_box_is_nil(slot->first) && slot->first->next != &ui_nil_box && dim_2f32(slot->last->rect).v[across] > 0;
+            fprintf(stderr, "%s tab list %.*s %.*s: a dragged tab opens a slot under the pointer (slot %d at %llu, %.1f..%.1f between %.1f and %.1f)\n",
+                    opened ? "PASS" : "FAIL", str8_varg(style), str8_varg(edge), uishell_tab_list_drop_slot, (unsigned long long)uishell_tab_list_drop_at,
+                    slot->rect.p0.v[run], slot->rect.p1.v[run], before_tab.p1.v[run], after_tab.p0.v[run]);
+            failures += !opened;
+            rd_state->drag_drop_state = RD_DragDropState_Dropping;
+            uishell_tab_list_frames(scratch, ws, window, owner, 1, point, (UI_Event){0});
+            rd_drag_kill();
+            // Run the move it queued, and take it off the queue.
+            UIShell_CmdNode *move = queued ? queued->next : rd_state->cmds[0].first;
+            for(; move != 0 && !str8_match(move->cmd.name, str8_lit("move_view"), 0); move = move->next) {}
+            if(move != 0) UIShell_RegsScope() { MemoryCopyStruct(uishell_regs(), move->cmd.regs); uishell_dispatch_tab_command(str8_lit("move_view")); }
+            if(queued) { queued->next = 0; rd_state->cmds[0].last = queued; }
+            else { MemoryZeroStruct(&rd_state->cmds[0]); }
+            UIShell_WorkspaceMount mount = uishell_workspace_mount_from_owner_cfg(scratch.arena, window, owner);
+            RD_PanelNode *node = rd_panel_node_from_id(mount.panel_tree.root, left.id);
+            RD_ViewAddressNode *n = node->tabs.first;
+            for(U64 i = 0; i < slot_at && n != 0; i++) { n = n->next; }
+            B32 landed = move != 0 && n != 0 && rd_view_address_match(n->v, rd_view_address_from_cfg(right_views[0]));
+            fprintf(stderr, "%s tab list %.*s %.*s: the dropped tab lands in the slot\n", landed ? "PASS" : "FAIL", str8_varg(style), str8_varg(edge));
+            failures += !landed;
+          }
+        }
       }
       uishell_tab_list_watch = (RD_PanelAddress){0};
       cfg_node_release(rd_state->cfg, owner);
@@ -403,6 +597,100 @@ uishell_tab_list_diagnostics(RD_WindowState *ws)
   ui_state_release(test_ui);
   scratch_end(scratch);
   return failures;
+}
+
+global String8 uishell_tab_edge_phase = {0};
+global U32 uishell_tab_edge_step = 0;
+global U32 uishell_tab_edge_failures = 0;
+global B32 uishell_tab_edge_acted = 0;
+
+// --tab_edge_diagnostics: a panel's tab edge and side strip width persist
+// across a relaunch. Run twice on one profile: --tab_edge_phase:set puts the
+// window's first panel's strip on the right at 9em by command and autosaves;
+// --tab_edge_phase:check, in a new process, finds them and the strip laid
+// out so. Each waits for the launch to settle first, and the set phase for
+// its writes to run, through the app's own frames.
+internal B32
+uishell_tab_edge_diagnostics(RD_WindowState *ws)
+{
+  Temp scratch = scratch_begin(0, 0);
+  B32 set = str8_match(uishell_tab_edge_phase, str8_lit("set"), 0);
+  B32 check = str8_match(uishell_tab_edge_phase, str8_lit("check"), 0);
+  U32 step = uishell_tab_edge_step++;
+  // The window's visible workspace, as its frame shows it.
+  CFG_Node *window = cfg_node_from_id(ws->cfg_id);
+  UIShell_ControlledSplit split = uishell_root_controlled_split_from_window(scratch.arena, window);
+  UIShell_WorkspaceMount mount = split.inventory.selected ? split.inventory.selected->mount : uishell_workspace_mount_from_window(scratch.arena, window);
+  RD_PanelNode *leaf = mount.panel_tree.root;
+  while(leaf->first != &rd_nil_panel_node) { leaf = leaf->first; }
+  RD_PanelAddress panel = leaf->address;
+  B32 found = (set || check) && rd_panel_exists(panel);
+  if(step == 0 || (!found && step < 30 && uishell_tab_edge_failures == 0 && !uishell_tab_edge_acted))
+  {
+    // The launch settles: a relaunch's arrangement can take a few frames.
+    rd_state->frame_diagnostic_defer = 10;
+  }
+  else if(!uishell_tab_edge_acted)
+  {
+    uishell_tab_edge_acted = 1;
+    fprintf(stderr, "%s tab edge %.*s: the window's first panel exists (%llu)\n", found ? "PASS" : "FAIL", str8_varg(uishell_tab_edge_phase), (unsigned long long)panel.id);
+    uishell_tab_edge_failures += !found;
+    if(found && set)
+    {
+      UIShell_RegsScope(.window = ws->cfg_id, .panel = panel) { uishell_dispatch_tab_command(str8_lit("tab_bar_right")); }
+      rd_panel_tab_strip_set(panel, 9.f);
+      // Its writes run in the frames to come.
+      rd_autosave();
+      rd_state->frame_diagnostic_defer = 10;
+    }
+    if(found && check)
+    {
+      RD_PanelPresentation p = rd_panel_presentation(panel);
+      B32 kept = leaf->tab_edge == RD_TabEdge_Right && p.tab_edge == RD_TabEdge_Right && abs_f32(p.tab_strip_em - 9.f) < 0.01f;
+      fprintf(stderr, "%s tab edge check: the relaunched panel's strip is on the right at 9em (edge %.*s, %.2fem)\n", kept ? "PASS" : "FAIL",
+              str8_varg(rd_tab_edge_names[p.tab_edge]), p.tab_strip_em);
+      uishell_tab_edge_failures += !kept;
+      // And laid out so.
+      UI_State *saved_ui = ui_state, *test_ui = ui_state_alloc();
+      ui_select_state(test_ui);
+      rd_tab_list_plan_hook = uishell_tab_list_capture;
+      uishell_tab_list_watch = panel;
+      uishell_tab_list_strip = r2f32p(0, 0, 0, 0);
+      UIShell_RegsScope(.window = ws->cfg_id)
+      {
+        UI_IconInfo icons = ws->ui->icon_info; UI_AnimationInfo animation = {0}; UI_EventList events = {0};
+        for(U32 frame = 0; frame < 3; frame++)
+        {
+          UIShell_ControlledSplit sp = uishell_root_controlled_split_from_window(scratch.arena, window);
+        UIShell_WorkspaceMount m = sp.inventory.selected ? sp.inventory.selected->mount : uishell_workspace_mount_from_window(scratch.arena, window);
+          ui_begin_build(ws->os, &events, &icons, ws->theme, &animation, 1.f/60, 1.f/60);
+          UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(12)
+          { rd_panel_area_ui(scratch, r2f32p(0, 0, 1000, 480), r2f32p(0, 0, 1000, 480), ws, &m, 1, 0, 0, 0, 0); }
+          ui_end_build();
+        }
+      }
+      B32 laid = uishell_tab_list_across == Axis2_X && uishell_tab_list_side == Side_Max && abs_f32(dim_2f32(uishell_tab_list_strip).x - 9.f*12.f) <= 1.f;
+      fprintf(stderr, "%s tab edge check: the strip is laid out on the right, 9em wide (%.0f)\n", laid ? "PASS" : "FAIL", dim_2f32(uishell_tab_list_strip).x);
+      uishell_tab_edge_failures += !laid;
+      rd_tab_list_plan_hook = 0;
+      uishell_tab_list_watch = (RD_PanelAddress){0};
+      ui_select_state(saved_ui);
+      ui_state_release(test_ui);
+    }
+  }
+  else if(set)
+  {
+    // The writes have run; the core's records (the workspace's arrangement)
+    // are written now, as quitting writes them.
+    if(ws->sidebar != 0 && ws->sidebar->core != 0) { uishell_sidebar_records_save(ws->sidebar, 0, 1); }
+    // The presentation file has the edge and width.
+    String8 saved = data_from_file_path(scratch.arena, uishell_dashboard.presentation_path);
+    B32 written = str8_find_needle(saved, 0, str8_lit("tab_edge"), 0) < saved.size && str8_find_needle(saved, 0, str8_lit("tab_strip_width"), 0) < saved.size;
+    fprintf(stderr, "%s tab edge set: the strip is on the right at 9em, and saved (%.*s)\n", written ? "PASS" : "FAIL", str8_varg(uishell_dashboard.presentation_path));
+    uishell_tab_edge_failures += !written;
+  }
+  scratch_end(scratch);
+  return uishell_tab_edge_failures == 0;
 }
 
 internal B32
@@ -569,6 +857,34 @@ uishell_panel_diagnostics(RD_WindowState *ws)
       tree.root->first->tabs.count == 1 && tree.root->last->tabs.count == 1;
     fprintf(stderr, "%s split/move direction %u preserves both views\n", valid ? "PASS" : "FAIL", i);
     failures += !valid;
+    cfg_node_release(rd_state->cfg, split_owner);
+  }
+  // A split carries a strip that runs along it into the new panel: a bottom
+  // strip split side by side, a side strip split one above the other.
+  for EachIndex(e, RD_TabEdge_COUNT) for(U32 i = 0; i < ArrayCount(directions); i++)
+  {
+    CFG_Node *split_owner = cfg_node_new(rd_state->cfg, window, str8_lit("workspace"));
+    RD_PanelAddress root = rd_fixture_leaf(rd_fixture_owner(split_owner));
+    CFG_Node *moving = rd_fixture_view(root, str8_lit("terminal_fixture"), str8_zero(), 1);
+    rd_fixture_view(root, str8_lit("terminal_fixture"), str8_zero(), 0);
+    rd_panel_tab_edge_set(root, (RD_TabEdge)e);
+    UIShell_CmdList saved = rd_state->cmds[0];
+    rd_state->cmds[0] = (UIShell_CmdList){0};
+    UIShell_RegsScope(.window = ws->cfg_id, .panel = root, .dst_panel = root,
+                     .view = rd_view_address_from_cfg(moving), .dir2 = directions[i])
+    { uishell_dispatch_panel_command(str8_lit("split_panel")); }
+    String8 carried = {0};
+    for(UIShell_CmdNode *c = rd_state->cmds[0].first; c != 0; c = c->next)
+    {
+      if(str8_match(str8_prefix(c->cmd.name, 8), str8_lit("tab_bar_"), 0) && !rd_panel_address_match(c->cmd.regs->panel, root)) { carried = c->cmd.name; }
+    }
+    rd_state->cmds[0] = saved;
+    Axis2 run = (e == RD_TabEdge_Left || e == RD_TabEdge_Right) ? Axis2_Y : Axis2_X;
+    B32 expect = e != RD_TabEdge_Top && axis2_from_dir2(directions[i]) == run;
+    B32 right = expect ? str8_match(carried, push_str8f(scratch.arena, "tab_bar_%S", rd_tab_edge_names[e]), 0) : carried.size == 0;
+    fprintf(stderr, "%s split direction %u of a %.*s strip %s (%.*s)\n", right ? "PASS" : "FAIL", i, str8_varg(rd_tab_edge_names[e]),
+            expect ? "carries the edge to the new panel" : "leaves the new panel's edge alone", str8_varg(carried));
+    failures += !right;
     cfg_node_release(rd_state->cfg, split_owner);
   }
   // Commands must enforce the same validity as drag queries. Exercise real
