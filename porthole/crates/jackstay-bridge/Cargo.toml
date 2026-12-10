@@ -19,6 +19,7 @@ cc = { version = "1", optional = true }
 [dependencies]
 jackstay = { workspace = true }
 jackstay-graph = { workspace = true }
+jackstay-net = { workspace = true }
 libc = "0.2"
 serde = { workspace = true }
 serde_json = { workspace = true }
