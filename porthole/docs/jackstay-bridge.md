@@ -31,10 +31,15 @@ reported by a probe, `decide` which picks HEVC 4:4:4, then H.264 4:4:4, then
 4:2:0 only if the policy allows, `Target`, the two identities an export keeps
 apart (source and running publication), `ExportRequest`, and `mint_token`.
 
-`jackstay-bridge` holds the halves. `wire` is the carrier-agnostic framing: a
-32-byte little-endian header, binary frame bodies carrying the 144-byte
-descriptor verbatim plus an op list, JSON control bodies. `clock` maps the
-producer's clock domain onto the consumer host from four-timestamp pings.
+`jackstay-net` (in the Jackstay repository) holds the platform-neutral link
+pieces. `wire` is the carrier-agnostic framing: a 32-byte little-endian header,
+binary frame bodies carrying the 144-byte descriptor verbatim plus an op list,
+JSON control bodies. `clock` maps the producer's clock domain onto the consumer
+host from four-timestamp pings. `input_relay` and `host_now_ns` moved there too
+(flotilla-org/jackstay#140). `jackstay-bridge` re-exports all four under their
+old paths.
+
+`jackstay-bridge` holds the macOS halves.
 `vt` wraps `vt_shim.m`: hardware encode from an `IoSurface`, hardware decode to
 a YCbCr pixel buffer, transfer into a BGRA `IoSurface`, and the capability
 probe. `egress` and `ingress` are the halves; `jackstay-bridge` is the binary.
@@ -92,7 +97,7 @@ The return direction carries jackstay's input protocol
 (`jackstay::input::transport`) without changing it. That protocol is a
 length-prefixed byte stream over a connected Unix socket with no credentials,
 descriptor passing or peer checks inside it, so the bridge relays it verbatim
-(`input_relay.rs`). On the consumer host the ingress accepts controller
+(`jackstay_net::input_relay`). On the consumer host the ingress accepts controller
 connections on `--input-socket PATH` (owner-only, never replacing a path,
 unlinked on exit); each connection becomes one stream on the control
 connection: `Kind::Input` messages whose `stream_id` names the connection,
