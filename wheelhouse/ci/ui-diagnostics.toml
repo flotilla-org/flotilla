@@ -157,7 +157,9 @@ flag = "rich_text"
 prefix = "rich-text"
 os = ["linux", "macos", "windows"]
 
-# The text view's token lookup and its 10k-line timing test (#622).
+# The text view's token lookup and its 10k-line timing test (#622), and
+# the visual lines it lays out each frame as that file grows, narrows and
+# is rewritten (#890).
 [[diagnostic]]
 flag = "text_view"
 prefix = "text-view"

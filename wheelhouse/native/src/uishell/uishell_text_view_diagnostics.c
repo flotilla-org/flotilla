@@ -1,7 +1,10 @@
 // Text view checks (#622), headless: the per-line token lookup against the
 // linear scan it replaced, the scope tree on unbalanced brackets, and the
 // timing test: a 10k-line file scrolled to its end a wheel notch a frame,
-// its frame costs printed as TEXT_VIEW_BENCH.
+// its frame costs printed as TEXT_VIEW_BENCH. Then the visual lines that
+// file's View keeps (#890): how many each frame lays out as it scrolls, as
+// the file grows, as the View narrows and as the file is rewritten,
+// printed as TEXT_VIEW_LAYOUT.
 
 #define TextCheck(condition, label) do { if(!(condition)) { fprintf(stderr, "FAIL text view: %s (line %d)\n", label, __LINE__); failures++; } \
                                          else { fprintf(stderr, "PASS text view: %s\n", label); } } while(0)
@@ -43,9 +46,101 @@ uishell_text_diag_rust(Arena *arena, U64 lines)
   return str8_list_join(arena, &out, 0);
 }
 
+typedef struct UIShell_TextDiagFrame UIShell_TextDiagFrame;
+struct UIShell_TextDiagFrame
+{
+  U64 took_us;
+  U64 laid_out;
+};
+
+// One frame of the text View at `address`, in `rect`, given `events`.
+internal UIShell_TextDiagFrame
+uishell_text_diag_frame(RD_WindowState *ws, RD_PanelAddress panel, RD_ViewAddress address, Rng2F32 rect, UI_EventList *events)
+{
+  UIShell_TextDiagFrame result = {0};
+  UI_AnimationInfo animation = {0};
+  U64 laid_out_before = uishell_text_visual_lines_laid_out;
+  U64 begin = now_time_us();
+  ui_begin_build(ws->os, events, &ws->ui->icon_info, ws->theme, &animation, 1.f/60, 1.f/60);
+  ui_state->mouse = center_2f32(rect);
+  UIShell_RegsScope(.window = ws->cfg_id, .panel = panel, .tab = address, .view = address)
+  UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(12)
+  {
+    wh_view_ui_direct(wh_renderer_from_name(str8_lit("text")), address, rect);
+  }
+  ui_end_build();
+  result.took_us = now_time_us() - begin;
+  result.laid_out = uishell_text_visual_lines_laid_out - laid_out_before;
+  MemoryZeroStruct(&rd_state->cmds[0]);
+  return result;
+}
+
+// Whether the last frame's bar counts `lines` lines.
+internal B32
+uishell_text_diag_shows_lines(U64 lines)
+{
+  Temp scratch = scratch_begin(0, 0);
+  String8 count = push_str8f(scratch.arena, "%llu lines", (unsigned long long)lines);
+  B32 result = 0;
+  for(UI_Box *b = ui_state->root; !ui_box_is_nil(b) && !result; b = ui_box_rec_df_pre(b, ui_state->root).next)
+  {
+    result = str8_match(ui_box_display_string(b), count, 0);
+  }
+  scratch_end(scratch);
+  return result;
+}
+
+// The layout checks' state, from one frame's step to the next.
+#define UISHELL_TEXT_DIAG_APPENDED 100
+typedef enum UIShell_TextDiagPhase
+{
+  UIShell_TextDiagPhase_Loading,
+  UIShell_TextDiagPhase_Scrolling,
+  UIShell_TextDiagPhase_Append,
+  UIShell_TextDiagPhase_AfterAppend,
+  UIShell_TextDiagPhase_Partial,
+  UIShell_TextDiagPhase_Finished,
+  UIShell_TextDiagPhase_Narrowed,
+  UIShell_TextDiagPhase_AfterNarrowed,
+  UIShell_TextDiagPhase_Edited,
+  UIShell_TextDiagPhase_Shrunk,
+  UIShell_TextDiagPhase_COUNT
+}
+UIShell_TextDiagPhase;
+
+typedef struct UIShell_TextDiagLayout UIShell_TextDiagLayout;
+struct UIShell_TextDiagLayout
+{
+  Arena *arena;
+  String8 path;
+  String8 tail;
+  U64 line_count;
+  RD_PanelAddress panel;
+  RD_ViewAddress address;
+  UI_State *ui;
+  UIShell_TextDiagPhase phase;
+  U64 frames;
+  U64 deadline_us;
+  U64 laid_out[UIShell_TextDiagPhase_COUNT];
+  B32 shown[UIShell_TextDiagPhase_COUNT];
+  U32 failures;
+};
+global UIShell_TextDiagLayout uishell_text_diag_layout = {0};
+
+internal void
+uishell_text_diag_next(UIShell_TextDiagLayout *S, UIShell_TextDiagPhase phase)
+{
+  S->phase = phase;
+  S->frames = 0;
+  S->deadline_us = now_time_us() + 20000000;
+}
+
+internal B32 uishell_text_view_layout_step(RD_WindowState *ws);
+
 internal B32
 uishell_text_view_diagnostics(RD_WindowState *ws)
 {
+  if(uishell_text_diag_layout.phase != UIShell_TextDiagPhase_Loading) { return uishell_text_view_layout_step(ws); }
   Arena *arena = arena_alloc();
   U32 failures = 0;
   Access *access = access_open();
@@ -107,43 +202,30 @@ uishell_text_view_diagnostics(RD_WindowState *ws)
     ws->ui = test_ui;
     ui_select_state(test_ui);
     Rng2F32 rect = r2f32p(0, 0, 1200, 900);
-    Vec2F32 mouse = center_2f32(rect);
     U64 cap = 20000, frames = 0, now_us = 1000000;
     U64 *frame_us = push_array(arena, U64, cap);
     S64 top = 0, last_top = -1;
     U32 still = 0;
     B32 loaded = 0;
+    U64 laid_out_loading = 0, laid_out_scrolling = 0;
     for(U64 i = 0; i < cap + 2000 && frames < cap; i += 1)
     {
       // A wheel notch a frame, once it has loaded.
-      UI_EventNode node = {.v = (UI_Event){.kind = UI_EventKind_Scroll, .pos = mouse, .delta_2f32 = v2f32(0, 1), .timestamp_us = now_us += 16667}};
+      UI_EventNode node = {.v = (UI_Event){.kind = UI_EventKind_Scroll, .pos = center_2f32(rect), .delta_2f32 = v2f32(0, 1), .timestamp_us = now_us += 16667}};
       UI_EventList events = {&node, &node, 1}, none = {0};
-      UI_AnimationInfo animation = {0};
-      U64 begin = now_time_us();
-      ui_begin_build(ws->os, loaded ? &events : &none, &ws->ui->icon_info, ws->theme, &animation, 1.f/60, 1.f/60);
-      ui_state->mouse = mouse;
-      UIShell_RegsScope(.window = ws->cfg_id, .panel = panel, .tab = address, .view = address)
-      UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(12)
-      {
-        wh_view_ui_direct(wh_renderer_from_name(str8_lit("text")), address, rect);
-      }
-      ui_end_build();
-      U64 took = now_time_us() - begin;
-      MemoryZeroStruct(&rd_state->cmds[0]);
+      UIShell_TextDiagFrame frame = uishell_text_diag_frame(ws, panel, address, rect, loaded ? &events : &none);
       top = rd_view_state_from_view(address, 0)->scroll_pos.y.idx;
       if(!loaded)
       {
+        laid_out_loading += frame.laid_out;
         // Loaded once the bar counts the file's lines: one more than it
         // ends, after its last newline.
-        String8 count = push_str8f(arena, "%llu lines", (unsigned long long)line_count+1);
-        for(UI_Box *b = ui_state->root; !ui_box_is_nil(b) && !loaded; b = ui_box_rec_df_pre(b, ui_state->root).next)
-        {
-          loaded = str8_match(ui_box_display_string(b), count, 0);
-        }
+        loaded = uishell_text_diag_shows_lines(line_count+1);
         if(!loaded) { sleep_ms(5); }
         continue;
       }
-      frame_us[frames++] = took;
+      laid_out_scrolling += frame.laid_out;
+      frame_us[frames++] = frame.took_us;
       still = top == last_top ? still + 1 : 0;
       last_top = top;
       if(still >= 30) { break; }
@@ -160,15 +242,152 @@ uishell_text_view_diagnostics(RD_WindowState *ws)
            (unsigned long long)p50, (unsigned long long)p95, (unsigned long long)max, (unsigned long long)start_mean, (unsigned long long)end_mean, (unsigned long long)total_us);
     TextCheck(loaded, "the 10k-line file opens in the text view");
     TextCheck(top > (S64)line_count - 100, "the wheel scrolls it to its end");
+    
+    //- The visual lines it keeps (#890): the rest runs a step a frame
+    // (uishell_text_view_layout_step), as the file's size, in its View's
+    // range, is read once a frame.
+    UIShell_TextDiagLayout *S = &uishell_text_diag_layout;
+    S->arena = arena_alloc();
+    S->path = push_str8_copy(S->arena, path);
+    S->line_count = line_count;
+    S->panel = panel;
+    S->address = address;
+    S->ui = test_ui;
+    S->laid_out[UIShell_TextDiagPhase_Loading] = laid_out_loading;
+    S->laid_out[UIShell_TextDiagPhase_Scrolling] = laid_out_scrolling;
+    S->tail = uishell_text_diag_rust(S->arena, UISHELL_TEXT_DIAG_APPENDED);
+    append_data_to_file_path(path, S->tail);
+    uishell_text_diag_next(S, UIShell_TextDiagPhase_Append);
     ws->ui = saved_window_ui;
     ui_select_state(saved_ui);
-    delete_file_at_path(path);
   }
 
   c_root_release(root);
   access_close(access);
   arena_release(arena);
-  fprintf(stderr, "text view diagnostics %s (%u failures)\n", failures == 0 ? "passed" : "failed", failures);
+  uishell_text_diag_layout.failures = failures;
+  rd_state->frame_diagnostic_defer = 1;
+  return 1;
+}
+
+internal B32
+uishell_text_view_layout_step(RD_WindowState *ws)
+{
+  UIShell_TextDiagLayout *S = &uishell_text_diag_layout;
+  // TextCheck counts into a local `failures`: carried in from the first
+  // pass and the steps before, and stored back for the steps after.
+  U32 failures = S->failures;
+  U64 lines = S->line_count, appended = UISHELL_TEXT_DIAG_APPENDED;
+  UI_State *saved_ui = ui_state, *saved_window_ui = ws->ui;
+  ws->ui = S->ui;
+  ui_select_state(S->ui);
+  Rng2F32 rect = r2f32p(0, 0, S->phase >= UIShell_TextDiagPhase_Narrowed ? 700 : 1200, 900);
+  UI_EventList none = {0};
+  U64 laid_out = uishell_text_diag_frame(ws, S->panel, S->address, rect, &none).laid_out;
+  S->laid_out[S->phase] += laid_out;
+  S->frames += 1;
+  B32 timed_out = now_time_us() > S->deadline_us;
+  B32 done = 0;
+  switch(S->phase)
+  {
+    default:{}break;
+    case UIShell_TextDiagPhase_Append:
+    {
+      S->shown[S->phase] = uishell_text_diag_shows_lines(lines+appended+1);
+      if(S->shown[S->phase] || timed_out) { uishell_text_diag_next(S, UIShell_TextDiagPhase_AfterAppend); }
+    }break;
+    case UIShell_TextDiagPhase_AfterAppend:
+    {
+      if(S->frames == 10)
+      {
+        // A line written in two parts: its first part keeps the line count,
+        // so the step ends with the frame that lays it out.
+        append_data_to_file_path(S->path, str8_lit("// partial"));
+        uishell_text_diag_next(S, UIShell_TextDiagPhase_Partial);
+      }
+    }break;
+    case UIShell_TextDiagPhase_Partial:
+    {
+      S->shown[S->phase] = laid_out != 0;
+      if(S->shown[S->phase] || timed_out)
+      {
+        append_data_to_file_path(S->path, str8_lit(" line\n"));
+        uishell_text_diag_next(S, UIShell_TextDiagPhase_Finished);
+      }
+    }break;
+    case UIShell_TextDiagPhase_Finished:
+    {
+      S->shown[S->phase] = uishell_text_diag_shows_lines(lines+appended+2);
+      if(S->shown[S->phase] || timed_out) { uishell_text_diag_next(S, UIShell_TextDiagPhase_Narrowed); }
+    }break;
+    case UIShell_TextDiagPhase_Narrowed:
+    {
+      uishell_text_diag_next(S, UIShell_TextDiagPhase_AfterNarrowed);
+    }break;
+    case UIShell_TextDiagPhase_AfterNarrowed:
+    {
+      // One byte changed in place, with a line appended: it grew, but its
+      // old bytes changed.
+      Temp scratch = scratch_begin(0, 0);
+      String8 edited = push_str8_cat(scratch.arena, uishell_text_diag_rust(scratch.arena, lines), S->tail);
+      edited = push_str8_cat(scratch.arena, edited, str8_lit("// partial line\n// one more\n"));
+      edited.str[3] = 'B';
+      write_data_to_file_path(S->path, edited);
+      scratch_end(scratch);
+      uishell_text_diag_next(S, UIShell_TextDiagPhase_Edited);
+    }break;
+    case UIShell_TextDiagPhase_Edited:
+    {
+      S->shown[S->phase] = uishell_text_diag_shows_lines(lines+appended+3);
+      if(S->shown[S->phase] || timed_out)
+      {
+        Temp scratch = scratch_begin(0, 0);
+        write_data_to_file_path(S->path, uishell_text_diag_rust(scratch.arena, lines));
+        scratch_end(scratch);
+        uishell_text_diag_next(S, UIShell_TextDiagPhase_Shrunk);
+      }
+    }break;
+    case UIShell_TextDiagPhase_Shrunk:
+    {
+      S->shown[S->phase] = uishell_text_diag_shows_lines(lines+1);
+      done = S->shown[S->phase] || timed_out;
+    }break;
+  }
+  ws->ui = saved_window_ui;
+  ui_select_state(saved_ui);
+  if(done)
+  {
+    U64 *n = S->laid_out;
+    printf("TEXT_VIEW_LAYOUT lines=%llu loading=%llu scrolling=%llu append=%llu after_append=%llu partial=%llu finished=%llu narrowed=%llu after_narrowed=%llu edited=%llu shrunk=%llu\n",
+           (unsigned long long)lines, (unsigned long long)n[UIShell_TextDiagPhase_Loading], (unsigned long long)n[UIShell_TextDiagPhase_Scrolling],
+           (unsigned long long)n[UIShell_TextDiagPhase_Append], (unsigned long long)n[UIShell_TextDiagPhase_AfterAppend],
+           (unsigned long long)n[UIShell_TextDiagPhase_Partial], (unsigned long long)n[UIShell_TextDiagPhase_Finished],
+           (unsigned long long)n[UIShell_TextDiagPhase_Narrowed], (unsigned long long)n[UIShell_TextDiagPhase_AfterNarrowed],
+           (unsigned long long)n[UIShell_TextDiagPhase_Edited], (unsigned long long)n[UIShell_TextDiagPhase_Shrunk]);
+    TextCheck(n[UIShell_TextDiagPhase_Loading] == lines+1, "opening the file lays out each of its lines once");
+    TextCheck(n[UIShell_TextDiagPhase_Scrolling] == 0, "frames over an unchanged file lay out no lines");
+    // A read of the file mid-append can show part of it first, and then lay
+    // out its partial last line again.
+    TextCheck(S->shown[UIShell_TextDiagPhase_Append] &&
+              n[UIShell_TextDiagPhase_Append] >= appended+1 && n[UIShell_TextDiagPhase_Append] <= appended+4,
+              "an append lays out the old last line and the new ones");
+    TextCheck(n[UIShell_TextDiagPhase_AfterAppend] == 0, "frames after the append lay out no lines");
+    TextCheck(S->shown[UIShell_TextDiagPhase_Partial] && n[UIShell_TextDiagPhase_Partial] == 1,
+              "a line appended without its newline lays out only the last line");
+    TextCheck(S->shown[UIShell_TextDiagPhase_Finished] && n[UIShell_TextDiagPhase_Finished] == 2,
+              "finishing that line lays it out again, and the new last line");
+    TextCheck(n[UIShell_TextDiagPhase_Narrowed] >= lines+appended+2 && n[UIShell_TextDiagPhase_AfterNarrowed] == 0,
+              "a narrower View lays out every line again, once");
+    TextCheck(S->shown[UIShell_TextDiagPhase_Edited] && n[UIShell_TextDiagPhase_Edited] >= lines+appended+3,
+              "an edit before the end lays out every line again");
+    TextCheck(S->shown[UIShell_TextDiagPhase_Shrunk] && n[UIShell_TextDiagPhase_Shrunk] >= lines+1,
+              "a file that shrinks lays out every line again");
+    delete_file_at_path(S->path);
+    arena_release(S->arena);
+    fprintf(stderr, "text view diagnostics %s (%u failures)\n", failures == 0 ? "passed" : "failed", failures);
+  }
+  S->failures = failures;
+  rd_state->frame_diagnostic_defer = done ? 0 : 1;
   return failures == 0;
 }
 #undef TextCheck

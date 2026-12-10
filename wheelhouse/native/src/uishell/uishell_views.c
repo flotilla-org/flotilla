@@ -2965,6 +2965,38 @@ EV_EXPAND_RULE_INFO_FUNCTION_DEF(shell_text)
   return info;
 }
 
+typedef struct UIShell_TextVisualLine UIShell_TextVisualLine;
+struct UIShell_TextVisualLine
+{
+  S64 line_num;
+  Rng1U64 range;
+  B32 first_in_line;
+};
+
+// A Text View's visual lines, kept from frame to frame (#890), and what they
+// were laid out for. A change to any of it but an append lays them all out
+// again; an append lays out only the old last line and what follows it.
+// What the text is called isn't kept: a file's content key names its size,
+// so it changes as the file grows, and the content hash says enough.
+typedef struct UIShell_TextLayout UIShell_TextLayout;
+struct UIShell_TextLayout
+{
+  Arena *arena;
+  UIShell_TextVisualLine *v;
+  U64 count;
+  U64 cap;
+  U128 hash;
+  U64 data_size;
+  U64 lines_count;
+  // The last line's first visual line: an append may have grown that line,
+  // so it is laid out again.
+  U64 tail_first_visual;
+  U64 wrap_bytes;
+  FNT_Tag font;
+  F32 font_size;
+  F32 tab_size;
+};
+
 typedef struct UIShell_TextViewState UIShell_TextViewState;
 struct UIShell_TextViewState
 {
@@ -2978,29 +3010,7 @@ struct UIShell_TextViewState
   // new View brings its code: in the content cache under this View's root.
   C_Root value_root;
   U128 value_hash;
-};
-
-typedef struct UIShell_TextVisualLine UIShell_TextVisualLine;
-struct UIShell_TextVisualLine
-{
-  S64 line_num;
-  Rng1U64 range;
-  B32 first_in_line;
-};
-
-typedef struct UIShell_TextVisualLineNode UIShell_TextVisualLineNode;
-struct UIShell_TextVisualLineNode
-{
-  UIShell_TextVisualLineNode *next;
-  UIShell_TextVisualLine v;
-};
-
-typedef struct UIShell_TextVisualLineList UIShell_TextVisualLineList;
-struct UIShell_TextVisualLineList
-{
-  UIShell_TextVisualLineNode *first;
-  UIShell_TextVisualLineNode *last;
-  U64 count;
+  UIShell_TextLayout layout;
 };
 
 typedef struct UIShell_TextVisualLineArray UIShell_TextVisualLineArray;
@@ -3046,37 +3056,49 @@ uishell_text_range_without_line_end(String8 data, Rng1U64 range)
   return range;
 }
 
-internal void
-uishell_text_visual_line_list_push(Arena *arena, UIShell_TextVisualLineList *list, UIShell_TextVisualLine v)
-{
-  UIShell_TextVisualLineNode *n = push_array(arena, UIShell_TextVisualLineNode, 1);
-  n->v = v;
-  SLLQueuePush(list->first, list->last, n);
-  list->count += 1;
-}
+// Visual lines laid out since launch: the text view diagnostics read it a
+// frame at a time.
+global U64 uishell_text_visual_lines_laid_out = 0;
 
-internal UIShell_TextVisualLineArray
-uishell_text_visual_line_array_from_list(Arena *arena, UIShell_TextVisualLineList *list)
+internal void
+uishell_text_layout_reserve(UIShell_TextLayout *layout, U64 cap)
 {
-  UIShell_TextVisualLineArray array = {0};
-  array.count = list->count;
-  array.v = push_array(arena, UIShell_TextVisualLine, array.count);
-  U64 idx = 0;
-  for(UIShell_TextVisualLineNode *n = list->first; n != 0; n = n->next, idx += 1)
+  if(layout->cap < cap)
   {
-    array.v[idx] = n->v;
+    Arena *arena = arena_alloc(.reserve_size = cap*sizeof(UIShell_TextVisualLine) + KB(64), .flags = ArenaFlag_NoChain);
+    UIShell_TextVisualLine *v = push_array_no_zero(arena, UIShell_TextVisualLine, cap);
+    if(layout->count != 0) { MemoryCopy(v, layout->v, layout->count*sizeof(UIShell_TextVisualLine)); }
+    if(layout->arena != 0) { arena_release(layout->arena); }
+    layout->arena = arena;
+    layout->v = v;
+    layout->cap = cap;
   }
-  return array;
 }
 
 internal void
-uishell_text_push_visual_lines_for_line(Arena *arena, UIShell_TextVisualLineList *list, String8 data, TXT_TextInfo *info, S64 line_num, U64 max_bytes_per_visual_line, B32 do_wrap)
+uishell_text_layout_release(UIShell_TextLayout *layout)
+{
+  if(layout->arena != 0) { arena_release(layout->arena); }
+  MemoryZeroStruct(layout);
+}
+
+internal void
+uishell_text_layout_push(UIShell_TextLayout *layout, UIShell_TextVisualLine v)
+{
+  if(layout->count == layout->cap) { uishell_text_layout_reserve(layout, Max(1024, layout->cap*2)); }
+  layout->v[layout->count] = v;
+  layout->count += 1;
+  uishell_text_visual_lines_laid_out += 1;
+}
+
+internal void
+uishell_text_push_visual_lines_for_line(UIShell_TextLayout *layout, String8 data, TXT_TextInfo *info, S64 line_num, U64 max_bytes_per_visual_line)
 {
   Rng1U64 line_range = uishell_text_range_without_line_end(data, info->lines_ranges[line_num-1]);
   U64 line_size = dim_1u64(line_range);
-  if(!do_wrap || line_size <= max_bytes_per_visual_line || max_bytes_per_visual_line <= 4)
+  if(line_size <= max_bytes_per_visual_line || max_bytes_per_visual_line <= 4)
   {
-    uishell_text_visual_line_list_push(arena, list, (UIShell_TextVisualLine){line_num, line_range, 1});
+    uishell_text_layout_push(layout, (UIShell_TextVisualLine){line_num, line_range, 1});
   }
   else
   {
@@ -3101,7 +3123,7 @@ uishell_text_push_visual_lines_for_line(Arena *arena, UIShell_TextVisualLineList
           split = target;
         }
       }
-      uishell_text_visual_line_list_push(arena, list, (UIShell_TextVisualLine){line_num, r1u64(start, split), visual_idx == 0});
+      uishell_text_layout_push(layout, (UIShell_TextVisualLine){line_num, r1u64(start, split), visual_idx == 0});
       start = split;
       while(start < line_opl && char_is_space(data.str[start]))
       {
@@ -3111,16 +3133,47 @@ uishell_text_push_visual_lines_for_line(Arena *arena, UIShell_TextVisualLineList
   }
 }
 
-internal UIShell_TextVisualLineArray
-uishell_text_visual_line_array_from_info(Arena *arena, String8 data, TXT_TextInfo *info, U64 max_bytes_per_visual_line, B32 do_wrap)
+// `wrap_bytes` is max_U64 when the View doesn't wrap. `info` has lines.
+internal void
+uishell_text_layout_update(UIShell_TextLayout *layout, U128 hash, String8 data, TXT_TextInfo *info,
+                           U64 wrap_bytes, FNT_Tag font, F32 font_size, F32 tab_size)
 {
-  UIShell_TextVisualLineList list = {0};
-  for(S64 line_num = 1; line_num <= (S64)info->lines_count; line_num += 1)
+  B32 same_shape = (layout->arena != 0 &&
+                    layout->wrap_bytes == wrap_bytes &&
+                    fnt_tag_match(layout->font, font) &&
+                    layout->font_size == font_size &&
+                    layout->tab_size == tab_size);
+  if(same_shape && u128_match(layout->hash, hash)) { return; }
+  // An append keeps every byte where it was, which the content hash of the
+  // old size's prefix shows. Only '\n' ends a line, so every old line but
+  // the last is then unchanged, and the last still starts where it did.
+  B32 appended = (same_shape && layout->lines_count != 0 &&
+                  layout->data_size <= data.size &&
+                  layout->lines_count <= info->lines_count &&
+                  u128_match(u128_hash_from_str8(str8_prefix(data, layout->data_size)), layout->hash));
+  S64 first_line = 1;
+  if(appended)
   {
-    uishell_text_push_visual_lines_for_line(arena, &list, data, info, line_num, max_bytes_per_visual_line, do_wrap);
+    layout->count = layout->tail_first_visual;
+    first_line = (S64)layout->lines_count;
   }
-  UIShell_TextVisualLineArray array = uishell_text_visual_line_array_from_list(arena, &list);
-  return array;
+  else
+  {
+    uishell_text_layout_release(layout);
+    uishell_text_layout_reserve(layout, Max(1024, info->lines_count));
+  }
+  for(S64 line_num = first_line; line_num <= (S64)info->lines_count; line_num += 1)
+  {
+    if(line_num == (S64)info->lines_count) { layout->tail_first_visual = layout->count; }
+    uishell_text_push_visual_lines_for_line(layout, data, info, line_num, wrap_bytes);
+  }
+  layout->hash = hash;
+  layout->data_size = data.size;
+  layout->lines_count = info->lines_count;
+  layout->wrap_bytes = wrap_bytes;
+  layout->font = font;
+  layout->font_size = font_size;
+  layout->tab_size = tab_size;
 }
 
 internal TxtRng
@@ -3472,8 +3525,9 @@ uishell_text_embed(UIShell_TextEmbedParams *p, UIShell_TextViewState *tv, String
   F32 advance = fnt_column_size_from_tag_size(font, font_size);
   U64 line_count = p->info->lines_count;
   F32 line_num_width = p->show_line_numbers ? floor_f32(advance*(log10(ClampBot(1, line_count))+3)) : 0;
+  // Unwrapped, row i is line i+1: only the rows that show are built.
   UIShell_TextVisualLineArray lines = {0};
-  if(line_count != 0) { lines = uishell_text_visual_line_array_from_info(scratch.arena, p->data, p->info, max_U64, 0); }
+  lines.count = line_count;
   // The slice pads its text by three quarters of the font size each side.
   result.text_x = line_num_width + font_size*0.75f;
   result.content_dim = v2f32(line_num_width + advance*p->info->lines_max_size + font_size*1.5f, row_height*lines.count);
@@ -3483,6 +3537,12 @@ uishell_text_embed(UIShell_TextEmbedParams *p, UIShell_TextViewState *tv, String
   S64 first = Clamp(0, (S64)floor_f32(top/row_height), (S64)lines.count);
   S64 opl = Clamp(first, (S64)ceil_f32(bottom/row_height), (S64)lines.count);
   result.lines_built = r1s64(first, opl);
+  UIShell_TextVisualLine *shown = push_array(scratch.arena, UIShell_TextVisualLine, (U64)(opl - first));
+  for(S64 row = first; row < opl; row += 1)
+  {
+    Rng1U64 range = uishell_text_range_without_line_end(p->data, p->info->lines_ranges[row]);
+    shown[row - first] = (UIShell_TextVisualLine){row+1, range, 1};
+  }
   UI_Box *clip = &ui_nil_box;
   UI_Rect(p->rect) { clip = ui_build_box_from_string(UI_BoxFlag_Floating|UI_BoxFlag_Clip, key_string); }
   UI_Parent(clip) UI_Focus(UI_FocusKind_On)
@@ -3496,7 +3556,7 @@ uishell_text_embed(UIShell_TextEmbedParams *p, UIShell_TextViewState *tv, String
     UI_Parent(at) if(opl > first)
     {
       UIShell_TextSliceParams slice = {0};
-      slice.lines = lines.v + first;
+      slice.lines = shown;
       slice.line_count = (U64)(opl - first);
       slice.text_info = p->info;
       slice.text_data = p->data;
@@ -3518,15 +3578,14 @@ uishell_text_embed(UIShell_TextEmbedParams *p, UIShell_TextViewState *tv, String
 internal S64
 uishell_text_visual_row_from_line(UIShell_TextVisualLineArray *lines, S64 line_num)
 {
-  S64 result = 0;
-  for(U64 idx = 0; idx < lines->count; idx += 1)
+  // Rows are in line order: the first row of `line_num`, or 0 if none.
+  U64 lo = 0, hi = lines->count;
+  while(lo < hi)
   {
-    if(lines->v[idx].line_num == line_num)
-    {
-      result = (S64)idx;
-      break;
-    }
+    U64 mid = lo + (hi - lo)/2;
+    if(lines->v[mid].line_num < line_num) { lo = mid + 1; } else { hi = mid; }
   }
+  S64 result = (lo < lines->count && lines->v[lo].line_num == line_num) ? (S64)lo : 0;
   return result;
 }
 
@@ -3566,6 +3625,7 @@ uishell_text_view_release(void *user_data)
   if(tv->value_root.u64[0] != 0) { c_root_release(tv->value_root); }
   tv->value_root = (C_Root){0};
   tv->value_hash = u128_zero();
+  uishell_text_layout_release(&tv->layout);
 }
 
 // The text view over `text_key`'s text, in `ctx`'s rect: what a file's, a
@@ -3672,7 +3732,10 @@ uishell_text_view_body(WH_ViewContext *ctx, UIShell_TextViewState *tv, C_Key tex
   UIShell_TextVisualLineArray visual_lines = {0};
   if(info.lines_count != 0)
   {
-    visual_lines = uishell_text_visual_line_array_from_info(scratch.arena, data, &info, max_bytes_per_visual_line, do_wrap);
+    uishell_text_layout_update(&tv->layout, hash, data, &info, do_wrap ? max_bytes_per_visual_line : max_U64,
+                               code_font, code_font_size, code_glyph_advance*4.f);
+    visual_lines.v = tv->layout.v;
+    visual_lines.count = tv->layout.count;
   }
   S64 visible_visual_line_count = ClampBot(1, (S64)(list_dim.y/row_height_px));
   Rng1S64 scroll_idx_rng = r1s64(0, ClampBot(0, (S64)visual_lines.count-1));
@@ -3857,6 +3920,8 @@ WH_VIEW_UI_FUNCTION_DEF(shell_text)
   FileProperties props = properties_from_file_path(file_path);
   Rng1U64 range = rd_space_range_from_eval(eval);
   C_Key text_key = rd_key_from_eval_space_range(eval.space, range, 1);
+  // The text view sets no other release hook; its user data is `tv`.
+  rd_view_state_from_view(ctx->settings.view, 0)->release_user_data = uishell_text_view_release;
   String8 value = wh_view_setting(ctx, str8_lit("text"));
   if(value.size == 0 && tv->value_root.u64[0] != 0) { uishell_text_view_release(tv); }
   if(file_path.size == 0 && value.size != 0)
@@ -3864,8 +3929,6 @@ WH_VIEW_UI_FUNCTION_DEF(shell_text)
     if(tv->value_root.u64[0] == 0)
     {
       tv->value_root = c_root_alloc();
-      // The text view sets no other release hook; its user data is `tv`.
-      rd_view_state_from_view(ctx->settings.view, 0)->release_user_data = uishell_text_view_release;
     }
     text_key = c_key_make(tv->value_root, c_id_make(0, 0));
     U128 value_hash = u128_hash_from_str8(value);
