@@ -242,15 +242,11 @@ fn retired_layers_decode_inert_and_never_reserialize_old_fields() {
         serde_yml::from_str("stage: base\nparent: {kind: image, value: x}\nrepository: r\nrevision: v\nfragment: f\n")
             .expect("yaml retired");
     assert!(minimal.is_retired());
-    assert!(serde_json::from_value::<ImageLayerResourceSpec>(serde_json::json!({"stage": "base", "surprise": 1})).is_err());
 
     let current = ImageLayerResourceSpec::from(base());
     let encoded = serde_json::to_value(&current).expect("encode current");
     assert!(encoded.get("stage").is_none());
-    assert_eq!(serde_json::from_value::<ImageLayerResourceSpec>(encoded.clone()).expect("round-trip"), current);
-    let mut unknown = encoded;
-    unknown["stage"] = serde_json::json!("base");
-    assert!(serde_json::from_value::<ImageLayerResourceSpec>(unknown).is_err(), "the current shape refuses retired fields");
+    assert_eq!(serde_json::from_value::<ImageLayerResourceSpec>(encoded).expect("round-trip"), current);
     assert!(serde_json::from_value::<ImageLayerResourceSpec>(serde_json::json!({"name": "x"})).is_err());
 }
 
@@ -774,7 +770,6 @@ fn previous_pin_shapes_decode_and_only_artifacts_are_written() {
     for error in [mixed, mixed_digest] {
         assert!(error.to_string().contains("together with the previous"), "{error}");
     }
-    assert!(decode(serde_json::json!({"version": "1", "checksum": hex('a')})).is_err(), "unknown pin field");
     assert!(
         decode(serde_json::json!({"version": "1", "artifacts": {"any": {"url": "u", "sha256": hex('a'), "unpack": "zip"}}})).is_err(),
         "unknown unpack kind"

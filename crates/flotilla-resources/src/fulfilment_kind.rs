@@ -54,7 +54,8 @@ impl Serialize for FulfilmentGrant {
 
 impl<'de> Deserialize<'de> for FulfilmentGrant {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        // ADR 0047: remove legacy tagged variants one roll after generation 1.
+        // Shim `fulfilment-grant-tagged`: reads the old tagged variants. Retires when no stored
+        // FulfilmentKind holds one.
         #[derive(Deserialize)]
         #[serde(untagged)]
         enum Record {
@@ -274,9 +275,8 @@ pub fn version_at_least(actual: &str, required: &str) -> bool {
 pub struct FulfilmentKindSpec {
     pub host_ref: String,
     pub pool: String,
-    /// Billing class used after the least-privilege cut. Old records default
-    /// to owned capacity for the N to N+1 stored-data window (ADR 0047).
-    /// Remove this decoder default one fleet roll after the field is written everywhere.
+    /// Billing class used after the least-privilege cut. Shim `fulfilment-cost-class-default`: a
+    /// record without it reads as owned capacity. Retires when every stored FulfilmentKind holds it.
     #[serde(default)]
     #[builder(default)]
     pub cost_class: FulfilmentCostClass,
@@ -339,8 +339,9 @@ pub enum FulfilmentRealisation {
         image: Option<crate::PlacementImageSource>,
     },
     HostDirect,
-    /// A cloud sandbox kind from before kinds named their drydockd. It is read, never written
-    /// or selected. Remove one roll after the drydock realisation lands.
+    /// Shim `retired-cloud-sandbox-realisation`: a cloud sandbox kind from before kinds named their
+    /// drydockd. It is read, never written or selected. Retires when no stored FulfilmentKind
+    /// holds one.
     #[serde(alias = "cloud_sandbox_per_vessel")]
     RetiredCloudSandbox,
 }

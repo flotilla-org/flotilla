@@ -14,7 +14,7 @@ impl Resource for Issue {
     type Status = IssueStatus;
     type StatusPatch = IssueStatusPatch;
 
-    const API_PATHS: ApiPaths = ApiPaths { group: "flotilla.work", version: "v1", plural: "issues", kind: "Issue" };
+    const API_PATHS: ApiPaths = ApiPaths { group: "flotilla.work", version: crate::resource::API_VERSION, plural: "issues", kind: "Issue" };
     const REPLICATION_CLASS: ReplicationClass = ReplicationClass::Observations;
 
     const RANKED_REPLICA_READS: bool = true;

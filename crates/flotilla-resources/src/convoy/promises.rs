@@ -85,7 +85,6 @@ pub struct Promise {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Submission {
     pub reference: String,
-    /// ADR 0047: one-roll decoder shim for optional submission evidence.
     #[serde(default)]
     pub metadata: BTreeMap<String, String>,
     /// When it was submitted; absent where the reader holds only the engine's record, which does

@@ -25,7 +25,8 @@ pub struct VesselSpec {
     pub convoy_ref: String,
     /// The within-convoy vessel name (the requirement / work key, e.g. `implement`).
     pub vessel_name: String,
-    // Drop the alias one roll after the rename.
+    // Shim `vessel-policy-ref-aliases`: reads the old name `placement_policy_ref`. Retires when no
+    // stored vessel spec holds it.
     #[serde(alias = "placement_policy_ref")]
     pub fulfilment_kind_ref: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -38,8 +39,9 @@ pub enum VesselPhase {
     Pending,
     Provisioning,
     Ready,
-    // Retired unwritten TearingDown decodes as Interrupted, the nearest live
-    // recoverable state, not a semantic rename. ADR 0047: remove one roll after #2917.
+    // Shim `vessel-tearing-down-as-interrupted`: the retired, unwritten `TearingDown` reads as
+    // Interrupted, the nearest live recoverable state, not a semantic rename. Retires when no
+    // stored vessel holds it.
     #[serde(alias = "TearingDown")]
     Interrupted,
     Lost,
@@ -62,10 +64,10 @@ pub struct VesselStatus {
     pub placement_decision: Option<PlacementDecision>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
-    // Drop the alias one roll after the rename.
+    // Shim `vessel-policy-ref-aliases`: reads the old names `observed_policy_ref` and
+    // `observed_policy_version`. Retires when no stored vessel status holds them.
     #[serde(default, alias = "observed_policy_ref", skip_serializing_if = "Option::is_none")]
     pub observed_kind_ref: Option<String>,
-    // Drop the alias one roll after the rename.
     #[serde(default, alias = "observed_policy_version", skip_serializing_if = "Option::is_none")]
     pub observed_kind_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -73,7 +75,8 @@ pub struct VesselStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_ref: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    // ADR 0047: remove image_digest alias one roll after generation 1.
+    // Shim `image-digest-alias`: reads the old name `image_digest`. Retires when no stored vessel
+    // or environment status holds it.
     #[serde(alias = "image_digest")]
     pub local_image_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -127,7 +130,6 @@ impl VesselStorage {
 /// A vessel's frozen image: the composed identity, then the built digest once
 /// provisioning resolves it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct VesselImage {
     pub identity: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

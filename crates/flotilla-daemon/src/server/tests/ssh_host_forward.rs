@@ -15,7 +15,7 @@ use std::{
 
 use flotilla_protocol::{
     AgentEventType, AgentHarness, AgentHookEvent, AgentHookTerminalRef, AttachableId, Command, CommandAction, CommandValue,
-    CrewCommandContext, DaemonEvent, EnvironmentId, Message, NodeId, Request, Response, ResponseResult, PROTOCOL_VERSION,
+    CrewCommandContext, DaemonEvent, EnvironmentId, Message, NodeId, Request, Response, ResponseResult,
 };
 use flotilla_resources::Convoy;
 use flotilla_test_support::TestSocketDir;
@@ -117,13 +117,10 @@ impl Fixture {
         let session = unix_message_session(tokio::net::UnixStream::connect(socket).await.expect("connect forwarded socket"));
         session
             .write(Message::Hello {
-                protocol_version: PROTOCOL_VERSION,
+                protocol_version: flotilla_protocol::versions::Interface::Vessel.range().current,
+                oldest_version: Some(flotilla_protocol::versions::Interface::Vessel.range().oldest),
                 node_id: NodeId::new("client"),
-                display_name: flotilla_protocol::hello_display_name(
-                    "client",
-                    flotilla_daemon_api::build_info::build_id(),
-                    flotilla_protocol::PROTOCOL_FINGERPRINT,
-                ),
+                display_name: flotilla_protocol::hello_display_name("client", flotilla_daemon_api::build_info::build_id()),
                 session_id: uuid::Uuid::new_v4(),
                 connection_role: Some(flotilla_protocol::ConnectionRole::Client),
                 surface: None,

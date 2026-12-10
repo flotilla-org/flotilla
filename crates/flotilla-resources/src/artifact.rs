@@ -14,7 +14,8 @@ impl Resource for Artifact {
     type Status = ArtifactStatus;
     type StatusPatch = ArtifactStatusPatch;
 
-    const API_PATHS: ApiPaths = ApiPaths { group: "flotilla.work", version: "v1", plural: "artifacts", kind: "Artifact" };
+    const API_PATHS: ApiPaths =
+        ApiPaths { group: "flotilla.work", version: crate::resource::API_VERSION, plural: "artifacts", kind: "Artifact" };
     const QUERYABLE_FIELDS: &'static [&'static str] = &["metadata.name", "spec.convoy"];
     const REPLICATION_CLASS: ReplicationClass = ReplicationClass::HomeBoundRuntime;
 

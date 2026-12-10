@@ -30,6 +30,7 @@ pub mod result_set;
 pub mod snapshot;
 pub mod step;
 pub mod subject;
+pub mod versions;
 pub mod view_address;
 
 use std::fmt;
@@ -251,38 +252,16 @@ pub use snapshot::{CategoryLabels, ProviderError, RepoInfo, RepoKey, RepoLabels}
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ConfigLabel(pub String);
 
-pub const PROTOCOL_VERSION: u32 = 21;
-
-/// Deterministic SHA-256 over the relative paths and contents beneath this
-/// crate's `src` directory.
-pub const PROTOCOL_FINGERPRINT: &str = env!("FLOTILLA_PROTOCOL_FINGERPRINT");
-
 const BUILD_ID_SEPARATOR: &str = "\u{1f}flotilla-build:";
-const PROTOCOL_FINGERPRINT_SEPARATOR: &str = "\u{1f}flotilla-protocol:";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HelloBuildInfo<'a> {
-    pub build_id: &'a str,
-    pub protocol_fingerprint: &'a str,
+/// Add this binary's diagnostic build identity to a Hello display name.
+pub fn hello_display_name(label: &str, build_id: &str) -> String {
+    format!("{label}{BUILD_ID_SEPARATOR}{build_id}")
 }
 
-/// Add this binary's diagnostic build identity and protocol fingerprint to a
-/// Hello display name without changing the wire shape.
-pub fn hello_display_name(label: &str, build_id: &str, protocol_fingerprint: &str) -> String {
-    format!("{label}{BUILD_ID_SEPARATOR}{build_id}{PROTOCOL_FINGERPRINT_SEPARATOR}{protocol_fingerprint}")
-}
-
-/// Extract the build metadata advertised in a Hello display name.
-///
-/// Missing metadata cannot prove compatibility, so callers should reject a
-/// normal session while retaining any deliberately wider admission path.
-pub fn hello_build_info(display_name: &str) -> Option<HelloBuildInfo<'_>> {
-    let (_, metadata) = display_name.rsplit_once(BUILD_ID_SEPARATOR)?;
-    let (build_id, protocol_fingerprint) = metadata.split_once(PROTOCOL_FINGERPRINT_SEPARATOR)?;
-    if build_id.is_empty() || protocol_fingerprint.is_empty() {
-        return None;
-    }
-    Some(HelloBuildInfo { build_id, protocol_fingerprint })
+/// The diagnostic build identity a Hello display name carries, if any.
+pub fn hello_build_id(display_name: &str) -> Option<&str> {
+    display_name.rsplit_once(BUILD_ID_SEPARATOR).map(|(_, build_id)| build_id).filter(|build_id| !build_id.is_empty())
 }
 
 /// Key for identifying an event stream in replay cursors.
@@ -534,7 +513,11 @@ pub enum Message {
     Event { event: Box<DaemonEvent> },
     #[serde(rename = "hello")]
     Hello {
+        /// The newest version this side speaks of the socket's interface ([`versions::Interface`]).
         protocol_version: u32,
+        /// The oldest version this side speaks of it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        oldest_version: Option<u32>,
         node_id: NodeId,
         display_name: String,
         #[serde(default = "uuid::Uuid::nil")]

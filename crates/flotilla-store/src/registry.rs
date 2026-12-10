@@ -4,7 +4,6 @@ use serde::{de::IntoDeserializer, Deserialize};
 use serde_json::Value;
 
 use crate::{
-    api_version,
     host::HostStatus,
     replica::{LAST_SYNCED_AT_ANNOTATION, ORIGIN_ROOT_ANNOTATION},
     AccessDelivery, AccountBinding, AccountProvision, Artifact, ChangeRequest, Checkout, Clone as CloneResource, Convoy, ConvoyEnsure,
@@ -242,9 +241,16 @@ pub fn resource_document_spec_hash(document: &Value) -> Result<String, ResourceE
     dispatch_resource_kind!(lookup_resource_kind(kind)?.resource, typed_spec_hash(spec, &labels))
 }
 
-/// Decode a complete resource document against this binary's registered types.
+/// Decode a complete resource document against this binary's registered types,
+/// refusing every field in its spec and status that they do not declare.
 /// Manifests without a status remain valid inputs.
 pub fn validate_resource_document(document: &Value) -> Result<(), ResourceError> {
+    refuse_unknown(read_resource_document(document)?)
+}
+
+/// [`validate_resource_document`] for a document this build reads but did not write: the
+/// fields its spec and status hold that this build does not declare are returned, not refused.
+pub fn read_resource_document(document: &Value) -> Result<Vec<String>, ResourceError> {
     let decoded: DynamicApplyDocument = serde_path_to_error::deserialize(document.clone().into_deserializer())
         .map_err(|error| ResourceError::decode(format!("decode resource document at {}: {error}", error.path())))?;
     let version = document
@@ -252,16 +258,44 @@ pub fn validate_resource_document(document: &Value) -> Result<(), ResourceError>
         .and_then(Value::as_str)
         .ok_or_else(|| ResourceError::decode("decode resource document: missing or non-string apiVersion"))?;
     let registered = lookup_resource_kind(&decoded.kind)?;
-    let expected = dispatch_resource_kind!(registered.resource, api_version_typed());
-    if version != expected {
-        return Err(ResourceError::decode(format!("apiVersion: expected {expected}, got {version}")));
-    }
-    dispatch_resource_kind!(registered.resource, validate_typed_spec(&decoded.spec))?;
-    if let Some(status) = document.get("status").filter(|status| !status.is_null()) {
+    agree_api_version(version, dispatch_resource_kind!(registered.resource, api_group_typed()))?;
+    let status = document.get("status").filter(|status| !status.is_null());
+    if let Some(status) = status {
         dispatch_resource_kind!(registered.resource, validate_observation_decisions(status))?;
-        dispatch_resource_kind!(registered.resource, decode_typed_status(status))?;
     }
-    Ok(())
+    undeclared_fields(registered, Some(&decoded.spec), status)
+}
+
+/// Refuses a document whose spec or status holds a field this build's type for its kind
+/// does not declare, naming each; checks nothing else.
+pub fn refuse_unknown_resource_fields(document: &Value) -> Result<(), ResourceError> {
+    let kind = document.get("kind").and_then(Value::as_str).ok_or_else(|| ResourceError::decode("kind: missing or non-string"))?;
+    let registered = lookup_resource_kind(kind)?;
+    refuse_unknown(undeclared_fields(registered, document.get("spec"), document.get("status").filter(|status| !status.is_null()))?)
+}
+
+/// The paths of the fields `spec` and `status` hold that `registered`'s types do not declare.
+fn undeclared_fields(
+    registered: &RegisteredResourceKind,
+    spec: Option<&Value>,
+    status: Option<&Value>,
+) -> Result<Vec<String>, ResourceError> {
+    let mut unknown = match spec {
+        Some(spec) => dispatch_resource_kind!(registered.resource, authored_spec(spec))?,
+        None => Vec::new(),
+    };
+    if let Some(status) = status {
+        unknown.extend(dispatch_resource_kind!(registered.resource, authored_status(status))?);
+    }
+    Ok(unknown)
+}
+
+fn refuse_unknown(unknown: Vec<String>) -> Result<(), ResourceError> {
+    if unknown.is_empty() {
+        Ok(())
+    } else {
+        Err(ResourceError::decode(format!("unknown fields: {}", unknown.join(", "))))
+    }
 }
 
 /// Decode both persisted halves of a resource without applying current write validation.
@@ -270,10 +304,7 @@ pub fn decode_stored_resource_document(document: &Value) -> Result<(), ResourceE
     let version =
         document.get("apiVersion").and_then(Value::as_str).ok_or_else(|| ResourceError::decode("apiVersion: missing or non-string"))?;
     let registered = lookup_resource_kind(kind)?;
-    let expected = dispatch_resource_kind!(registered.resource, api_version_typed());
-    if version != expected {
-        return Err(ResourceError::decode(format!("apiVersion: expected {expected}, got {version}")));
-    }
+    agree_api_version(version, dispatch_resource_kind!(registered.resource, api_group_typed()))?;
     let spec = document.get("spec").ok_or_else(|| ResourceError::decode("spec: missing"))?;
     dispatch_resource_kind!(registered.resource, validate_typed_spec(spec))?;
     if let Some(status) = document.get("status").filter(|status| !status.is_null()) {
@@ -309,6 +340,34 @@ fn validate_typed_spec<T: Resource>(spec: &Value) -> Result<(), ResourceError> {
     serde_path_to_error::deserialize::<_, T::Spec>(spec.clone().into_deserializer())
         .map(|_| ())
         .map_err(|error| ResourceError::decode(format!("spec.{}: {error}", error.path())))
+}
+
+fn authored_spec<T: Resource>(spec: &Value) -> Result<Vec<String>, ResourceError> {
+    authored::<T::Spec>(spec, "spec")
+}
+
+fn authored_status<T: Resource>(status: &Value) -> Result<Vec<String>, ResourceError> {
+    authored::<T::Status>(status, "status")
+}
+
+/// Decodes `value`, returning the paths of the fields the type does not declare.
+fn authored<T: serde::de::DeserializeOwned>(value: &Value, part: &str) -> Result<Vec<String>, ResourceError> {
+    let mut unknown = Vec::new();
+    let mut note = |path: serde_ignored::Path<'_>| unknown.push(field_path(part, &path));
+    let ignored = serde_ignored::Deserializer::new(value.clone().into_deserializer(), &mut note);
+    serde_path_to_error::deserialize::<_, T>(ignored)
+        .map_err(|error| ResourceError::decode(format!("{part}.{}: {error}", error.path())))?;
+    Ok(unknown)
+}
+
+fn field_path(part: &str, path: &serde_ignored::Path<'_>) -> String {
+    use serde_ignored::Path;
+    match path {
+        Path::Root => part.to_owned(),
+        Path::Seq { parent, index } => format!("{}[{index}]", field_path(part, parent)),
+        Path::Map { parent, key } => format!("{}.{key}", field_path(part, parent)),
+        Path::Some { parent } | Path::NewtypeStruct { parent } | Path::NewtypeVariant { parent } => field_path(part, parent),
+    }
 }
 
 fn typed_spec_hash<T: Resource>(spec: &Value, labels: &BTreeMap<String, String>) -> Result<String, ResourceError> {
@@ -408,8 +467,12 @@ fn apply_host_heartbeat_readiness<T: Resource>(value: &mut Value) -> Result<(), 
     Ok(())
 }
 
-fn api_version_typed<T: Resource>() -> String {
-    api_version(T::API_PATHS)
+fn api_group_typed<T: Resource>() -> &'static str {
+    T::API_PATHS.group
+}
+
+fn agree_api_version(version: &str, group: &str) -> Result<u32, ResourceError> {
+    flotilla_protocol::versions::agree_api_version(version, group).map_err(ResourceError::decode)
 }
 
 #[cfg(test)]
@@ -417,6 +480,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::api_version;
 
     // Finite authoring contract: missing, null and string decisions are invalid;
     // both boolean choices work. Stored legacy records remain readable.

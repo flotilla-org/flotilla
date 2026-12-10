@@ -1221,7 +1221,7 @@ async fn seed_codex_workspace_trust(
     let mut document = source.parse::<DocumentMut>().map_err(|error| format!("parse Codex config {}: {error}", config.path.display()))?;
     if contained {
         // Invocation overrides are the single owner of crew hooks. Remove the
-        // previous generation's home definitions so Codex does not discover
+        // older home definitions so Codex does not discover
         // and execute both layers (#3823). Preserve unrelated user hooks.
         // Empty groups intentionally retain matcher indices for user trust;
         // features.hooks stays enabled for hooks owned by other integrations.

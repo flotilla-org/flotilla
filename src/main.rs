@@ -3,10 +3,7 @@ use flotilla_cli::cli::args::{
     attach_mode, AttachArgs, Cli, CompleteArgs, CompletionsArgs, DaemonArgs, DaemonSubCommand, DomainCommand, FleetSubCommand, HookArgs,
     LogsArgs, LsArgs, SubCommand, TopologyArgs, ViewArgs, WaitArgs,
 };
-use flotilla_client::{
-    binary_version, build_id,
-    reconnect::{incompatible_daemon_reexec_failure, reexec_current_process, should_reexec_for_incompatible_daemon, REEXEC_BUILD_ENV},
-};
+use flotilla_client::binary_version;
 use flotilla_protocol::{commands::CommandValue, output::OutputFormat, Command, CommandAction};
 use flotilla_provider_runtime::ProcessCommandRunner;
 
@@ -23,13 +20,6 @@ use cli::{
 // Parsing and dispatch run in sequence rather than nested: clap's derived
 // builders and the dispatch future both need large frames in unoptimised
 // builds, and stacking them overflowed Windows' 1 MiB main thread (#2588).
-fn allows_daemon_reexec(command: &Option<SubCommand>) -> bool {
-    !matches!(
-        command,
-        Some(SubCommand::Fleet { command: Some(FleetSubCommand::Check | FleetSubCommand::Spread | FleetSubCommand::Status) })
-    )
-}
-
 fn main() -> Result<()> {
     flotilla_daemon_api::build_info::initialize_build_id(env!("FLOTILLA_BUILD_ID"));
     rigging_tls::install_default_provider();
@@ -37,9 +27,7 @@ fn main() -> Result<()> {
     let mut cli = Cli::try_parse_with_version(env!("CARGO_PKG_VERSION"), binary_version(env!("CARGO_PKG_VERSION")))
         .unwrap_or_else(|error| exit_cli_parse_error(error));
     let format = OutputFormat::from_json_flag(cli.json);
-    let remote_daemon_selected = cli.remote_daemon().is_ok_and(|endpoint| endpoint.is_some());
     let command = cli.command.take();
-    let allow_daemon_reexec = allows_daemon_reexec(&command);
 
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     let result = runtime.block_on(Box::pin(run_command(cli, command, format)));
@@ -49,16 +37,6 @@ fn main() -> Result<()> {
         std::process::exit(status);
     }
 
-    if let Err(error) = &result {
-        let message = format!("{error:?}");
-        let already_reexecuted = std::env::var(REEXEC_BUILD_ENV).ok();
-        if allow_daemon_reexec && should_reexec_for_incompatible_daemon(&message, already_reexecuted.as_deref(), remote_daemon_selected) {
-            std::env::set_var(REEXEC_BUILD_ENV, build_id());
-            if let Err(reexec_error) = reexec_current_process() {
-                return Err(color_eyre::eyre::eyre!(incompatible_daemon_reexec_failure(&message, &reexec_error)));
-            }
-        }
-    }
     result
 }
 
@@ -196,23 +174,4 @@ fn exit_cli_parse_error(error: clap::Error) -> ! {
         eprintln!("\n{hint}");
     }
     std::process::exit(exit_code)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use clap::Parser;
-
-    // Installer readiness and diagnostics must query the selected generation;
-    // an incompatible wire generation must not cause either command to re-exec its CLI.
-    #[test]
-    fn installer_health_commands_require_exact_wire_generation() {
-        for subcommand in ["check", "spread"] {
-            let cli = Cli::try_parse_from(["flotilla", "--socket", "/fleet/run/daemon.sock", "fleet", subcommand]).expect("health command");
-            assert!(!allows_daemon_reexec(&cli.command));
-            assert_eq!(cli.remote_daemon().expect("local socket"), None);
-        }
-        let cli = Cli::try_parse_from(["flotilla", "fleet"]).expect("dashboard");
-        assert!(allows_daemon_reexec(&cli.command));
-    }
 }

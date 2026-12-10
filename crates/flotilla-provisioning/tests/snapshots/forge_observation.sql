@@ -64,14 +64,14 @@ CREATE TABLE "change_request" (
   "number" INTEGER NOT NULL,
   "title" TEXT,
   "author" TEXT,
-  "state" TEXT CHECK ("state" IN ('cl', 'dr', 'mg', 'op')),
-  "review_decision" TEXT CHECK ("review_decision" IN ('ap', 'cr', 'no', 'rq')),
+  "state" TEXT,
+  "review_decision" TEXT,
   "review_requested_from_owner" INTEGER CHECK ("review_requested_from_owner" IN (0, 1)),
   "head_sha" TEXT,
   "head_branch" TEXT,
-  "checks" TEXT CHECK ("checks" IN ('fa', 'pa', 'pe')),
+  "checks" TEXT,
   "actionable_at_head" INTEGER CHECK ("actionable_at_head" IN (0, 1)),
-  "mergeable" TEXT CHECK ("mergeable" IN ('co', 'me')),
+  "mergeable" TEXT,
   "failing_since" INTEGER
 ) STRICT;
 CREATE TABLE "change_request_failing_checks" (
@@ -132,7 +132,7 @@ CREATE TABLE "issue" (
   "number" INTEGER NOT NULL,
   "title" TEXT,
   "assignees" BLOB NOT NULL,
-  "state" TEXT CHECK ("state" IN ('cl', 'op')),
+  "state" TEXT,
   "labels" BLOB NOT NULL,
   "updated_at" INTEGER,
   "failing_since" INTEGER

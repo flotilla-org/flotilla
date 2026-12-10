@@ -224,7 +224,6 @@ fn crew_state(phase: CrewWorkPhase, started_at: Option<DateTime<Utc>>, finished_
         completion_override: None,
         completed_while_crew_active: false,
         claim_evidence: None,
-        completion_refusal: None,
     }
 }
 

@@ -202,8 +202,7 @@ pub enum InnerCommandStatus {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSessionStatus {
-    /// N→N+1: false for notify-generation terminals. Remove the legacy
-    /// completion fallback and decoder default after the next fleet roll.
+    /// False for terminals installed with Codex's notify hook (shim `codex-notify-payload`).
     #[serde(default)]
     pub codex_native_hooks: bool,
 
@@ -258,8 +257,8 @@ pub struct TerminalSessionStatus {
 }
 
 impl TerminalSessionStatus {
-    /// N→N+1: notify-only fallback, disabled by the first native lifecycle hook.
-    /// Remove after the next fleet roll. Whether a Codex crew without native hooks finished a
+    /// Shim `codex-notify-payload`: the notify-only fallback, disabled by the first native lifecycle
+    /// hook. Whether a Codex crew without native hooks finished a
     /// turn submitted at `submitted_at`: its AgentSession went Idle after it, as its notify hook
     /// reported (#3108). Screen Idle and other harnesses' Idle do not prove a submitted Codex
     /// turn ended, and a launch begun after the submission cannot acknowledge it.

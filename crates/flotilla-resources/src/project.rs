@@ -19,7 +19,8 @@ impl Resource for Project {
     type Spec = ProjectSpec;
     type Status = ProjectStatus;
     type StatusPatch = ProjectStatusPatch;
-    const API_PATHS: ApiPaths = ApiPaths { group: "flotilla.work", version: "v1", plural: "projects", kind: "Project" };
+    const API_PATHS: ApiPaths =
+        ApiPaths { group: "flotilla.work", version: crate::resource::API_VERSION, plural: "projects", kind: "Project" };
     const REPLICATION_CLASS: ReplicationClass = ReplicationClass::Definitions;
     const QUERYABLE_FIELDS: &'static [&'static str] =
         &["metadata.name", "spec.repositories[].repo", "spec.charter", "spec.repositories.*.charter_store.host"];
@@ -751,7 +752,7 @@ mod image_selection_tests {
     // ADR 0062: Project and CrewDefaults carry an optional image selection;
     // previous records omit it, and an absent selection is not written.
     #[test]
-    fn image_selection_is_optional_and_strict() {
+    fn image_selection_is_optional() {
         let project = ProjectSpec::builder().display_name("flotilla".into()).build();
         let mut stored = serde_json::to_value(&project).expect("encode");
         assert!(stored.get("image").is_none());
@@ -759,8 +760,6 @@ mod image_selection_tests {
         let decoded: ProjectSpec = serde_json::from_value(stored.clone()).expect("decode");
         assert_eq!(decoded.image, Some(crate::ImageSelection { base: None, layers: vec!["rust".into(), "zig@0.15".into()] }));
         assert_eq!(serde_json::to_value(&decoded).expect("encode"), stored);
-        stored["image"] = serde_json::json!({"layer": ["rust"]});
-        assert!(serde_json::from_value::<ProjectSpec>(stored).is_err(), "selection fields are strict");
         let defaults: crate::CrewDefaultsSpec =
             serde_json::from_value(serde_json::json!({"image": {"base": "base-ubuntu-24.04"}})).expect("crew defaults image");
         assert_eq!(defaults.image.and_then(|image| image.base).as_deref(), Some("base-ubuntu-24.04"));

@@ -61,7 +61,7 @@ impl SessionLogs for Codex {
     fn session_log(&self, version: &str) -> Option<&'static dyn SessionLog> {
         match version {
             "0.174.0" => Some(&Rollouts),
-            // Goes once no host runs a 0.160.0 image, one roll after 0.174.0 ships.
+            // Shim `codex-0-160-session-log`: retires when no host runs a 0.160.0 image.
             "0.160.0" => Some(&Rollouts),
             _ => None,
         }

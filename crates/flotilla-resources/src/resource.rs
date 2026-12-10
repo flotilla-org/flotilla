@@ -1,6 +1,7 @@
 use std::{borrow::Cow, collections::BTreeMap, fmt::Debug};
 
 use chrono::{DateTime, Utc};
+pub use flotilla_protocol::versions::RESOURCE_API_VERSION as API_VERSION;
 use flotilla_protocol::NodeId;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
@@ -23,7 +24,7 @@ macro_rules! define_resource {
             const QUERYABLE_FIELDS: &'static [&'static str] = $fields;
 
             const API_PATHS: $crate::resource::ApiPaths =
-                $crate::resource::ApiPaths { group: "flotilla.work", version: "v1", plural: $plural, kind: stringify!($name) };
+                $crate::resource::ApiPaths { group: "flotilla.work", version: $crate::resource::API_VERSION, plural: $plural, kind: stringify!($name) };
             const REPLICATION_CLASS: $crate::ReplicationClass = $replication;
 
             $(fn canonicalize_spec<'a>(labels: &std::collections::BTreeMap<String, String>, spec: std::borrow::Cow<'a, Self::Spec>) -> Result<std::borrow::Cow<'a, Self::Spec>, $crate::ResourceError> {
@@ -50,7 +51,7 @@ macro_rules! define_resource {
             const QUERYABLE_FIELDS: &'static [&'static str] = $fields;
 
             const API_PATHS: $crate::resource::ApiPaths =
-                $crate::resource::ApiPaths { group: "flotilla.work", version: "v1", plural: $plural, kind: stringify!($name) };
+                $crate::resource::ApiPaths { group: "flotilla.work", version: $crate::resource::API_VERSION, plural: $plural, kind: stringify!($name) };
             const REPLICATION_CLASS: $crate::ReplicationClass = $replication;
 
             fn validate_spec_update(current: &Self::Spec, requested: &Self::Spec) -> Result<(), $crate::ResourceError> {
@@ -73,7 +74,7 @@ macro_rules! define_resource {
             const QUERYABLE_FIELDS: &'static [&'static str] = &["metadata.name"];
 
             const API_PATHS: $crate::resource::ApiPaths =
-                $crate::resource::ApiPaths { group: "flotilla.work", version: "v1", plural: $plural, kind: stringify!($name) };
+                $crate::resource::ApiPaths { group: "flotilla.work", version: $crate::resource::API_VERSION, plural: $plural, kind: stringify!($name) };
             const REPLICATION_CLASS: $crate::ReplicationClass = $replication;
 
             fn validate_spec_update(current: &Self::Spec, requested: &Self::Spec) -> Result<(), $crate::ResourceError> {
@@ -92,7 +93,7 @@ macro_rules! define_resource {
             const QUERYABLE_FIELDS: &'static [&'static str] = &["metadata.name"];
 
             const API_PATHS: $crate::resource::ApiPaths =
-                $crate::resource::ApiPaths { group: "flotilla.work", version: "v1", plural: $plural, kind: stringify!($name) };
+                $crate::resource::ApiPaths { group: "flotilla.work", version: $crate::resource::API_VERSION, plural: $plural, kind: stringify!($name) };
 
             fn validate_spec_update(current: &Self::Spec, requested: &Self::Spec) -> Result<(), $crate::ResourceError> {
                 $validator(current, requested)
@@ -110,7 +111,7 @@ macro_rules! define_resource {
             const QUERYABLE_FIELDS: &'static [&'static str] = $fields;
 
             const API_PATHS: $crate::resource::ApiPaths =
-                $crate::resource::ApiPaths { group: "flotilla.work", version: "v1", plural: $plural, kind: stringify!($name) };
+                $crate::resource::ApiPaths { group: "flotilla.work", version: $crate::resource::API_VERSION, plural: $plural, kind: stringify!($name) };
             const REPLICATION_CLASS: $crate::ReplicationClass = $replication;
             const EVENT_HISTORY: $crate::EventHistory = $history;
         }
@@ -126,7 +127,7 @@ macro_rules! define_resource {
             const QUERYABLE_FIELDS: &'static [&'static str] = &["metadata.name"];
 
             const API_PATHS: $crate::resource::ApiPaths =
-                $crate::resource::ApiPaths { group: "flotilla.work", version: "v1", plural: $plural, kind: stringify!($name) };
+                $crate::resource::ApiPaths { group: "flotilla.work", version: $crate::resource::API_VERSION, plural: $plural, kind: stringify!($name) };
             const REPLICATION_CLASS: $crate::ReplicationClass = $replication;
             const EVENT_HISTORY: $crate::EventHistory = $history;
         }
@@ -142,7 +143,7 @@ macro_rules! define_resource {
             const QUERYABLE_FIELDS: &'static [&'static str] = &["metadata.name"];
 
             const API_PATHS: $crate::resource::ApiPaths =
-                $crate::resource::ApiPaths { group: "flotilla.work", version: "v1", plural: $plural, kind: stringify!($name) };
+                $crate::resource::ApiPaths { group: "flotilla.work", version: $crate::resource::API_VERSION, plural: $plural, kind: stringify!($name) };
             const REPLICATION_CLASS: $crate::ReplicationClass = $replication;
         }
     };
@@ -157,7 +158,7 @@ macro_rules! define_resource {
             const QUERYABLE_FIELDS: &'static [&'static str] = &["metadata.name"];
 
             const API_PATHS: $crate::resource::ApiPaths =
-                $crate::resource::ApiPaths { group: "flotilla.work", version: "v1", plural: $plural, kind: stringify!($name) };
+                $crate::resource::ApiPaths { group: "flotilla.work", version: $crate::resource::API_VERSION, plural: $plural, kind: stringify!($name) };
 
             fn validate_spec_update(current: &Self::Spec, requested: &Self::Spec) -> Result<(), $crate::ResourceError> {
                 let current = serde_json::to_value(current)
@@ -183,7 +184,7 @@ macro_rules! define_resource {
             const QUERYABLE_FIELDS: &'static [&'static str] = &["metadata.name"];
 
             const API_PATHS: $crate::resource::ApiPaths =
-                $crate::resource::ApiPaths { group: "flotilla.work", version: "v1", plural: $plural, kind: stringify!($name) };
+                $crate::resource::ApiPaths { group: "flotilla.work", version: $crate::resource::API_VERSION, plural: $plural, kind: stringify!($name) };
         }
     };
 }
@@ -341,13 +342,12 @@ pub struct MergeMetadata {
     pub conflicts: BTreeMap<String, Vec<MergeConflictSibling>>,
 }
 
-// ADR 0047: this reserved key is retired across every kind's metadata, including
-// Projects from the previous generation. Remove it one fleet roll after #2484 ships.
+// Shim `bootstrap-path-annotation`: a retired, reserved key, stripped from every kind's metadata.
+// Retires when no stored record's metadata holds it.
 pub const BOOTSTRAP_PATH_ANNOTATION: &str = "flotilla.work/project-bootstrap-path";
 
-// ADR 0047: previous-generation metadata carried a host-local bootstrap path.
-// The reserved key is stripped for all resource kinds, not only Projects.
-// Accept and drop it; remove this decode shim one fleet roll after #2484 ships.
+// Shim `bootstrap-path-annotation`: older metadata carried a host-local bootstrap path; the key
+// is dropped on decode for all resource kinds, not only Projects.
 fn decode_annotations<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<BTreeMap<String, String>, D::Error> {
     let mut annotations = BTreeMap::<String, String>::deserialize(decoder)?;
     annotations.remove(BOOTSTRAP_PATH_ANNOTATION);
@@ -511,13 +511,7 @@ impl<T: Resource> ResourceObject<T> {
     }
 
     pub fn from_k8s_object(value: K8sResourceObject<T>) -> Result<Self, ResourceError> {
-        let expected_api_version = api_version(T::API_PATHS);
-        if value.api_version != expected_api_version {
-            return Err(ResourceError::decode(format!(
-                "unexpected apiVersion '{}', expected '{}'",
-                value.api_version, expected_api_version
-            )));
-        }
+        flotilla_protocol::versions::agree_api_version(&value.api_version, T::API_PATHS.group).map_err(ResourceError::decode)?;
         if value.kind != T::API_PATHS.kind {
             return Err(ResourceError::decode(format!("unexpected kind '{}', expected '{}'", value.kind, T::API_PATHS.kind)));
         }
@@ -840,7 +834,7 @@ impl From<&ObjectMeta> for InputMeta {
 mod retired_annotation_tests {
     use super::*;
 
-    // ADR 0047: old metadata decodes, retired paths never reserialize, and all
+    // Old metadata decodes, retired paths never reserialize, and all
     // unrelated annotations survive. Cover empty and populated maps, both
     // presence states of the retired key, and path/value lengths including zero.
     #[hegel::test]

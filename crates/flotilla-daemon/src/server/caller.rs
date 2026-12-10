@@ -253,7 +253,8 @@ pub(super) async fn resolve_main_caller(
     };
     let mounts = mounts.ok_or("CallerIdentityUnavailable: peer mount evidence unavailable")?;
     if mounts.legacy_main_directory && !environment_socket_is_mounted(None, &mounts.mountinfo)? {
-        // REMOVE this compatibility branch once no pre-#3270 vessels remain (#3279).
+        // Shim `pre-env-socket-vessel-identity`: a vessel from before environment sockets mounts
+        // the main run directory. Retires when no such vessel remains.
         // A kernel device/inode comparison proves the peer still mounts this
         // daemon's main run directory, not an environment socket directory.
         // It works before adoption and without a prior immutable-ID observation.

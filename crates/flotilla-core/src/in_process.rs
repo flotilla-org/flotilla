@@ -5861,6 +5861,7 @@ impl InProcessDaemon {
         document: serde_json::Value,
     ) -> Result<flotilla_read_surface::DynamicResourceObject, ResourceError> {
         if document.get("kind").and_then(serde_json::Value::as_str) != Some("Message") {
+            flotilla_store::refuse_unknown_resource_fields(&document)?;
             return self.resource_reads.apply(namespace, document).await;
         }
         self.admit_message_document(namespace, &document).await
@@ -5876,9 +5877,8 @@ impl InProcessDaemon {
         namespace: &str,
         document: &serde_json::Value,
     ) -> Result<flotilla_read_surface::DynamicResourceObject, ResourceError> {
-        if document.get("apiVersion").and_then(serde_json::Value::as_str) != Some("flotilla.work/v1") {
-            return Err(ResourceError::decode("a Message document's apiVersion is flotilla.work/v1"));
-        }
+        let version = document.get("apiVersion").and_then(serde_json::Value::as_str).unwrap_or_default();
+        flotilla_protocol::versions::agree_api_version(version, MESSAGE_PATHS.group).map_err(ResourceError::decode)?;
         let namespace = document.pointer("/metadata/namespace").and_then(serde_json::Value::as_str).unwrap_or(namespace);
         let meta: InputMeta = serde_json::from_value(document.get("metadata").cloned().unwrap_or_default())
             .map_err(|error| ResourceError::decode(format!("message metadata: {error}")))?;
@@ -5891,7 +5891,7 @@ impl InProcessDaemon {
             plural: "messages".into(),
             namespace: namespace.to_owned(),
             value: serde_json::json!({
-                "apiVersion": "flotilla.work/v1",
+                "apiVersion": flotilla_resources::api_version(MESSAGE_PATHS),
                 "kind": "Message",
                 "metadata": {
                     "name": admitted.record,
@@ -6732,6 +6732,8 @@ impl ProjectOperations for InProcessDaemon {
         }
     }
 }
+const MESSAGE_PATHS: flotilla_resources::ApiPaths = <flotilla_resources::Message as flotilla_resources::Resource>::API_PATHS;
+
 /// Admits a Message as its producers send one: here when this is its receiver's home, and
 /// otherwise through the delivery to that home.
 struct HomeMessages(Weak<InProcessDaemon>);
@@ -6765,7 +6767,7 @@ impl flotilla_crew::leaf_engine::ResourceIntentPublisher for HomeMessages {
                 })?
             }
         };
-        Ok((ResourceRef::new("flotilla.work/v1", "Message", &namespace, &admitted.record), Some(admitted.home)))
+        Ok((ResourceRef::new(flotilla_resources::api_version(MESSAGE_PATHS), "Message", &namespace, &admitted.record), Some(admitted.home)))
     }
 }
 

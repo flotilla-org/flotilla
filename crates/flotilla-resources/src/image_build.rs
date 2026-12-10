@@ -22,7 +22,8 @@ impl Resource for ImageBuild {
     type Spec = ImageBuildResourceSpec;
     type Status = ImageBuildStatus;
     type StatusPatch = ImageBuildStatusPatch;
-    const API_PATHS: ApiPaths = ApiPaths { group: "flotilla.work", version: "v1", plural: "imagebuilds", kind: "ImageBuild" };
+    const API_PATHS: ApiPaths =
+        ApiPaths { group: "flotilla.work", version: crate::resource::API_VERSION, plural: "imagebuilds", kind: "ImageBuild" };
     const QUERYABLE_FIELDS: &'static [&'static str] = &["metadata.name", "spec.identity"];
     const REPLICATION_CLASS: ReplicationClass = ReplicationClass::HomeBoundRuntime;
 
@@ -86,7 +87,8 @@ pub fn image_build_name(identity: &str, architecture: &str, delivery: &ImageDeli
 /// retired per-stage execution record that controllers ignore. Retired values
 /// serialize as `{"retired": true}`.
 ///
-/// ADR 0047: remove `Retired` one fleet roll after ADR 0062 builds land.
+/// Shim `retired-staged-image-build`: `Retired` and its decoder. Retires when no stored
+/// ImageBuild holds a per-stage record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImageBuildResourceSpec {
     Current(Box<ImageBuildSpec>),
@@ -146,37 +148,14 @@ impl<'de> Deserialize<'de> for ImageBuildResourceSpec {
     }
 }
 
-/// ADR 0053 per-stage execution record. ADR 0047: remove one roll after
-/// ADR 0062 builds land.
+/// Shim `retired-staged-image-build`: a per-stage execution record, known by its `recipe_key`.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct RetiredImageBuildRecord {
     #[serde(rename = "recipe_key")]
     _recipe_key: serde::de::IgnoredAny,
-    #[serde(default, rename = "execution_nonce")]
-    _execution_nonce: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "inputs")]
-    _inputs: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "layer")]
-    _layer: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "host_ref")]
-    _host_ref: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "reservation")]
-    _reservation: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "parent_build_ref")]
-    _parent_build_ref: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "previous_build_ref")]
-    _previous_build_ref: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "attempt")]
-    _attempt: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "not_before")]
-    _not_before: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "reason")]
-    _reason: Option<serde::de::IgnoredAny>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
-#[serde(deny_unknown_fields)]
 pub struct ImageBuildSpec {
     /// [`image_identity`] of `layers`.
     pub identity: String,
@@ -230,14 +209,13 @@ impl ImageBuildSpec {
 
 /// Where a built image goes. `Local` is single-host mode without a registry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ImageDelivery {
     Registry { repository: String },
     Local,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ImageBuildReservation {
     pub cpu: u32,
     pub disk_bytes: u64,
@@ -246,7 +224,7 @@ pub struct ImageBuildReservation {
 /// An absent declaration preserves placement-host builds for installations
 /// predating ImageBuild. Explicit None forbids building on that host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ImageBuildCapacity {
     None,
     Builder { architecture: String, slots: u32, reservation: ImageBuildReservation },
@@ -267,7 +245,8 @@ pub enum ImageBuildPhase {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ImageBuildFailureClass {
-    // ADR 0047: remove the ADR 0053 aliases one roll after ADR 0062 builds land.
+    // Shim `image-build-failure-class-aliases`: reads the old names `transient` and
+    // `deterministic`. Retires when no stored ImageBuild holds them.
     #[serde(alias = "transient")]
     Infrastructure,
     #[serde(alias = "deterministic")]
@@ -275,7 +254,6 @@ pub enum ImageBuildFailureClass {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ImageBuildFailure {
     pub class: ImageBuildFailureClass,
     pub reason: String,
@@ -283,7 +261,6 @@ pub struct ImageBuildFailure {
 
 /// One layer's probe outcome on the composed image.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ImageLayerProbe {
     pub layer: String,
     pub outcome: ImageProbeOutcome,
@@ -298,8 +275,8 @@ pub enum ImageProbeOutcome {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "ImageBuildStatusRecord")]
 pub struct ImageBuildStatus {
+    #[serde(default)]
     pub phase: ImageBuildPhase,
     /// Attempts started, including the current one.
     #[serde(default)]
@@ -344,56 +321,6 @@ impl ImageBuildStatus {
             ImageBuildPhase::Built => true,
             ImageBuildPhase::Failed => !self.will_retry(),
             ImageBuildPhase::Queued | ImageBuildPhase::Building => false,
-        }
-    }
-}
-
-/// Accepted stored status. ADR 0053 fields (`availability`, `parent_digest`,
-/// `identity`, `verified_provides`) are accepted and dropped. ADR 0047: remove
-/// them one roll after ADR 0062 builds land.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ImageBuildStatusRecord {
-    #[serde(default)]
-    phase: ImageBuildPhase,
-    #[serde(default)]
-    attempt: u32,
-    #[serde(default)]
-    not_before: Option<DateTime<Utc>>,
-    #[serde(default)]
-    started_at: Option<DateTime<Utc>>,
-    #[serde(default)]
-    finished_at: Option<DateTime<Utc>>,
-    #[serde(default)]
-    digest: Option<String>,
-    #[serde(default)]
-    probes: Vec<ImageLayerProbe>,
-    #[serde(default)]
-    log_ref: Option<String>,
-    #[serde(default)]
-    failure: Option<ImageBuildFailure>,
-    #[serde(default, rename = "availability")]
-    _availability: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "parent_digest")]
-    _parent_digest: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "identity")]
-    _identity: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "verified_provides")]
-    _verified_provides: Option<serde::de::IgnoredAny>,
-}
-
-impl From<ImageBuildStatusRecord> for ImageBuildStatus {
-    fn from(record: ImageBuildStatusRecord) -> Self {
-        Self {
-            phase: record.phase,
-            attempt: record.attempt,
-            not_before: record.not_before,
-            started_at: record.started_at,
-            finished_at: record.finished_at,
-            digest: record.digest,
-            probes: record.probes,
-            log_ref: record.log_ref,
-            failure: record.failure,
         }
     }
 }
@@ -461,7 +388,6 @@ impl StatusPatch<ImageBuildStatus> for ImageBuildStatusPatch {
 /// A placed image's local identity and, when pulled from a registry, its
 /// repository digest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct PlacedImageIdentity {
     pub local_image_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -477,9 +403,9 @@ impl PlacedImageIdentity {
     }
 }
 
-/// Stored host inventory. Legacy host-only lists decode without attributing
-/// their contents to an arbitrary provider. Remove the list decoder one roll
-/// after B1 (ADR 0047).
+/// Stored host inventory. Shim `local-image-inventory-list`: an old host-only list decodes
+/// without attributing its contents to an arbitrary provider. Retires when no stored host
+/// inventory is a list.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub struct LocalImageInventories(pub BTreeMap<String, BTreeSet<String>>);

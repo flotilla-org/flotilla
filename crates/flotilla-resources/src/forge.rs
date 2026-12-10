@@ -13,7 +13,7 @@ impl Resource for Forge {
     type Status = ();
     type StatusPatch = NoStatusPatch;
 
-    const API_PATHS: ApiPaths = ApiPaths { group: "flotilla.work", version: "v1", plural: "forges", kind: "Forge" };
+    const API_PATHS: ApiPaths = ApiPaths { group: "flotilla.work", version: crate::resource::API_VERSION, plural: "forges", kind: "Forge" };
     const REPLICATION_CLASS: ReplicationClass = ReplicationClass::Definitions;
 
     const QUERYABLE_FIELDS: &'static [&'static str] = &["metadata.name", "spec.remote_hosts.*"];

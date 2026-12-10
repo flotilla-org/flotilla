@@ -37,10 +37,3 @@ fn host_replay_cursor_roundtrips() {
     let decoded: ReplayCursor = serde_json::from_str(&json).expect("deserialize");
     assert_eq!(decoded, cursor);
 }
-
-#[test]
-fn hello_build_info_roundtrips_build_and_protocol_fingerprint() {
-    let display_name = hello_display_name("client", "build-a", "fingerprint-a");
-    assert_eq!(hello_build_info(&display_name), Some(HelloBuildInfo { build_id: "build-a", protocol_fingerprint: "fingerprint-a" }));
-    assert_eq!(hello_build_info("client"), None);
-}

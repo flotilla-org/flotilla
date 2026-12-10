@@ -16,9 +16,9 @@ pub const CREDENTIAL_PERMISSIONS_ENV: &str = "FLOTILLA_CREDENTIAL_PERMISSIONS";
 pub const CREDENTIAL_PERMISSIONS_SESSION_TAG: &str = "flotilla-credential-permissions";
 /// Per-role skill selections composed at crew launch, never stored in an Environment recipe.
 pub const CREW_SKILLS_ENV: &str = "FLOTILLA_CREW_SKILLS";
-/// The interim role-to-home-key map #3953 put in an Environment's env (r879). Vessel delivery
-/// (#3964) derives each crew's home at launch instead. ADR 0047: accepted and dropped wherever
-/// the env is read; remove one roll after #3964.
+/// Shim `crew-home-keys-env`: the interim role-to-home-key map some Environments carry in their
+/// env, dropped wherever the env is read; vessel delivery derives each crew's home at launch.
+/// Retires when no stored Environment carries it.
 pub const RETIRED_CREW_HOME_KEYS_ENV: &str = "FLOTILLA_CREW_HOME_KEYS";
 /// Selected skills delivered to one crew at launch.
 pub const RESOLVED_SKILLS_ENV: &str = "FLOTILLA_RESOLVED_SKILLS";
@@ -38,8 +38,12 @@ impl crate::Resource for CredentialGrant {
     type Spec = CredentialGrantSpec;
     type Status = ();
     type StatusPatch = NoStatusPatch;
-    const API_PATHS: crate::ApiPaths =
-        crate::ApiPaths { group: "flotilla.work", version: "v1", plural: "credentialgrants", kind: "CredentialGrant" };
+    const API_PATHS: crate::ApiPaths = crate::ApiPaths {
+        group: "flotilla.work",
+        version: crate::resource::API_VERSION,
+        plural: "credentialgrants",
+        kind: "CredentialGrant",
+    };
     const QUERYABLE_FIELDS: &'static [&'static str] = &[
         "metadata.name",
         "spec.selector.projects.*",
@@ -51,6 +55,17 @@ impl crate::Resource for CredentialGrant {
     const REPLICATION_CLASS: ReplicationClass = ReplicationClass::Definitions;
     fn validate_spec(_meta: &crate::InputMeta, spec: &Self::Spec) -> Result<(), crate::ResourceError> {
         let selector = &spec.selector;
+        let unknown: Vec<String> = selector
+            .unknown
+            .keys()
+            .map(|field| format!("spec.selector.{field}"))
+            .chain(
+                selector.host_action.iter().flat_map(|host| host.unknown.keys().map(|field| format!("spec.selector.host_action.{field}"))),
+            )
+            .collect();
+        if !unknown.is_empty() {
+            return Err(crate::ResourceError::decode(format!("unknown fields: {}", unknown.join(", "))));
+        }
         if selector.host_action.is_some()
             && (!selector.projects.is_empty()
                 || !selector.repositories.is_empty()
@@ -380,10 +395,11 @@ pub enum LandingCredentialScope {
     TemporalOnly,
 }
 
+/// A selector field narrows a grant, so one this build does not know is held, not ignored: a
+/// selector holding one, here or in its host action, matches nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
-#[serde(deny_unknown_fields)]
 pub struct CredentialGrantSelector {
-    /// Host actions never match work. ADR 0047: retain this default for one roll.
+    /// Host actions never match work.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_action: Option<HostActionSelector>,
     #[builder(default)]
@@ -397,6 +413,10 @@ pub struct CredentialGrantSelector {
     pub roles: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repository_trust: Option<RepositoryTrust>,
+    /// The fields this build does not declare.
+    #[builder(default)]
+    #[serde(flatten, skip_serializing)]
+    pub unknown: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Stored)]
@@ -422,18 +442,27 @@ pub enum HostImageAction {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
-#[serde(deny_unknown_fields)]
 pub struct HostActionSelector {
     pub action: HostImageAction,
     /// Empty selects all eligible hosts; push additionally requires declared build capacity.
     #[builder(default)]
     #[serde(default)]
     pub hosts: BTreeSet<String>,
+    /// The fields this build does not declare, as on [`CredentialGrantSelector`].
+    #[builder(default)]
+    #[serde(flatten, skip_serializing)]
+    pub unknown: BTreeMap<String, serde_json::Value>,
 }
 
 impl CredentialGrantSelector {
+    /// Whether this build knows every field of the selector, so it can say what it selects.
+    fn known(&self) -> bool {
+        self.unknown.is_empty() && self.host_action.as_ref().is_none_or(|host| host.unknown.is_empty())
+    }
+
     pub fn matches_host_action(&self, host: &str, action: HostImageAction, declared_builder: bool) -> bool {
-        self.projects.is_empty()
+        self.known()
+            && self.projects.is_empty()
             && self.repositories.is_empty()
             && self.roles.is_empty()
             && self.repository_trust.is_none()
@@ -447,6 +476,9 @@ impl CredentialGrantSelector {
     /// Whether both selectors can match the same work, independent of installed workflows.
     /// Repository selectors are existential, so disjoint sets can match a multi-repository vessel.
     pub fn overlaps(&self, other: &Self) -> bool {
+        if !self.known() || !other.known() {
+            return false;
+        }
         if self.host_action.is_some() || other.host_action.is_some() {
             return match (&self.host_action, &other.host_action) {
                 (Some(left), Some(right)) => {
@@ -512,7 +544,8 @@ impl CredentialGrantSelector {
     }
 
     pub fn matches(&self, project: Option<&str>, repositories: &BTreeMap<RepositoryKey, RepositoryTrust>, role: &str) -> bool {
-        self.host_action.is_none()
+        self.known()
+            && self.host_action.is_none()
             && (self.projects.is_empty() || project.is_some_and(|project| self.projects.contains(project)))
             && (self.roles.is_empty() || self.roles.contains(role))
             && (self.repositories.is_empty() || self.repositories.iter().any(|repository| repositories.contains_key(repository)))
@@ -791,11 +824,31 @@ mod tests {
         assert!(!selector.matches(Some("flotilla"), &BTreeMap::new(), "coder"));
     }
 
+    // An unknown selector field, at the top or in a host action, grants nothing: the selector
+    // matches no work and no host action, and overlaps no other selector.
     #[test]
-    fn obsolete_stance_selector_is_rejected() {
-        let error = serde_json::from_str::<CredentialGrantSelector>(r#"{"stance":"contained","projects":["flotilla"]}"#)
-            .expect_err("obsolete selector must not broaden a grant");
-        assert!(error.to_string().contains("unknown field `stance`"));
+    fn an_unknown_selector_field_grants_nothing() {
+        let own = BTreeMap::from([(RepositoryKey("flotilla".into()), RepositoryTrust::Own)]);
+        let work: CredentialGrantSelector = serde_json::from_str(r#"{"stance":"contained","projects":["flotilla"]}"#).expect("decodes");
+        assert!(!work.matches(Some("flotilla"), &own, "coder"));
+        assert!(!work.overlaps(&CredentialGrantSelector::builder().build()));
+        let host: CredentialGrantSelector =
+            serde_json::from_str(r#"{"host_action":{"action":"image-pull","arch":"arm64"}}"#).expect("decodes");
+        assert!(!host.matches_host_action("alpha", HostImageAction::ImagePull, false));
+        let known: CredentialGrantSelector = serde_json::from_str(r#"{"host_action":{"action":"image-pull"}}"#).expect("decodes");
+        assert!(known.matches_host_action("alpha", HostImageAction::ImagePull, false));
+    }
+
+    // A grant written with a selector field this build does not declare is refused, naming it.
+    #[test]
+    fn a_written_grant_naming_an_unknown_selector_field_is_refused() {
+        use crate::Resource;
+        let spec: CredentialGrantSpec =
+            serde_json::from_str(r#"{"selector":{"host_action":{"action":"image-pull","arch":"arm64"}},"credentials":["registry"]}"#)
+                .expect("decodes");
+        let refused = CredentialGrant::validate_spec(&crate::InputMeta::builder().name("pull".into()).build(), &spec)
+            .expect_err("an unknown selector field");
+        assert!(refused.to_string().contains("spec.selector.host_action.arch"), "{refused}");
     }
 
     #[test]

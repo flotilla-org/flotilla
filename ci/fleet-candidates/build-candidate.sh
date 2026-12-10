@@ -34,11 +34,12 @@ read_protocol_version() {
   local binary="$1"
   local version
   version="$("$binary" --version)"
-  if [[ "$version" =~ proto=([0-9]+) ]]; then
+  # The hosts interface's current version is the one the manifest records as the peer protocol.
+  if [[ "$version" =~ hosts=[0-9]+-([0-9]+) ]]; then
     printf '%s' "${BASH_REMATCH[1]}"
     return
   fi
-  printf '%s --version did not report a peer protocol version: %s\n' "$binary" "$version" >&2
+  printf '%s --version did not report a hosts interface version range: %s\n' "$binary" "$version" >&2
   return 1
 }
 

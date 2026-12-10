@@ -484,9 +484,9 @@ pub struct FleetHostRow {
     pub link: PeerConnectionState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daemon_generation: Option<String>,
-    /// Wire-generation fingerprint compared by the daemon handshake.
+    /// The version ranges the host's daemon speaks on each interface, as `--version` prints them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub protocol_fingerprint: Option<String>,
+    pub interface_versions: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daemon_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

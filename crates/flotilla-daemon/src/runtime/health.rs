@@ -539,7 +539,7 @@ impl HeartbeatReport {
             heartbeat_at,
             ready: self.ready,
             daemon_generation: self.daemon_generation.clone(),
-            protocol_fingerprint: Some(flotilla_protocol::PROTOCOL_FINGERPRINT.to_string()),
+            interface_versions: Some(flotilla_protocol::versions::ranges()),
             below_free_space_floor: self.below_free_space_floor,
             conditions: self.conditions.clone(),
         }

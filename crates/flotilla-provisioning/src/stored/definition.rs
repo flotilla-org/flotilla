@@ -147,7 +147,7 @@ impl From<&LandingScope> for LandingCredentialScope {
 /// A credential grant, as the engine stores it: kind code `gt`. The selector's sets are child
 /// tables, which the grant query selects by.
 #[derive(Clone, Debug, PartialEq, Eq, Stored)]
-#[store(kind = "CredentialGrant", code = "gt")]
+#[store(kind = "CredentialGrant", code = "gt", closed)]
 pub struct CredentialGrantDefinition {
     /// The host action a host-action grant selects; none for a work grant.
     pub host_action: Option<HostImageAction>,
@@ -189,13 +189,16 @@ impl CredentialGrantDefinition {
     pub fn spec(&self) -> CredentialGrantSpec {
         CredentialGrantSpec {
             selector: CredentialGrantSelector {
-                host_action: self
-                    .host_action
-                    .map(|action| HostActionSelector { action, hosts: self.host_action_hosts.iter().map(Text::to_string).collect() }),
+                host_action: self.host_action.map(|action| HostActionSelector {
+                    action,
+                    hosts: self.host_action_hosts.iter().map(Text::to_string).collect(),
+                    unknown: BTreeMap::new(),
+                }),
                 projects: self.projects.iter().map(Text::to_string).collect(),
                 repositories: self.repositories.iter().map(|key| RepositoryKey(key.to_string())).collect(),
                 roles: self.roles.iter().map(Text::to_string).collect(),
                 repository_trust: self.repository_trust,
+                unknown: BTreeMap::new(),
             },
             credentials: self.credentials.iter().map(Text::to_string).collect(),
             permissions: self.permissions.clone(),

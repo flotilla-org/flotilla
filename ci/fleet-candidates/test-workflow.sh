@@ -163,7 +163,7 @@ test -s "$skill_test_root/stderr"
 grep -Fq "skill source mattpocock-skills at pinned revision $missing_pin could not be fetched" "$skill_test_root/stderr"
 
 fake_flotilla="$(mktemp "${TMPDIR:-/tmp}/fake-flotilla.XXXXXX")"
-printf '#!/bin/sh\nprintf "flotilla 0.1.0 (wire=test, proto=20)\\n"\n' >"$fake_flotilla"
+printf '#!/bin/sh\nprintf "flotilla 0.1.0 (wire=test, client=20-21, hosts=19-20, vessel=20-20, api=1-1)\\n"\n' >"$fake_flotilla"
 chmod 0755 "$fake_flotilla"
 test "$(read_protocol_version "$fake_flotilla")" = 20
 printf '#!/bin/sh\nprintf "flotilla 0.1.0 (wire=test)\\n"\n' >"$fake_flotilla"

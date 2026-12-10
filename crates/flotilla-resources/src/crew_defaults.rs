@@ -14,7 +14,8 @@ impl Resource for CrewDefaults {
     type Spec = CrewDefaultsSpec;
     type Status = ();
     type StatusPatch = NoStatusPatch;
-    const API_PATHS: ApiPaths = ApiPaths { group: "flotilla.work", version: "v1", plural: "crewdefaults", kind: "CrewDefaults" };
+    const API_PATHS: ApiPaths =
+        ApiPaths { group: "flotilla.work", version: crate::resource::API_VERSION, plural: "crewdefaults", kind: "CrewDefaults" };
     const REPLICATION_CLASS: ReplicationClass = ReplicationClass::Definitions;
     const QUERYABLE_FIELDS: &'static [&'static str] = &["metadata.name", "spec.project_ref"];
     fn validate_spec(_meta: &InputMeta, spec: &Self::Spec) -> Result<(), ResourceError> {
@@ -38,7 +39,6 @@ impl Resource for CrewDefaults {
 
 /// `*` applies to every role; named roles add to that fleet layer.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
-#[serde(deny_unknown_fields)]
 pub struct CrewDefaultsSpec {
     /// Omission is the legacy fleet-root layer. A name binds an ancestor layer.
     #[serde(default)]

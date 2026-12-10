@@ -1,6 +1,5 @@
-//! Opening a store created by a build with fewer codes (#3972): the engine's real Message
-//! tables, rendered from a registry whose `receiver_kind` predates the Service consumer. Also a
-//! store whose table predates a column (ADR 0047 N→N+1): one the table lacks.
+//! Opening a store an earlier build created: the engine's real Message tables, rendered from a
+//! registry with fewer codes, and so fewer row guards, or lacking a column.
 
 use flotilla_engine_store::registry;
 use flotilla_schema::{Address, ColumnType, Condition, KindRegistry, NewChange, State, Timestamp, When};
@@ -56,7 +55,7 @@ fn defaulted(kinds: KindRegistry, table: &str, column: &str) -> KindRegistry {
         let mut set = set.clone();
         for def in set.tables.iter_mut().filter(|def| def.name == table).flat_map(|def| def.columns.iter_mut()) {
             if def.name == column {
-                def.properties.insert("previous_generation_default".into(), 0.into());
+                def.properties.insert("default".into(), 0.into());
             }
         }
         widened.register_table_set(set).expect("defaulted registry");
@@ -101,54 +100,9 @@ fn count(conn: &Connection, table: &str) -> i64 {
     conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row.get(0)).expect("count")
 }
 
-// Behaviour (#3972): a store whose message table was created before `receiver_kind` had `co` and
-// `relation` had `dy` opens under this build, which rebuilds the table with both wider CHECKs: every message and its
-// references (a child table whose foreign key cascades from it) survive, the table is the one
-// this build renders, and a Dependency message for a Service is written.
-#[test]
-fn a_store_with_fewer_codes_opens_wider_and_keeps_its_rows() {
-    let mut old = Store::open(Connection::open_in_memory().expect("SQLite"), HOME, registry_without_services()).expect("old store");
-    let kept: Vec<_> = ["first", "second"]
-        .into_iter()
-        .map(|id| {
-            let id = insert(&mut old, &message(id, ConsumerKind::AgentSession, Relation::System)).expect("session message");
-            (id, old.read().expect("read").load::<Resource<Message>>(id).expect("load").expect("stored").value)
-        })
-        .collect();
-    assert!(insert(&mut old, &message("early", ConsumerKind::Service, Relation::System)).is_err(), "the old table refuses `sv`");
-    let conn = old.into_connection();
-    let (messages, references) = (count(&conn, "message"), count(&conn, "message_references"));
-    assert_eq!((messages, references), (2, 2));
-
-    let mut store = Store::open(conn, HOME, registry().expect("registry")).expect("opens with wider codes");
-    for (id, value) in &kept {
-        let loaded = store.read().expect("read").load::<Resource<Message>>(*id).expect("load").expect("kept");
-        assert_eq!(&loaded.value, value);
-    }
-    let service = message("service", ConsumerKind::Service, Relation::Dependency);
-    let id = insert(&mut store, &service).expect("a Service's message is written");
-    let written = store.read().expect("read").load::<Resource<Message>>(id).expect("load").expect("written").value;
-    assert_eq!(written.state(), service.state());
-
-    let conn = store.into_connection();
-    assert_eq!((count(&conn, "message"), count(&conn, "message_references")), (messages + 1, references + 1));
-    let stored: String =
-        conn.query_row("SELECT sql FROM sqlite_schema WHERE name = 'message'", [], |row| row.get(0)).expect("message table");
-    assert!(schema_ddl(&registry().expect("registry"), DdlMode::Create).contains(&format!("{stored};\n")), "{stored}");
-    let index: i64 = conn
-        .query_row("SELECT count(*) FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'message' AND sql IS NOT NULL", [], |row| {
-            row.get(0)
-        })
-        .expect("indexes");
-    assert!(index > 0, "the message table's indexes are recreated");
-    conn.execute("DELETE FROM message WHERE id = (SELECT min(id) FROM message)", []).expect("delete a kept message");
-    assert_eq!(count(&conn, "message_references"), references, "the references' foreign key cascades from the new table");
-    Store::open(conn, HOME, registry().expect("registry")).expect("reopens unchanged");
-}
-
 // Behaviour: a store created before a state that carries data, here a message's Dropped, opens
 // under the build that adds it: the state's code comes with a row guard the stored table lacks,
-// which no stored row can fail. Its messages are kept, and a dropped message is written.
+// which none of this store's own rows can fail. Its messages are kept, and a dropped message is written.
 #[test]
 fn a_store_from_before_a_guarded_state_opens_with_it() {
     let older = narrowed(registry().expect("registry"), &[("message", "state", "dr")]);
@@ -159,7 +113,6 @@ fn a_store_from_before_a_guarded_state_opens_with_it() {
         MessageState::Dropped { reason: DropReason::Undeliverable, receiver: None, delivered_at: None, watermark: None },
         Timestamp(2),
     ));
-    assert!(insert(&mut old, &dropped).is_err(), "the old table refuses `dr`");
 
     let mut store = Store::open(old.into_connection(), HOME, registry().expect("registry")).expect("opens with the guarded state");
     assert_eq!(store.read().expect("read").load::<Resource<Message>>(kept).expect("load").expect("kept").value, kept_value);
@@ -170,76 +123,17 @@ fn a_store_from_before_a_guarded_state_opens_with_it() {
     assert!(schema_ddl(&registry().expect("registry"), DdlMode::Create).contains(&format!("{stored};\n")), "{stored}");
 }
 
-// Behaviour (#3972): a store whose stored CHECK accepts a code this build no longer declares
-// is refused at open, since its rows may hold that code.
-#[test]
-fn a_store_with_a_removed_code_is_refused() {
-    let mut store = Store::open(Connection::open_in_memory().expect("SQLite"), HOME, registry().expect("registry")).expect("store");
-    insert(&mut store, &message("service", ConsumerKind::Service, Relation::System)).expect("service message");
-    let refused =
-        Store::open(store.into_connection(), HOME, narrowed(registry().expect("registry"), &[("message", "receiver_kind", "sv")]));
-    assert!(
-        matches!(&refused, Err(StoreError::KindCodeRemoved { table, column, removed })
-            if table == "message" && column == "receiver_kind" && removed == &["sv"]),
-        "{:?}",
-        refused.err()
-    );
-}
-
-// Behaviour (#3972): a table missing a code that also differs in more than its codes, here a
-// column added by hand-written `ALTER TABLE`, is not rebuilt: opening refuses it.
-#[test]
-fn a_store_with_fewer_codes_and_another_difference_is_refused() {
-    let conn =
-        Store::open(Connection::open_in_memory().expect("SQLite"), HOME, registry_without_services()).expect("old store").into_connection();
-    conn.execute_batch(
-        "DROP VIEW message_view;
-         ALTER TABLE message DROP COLUMN delivery_condition;
-         ALTER TABLE message ADD COLUMN delivery_condition INTEGER REFERENCES strings (id);",
-    )
-    .expect("re-add a column");
-    let refused = Store::open(conn, HOME, registry().expect("registry"));
-    assert!(
-        matches!(&refused, Err(StoreError::KindCodeDrift { table, column, missing })
-            if table == "message" && column == "relation" && missing == &["dy"]),
-        "{:?}",
-        refused.err()
-    );
-}
-
-// Behaviour (#3972): a coded column whose stored CHECK cannot be read is refused, never taken as
-// accepting its kind's codes. The old table is rebuilt here without `receiver_kind`'s CHECK.
-#[test]
-fn a_store_with_an_unreadable_code_check_is_refused() {
-    let conn =
-        Store::open(Connection::open_in_memory().expect("SQLite"), HOME, registry_without_services()).expect("old store").into_connection();
-    let sql: String = conn.query_row("SELECT sql FROM sqlite_schema WHERE name = 'message'", [], |row| row.get(0)).expect("table");
-    let start = sql.find(" CHECK (\"receiver_kind\" IN (").expect("receiver_kind CHECK");
-    let end = start + sql[start..].find("))").expect("end of CHECK") + 2;
-    let unchecked = format!("{}{}", &sql[..start], &sql[end..]).replace("CREATE TABLE \"message\"", "CREATE TABLE \"unchecked\"");
-    assert_ne!(unchecked, sql);
-    conn.execute_batch(&format!(
-        "PRAGMA foreign_keys = OFF; DROP VIEW message_view; DROP TABLE message; {unchecked}; ALTER TABLE unchecked RENAME TO message;"
-    ))
-    .expect("table without the CHECK");
-    let refused = Store::open(conn, HOME, registry().expect("registry"));
-    assert!(
-        matches!(&refused, Err(StoreError::KindCodeUnreadable { table, column }) if table == "message" && column == "receiver_kind"),
-        "{:?}",
-        refused.err()
-    );
-}
-
-// Behaviour (#3972): widening checks the rebuilt table's foreign keys; a row whose identity is
-// gone (written while foreign keys were off) fails the open, which rolls the rebuild back.
+// Behaviour: widening checks the rebuilt table's foreign keys; a row whose identity is gone
+// (written while foreign keys were off) fails the open, which rolls the rebuild back.
 #[test]
 fn widening_a_table_with_a_dangling_row_is_refused() {
-    let mut old = Store::open(Connection::open_in_memory().expect("SQLite"), HOME, registry_without_services()).expect("old store");
+    let older = narrowed(registry().expect("registry"), &[("message", "state", "dr")]);
+    let mut old = Store::open(Connection::open_in_memory().expect("SQLite"), HOME, older).expect("old store");
     insert(&mut old, &message("first", ConsumerKind::AgentSession, Relation::System)).expect("session message");
     let conn = old.into_connection();
     conn.execute_batch("PRAGMA foreign_keys = OFF; UPDATE message SET id = id + 1000;").expect("dangle the row");
     let refused = Store::open(conn, HOME, registry().expect("registry"));
-    assert!(matches!(&refused, Err(StoreError::KindCodeWidening { table, violations: 1 }) if table == "message"), "{:?}", refused.err());
+    assert!(matches!(&refused, Err(StoreError::KindTableWidening { table, violations: 1 }) if table == "message"), "{:?}", refused.err());
 }
 
 // Behaviour (#3972 review): a table that both lacks a column opening adds with its default and

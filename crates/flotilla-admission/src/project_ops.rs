@@ -11,8 +11,9 @@ use std::{
 use async_trait::async_trait;
 use flotilla_charter::{
     ops_entry::{
-        parse_operational_entry, OperationalEntryDefinition, MATERIALIZED_PROJECT_ANNOTATION, SOURCE_COMMIT_ANNOTATION,
-        SOURCE_ENTRY_PATH_ANNOTATION, SOURCE_REPOSITORY_ANNOTATION, VERIFICATION_PROJECT_ANNOTATION, VERIFICATION_PROVENANCE_ANNOTATION,
+        parse_operational_entry, OperationalEntryDefinition, IGNORED_FIELDS_ANNOTATION, MATERIALIZED_PROJECT_ANNOTATION,
+        SOURCE_COMMIT_ANNOTATION, SOURCE_ENTRY_PATH_ANNOTATION, SOURCE_REPOSITORY_ANNOTATION, VERIFICATION_PROJECT_ANNOTATION,
+        VERIFICATION_PROVENANCE_ANNOTATION,
     },
     project_declaration::{
         parse_project_declaration, ProjectDeclaration, BOOTSTRAP_COMMIT_ANNOTATION, BOOTSTRAP_PATH_ANNOTATION,
@@ -66,12 +67,22 @@ pub fn validate_project_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Logs each field the entry behind `desired` holds and this build ignores, as its definition is
+/// written.
+fn log_ignored_fields(desired: &BTreeMap<String, String>) {
+    let Some(ignored) = desired.get(IGNORED_FIELDS_ANNOTATION) else { return };
+    let entry = desired.get(SOURCE_ENTRY_PATH_ANNOTATION).map(String::as_str).unwrap_or("operational entry");
+    for field in ignored.split(", ") {
+        tracing::warn!(entry, field, "ignoring an operational entry field this build does not declare");
+    }
+}
+
 /// Whether a materialised definition already carries the stamps an operational entry gives it. The
-/// entry's path is read with the entry and named in its refusals; the stored record's change does
-/// not hold it, so it is left out of the comparison and a refresh that changes nothing writes
-/// nothing.
+/// entry's path and ignored fields are read with the entry, for its refusals and its write's log;
+/// the stored record's change holds neither, so they are left out of the comparison and a refresh
+/// that changes nothing writes nothing.
 fn stamped_alike(stored: &BTreeMap<String, String>, desired: &BTreeMap<String, String>) -> bool {
-    let kept = |(key, _): &(&String, &String)| key.as_str() != SOURCE_ENTRY_PATH_ANNOTATION;
+    let kept = |(key, _): &(&String, &String)| ![SOURCE_ENTRY_PATH_ANNOTATION, IGNORED_FIELDS_ANNOTATION].contains(&key.as_str());
     stored.iter().filter(kept).eq(desired.iter().filter(kept))
 }
 
@@ -374,6 +385,12 @@ impl ProjectService<'_> {
         };
         let inspection = self.operations.repository_inspector().await?.inspect_project_declaration(&path).await?;
         let declaration = parse_project_declaration(&inspection.yaml)?;
+        // Registering is authoring: a field this build does not know is refused where it is
+        // written. A refresh rereads what was registered, perhaps for a later build, and logs it.
+        if !declaration.unknown_fields.is_empty() {
+            let fields = declaration.unknown_fields.iter().map(|field| format!("unknown field `{field}`")).collect::<Vec<_>>();
+            return Err(format!("invalid {DECLARATION_FILE}: {}", fields.join(", ")));
+        }
         let name = declaration.name.clone();
         self.materialize_project_declaration(declaration, inspection).await?;
         let project = own_definition(&*self.kinds.projects, &namespace, &name)
@@ -436,6 +453,9 @@ impl ProjectService<'_> {
         mut inspection: ProjectDeclarationInspection,
     ) -> Result<(Vec<String>, Vec<String>), String> {
         validate_project_name(&declaration.name)?;
+        for field in &declaration.unknown_fields {
+            tracing::warn!(project = %declaration.name, field, "ignoring a {DECLARATION_FILE} field this build does not declare");
+        }
         let namespace = self.provisioning_namespace();
         inspection.repository.spec = self.operations.resolve_forge_identity_in(&namespace, inspection.repository.spec).await?;
         let authoring_lock = flotilla_charter::charter_store::authoring_lock(&namespace);
@@ -574,8 +594,7 @@ impl ProjectService<'_> {
         for (annotation, value) in provenance {
             meta.annotations.insert(annotation, value);
         }
-        // ADR 0047: accept old annotations, but never rewrite the retired path.
-        // Remove this cleanup one fleet roll after #2484 ships.
+        // Shim `bootstrap-path-annotation`: accept old annotations, but never rewrite the retired path.
         meta.annotations.remove(BOOTSTRAP_PATH_ANNOTATION);
         converged |=
             existing_project.as_ref().is_none_or(|project| project.spec != spec || project.metadata.annotations != meta.annotations);
@@ -801,8 +820,8 @@ impl ProjectService<'_> {
                 });
                 continue;
             }
-            // ADR 0047: remove incidental-checkout loading after one fleet roll
-            // has migrated existing ops members to explicit charter bindings.
+            // Shim `incidental-checkout-loading`: an ops member without an explicit charter binding
+            // loads from a local checkout. Retires when every Project's ops members are bound.
             let repository = if let Some(bootstrap) = bootstrap.filter(|bootstrap| member.repo == bootstrap.repository.key()) {
                 bootstrap.repository.clone()
             } else {
@@ -887,6 +906,7 @@ impl ProjectService<'_> {
                 .is_none_or(|current| current.spec != *spec || !stamped_alike(&current.metadata.annotations, &meta.annotations))
             {
                 templates.apply(&namespace, ApplyMeta::of(&stored_meta), spec.clone()).await.map_err(|error| error.to_string())?;
+                log_ignored_fields(&meta.annotations);
                 changes.push(format!("WorkflowTemplate/{name}"));
             }
         }
@@ -964,6 +984,7 @@ impl ProjectService<'_> {
                 .is_none_or(|current| current.spec != *spec || !stamped_alike(&current.metadata.annotations, &meta.annotations))
             {
                 convoy_ensures.apply(&namespace, ApplyMeta::of(meta), spec.clone()).await.map_err(|error| error.to_string())?;
+                log_ignored_fields(&meta.annotations);
                 changes.push(format!("ConvoyEnsure/{name}"));
             }
         }
@@ -1179,6 +1200,8 @@ impl ProjectService<'_> {
             if let Some(root) = &source.source_root {
                 provenance["manifestRoot"] = serde_json::json!(root);
             }
+            let ignored =
+                (!entry.unknown_fields.is_empty()).then(|| (IGNORED_FIELDS_ANNOTATION.to_string(), entry.unknown_fields.join(", ")));
             match entry.definition {
                 OperationalEntryDefinition::WorkflowTemplate(mut spec) => {
                     outcomes.push(format!("{}: WorkflowTemplate/{} accepted", file.path, entry.name));
@@ -1201,6 +1224,7 @@ impl ProjectService<'_> {
                             ])
                             .into_iter()
                             .chain(source.source_root.as_ref().map(|root| ("flotilla.work/manifest-reconciler-root".into(), root.clone())))
+                            .chain(ignored.clone())
                             .collect(),
                         )
                         .build();
@@ -1210,6 +1234,10 @@ impl ProjectService<'_> {
                 }
                 OperationalEntryDefinition::VerificationCommand { command } => {
                     outcomes.push(format!("{}: verification command `{}` accepted", file.path, entry.name));
+                    // A Repository's stored provenance has no room for them, so they are logged as read.
+                    for field in &entry.unknown_fields {
+                        tracing::warn!(entry = file.path, field, "ignoring an operational entry field this build does not declare");
+                    }
                     for target in targets {
                         if commands.entry(target.clone()).or_default().insert(entry.name.clone(), command.clone()).is_some() {
                             return Err(format!("duplicate verification command `{}` for repository {target}", entry.name));
@@ -1232,6 +1260,7 @@ impl ProjectService<'_> {
                             ])
                             .into_iter()
                             .chain(source.source_root.as_ref().map(|root| ("flotilla.work/manifest-reconciler-root".into(), root.clone())))
+                            .chain(ignored.clone())
                             .collect(),
                         )
                         .build();

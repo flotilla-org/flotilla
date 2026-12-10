@@ -231,21 +231,6 @@ fn check_table(conn: &Connection, table: &Table) {
             assert!(conn.execute(&sql, []).expect("unchanged rows satisfy every CHECK") >= 1, "{sql}");
         }
     }
-
-    for column in &table.columns {
-        let ColumnType::Code(codes) = &column.ty else { continue };
-        let key = row_where(conn, table, &format!("{} IS NOT NULL", quote_ident(&column.name)))
-            .unwrap_or_else(|| panic!("{name}: no row sets code column {}", column.name));
-        let first = codes.iter().min().expect("codes");
-        for unknown in [format!("{first}0"), "zz_none".to_owned(), first.as_str().to_uppercase()] {
-            assert!(!codes.iter().any(|code| *code == unknown.as_str()), "{unknown} is a code");
-            assert!(
-                refused_by_check(conn, table, &key, &column.name, SqlValue::Text(unknown.clone())),
-                "{name}.{} accepted code {unknown}",
-                column.name
-            );
-        }
-    }
 }
 
 // Behaviour (#3320 ruling 3): every `records` and `history` table holds its rows' version stamp
