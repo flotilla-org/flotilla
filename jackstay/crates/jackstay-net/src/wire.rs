@@ -417,10 +417,6 @@ pub struct Hello {
     pub capabilities: CodecCapabilities,
     #[serde(default)]
     pub chroma_policy: ChromaPolicy,
-    /// The token the coordinator minted for this export; each half checks the
-    /// other's against what it was given. Empty when the link is trusted.
-    #[serde(default)]
-    pub token: String,
 }
 
 /// Sent before every keyframe so late joiners and relays are self-contained.
@@ -439,6 +435,31 @@ pub struct CodecConfig {
     /// CoreMedia / H.273 colour description as (primaries, transfer, matrix).
     pub colour: (u8, u8, u8),
     pub parameter_sets: Vec<Vec<u8>>,
+}
+
+/// Swaps hellos on a link's control stream. The link has no authentication
+/// of its own: its endpoints are private to this user and whatever forwards
+/// them between hosts decides who reaches them. The sending half writes first and the receiving half reads first (`first`
+/// says which this is). The peer gets [`crate::link::HELLO_TIMEOUT`] to
+/// answer, so a silent peer cannot hold a listener.
+pub fn exchange_hello(control: &mut crate::link::Socket, mine: &Hello, first: bool) -> Result<Hello, crate::link::Error> {
+    use crate::link::Error;
+    let send = |control: &mut crate::link::Socket| json_message(Kind::Hello, 0, mine)?.write_to(control);
+    if first {
+        send(control)?;
+    }
+    control.set_read_timeout(Some(crate::link::HELLO_TIMEOUT))?;
+    let peer = Message::read_from(control);
+    control.set_read_timeout(None)?;
+    let peer = peer?.ok_or(Error::NoHello)?;
+    if peer.header.kind != Kind::Hello {
+        return Err(Error::BadHello(peer.header.kind));
+    }
+    let peer: Hello = json_body(&peer)?;
+    if !first {
+        send(control)?;
+    }
+    Ok(peer)
 }
 
 pub type TargetMsg = Target;
@@ -631,7 +652,6 @@ mod tests {
                 ..Default::default()
             },
             chroma_policy: ChromaPolicy::Prefer444,
-            token: "abc".into(),
         };
         let m = json_message(Kind::Hello, 0, &hello).unwrap();
         assert_eq!(json_body::<Hello>(&m).unwrap(), hello);

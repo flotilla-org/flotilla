@@ -5,15 +5,35 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Carries a Jackstay publication between hosts: link framing, clock mapping and input relay"
+description = "Carries a Jackstay publication between hosts: link framing, clock mapping, input relay, and a VP9 sender and receiver"
+
+[features]
+# VP9 in software through the system libvpx (BSD), found with pkg-config.
+vp9 = ["dep:cc", "dep:pkg-config", "dep:jackstay-producer"]
+
+[build-dependencies]
+cc = { version = "1", optional = true }
+pkg-config = { version = "0.3", optional = true }
 
 [dependencies]
 jackstay = { path = "../jackstay" }
 jackstay-graph = { path = "../jackstay-graph" }
+jackstay-producer = { path = "../jackstay-producer", optional = true }
 libc = "0.2"
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 
+[dev-dependencies]
+jackstay-producer = { path = "../jackstay-producer" }
+
 [lints]
 workspace = true
+
+[[bin]]
+name = "jackstay-net-send"
+required-features = ["vp9"]
+
+[[bin]]
+name = "jackstay-net-recv"
+required-features = ["vp9"]

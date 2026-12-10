@@ -32,6 +32,8 @@ pub enum ChromaPolicy {
 pub enum Codec {
     Hevc,
     H264,
+    /// VP9 in software (libvpx): profile 0 for 4:2:0, profile 1 for 4:4:4.
+    Vp9,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +53,12 @@ pub struct CodecCapabilities {
     pub hevc_420_hardware: bool,
     pub h264_444_hardware: bool,
     pub h264_420_hardware: bool,
+    /// VP9 encode and decode in software. Peers that predate VP9 omit these,
+    /// which reads as unsupported.
+    #[serde(default)]
+    pub vp9_420_software: bool,
+    #[serde(default)]
+    pub vp9_444_software: bool,
 }
 
 /// The codec an export settled on, with the reason recorded for status.
@@ -69,7 +77,7 @@ pub enum DecisionError {
         egress: CodecCapabilities,
         ingress: CodecCapabilities,
     },
-    #[error("no codec is available in hardware on both ends; egress {egress:?}, ingress {ingress:?}")]
+    #[error("no codec is common to both ends; egress {egress:?}, ingress {ingress:?}")]
     NoCommonCodec {
         egress: CodecCapabilities,
         ingress: CodecCapabilities,
@@ -79,8 +87,9 @@ pub enum DecisionError {
 /// Picks the codec for an export. HEVC is preferred over H.264 at equal chroma
 /// because HEVC carries reorder-zero in its SPS and measured smaller; 4:4:4 is
 /// preferred over 4:2:0 because chroma fidelity on text cannot be bought with
-/// bitrate. Software paths are not offered here: an end that lacks hardware
-/// simply does not set the flag.
+/// bitrate. At equal chroma hardware is preferred over VP9 in software, the
+/// baseline. So the order is hardware 4:4:4, VP9 4:4:4 (unless the policy is
+/// `Any`), hardware 4:2:0, VP9 4:2:0; `Require444` is met by VP9 4:4:4 too.
 pub fn decide(policy: ChromaPolicy, egress: CodecCapabilities, ingress: CodecCapabilities) -> Result<CodecDecision, DecisionError> {
     let both = |a: bool, b: bool| a && b;
     let hevc_444 = both(egress.hevc_444_hardware, ingress.hevc_444_hardware);
@@ -103,6 +112,17 @@ pub fn decide(policy: ChromaPolicy, egress: CodecCapabilities, ingress: CodecCap
             "hardware H.264 4:4:4 on both ends; HEVC 4:4:4 missing on one end",
         ));
     }
+    let vp9_444 = both(egress.vp9_444_software, ingress.vp9_444_software);
+    let vp9_420 = both(egress.vp9_420_software, ingress.vp9_420_software);
+    let software = |chroma, reason: &str| CodecDecision {
+        codec: Codec::Vp9,
+        chroma,
+        hardware: false,
+        reason: reason.to_owned(),
+    };
+    if vp9_444 && policy != ChromaPolicy::Any {
+        return Ok(software(Chroma::Full, "no hardware 4:4:4 on both ends; software VP9 4:4:4 on both"));
+    }
     if policy == ChromaPolicy::Require444 {
         return Err(DecisionError::Require444Unmet { egress, ingress });
     }
@@ -119,6 +139,9 @@ pub fn decide(policy: ChromaPolicy, egress: CodecCapabilities, ingress: CodecCap
             Chroma::Subsampled,
             "no hardware 4:4:4 or HEVC on both ends; policy allows 4:2:0",
         ));
+    }
+    if vp9_420 {
+        return Ok(software(Chroma::Subsampled, "no hardware codec on both ends; software VP9 4:2:0"));
     }
     Err(DecisionError::NoCommonCodec { egress, ingress })
 }
@@ -182,6 +205,15 @@ mod tests {
             hevc_420_hardware: hevc420,
             h264_444_hardware: h264_444,
             h264_420_hardware: h264_420,
+            ..CodecCapabilities::default()
+        }
+    }
+
+    fn vp9(c: CodecCapabilities, c420: bool, c444: bool) -> CodecCapabilities {
+        CodecCapabilities {
+            vp9_420_software: c420,
+            vp9_444_software: c444,
+            ..c
         }
     }
 
@@ -220,6 +252,49 @@ mod tests {
             decide(ChromaPolicy::Any, caps(true, false, true, false), caps(false, true, false, true)),
             Err(DecisionError::NoCommonCodec { .. })
         ));
+    }
+
+    #[test]
+    fn hardware_wins_over_software_vp9_at_equal_chroma() {
+        let e = vp9(caps(false, false, true, false), true, true);
+        let i = vp9(caps(false, false, true, false), true, true);
+        let d = decide(ChromaPolicy::Any, e, i).unwrap();
+        assert_eq!((d.codec, d.chroma, d.hardware), (Codec::Hevc, Chroma::Subsampled, true));
+        let hw444 = vp9(caps(true, false, true, false), true, true);
+        let d = decide(ChromaPolicy::Prefer444, hw444, hw444).unwrap();
+        assert_eq!((d.codec, d.chroma, d.hardware), (Codec::Hevc, Chroma::Full, true));
+        // Chroma before hardware: software 4:4:4 beats hardware 4:2:0.
+        let d = decide(ChromaPolicy::Prefer444, e, i).unwrap();
+        assert_eq!((d.codec, d.chroma, d.hardware), (Codec::Vp9, Chroma::Full, false));
+        let d = decide(ChromaPolicy::Require444, e, i).unwrap();
+        assert_eq!((d.codec, d.chroma, d.hardware), (Codec::Vp9, Chroma::Full, false));
+    }
+
+    #[test]
+    fn vp9_is_the_software_baseline() {
+        let none = CodecCapabilities::default();
+        let both = vp9(none, true, true);
+        let d = decide(ChromaPolicy::Prefer444, both, both).unwrap();
+        assert_eq!((d.codec, d.chroma, d.hardware), (Codec::Vp9, Chroma::Full, false));
+        let d = decide(ChromaPolicy::Any, both, both).unwrap();
+        assert_eq!((d.codec, d.chroma), (Codec::Vp9, Chroma::Subsampled));
+        let d = decide(ChromaPolicy::Prefer444, both, vp9(none, true, false)).unwrap();
+        assert_eq!((d.codec, d.chroma), (Codec::Vp9, Chroma::Subsampled));
+        assert!(matches!(
+            decide(ChromaPolicy::Require444, both, vp9(none, true, false)),
+            Err(DecisionError::Require444Unmet { .. })
+        ));
+        assert!(matches!(
+            decide(ChromaPolicy::Any, both, none),
+            Err(DecisionError::NoCommonCodec { .. })
+        ));
+    }
+
+    #[test]
+    fn a_peer_without_vp9_fields_reads_as_unsupported() {
+        let old = r#"{"hevc_444_hardware":true,"hevc_420_hardware":true,"h264_444_hardware":false,"h264_420_hardware":true}"#;
+        let caps: CodecCapabilities = serde_json::from_str(old).unwrap();
+        assert!(caps.hevc_444_hardware && !caps.vp9_420_software && !caps.vp9_444_software);
     }
 
     #[test]

@@ -40,15 +40,18 @@ jobs:
         with:
           components: clippy
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libpipewire-0.3-dev libsdl2-dev cmake pkg-config
+        run: sudo apt-get update && sudo apt-get install -y libpipewire-0.3-dev libsdl2-dev libvpx-dev cmake pkg-config
       - if: runner.os == 'macOS'
-        run: brew install ${{ matrix.sdl }} pkg-config cmake
+        run: brew install ${{ matrix.sdl }} libvpx pkg-config cmake
       - run: cargo build --workspace --locked
       - run: cargo test --workspace --locked
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo build --workspace --locked --features ${{ matrix.feature }}
       - run: cargo test --workspace --locked --features ${{ matrix.feature }}
       - run: cargo clippy --workspace --all-targets --locked --features ${{ matrix.feature }} -- -D warnings
+      # jackstay-net's VP9 codec, sender and receiver against the system libvpx.
+      - run: cargo test -p jackstay-net --locked --features vp9
+      - run: cargo clippy -p jackstay-net --all-targets --locked --features vp9 -- -D warnings
       - run: scripts/smoke-viewer.sh
         env:
           SDL_VIDEODRIVER: dummy

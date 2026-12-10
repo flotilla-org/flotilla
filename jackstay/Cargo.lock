@@ -106,6 +106,7 @@ version = "0.1.0"
 dependencies = [
  "getrandom",
  "serde",
+ "serde_json",
  "thiserror",
 ]
 
@@ -113,9 +114,12 @@ dependencies = [
 name = "jackstay-net"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "jackstay",
  "jackstay-graph",
+ "jackstay-producer",
  "libc",
+ "pkg-config",
  "serde",
  "serde_json",
  "thiserror",
