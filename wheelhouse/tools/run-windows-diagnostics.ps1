@@ -3,6 +3,7 @@ param(
   # default is the Windows list in ci/ui-diagnostics.toml.
   [string[]]$Diagnostics = @(),
   [string]$Exe = "",
+  # Per diagnostic; ci/run-ui-diagnostics.py's TIMEOUT_SECONDS, which Linux and macOS use.
   [int]$TimeoutSeconds = 120,
   [switch]$NoPreviewBudget
 )
@@ -56,9 +57,12 @@ foreach($Name in $Diagnostics) {
     $Status = if($Process.ExitCode -eq 0) { "pass" } else { "fail (exit $($Process.ExitCode))" }
   }
   else {
-    $Process.Kill()
+    # /T takes the process's children too.
+    & taskkill.exe /F /T /PID $Process.Id 2>&1 | Out-Null
+    if($LASTEXITCODE -ne 0) { $Process.Kill() }
     $Process.WaitForExit()
     $Status = "fail (timed out after ${TimeoutSeconds}s)"
+    [Console]::Error.WriteLine("run-ui-diagnostics: timed out after ${TimeoutSeconds}s: $Name")
   }
   $Timer.Stop()
 

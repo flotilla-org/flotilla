@@ -10547,62 +10547,59 @@ rd_window_frame(void)
       builtin[1] = (UI_PopupPart){parts, tooltip_root->key, WM_PopupLayer_Tooltip, tooltip_root, tooltip_root->rect};
       parts = &builtin[1];
     }
-    // Each distinct group takes a slot: first its own from last frame, then
-    // a spare of its layer, then a new one.
-    B32 used[ArrayCount(ws->popups)] = {0};
-    Rng2F32 extent[ArrayCount(ws->popups)];
-    for(U64 pass = 0; pass < 3; pass++)
+    RD_PopupSlot pool[ArrayCount(ws->popups)];
+    UI_Key previous_group[ArrayCount(ws->popups)];
+    for(U64 i = 0; i < ArrayCount(ws->popups); i++)
     {
-      for(UI_PopupPart *part = parts; part != 0; part = part->next)
+      pool[i].group = ws->popups[i].group.u64[0];
+      pool[i].layer = ws->popups[i].layer;
+      pool[i].open = !wm_window_match(ws->popups[i].os, wm_window_zero());
+      previous_group[i] = ws->popups[i].group;
+    }
+    RD_PopupSlotPart slot_parts[ArrayCount(popup_part_boxes)];
+    UI_PopupPart *part_list[ArrayCount(popup_part_boxes)];
+    U64 part_slots[ArrayCount(popup_part_boxes)];
+    U64 slot_part_count = 0;
+    for(UI_PopupPart *part = parts; part != 0 && slot_part_count < ArrayCount(slot_parts); part = part->next)
+    {
+      slot_parts[slot_part_count] = (RD_PopupSlotPart){part->group.u64[0], part->layer};
+      part_list[slot_part_count++] = part;
+    }
+    B32 used[ArrayCount(ws->popups)];
+    B32 opened[ArrayCount(ws->popups)];
+    Rng2F32 extent[ArrayCount(ws->popups)];
+    rd_popup_slots_assign(pool, ArrayCount(pool), slot_parts, slot_part_count, part_slots, used, opened);
+    for(U64 i = 0; i < ArrayCount(ws->popups); i++)
+    {
+      if(opened[i])
       {
-        U64 slot = ArrayCount(ws->popups);
-        for(U64 i = 0; i < ArrayCount(ws->popups); i++)
-        { if(used[i] && ui_key_match(ws->popups[i].group, part->group)) { slot = i; break; } }
-        if(slot == ArrayCount(ws->popups))
+        ws->popups[i].os = wm_window_popup_open(ws->os, ws->popups[i].layer = pool[i].layer);
+        ws->popups[i].r = r_handle_zero();
+      }
+      if(used[i])
+      {
+        if(ws->popups[i].shown && !ui_key_match(previous_group[i], (UI_Key){{pool[i].group}}))
         {
-          for(U64 i = 0; i < ArrayCount(ws->popups) && slot == ArrayCount(ws->popups); i++)
-          {
-            if(used[i] || ws->popups[i].layer != part->layer) { continue; }
-            if(pass == 0 && !wm_window_match(ws->popups[i].os, wm_window_zero()) && ui_key_match(ws->popups[i].group, part->group)) { slot = i; }
-            if(pass == 1 && !wm_window_match(ws->popups[i].os, wm_window_zero())) { slot = i; }
-          }
-          if(pass == 2)
-          {
-            for(U64 i = 0; i < ArrayCount(ws->popups) && slot == ArrayCount(ws->popups); i++)
-            {
-              if(!used[i] && wm_window_match(ws->popups[i].os, wm_window_zero()))
-              {
-                ws->popups[i].os = wm_window_popup_open(ws->os, part->layer);
-                ws->popups[i].layer = part->layer;
-                ws->popups[i].r = r_handle_zero();
-                slot = i;
-              }
-            }
-          }
-          if(slot == ArrayCount(ws->popups)) { continue; }
-          used[slot] = 1;
-          if(ws->popups[slot].shown && !ui_key_match(ws->popups[slot].group, part->group))
-          {
-            wm_window_popup_place(ws->popups[slot].os, 0, (Rng2F32){0}, (Rng2F32){0}, 0);
-          }
-          ws->popups[slot].group = part->group;
-          extent[slot] = part->rect;
-          if(popup_part_count < ArrayCount(popup_part_boxes))
-          {
-            popup_part_boxes[popup_part_count] = part->box; popup_part_slots[popup_part_count] = slot;
-            popup_part_rects[popup_part_count] = part->rect; popup_part_count++;
-          }
-          continue;
+          wm_window_popup_place(ws->popups[i].os, 0, (Rng2F32){0}, (Rng2F32){0}, 0);
         }
-        // Another part of a group already placed this pass or before.
-        B32 seen = 0;
-        for(U64 k = 0; k < popup_part_count; k++) { seen |= (popup_part_boxes[k] == part->box); }
-        if(!seen && popup_part_count < ArrayCount(popup_part_boxes))
-        {
-          popup_part_boxes[popup_part_count] = part->box; popup_part_slots[popup_part_count] = slot;
-          popup_part_rects[popup_part_count] = part->rect; popup_part_count++;
-          extent[slot] = union_2f32(extent[slot], part->rect);
-        }
+        ws->popups[i].group.u64[0] = pool[i].group;
+      }
+    }
+    B32 slot_has_extent[ArrayCount(ws->popups)] = {0};
+    for(U64 k = 0; k < slot_part_count; k++)
+    {
+      U64 slot = part_slots[k];
+      if(slot == RD_POPUP_SLOT_NONE) { continue; }
+      UI_PopupPart *part = part_list[k];
+      B32 seen = 0;
+      for(U64 j = 0; j < popup_part_count; j++) { seen |= (popup_part_boxes[j] == part->box); }
+      if(slot_has_extent[slot] && seen) { continue; }
+      extent[slot] = slot_has_extent[slot] ? union_2f32(extent[slot], part->rect) : part->rect;
+      slot_has_extent[slot] = 1;
+      if(popup_part_count < ArrayCount(popup_part_boxes))
+      {
+        popup_part_boxes[popup_part_count] = part->box; popup_part_slots[popup_part_count] = slot;
+        popup_part_rects[popup_part_count] = part->rect; popup_part_count++;
       }
     }
     for(U64 i = ArrayCount(ws->popups); i-- > 0;)

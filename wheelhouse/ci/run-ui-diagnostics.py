@@ -6,7 +6,8 @@
     python ci/run-ui-diagnostics.py --os windows --names   # print the flag names (commands have none)
 
 Run from the repository root. Makes one temporary directory for the whole run,
-runs each entry for the OS in file order, stops at the first failure with its
+runs each entry for the OS in file order (macOS and Windows kill one that
+outlives 120 s; Linux's `timeout` does), stops at the first failure with its
 exit status, and removes the directory at the end. --dry-run writes the
 directory as the literal $task_dir. Windows runs its list through
 tools/run-windows-diagnostics.ps1, which takes the names from --names.
@@ -19,6 +20,7 @@ import pathlib
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -28,7 +30,10 @@ DEFAULT_LIST = pathlib.Path(__file__).resolve().parent / "ui-diagnostics.toml"
 FORMAT = 1
 OSES = ("linux", "macos", "windows")
 BINARY = "./build/wheelhouse"
-LINUX_WRAPPER = ["timeout", "120s", "xvfb-run", "-a"]
+# A diagnostic that keeps deferring its frames (rd_state->frame_diagnostic_defer)
+# never exits, so every entry gets this long: Linux through `timeout`, macOS here.
+TIMEOUT_SECONDS = 120
+LINUX_WRAPPER = ["timeout", f"{TIMEOUT_SECONDS}s", "xvfb-run", "-a"]
 TASK_DIR = "$task_dir"
 FLAG = re.compile(r"[a-z][a-z0-9_]*")
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -133,7 +138,28 @@ def display(entry, os_name):
     return " ".join(env + [command_line(entry, os_name)])
 
 
-def run(entries, os_name):
+def run_entry(argv, env, timeout):
+    """Run argv, returning its exit status, or None if it outlived `timeout`.
+
+    It runs in its own process group so the whole tree dies on expiry, not just
+    the process the runner started."""
+    group = {"start_new_session": True} if os.name == "posix" else {}
+    with subprocess.Popen(argv, env=env, **group) as process:
+        try:
+            return process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            if group:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            else:
+                process.kill()
+            process.wait()
+            return None
+
+
+def run(entries, os_name, timeout=TIMEOUT_SECONDS):
     task_dir = tempfile.mkdtemp(prefix="wheelhouse-ui-diagnostics-")
     try:
         for entry in entries:
@@ -143,7 +169,11 @@ def run(entries, os_name):
             argv = shlex.split(command_line(entry, os_name).replace(TASK_DIR, task_dir))
             env = dict(os.environ)
             env.update((key, value.replace(TASK_DIR, task_dir)) for key, value in entry.get("env", {}).items())
-            status = subprocess.run(argv, env=env).returncode
+            # Linux's `timeout` wrapper is the limit there, so its exit 124 stays the report.
+            status = run_entry(argv, env, None if os_name == "linux" else timeout)
+            if status is None:
+                print(f"run-ui-diagnostics: timed out after {timeout:g}s: {line}", file=sys.stderr, flush=True)
+                return 1
             if status != 0:
                 print(f"run-ui-diagnostics: failed (exit {status}): {line}", file=sys.stderr, flush=True)
                 return status if status > 0 else 1
@@ -160,6 +190,7 @@ def main(argv=None):
     mode.add_argument("--dry-run", action="store_true", help="print the commands instead of running them")
     mode.add_argument("--names", action="store_true", help="print the flag names, one per line")
     parser.add_argument("--list", type=pathlib.Path, default=DEFAULT_LIST, help="list file (default: ci/ui-diagnostics.toml)")
+    parser.add_argument("--timeout", type=float, default=TIMEOUT_SECONDS, help=argparse.SUPPRESS)  # for the tests
     args = parser.parse_args(argv)
     try:
         entries = for_os(load(args.list), args.os_name)
@@ -180,7 +211,7 @@ def main(argv=None):
         for entry in entries:
             print(display(entry, args.os_name))
         return 0
-    return run(entries, args.os_name)
+    return run(entries, args.os_name, args.timeout)
 
 
 if __name__ == "__main__":

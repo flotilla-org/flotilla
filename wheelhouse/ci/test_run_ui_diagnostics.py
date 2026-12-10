@@ -6,13 +6,16 @@ fake ./build/wheelhouse, and fake timeout and xvfb-run, that log their argv.
     python3 ci/test_run_ui_diagnostics.py
 """
 
+import importlib.util
 import json
 import os
+import signal
 import pathlib
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 import textwrap
 import tomllib
 import unittest
@@ -199,6 +202,43 @@ class Runner(unittest.TestCase):
         result = self.run_list(toml, "--os", "macos")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([call["tool"] for call in self.calls()], ["wheelhouse"])
+
+    def test_a_hung_entry_times_out_with_its_children_and_stops_the_run(self):
+        pids = self.root / "child.pid"
+        write_executable(self.root / "bin" / "hang", (
+            "#!/bin/sh\nsleep 60 &\necho $! > " + str(pids) + "\nwait\n"))
+        toml = """
+            [[diagnostic]]
+            command = "hang"
+            os = ["macos"]
+            [[diagnostic]]
+            flag = "after"
+            prefix = "after"
+            os = ["macos"]
+        """
+        started = time.monotonic()
+        result = self.run_list(toml, "--os", "macos", "--timeout", "1")
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("run-ui-diagnostics: timed out after 1s: hang", result.stderr)
+        self.assertEqual(self.flags(), [])
+        child = int(pids.read_text())
+        for _ in range(50):
+            try:
+                os.kill(child, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            os.kill(child, signal.SIGKILL)
+            self.fail("the hung entry's child outlived the timeout")
+
+    def test_the_limit_is_shared_by_linux_and_macos(self):
+        runner = importlib.util.spec_from_file_location("runner", RUNNER)
+        module = importlib.util.module_from_spec(runner)
+        runner.loader.exec_module(module)
+        self.assertEqual(module.TIMEOUT_SECONDS, 120)
+        self.assertEqual(module.LINUX_WRAPPER[1], f"{module.TIMEOUT_SECONDS}s")
 
     def test_env_applies_to_its_entry_only(self):
         toml = """

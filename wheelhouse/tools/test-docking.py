@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Compile and run the production docking validity, restore and drag query, and
-the arrangement module (native/src/shell/shell_arrangement.c), without a GUI.
+the arrangement module (native/src/shell/shell_arrangement.c), and the popup slot
+assignment (native/src/shell/shell_popup_slots.c), without a GUI.
 
 Their rules are the core's (#516), so the tests link the core library: pass
 its directory, as native/build.sh does, or it is built here.
@@ -29,7 +30,7 @@ core_include = args.core_include.resolve()
 env = dict(os.environ)
 if os.name == "nt":
     env["PATH"] = str(core_lib) + os.pathsep + env.get("PATH", "")
-for name, test in [("docking_validity", "docking"), ("arrangement", "arrangement")]:
+for name, test in [("docking_validity", "docking"), ("arrangement", "arrangement"), ("popup_slots", "popup_slots")]:
     source = ROOT / "native/src/shell/tests" / (test + ".c")
     binary = BUILD / (name + ".exe" if os.name == "nt" else name)
     if os.name == "nt":
