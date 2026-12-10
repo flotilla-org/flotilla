@@ -122,6 +122,7 @@ pub async fn run(
         #[cfg(unix)]
         discovery.factories.link_vessel_agents(flotilla_drydock::agent::link());
         let dummy_fleet = crate::dummy_fleet::install_dummy_fleet(&daemon_config, state_dir, &mut discovery)?;
+        preflight(&config, &daemon_config, &discovery.factories).await?;
         let repo_root_paths = repo_roots.into_iter().map(|p| p.into_path_buf()).collect();
         let server = DaemonServer::new_with_socket_discovery_path(
             repo_root_paths,
