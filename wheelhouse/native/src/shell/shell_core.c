@@ -6646,6 +6646,7 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
         tl->rect = plan->tab_bar_rect;
         tl->edge = tab_edge;
         tl->style = tab_style;
+        tl->grip = uishell_sidebar_tab_grip;
         tl->body_rect = plan->content_rect;
         tl->body_bg = panel_body_bg;
         tl->frame_color = panel_frame_color;

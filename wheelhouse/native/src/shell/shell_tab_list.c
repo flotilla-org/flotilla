@@ -31,9 +31,6 @@
 // through a hook: the renderer measures the slot and calls the hook where the
 // label would be. It reports double-clicks, so the host can start one.
 
-// A tab's grip is the sidebar's (uishell_sidebar.c).
-internal UI_Signal uishell_sidebar_grip(String8 key, String8 description);
-
 ////////////////////////////////
 //~ The tab item record
 
@@ -434,6 +431,10 @@ rd_tab_parts(Arena *arena, RD_TabStyle *style, RD_TabItem *item, RD_TabDensity d
 // The host's label editor for `item`, built where its label would be.
 typedef void RD_TabEditorFunction(void *user, RD_TabItem *item);
 
+// The host's grip: builds the clickable box a full tab drags by, and returns
+// its signal.
+typedef UI_Signal RD_TabGripFunction(void *user, String8 key, String8 description);
+
 typedef struct RD_TabListParams RD_TabListParams;
 struct RD_TabListParams
 {
@@ -461,6 +462,9 @@ struct RD_TabListParams
   // Builds the label editor of an item marked `editing`, inside its slot.
   RD_TabEditorFunction *editor;
   void *editor_user;
+  // Builds a tab's grip; a list without one leaves the grip's slot empty.
+  RD_TabGripFunction *grip;
+  void *grip_user;
   // The length along the strip the host allots it, when that differs from
   // the rect's (a list that ends where its items do). When it changes, the
   // strip is being resized, and its motion cuts. Zero: the rect's.
@@ -1235,8 +1239,9 @@ rd_tab_list_ui(Arena *arena, RD_TabListParams *p, RD_TabListLayout *l)
           UI_WidthFill UI_Row
           {
             if(parts.grip) UI_PrefWidth(ui_px(parts.lead, 1))
+            if(p->grip != 0)
             {
-              UI_Signal grip = uishell_sidebar_grip(str8_lit("tab_drag"), str8_lit("Drag tab"));
+              UI_Signal grip = p->grip(p->grip_user, str8_lit("tab_drag"), str8_lit("Drag tab"));
               if(ui_pressed(grip)) { result.pressed = i; }
               if(ui_dragging(grip) && !rd_drag_is_active() && length_2f32(ui_drag_delta()) > UIShell_DragThresholdPT) { result.drag_started = i; }
             }

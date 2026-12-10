@@ -2440,6 +2440,12 @@ uishell_sidebar_grip(String8 key, String8 description)
   return signal;
 }
 
+internal UI_Signal
+uishell_sidebar_tab_grip(void *user, String8 key, String8 description)
+{
+  return uishell_sidebar_grip(key, description);
+}
+
 // Section and pinned-area headers share one quiet control style (#210): no
 // border, a hover fill, a soft fill while on. A hidden control keeps its box
 // and width (so the title never jumps) but draws nothing and takes no input.
@@ -4527,6 +4533,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
           tl->host_more = 1;
           tl->editor = uishell_sidebar_header_editor;
           tl->editor_user = editor;
+          tl->grip = uishell_sidebar_tab_grip;
           // The header spans the sidebar from its left edge, so the
           // sidebar's left edge is the list's origin on screen, in the same
           // space as ui_mouse() (as `engaged` assumes of the header's rect).

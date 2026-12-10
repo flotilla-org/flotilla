@@ -312,6 +312,59 @@ uishell_tab_list_click_closes(Temp scratch, RD_WindowState *ws, CFG_Node *window
   return closes;
 }
 
+// Where `views[0..count)` stand among the panel's tabs: their indices into
+// `views`, in the order the panel lists them. Returns how many it found.
+internal U64
+uishell_tab_list_order(Temp scratch, CFG_Node *window, CFG_Node *owner, RD_PanelAddress panel, CFG_Node **views, U64 count, U32 *order)
+{
+  UIShell_WorkspaceMount mount = uishell_workspace_mount_from_owner_cfg(scratch.arena, window, owner);
+  RD_PanelNode *node = rd_panel_node_from_id(mount.panel_tree.root, panel.id);
+  U64 found = 0;
+  for(RD_ViewAddressNode *t = node->tabs.first; t != 0; t = t->next)
+  {
+    for(U64 k = 0; k < count; k++)
+    {
+      if(found < count && rd_view_address_match(t->v, rd_view_address_from_cfg(views[k]))) { order[found++] = (U32)k; }
+    }
+  }
+  return found;
+}
+
+// The whole drag of a tab, as the pointer makes it: press at `from`, move
+// past the drag threshold along the run (which begins the drag), move to
+// `to`, release. The OS event handler turns a release into a drop; here the
+// frame that sees the release is marked as dropping. Runs the move_view
+// commands the drop queued, and returns how many there were.
+internal U32
+uishell_tab_list_drag(Temp scratch, RD_WindowState *ws, CFG_Node *window, CFG_Node *owner, Axis2 run, Vec2F32 from, Vec2F32 to, B32 *began)
+{
+  UIShell_CmdList saved = rd_state->cmds[0];
+  rd_state->cmds[0] = (UIShell_CmdList){0};
+  RD_DragDropState saved_drop = rd_state->drag_drop_state;
+  Vec2F32 past = from;
+  past.v[run] += 2.f*UIShell_DragThresholdPT;
+  uishell_tab_list_clock_us += 1000000;
+  U64 t = uishell_tab_list_clock_us;
+  uishell_tab_list_frames(scratch, ws, window, owner, 1, from, (UI_Event){0});
+  uishell_tab_list_frames(scratch, ws, window, owner, 1, from, (UI_Event){.kind = UI_EventKind_Press, .key = WM_Key_LeftMouseButton, .pos = from, .timestamp_us = t});
+  uishell_tab_list_frames(scratch, ws, window, owner, 2, past, (UI_Event){.kind = UI_EventKind_MouseMove, .pos = past, .timestamp_us = t + 20000});
+  *began = rd_drag_is_active();
+  uishell_tab_list_frames(scratch, ws, window, owner, 3, to, (UI_Event){.kind = UI_EventKind_MouseMove, .pos = to, .timestamp_us = t + 40000});
+  rd_state->drag_drop_state = RD_DragDropState_Dropping;
+  uishell_tab_list_frames(scratch, ws, window, owner, 1, to, (UI_Event){.kind = UI_EventKind_Release, .key = WM_Key_LeftMouseButton, .pos = to, .timestamp_us = t + 60000});
+  rd_drag_kill();
+  rd_state->drag_drop_state = saved_drop;
+  U32 moves = 0;
+  for(UIShell_CmdNode *c = rd_state->cmds[0].first; c != 0; c = c->next)
+  {
+    if(!str8_match(c->cmd.name, str8_lit("move_view"), 0)) { continue; }
+    moves += 1;
+    UIShell_RegsScope() { MemoryCopyStruct(uishell_regs(), c->cmd.regs); uishell_dispatch_tab_command(str8_lit("move_view")); }
+  }
+  rd_state->cmds[0] = saved;
+  return moves;
+}
+
 // The stretches of the body's edge facing the strip that its frame leaves
 // open, as the panel's frame segments are built: the notch. Returns how
 // many; the first is in `*open`.
@@ -659,6 +712,40 @@ uishell_tab_list_diagnostics(RD_WindowState *ws)
             fprintf(stderr, "%s tab list %.*s %.*s: the dropped tab lands in the slot\n", landed ? "PASS" : "FAIL", str8_varg(style), str8_varg(edge));
             failures += !landed;
           }
+
+          //- Dragging a tab by the pointer reorders it: press on the tab, move
+          // past the threshold, move over another place in the strip, release.
+          // Released back over its own place, the order stays.
+          {
+            rd_fixture_select(views[0], 1);
+            uishell_tab_list_settle(scratch, ws, window, owner);
+            U32 order[6] = {0};
+            Vec2F32 from = center_2f32(uishell_tab_list_box(left, views[1])->rect);
+            Vec2F32 over = from;
+            over.v[run] = uishell_tab_list_box(left, views[3])->rect.p1.v[run] + 1.f;
+            B32 began = 0;
+            U32 moves = uishell_tab_list_drag(scratch, ws, window, owner, run, from, over, &began);
+            uishell_tab_list_settle(scratch, ws, window, owner);
+            U64 found = uishell_tab_list_order(scratch, window, owner, left, views, ArrayCount(order), order);
+            U32 want[6] = {0, 2, 3, 1, 4, 5};
+            B32 reordered = began && moves == 1 && found == ArrayCount(order) && MemoryMatchArray(order, want);
+            fprintf(stderr, "%s tab list %.*s %.*s: dragging a tab over another place reorders it (began %d, %u moves, order %u %u %u %u %u %u)\n",
+                    reordered ? "PASS" : "FAIL", str8_varg(style), str8_varg(edge), began, moves, order[0], order[1], order[2], order[3], order[4], order[5]);
+            failures += !reordered;
+
+            // Back over its own place, where it now is.
+            Vec2F32 own = center_2f32(uishell_tab_list_box(left, views[1])->rect);
+            U32 before[6] = {0};
+            uishell_tab_list_order(scratch, window, owner, left, views, ArrayCount(before), before);
+            began = 0;
+            moves = uishell_tab_list_drag(scratch, ws, window, owner, run, own, own, &began);
+            uishell_tab_list_settle(scratch, ws, window, owner);
+            found = uishell_tab_list_order(scratch, window, owner, left, views, ArrayCount(order), order);
+            B32 stayed = began && moves == 0 && found == ArrayCount(order) && MemoryMatchArray(order, before);
+            fprintf(stderr, "%s tab list %.*s %.*s: a drag released over its own place leaves the order (began %d, %u moves)\n",
+                    stayed ? "PASS" : "FAIL", str8_varg(style), str8_varg(edge), began, moves);
+            failures += !stayed;
+          }
         }
       }
       uishell_tab_list_watch = (RD_PanelAddress){0};
@@ -668,6 +755,104 @@ uishell_tab_list_diagnostics(RD_WindowState *ws)
   rd_tab_list_plan_hook = 0;
   if(had_setting) { cfg_node_new_replacef(rd_state->cfg, setting, "%S", old_setting); }
   else { cfg_node_release(rd_state->cfg, setting); }
+  ui_select_state(saved_ui);
+  ui_state_release(test_ui);
+  scratch_end(scratch);
+  return failures;
+}
+
+// Rotated labels follow the transform they draw under (#887). The labels of
+// a left strip and a right strip draw into a bucket of their own, under an
+// outer transform standing for a workspace preview or a squish, and every
+// glyph they emit, taken through the transform the batch carries, lands in
+// the tab it belongs to, as that tab is transformed. Read from the bucket's
+// instances, not pixels, so it needs no window to render into and does not
+// depend on a font's raster; the identity case shows the check can pass.
+internal U32
+uishell_tab_list_rotated_transform_diagnostics(RD_WindowState *ws)
+{
+  Temp scratch = scratch_begin(0, 0);
+  UI_State *saved_ui = ui_state, *test_ui = ui_state_alloc();
+  ui_select_state(test_ui);
+  U32 failures = 0;
+  CFG_Node *window = cfg_node_from_id(ws->cfg_id);
+  CFG_Node *user = cfg_node_child_from_string(cfg_node_root(), str8_lit("user"));
+  CFG_Node *setting = cfg_node_child_from_string(user, str8_lit("tab_style"));
+  B32 had_setting = setting != &cfg_nil_node;
+  String8 old_setting = str8_copy(scratch.arena, setting->first->string);
+  if(!had_setting) { setting = cfg_node_new(rd_state->cfg, user, str8_lit("tab_style")); }
+  cfg_node_new_replacef(rd_state->cfg, setting, "rotated");
+  CFG_Node *owner = cfg_node_new(rd_state->cfg, window, str8_lit("workspace"));
+  RD_PanelAddress panels[2];
+  panels[0] = rd_fixture_leaf(rd_fixture_owner(owner));
+  panels[1] = rd_fixture_split(panels[0], Dir2_Right);
+  String8 edges[2] = {str8_lit("tab_bar_left"), str8_lit("tab_bar_right")};
+  CFG_Node *views[2][3];
+  for EachIndex(p, 2) { for EachIndex(i, 3) { views[p][i] = rd_fixture_view(panels[p], str8_lit("text"), str8_zero(), i == 0); } }
+  struct { String8 name; Mat3x3F32 xform; } outers[] =
+  {
+    {str8_lit("identity"), mat_3x3f32(1.f)},
+    {str8_lit("preview"),  mul_3x3f32(make_translate_3x3f32(v2f32(200, 60)), make_scale_3x3f32(v2f32(0.5f, 0.5f)))},
+    {str8_lit("squish"),   mul_3x3f32(make_translate_3x3f32(v2f32(40, 10)), make_scale_3x3f32(v2f32(0.8f, 0.8f)))},
+  };
+  UIShell_RegsScope(.window = ws->cfg_id)
+  {
+    for EachIndex(p, 2) UIShell_RegsScope(.panel = panels[p]) { uishell_dispatch_tab_command(edges[p]); }
+    uishell_tab_list_settle(scratch, ws, window, owner);
+    for EachIndex(p, 2)
+    {
+      UI_Key bar = ui_key_from_stringf(rd_panel_ui_key(panels[p]), "tab_bar");
+      UI_Box *labels = ui_box_from_key(ui_key_from_stringf(bar, "rotated_labels"));
+      B32 drawn = !ui_box_is_nil(labels) && labels->custom_draw != 0;
+      for EachElement(o, outers)
+      {
+        U32 hits[3] = {0}, stray = 0, total = 0;
+        if(drawn)
+        {
+          Mat3x3F32 outer = outers[o].xform;
+          DR_Bucket *bucket = dr_bucket_make();
+          UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(12)
+          DR_BucketScope(bucket) DR_XForm2DScope(outer)
+          { labels->custom_draw(labels, labels->custom_draw_user_data); }
+          for(R_PassNode *pass = bucket->passes.first; pass != 0; pass = pass->next)
+          {
+            if(pass->v.kind != R_PassKind_UI) { continue; }
+            for(R_BatchGroup2DNode *group = pass->v.params_ui->rects.first; group != 0; group = group->next)
+            for(R_BatchNode *batch = group->batches.first; batch != 0; batch = batch->next)
+            {
+              R_Rect2DInst *rects = (R_Rect2DInst *)batch->v.v;
+              U64 n = batch->v.byte_count/group->batches.bytes_per_inst;
+              for(U64 idx = 0; idx < n; idx++)
+              {
+                Rng2F32 d = rects[idx].dst;
+                Vec2F32 a = xform_3f32(v3f32(d.x0, d.y0, 1), group->params.xform).xy;
+                Vec2F32 b = xform_3f32(v3f32(d.x1, d.y1, 1), group->params.xform).xy;
+                Vec2F32 at = scale_2f32(add_2f32(a, b), 0.5f);
+                total += 1;
+                B32 inside = 0;
+                for EachIndex(i, 3)
+                {
+                  Rng2F32 tab = uishell_tab_list_box(panels[p], views[p][i])->rect;
+                  Vec2F32 t0 = xform_3f32(v3f32(tab.x0, tab.y0, 1), outer).xy;
+                  Vec2F32 t1 = xform_3f32(v3f32(tab.x1, tab.y1, 1), outer).xy;
+                  Rng2F32 want = pad_2f32(r2f32p(Min(t0.x, t1.x), Min(t0.y, t1.y), Max(t0.x, t1.x), Max(t0.y, t1.y)), 1.f);
+                  if(contains_2f32(want, at)) { hits[i] += 1; inside = 1; break; }
+                }
+                stray += !inside;
+              }
+            }
+          }
+        }
+        B32 ok = drawn && total > 0 && stray == 0 && hits[0] > 0 && hits[1] > 0 && hits[2] > 0;
+        fprintf(stderr, "%s tab list rotated %.*s strip under %.*s: every label glyph lands in its tab as transformed (%u glyphs, %u stray, per tab %u %u %u)\n",
+                ok ? "PASS" : "FAIL", str8_varg(edges[p]), str8_varg(outers[o].name), total, stray, hits[0], hits[1], hits[2]);
+        failures += !ok;
+      }
+    }
+  }
+  if(had_setting) { cfg_node_new_replacef(rd_state->cfg, setting, "%S", old_setting); }
+  else { cfg_node_release(rd_state->cfg, setting); }
+  cfg_node_release(rd_state->cfg, owner);
   ui_select_state(saved_ui);
   ui_state_release(test_ui);
   scratch_end(scratch);
@@ -1582,6 +1767,7 @@ uishell_panel_diagnostics(RD_WindowState *ws)
   failures += uishell_panel_drop_site_overlap_diagnostics(ws);
   failures += uishell_panel_header_diagnostics(ws);
   failures += uishell_tab_list_diagnostics(ws);
+  failures += uishell_tab_list_rotated_transform_diagnostics(ws);
   failures += uishell_tab_density_diagnostics(ws);
   failures += uishell_tab_motion_diagnostics(ws);
   failures += !uishell_sidebar_docking_diagnostics(ws);
