@@ -1230,7 +1230,8 @@ async fn convoy_rows_name_their_subject_by_address() {
             (json!(launched[2]), json!(address("test", &launched[2]))),
         ]
     );
-    let subjects = StoredSubjects::new(Catalog::stores(reads.clone(), Some(decided), SubjectTables::registered(), "test".into()));
+    let subjects = StoredSubjects::new(Catalog::stores(reads.clone(), Some(decided), SubjectTables::registered(), "test".into()))
+        .expect("subject tables");
     for row in &all {
         let address: flotilla_schema::Address = row["address"].as_str().unwrap().parse().unwrap();
         let resolved = subjects.row("test", &address).await.unwrap().expect("the row's address names a convoy");
@@ -1570,7 +1571,8 @@ async fn a_retired_session_is_not_listed_and_still_reads_by_its_address() {
     assert!(key("live").is_some(), "a live session is listed");
     assert!(key("retired").is_none(), "a retired session is not");
 
-    let subjects = StoredSubjects::new(Catalog::stores(reads, Some(service), SubjectTables::registered(), "default".into()));
+    let subjects =
+        StoredSubjects::new(Catalog::stores(reads, Some(service), SubjectTables::registered(), "default".into())).expect("subject tables");
     let address = flotilla_engine_messages::session_address("home", &launched, "coder", "retired").expect("an address");
     let read = subjects.row("default", &address).await.unwrap().expect("a retired session reads by its address");
     assert_eq!((read["state"].as_str(), read["reason"].as_str()), (Some("Retired"), Some("Completed")));
