@@ -12,6 +12,8 @@ pub const TEST_FEEDER: &str = "fearnought-test-feeder";
 /// How long the test feeder writes nothing after it starts: about as long as the Claude SDK
 /// feeder takes to load the SDK.
 const START_AFTER_MS: &str = "200";
+/// The scripted crew a dummy TUI runs, as the dummy environment vendor installs it.
+pub const CREW: &str = "flotilla-dummy-crew";
 /// The version the dummy crew reports, as a harness's `--version` does.
 pub const VERSION: &str = "1.0.0";
 /// The Claude Code version whose transcripts a dummy crew writes.
@@ -26,23 +28,31 @@ impl Launcher for Dummy {
 
     fn shapes(&self) -> Vec<SessionShape> {
         vec![
-            SessionShape { id: ShapeId::new(TUI_SHAPE), interactive: true },
-            SessionShape { id: ShapeId::new(FEEDER_SHAPE), interactive: false },
+            // A scripted crew starts its script afresh at every launch: it has no thread to resume.
+            SessionShape { id: ShapeId::new(TUI_SHAPE), interactive: true, resumes: false },
+            // The test feeder serves whichever thread it is told to, a resumed one as a new one.
+            SessionShape { id: ShapeId::new(FEEDER_SHAPE), interactive: false, resumes: true },
         ]
     }
 
-    /// The test feeder serves the thread the host chose, declaring it only after a moment, as a
-    /// feeder loading its harness's SDK does. The TUI is launched by its terminal adapter.
+    /// The scripted crew takes its script from its environment, as its terminal adapter puts it
+    /// there. The test feeder serves the thread the host chose, or the one it resumes, declaring
+    /// it only after a moment, as a feeder loading its harness's SDK does.
     fn launch(&self, shape: &ShapeId, request: &LaunchRequest) -> Result<LaunchPlan, String> {
-        if shape.as_str() != FEEDER_SHAPE {
-            return Err(format!("{HARNESS} launches only its {FEEDER_SHAPE} shape here; `{shape}` is launched by its terminal adapter"));
+        match shape.as_str() {
+            TUI_SHAPE if request.resume.is_some() => Err(format!("{HARNESS}'s {TUI_SHAPE} cannot resume a thread")),
+            TUI_SHAPE => Ok(LaunchPlan { program: CREW.to_owned(), args: Vec::new(), env: request.env.clone(), thread: None }),
+            FEEDER_SHAPE => {
+                let thread = request.resume.as_ref().map_or_else(|| request.session.clone(), ToString::to_string);
+                let mut args = vec!["--thread".to_owned(), thread.clone(), "--start-after".to_owned(), START_AFTER_MS.to_owned()];
+                // As the other connectors do; the test feeder serves no model, so it refuses one at start.
+                if let Some(model) = &request.model {
+                    args.extend(["--model".to_owned(), model.clone()]);
+                }
+                Ok(LaunchPlan { program: TEST_FEEDER.to_owned(), args, env: request.env.clone(), thread: Some(thread) })
+            }
+            _ => Err(format!("{HARNESS} has no shape `{shape}`")),
         }
-        let mut args = vec!["--thread".to_owned(), request.session.clone(), "--start-after".to_owned(), START_AFTER_MS.to_owned()];
-        // As the other connectors do; the test feeder serves no model, so it refuses one at start.
-        if let Some(model) = &request.model {
-            args.extend(["--model".to_owned(), model.clone()]);
-        }
-        Ok(LaunchPlan { program: TEST_FEEDER.to_owned(), args, env: request.env.clone(), thread: Some(request.session.clone()) })
     }
 }
 

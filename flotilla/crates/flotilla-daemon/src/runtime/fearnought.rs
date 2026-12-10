@@ -366,6 +366,9 @@ impl FearnoughtServers {
             autonomous: self.autonomous(record, &convoy).await,
             env,
             args: Vec::new(),
+            // Its AgentSession is named as the launch, as its earlier launches' were.
+            resume: super::earlier_thread(&self.state.daemon, &record.harness, &record.shape, &record.name).await,
+            prompt: None,
         };
         let plan = launcher.launch(&ShapeId::new(&record.shape), &request)?;
         let env: Vec<(String, String)> = plan.env.clone().into_iter().collect();

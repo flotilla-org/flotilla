@@ -433,7 +433,8 @@ _Avoid_: Attachable set, session group, crew member (for a tool or service).
 **AgentAdapter**:
 The single per-harness definition (claude, codex, pi) of everything Flotilla
 knows about that harness: config templates, skill mirror paths, credential
-file formats, launch synthesis, resume/re-prompt mechanics. Consumed in two
+file formats, the terminal side of a launch (its harness's connector plans the
+command, new or resumed: #4742), re-prompt mechanics. Consumed in two
 phases — hull-prep (at rest) and crew-launch (runtime). Verbs: prepare,
 launch, deliver_brief, re_prompt, stance. It also declares which
 **Transports** the harness supports, by harness version (ADR 0059).
@@ -544,8 +545,8 @@ A harness thread's log, as its connector declares it for each recorded harness
 version: the files under the harness home that hold it (its transcript, and
 sidecars such as a sub-agent's transcript), how the harness writes them (a
 resume or a compaction appends, a fork copies or references its parent's
-history, a replacement starts another transcript), the restore set a resume
-needs and the command that resumes it. It ships as one stream per thread,
+history, a replacement starts another transcript) and the restore set a resume
+needs. The connector's launcher, not the log, plans the resume. It ships as one stream per thread,
 keyed `sessions/<harness>/<thread>/<generation>/<seq>`, so a later
 AgentSession on the same thread appends to the same stream (#3796). Each launch
 writes its part in a generation of its own, starting where the last one ended
@@ -570,7 +571,10 @@ One durable agent conversation: harness and model, the harness's thread or
 conversation id, its transcript and agent home, its grants, and its **Park
 Depth** (`live`, `parked`, `archived`). It outlives any single **Process**;
 reviving it resumes the same conversation on a new process. It fills roles
-through **Role Bindings** (ADR 0059).
+through **Role Bindings** (ADR 0059). Today each launch of a crew is an
+AgentSession of its own, named as the launch; a relaunch continues the harness
+thread of its crew's newest earlier launch, and its own AgentSession is
+identified with that thread (#4742).
 _Avoid_: Holder (retired), session (bare: cloud agents, cleat and zellij all
 claim it), TerminalSession, agent (the abstract notion).
 

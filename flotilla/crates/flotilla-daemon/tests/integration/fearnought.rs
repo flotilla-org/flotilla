@@ -514,6 +514,39 @@ async fn a_feeder_seat_reads_working_then_interrupted_when_its_server_is_lost() 
     tokio::join!(interrupted, kill_server(&socket));
 }
 
+// Behaviour (#4742): a feeder relaunched after its vessel's server is lost continues its crew's
+// conversation: the new launch resumes the thread its first launch ran, and its AgentSession is
+// identified with that thread.
+#[tokio::test(start_paused = true)]
+async fn a_feeder_relaunched_after_its_server_is_lost_continues_its_thread() {
+    let daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).start().await;
+    let kind = host_direct_kind(&daemon).await;
+    let started = start(&daemon, "continued", &kind, "coding=dummy:feeder").await;
+    assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
+    let first = daemon.wait_row("the coder's feeder running", "process", "", |row| text(row, "state") == "Realised").await;
+    let first = text(&first, "resource.name").to_owned();
+    let identified = daemon
+        .wait_row("the first launch's thread identified", "agent_session", "", |row| {
+            text(row, "resource.name") == first && !text(row, "thread_id").is_empty()
+        })
+        .await;
+    let thread = text(&identified, "thread_id").to_owned();
+    let socket =
+        servers_until(&daemon, "the vessel's server published", |listed| !listed.is_empty()).await[0].endpoint.clone().expect("a socket");
+
+    let relaunched = daemon.wait_row("the coder's feeder relaunched", "process", "", |row| {
+        text(row, "state") == "Realised" && !text(row, "resource.name").is_empty() && text(row, "resource.name") != first
+    });
+    let (relaunched, ()) = tokio::join!(relaunched, kill_server(&socket));
+    let relaunched = text(&relaunched, "resource.name").to_owned();
+    let continued = daemon
+        .wait_row("the relaunch's thread identified", "agent_session", "", |row| {
+            text(row, "resource.name") == relaunched && !text(row, "thread_id").is_empty()
+        })
+        .await;
+    assert_eq!(text(&continued, "thread_id"), thread, "the relaunch continues the first launch's thread");
+}
+
 /// `table`'s rows as a binnacle-described client holds them once the daemon's watch of it has
 /// sent every row.
 async fn described(daemon: &TestDaemon, table: &str) -> binnacle_described::DescribedSource {

@@ -329,6 +329,25 @@ impl Sessions {
         self.observe(name, activity, SCREEN_CAUSE.to_owned(), now)
     }
 
+    /// The thread of `harness` that the newest earlier launch of crew `launch`'s session was
+    /// identified with, as its record holds it, Ended or Retired: what a relaunch continues. A
+    /// session is named as its launch, `<session>#<n>`, so the earlier launches are the names its
+    /// session prefixes with a lower number. A launch that never named its thread is passed over
+    /// for the one before it; a crew with none starts afresh.
+    pub fn earlier_thread(&self, launch: &str, harness: &str) -> Result<Option<String>, String> {
+        let Some((session, number)) = launch.rsplit_once('#').and_then(|(session, n)| Some((session, n.parse::<u64>().ok()?))) else {
+            return Ok(None);
+        };
+        let prefix = format!("{session}#");
+        let earlier = self.home.log().prefixed::<AgentSession>(&prefix).map_err(|error| format!("AgentSession {prefix}*: {error}"))?;
+        let identified = earlier.iter().filter_map(|record| {
+            let n = record.name().strip_prefix(&prefix)?.parse::<u64>().ok().filter(|n| *n < number)?;
+            let (recorded, thread) = record.state().identity()?;
+            (recorded == harness).then(|| (n, thread.to_owned()))
+        });
+        Ok(identified.max_by_key(|(n, _)| *n).map(|(_, thread)| thread))
+    }
+
     /// One keyed read of a session; absence means no such record.
     pub fn get(&self, name: &str) -> Result<Option<Resource<AgentSession>>, String> {
         let held = self.home.get(name).map_err(|error| format!("AgentSession `{name}`: {error}"))?;
