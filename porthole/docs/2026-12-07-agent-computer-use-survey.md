@@ -325,8 +325,8 @@ MCP/code-mode adapter covers every publisher.
   - Caller policy: only callers acting as the user may invoke (flotilla#4182).
   - Moving these into rigging would give every service the same producer
     side.
-- **Not built:** binnacle-described reading verbs through rigging-verbs
-  (binnacle#435).
+- **Built since:** binnacle-described reads verbs through rigging-verbs
+  (binnacle#435, merged in binnacle#448 on 2026-12-09).
 - **Answering 202 and continuing as a command: ruled, not built** (checked
   2026-12-10).
   - flotilla#4217's ruling: subjects run with a concurrency cap. Past a
