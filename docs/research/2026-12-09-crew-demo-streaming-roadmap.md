@@ -95,11 +95,6 @@ Windows is needed on both sides. The viewer side comes first; Windows crews foll
   - a katzensteg Jackstay connector on Windows.
 - **Isolation:** Windows has no agent-owned compositor. An IddCx virtual monitor is still part of the logged-in desktop, and `SendInput` reaches the one input desktop (porthole's `docs/2026-09-24-capture-experience-research.md`). A Windows crew therefore needs a VM or session of its own, which drydock Windows VMs give.
 
-**Keeping Windows open now:**
-- `jackstay-net` stays platform-neutral, with codec negotiation ready for Media Foundation and D3D11 profiles.
-- The receiver republishes CPU first and D3D11 later.
-- Tender's loopback port gets a Windows answer in rigging#81.
-
 ## Open questions
 
 1. **Control handoff** (Jackstay, porthole and the agent connector): whether a human taking control pauses the agent, and how the agent learns of it. Needed by A5.
