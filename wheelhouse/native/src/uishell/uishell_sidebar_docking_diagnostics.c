@@ -829,7 +829,7 @@ uishell_sidebar_docking_diagnostics(RD_WindowState *ws)
       }
       UI_Box *first_toggle = ui_box_from_key(ui_key_from_stringf(controls_key, "###control_%S_0", key));
       UI_Box *grip = ui_box_from_key(ui_key_from_string(header_key, str8_lit("###section_drag")));
-      UI_Box *title = ui_box_from_key(ui_key_from_stringf(header_key, "###section_%S", key));
+      UI_Box *title = ui_box_from_key(uishell_sidebar_header_entry_key(header_key, view));
       UI_Box *disclosure = ui_box_from_key(ui_key_from_stringf(header_key, "###section_toggle_%S", key));
       if(frame == 1)
       {
@@ -874,7 +874,7 @@ uishell_sidebar_docking_diagnostics(RD_WindowState *ws)
   for(U32 moved = 0; moved < 2; moved++)
   {
     B32 collapsed_before = uishell_sidebar_section_collapsed(view);
-    UI_Key title_key = ui_key_from_stringf(header_key, "###section_%S", key);
+    UI_Key title_key = uishell_sidebar_header_entry_key(header_key, view);
     Vec2F32 start = {0};
     B32 started = 0;
     for(U32 frame = 0; frame < 5; frame++)

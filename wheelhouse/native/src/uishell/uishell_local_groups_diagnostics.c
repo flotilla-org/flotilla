@@ -349,6 +349,39 @@ uishell_local_groups_pinned(CFG_Node *window, String8 id)
   return g && g->pin_count;
 }
 
+// Whether `box` is `ancestor` or inside it (neither nil).
+internal B32
+uishell_local_groups_in(UI_Box *box, UI_Box *ancestor)
+{
+  if(ui_box_is_nil(ancestor)) { return 0; }
+  for(UI_Box *b = box; !ui_box_is_nil(b); b = b->parent) { if(b == ancestor) { return 1; } }
+  return 0;
+}
+
+// The box in header entry `box` that draws its label (its rich text), or
+// nil; not the header's editor, which the entry holds while renaming.
+internal UI_Box *
+uishell_local_groups_label_box(UI_Box *box)
+{
+  UI_Key editor = ui_key_from_string(box->key, str8_lit("editor"));
+  for(UI_Box *b = box; !ui_box_is_nil(b);)
+  {
+    // Past the editor and all it holds.
+    if(ui_key_match(b->key, editor)) { b = ui_box_rec_df_skip_children(b, box, OffsetOf(UI_Box, next)).next; continue; }
+    if(b->display_fstrs.node_count != 0) { return b; }
+    b = ui_box_rec_df_pre(b, box).next;
+  }
+  return &ui_nil_box;
+}
+
+// The text a header entry's label draws, or empty.
+internal String8
+uishell_local_groups_label_text(UI_Box *entry)
+{
+  UI_Box *label = uishell_local_groups_label_box(entry);
+  return ui_box_is_nil(label) ? str8_zero() : label->string;
+}
+
 // Clicks the box keyed `suffix` with `button`, then lets a frame settle.
 // With `again`, it follows the last click closely enough to double it.
 internal B32
@@ -456,14 +489,16 @@ uishell_local_groups_diagnostics(CFG_Node *window)
     String8 key = uishell_sidebar_local_key(arena, section_id);
     uishell_local_groups_view = uishell_sidebar_region_view(window, key);
     GroupsCheck(uishell_local_groups_view != &cfg_nil_node, "a published section is docked");
-    String8 title = push_str8f(arena, "###section_%S", key);
+    // The title is the header's selected entry, drawn by the tab list renderer.
+    String8 title = uishell_sidebar_header_entry_name(arena, uishell_local_groups_view);
     //- Double-clicking the title renames in place, leaving the section open;
     //  Esc cancels, Enter applies.
     uishell_local_groups_frame(ws, window, arena, str8_zero(), UI_EventKind_Null, 0);
     uishell_local_groups_double_click(ws, window, arena, title);
-    // The field, holding the name, in place of the title.
-    B32 field = !ui_box_is_nil(uishell_sidebar_reorder_box(ui_state->root, str8_lit("Nightly"))) &&
-      ui_box_is_nil(uishell_sidebar_reorder_box(ui_state->root, title));
+    // The field, holding the name, in the title's place: in the selected
+    // entry, which the renderer leaves to the header's editor.
+    B32 field = uishell_local_groups_in(uishell_sidebar_reorder_box(ui_state->root, str8_lit("Nightly")), uishell_local_groups_box(title)) &&
+      ui_box_is_nil(uishell_local_groups_label_box(uishell_local_groups_box(title)));
     GroupsCheck(field && uishell_sidebar_local_renaming(state, uishell_sidebar_local_handle(str8_lit(".section"), section_id)) &&
                 !uishell_sidebar_section_collapsed(uishell_local_groups_view),
                 "double-clicking a section's title swaps it for a name field, leaving the section open");
@@ -484,7 +519,7 @@ uishell_local_groups_diagnostics(CFG_Node *window)
     //- The menu: New group adds a group and renames it in its own header.
     B32 found = uishell_local_groups_click(ws, window, arena, title, WM_Key_RightMouseButton);
     GroupsCheck(found && ui_any_ctx_menu_is_open(), "right-clicking a section's title opens its menu");
-    UI_Box *title_box = uishell_sidebar_reorder_box(ui_state->root, title);
+    UI_Box *title_box = uishell_local_groups_box(title);
     Vec2F32 opened_at = add_2f32(title_box->rect.p0, ui_state->ctx_menu_anchor_off);
     GroupsCheck(length_2f32(sub_2f32(opened_at, center_2f32(title_box->rect))) < 1.f, "the menu opens where the pointer was");
     uishell_local_groups_frame(ws, window, arena, str8_zero(), UI_EventKind_Null, 0);
@@ -969,14 +1004,31 @@ uishell_local_groups_diagnostics(CFG_Node *window)
     uishell_local_groups_view = views[1];
     uishell_local_groups_frame(ws, window, arena, str8_zero(), UI_EventKind_Null, 0);
     uishell_local_groups_frame(ws, window, arena, str8_zero(), UI_EventKind_Null, 0);
-    String8 north = push_str8f(arena, "###header_tab_%I64x", rd_view_ui_key(rd_view_address_from_cfg(views[0])).u64[0]);
-    String8 west = push_str8f(arena, "###header_tab_%I64x", rd_view_ui_key(rd_view_address_from_cfg(views[2])).u64[0]);
+    // Every entry, the selected title among them, is the renderer's.
+    String8 north = uishell_sidebar_header_entry_name(arena, views[0]);
+    String8 west = uishell_sidebar_header_entry_name(arena, views[2]);
+    String8 south = uishell_sidebar_header_entry_name(arena, views[1]);
     UI_Box *north_box = uishell_local_groups_box(north), *west_box = uishell_local_groups_box(west);
-    UI_Box *south_box = uishell_local_groups_box(push_str8f(arena, "###section_%S",
-      cfg_node_child_from_string(views[1], str8_lit("section"))->first->string));
+    UI_Box *south_box = uishell_local_groups_box(south);
     GroupsCheck(!ui_box_is_nil(north_box) && !ui_box_is_nil(west_box) && !ui_box_is_nil(south_box) &&
                 north_box->rect.x1 <= south_box->rect.x0 && south_box->rect.x1 <= west_box->rect.x0,
                 "a panel's other Views sit beside its selected title, in tab order");
+    // Collapsed, the count sits in the selected entry, after its title and
+    // before the next entry.
+    {
+      UI_Box *count_box = &ui_nil_box;
+      for(UI_Box *b = south_box; !ui_box_is_nil(b); b = ui_box_rec_df_pre(b, south_box).next)
+      {
+        String8 shown = ui_box_display_string(b);
+        B32 number = (b != south_box && shown.size > 0);
+        for(U64 c = 0; c < shown.size; c++) { number &= (shown.str[c] >= '0' && shown.str[c] <= '9'); }
+        if(number) { count_box = b; }
+      }
+      UI_Box *label = uishell_local_groups_label_box(south_box);
+      GroupsCheck(!ui_box_is_nil(count_box) && !ui_box_is_nil(label) && count_box->rect.x0 >= label->rect.x0 &&
+                  count_box->rect.x1 <= west_box->rect.x0 && dim_2f32(count_box->rect).x > 0,
+                  "collapsed, the section's count sits beside its selected title, before the entries after it");
+    }
     UIShell_CmdNode *before = rd_state->cmds[0].last;
     uishell_local_groups_click(ws, window, arena, north, WM_Key_LeftMouseButton);
     B32 selects = 0;
@@ -1004,8 +1056,7 @@ uishell_local_groups_diagnostics(CFG_Node *window)
     uishell_local_groups_frame(ws, window, arena, str8_zero(), UI_EventKind_Null, 0);
     uishell_local_groups_frame(ws, window, arena, str8_zero(), UI_EventKind_Null, 0);
     north_box = uishell_local_groups_box(north);
-    south_box = uishell_local_groups_box(push_str8f(arena, "###section_%S",
-      cfg_node_child_from_string(views[1], str8_lit("section"))->first->string));
+    south_box = uishell_local_groups_box(south);
     // East, from another panel, dropped on the gap between North and South.
     UIShell_RegsScope(.window = window->id, .panel = elsewhere, .view = rd_view_address_from_cfg(views[3]), .tab = rd_view_address_from_cfg(views[3]))
     { rd_drag_begin(UIShell_ContextRegSlot_View); }
@@ -1031,22 +1082,115 @@ uishell_local_groups_diagnostics(CFG_Node *window)
         rd_panel_address_match(c->cmd.regs->dst_panel, panel) && rd_view_address_match(c->cmd.regs->prev_tab, rd_view_address_from_cfg(views[0]));
     }
     GroupsCheck(moved, "a View dropped on the header row goes in the gap under the pointer");
-    // Narrow, West goes behind "+1".
+    // Narrow, the entries that don't fit are hidden: the first ones and
+    // the selected one stay. The header's own "+N" chip counts what the
+    // renderer hid, in the place it left; the renderer draws none of its own.
     uishell_local_groups_frame(ws, window, arena, str8_zero(), UI_EventKind_Null, 0);
     String8 more = push_str8f(arena, "###header_more_%I64u", panel.id);
     B32 roomy = ui_box_is_nil(uishell_local_groups_box(more));
-    uishell_local_groups_narrow = 185.f;
+    CFG_NodePtrList listed = uishell_sidebar_panel_tabs(arena, panel);
+    uishell_local_groups_narrow = 205.f;
     uishell_local_groups_frame(ws, window, arena, str8_zero(), UI_EventKind_Null, 0);
     uishell_local_groups_frame(ws, window, arena, str8_zero(), UI_EventKind_Null, 0);
+    // What shows is the selected entry and a prefix of the others.
+    U64 hidden_count = 0, shown_count = 0;
+    B32 prefix = 1, gone = 0;
+    for(CFG_NodePtrNode *v = listed.first; v; v = v->next)
+    {
+      B32 shown = !ui_box_is_nil(uishell_local_groups_box(uishell_sidebar_header_entry_name(arena, v->v)));
+      if(v->v == views[1]) { prefix &= shown; continue; }
+      if(shown) { shown_count += 1; prefix &= !gone; } else { hidden_count += 1; gone = 1; }
+    }
     UI_Box *more_box = uishell_local_groups_box(more);
-    GroupsCheck(roomy && !ui_box_is_nil(more_box) && str8_match(ui_box_display_string(more_box), str8_lit("+1"), 0) &&
-                ui_box_is_nil(uishell_local_groups_box(west)),
-                "too narrow, the titles that don't fit go behind a +N chip");
+    // One chip: the header's. The renderer's would read "+N" too.
+    U64 chips = 0;
+    for(UI_Box *b = ui_state->root; !ui_box_is_nil(b); b = ui_box_rec_df_pre(b, ui_state->root).next)
+    {
+      String8 shown = ui_box_display_string(b);
+      chips += (shown.size > 1 && shown.str[0] == '+' && shown.str[1] >= '0' && shown.str[1] <= '9');
+    }
+    GroupsCheck(roomy && !ui_box_is_nil(more_box) && hidden_count > 0 && shown_count > 0 && prefix &&
+                str8_match(ui_box_display_string(more_box), push_str8f(arena, "+%I64u", hidden_count), 0) &&
+                chips == 1,
+                "too narrow, the titles that don't fit are hidden, the first ones and the selected one stay, and one +N chip counts them");
+    // The chip's menu lists the hidden Views; choosing one selects it.
+    CFG_Node *last_hidden = &cfg_nil_node;
+    for(CFG_NodePtrNode *v = listed.first; v; v = v->next)
+    { if(v->v != views[1] && ui_box_is_nil(uishell_local_groups_box(uishell_sidebar_header_entry_name(arena, v->v)))) { last_hidden = v->v; } }
+    uishell_local_groups_click(ws, window, arena, more, WM_Key_LeftMouseButton);
+    B32 more_menu = ui_any_ctx_menu_is_open();
+    before = rd_state->cmds[0].last;
+    String8 choice = push_str8f(arena, "###more_%I64x", rd_view_ui_key(rd_view_address_from_cfg(last_hidden)).u64[0]);
+    B32 chose = uishell_local_groups_click(ws, window, arena, choice, WM_Key_LeftMouseButton);
+    selects = 0;
+    for(UIShell_CmdNode *c = before ? before->next : rd_state->cmds[0].first; c; c = c->next)
+    { selects |= str8_match(c->cmd.name, str8_lit("focus_tab"), 0) && rd_view_address_match(c->cmd.regs->tab, rd_view_address_from_cfg(last_hidden)); }
+    GroupsCheck(more_menu && chose && selects && !ui_any_ctx_menu_is_open(), "the +N chip's menu lists the hidden Views, and choosing one selects it");
+    // At any width, the list (and its chip) ends before the header's parts
+    // after it, and those end inside the header: the room left for the
+    // list is what they take.
+    {
+      String8 south_key = cfg_node_child_from_string(views[1], str8_lit("section"))->first->string;
+      String8 toggle = push_str8f(arena, "###section_toggle_%S", south_key);
+      String8 controls = push_str8f(arena, "###controls_%S", south_key);
+      F32 widths[] = {160.f, 185.f, 205.f, 260.f, 320.f};
+      B32 fits = 1;
+      for EachElement(w, widths)
+      {
+        uishell_local_groups_narrow = widths[w];
+        uishell_local_groups_frame(ws, window, arena, str8_zero(), UI_EventKind_Null, 0);
+        uishell_local_groups_frame(ws, window, arena, str8_zero(), UI_EventKind_Null, 0);
+        UI_Box *toggle_box = uishell_local_groups_box(toggle);
+        UI_Box *controls_box = uishell_local_groups_box(controls);
+        UI_Box *chip = uishell_local_groups_box(more);
+        // The list's end: its chip, or else its last shown entry.
+        F32 list_x1 = ui_box_is_nil(chip) ? 0 : chip->rect.x1;
+        for(CFG_NodePtrNode *v = listed.first; v; v = v->next)
+        {
+          UI_Box *entry = uishell_local_groups_box(uishell_sidebar_header_entry_name(arena, v->v));
+          if(!ui_box_is_nil(entry)) { list_x1 = Max(list_x1, entry->rect.x1); }
+        }
+        F32 after_x0 = ui_box_is_nil(controls_box) ? toggle_box->rect.x0 : controls_box->rect.x0;
+        // The row's last part, after ×.
+        F32 row_x1 = toggle_box->parent->last->rect.x1;
+        // Crowded, the list takes all the room: only the chip's centring
+        // in its slot is left between them.
+        B32 ok = !ui_box_is_nil(toggle_box) && list_x1 <= after_x0 + 0.5f && row_x1 <= widths[w] + 0.5f &&
+          (ui_box_is_nil(chip) || after_x0 - list_x1 < 6.f);
+        if(!ok) { fprintf(stderr, "  at %.0f: list ends at %.1f, the parts after it start at %.1f, the row ends at %.1f\n", widths[w], list_x1, after_x0, row_x1); }
+        fits &= ok;
+      }
+      GroupsCheck(fits, "at every width the header's list ends before its controls, +, disclosure and ×, they stay inside the header, and a crowded list takes all the room left");
+      uishell_local_groups_narrow = 205.f;
+    }
     uishell_local_groups_narrow = 0;
+    // Renaming a section of several Views: its title's place in the list
+    // goes to the name field, the other entries stay, and Enter applies.
+    {
+      uishell_local_groups_frame(ws, window, arena, str8_zero(), UI_EventKind_Null, 0);
+      String8 south_id = push_str8_copy(arena, uishell_sidebar_local_key_id(cfg_node_child_from_string(views[1], str8_lit("section"))->first->string));
+      UIShell_LocalSection *south_section = uishell_sidebar_local_section(window, south_id);
+      String8 south_name = south_section ? push_str8_copy(arena, uishell_sidebar_local_title(arena, south_section)) : str8_zero();
+      uishell_local_groups_double_click(ws, window, arena, south);
+      uishell_local_groups_frame(ws, window, arena, str8_zero(), UI_EventKind_Null, 0);
+      UI_Box *entry = uishell_local_groups_box(south);
+      UI_Box *field_box = uishell_sidebar_reorder_box(ui_state->root, south_name);
+      UI_Box *north_now = uishell_local_groups_box(north), *west_now = uishell_local_groups_box(west);
+      GroupsCheck(south_section && uishell_sidebar_local_renaming(state, uishell_sidebar_section_handle(south_section)) &&
+                  uishell_local_groups_in(field_box, entry) && ui_box_is_nil(uishell_local_groups_label_box(entry)) &&
+                  !ui_box_is_nil(north_now) && !ui_box_is_nil(west_now) &&
+                  north_now->rect.x1 <= entry->rect.x0 && entry->rect.x1 <= west_now->rect.x0 && !uishell_sidebar_section_collapsed(views[1]),
+                  "double-clicking the selected title of a section of several Views puts the name field in its place, between the others");
+      uishell_local_groups_type(ws, window, arena, state, "Southern");
+      uishell_local_groups_publish(state, window, arena);
+      uishell_local_groups_frame(ws, window, arena, str8_zero(), UI_EventKind_Null, 0);
+      uishell_local_groups_frame(ws, window, arena, str8_zero(), UI_EventKind_Null, 0);
+      GroupsCheck(state->rename_node == 0 && str8_match(uishell_local_groups_label_text(uishell_local_groups_box(south)), str8_lit("SOUTHERN"), 0),
+                  "Enter names the section, and its title shows in the list again");
+    }
     // Collapse is the section's: clicking the selected title stores it as
     // the panel's Presentation State, and no View keeps its own.
-    String8 south_title = push_str8f(arena, "###section_%S", cfg_node_child_from_string(views[1], str8_lit("section"))->first->string);
-    uishell_local_groups_click(ws, window, arena, south_title, WM_Key_LeftMouseButton);
+    uishell_local_groups_click(ws, window, arena, south, WM_Key_LeftMouseButton);
     GroupsCheck(rd_panel_flag(panel, str8_lit("section_collapsed")) && uishell_sidebar_section_collapsed(views[2]),
                 "collapsing stores it on the section's panel, so every View in it shows collapsed");
     uishell_sidebar_section_set_collapsed(views[1], 0);
@@ -1222,7 +1366,7 @@ uishell_local_groups_diagnostics(CFG_Node *window)
     GroupsCheck(seen && none && filled, "the leftover section, standing aside, takes no share of the sidebar");
   }
 
-  fprintf(stderr, "Local groups diagnostics: %s (borrowed titles, rename, second group, new workspace here, delete group, delete section, default kept, rename in place, Esc, section menu, new group renamed in its header, group menu, make footers, header click, count, rename and ⋯, group drag between sections from the header edge, group to a docking site, one-group section title drag, default group stays, View label follows, New section, header holds its panel's Views, right click on a tab, section collapse, × and drag, collapse gives space back, hidden leftover takes no space)\n",
+  fprintf(stderr, "Local groups diagnostics: %s (borrowed titles, rename, second group, new workspace here, delete group, delete section, default kept, rename in place, Esc, section menu, new group renamed in its header, group menu, make footers, header click, count, rename and ⋯, group drag between sections from the header edge, group to a docking site, one-group section title drag, default group stays, View label follows, New section, header holds its panel's Views through the tab list renderer, collapsed count beside the title, one +N chip for the hidden, +N menu selects, list ends before the header controls, rename among several, right click on a tab, section collapse, × and drag, collapse gives space back, hidden leftover takes no space)\n",
           ok ? "passed" : "FAILED");
   scratch_end(scratch);
   return ok;

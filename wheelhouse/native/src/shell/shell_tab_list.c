@@ -19,7 +19,15 @@
 // sets. Along a strip, the style's crowding policy decides what gives when
 // the tabs don't fit: `body` shrinks them, then turns unselected ones to
 // icons, then scrolls; `line` shares the length evenly, then hides the rest.
-// Either way a "+N" chip at the strip's end counts what can't be seen.
+// Either way a "+N" chip at the strip's end counts what can't be seen; a
+// host with a chip of its own draws that in the chip's place instead.
+//
+// A host that renames a tab marks it `editing` and supplies the editor
+// through a hook: the renderer measures the slot and calls the hook where the
+// label would be. It reports double-clicks, so the host can start one.
+
+// A tab's grip is the sidebar's (uishell_sidebar.c).
+internal UI_Signal uishell_sidebar_grip(String8 key, String8 description);
 
 ////////////////////////////////
 //~ The tab item record
@@ -75,6 +83,11 @@ struct RD_TabItem
   B32 selected;
   B32 transient;           // an `auto` View, replaced by the next one opened
   B32 closable;            // close is the only action a tab has
+  // The host is editing this tab's label (a rename): in its place the
+  // renderer calls the list's `editor` hook, in a slot `editor_len` long.
+  // Upright tabs only.
+  B32 editing;
+  F32 editor_len;
 };
 
 ////////////////////////////////
@@ -347,7 +360,8 @@ rd_tab_parts(Arena *arena, RD_TabStyle *style, RD_TabItem *item, RD_TabDensity d
 
   //- The label: the icon, then the title's fragments in the style's case and
   // size. A compact tab shows its short title in their place, if it has one.
-  if(style->show_icon && item->icon != RD_IconKind_Null)
+  // A tab being edited has none: the host's editor takes its slot.
+  if(style->show_icon && item->icon != RD_IconKind_Null && !item->editing)
   {
     dr_fstrs_push_new(arena, &parts.label, &icon_params, rd_icon_kind_text_table[item->icon]);
     DR_FStrParams space = icon_params;
@@ -356,7 +370,8 @@ rd_tab_parts(Arena *arena, RD_TabStyle *style, RD_TabItem *item, RD_TabDensity d
     dr_fstrs_push_new(arena, &parts.label, &space, str8_lit("  "));
   }
   DR_FStrList title = item->title;
-  if(density == RD_TabDensity_Compact && item->short_title.size != 0)
+  if(item->editing) { MemoryZeroStruct(&title); }
+  else if(density == RD_TabDensity_Compact && item->short_title.size != 0)
   {
     MemoryZeroStruct(&title);
     DR_FStrParams params = item->title.first ? item->title.first->v.params : (DR_FStrParams){0};
@@ -382,6 +397,7 @@ rd_tab_parts(Arena *arena, RD_TabStyle *style, RD_TabItem *item, RD_TabDensity d
   parts.lead = parts.grip ? em*UIShell_GripWidthEM : floor_f32(em*0.5f);
   parts.label_len = dr_dim_from_fstrs(ui_top_tab_size(), &parts.label).x + em;
   if(!parts.grip) { parts.label_len -= floor_f32(em*0.5f); }
+  if(item->editing) { parts.label_len = item->editor_len; }
   if(!full)
   {
     parts.signal_dot = 1;
@@ -410,6 +426,9 @@ rd_tab_parts(Arena *arena, RD_TabStyle *style, RD_TabItem *item, RD_TabDensity d
 ////////////////////////////////
 //~ Layout: a pure function of the items, the style and the strip
 
+// The host's label editor for `item`, built where its label would be.
+typedef void RD_TabEditorFunction(void *user, RD_TabItem *item);
+
 typedef struct RD_TabListParams RD_TabListParams;
 struct RD_TabListParams
 {
@@ -431,6 +450,12 @@ struct RD_TabListParams
   Vec4F32 body_bg;
   Vec4F32 frame_color;
   F32 border_px;
+  // The host draws the "+N" chip itself, in the layout's `more_rect`, from
+  // the items the layout reports `unseen`; the renderer leaves that rect empty.
+  B32 host_more;
+  // Builds the label editor of an item marked `editing`, inside its slot.
+  RD_TabEditorFunction *editor;
+  void *editor_user;
 };
 
 typedef struct RD_TabListLayout RD_TabListLayout;
@@ -664,6 +689,16 @@ rd_tab_list_item_rect(RD_TabListParams *p, RD_TabListLayout *l, U64 i)
   r.p0.v[l->run] = origin + l->span[i].min;
   r.p1.v[l->run] = origin + l->span[i].max;
   return r;
+}
+
+// The key of an item's tab box in the strip keyed `strip`, as the build
+// makes it (the column's under the strip's, the tab's under the column's):
+// what a host's tests find it by.
+internal UI_Key
+rd_tab_list_item_key(UI_Key strip, RD_ViewAddress view)
+{
+  U64 item_key = rd_view_ui_key(view).u64[0];
+  return ui_key_from_stringf(ui_key_from_stringf(strip, "tab_column_%I64x", item_key), "tab_%I64x", item_key);
 }
 
 // Diagnostics watch the prepass's layout through this, to check the build
@@ -1111,7 +1146,15 @@ rd_tab_list_ui(Arena *arena, RD_TabListParams *p, RD_TabListLayout *l)
               if(ui_dragging(grip) && !rd_drag_is_active() && length_2f32(ui_drag_delta()) > UIShell_DragThresholdPT) { result.drag_started = i; }
             }
             else { ui_spacer(ui_px(parts.lead, 1)); }
-            UI_PrefWidth(ui_text_dim(10, 0))
+            if(item->editing && p->editor != 0)
+            {
+              // The host's editor, in the label's slot.
+              UI_Box *slot;
+              UI_PrefWidth(ui_px(parts.label_len, 0)) UI_PrefHeight(ui_pct(1, 0)) UI_ChildLayoutAxis(Axis2_X)
+              { slot = ui_build_box_from_key(0, ui_key_from_stringf(tab->key, "editor")); }
+              UI_Parent(slot) { p->editor(p->editor_user, item); }
+            }
+            else UI_PrefWidth(ui_text_dim(10, 0))
             {
               UI_Box *name = ui_build_box_from_key(UI_BoxFlag_DrawText, ui_key_zero());
               ui_box_equip_display_fstrs(name, &parts.label);
@@ -1195,15 +1238,17 @@ rd_tab_list_ui(Arena *arena, RD_TabListParams *p, RD_TabListLayout *l)
       }
 
       //- Underline: the selected tab sits over an accent bar on the body side.
-      if(style->selected == RD_TabTreatment_Underline && selected && !hollow && !stripe)
+      if(style->selected == RD_TabTreatment_Underline && selected && !hollow && !stripe && !item->editing)
       {
         F32 pad = (across == Axis2_Y) ? ui_top_text_padding() : floor_f32(em*0.3f);
         // The tab overhangs the strip by a pixel on the body side; the bar
         // sits just inside the strip.
         F32 a0 = (side == Side_Min) ? item_thickness - 3.f : 1.f;
+        // Along an upright tab, it marks the label, not the signal after it.
+        F32 marked = (l->rows || l->rotated) ? l->len[i] : Min(l->len[i], parts.lead + parts.label_len);
         Rng2F32 bar = {0};
         bar.p0.v[run] = pad;
-        bar.p1.v[run] = Max(pad, l->len[i] - pad);
+        bar.p1.v[run] = Max(pad, marked - pad);
         bar.p0.v[across] = a0;
         bar.p1.v[across] = a0 + 2.f;
         Vec4F32 accent = {0};
@@ -1231,7 +1276,7 @@ rd_tab_list_ui(Arena *arena, RD_TabListParams *p, RD_TabListLayout *l)
 
   //- The "+N" chip: how many tabs can't be seen. Pressing it is reported;
   // the host lists them.
-  if(l->more)
+  if(l->more && !p->host_more)
   {
     UI_Box *chip;
     F32 inner_across = Min(floor_f32(em*1.6f), l->thickness - 2.f);

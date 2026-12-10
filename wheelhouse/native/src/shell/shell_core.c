@@ -5485,7 +5485,6 @@ uishell_controlled_split_boundary_ui(UIShell_ControlledSplit *split, Rng2F32 rec
   return is_changing;
 }
 
-#include "uishell/uishell_sidebar.c"
 
 ////////////////////////////////
 //~ rjf: Panel Chrome Frame Segments
@@ -6252,6 +6251,8 @@ rd_dock_target_width(Arena *arena, RD_PanelAddress destination, Dir2 dir, RD_Vie
 }
 
 #include "shell/shell_tab_list.c"
+// After the tab list renderer: section headers draw their lists with it.
+#include "uishell/uishell_sidebar.c"
 
 internal void
 rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_WindowState *ws, UIShell_WorkspaceMount *mount, B32 window_is_focused, B32 query_is_open, F32 tab_strip_inset_left, F32 tab_strip_inset_right, B32 tabs_in_title_bar)

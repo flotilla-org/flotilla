@@ -357,8 +357,12 @@ uishell_workspace_lifecycle_diagnostics(CFG_Node *window)
           entry_row = 1;
           if(dim_2f32(box->rect).y >= 1 && frame % 2 == 1) { footer_open[hover] = 1; }
         }
-        if(ui_key_match(box->key, ui_key_from_string(box->parent->key, str8_lit("###section_.section:workspaces"))))
-        { titled = str8_match(ui_box_display_string(box), str8_lit("WORKSPACES"), 0); }
+        // The header's title is its list's one entry, of no View.
+        if(ui_key_match(box->key, ui_key_from_string(box->parent->key, uishell_sidebar_header_entry_name(scratch.arena, &cfg_nil_node))))
+        {
+          for(UI_Box *b = box; !ui_box_is_nil(b); b = ui_box_rec_df_pre(b, box).next)
+          { titled |= str8_match(ui_box_display_string(b), str8_lit("WORKSPACES"), 0); }
+        }
         for(U64 r = 0; r < row_key_count; r++)
         {
           U64 slot = r == 0 ? 1 : 0;

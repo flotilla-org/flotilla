@@ -2637,54 +2637,62 @@ uishell_sidebar_select_view(CFG_Node *view)
 }
 
 //~ A section's header holds all its panel's Views (sidebar-headers.md). The
-// selected one is the header; the others sit beside it as compact titles, in
-// tab order, and those that don't fit go behind a "+N" chip. The row is the
-// panel's tab strip: tab drops land between its entries.
+// selected one is the header; the others sit beside it, in tab order. The
+// header hands only that list to the tab list renderer, drawn under
+// `sidebar_tab_style`, and keeps its own parts around it: the "+N" chip and
+// its menu (for the entries the renderer hid), the controls segment, +, the
+// disclosure and ×. The row is the panel's tab strip: tab drops land between
+// its entries.
 
 typedef struct UIShell_HeaderTabs UIShell_HeaderTabs;
 struct UIShell_HeaderTabs
 {
-  RD_PanelAddress panel;
-  CFG_Node **v;      // the panel's tabs, in order
-  String8 *titles;
-  B32 *hidden;       // behind the "+N" chip
-  UI_Box **boxes;    // each shown entry's box this build; the header's own is its title
-  U64 count;
-  U64 selected;      // the header's own View
-  F32 width;         // each compact title's width
-  B32 any_built;     // an entry is already in the row, so the next is separated
-  UIShell_SidebarState *state;
-  CFG_Node *window;
-  UI_Box *anchor;    // a box that outlives the switch of header, for that menu
+  RD_PanelAddress panel;   // zero for a header with no panel of its own
+  CFG_Node **v;            // the panel's tabs, in order; nil for a header with no panel
+  U64 selected;            // the header's own View
+  RD_TabListParams list;   // laid out in the header's own coordinates
+  RD_TabListLayout layout;
+  F32 screen_x0;           // the header's left edge on screen
 };
 
-// A hairline between two of a header's entries, like an unselected tab's edge.
-internal void
-uishell_sidebar_header_separator(UIShell_HeaderTabs *tabs)
+internal UI_Signal uishell_sidebar_local_rename_field(UIShell_SidebarState *state, String8 key);
+
+// While a section is renamed, its title's editor: the name field.
+typedef struct UIShell_HeaderEditor UIShell_HeaderEditor;
+struct UIShell_HeaderEditor
 {
-  if(tabs->count > 1 && tabs->any_built)
-  {
-    // A drawn line, centred in a slot, half the row's height.
-    Vec4F32 color = ui_color_from_name(str8_lit("text"));
-    color.w = 0.25f;
-    UI_Box *slot, *band;
-    UI_PrefWidth(ui_em(0.9f, 1)) UI_PrefHeight(ui_pct(1, 1)) UI_ChildLayoutAxis(Axis2_Y)
-    { slot = ui_build_box_from_key(0, ui_key_zero()); }
-    UI_Parent(slot)
-    {
-      ui_spacer(ui_pct(0.25f, 1));
-      UI_PrefWidth(ui_pct(1, 1)) UI_PrefHeight(ui_pct(0.5f, 1)) UI_ChildLayoutAxis(Axis2_X)
-      { band = ui_build_box_from_key(0, ui_key_zero()); }
-      UI_Parent(band)
-      {
-        ui_spacer(ui_pct(1, 0));
-        UI_PrefWidth(ui_px(1.f, 1)) UI_PrefHeight(ui_pct(1, 1)) UI_BackgroundColor(color)
-        { ui_build_box_from_key(UI_BoxFlag_DrawBackground, ui_key_zero()); }
-        ui_spacer(ui_pct(1, 0));
-      }
-    }
-  }
-  tabs->any_built = 1;
+  UIShell_SidebarState *state;
+  F32 font_size;           // the header's
+};
+
+internal void
+uishell_sidebar_header_editor(void *user, RD_TabItem *item)
+{
+  (void)item;
+  UIShell_HeaderEditor *editor = (UIShell_HeaderEditor *)user;
+  UI_PrefWidth(ui_pct(1, 0)) UI_PrefHeight(ui_pct(1, 0)) UI_FontSize(editor->font_size)
+  { uishell_sidebar_local_rename_field(editor->state, str8_lit("###section_rename")); }
+}
+
+// The key of the header's strip, and of an entry's box in it: what its
+// tests find them by. A header with no panel has one entry, of no View.
+internal UI_Key
+uishell_sidebar_header_strip_key(UI_Key header_key)
+{
+  return ui_key_from_string(header_key, str8_lit("tab_list"));
+}
+
+internal UI_Key
+uishell_sidebar_header_entry_key(UI_Key header_key, CFG_Node *view)
+{
+  return rd_tab_list_item_key(uishell_sidebar_header_strip_key(header_key), rd_view_address_from_cfg(view));
+}
+
+// An entry's box's name, under its column's key.
+internal String8
+uishell_sidebar_header_entry_name(Arena *arena, CFG_Node *view)
+{
+  return push_str8f(arena, "tab_%I64x", rd_view_ui_key(rd_view_address_from_cfg(view)).u64[0]);
 }
 
 // A View's title, as its tab would show it.
@@ -2768,39 +2776,6 @@ uishell_sidebar_section_drop_apply(RD_WindowState *ws)
   scratch_end(scratch);
 }
 
-// The tabs of `view`'s panel, `panel`, that the current project shows.
-// Compact titles share `budget`, each at least 3em wide.
-internal UIShell_HeaderTabs
-uishell_sidebar_header_tabs(Arena *arena, RD_PanelAddress panel, CFG_Node *view, F32 budget)
-{
-  UIShell_HeaderTabs tabs = {panel};
-  CFG_NodePtrList shown = uishell_sidebar_panel_tabs(arena, panel);
-  U64 cap = shown.count+1;
-  tabs.v = push_array(arena, CFG_Node *, cap);
-  tabs.titles = push_array(arena, String8, cap);
-  tabs.hidden = push_array(arena, B32, cap);
-  tabs.boxes = push_array(arena, UI_Box *, cap);
-  for(CFG_NodePtrNode *n = shown.first; n; n = n->next)
-  {
-    CFG_Node *c = n->v;
-    if(c == view) { tabs.selected = tabs.count; }
-    tabs.titles[tabs.count] = upper_from_str8(arena, uishell_sidebar_view_title(arena, c));
-    tabs.boxes[tabs.count] = &ui_nil_box;
-    tabs.v[tabs.count++] = c;
-  }
-  F32 em = ui_top_font_size(), least = em*3.f;
-  U64 others = tabs.count ? tabs.count-1 : 0, fit = others;
-  if(others*least > budget) { fit = (U64)Max(0.f, (budget - em*1.7f)/least); }
-  for(U64 i = 0, shown = 0; i < tabs.count; i++)
-  {
-    if(i == tabs.selected) { continue; }
-    tabs.hidden[i] = shown >= fit;
-    shown += 1;
-  }
-  tabs.width = fit ? Max(least, Min(em*10.f, budget/(F32)(fit + (fit < others)))) : 0;
-  return tabs;
-}
-
 // Choosing a View shows it: a collapsed section opens.
 internal void
 uishell_sidebar_header_select(RD_PanelAddress panel, CFG_Node *tab)
@@ -2809,71 +2784,44 @@ uishell_sidebar_header_select(RD_PanelAddress panel, CFG_Node *tab)
   UIShell_RegsScope(.panel = panel, .view = rd_view_address_from_cfg(tab), .tab = rd_view_address_from_cfg(tab)) { uishell_cmd("focus_tab"); }
 }
 
-// Compact titles for tabs [from, to): a click selects one, a drag moves its
-// View, and a middle click closes it.
-internal void
-uishell_sidebar_header_tabs_ui(UIShell_HeaderTabs *tabs, U64 from, U64 to)
-{
-  for(U64 i = from; i < to && i < tabs->count; i++)
-  {
-    if(i == tabs->selected || tabs->hidden[i]) { continue; }
-    uishell_sidebar_header_separator(tabs);
-    CFG_Node *tab = tabs->v[i];
-    F32 text = fnt_dim_from_tag_size_string(ui_top_font(), ui_top_font_size(), 0, 0, tabs->titles[i]).x + ui_top_font_size();
-    UI_Box *box;
-    UI_PrefWidth(ui_px(Min(text, tabs->width), 1)) UI_TagF("weak") UI_CornerRadius(3.f)
-    {
-      box = ui_build_box_from_stringf(UI_BoxFlag_Clickable|UI_BoxFlag_DrawText|UI_BoxFlag_DrawHotEffects|UI_BoxFlag_DrawActiveEffects,
-                                      "%S###header_tab_%I64x", tabs->titles[i], rd_view_ui_key(rd_view_address_from_cfg(tab)).u64[0]);
-    }
-    UI_Signal sig = ui_signal_from_box(box);
-    // A right click shows the View and opens its section's menu, as the
-    // selected title's does; its header builds the menu from next frame.
-    String8 section_key = cfg_node_child_from_string(tab, str8_lit("section"))->first->string;
-    UIShell_LocalSection *local = tabs->window ? uishell_sidebar_local_section(tabs->window, uishell_sidebar_local_key_id(section_key)) : 0;
-    if(local && tabs->anchor)
-    {
-      UI_Key menu = uishell_sidebar_section_menu_key(section_key);
-      if(ui_right_clicked(sig))
-      {
-        tabs->state->confirm_delete = 0;
-        uishell_sidebar_header_select(tabs->panel, tab);
-        ui_ctx_menu_open(menu, tabs->anchor->key, sub_2f32(ui_mouse(), tabs->anchor->rect.p0));
-      }
-      // Until its header takes over, the title keeps the menu built.
-      uishell_sidebar_local_section_menu(tabs->state, tabs->window, local, tab, str8_zero(), menu);
-    }
-    if(ui_dragging(sig) && !rd_drag_is_active() && length_2f32(ui_drag_delta()) > UIShell_DragThresholdPT)
-    { UIShell_RegsScope(.panel = tabs->panel, .view = rd_view_address_from_cfg(tab), .tab = rd_view_address_from_cfg(tab)) { rd_drag_begin(UIShell_ContextRegSlot_View); } }
-    else if(ui_clicked(sig) && !rd_drag_is_active()) { uishell_sidebar_header_select(tabs->panel, tab); }
-    else if(ui_middle_clicked(sig) && rd_dock_can_close(rd_dock_view_from_address(rd_view_address_from_cfg(tab))))
-    { UIShell_RegsScope(.panel = tabs->panel, .view = rd_view_address_from_cfg(tab), .tab = rd_view_address_from_cfg(tab)) { uishell_cmd("close_tab"); } }
-    tabs->boxes[i] = box;
-  }
-}
-
-// The "+N" chip and its menu of the titles that didn't fit.
+// The "+N" chip, in the place the renderer leaves for it, and its menu of
+// the entries the renderer hid.
 internal void
 uishell_sidebar_header_more_ui(UIShell_HeaderTabs *tabs)
 {
+  RD_TabListParams *p = &tabs->list;
+  RD_TabListLayout *l = &tabs->layout;
+  if(tabs->panel.id == 0 || !l->more || l->unseen_count == 0) { return; }
   Temp scratch = scratch_begin(0, 0);
+  String8 *labels = push_array(scratch.arena, String8, p->count+1);
   U64 hidden = 0;
-  String8 *labels = push_array(scratch.arena, String8, tabs->count+1);
-  for(U64 i = 0; i < tabs->count; i++) { if(tabs->hidden[i]) { labels[hidden++] = tabs->titles[i]; } }
-  if(hidden)
+  for(U64 i = 0; i < p->count; i++)
   {
-    UI_Signal sig = uishell_sidebar_header_button(push_str8f(scratch.arena, "+%I64u", hidden),
+    if(!l->unseen[i]) { continue; }
+    labels[hidden++] = upper_from_str8(scratch.arena, dr_string_from_fstrs(scratch.arena, &p->items[i].title));
+  }
+  F32 width = Max((F32)UIShell_ControlMinimumPT, floor_f32(ui_top_font_size()*1.7f));
+  F32 room = dim_2f32(l->more_rect).x;
+  UI_Signal sig = {0};
+  // The layout is in the header's coordinates: the header is the parent here.
+  UI_FixedX(l->more_rect.x0 + floor_f32(Max(0.f, room - width)*0.5f)) UI_FixedY(l->more_rect.y0) UI_PrefHeight(ui_px(dim_2f32(l->more_rect).y, 1))
+  {
+    sig = uishell_sidebar_header_button(push_str8f(scratch.arena, "+%I64u", hidden),
       push_str8f(scratch.arena, "header_more_%I64u", tabs->panel.id), 0, 1, str8_lit("More views"), str8_zero());
-    UI_Key menu = ui_key_from_stringf(sig.box->key, "menu");
-    if(ui_clicked(sig)) { ui_ctx_menu_open(menu, sig.box->key, v2f32(0, dim_2f32(sig.box->rect).y)); }
-    UIShell_SidebarMenu(menu, uishell_sidebar_menu_width(labels, hidden))
+  }
+  UI_Key menu = ui_key_from_stringf(sig.box->key, "menu");
+  if(ui_clicked(sig)) { ui_ctx_menu_open(menu, sig.box->key, v2f32(0, dim_2f32(sig.box->rect).y)); }
+  UIShell_SidebarMenu(menu, uishell_sidebar_menu_width(labels, hidden))
+  {
+    for(U64 i = 0, n = 0; i < p->count; i++)
     {
-      for(U64 i = 0; i < tabs->count; i++)
-      {
-        if(!tabs->hidden[i]) { continue; }
-        if(ui_clicked(ui_button(push_str8f(scratch.arena, "%S###more_%I64x", tabs->titles[i], rd_view_ui_key(rd_view_address_from_cfg(tabs->v[i])).u64[0]))))
-        { uishell_sidebar_header_select(tabs->panel, tabs->v[i]); ui_ctx_menu_close(); }
-      }
+      if(!l->unseen[i]) { continue; }
+      // Keyed by the View; the title is only shown, so a "##" in it is part
+      // of the title, not the start of a key.
+      UI_Signal choice = ui_button(push_str8f(scratch.arena, "###more_%I64x", rd_view_ui_key(p->items[i].view).u64[0]));
+      choice.box->flags |= UI_BoxFlag_DisableIDString;
+      ui_box_equip_display_string(choice.box, labels[n++]);
+      if(ui_clicked(choice)) { uishell_sidebar_header_select(tabs->panel, tabs->v[i]); ui_ctx_menu_close(); }
     }
   }
   scratch_end(scratch);
@@ -2881,43 +2829,36 @@ uishell_sidebar_header_more_ui(UIShell_HeaderTabs *tabs)
 
 // While the panel's tab drop site (the header row, rd_panel_area_ui) has a
 // View drag, the gap between entries nearest the pointer takes it, marked
-// with an accent bar. Dropping a View beside itself changes nothing.
+// with an accent bar. The gap and the bar come from the list's layout.
+// Dropping a View beside itself changes nothing.
 internal void
-uishell_sidebar_header_drop(UIShell_HeaderTabs *tabs, UI_Box *header)
+uishell_sidebar_header_drop(UIShell_HeaderTabs *tabs, UI_Box *header, F32 height)
 {
-  if(!tabs->count || !rd_drag_is_active() || rd_state->drag_drop_regs_slot != UIShell_ContextRegSlot_View ||
+  RD_TabListParams *p = &tabs->list;
+  RD_TabListLayout *l = &tabs->layout;
+  if(tabs->panel.id == 0 || !p->count || !rd_drag_is_active() || rd_state->drag_drop_regs_slot != UIShell_ContextRegSlot_View ||
      !ui_key_match(ui_drop_hot_key(), rd_panel_catchall_drop_site_key(tabs->panel))) { return; }
   if(rd_state->drag_drop_commit == uishell_sidebar_section_drop_commit && rd_panel_address_match(rd_state->drag_drop_regs->panel, tabs->panel)) { return; }
-  // The gap after the last shown entry left of the pointer's x.
-  U64 gap = 0;
-  B32 any = 0;
-  for(U64 i = 0; i < tabs->count; i++)
-  {
-    UI_Box *box = tabs->boxes[i];
-    if(ui_box_is_nil(box) || dim_2f32(box->rect).x <= 0) { continue; }
-    any = 1;
-    if(ui_mouse().x > center_2f32(box->rect).x) { gap = i+1; }
-  }
-  if(!any) { return; }
-  // The bar sits between the entries either side of the gap.
-  UI_Box *before = gap ? tabs->boxes[gap-1] : &ui_nil_box, *after = &ui_nil_box;
-  for(U64 i = gap; i < tabs->count && ui_box_is_nil(after); i++)
-  { if(!ui_box_is_nil(tabs->boxes[i]) && dim_2f32(tabs->boxes[i]->rect).x > 0) { after = tabs->boxes[i]; } }
-  F32 at = ui_box_is_nil(before) ? after->rect.x0 - 2.f : ui_box_is_nil(after) ? before->rect.x1 + 2.f :
-    (before->rect.x1 + after->rect.x0)*0.5f;
+  U64 gap = rd_tab_list_drop_at(p, l, ui_mouse().x - tabs->screen_x0);
+  // The bar sits between the shown entries either side of the gap.
+  U64 before = p->count, after = p->count;
+  for(U64 i = 0; i < gap; i++) { if(!l->hidden[i]) { before = i; } }
+  for(U64 i = gap; i < p->count && after == p->count; i++) { if(!l->hidden[i]) { after = i; } }
+  if(before == p->count && after == p->count) { return; }
+  F32 origin = p->rect.x0 - floor_f32(p->scroll_off);
+  F32 at = before == p->count ? origin + l->span[after].min - 2.f : after == p->count ? origin + l->span[before].max + 2.f :
+    origin + (l->span[before].max + l->span[after].min)*0.5f;
   CFG_Node *prev = gap ? tabs->v[gap-1] : &cfg_nil_node;
-  CFG_Node *next = gap < tabs->count ? tabs->v[gap] : &cfg_nil_node;
+  CFG_Node *next = gap < p->count ? tabs->v[gap] : &cfg_nil_node;
   RD_ViewAddress dragged = rd_state->drag_drop_regs->view;
   if(!rd_view_address_is_nil(dragged) && (rd_view_address_match(rd_view_address_from_cfg(prev), dragged) ||
                                          rd_view_address_match(rd_view_address_from_cfg(next), dragged))) { return; }
-  F32 height = dim_2f32(header->rect).y;
-  UI_Parent(header) UI_FixedX(at - header->rect.x0 - 1.5f) UI_FixedY(height*0.15f) UI_PrefWidth(ui_px(3.f, 1))
+  UI_Parent(header) UI_FixedX(at - 1.5f) UI_FixedY(height*0.15f) UI_PrefWidth(ui_px(3.f, 1))
     UI_PrefHeight(ui_px(height*0.7f, 1)) UI_CornerRadius(1.5f) UI_BackgroundColor(rd_drop_accent(1.f))
   { ui_build_box_from_key(UI_BoxFlag_DrawBackground|UI_BoxFlag_Floating, ui_key_from_stringf(header->key, "tab_drop")); }
   rd_request_frame();
   if(rd_drag_drop()) { rd_panel_drag_drop(tabs->panel, Dir2_Invalid, rd_view_address_from_cfg(prev)); }
 }
-
 #include "uishell/uishell_hover_cards.c"
 #include "uishell/uishell_local_groups.c"
 
@@ -4461,7 +4402,9 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
       UI_Box *header;
       if(states[n]->collapsed && contains_selected[sections[n]])
       { ui_set_next_border_color(uishell_sidebar_selection_fill(1)); }
-      UI_Rect(r2f32p(0, y+(!section_panel && n != flexible && heights[n] > 0 ? 6.f : 0.f), dim.x, y+row_height)) UI_ChildLayoutAxis(Axis2_X)
+      F32 header_top = (!section_panel && n != flexible && heights[n] > 0) ? 6.f : 0.f;
+      F32 header_h = row_height - header_top;
+      UI_Rect(r2f32p(0, y+header_top, dim.x, y+row_height)) UI_ChildLayoutAxis(Axis2_X)
       { header = ui_build_box_from_stringf(states[n]->collapsed && contains_selected[sections[n]] ? UI_BoxFlag_DrawBorder : 0, "###section_header_%S", key); }
       // Header chrome (#210): the grip and inactive actions appear while the
       // header is hovered; the section's collapse sits with its × at the
@@ -4496,62 +4439,155 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
           }
           else { ui_spacer(ui_em(UIShell_GripWidthEM, 1)); }
         }
-        // The panel's other Views sit beside this one's title, in tab order;
-        // their titles share what the header's own parts leave.
+        // The section's Views, its own selected among them in tab order, as
+        // a tab list drawn by the renderer. A header with no panel of its own
+        // lists only itself. The list takes what the header's other parts
+        // leave, less the room its entries don't need.
         UIShell_HeaderTabs tabs = {0};
-        if(section_panel)
         {
-          String8 upper = upper_from_str8(scratch.arena, title);
-          F32 own = fnt_dim_from_tag_size_string(ui_top_font(), ui_top_font_size(), 0, 0, upper).x +
-            em*(UIShell_GripWidthEM + 4.f) + em*1.7f*(section_node->control_count + 2);
-          tabs = uishell_sidebar_header_tabs(scratch.arena, uishell_regs()->panel, rd_cfg_from_view(uishell_regs()->view), dim.x - own);
-          tabs.state = state;
-          tabs.window = split->owner_cfg;
-          tabs.anchor = root;
-        }
-        uishell_sidebar_header_tabs_ui(&tabs, 0, tabs.selected);
-        // The title holds its width; the spacer after the indicator absorbs slack.
-        // A docked section's title is also its drag handle: past the shared
-        // threshold it starts the section's docking drag, and a plain click
-        // still collapses (drag-model.md, Gesture). A middle click closes it,
-        // as a tab's does.
-        uishell_sidebar_header_separator(&tabs);
-        UI_Box *title_box = &ui_nil_box;
-        if(uishell_sidebar_local_renaming(state, uishell_sidebar_section_handle(local_section))) UI_PrefWidth(ui_pct(1, 0)) UI_TagF("")
-        { title_box = uishell_sidebar_local_rename_field(state, str8_lit("###section_rename")).box; }
-        else UI_PrefWidth(ui_text_dim(4.f, 1)) UI_TagF(tabs.count > 1 ? "" : "weak")
-        {
-          UI_Signal title_sig = uishell_sidebar_button(push_str8f(scratch.arena, "%S###section_%S", upper_from_str8(scratch.arena, title), key));
-          title_box = title_sig.box;
-          // Beside other titles, the selected one shows full strength over an
-          // accent underline.
-          if(tabs.count > 1)
-          UI_Parent(title_box) UI_FixedX(ui_top_text_padding()) UI_FixedY(dim_2f32(title_box->rect).y-2.f)
-            UI_PrefWidth(ui_px(Max(0.f, dim_2f32(title_box->rect).x - 2*ui_top_text_padding()), 1)) UI_PrefHeight(ui_px(2.f, 1))
-            UI_BackgroundColor(rd_drop_accent(1.f)) UI_CornerRadius(1.f)
-          { ui_build_box_from_key(UI_BoxFlag_DrawBackground|UI_BoxFlag_Floating, ui_key_from_stringf(title_box->key, "selected_mark")); }
-          if(section_panel && ui_dragging(title_sig) && !rd_drag_is_active() && length_2f32(ui_drag_delta()) > UIShell_DragThresholdPT)
-          { rd_drag_begin(UIShell_ContextRegSlot_View); }
-          toggle |= ui_clicked(title_sig) && !rd_drag_is_active();
-          if(section_panel && ui_middle_clicked(title_sig) && rd_dock_can_close(rd_dock_view_from_address(uishell_regs()->view))) { uishell_cmd("close_tab"); }
-          if(local_section && ui_right_clicked(title_sig))
-          { state->confirm_delete = 0; uishell_sidebar_menu_open_at_pointer(section_menu, title_sig.box); }
-          // Double-clicking a section you made renames it in place; the
-          // double click's first click collapsed it, so it opens again.
-          if(local_section && ui_double_clicked(title_sig))
+          F32 header_em = ui_top_font_size();
+          F32 control_w = Max((F32)UIShell_ControlMinimumPT, floor_f32(header_em*1.7f));
+          U64 controls = 0;
+          for(U64 c = 0; c < section_node->control_count; c++)
           {
-            Temp title_scratch = scratch_begin(0, 0);
-            uishell_sidebar_local_begin_rename(state, uishell_sidebar_section_handle(local_section), uishell_sidebar_local_title(title_scratch.arena, local_section));
-            scratch_end(title_scratch);
-            toggle = !toggle;
+            WheelhouseControl control = uishell_sidebar_node_control(state, *section_node, c);
+            controls += uishell_sidebar_control_intent(control).some;
+          }
+          B32 has_add = local_section || uishell_sidebar_section_hosts_chrome(key);
+          F32 lead_x = header_em*0.3f + (section_panel ? header_em*UIShell_GripWidthEM : 0);
+          F32 trailing = control_w*(controls + has_add + section_panel) + header_em*1.5f + 4.f;
+          F32 budget = Max(0.f, dim.x - lead_x - trailing);
+          CFG_Node *own = section_panel ? rd_cfg_from_view(uishell_regs()->view) : &cfg_nil_node;
+          CFG_NodePtrList views = {0};
+          if(section_panel) { tabs.panel = uishell_regs()->panel; views = uishell_sidebar_panel_tabs(scratch.arena, tabs.panel); }
+          B32 own_listed = 0;
+          for(CFG_NodePtrNode *v = views.first; v; v = v->next) { own_listed |= (v->v == own); }
+          if(!own_listed) { cfg_node_ptr_list_push(scratch.arena, &views, own); }
+          RD_TabListParams *tl = &tabs.list;
+          tabs.v = push_array(scratch.arena, CFG_Node *, views.count+1);
+          tl->items = push_array(scratch.arena, RD_TabItem, views.count+1);
+          Vec4F32 text_color = {0};
+          UI_TagF(".") { text_color = ui_color_from_name(str8_lit("text")); }
+          B32 renaming = uishell_sidebar_local_renaming(state, uishell_sidebar_section_handle(local_section));
+          for(CFG_NodePtrNode *v = views.first; v; v = v->next)
+          {
+            CFG_Node *c = v->v;
+            B32 selected = (c == own);
+            RD_TabItem *item = &tl->items[tl->count];
+            if(selected) { tabs.selected = tl->count; }
+            tabs.v[tl->count++] = c;
+            item->view = rd_view_address_from_cfg(c);
+            item->selected = selected;
+            DR_FStrParams params = {ui_top_font(), ui_top_text_raster_flags(), text_color, em};
+            dr_fstrs_push_new(scratch.arena, &item->title, &params, selected ? title : uishell_sidebar_view_title(scratch.arena, c));
+            item->icon = (c != &cfg_nil_node) ? rd_icon_kind_from_cfg(c) : RD_IconKind_Null;
+            item->lifecycle = RD_TabLifecycle_Live;
+            item->closable = section_panel && rd_dock_can_close(rd_dock_view_from_address(item->view));
+            if(selected && states[n]->collapsed)
+            {
+              // Collapsed, the section counts its entries beside its title.
+              item->signal.kind = RD_TabSignalKind_Count;
+              item->signal.count = entries[n];
+            }
+            if(selected && renaming)
+            {
+              item->editing = 1;
+              F32 title_w = fnt_dim_from_tag_size_string(ui_top_font(), em, 0, 0, upper_from_str8(scratch.arena, title)).x;
+              item->editor_len = floor_f32(Max(em*10.f, title_w + em*2.f));
+            }
+          }
+          UIShell_HeaderEditor *editor = push_array(scratch.arena, UIShell_HeaderEditor, 1);
+          editor->state = state;
+          editor->font_size = header_em;
+          tl->key = uishell_sidebar_header_strip_key(header->key);
+          tl->rect = r2f32p(lead_x, 0, lead_x + budget, header_h);
+          tl->edge = RD_TabEdge_Top;
+          tl->style = rd_tab_style_from_name(rd_setting_from_name(str8_lit("sidebar_tab_style")));
+          tl->dragged = tl->drop_at = tl->count;
+          tl->host_more = 1;
+          tl->editor = uishell_sidebar_header_editor;
+          tl->editor_user = editor;
+          // The header spans the sidebar from its left edge, so the
+          // sidebar's left edge is the list's origin on screen, in the same
+          // space as ui_mouse() (as `engaged` assumes of the header's rect).
+          tabs.screen_x0 = rect.x0;
+          UI_FontSize(em) UI_TagF(".")
+          {
+            tabs.layout = rd_tab_list_layout(scratch.arena, tl);
+            // Its entries all fit: the list ends where they do.
+            if(!tabs.layout.more)
+            {
+              tl->rect.x1 = lead_x + Min(budget, tabs.layout.content_len);
+              tabs.layout = rd_tab_list_layout(scratch.arena, tl);
+            }
           }
         }
-        if(states[n]->collapsed) UI_PrefWidth(ui_text_dim(4.f, 1)) UI_TextColor(uishell_sidebar_ended_color())
-        { ui_label(push_str8f(scratch.arena, "%I64u", entries[n])); }
-        if(tabs.count) { tabs.boxes[tabs.selected] = title_box; }
-        uishell_sidebar_header_tabs_ui(&tabs, tabs.selected+1, tabs.count);
-        if(tabs.count) { uishell_sidebar_header_more_ui(&tabs); }
-        if(tabs.count) { uishell_sidebar_header_drop(&tabs, header); }
+        RD_TabListParams *tl = &tabs.list;
+        RD_TabListLayout *tab_layout = &tabs.layout;
+        RD_TabListSignal list_sig = {0};
+        UI_FontSize(em) UI_TagF(".") { list_sig = rd_tab_list_ui(scratch.arena, tl, tab_layout); }
+        // The list's place in the row, for the parts after it.
+        ui_spacer(ui_px(dim_2f32(tl->rect).x, 1));
+        UI_Box *title_box = list_sig.boxes[tabs.selected];
+        // The selected entry is the header: a click collapses it, and a drag
+        // past the shared threshold starts its section's docking drag
+        // (drag-model.md, Gesture). Another entry, clicked, is selected. A
+        // middle click closes an entry's View, as a tab's does. While it is
+        // renamed, the selected entry's input is its name field's: the
+        // release ending the double click that started it is no click.
+        U64 sel = tabs.selected;
+        if(tl->items[sel].editing)
+        {
+          if(list_sig.clicked == sel) { list_sig.clicked = tl->count; }
+          if(list_sig.double_clicked == sel) { list_sig.double_clicked = tl->count; }
+          if(list_sig.drag_started == sel) { list_sig.drag_started = tl->count; }
+        }
+        if(list_sig.clicked == sel && !rd_drag_is_active()) { toggle = 1; }
+        else if(list_sig.clicked < tl->count && !rd_drag_is_active()) { uishell_sidebar_header_select(tabs.panel, tabs.v[list_sig.clicked]); }
+        if(section_panel && list_sig.drag_started < tl->count)
+        {
+          RD_ViewAddress v = tl->items[list_sig.drag_started].view;
+          UIShell_RegsScope(.panel = tabs.panel, .view = v, .tab = v) { rd_drag_begin(UIShell_ContextRegSlot_View); }
+        }
+        if(list_sig.middle_clicked < tl->count && tl->items[list_sig.middle_clicked].closable)
+        {
+          RD_ViewAddress v = tl->items[list_sig.middle_clicked].view;
+          UIShell_RegsScope(.panel = tabs.panel, .view = v, .tab = v) { uishell_cmd("close_tab"); }
+        }
+        // A right click on the selected entry opens its section's menu where
+        // the pointer is. On another, it shows that View and opens its
+        // section's menu, which its header builds from next frame.
+        if(local_section && list_sig.right_clicked == sel)
+        { state->confirm_delete = 0; uishell_sidebar_menu_open_at_pointer(section_menu, title_box); }
+        for(U64 i = 0; section_panel && i < tl->count; i++)
+        {
+          if(i == sel) { continue; }
+          CFG_Node *tab = tabs.v[i];
+          String8 other_key = cfg_node_child_from_string(tab, str8_lit("section"))->first->string;
+          UIShell_LocalSection *other = uishell_sidebar_local_section(split->owner_cfg, uishell_sidebar_local_key_id(other_key));
+          if(!other) { continue; }
+          UI_Key menu = uishell_sidebar_section_menu_key(other_key);
+          if(list_sig.right_clicked == i)
+          {
+            state->confirm_delete = 0;
+            uishell_sidebar_header_select(tabs.panel, tab);
+            ui_ctx_menu_open(menu, root->key, sub_2f32(ui_mouse(), root->rect.p0));
+          }
+          // Until its header takes over, the entry keeps the menu built.
+          uishell_sidebar_local_section_menu(state, split->owner_cfg, other, tab, str8_zero(), menu);
+        }
+        // Double-clicking a section you made renames it in place: the list
+        // gives its title's place to the name field from next frame. The
+        // double click's first click collapsed it, so it opens again.
+        if(local_section && list_sig.double_clicked == sel)
+        {
+          Temp title_scratch = scratch_begin(0, 0);
+          uishell_sidebar_local_begin_rename(state, uishell_sidebar_section_handle(local_section), uishell_sidebar_local_title(title_scratch.arena, local_section));
+          scratch_end(title_scratch);
+          toggle = !toggle;
+        }
+        uishell_sidebar_header_more_ui(&tabs);
+        uishell_sidebar_header_drop(&tabs, header, header_h);
         ui_spacer(ui_pct(1, 0));
         // Display toggles form one segment. It stays visible while any toggle
         // is on, so active filters are always shown; otherwise only on hover.
@@ -4568,7 +4604,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
         { segment = ui_build_box_from_stringf(segment_shown && section_node->control_count ? UI_BoxFlag_DrawBorder : 0, "###controls_%S", key); }
         // Beside other titles, the controls take the selected title's accent
         // underline: they're its View's.
-        if(tabs.count > 1 && segment_shown && section_node->control_count)
+        if(tabs.list.count > 1 && segment_shown && section_node->control_count)
         UI_Parent(segment) UI_FixedX(2.f) UI_FixedY(dim_2f32(segment->rect).y-2.f)
           UI_PrefWidth(ui_px(Max(0.f, dim_2f32(segment->rect).x-4.f), 1)) UI_PrefHeight(ui_px(2.f, 1))
           UI_BackgroundColor(rd_drop_accent(1.f)) UI_CornerRadius(1.f)

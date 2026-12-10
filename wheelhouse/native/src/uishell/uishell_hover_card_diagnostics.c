@@ -1999,7 +1999,7 @@ uishell_hover_card_diagnostics(RD_WindowState *ws)
         CFG_Node *v = rd_cfg_from_view(t->view);
         if(str8_match(v->string, str8_lit("sidebar_section"), 0)) { area_view = v; }
       }
-      String8 area_title = push_str8f(test->arena, "###section_%S", cfg_node_child_from_string(area_view, str8_lit("section"))->first->string);
+      String8 area_title = uishell_sidebar_header_entry_name(test->arena, area_view);
       CardCheck(area_view != &cfg_nil_node, "the emptied pins' section remains as a View");
       Vec2F32 area_start = {0};
       B32 area_drag = 0;
