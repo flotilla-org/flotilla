@@ -39,7 +39,7 @@ use flotilla_core::in_process::InProcessDaemon;
 use flotilla_daemon::{
     dummy_fleet::{dummy_fleet_component, install_dummy_fleet},
     runtime::{engine_opener, DaemonRuntime, RuntimeOptions},
-    server::{EnvironmentFrontDoor, HookEndpoint},
+    server::{EnvironmentFrontDoor, HookEndpoint, MainHttp},
 };
 use flotilla_daemon_api::daemon::DaemonHandle;
 use flotilla_discovery_api::detectors::{parse_first_dotted_version, CommandDetector, EnvVarDetector};
@@ -129,6 +129,8 @@ pub struct TestDaemon {
     front_door: watch::Sender<bool>,
     /// Closes the main socket's connections unanswered while set.
     unanswering: watch::Sender<bool>,
+    /// The main socket's HTTP router, built before the runtime started, as flotillad builds it.
+    main_http: MainHttp,
     operator: Operator,
     composition: Composition,
     dispatched: AtomicU64,
@@ -213,7 +215,7 @@ impl TestDaemon {
             .expect("dummy fleet configured");
         prefer_fleet_pool(&mut discovery, &composition);
         fleet.resume();
-        let (daemon, runtime, front_door, unanswering) = compose(&composition, config, discovery, &dir).await;
+        let (daemon, runtime, front_door, unanswering, main_http) = compose(&composition, config, discovery, &dir).await;
         let operator = Operator::connect(&daemon).await;
         let started = Self {
             daemon,
@@ -221,6 +223,7 @@ impl TestDaemon {
             runtime: Some(runtime),
             front_door,
             unanswering,
+            main_http,
             operator,
             composition,
             dispatched: AtomicU64::new(0),
@@ -331,7 +334,7 @@ async fn compose(
     config: Arc<ConfigStore>,
     discovery: flotilla_discovery::DiscoveryRuntime,
     dir: &HostDir,
-) -> (Arc<InProcessDaemon>, DaemonRuntime, watch::Sender<bool>, watch::Sender<bool>) {
+) -> (Arc<InProcessDaemon>, DaemonRuntime, watch::Sender<bool>, watch::Sender<bool>, MainHttp) {
     let engine = engine_opener(&config);
     let state_dir = config.state_dir();
     let daemon = InProcessDaemon::new_composed(
@@ -350,6 +353,8 @@ async fn compose(
     let (unanswering, unanswering_rx) = watch::channel(false);
     let directory = flotilla_protocol::DaemonHostPath::new(dir.path().join("env"));
     let front_door = EnvironmentFrontDoor::for_daemon(&daemon, hooks.clone(), directory, shutdown_rx);
+    // Built before the runtime installs the engine's ports, as flotillad's server builds it.
+    let main_http = MainHttp::for_daemon(&daemon, hooks.clone(), dir.path().join("flotilla.sock"));
     let options = RuntimeOptions {
         environment_sockets: Some(front_door.socket_service()),
         hook_endpoint: Some(hooks),
@@ -368,11 +373,11 @@ async fn compose(
         // A restart binds afresh where the stopped daemon's socket was, as flotillad does.
         let _ = std::fs::remove_file(&path);
         let listener = tokio::net::UnixListener::bind(&path).expect("main socket");
-        let (serving, mut ended) = (Arc::clone(&daemon), shutdown.subscribe());
+        let (serving, http, mut ended) = (Arc::clone(&daemon), main_http.clone(), shutdown.subscribe());
         let runtime = composition.tender.as_ref().map(|tender| tender.runtime.clone()).ok_or_else(|| "no Tender runs here".to_owned());
         tokio::spawn(async move {
             tokio::select! {
-                () = super::front_door::serve_socket(listener, serving, runtime, unanswering_rx) => {}
+                () = super::front_door::serve_socket(listener, serving, http, runtime, unanswering_rx) => {}
                 _ = ended.changed() => {}
             }
         });
@@ -382,7 +387,7 @@ async fn compose(
         .await
         .unwrap_or_else(|error| panic!("runtime: {error:?}"));
     front_door.install_blob_store(Arc::clone(&runtime.blob_store)).expect("install the blob store");
-    (daemon, runtime, shutdown, unanswering)
+    (daemon, runtime, shutdown, unanswering, main_http)
 }
 
 impl TestDaemon {
@@ -475,8 +480,8 @@ impl TestDaemon {
     /// for a command run with `--socket`. Dropping the returned guard stops serving it.
     pub fn serve_socket(&self, socket: &std::path::Path) -> MainSocket {
         let listener = tokio::net::UnixListener::bind(socket).unwrap_or_else(|error| panic!("bind {}: {error}", socket.display()));
-        let daemon = Arc::clone(&self.daemon);
-        MainSocket(socket.to_path_buf(), tokio::spawn(flotilla_daemon::stopped_store::serve_resource_socket(listener, daemon)))
+        let http = self.main_http.clone();
+        MainSocket(socket.to_path_buf(), tokio::spawn(super::front_door::serve_http(listener, http)))
     }
 
     /// The host this daemon is.
@@ -519,10 +524,10 @@ impl TestDaemon {
         assert_eq!(fleet.snapshot(), ended, "a graceful stop leaves every change the fleet recorded in its state file");
         prefer_fleet_pool(&mut discovery, &composition);
         fleet.resume();
-        let (daemon, runtime, front_door, unanswering) = compose(&composition, config, discovery, &dir).await;
+        let (daemon, runtime, front_door, unanswering, main_http) = compose(&composition, config, discovery, &dir).await;
         assert_eq!(daemon.node_id(), &node, "restart preserves the daemon's identity");
         let operator = Operator::connect(&daemon).await;
-        Self { daemon, fleet, runtime: Some(runtime), front_door, unanswering, operator, composition, dispatched, dir }
+        Self { daemon, fleet, runtime: Some(runtime), front_door, unanswering, main_http, operator, composition, dispatched, dir }
     }
 
     /// Execute `action` as an operator: through the request dispatcher, as the
@@ -998,10 +1003,10 @@ impl StoppedDaemon {
         let mut discovery = discovery(&dir, &composition);
         fleet.install(&mut discovery);
         prefer_fleet_pool(&mut discovery, &composition);
-        let (daemon, runtime, front_door, unanswering) = compose(&composition, config, discovery, &dir).await;
+        let (daemon, runtime, front_door, unanswering, main_http) = compose(&composition, config, discovery, &dir).await;
         assert_eq!(daemon.node_id(), &node, "restart preserves the daemon's identity");
         let operator = Operator::connect(&daemon).await;
-        TestDaemon { daemon, fleet, runtime: Some(runtime), front_door, unanswering, operator, composition, dispatched, dir }
+        TestDaemon { daemon, fleet, runtime: Some(runtime), front_door, unanswering, main_http, operator, composition, dispatched, dir }
     }
 }
 
