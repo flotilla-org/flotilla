@@ -7,7 +7,7 @@ installs what a channel names once, and `scripts/fleet-install <generation>`
 installs a named generation by hand, using the configured fleet reader
 credential. `scripts/fleet-install rollback` restores the previous verified
 generation. `status` reports the current generation, what the followed channel
-names, and the wire generations.
+names, and each host's interface versions.
 
 ## Release channels
 

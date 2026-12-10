@@ -89,7 +89,7 @@ pub fn observation(spec: &HostSpec, status: &HostStatus) -> Result<HostObservati
     let description = status.description.as_ref();
     Ok(HostObservation {
         daemon_generation: status.daemon_generation.as_deref().map(Text::from),
-        protocol_fingerprint: status.protocol_fingerprint.as_deref().map(Text::from),
+        interface_versions: status.interface_versions.as_deref().map(Text::from),
         architecture: description.and_then(|summary| summary.system.arch.as_deref()).map(|arch| canonical_image_architecture(arch).into()),
         below_free_space_floor: match (status.disk_free_bytes, status.admission_free_space_floor_bytes) {
             (Some(free), Some(floor)) => Some(free < floor),

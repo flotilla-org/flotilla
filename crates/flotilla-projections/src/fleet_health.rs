@@ -1,4 +1,4 @@
-//! Installer readiness and fingerprint diagnostics from the daemon's typed query.
+//! Installer readiness and interface-version diagnostics from the daemon's typed query.
 use std::{collections::BTreeMap, fmt::Write};
 
 use flotilla_protocol::{CommandValue, PeerConnectionState};
@@ -30,16 +30,16 @@ pub fn spread(result: Result<CommandValue, String>) -> String {
     };
     let mut groups: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     for host in &response.hosts {
-        let fingerprint = host.protocol_fingerprint.as_deref().filter(|fingerprint| !fingerprint.is_empty()).unwrap_or("unknown");
+        let versions = host.interface_versions.as_deref().filter(|versions| !versions.is_empty()).unwrap_or("unknown");
         let name = format!("{}{}", host.host, if host.is_local { " (local)" } else { "" });
-        groups.entry(fingerprint).or_default().push(name);
+        groups.entry(versions).or_default().push(name);
     }
-    let mut output = "fleet wire generations:\n".to_string();
-    // Unknown generations sort last, after every named fingerprint.
+    let mut output = "fleet interface versions:\n".to_string();
+    // Unknown versions sort last, after every named range set.
     let unknown = groups.remove("unknown");
-    for (fingerprint, mut names) in groups.into_iter().chain(unknown.map(|names| ("unknown", names))) {
+    for (versions, mut names) in groups.into_iter().chain(unknown.map(|names| ("unknown", names))) {
         names.sort();
-        writeln!(output, "  {fingerprint}: {}", names.join(", ")).expect("write to string");
+        writeln!(output, "  {versions}: {}", names.join(", ")).expect("write to string");
     }
     output
 }
@@ -83,14 +83,14 @@ mod tests {
 
     use super::*;
 
-    fn host(name: &str, local: bool, fingerprint: Option<&str>) -> FleetHostRow {
+    fn host(name: &str, local: bool, versions: Option<&str>) -> FleetHostRow {
         FleetHostRow::builder()
             .host(HostName::new(name))
             .is_local(local)
             .configured(true)
             .link(PeerConnectionState::Connected)
             .daemon_generation(format!("instance-{name}"))
-            .maybe_protocol_fingerprint(fingerprint.map(str::to_string))
+            .maybe_interface_versions(versions.map(str::to_string))
             .crew_count(0)
             .convoy_count(0)
             .staleness(FleetHostStaleness::Current)
@@ -119,22 +119,24 @@ mod tests {
         }
     }
 
-    // A converged fleet groups by its handshake fingerprint even though each
-    // daemon has a different instance id. A mixed install has two wire groups.
+    // A converged fleet groups by its interface versions even though each
+    // daemon has a different instance id. A mixed install has two groups.
     #[hegel::test]
-    fn spread_groups_wire_generations_independently_of_instances(tc: hegel::TestCase) {
+    fn spread_groups_interface_versions_independently_of_instances(tc: hegel::TestCase) {
         // Generate fleet sizes and which hosts have rolled; pin empty, singleton,
         // and eight-host boundaries and both converged and mixed cases each run.
         let count = tc.draw(hegel::generators::integers::<usize>().min_value(0).max_value(8));
         for count in [0, 1, 8, count] {
             for rolled in 0..=count {
                 let hosts = (0..count)
-                    .map(|index| host(&format!("host-{index}"), index == 0, Some(if index < rolled { "new" } else { "old" })))
+                    .map(|index| {
+                        host(&format!("host-{index}"), index == 0, Some(if index < rolled { "client=23-23" } else { "client=22-22" }))
+                    })
                     .collect();
                 let output = spread(Ok(response(hosts)));
                 let groups = usize::from(rolled > 0) + usize::from(rolled < count);
                 assert_eq!(output.lines().count(), 1 + groups);
-                for (fingerprint, range) in [("new", 0..rolled), ("old", rolled..count)] {
+                for (versions, range) in [("client=23-23", 0..rolled), ("client=22-22", rolled..count)] {
                     if range.is_empty() {
                         continue;
                     }
@@ -142,7 +144,7 @@ mod tests {
                         .map(|index| format!("host-{index}{}", if index == 0 { " (local)" } else { "" }))
                         .collect::<Vec<_>>()
                         .join(", ");
-                    assert!(output.contains(&format!("  {fingerprint}: {names}\n")), "{output}");
+                    assert!(output.contains(&format!("  {versions}: {names}\n")), "{output}");
                 }
             }
         }
@@ -169,7 +171,7 @@ mod tests {
             host("kiwi", false, Some("222")),
             host("banana", false, Some("zzz")),
         ];
-        let expected = "fleet wire generations:\n  111: feta (local), mango\n  222: kiwi, kiwi\n  zzz: banana\n  unknown: apple, pear\n";
+        let expected = "fleet interface versions:\n  111: feta (local), mango\n  222: kiwi, kiwi\n  zzz: banana\n  unknown: apple, pear\n";
         for shift in 0..hosts.len() {
             let mut rotated = hosts.clone();
             rotated.rotate_left(shift);
@@ -177,7 +179,7 @@ mod tests {
             rotated.reverse();
             assert_eq!(spread(Ok(response(rotated))), expected);
         }
-        assert_eq!(spread(Ok(response(vec![]))), "fleet wire generations:\n");
+        assert_eq!(spread(Ok(response(vec![]))), "fleet interface versions:\n");
         assert!(spread(Err("transport failed".into())).contains("daemon query failed"));
         assert!(spread(Ok(CommandValue::Error { message: "query failed".into() })).contains("daemon query failed"));
         assert!(spread(Ok(CommandValue::Ok)).contains("invalid daemon response"));

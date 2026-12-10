@@ -19,7 +19,7 @@ fn host_status_patch_updates_heartbeat_snapshot() {
         heartbeat_at: flotilla_store_testkit::fixed_now(),
         ready: true,
         daemon_generation: None,
-        protocol_fingerprint: Some("wire-fingerprint".to_string()),
+        interface_versions: Some("client=22-22, hosts=22-22".to_string()),
         below_free_space_floor: None,
         agent_adapter_baseline: None,
         conditions: Vec::new(),
@@ -31,7 +31,7 @@ fn host_status_patch_updates_heartbeat_snapshot() {
     assert!(status.heartbeat_at.is_some());
     assert!(status.ready);
     // Heartbeats persist wire identity separately from the daemon instance id.
-    assert_eq!(status.protocol_fingerprint.as_deref(), Some("wire-fingerprint"));
+    assert_eq!(status.interface_versions.as_deref(), Some("client=22-22, hosts=22-22"));
 
     HostStatusPatch::SleepInhibition {
         health: SleepInhibitionHealth::Failed { consecutive_failures: 3, message: "polkit denied".to_string() },
@@ -85,7 +85,7 @@ fn heartbeat_patch_preserves_independent_status_written_by_another_writer() {
         heartbeat_at: observed_at,
         ready: true,
         daemon_generation: None,
-        protocol_fingerprint: None,
+        interface_versions: None,
         below_free_space_floor: None,
         agent_adapter_baseline: Some(["codex".to_string()].into()),
         conditions: vec![heartbeat_condition.clone()],
@@ -255,7 +255,7 @@ fn heartbeat_description_has_one_availability_authority(tc: hegel::TestCase) {
         heartbeat_at: flotilla_store_testkit::fixed_now(),
         ready: true,
         daemon_generation: None,
-        protocol_fingerprint: None,
+        interface_versions: None,
         below_free_space_floor: Some(false),
         agent_adapter_baseline: None,
         conditions: vec![],

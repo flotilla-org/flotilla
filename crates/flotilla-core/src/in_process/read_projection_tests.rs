@@ -754,7 +754,7 @@ mod tests {
                 &ResourceHostStatus {
                     heartbeat_at: Some(flotilla_resources::clock::now()),
                     ready: true,
-                    protocol_fingerprint: Some("local-wire".to_string()),
+                    interface_versions: Some("local-wire".to_string()),
                     ..Default::default()
                 },
             )
@@ -768,7 +768,7 @@ mod tests {
             .expect("fleet health");
         let local = response.hosts.iter().find(|host| host.host == HostName::new("local")).expect("local host");
         // Local fleet health uses the fingerprint from its own persisted heartbeat.
-        assert_eq!(local.protocol_fingerprint.as_deref(), Some("local-wire"));
+        assert_eq!(local.interface_versions.as_deref(), Some("local-wire"));
         assert_eq!(local.fulfilments.len(), 1);
         assert_eq!(local.fulfilments[0].name, "local-kind");
     }
@@ -946,7 +946,7 @@ mod tests {
             let status = ResourceHostStatus {
                 heartbeat_at: Some(heartbeat_at),
                 daemon_generation: Some(generation.to_string()),
-                protocol_fingerprint: Some(format!("{generation}-wire")),
+                interface_versions: Some(format!("{generation}-wire")),
                 ..Default::default()
             };
             remote.host(name, &HostSpec::default(), Some(&status)).await;
@@ -985,13 +985,13 @@ mod tests {
         let remote = health.hosts.iter().find(|row| row.host == HostName::new("remote")).expect("remote health");
         assert_eq!(remote.daemon_generation.as_deref(), Some("trusted"));
         // Remote wire identity follows the selected self-report, not a third-party observation.
-        assert_eq!(remote.protocol_fingerprint.as_deref(), Some("trusted-wire"));
+        assert_eq!(remote.interface_versions.as_deref(), Some("trusted-wire"));
         assert_eq!(remote.staleness, FleetHostStaleness::Stale);
         let local = health.hosts.iter().find(|row| row.host == HostName::new("local")).expect("local health");
         assert_ne!(local.daemon_generation.as_deref(), Some("third-party"));
-        assert!(local.protocol_fingerprint.is_none());
+        assert!(local.interface_versions.is_none());
         let missing = health.hosts.iter().find(|row| row.host == HostName::new("missing")).expect("missing health");
-        assert!(missing.protocol_fingerprint.is_none());
+        assert!(missing.interface_versions.is_none());
 
         // A second origin with an older heartbeat but a more recent followed round must win in both views.
         fixture.register_remote_host("mirror-node", "remote", "mirror-id").await;
@@ -999,7 +999,7 @@ mod tests {
         let status = ResourceHostStatus {
             heartbeat_at: Some(now - chrono::Duration::minutes(10)),
             daemon_generation: Some("newer-sync".to_string()),
-            protocol_fingerprint: Some("newer-sync-wire".to_string()),
+            interface_versions: Some("newer-sync-wire".to_string()),
             ..Default::default()
         };
         mirror.host("mirror-id", &HostSpec::default(), Some(&status)).await;
@@ -1020,7 +1020,7 @@ mod tests {
             .expect("fleet health with mirror");
         let remote = health.hosts.iter().find(|row| row.host == HostName::new("remote")).expect("remote mirror health");
         assert_eq!(remote.daemon_generation.as_deref(), Some("newer-sync"));
-        assert_eq!(remote.protocol_fingerprint.as_deref(), Some("newer-sync-wire"));
+        assert_eq!(remote.interface_versions.as_deref(), Some("newer-sync-wire"));
     }
 
     #[tokio::test(start_paused = true)]
