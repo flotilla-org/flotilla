@@ -61,12 +61,12 @@ impl Settings {
     }
 }
 
-/// The rest of what a start refuses on in this host's configuration, read before the store is
+/// The rest of what a start refuses on in this host's configuration (it reads observation roots
+/// itself), read before the store is
 /// opened so that a refused start leaves the store as the previous generation wrote it: `hosts.toml`,
 /// the blob stores and `drydock.toml` with each drydockd's providers, whose instances may not be
 /// named like the environment providers `factories` registers.
 async fn preflight(config: &ConfigStore, daemon_config: &DaemonConfig, factories: &FactoryRegistry) -> Result<(), String> {
-    config.load_observation_roots()?;
     config.load_hosts()?;
     TieredBlobStore::from_config(config.state_dir().as_path(), &daemon_config.blob_stores)?;
     #[cfg(unix)]
@@ -83,6 +83,7 @@ async fn preflight(config: &ConfigStore, daemon_config: &DaemonConfig, factories
 pub async fn check_config(config_dir: &Path, state_dir: &Path, http_listen: Option<&str>) -> Result<(), String> {
     let config = ConfigStore::new(DaemonHostPath::new(config_dir), DaemonHostPath::new(state_dir));
     let settings = Settings::read(&config, http_listen).await?;
+    config.load_observation_roots()?;
     let mut discovery = DiscoveryRuntime::for_process();
     #[cfg(unix)]
     discovery.factories.link_vessel_agents(flotilla_drydock::agent::link());
