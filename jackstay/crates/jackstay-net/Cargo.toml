@@ -1,0 +1,19 @@
+[package]
+name = "jackstay-net"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Carries a Jackstay publication between hosts: link framing, clock mapping and input relay"
+
+[dependencies]
+jackstay = { path = "../jackstay" }
+jackstay-graph = { path = "../jackstay-graph" }
+libc = "0.2"
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

@@ -185,5 +185,10 @@ and affordance callbacks. See
 [the minimal example](crates/jackstay-producer/examples/minimal.rs) and
 [the toolkit contract](crates/jackstay-producer/README.md).
 
+The **`jackstay-net`** workspace crate carries a publication between hosts: the
+link framing, clock mapping and input relay, moved from Porthole's bridge. Its
+codecs, sender and receiver are still to come; see
+[its README](crates/jackstay-net/README.md).
+
 Affordances are an offered track kind and the ABI 0.12 typed
 [`jackstay_affordances.h`](crates/jackstay/include/jackstay_affordances.h) surface.

@@ -110,6 +110,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "jackstay-net"
+version = "0.1.0"
+dependencies = [
+ "jackstay",
+ "jackstay-graph",
+ "libc",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "jackstay-producer"
 version = "0.1.0"
 dependencies = [
