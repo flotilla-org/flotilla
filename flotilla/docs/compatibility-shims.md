@@ -61,6 +61,7 @@ An optional field that an older record omits is not a shim: absent stays absent.
 | `refusal-episode-as-hold` | `crates/flotilla-resources/src/convoy.rs`, `held` | A refusal episode standing as a hold | No stored delivery holds a refusal episode |
 | `retire-change-request-web-url-column` | `crates/flotilla-provisioning/src/stored/forge_observation.rs`, `register` | The retired `web_url` column, dropped on open | No store holds it |
 | `retire-host-observation-tender-instance` | `crates/flotilla-provisioning/src/stored/host.rs`, `register` | The retired `tender_instance` column, dropped on open | No store holds it |
+| `retire-host-observation-protocol-fingerprint` | `crates/flotilla-provisioning/src/stored/host.rs`, `register` | The retired `protocol_fingerprint` column, dropped on open | No store holds it |
 | `retired-cloud-sandbox-realisation` | `crates/flotilla-resources/src/fulfilment_kind.rs`, `RetiredCloudSandbox`; `crates/flotilla-provisioning/src/stored/placement.rs` | Cloud sandbox kinds from before kinds named their drydockd | No stored FulfilmentKind holds one |
 | `retired-staged-image-build` | `crates/flotilla-resources/src/image_build.rs`, `ImageBuildResourceSpec::Retired`, `RetiredImageBuildRecord` | Per-stage image build records | No stored ImageBuild holds one |
 | `supervision-message-reconstruct` | `crates/flotilla-resources/src/convoy.rs`, `supervision_message` | Stall conditions without a supervision message, whose key is reconstructed | No stored stall condition lacks one |

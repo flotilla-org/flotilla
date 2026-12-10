@@ -205,11 +205,9 @@ pub struct HostStatus {
     pub blob_sync: Option<flotilla_protocol::BlobSyncStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daemon_generation: Option<String>,
-    /// Wire-generation fingerprint compared by the daemon handshake.
-    /// ADR 0047: previous-generation Host records omit this field; retain the
-    /// decoder default until one fleet roll after all hosts publish it.
+    /// The version ranges the daemon speaks on each interface, as `--version` prints them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub protocol_fingerprint: Option<String>,
+    pub interface_versions: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daemon_version: Option<String>,
     // `tender_instance` is retired; a record carrying it decodes and the value is dropped.
@@ -408,7 +406,7 @@ impl HostStatus {
             resource_store,
             blob_sync,
             daemon_generation,
-            protocol_fingerprint,
+            interface_versions,
             daemon_version,
             daemon_started_at,
             disk_free_bytes,
@@ -427,7 +425,7 @@ impl HostStatus {
             && *resource_store == other.resource_store
             && *blob_sync == other.blob_sync
             && *daemon_generation == other.daemon_generation
-            && *protocol_fingerprint == other.protocol_fingerprint
+            && *interface_versions == other.interface_versions
             && *daemon_version == other.daemon_version
             && *daemon_started_at == other.daemon_started_at
             && *disk_free_bytes == other.disk_free_bytes
@@ -687,7 +685,7 @@ pub enum HostStatusPatch {
         heartbeat_at: DateTime<Utc>,
         ready: bool,
         daemon_generation: Option<String>,
-        protocol_fingerprint: Option<String>,
+        interface_versions: Option<String>,
         /// Whether the free disk is below the admission floor, as the observer judged it: the
         /// figures themselves change with every reading and are the daemon's metrics.
         below_free_space_floor: Option<bool>,
@@ -749,7 +747,7 @@ impl StatusPatch<HostStatus> for HostStatusPatch {
                 heartbeat_at,
                 ready,
                 daemon_generation,
-                protocol_fingerprint,
+                interface_versions,
                 below_free_space_floor,
                 agent_adapter_baseline,
                 conditions,
@@ -782,7 +780,7 @@ impl StatusPatch<HostStatus> for HostStatusPatch {
                 status.conditions.extend(sleep_conditions);
                 status.ready = *ready && !status.readiness_blocked();
                 status.daemon_generation.clone_from(daemon_generation);
-                status.protocol_fingerprint.clone_from(protocol_fingerprint);
+                status.interface_versions.clone_from(interface_versions);
                 status.below_free_space_floor = *below_free_space_floor;
                 status.disk_free_bytes = None;
                 status.admission_free_space_floor_bytes = None;
