@@ -129,12 +129,15 @@ pub(crate) fn main() {
     // whole workspace, so `flotilla` and its siblings built together share one id.
     let workspace_root =
         manifest_dir.ancestors().find(|dir| dir.join("crates").join("build_identity.rs").is_file()).unwrap_or(manifest_dir.as_path());
+    // `--git-path` answers relative to `workspace_root`, and Cargo reads a relative watched path
+    // against the package: a sibling binary's crate watched a `.git/HEAD` that does not exist,
+    // which Cargo treats as always changed, so it rebuilt on every Cargo invocation.
     if let Some(head) = git_output(workspace_root, &["rev-parse", "--git-path", "HEAD"]) {
-        println!("cargo::rerun-if-changed={head}");
+        println!("cargo::rerun-if-changed={}", workspace_root.join(head).display());
     }
     if let Some(reference) = git_output(workspace_root, &["symbolic-ref", "-q", "HEAD"]) {
         if let Some(reference_path) = git_output(workspace_root, &["rev-parse", "--git-path", &reference]) {
-            println!("cargo::rerun-if-changed={reference_path}");
+            println!("cargo::rerun-if-changed={}", workspace_root.join(reference_path).display());
         }
     }
 
