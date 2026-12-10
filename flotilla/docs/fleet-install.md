@@ -254,7 +254,9 @@ candidate reads this host's configuration as its start would:
 for its providers, without opening the store or binding a socket. It exits 1 with
 the error the start would print (a drydock instance named like a built-in
 environment provider, `docker` or `host-direct`, say), and the install stops
-with no generation switched.
+with no generation switched. A start makes the same checks before it opens the
+store, so a start refused on its configuration leaves the store as the previous
+generation wrote it, and rollback can start that generation over it.
 
 Normal health confirmation waits 90 seconds, allowing the daemon's first
 60-second pending-phase warning to arrive. A structured

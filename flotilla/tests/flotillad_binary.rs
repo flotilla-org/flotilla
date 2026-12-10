@@ -133,10 +133,15 @@ impl Host {
         }
         files
     }
+
+    /// The store's files: its database and the write-ahead log beside it.
+    fn store(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+        Self::files(&self.state()).into_iter().filter(|(path, _)| path.to_string_lossy().contains("decided.sqlite")).collect()
+    }
 }
 
-// The check refuses an instance a start could not register, and leaves the host as it found it: no
-// state written, no socket bound.
+// The check refuses as a start refuses, with the start's words, and leaves the host as it found it:
+// no state written, no socket bound.
 #[test]
 fn check_config_refuses_a_drydock_instance_named_like_a_built_in_provider() {
     let host = Host::new();
@@ -149,7 +154,27 @@ fn check_config_refuses_a_drydock_instance_named_like_a_built_in_provider() {
     assert_eq!(Host::files(host.root.path()), before, "the check wrote to the host");
     assert!(!host.config().join("run").exists(), "the check made a socket directory");
 
+    let start = host.flotillad(&["--timeout", "1"]);
+    assert_eq!(start.status.code(), Some(1), "{start:?}");
+    assert_eq!(String::from_utf8(start.stderr).expect("UTF-8 error"), refusal);
+
     std::fs::remove_file(host.config().join("drydock.toml")).expect("remove drydock.toml");
     let accepted = host.flotillad(&["--check-config"]);
     assert!(accepted.status.success(), "{accepted:?}");
+}
+
+// A start refused on config refuses before it writes to the store, so the previous generation can
+// start over it again.
+#[test]
+fn a_start_refused_on_config_leaves_the_store_byte_identical() {
+    let host = Host::new();
+    let first = host.flotillad(&["--timeout", "1"]);
+    assert!(first.status.success(), "{first:?}");
+    let store = host.store();
+    assert!(!store.is_empty(), "the first start wrote no store under {}", host.state().display());
+
+    host.clash_with_docker();
+    let refused = host.flotillad(&["--timeout", "1"]);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert_eq!(host.store(), store, "the refused start changed the store");
 }
