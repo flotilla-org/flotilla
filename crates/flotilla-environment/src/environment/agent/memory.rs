@@ -31,6 +31,8 @@ pub(crate) struct Agent {
     configuration: Mutex<(Configuration, usize)>,
     forwards: Mutex<BTreeMap<String, tokio::task::JoinHandle<()>>>,
     inwards: Mutex<BTreeMap<String, Endpoint>>,
+    /// Whom each command asked to run as, in order.
+    users: Mutex<Vec<Option<flotilla_resources::EnvironmentUser>>>,
     stopped: AtomicBool,
 }
 
@@ -52,6 +54,10 @@ impl MemoryAgent {
     pub(crate) fn client(&self) -> Arc<dyn AgentClient> {
         self.0.clone()
     }
+    /// Whom each command it ran asked to run as. It runs them all as this process.
+    pub(crate) fn users(&self) -> Vec<Option<flotilla_resources::EnvironmentUser>> {
+        self.0.users.lock().expect("users").clone()
+    }
 }
 
 impl Agent {
@@ -62,6 +68,7 @@ impl Agent {
         }
     }
     fn command(&self, exec: &Exec) -> tokio::process::Command {
+        self.users.lock().expect("users").push(exec.user);
         let mut command = tokio::process::Command::new(&exec.program);
         command.args(&exec.args).current_dir(exec.cwd.as_deref().unwrap_or(Path::new("/")));
         command.envs(&self.configuration.lock().expect("configuration").0.environment);
