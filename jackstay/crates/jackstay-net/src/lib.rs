@@ -11,8 +11,7 @@
 //! [`clock`] and the input relay in [`input_relay`]. With the `vp9` feature it
 //! adds VP9 in software (`vp9`), the sending half for CPU publications
 //! (`sender`) and the receiving half that republishes a CPU source
-//! (`receiver`). Input over the link arrives in a later step of
-//! flotilla-org/jackstay#140.
+//! (`receiver`), which relay input when both halves allow it.
 
 pub mod clock;
 pub mod convert;

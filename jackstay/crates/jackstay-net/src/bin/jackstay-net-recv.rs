@@ -16,7 +16,7 @@ mod common;
 
 const USAGE: &str = "\
 usage: jackstay-net-recv --publish <endpoint name> (--listen | --connect) <link name>
-           [--chroma prefer444|require444|any] [--no-444]";
+           [--chroma prefer444|require444|any] [--no-444] [--no-input]";
 
 #[cfg(unix)]
 fn main() -> std::process::ExitCode {
@@ -26,6 +26,7 @@ fn main() -> std::process::ExitCode {
         let mut link = common::Link::new();
         let mut publish = None;
         let mut accept_444 = true;
+        let mut input = true;
         let mut args = std::env::args().skip(1);
         while let Some(arg) = args.next() {
             if link.parse(&arg, &mut args)? {
@@ -34,11 +35,13 @@ fn main() -> std::process::ExitCode {
             match arg.as_str() {
                 "--publish" => publish = Some(common::endpoint(&args.next().ok_or("--publish needs a name")?)?),
                 "--no-444" => accept_444 = false,
+                "--no-input" => input = false,
                 other => return Err(format!("unknown argument {other}")),
             }
         }
         let mut config = ReceiverConfig::new(publish.ok_or("--publish is required")?);
         config.accept_444 = accept_444;
+        config.input = input;
         config.chroma_policy = link.chroma_policy;
         link.serve(|control, media, stop| {
             let ready = Box::new(|endpoint: &jackstay::local::Endpoint| {

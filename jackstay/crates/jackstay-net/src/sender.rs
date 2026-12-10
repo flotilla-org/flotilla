@@ -11,6 +11,13 @@
 //! receiving half maps those timestamps with the clock pings this half
 //! answers.
 //!
+//! With [`SenderConfig::input`] set and an input track on the source, it also
+//! relays input ([`crate::input_relay`]): each stream the receiving half opens
+//! becomes a fresh connection to the source selecting only its input track
+//! ([`handshake::Offered::select_relaying_input`]), and the controller's
+//! protocol bytes pass through untouched. Off by default: viewing comes
+//! before control.
+//!
 //! Threads: the caller's thread acquires, converts and encodes (libvpx is
 //! synchronous); a sender thread writes the media stream; a control thread
 //! answers clock pings and takes keyframe requests and targets; the scope's
@@ -21,7 +28,7 @@
 //! sequence gap and asks for a keyframe.
 
 use std::{
-    io::Write,
+    io::{self, Write},
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -41,6 +48,7 @@ use jackstay::{
 use jackstay_graph::{Chroma, ChromaPolicy, Codec, CodecDecision, Target, decide};
 
 use crate::{
+    input_relay::{Connector, InputRelay},
     link::{Error, Socket},
     scope::Scope,
     vp9::{self, Encoder, EncoderConfig},
@@ -61,6 +69,10 @@ pub struct SenderConfig {
     pub holding: u32,
     pub chroma_policy: ChromaPolicy,
     pub encoder: EncoderConfig,
+    /// Relay a remote controller's input to the source, when it offers input.
+    pub input: bool,
+    /// Relayed input streams carried at once; more are refused.
+    pub input_streams: usize,
 }
 
 impl Default for SenderConfig {
@@ -69,6 +81,8 @@ impl Default for SenderConfig {
             holding: 2,
             chroma_policy: ChromaPolicy::Prefer444,
             encoder: EncoderConfig::default(),
+            input: false,
+            input_streams: crate::input_relay::MAX_STREAMS,
         }
     }
 }
@@ -88,17 +102,31 @@ pub struct SenderReport {
     /// Encoders replaced because the source's size or format changed.
     pub reconfigurations: u64,
     pub bytes_sent: u64,
+    /// Whether input was offered to the receiving half, the relayed streams
+    /// it opened, and bytes each way.
+    pub input: bool,
+    pub input_streams_opened: u64,
+    pub input_bytes_to_source: u64,
+    pub input_bytes_from_source: u64,
     /// Why the acquisition loop ended.
     pub ended: String,
 }
 
-/// The parts of a CPU publication attached as a viewer of its video track.
-type Attached = (CpuSetupClient, ArenaConsumer, handshake::Tracks, Option<jackstay::audio::Doorbell>);
+/// The parts of a CPU publication attached as a viewer of its video track,
+/// and whether it offers input.
+type Attached = (
+    CpuSetupClient,
+    ArenaConsumer,
+    handshake::Tracks,
+    Option<jackstay::audio::Doorbell>,
+    bool,
+);
 
 /// Connects to the publication at `endpoint`, runs the v3 track handshake
 /// selecting its video track, and attaches to the CPU arena.
 fn attach(endpoint: &Endpoint, holding: u32) -> Result<Attached, Error> {
     let offered = handshake::connect(local::connect(endpoint).map_err(source_error)?.into_stream()).map_err(source_error)?;
+    let offers_input = offered.offer().tracks.iter().any(|t| t.kind == TrackKind::Input);
     let video = offered
         .offer()
         .tracks
@@ -116,7 +144,29 @@ fn attach(endpoint: &Endpoint, holding: u32) -> Result<Attached, Error> {
     // publication behind it is the arena's sole producer.
     let mut setup = unsafe { CpuSetupClient::from_stream(connected.media) };
     let consumer = setup.attach(holding.max(1)).map_err(source_error)?;
-    Ok((setup, consumer, connected.tracks, connected.doorbell))
+    Ok((setup, consumer, connected.tracks, connected.doorbell, offers_input))
+}
+
+/// Opens a relayed input stream: a fresh connection to the source that
+/// selects only its input track, returning the raw channel.
+fn input_connector(endpoint: Endpoint) -> Connector {
+    Box::new(move || {
+        let offered = handshake::connect(local::connect(&endpoint).map_err(io::Error::other)?.into_stream()).map_err(io::Error::other)?;
+        let id = offered
+            .offer()
+            .tracks
+            .iter()
+            .find(|t| t.kind == TrackKind::Input)
+            .ok_or_else(|| io::Error::other("the source no longer offers input"))?
+            .id;
+        let selected = Selected {
+            id,
+            required: true,
+            write: true,
+        };
+        let connected = offered.select_relaying_input(&[selected]).map_err(io::Error::other)?;
+        connected.input_channel.ok_or_else(|| io::Error::other("input was not admitted"))
+    })
 }
 
 // ---- sender queue ----------------------------------------------------------
@@ -208,8 +258,15 @@ struct ControlState {
     keyframe_requests: u64,
 }
 
-/// Reads control messages and writes the replies; the only writer on control.
-fn control_loop(mut control: Socket, state: Arc<Mutex<ControlState>>, stop: Arc<AtomicBool>) {
+/// Reads control messages and writes the replies; relayed input shares the
+/// writer.
+fn control_loop(
+    mut control: Socket,
+    writer: Arc<Mutex<Socket>>,
+    state: Arc<Mutex<ControlState>>,
+    relay: Option<Arc<InputRelay>>,
+    stop: Arc<AtomicBool>,
+) {
     let mut seq = 0u64;
     while !stop.load(Ordering::Relaxed) {
         let Ok(Some(message)) = Message::read_from(&mut control) else {
@@ -240,7 +297,11 @@ fn control_loop(mut control: Socket, state: Arc<Mutex<ControlState>>, stop: Arc<
                 s.keyframe_requests += 1;
                 None
             }
-            // This half relays no input yet: refuse each stream the peer opens.
+            Kind::Input if let Some(relay) = &relay => {
+                relay.on_message(&message);
+                None
+            }
+            // Without input: refuse each stream the peer opens.
             Kind::Input if message.header.flags & flags::INPUT_OPEN != 0 => {
                 let mut close = Message::new(Kind::Input, seq, Vec::new());
                 close.header.stream_id = message.header.stream_id;
@@ -251,7 +312,7 @@ fn control_loop(mut control: Socket, state: Arc<Mutex<ControlState>>, stop: Arc<
         };
         if let Some(reply) = reply {
             seq += 1;
-            if reply.write_to(&mut control).is_err() {
+            if reply.write_to(&mut *writer.lock().expect("control writer poisoned")).is_err() {
                 break;
             }
         }
@@ -261,13 +322,14 @@ fn control_loop(mut control: Socket, state: Arc<Mutex<ControlState>>, stop: Arc<
 
 // ---- the half --------------------------------------------------------------
 
-fn exchange_hello(control: &mut Socket, config: &SenderConfig) -> Result<CodecDecision, Error> {
+fn exchange_hello(control: &mut Socket, config: &SenderConfig, input: bool) -> Result<CodecDecision, Error> {
     let mine = vp9::capabilities(&config.encoder);
     let hello = Hello {
         role: Role::Egress,
         protocol_version: wire::VERSION,
         capabilities: mine,
         chroma_policy: config.chroma_policy,
+        input,
     };
     let peer = wire::exchange_hello(control, &hello, true)?;
     let decision = decide(config.chroma_policy, mine, peer.capabilities)?;
@@ -323,8 +385,9 @@ fn frame_messages(
 }
 
 /// Runs the sending half until the publication closes, the link drops or
-/// `stop` is set. `source` is the publication's endpoint; `media` and
-/// `control` are the link's two streams. Blocks the calling thread.
+/// `stop` is set. `source` is the publication's endpoint, connected to once
+/// for video and once per relayed input stream; `media` and `control` are
+/// the link's two streams. Blocks the calling thread.
 pub fn run(
     source: &Endpoint,
     media: Socket,
@@ -340,8 +403,9 @@ pub fn run(
     };
 
     // 1. attach to the publication, then hello in both directions
-    let (mut setup, mut consumer, _tracks, _doorbell) = attach(source, config.holding)?;
-    let decision = exchange_hello(&mut control, &config)?;
+    let (mut setup, mut consumer, _tracks, _doorbell, offers_input) = attach(source, config.holding)?;
+    report.input = config.input && offers_input;
+    let decision = exchange_hello(&mut control, &config, report.input)?;
     report.decision = Some(decision.clone());
 
     // 2. threads: media writer, control
@@ -355,10 +419,19 @@ pub fn run(
         })?;
     }
     let control_state = Arc::new(Mutex::new(ControlState::default()));
+    let writer = Arc::new(Mutex::new(control.try_clone()?));
+    let relay = report.input.then(|| {
+        let relay = InputRelay::with_connector(writer.clone(), Some(input_connector(source.clone())), stop.clone());
+        relay.set_max_streams(config.input_streams);
+        relay
+    });
     {
         let state = control_state.clone();
+        let relay = relay.clone();
         let stop = stop.clone();
-        scope.spawn("jackstay-net-send-control", move || control_loop(control, state, stop))?;
+        scope.spawn("jackstay-net-send-control", move || {
+            control_loop(control, writer, state, relay, stop)
+        })?;
     }
 
     // 3. acquire, convert, encode
@@ -481,6 +554,12 @@ pub fn run(
         std::thread::sleep(Duration::from_millis(5));
     }
     scope.finish();
+    if let Some(relay) = &relay {
+        relay.shutdown();
+        report.input_streams_opened = relay.opened.load(Ordering::Relaxed);
+        report.input_bytes_to_source = relay.bytes_in.load(Ordering::Relaxed);
+        report.input_bytes_from_source = relay.bytes_out.load(Ordering::Relaxed);
+    }
     report.frames_sent = queue.sent.load(Ordering::Relaxed);
     report.bytes_sent = queue.bytes.load(Ordering::Relaxed);
     report.frames_dropped_at_sender = queue.slots.lock().expect("queue poisoned").dropped;

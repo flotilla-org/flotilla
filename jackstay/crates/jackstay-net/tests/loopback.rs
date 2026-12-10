@@ -20,7 +20,7 @@ use jackstay::{
         socket::CpuSetupClient,
     },
     handshake::{self, Selected},
-    input::Mode,
+    input::{Event, Mode, Outcome, Status, transport::Client},
     local,
     model::{PixelFormat, host_time_ns},
 };
@@ -196,6 +196,7 @@ fn a_size_change_crosses_the_link() {
         next: 0,
         last: None,
         resize: Some((40, 480, 256)),
+        text: Default::default(),
     };
     let size = |sequence| if sequence >= 40 { (480, 256) } else { (320, 192) };
     let (source, endpoint) = support::start_with("loopresize", synthetic);
@@ -238,6 +239,108 @@ fn a_size_change_crosses_the_link() {
     assert!(sent.keyframes >= 2 && received.configurations >= 2, "{sent:?} {received:?}");
     assert_eq!(received.decode_errors, 0);
     source.stop().unwrap();
+}
+
+/// Types `texts` into the republished source as one controller and returns
+/// each event's outcome, in order.
+fn type_into(published: &local::Endpoint, texts: &[&str]) -> Vec<Outcome> {
+    let offered = handshake::connect(local::connect(published).unwrap().into_stream()).unwrap();
+    let input = offered.offer().tracks.iter().find(|t| t.kind == handshake::Kind::Input).unwrap().id;
+    let selected = Selected {
+        id: input,
+        required: true,
+        write: true,
+    };
+    let connected = offered.select(&[selected], Mode::Cooperative).unwrap();
+    let client: Client = connected.input.expect("input admitted");
+    let sequences: Vec<u64> = texts.iter().map(|t| client.send(Event::Text((*t).into())).unwrap()).collect();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut outcomes = Vec::new();
+    while outcomes.len() < sequences.len() {
+        assert!(Instant::now() < deadline, "outcomes so far: {outcomes:?}");
+        match client.poll() {
+            Some(Status::Completed { sequence, outcome }) => {
+                assert_eq!(sequence, sequences[outcomes.len()], "completions in order");
+                outcomes.push(outcome);
+            }
+            Some(_) => {}
+            None => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
+    outcomes
+}
+
+/// A controller on the republished source drives the original: its input
+/// stream crosses the link on the control connection, the sender opens an
+/// input-only connection to the source, and completions come back the same way.
+#[test]
+fn input_reaches_the_source_and_completions_return() {
+    let text = Arc::default();
+    let synthetic = support::Synthetic {
+        width: 320,
+        height: 192,
+        next: 0,
+        last: None,
+        resize: None,
+        text: Arc::clone(&text),
+    };
+    let (source, endpoint) = support::start_with("loopinput", synthetic);
+    let sender_config = SenderConfig {
+        input: true,
+        ..SenderConfig::default()
+    };
+    let link = link(&endpoint, "loopinput", sender_config);
+    let outcomes = type_into(&link.published, &["across", "the link"]);
+    assert_eq!(outcomes, [Outcome::Executed, Outcome::Executed]);
+    assert_eq!(*text.lock().unwrap(), ["across", "the link"]);
+
+    link.stop.store(true, Ordering::Relaxed);
+    let sent = link.sender.join().unwrap().unwrap();
+    let received = link.receiver.join().unwrap().unwrap();
+    assert!(sent.input && received.input, "{sent:?} {received:?}");
+    assert_eq!((sent.input_streams_opened, received.input_streams_opened), (1, 1));
+    assert!(sent.input_bytes_to_source > 0 && sent.input_bytes_from_source > 0, "{sent:?}");
+    source.stop().unwrap();
+}
+
+/// Input crosses the link only when the sender relays it and the receiver
+/// allows it; otherwise the republished source offers no input track and
+/// nothing reaches the original.
+#[test]
+fn input_stays_off_unless_both_halves_allow_it() {
+    for (name, sender_input, receiver_input) in [("loopnoinput", false, true), ("loopnoinputrecv", true, false)] {
+        let text = Arc::default();
+        let synthetic = support::Synthetic {
+            width: 160,
+            height: 96,
+            next: 0,
+            last: None,
+            resize: None,
+            text: Arc::clone(&text),
+        };
+        let (source, endpoint) = support::start_with(name, synthetic);
+        let sender_config = SenderConfig {
+            input: sender_input,
+            ..SenderConfig::default()
+        };
+        let mut receiver_config = ReceiverConfig::new(support::endpoint(&format!("{name}-out")));
+        receiver_config.input = receiver_input;
+        let link = link_with(&endpoint, sender_config, receiver_config);
+        let offered = handshake::connect(local::connect(&link.published).unwrap().into_stream()).unwrap();
+        assert!(
+            offered.offer().tracks.iter().all(|t| t.kind != handshake::Kind::Input),
+            "{:?}",
+            offered.offer()
+        );
+        drop(offered);
+        assert!(text.lock().unwrap().is_empty());
+        link.stop.store(true, Ordering::Relaxed);
+        let sent = link.sender.join().unwrap().unwrap();
+        let received = link.receiver.join().unwrap().unwrap();
+        assert_eq!((sent.input, received.input), (sender_input, false), "{sent:?} {received:?}");
+        assert_eq!(sent.input_streams_opened, 0);
+        source.stop().unwrap();
+    }
 }
 
 /// Measures a 1280x720 synthetic at 60 frames a second through the link.

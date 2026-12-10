@@ -30,7 +30,9 @@ the connection limit bounds this retained bookkeeping.
 Each accepted connection runs the track handshake on a worker bounded by its
 five-second deadline. The source offers one video, input and affordances track
 (IDs `VIDEO`, `INPUT` and `AFFORDANCES`, labelled `default`, source label the
-endpoint name). When video is admitted, the media stream keeps its original
+endpoint name); `without_input` drops the input track for a source that takes
+no input, and `relay_input` hands each admitted input channel to the caller
+instead of executing it. When video is admitted, the media stream keeps its original
 peer identity and goes to the CPU setup server.
 
 Callbacks run serially on the source pump, roughly every five milliseconds.

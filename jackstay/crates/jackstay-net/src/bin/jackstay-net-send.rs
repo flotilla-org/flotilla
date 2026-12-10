@@ -7,6 +7,9 @@
 //!
 //! The link runs over local stream sockets and has no authentication of its
 //! own; Tender or `ssh -L` carries it between hosts.
+//!
+//! `--input` lets the far side control the source: whoever holds the link
+//! can type into it. Leave it off for a view-only link.
 
 #[cfg(unix)]
 #[path = "common/mod.rs"]
@@ -14,7 +17,7 @@ mod common;
 
 const USAGE: &str = "\
 usage: jackstay-net-send --source <endpoint name> (--listen | --connect) <link name>
-           [--chroma prefer444|require444|any] [--offer-444]
+           [--chroma prefer444|require444|any] [--offer-444] [--input]
            [--bitrate-kbps <n>] [--speed <n>] [--keyframe-interval <frames>]";
 
 #[cfg(unix)]
@@ -38,6 +41,7 @@ fn main() -> std::process::ExitCode {
             match arg.as_str() {
                 "--source" => source = Some(common::endpoint(&args.next().ok_or("--source needs a name")?)?),
                 "--offer-444" => config.encoder.offer_444 = true,
+                "--input" => config.input = true,
                 "--bitrate-kbps" => config.encoder.bitrate_kbps = number(args.next(), "--bitrate-kbps")?,
                 "--speed" => {
                     let v = args.next().ok_or("--speed needs a number")?;

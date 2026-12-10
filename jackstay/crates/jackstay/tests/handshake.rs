@@ -251,3 +251,62 @@ fn silent_peer_cannot_hold_the_handshake_indefinitely() {
     ));
     assert!(started.elapsed() < Duration::from_secs(8));
 }
+
+/// A relaying host and a relaying consumer each get their end of the input
+/// channel raw: neither sends an input byte. Joined to a real server and
+/// client, the channel carries the input protocol end to end.
+#[test]
+fn relaying_input_hands_both_ends_of_the_raw_channel() {
+    let (host, peer) = pair();
+    let worker = thread::spawn(move || handshake::accept_relaying_input(host, &offer(), &[]));
+    let selection = [select(1, true, false), select(2, true, true)];
+    let connected = handshake::connect(peer).unwrap().select_relaying_input(&selection).unwrap();
+    let accepted = worker.join().unwrap().unwrap();
+    assert_eq!(accepted.admissions, vec![admitted(1), admitted(2)]);
+    assert!(accepted.input.is_none() && connected.input.is_none() && connected.input_error.is_none());
+    let (host_channel, peer_channel) = (accepted.input_channel.unwrap(), connected.input_channel.unwrap());
+
+    let target = Target::new(Config::default()).unwrap();
+    let _server = input::transport::Server::start(target.clone(), host_channel).unwrap();
+    let client = input::transport::Client::connect(peer_channel, Mode::Cooperative).unwrap();
+    let sequence = client.send(Event::Text("relayed".into())).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let work = loop {
+        if let Some(work) = target.next() {
+            break work;
+        }
+        assert!(Instant::now() < deadline, "no work through the raw channel");
+        thread::sleep(Duration::from_millis(2));
+    };
+    assert!(matches!(&work.operation, Operation::Event(Event::Text(t)) if t == "relayed"));
+    target.complete(work.id, Outcome::Executed).unwrap();
+    let status = loop {
+        if let Some(status) = client.poll() {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "no completion through the raw channel");
+        thread::sleep(Duration::from_millis(2));
+    };
+    assert_eq!(
+        status,
+        Status::Completed {
+            sequence,
+            outcome: Outcome::Executed
+        }
+    );
+}
+
+/// The plain accept still refuses input without a target; the relaying one
+/// still refuses input selected without writing.
+#[test]
+fn relaying_input_keeps_the_write_rule() {
+    let (host, peer) = pair();
+    let worker = thread::spawn(move || handshake::accept_relaying_input(host, &offer(), &[]));
+    let connected = handshake::connect(peer)
+        .unwrap()
+        .select_relaying_input(&[select(1, true, false), select(2, false, false)])
+        .unwrap();
+    let accepted = worker.join().unwrap().unwrap();
+    assert_eq!(accepted.admissions[1], refused(2, Refusal::Unavailable));
+    assert!(accepted.input_channel.is_none() && connected.input_channel.is_none());
+}

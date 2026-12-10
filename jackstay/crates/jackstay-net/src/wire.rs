@@ -417,6 +417,10 @@ pub struct Hello {
     pub capabilities: CodecCapabilities,
     #[serde(default)]
     pub chroma_policy: ChromaPolicy,
+    /// From the sending half: it relays input to the source, so the
+    /// receiving half may offer an input track. Absent means no.
+    #[serde(default)]
+    pub input: bool,
 }
 
 /// Sent before every keyframe so late joiners and relays are self-contained.
@@ -652,6 +656,7 @@ mod tests {
                 ..Default::default()
             },
             chroma_policy: ChromaPolicy::Prefer444,
+            input: true,
         };
         let m = json_message(Kind::Hello, 0, &hello).unwrap();
         assert_eq!(json_body::<Hello>(&m).unwrap(), hello);

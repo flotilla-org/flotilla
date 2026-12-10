@@ -230,6 +230,9 @@ pub struct Accepted {
     pub admissions: Vec<Admission>,
     /// Retain this independently of media; dropping schedules target cleanup.
     pub input: Option<Server>,
+    /// With [`accept_relaying_input`], the host's end of an admitted input
+    /// channel, untouched: the input protocol's bytes for a relay to carry.
+    pub input_channel: Option<Stream>,
     pub affordances: Option<affordances::Producer>,
     /// Retain for the incarnation's lifetime: it also holds the playback
     /// doorbell and any recording writer's admission.
@@ -249,6 +252,26 @@ pub struct Accepted {
 /// refusal, all owned channels close; keep pumping target cleanup. The whole
 /// handshake is bounded to five seconds.
 pub fn accept(stream: Stream, offer: &Offer, target: Option<Target>, playback: &[Playback]) -> Result<Accepted, Error> {
+    accept_with(stream, offer, target.map_or(InputHost::Refuse, InputHost::Target), playback)
+}
+
+/// [`accept`] for a host that relays input rather than executing it, such as
+/// a bridge republishing a remote source: an input track selected for
+/// writing is admitted, and its channel is returned raw in
+/// [`Accepted::input_channel`] instead of being served on a target. The
+/// relay carries the controller's protocol bytes, hello included, to the
+/// executor it stands in for; that executor's admission decides.
+pub fn accept_relaying_input(stream: Stream, offer: &Offer, playback: &[Playback]) -> Result<Accepted, Error> {
+    accept_with(stream, offer, InputHost::Relay, playback)
+}
+
+enum InputHost {
+    Refuse,
+    Target(Target),
+    Relay,
+}
+
+fn accept_with(stream: Stream, offer: &Offer, input_host: InputHost, playback: &[Playback]) -> Result<Accepted, Error> {
     let mut ids = HashSet::new();
     let mut single_kinds = HashSet::new();
     let ring = |id| playback.iter().find(|p| p.id() == id);
@@ -277,7 +300,7 @@ pub fn accept(stream: Stream, offer: &Offer, target: Option<Target>, playback: &
             refusal: match offer.tracks.iter().find(|t| t.id == s.id) {
                 None => Some(Refusal::Unknown),
                 Some(t) if s.write && t.direction == Direction::FromSource => Some(Refusal::NotWritable),
-                Some(t) if t.kind == Kind::Input && (!s.write || target.is_none()) => Some(Refusal::Unavailable),
+                Some(t) if t.kind == Kind::Input && (!s.write || matches!(input_host, InputHost::Refuse)) => Some(Refusal::Unavailable),
                 Some(t) if t.kind == Kind::Recording => claim(t.id, s.write, playback, &mut leases),
                 Some(_) => None,
             },
@@ -289,6 +312,7 @@ pub fn accept(stream: Stream, offer: &Offer, target: Option<Target>, playback: &
         .zip(&admissions)
         .find(|(s, a)| s.required && a.refusal.is_some());
     let mut input = None;
+    let mut input_channel = None;
     let mut affordances = None;
     let mut peers = Vec::new();
     let mut tracks = None;
@@ -296,8 +320,11 @@ pub fn accept(stream: Stream, offer: &Offer, target: Option<Target>, playback: &
         for kind in channel_kinds(offer, &admissions) {
             let (host, peer) = channel_pair()?;
             if kind == Kind::Input {
-                let target = target.clone().ok_or(Error::Protocol("input admitted without a target"))?;
-                input = Some(Server::start(target, host)?);
+                match &input_host {
+                    InputHost::Target(target) => input = Some(Server::start(target.clone(), host)?),
+                    InputHost::Relay => input_channel = Some(host),
+                    InputHost::Refuse => return Err(Error::Protocol("input admitted without a target")),
+                }
             } else {
                 affordances = Some(affordances::Producer::start(host)?);
             }
@@ -346,6 +373,7 @@ pub fn accept(stream: Stream, offer: &Offer, target: Option<Target>, playback: &
         media: handshake.finish()?,
         admissions,
         input,
+        input_channel,
         affordances,
         notices,
         video_bell,
@@ -481,6 +509,9 @@ pub struct Connected {
     /// The host's answers, in selection order.
     pub admissions: Vec<Admission>,
     pub input: Option<Client>,
+    /// With [`Offered::select_relaying_input`], the consumer's end of an
+    /// admitted input channel, before any input protocol byte.
+    pub input_channel: Option<Stream>,
     /// A clean input admission rejection for an optional input track.
     pub input_error: Option<input::Error>,
     pub affordances: Option<affordances::Host>,
@@ -514,7 +545,18 @@ impl Offered {
     /// is admitted. Optional refusals, and a clean input admission rejection
     /// for optional input, are reported in the result; required ones fail the
     /// whole setup. Input admission adds its own five-second bound.
-    pub fn select(mut self, selection: &[Selected], mode: Mode) -> Result<Connected, Error> {
+    pub fn select(self, selection: &[Selected], mode: Mode) -> Result<Connected, Error> {
+        self.select_with(selection, Some(mode))
+    }
+
+    /// [`Offered::select`] for a relay: an admitted input channel is returned
+    /// raw in [`Connected::input_channel`], with no input hello sent, so the
+    /// relay can carry a remote controller's own hello through it.
+    pub fn select_relaying_input(self, selection: &[Selected]) -> Result<Connected, Error> {
+        self.select_with(selection, None)
+    }
+
+    fn select_with(mut self, selection: &[Selected], mode: Option<Mode>) -> Result<Connected, Error> {
         let mut ids = HashSet::new();
         if selection.len() > self.offer.tracks.len() || !selection.iter().all(|s| ids.insert(s.id)) {
             return Err(Error::Protocol("invalid selection"));
@@ -562,7 +604,11 @@ impl Offered {
             recording,
         } = receive_rings(&mut self.handshake, false, video, &audio)?;
         let media = self.handshake.finish()?;
-        let (input, input_error) = match input.map(|stream| Client::connect(stream, mode)) {
+        let (input_channel, input) = match mode {
+            Some(mode) => (None, input.map(|stream| (stream, mode))),
+            None => (input, None),
+        };
+        let (input, input_error) = match input.map(|(stream, mode)| Client::connect(stream, mode)) {
             None => (None, None),
             Some(Ok(client)) => (Some(client), None),
             Some(Err(ConnectError::Admission(error))) if input_required => return Err(Error::Input(error)),
@@ -580,6 +626,7 @@ impl Offered {
             media,
             admissions: admitted.tracks,
             input,
+            input_channel,
             input_error,
             affordances,
             playback,

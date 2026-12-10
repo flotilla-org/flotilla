@@ -112,6 +112,7 @@ impl Harness {
                 protocol_version: wire::VERSION,
                 capabilities: vp9::capabilities(&EncoderConfig::default()),
                 chroma_policy: ChromaPolicy::Prefer444,
+                input: false,
             },
         )
         .unwrap()

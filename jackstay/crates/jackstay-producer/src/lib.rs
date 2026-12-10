@@ -67,6 +67,17 @@ pub struct Builder<P> {
     input: Config,
     producer: P,
     max_connections: usize,
+    input_track: InputTrack,
+}
+/// Takes the raw channel of each admitted input track, for a source that
+/// relays input rather than executing it.
+pub type RelayInput = Arc<dyn Fn(jackstay::local::Stream) + Send + Sync>;
+/// What the input track does, if the source offers one.
+#[derive(Clone)]
+enum InputTrack {
+    Execute,
+    Relay(RelayInput),
+    Off,
 }
 impl<P: Producer> Builder<P> {
     pub fn new(endpoint: Endpoint, arena: ArenaConfig, input: Config, producer: P) -> Self {
@@ -76,7 +87,22 @@ impl<P: Producer> Builder<P> {
             input,
             producer,
             max_connections: 8,
+            input_track: InputTrack::Execute,
         }
+    }
+    /// Relays input instead of executing it: each controller admitted on the
+    /// input track has its channel handed to `relay` untouched
+    /// ([`handshake::accept_relaying_input`]), and `Producer::execute` sees
+    /// only what the source itself queues.
+    pub fn relay_input(mut self, relay: RelayInput) -> Self {
+        self.input_track = InputTrack::Relay(relay);
+        self
+    }
+    /// Offers no input track, for a source that accepts no input: the offer
+    /// says so rather than admitting controllers it would refuse.
+    pub fn without_input(mut self) -> Self {
+        self.input_track = InputTrack::Off;
+        self
     }
     /// Bounds simultaneous handshake/media workers, including stalled peers.
     pub fn max_connections(mut self, n: usize) -> Self {
@@ -99,6 +125,7 @@ impl<P: Producer> Builder<P> {
         let a = arena.clone();
         let t = target.clone();
         let limit = self.max_connections;
+        let input_track = self.input_track.clone();
         let track = |id, kind, direction, label: &str| Track {
             id,
             kind,
@@ -109,11 +136,14 @@ impl<P: Producer> Builder<P> {
         let offer = Arc::new(Offer {
             source: self.endpoint.name().into(),
             clock: ClockDomain::HostTime,
-            tracks: vec![
-                track(VIDEO, Kind::Video, Direction::FromSource, "default"),
-                track(INPUT, Kind::Input, Direction::ToSource, "default"),
-                track(AFFORDANCES, Kind::Affordances, Direction::Both, "default"),
-            ],
+            tracks: [
+                Some(track(VIDEO, Kind::Video, Direction::FromSource, "default")),
+                (!matches!(input_track, InputTrack::Off)).then(|| track(INPUT, Kind::Input, Direction::ToSource, "default")),
+                Some(track(AFFORDANCES, Kind::Affordances, Direction::Both, "default")),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
         });
         let accept = thread::Builder::new().name("jackstay-source-accept".into()).spawn(move || {
             while !flag.load(Ordering::Acquire) {
@@ -146,8 +176,17 @@ impl<P: Producer> Builder<P> {
                 let offer = offer.clone();
                 let channels = Arc::new(Mutex::new(None));
                 let shared = channels.clone();
+                let input_track = input_track.clone();
                 if let Ok(worker) = thread::Builder::new().name("jackstay-source-peer".into()).spawn(move || {
-                    if let Ok(accepted) = handshake::accept(stream, &offer, Some(t), &[]) {
+                    let accepted = match &input_track {
+                        InputTrack::Execute => handshake::accept(stream, &offer, Some(t), &[]),
+                        InputTrack::Relay(_) => handshake::accept_relaying_input(stream, &offer, &[]),
+                        InputTrack::Off => handshake::accept(stream, &offer, None, &[]),
+                    };
+                    if let Ok(mut accepted) = accepted {
+                        if let (InputTrack::Relay(relay), Some(channel)) = (&input_track, accepted.input_channel.take()) {
+                            relay(channel);
+                        }
                         let video = accepted.admissions.iter().any(|x| x.id == VIDEO && x.refusal.is_none());
                         *shared.lock().unwrap() = Some(Channels {
                             input: accepted.input,

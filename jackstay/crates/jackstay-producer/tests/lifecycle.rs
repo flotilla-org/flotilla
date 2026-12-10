@@ -121,6 +121,40 @@ fn consumer_input_disconnect_and_clean_stop() {
     let restarted = Builder::new(ep, config(), Config::default(), TestProducer(events)).start().unwrap();
     restarted.stop().unwrap();
 }
+// A source without input offers no input track, so a controller sees that
+// up front; video and affordances are still offered and served.
+#[test]
+fn a_source_without_input_offers_no_input_track() {
+    let ep = endpoint("noinput");
+    let source = Builder::new(ep.clone(), config(), Config::default(), TestProducer(Arc::default()))
+        .without_input()
+        .start()
+        .unwrap();
+    let offered = handshake::connect(local::connect(&ep).unwrap().into_stream()).unwrap();
+    let ids: Vec<u64> = offered.offer().tracks.iter().map(|t| t.id).collect();
+    assert_eq!(ids, [VIDEO, AFFORDANCES]);
+    assert!(
+        connect(local::connect(&ep).unwrap().into_stream(), false).is_err(),
+        "input cannot be required"
+    );
+    let c = offered
+        .select(
+            &[Selected {
+                id: VIDEO,
+                required: true,
+                write: false,
+            }],
+            Mode::Cooperative,
+        )
+        .unwrap();
+    assert!(c.input.is_none());
+    let mut setup = unsafe { CpuSetupClient::from_stream(c.media) };
+    let consumer = setup.attach(1).unwrap();
+    wait(|| matches!(consumer.acquire_latest(0).unwrap(), AcquireOutcome::Frame(_)));
+    drop(consumer);
+    drop(setup);
+    source.stop().unwrap();
+}
 // Issue #39: abrupt consumer process death must schedule cleanup and permit
 // source stop, without interpreting media EOF as process death proof.
 #[test]

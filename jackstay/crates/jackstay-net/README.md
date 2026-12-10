@@ -66,6 +66,10 @@ a$ ssh -N -L "$XDG_RUNTIME_DIR/jackstay-$(id -u)/screen-link.sock:/run/user/1000
 a$ jackstay-net-send --source screen --connect screen-link
 ```
 
-Input over the link comes in a later step of
-[#140](https://github.com/flotilla-org/jackstay/issues/140). Porthole keeps its
+Input crosses the link only when the sender is started with `--input` and the
+source offers input. Controllers admitted on the republished source's input
+track are relayed raw over the control connection, each to a fresh
+input-only connection to the original source, which decides admission. The
+receiver can refuse with `--no-input`; without relaying, the republished
+source offers no input track. Porthole keeps its
 macOS bridge (VideoToolbox HEVC, launchd/XPC) on top of this crate.

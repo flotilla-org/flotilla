@@ -1,11 +1,14 @@
 //! A synthetic CPU publication for the link tests.
 #![allow(dead_code)]
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 use jackstay::{
     acquisition::arena::{ArenaConfig, FrameDescriptor},
-    input::{Config, Operation, Outcome, Work},
+    input::{Config, Event, Operation, Outcome, Work},
     local::{Endpoint, Scope, Transport},
     model::PixelFormat,
 };
@@ -22,6 +25,7 @@ pub fn start(name: &str, width: u32, height: u32) -> (Source, Endpoint) {
             next: 0,
             last: None,
             resize: None,
+            text: Arc::default(),
         },
     )
 }
@@ -89,6 +93,8 @@ pub struct Synthetic {
     pub last: Option<Instant>,
     /// From this sequence on, frames have this size.
     pub resize: Option<(u64, u32, u32)>,
+    /// Text input events executed, in order.
+    pub text: Arc<Mutex<Vec<String>>>,
 }
 
 impl Synthetic {
@@ -125,6 +131,10 @@ impl Producer for Synthetic {
     fn execute(&mut self, work: Work) -> Outcome {
         match work.operation {
             Operation::Cleanup { .. } => Outcome::Executed,
+            Operation::Event(Event::Text(text)) => {
+                self.text.lock().unwrap().push(text);
+                Outcome::Executed
+            }
             Operation::Event(_) => Outcome::Unsupported,
         }
     }

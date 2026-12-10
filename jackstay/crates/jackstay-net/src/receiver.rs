@@ -9,6 +9,12 @@
 //! source's pump takes from, so a slow pump drops stale frames rather than
 //! holding up the link.
 //!
+//! When the sending half says it relays input and [`ReceiverConfig::input`]
+//! allows it, controllers admitted on the republished source's input track
+//! are relayed raw over the control connection ([`crate::input_relay`]) to
+//! the original source, which decides admission. Otherwise the source refuses
+//! input events as unsupported.
+//!
 //! Frames wait for a keyframe after a start, a sequence gap or a decode
 //! error, and each wait sends one keyframe request. Republished frames keep
 //! the source's sequence and carry its timestamp mapped onto this host's
@@ -39,6 +45,7 @@ use jackstay_producer::{Builder, Frame, Producer, Source};
 use crate::{
     clock::{ClockEstimator, Estimate, Sample},
     convert::Rgb,
+    input_relay::InputRelay,
     link::{Error, Socket},
     scope::Scope,
     vp9::Decoder,
@@ -74,6 +81,10 @@ pub struct ReceiverConfig {
     /// Offer 4:4:4 (VP9 profile 1). The sender must offer it too.
     pub accept_444: bool,
     pub decoder_threads: u32,
+    /// Relay input when the sender relays it.
+    pub input: bool,
+    /// Controllers relayed at once; more are refused.
+    pub input_streams: usize,
 }
 
 impl ReceiverConfig {
@@ -97,6 +108,8 @@ impl ReceiverConfig {
             },
             accept_444: true,
             decoder_threads: std::thread::available_parallelism().map_or(2, |n| n.get().min(4)) as u32,
+            input: true,
+            input_streams: crate::input_relay::MAX_STREAMS,
         }
     }
 
@@ -124,6 +137,11 @@ pub struct ReceiverReport {
     pub keyframe_requests: u64,
     pub configurations: u64,
     pub bytes_received: u64,
+    /// Whether input was relayed, the controllers relayed, and bytes each way.
+    pub input: bool,
+    pub input_streams_opened: u64,
+    pub input_bytes_to_link: u64,
+    pub input_bytes_from_link: u64,
     pub clock: Option<Estimate>,
     /// Why the media loop ended.
     pub ended: String,
@@ -159,13 +177,15 @@ impl Producer for Republisher {
     }
 }
 
-fn exchange_hello(control: &mut Socket, config: &ReceiverConfig) -> Result<CodecDecision, Error> {
+/// The decision, and whether the sender relays input.
+fn exchange_hello(control: &mut Socket, config: &ReceiverConfig) -> Result<(CodecDecision, bool), Error> {
     let mine = config.capabilities();
     let hello = Hello {
         role: Role::Ingress,
         protocol_version: wire::VERSION,
         capabilities: mine,
         chroma_policy: config.chroma_policy,
+        input: false,
     };
     let peer = wire::exchange_hello(control, &hello, false)?;
     // Both ends decide with the sender's policy, so they agree.
@@ -173,24 +193,25 @@ fn exchange_hello(control: &mut Socket, config: &ReceiverConfig) -> Result<Codec
     if decision.codec != Codec::Vp9 {
         return Err(Error::Codec(decision.codec));
     }
-    Ok(decision)
+    Ok((decision, peer.input))
 }
 
 /// Sends the target, then a clock ping once a second and each keyframe request.
 fn control_writer(
-    mut writer: Socket,
+    writer: Arc<Mutex<Socket>>,
     target: Target,
     pending_ping: Arc<Mutex<Option<u64>>>,
     keyframe_requests: mpsc::Receiver<()>,
     stop: Arc<AtomicBool>,
 ) {
     let mut seq = 0u64;
-    let mut send = |kind: Kind, body: Vec<u8>, writer: &mut Socket| {
+    let mut send = |kind: Kind, body: Vec<u8>| {
         seq += 1;
-        Message::new(kind, seq, body).write_to(writer).is_ok()
+        let mut writer = writer.lock().expect("control writer poisoned");
+        Message::new(kind, seq, body).write_to(&mut *writer).is_ok()
     };
     let Ok(target) = serde_json::to_vec(&target) else { return };
-    if !send(Kind::Target, target, &mut writer) {
+    if !send(Kind::Target, target) {
         stop.store(true, Ordering::Relaxed);
         return;
     }
@@ -200,13 +221,13 @@ fn control_writer(
             last_ping = Some(Instant::now());
             let t1 = crate::host_now_ns();
             *pending_ping.lock().expect("ping poisoned") = Some(t1);
-            if !send(Kind::ClockPing, wire::ClockPing { t1 }.encode(), &mut writer) {
+            if !send(Kind::ClockPing, wire::ClockPing { t1 }.encode()) {
                 break;
             }
         }
         match keyframe_requests.recv_timeout(Duration::from_millis(50)) {
             Ok(()) => {
-                if !send(Kind::KeyframeRequest, Vec::new(), &mut writer) {
+                if !send(Kind::KeyframeRequest, Vec::new()) {
                     break;
                 }
             }
@@ -217,8 +238,15 @@ fn control_writer(
     stop.store(true, Ordering::Relaxed);
 }
 
-/// Reads the peer's control messages: clock pongs feed the estimator.
-fn control_reader(mut reader: Socket, pending_ping: Arc<Mutex<Option<u64>>>, clock: Arc<Mutex<ClockEstimator>>, stop: Arc<AtomicBool>) {
+/// Reads the peer's control messages: clock pongs feed the estimator and
+/// relayed input goes to the relay.
+fn control_reader(
+    mut reader: Socket,
+    pending_ping: Arc<Mutex<Option<u64>>>,
+    clock: Arc<Mutex<ClockEstimator>>,
+    relay: Option<Arc<InputRelay>>,
+    stop: Arc<AtomicBool>,
+) {
     while !stop.load(Ordering::Relaxed) {
         let Ok(Some(m)) = Message::read_from(&mut reader) else { break };
         if m.header.kind == Kind::ClockPong {
@@ -232,6 +260,10 @@ fn control_reader(mut reader: Socket, pending_ping: Arc<Mutex<Option<u64>>>, clo
                     t4,
                 });
             }
+        } else if m.header.kind == Kind::Input
+            && let Some(relay) = &relay
+        {
+            relay.on_message(&m);
         }
     }
     stop.store(true, Ordering::Relaxed);
@@ -259,15 +291,22 @@ pub fn run(
     let mut report = ReceiverReport::default();
 
     // 1. hello in both directions, then the decision
-    let decision = exchange_hello(&mut control, &config)?;
+    let (decision, peer_input) = exchange_hello(&mut control, &config)?;
     report.decision = Some(decision.clone());
+    report.input = config.input && peer_input;
 
     // 2. control threads
     let clock = Arc::new(Mutex::new(ClockEstimator::default()));
     let pending_ping = Arc::new(Mutex::new(None));
     let (keyframe_tx, keyframe_rx) = mpsc::channel::<()>();
+    let writer = Arc::new(Mutex::new(control.try_clone()?));
+    let relay = report.input.then(|| {
+        let relay = InputRelay::new(writer.clone(), None, stop.clone());
+        relay.set_max_streams(config.input_streams);
+        relay
+    });
     {
-        let writer = control.try_clone()?;
+        let writer = writer.clone();
         let pending = pending_ping.clone();
         let stop = stop.clone();
         let target = config.target;
@@ -278,9 +317,10 @@ pub fn run(
     {
         let pending = pending_ping.clone();
         let clock = clock.clone();
+        let relay = relay.clone();
         let stop = stop.clone();
         scope.spawn("jackstay-net-recv-control-in", move || {
-            control_reader(control, pending, clock, stop)
+            control_reader(control, pending, clock, relay, stop)
         })?;
     }
 
@@ -336,7 +376,20 @@ pub fn run(
                             ..config.arena
                         };
                         let republisher = Republisher(slot.clone());
-                        let started = Builder::new(config.publish.clone(), arena, input::Config::default(), republisher).start()?;
+                        let builder = Builder::new(config.publish.clone(), arena, input::Config::default(), republisher);
+                        let builder = match relay.clone() {
+                            // A refused relay (over the cap, or the link gone)
+                            // drops the channel, which the controller sees as
+                            // a closed input; video is served regardless.
+                            Some(relay) => builder.relay_input(Arc::new(move |channel| {
+                                if let Err(e) = relay.attach(channel) {
+                                    eprintln!("jackstay-net receiver: relaying input failed: {e}");
+                                }
+                            })),
+                            // Input off on either half: offer no input track.
+                            None => builder.without_input(),
+                        };
+                        let started = builder.start()?;
                         source = Some(started);
                         if let Some(ready) = on_ready.take() {
                             ready(&config.publish);
@@ -430,8 +483,14 @@ pub fn run(
     // 4. stop the threads, then the source
     scope.finish();
     report.clock = clock.lock().expect("clock poisoned").estimate();
-    if let Some(source) = source {
-        source.stop()?;
+    // The source first, so no controller is handed to the relay after it stops.
+    let stopped = source.map_or(Ok(()), Source::stop);
+    if let Some(relay) = &relay {
+        relay.shutdown();
+        report.input_streams_opened = relay.opened.load(Ordering::Relaxed);
+        report.input_bytes_to_link = relay.bytes_out.load(Ordering::Relaxed);
+        report.input_bytes_from_link = relay.bytes_in.load(Ordering::Relaxed);
     }
+    stopped?;
     outcome.map(|()| report)
 }
