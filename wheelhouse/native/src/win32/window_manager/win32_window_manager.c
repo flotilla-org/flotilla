@@ -1910,6 +1910,7 @@ wm_dpi_from_monitor(WM_Monitor monitor)
 internal void
 wm_send_wakeup_event(void)
 {
+  wm_count_wakeup();
   PostThreadMessageA(w32_wm_state->gfx_thread_tid, 0x401, 0, 0);
 }
 

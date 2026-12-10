@@ -1687,6 +1687,7 @@ mac_wm_send_frame_ready_event(WM_Window handle)
 internal void
 wm_send_wakeup_event(void)
 {
+  wm_count_wakeup();
   @autoreleasepool
   {
   NSEvent *event = [NSEvent otherEventWithType:NSEventTypeApplicationDefined

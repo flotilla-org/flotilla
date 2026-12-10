@@ -6594,7 +6594,6 @@ uishell_sidebar_apply_from(UIShell_Subscription *subscription, const U8 *data, s
     if(!uishell_sidebar_result(state, accepted, error)) { rejected = 1; }
     if(accepted) { state->error[0] = 0; applied = 1; }
   }
-  rd_request_frame();
   return rejected ? 0 : (unavailable || !applied) ? 2 : 1;
 }
 
@@ -6665,10 +6664,30 @@ uishell_sidebar_sync_agent_opens_as(UIShell_SidebarState *state)
   if(uishell_sidebar_result(state, ok, error)) { state->agent_opens_as_sent = index+1; }
 }
 
+// What a frame would show of each window's sidebar core: the changes seen
+// on its stream, its card catalog and its error. The poll asks for a frame
+// only when this moves.
+internal U64
+uishell_sidebar_poll_signature(void)
+{
+  U64 hash = 5381;
+  for(RD_WindowState *ws = rd_state->first_window_state; ws != &rd_nil_window_state; ws = ws->order_next)
+  {
+    UIShell_SidebarState *state = uishell_sidebar_init(ws);
+    if(state->core == 0) { continue; }
+    U64 parts[] = {(U64)state, state->revision_count, state->view_count, state->catalog_count,
+                   u64_hash_from_str8(str8_cstring((char *)state->error))};
+    hash = u64_hash_from_seed_str8(hash, str8((U8 *)parts, sizeof(parts)));
+  }
+  return hash;
+}
+
+// Between frames, and when its tick comes due while idle (rd_state->idle_poll).
 internal void
 uishell_sidebar_poll_live(void)
 {
   U64 now = wheelhouse_ingress_now_ms();
+  U64 before = uishell_sidebar_poll_signature();
   uishell_subscriptions_poll();
   if(uishell_ingress != 0 || uishell_subscriptions.first != 0)
   {
@@ -6690,15 +6709,20 @@ uishell_sidebar_poll_live(void)
           uishell_sidebar_result(state, ok, error);
         }
       }
-      rd_request_frame();
     }
+    // Facts lapse with time, so the tick runs while idle too, without a frame.
+    rd_request_idle_poll_at(now_time_us() + (uishell_sidebar_last_tick+250-now)*1000);
   }
-  // Records whose generation moved are written once they are due.
   for(RD_WindowState *ws = rd_state->first_window_state; ws != &rd_nil_window_state; ws = ws->order_next)
   {
     UIShell_SidebarState *state = uishell_sidebar_init(ws);
     uishell_sidebar_sync_direct_attach(state);
     uishell_sidebar_sync_agent_opens_as(state);
+    // Follow what changed, so the signature sees it; a window not drawn yet
+    // subscribes when it is.
+    if(state->core != 0 && state->subscribed) { uishell_sidebar_refresh(state); }
+    // Records whose generation moved are written once they are due.
     if(state->core != 0) { uishell_sidebar_records_save(state, now, 0); }
   }
+  if(uishell_sidebar_poll_signature() != before) { rd_request_frame(); }
 }

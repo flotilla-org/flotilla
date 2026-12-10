@@ -57,6 +57,23 @@ wm_take_wait_timeout_us(void)
   return until > now ? until - now : 0;
 }
 
+// Every platform's wm_send_wakeup_event counts here, from any thread. X11,
+// Wayland and Windows deliver a wake as a wait that returns no events, the
+// same as one whose deadline ran out; the count tells them apart.
+global U64 wm_wakeup_count = 0;
+
+internal void
+wm_count_wakeup(void)
+{
+  ins_atomic_u64_inc_eval(&wm_wakeup_count);
+}
+
+internal U64
+wm_wakeups_sent(void)
+{
+  return ins_atomic_u64_eval(&wm_wakeup_count);
+}
+
 internal String8
 wm_string_from_event_kind(WM_EventKind kind)
 {

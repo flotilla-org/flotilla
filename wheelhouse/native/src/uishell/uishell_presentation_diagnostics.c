@@ -281,6 +281,108 @@ uishell_unseen_frame_diagnostics(void)
   return ok;
 }
 
+// An idle window builds no frames: nothing asks for one because time passed,
+// only because something changed or is due. Builds are counted, not
+// presentations, so the count doesn't depend on the display.
+global U64 uishell_idle_frame_builds;
+global U64 uishell_idle_frame_presented;
+global U64 uishell_idle_frame_most_requested;
+global U64 uishell_idle_frame_until_us;
+
+internal void
+uishell_idle_frame_prepare(RD_WindowState *ws)
+{
+  uishell_idle_frame_presented += ws->render_ready;
+  // The frame the run's own timed request builds at its end isn't counted.
+  if(now_time_us() < uishell_idle_frame_until_us)
+  {
+    uishell_idle_frame_builds += 1;
+    uishell_idle_frame_most_requested = Max(uishell_idle_frame_most_requested, rd_state->num_frames_requested);
+  }
+}
+
+// Frames built in the real loop over the next `duration_us`. A timed request
+// for its end lets the pump wait for nothing else.
+internal U64
+uishell_idle_frame_run(U64 duration_us)
+{
+  // A window that can't present (a CI runner's, with no display) never uses
+  // up a request, and builds it again paced (RD_UNSEEN_FRAME_INTERVAL_US) for
+  // as long as it waits. Requests left from before a run that presented
+  // nothing are dropped, so a run counts only what is asked for in it.
+  if(uishell_idle_frame_presented == 0)
+  {
+    rd_state->num_frames_requested = 0;
+    for(RD_WindowState *w = rd_state->first_window_state; w != &rd_nil_window_state; w = w->order_next) { w->render_pending = 0; }
+  }
+  uishell_idle_frame_presented = 0;
+  uishell_idle_frame_most_requested = 0;
+  U64 before = uishell_idle_frame_builds;
+  uishell_idle_frame_until_us = now_time_us()+duration_us;
+  while(now_time_us() < uishell_idle_frame_until_us)
+  {
+    rd_request_frame_at(uishell_idle_frame_until_us);
+    update();
+  }
+  return uishell_idle_frame_builds-before;
+}
+
+internal B32
+uishell_idle_frame_diagnostics(void)
+{
+  if(rd_state->first_window_state == &rd_nil_window_state) { return 0; }
+  B32 ok = 1;
+  rd_state->frame_replay.prepare_window = uishell_idle_frame_prepare;
+  // Startup settles: its loads, layout and animations finish, within 10 s.
+  U64 settle_begin = now_time_us(), settle_builds = 0;
+  for(;;)
+  {
+    U64 builds = uishell_idle_frame_run(500000);
+    if(builds == 0 || now_time_us()-settle_begin > 10000000) { break; }
+    settle_builds += builds;
+  }
+  fprintf(stderr, "idle frames: startup built %llu frames over %llu ms\n",
+          (unsigned long long)settle_builds, (unsigned long long)(now_time_us()-settle_begin)/1000);
+  // An idle window's polls (the sidebar's every 250 ms) and the OS's own
+  // periodic events find nothing changed. Two builds allow for one stray OS
+  // event, such as a focus change from the X server as the window settles.
+  {
+    U64 builds = uishell_idle_frame_run(3000000);
+    B32 idle = builds <= 2;
+    fprintf(stderr, "idle frames: %llu frames built in 3 s of idling, at most 2 allowed: %s\n",
+            (unsigned long long)builds, idle ? "passed" : "FAILED");
+    ok = ok && idle;
+  }
+  // A wake from another thread with nothing behind it builds the frame it
+  // woke, and asks for no more. (macOS delivers it as an event; X11 and
+  // Windows as a wait that returns none.) Requests are counted, not builds:
+  // a window that can't present builds a wake's frame again, paced.
+  {
+    wm_send_wakeup_event();
+    U64 builds = uishell_idle_frame_run(500000);
+    B32 quiet = builds >= 1 && uishell_idle_frame_most_requested == 0;
+    fprintf(stderr, "idle frames: a bare wake built %llu frames, asking for at most %llu more: %s\n",
+            (unsigned long long)builds, (unsigned long long)uishell_idle_frame_most_requested, quiet ? "passed" : "FAILED");
+    ok = ok && quiet;
+  }
+  // What the sidebar's poll watches changes: a fact lapses a second in, and
+  // the poll's tick finds it gone.
+  {
+    String8 patch = str8_lit("{\"target\":{\"kind\":\"root\"},\"source_id\":\"idle-frame\","
+                             "\"set\":{\"idle-frame.lapsing\":{\"value\":{\"type\":\"text\",\"value\":\"lapsing\"},\"ttl_ms\":1000}},\"unset\":[]}");
+    B32 applied = uishell_sidebar_apply_live(0, patch.str, patch.size) == 1;
+    U64 applied_builds = uishell_idle_frame_run(500000);
+    U64 builds = uishell_idle_frame_run(1500000);
+    B32 woke = applied && builds > 0;
+    fprintf(stderr, "idle frames: a fact applied (%s, %llu frames, automation endpoint %s) then lapsing builds %llu frames: %s\n",
+            applied ? "applied" : "NOT APPLIED", (unsigned long long)applied_builds, uishell_ingress ? "running" : "NOT RUNNING",
+            (unsigned long long)builds, woke ? "passed" : "FAILED");
+    ok = ok && woke;
+  }
+  rd_state->frame_replay.prepare_window = 0;
+  return ok;
+}
+
 internal B32
 uishell_presentation_diagnostics(void)
 {

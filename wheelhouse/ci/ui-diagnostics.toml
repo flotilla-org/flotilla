@@ -75,6 +75,12 @@ flag = "unseen_frame"
 prefix = "unseen-frame"
 os = ["linux", "macos", "windows"]
 
+# An idle window builds no frames until something changes or is due (#888).
+[[diagnostic]]
+flag = "idle_frame"
+prefix = "idle-frame"
+os = ["linux", "macos", "windows"]
+
 [[diagnostic]]
 flag = "live_resize"
 prefix = "resize"

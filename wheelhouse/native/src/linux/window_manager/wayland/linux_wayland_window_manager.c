@@ -1499,6 +1499,7 @@ wm_dpi_from_monitor(WM_Monitor monitor)
 internal void
 wm_send_wakeup_event(void)
 {
+  wm_count_wakeup();
   // A full pipe already guarantees a wakeup. No Wayland calls from worker threads.
   if(way_wm_state != 0)
   {

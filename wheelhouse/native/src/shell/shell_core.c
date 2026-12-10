@@ -12109,6 +12109,14 @@ rd_request_frame_at(U64 at_us)
   }
 }
 
+// Runs rd_state->idle_poll at at_us without building a frame, unless one is
+// built first: the app runs its poll before each frame anyway.
+internal void
+rd_request_idle_poll_at(U64 at_us)
+{
+  rd_state->idle_poll_due_us = Max(at_us, 1);
+}
+
 ////////////////////////////////
 //~ rjf: Main State Accessors
 
@@ -13320,10 +13328,10 @@ rd_frame(void)
     // One build per presented frame. Input that arrives between display
     // opportunities waits, with whatever follows it, for the next one: a
     // build that is never presented still advances caches as if it had drawn.
-    for(B32 pumped = 0;; pumped = 1)
+    for(B32 pumped = 0;;)
     {
       // No window state exists before the first frame makes one.
-      B32 any_ready = 0, any_pending = 0, any_unshown = rd_state->first_window_state == &rd_nil_window_state;
+      B32 any_ready = 0, any_pending = 0, any_requested = 0, any_unshown = rd_state->first_window_state == &rd_nil_window_state;
       if(rd_state->frame_deadline_us != 0 && now_time_us() >= rd_state->frame_deadline_us)
       {
         rd_state->frame_deadline_us = 0;
@@ -13334,6 +13342,7 @@ rd_frame(void)
         B32 requested = rd_state->num_frames_requested != 0 || DEV_always_refresh || w->render_pending || events.count != 0;
         r_window_request_frame(w->os, w->r, requested);
         if(!pumped) { frame_was_idle &= !requested; }
+        any_requested |= requested;
         B32 presentable = !rd_state->frame_replay.no_presentation;
         any_ready |= requested && presentable && r_window_frame_ready(w->os, w->r);
         any_pending |= presentable && r_window_frame_pending(w->os, w->r);
@@ -13356,11 +13365,29 @@ rd_frame(void)
         U64 unseen_due_us = now_time_us() + RD_UNSEEN_FRAME_INTERVAL_US;
         wait_deadline_us = rd_state->frame_deadline_us != 0 ? Min(rd_state->frame_deadline_us, unseen_due_us) : unseen_due_us;
       }
+      // With no frame coming, the idle poll bounds the wait as well. When the
+      // wait ends at its time with nothing to show for it (no event, no wake,
+      // no display callback), it runs and the pump waits again: nothing asks
+      // for a frame because time passed, only the poll if what it polled
+      // changed. With a frame coming, the app polls before building it.
+      B32 poll_bounds_wait = wait && !any_requested && rd_state->idle_poll != 0 && rd_state->idle_poll_due_us != 0 &&
+                             (wait_deadline_us == 0 || rd_state->idle_poll_due_us < wait_deadline_us);
+      if(poll_bounds_wait) { wait_deadline_us = rd_state->idle_poll_due_us; }
       if(wait && wait_deadline_us != 0) { wm_set_wait_deadline(wait_deadline_us); }
       WM_EventList batch = wm_get_events(scratch.arena, wait);
       events.frame_ready |= batch.frame_ready;
       wm_event_list_concat_in_place(&events, &batch);
+      pumped = 1;
+      // Windows' timed waits can end up to a timer tick early.
+      if(poll_bounds_wait && events.count == 0 && !events.frame_ready && wm_wakeups_sent() == rd_state->wakeups_built &&
+         now_time_us() + RD_IDLE_POLL_EARLY_US >= rd_state->idle_poll_due_us)
+      {
+        rd_state->idle_poll_due_us = 0;
+        rd_state->idle_poll();
+        pumped = 0;
+      }
     }
+    rd_state->wakeups_built = wm_wakeups_sent();
     if(rd_state->frame_metrics != 0) { rd_state->frame_metrics->event_wait_us += events.wait_time_us; }
   }
   
@@ -13664,6 +13691,14 @@ rd_frame(void)
       }
       
       //- rjf: do fall-through
+      // A wake (wm_send_wakeup_event's on macOS, or a window-system notice on
+      // X11) carries nothing for the UI: the frame it woke is built either
+      // way, and running a command would ask for four more. What woke it asks
+      // for any it needs.
+      if(!take && event->kind == WM_EventKind_Wakeup)
+      {
+        take = 1;
+      }
       if(!take)
       {
         take = 1;
