@@ -61,11 +61,10 @@ impl Settings {
     }
 }
 
-/// The rest of what a start refuses on in this host's configuration (it reads observation roots
-/// itself), read before the store is
+/// The rest of what a start refuses on in this host's configuration, read before the store is
 /// opened so that a refused start leaves the store as the previous generation wrote it: `hosts.toml`,
 /// the blob stores and `drydock.toml` with each drydockd's providers, whose instances may not be
-/// named like the environment providers `factories` registers.
+/// named like the environment providers `factories` registers. Its callers read observation roots.
 async fn preflight(config: &ConfigStore, daemon_config: &DaemonConfig, factories: &FactoryRegistry) -> Result<(), String> {
     config.load_hosts()?;
     TieredBlobStore::from_config(config.state_dir().as_path(), &daemon_config.blob_stores)?;
