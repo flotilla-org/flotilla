@@ -271,6 +271,28 @@ struct Storage {
     mounted: Vec<String>,
     user: Option<flotilla_resources::EnvironmentUser>,
 }
+/// Whom a captured vessel's crew runs as when no unprivileged owner is named: any UID suits the
+/// image (ADR 0062), so long as it is not the guest's root, which keeps the agent's
+/// `CAP_NET_ADMIN` and reads the purser client secret (#4718).
+const CAPTURED_CREW_USER: flotilla_resources::EnvironmentUser = flotilla_resources::EnvironmentUser { uid: 1000, gid: 1000 };
+/// Whom a vessel runs as, as [`mount_user`] says; a captured vessel's crew is never the guest's
+/// root, so mounts it could work in only as root are unmet, and without mounts it runs as
+/// [`CAPTURED_CREW_USER`]. An unnamed user is the agent's, the guest's root.
+fn vessel_user(
+    captured: bool,
+    remaps_users: Option<bool>,
+    user: Option<flotilla_resources::EnvironmentUser>,
+    mounts: &[wire::Mount],
+    environment: &wire::Environment,
+) -> Result<Option<flotilla_resources::EnvironmentUser>, String> {
+    let user = mount_user(remaps_users, user, mounts, environment)?;
+    match user {
+        _ if !captured => Ok(user),
+        Some(user) if user.uid != 0 => Ok(Some(user)),
+        _ if !mounts.is_empty() => Err("a captured vessel's crew would work in its mounts as the guest's root".into()),
+        _ => Ok(Some(CAPTURED_CREW_USER)),
+    }
+}
 /// Whom a vessel given `mounts` runs as, where it can work in them: their owner `user` on an
 /// engine that keeps users as they are; on one that remaps them, the engine's own user, the
 /// guest's root, where the engine reports it owning every mount.
@@ -416,7 +438,8 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
                 .collect(),
         };
         let (mut created, mut environment) = self.provision_backing(&id, &request).await?;
-        let user = match mount_user(remaps_users, prepared.spec.user, &request.mounts, &environment) {
+        let captured = prepared.spec.capture.is_some();
+        let user = match vessel_user(captured, remaps_users, prepared.spec.user, &request.mounts, &environment) {
             Ok(user) => user,
             // A vessel it cannot work in its mounts as their owner is made without them, and clones.
             Err(unmet) => {
@@ -427,7 +450,7 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
                     self.api.destroy(&self.instance, &environment.id).await.map_err(api_error)?;
                     (created, environment) = self.provision_backing(&id, &request).await?;
                 }
-                None
+                captured.then_some(CAPTURED_CREW_USER)
             }
         };
         let storage = Storage { mounted: request.mounts.iter().map(|mount| mount.target.clone()).collect(), user };
