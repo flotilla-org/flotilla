@@ -6,10 +6,10 @@ use flotilla_address::{Address, Kind};
 use flotilla_protocol::{
     table::Row,
     verbs::{Invocation, Invoked, Status},
-    CommandCaller, PrincipalRef,
+    CommandAction, CommandCaller, CommandValue, PrincipalRef,
 };
 use flotilla_schema::Table;
-use flotilla_verbs::{Call, NativeVerb, Picks, Presentation, Verb, VerbRegistry};
+use flotilla_verbs::{Call, Failure, NativeVerb, Picks, Presentation, Verb, VerbRegistry};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -50,7 +50,7 @@ fn inert<P: Verb + DeserializeOwned + Send + Sync + 'static>() -> Inert<P> {
 impl<P: Verb + DeserializeOwned + Send + Sync + 'static> NativeVerb for Inert<P> {
     type Params = P;
 
-    async fn run(&self, _call: Call<'_>, _params: &P) -> Result<Option<Value>, String> {
+    async fn run(&self, _call: Call<'_>, _params: &P) -> Result<Option<Value>, Failure> {
         Ok(None)
     }
 }
@@ -72,29 +72,48 @@ fn broken(catalog: &Catalog, name: &str) -> Option<String> {
     catalog.get(name).expect("listed").broken.clone()
 }
 
-// Behaviour (#4182 rulings 2 revised and 3): the load check lists a verb that cannot run as
+// Behaviour: the load check lists a verb that cannot run as
 // broken, with every reason, rather than dropping it: a `when` that does not parse or reads no
-// column of the subject's table, a subject kind no table serves, or a default that does not fit
-// its parameter.
+// column of the subject's table, a confirm naming no column, a destructive verb without a
+// confirm, `picks: set` on a verb that takes one subject a run, a second default of a kind, a
+// subject kind no table serves, or a default that does not fit its parameter. An entry naming
+// no verb is set aside as unmatched.
 #[test]
 fn the_load_check_lists_broken_verbs_with_their_reasons() {
     let mut registry = VerbRegistry::new();
-    let when = vec![".status.nothing == x", "status.phase", ".status.phase != Landed"];
-    registry.register(inert::<Wipe>(), Presentation { when, ..Presentation::default() }).unwrap();
-    registry.register(inert::<PeekVessel>(), Presentation::default()).unwrap();
-    registry.register(inert::<Retry>(), Presentation::default()).unwrap();
-    let catalog = Catalog::new(registry, &Convoys);
+    registry.register(inert::<Wipe>()).unwrap();
+    registry.register(inert::<PeekVessel>()).unwrap();
+    registry.register(inert::<Retry>()).unwrap();
+    registry.register(inert::<Group>()).unwrap();
+    registry.register(inert::<Tag>()).unwrap();
+    let when = [".status.nothing == x", "status.phase", ".status.phase != Landed"].map(str::to_owned).to_vec();
+    registry
+        .present([
+            Presentation { when, picks: Picks::Set, default: true, ..Presentation::new("convoy.wipe") },
+            Presentation { confirm: Some("Retry {metadata.name} after {status.nothing}?".into()), ..Presentation::new("convoy.retry") },
+            Presentation { default: true, picks: Picks::Set, ..Presentation::new("convoy.group") },
+            Presentation::new("convoy.gone"),
+        ])
+        .unwrap();
+    let (catalog, unmatched) = Catalog::checked(registry, &Convoys);
     let wipe = broken(&catalog, "convoy.wipe").expect("broken");
-    assert!(wipe.contains("`status.nothing` is not a column of `convoys`"), "{wipe}");
-    assert!(wipe.contains("condition `status.phase`"), "{wipe}");
+    assert_eq!(
+        wipe,
+        "condition `status.phase`: expected a field path starting with `.` at byte 5 of `$row status.phase`; `status.nothing` is not a column of `convoys`; \
+         a destructive verb needs a confirm; the verb takes one subject at a time, so it cannot pick a set; \
+         `convoy.group` is already the `convoy` default"
+    );
+    assert_eq!(broken(&catalog, "convoy.group"), None, "the first default by name, over a verb that takes a set");
+    assert_eq!(broken(&catalog, "convoy.tag"), None);
+    assert_eq!(unmatched, ["convoy.gone"]);
     assert_eq!(broken(&catalog, "vessel.peek").expect("broken"), "no table serves `vessel` subjects");
     assert_eq!(
         broken(&catalog, "convoy.retry").expect("broken"),
-        "parameter `_times`: default `lots` does not parse as integer; parameter `_style`: default `c` is not one of a, b; \
+        "confirm names `status.nothing`, which is not a column of `convoys`; parameter `_times`: default `lots` does not parse as integer; parameter `_style`: default `c` is not one of a, b; \
          parameter `_after`: default `project:flotilla` is not a convoy address"
     );
     let (verbs, params) = catalog.rows();
-    assert_eq!(verbs.len(), 3);
+    assert_eq!(verbs.len(), 5);
     let wipe = verbs.iter().find(|row| row["name"] == "convoy.wipe").expect("row");
     assert_eq!(wipe["reads"], json!(["status.nothing", "status.phase"]), "the conditions that parse");
     assert_eq!(wipe["label"], "Wipe");
@@ -102,24 +121,32 @@ fn the_load_check_lists_broken_verbs_with_their_reasons() {
     assert_eq!((&style["type"], &style["default"], &style["options"]), (&"enum".into(), &"c".into(), &json!(["a", "b"])));
 }
 
-// Behaviour (#4197 done-when, #4267): the verbs the composition root registers pass the load
-// check against the tables the resource store serves, which name each kind's subject rows.
+// Behaviour: the verbs the composition root registers, with the
+// entries their crates baked from `verbs/<kind>.yaml`, pass the load check against the tables the
+// stores serve: every entry names a registered verb, every `when` parses and reads a column of
+// its kind's table, every confirm names columns of it, every destructive verb asks, and a baked
+// entry's label and `when` reach the `verbs` rows.
 #[tokio::test]
 async fn the_registered_verbs_are_not_broken() {
     let (_dir, daemon) = super::super::tests::empty_daemon().await;
-    let registry = crate::runtime::verb_registry(Some(Arc::clone(&daemon))).expect("each verb registered once");
+    let registry = crate::runtime::verb_registry(Some(Arc::clone(&daemon)), Some(Arc::new(Unrouted))).expect("each verb registered once");
     let subjects = tables::SubjectTables::new(registry.subjects());
     let stores = tables::Catalog::stores(daemon.resource_reads(), Some(daemon.decided_store()), subjects, "test".into());
-    let catalog = Catalog::new(registry, &StoredSubjects::new(stores));
+    let (catalog, unmatched) = Catalog::checked(registry, &StoredSubjects::new(stores));
     for entry in catalog.entries() {
         assert_eq!(entry.broken, None, "{}", entry.declaration.name);
     }
-    assert!(catalog.get("convoy.explain").is_some());
+    assert!(unmatched.is_empty(), "entries naming no verb: {unmatched:?}");
+    let (verbs, _) = catalog.rows();
+    let explain = verbs.iter().find(|row| row["name"] == "convoy.explain").expect("convoy.explain");
+    assert_eq!((&explain["label"], &explain["picks"]), (&json!("Explain convoy"), &json!("each")));
+    let abandon = verbs.iter().find(|row| row["name"] == "convoy.abandon").expect("convoy.abandon");
+    assert_eq!((&abandon["label"], &abandon["when"][3]), (&json!("Abandon convoy"), &json!(".status.phase != Ended")));
 }
 
 /// A verb over a set of convoys.
 #[derive(Verb, Deserialize, Serialize)]
-#[verb(name = "convoy.group", subject = "convoy", effect = "write", invocation)]
+#[verb(name = "convoy.group", subject = "convoy", effect = "write", invocation, set)]
 struct Group {}
 
 /// A verb with one parameter of each kind of type and default.
@@ -149,7 +176,7 @@ fn echo<P: Verb + DeserializeOwned + Serialize + Send + Sync + 'static>() -> Ech
 impl<P: Verb + DeserializeOwned + Serialize + Send + Sync + 'static> NativeVerb for Echo<P> {
     type Params = P;
 
-    async fn run(&self, call: Call<'_>, params: &P) -> Result<Option<Value>, String> {
+    async fn run(&self, call: Call<'_>, params: &P) -> Result<Option<Value>, Failure> {
         let subjects: Vec<_> = call.subjects.iter().map(|subject| subject.address.to_string()).collect();
         Ok(Some(json!({"subjects": subjects, "params": params})))
     }
@@ -189,9 +216,10 @@ fn not_other(_caller: &CommandCaller, _entry: &Entry, subject: &Address) -> Resu
 
 fn verbs(policy: Policy) -> Verbs {
     let mut registry = VerbRegistry::new();
-    let group = Presentation { picks: Picks::Set, when: vec![".status.phase != Landed"], ..Presentation::default() };
-    registry.register(echo::<Group>(), group).unwrap();
-    registry.register(echo::<Tag>(), Presentation { picks: Picks::Each, ..Presentation::default() }).unwrap();
+    registry.register(echo::<Group>()).unwrap();
+    registry.register(echo::<Tag>()).unwrap();
+    let group = Presentation { picks: Picks::Set, when: vec![".status.phase != Landed".into()], ..Presentation::new("convoy.group") };
+    registry.present([group, Presentation { picks: Picks::Each, ..Presentation::new("convoy.tag") }]).unwrap();
     let catalog = Catalog::new(registry, &Rows);
     for entry in catalog.entries() {
         assert_eq!(entry.broken, None, "{}", entry.declaration.name);
@@ -292,4 +320,14 @@ async fn parameter_values_must_fit_their_declared_types() {
     }
     let refused = call(&verbs, "convoy.tag", &[RUNNING], json!({"count": "1"})).await;
     assert_eq!(refused.unwrap_err(), Refusal::Invalid("parameters: invalid type: string \"1\", expected i64".into()));
+}
+
+/// Convoy commands for a catalog that never runs them.
+struct Unrouted;
+
+#[async_trait]
+impl flotilla_crew::verbs::ConvoyCommands for Unrouted {
+    async fn run(&self, _caller: &CommandCaller, _action: CommandAction) -> Result<CommandValue, String> {
+        unreachable!("the load check runs no verb")
+    }
 }

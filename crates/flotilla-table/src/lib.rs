@@ -60,28 +60,23 @@ pub struct Args {
     pub daemon: Option<String>,
 }
 
-/// A view file baked into the binary: the presentation of one table.
-struct BuiltinView {
-    table: &'static str,
-    name: &'static str,
-    document: &'static str,
+flotilla_presentation::baked!();
+
+/// The table a view file's kind presents: the kind's resource plural, as `views/convoy.*.json`
+/// presents `convoys`.
+fn view_table(kind: &str) -> String {
+    format!("{kind}s")
 }
 
-/// The built-in view files, by table; a table without one presents with binnacle's default view.
-/// Replaced by #4198: this plain include goes once the view files are baked into the binary
-/// with the verb files.
-const VIEWS: &[BuiltinView] =
-    &[BuiltinView { table: "convoys", name: "default", document: include_str!("../../../views/convoy.default.json") }];
-
-/// The table's built-in views, by name.
+/// The table's built-in views, by name: the view files under `views/`, baked at build time.
 fn views(table: &str) -> Result<Vec<(&'static str, Layout<JsonId, JsonId>)>> {
     VIEWS
         .iter()
-        .filter(|view| view.table == table)
-        .map(|view| {
-            Layout::from_json(view.document.as_bytes())
-                .map(|layout| (view.name, layout))
-                .map_err(|error| eyre!("built-in view {}.{} is malformed: {error}", view.table, view.name))
+        .filter(|(kind, _, _)| view_table(kind) == table)
+        .map(|(kind, name, bytes)| {
+            flotilla_presentation::view(bytes)
+                .map(|layout| (*name, layout))
+                .map_err(|error| eyre!("built-in view {kind}.{name} does not decode: {error}"))
         })
         .collect()
 }
@@ -332,7 +327,7 @@ fn listing_source(listing: &Json) -> Result<DescribedSource> {
     for kind in kinds {
         let kind_name = kind["kind"].as_str().map_or(Wire::Null, |kind| Wire::Text(kind.to_owned()));
         for table in kind["tables"].as_array().into_iter().flatten().filter_map(Json::as_str) {
-            let views: Vec<&str> = VIEWS.iter().filter(|view| view.table == table).map(|view| view.name).collect();
+            let views: Vec<&str> = VIEWS.iter().filter(|(kind, _, _)| view_table(kind) == table).map(|(_, name, _)| *name).collect();
             let views = if views.is_empty() { Wire::Null } else { Wire::Text(views.join(",")) };
             rows.entry(table.to_owned()).or_insert_with(|| {
                 Row::from([("table".into(), Wire::Text(table.to_owned())), ("kind".into(), kind_name.clone()), ("views".into(), views)])

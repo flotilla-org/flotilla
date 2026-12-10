@@ -418,6 +418,7 @@ async fn claimed_resume_command_reports_outcome_and_audits_explicit_reopen() {
             .execute_for_caller(
                 Command::builder()
                     .action(CommandAction::ConvoyResume {
+                        invocation: None,
                         namespace: Some("flotilla".into()),
                         name: probe.convoy.clone(),
                         prompt: "please complete".into(),

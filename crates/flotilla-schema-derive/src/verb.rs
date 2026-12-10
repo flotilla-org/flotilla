@@ -1,7 +1,7 @@
 //! `#[derive(Verb)]`: a native verb's declaration from its parameter struct (#4197).
 //!
 //! The type carries `#[verb(name = "...", subject = "...", effect = "...")]`, optionally with
-//! `invocation`, `idempotent` and `result = "kind"`; each
+//! `invocation`, `idempotent`, `set` and `result = "kind"`; each
 //! named field is a parameter, typed by its Rust type through `Param`, and refined by
 //! `#[param(text)]`, `#[param(options("a", "b"))]`, `#[param(subject = "kind")]` and
 //! `#[param(default = "...")]`. A kind names its `flotilla_verbs::Kind` variant in snake case,
@@ -16,6 +16,7 @@ struct VerbAttrs {
     effect: TokenStream,
     invocation: bool,
     idempotent: bool,
+    set: bool,
     result: Option<LitStr>,
 }
 
@@ -27,7 +28,8 @@ fn verb_attrs(input: &DeriveInput) -> syn::Result<VerbAttrs> {
     if let Some(extra) = attrs.next() {
         return Err(syn::Error::new_spanned(extra, "declare a verb in one #[verb(...)]"));
     }
-    let (mut name, mut subject, mut effect, mut invocation, mut idempotent, mut result) = (None, None, None, false, false, None);
+    let (mut name, mut subject, mut effect, mut invocation, mut idempotent, mut set, mut result) =
+        (None, None, None, false, false, false, None);
     attr.parse_nested_meta(|meta| {
         if meta.path.is_ident("name") {
             name = Some(meta.value()?.parse::<LitStr>()?);
@@ -45,10 +47,12 @@ fn verb_attrs(input: &DeriveInput) -> syn::Result<VerbAttrs> {
             invocation = true;
         } else if meta.path.is_ident("idempotent") {
             idempotent = true;
+        } else if meta.path.is_ident("set") {
+            set = true;
         } else if meta.path.is_ident("result") {
             result = Some(meta.value()?.parse::<LitStr>()?);
         } else {
-            return Err(meta.error("#[verb] accepts name, subject, effect, invocation, idempotent and result"));
+            return Err(meta.error("#[verb] accepts name, subject, effect, invocation, idempotent, set and result"));
         }
         Ok(())
     })?;
@@ -57,7 +61,7 @@ fn verb_attrs(input: &DeriveInput) -> syn::Result<VerbAttrs> {
     if !name.value().strip_prefix(&subject.value()).is_some_and(|rest| rest.len() > 1 && rest.starts_with('.')) {
         return Err(syn::Error::new_spanned(&name, "a verb's name is `<subject kind>.<verb>`"));
     }
-    Ok(VerbAttrs { name, subject, effect: effect.ok_or_else(|| missing("effect"))?, invocation, idempotent, result })
+    Ok(VerbAttrs { name, subject, effect: effect.ok_or_else(|| missing("effect"))?, invocation, idempotent, set, result })
 }
 
 fn param(field: &syn::Field) -> syn::Result<TokenStream> {
@@ -135,7 +139,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     };
     let ident = &input.ident;
     let (implementation, ty, clause) = input.generics.split_for_impl();
-    let VerbAttrs { name, subject, effect, invocation, idempotent, result } = attrs;
+    let VerbAttrs { name, subject, effect, invocation, idempotent, set, result } = attrs;
     let subject = kind_path(&subject);
     let result = match result {
         Some(kind) => {
@@ -153,6 +157,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                     effect: #effect,
                     invocation: #invocation,
                     idempotent: #idempotent,
+                    set: #set,
                     result: #result,
                     params: ::std::vec![#(#params),*],
                 }

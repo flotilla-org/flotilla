@@ -37,6 +37,9 @@ uuid = { workspace = true, features = ["v4"] }
 futures = "0.3"
 tokio-util = { version = "0.7", features = ["rt"] }
 
+[build-dependencies]
+flotilla-presentation-bake = { path = "../flotilla-presentation-bake" }
+
 [dev-dependencies]
 flotilla-engine-convoys-testkit = { path = "../flotilla-engine-convoys-testkit" }
 flotilla-provisioning-testkit = { path = "../flotilla-provisioning-testkit" }

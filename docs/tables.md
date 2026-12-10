@@ -277,7 +277,7 @@ The rendering is the `flotilla-table` sibling binary (#4249), which ships beside
 - In a terminal it opens binnacle's grid inline below the prompt, live: sort, filter, find and column choice are binnacle's. `q` or Esc leaves; Enter leaves and prints the chosen row's key. The rows shown stay in the scrollback.
 - `--columns`, `--sort`, `--where`, `--wide` and `--view` adjust the view (binnacle's `FlagArgs`). `--where` filters the rows already read, not the server's read.
 
-A table's built-in view is a binnacle Layout document (`version: 2`) under `views/`, named `<kind>.<name>.json`; `views/convoy.default.json` is the first. `flotilla-table` includes these files, and a table without one shows binnacle's default view: the nested columns hidden and the key and state columns first.
+A table's built-in view is a binnacle Layout document (`version: 2`) under the presenting crate's `views/`, named `<kind>.<name>.json`; `crates/flotilla-table/views/convoy.default.json` is the first. `flotilla-table`'s build script bakes these files into the binary (a malformed one fails the build), and a table without one shows binnacle's default view: the nested columns hidden and the key and state columns first.
 
 ## WebSocket
 

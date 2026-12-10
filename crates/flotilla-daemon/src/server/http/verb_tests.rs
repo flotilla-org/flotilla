@@ -25,7 +25,7 @@ use flotilla_protocol::{
 use flotilla_resources::{ConvoySpec, PROJECT_LABEL, ROLE_LABEL};
 use flotilla_schema::Table;
 use flotilla_tracing::{SdkTracerProvider, TracerProvider as _};
-use flotilla_verbs::{Call, NativeVerb, Picks, Presentation, Verb, VerbRegistry};
+use flotilla_verbs::{Call, Failure, NativeVerb, Picks, Presentation, Verb, VerbRegistry};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -68,7 +68,7 @@ struct Counted {
 impl NativeVerb for Counted {
     type Params = Touch;
 
-    async fn run(&self, call: Call<'_>, params: &Touch) -> Result<Option<Value>, String> {
+    async fn run(&self, call: Call<'_>, params: &Touch) -> Result<Option<Value>, Failure> {
         let _span = tracing::info_span!("convoy.touch.effect").entered();
         self.runs.fetch_add(1, Ordering::SeqCst);
         self.callers.lock().unwrap().push(call.caller.clone());
@@ -89,7 +89,7 @@ struct Looked;
 impl NativeVerb for Looked {
     type Params = Look;
 
-    async fn run(&self, _call: Call<'_>, _params: &Look) -> Result<Option<Value>, String> {
+    async fn run(&self, _call: Call<'_>, _params: &Look) -> Result<Option<Value>, Failure> {
         Ok(None)
     }
 }
@@ -130,12 +130,17 @@ async fn fixture() -> Fixture {
     let rows = [(RUNNING, "Running"), (OTHER, "Running"), (LANDED, "Landed")]
         .map(|(address, phase)| (address.to_owned(), Row::from([("status.phase".into(), json!(phase))])));
     let subjects = Arc::new(Rows(rows.into()));
-    let presentation =
-        Presentation { label: Some("Touch convoy"), picks: Picks::Each, when: vec![".status.phase != Landed"], ..Presentation::default() };
+    let presentation = Presentation {
+        label: Some("Touch convoy".into()),
+        picks: Picks::Each,
+        when: vec![".status.phase != Landed".into()],
+        ..Presentation::new("convoy.touch")
+    };
     let mut registry = VerbRegistry::new();
     let counted = Counted { runs: Arc::clone(&runs), touched: Arc::clone(&touched), callers: Arc::clone(&callers) };
-    registry.register(counted, presentation).unwrap();
-    registry.register(Looked, Presentation::default()).unwrap();
+    registry.register(counted).unwrap();
+    registry.register(Looked).unwrap();
+    registry.present([presentation]).unwrap();
     let verbs = verbs::serve(registry, subjects);
     let router = HttpRouter::builder()
         .reads(flotilla_read_surface::ResourceReads::new())
@@ -534,7 +539,7 @@ struct Records;
 impl NativeVerb for Records {
     type Params = Record;
 
-    async fn run(&self, call: Call<'_>, _params: &Record) -> Result<Option<Value>, String> {
+    async fn run(&self, call: Call<'_>, _params: &Record) -> Result<Option<Value>, Failure> {
         Ok(call.subjects.first().map(|subject| subject.row["metadata.name"].clone()))
     }
 }
@@ -570,7 +575,7 @@ async fn a_convoy_rows_address_acts_on_that_rows_convoy() {
     let retired = retired.expect("the landed convoy");
     let mut registry = VerbRegistry::new();
     flotilla_store::register_subjects(&mut registry).unwrap();
-    registry.register(Records, Presentation::default()).unwrap();
+    registry.register(Records).unwrap();
     let router = HttpRouter::builder()
         .reads(reads)
         .daemon(Arc::clone(&daemon))
@@ -606,7 +611,7 @@ struct SessionNames;
 impl NativeVerb for SessionNames {
     type Params = SessionName;
 
-    async fn run(&self, call: Call<'_>, _params: &SessionName) -> Result<Option<Value>, String> {
+    async fn run(&self, call: Call<'_>, _params: &SessionName) -> Result<Option<Value>, Failure> {
         Ok(call.subjects.first().map(|subject| subject.row["resource.name"].clone()))
     }
 }
@@ -624,7 +629,7 @@ fn sessions_of_coder() -> flotilla_verbs::SubjectTable {
     }
 }
 
-// Behaviour (#4355): a kind held only by the engine is a verb subject through its registration
+// Behaviour: a kind held only by the engine is a verb subject through its registration
 // alone. Its engine table, read through `/tables`, names the subject and gives each row its
 // `session` address, which `where` reads; the verb invoked on a row's address sees that row's
 // record. An address naming the record under another role is no row's, and finds no session.
@@ -647,7 +652,7 @@ async fn an_engine_kinds_row_address_acts_on_that_rows_record() {
     }
     let mut registry = VerbRegistry::new();
     registry.register_subject(sessions_of_coder()).unwrap();
-    registry.register(SessionNames, Presentation::default()).unwrap();
+    registry.register(SessionNames).unwrap();
     let router = HttpRouter::builder()
         .reads(flotilla_read_surface::ResourceReads::new())
         .daemon(Arc::clone(&daemon))
@@ -683,4 +688,189 @@ async fn an_engine_kinds_row_address_acts_on_that_rows_record() {
     let (status, body) = invoke(&router, CallerAuth::Bearer, "session.name", json!({"invocation": "e", "subjects": [elsewhere]})).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["outcomes"][0], json!({"subject": elsewhere, "status": "failed", "error": format!("no session at `{elsewhere}`")}));
+}
+
+/// The daemon's own route, with its command routing, as the main socket serves it.
+fn routed(daemon: &Arc<InProcessDaemon>, dir: &std::path::Path) -> Router {
+    let manager = Arc::new(tokio::sync::Mutex::new(crate::peer::PeerManager::new(daemon.node_id().clone())));
+    let remote = crate::server::build_remote_command_router(daemon, &manager);
+    let (shutdown, _) = tokio::sync::mpsc::unbounded_channel();
+    HttpRouter::for_daemon(Arc::clone(daemon), Arc::new(LoginStore::new(daemon.clock_for_scenarios())), ListenerOrigin::default())
+        .with_commands(remote, shutdown, dir.join("daemon.sock"))
+        .into_router()
+}
+
+// Behaviour: `convoy.abandon` over two convoys abandons each, one outcome per convoy; on
+// a landed convoy it is not applicable, naming the condition that failed, and acts on nothing.
+// The catalog lists it with its baked label and conditions, and the invocation's request and
+// answer are checked in for clients to test against.
+#[tokio::test]
+async fn convoy_abandon_abandons_each_live_convoy_and_not_a_landed_one() {
+    let (dir, daemon) = super::super::tests::empty_daemon().await;
+    let namespace = daemon.provisioning_namespace().await;
+    let reads = daemon.resource_reads();
+    let engine = daemon.convoy_engine_path();
+    let mut launches = Vec::new();
+    for record in ["convoy-a", "convoy-b", "convoy-l"] {
+        let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("flotilla".into()).build();
+        let convoy =
+            flotilla_engine_convoys_testkit::convoy(&namespace, record, spec, flotilla_engine_convoys_testkit::single_agent("coder"));
+        launches.push(admit_convoy(&daemon, convoy).await);
+    }
+    let landed = reads.keyed::<flotilla_resources::Convoy>().get(&namespace, &launches[2]).await.expect("convoy");
+    let scope = flotilla_resources::convoy::engine::VerdictScope { vessel: "work".to_string(), role: None };
+    engine.keep_by_verdict(&landed, &scope, "operator", "landed").await.expect("keep the work");
+    let evidence = flotilla_resources::convoy::engine::SettlementEvidence::after(engine.position().expect("position"));
+    engine.deliver(&landed, "claim", &evidence).await.expect("deliver");
+    let router = routed(&daemon, dir.path());
+
+    let verbs = rows(&router, "/tables/verbs/rows").await;
+    let abandon = verbs.iter().find(|verb| verb["name"] == "convoy.abandon").expect("listed");
+    assert_eq!(
+        (&abandon["label"], &abandon["effect"], &abandon["broken"]),
+        (&json!("Abandon convoy"), &json!("destructive"), &Value::Null)
+    );
+    assert_eq!(abandon["when"][0], ".status.phase != Landed", "{abandon:?}");
+
+    let address = |launch: &String| format!("convoy:{}", flotilla_address::encode(launch));
+    let subjects = [address(&launches[0]), address(&launches[1])];
+    let request = json!({"invocation": "i-1", "subjects": subjects, "params": {"reason": "superseded"}});
+    let (status, body) = invoke(&router, CallerAuth::Bearer, "convoy.abandon", request.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["outcomes"], json!([{"subject": subjects[0], "status": "done"}, {"subject": subjects[1], "status": "done"}]));
+    captured_fixture("convoy.abandon.invoke.ndjson", &ndjson(&[request, body]));
+    for launch in &launches[..2] {
+        let convoy = reads.keyed::<flotilla_resources::Convoy>().get(&namespace, launch).await.expect("convoy");
+        assert_eq!(convoy.status.map(|status| status.phase), Some(flotilla_resources::ConvoyPhase::Abandoned), "{launch}");
+    }
+
+    let subject = address(&launches[2]);
+    let request = json!({"invocation": "i-2", "subjects": [subject], "params": {"reason": "superseded"}});
+    let (status, body) = invoke(&router, CallerAuth::Bearer, "convoy.abandon", request).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["outcomes"], json!([{"subject": subject, "status": "not_applicable", "condition": ".status.phase != Landed"}]));
+    let convoy = reads.keyed::<flotilla_resources::Convoy>().get(&namespace, &launches[2]).await.expect("convoy");
+    assert_eq!(convoy.status.map(|status| status.phase), Some(flotilla_resources::ConvoyPhase::Landed));
+}
+
+/// A checked-in capture of what the daemon serves, for clients to test against: compared with
+/// `captured`, or rewritten with `FLOTILLA_WRITE_FIXTURES=1`.
+fn captured_fixture(name: &str, captured: &str) {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/verbs").join(name);
+    if std::env::var_os("FLOTILLA_WRITE_FIXTURES").is_some() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, captured).unwrap();
+    }
+    let checked_in = std::fs::read_to_string(&path).unwrap_or_default();
+    assert_eq!(checked_in, captured, "{} is stale; rewrite it with FLOTILLA_WRITE_FIXTURES=1", path.display());
+}
+
+/// A watch's opening lines, through its `synced`, its incarnation masked.
+async fn watch_until_synced(router: &Router, table: &str) -> Vec<Value> {
+    use futures::StreamExt;
+    let mut request = Request::builder()
+        .uri(format!("/tables/{table}/rows?watch=true"))
+        .header("accept", "application/x-ndjson")
+        .body(Body::empty())
+        .unwrap();
+    request.extensions_mut().insert(CallerAuth::Bearer);
+    let response = router.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut body = response.into_body().into_data_stream();
+    let (mut buffer, mut lines) = (Vec::new(), Vec::new());
+    while let Some(chunk) = body.next().await {
+        buffer.extend_from_slice(&chunk.unwrap());
+        while let Some(end) = buffer.iter().position(|byte| *byte == b'\n') {
+            let line: Vec<u8> = buffer.drain(..=end).collect();
+            let mut message: Value = serde_json::from_slice(&line).unwrap();
+            if message.get("incarnation").is_some() {
+                message["incarnation"] = json!("<incarnation>");
+            }
+            let synced = message["type"] == "synced";
+            lines.push(message);
+            if synced {
+                return lines;
+            }
+        }
+    }
+    panic!("the {table} watch ended before it synced: {lines:?}")
+}
+
+fn ndjson(lines: &[Value]) -> String {
+    lines.iter().map(|line| format!("{line}\n")).collect()
+}
+
+// Behaviour: a client reads the convoy verbs from the daemon's own `verbs` and
+// `verbs_params` watches through the shared client model, and finds `convoy.abandon` applicable
+// to a convoy in every phase but the four it cannot leave, with its confirm filled from the row.
+// Every table of convoy rows carries the columns the convoy verbs' `when` reads. The watches'
+// opening lines are checked in for clients to test against.
+#[tokio::test]
+async fn a_client_reads_the_convoy_verbs_from_the_daemons_watches() {
+    let (dir, daemon) = super::super::tests::empty_daemon().await;
+    let router = routed(&daemon, dir.path());
+    let mut catalogue = rigging_verbs::Catalogue::new();
+    for (table, upsert) in [
+        ("verbs", rigging_verbs::Catalogue::upsert_verb as fn(&mut rigging_verbs::Catalogue, rigging_verbs::Fields) -> _),
+        ("verbs_params", rigging_verbs::Catalogue::upsert_param),
+    ] {
+        let lines = watch_until_synced(&router, table).await;
+        captured_fixture(&format!("{table}.watch.ndjson"), &ndjson(&lines));
+        for row in lines.iter().filter(|line| line["type"] == "rows").flat_map(|line| line["rows"].as_array().unwrap()) {
+            let Value::Object(row) = row.clone() else { panic!("a row is an object") };
+            upsert(&mut catalogue, row).expect("the client reads the row");
+        }
+    }
+
+    let (status, listed) = send(&router, CallerAuth::Bearer, "GET", "/tables", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let listed: Value = serde_json::from_slice(&listed).unwrap();
+    let mut convoy_tables = 0;
+    for name in listed["kinds"].as_array().unwrap().iter().flat_map(|kind| kind["tables"].as_array().unwrap()) {
+        let (status, described) = send(&router, CallerAuth::Bearer, "GET", &format!("/tables/{}", name.as_str().unwrap()), None).await;
+        assert_eq!(status, StatusCode::OK, "{name}");
+        let described: Value = serde_json::from_slice(&described).unwrap();
+        if described["subject"]["kind"] != "convoy" {
+            continue;
+        }
+        convoy_tables += 1;
+        let fields = described["fields"].as_array().unwrap().iter().map(|field| field["name"].as_str().unwrap()).collect::<BTreeSet<_>>();
+        for verb in catalogue.verbs_for("convoy") {
+            for column in &verb.reads {
+                assert!(fields.contains(column.as_str()), "{name} lacks `{column}`, which {} reads", verb.name);
+            }
+        }
+    }
+    assert!(convoy_tables > 0, "some table serves convoy rows");
+
+    let abandon = catalogue.verb("convoy.abandon").expect("abandon is catalogued");
+    assert_eq!((abandon.effect, abandon.broken.as_deref()), (rigging_verbs::Effect::Destructive, None));
+    let reason = catalogue.params("convoy.abandon").map(|param| param.name.as_str()).collect::<Vec<_>>();
+    assert_eq!(reason, ["reason"]);
+    use flotilla_resources::ConvoyPhase;
+    for phase in [
+        ConvoyPhase::Pending,
+        ConvoyPhase::Active,
+        ConvoyPhase::Interrupted,
+        ConvoyPhase::Landing,
+        ConvoyPhase::Landed,
+        ConvoyPhase::Failed,
+        ConvoyPhase::Abandoned,
+        ConvoyPhase::Ended,
+    ] {
+        let expected = match phase {
+            ConvoyPhase::Pending | ConvoyPhase::Active | ConvoyPhase::Interrupted | ConvoyPhase::Landing => {
+                rigging_verbs::Applicability::Applies
+            }
+            ConvoyPhase::Landed | ConvoyPhase::Failed | ConvoyPhase::Abandoned | ConvoyPhase::Ended => {
+                rigging_verbs::Applicability::NotApplicable { condition: format!(".status.phase != {phase:?}") }
+            }
+        };
+        let row = rigging_verbs::Fields::from_iter([
+            ("status.phase".to_owned(), serde_json::to_value(phase).unwrap()),
+            ("metadata.name".to_owned(), json!("convoy-a")),
+        ]);
+        assert_eq!(rigging_verbs::applies(abandon, &row), expected, "{phase:?}");
+        assert_eq!(rigging_verbs::confirm_text(abandon, &row).as_deref(), Some("Abandon convoy-a? Uncommitted work may be lost."));
+    }
 }

@@ -80,7 +80,7 @@ impl CrewActions<'_> {
     ) -> Result<u64, String> {
         let caller = caller.clone();
         let dispatching_principal_ref = dispatching_principal_ref.clone();
-        if let CommandAction::ConvoyResume { namespace, name, prompt, vessel, role, reopen } = &command.action {
+        if let CommandAction::ConvoyResume { namespace, name, prompt, vessel, role, reopen, invocation } = &command.action {
             let empty_identity = self.events.start(id, command.description().to_string());
             let intent = if *reopen { ResumeIntent::Reopen } else { ResumeIntent::Reminder };
             let mutation_action = if *reopen { "reopened" } else { "convoy_resume" };
@@ -92,11 +92,17 @@ impl CrewActions<'_> {
                         &record_name,
                         prompt,
                         (vessel.as_deref(), role.as_deref()),
-                        crew_ops::MessageAttribution::operator(dispatching_principal_ref.as_ref()),
+                        crew_ops::MessageAttribution {
+                            invocation: invocation.clone(),
+                            ..crew_ops::MessageAttribution::operator(dispatching_principal_ref.as_ref())
+                        },
                         intent,
                     ))
                     .await
                     {
+                        Ok(ConvoyResumeOutcome::Repeated) => CommandValue::ConvoyBriefInformational {
+                            message: "this invocation's message was sent before; not sent again".into(),
+                        },
                         Ok(ConvoyResumeOutcome::Informational) => {
                             CommandValue::ConvoyBriefInformational { message: "crew already claimed; delivered without reopening".into() }
                         }

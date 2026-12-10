@@ -1,24 +1,20 @@
 //! The verbs whose effects this crate performs (#4267 ruling 1): `convoy.explain`, over the
-//! explanation projection. The composition root registers them with [`register_verbs`].
+//! explanation projection, presented by `verbs/convoy.yaml`. The composition root registers them
+//! with [`register_verbs`].
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use flotilla_verbs::{Call, Duplicate, NativeVerb, Picks, Presentation, Verb, VerbRegistry};
+use flotilla_verbs::{Call, Duplicate, Failure, NativeVerb, Verb, VerbRegistry};
 use serde_json::Value;
 
 use crate::projections_actions::ProjectionsActionPort;
 
-/// Registers this crate's verbs, each over `port`.
+flotilla_verbs::baked!();
+
+/// Registers this crate's verbs, each over `port`, with their presentation.
 pub fn register_verbs(registry: &mut VerbRegistry, port: Arc<dyn ProjectionsActionPort>) -> Result<(), Duplicate> {
-    registry.register(
-        ExplainConvoy { port },
-        Presentation {
-            label: Some("Explain convoy"),
-            help: Some("Why the convoy is where it is, and what it waits on"),
-            picks: Picks::Each,
-            ..Presentation::default()
-        },
-    )
+    registry.register(ExplainConvoy { port })?;
+    registry.present(flotilla_verbs::presentations(VERBS))
 }
 
 /// Explains a convoy: why it is where it is, and what it waits on.
@@ -35,11 +31,11 @@ struct ExplainConvoy {
 impl NativeVerb for ExplainConvoy {
     type Params = Explain;
 
-    async fn run(&self, call: Call<'_>, _params: &Explain) -> Result<Option<Value>, String> {
+    async fn run(&self, call: Call<'_>, _params: &Explain) -> Result<Option<Value>, Failure> {
         let [subject] = call.subjects else { return Err("convoy.explain runs on one convoy at a time".into()) };
         let name = subject.row.get("metadata.name").and_then(Value::as_str).ok_or("the convoy row has no name")?;
         let namespace = subject.row.get("metadata.namespace").and_then(Value::as_str);
         let explanation = self.port.explain_convoy_internal(namespace, name).await?;
-        serde_json::to_value(explanation).map(Some).map_err(|error| error.to_string())
+        serde_json::to_value(explanation).map(Some).map_err(|error| Failure::Failed(error.to_string()))
     }
 }

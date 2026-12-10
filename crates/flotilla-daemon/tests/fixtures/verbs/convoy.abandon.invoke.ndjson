@@ -1,0 +1,2 @@
+{"invocation":"i-1","params":{"reason":"superseded"},"subjects":["convoy:convoy-a%231","convoy:convoy-b%234"]}
+{"invocation":"i-1","outcomes":[{"status":"done","subject":"convoy:convoy-a%231"},{"status":"done","subject":"convoy:convoy-b%234"}]}

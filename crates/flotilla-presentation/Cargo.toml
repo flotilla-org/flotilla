@@ -1,0 +1,24 @@
+[package]
+name = "flotilla-presentation"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+description = "Verb presentation and view files: their types, their schema, and reading them back once baked"
+
+# Light: a crate declaring verbs takes it through flotilla-verbs, so it reaches no other flotilla
+# crate but the CBOR profile, and parses no YAML; flotilla-presentation-bake does that at build time.
+[dependencies]
+flotilla-cbor = { path = "../flotilla-cbor" }
+schemars = "1"
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true
+
+# Feature anchors for ci/build-graph/check.py, inline: the crate is also built on the host as
+# part of a build script's graph, where the static layer anchors would add contexts of their own.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+flotilla-build-features = { path = "../flotilla-build-features" }
+memchr = "2"
+serde_json = { version = "1", features = ["alloc", "float_roundtrip", "raw_value"] }

@@ -362,3 +362,56 @@ async fn fresh_idle_admission_keeps_delivery_evidence_receiver_owned() {
 
 // A live capability source is queried on every orientation, and changes create
 // superseding system Messages without delivering duplicate launch observations.
+
+// A repeated resume finishes its first send: a message admitted to a working crew member whose
+// follow-up was never noted is noted, so its delivery still reopens the work.
+#[tokio::test(start_paused = true)]
+async fn a_repeated_resume_notes_the_follow_up_its_first_send_left() {
+    let (crew, _surface, _probe, held) = fixture(CrewWorkPhase::Working).await;
+    let attribution = MessageAttribution { invocation: Some("invocation-1".into()), ..MessageAttribution::operator(None) };
+    let selected = crew.resume_selection("flotilla", &held.launch, (None, None)).await.expect("one crew member");
+    let intent = crew.supervisor_intent("flotilla", &selected, &held.launch, attribution.clone(), "continue").await.expect("intent");
+    let message = super::super::intent_record_name(&intent, &attribution.resume_key());
+    crew.publish_message_intent("flotilla", &message, &intent).await.expect("first send admitted");
+    let repeat = crew
+        .convoy_resume_with_sender_internal("flotilla", &held.launch, "continue", (None, None), attribution, ResumeIntent::Reopen)
+        .await
+        .expect("repeat");
+    assert_eq!(repeat, super::super::ConvoyResumeOutcome::Repeated);
+    let coder = held.convoy().await.status.unwrap().crew_work["work"]["coder"].clone();
+    assert_eq!(coder.pending_follow_up.map(|reference| reference.name), Some(message));
+}
+
+// A late repeat changes nothing once its message no longer owes a follow-up: a delivered message
+// is not noted to reopen the work again, and a later sender's queued follow-up stays.
+#[tokio::test(start_paused = true)]
+async fn a_late_repeated_resume_leaves_the_follow_ups_after_it() {
+    for delivered in [true, false] {
+        let (crew, _surface, _probe, held) = fixture(CrewWorkPhase::Working).await;
+        let coder = || async { held.convoy().await.status.unwrap().crew_work["work"]["coder"].clone() };
+        let first = MessageAttribution { invocation: Some("invocation-a".into()), ..MessageAttribution::operator(None) };
+        let selected = crew.resume_selection("flotilla", &held.launch, (None, None)).await.expect("one crew member");
+        let intent = crew.supervisor_intent("flotilla", &selected, &held.launch, first.clone(), "first").await.expect("intent");
+        let message = super::super::intent_record_name(&intent, &first.resume_key());
+        crew.publish_message_intent("flotilla", &message, &intent).await.expect("first send admitted");
+        let later = if delivered {
+            let receiver = flotilla_resources::crew_role_address("flotilla", &held.launch, "work", "coder");
+            held.messages().deliver_turn(&receiver, &message, "session").await;
+            None
+        } else {
+            let other = MessageAttribution {
+                sender: "fleet:turn-rules".into(),
+                party: crate::leaf_engine::Party::fleet("turn-rules"),
+                ..MessageAttribution::operator(None)
+            };
+            crew.convoy_resume_with_sender_internal("flotilla", &held.launch, "second", (None, None), other, ResumeIntent::Reopen)
+                .await
+                .expect("second resume queued");
+            Some(coder().await.pending_follow_up.expect("the second resume's follow-up"))
+        };
+        crew.convoy_resume_with_sender_internal("flotilla", &held.launch, "first", (None, None), first, ResumeIntent::Reopen)
+            .await
+            .expect("repeat");
+        assert_eq!(coder().await.pending_follow_up, later, "delivered: {delivered}");
+    }
+}
