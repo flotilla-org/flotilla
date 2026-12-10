@@ -22,6 +22,11 @@
 // Either way a "+N" chip at the strip's end counts what can't be seen; a
 // host with a chip of its own draws that in the chip's place instead.
 //
+// Tabs move by easing from the layouts before to this one (#870): a newly
+// opened tab grows into its place, a reordered one slides, and a crowded
+// strip's shift on a new selection eases. That is the layout's own numbers
+// remembered per View (rd_tab_list_animate), never a past frame's boxes.
+//
 // A host that renames a tab marks it `editing` and supplies the editor
 // through a hook: the renderer measures the slot and calls the hook where the
 // label would be. It reports double-clicks, so the host can start one.
@@ -456,6 +461,10 @@ struct RD_TabListParams
   // Builds the label editor of an item marked `editing`, inside its slot.
   RD_TabEditorFunction *editor;
   void *editor_user;
+  // The length along the strip the host allots it, when that differs from
+  // the rect's (a list that ends where its items do). When it changes, the
+  // strip is being resized, and its motion cuts. Zero: the rect's.
+  F32 allotted_len;
 };
 
 typedef struct RD_TabListLayout RD_TabListLayout;
@@ -487,6 +496,11 @@ struct RD_TabListLayout
   Rng2F32 more_rect;     // the chip's, when `more`
   B32 *unseen;
   U64 unseen_count;
+  // Where the build puts each item and the drop slot this frame: the spans
+  // above, or, once rd_tab_list_animate has run, on their way there from
+  // the layouts before.
+  Rng1F32 *shown;
+  Rng1F32 shown_slot;
 };
 
 // The largest cap that fits `lens` (all but `skip` and the hidden) into
@@ -659,6 +673,8 @@ rd_tab_list_layout(Arena *arena, RD_TabListParams *p)
     l.unseen[i] = l.hidden[i] || l.span[i].min < view0 - 0.5f || l.span[i].max > view1 + 0.5f;
     l.unseen_count += l.unseen[i];
   }
+  l.shown = l.span;
+  l.shown_slot = l.slot_span;
   return l;
 }
 
@@ -680,15 +696,101 @@ rd_tab_list_drop_at(RD_TabListParams *p, RD_TabListLayout *l, F32 x)
   return best;
 }
 
-// An item's box on screen, as the build places it.
+// An item's box on screen, as the build places it this frame: where it is
+// shown, which is on its way to its span while the strip animates.
 internal Rng2F32
 rd_tab_list_item_rect(RD_TabListParams *p, RD_TabListLayout *l, U64 i)
 {
   F32 origin = p->rect.p0.v[l->run] - floor_f32(p->scroll_off);
   Rng2F32 r = p->rect;
-  r.p0.v[l->run] = origin + l->span[i].min;
-  r.p1.v[l->run] = origin + l->span[i].max;
+  r.p0.v[l->run] = origin + l->shown[i].min;
+  r.p1.v[l->run] = origin + l->shown[i].max;
   return r;
+}
+
+////////////////////////////////
+//~ Motion: easing from the layouts before to this one (#870)
+//
+// The layout says where each item belongs this frame. The strip remembers,
+// per item (keyed by its View) and for the drop slot, where it showed them,
+// and moves each end of each span part of the way toward the layout every
+// frame, at the menu animation rate: a newly opened tab grows from nothing
+// at its place, a reordered one slides, and the shift when a crowded strip's
+// selection changes eases. All of it is the layout's own numbers, kept in the
+// UI's animation cache; nothing reads a box from an earlier frame.
+//
+// It cuts (shows the layout as it is) when animations are off, when the
+// system asks for less motion, the first time a strip is laid out, and when
+// the strip itself changes size or edge, so a resize or a divider drag
+// follows the pointer.
+//
+// What follows the shown spans: the built boxes (so hit-testing), the
+// selected tab's notch (ADR 0007), separators, the segmented track and the
+// sidebar header's drop bar. What uses the layout's own spans: where a
+// dragged tab would drop (rd_tab_list_drop_at, measured from the layout with
+// no slot open, as before, so neither the slot opening nor the slide moves
+// its own target), revealing the selected tab, and what the "+N" chip counts.
+
+// Diagnostics set this to stand in for the system's reduce motion: 0 off, 1
+// on; below zero, the system decides.
+global S32 rd_tab_list_reduce_motion_force = -1;
+
+internal F32
+rd_tab_list_motion_rate(void)
+{
+  B32 reduce = rd_tab_list_reduce_motion_force >= 0 ? (B32)rd_tab_list_reduce_motion_force : wm_reduce_motion();
+  return reduce ? 1.f : rd_state->menu_animation_rate;
+}
+
+// The number the strip kept under `key` last frame (`none` when it has
+// none), replacing it with `now`. At rate 0 an animation holds its value:
+// the first call reads it (taking `initial` only when the key is new), and
+// the second, with `reset`, stores `now`.
+internal F32
+rd_tab_list_recall(UI_Key key, F32 now, F32 none)
+{
+  F32 was = ui_anim(key, none, .initial = none, .rate = 0.f, .epsilon = 1e-4f);
+  ui_anim(key, now, .initial = now, .reset = 1, .rate = 0.f, .epsilon = 1e-4f);
+  return was;
+}
+
+// One span, eased toward `target`; a span the strip hasn't shown before
+// starts with no length at the target's start.
+internal Rng1F32
+rd_tab_list_ease_span(UI_Key strip, String8 name, Rng1F32 target, B32 cut, F32 rate)
+{
+  F32 start_max = cut ? target.max : target.min;
+  F32 a = ui_anim(ui_key_from_stringf(strip, "motion_%S_min", name), target.min, .initial = target.min, .reset = cut, .rate = rate, .epsilon = 0.5f);
+  F32 b = ui_anim(ui_key_from_stringf(strip, "motion_%S_max", name), target.max, .initial = start_max, .reset = cut, .rate = rate, .epsilon = 0.5f);
+  Rng1F32 r = r1f32(round_f32(a), round_f32(b));
+  if(r.max < r.min) { r.max = r.min; }
+  return r;
+}
+
+// Eases `l`'s shown spans from where the strip showed its items toward the
+// layout. Run once a frame, on the strip's final layout. The UI prunes an
+// animation untouched for two builds, so a closed tab's spans and a closed
+// drop slot's go with it; one that comes back grows in again.
+// A strip key built twice in one frame at two lengths (in one UI state)
+// recalls the other build's length each time, so it cuts every frame there.
+internal void
+rd_tab_list_animate(Arena *arena, RD_TabListParams *p, RD_TabListLayout *l)
+{
+  F32 run_len = p->allotted_len > 0 ? p->allotted_len : dim_2f32(p->rect).v[l->run];
+  F32 was_len   = rd_tab_list_recall(ui_key_from_stringf(p->key, "motion_run_len"), run_len, -1.f);
+  F32 was_thick = rd_tab_list_recall(ui_key_from_stringf(p->key, "motion_thickness"), l->thickness, -1.f);
+  F32 was_edge  = rd_tab_list_recall(ui_key_from_stringf(p->key, "motion_edge"), (F32)p->edge, -1.f);
+  F32 rate = rd_tab_list_motion_rate();
+  B32 cut = (rate >= 1.f || was_len < 0 || abs_f32(was_len - run_len) > 0.5f || abs_f32(was_thick - l->thickness) > 0.5f ||
+             was_edge != (F32)p->edge);
+  l->shown = push_array(arena, Rng1F32, p->count+1);
+  for(U64 i = 0; i < p->count; i++)
+  {
+    String8 name = push_str8f(arena, "%I64x", rd_view_ui_key(p->items[i].view).u64[0]);
+    l->shown[i] = rd_tab_list_ease_span(p->key, name, l->span[i], cut, rate);
+  }
+  l->shown_slot = l->slot_span;
+  if(p->drop_slot) { l->shown_slot = rd_tab_list_ease_span(p->key, str8_lit("drop_slot"), l->slot_span, cut, rate); }
 }
 
 // The key of an item's tab box in the strip keyed `strip`, as the build
@@ -809,30 +911,33 @@ rd_tab_signal_ui(RD_TabParts *parts, RD_TabItem *item, Axis2 run)
   }
 }
 
-// The space between two items, from the layout: a hairline in its middle
-// when the style has separators.
+// Space along the strip, `len` long: what the strip scrolls over.
 internal void
-rd_tab_list_space_ui(RD_TabListLayout *l, F32 len, B32 separator)
+rd_tab_list_space_ui(RD_TabListLayout *l, F32 len)
 {
   if(len <= 0) { return; }
-  UI_Box *space;
   ui_set_next_pref_size(l->run, ui_px(len, 1));
   ui_set_next_pref_size(l->across, ui_px(l->thickness, 1));
-  space = ui_build_box_from_key(0, ui_key_zero());
-  if(separator && l->step > l->gap)
-  {
-    Vec4F32 color = {0};
-    UI_TagF("weak") { color = ui_color_from_name(str8_lit("text")); }
-    color.w *= 0.35f;
-    F32 at = floor_f32(len*0.5f);
-    Rng2F32 line = {0};
-    line.p0.v[l->run] = at;
-    line.p1.v[l->run] = at + 1.f;
-    line.p0.v[l->across] = floor_f32(l->thickness*0.3f);
-    line.p1.v[l->across] = ceil_f32(l->thickness*0.7f);
-    UI_Parent(space) UI_Rect(line) UI_BackgroundColor(color)
-    { ui_build_box_from_key(UI_BoxFlag_DrawBackground|UI_BoxFlag_Floating, ui_key_zero()); }
-  }
+  ui_build_box_from_key(0, ui_key_zero());
+}
+
+// A hairline across the strip, centred on the space from `p0` to `p1` along
+// it, when the style has separators.
+internal void
+rd_tab_list_separator_ui(RD_TabListLayout *l, F32 p0, F32 p1)
+{
+  if(l->step <= l->gap || p1 <= p0) { return; }
+  Vec4F32 color = {0};
+  UI_TagF("weak") { color = ui_color_from_name(str8_lit("text")); }
+  color.w *= 0.35f;
+  F32 at = floor_f32((p0 + p1)*0.5f);
+  Rng2F32 line = {0};
+  line.p0.v[l->run] = at;
+  line.p1.v[l->run] = at + 1.f;
+  line.p0.v[l->across] = floor_f32(l->thickness*0.3f);
+  line.p1.v[l->across] = ceil_f32(l->thickness*0.7f);
+  UI_Rect(line) UI_BackgroundColor(color)
+  { ui_build_box_from_key(UI_BoxFlag_DrawBackground|UI_BoxFlag_Floating, ui_key_zero()); }
 }
 
 //- Rotated labels. Each is laid out as an upright run in the strip's own
@@ -955,14 +1060,14 @@ rd_tab_list_ui(Arena *arena, RD_TabListParams *p, RD_TabListLayout *l)
     U64 first = 0, last = 0;
     for(U64 i = 0; i < p->count; i++) { if(!l->hidden[i]) { last = i; } }
     for(U64 i = p->count; i > 0; i--) { if(!l->hidden[i-1]) { first = i-1; } }
-    track.p0.v[run] = origin + l->span[first].min;
-    track.p1.v[run] = origin + l->span[last].max;
+    track.p0.v[run] = origin + l->shown[first].min;
+    track.p1.v[run] = origin + l->shown[last].max;
     track.p0.v[across] += inset;
     track.p1.v[across] -= inset;
     if(p->drop_slot)
     {
-      track.p0.v[run] = Min(track.p0.v[run], origin + l->slot_span.min);
-      track.p1.v[run] = Max(track.p1.v[run], origin + l->slot_span.max);
+      track.p0.v[run] = Min(track.p0.v[run], origin + l->shown_slot.min);
+      track.p1.v[run] = Max(track.p1.v[run], origin + l->shown_slot.max);
     }
     // It is outside the strip's clip, so it clips itself to the strip.
     track = intersect_2f32(pad_2f32(track, 1.f), l->strip_rect);
@@ -970,57 +1075,47 @@ rd_tab_list_ui(Arena *arena, RD_TabListParams *p, RD_TabListLayout *l)
     { ui_build_box_from_key(UI_BoxFlag_DrawBackground, ui_key_from_stringf(p->key, "track")); }
   }
 
-  F32 at = 0;
+  // Each item's column floats at its shown span along the strip, so items
+  // can pass each other as they slide. Columns built first draw on top, so
+  // the item furthest from its place (a reordered one, passing the rest)
+  // goes first; the others keep their order.
+  F32 end = 0;
+  U64 *order = push_array(ui_build_arena(), U64, p->count+1);
+  U64 order_count = 0;
+  for(U64 i = 0; i < p->count; i++)
+  {
+    if(l->hidden[i]) { continue; }
+    F32 far_i = abs_f32(l->shown[i].min - l->span[i].min) + abs_f32(l->shown[i].max - l->span[i].max);
+    U64 k = order_count++;
+    for(; k > 0; k--)
+    {
+      U64 j = order[k-1];
+      F32 far_j = abs_f32(l->shown[j].min - l->span[j].min) + abs_f32(l->shown[j].max - l->span[j].max);
+      if(far_j >= far_i) { break; }
+      order[k] = j;
+    }
+    order[k] = i;
+  }
   UI_Parent(strip) UI_Focus(UI_FocusKind_Off)
   {
-    B32 any = 0;
-    for(U64 i = 0; i <= p->count; i++)
+    for(U64 k = 0; k < order_count; k++)
     {
-      //- The drop slot: where a dragged tab would land, drawn as a dragged
-      // tab is, hollow, wherever the strip is.
-      if(p->drop_slot && p->drop_at == i)
-      {
-        rd_tab_list_space_ui(l, l->slot_span.min - at, 0);
-        UI_Box *column;
-        ui_set_next_pref_size(run, ui_px(dim_1f32(l->slot_span), 1));
-        ui_set_next_pref_size(across, ui_px(l->thickness, 1));
-        UI_ChildLayoutAxis(across)
-        { column = ui_build_box_from_key(0, ui_key_from_stringf(p->key, "drop_slot")); }
-        UI_Parent(column) UI_TagF("hollow")
-        {
-          ui_spacer(ui_px(lead, 1));
-          ui_set_next_group_key(p->drop_group_key);
-          ui_set_next_pref_size(across, ui_px(item_thickness, 1));
-          ui_set_next_pref_size(run, ui_pct(1, 0));
-          UI_BackgroundColor(rd_drop_accent(0.18f))
-            DeferLoop(ui_push_border_color(rd_drop_accent(1.f)), ui_pop_border_color())
-            UI_CornerRadius00(radii[Corner_00]) UI_CornerRadius01(radii[Corner_01])
-            UI_CornerRadius10(radii[Corner_10]) UI_CornerRadius11(radii[Corner_11])
-          { ui_build_box_from_key(UI_BoxFlag_DrawHotEffects|UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawBorder|UI_BoxFlag_Clickable, ui_key_zero()); }
-        }
-        at = l->slot_span.max;
-        any = 1;
-      }
-      if(i == p->count) { break; }
-
-      if(l->hidden[i]) { continue; }
+      U64 i = order[k];
       RD_TabItem *item = &p->items[i];
       U64 item_key = rd_view_ui_key(item->view).u64[0];
       RD_TabDensity density = l->item_density[i];
       B32 stripe = (density == RD_TabDensity_Stripe);
       B32 selected = item->selected && !l->plain;
       B32 hollow = (i == p->dragged);
-      // A raised segment needs no separator beside it.
-      B32 beside_raised = (style->selected == RD_TabTreatment_Raised && !l->plain &&
-                           (item->selected || (i > 0 && !l->hidden[i-1] && p->items[i-1].selected && !(p->drop_slot && p->drop_at == i))));
-      rd_tab_list_space_ui(l, l->span[i].min - at, any && !beside_raised);
-      at = l->span[i].max;
-      any = 1;
+      Rng1F32 shown = l->shown[i];
+      F32 len = dim_1f32(shown);
+      end = Max(end, shown.max);
       RD_TabParts parts = rd_tab_parts(ui_build_arena(), style, item, density, l->plain, l->rotated);
 
       //- The item's column: a pixel clear of the strip's far edge, then the tab.
       UI_Box *column;
-      ui_set_next_pref_size(run, ui_px(l->len[i], 1));
+      if(run == Axis2_X) { ui_set_next_fixed_x(shown.min); } else { ui_set_next_fixed_y(shown.min); }
+      ui_set_next_pref_size(run, ui_px(len, 1));
       ui_set_next_pref_size(across, ui_px(l->thickness, 1));
       UI_ChildLayoutAxis(across)
       { column = ui_build_box_from_stringf(0, "tab_column_%I64x", item_key); }
@@ -1092,7 +1187,7 @@ rd_tab_list_ui(Arena *arena, RD_TabListParams *p, RD_TabListLayout *l)
       //- The tab's parts: across an upright tab, along a rotated one; an
       // icon or a stripe the same either way.
       F32 tab_dim[Axis2_COUNT] = {0};
-      tab_dim[run] = l->len[i];
+      tab_dim[run] = len;
       tab_dim[across] = item_thickness;
       if(!hollow) UI_Parent(tab) UIShell_RegsScope(.view = item->view, .tab = item->view)
       {
@@ -1111,7 +1206,7 @@ rd_tab_list_ui(Arena *arena, RD_TabListParams *p, RD_TabListLayout *l)
           bar.p0.v[across] = a0;
           bar.p1.v[across] = a0 + w;
           bar.p0.v[run] = 2.f;
-          bar.p1.v[run] = Max(2.f, l->len[i] - 2.f);
+          bar.p1.v[run] = Max(2.f, len - 2.f);
           UI_Rect(bar) UI_CornerRadius(w*0.5f) UI_BackgroundColor(color)
           { ui_build_box_from_key(UI_BoxFlag_DrawBackground|UI_BoxFlag_Floating, ui_key_zero()); }
         }
@@ -1245,7 +1340,7 @@ rd_tab_list_ui(Arena *arena, RD_TabListParams *p, RD_TabListLayout *l)
         // sits just inside the strip.
         F32 a0 = (side == Side_Min) ? item_thickness - 3.f : 1.f;
         // Along an upright tab, it marks the label, not the signal after it.
-        F32 marked = (l->rows || l->rotated) ? l->len[i] : Min(l->len[i], parts.lead + parts.label_len);
+        F32 marked = (l->rows || l->rotated) ? len : Min(len, parts.lead + parts.label_len);
         Rng2F32 bar = {0};
         bar.p0.v[run] = pad;
         bar.p1.v[run] = Max(pad, marked - pad);
@@ -1266,11 +1361,52 @@ rd_tab_list_ui(Arena *arena, RD_TabListParams *p, RD_TabListLayout *l)
       if(ui_right_clicked(sig)) { result.right_clicked = i; }
       if(ui_middle_clicked(sig)) { result.middle_clicked = i; }
     }
-    // The trailing gap and padding, so the strip scrolls to show the last item.
-    rd_tab_list_space_ui(l, l->content_len - at, 0);
+
+    //- Under the items: the drop slot, where a dragged tab would land, drawn
+    // as a dragged tab is, hollow; and the separators between shown items.
+    F32 at = 0;
+    B32 any = 0;
+    for(U64 i = 0; i <= p->count; i++)
+    {
+      if(p->drop_slot && p->drop_at == i)
+      {
+        UI_Box *column;
+        if(run == Axis2_X) { ui_set_next_fixed_x(l->shown_slot.min); } else { ui_set_next_fixed_y(l->shown_slot.min); }
+        ui_set_next_pref_size(run, ui_px(dim_1f32(l->shown_slot), 1));
+        ui_set_next_pref_size(across, ui_px(l->thickness, 1));
+        UI_ChildLayoutAxis(across)
+        { column = ui_build_box_from_key(0, ui_key_from_stringf(p->key, "drop_slot")); }
+        UI_Parent(column) UI_TagF("hollow")
+        {
+          ui_spacer(ui_px(lead, 1));
+          ui_set_next_group_key(p->drop_group_key);
+          ui_set_next_pref_size(across, ui_px(item_thickness, 1));
+          ui_set_next_pref_size(run, ui_pct(1, 0));
+          UI_BackgroundColor(rd_drop_accent(0.18f))
+            DeferLoop(ui_push_border_color(rd_drop_accent(1.f)), ui_pop_border_color())
+            UI_CornerRadius00(radii[Corner_00]) UI_CornerRadius01(radii[Corner_01])
+            UI_CornerRadius10(radii[Corner_10]) UI_CornerRadius11(radii[Corner_11])
+          { ui_build_box_from_key(UI_BoxFlag_DrawHotEffects|UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawBorder|UI_BoxFlag_Clickable, ui_key_zero()); }
+        }
+        at = l->shown_slot.max;
+        end = Max(end, at);
+        any = 1;
+      }
+      if(i == p->count) { break; }
+      if(l->hidden[i]) { continue; }
+      // A raised segment needs no separator beside it.
+      B32 beside_raised = (style->selected == RD_TabTreatment_Raised && !l->plain &&
+                           (p->items[i].selected || (i > 0 && !l->hidden[i-1] && p->items[i-1].selected && !(p->drop_slot && p->drop_at == i))));
+      if(any && !beside_raised) { rd_tab_list_separator_ui(l, at, l->shown[i].min); }
+      at = l->shown[i].max;
+      any = 1;
+    }
+    // The columns float, so the strip's length is a space of its own: the
+    // layout's, with the trailing gap and padding, to scroll over.
+    rd_tab_list_space_ui(l, l->content_len);
   }
   if(ui_right_clicked(ui_signal_from_box(strip))) { result.strip_right_clicked = 1; }
-  result.content_end = origin + at;
+  result.content_end = origin + end;
 
   if(rotated != 0) { rotated->strip = strip; }
 

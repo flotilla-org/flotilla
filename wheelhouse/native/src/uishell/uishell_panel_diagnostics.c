@@ -197,6 +197,8 @@ global F32 uishell_tab_list_thickness = 0;
 global F32 uishell_tab_list_content = 0;
 global U64 uishell_tab_list_count = 0;
 global Rng1F32 uishell_tab_list_spans[32];
+global Rng1F32 uishell_tab_list_shown[32];
+global RD_ViewAddress uishell_tab_list_views[32];
 global B32 uishell_tab_list_drop_slot = 0;
 global U64 uishell_tab_list_drop_at = 0;
 global RD_TabDensity uishell_tab_list_density = RD_TabDensity_Full;
@@ -225,6 +227,8 @@ uishell_tab_list_capture(RD_PanelAddress panel, RD_TabListParams *params, RD_Tab
   for(U64 i = 0; i < uishell_tab_list_count; i++)
   {
     uishell_tab_list_spans[i] = layout->span[i];
+    uishell_tab_list_shown[i] = layout->shown[i];
+    uishell_tab_list_views[i] = params->items[i].view;
     uishell_tab_list_densities[i] = layout->item_density[i];
     uishell_tab_list_hidden[i] = layout->hidden[i];
     uishell_tab_list_lens[i] = layout->len[i];
@@ -881,6 +885,309 @@ uishell_tab_density_diagnostics(RD_WindowState *ws)
   return failures;
 }
 
+// Motion (#870): opening a tab, reordering one and changing the selection in
+// a crowded strip ease from the layout before to the new one, on every edge.
+// The first frame after a change shows the old layout (a new tab with no
+// length at its place); every frame after moves each span part of the way,
+// from the layout's own numbers: scribbling over last frame's tab boxes
+// changes nothing; the build and the notch follow the shown spans; and the
+// strip settles exactly on the layout. With reduced motion, or animations
+// off, the first frame is already the layout.
+
+// The span shown for `view` in the last frame captured; `found` says whether
+// the strip has it.
+internal Rng1F32
+uishell_tab_motion_shown(CFG_Node *view, B32 *found)
+{
+  RD_ViewAddress v = rd_view_address_from_cfg(view);
+  for(U64 i = 0; i < uishell_tab_list_count; i++)
+  {
+    if(rd_view_address_match(uishell_tab_list_views[i], v)) { if(found) { *found = 1; } return uishell_tab_list_shown[i]; }
+  }
+  if(found) { *found = 0; }
+  return r1f32(0, 0);
+}
+
+internal Rng1F32
+uishell_tab_motion_target(CFG_Node *view)
+{
+  RD_ViewAddress v = rd_view_address_from_cfg(view);
+  for(U64 i = 0; i < uishell_tab_list_count; i++)
+  {
+    if(rd_view_address_match(uishell_tab_list_views[i], v)) { return uishell_tab_list_spans[i]; }
+  }
+  return r1f32(0, 0);
+}
+
+// One frame at the menu animation rate `rate`, the pointer away.
+internal void
+uishell_tab_motion_frame(Temp scratch, RD_WindowState *ws, CFG_Node *window, CFG_Node *owner, F32 rate)
+{
+  UI_IconInfo icons = ws->ui->icon_info;
+  UI_AnimationInfo animation = {0};
+  animation.menu_animation_rate = rate;
+  animation.scroll_animation_rate = 1.f;
+  F32 saved_rate = rd_state->menu_animation_rate;
+  rd_state->menu_animation_rate = rate;
+  UI_EventList events = {0};
+  UIShell_WorkspaceMount mount = uishell_workspace_mount_from_owner_cfg(scratch.arena, window, owner);
+  ui_begin_build(ws->os, &events, &icons, ws->theme, &animation, 1.f/60, 1.f/60);
+  ui_state->mouse = v2f32(-100, -100);
+  UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(12)
+  { rd_panel_area_ui(scratch, r2f32p(0, 0, 1000, 480), r2f32p(0, 0, 1000, 480), ws, &mount, 1, 0, 0, 0, 0); }
+  ui_end_build();
+  rd_state->menu_animation_rate = saved_rate;
+}
+
+// Whether every view's built box is where its span is shown, on screen.
+internal B32
+uishell_tab_motion_built_as_shown(RD_PanelAddress panel, CFG_Node **views, U32 count)
+{
+  Axis2 run = uishell_tab_list_run;
+  F32 origin = uishell_tab_list_strip.p0.v[run] - floor_f32(uishell_tab_list_scroll);
+  B32 ok = 1;
+  for(U32 i = 0; i < count; i++)
+  {
+    B32 found = 0;
+    Rng1F32 shown = uishell_tab_motion_shown(views[i], &found);
+    UI_Box *tab = uishell_tab_list_box(panel, views[i]);
+    if(!found || ui_box_is_nil(tab) || dim_1f32(shown) < 1.f) { continue; }
+    B32 here = abs_f32(tab->rect.p0.v[run] - (origin + shown.min)) < 0.5f && abs_f32(tab->rect.p1.v[run] - (origin + shown.max)) < 0.5f;
+    if(!here) { fprintf(stderr, "  tab %u built at %.1f..%.1f, shown at %.1f..%.1f\n", i, tab->rect.p0.v[run], tab->rect.p1.v[run], origin + shown.min, origin + shown.max); }
+    ok = ok && here;
+  }
+  return ok;
+}
+
+// Steps frames after a change at `rate`, checking each against the one
+// before: every span moves part of the way to its target (within a pixel or
+// so of the eased value), the boxes are built where the spans show, the
+// notch follows the selected tab as it shows, and this holds with last
+// frame's tab boxes scribbled over. Returns the frames it took to settle on
+// the layout, or 0 if it never did.
+internal U32
+uishell_tab_motion_follow(Temp scratch, RD_WindowState *ws, CFG_Node *window, CFG_Node *owner, RD_PanelAddress panel,
+                          CFG_Node **views, U32 count, F32 rate, B32 *eased, B32 *built, B32 *notch_follows, B32 body)
+{
+  Rng1F32 prev[32];
+  for(U32 i = 0; i < count; i++) { prev[i] = uishell_tab_motion_shown(views[i], 0); }
+  for(U32 frame = 1; frame < 60; frame++)
+  {
+    // Last frame's boxes, scribbled over: anything reading them would show it.
+    for(U32 i = 0; i < count; i++)
+    {
+      UI_Box *tab = uishell_tab_list_box(panel, views[i]);
+      if(!ui_box_is_nil(tab)) { tab->rect = r2f32p(5000, 5000, 5001, 5001); tab->parent->rect = tab->rect; }
+    }
+    uishell_tab_motion_frame(scratch, ws, window, owner, rate);
+    B32 settled = 1;
+    for(U32 i = 0; i < count; i++)
+    {
+      Rng1F32 shown = uishell_tab_motion_shown(views[i], 0), target = uishell_tab_motion_target(views[i]);
+      F32 want0 = prev[i].min + (target.min - prev[i].min)*rate, want1 = prev[i].max + (target.max - prev[i].max)*rate;
+      B32 ok0 = abs_f32(shown.min - want0) <= 1.5f || shown.min == target.min;
+      B32 ok1 = abs_f32(shown.max - want1) <= 1.5f || shown.max == target.max;
+      if(!(ok0 && ok1))
+      {
+        *eased = 0;
+        fprintf(stderr, "  frame %u tab %u shown %.1f..%.1f, from %.1f..%.1f toward %.1f..%.1f\n", frame, i, shown.min, shown.max, prev[i].min, prev[i].max, target.min, target.max);
+      }
+      settled = settled && shown.min == target.min && shown.max == target.max;
+      prev[i] = shown;
+    }
+    *built = *built && uishell_tab_motion_built_as_shown(panel, views, count);
+    if(body)
+    {
+      Rng1F32 open = {0};
+      U32 opens = uishell_tab_list_open_seam(&open);
+      Rng1F32 sel = (uishell_tab_list_selected < uishell_tab_list_count) ? uishell_tab_list_shown[uishell_tab_list_selected] : r1f32(0, 0);
+      F32 origin = uishell_tab_list_strip.p0.v[uishell_tab_list_run] - floor_f32(uishell_tab_list_scroll);
+      Rng1F32 vis = r1f32(uishell_tab_list_visible.p0.v[uishell_tab_list_run], uishell_tab_list_visible.p1.v[uishell_tab_list_run]);
+      Rng1F32 tab = intersect_1f32(r1f32(origin + sel.min, origin + sel.max), vis);
+      if(dim_1f32(tab) > 8.f)
+      {
+        B32 under = opens == 1 && open.min >= tab.min - 0.5f && open.max <= tab.max + 0.5f;
+        if(!under) { fprintf(stderr, "  frame %u: notch %.1f..%.1f (%u open), selected tab shown at %.1f..%.1f\n", frame, open.min, open.max, opens, tab.min, tab.max); }
+        *notch_follows = *notch_follows && under;
+      }
+    }
+    if(settled) { return frame; }
+  }
+  return 0;
+}
+
+internal U32
+uishell_tab_motion_diagnostics(RD_WindowState *ws)
+{
+  Temp scratch = scratch_begin(0, 0);
+  UI_State *saved_ui = ui_state, *test_ui = ui_state_alloc();
+  ui_select_state(test_ui);
+  U32 failures = 0;
+  CFG_Node *window = cfg_node_from_id(ws->cfg_id);
+  CFG_Node *user = cfg_node_child_from_string(cfg_node_root(), str8_lit("user"));
+  CFG_Node *setting = cfg_node_child_from_string(user, str8_lit("tab_style"));
+  B32 had_setting = setting != &cfg_nil_node;
+  String8 old_setting = str8_copy(scratch.arena, setting->first->string);
+  if(!had_setting) { setting = cfg_node_new(rd_state->cfg, user, str8_lit("tab_style")); }
+  rd_tab_list_plan_hook = uishell_tab_list_capture;
+  F32 rate = 0.4f;
+  struct { char *style; RD_TabEdge edge; } cases[] =
+  {
+    {"body", RD_TabEdge_Top}, {"body", RD_TabEdge_Bottom}, {"side_list", RD_TabEdge_Left}, {"side_list", RD_TabEdge_Right},
+    {"rotated", RD_TabEdge_Left}, {"rotated", RD_TabEdge_Right}, {"line", RD_TabEdge_Top}, {"segmented", RD_TabEdge_Top},
+  };
+  for EachElement(c, cases)
+  {
+    String8 style = str8_cstring(cases[c].style);
+    RD_TabEdge edge_kind = cases[c].edge;
+    String8 edge = rd_tab_edge_names[edge_kind];
+    B32 body = rd_tab_style_from_name(style)->selected == RD_TabTreatment_Body;
+    cfg_node_new_replacef(rd_state->cfg, setting, "%S", style);
+    CFG_Node *owner = cfg_node_new(rd_state->cfg, window, str8_lit("workspace"));
+    RD_PanelAddress left = rd_fixture_leaf(rd_fixture_owner(owner));
+    RD_PanelAddress right = rd_fixture_split(left, Dir2_Right);
+    rd_fixture_view(right, str8_lit("text"), str8_zero(), 1);
+    CFG_Node *views[6];
+    U32 count = 4;
+    for(U32 i = 0; i < count; i++) { views[i] = rd_fixture_view(left, str8_lit("text"), str8_zero(), i == 0); }
+    UIShell_RegsScope(.window = ws->cfg_id, .panel = left) { uishell_dispatch_tab_command(push_str8f(scratch.arena, "tab_bar_%S", edge)); }
+    uishell_tab_list_watch = left;
+    rd_tab_list_reduce_motion_force = 0;
+    UIShell_RegsScope(.window = ws->cfg_id)
+    {
+      rd_panel_focus_mark(left);
+      uishell_tab_list_settle(scratch, ws, window, owner);
+      uishell_tab_motion_frame(scratch, ws, window, owner, rate);
+      Rng1F32 before[6];
+      for(U32 i = 0; i < count; i++) { before[i] = uishell_tab_motion_shown(views[i], 0); }
+
+      //- Opening a tab: it grows from nothing at its place; the others start
+      // where they were.
+      views[count] = rd_fixture_view(left, str8_lit("text"), str8_zero(), 1);
+      count += 1;
+      uishell_tab_motion_frame(scratch, ws, window, owner, rate);
+      {
+        B32 found = 0;
+        Rng1F32 grown = uishell_tab_motion_shown(views[count-1], &found);
+        Rng1F32 target = uishell_tab_motion_target(views[count-1]);
+        B32 old = 1;
+        for(U32 i = 0; i < count-1; i++) { Rng1F32 s = uishell_tab_motion_shown(views[i], 0); old &= s.min == before[i].min && s.max == before[i].max; }
+        B32 starts = found && old && dim_1f32(grown) == 0 && grown.min == target.min && dim_1f32(target) > 0;
+        fprintf(stderr, "%s tab motion %.*s %.*s: an opened tab starts with no length at its place (%.0f..%.0f, to %.0f..%.0f), the rest where they were\n",
+                starts ? "PASS" : "FAIL", str8_varg(style), str8_varg(edge), grown.min, grown.max, target.min, target.max);
+        failures += !starts;
+        B32 eased = 1, built = 1, notch = 1;
+        U32 frames = uishell_tab_motion_follow(scratch, ws, window, owner, left, views, count, rate, &eased, &built, &notch, body);
+        B32 ok = eased && frames > 1 && built && notch;
+        fprintf(stderr, "%s tab motion %.*s %.*s: it grows into its place from the layouts alone, built%s where shown, and settles there (%u frames)\n",
+                ok ? "PASS" : "FAIL", str8_varg(style), str8_varg(edge), body ? " and notched" : "", frames);
+        failures += !ok;
+      }
+
+      //- Reordering: the second tab moves right, past the third. Both start
+      // where they were and slide.
+      for(U32 i = 0; i < count; i++) { before[i] = uishell_tab_motion_shown(views[i], 0); }
+      UIShell_RegsScope(.panel = left, .tab = rd_view_address_from_cfg(views[1])) { uishell_dispatch_tab_command(str8_lit("move_tab_right")); }
+      uishell_tab_motion_frame(scratch, ws, window, owner, rate);
+      {
+        Rng1F32 moved = uishell_tab_motion_shown(views[1], 0), passed = uishell_tab_motion_shown(views[2], 0);
+        Rng1F32 moved_to = uishell_tab_motion_target(views[1]), passed_to = uishell_tab_motion_target(views[2]);
+        B32 starts = moved.min == before[1].min && moved.max == before[1].max && passed.min == before[2].min && passed.max == before[2].max &&
+          moved_to.min > before[1].min && passed_to.min < before[2].min;
+        fprintf(stderr, "%s tab motion %.*s %.*s: a reordered tab and the one it passes start where they were (%.0f -> %.0f, %.0f -> %.0f)\n",
+                starts ? "PASS" : "FAIL", str8_varg(style), str8_varg(edge), moved.min, moved_to.min, passed.min, passed_to.min);
+        failures += !starts;
+        B32 eased = 1, built = 1, notch = 1;
+        U32 frames = uishell_tab_motion_follow(scratch, ws, window, owner, left, views, count, rate, &eased, &built, &notch, body);
+        B32 ok = eased && frames > 1 && built && notch;
+        fprintf(stderr, "%s tab motion %.*s %.*s: they slide to their new places from the layouts alone, and settle there (%u frames)\n", ok ? "PASS" : "FAIL",
+                str8_varg(style), str8_varg(edge), frames);
+        failures += !ok;
+      }
+
+      //- Reduced motion, and animations off: the first frame is the layout.
+      for(U32 pass = 0; pass < 2; pass++)
+      {
+        rd_tab_list_reduce_motion_force = (pass == 0) ? 1 : 0;
+        views[count] = rd_fixture_view(left, str8_lit("text"), str8_zero(), 1);
+        CFG_Node *opened = views[count];
+        uishell_tab_motion_frame(scratch, ws, window, owner, pass == 0 ? rate : 1.f);
+        B32 at = 1;
+        for(U32 i = 0; i <= count; i++)
+        {
+          Rng1F32 s = uishell_tab_motion_shown(views[i], 0), t = uishell_tab_motion_target(views[i]);
+          at &= s.min == t.min && s.max == t.max;
+        }
+        Rng1F32 s = uishell_tab_motion_shown(opened, 0);
+        at &= dim_1f32(s) > 0;
+        fprintf(stderr, "%s tab motion %.*s %.*s: with %s, an opened tab's first frame is already the layout (%.0f..%.0f)\n", at ? "PASS" : "FAIL",
+                str8_varg(style), str8_varg(edge), pass == 0 ? "reduced motion" : "animations off", s.min, s.max);
+        failures += !at;
+        rd_fixture_remove(opened);
+        uishell_tab_list_settle(scratch, ws, window, owner);
+      }
+      rd_tab_list_reduce_motion_force = 0;
+    }
+    uishell_tab_list_watch = (RD_PanelAddress){0};
+    cfg_node_release(rd_state->cfg, owner);
+  }
+
+  //- A crowded strip: selecting another tab gives it the selected tab's room,
+  // and the shift eases.
+  String8 crowd_styles[] = {str8_lit("body"), str8_lit("line"), str8_lit("rotated")};
+  for EachElement(c, crowd_styles)
+  {
+    String8 style = crowd_styles[c];
+    RD_TabStyle *style_info = rd_tab_style_from_name(style);
+    B32 body = style_info->selected == RD_TabTreatment_Body;
+    cfg_node_new_replacef(rd_state->cfg, setting, "%S", style);
+    CFG_Node *owner = cfg_node_new(rd_state->cfg, window, str8_lit("workspace"));
+    RD_PanelAddress left = rd_fixture_leaf(rd_fixture_owner(owner));
+    RD_PanelAddress right = rd_fixture_split(left, Dir2_Right);
+    rd_fixture_view(right, str8_lit("text"), str8_zero(), 1);
+    CFG_Node *views[12];
+    for(U32 i = 0; i < ArrayCount(views); i++) { views[i] = rd_fixture_view(left, str8_lit("text"), str8_zero(), i == 0); }
+    if(style_info->side_text == RD_TabSideText_Rotated) UIShell_RegsScope(.window = ws->cfg_id, .panel = left) { uishell_dispatch_tab_command(str8_lit("tab_bar_left")); }
+    uishell_tab_list_watch = left;
+    rd_tab_list_reduce_motion_force = 0;
+    UIShell_RegsScope(.window = ws->cfg_id)
+    {
+      uishell_tab_list_settle(scratch, ws, window, owner);
+      uishell_tab_motion_frame(scratch, ws, window, owner, rate);
+      Rng1F32 before[ArrayCount(views)];
+      for(U32 i = 0; i < ArrayCount(views); i++) { before[i] = uishell_tab_motion_shown(views[i], 0); }
+      rd_fixture_select(views[2], 1);
+      uishell_tab_motion_frame(scratch, ws, window, owner, rate);
+      B32 old = 1, changes = 0;
+      for(U32 i = 0; i < ArrayCount(views); i++)
+      {
+        Rng1F32 s = uishell_tab_motion_shown(views[i], 0), t = uishell_tab_motion_target(views[i]);
+        old &= s.min == before[i].min && s.max == before[i].max;
+        changes |= t.min != before[i].min || t.max != before[i].max;
+      }
+      B32 starts = old && changes && uishell_tab_list_more;
+      fprintf(stderr, "%s tab motion %.*s crowded: selecting another tab moves tabs, starting from where they were\n", starts ? "PASS" : "FAIL", str8_varg(style));
+      failures += !starts;
+      B32 eased = 1, built = 1, notch = 1;
+      U32 frames = uishell_tab_motion_follow(scratch, ws, window, owner, left, views, ArrayCount(views), rate, &eased, &built, &notch, body);
+      B32 ok = eased && frames > 1 && built && notch;
+      fprintf(stderr, "%s tab motion %.*s crowded: the shift eases and settles on the layout (%u frames)\n", ok ? "PASS" : "FAIL", str8_varg(style), frames);
+      failures += !ok;
+    }
+    uishell_tab_list_watch = (RD_PanelAddress){0};
+    cfg_node_release(rd_state->cfg, owner);
+  }
+
+  rd_tab_list_reduce_motion_force = -1;
+  rd_tab_list_plan_hook = 0;
+  if(had_setting) { cfg_node_new_replacef(rd_state->cfg, setting, "%S", old_setting); }
+  else { cfg_node_release(rd_state->cfg, setting); }
+  ui_select_state(saved_ui);
+  ui_state_release(test_ui);
+  scratch_end(scratch);
+  return failures;
+}
+
 global String8 uishell_tab_edge_phase = {0};
 global U32 uishell_tab_edge_step = 0;
 global U32 uishell_tab_edge_failures = 0;
@@ -1276,6 +1583,7 @@ uishell_panel_diagnostics(RD_WindowState *ws)
   failures += uishell_panel_header_diagnostics(ws);
   failures += uishell_tab_list_diagnostics(ws);
   failures += uishell_tab_density_diagnostics(ws);
+  failures += uishell_tab_motion_diagnostics(ws);
   failures += !uishell_sidebar_docking_diagnostics(ws);
   failures += !uishell_border_diagnostics(ws);
   fprintf(stderr, "Panel diagnostics: %u failures\n", failures);

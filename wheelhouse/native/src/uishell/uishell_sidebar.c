@@ -2829,8 +2829,9 @@ uishell_sidebar_header_more_ui(UIShell_HeaderTabs *tabs)
 
 // While the panel's tab drop site (the header row, rd_panel_area_ui) has a
 // View drag, the gap between entries nearest the pointer takes it, marked
-// with an accent bar. The gap and the bar come from the list's layout.
-// Dropping a View beside itself changes nothing.
+// with an accent bar. The gap comes from the list's layout; the bar sits
+// between the entries where they show (shown spans, which ease after a
+// change). Dropping a View beside itself changes nothing.
 internal void
 uishell_sidebar_header_drop(UIShell_HeaderTabs *tabs, UI_Box *header, F32 height)
 {
@@ -2846,8 +2847,8 @@ uishell_sidebar_header_drop(UIShell_HeaderTabs *tabs, UI_Box *header, F32 height
   for(U64 i = gap; i < p->count && after == p->count; i++) { if(!l->hidden[i]) { after = i; } }
   if(before == p->count && after == p->count) { return; }
   F32 origin = p->rect.x0 - floor_f32(p->scroll_off);
-  F32 at = before == p->count ? origin + l->span[after].min - 2.f : after == p->count ? origin + l->span[before].max + 2.f :
-    origin + (l->span[before].max + l->span[after].min)*0.5f;
+  F32 at = before == p->count ? origin + l->shown[after].min - 2.f : after == p->count ? origin + l->shown[before].max + 2.f :
+    origin + (l->shown[before].max + l->shown[after].min)*0.5f;
   CFG_Node *prev = gap ? tabs->v[gap-1] : &cfg_nil_node;
   CFG_Node *next = gap < p->count ? tabs->v[gap] : &cfg_nil_node;
   RD_ViewAddress dragged = rd_state->drag_drop_regs->view;
@@ -4501,6 +4502,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
           editor->font_size = header_em;
           tl->key = uishell_sidebar_header_strip_key(header->key);
           tl->rect = r2f32p(lead_x, 0, lead_x + budget, header_h);
+          tl->allotted_len = budget;
           tl->edge = RD_TabEdge_Top;
           tl->style = rd_tab_style_from_name(rd_setting_from_name(str8_lit("sidebar_tab_style")));
           tl->dragged = tl->drop_at = tl->count;
@@ -4520,6 +4522,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
               tl->rect.x1 = lead_x + Min(budget, tabs.layout.content_len);
               tabs.layout = rd_tab_list_layout(scratch.arena, tl);
             }
+            rd_tab_list_animate(scratch.arena, tl, &tabs.layout);
           }
         }
         RD_TabListParams *tl = &tabs.list;

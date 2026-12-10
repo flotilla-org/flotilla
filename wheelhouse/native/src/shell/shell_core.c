@@ -6726,6 +6726,10 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
             }
           }
 
+          // The build and the notch take the shown spans: eased from the
+          // layouts before toward this one.
+          rd_tab_list_animate(scratch.arena, tl, &plan->tab_layout);
+
           if(rd_tab_list_plan_hook != 0) { rd_tab_list_plan_hook(panel->address, tl, &plan->tab_layout); }
 
           //- The selected tab's notch in the body edge facing the strip, from
