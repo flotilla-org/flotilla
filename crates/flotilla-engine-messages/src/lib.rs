@@ -147,6 +147,14 @@ pub struct Sessions {
     observed: tokio::sync::broadcast::Sender<SessionObserved>,
 }
 
+/// The thread a relaunch continues, and the earliest earlier launch of its crew identified with
+/// it: the one whose launch wrote where the harness keeps the thread.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EarlierThread {
+    pub thread: String,
+    pub started_by: String,
+}
+
 /// What this home's writer recorded of one of its sessions, as it recorded it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SessionObserved {
@@ -334,18 +342,23 @@ impl Sessions {
     /// session is named as its launch, `<session>#<n>`, so the earlier launches are the names its
     /// session prefixes with a lower number. A launch that never named its thread is passed over
     /// for the one before it; a crew with none starts afresh.
-    pub fn earlier_thread(&self, launch: &str, harness: &str) -> Result<Option<String>, String> {
+    pub fn earlier_thread(&self, launch: &str, harness: &str) -> Result<Option<EarlierThread>, String> {
         let Some((session, number)) = launch.rsplit_once('#').and_then(|(session, n)| Some((session, n.parse::<u64>().ok()?))) else {
             return Ok(None);
         };
         let prefix = format!("{session}#");
         let earlier = self.home.log().prefixed::<AgentSession>(&prefix).map_err(|error| format!("AgentSession {prefix}*: {error}"))?;
-        let identified = earlier.iter().filter_map(|record| {
-            let n = record.name().strip_prefix(&prefix)?.parse::<u64>().ok().filter(|n| *n < number)?;
-            let (recorded, thread) = record.state().identity()?;
-            (recorded == harness).then(|| (n, thread.to_owned()))
-        });
-        Ok(identified.max_by_key(|(n, _)| *n).map(|(_, thread)| thread))
+        let identified: Vec<(u64, &str, String)> = earlier
+            .iter()
+            .filter_map(|record| {
+                let n = record.name().strip_prefix(&prefix)?.parse::<u64>().ok().filter(|n| *n < number)?;
+                let (recorded, thread) = record.state().identity()?;
+                (recorded == harness).then(|| (n, record.name(), thread.to_owned()))
+            })
+            .collect();
+        let Some((_, _, thread)) = identified.iter().max_by_key(|(n, _, _)| *n) else { return Ok(None) };
+        let started_by = identified.iter().filter(|(_, _, other)| other == thread).min_by_key(|(n, _, _)| *n);
+        Ok(started_by.map(|(_, name, _)| EarlierThread { thread: thread.clone(), started_by: (*name).to_owned() }))
     }
 
     /// One keyed read of a session; absence means no such record.

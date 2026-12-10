@@ -614,7 +614,7 @@ impl TerminalControllerRuntime {
                     brief: materialized_brief,
                     environment: credential_env.clone(),
                     fulfilment_grants,
-                    resume: resume.map(|thread| thread.to_string()),
+                    resume,
                 })?;
                 let vessel_name = vessel_name_of(&*cards.vessels, context).await;
                 let version =

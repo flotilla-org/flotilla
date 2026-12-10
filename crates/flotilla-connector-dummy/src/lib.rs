@@ -12,7 +12,7 @@ pub const TEST_FEEDER: &str = "fearnought-test-feeder";
 /// How long the test feeder writes nothing after it starts: about as long as the Claude SDK
 /// feeder takes to load the SDK.
 const START_AFTER_MS: &str = "200";
-/// The scripted crew a dummy TUI runs, as the dummy environment vendor installs it.
+/// The scripted crew a dummy TUI runs; the dummy environment vendor installs it under this name.
 pub const CREW: &str = "flotilla-dummy-crew";
 /// The version the dummy crew reports, as a harness's `--version` does.
 pub const VERSION: &str = "1.0.0";
