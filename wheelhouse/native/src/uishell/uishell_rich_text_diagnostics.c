@@ -2138,7 +2138,8 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
               "a checklist's and a tasks document's media types resolve to their Renderers");
     String8 path = push_str8f(scratch.arena, "%S/state.events.jsonl", dir);
     // The shell task's output, with the colour and carriage returns a
-    // terminal command writes.
+    // terminal command writes. Its path goes into JSON escaped: a Windows
+    // path's backslashes would break the line.
     String8 output_path = push_str8f(scratch.arena, "%S/bilge.log", dir);
     write_data_to_file_path(output_path, str8_lit("\x1b[32mbilge pumped\x1b[0m\r\nall dry\n"));
     write_data_to_file_path(path, push_str8f(scratch.arena,
@@ -2151,7 +2152,7 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
       "{\"type\":\"StateSnapshot\",\"threadId\":\"g\",\"seq\":2,\"key\":\"tasks\",\"mediaType\":\"application/vnd.flotilla.tasks+json\",\"snapshot\":["
       "{\"id\":\"t1\",\"kind\":\"shell\",\"title\":\"Pump the bilge\",\"status\":\"completed\",\"startedAt\":1000,\"endedAt\":4000,\"toolCallId\":\"c1\","
       "\"output\":{\"path\":\"%S\",\"local\":true}},"
-      "{\"id\":\"t2\",\"kind\":\"subagent\",\"title\":\"Survey the reef\",\"status\":\"running\",\"startedAt\":2000,\"toolCallId\":\"c2\",\"childThreadId\":\"g-2\",\"awaited\":true}]}\n", output_path));
+      "{\"id\":\"t2\",\"kind\":\"subagent\",\"title\":\"Survey the reef\",\"status\":\"running\",\"startedAt\":2000,\"toolCallId\":\"c2\",\"childThreadId\":\"g-2\",\"awaited\":true}]}\n", escaped_from_raw_str8(scratch.arena, output_path)));
     String8 kinds[] = {str8_lit("checklist"), str8_lit("agent_tasks")};
     RD_IconKind icons[] = {RD_IconKind_CheckFilled, RD_IconKind_Threads};
     String8 names[] = {str8_lit("Checklist"), str8_lit("Agent Tasks")};
