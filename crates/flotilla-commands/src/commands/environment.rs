@@ -68,6 +68,13 @@ impl EnvironmentNoun {
                 let matches = cmd.try_get_matches_from(&tokens).map_err(crate::subject::format_parse_error)?;
                 let noun = <NounCommand as clap::FromArgMatches>::from_arg_matches(&matches).map_err(crate::subject::format_parse_error)?;
                 let mut resolved = noun.resolve()?;
+                let is_checkout =
+                    matches!(&resolved, Resolved::NeedsContext { command, .. } if matches!(command.action, CommandAction::Checkout { .. }));
+                if is_checkout && !environment_id.is_host() {
+                    return Err(format!(
+                        "a checkout is created on a host, not in environment {environment_id}: run it as `host <name> checkout ...`"
+                    ));
+                }
                 resolved.set_explicit_environment(environment_id);
                 Ok(resolved)
             }
@@ -178,5 +185,13 @@ mod tests {
                 ..
             } if environment_id == &EnvironmentId::host(HostId::new("alpha-env"))
         ));
+    }
+
+    #[test]
+    fn checkout_routed_to_a_non_host_environment_is_refused() {
+        let refused = parse(&["environment", "builder-1", "checkout", "create", "--branch", "feat"]).resolve().expect_err("refused");
+        assert!(refused.contains("not in environment builder-1"), "{refused}");
+        let at_host = parse(&["environment", "host:alpha-env", "checkout", "create", "--branch", "feat"]).resolve().expect("host route");
+        assert!(matches!(at_host, Resolved::NeedsContext { host: HostResolution::ExplicitEnvironment(_), .. }));
     }
 }

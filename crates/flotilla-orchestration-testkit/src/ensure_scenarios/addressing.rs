@@ -219,7 +219,7 @@ pub async fn convoy_explain_places_a_bare_role_in_its_one_project(factory: &dyn 
 }
 
 pub async fn ensure_roll_targets_the_running_convoy_home_over_an_explicit_other_host(factory: &dyn EnsureScenarioController) {
-    use flotilla_core::command_target::{RemoteDelivery, TargetHost, TargetReason};
+    use flotilla_core::command_target::{TargetHost, TargetReason};
     let (driver, _driver_reads, _clock, _temp) = standing_ensure_fixture(factory).await;
     driver.reconcile_convoy_ensures_once("flotilla").await.expect("initial admission");
     let (observer, _observer_reads, _observer_clock, _observer_temp) = standing_ensure_fixture_for(factory, "observer", false).await;
@@ -235,5 +235,4 @@ pub async fn ensure_roll_targets_the_running_convoy_home_over_an_explicit_other_
         .expect("resolve roll target");
     assert_eq!(target.host, TargetHost::Node(driver_root));
     assert_eq!(target.reason, TargetReason::RecordHome);
-    assert_eq!(target.delivery, RemoteDelivery::Command);
 }

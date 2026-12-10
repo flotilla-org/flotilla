@@ -1669,9 +1669,6 @@ pub enum CommandValue {
     ResourceDeleted(Box<ResourceJsonResponse>),
     ResourceAlreadyDeleted(Box<ResourceJsonResponse>),
     ResourceWatchEvent(Box<ResourceReadEnvelope>),
-    EnvironmentSpecRead {
-        spec: crate::EnvironmentSpec,
-    },
     IssuePage(IssueResultPage),
     IssuesByIds {
         items: Vec<crate::provider_data::Issue>,
@@ -2279,12 +2276,6 @@ mod tests {
                     })),
                 }],
             })),
-            CommandValue::EnvironmentSpecRead {
-                spec: crate::EnvironmentSpec {
-                    image: crate::ImageSource::Registry("ubuntu:24.04".into()),
-                    token_env_vars: vec!["GITHUB_TOKEN".into()],
-                },
-            },
             CommandValue::IssuePage(crate::issue_query::IssueResultPage { items: vec![], total: Some(10), has_more: true }),
             CommandValue::IssuesByIds { items: vec![] },
             CommandValue::ConvoyCreated { name: "my-convoy".into() },

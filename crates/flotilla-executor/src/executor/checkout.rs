@@ -21,33 +21,10 @@ pub(crate) fn checkout_is_local_owned(host_path: &QualifiedPath, local_host: &Ho
     host_path.host_name() == Some(local_host) || host_path.host_id().is_some()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CheckoutResolutionScope {
-    Any,
-    Local,
-    Host(HostName),
-    RemoteAny,
-}
-
 fn checkout_is_local(checkout_path: &QualifiedPath, checkout: &Checkout, local_host: &HostName) -> bool {
     match checkout.host_name.as_ref().or_else(|| checkout_path.host_name()) {
         Some(host_name) => host_name == local_host,
         None => checkout_is_local_owned(checkout_path, local_host),
-    }
-}
-
-pub(crate) fn checkout_matches_scope(
-    checkout_path: &QualifiedPath,
-    checkout: &Checkout,
-    local_host: &HostName,
-    scope: &CheckoutResolutionScope,
-) -> bool {
-    let effective_host_name = checkout.host_name.as_ref().or_else(|| checkout_path.host_name());
-    match scope {
-        CheckoutResolutionScope::Any => true,
-        CheckoutResolutionScope::Local => checkout_is_local(checkout_path, checkout, local_host),
-        CheckoutResolutionScope::RemoteAny => !checkout_is_local(checkout_path, checkout, local_host),
-        CheckoutResolutionScope::Host(target_host) => effective_host_name == Some(target_host),
     }
 }
 
@@ -86,7 +63,6 @@ pub(super) fn resolve_checkout_branch(
     selector: &CheckoutSelector,
     providers_data: &ProviderData,
     local_host: &HostName,
-    scope: &CheckoutResolutionScope,
 ) -> Result<String, String> {
     match selector {
         CheckoutSelector::Path(path) => {
@@ -95,14 +71,7 @@ pub(super) fn resolve_checkout_branch(
                 .checkouts
                 .iter()
                 .find(|(host_path, checkout)| {
-                    if !checkout_matches_scope(host_path, checkout, local_host, scope) {
-                        return false;
-                    }
-                    if checkout_is_local(host_path, checkout, local_host) {
-                        canonical_or_original(&host_path.path) == physical_path
-                    } else {
-                        host_path.path == *path
-                    }
+                    checkout_is_local(host_path, checkout, local_host) && canonical_or_original(&host_path.path) == physical_path
                 })
                 .map(|(_, checkout)| checkout.branch.clone())
                 .ok_or_else(|| format!("checkout not found: {}", path.display()))
@@ -112,7 +81,7 @@ pub(super) fn resolve_checkout_branch(
                 .checkouts
                 .iter()
                 .filter(|(host_path, checkout)| {
-                    checkout_matches_scope(host_path, checkout, local_host, scope)
+                    checkout_is_local(host_path, checkout, local_host)
                         && (checkout.branch == *query
                             || checkout.branch.contains(query)
                             || host_path.path.to_string_lossy().contains(query))

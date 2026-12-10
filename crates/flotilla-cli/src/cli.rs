@@ -1664,7 +1664,6 @@ pub(crate) fn format_command_result(result: &flotilla_protocol::commands::Comman
             format!("already deleted {api_version}/{}/{}/{name}", response.kind, response.namespace)
         }
         CommandValue::ResourceWatchEvent(response) => flotilla_protocol::output::json_pretty(response),
-        CommandValue::EnvironmentSpecRead { .. } => "environment spec read".to_string(),
         CommandValue::IssuePage(page) => format_issue_page_human(page),
         CommandValue::IssuesByIds { items } => format!("issues by ids: {} items", items.len()),
         CommandValue::ConvoyCreated { name } => format!("convoy created: {name}"),

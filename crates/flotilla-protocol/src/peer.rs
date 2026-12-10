@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{CommandValue, HostIdentity, NodeId, RepoIdentity, Step, StepOutcome, StepStatus};
+use crate::{CommandValue, HostIdentity, NodeId, RepoIdentity, StepStatus};
 
 /// Unified peer-to-peer wire payload used inside `Message::Peer`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -87,57 +87,6 @@ pub enum RoutedPeerMessage {
         remaining_hops: u8,
         error: Option<String>,
     },
-    RemoteStepRequest {
-        #[serde(default)]
-        trace_context: std::collections::BTreeMap<String, String>,
-        request_id: u64,
-        requester_node_id: NodeId,
-        target_node_id: NodeId,
-        remaining_hops: u8,
-        repo_identity: RepoIdentity,
-        /// Global step index of the first step in this batch on the requester.
-        ///
-        /// The responder emits batch-relative progress indices only. The
-        /// requester uses this offset when remapping them back onto the global
-        /// command step sequence.
-        step_offset: usize,
-        /// Every step in the batch is expected to target `target_node_id`.
-        /// The receiver should reject mismatched steps instead of trying to route them.
-        steps: Vec<Step>,
-    },
-    RemoteStepEvent {
-        request_id: u64,
-        requester_node_id: NodeId,
-        responder_node_id: NodeId,
-        remaining_hops: u8,
-        batch_step_index: usize,
-        batch_step_count: usize,
-        description: String,
-        status: StepStatus,
-    },
-    RemoteStepResponse {
-        request_id: u64,
-        requester_node_id: NodeId,
-        responder_node_id: NodeId,
-        remaining_hops: u8,
-        outcomes: Vec<StepOutcome>,
-    },
-    RemoteStepCancelRequest {
-        #[serde(default)]
-        trace_context: std::collections::BTreeMap<String, String>,
-        cancel_id: u64,
-        requester_node_id: NodeId,
-        target_node_id: NodeId,
-        remaining_hops: u8,
-        remote_step_request_id: u64,
-    },
-    RemoteStepCancelResponse {
-        cancel_id: u64,
-        requester_node_id: NodeId,
-        responder_node_id: NodeId,
-        remaining_hops: u8,
-        error: Option<String>,
-    },
 }
 
 impl PeerWireMessage {
@@ -146,10 +95,7 @@ impl PeerWireMessage {
     pub fn sanitize_trace_context(&mut self) {
         let context = match self {
             Self::Routed(
-                RoutedPeerMessage::CommandRequest { trace_context, .. }
-                | RoutedPeerMessage::RemoteStepRequest { trace_context, .. }
-                | RoutedPeerMessage::CommandCancelRequest { trace_context, .. }
-                | RoutedPeerMessage::RemoteStepCancelRequest { trace_context, .. },
+                RoutedPeerMessage::CommandRequest { trace_context, .. } | RoutedPeerMessage::CommandCancelRequest { trace_context, .. },
             ) => trace_context,
             _ => return,
         };
@@ -159,10 +105,7 @@ impl PeerWireMessage {
     pub fn trace_context(&self) -> Option<&std::collections::BTreeMap<String, String>> {
         match self {
             Self::Routed(
-                RoutedPeerMessage::CommandRequest { trace_context, .. }
-                | RoutedPeerMessage::RemoteStepRequest { trace_context, .. }
-                | RoutedPeerMessage::CommandCancelRequest { trace_context, .. }
-                | RoutedPeerMessage::RemoteStepCancelRequest { trace_context, .. },
+                RoutedPeerMessage::CommandRequest { trace_context, .. } | RoutedPeerMessage::CommandCancelRequest { trace_context, .. },
             ) => Some(trace_context),
             _ => None,
         }
@@ -200,8 +143,8 @@ pub enum CommandPeerEvent {
 mod tests {
     use super::*;
     use crate::{
-        Command, CommandAction, CommandValue, HostEnvironment, HostProviderStatus, HostSummary, NodeId, RepoSelector, StepAction,
-        StepExecutionContext, SystemInfo, ToolInventory,
+        Command, CommandAction, CommandValue, HostEnvironment, HostProviderStatus, HostSummary, NodeId, RepoSelector, SystemInfo,
+        ToolInventory,
     };
 
     fn sample_host_summary() -> HostSummary {
@@ -423,211 +366,6 @@ mod tests {
                 assert_eq!(error.as_deref(), Some("command not found"));
             }
             other => panic!("expected CommandCancelResponse, got {:?}", other),
-        }
-    }
-
-    #[test]
-    fn routed_remote_step_request_roundtrip() {
-        let msg = RoutedPeerMessage::RemoteStepRequest {
-            trace_context: Default::default(),
-            request_id: 43,
-            requester_node_id: NodeId::new("workstation"),
-            target_node_id: NodeId::new("feta"),
-            remaining_hops: 6,
-            repo_identity: RepoIdentity { authority: "github.com".into(), path: "owner/repo".into() },
-            step_offset: 2,
-            steps: vec![Step {
-                description: "Remove checkout".into(),
-                host: StepExecutionContext::Host(NodeId::new("feta")),
-                action: StepAction::RemoveCheckout { branch: "feature".into() },
-            }],
-        };
-        let json_value = serde_json::to_value(&msg).expect("serialize");
-        assert_eq!(json_value["requester_node_id"], "workstation");
-        assert_eq!(json_value["target_node_id"], "feta");
-        let json = serde_json::to_string(&msg).expect("serialize");
-        assert!(!json.contains("\"repo_path\""), "remote step request should not serialize repo root path: {json}");
-        let back: RoutedPeerMessage = serde_json::from_str(&json).expect("deserialize");
-        match back {
-            RoutedPeerMessage::RemoteStepRequest {
-                trace_context: _,
-                request_id,
-                requester_node_id,
-                target_node_id,
-                remaining_hops,
-                repo_identity,
-                step_offset,
-                steps,
-            } => {
-                assert_eq!(request_id, 43);
-                assert_eq!(requester_node_id, NodeId::new("workstation"));
-                assert_eq!(target_node_id, NodeId::new("feta"));
-                assert_eq!(remaining_hops, 6);
-                assert_eq!(repo_identity, RepoIdentity { authority: "github.com".into(), path: "owner/repo".into() });
-                assert_eq!(step_offset, 2);
-                assert_eq!(steps.len(), 1);
-            }
-            other => panic!("expected RemoteStepRequest, got {:?}", other),
-        }
-    }
-
-    #[test]
-    fn routed_remote_step_event_roundtrip() {
-        let msg = RoutedPeerMessage::RemoteStepEvent {
-            request_id: 43,
-            requester_node_id: NodeId::new("workstation"),
-            responder_node_id: NodeId::new("feta"),
-            remaining_hops: 6,
-            batch_step_index: 0,
-            batch_step_count: 1,
-            description: "Prepare terminal".into(),
-            status: StepStatus::Started,
-        };
-        let json = serde_json::to_string(&msg).expect("serialize");
-        let back: RoutedPeerMessage = serde_json::from_str(&json).expect("deserialize");
-        match back {
-            RoutedPeerMessage::RemoteStepEvent {
-                request_id,
-                requester_node_id,
-                responder_node_id,
-                remaining_hops,
-                batch_step_index,
-                batch_step_count,
-                description,
-                status,
-            } => {
-                assert_eq!(request_id, 43);
-                assert_eq!(requester_node_id, NodeId::new("workstation"));
-                assert_eq!(responder_node_id, NodeId::new("feta"));
-                assert_eq!(remaining_hops, 6);
-                assert_eq!(batch_step_index, 0);
-                assert_eq!(batch_step_count, 1);
-                assert_eq!(description, "Prepare terminal");
-                assert_eq!(status, StepStatus::Started);
-            }
-            other => panic!("expected RemoteStepEvent, got {:?}", other),
-        }
-    }
-
-    #[test]
-    fn routed_remote_step_response_roundtrip() {
-        let msg = RoutedPeerMessage::RemoteStepResponse {
-            request_id: 43,
-            requester_node_id: NodeId::new("workstation"),
-            responder_node_id: NodeId::new("feta"),
-            remaining_hops: 6,
-            outcomes: vec![StepOutcome::Completed, StepOutcome::Produced(CommandValue::Ok)],
-        };
-        let json = serde_json::to_string(&msg).expect("serialize");
-        let back: RoutedPeerMessage = serde_json::from_str(&json).expect("deserialize");
-        match back {
-            RoutedPeerMessage::RemoteStepResponse { request_id, requester_node_id, responder_node_id, remaining_hops, outcomes } => {
-                assert_eq!(request_id, 43);
-                assert_eq!(requester_node_id, NodeId::new("workstation"));
-                assert_eq!(responder_node_id, NodeId::new("feta"));
-                assert_eq!(remaining_hops, 6);
-                assert_eq!(outcomes, vec![StepOutcome::Completed, StepOutcome::Produced(CommandValue::Ok)]);
-            }
-            other => panic!("expected RemoteStepResponse, got {:?}", other),
-        }
-    }
-
-    #[test]
-    fn routed_remote_step_cancel_request_roundtrip() {
-        let msg = RoutedPeerMessage::RemoteStepCancelRequest {
-            trace_context: Default::default(),
-            cancel_id: 7,
-            requester_node_id: NodeId::new("workstation"),
-            target_node_id: NodeId::new("feta"),
-            remaining_hops: 6,
-            remote_step_request_id: 43,
-        };
-        let json = serde_json::to_string(&msg).expect("serialize");
-        let back: RoutedPeerMessage = serde_json::from_str(&json).expect("deserialize");
-        match back {
-            RoutedPeerMessage::RemoteStepCancelRequest {
-                trace_context: _,
-                cancel_id,
-                requester_node_id,
-                target_node_id,
-                remaining_hops,
-                remote_step_request_id,
-            } => {
-                assert_eq!(cancel_id, 7);
-                assert_eq!(requester_node_id, NodeId::new("workstation"));
-                assert_eq!(target_node_id, NodeId::new("feta"));
-                assert_eq!(remaining_hops, 6);
-                assert_eq!(remote_step_request_id, 43);
-            }
-            other => panic!("expected RemoteStepCancelRequest, got {:?}", other),
-        }
-    }
-
-    #[test]
-    fn routed_remote_step_cancel_response_roundtrip() {
-        let msg = RoutedPeerMessage::RemoteStepCancelResponse {
-            cancel_id: 7,
-            requester_node_id: NodeId::new("workstation"),
-            responder_node_id: NodeId::new("feta"),
-            remaining_hops: 6,
-            error: Some("remote step not found".into()),
-        };
-        let json = serde_json::to_string(&msg).expect("serialize");
-        let back: RoutedPeerMessage = serde_json::from_str(&json).expect("deserialize");
-        match back {
-            RoutedPeerMessage::RemoteStepCancelResponse { cancel_id, requester_node_id, responder_node_id, remaining_hops, error } => {
-                assert_eq!(cancel_id, 7);
-                assert_eq!(requester_node_id, NodeId::new("workstation"));
-                assert_eq!(responder_node_id, NodeId::new("feta"));
-                assert_eq!(remaining_hops, 6);
-                assert_eq!(error.as_deref(), Some("remote step not found"));
-            }
-            other => panic!("expected RemoteStepCancelResponse, got {:?}", other),
-        }
-    }
-    // Peer ingress keeps only bounded W3C context before forwarding; generated
-    // sizes cross the empty/512-byte boundary, including arbitrary extra keys.
-    #[hegel::test]
-    fn routed_trace_context_is_bounded_at_ingress(tc: hegel::TestCase) {
-        use hegel::generators as gs;
-        let size = tc.draw(gs::integers::<usize>().min_value(0).max_value(514));
-        let unicode = tc.draw(gs::booleans());
-        for size in [0, 1, 511, 512, 513, 514, size] {
-            let value = if unicode { "é".repeat(size) } else { "a".repeat(size) };
-            let context = std::collections::BTreeMap::from([
-                ("traceparent".into(), value.clone()),
-                ("tracestate".into(), value.clone()),
-                ("baggage".into(), "x".repeat(1024)),
-                ("unknown".into(), "opaque".into()),
-            ]);
-            for cancel in [false, true] {
-                let mut message = PeerWireMessage::Routed(if cancel {
-                    RoutedPeerMessage::CommandCancelRequest {
-                        trace_context: context.clone(),
-                        cancel_id: 1,
-                        requester_node_id: NodeId::new("a"),
-                        target_node_id: NodeId::new("b"),
-                        remaining_hops: 2,
-                        command_request_id: 1,
-                    }
-                } else {
-                    RoutedPeerMessage::RemoteStepCancelRequest {
-                        trace_context: context.clone(),
-                        cancel_id: 1,
-                        requester_node_id: NodeId::new("a"),
-                        target_node_id: NodeId::new("b"),
-                        remaining_hops: 2,
-                        remote_step_request_id: 1,
-                    }
-                });
-                message.sanitize_trace_context();
-                let retained = message.trace_context().expect("request context").clone();
-                assert!(!retained.contains_key("baggage") && !retained.contains_key("unknown"));
-                assert_eq!(retained.contains_key("traceparent"), value.len() <= 512 && value.is_ascii());
-                assert_eq!(retained.contains_key("tracestate"), value.len() <= 512 && value.is_ascii());
-                message.sanitize_trace_context();
-                assert_eq!(message.trace_context().expect("idempotent"), &retained);
-            }
         }
     }
 }
