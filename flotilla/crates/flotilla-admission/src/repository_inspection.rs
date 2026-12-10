@@ -5,7 +5,7 @@ use std::{
 
 use async_trait::async_trait;
 use flotilla_charter::ops_entry::OperationalEntryFile;
-use flotilla_resources::{Project, ProjectRepositoryRole, RepositoryKey, RepositorySpec, ResourceObject};
+use flotilla_resources::{Project, ProjectRepositoryRole, ReadResourceObject, RepositoryKey, RepositorySpec, ResourceProvenance};
 
 #[derive(Debug, Clone, PartialEq, Eq, bon::Builder)]
 pub struct LocalCheckoutInspection {
@@ -146,13 +146,19 @@ pub struct OperationalEntryInventory {
 
 /// Export the committed declaration inputs without parsing them with the running
 /// daemon. A pre-roll candidate applies its own parser to this inventory.
+///
+/// An ops member bound to a charter store is read on its binding host. Any other
+/// ops member is read only at its Project's home, which alone materializes it
+/// (`ProjectService::materialize_project_declaration`), so a replica Project's
+/// unbound members are reported as validated at that home.
 pub async fn inspect_project_ops_entries(
-    projects: &[ResourceObject<Project>],
+    projects: &[ReadResourceObject<Project>],
     paths: &BTreeMap<RepositoryKey, Vec<PathBuf>>,
     inspector: &dyn RepositoryInspector,
 ) -> Result<OperationalEntryInventory, String> {
     let mut inventory = OperationalEntryInventory::default();
-    for project in projects {
+    for read in projects {
+        let project = &read.object;
         for member in project.spec.repositories.iter().filter(|member| member.roles.contains(&ProjectRepositoryRole::Ops)) {
             if let Some(binding) = &member.charter_store {
                 if !inspector.owns_charter(&binding.host) {
@@ -163,6 +169,14 @@ pub async fn inspect_project_ops_entries(
                     path: format!("{}/{}/{}/{}", project.metadata.namespace, project.metadata.name, member.repo, path),
                     contents,
                 }));
+                continue;
+            }
+            if let ResourceProvenance::Replica { origin_root, .. } = &read.provenance {
+                inventory.unavailable.push(format!(
+                    "Project/{}: ops member {} is materialized only at the project's home {origin_root}",
+                    project.metadata.name,
+                    member.alias.as_deref().unwrap_or(&member.repo.0)
+                ));
                 continue;
             }
             let mut candidates = paths.get(&member.repo).cloned().unwrap_or_default();
@@ -244,4 +258,87 @@ pub fn collect_operational_entry_files(root: &Path, directory: &Path, files: &mu
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use flotilla_resources::{ObjectMeta, ProjectRepositorySpec, ProjectSpec, ResourceObject};
+
+    use super::*;
+
+    /// Identifies every path as a main checkout of one repository; entries are walked from disk.
+    struct CheckoutInspector;
+
+    #[async_trait]
+    impl RepositoryInspector for CheckoutInspector {
+        async fn inspect_path(&self, path: &Path, _: Option<&str>) -> Result<RepositoryInspection, String> {
+            Ok(RepositoryInspection {
+                spec: RepositorySpec::remote("https://github.com/example/ops")?,
+                checkout: LocalCheckoutInspection::builder()
+                    .path(path.to_path_buf())
+                    .host_ref("here".into())
+                    .git_ref("main".into())
+                    .is_main(true)
+                    .build(),
+                transport_url: None,
+                replaces_prior_repository: false,
+            })
+        }
+    }
+
+    fn ops_project(name: &str, provenance: ResourceProvenance) -> ReadResourceObject<Project> {
+        let spec = ProjectSpec::builder()
+            .display_name(name.to_string())
+            .default_workflow_ref("default".to_string())
+            .repositories(vec![ProjectRepositorySpec {
+                charter_store: None,
+                repo: RepositoryKey("ops".into()),
+                alias: Some("ops".into()),
+                roles: BTreeSet::from([ProjectRepositoryRole::Ops]),
+                subpath: None,
+                default_branch: None,
+            }])
+            .build();
+        let metadata = ObjectMeta {
+            name: name.into(),
+            namespace: "flotilla".into(),
+            resource_version: "1".into(),
+            labels: BTreeMap::new(),
+            annotations: BTreeMap::new(),
+            owner_references: Vec::new(),
+            finalizers: Vec::new(),
+            deletion_timestamp: None,
+            creation_timestamp: flotilla_store_testkit::fixed_now(),
+            merge: None,
+        };
+        ReadResourceObject { object: ResourceObject { metadata, spec, status: None }, provenance }
+    }
+
+    // Only a Project's home materializes its unbound ops members, so a host holding a checkout
+    // of another home's ops repository (a convoy's worktree, say) exports nothing from it for
+    // the pre-roll gate: what that checkout's branch says never reaches this host's daemon.
+    #[tokio::test]
+    async fn unbound_ops_members_are_inventoried_only_at_the_projects_home() {
+        let checkout = tempfile::tempdir().expect("ops checkout");
+        std::fs::create_dir(checkout.path().join("ops")).expect("ops directory");
+        std::fs::write(checkout.path().join("ops/governor.md"), "---\nkind: workflow_template\nname: governor\n---\n").expect("ops entry");
+        let paths = BTreeMap::from([(RepositoryKey("ops".into()), vec![checkout.path().to_path_buf()])]);
+        let replica = ResourceProvenance::Replica {
+            origin_root: flotilla_protocol::NodeId::new("home"),
+            last_synced_at: flotilla_store_testkit::fixed_now(),
+        };
+
+        let homed = inspect_project_ops_entries(&[ops_project("homed", ResourceProvenance::Local)], &paths, &CheckoutInspector)
+            .await
+            .expect("homed inventory");
+        assert_eq!(homed.entries.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(), ["flotilla/homed/ops/ops/governor.md"]);
+        assert!(homed.unavailable.is_empty(), "{:?}", homed.unavailable);
+
+        let elsewhere =
+            inspect_project_ops_entries(&[ops_project("elsewhere", replica)], &paths, &CheckoutInspector).await.expect("replica inventory");
+        assert!(elsewhere.entries.is_empty(), "{:?}", elsewhere.entries);
+        assert_eq!(elsewhere.unavailable, ["Project/elsewhere: ops member ops is materialized only at the project's home home"]);
+    }
 }

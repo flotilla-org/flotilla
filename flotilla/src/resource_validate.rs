@@ -30,12 +30,17 @@ use flotilla_environment::environment::command_image_cache;
 #[cfg(unix)]
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 #[cfg(unix)]
+use flotilla_protocol::NodeId;
+#[cfg(unix)]
 use flotilla_provider_runtime::ProcessCommandRunner;
 #[cfg(unix)]
-use flotilla_resources::{K8sResourceObject, Project, ReplicationClass, ResourceError, ResourceObject};
+use flotilla_resources::{
+    K8sResourceObject, Project, ReadResourceObject, ReplicationClass, ResourceError, ResourceObject, ResourceProvenance,
+    ORIGIN_ROOT_ANNOTATION,
+};
 use flotilla_store::validate_resource_document;
 #[cfg(unix)]
-use flotilla_store::{decode_stored_resource_document, REGISTERED_RESOURCE_KINDS};
+use flotilla_store::{decode_stored_resource_document, replica::LAST_SYNCED_AT_ANNOTATION, REGISTERED_RESOURCE_KINDS};
 #[cfg(unix)]
 use flotilla_vcs::{
     providers::git_worktree::GitWorktreeStrategy,
@@ -628,7 +633,28 @@ async fn validate_project_ops(
     paths: &BTreeMap<flotilla_resources::RepositoryKey, Vec<PathBuf>>,
     inspector: &dyn RepositoryInspector,
 ) -> Result<usize> {
-    validate_ops_inventory(&inspect_project_ops_entries(projects, paths, inspector).await.map_err(|error| eyre!(error))?)
+    let reads = projects.iter().map(listed_read).collect::<Result<Vec<_>>>()?;
+    validate_ops_inventory(&inspect_project_ops_entries(&reads, paths, inspector).await.map_err(|error| eyre!(error))?)
+}
+
+/// A listed Project with the provenance the daemon's read view annotated it with: another home's
+/// copy carries its origin root and when it was read, this host's own copy neither.
+#[cfg(unix)]
+fn listed_read(project: &ResourceObject<Project>) -> Result<ReadResourceObject<Project>> {
+    let annotations = &project.metadata.annotations;
+    let provenance = match annotations.get(ORIGIN_ROOT_ANNOTATION) {
+        None => ResourceProvenance::Local,
+        Some(origin_root) => {
+            let synced = annotations
+                .get(LAST_SYNCED_AT_ANNOTATION)
+                .ok_or_else(|| eyre!("Project/{}: replica copy has no `{LAST_SYNCED_AT_ANNOTATION}`", project.metadata.name))?;
+            let last_synced_at = chrono::DateTime::parse_from_rfc3339(synced)
+                .map_err(|error| eyre!("Project/{}: `{LAST_SYNCED_AT_ANNOTATION}`: {error}", project.metadata.name))?
+                .with_timezone(&chrono::Utc);
+            ResourceProvenance::Replica { origin_root: NodeId::new(origin_root.as_str()), last_synced_at }
+        }
+    };
+    Ok(ReadResourceObject { object: project.clone(), provenance })
 }
 
 #[cfg(unix)]
@@ -1574,6 +1600,13 @@ mod tests {
             .expect_err("candidate rejects unknown ops field");
         assert!(error.to_string().contains("governor.md"));
         assert!(error.to_string().contains("unknown_option"));
+        // Another home's Project, as the read view lists it: this host never materializes its
+        // ops entries, so its checkout here is not this host's gate.
+        let mut elsewhere = project.clone();
+        elsewhere.metadata.annotations.insert(ORIGIN_ROOT_ANNOTATION.into(), "home".into());
+        elsewhere.metadata.annotations.insert(LAST_SYNCED_AT_ANNOTATION.into(), flotilla_resources::clock::now().to_rfc3339());
+        let validated = validate_project_ops(&[elsewhere], &paths, &inspector).await.expect("validated at the project's home");
+        assert_eq!(validated, 0);
         // Exercise the actual candidate path against a previous-generation API,
         // including continued checking when a peer cannot provide local roots.
         use std::sync::atomic::{AtomicUsize, Ordering};

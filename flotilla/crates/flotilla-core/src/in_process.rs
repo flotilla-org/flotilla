@@ -4864,9 +4864,9 @@ impl InProcessDaemon {
         &self,
         namespace: &str,
     ) -> Result<flotilla_admission::repository_inspection::OperationalEntryInventory, String> {
-        let projects = self.listed::<Project>().definitions(namespace).await.map_err(|error| error.to_string())?;
+        let projects = self.listed::<Project>().resolved(namespace).await.map_err(|error| error.to_string())?;
         if !projects.iter().any(|project| {
-            project.spec.repositories.iter().any(|member| member.roles.contains(&flotilla_resources::ProjectRepositoryRole::Ops))
+            project.object.spec.repositories.iter().any(|member| member.roles.contains(&flotilla_resources::ProjectRepositoryRole::Ops))
         }) {
             return Ok(Default::default());
         }

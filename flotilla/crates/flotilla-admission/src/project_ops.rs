@@ -1795,7 +1795,7 @@ mod tests {
                 workflow.metadata.resource_version
             );
             // Candidate inventory reads the same bound head, despite no checkout.
-            let projects = engine.listed::<Project>().definitions("flotilla").await.expect("projects");
+            let projects = engine.listed::<Project>().resolved("flotilla").await.expect("projects");
             let inventory = crate::repository_inspection::inspect_project_ops_entries(&projects, &BTreeMap::new(), &*inspector)
                 .await
                 .expect("inventory");
