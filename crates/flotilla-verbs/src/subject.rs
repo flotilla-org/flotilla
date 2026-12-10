@@ -21,6 +21,7 @@ pub struct SubjectTable {
     pub described: &'static [Described],
     /// The address column holding the address of the subject's parent, the subject's address
     /// without its last segment, so a `where` can select one parent's subjects
-    /// (`convoy == row.subject`); none when the table names no parent column.
+    /// (`convoy == row.subject`); none when the table names no parent column. Resource tables
+    /// serve it; no engine table declares one yet.
     pub parent: Option<&'static str>,
 }

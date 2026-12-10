@@ -918,9 +918,6 @@ impl TableSource {
                 table = table.with_natural_references().with_read_fields().readable();
                 if let Some(subject) = subject {
                     table.columns.push(address_column(ADDRESS, "Address"));
-                    if let Some(parent) = subject.parent {
-                        table.columns.push(address_column(parent, "Parent"));
-                    }
                     table.subject = Some(flotilla_schema::Subject { kind: Some(subject.kind), field: ADDRESS.into() });
                 }
                 mark_scalar_columns(&mut table);
