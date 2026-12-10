@@ -619,7 +619,9 @@ async fn invoke_verb(socket: &std::path::Path, verb: &str, subject: &str, params
 // the convoy verbs on the main socket, which flotillad builds before its runtime installs the
 // engine's Convoy reads. Invoked on `ROLE@project` as the CLI invokes them, resume delivers the
 // operator's turn to a stalled crew, which then lands, and abandon ends another stalled convoy:
-// neither is refused as broken for want of a convoy table.
+// neither is refused as broken for want of a convoy table. Resume names its vessel by a lenient
+// name, which it resolves, and answers whether the prompt was delivered or queued; a name no
+// vessel of the convoy has is refused with the reason (#4760).
 #[tokio::test(start_paused = true)]
 async fn an_operator_resumes_and_abandons_convoys_through_their_verbs() {
     let fleet = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
@@ -633,9 +635,18 @@ async fn an_operator_resumes_and_abandons_convoys_through_their_verbs() {
     let _serving = fleet.serve_socket(&socket);
     let turns = fleet.counts().turns_received;
 
-    let params = serde_json::json!({ "prompt": "Operator note: the API is stable now.", "vessel": null, "role": null });
+    let prompt = "Operator note: the API is stable now.";
+    let params = serde_json::json!({ "prompt": prompt, "vessel": "nowhere", "role": null });
+    let (status, answer) = invoke_verb(&socket, "convoy.resume", &to_resume, params).await;
+    assert_eq!((status, &answer["outcomes"][0]["status"]), (200, &serde_json::json!("refused")), "convoy.resume: {answer}");
+    assert!(answer["outcomes"][0]["reason"].as_str().is_some_and(|reason| reason.contains("nowhere")), "convoy.resume: {answer}");
+    let vessels = fleet.list::<flotilla_resources::Vessel>().await;
+    let vessel = vessels.iter().find(|vessel| vessel.spec.convoy_ref == resumed).expect("the resumed convoy's vessel");
+    let params = serde_json::json!({ "prompt": prompt, "vessel": vessel.spec.vessel_name, "role": null });
     let (status, answer) = invoke_verb(&socket, "convoy.resume", &to_resume, params).await;
     assert_eq!((status, &answer["outcomes"][0]["status"]), (200, &serde_json::json!("done")), "convoy.resume: {answer}");
+    let told = &answer["outcomes"][0]["result"]["kind"];
+    assert!(told == "convoy_brief_delivered" || told == "convoy_brief_queued", "convoy.resume says what became of the prompt: {answer}");
     fleet.wait("Landed", in_phase(&resumed, ConvoyPhase::Landed)).await;
     assert_eq!(fleet.counts().turns_received, turns + 1, "the operator's turn reached the crew");
 

@@ -222,7 +222,8 @@ fn outcome(subject: &Subject, ran: Result<Option<Value>, Failure>) -> Outcome {
 /// The request's parameters as the verb's own type. A null value is unset, and a literal default
 /// fills an unset parameter; deserialization refuses a missing required parameter or a value of
 /// the wrong type. The route checks what the type cannot: that every name is declared, that an
-/// enum's value is one of its options, and that a subject parameter names its kind.
+/// enum's value is one of its options, and that a subject parameter given as an address names its
+/// kind.
 fn params(entry: &Entry, given: Map<String, Value>) -> Result<Params, Refusal> {
     let declared = &entry.declaration.params;
     let mut params = entry.defaults.clone();
@@ -235,9 +236,9 @@ fn params(entry: &Entry, given: Map<String, Value>) -> Result<Params, Refusal> {
             (ParamType::Enum, Value::String(text)) if !param.options.contains(&text.as_str()) => {
                 return Err(Refusal::Invalid(format!("parameter `{name}`: `{text}` is not one of {}", param.options.join(", "))));
             }
+            // Text that is no address is a name the verb resolves.
             (ParamType::Subject(kind), Value::String(text)) => {
-                let address: Address = text.parse().map_err(|error| Refusal::Invalid(format!("parameter `{name}`: {error}")))?;
-                if address.kind() != kind {
+                if text.parse::<Address>().is_ok_and(|address| address.kind() != kind) {
                     return Err(Refusal::Invalid(format!("parameter `{name}`: `{text}` is not a {kind}")));
                 }
             }

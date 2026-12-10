@@ -626,6 +626,7 @@ fn sessions_of_coder() -> flotilla_verbs::SubjectTable {
         table: "agent_session",
         address: |row| CODER.parse::<Address>().ok()?.child(Kind::Session, row["resource.name"].as_str()?).ok(),
         described: &[],
+        parent: None,
     }
 }
 
@@ -873,4 +874,68 @@ async fn a_client_reads_the_convoy_verbs_from_the_daemons_watches() {
         assert_eq!(rigging_verbs::applies(abandon, &row), expected, "{phase:?}");
         assert_eq!(rigging_verbs::confirm_text(abandon, &row).as_deref(), Some("Abandon convoy-a? Uncommitted work may be lost."));
     }
+}
+
+// Behaviour (#4760, binnacle#289 ruling 3): a subject picker reads a convoy's vessels. A read
+// that binds the invoking convoy row's address as `bind.row.subject` reads only that convoy's
+// vessels with `convoy == row.subject`, each addressed under it, and a watch so bound sends only
+// their changes. The same `where` unbound is `invalid_filter`, a variable no table declares is
+// `invalid_request`, and a non-canonical address is `type_mismatch`.
+#[tokio::test(start_paused = true)]
+async fn a_bound_row_subject_picks_one_convoys_vessels() {
+    use super::table_tests::{call, condition, decode, error_body};
+    use futures::StreamExt;
+    let (dir, daemon) = super::super::tests::empty_daemon().await;
+    let namespace = daemon.provisioning_namespace().await;
+    let mut launches = Vec::new();
+    for record in ["convoy-a", "convoy-b"] {
+        let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("flotilla".into()).build();
+        let convoy =
+            flotilla_engine_convoys_testkit::convoy(&namespace, record, spec, flotilla_engine_convoys_testkit::single_agent("coder"));
+        launches.push(admit_convoy(&daemon, convoy).await);
+    }
+    let engine = crate::testkits::engine::engine(&daemon);
+    for launch in &launches {
+        engine.vessels.request(launch, "work", "home");
+    }
+    let router = routed(&daemon, dir.path());
+    let convoys = rows(&router, &format!("/tables/convoys/rows?namespace={namespace}")).await;
+    let subject = convoys.iter().find(|row| row["metadata.name"] == json!(launches[0])).expect("convoy-a's row")["address"].clone();
+    let subject = subject.as_str().expect("an address").to_owned();
+    let picker = format!(
+        "/tables/vessels/rows?namespace={namespace}&where={}&bind.row.subject={}",
+        condition("convoy == row.subject"),
+        condition(&subject)
+    );
+    let picked = rows(&router, &picker).await;
+    let read = |row: &Row| (row["spec.convoy_ref"].clone(), row["convoy"].clone(), row["address"].clone());
+    assert_eq!(
+        picked.iter().map(read).collect::<Vec<_>>(),
+        [(json!(launches[0]), json!(subject), json!(format!("{subject}/vessel:work")))]
+    );
+
+    for (query, code) in [
+        (format!("where={}", condition("convoy == row.subject")), "invalid_filter"),
+        (format!("where={}&bind.row.other={}", condition("convoy == row.subject"), condition(&subject)), "invalid_request"),
+        (format!("where={}&bind.row.subject=convoy%3Aa%2F", condition("convoy == row.subject")), "type_mismatch"),
+    ] {
+        let response = call(&router, &format!("/tables/vessels/rows?namespace={namespace}&{query}"), false).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{query}");
+        assert_eq!(error_body(response).await["code"], code, "{query}");
+    }
+
+    let response = call(&router, &format!("{picker}&watch"), false).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut stream = response.into_body().into_data_stream();
+    let mut next = async || decode(&stream.next().await.expect("a message").expect("bytes"), false);
+    while !next().await.iter().any(|message| matches!(message, Message::Synced { .. })) {}
+    let other = engine.vessels.request(&launches[1], "review", "home");
+    let own = engine.vessels.request(&launches[0], "review", "home");
+    let changed = loop {
+        let messages = next().await;
+        if let Some(Message::Upsert { row, .. }) = messages.into_iter().find(|message| matches!(message, Message::Upsert { .. })) {
+            break row;
+        }
+    };
+    assert_eq!((&changed["metadata.name"], &changed["convoy"]), (&json!(own), &json!(subject)), "not {other}");
 }

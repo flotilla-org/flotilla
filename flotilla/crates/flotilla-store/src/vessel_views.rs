@@ -546,7 +546,10 @@ impl VesselViews {
                     feeders: &joined.feeders,
                     checkouts: &joined.checkouts,
                 };
-                let object = record.read_view(&self.namespace, joins);
+                let mut object = record.read_view(&self.namespace, joins);
+                if let Some(address) = joins.convoy.and_then(|convoy| crate::ConvoyIdentity::of(convoy).address()) {
+                    object.metadata.annotations.insert(flotilla_resources::CONVOY_ADDRESS_ANNOTATION.to_owned(), address.to_string());
+                }
                 let provenance = if record.home == here {
                     ResourceProvenance::Local
                 } else {
