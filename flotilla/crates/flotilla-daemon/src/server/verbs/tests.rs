@@ -132,7 +132,7 @@ async fn the_registered_verbs_are_not_broken() {
     let registry = crate::runtime::verb_registry(Some(Arc::clone(&daemon)), Some(Arc::new(Unrouted))).expect("each verb registered once");
     let subjects = tables::SubjectTables::new(registry.subjects());
     let stores = tables::Catalog::stores(daemon.resource_reads(), Some(daemon.decided_store()), subjects, "test".into());
-    let (catalog, unmatched) = Catalog::checked(registry, &StoredSubjects::new(stores));
+    let (catalog, unmatched) = Catalog::checked(registry, &StoredSubjects::new(stores).expect("subject tables"));
     for entry in catalog.entries() {
         assert_eq!(entry.broken, None, "{}", entry.declaration.name);
     }

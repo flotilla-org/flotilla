@@ -210,7 +210,8 @@ impl HttpRouter {
         self.subjects = SubjectTables::new(registry.subjects());
         let verbs = self.verbs.take().unwrap_or_else(|| {
             let stores = Catalog::stores(self.reads.clone(), table_api::store(&self), self.subjects.clone(), self.incarnation.clone());
-            let subjects = verbs::subjects::StoredSubjects::new(stores);
+            // A subject table the router cannot describe leaves its verbs broken: refuse to build.
+            let subjects = verbs::subjects::StoredSubjects::new(stores).unwrap_or_else(|error| panic!("{error}"));
             Arc::new(verbs::serve(registry, Arc::new(subjects)))
         });
         self.derived = vec![Arc::new(verbs.tables())];
