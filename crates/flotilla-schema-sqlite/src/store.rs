@@ -126,6 +126,20 @@ pub struct Snapshot {
     /// so its rows are not the record.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unread: bool,
+    /// Each table of `rows`, named: what a snapshot sent to another store carries, so a build
+    /// whose tables differ restores the rows by name. Empty for a snapshot of this store's own
+    /// tables, whose rows are positional in them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tables: Vec<TableHeader>,
+}
+
+/// One table of a [`Snapshot`]'s rows, named once: the fields from the root that reach it (none
+/// for the root), its key columns (the owner's left out) and its data columns, in row order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TableHeader {
+    pub path: Vec<String>,
+    pub key: Vec<String>,
+    pub columns: Vec<String>,
 }
 
 /// An earlier entry a [`Snapshot`] carries, with the change it belongs to.
@@ -2377,15 +2391,21 @@ impl Ctx<'_> {
             if self.conn.prepare_cached(root)?.query_row([id.0], |_| Ok(())).optional()?.is_some() {
                 return Err(exists());
             }
-            let tables = self.sql(snapshot.kind)?.tables.len();
-            if snapshot.rows.tables.len() != tables || snapshot.rows.tables[0].len() != 1 {
-                return Err(Malformed::Shape { table: self.sql(snapshot.kind)?.tables[0].name.clone() }.into());
-            }
-            let mut ops = vec![Op::Root { values: snapshot.rows.tables[0][0].values.clone() }];
-            for (table, rows) in snapshot.rows.tables.iter().enumerate().skip(1) {
-                ops.extend(rows.iter().map(|row| Op::Insert { table, key: row.key.clone(), values: row.values.clone() }));
-            }
-            if snapshot.unread {
+            let sql = self.sql(snapshot.kind)?;
+            let mut ops = match snapshot.tables.is_empty() {
+                true => {
+                    if snapshot.rows.tables.len() != sql.tables.len() || snapshot.rows.tables[0].len() != 1 {
+                        return Err(Malformed::Shape { table: sql.tables[0].name.clone() }.into());
+                    }
+                    let mut ops = vec![Op::Root { values: snapshot.rows.tables[0][0].values.clone() }];
+                    for (table, rows) in snapshot.rows.tables.iter().enumerate().skip(1) {
+                        ops.extend(rows.iter().map(|row| Op::Insert { table, key: row.key.clone(), values: row.values.clone() }));
+                    }
+                    ops
+                }
+                false => sql.lower_snapshot(&snapshot.tables, &snapshot.rows)?,
+            };
+            if snapshot.unread && !ops.contains(&Op::Unread) {
                 ops.push(Op::Unread);
             }
             self.put_objects(&snapshot.rows.objects)?;
@@ -2940,6 +2960,7 @@ impl Ctx<'_> {
             created_at: None,
             entries: Vec::new(),
             unread,
+            tables: Vec::new(),
         }))
     }
 
@@ -2947,6 +2968,7 @@ impl Ctx<'_> {
     /// snapshots carry: what a snapshot sends, and what a restore records.
     fn snapshot_with_cause(&mut self, id: ResourceId) -> Result<Option<Snapshot>, StoreError> {
         let Some(mut snapshot) = self.snapshot(id)? else { return Ok(None) };
+        snapshot.tables = self.sql(snapshot.kind)?.headers();
         snapshot.cause = self.last_change(id)?;
         snapshot.created_at = self.created(id)?;
         let carried = self.runtime.carriers.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(&snapshot.kind).cloned();
