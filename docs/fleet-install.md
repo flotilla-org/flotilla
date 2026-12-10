@@ -247,6 +247,15 @@ floor does not bypass the memory check. Missing or malformed pressure
 observations refuse with a diagnostic. Relieve the reported pressure or free
 space, then retry the installer.
 
+Beside the store validation, and while the old daemon still runs, the
+candidate reads this host's configuration as its start would:
+`flotillad --config-dir … --state-dir … --check-config` loads `daemon.toml`,
+`hosts.toml`, the blob stores and `drydock.toml`, and asks each drydockd it names
+for its providers, without opening the store or binding a socket. It exits 1 with
+the error the start would print (a drydock instance named like a built-in
+environment provider, `docker` or `host-direct`, say), and the install stops
+with no generation switched.
+
 Normal health confirmation waits 90 seconds, allowing the daemon's first
 60-second pending-phase warning to arrive. A structured
 `daemon startup phase remains pending` warning written since this activation

@@ -1815,6 +1815,77 @@ mod test_git_repo;
 #[cfg(test)]
 mod tests;
 
+/// This host's `drydock.toml`, and the provider instances each drydockd it names lists.
+#[cfg(unix)]
+pub(crate) struct DrydockComposition {
+    configuration: drydock::config::Config,
+    settings: flotilla_config::drydock::DrydockSettings,
+    /// Each other drydockd that answered.
+    drydockds: Vec<ListedDrydockd>,
+}
+
+/// A drydockd this flotillad drives, and the provider instances it listed, by name and module.
+#[cfg(unix)]
+struct ListedDrydockd {
+    publication: flotilla_protocol::provider::PublicationId,
+    api: Arc<dyn drydock::api::ProviderApi>,
+    instances: Vec<(String, String)>,
+}
+
+#[cfg(unix)]
+impl DrydockComposition {
+    /// Read `drydock.toml` (none: `None`) and ask each drydockd it names for its providers. Reads only:
+    /// nothing is started, bound or written.
+    pub(crate) async fn read(config: &ConfigStore) -> Result<Option<Self>, String> {
+        let path = config.base_path().as_path().join("drydock.toml");
+        let text = match tokio::fs::read_to_string(&path).await {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(format!("read drydock provider configuration: {error}")),
+        };
+        let (provider_text, settings) = flotilla_config::drydock::split_configuration(&text)?;
+        let configuration = drydock::config::Config::parse(&provider_text)?;
+        let mut drydockds = Vec::new();
+        for drydockd in &settings.drydockds {
+            let client: Arc<dyn drydock::api::ProviderApi> = Arc::new(
+                drydock::client::Client::unix(&drydockd.socket).map_err(|error| format!("drydockd {}: {error}", drydockd.publication))?,
+            );
+            // A drydockd that does not answer registers nothing: kinds naming it stay unmet.
+            match drydock::api::ProviderApi::providers(&*client).await {
+                Ok(declarations) => {
+                    let instances = declarations.into_iter().map(|declaration| (declaration.provider, declaration.module)).collect();
+                    drydockds.push(ListedDrydockd { publication: drydockd.publication.clone(), api: client, instances });
+                }
+                Err(error) => {
+                    warn!(drydockd = %drydockd.publication, %error, "drydockd did not list its providers; kinds naming it stay unmet")
+                }
+            }
+        }
+        Ok(Some(Self { configuration, settings, drydockds }))
+    }
+
+    fn embedded(&self) -> Vec<(String, String)> {
+        self.configuration.providers.iter().map(|(name, provider)| (name.clone(), provider.module.clone())).collect()
+    }
+
+    /// Refuse an instance named twice, or named like one of `taken`, the environment providers
+    /// already registered beside it.
+    pub(crate) fn refuse_duplicates(&self, mut taken: std::collections::BTreeSet<String>) -> Result<(), String> {
+        let listed = self.drydockds.iter().flat_map(|drydockd| drydockd.instances.iter());
+        for (name, _) in self.embedded().iter().chain(listed) {
+            if !taken.insert(name.clone()) {
+                return Err(duplicate_instance(name));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+fn duplicate_instance(name: &str) -> String {
+    format!("duplicate environment provider instance {name}")
+}
+
 /// Optional provider-only Drydock configuration, served by drydock's daemon
 /// embedded here: it supervises the hosts and keeps each vessel's key and
 /// exposures under the state directory, across restarts. The drydockds named
@@ -1822,16 +1893,10 @@ mod tests;
 /// ProviderApi.
 #[cfg(unix)]
 async fn compose_drydock(config: &ConfigStore, registry: &mut ProviderRegistry) -> Result<(), String> {
-    let path = config.base_path().as_path().join("drydock.toml");
-    let text = match tokio::fs::read_to_string(&path).await {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(format!("read drydock provider configuration: {error}")),
-    };
-    let (provider_text, settings) = flotilla_config::drydock::split_configuration(&text)?;
-    let configuration = drydock::config::Config::parse(&provider_text)?;
-    if !configuration.providers.is_empty() {
-        let instances: Vec<(String, String)> = configuration.providers.iter().map(|(name, p)| (name.clone(), p.module.clone())).collect();
+    let Some(composition) = DrydockComposition::read(config).await? else { return Ok(()) };
+    let instances = composition.embedded();
+    let DrydockComposition { configuration, settings, drydockds } = composition;
+    if !instances.is_empty() {
         // A missing bundled host leaves its providers advertised as missing-tool.
         let hosts = drydock::daemon::HostOption::installed().await.unwrap_or_else(|error| {
             warn!(%error, "drydock's bundled host is not installed; its providers stay missing-tool unless drydock-host is on PATH");
@@ -1854,21 +1919,8 @@ async fn compose_drydock(config: &ConfigStore, registry: &mut ProviderRegistry) 
         register_drydock_providers(registry, daemon, instances, settings.publication.clone(), &settings.lab_reach, &settings.capture)
             .await?;
     }
-    for drydockd in &settings.drydockds {
-        let client: Arc<dyn drydock::api::ProviderApi> = Arc::new(
-            drydock::client::Client::unix(&drydockd.socket).map_err(|error| format!("drydockd {}: {error}", drydockd.publication))?,
-        );
-        // A drydockd that does not answer registers nothing: kinds naming it stay unmet.
-        let declarations = match drydock::api::ProviderApi::providers(&*client).await {
-            Ok(declarations) => declarations,
-            Err(error) => {
-                warn!(drydockd = %drydockd.publication, %error, "drydockd did not list its providers; kinds naming it stay unmet");
-                continue;
-            }
-        };
-        let instances = declarations.into_iter().map(|declaration| (declaration.provider, declaration.module)).collect();
-        register_drydock_providers(registry, client, instances, Some(drydockd.publication.clone()), &settings.lab_reach, &settings.capture)
-            .await?;
+    for ListedDrydockd { publication, api, instances } in drydockds {
+        register_drydock_providers(registry, api, instances, Some(publication), &settings.lab_reach, &settings.capture).await?;
     }
     Ok(())
 }
@@ -1886,7 +1938,7 @@ async fn register_drydock_providers(
     use flotilla_environment::environment::{drydock::DrydockEnvironmentProvider, EnvironmentProvider};
     for (name, module) in instances {
         if registry.environment_providers.contains_key(&name) {
-            return Err(format!("duplicate environment provider instance {name}"));
+            return Err(duplicate_instance(&name));
         }
         let adapter: Arc<dyn EnvironmentProvider> = Arc::new(
             DrydockEnvironmentProvider::new(

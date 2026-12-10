@@ -1412,6 +1412,13 @@ validate_stopped_store() {
   "$candidate" --config-dir "$DAEMON_CONFIG_DIR" --state-dir "$DAEMON_STATE_DIR" resource validate --from-store "$@" 9>&-
 }
 
+# The candidate reads this host's configuration as its start would (daemon.toml, drydock.toml and
+# the provider instances each drydockd lists), opening no store and binding no socket.
+check_candidate_config() {
+  local candidate="$1"
+  "$candidate" --config-dir "$DAEMON_CONFIG_DIR" --state-dir "$DAEMON_STATE_DIR" --check-config 9>&-
+}
+
 # An offline install without --start: the links switch and the stopped service is pointed at the
 # new generation, and nothing starts it.
 install_without_starting() {
@@ -1450,6 +1457,9 @@ activate_staged_generation() {
       validate_live_store "$release/bin/flotilla" "${validation_args[@]}" \
         || die "candidate generation $generation failed live-store or frozen-reference validation"
     fi
+    printf 'fleet-install: checking this host'"'"'s daemon configuration with candidate generation %s\n' "$generation"
+    check_candidate_config "$release/bin/flotillad" \
+      || die "candidate generation $generation refused this host's daemon configuration; no generation switched"
   fi
   # Verification is the only activation step that needs this process's work
   # directory. Release it before service mutation so interruption cannot leak

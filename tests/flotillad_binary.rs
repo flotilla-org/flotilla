@@ -1,4 +1,8 @@
-use std::{collections::BTreeSet, process::Command};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
 
 #[test]
 fn installed_package_exposes_flotillad_binary() {
@@ -69,4 +73,83 @@ fn executable_identity_is_shared_with_libraries() {
     assert!(std::panic::catch_unwind(|| flotilla_daemon_api::build_info::initialize_build_id("")).is_err());
     assert!(std::panic::catch_unwind(|| flotilla_daemon_api::build_info::initialize_build_id("conflicting-build")).is_err());
     assert_eq!(flotilla_daemon_api::build_info::build_id(), env!("FLOTILLA_BUILD_ID"));
+}
+
+/// A host's flotillad directories, short enough under `/tmp` for its socket, with a private home.
+struct Host {
+    root: tempfile::TempDir,
+}
+
+impl Host {
+    fn new() -> Self {
+        let host = Self { root: tempfile::Builder::new().prefix("fd-config.").tempdir_in("/tmp").expect("host directory") };
+        std::fs::create_dir_all(host.config()).expect("config directory");
+        std::fs::create_dir_all(host.root.path().join("home")).expect("home");
+        std::fs::write(host.config().join("daemon.toml"), "host_name = \"config-check\"\nmachine_id = \"config-check\"\n")
+            .expect("daemon.toml");
+        host
+    }
+
+    fn config(&self) -> PathBuf {
+        self.root.path().join("config")
+    }
+
+    fn state(&self) -> PathBuf {
+        self.root.path().join("state")
+    }
+
+    /// drydock.toml declaring a Docker Sandboxes instance named like the built-in Docker provider.
+    fn clash_with_docker(&self) {
+        std::fs::write(self.config().join("drydock.toml"), "[providers.docker]\nmodule = \"docker_sandboxes\"\n").expect("drydock.toml");
+    }
+
+    /// flotillad over these directories; a start ends on its own after a second without clients.
+    fn flotillad(&self, arguments: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_flotillad"))
+            .arg("--config-dir")
+            .arg(self.config())
+            .arg("--state-dir")
+            .arg(self.state())
+            .args(arguments)
+            .env("HOME", self.root.path().join("home"))
+            .env("TENDER_ROOT", self.root.path().join("tender"))
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("XDG_STATE_HOME")
+            .output()
+            .expect("flotillad runs")
+    }
+
+    /// Every file under `directory`, with its bytes.
+    fn files(directory: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+        let mut files = BTreeMap::new();
+        let Ok(entries) = std::fs::read_dir(directory) else { return files };
+        for entry in entries {
+            let path = entry.expect("directory entry").path();
+            if path.is_dir() {
+                files.extend(Self::files(&path));
+            } else {
+                files.insert(path.clone(), std::fs::read(&path).expect("file bytes"));
+            }
+        }
+        files
+    }
+}
+
+// The check refuses an instance a start could not register, and leaves the host as it found it: no
+// state written, no socket bound.
+#[test]
+fn check_config_refuses_a_drydock_instance_named_like_a_built_in_provider() {
+    let host = Host::new();
+    host.clash_with_docker();
+    let before = Host::files(host.root.path());
+    let check = host.flotillad(&["--check-config"]);
+    assert_eq!(check.status.code(), Some(1), "{check:?}");
+    let refusal = String::from_utf8(check.stderr).expect("UTF-8 error");
+    assert!(refusal.contains("duplicate environment provider instance docker"), "{refusal}");
+    assert_eq!(Host::files(host.root.path()), before, "the check wrote to the host");
+    assert!(!host.config().join("run").exists(), "the check made a socket directory");
+
+    std::fs::remove_file(host.config().join("drydock.toml")).expect("remove drydock.toml");
+    let accepted = host.flotillad(&["--check-config"]);
+    assert!(accepted.status.success(), "{accepted:?}");
 }

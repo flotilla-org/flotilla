@@ -7,9 +7,9 @@ use std::{
 
 use flotilla_config::{
     log_file::{rotating_log_writer, DAEMON_LOG_DIRECTORY, DAEMON_LOG_FILE},
-    ConfigStore,
+    ConfigStore, DaemonConfig,
 };
-use flotilla_discovery::DiscoveryRuntime;
+use flotilla_discovery::{DiscoveryRuntime, FactoryRegistry};
 use flotilla_paths::path_context::DaemonHostPath;
 use flotilla_paths::path_policy::PathPolicy;
 use flotilla_tracing::TracerProvider as _;
@@ -18,12 +18,76 @@ use tracing::{info, Subscriber};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 use crate::{
+    blobs::TieredBlobStore,
     resource_limits::raise_file_descriptor_limit,
     restart_history::DaemonLifecycle,
     runtime::{DaemonRuntime, RuntimeOptions},
     server::{DaemonServer, HttpListenAddress},
     DAEMON_SOCKET_DISCOVERY_RELATIVE_PATH,
 };
+
+/// What a start reads from `daemon.toml` before it does anything else.
+struct Settings {
+    daemon_config: DaemonConfig,
+    http_listen: Option<HttpListenAddress>,
+    filter: tracing_subscriber::EnvFilter,
+    trace_provider: SdkTracerProvider,
+}
+
+impl Settings {
+    /// `http_listen` overrides `daemon.toml`'s `[http] listen`.
+    async fn read(config: &ConfigStore, http_listen: Option<&str>) -> Result<Self, String> {
+        let daemon_config = config.load_daemon_config()?;
+        // Refuse a non-loopback listener before doing anything else (ADR 0065).
+        let http_listen = match http_listen.or(daemon_config.http.listen.as_deref()) {
+            Some(spec) => Some(HttpListenAddress::resolve(spec).await?),
+            None => None,
+        };
+        // Hardcoded directives are appended after RUST_LOG and take precedence,
+        // so these noisy crates stay at INFO even if RUST_LOG sets them to DEBUG.
+        let filter_builder =
+            tracing_subscriber::EnvFilter::builder().with_default_directive(tracing_subscriber::filter::LevelFilter::DEBUG.into());
+        let filter = match daemon_config.logging.filter.as_deref() {
+            Some(directives) => filter_builder.parse(directives).map_err(|error| format!("invalid daemon logging filter: {error}"))?,
+            None => filter_builder.from_env_lossy(),
+        };
+        let filter = ["h2=info", "hyper=info", "reqwest=info", "rustls=info"]
+            .into_iter()
+            .fold(filter, |f, d| f.add_directive(d.parse().expect("valid directive")));
+        let host_name =
+            daemon_config.host_name.clone().map(flotilla_protocol::HostName::new).unwrap_or_else(flotilla_protocol::HostName::local);
+        let trace_provider = trace_provider(daemon_config.tracing.as_ref(), host_name.as_str())?;
+        Ok(Self { daemon_config, http_listen, filter, trace_provider })
+    }
+}
+
+/// The rest of what a start refuses on in this host's configuration, read before the store is
+/// opened so that a refused start leaves the store as the previous generation wrote it: `hosts.toml`,
+/// the blob stores and `drydock.toml` with each drydockd's providers, whose instances may not be
+/// named like the environment providers `factories` registers.
+async fn preflight(config: &ConfigStore, daemon_config: &DaemonConfig, factories: &FactoryRegistry) -> Result<(), String> {
+    config.load_observation_roots()?;
+    config.load_hosts()?;
+    TieredBlobStore::from_config(config.state_dir().as_path(), &daemon_config.blob_stores)?;
+    #[cfg(unix)]
+    if let Some(drydock) = crate::runtime::DrydockComposition::read(config).await? {
+        drydock.refuse_duplicates(factories.environment_providers.iter().map(|factory| factory.descriptor().implementation).collect())?;
+    }
+    #[cfg(not(unix))]
+    let _ = factories;
+    Ok(())
+}
+
+/// Everything a start would refuse on in this host's configuration, read as the start reads it,
+/// without opening the store, binding a socket or starting anything.
+pub async fn check_config(config_dir: &Path, state_dir: &Path, http_listen: Option<&str>) -> Result<(), String> {
+    let config = ConfigStore::new(DaemonHostPath::new(config_dir), DaemonHostPath::new(state_dir));
+    let settings = Settings::read(&config, http_listen).await?;
+    let mut discovery = DiscoveryRuntime::for_process();
+    #[cfg(unix)]
+    discovery.factories.link_vessel_agents(flotilla_drydock::agent::link());
+    with_trace_shutdown(settings.trace_provider, preflight(&config, &settings.daemon_config, &discovery.factories)).await
+}
 
 /// `http_listen` overrides `daemon.toml`'s `[http] listen`.
 pub async fn run(
@@ -35,33 +99,13 @@ pub async fn run(
 ) -> Result<(), String> {
     let lifecycle = DaemonLifecycle::begin(state_dir)?;
     let config = Arc::new(ConfigStore::new(DaemonHostPath::new(config_dir), DaemonHostPath::new(state_dir)));
-    let daemon_config = config.load_daemon_config()?;
-    // Refuse a non-loopback listener before doing anything else (ADR 0065).
-    let http_listen = match http_listen.or(daemon_config.http.listen.as_deref()) {
-        Some(spec) => Some(HttpListenAddress::resolve(spec).await?),
-        None => None,
-    };
-
-    // Hardcoded directives are appended after RUST_LOG and take precedence,
-    // so these noisy crates stay at INFO even if RUST_LOG sets them to DEBUG.
-    let filter_builder =
-        tracing_subscriber::EnvFilter::builder().with_default_directive(tracing_subscriber::filter::LevelFilter::DEBUG.into());
-    let filter = match daemon_config.logging.filter.as_deref() {
-        Some(directives) => filter_builder.parse(directives).map_err(|error| format!("invalid daemon logging filter: {error}"))?,
-        None => filter_builder.from_env_lossy(),
-    };
-    let filter = ["h2=info", "hyper=info", "reqwest=info", "rustls=info"]
-        .into_iter()
-        .fold(filter, |f, d| f.add_directive(d.parse().expect("valid directive")));
+    let Settings { daemon_config, http_listen, filter, trace_provider } = Settings::read(&config, http_listen).await?;
     let log_dir = state_dir.join(DAEMON_LOG_DIRECTORY);
     let file_appender = rotating_log_writer(&log_dir, DAEMON_LOG_FILE, daemon_config.logging.max_bytes, daemon_config.logging.generations)
         .map_err(|err| format!("open rotating daemon log: {err}"))?;
     // Detached daemons redirect stderr to an unrotated panic log. Keep the
     // human-readable layer for interactive runs without duplicating the
     // structured stream into that file.
-    let host_name =
-        daemon_config.host_name.clone().map(flotilla_protocol::HostName::new).unwrap_or_else(flotilla_protocol::HostName::local);
-    let trace_provider = trace_provider(daemon_config.tracing.as_ref(), host_name.as_str())?;
     let trace_layer = flotilla_tracing::layer().with_tracer(trace_provider.tracer("flotilla-daemon"));
     let stderr_layer = std::io::stderr().is_terminal().then(|| tracing_subscriber::fmt::layer().with_writer(std::io::stderr));
     let file_layer = flotilla_tracing::json_layer(file_appender);
