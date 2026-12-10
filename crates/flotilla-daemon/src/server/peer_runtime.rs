@@ -1,9 +1,7 @@
 use std::{collections::HashMap, future::Future, sync::Arc, time::Duration};
 
 use flotilla_core::in_process::InProcessDaemon;
-use flotilla_executor::step::RemoteStepBatchRequest;
-use flotilla_paths::path_context::ExecutionEnvironmentPath;
-use flotilla_protocol::{NodeId, NodeInfo, PeerConnectionState, PeerWireMessage, RepoIdentity};
+use flotilla_protocol::{NodeId, NodeInfo, PeerConnectionState, PeerWireMessage};
 use tokio::{
     sync::{mpsc, Mutex},
     task::JoinSet,
@@ -42,33 +40,6 @@ async fn handle_peer_envelope(
                 HandleResult::CommandCancelResponseReceived { cancel_id, responder_node_id: _, error } => {
                     PostHandleAction::CommandCancelResponseReceived { cancel_id, error }
                 }
-                HandleResult::RemoteStepRequested { request_id, requester_node_id, reply_via, repo_identity, step_offset, steps } => {
-                    PostHandleAction::RemoteStepRequested { request_id, requester_node_id, reply_via, repo_identity, step_offset, steps }
-                }
-                HandleResult::RemoteStepEventReceived {
-                    request_id,
-                    responder_node_id,
-                    batch_step_index,
-                    batch_step_count,
-                    description,
-                    status,
-                } => PostHandleAction::RemoteStepEventReceived {
-                    request_id,
-                    responder_node_id,
-                    batch_step_index,
-                    batch_step_count,
-                    description,
-                    status,
-                },
-                HandleResult::RemoteStepResponseReceived { request_id, responder_node_id, outcomes } => {
-                    PostHandleAction::RemoteStepResponseReceived { request_id, responder_node_id, outcomes }
-                }
-                HandleResult::RemoteStepCancelRequested { cancel_id, requester_node_id, reply_via, remote_step_request_id } => {
-                    PostHandleAction::RemoteStepCancelRequested { cancel_id, requester_node_id, reply_via, remote_step_request_id }
-                }
-                HandleResult::RemoteStepCancelResponseReceived { cancel_id, responder_node_id: _, error } => {
-                    PostHandleAction::RemoteStepCancelResponseReceived { cancel_id, error }
-                }
                 HandleResult::Ignored => PostHandleAction::Ignored,
             };
             let pending_sends = pm.take_pending_sends();
@@ -96,54 +67,6 @@ async fn handle_peer_envelope(
             }
             PostHandleAction::CommandCancelResponseReceived { cancel_id, error } => {
                 remote_command_router_task.complete_remote_cancel(cancel_id, error).await;
-            }
-            PostHandleAction::RemoteStepRequested { request_id, requester_node_id, reply_via, repo_identity, step_offset, steps } => {
-                let local_event_repo =
-                    peer_daemon.preferred_local_path_for_identity(&repo_identity).await.map(ExecutionEnvironmentPath::new);
-                if local_event_repo.is_none() {
-                    warn!(%repo_identity, "forwarded remote step request has no local event repo path on responder");
-                }
-                remote_command_router_task
-                    .spawn_forwarded_remote_step_batch(
-                        request_id,
-                        requester_node_id,
-                        reply_via,
-                        RemoteStepBatchRequest {
-                            command_id: request_id,
-                            target_node_id: peer_daemon.node_id().clone(),
-                            repo_identity,
-                            repo: local_event_repo,
-                            step_offset,
-                            steps,
-                        },
-                    )
-                    .await;
-            }
-            PostHandleAction::RemoteStepEventReceived {
-                request_id,
-                responder_node_id,
-                batch_step_index,
-                batch_step_count,
-                description,
-                status,
-            } => {
-                remote_command_router_task
-                    .emit_remote_step_event(request_id, responder_node_id, batch_step_index, batch_step_count, description, status)
-                    .await;
-            }
-            PostHandleAction::RemoteStepResponseReceived { request_id, responder_node_id, outcomes } => {
-                remote_command_router_task.complete_remote_step(request_id, responder_node_id, outcomes).await;
-            }
-            PostHandleAction::RemoteStepCancelRequested { cancel_id, requester_node_id, reply_via, remote_step_request_id } => {
-                remote_command_router_task.spawn_forwarded_remote_step_cancel(
-                    cancel_id,
-                    requester_node_id,
-                    reply_via,
-                    remote_step_request_id,
-                );
-            }
-            PostHandleAction::RemoteStepCancelResponseReceived { cancel_id, error } => {
-                remote_command_router_task.complete_remote_step_cancel(cancel_id, error).await;
             }
             PostHandleAction::Ignored => {}
         }
@@ -188,37 +111,6 @@ enum PostHandleAction {
         result: flotilla_protocol::CommandValue,
     },
     CommandCancelResponseReceived {
-        cancel_id: u64,
-        error: Option<String>,
-    },
-    RemoteStepRequested {
-        request_id: u64,
-        requester_node_id: NodeId,
-        reply_via: NodeId,
-        repo_identity: RepoIdentity,
-        step_offset: usize,
-        steps: Vec<flotilla_protocol::Step>,
-    },
-    RemoteStepEventReceived {
-        request_id: u64,
-        responder_node_id: NodeId,
-        batch_step_index: usize,
-        batch_step_count: usize,
-        description: String,
-        status: flotilla_protocol::StepStatus,
-    },
-    RemoteStepResponseReceived {
-        request_id: u64,
-        responder_node_id: NodeId,
-        outcomes: Vec<flotilla_protocol::StepOutcome>,
-    },
-    RemoteStepCancelRequested {
-        cancel_id: u64,
-        requester_node_id: NodeId,
-        reply_via: NodeId,
-        remote_step_request_id: u64,
-    },
-    RemoteStepCancelResponseReceived {
         cancel_id: u64,
         error: Option<String>,
     },
@@ -373,7 +265,6 @@ impl PeerRuntime {
                             }
                             let plan = disconnect_peer_and_rebuild(&pm, &daemon_for_cleanup, &peer_name, generation).await;
                             remote_command_router_for_cleanup.fail_pending_remote_commands_for_host(&peer_name).await;
-                            remote_command_router_for_cleanup.fail_pending_remote_steps_for_host(&peer_name).await;
                             if plan.was_active {
                                 daemon_for_cleanup
                                     .publish_peer_connection_status(&initial_connection.node, PeerConnectionState::Disconnected)
@@ -478,7 +369,6 @@ impl PeerRuntime {
                             }
                             let plan = disconnect_peer_and_rebuild(&pm, &daemon_for_cleanup, &peer_name, generation).await;
                             remote_command_router_for_cleanup.fail_pending_remote_commands_for_host(&peer_name).await;
-                            remote_command_router_for_cleanup.fail_pending_remote_steps_for_host(&peer_name).await;
                             if plan.was_active {
                                 daemon_for_cleanup
                                     .publish_peer_connection_status(
