@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use flotilla_agent::adapter::{AgentAdapter, AgentAdapterFactory, AgentLaunchPlan, AgentLaunchRequest, Harness, TRUSTED_IMPLICIT_STANCE};
-use flotilla_agent_connector::{LaunchRequest, Launcher, ShapeId, ThreadId, TUI_SHAPE};
+use flotilla_agent_connector::{LaunchRequest, Launcher, ShapeId, TUI_SHAPE};
 use flotilla_connector_dummy::Dummy;
 use flotilla_discovery_api::EnvironmentBag;
 use flotilla_environment::environment::dummy::{DUMMY_CREW_BINARY, DUMMY_FLEET_ENV};
@@ -47,8 +47,10 @@ impl AgentAdapter for DummyAgentAdapter {
     /// environment.
     fn launch(&self, request: &AgentLaunchRequest) -> Result<AgentLaunchPlan, String> {
         let script = CrewScript::from_brief(&request.brief.content, self.long_runner_turns)?;
-        let resume = request.resume.clone().map(ThreadId::new).transpose()?;
-        let plan = Dummy.launch(&ShapeId::new(TUI_SHAPE), &LaunchRequest { resume, ..LaunchRequest::default() })?;
+        let plan = Dummy.launch(
+            &ShapeId::new(TUI_SHAPE),
+            &LaunchRequest { resume: request.resume.as_ref().map(|resumed| resumed.thread.clone()), ..LaunchRequest::default() },
+        )?;
         let mut env = request.environment.clone();
         env.push((DUMMY_SCRIPT_ENV.into(), script.render()));
         Ok(AgentLaunchPlan { command: plan.program, env, stance: TRUSTED_IMPLICIT_STANCE.into(), thread: plan.thread })

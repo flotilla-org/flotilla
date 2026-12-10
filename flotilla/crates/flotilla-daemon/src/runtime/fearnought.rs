@@ -367,7 +367,9 @@ impl FearnoughtServers {
             env,
             args: Vec::new(),
             // Its AgentSession is named as the launch, as its earlier launches' were.
-            resume: super::earlier_thread(&self.state.daemon, &record.harness, &record.shape, &record.name).await,
+            resume: super::earlier_thread(&self.state.daemon, &record.harness, &record.shape, &record.name)
+                .await
+                .map(|resumed| resumed.thread),
             prompt: None,
         };
         let plan = launcher.launch(&ShapeId::new(&record.shape), &request)?;

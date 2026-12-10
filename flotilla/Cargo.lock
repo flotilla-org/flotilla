@@ -3146,6 +3146,7 @@ dependencies = [
  "flotilla-build-features-logging",
  "flotilla-build-features-types",
  "flotilla-client",
+ "flotilla-connector-dummy",
  "flotilla-discovery-api",
  "flotilla-discovery-testkit",
  "flotilla-paths",
