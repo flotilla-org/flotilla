@@ -243,10 +243,18 @@ pub(crate) struct Processes {
     /// until its handle is in the table, so a drain that has set it sees
     /// every process that will ever start under this agent.
     draining: RwLock<bool>,
+    pub(crate) inherited: crate::caller::Inherited,
 }
 impl Processes {
     pub(crate) fn new(limit: usize, events: Arc<crate::events::Events>) -> Self {
-        Self { table: Mutex::default(), next: AtomicU64::new(1), limit: limit.max(1), events, draining: RwLock::new(false) }
+        Self {
+            table: Mutex::default(),
+            next: AtomicU64::new(1),
+            limit: limit.max(1),
+            events,
+            draining: RwLock::new(false),
+            inherited: None,
+        }
     }
     /// Stop accepting processes, then wait up to `limit` for the running ones
     /// to exit. Returns those still running at the limit. There is no way
@@ -338,7 +346,8 @@ impl Processes {
             }
             command.current_dir(cwd);
         }
-        crate::caller::confine(&mut command, request.user).map_err(|e| AgentError::io("process.spawn", &request.program, e))?;
+        crate::caller::confine(&mut command, request.user, &self.inherited)
+            .map_err(|e| AgentError::io("process.spawn", &request.program, e))?;
         // Its own process group, which it leads, so signals reach its children.
         command.process_group(0);
         let mut child = command.kill_on_drop(false).spawn().map_err(|e| AgentError::io("process.spawn", &request.program, e))?;

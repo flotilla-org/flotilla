@@ -150,6 +150,53 @@ async fn a_process_runs_as_its_user() {
     }
 }
 
+// A process started as a named user has that user's login identity, not the
+// agent's: HOME, USER and LOGNAME come from the user's passwd entry, the
+// agent's own per-user directories are gone, and the rest of the agent's
+// environment (an image's PATH, say) is kept. The agent runs as its own
+// process here, with a HOME and XDG directories that are not the user's, as a
+// root agent's /root is not its vessel user's home.
+#[tokio::test]
+async fn a_process_has_its_users_login_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let binary = agent_binary();
+    let executable = install(&dir.path().join("drydock-agent"), &binary);
+    let socket = dir.path().join("agent.sock");
+    let _agent = start(
+        tokio::process::Command::new(&executable)
+            .arg("--socket")
+            .arg(&socket)
+            .env("HOME", "/agents/home")
+            .env("USER", "agent")
+            .env("LOGNAME", "agent")
+            .env("XDG_CONFIG_HOME", "/agents/home/.config")
+            .env("XDG_RUNTIME_DIR", "/run/user/agent")
+            .env("DRYDOCK_IMAGE_SETTING", "kept"),
+    );
+    let client = connect(&socket, &sha256(&binary)).await;
+    let root = rustix::process::geteuid().is_root();
+    let (uid, gid) = if root { (65534, 65534) } else { (rustix::process::geteuid().as_raw(), rustix::process::getegid().as_raw()) };
+    let script = "printf '%s|%s|%s|%s|%s|%s' \"${HOME-unset}\" \"${USER-unset}\" \"${LOGNAME-unset}\" \
+        \"${XDG_CONFIG_HOME-unset}\" \"${XDG_RUNTIME_DIR-unset}\" \"${DRYDOCK_IMAGE_SETTING-unset}\"";
+    let user = Some(drydock_protocol::User { uid, gid });
+    let process = client.spawn(Exec { user, ..shell(script) }).await.unwrap();
+    let (stdout, stderr, exit) = output(process.output().await.unwrap()).await;
+    assert!(exit.success(), "{}", String::from_utf8_lossy(&stderr));
+    let (name, home) = passwd(uid);
+    assert_eq!(String::from_utf8(stdout).unwrap(), format!("{home}|{name}|{name}|unset|unset|kept"));
+}
+/// The name and home in `uid`'s passwd entry, as `id` and the shell's tilde read it.
+fn passwd(uid: u32) -> (String, String) {
+    let run = |script: String| {
+        let out = std::process::Command::new("/bin/sh").arg("-c").arg(script).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    let name = run(format!("id -un {uid}"));
+    let home = run(format!("eval echo ~{name}"));
+    (name, home)
+}
+
 // A process started for a caller holds no CAP_NET_ADMIN, though it runs as
 // the agent's user, root included: the capability is gone from its bounding
 // set, so no exec can return it. An agent without the capability has nothing

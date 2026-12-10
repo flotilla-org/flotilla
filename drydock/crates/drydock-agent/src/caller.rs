@@ -1,13 +1,55 @@
 //! Processes started for a caller. The agent may hold `CAP_NET_ADMIN` to
 //! install its egress table; a caller's process never does, whatever user it
 //! runs as, so it cannot change the vessel's network rules.
+//!
+//! A process started as a named user gets that user's login identity, not the
+//! agent's: `HOME`, `USER` and `LOGNAME` from the user's passwd entry, and none
+//! of the agent's own per-user directories. The rest of the agent's
+//! environment is kept. In a container that is the image's declared
+//! environment (`PATH`, `LANG`, tool settings), which every user of the image
+//! is meant to run with; a login shell's reset would lose it.
 use drydock_protocol::User;
+use std::ffi::{CStr, OsStr, OsString};
+use std::os::unix::ffi::OsStrExt;
+use std::sync::Arc;
 use tokio::process::Command;
+
+/// The environment a caller's process starts from: the agent's own, unless a
+/// stand-in vessel names another ([`crate::Agent::with_environment`]).
+pub(crate) type Inherited = Option<Arc<[(OsString, OsString)]>>;
+
+/// What names the user a process runs as, set from its passwd entry.
+const IDENTITY: [&str; 3] = ["HOME", "USER", "LOGNAME"];
+/// The agent's own per-user locations, which belong to no other user. Not
+/// derived from passwd, so a process started as another user goes without.
+const AGENTS_OWN: [&str; 6] = ["MAIL", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"];
 
 /// Run `command` as `user`, if named, without `CAP_NET_ADMIN`. Where the
 /// agent neither holds the capability nor could drop it, this only sets the
 /// user. Refused where the agent holds it but cannot drop it.
-pub(crate) fn confine(command: &mut Command, user: Option<User>) -> std::io::Result<()> {
+///
+/// A named user's process gets that user's login identity in place of the
+/// agent's (see the module comment). A variable the command already sets,
+/// from the agent's configuration or the request, is the caller's choice and
+/// stays. A user with no passwd entry has no name to give, and its `HOME` is
+/// `/`, as a container engine's own exec gives it (runc's rule), never the
+/// agent's: tools that need a home then find one, though not a writable one.
+pub(crate) fn confine(command: &mut Command, user: Option<User>, inherited: &Inherited) -> std::io::Result<()> {
+    let explicit: Vec<(OsString, Option<OsString>)> =
+        command.as_std().get_envs().map(|(name, value)| (name.to_owned(), value.map(OsStr::to_owned))).collect();
+    if let Some(inherited) = inherited {
+        command.env_clear().envs(inherited.iter().cloned());
+        for (name, value) in &explicit {
+            match value {
+                Some(value) => command.env(name, value),
+                None => command.env_remove(name),
+            };
+        }
+    }
+    if let Some(user) = user {
+        let chosen: Vec<OsString> = explicit.into_iter().map(|(name, _)| name).collect();
+        login_environment(command, login(user.uid)?, &chosen);
+    }
     #[cfg(target_os = "linux")]
     if needs_drop()? {
         // SAFETY: the closure makes only raw syscalls, through rustix and
@@ -28,6 +70,58 @@ pub(crate) fn confine(command: &mut Command, user: Option<User>) -> std::io::Res
         command.uid(user.uid).gid(user.gid);
     }
     Ok(())
+}
+
+/// A user's passwd entry: its name and home directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Login {
+    pub(crate) name: OsString,
+    pub(crate) home: OsString,
+}
+
+/// The passwd entry for `uid`, through the system's own lookup (NSS where the
+/// C library has it). `None` where there is none.
+pub(crate) fn login(uid: u32) -> std::io::Result<Option<Login>> {
+    let mut buffer = vec![0u8; 1024];
+    loop {
+        // SAFETY: an all-zero passwd is a valid value for the call to fill.
+        let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut found: *mut libc::passwd = std::ptr::null_mut();
+        // SAFETY: every pointer is valid for the call, and the buffer's length
+        // is its own. The entry's strings point into `buffer`, read below
+        // while it lives.
+        let code = unsafe { libc::getpwuid_r(uid, &mut entry, buffer.as_mut_ptr().cast(), buffer.len(), &mut found) };
+        match code {
+            0 if found.is_null() => return Ok(None),
+            0 => {
+                // SAFETY: a found entry's fields are NUL-terminated strings in `buffer`.
+                let field = |pointer: *const libc::c_char| OsStr::from_bytes(unsafe { CStr::from_ptr(pointer) }.to_bytes()).to_owned();
+                return Ok(Some(Login { name: field(entry.pw_name), home: field(entry.pw_dir) }));
+            }
+            libc::ERANGE if buffer.len() < 1 << 20 => buffer.resize(buffer.len() * 2, 0),
+            // Some C libraries report a missing entry as an error.
+            libc::ENOENT | libc::ESRCH | libc::EBADF | libc::EPERM => return Ok(None),
+            code => return Err(std::io::Error::from_raw_os_error(code)),
+        }
+    }
+}
+
+/// Give `command` the login identity `entry` describes, in place of the
+/// agent's, leaving each variable the caller chose (`explicit`).
+fn login_environment(command: &mut Command, entry: Option<Login>, explicit: &[OsString]) {
+    let chosen = |name: &str| explicit.iter().any(|set| set == name);
+    for name in IDENTITY.iter().chain(&AGENTS_OWN).filter(|name| !chosen(name)) {
+        command.env_remove(name);
+    }
+    let identity = match &entry {
+        Some(entry) => vec![("HOME", entry.home.as_os_str()), ("USER", entry.name.as_os_str()), ("LOGNAME", entry.name.as_os_str())],
+        None => vec![("HOME", OsStr::new("/"))],
+    };
+    for (name, value) in identity {
+        if !chosen(name) {
+            command.env(name, value);
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -96,6 +190,89 @@ fn become_user(user: User) -> std::io::Result<()> {
             return Err(error);
         }
         check(libc::setuid(user.uid))
+    }
+}
+
+#[cfg(test)]
+mod login_tests {
+    use super::{Login, confine, login, login_environment};
+    use std::collections::BTreeMap;
+    use std::ffi::OsString;
+    use tokio::process::Command;
+
+    fn environment(command: &Command) -> BTreeMap<String, Option<String>> {
+        command
+            .as_std()
+            .get_envs()
+            .map(|(name, value)| (name.to_string_lossy().into_owned(), value.map(|value| value.to_string_lossy().into_owned())))
+            .collect()
+    }
+
+    // The agent's own identity never reaches a named user's process: the
+    // user's passwd entry names it, and the agent's per-user directories are
+    // removed, while what the caller set stays.
+    #[test]
+    fn a_named_user_gets_its_own_login_identity() {
+        let entry = Login { name: "crew".into(), home: "/home/crew".into() };
+        let mut command = Command::new("true");
+        command.env("XDG_CONFIG_HOME", "/chosen/config");
+        login_environment(&mut command, Some(entry), &["XDG_CONFIG_HOME".into()]);
+        let set = environment(&command);
+        assert_eq!(set["HOME"].as_deref(), Some("/home/crew"));
+        assert_eq!(set["USER"].as_deref(), Some("crew"));
+        assert_eq!(set["LOGNAME"].as_deref(), Some("crew"));
+        assert_eq!(set["XDG_CONFIG_HOME"].as_deref(), Some("/chosen/config"));
+        for removed in ["MAIL", "XDG_RUNTIME_DIR", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"] {
+            assert_eq!(set[removed], None, "{removed}");
+        }
+    }
+
+    // A caller's own HOME wins over the passwd entry's.
+    #[test]
+    fn a_callers_home_stays() {
+        let mut command = Command::new("true");
+        command.env("HOME", "/caller/home");
+        login_environment(&mut command, Some(Login { name: "crew".into(), home: "/home/crew".into() }), &["HOME".into()]);
+        assert_eq!(environment(&command)["HOME"].as_deref(), Some("/caller/home"));
+    }
+
+    // A user without a passwd entry has no name, and the engine's home for
+    // it, `/`; never the agent's.
+    #[test]
+    fn a_user_without_an_entry_gets_the_root_directory_as_home() {
+        let mut command = Command::new("true");
+        login_environment(&mut command, None, &[]);
+        let set = environment(&command);
+        assert_eq!(set["HOME"].as_deref(), Some("/"));
+        for removed in ["USER", "LOGNAME"] {
+            assert_eq!(set[removed], None, "{removed}");
+        }
+    }
+
+    // A stand-in's environment replaces the agent's own as the base; what the
+    // caller set still stands over it, and the user's identity over the base.
+    #[test]
+    fn an_inherited_environment_is_the_base_the_caller_and_login_override() {
+        let inherited: super::Inherited =
+            Some([("HOME", "/agents/home"), ("KEPT", "base"), ("CHOSEN", "base")].map(|(k, v)| (k.into(), v.into())).into());
+        let mut command = Command::new("true");
+        command.env("CHOSEN", "caller").env_remove("KEPT");
+        let uid = rustix::process::geteuid().as_raw();
+        confine(&mut command, Some(drydock_protocol::User { uid, gid: rustix::process::getegid().as_raw() }), &inherited).unwrap();
+        let set = environment(&command);
+        assert_eq!(set["CHOSEN"].as_deref(), Some("caller"));
+        // Removed after the clear, it is simply absent.
+        assert_eq!(set.get("KEPT").cloned().flatten(), None);
+        let home = login(uid).unwrap().map(|entry| entry.home.to_string_lossy().into_owned());
+        assert_eq!(set.get("HOME").cloned().flatten(), home);
+    }
+
+    #[test]
+    fn the_lookup_reads_the_passwd_entry() {
+        let root = login(0).unwrap().expect("uid 0 has a passwd entry");
+        assert_eq!(root.name, OsString::from("root"));
+        // A uid no system allocates.
+        assert_eq!(login(2_147_483_000).unwrap(), None);
     }
 }
 

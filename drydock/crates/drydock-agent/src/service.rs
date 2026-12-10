@@ -45,10 +45,11 @@ pub(crate) struct Services {
     exits: Arc<Mutex<HashMap<u32, Option<ExitStatus>>>>,
     /// Children of this process whose exit is not recorded in `exits` yet.
     waiting: Arc<Mutex<std::collections::HashSet<u32>>>,
+    pub(crate) inherited: crate::caller::Inherited,
 }
 impl Services {
     pub(crate) fn new(dir: PathBuf, events: Arc<crate::events::Events>) -> Self {
-        Self { dir, events, locks: Mutex::default(), exits: Arc::default(), waiting: Arc::default() }
+        Self { dir, events, locks: Mutex::default(), exits: Arc::default(), waiting: Arc::default(), inherited: None }
     }
     fn lock(&self, name: &str) -> Arc<tokio::sync::Mutex<()>> {
         self.locks.lock().unwrap().entry(name.to_owned()).or_default().clone()
@@ -170,7 +171,7 @@ impl Services {
         if let Some(cwd) = &service.cwd {
             command.current_dir(cwd);
         }
-        crate::caller::confine(&mut command, service.user).map_err(|e| AgentError::io(OP, &service.program, e))?;
+        crate::caller::confine(&mut command, service.user, &self.inherited).map_err(|e| AgentError::io(OP, &service.program, e))?;
         command.process_group(0).kill_on_drop(false);
         let mut child = command.spawn().map_err(|e| AgentError::io(OP, &service.program, e))?;
         let Some(pid) = child.id() else {

@@ -209,6 +209,16 @@ impl Agent {
             crate::egress::System { nft, ca };
         self
     }
+    /// Start every process from `environment` instead of this process's own.
+    /// Only stand-in vessels use it, to model an agent whose own identity is
+    /// not its vessel user's, as a container's root agent's `HOME` is not.
+    pub fn with_environment(mut self, environment: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>) -> Self {
+        let inherited: Arc<[_]> = environment.into_iter().collect();
+        let shared = Arc::get_mut(&mut self.shared).expect("the environment is chosen before the agent runs");
+        shared.processes.inherited = Some(inherited.clone());
+        Arc::get_mut(&mut shared.services).expect("the environment is chosen before the agent runs").inherited = Some(inherited);
+        self
+    }
     /// Serve another listener (e.g. vsock). All listeners share state.
     pub fn add_listener(&mut self, listener: impl Connections) {
         self.listeners.push(Box::new(listener));

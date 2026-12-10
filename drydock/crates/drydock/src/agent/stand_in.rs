@@ -31,6 +31,8 @@ pub struct Gateway {
     nft: PathBuf,
     fingerprint: String,
     platform: Platform,
+    /// The agent's own environment, where it is not this test's.
+    environment: Option<Vec<(std::ffi::OsString, std::ffi::OsString)>>,
     dials: AtomicUsize,
     agent: Mutex<Option<JoinHandle<()>>>,
     /// Bumped when the agent dies, cutting every connection it served.
@@ -53,12 +55,35 @@ impl Gateway {
     /// stands in for a guest of the platform it was prepared for, whatever
     /// host the test runs on.
     pub fn start_as(directory: &Path, build: &[u8], platform: Platform) -> io::Result<Arc<Self>> {
+        Self::start_with(directory, build, platform, None)
+    }
+
+    /// As [`Gateway::start_as`], with the agent's processes starting from
+    /// `environment` rather than this test's: the vessel stands in for one
+    /// whose agent runs as another user, as a container's agent runs as root
+    /// with root's `HOME`, which its vessel user cannot read.
+    pub fn start_with_environment(
+        directory: &Path,
+        build: &[u8],
+        platform: Platform,
+        environment: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+    ) -> io::Result<Arc<Self>> {
+        Self::start_with(directory, build, platform, Some(environment.into_iter().collect()))
+    }
+
+    fn start_with(
+        directory: &Path,
+        build: &[u8],
+        platform: Platform,
+        environment: Option<Vec<(std::ffi::OsString, std::ffi::OsString)>>,
+    ) -> io::Result<Arc<Self>> {
         let gateway = Arc::new(Self {
             agent_socket: directory.join("agent.sock"),
             executable: directory.join("drydock-agent"),
             nft: directory.join("nft"),
             fingerprint: format!("{:x}", Sha256::digest(build)),
             platform,
+            environment,
             dials: AtomicUsize::new(0),
             agent: Mutex::default(),
             cut: tokio::sync::watch::channel(0).0,
@@ -89,9 +114,12 @@ impl Gateway {
             _ => {}
         }
         let listener = UnixListener::bind(&self.agent_socket)?;
-        let agent = drydock_agent::Agent::new(listener, self.fingerprint.clone(), self.executable.clone())
+        let mut agent = drydock_agent::Agent::new(listener, self.fingerprint.clone(), self.executable.clone())
             .with_platform(self.platform.clone())
             .with_capture_system(self.nft.clone(), self.agent_socket.with_file_name("ca.pem"));
+        if let Some(environment) = &self.environment {
+            agent = agent.with_environment(environment.iter().cloned());
+        }
         *self.agent.lock().unwrap() = Some(tokio::spawn(async move {
             let _ = agent.run().await;
         }));
