@@ -18,19 +18,20 @@ pub(crate) struct StoredSubjects {
 }
 
 impl StoredSubjects {
-    /// Describes each registered subject table once; a table no store serves serves no subject.
-    pub(crate) fn new(catalog: Catalog) -> Self {
-        let tables = catalog
-            .subjects
-            .iter()
-            .filter_map(|subject| {
-                let source = TableSource::open(subject.table.to_owned(), &catalog).ok()?;
-                let description =
-                    source.describe_stored().map_err(|error| tracing::warn!(table = subject.table, %error, "subject table")).ok()?;
-                Some((subject.kind, description.table))
-            })
-            .collect();
-        Self { catalog, tables }
+    /// Describes each registered subject table once, from what its owner declared, and names
+    /// each one the stores behind `catalog` cannot describe, which then serves no subject.
+    pub(crate) fn new(catalog: Catalog) -> (Self, Vec<String>) {
+        let mut tables = BTreeMap::new();
+        let mut failures = Vec::new();
+        for subject in catalog.subjects.iter() {
+            match TableSource::describe_subject(subject, &catalog) {
+                Ok(table) => {
+                    tables.insert(subject.kind, table);
+                }
+                Err(failure) => failures.push(format!("`{}` ({} subjects): {}", subject.table, subject.kind, failure.message)),
+            }
+        }
+        (Self { catalog, tables }, failures)
     }
 }
 

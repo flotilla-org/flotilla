@@ -905,6 +905,18 @@ impl TableSource {
             Self::Derived { .. } | Self::Memory { .. } | Self::Query(_) => Err(bad("not_found", "not a stored table")),
         }
     }
+    /// The table serving `subject`, from what its owner declared: a resource kind's table from the
+    /// kind, whether or not its engine port is installed yet (the runtime installs the lifecycle
+    /// kinds' ports, Convoy's among them, after the router is built), or an engine kind's from
+    /// the decided store's registry.
+    pub(crate) fn describe_subject(subject: &SubjectTable, catalog: &Catalog) -> Result<Table, Failure> {
+        if REGISTERED_RESOURCE_KINDS.iter().any(|kind| kind.plural == subject.table) {
+            return Ok(descriptor(subject.table, Some(subject)));
+        }
+        let service = catalog.service.clone().ok_or_else(|| bad("not_found", "no decided store serves engine tables"))?;
+        let source = Self::Decided { service, name: subject.table.to_owned(), subject: Some(*subject) };
+        source.describe_stored().map(|description| description.table)
+    }
     pub(crate) async fn diagram(&self, observed: bool, namespace: Option<String>, record: Option<String>) -> Result<String, Failure> {
         let Self::Decided { service, name, .. } = self else { return Err(bad("no_machine", "resource kind has no declared machine")) };
         let (lookup, name) = (Arc::clone(service), name.clone());
