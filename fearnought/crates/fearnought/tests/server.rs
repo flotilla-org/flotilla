@@ -313,6 +313,9 @@ fn a_queued_prompt_is_withdrawn_through_its_feeder() {
     assert_eq!(withdraw("t1", "nowhere"), (200, json!({"withdrawn": false})));
     assert_eq!(withdraw("t2", "q1"), (409, json!({"error": "thread t2 can't withdraw a queued prompt"})));
     assert_eq!(withdraw("t3", "q1").0, 404);
+    assert_eq!(served.post("/threads/t1/stop", json!({})), (200, json!({"stopped": true})));
+    assert_eq!(prompt(&endpoint, "t1", "after"), PostStatus::Accepted);
+    watcher.until_event("a run after the stop", is_text("echo: after"));
 }
 
 #[test]

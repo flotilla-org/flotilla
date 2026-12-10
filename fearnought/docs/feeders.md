@@ -91,8 +91,8 @@ Each control comes from one of the server's routes:
 | `GET /threads/{id}/files?q=…&limit=…` | `search` |
 
 The server refuses `withdraw` (409) for a thread whose capabilities lack it.
-A watcher withdraws only what it queued itself; the queue is not shown to
-other watchers.
+The queue is not shown to watchers, so only the watcher that queued a
+prompt knows its id; the server doesn't check who withdraws it.
 
 The server checks a run before passing it on: a message to a thread that
 takes no input, an answer to an interrupt it never saw, and a second answer

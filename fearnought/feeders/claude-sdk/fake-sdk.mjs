@@ -6,8 +6,8 @@
 // A prompt is echoed back, except `ask`, which asks to run a command;
 // `task`, `task big` and `task empty`, which each run a background task to
 // its end, with an output of that size; `hang`, which waits to be
-// interrupted; and `hold`, which waits for FAKE_SDK_RECORD's `.release`
-// file, and removes it.
+// interrupted; and `hold`, which waits up to five seconds for
+// FAKE_SDK_RECORD's `.release` file, and removes it.
 import { appendFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -84,9 +84,11 @@ export function query({ prompt, options }) {
       return;
     } else if (said === 'hold') {
       const release = `${process.env.FAKE_SDK_RECORD}.release`;
-      while (!existsSync(release)) await new Promise((resolve) => setTimeout(resolve, 5));
-      rmSync(release);
-      text(`msg_${n}`, 'released');
+      const deadline = Date.now() + 5000;
+      while (!existsSync(release) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5));
+      const released = existsSync(release);
+      rmSync(release, { force: true });
+      text(`msg_${n}`, released ? 'released' : 'never released');
     } else {
       text(`msg_${n}`, `echo: ${said}`);
     }
