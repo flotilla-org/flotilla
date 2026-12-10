@@ -151,7 +151,8 @@ uishell_skipped_frame_diagnostics(void)
           uishell_skipped_frame_unpresented, steps, uishell_skipped_frame_unpresented == 0 ? "passed" : "FAILED");
   ok = ok && uishell_skipped_frame_unpresented == 0 && steps > 0;
 
-  // A covered window may get no display callbacks; its frames must not wait.
+  // A covered window may get no display callbacks; its frames must not wait
+  // for them, though with no drawable they come paced, as unseen frames do.
   MAC_WM_Window *native = mac_wm_window_from_handle(ws->os);
   NSWindow *cover = [[NSWindow alloc] initWithContentRect:[native->ns_window frame] styleMask:NSWindowStyleMaskBorderless
                                                   backing:NSBackingStoreBuffered defer:NO];
@@ -167,11 +168,13 @@ uishell_skipped_frame_diagnostics(void)
   { fprintf(stderr, "skipped frames: occlusion not reported here; covered-window check skipped\n"); }
   else
   {
-    U64 begin = now_time_us();
-    for(U64 i = 0; i < 20; i += 1) { update(); }
+    // Shorter than the relink interval, so the link the later checks use
+    // isn't one made while the window was covered.
+    U64 begin = now_time_us(), builds = 0;
+    while(now_time_us()-begin < R_MTL_DISPLAY_RELINK_INTERVAL_US/2) { update(); builds += 1; }
     U64 elapsed = now_time_us()-begin;
-    B32 prompt = elapsed < 2000000;
-    fprintf(stderr, "skipped frames: 20 builds of a covered window took %llu ms: %s\n", elapsed/1000, prompt ? "passed" : "FAILED");
+    B32 prompt = builds >= (elapsed/RD_UNSEEN_FRAME_INTERVAL_US)/2;
+    fprintf(stderr, "skipped frames: a covered window built %llu times in %llu ms: %s\n", builds, elapsed/1000, prompt ? "passed" : "FAILED");
     ok = ok && prompt;
   }
   [cover close];
@@ -211,10 +214,14 @@ uishell_skipped_frame_diagnostics(void)
   // A link that keeps firing is kept.
   {
     CAMetalDisplayLink *firing_link = mtl_window->display_link;
+    U64 steps_before = uishell_skipped_frame_step, unpresented_before = uishell_skipped_frame_unpresented;
+    B32 visible = !!([native->ns_window occlusionState] & NSWindowOcclusionStateVisible);
     U64 begin = now_time_us();
     while(now_time_us()-begin < 2*R_MTL_DISPLAY_RELINK_INTERVAL_US) { update(); }
     B32 kept = mtl_window->display_link == firing_link;
-    fprintf(stderr, "skipped frames: a firing display link is kept: %s\n", kept ? "passed" : "FAILED");
+    U64 steps = uishell_skipped_frame_step-steps_before, unpresented = uishell_skipped_frame_unpresented-unpresented_before;
+    fprintf(stderr, "skipped frames: a firing display link is kept (%llu of %llu builds unpresented, visible %d then %d): %s\n",
+            unpresented, steps, visible, !!([native->ns_window occlusionState] & NSWindowOcclusionStateVisible), kept ? "passed" : "FAILED");
     ok = ok && kept;
   }
   rd_state->frame_replay.prepare_window = 0;
@@ -224,6 +231,54 @@ uishell_skipped_frame_diagnostics(void)
   fprintf(stderr, "skipped frame diagnostics require macOS\n");
   return 0;
 #endif
+}
+
+// Frames no window can present (each covered, or its display asleep, with no
+// drawable coming) build unseen, and an unseen build doesn't use up the
+// request. They must come paced, about every RD_UNSEEN_FRAME_INTERVAL_US, not
+// back to back; input still wakes the pump at once.
+global U64 uishell_unseen_frame_builds;
+
+internal void
+uishell_unseen_frame_prepare(RD_WindowState *ws)
+{
+  // Input, such as the pointer passing over the window, rightly wakes builds.
+  if(ws->ui_events.count == 0) { uishell_unseen_frame_builds += 1; }
+  // Something on screen keeps asking, as an animation does.
+  rd_request_frame();
+}
+
+internal B32
+uishell_unseen_frame_diagnostics(void)
+{
+  if(rd_state->first_window_state == &rd_nil_window_state) { return 0; }
+  B32 ok = 1;
+  rd_state->frame_replay.prepare_window = uishell_unseen_frame_prepare;
+  rd_state->frame_replay.no_presentation = 1;
+  update();
+  U64 expected = 1000000/RD_UNSEEN_FRAME_INTERVAL_US;
+  {
+    U64 builds_before = uishell_unseen_frame_builds;
+    U64 begin = now_time_us();
+    while(now_time_us()-begin < 1000000) { update(); }
+    U64 builds = uishell_unseen_frame_builds-builds_before;
+    B32 paced = builds >= expected/3 && builds <= expected*2;
+    fprintf(stderr, "unseen frames: %llu builds in 1 s with no window able to present, about %llu expected: %s\n",
+            (unsigned long long)builds, (unsigned long long)expected, paced ? "passed" : "FAILED");
+    ok = ok && paced;
+  }
+  {
+    wm_send_wakeup_event();
+    U64 begin = now_time_us();
+    update();
+    U64 elapsed = now_time_us()-begin;
+    B32 prompt = elapsed < RD_UNSEEN_FRAME_INTERVAL_US*3/4;
+    fprintf(stderr, "unseen frames: a wake builds after %llu ms: %s\n", (unsigned long long)elapsed/1000, prompt ? "passed" : "FAILED");
+    ok = ok && prompt;
+  }
+  rd_state->frame_replay.no_presentation = 0;
+  rd_state->frame_replay.prepare_window = 0;
+  return ok;
 }
 
 internal B32

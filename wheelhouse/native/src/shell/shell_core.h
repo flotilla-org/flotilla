@@ -668,6 +668,9 @@ struct RD_DropCompletionTask
 // background workspace surfaces rendered per window per frame
 #define RD_WORKSPACE_SURFACE_ADMISSIONS 4
 
+// the most often frames build while no window can present them
+#define RD_UNSEEN_FRAME_INTERVAL_US 100000
+
 typedef struct RD_WorkspaceSurfaceEntry RD_WorkspaceSurfaceEntry;
 struct RD_WorkspaceSurfaceEntry
 {
@@ -1009,6 +1012,9 @@ struct RD_FrameReplay
   B32 inject_input;
   Vec2F32 mouse;
   UI_EventList events;
+  // No window has a drawable or one coming, as when each is covered or its
+  // display asleep: every frame builds unpresented.
+  B32 no_presentation;
 };
 
 // A panel boundary drag in flight (ADR 0012: an arrangement is committed

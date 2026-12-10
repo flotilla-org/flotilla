@@ -69,6 +69,12 @@ flag = "skipped_frame"
 prefix = "skipped-frame"
 os = ["macos"]
 
+# Frames no window can present build paced, not back to back.
+[[diagnostic]]
+flag = "unseen_frame"
+prefix = "unseen-frame"
+os = ["linux", "macos", "windows"]
+
 # Menus in popup windows past the window's edge, clicked there (#851).
 [[diagnostic]]
 flag = "popup_windows"

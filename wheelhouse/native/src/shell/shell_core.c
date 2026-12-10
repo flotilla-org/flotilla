@@ -13078,7 +13078,8 @@ rd_frame(void)
     // build that is never presented still advances caches as if it had drawn.
     for(B32 pumped = 0;; pumped = 1)
     {
-      B32 any_ready = 0, any_pending = 0;
+      // No window state exists before the first frame makes one.
+      B32 any_ready = 0, any_pending = 0, any_unshown = rd_state->first_window_state == &rd_nil_window_state;
       if(rd_state->frame_deadline_us != 0 && now_time_us() >= rd_state->frame_deadline_us)
       {
         rd_state->frame_deadline_us = 0;
@@ -13089,15 +13090,29 @@ rd_frame(void)
         B32 requested = rd_state->num_frames_requested != 0 || DEV_always_refresh || w->render_pending || events.count != 0;
         r_window_request_frame(w->os, w->r, requested);
         if(!pumped) { frame_was_idle &= !requested; }
-        any_ready |= requested && r_window_frame_ready(w->os, w->r);
-        any_pending |= r_window_frame_pending(w->os, w->r);
+        B32 presentable = !rd_state->frame_replay.no_presentation;
+        any_ready |= requested && presentable && r_window_frame_ready(w->os, w->r);
+        any_pending |= presentable && r_window_frame_pending(w->os, w->r);
+        any_unshown |= w->frames_alive == 0;
       }
       if(pumped && (any_ready || !any_pending)) { break; }
       // Presentation callbacks wake the same pump as input.
       B32 wait = pumped || (rd_state->num_frames_requested == 0 && !DEV_always_refresh) || (any_pending && !any_ready);
       // A timed request bounds the wait; when it comes due the next pass
       // requests its frame.
-      if(wait && rd_state->frame_deadline_us != 0) { wm_set_wait_deadline(rd_state->frame_deadline_us); }
+      U64 wait_deadline_us = wait ? rd_state->frame_deadline_us : 0;
+      // A request no window can present (each one covered or its display
+      // asleep, with no drawable coming) builds unseen, and an unseen build
+      // doesn't use up the request. Pace those builds rather than pumping
+      // without a wait: input still wakes the pump at once. A window is shown
+      // after its first build, so that one comes at once.
+      if(!wait && !any_ready && !any_pending && !any_unshown)
+      {
+        wait = 1;
+        U64 unseen_due_us = now_time_us() + RD_UNSEEN_FRAME_INTERVAL_US;
+        wait_deadline_us = rd_state->frame_deadline_us != 0 ? Min(rd_state->frame_deadline_us, unseen_due_us) : unseen_due_us;
+      }
+      if(wait && wait_deadline_us != 0) { wm_set_wait_deadline(wait_deadline_us); }
       WM_EventList batch = wm_get_events(scratch.arena, wait);
       events.frame_ready |= batch.frame_ready;
       wm_event_list_concat_in_place(&events, &batch);
@@ -14013,7 +14028,7 @@ rd_frame(void)
       if(rd_state->num_frames_requested != 0 || DEV_always_refresh || events.count != 0 || w->frames_alive == 0 || geometry_changed)
       { w->render_pending = 1; }
       r_window_request_frame(w->os, w->r, w->render_pending);
-      w->render_ready = w->render_pending && r_window_frame_ready(w->os, w->r);
+      w->render_ready = w->render_pending && !rd_state->frame_replay.no_presentation && r_window_frame_ready(w->os, w->r);
       B32 window_is_focused = wm_window_is_focused(w->os);
       if(window_is_focused)
       {
