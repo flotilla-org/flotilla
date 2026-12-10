@@ -76,10 +76,10 @@ uishell_popup_windows_diagnostics(void)
   { if(ws->popups[i].shown && ws->popups[i].layer == WM_PopupLayer_Menu) { slot = i; } }
   B32 shown = slot < ArrayCount(ws->popups);
   HWND popup = shown ? w32_wm_window_from_handle(ws->popups[slot].os)->hwnd : 0;
-  B32 past = shown && IsWindowVisible(popup) && ws->popups[slot].rect.x1 > (F32)client.right;
+  B32 past = shown && IsWindowVisible(popup) && ws->popups[slot].actual_rect.x1 > (F32)client.right;
   // Menus hide while another app is active, so a failure says whether one was.
   fprintf(stderr, "%s popup windows: the panel menu shows in a visible popup reaching past the window's right edge (%.0f > %ld%s)\n",
-          past ? "PASS" : "FAIL", shown ? ws->popups[slot].rect.x1 : 0.f, client.right,
+          past ? "PASS" : "FAIL", shown ? ws->popups[slot].actual_rect.x1 : 0.f, client.right,
           w32_wm_state->app_inactive ? "; Wheelhouse is not the active app" : "");
   ok = ok && past;
 
