@@ -632,6 +632,11 @@ uishell_check_batch_groups(U32 *failures)
     dr_rect(r, c, 0, 0, 0); _b->content_version = 7; dr_rect(r, c, 0, 0, 0); });
   BatchCase("a surface sample gets its own group", 3, {
     dr_img(r, r, tex_a, c, 0, 0, 0); dr_surface_img(tex_a, r, c, 0, 0, 0); dr_img(r, r, tex_a, c, 0, 0, 0); });
+  // Joining would write the rect into the sub-bucket's batches (a Rich Text
+  // Block's caret into its retained bucket).
+  BatchCase("a rect after a sub-bucket starts its own group", 2, {
+    DR_Bucket *sub = dr_bucket_make(); DR_BucketScope(sub) { dr_rect(r, c, 0, 0, 0); }
+    dr_sub_bucket(sub); dr_rect(r, c, 0, 0, 0); });
 #undef BatchCase
   for(U64 idx = 0; idx < case_count; idx += 1)
   {

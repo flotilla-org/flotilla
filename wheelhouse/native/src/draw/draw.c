@@ -629,6 +629,10 @@ dr_sub_bucket(DR_Bucket *bucket)
       }break;
     }
   }
+  // The groups above share src's batches. A rect joining the last of them
+  // would be written into src's memory, and a retained src (a Rich Text
+  // Block's) would keep it, or a link to this frame's arena, from then on.
+  dst->stack_gen += 1;
 }
 
 //- re-emitting a retained bucket's instances
