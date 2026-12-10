@@ -240,7 +240,7 @@ fn the_log_moves_rows_held_in_memory(tc: TestCase) {
     let mut held: std::collections::BTreeMap<(KindCode, String), flotilla_schema::Rows> = std::collections::BTreeMap::new();
     for entry in source.read().expect("read").changes_since(LOCAL, 0, 1000).expect("log") {
         let key = (entry.kind, entry.name.clone());
-        if let Some(rows) = lowering.apply(held.remove(&key), &entry).expect("apply") {
+        if let Some(flotilla_schema_sqlite::Lowered { rows, .. }) = lowering.apply(held.remove(&key), &entry).expect("apply") {
             held.insert(key, rows);
         }
     }

@@ -476,6 +476,12 @@ pub enum DescriptorError {
 }
 
 impl TableSet {
+    /// Whether the kind is closed ([`crate::Layout::closed`]): its root holds the store's `unread`
+    /// column.
+    pub fn closed(&self) -> bool {
+        self.tables[0].generated.iter().any(|column| column.name == crate::layout::UNREAD)
+    }
+
     /// The column the backend adds to every table below the root, holding the resource's row id:
     /// named after the root table, so `convoy_promises.convoy` and `message_references.message`
     /// read as what they reference (ADR 0064 Records).

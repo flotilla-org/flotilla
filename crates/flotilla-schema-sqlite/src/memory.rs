@@ -23,8 +23,9 @@ impl Lowering {
 
     /// The rows `event` leaves its resource with, from `rows`, the rows it held before: none once
     /// it is deleted or expunged. Refused for an entry its kind's tables cannot hold, or a create of
-    /// rows already held.
-    pub fn apply(&self, rows: Option<Rows>, event: &Event) -> Result<Option<Rows>, StoreError> {
+    /// rows already held. `unread` when the entry marks a closed kind's record unread: it named a
+    /// part this build does not declare.
+    pub fn apply(&self, rows: Option<Rows>, event: &Event) -> Result<Option<Lowered>, StoreError> {
         let sql = self.kinds.get(&event.kind).ok_or(StoreError::UnknownKind { code: event.kind })?;
         let (create, delete) = match event.cause {
             Cause::Create => (true, false),
@@ -42,14 +43,23 @@ impl Lowering {
             (None, false) => return Err(Malformed::Shape { table: sql.tables[0].name.clone() }.into()),
         };
         rows.objects.extend(event.effect.objects.iter().map(|(hash, bytes)| (*hash, bytes.clone())));
+        let mut unread = false;
         for op in ops {
-            if !apply_op(sql, &mut rows, op)? {
+            if matches!(op, Op::Unread) {
+                unread = true;
+            } else if !apply_op(sql, &mut rows, op)? {
                 return Ok(None);
             }
         }
         forget_unnamed_objects(&mut rows);
-        Ok(Some(rows))
+        Ok(Some(Lowered { rows, unread }))
     }
+}
+
+/// What an entry leaves a resource held in memory with: see [`Lowering::apply`].
+pub struct Lowered {
+    pub rows: Rows,
+    pub unread: bool,
 }
 
 /// Applies `op` to `rows`; false once the resource is deleted.
@@ -87,6 +97,7 @@ fn apply_op(sql: &KindSql, rows: &mut Rows, op: Op) -> Result<bool, StoreError> 
             }
         }
         Op::DeleteResource => return Ok(false),
+        Op::Unread => {}
     }
     Ok(true)
 }

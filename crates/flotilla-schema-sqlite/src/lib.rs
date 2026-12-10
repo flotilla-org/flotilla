@@ -47,7 +47,7 @@ mod effect;
 mod error;
 mod handle;
 mod memory;
-pub use memory::Lowering;
+pub use memory::{Lowered, Lowering};
 mod query;
 mod shared;
 mod sql;

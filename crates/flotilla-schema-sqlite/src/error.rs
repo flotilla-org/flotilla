@@ -62,6 +62,10 @@ pub enum StoreError {
     WrongFrom { id: ResourceId, field: String, from: Code, stored: String },
     #[error("a {kind} resource named {name} already exists here")]
     Exists { kind: KindCode, name: String },
+    /// A closed kind's record marked unread: another home wrote a part this build does not
+    /// declare, so the parts it does are not the record.
+    #[error("the {kind} resource named {name} holds a part this build does not declare, so it reads as unknown")]
+    Unread { kind: KindCode, name: String },
     /// A spec edit (`update`) changed what only an edge writes: a `state` column (`column` is
     /// set), or a `records` or `history` table, by an append, a change or a removal (`column` is
     /// `None`). Rows nested in a spec child row the edit inserts or removes go with that row.
