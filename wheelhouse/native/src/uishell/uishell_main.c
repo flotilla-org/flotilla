@@ -541,7 +541,7 @@ entry_point(CmdLine *cmd_line)
                                     "--live_resize_diagnostics\nCheck Metal presentation during the native resize tracking loop and exit.\n\n"
                                     "--skipped_frame_diagnostics\nCheck that every built frame is presented, or leaves no surface marked drawn, and exit (macOS).\n\n"
                                     "--unseen_frame_diagnostics\nCheck that frames no window can present build paced, not back to back, and exit.\n\n"
-                                    "--popup_windows_diagnostics\nCheck that a menu past the window's edge shows in a popup window and takes clicks, and exit (Windows).\n\n"
+                                    "--popup_windows_diagnostics\nCheck that a menu past the window's edge shows in a popup window and takes clicks there (Windows), or is see-through and passes clicks on its shadow to what lies below (macOS), and exit.\n\n"
                                     "--jackstay_input_diagnostics\nCheck web address focus and global shortcut routing and exit.\n\n"
                                     "--scroll_region_diagnostics\nRun scroll layout and interaction checks and exit.\n\n"
                                     "--preview_diagnostics\nCheck workspace preview isolation and dimming and exit.\n\n"

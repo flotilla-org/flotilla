@@ -10524,6 +10524,7 @@ rd_window_frame(void)
   // card the pool takes, and the menu and tooltip.
   UI_Box *popup_part_boxes[6*ArrayCount(ws->popups)];
   U64 popup_part_slots[ArrayCount(popup_part_boxes)];
+  Rng2F32 popup_part_rects[ArrayCount(popup_part_boxes)];
   U64 popup_part_count = 0;
   for(U64 i = 0; i < ArrayCount(ws->popups); i++) { ws->popups[i].bucket = 0; }
   if(ws->popups_supported)
@@ -10587,7 +10588,10 @@ rd_window_frame(void)
           ws->popups[slot].group = part->group;
           extent[slot] = part->rect;
           if(popup_part_count < ArrayCount(popup_part_boxes))
-          { popup_part_boxes[popup_part_count] = part->box; popup_part_slots[popup_part_count] = slot; popup_part_count++; }
+          {
+            popup_part_boxes[popup_part_count] = part->box; popup_part_slots[popup_part_count] = slot;
+            popup_part_rects[popup_part_count] = part->rect; popup_part_count++;
+          }
           continue;
         }
         // Another part of a group already placed this pass or before.
@@ -10595,7 +10599,8 @@ rd_window_frame(void)
         for(U64 k = 0; k < popup_part_count; k++) { seen |= (popup_part_boxes[k] == part->box); }
         if(!seen && popup_part_count < ArrayCount(popup_part_boxes))
         {
-          popup_part_boxes[popup_part_count] = part->box; popup_part_slots[popup_part_count] = slot; popup_part_count++;
+          popup_part_boxes[popup_part_count] = part->box; popup_part_slots[popup_part_count] = slot;
+          popup_part_rects[popup_part_count] = part->rect; popup_part_count++;
           extent[slot] = union_2f32(extent[slot], part->rect);
         }
       }
@@ -10631,6 +10636,15 @@ rd_window_frame(void)
           if(!ui_box_is_nil(anchor_box)) { anchor = anchor_box->rect; }
         }
         wm_window_popup_place(ws->popups[i].os, 1, requested, anchor, adjust);
+        {
+          Rng2F32 input[ArrayCount(popup_part_rects)];
+          U64 input_count = 0;
+          for(U64 k = 0; k < popup_part_count; k++)
+          {
+            if(popup_part_slots[k] == i) { input[input_count++] = shift_2f32(popup_part_rects[k], scale_2f32(offset, -1)); }
+          }
+          wm_window_popup_input(ws->popups[i].os, input, input_count);
+        }
         Rng2F32 actual = wm_window_popup_rect(ws->popups[i].os);
         ws->popups[i].actual_rect = actual;
         if(actual.x1 <= actual.x0 || actual.y1 <= actual.y0) { continue; }

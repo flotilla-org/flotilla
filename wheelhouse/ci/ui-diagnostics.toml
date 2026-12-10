@@ -75,12 +75,6 @@ flag = "unseen_frame"
 prefix = "unseen-frame"
 os = ["linux", "macos", "windows"]
 
-# Menus in popup windows past the window's edge, clicked there (#851).
-[[diagnostic]]
-flag = "popup_windows"
-prefix = "popup-windows"
-os = ["windows"]
-
 [[diagnostic]]
 flag = "live_resize"
 prefix = "resize"
@@ -196,3 +190,13 @@ os = ["macos"]
 [[diagnostic]]
 command = "timeout 120s xvfb-run -a python3 tools/test-x11-popup.py"
 os = ["linux"]
+
+# Menus in popup windows past the window's edge: clicked there (#851), and
+# see-through with clicks on their shadow left to the app below (#875, #876).
+# Keep it last: it narrows the window, and the presentation it saves is the
+# one the diagnostics after it would open with (panel's restore menu fails
+# in a narrow window).
+[[diagnostic]]
+flag = "popup_windows"
+prefix = "popup-windows"
+os = ["macos", "windows"]

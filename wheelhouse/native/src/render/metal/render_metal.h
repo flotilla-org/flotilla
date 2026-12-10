@@ -158,6 +158,8 @@ struct R_MTL_State
   U64 upload_buffer_caps[3];
   U64 upload_buffer_pos;
   U64 upload_buffer_idx;
+  U64 upload_slot_waits_unlogged;
+  U64 upload_slot_wait_logged_us;
   R_MTL_Window *free_window;
   R_MTL_Tex2D *free_tex2d;
   R_MTL_Buffer *free_buffer;

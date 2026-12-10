@@ -200,6 +200,7 @@ WM_HookTable:
   {window_popup_place                           `void` `WM_Window popup, B32 shown, Rng2F32 rect, Rng2F32 anchor, U32 adjust` `popup, shown, rect, anchor, adjust`}
   {window_popup_rect                            `Rng2F32` `WM_Window popup` `popup`}
   {window_popup_blur                            `void` `WM_Window popup, Rng2F32 rect, F32 radius, F32 opacity` `popup, rect, radius, opacity`}
+  {window_popup_input                           `void` `WM_Window popup, Rng2F32 *rects, U64 count` `popup, rects, count`}
   {window_popup_bounds                          `Rng2F32` `WM_Window owner` `owner`}
   {focused_external_window                      `WM_ExtWindow` `void` ` `}
   {focus_external_window                        `void` `WM_ExtWindow ext_window` `ext_window`}

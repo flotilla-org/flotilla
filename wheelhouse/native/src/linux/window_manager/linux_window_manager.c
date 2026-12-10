@@ -1152,6 +1152,11 @@ wm_window_popup_blur(WM_Window popup, Rng2F32 rect, F32 radius, F32 opacity)
 {
 }
 
+internal void
+wm_window_popup_input(WM_Window popup, Rng2F32 *rects, U64 count)
+{
+}
+
 internal B32
 lnx_wm_read_cardinals(Window window, Atom property, long offset, long count, unsigned long *out)
 {

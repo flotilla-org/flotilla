@@ -163,7 +163,6 @@ struct R_D3D11_State
   ID3D11VertexShader *vshads[R_D3D11_VShadKind_COUNT];
   ID3D11InputLayout *ilays[R_D3D11_VShadKind_COUNT];
   ID3D11PixelShader *pshads[R_D3D11_PShadKind_COUNT];
-  ID3D11PixelShader *finalize_alpha_pshad; // a popup's finalize: keeps the stage's coverage
   ID3D11Buffer *core_rect_cbuffer;       // R_CoreRectUniforms, for the rect shader
   ID3D11Buffer *core_blur_cbuffer;       // R_CoreBlurUniforms, for the blur shader
   ID3D11Buffer *core_mesh_cbuffer;       // R_CoreMeshUniforms, b0 of the mesh shader

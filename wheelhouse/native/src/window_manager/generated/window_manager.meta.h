@@ -197,6 +197,7 @@ WM_Key_COUNT,
 #define wm_window_popup_place WM_HOOK_NAME(window_popup_place)
 #define wm_window_popup_rect WM_HOOK_NAME(window_popup_rect)
 #define wm_window_popup_blur WM_HOOK_NAME(window_popup_blur)
+#define wm_window_popup_input WM_HOOK_NAME(window_popup_input)
 #define wm_window_popup_bounds WM_HOOK_NAME(window_popup_bounds)
 #define wm_focused_external_window WM_HOOK_NAME(focused_external_window)
 #define wm_focus_external_window WM_HOOK_NAME(focus_external_window)
@@ -263,6 +264,7 @@ internal WM_Window wm_window_popup_open(WM_Window owner, U32 layer);\
 internal void wm_window_popup_place(WM_Window popup, B32 shown, Rng2F32 rect, Rng2F32 anchor, U32 adjust);\
 internal Rng2F32 wm_window_popup_rect(WM_Window popup);\
 internal void wm_window_popup_blur(WM_Window popup, Rng2F32 rect, F32 radius, F32 opacity);\
+internal void wm_window_popup_input(WM_Window popup, Rng2F32 *rects, U64 count);\
 internal Rng2F32 wm_window_popup_bounds(WM_Window owner);\
 internal WM_ExtWindow wm_focused_external_window(void);\
 internal void wm_focus_external_window(WM_ExtWindow ext_window);\
@@ -329,6 +331,7 @@ WM_Window (*window_popup_open)(WM_Window owner, U32 layer);\
 void (*window_popup_place)(WM_Window popup, B32 shown, Rng2F32 rect, Rng2F32 anchor, U32 adjust);\
 Rng2F32 (*window_popup_rect)(WM_Window popup);\
 void (*window_popup_blur)(WM_Window popup, Rng2F32 rect, F32 radius, F32 opacity);\
+void (*window_popup_input)(WM_Window popup, Rng2F32 *rects, U64 count);\
 Rng2F32 (*window_popup_bounds)(WM_Window owner);\
 WM_ExtWindow (*focused_external_window)(void);\
 void (*focus_external_window)(WM_ExtWindow ext_window);\
@@ -395,6 +398,7 @@ wm_##prefix##_window_popup_open,\
 wm_##prefix##_window_popup_place,\
 wm_##prefix##_window_popup_rect,\
 wm_##prefix##_window_popup_blur,\
+wm_##prefix##_window_popup_input,\
 wm_##prefix##_window_popup_bounds,\
 wm_##prefix##_focused_external_window,\
 wm_##prefix##_focus_external_window,\

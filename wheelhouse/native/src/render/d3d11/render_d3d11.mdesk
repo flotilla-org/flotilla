@@ -15,6 +15,7 @@ R_D3D11_VShadTable:
   {Mesh                r_core_mesh_vs_hlsl                     r_d3d11_g_mesh_ilay_elements }
   {Geo3DComposite      r_core_composite_vs_hlsl                0                            }
   {Finalize            r_core_finalize_vs_hlsl                 0                            }
+  {FinalizeAlpha       r_core_finalize_alpha_vs_hlsl           0                            }
 }
 
 @table(name, source)
@@ -25,6 +26,7 @@ R_D3D11_PShadTable:
   {Mesh                r_core_mesh_fs_hlsl     }
   {Geo3DComposite      r_core_composite_fs_hlsl}
   {Finalize            r_core_finalize_fs_hlsl }
+  {FinalizeAlpha       r_core_finalize_alpha_fs_hlsl}
 }
 
 ////////////////////////////////

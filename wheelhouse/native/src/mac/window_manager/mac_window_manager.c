@@ -1362,6 +1362,42 @@ mac_wm_popup_apply_blur(MAC_WM_Window *popup)
   [popup->popup_blur setHidden:NO];
 }
 
+internal B32
+mac_wm_popup_takes_pointer_at(MAC_WM_Window *popup, NSPoint screen_point)
+{
+  if(popup == 0 || popup->owner == 0 || popup->popup_layer == WM_PopupLayer_Tooltip) { return 0; }
+  if(popup->popup_input_count == 0) { return 1; }
+  NSPoint in_owner = [popup->owner->ns_window convertPointFromScreen:screen_point];
+  Vec2F32 pos = mac_wm_client_pos_from_ns_point(popup->owner, in_owner);
+  B32 result = 0;
+  for(U64 i = 0; i < popup->popup_input_count && !result; i++) { result = contains_2f32(popup->popup_input[i], pos); }
+  return result;
+}
+
+// The window server passes a click through only where a window's pixels are
+// fully transparent or it ignores mouse events. A part's shadow isn't, so a
+// popup ignores mouse events while the pointer is off its parts, and takes
+// them again once it is on one.
+internal void
+mac_wm_popup_follow_pointer(MAC_WM_Window *popup, NSPoint screen_point)
+{
+  B32 ignore = !mac_wm_popup_takes_pointer_at(popup, screen_point);
+  if((B32)[popup->ns_window ignoresMouseEvents] != ignore) { [popup->ns_window setIgnoresMouseEvents:ignore ? YES : NO]; }
+}
+
+internal void
+mac_wm_popups_follow_pointer(void)
+{
+  NSPoint at = [NSEvent mouseLocation];
+  for(MAC_WM_Window *window = mac_wm_state->first_window; window != 0; window = window->next)
+  {
+    for(MAC_WM_Window *popup = window->first_popup; popup != 0; popup = popup->next_popup)
+    {
+      if(popup->popup_layer != WM_PopupLayer_Tooltip) { mac_wm_popup_follow_pointer(popup, at); }
+    }
+  }
+}
+
 internal WM_Window
 wm_window_popup_open(WM_Window owner_handle, U32 layer)
 {
@@ -1402,6 +1438,20 @@ wm_window_popup_open(WM_Window owner_handle, U32 layer)
   // A tooltip takes no input. Its window sits under the pointer it follows,
   // and past the owner's edge it would keep clicks from the app below.
   if(layer == WM_PopupLayer_Tooltip) { [panel setIgnoresMouseEvents:YES]; }
+  // Menus and cards follow the pointer wherever it is: over another app (the
+  // global monitor) as well as over Wheelhouse (the local one). Moves only:
+  // a drag stays with the window it started in.
+  else if(!mac_wm_state->popup_pointer_monitored)
+  {
+    mac_wm_state->popup_pointer_monitored = 1;
+    [[NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskMouseMoved handler:^NSEvent *(NSEvent *event) {
+      mac_wm_popups_follow_pointer();
+      return event;
+    }] retain];
+    [[NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskMouseMoved handler:^(NSEvent *event) {
+      mac_wm_popups_follow_pointer();
+    }] retain];
+  }
   [panel setBecomesKeyOnlyIfNeeded:YES];
   // The blur view stays active although the popup is never key, as the
   // system's menus do; its mask keeps it to the blurred parts' shape.
@@ -1409,12 +1459,18 @@ wm_window_popup_open(WM_Window owner_handle, U32 layer)
   [blur setMaterial:NSVisualEffectMaterialMenu];
   [blur setBlendingMode:NSVisualEffectBlendingModeBehindWindow];
   [blur setState:NSVisualEffectStateActive];
-  [blur setAutoresizesSubviews:YES];
+  [blur setAutoresizingMask:(NSViewWidthSizable|NSViewHeightSizable)];
   MAC_WM_ContentView *content_view = [[MAC_WM_ContentView alloc] initWithFrame:NSMakeRect(0, 0, 16, 16)];
   [content_view setAutoresizingMask:(NSViewWidthSizable|NSViewHeightSizable)];
   content_view->window = popup;
-  [blur addSubview:content_view];
-  [panel setContentView:blur];
+  // The view drawn into sits over the blur view, not inside it: the blur's
+  // mask, fade and hiding would clip, fade and hide it too, shadows and all.
+  NSView *container = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 16, 16)];
+  [container setAutoresizesSubviews:YES];
+  [container addSubview:blur];
+  [container addSubview:content_view positioned:NSWindowAbove relativeTo:blur];
+  [panel setContentView:container];
+  [container release];
   [content_view release];
   [blur release];
   popup->popup_blur = blur;
@@ -1483,6 +1539,21 @@ wm_window_popup_blur(WM_Window popup_handle, Rng2F32 rect, F32 radius, F32 opaci
     mac_wm_popup_apply_blur(popup);
   }
   if([popup->popup_blur alphaValue] != opacity) { [popup->popup_blur setAlphaValue:opacity]; }
+}
+
+internal void
+wm_window_popup_input(WM_Window popup_handle, Rng2F32 *rects, U64 count)
+{
+  MAC_WM_Window *popup = mac_wm_window_from_handle(popup_handle);
+  if(popup == 0 || popup->owner == 0) { return; }
+  popup->popup_input_count = Min(count, (U64)MAC_WM_POPUP_INPUT_CAP);
+  for(U64 i = 0; i < count; i++)
+  {
+    U64 slot = Min(i, (U64)MAC_WM_POPUP_INPUT_CAP-1);
+    popup->popup_input[slot] = i > slot ? union_2f32(popup->popup_input[slot], rects[i]) : rects[i];
+  }
+  // The parts may have moved under a pointer that hasn't.
+  if(popup->popup_layer != WM_PopupLayer_Tooltip) { mac_wm_popup_follow_pointer(popup, [NSEvent mouseLocation]); }
 }
 
 internal Rng2F32

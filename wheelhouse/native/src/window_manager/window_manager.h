@@ -384,6 +384,12 @@ internal Rng2F32        wm_window_popup_rect(WM_Window popup);
 // Blurs what lies behind `rect` (owner client coordinates, rounded by
 // `radius`), seen through the popup at `opacity`; an empty rect blurs nothing.
 internal void           wm_window_popup_blur(WM_Window popup, Rng2F32 rect, F32 radius, F32 opacity);
+// Where the popup takes the pointer: its parts' rects, in the coordinates of
+// the rect last placed. Elsewhere (the margin its parts' shadows draw in)
+// clicks go to whatever lies below. No rects: the whole popup. A tooltip
+// takes no input wherever its rects are. Window managers without input
+// regions keep the whole popup.
+internal void           wm_window_popup_input(WM_Window popup, Rng2F32 *rects, U64 count);
 // Where a popup may go, in the owner's client coordinates: the usable part of
 // the owner's screen, or the owner's client rect without popups. Where the
 // window manager won't say where the owner is (Wayland), a rect far past the

@@ -103,6 +103,7 @@ struct MAC_WM_FileDropNode
 @end
 
 #define MAC_WM_TITLE_BAR_CLIENT_AREA_CAP 128
+#define MAC_WM_POPUP_INPUT_CAP 16
 
 struct MAC_WM_Window
 {
@@ -124,12 +125,16 @@ struct MAC_WM_Window
   MAC_WM_Window *next_popup;
   MAC_WM_Window *owner;
   U32 popup_layer;
-  // A popup's content view is a system blur view (shown under blurred parts),
-  // with the view it draws into inside it.
+  // A popup's content view holds a system blur view (shown under blurred
+  // parts) and, over it, the view it draws into.
   NSVisualEffectView *popup_blur;
   MAC_WM_ContentView *popup_view;
   Rng2F32 popup_rect, popup_blur_rect;
   F32 popup_blur_radius;
+  // wm_window_popup_input's rects, in owner client coordinates. Past the
+  // cap the last one grows to hold the rest.
+  Rng2F32 popup_input[MAC_WM_POPUP_INPUT_CAP];
+  U64 popup_input_count;
 };
 
 typedef struct MAC_WM_State MAC_WM_State;
@@ -159,6 +164,7 @@ struct MAC_WM_State
   B32 key_is_down[WM_Key_COUNT];
   B32 suppress_reentrant_frame; // set during toggleFullScreen: - its synchronous notifications must not re-enter the frame hook
   NSAppleEventManagerSuspensionID quit_suspension; // the quit Apple Event, answered once teardown is done
+  B32 popup_pointer_monitored;
 };
 
 global MAC_WM_State *mac_wm_state = 0;
@@ -194,6 +200,10 @@ internal Rng2F32 mac_wm_rect_from_ns_rect(NSRect rect);
 internal Vec2F32 mac_wm_client_pos_from_ns_point(MAC_WM_Window *window, NSPoint point);
 internal Vec2F32 mac_wm_client_pos_from_event(MAC_WM_Window *window, NSEvent *event);
 internal NSView *mac_wm_render_view(MAC_WM_Window *window);
+// Whether a popup takes the pointer at a point on the screen (AppKit's
+// coordinates); where it doesn't, it ignores mouse events.
+internal B32 mac_wm_popup_takes_pointer_at(MAC_WM_Window *popup, NSPoint screen_point);
+internal void mac_wm_popup_follow_pointer(MAC_WM_Window *popup, NSPoint screen_point);
 internal NSString *mac_wm_ns_string_from_string8(Arena *arena, String8 string);
 internal WM_Modifiers mac_wm_modifiers_from_ns_flags(NSEventModifierFlags flags);
 internal WM_Key mac_wm_key_from_key_code(unsigned short key_code, B32 *right_sided_out);

@@ -1768,6 +1768,11 @@ wm_window_popup_blur(WM_Window popup, Rng2F32 rect, F32 radius, F32 opacity)
 {
 }
 
+internal void
+wm_window_popup_input(WM_Window popup, Rng2F32 *rects, U64 count)
+{
+}
+
 internal Rng2F32
 wm_window_popup_bounds(WM_Window owner_handle)
 {

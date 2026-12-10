@@ -146,7 +146,17 @@ r_mtl_wait_for_upload_slot(U64 slot_idx)
     if(command_buffer.status != MTLCommandBufferStatusCompleted &&
        command_buffer.status != MTLCommandBufferStatusError)
     {
-      fprintf(stderr, "raddebugger: Metal upload slot %llu still in flight; waiting before reuse.\n", slot_idx);
+      // Waiting here is normal backpressure when frames run back to back, so
+      // it is counted and logged at most once a second.
+      r_mtl_state->upload_slot_waits_unlogged += 1;
+      U64 now_us = now_time_us();
+      if(r_mtl_state->upload_slot_wait_logged_us == 0 || now_us - r_mtl_state->upload_slot_wait_logged_us >= Million(1))
+      {
+        fprintf(stderr, "raddebugger: Metal upload slot still in flight; waited before reuse %llu time(s) since the last report.\n",
+                r_mtl_state->upload_slot_waits_unlogged);
+        r_mtl_state->upload_slot_waits_unlogged = 0;
+        r_mtl_state->upload_slot_wait_logged_us = now_us;
+      }
       [command_buffer waitUntilCompleted];
     }
     [command_buffer release];
@@ -246,7 +256,7 @@ r_mtl_library_from_source(String8 source, char *label)
 //   instances from R_MTL_CORE_MESH_INSTANCE_BUFFER, as attributes; the
 //   view-projection at vertex buffer 0, the group uniforms at fragment
 //   buffer 1.
-// - finalize: no uniforms.
+// - finalize, finalize_alpha: no uniforms.
 internal void
 r_mtl_build_core_pipelines(void)
 {
@@ -260,6 +270,8 @@ r_mtl_build_core_pipelines(void)
   id<MTLLibrary> composite_fs = r_mtl_library_from_source(r_core_composite_fs_msl, "core composite fs");
   id<MTLLibrary> finalize_vs = r_mtl_library_from_source(r_core_finalize_vs_msl, "core finalize vs");
   id<MTLLibrary> finalize_fs = r_mtl_library_from_source(r_core_finalize_fs_msl, "core finalize fs");
+  id<MTLLibrary> finalize_alpha_vs = r_mtl_library_from_source(r_core_finalize_alpha_vs_msl, "core finalize_alpha vs");
+  id<MTLLibrary> finalize_alpha_fs = r_mtl_library_from_source(r_core_finalize_alpha_fs_msl, "core finalize_alpha fs");
   MTLVertexDescriptor *rect_vertex_descriptor = [MTLVertexDescriptor vertexDescriptor];
   for(U32 idx = 0; idx < 8; idx += 1)
   {
@@ -318,26 +330,15 @@ r_mtl_build_core_pipelines(void)
   {
     r_mtl_state->finalize_pipeline = r_mtl_render_pipeline_from_libraries(finalize_vs, @"vs_main", finalize_fs, @"fs_main", 0, MTLPixelFormatBGRA8Unorm_sRGB, MTLPixelFormatInvalid, 1, 0);
   }
-  // A popup's finalize keeps the stage's premultiplied
-  // coverage, so the window is see-through where the menu doesn't draw.
-  // Hand-written until it earns a Slang shader.
+  // A popup's finalize keeps the stage's premultiplied coverage, so the
+  // window is see-through where the menu doesn't draw. Popups stay opaque
+  // without it.
+  if(finalize_alpha_vs != 0 && finalize_alpha_fs != 0)
   {
-    String8 source = str8_lit("#include <metal_stdlib>\n"
-                              "using namespace metal;\n"
-                              "struct V2P { float4 position [[position]]; float2 texcoord; };\n"
-                              "vertex V2P vs_main(uint vid [[vertex_id]]) {\n"
-                              "  float2 pct = float2((vid >> 1) != 0 ? 1.0 : 0.0, (vid & 1) != 0 ? 0.0 : 1.0);\n"
-                              "  V2P out; out.position = float4(2.0*pct.x - 1.0, 1.0 - 2.0*pct.y, 0.0, 1.0); out.texcoord = pct; return out; }\n"
-                              "fragment float4 fs_main(V2P in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]]) {\n"
-                              "  return t.sample(s, in.texcoord); }\n");
-    id<MTLLibrary> library = r_mtl_library_from_source(source, "popup finalize");
-    if(library != 0)
-    {
-      r_mtl_state->finalize_alpha_pipeline = r_mtl_render_pipeline_from_libraries(library, @"vs_main", library, @"fs_main", 0, MTLPixelFormatBGRA8Unorm_sRGB, MTLPixelFormatInvalid, 0, 0);
-      [library release];
-    }
+    r_mtl_state->finalize_alpha_pipeline = r_mtl_render_pipeline_from_libraries(finalize_alpha_vs, @"vs_main", finalize_alpha_fs, @"fs_main", 0, MTLPixelFormatBGRA8Unorm_sRGB, MTLPixelFormatInvalid, 0, 0);
   }
-  id<MTLLibrary> libraries[] = {rect_vs, rect_fs, blur_vs, blur_fs, mesh_vs, mesh_fs, composite_vs, composite_fs, finalize_vs, finalize_fs};
+  id<MTLLibrary> libraries[] = {rect_vs, rect_fs, blur_vs, blur_fs, mesh_vs, mesh_fs, composite_vs, composite_fs, finalize_vs, finalize_fs,
+                                finalize_alpha_vs, finalize_alpha_fs};
   for EachElement(idx, libraries)
   {
     [libraries[idx] release];

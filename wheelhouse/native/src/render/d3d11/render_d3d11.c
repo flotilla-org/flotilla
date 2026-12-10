@@ -595,29 +595,6 @@ r_init(CmdLine *cmdln)
     r_d3d11_state->pshads[kind] = pshad;
   }
 
-  // A popup's finalize passes the stage's premultiplied coverage on, so the
-  // window is see-through where nothing draws. Hand-written until it earns a
-  // Slang shader; popups stay opaque without it.
-  {
-    String8 source = str8_lit("Texture2D t_stage : register(t0);\n"
-                              "SamplerState s_stage : register(s0);\n"
-                              "struct V2P { float4 position : SV_Position; float2 texcoord : TEXCOORD0; };\n"
-                              "float4 fs_main(V2P i) : SV_TARGET { return t_stage.Sample(s_stage, i.texcoord); }\n");
-    ID3DBlob *blob = 0, *errors = 0;
-    if(SUCCEEDED(D3DCompile(source.str, source.size, "popup_finalize", 0, 0, "fs_main", "ps_5_0", 0, 0, &blob, &errors)))
-    {
-      r_d3d11_state->device->lpVtbl->CreatePixelShader(r_d3d11_state->device, blob->lpVtbl->GetBufferPointer(blob),
-                                                      blob->lpVtbl->GetBufferSize(blob), 0, &r_d3d11_state->finalize_alpha_pshad);
-    }
-    else
-    {
-      fprintf(stderr, "popup: no finalize shader; popups are opaque: %.*s\n",
-              errors ? (int)errors->lpVtbl->GetBufferSize(errors) : 0, errors ? (char *)errors->lpVtbl->GetBufferPointer(errors) : "");
-    }
-    if(blob != 0) { blob->lpVtbl->Release(blob); }
-    if(errors != 0) { errors->lpVtbl->Release(errors); }
-  }
-
   //- constant buffers for the core shaders (each size is a multiple of 16)
   {
     U32 sizes[] = {sizeof(R_CoreRectUniforms), sizeof(R_CoreBlurUniforms), sizeof(R_CoreMeshUniforms),
@@ -756,7 +733,7 @@ r_window_equip(WM_Window handle)
       popup = (w32_layer_window->owner != 0);
     }
 
-    if(popup && r_d3d11_state->finalize_alpha_pshad != 0)
+    if(popup && r_d3d11_state->pshads[R_D3D11_PShadKind_FinalizeAlpha] != 0)
     {
       window->transparent = r_d3d11_composition_swapchain(window, hwnd);
     }
@@ -1398,9 +1375,10 @@ r_window_end_frame(WM_Window window, R_Handle window_equip)
     //
     {
       ID3D11SamplerState *sampler   = r_d3d11_state->samplers[R_Tex2DSampleKind_Nearest];
-      ID3D11VertexShader *vshad     = r_d3d11_state->vshads[R_D3D11_VShadKind_Finalize];
-      ID3D11PixelShader *pshad      = (wnd->transparent ? r_d3d11_state->finalize_alpha_pshad :
-                                       r_d3d11_state->pshads[R_D3D11_PShadKind_Finalize]);
+      R_D3D11_VShadKind vkind       = wnd->transparent ? R_D3D11_VShadKind_FinalizeAlpha : R_D3D11_VShadKind_Finalize;
+      R_D3D11_PShadKind pkind       = wnd->transparent ? R_D3D11_PShadKind_FinalizeAlpha : R_D3D11_PShadKind_Finalize;
+      ID3D11VertexShader *vshad     = r_d3d11_state->vshads[vkind];
+      ID3D11PixelShader *pshad      = r_d3d11_state->pshads[pkind];
 
       // rjf: setup output merger
       // A popup's stage is already premultiplied: written as is, not blended again.

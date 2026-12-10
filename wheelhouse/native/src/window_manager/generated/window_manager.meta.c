@@ -44,6 +44,7 @@ internal WM_Window wm_window_popup_open(WM_Window owner, U32 layer) { return wm_
 internal void wm_window_popup_place(WM_Window popup, B32 shown, Rng2F32 rect, Rng2F32 anchor, U32 adjust) { return wm_backend->window_popup_place(popup, shown, rect, anchor, adjust); }
 internal Rng2F32 wm_window_popup_rect(WM_Window popup) { return wm_backend->window_popup_rect(popup); }
 internal void wm_window_popup_blur(WM_Window popup, Rng2F32 rect, F32 radius, F32 opacity) { return wm_backend->window_popup_blur(popup, rect, radius, opacity); }
+internal void wm_window_popup_input(WM_Window popup, Rng2F32 *rects, U64 count) { return wm_backend->window_popup_input(popup, rects, count); }
 internal Rng2F32 wm_window_popup_bounds(WM_Window owner) { return wm_backend->window_popup_bounds(owner); }
 internal WM_ExtWindow wm_focused_external_window(void) { return wm_backend->focused_external_window( ); }
 internal void wm_focus_external_window(WM_ExtWindow ext_window) { return wm_backend->focus_external_window(ext_window); }
