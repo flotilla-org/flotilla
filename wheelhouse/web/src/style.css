@@ -85,3 +85,7 @@ button {
 .error {
   color: var(--attention);
 }
+/* Shown past a filter only because something inside is open. */
+.revealed > .row .label {
+  color: var(--muted);
+}

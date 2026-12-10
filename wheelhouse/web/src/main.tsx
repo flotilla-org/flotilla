@@ -69,10 +69,12 @@ function intend(intent: Intent): Receipt {
 // for now: marking it is #835, part 2.
 function NodeRow(props: { section: SectionModel; nodeKey: string }) {
   const node = (): Node => props.section.nodes[props.nodeKey];
-  const children = () => props.section.children[props.nodeKey] ?? [];
+  // Collapsed, it still shows the row on the line down to an open subject.
+  const children = () =>
+    (props.section.children[props.nodeKey] ?? []).filter((key) => !node().collapsed || props.section.nodes[key].openLine);
   const state = () => node().state;
   return (
-    <li classList={{ stale: node().stale, attention: node().content.presented.attention }} data-key={props.nodeKey} data-role={node().role}>
+    <li classList={{ stale: node().stale, revealed: node().revealed, attention: node().content.presented.attention }} data-key={props.nodeKey} data-role={node().role}>
       <div class="row">
         <Show when={node().discloses} fallback={<span class="caret" />}>
           <button class="caret" aria-label="toggle" onClick={() => intend({ intent: "toggle-placement", key: props.nodeKey })}>
@@ -84,7 +86,7 @@ function NodeRow(props: { section: SectionModel; nodeKey: string }) {
         </button>
         <Show when={node().content.presented.status}>{(status) => <span class="status">{status()}</span>}</Show>
       </div>
-      <Show when={!node().collapsed && children().length > 0}>
+      <Show when={children().length > 0}>
         <ul>
           <For each={children()}>{(key) => <NodeRow section={props.section} nodeKey={key} />}</For>
         </ul>

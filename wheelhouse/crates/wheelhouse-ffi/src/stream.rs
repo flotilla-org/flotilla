@@ -161,6 +161,8 @@ struct StreamNode {
     indent: u32,
     discloses: bool,
     reference: bool,
+    revealed: bool,
+    open_line: bool,
 }
 
 struct List {
@@ -324,6 +326,8 @@ impl WheelhouseDelta {
             indent: 0,
             discloses: false,
             reference: false,
+            revealed: false,
+            open_line: false,
         });
         self.nodes.len() - 1
     }
@@ -360,6 +364,8 @@ impl WheelhouseDelta {
             indent: node.indent,
             discloses: node.discloses,
             reference: node.reference,
+            revealed: node.revealed,
+            open_line: node.open_line,
         });
         self.nodes.len() - 1
     }
@@ -483,6 +489,12 @@ pub struct StreamNodeView {
     pub discloses: u32,
     /// It shows its subject away from the subject's home: a reference.
     pub reference: u32,
+    /// It shows past a filter only because something inside it is open:
+    /// drawn dimmed.
+    pub revealed: u32,
+    /// It is on the line down to an open subject: it shows even under a
+    /// collapsed row, where its siblings don't.
+    pub open_line: u32,
 }
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_delta_node(d: *const WheelhouseDelta, index: usize, out: *mut StreamNodeView) -> u32 {
@@ -526,6 +538,8 @@ pub unsafe extern "C" fn wheelhouse_delta_node(d: *const WheelhouseDelta, index:
         indent: n.indent,
         discloses: n.discloses as u32,
         reference: n.reference as u32,
+        revealed: n.revealed as u32,
+        open_line: n.open_line as u32,
     };
     1
 }

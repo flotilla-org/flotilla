@@ -106,6 +106,14 @@ pub struct NodeContent {
     /// It shows its subject away from the subject's home.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reference: bool,
+    /// It shows past a filter only because something inside it is open:
+    /// drawn dimmed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub revealed: bool,
+    /// It is on the line down to an open subject: it shows even under a
+    /// collapsed row.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open_line: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -197,6 +205,8 @@ impl NodeContent {
             indent: node.indent,
             discloses: node.discloses,
             reference: node.reference,
+            revealed: node.revealed,
+            open_line: node.open_line,
         }
     }
 }
@@ -221,6 +231,8 @@ fn same_content(a: &PlacementNode, b: &PlacementNode) -> bool {
         && a.indent == b.indent
         && a.discloses == b.discloses
         && a.reference == b.reference
+        && a.revealed == b.revealed
+        && a.open_line == b.open_line
 }
 
 impl StreamView {

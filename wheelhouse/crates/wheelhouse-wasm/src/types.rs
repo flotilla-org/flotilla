@@ -306,6 +306,12 @@ pub struct Node {
     /// It shows its subject away from the subject's home. The web client
     /// doesn't draw it yet (#835, part 2).
     pub reference: bool,
+    /// It shows past a filter only because something inside it is open:
+    /// drawn dimmed.
+    pub revealed: bool,
+    /// It is on the line down to an open subject: it shows even under a
+    /// collapsed row, where its siblings don't.
+    pub open_line: bool,
 }
 
 impl From<&NodeContent> for Node {
@@ -329,6 +335,8 @@ impl From<&NodeContent> for Node {
             indent: n.indent,
             discloses: n.discloses,
             reference: n.reference,
+            revealed: n.revealed,
+            open_line: n.open_line,
         }
     }
 }

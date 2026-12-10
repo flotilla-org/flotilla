@@ -2391,6 +2391,12 @@ typedef struct {
   uint32_t discloses;
   // It shows its subject away from the subject's home: a reference.
   uint32_t reference;
+  // It shows past a filter only because something inside it is open:
+  // drawn dimmed.
+  uint32_t revealed;
+  // It is on the line down to an open subject: it shows even under a
+  // collapsed row, where its siblings don't.
+  uint32_t open_line;
 } WheelhouseStreamNode;
 
 // A list op (WHEELHOUSE_LIST_*): INSERT reads `at` and `key`, REMOVE `at`,

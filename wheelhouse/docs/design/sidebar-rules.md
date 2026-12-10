@@ -61,9 +61,15 @@ illustrative. They show the shape, not the final grammar.
      and sibling order. Sibling order applies only when no sort is chosen.
 6. **An opened subject that is hidden is revealed in place.** Only the
    subject and the line of parents up to it show, not their other hidden
-   children. A parent hidden by a filter (not just collapsed) shows, marked
-   as shown because something inside is open. When the workspace closes,
-   the tree goes back to the rules. Saved state never changes.
+   children. When the workspace closes, the tree goes back to the rules.
+   Saved state never changes. Every open workspace reveals its line, not
+   only the current one. A subject with several parents reveals one line,
+   through the first parent by address, as home does with no mark (7).
+   - **A collapsed parent on the line** (a group node included) draws
+     expanded, showing only the next row on the line. Toggling it by hand
+     behaves as it would without the reveal.
+   - **A parent hidden by a filter** shows dimmed, with no marker: the core
+     flags the row as revealed, and C only draws it.
 7. **Flotilla marks which parent link is home.**
    - By default, for a change request, home is the convoy that produces
      it. Convoys that only work on it hold references.
@@ -106,17 +112,28 @@ illustrative. They show the shape, not the final grammar.
     - they can be collapsed, with the state kept per parent, field and
       value;
     - they start expanded unless a rule collapses some values by default;
-    - they follow the field's own order, and empty groups don't show;
+    - they follow the field's own order, and empty groups don't show. The
+      order is the column's `constraints.enum` list in flotilla's table
+      description (flotilla#4753). Values nothing orders sort by label, and
+      the template declares no value order;
     - each has a stable key.
 12. **The global Show toggles go** (the I and F buttons in the Projects
     header). Show filters (finished, issues, sessions and so on) live in
     each level's menu. A level that hides things ends with a summary row,
     such as "3 finished", which expands in place.
+    - The template's children entries say what each level hides by
+      default.
+    - The count is of what is still hidden: a revealed row isn't counted.
+    - Expanding it turns on that level's Show filter, the same personal
+      setting as the menu's, kept per parent. The expanded level ends with
+      a row such as "Hide 3 finished".
 13. **A workspace whose subject has gone stays where it was** (#752).
     - The row stays at its last home, marked ended, until the workspace
       closes.
-    - If the home has gone too, the row sits under the nearest ancestor
-      that still exists.
+    - The subjects on an open workspace's line are kept with their last
+      facts, so a home that has gone stays too, as an ended row.
+    - If nothing kept the home, the row sits under the nearest ancestor
+      that still exists or is kept.
     - A reference in one of your groups stays, marked gone, until you
       remove it.
 14. **What expanded state is keyed by:**

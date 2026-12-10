@@ -33,6 +33,9 @@ pub(crate) struct PlacementAnnotation {
     /// Streamed to every client, which don't draw it differently yet: that
     /// is #835, part 2.
     pub reference: bool,
+    /// Shown past a filter only because something inside it is open: on
+    /// the line to an open subject (sidebar-rules.md, decision 6).
+    pub revealed: bool,
 }
 use crate::lifecycle::{close_kind, LiveWorkspace};
 use crate::{FactMap, FastHashMap, FastHashSet};
@@ -291,17 +294,28 @@ struct PlacedBy {
     collapsed: bool,
     tier: Option<AbbreviationTier>,
     reference: bool,
+    /// Admitted past its entry's matches, `hidden` or visibility only
+    /// because it is on the line to an open subject.
+    revealed: bool,
 }
 
 impl PlacedBy {
     fn entry(entry: &ChildEntry, reference: bool) -> Self {
-        Self { name: entry.name.clone(), role: entry.role, inline: entry.inline, collapsed: entry.collapsed, tier: entry.tier, reference }
+        Self {
+            name: entry.name.clone(),
+            role: entry.role,
+            inline: entry.inline,
+            collapsed: entry.collapsed,
+            tier: entry.tier,
+            reference,
+            revealed: false,
+        }
     }
 
     /// The default rule's placement, under key segment `name`.
     fn default(tree: &TreeRules, name: &str, reference: bool) -> Self {
         let role = tree.default.as_ref().and_then(|rule| rule.role);
-        Self { name: name.to_owned(), role, inline: false, collapsed: false, tier: None, reference }
+        Self { name: name.to_owned(), role, inline: false, collapsed: false, tier: None, reference, revealed: false }
     }
 }
 
@@ -354,6 +368,9 @@ enum RegionMemo {
 struct OrphansKept {
     nodes: FastHashMap<EntityRef, TreeMemo>,
     graft: Option<Graft>,
+    /// The parents revealed on open subjects' lines (`reveal_lines`): when
+    /// they change, no tree node is kept.
+    revealed: BTreeSet<EntityRef>,
 }
 
 /// A region's top-level placement holding the default group (`original`),
@@ -678,6 +695,8 @@ struct TreeContext<'a, 'f> {
     form: &'f str,
     tree: &'a TreeRules,
     open: &'a BTreeSet<EntityRef>,
+    /// Parents shown only because they are on an open subject's line.
+    revealed: &'a BTreeSet<EntityRef>,
     roots: &'a FastHashSet<usize>,
     homes: &'a Homes,
 }
@@ -690,8 +709,8 @@ enum Home {
     /// Under its first parent by address that is shown and whose rule
     /// admits it.
     Under(EntityRef),
-    /// Open, with no such parent: at the top, or a local workspace in the
-    /// default group.
+    /// Open or revealed, with no such parent: at the top, or a local
+    /// workspace in the default group.
     Orphan,
     /// Not shown.
     Nowhere,
@@ -2130,6 +2149,7 @@ impl ControllerState {
             stale: &stale,
             has_url: &has_url,
             close: &close,
+            open: &open,
         };
         let presentation = SurfaceSnapshot::resolve(&model, &surface_regions, cx, &mut self.kept.surface.borrow_mut());
         model.presentation = Some(presentation);
@@ -2590,6 +2610,15 @@ impl ControllerState {
                 .collect();
             plans.push(Ok(plan));
         }
+        // The parents open subjects' lines need shown (decision 6). When
+        // they change, a kept node's children would miss one, so none is kept.
+        let revealed = self.reveal_lines(catalog, index, templates.tree(), open, &rooted);
+        if revealed != orphans.revealed {
+            for plan in plans.iter_mut().flatten().flatten() {
+                plan.earlier.clear();
+            }
+            orphans = OrphansKept { revealed: revealed.clone(), ..OrphansKept::default() };
+        }
         let homes = Homes::default();
         let mut memos = Vec::with_capacity(templates.regions().len());
         let mut sections: Vec<EvaluatedSection> = templates
@@ -2605,6 +2634,7 @@ impl ControllerState {
                             form: &definition.form,
                             tree: templates.tree(),
                             open,
+                            revealed: &revealed,
                             roots: &rooted,
                             homes: &homes,
                         };
@@ -2640,7 +2670,7 @@ impl ControllerState {
                 }
             })
             .collect();
-        self.place_orphans(&mut sections, catalog, index, open, &rooted, &homes, &mut orphans);
+        self.place_orphans(&mut sections, catalog, index, open, &revealed, &rooted, &homes, &mut orphans);
         *kept = Some((inputs, memos, orphans));
         sections
     }
@@ -2789,6 +2819,7 @@ impl ControllerState {
                 RuleRole::Section => Role::Section,
             }),
             reference: placed_by.reference,
+            revealed: placed_by.revealed,
         };
         display.placement = Some(key.clone());
         if let Some(name) = rule.and_then(|rule| rule.apply_template.as_deref()) {
@@ -2859,14 +2890,16 @@ impl ControllerState {
             if child.entity == entity.entity || ancestors.contains(&child.entity) {
                 continue;
             }
-            let Some(admission) = self.admission(cx, entity, position) else {
+            let Some((admission, revealed)) = self.admission(cx, entity, position) else {
                 continue;
             };
             let reference = self.home(cx, position) != Home::Under(entity.entity.clone());
-            match admission {
-                Admission::Entry(at) => runs[at].push((position, PlacedBy::entry(&entries[at], reference))),
-                Admission::Default => runs[entries.len()].push((position, PlacedBy::default(cx.tree, TREE_DEFAULT_SEGMENT, reference))),
-            }
+            let (at, mut placed_by) = match admission {
+                Admission::Entry(at) => (at, PlacedBy::entry(&entries[at], reference)),
+                Admission::Default => (entries.len(), PlacedBy::default(cx.tree, TREE_DEFAULT_SEGMENT, reference)),
+            };
+            placed_by.revealed = revealed;
+            runs[at].push((position, placed_by));
         }
         let mut earlier: FastHashMap<EntityRef, TreeMemo> = earlier.into_iter().map(|node| (node.placement.entity.clone(), node)).collect();
         let default_order = cx.tree.default.as_ref().map_or(&[][..], |rule| &rule.order);
@@ -2885,13 +2918,30 @@ impl ControllerState {
     /// How `parent`'s rule admits the child at `position`: by the first
     /// entry listing its kind whose matches it meets, if that entry shows
     /// it, else not at all; by the default rule when no entry lists its
-    /// kind. An open subject, or one whose open workspace has ended, is
-    /// admitted by the first entry listing its kind whatever its matches,
-    /// `hidden` and visibility say: it stays at its home.
-    fn admission(&self, cx: &TreeContext, parent: &CatalogEntity, position: usize) -> Option<Admission> {
+    /// kind. An open subject is admitted by the first entry listing its
+    /// kind whatever its matches, `hidden` and visibility say: it stays at
+    /// its home. So is a parent on an open subject's line (revealed, or an
+    /// ended one kept for an open workspace's line) the rule would hide,
+    /// which is then marked `revealed`.
+    fn admission(&self, cx: &TreeContext, parent: &CatalogEntity, position: usize) -> Option<(Admission, bool)> {
+        let child = &cx.catalog.entities[position];
+        if cx.open.contains(&child.entity) {
+            return self.admit(cx, parent, position, true).map(|admission| (admission, false));
+        }
+        let held = cx.revealed.contains(&child.entity) || self.ended_subjects.contains(&child.entity);
+        match self.admit(cx, parent, position, false) {
+            Some(admission) => Some((admission, false)),
+            None if held => self.admit(cx, parent, position, true).map(|admission| (admission, true)),
+            None => None,
+        }
+    }
+
+    /// How `parent`'s rule admits the child at `position`, as `admission`
+    /// says; `forced`, whatever its matches, `hidden` and visibility say.
+    fn admit(&self, cx: &TreeContext, parent: &CatalogEntity, position: usize, forced: bool) -> Option<Admission> {
         let child = &cx.catalog.entities[position];
         let entries = tree_rule(cx.tree, parent).map_or(&[][..], |rule| &rule.children);
-        let open = cx.open.contains(&child.entity) || self.ended_subjects.contains(&child.entity);
+        let open = forced;
         let mut listed =
             entries.iter().enumerate().filter(|(_, entry)| entry.kind.as_ref().is_none_or(|kind| *kind == child.entity.kind)).peekable();
         if listed.peek().is_none() {
@@ -2953,7 +3003,7 @@ impl ControllerState {
                 self.home(cx, parent) != Home::Nowhere && self.admission(cx, &cx.catalog.entities[parent], position).is_some()
             }) {
                 Home::Under(cx.catalog.entities[parent].entity.clone())
-            } else if cx.open.contains(&child.entity) {
+            } else if cx.open.contains(&child.entity) || cx.revealed.contains(&child.entity) {
                 Home::Orphan
             } else {
                 Home::Nowhere
@@ -2982,10 +3032,53 @@ impl ControllerState {
         Some(line)
     }
 
+    /// The parents that open subjects' lines need shown (decision 6): for
+    /// each open subject with no shown parent to be home under, its first
+    /// parent by address, and that one's, up to one that is shown or has no
+    /// parent. Worked out with nothing revealed: a revealed parent is home
+    /// under the next on its line, which is revealed or shown.
+    fn reveal_lines(
+        &self,
+        catalog: &CatalogEvaluation,
+        index: &PlacementIndex,
+        tree: &TreeRules,
+        open: &BTreeSet<EntityRef>,
+        roots: &FastHashSet<usize>,
+    ) -> BTreeSet<EntityRef> {
+        let mut revealed = BTreeSet::new();
+        if open.is_empty() {
+            return revealed;
+        }
+        let (none, homes) = (BTreeSet::new(), Homes::default());
+        let cx = TreeContext { catalog, index, form: "", tree, open, revealed: &none, roots, homes: &homes };
+        for entity in open {
+            let Some(mut at) = catalog.position(entity) else {
+                continue;
+            };
+            if self.home(&cx, at) != Home::Orphan {
+                continue;
+            }
+            let mut line = vec![at];
+            while let Some(parent) = self.tree_parents(&cx, &catalog.entities[at]).into_iter().next() {
+                if line.contains(&parent) || line.len() >= MAX_TREE_DEPTH {
+                    break;
+                }
+                line.push(parent);
+                revealed.insert(catalog.entities[parent].entity.clone());
+                if self.home(&cx, parent) != Home::Nowhere {
+                    break;
+                }
+                at = parent;
+            }
+        }
+        revealed
+    }
+
     /// Open entities with no shown parent to be home under (orphans): each
     /// goes, as the default rule places it, to the top of the first tree
     /// region, or a local workspace to the default group (`.default`) when
-    /// one is shown. Only open entities' homes are looked at.
+    /// one is shown. Only open and revealed entities' homes are looked at;
+    /// a revealed one is marked so.
     #[allow(clippy::too_many_arguments)]
     fn place_orphans(
         &self,
@@ -2993,6 +3086,7 @@ impl ControllerState {
         catalog: &CatalogEvaluation,
         index: &PlacementIndex,
         open: &BTreeSet<EntityRef>,
+        revealed: &BTreeSet<EntityRef>,
         roots: &FastHashSet<usize>,
         homes: &Homes,
         kept: &mut OrphansKept,
@@ -3009,9 +3103,9 @@ impl ControllerState {
             return;
         }
         let tree = templates.tree();
-        let cx = TreeContext { catalog, index, form: &sections[top_at].definition.form, tree, open, roots, homes };
+        let cx = TreeContext { catalog, index, form: &sections[top_at].definition.form, tree, open, revealed, roots, homes };
         let orphans: Vec<usize> = open
-            .iter()
+            .union(revealed)
             .filter_map(|entity| catalog.position(entity))
             .filter(|&position| self.home(&cx, position) == Home::Orphan)
             .collect();
@@ -3053,8 +3147,12 @@ impl ControllerState {
                 Some((at, _, key, line)) if in_group => (sections[*at].definition.form.as_str(), key.clone(), line.clone()),
                 _ => (sections[top_at].definition.form.as_str(), PlacementKey::TOP, vec![]),
             };
-            let cx = TreeContext { catalog, index, form, tree, open, roots, homes };
-            let placed_by = PlacedBy::default(tree, TREE_ORPHAN_SEGMENT, false);
+            let cx = TreeContext { catalog, index, form, tree, open, revealed, roots, homes };
+            let mut placed_by = PlacedBy::default(tree, TREE_ORPHAN_SEGMENT, false);
+            // Orphans are open subjects and the parents revealed for their
+            // lines (decision 6). Only a revealed parent is drawn dimmed, not
+            // the open subject itself.
+            placed_by.revealed = !open.contains(&entity.entity);
             let (node, _) = self.evaluate_tree_node(&cx, position, placed_by, &parent, &mut ancestors, prior.remove(&entity.entity));
             if in_group {
                 grouped.push(node);

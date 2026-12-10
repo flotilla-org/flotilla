@@ -282,6 +282,7 @@ fn local_workspaces_live_in_their_group_or_the_default_one() {
     assert!(default_node.children.iter().any(|node| node.entity == common::fallback(4)));
     let project = tree(&snapshot).nodes[0].clone();
     assert_eq!(segment(&child(&project, &with_project)), "default");
+    assert!(child(&project, &with_project).open_line && project.open_line, "a local workspace is on its open line");
     assert_nothing_left_over(&snapshot);
 }
 
@@ -640,31 +641,126 @@ fn a_reference_matches_on_its_own_facts_only() {
 }
 
 /// An open subject whose parent is hidden (a landed convoy with Show
-/// finished off) has no shown parent to be home under: it shows at the top
-/// while open, and under its parent once the parent shows.
+/// finished off) reveals it in place (decision 6): the convoy shows under
+/// its project, marked revealed, with only the open session under it. Once
+/// Show finished shows it, it is no longer marked; closed, both are hidden.
 #[test]
-fn an_open_subject_under_a_hidden_parent_shows_at_the_top() {
-    let (p, done, session) = (entity("project", "p"), entity("convoy", "done"), entity("session", "s"));
+fn an_open_subject_under_a_hidden_parent_reveals_it() {
+    let (p, done, session, other) = (entity("project", "p"), entity("convoy", "done"), entity("session", "s"), entity("convoy", "other"));
     let mut twin = Twin::new();
     let closed = twin.feed(
         "the fleet",
         100,
-        [project(), landed("done", p.clone()), subject("session", "s", "coder", [done.clone()], "Live"), bind(1, &session)],
+        [
+            project(),
+            landed("done", p.clone()),
+            landed("other", p.clone()),
+            subject("session", "s", "coder", [done.clone()], "Live"),
+            bind(1, &session),
+        ],
     );
     assert!(appearances(&closed, &session).is_empty(), "closed, under a hidden convoy, the session is hidden");
     let open = twin.step("its workspace opening", Step::Observe(vec![workspace(1, "coder")]));
-    assert!(appearances(&open, &done).is_empty(), "the landed convoy stays hidden");
-    let top = tree(&open).nodes.iter().find(|node| node.entity == session).expect("the session at the top").clone();
-    assert_eq!(segment(&top), "orphan");
-    assert_eq!(appearances(&open, &session).len(), 1);
+    let project_node = tree(&open).nodes.iter().find(|node| node.entity == p).expect("the project").clone();
+    let convoy_node = child(&project_node, &done);
+    assert!(convoy_node.revealed, "the landed convoy is revealed");
+    assert!(convoy_node.open_line && project_node.open_line);
+    let session_node = child(&convoy_node, &session);
+    assert_eq!(segment(&session_node), "session");
+    assert!(!session_node.revealed, "the open session itself isn't marked");
+    assert!(appearances(&open, &other).is_empty(), "its landed sibling stays hidden");
+    assert!(tree(&open).nodes.iter().all(|node| node.entity == p), "nothing at the top");
     let finished = twin.step("Show finished on", Step::Variable("show-finished", true));
-    let project_node = tree(&finished).nodes.iter().find(|node| node.entity == p).unwrap().clone();
-    assert_eq!(segment(&child(&child(&project_node, &done), &session)), "session", "home under its convoy once it shows");
-    assert_eq!(appearances(&finished, &session).len(), 1, "and no longer at the top");
+    let shown = homes(&finished, &done);
+    assert_eq!(shown.len(), 1);
+    assert!(!shown[0].revealed, "shown by the filter, it isn't marked");
+    assert_eq!(appearances(&finished, &other).len(), 1);
     let hidden = twin.step("Show finished off", Step::Variable("show-finished", false));
-    assert_eq!(segment(tree(&hidden).nodes.iter().find(|node| node.entity == session).expect("back at the top")), "orphan");
+    assert!(homes(&hidden, &done)[0].revealed);
     let closed = twin.step("its workspace closing", Step::Observe(vec![]));
     assert!(appearances(&closed, &session).is_empty());
+    assert!(appearances(&closed, &done).is_empty(), "closed, the convoy is hidden again");
+}
+
+/// A line of hidden parents is revealed all the way up: a landed convoy's
+/// landed sub-convoy, with the open session under it, each marked.
+#[test]
+fn a_line_of_hidden_parents_is_revealed() {
+    let (p, done, sub, session) = (entity("project", "p"), entity("convoy", "done"), entity("convoy", "sub"), entity("session", "s"));
+    let mut twin = Twin::new();
+    twin.feed(
+        "the fleet",
+        100,
+        [
+            project(),
+            landed("done", p.clone()),
+            subject("convoy", "sub", "sub", [done.clone()], "Landed"),
+            subject("session", "s", "coder", [sub.clone()], "Live"),
+            bind(1, &session),
+        ],
+    );
+    let open = twin.step("its workspace opening", Step::Observe(vec![workspace(1, "coder")]));
+    let project_node = tree(&open).nodes.iter().find(|node| node.entity == p).expect("the project").clone();
+    let done_node = child(&project_node, &done);
+    let sub_node = child(&done_node, &sub);
+    assert!(done_node.revealed && sub_node.revealed);
+    assert_eq!(segment(&child(&sub_node, &session)), "session");
+    assert_eq!(appearances(&open, &session).len(), 1);
+}
+
+/// An open subject whose line ends at a parent with none of its own shown
+/// (its project gone) has that parent at the top, revealed, with the
+/// subject under it.
+#[test]
+fn a_revealed_parent_with_no_parent_shows_at_the_top() {
+    let (lost, session) = (entity("convoy", "lost"), entity("session", "s"));
+    let mut twin = Twin::new();
+    twin.feed(
+        "the fleet",
+        100,
+        [project(), convoy("lost", entity("project", "gone")), subject("session", "s", "coder", [lost.clone()], "Live"), bind(1, &session)],
+    );
+    let open = twin.step("its workspace opening", Step::Observe(vec![workspace(1, "coder")]));
+    let top = tree(&open).nodes.iter().find(|node| node.entity == lost).expect("the convoy at the top").clone();
+    assert_eq!(segment(&top), "orphan");
+    assert!(top.revealed);
+    assert_eq!(segment(&child(&top, &session)), "session");
+    let closed = twin.step("its workspace closing", Step::Observe(vec![]));
+    assert!(appearances(&closed, &lost).is_empty());
+}
+
+/// A collapsed convoy with an open session under it stays collapsed, but
+/// the session is on the open line, so it shows where its siblings don't;
+/// toggling the convoy works as without it (decision 6).
+#[test]
+fn a_collapsed_parent_shows_only_the_open_line() {
+    let (p, c, open_session, idle) = (entity("project", "p"), entity("convoy", "c"), entity("session", "s"), entity("session", "t"));
+    let mut twin = Twin::new();
+    twin.feed(
+        "the fleet",
+        100,
+        [
+            project(),
+            convoy("c", p.clone()),
+            subject("session", "s", "coder", [c.clone()], "Live"),
+            subject("session", "t", "other", [c.clone()], "Live"),
+            bind(1, &open_session),
+        ],
+    );
+    let open = twin.step("its workspace opening", Step::Observe(vec![workspace(1, "coder")]));
+    let convoy_node = homes(&open, &c)[0].clone();
+    assert!(convoy_node.collapsed, "a convoy starts collapsed, and opening doesn't change it");
+    assert!(convoy_node.open_line);
+    assert!(child(&convoy_node, &open_session).open_line);
+    assert!(!child(&convoy_node, &idle).open_line, "its sibling stays hidden");
+    let toggled = twin.step("the convoy expanded", Step::Toggle(PlacementKey::Subject(c.clone())));
+    assert!(!homes(&toggled, &c)[0].collapsed);
+    let toggled = twin.step("the convoy collapsed again", Step::Toggle(PlacementKey::Subject(c.clone())));
+    assert!(homes(&toggled, &c)[0].collapsed);
+    assert!(child(&homes(&toggled, &c)[0], &open_session).open_line, "still on the line");
+    let closed = twin.step("its workspace closing", Step::Observe(vec![]));
+    assert!(!homes(&closed, &c)[0].open_line);
+    assert!(!child(&homes(&closed, &c)[0], &open_session).open_line);
 }
 
 /// A child its parent's rule doesn't admit (an ended session) shows once

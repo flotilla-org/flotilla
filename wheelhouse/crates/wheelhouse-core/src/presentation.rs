@@ -285,6 +285,14 @@ pub struct PlacementNode {
     /// decision 3). Its children are at home.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reference: bool,
+    /// It shows past a filter only because something inside it is open
+    /// (sidebar-rules.md, decision 6): drawn dimmed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub revealed: bool,
+    /// It is open, or at home on the line down to an open subject: it shows
+    /// even under a collapsed row, where its siblings don't (decision 6).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open_line: bool,
     /// Retained even when collapsed, for inspection and native input handling.
     pub children: Vec<Rc<PlacementNode>>,
 }
@@ -515,6 +523,8 @@ impl SurfaceSnapshot {
                 discloses: false,
                 in_card: false,
                 reference: false,
+                revealed: false,
+                open_line: false,
                 children: Vec::new(),
             }));
         }
@@ -633,6 +643,8 @@ pub(crate) struct SurfaceContext<'a> {
     pub(crate) has_url: &'a dyn Fn(&EntityRef) -> bool,
     /// What a node presenting an entity in this state offers to close.
     pub(crate) close: &'a dyn Fn(&EntityRef, &PresentationState) -> Option<CloseKind>,
+    /// The entities open in workspaces.
+    pub(crate) open: &'a BTreeSet<EntityRef>,
 }
 
 /// A node's resolution, kept while what it was resolved from is the same.
@@ -647,6 +659,7 @@ pub(crate) struct SurfaceMemo {
     has_url: bool,
     close: Option<CloseKind>,
     subject_label: Option<String>,
+    open_line: bool,
     node: Rc<PlacementNode>,
 }
 
@@ -688,6 +701,9 @@ impl Resolver<'_> {
         let has_url = (self.cx.has_url)(&entity.entity);
         let close = (self.cx.close)(&entity.entity, &state);
         let subject_label = subject_label(entity, &self.prefixes);
+        // A reference leads to its subject's home, which is on the line.
+        let open_line =
+            !entity.annotation.reference && (self.cx.open.contains(&entity.entity) || children.iter().any(|child| child.open_line));
         if let Some(memo) = self.prior.remove(&address) {
             let same = Rc::ptr_eq(&memo.placement, entity)
                 && match (&memo.variables, &variables) {
@@ -702,6 +718,7 @@ impl Resolver<'_> {
                 && memo.has_url == has_url
                 && memo.close == close
                 && memo.subject_label == subject_label
+                && memo.open_line == open_line
                 && memo.node.children.len() == children.len()
                 && memo.node.children.iter().zip(&children).all(|(before, now)| Rc::ptr_eq(before, now));
             if same {
@@ -720,6 +737,7 @@ impl Resolver<'_> {
             has_url,
             close,
             subject_label.as_deref(),
+            open_line,
             children,
         )?;
         seat.place(&mut node, role, declared == Some(Role::Chip));
@@ -736,6 +754,7 @@ impl Resolver<'_> {
                 has_url,
                 close,
                 subject_label,
+                open_line,
                 node: node.clone(),
             },
         );
@@ -909,6 +928,7 @@ fn resolve_node(
     has_url: bool,
     close: Option<CloseKind>,
     subject_label: Option<&str>,
+    open_line: bool,
     children: Vec<Rc<PlacementNode>>,
 ) -> Option<PlacementNode> {
     let key = entity.placement.clone()?;
@@ -956,6 +976,8 @@ fn resolve_node(
         discloses: false,
         in_card: false,
         reference: entity.annotation.reference,
+        revealed: entity.annotation.revealed,
+        open_line,
         children,
     })
 }
