@@ -41,7 +41,7 @@ use crate::server::{
         invoke::{FIELD_LIMIT, INVOCATION_LIMIT, SUBJECT_LIMIT},
     },
 };
-use crate::testkits::engine::admit_convoy;
+use crate::testkits::engine::{admit_convoy, engine};
 
 #[path = "../../../../../tests/support/span_exporter.rs"]
 mod span_exporter;
@@ -894,7 +894,7 @@ async fn a_bound_row_subject_picks_one_convoys_vessels() {
             flotilla_engine_convoys_testkit::convoy(&namespace, record, spec, flotilla_engine_convoys_testkit::single_agent("coder"));
         launches.push(admit_convoy(&daemon, convoy).await);
     }
-    let engine = crate::testkits::engine::engine(&daemon);
+    let engine = engine(&daemon);
     for launch in &launches {
         engine.vessels.request(launch, "work", "home");
     }

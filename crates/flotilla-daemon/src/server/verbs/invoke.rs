@@ -237,10 +237,8 @@ fn params(entry: &Entry, given: Map<String, Value>) -> Result<Params, Refusal> {
                 return Err(Refusal::Invalid(format!("parameter `{name}`: `{text}` is not one of {}", param.options.join(", "))));
             }
             // Text that is no address is a name the verb resolves.
-            (ParamType::Subject(kind), Value::String(text)) => {
-                if text.parse::<Address>().is_ok_and(|address| address.kind() != kind) {
-                    return Err(Refusal::Invalid(format!("parameter `{name}`: `{text}` is not a {kind}")));
-                }
+            (ParamType::Subject(kind), Value::String(text)) if text.parse::<Address>().is_ok_and(|address| address.kind() != kind) => {
+                return Err(Refusal::Invalid(format!("parameter `{name}`: `{text}` is not a {kind}")));
             }
             _ => {}
         }

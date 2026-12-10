@@ -33,7 +33,10 @@ pub(crate) fn describe_operators(table: &mut Table) {
 /// The variables a read may bind with `bind.<variable>=<value>` (binnacle#289 ruling 3), each
 /// declared for that read's `where` and `scope` only when bound: `row.subject`, the address of
 /// the row a subject picker was opened from.
-const BINDABLE: &[(&str, fn() -> Type)] = &[("row.subject", || Type::Address)];
+const BINDABLE: &[(&str, Bindable)] = &[("row.subject", || Type::Address)];
+
+/// A bindable variable's type, made when it is declared.
+type Bindable = fn() -> Type;
 
 /// Checks a subject parameter's `pick_where` against the table of the kind it picks: it parses,
 /// and reads only that table's fields and the variables a read may bind.
