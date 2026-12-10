@@ -217,6 +217,11 @@ it should neither imply universal support nor reduce every platform to the same
 minimum. For now, use fixed capture output with explicit resizing where supported
 ([sizing decision](2026-09-13-capture-output-sizing.md)).
 
+Agents driving a portholed machine from anywhere, watched and taken over in
+Wheelhouse, are surveyed in
+[agent computer use](2026-12-07-agent-computer-use-survey.md): the gaps,
+how other computer-use systems work, and the direction so far.
+
 ---
 
 ## Bundle architecture
