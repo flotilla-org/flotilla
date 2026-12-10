@@ -2137,15 +2137,21 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
               str8_match(wh_handler_from_media_type(WH_Content_AgentDocument, str8_lit(WH_TASKS_MEDIA_TYPE))->renderer, str8_lit("agent_tasks"), 0),
               "a checklist's and a tasks document's media types resolve to their Renderers");
     String8 path = push_str8f(scratch.arena, "%S/state.events.jsonl", dir);
-    write_data_to_file_path(path, str8_lit(
+    // The shell task's output, with the colour and carriage returns a
+    // terminal command writes.
+    String8 output_path = push_str8f(scratch.arena, "%S/bilge.log", dir);
+    write_data_to_file_path(output_path, str8_lit("\x1b[32mbilge pumped\x1b[0m\r\nall dry\n"));
+    write_data_to_file_path(path, push_str8f(scratch.arena,
       "{\"type\":\"Hello\",\"contract\":2}\n"
+      "{\"type\":\"ToolCallStart\",\"threadId\":\"g\",\"seq\":3,\"toolCallId\":\"c1\",\"toolCallName\":\"Bash\",\"title\":\"pump\",\"kind\":\"shell\"}\n"
       "{\"type\":\"StateSnapshot\",\"threadId\":\"g\",\"seq\":1,\"key\":\"checklist\",\"mediaType\":\"application/vnd.flotilla.checklist+json\",\"snapshot\":["
       "{\"id\":\"1\",\"content\":\"Chart the channel\",\"status\":\"completed\"},"
       "{\"id\":\"2\",\"content\":\"Take soundings\",\"status\":\"in_progress\",\"activeForm\":\"Taking soundings\"},"
       "{\"id\":\"3\",\"content\":\"Mark the shoals\",\"status\":\"pending\"}]}\n"
       "{\"type\":\"StateSnapshot\",\"threadId\":\"g\",\"seq\":2,\"key\":\"tasks\",\"mediaType\":\"application/vnd.flotilla.tasks+json\",\"snapshot\":["
-      "{\"id\":\"t1\",\"kind\":\"shell\",\"title\":\"Pump the bilge\",\"status\":\"completed\",\"startedAt\":1000,\"endedAt\":4000,\"toolCallId\":\"c1\"},"
-      "{\"id\":\"t2\",\"kind\":\"subagent\",\"title\":\"Survey the reef\",\"status\":\"running\",\"startedAt\":2000,\"toolCallId\":\"c2\",\"childThreadId\":\"g-2\",\"awaited\":true}]}\n"));
+      "{\"id\":\"t1\",\"kind\":\"shell\",\"title\":\"Pump the bilge\",\"status\":\"completed\",\"startedAt\":1000,\"endedAt\":4000,\"toolCallId\":\"c1\","
+      "\"output\":{\"path\":\"%S\",\"local\":true}},"
+      "{\"id\":\"t2\",\"kind\":\"subagent\",\"title\":\"Survey the reef\",\"status\":\"running\",\"startedAt\":2000,\"toolCallId\":\"c2\",\"childThreadId\":\"g-2\",\"awaited\":true}]}\n", output_path));
     String8 kinds[] = {str8_lit("checklist"), str8_lit("agent_tasks")};
     RD_IconKind icons[] = {RD_IconKind_CheckFilled, RD_IconKind_Threads};
     String8 names[] = {str8_lit("Checklist"), str8_lit("Agent Tasks")};
@@ -2212,11 +2218,47 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
       if(k == 1) { drawn[k] = fold_found && finished_hidden && finished_shown; }
       d->mouse = v2f32(0, 0);
     }
+    // The tasks tab's live signal: the one running task.
+    RichCheck(uishell_agent_tasks_running(d->address) == 1, "an Agent Tasks tab counts its running tasks");
+
+    // A task's output, read from its local file: escape sequences and
+    // carriage returns dropped, and its tab titled by what it shows.
+    {
+      d->view = rd_fixture_view(d->panel, str8_lit("agent_output"), rd_eval_string_from_file_path(scratch.arena, path), 1);
+      CFG_Node *task = cfg_node_new(rd_state->cfg, d->view, str8_lit("task"));
+      cfg_node_new(rd_state->cfg, task, str8_lit("t1"));
+      d->address = rd_view_address_from_cfg(d->view);
+      UIShell_AgentDocumentState *out = 0;
+      for(U32 frame = 0; frame < 200 && !(out && out->output_ended); frame += 1)
+      {
+        UI_EventList events = {0};
+        ui_begin_build(d->ws->os, &events, &d->ws->ui->icon_info, d->ws->theme, &d->animation, 1.f/60, 1.f/60);
+        UIShell_RegsScope(.window = d->ws->cfg_id, .panel = d->panel, .tab = d->address, .view = d->address)
+        UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(12)
+        { wh_view_ui_direct(wh_renderer_from_name(str8_lit("agent_output")), d->address, d->rect); }
+        ui_end_build();
+        out = (UIShell_AgentDocumentState *)rd_view_state_from_view(d->address, 0)->user_data;
+        sleep_ms(5);
+      }
+      RichCheck(out && out->output_ended && str8_match(str8(out->out, out->out_size), str8_lit("bilge pumped\nall dry\n"), 0),
+                "a task's output View reads its local file, without escape sequences or carriage returns");
+      // As opened from a watched thread: by its endpoint, with no file.
+      CFG_Node *bare = rd_fixture_view(d->panel, str8_lit("agent_output"), str8_zero(), 0);
+      CFG_Node *endpoint = cfg_node_new(rd_state->cfg, bare, str8_lit("agent_endpoint"));
+      cfg_node_new(rd_state->cfg, endpoint, str8_lit("/run/agent.sock"));
+      RichCheck(str8_match(rd_view_label_from_cfg(bare), str8_lit("Task Output"), 0), "a task's output View is titled Task Output");
+    }
+
     // What a conversation's View Dock offers: the documents its thread has.
-    uishell_rt_diag_open(d, path);
+    UIShell_RichTextState *chat = uishell_rt_diag_open(d, path);
     String8Array offered = uishell_rt_documents(scratch.arena, d->address);
     RichCheck(offered.count == 2 && str8_match(offered.v[0], str8_lit("checklist"), 0) && str8_match(offered.v[1], str8_lit("tasks"), 0),
               "a conversation lists its thread's state documents, for its View Dock to offer");
+    // Jump to tool call: offered for a call the chat has loaded, which it
+    // reveals and flashes.
+    B32 offers = uishell_rt_tool_call(d->address, str8_lit("c1"), 0) && !uishell_rt_tool_call(d->address, str8_lit("c9"), 0);
+    B32 jumped = uishell_rt_tool_call(d->address, str8_lit("c1"), 1) && chat && chat->flash_key != 0;
+    RichCheck(offers && jumped, "a task's tool call is found in its chat, which jumps to it and flashes it");
     RichCheck(iconned[0] && iconned[1], "the Checklist's and Agent Tasks' tabs carry their icons");
     RichCheck(titled[0] && titled[1], "the Checklist's and Agent Tasks' tabs are titled by their document");
     RichCheck(drawn[0], "the Checklist shows each step, one in progress by its activeForm");

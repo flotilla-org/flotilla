@@ -3843,6 +3843,13 @@ uint32_t wheelhouse_rich_text_conversation_surface_input(WheelhouseRichText *h,
                                                          WheelhouseBytes *out,
                                                          char **error_out);
 
+// Tool call `id` of the thread shown: 1 with the key of its card, once it
+// is loaded, else 0.
+uint32_t wheelhouse_rich_text_conversation_tool_call(WheelhouseRichText *h,
+                                                     WheelhouseText id,
+                                                     uint64_t *key_out,
+                                                     char **error_out);
+
 // The first open Interrupt of a watched thread: 1 with the key of the item
 // it shows in and its reason (such as `approval`), else 0.
 uint32_t wheelhouse_rich_text_conversation_open_interrupt(WheelhouseRichText *h,

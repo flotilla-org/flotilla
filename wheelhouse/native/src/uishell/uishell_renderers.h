@@ -93,6 +93,16 @@ enum
   "@optional @display_name('Agent Transport') @description(\"How the agent endpoint is reached: local, or ssh to the agent host.\") 'agent_transport': string," \
   "@optional @display_name('Agent Host') @description(\"The ssh destination of a remote agent endpoint.\") 'agent_host': string," \
   "}"
+#define UISHELL_AGENT_OUTPUT_SETTINGS \
+  "@inherit(tab)" \
+  "x:{" \
+  "@optional @description(\"A conversation file whose thread's task this shows the output of, instead of a watched agent thread.\") 'expression': expr_string," \
+  "@optional @display_name('Task') @description(\"The id of the task whose output this shows.\") 'task': string," \
+  "@optional @display_name('Agent Endpoint') @description(\"The socket of the producer whose thread this watches.\") 'agent_endpoint': string," \
+  "@optional @display_name('Agent Thread') @description(\"The thread watched at the agent endpoint.\") 'agent_thread': string," \
+  "@optional @display_name('Agent Transport') @description(\"How the agent endpoint is reached: local, or ssh to the agent host.\") 'agent_transport': string," \
+  "@optional @display_name('Agent Host') @description(\"The ssh destination of a remote agent endpoint.\") 'agent_host': string," \
+  "}"
 #define UISHELL_NO_SETTINGS ""
 
 // Column helpers, so an entry can say it has none.
@@ -150,6 +160,9 @@ enum
   X(agent_tasks, agent_tasks, WH_STATE(UIShell_AgentDocumentState), WH_Content_HostDocument|WH_Content_AgentDocument|WH_Content_Page, \
     RD_ViewTrait_Content|RD_ViewTrait_Visualizer|RD_ViewTrait_Listed, \
     0, WorkspaceRegion, WH_NO_EXPAND, UISHELL_AGENT_DOCUMENT_SETTINGS, WH_NO_PLACEHOLDER) \
+  X(agent_output, agent_output, WH_STATE(UIShell_AgentDocumentState), WH_Content_Page, \
+    RD_ViewTrait_Content|RD_ViewTrait_Visualizer|RD_ViewTrait_Listed, \
+    0, WorkspaceRegion, WH_NO_EXPAND, UISHELL_AGENT_OUTPUT_SETTINGS, WH_NO_PLACEHOLDER) \
   X(jackstay, jackstay, WH_NO_STATE, WH_Content_Jackstay|WH_Content_Page, \
     RD_ViewTrait_Content|RD_ViewTrait_Visualizer|RD_ViewTrait_ExpressionDrop|RD_ViewTrait_VersionedSurface, \
     0, WorkspaceRegion, WH_NO_EXPAND, UISHELL_NO_SETTINGS, WH_NO_PLACEHOLDER) \

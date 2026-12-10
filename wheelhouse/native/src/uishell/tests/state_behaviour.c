@@ -2626,6 +2626,66 @@ entry_point(CmdLine *cmdline)
                rd_panel_owner_match(rd_panel_from_cfg(checklist).owner, rd_dock_owner_from_view(rd_view_address_from_cfg(chat))) &&
                str8_match(uishell_store_setting(checklist, str8_lit("agent_thread")), str8_lit("t1"), 0));
     state_check_committed(ws);
+
+    // A subagent's thread, opened from the docked View, opens beside its host.
+    uishell_store_open_thread(checklist, str8_lit("t1-sub"));
+    for(U32 i = 0; i < 2; i++) { state_frame(ws); }
+    CFG_Node *sub = &cfg_nil_node;
+    RD_Arrangement *beside = rd_arrangement_live(rd_panel_from_cfg(chat).owner);
+    for(RD_ArrangementTab *t = rd_arrangement_panel_from_id(beside, rd_panel_from_cfg(chat).id)->first_tab; t; t = t->next)
+    {
+      CFG_Node *v = rd_cfg_from_view(t->view);
+      if(str8_match(uishell_store_setting(v, str8_lit("agent_thread")), str8_lit("t1-sub"), 0)) { sub = v; }
+    }
+    StateCheck(str8_match(sub->string, str8_lit("rich_text"), 0) &&
+               str8_match(uishell_store_setting(sub, str8_lit("agent_endpoint")), str8_lit("/run/agent.sock"), 0) &&
+               uishell_store_setting(sub, str8_lit("slot")).size != 0);
+    state_check_committed(ws);
+
+    // Dragged out of the dock it is pinned (D2): its slot names the thread
+    // it shows, no longer its host, after a restart too.
+    uishell_cmd("move_view", .window = window->id, .panel = rd_panel_from_cfg(checklist), .view = rd_view_address_from_cfg(checklist),
+                .dst_panel = rd_panel_from_cfg(chat), .prev_tab = rd_nil_view_address);
+    for(U32 i = 0; i < 4; i++) { state_frame(ws); }
+    id = uishell_sidebar_workspace(uishell_workspace_id_from_cfg(dock_ws));
+    slots = wheelhouse_slots_get(state->core, id, 0);
+    B32 pinned = 0;
+    for(U64 i = 0; slots && i < slots->slot_count; i++)
+    {
+      WheelhouseViewSpec const *spec = &slots->slots[i].spec;
+      pinned |= str8_match(uishell_sidebar_string(slots->slots[i].key), document_key, 0) && spec->content == WHEELHOUSE_SLOT_AGENT_DOCUMENT &&
+                str8_match(uishell_sidebar_string(spec->endpoint), str8_lit("/run/agent.sock"), 0) &&
+                str8_match(uishell_sidebar_string(spec->agent_thread), str8_lit("t1"), 0) &&
+                str8_match(uishell_sidebar_string(spec->document_key), str8_lit("checklist"), 0);
+    }
+    wheelhouse_slots_free(slots);
+    StateCheck(pinned);
+    state_check_committed(ws);
+
+    // A task's output opens beside it, and keeps its thread and task (D4).
+    uishell_store_open_output(checklist, str8_lit("b1"));
+    for(U32 i = 0; i < 4; i++) { state_frame(ws); }
+    state_check_committed(ws);
+    ws = state_restart(ws, &theme, str8_zero());
+    state = ws->sidebar;
+    window = cfg_node_from_id(ws->cfg_id);
+    dock_ws = state_workspace_labelled(window, str8_lit("critic"));
+    for(U32 i = 0; i < 2; i++) { state_frame(ws); }
+    checklist = state_slot_view(dock_ws, document_key);
+    StateCheck(str8_match(checklist->string, str8_lit("checklist"), 0) && rd_panel_from_cfg(checklist).owner.kind == RD_PanelOwnerKind_Workspace &&
+               str8_match(uishell_store_setting(checklist, str8_lit("agent_thread")), str8_lit("t1"), 0));
+    CFG_Node *output = &cfg_nil_node;
+    RD_Arrangement *panels = rd_arrangement_live(rd_panel_from_cfg(checklist).owner);
+    for(RD_ArrangementPanel *p = panels->root; p != &rd_nil_arrangement_panel; p = rd_arrangement_next(panels->root, p))
+    {
+      for(RD_ArrangementTab *t = p->first_tab; t; t = t->next)
+      { if(str8_match(rd_cfg_from_view(t->view)->string, str8_lit("agent_output"), 0)) { output = rd_cfg_from_view(t->view); } }
+    }
+    StateCheck(output != &cfg_nil_node &&
+               str8_match(uishell_store_setting(output, str8_lit("task")), str8_lit("b1"), 0) &&
+               str8_match(uishell_store_setting(output, str8_lit("agent_thread")), str8_lit("t1"), 0) &&
+               str8_match(uishell_store_setting(output, str8_lit("agent_endpoint")), str8_lit("/run/agent.sock"), 0));
+    state_check_committed(ws);
   }
 
   //- A restart restores them all from the workspace records, and the

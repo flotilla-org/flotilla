@@ -1,8 +1,8 @@
 // An agent thread's state documents (#700): the Checklist and Agent Tasks
-// Renderers. Each View follows its thread on a watch of its own, as a
-// conversation View does, so it keeps showing once it is pinned or its host
-// closes. A View can instead follow a conversation file (its expression), as
-// diagnostics and replays do.
+// Renderers, and a task's output. Each View follows its thread on a watch of
+// its own, as a conversation View does, so it keeps showing once it is
+// pinned or its host closes. A View can instead follow a conversation file
+// (its expression), as diagnostics and replays do.
 
 typedef struct UIShell_AgentDocumentState UIShell_AgentDocumentState;
 struct UIShell_AgentDocumentState
@@ -27,6 +27,25 @@ struct UIShell_AgentDocumentState
   String8 stop_refused;
   // The task whose row the menu was opened from, by index.
   U64 menu_task;
+  // An output View's: the task's output as read so far, escape sequences
+  // dropped, shown through the text view under its value root.
+  WheelhouseAgentOutput *output;
+  B32 output_running;
+  B32 output_ended;
+  Arena *out_arena;
+  U8 *out;
+  U64 out_size;
+  U64 out_cap;
+  U64 out_lines;
+  // Whether the reader follows the tail, and the line the cursor was put
+  // on to follow it: moving off it stops following, coming back to the
+  // last line starts again.
+  B32 out_unfollowed;
+  S64 out_placed_line;
+  B32 out_grew;
+  U8 out_escape;
+  B32 out_dirty;
+  UIShell_TextViewState tv;
 };
 
 internal void
@@ -38,6 +57,13 @@ uishell_agent_document_close(UIShell_AgentDocumentState *s)
   s->stop_ticket = 0;
   s->fed = 0;
   s->fed_modified = 0;
+  if(s->output) { wheelhouse_agent_output_free(s->output); s->output = 0; }
+  s->output_running = s->output_ended = 0;
+  s->out_size = s->out_lines = 0;
+  s->out_escape = 0;
+  s->out_dirty = 1;
+  s->out_unfollowed = 0;
+  s->out_placed_line = 0;
 }
 
 internal void
@@ -46,6 +72,8 @@ uishell_agent_document_release(void *user_data)
   UIShell_AgentDocumentState *s = (UIShell_AgentDocumentState *)user_data;
   uishell_agent_document_close(s);
   if(s->arena) { arena_release(s->arena); s->arena = 0; }
+  if(s->out_arena) { arena_release(s->out_arena); s->out_arena = 0; s->out = 0; s->out_cap = 0; }
+  uishell_text_view_release(&s->tv);
   s->initialized = 0;
 }
 
@@ -56,17 +84,17 @@ uishell_agent_document_fail(UIShell_AgentDocumentState *s, char **error)
   if(failure.size) { s->error = push_str8_copy(s->arena, failure); }
 }
 
-// Keeps `s` following `ctx`'s thread, starting over when it names another.
+// Keeps `s` following `view`'s thread, starting over when it names another.
 internal void
-uishell_agent_document_follow(WH_ViewContext *ctx, UIShell_AgentDocumentState *s)
+uishell_agent_document_follow(RD_ViewAddress view, UIShell_AgentDocumentState *s)
 {
   Temp scratch = scratch_begin(0, 0);
-  String8 endpoint = wh_view_setting(ctx, str8_lit("agent_endpoint"));
-  String8 thread = wh_view_setting(ctx, str8_lit("agent_thread"));
-  String8 transport = wh_view_setting(ctx, str8_lit("agent_transport"));
-  String8 host = wh_view_setting(ctx, str8_lit("agent_host"));
+  String8 endpoint = rd_view_setting_from_view(view, str8_lit("agent_endpoint"));
+  String8 thread = rd_view_setting_from_view(view, str8_lit("agent_thread"));
+  String8 transport = rd_view_setting_from_view(view, str8_lit("agent_transport"));
+  String8 host = rd_view_setting_from_view(view, str8_lit("agent_host"));
   B32 agent = endpoint.size != 0 && thread.size != 0;
-  String8 path = agent ? str8_zero() : uishell_rt_path_from_expr(scratch.arena, rd_expr_from_cfg(rd_cfg_from_view(ctx->settings.view)));
+  String8 path = agent ? str8_zero() : uishell_rt_path_from_expr(scratch.arena, rd_expr_from_cfg(rd_cfg_from_view(view)));
   String8 source = agent ? push_str8f(scratch.arena, "%S %S %S %S", endpoint, thread, transport, host) : path;
   if(!str8_match(source, s->source, 0))
   {
@@ -137,18 +165,29 @@ uishell_agent_document_follow(WH_ViewContext *ctx, UIShell_AgentDocumentState *s
   scratch_end(scratch);
 }
 
+// `view`'s state, following its thread: from its Renderer, or for its tab
+// while it is hidden.
 internal UIShell_AgentDocumentState *
-uishell_agent_document_state(WH_ViewContext *ctx)
+uishell_agent_document_state_from_view(RD_ViewAddress view)
 {
-  UIShell_AgentDocumentState *s = wh_view_state(ctx, UIShell_AgentDocumentState);
-  rd_view_state_from_view(ctx->settings.view, 0)->release_user_data = uishell_agent_document_release;
+  RD_ViewState *vs = rd_view_state_from_view(view, 0);
+  UIShell_AgentDocumentState *s = (UIShell_AgentDocumentState *)rd_view_user_data(vs, sizeof(UIShell_AgentDocumentState));
+  vs->release_user_data = uishell_agent_document_release;
   if(!s->initialized)
   {
     s->initialized = 1;
     s->arena = arena_alloc();
   }
-  uishell_agent_document_follow(ctx, s);
+  uishell_agent_document_follow(view, s);
   return s;
+}
+
+internal UIShell_AgentDocumentState *
+uishell_agent_document_state(WH_ViewContext *ctx)
+{
+  // The registry's state is the one the tab reads.
+  Assert(wh_view_state(ctx, UIShell_AgentDocumentState) == rd_view_state_from_view(ctx->settings.view, 0)->user_data);
+  return uishell_agent_document_state_from_view(ctx->settings.view);
 }
 
 // What a View with no rows says: why it can't show its document, or that
@@ -273,6 +312,15 @@ uishell_agent_task_icon(WheelhouseAgentTask *task)
   return RD_IconKind_Threads;
 }
 
+// The conversation View a docked document belongs to; none outside a dock.
+internal RD_ViewAddress
+uishell_agent_document_host(WH_ViewContext *ctx)
+{
+  RD_PanelAddress panel = rd_panel_from_cfg(rd_cfg_from_view(ctx->settings.view));
+  if(panel.owner.kind != RD_PanelOwnerKind_Dock) { return (RD_ViewAddress){0}; }
+  return rd_dock_host_from_owner_id(panel.owner);
+}
+
 internal void
 uishell_agent_task_stop(WH_ViewContext *ctx, UIShell_AgentDocumentState *s, WheelhouseAgentTask *task)
 {
@@ -351,7 +399,9 @@ WH_VIEW_UI_FUNCTION_DEF(agent_tasks)
         live |= task->status == WHEELHOUSE_TASK_RUNNING;
         UI_Signal sig = uishell_agent_document_row(row_height, id, uishell_agent_task_icon(task), title.size ? title : id, detail,
                                                    task->status != WHEELHOUSE_TASK_RUNNING, 1);
+        // A click opens what the row has to show: its thread, or its output.
         if(ui_clicked(sig) && child.size) { uishell_store_open_thread(rd_cfg_from_view(ctx->settings.view), child); }
+        else if(ui_clicked(sig) && task->has_output) { uishell_store_open_output(rd_cfg_from_view(ctx->settings.view), id); }
         if(ui_right_clicked(sig))
         {
           s->menu_task = index;
@@ -369,6 +419,19 @@ WH_VIEW_UI_FUNCTION_DEF(agent_tasks)
         uishell_store_open_thread(rd_cfg_from_view(ctx->settings.view), str8(task->child_thread_id.data, task->child_thread_id.len));
         ui_ctx_menu_close();
       }
+      else if(task && !task->child_thread_id.len && task->has_output && ui_clicked(ui_buttonf("Open output###agent_task_output")))
+      {
+        uishell_store_open_output(rd_cfg_from_view(ctx->settings.view), str8(task->id.data, task->id.len));
+        ui_ctx_menu_close();
+      }
+      // The host chat's card for the call, once the chat has loaded it.
+      RD_ViewAddress host = uishell_agent_document_host(ctx);
+      String8 call = task ? str8(task->tool_call_id.data, task->tool_call_id.len) : str8_zero();
+      if(uishell_rt_tool_call(host, call, 0) && ui_clicked(ui_buttonf("Jump to tool call###agent_task_jump")))
+      {
+        uishell_rt_tool_call(host, call, 1);
+        ui_ctx_menu_close();
+      }
       // One stop at a time, so a refusal isn't lost to the next.
       if(task && task->status == WHEELHOUSE_TASK_RUNNING && !s->stop_ticket && ui_clicked(ui_buttonf("Stop###agent_task_stop")))
       {
@@ -381,4 +444,155 @@ WH_VIEW_UI_FUNCTION_DEF(agent_tasks)
   }
   if(tasks) { wheelhouse_agent_tasks_free(tasks); }
   scratch_end(scratch);
+}
+
+//- A task's output (D4): a text view beside the host, following the output
+// while the task runs. It reads the file directly when it is local, else
+// the producer's url.
+
+// Appends output `text` to `s`, dropping terminal escape sequences and
+// carriage returns, which the text view would show as noise.
+internal void
+uishell_agent_output_append(UIShell_AgentDocumentState *s, String8 text)
+{
+  if(s->out_size + text.size > s->out_cap)
+  {
+    U64 cap = Max(KB(64), Max(s->out_cap*2, s->out_size + text.size));
+    Arena *arena = arena_alloc();
+    U8 *out = push_array_no_zero(arena, U8, cap);
+    if(s->out_size) { MemoryCopy(out, s->out, s->out_size); }
+    if(s->out_arena) { arena_release(s->out_arena); }
+    s->out_arena = arena;
+    s->out = out;
+    s->out_cap = cap;
+  }
+  for(U64 i = 0; i < text.size; i += 1)
+  {
+    U8 c = text.str[i];
+    switch(s->out_escape)
+    {
+      // ESC [ ... final byte (CSI); ESC ] ... BEL or ESC \ (OSC); ESC and one byte.
+      case 1: { s->out_escape = c == '[' ? 2 : c == ']' ? 3 : 0; } continue;
+      case 2: { if(c >= 0x40 && c <= 0x7e) { s->out_escape = 0; } } continue;
+      case 3: { s->out_escape = c == 0x07 ? 0 : c == 0x1b ? 4 : 3; } continue;
+      case 4: { s->out_escape = 0; } continue;
+    }
+    if(c == 0x1b) { s->out_escape = 1; continue; }
+    if(c == '\r') { continue; }
+    if(c == '\n') { s->out_lines += 1; }
+    s->out[s->out_size++] = c;
+  }
+  s->out_dirty = 1;
+}
+
+// Opens, finishes and pumps task `id`'s output as its tasks entry says.
+internal void
+uishell_agent_output_follow(WH_ViewContext *ctx, UIShell_AgentDocumentState *s, WheelhouseAgentTask *task)
+{
+  char *error = 0;
+  B32 running = task->status == WHEELHOUSE_TASK_RUNNING;
+  if(s->output == 0 && !s->output_ended && task->has_output)
+  {
+    s->output = wheelhouse_agent_output_open(uishell_rt_wt(wh_view_setting(ctx, str8_lit("agent_transport"))),
+                                             uishell_rt_wt(wh_view_setting(ctx, str8_lit("agent_host"))),
+                                             uishell_rt_wt(wh_view_setting(ctx, str8_lit("agent_endpoint"))),
+                                             task->output_path, task->output_local, task->output_url, running, uishell_rt_agent_wake, &error);
+    uishell_agent_document_fail(s, &error);
+    s->output_running = running;
+  }
+  if(s->output == 0) { return; }
+  // The task has ended since: what is left is read, and then it ends.
+  if(s->output_running && !running)
+  {
+    wheelhouse_agent_output_finish(s->output, &error);
+    uishell_agent_document_fail(s, &error);
+    s->output_running = 0;
+  }
+  WheelhouseBytes text = {0}, why = {0};
+  U32 reset = 0;
+  U32 status = wheelhouse_agent_output_pump(s->output, &text, &reset, &why, &error);
+  uishell_agent_document_fail(s, &error);
+  if(reset) { s->out_size = s->out_lines = 0; s->out_escape = 0; s->out_dirty = 1; }
+  if(text.len) { uishell_agent_output_append(s, str8(text.data, text.len)); }
+  if(status == WHEELHOUSE_AGENT_OUTPUT_FAILED) { s->error = push_str8f(s->arena, "Can't read this task's output: %S", str8(why.data, why.len)); }
+  if(text.data) { wheelhouse_bytes_free(text); }
+  if(why.data) { wheelhouse_bytes_free(why); }
+  if(status != WHEELHOUSE_AGENT_OUTPUT_FOLLOWING)
+  {
+    wheelhouse_agent_output_free(s->output);
+    s->output = 0;
+    s->output_ended = 1;
+  }
+}
+
+WH_VIEW_UI_FUNCTION_DEF(agent_output)
+{
+  Temp scratch = scratch_begin(0, 0);
+  UIShell_AgentDocumentState *s = uishell_agent_document_state(ctx);
+  String8 id = wh_view_setting(ctx, str8_lit("task"));
+  char *error = 0;
+  WheelhouseAgentTasks *tasks = s->doc ? wheelhouse_rich_text_conversation_tasks(s->doc, &error) : 0;
+  uishell_agent_document_fail(s, &error);
+  WheelhouseAgentTask *task = 0;
+  for(U64 i = 0; tasks && i < tasks->task_count && !task; i += 1)
+  {
+    if(str8_match(str8(tasks->tasks[i].id.data, tasks->tasks[i].id.len), id, 0)) { task = &tasks->tasks[i]; }
+  }
+  if(task) { uishell_agent_output_follow(ctx, s, task); }
+  if(s->out_dirty)
+  {
+    if(s->tv.value_root.u64[0] == 0) { s->tv.value_root = c_root_alloc(); }
+    Arena *data_arena = arena_alloc();
+    s->tv.value_hash = c_submit_data(c_key_make(s->tv.value_root, c_id_make(0, 0)), &data_arena, push_str8_copy(data_arena, str8(s->out, s->out_size)));
+    s->out_grew = 1;
+    s->out_dirty = 0;
+  }
+  if(s->out_size == 0)
+  {
+    String8 none = !task ? push_str8f(scratch.arena, "This thread has no task %S.", id) :
+                   !task->has_output ? str8_lit("This task has no output.") : str8_lit("No output yet.");
+    uishell_agent_document_empty(ctx->rect, s, none);
+  }
+  else
+  {
+    FileProperties props = {0};
+    props.size = s->out_size;
+    uishell_text_view_body(ctx, &s->tv, c_key_make(s->tv.value_root, c_id_make(0, 0)), TXT_LangKind_Null, str8_zero(), props);
+    // The reader follows the tail as it grows until they move the cursor
+    // off it, and again once they bring it back to the last line.
+    S64 last = (S64)s->out_lines + 1;
+    if(s->out_placed_line == 0) { s->out_placed_line = s->tv.cursor.line; }
+    if(s->tv.cursor.line != s->out_placed_line)
+    {
+      s->out_unfollowed = s->tv.cursor.line < last - 1 || s->tv.cursor.line != s->tv.mark.line || s->tv.cursor.column != s->tv.mark.column;
+      s->out_placed_line = s->tv.cursor.line;
+    }
+    if(s->out_grew && !s->out_unfollowed)
+    {
+      s->tv.cursor = s->tv.mark = txt_pt(last, 1);
+      s->tv.preferred_column = 1;
+      s->tv.contain_cursor = 1;
+      s->out_placed_line = last;
+      rd_request_frame();
+    }
+    s->out_grew = 0;
+  }
+  if(tasks) { wheelhouse_agent_tasks_free(tasks); }
+  scratch_end(scratch);
+}
+
+// How many tasks an Agent Tasks View's thread is running, for its tab's live
+// signal: kept current while the tab is hidden, when its Renderer doesn't run.
+internal U64
+uishell_agent_tasks_running(RD_ViewAddress view)
+{
+  if(!str8_match(rd_cfg_from_view(view)->string, str8_lit("agent_tasks"), 0)) { return 0; }
+  UIShell_AgentDocumentState *s = uishell_agent_document_state_from_view(view);
+  char *error = 0;
+  WheelhouseAgentTasks *tasks = s->doc ? wheelhouse_rich_text_conversation_tasks(s->doc, &error) : 0;
+  uishell_agent_document_fail(s, &error);
+  U64 running = 0;
+  for(U64 i = 0; tasks && i < tasks->task_count; i += 1) { running += tasks->tasks[i].status == WHEELHOUSE_TASK_RUNNING; }
+  if(tasks) { wheelhouse_agent_tasks_free(tasks); }
+  return running;
 }

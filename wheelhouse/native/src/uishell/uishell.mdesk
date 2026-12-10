@@ -48,6 +48,7 @@ UIShell_VocabTable:
   {sessions            ""                     "Sessions"                         ""                        List}
   {checklist           ""                     "Checklist"                        ""                        CheckFilled}
   {agent_tasks         ""                     "Agent Tasks"                      ""                        Threads}
+  {agent_output        ""                     "Task Output"                      ""                        Machine}
   {binary              ""                     "Binary"                           ""                        Grid}
   {output              _                      "Output"                           _                         List}
   {command             _                      "Command"                          _                         Palette}

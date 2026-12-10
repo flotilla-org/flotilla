@@ -4506,8 +4506,9 @@ rd_view_label_from_cfg(CFG_Node *view)
   if(entity.size) { return entity; }
   String8 own = rd_label_from_cfg(view);
   if(own.size) { return own; }
-  // A state document's View says which document it shows (#700).
-  if(wh_renderer_from_name(view->string)->content & WH_Content_AgentDocument) { return rd_display_from_code_name(view->string); }
+  // A state document's or a task output's View says which it shows (#700).
+  if((wh_renderer_from_name(view->string)->content & WH_Content_AgentDocument) || str8_match(view->string, str8_lit("agent_output"), 0))
+  { return rd_display_from_code_name(view->string); }
   if(cfg_node_child_from_string(view, str8_lit("agent_endpoint"))->first->string.size) { return str8_lit("Conversation"); }
   return own;
 }
@@ -6539,8 +6540,16 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
             UI_TagF(item->selected ? "." : "inactive")
             { item->title = rd_title_fstrs_from_cfg_ex(scratch.arena, cfg, 0, 0); }
             item->icon = rd_icon_kind_from_cfg(cfg);
-            // No short title, lifecycle or live signal has a source yet.
+            // No short title or lifecycle has a source yet. An Agent Tasks
+            // tab counts its running tasks (#700).
             item->lifecycle = RD_TabLifecycle_Live;
+            U64 running = uishell_agent_tasks_running(tab);
+            if(running)
+            {
+              item->signal.tone = RD_TabTone_Active;
+              item->signal.kind = RD_TabSignalKind_Count;
+              item->signal.count = running;
+            }
             UIShell_RegsScope(.panel = panel->address, .view = tab, .tab = tab)
             { item->transient = rd_view_setting_b32_from_name(str8_lit("auto")); }
             item->closable = rd_dock_can_close(rd_dock_view_from_address(tab));

@@ -171,6 +171,11 @@ impl RichText {
         self.conversation.as_ref()?.capabilities()
     }
 
+    /// Where tool call `id` of the thread shown is, once it is loaded.
+    pub fn conversation_tool_call(&self, id: &str) -> Option<Key> {
+        self.conversation.as_ref()?.tool_call(id)
+    }
+
     /// The first open Interrupt of a watched thread: the item it shows in,
     /// and its reason, such as `approval`.
     pub fn conversation_open_interrupt(&self) -> Option<(Key, String)> {

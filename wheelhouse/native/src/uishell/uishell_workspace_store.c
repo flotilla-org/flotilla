@@ -171,6 +171,15 @@ read_only global String8 uishell_store_jackstay_keys[] =
   str8_lit_comp("d3d11_endpoint"), str8_lit_comp("porthole_endpoint"),
 };
 
+// An agent task's output View's settings: the thread it is reached through
+// and the task. With no recipe of its own, it keeps them as its page's
+// parameters.
+read_only global String8 uishell_store_output_keys[] =
+{
+  str8_lit_comp("agent_endpoint"), str8_lit_comp("agent_thread"), str8_lit_comp("agent_transport"),
+  str8_lit_comp("agent_host"), str8_lit_comp("task"),
+};
+
 // View settings that are Target Resolutions: how this machine reached the
 // content last, disposable and never part of a View Spec.
 read_only global String8 uishell_store_resolution_keys[] =
@@ -453,6 +462,21 @@ uishell_store_spec_from_view(Arena *arena, CFG_Node *view, UIShell_ViewSpec *spe
     taken[(*taken_count)++] = str8_lit("agent_thread");
     taken[(*taken_count)++] = str8_lit("agent_transport");
     taken[(*taken_count)++] = str8_lit("agent_host");
+    return 1;
+  }
+  if(str8_match(kind, str8_lit("agent_output"), 0))
+  {
+    // A conversation file it follows instead of an endpoint is its expression.
+    String8 names[ArrayCount(uishell_store_output_keys) + 1], values[ArrayCount(names)];
+    for(U64 i = 0; i < ArrayCount(uishell_store_output_keys); i++)
+    {
+      names[i] = uishell_store_output_keys[i];
+      values[i] = uishell_store_setting(view, names[i]);
+      taken[(*taken_count)++] = names[i];
+    }
+    names[ArrayCount(names)-1] = str8_lit("expression");
+    values[ArrayCount(names)-1] = expr;
+    spec->url = uishell_store_page_url(arena, kind, names, values, ArrayCount(names));
     return 1;
   }
   B32 file_view = str8_match(kind, str8_lit("text"), 0) || str8_match(kind, str8_lit("rich_text"), 0);
@@ -898,6 +922,14 @@ uishell_store_view_from_spec(CFG_Node *owner, String8 key, UIShell_ViewSpec *spe
   if(has_cwd) { uishell_store_set_setting(view, str8_lit("cwd"), cwd); }
   if(url.size) { uishell_store_set_setting(view, str8_lit("url"), url); }
   if(!unshown.size && spec->content == WHEELHOUSE_SLOT_JACKSTAY) { uishell_store_set_setting(view, spec->launcher, spec->endpoint); }
+  if(!unshown.size && str8_match(kind, str8_lit("agent_output"), 0))
+  {
+    for(U64 i = 0; i < ArrayCount(uishell_store_output_keys); i++)
+    {
+      String8 value = uishell_store_page_param(scratch.arena, spec->url, uishell_store_output_keys[i]);
+      if(value.size) { uishell_store_set_setting(view, uishell_store_output_keys[i], value); }
+    }
+  }
   if(!unshown.size && (spec->content == WHEELHOUSE_SLOT_HOST_DOCUMENT || spec->content == WHEELHOUSE_SLOT_AGENT_DOCUMENT))
   {
     uishell_store_set_setting(view, str8_lit("document"), spec->document_key);
@@ -2829,17 +2861,13 @@ uishell_store_show_document(RD_PanelAddress panel, String8 key)
   scratch_end(scratch);
 }
 
-// Opens agent thread `thread`, at the endpoint `from` (a state document's
-// View) watches, as a conversation beside the host of `from`'s dock, or
-// beside `from` itself outside one. Its slot is the user's own.
+// Opens a `kind` View (of `expr`) of something at the endpoint `from` (a
+// state document's View) watches, with settings `names` = `values`, beside the
+// host of `from`'s dock, or beside `from` itself outside one. Its slot is
+// the user's own.
 internal void
-uishell_store_open_thread(CFG_Node *from, String8 thread)
+uishell_store_open_beside(CFG_Node *from, String8 kind, String8 expr, String8 *names, String8 *values, U64 count)
 {
-  CFG_Node *owner = &cfg_nil_node;
-  UIShell_SidebarState *state = uishell_store_state_from_view(from, &owner);
-  if(!state) { return; }
-  Temp scratch = scratch_begin(0, 0);
-  Arena *arena = scratch.arena;
   RD_ViewAddress beside = rd_view_address_from_cfg(from);
   RD_PanelAddress panel = rd_panel_from_cfg(from);
   if(panel.owner.kind == RD_PanelOwnerKind_Dock)
@@ -2847,19 +2875,44 @@ uishell_store_open_thread(CFG_Node *from, String8 thread)
     beside = rd_dock_host_from_owner_id(panel.owner);
     panel = rd_panel_from_view(beside);
   }
-  CFG_Node *view = rd_cfg_new_view_tab(rd_view_namespace(owner, RD_ViewOwnerKind_Workspace), str8_lit("rich_text"), str8_zero(), 0);
+  // A docked View's workspace is its host's.
+  CFG_Node *owner = &cfg_nil_node;
+  UIShell_SidebarState *state = uishell_store_state_from_view(rd_cfg_from_view(beside), &owner);
+  if(!state) { return; }
+  Temp scratch = scratch_begin(0, 0);
+  Arena *arena = scratch.arena;
+  CFG_Node *view = rd_view_alloc(panel.owner, kind, expr);
   String8 keys[] = {str8_lit("agent_endpoint"), str8_lit("agent_transport"), str8_lit("agent_host")};
   for(U64 i = 0; i < ArrayCount(keys); i++)
   {
     String8 value = uishell_store_setting(from, keys[i]);
     if(value.size) { uishell_store_set_setting(view, keys[i], push_str8_copy(arena, value)); }
   }
-  uishell_store_set_setting(view, str8_lit("agent_thread"), thread);
+  for(U64 i = 0; i < count; i++) { uishell_store_set_setting(view, names[i], push_str8_copy(arena, values[i])); }
   RD_Arrangement *a = rd_arrangement_from_panel_owner(arena, panel.owner);
   rd_arrangement_insert_tab(a, rd_view_address_from_cfg(view), panel.id, beside, 1);
   rd_arrangement_set(a);
   uishell_store_sync_owner(state, owner, 0);
   scratch_end(scratch);
+}
+
+// Opens agent thread `thread` as a conversation beside `from`'s host.
+internal void
+uishell_store_open_thread(CFG_Node *from, String8 thread)
+{
+  String8 name = str8_lit("agent_thread");
+  uishell_store_open_beside(from, str8_lit("rich_text"), str8_zero(), &name, &thread, 1);
+}
+
+// Opens the output of task `task` of `from`'s thread beside `from`'s host.
+internal void
+uishell_store_open_output(CFG_Node *from, String8 task)
+{
+  String8 names[] = {str8_lit("agent_thread"), str8_lit("task")};
+  String8 values[] = {uishell_store_setting(from, str8_lit("agent_thread")), task};
+  // Following a conversation file, it reads the same file.
+  String8 expr = uishell_store_setting(from, str8_lit("agent_endpoint")).size ? str8_zero() : rd_expr_from_cfg(from);
+  uishell_store_open_beside(from, str8_lit("agent_output"), expr, names, values, ArrayCount(names));
 }
 
 // Drops the user's edit of `view`'s Slot: the provider's content, or the
@@ -3277,6 +3330,15 @@ uishell_store_sync_owner(UIShell_SidebarState *state, CFG_Node *owner, B32 revis
     if(!uishell_store_spec_from_view(arena, doc.views[i], &spec, taken, &taken_count)) { continue; }
     WheelhouseSlot slot = {0};
     B32 exists = uishell_store_slot_find(slots, doc.keys[i], &slot);
+    // A host's document dragged out of its dock is pinned (D2): it keeps the
+    // thread it shows now and stops following the host.
+    if(exists && slot.spec.content == WHEELHOUSE_SLOT_HOST_DOCUMENT && rd_panel_from_cfg(doc.views[i]).owner.kind != RD_PanelOwnerKind_Dock)
+    {
+      char *pin_error = 0;
+      B32 pinned = UIShell_StoreCall(state, wheelhouse_slot_pin(state->core, workspace, uishell_sidebar_text(doc.keys[i]), &pin_error));
+      if(uishell_sidebar_result(state, pinned, pin_error)) { uishell_store_mark_follows(doc.views[i], 0); }
+      continue;
+    }
     // The provider's own, or a facet's, whose View shows what its plan
     // resolved: the slot's spec is not the View's to set.
     B32 follows = exists && ((slot.in_baseline && !slot.detached) || uishell_store_resolved_elsewhere(slot.spec.content));

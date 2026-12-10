@@ -1819,6 +1819,9 @@ struct UIShell_RichTextState
   // The Container whose hover actions show, and the action last copied.
   U64 hover_key;
   U32 copied_action;
+  // A tool card a Tasks row jumped to, washed in the accent for a moment.
+  U64 flash_key;
+  U64 flash_start_us;
   // When the conversation was opened, and when its tail first painted.
   U64 opened_us;
   U64 first_tail_us;
@@ -3479,6 +3482,7 @@ uishell_rt_duration(Arena *arena, U64 ms)
 // A pending call's spinner: dots round a circle, the brightest moving on.
 #define UISHELL_RT_SPINNER_DOTS 8
 #define UISHELL_RT_SPINNER_STEP_US 90000
+#define UISHELL_RT_FLASH_US 900000
 // How often a conversation's file is looked at for growth, and the most of
 // it read in one frame.
 #define UISHELL_RT_FOLLOW_POLL_US 250000
@@ -5562,6 +5566,29 @@ uishell_rt_agent_follow(UIShell_RichTextState *s, String8 transport, String8 hos
   if(connection == WHEELHOUSE_AGENT_FAILED) { uishell_rt_set_notice(s, push_str8f(rd_frame_arena(), "Can't watch this thread: %S", reason)); }
 }
 
+// Whether conversation View `view` has loaded tool call `id`'s card; with
+// `reveal`, it scrolls to the card and flashes it.
+internal B32
+uishell_rt_tool_call(RD_ViewAddress view, String8 id, B32 reveal)
+{
+  if(id.size == 0 || !str8_match(rd_cfg_from_view(view)->string, str8_lit("rich_text"), 0)) { return 0; }
+  UIShell_RichTextState *s = (UIShell_RichTextState *)rd_view_state_from_view(view, 0)->user_data;
+  if(s == 0 || s->doc == 0 || !s->conversation) { return 0; }
+  char *error = 0;
+  U64 key = 0;
+  B32 found = wheelhouse_rich_text_conversation_tool_call(s->doc, uishell_rt_wt(id), &key, &error);
+  uishell_rt_error(&error);
+  if(found && reveal)
+  {
+    wheelhouse_rich_text_reveal(s->doc, s->sub, key, 0, &error);
+    uishell_rt_error(&error);
+    s->flash_key = key;
+    s->flash_start_us = now_time_us();
+    rd_request_frame();
+  }
+  return found;
+}
+
 // The keys of the state documents of the conversation `view` shows, as far
 // as it has read them; none for a View that isn't a conversation.
 internal String8Array
@@ -6778,6 +6805,13 @@ WH_VIEW_UI_FUNCTION_DEF(rich_text)
                    (s->focus_stop_value.kind == UIShell_RtStop_Toggle || s->focus_stop_value.kind == UIShell_RtStop_Thread);
       d->wash = mix_4f32(t->background, t->text, 0.06f);
       d->focus_color = t->focus;
+      U64 flash_us = now_time_us() - s->flash_start_us;
+      if(n->key == s->flash_key && flash_us < UISHELL_RT_FLASH_US)
+      {
+        d->wash = mix_4f32(t->background, rd_accent_color(), 0.5f*(1.f - (F32)flash_us/UISHELL_RT_FLASH_US));
+        d->hovered = 1;
+        rd_request_frame();
+      }
       B32 run = n->kind == WHEELHOUSE_RICH_KIND_TOOL_RUN;
       String8 label = n->title.size ? n->title : n->name, detail = str8_zero(), failed = str8_zero();
       if(n->section == WHEELHOUSE_RICH_SECTION_REASONING) { label = str8_lit("Thinking"); }

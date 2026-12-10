@@ -80,6 +80,7 @@ struct UIShell_SlotNotice
 // watches, as a conversation beside the host of `from`'s View Dock
 // (uishell_workspace_store.c, "Agent state documents").
 internal void uishell_store_open_thread(CFG_Node *from, String8 thread);
+internal void uishell_store_open_output(CFG_Node *from, String8 task);
 
 internal U64 uishell_store_notices(Arena *arena, CFG_Node *view, UIShell_SlotNotice *out, U64 cap);
 internal void uishell_store_act(CFG_Node *view, UIShell_SlotAction action);

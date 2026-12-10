@@ -3568,47 +3568,16 @@ uishell_text_view_release(void *user_data)
   tv->value_hash = u128_zero();
 }
 
-WH_VIEW_UI_FUNCTION_DEF(shell_text)
+// The text view over `text_key`'s text, in `ctx`'s rect: what a file's, a
+// value's and an agent task output's View show. `file_path` and `props`
+// name its file, if it has one.
+internal void
+uishell_text_view_body(WH_ViewContext *ctx, UIShell_TextViewState *tv, C_Key text_key, TXT_LangKind lang_kind, String8 file_path, FileProperties props)
 {
   Rng2F32 rect = ctx->rect;
-  E_Eval eval = ctx->legacy_eval;
   Temp scratch = scratch_begin(0, 0);
   Access *access = access_open();
-  UIShell_TextViewState *tv = wh_view_state(ctx, UIShell_TextViewState);
-  
-  String8 file_path = rd_file_path_from_eval(scratch.arena, eval);
-  FileProperties props = properties_from_file_path(file_path);
   B32 file_is_missing = (file_path.size != 0 && props.modified == 0);
-  Rng1U64 range = rd_space_range_from_eval(eval);
-  C_Key text_key = rd_key_from_eval_space_range(eval.space, range, 1);
-  String8 value = wh_view_setting(ctx, str8_lit("text"));
-  if(value.size == 0 && tv->value_root.u64[0] != 0) { uishell_text_view_release(tv); }
-  if(file_path.size == 0 && value.size != 0)
-  {
-    if(tv->value_root.u64[0] == 0)
-    {
-      tv->value_root = c_root_alloc();
-      // The text view sets no other release hook; its user data is `tv`.
-      rd_view_state_from_view(ctx->settings.view, 0)->release_user_data = uishell_text_view_release;
-    }
-    text_key = c_key_make(tv->value_root, c_id_make(0, 0));
-    U128 value_hash = u128_hash_from_str8(value);
-    if(!u128_match(value_hash, tv->value_hash))
-    {
-      Arena *data_arena = arena_alloc();
-      tv->value_hash = c_submit_data(text_key, &data_arena, push_str8_copy(data_arena, value));
-    }
-  }
-  TXT_LangKind lang_kind = TXT_LangKind_Null;
-  String8 lang = wh_view_setting(ctx, str8_lit("lang"));
-  if(lang.size != 0)
-  {
-    lang_kind = txt_lang_kind_from_extension(lang);
-  }
-  else
-  {
-    lang_kind = rd_lang_kind_from_eval(eval);
-  }
   U128 hash = {0};
   TXT_TextInfo info = txt_text_info_from_key_lang(access, text_key, lang_kind, &hash);
   String8 data = c_data_from_hash(access, hash);
@@ -3875,6 +3844,48 @@ WH_VIEW_UI_FUNCTION_DEF(shell_text)
   rd_store_view_param_s64(str8_lit("mark_line"), tv->mark.line);
   rd_store_view_param_s64(str8_lit("mark_column"), tv->mark.column);
   access_close(access);
+  scratch_end(scratch);
+}
+
+WH_VIEW_UI_FUNCTION_DEF(shell_text)
+{
+  E_Eval eval = ctx->legacy_eval;
+  Temp scratch = scratch_begin(0, 0);
+  UIShell_TextViewState *tv = wh_view_state(ctx, UIShell_TextViewState);
+  
+  String8 file_path = rd_file_path_from_eval(scratch.arena, eval);
+  FileProperties props = properties_from_file_path(file_path);
+  Rng1U64 range = rd_space_range_from_eval(eval);
+  C_Key text_key = rd_key_from_eval_space_range(eval.space, range, 1);
+  String8 value = wh_view_setting(ctx, str8_lit("text"));
+  if(value.size == 0 && tv->value_root.u64[0] != 0) { uishell_text_view_release(tv); }
+  if(file_path.size == 0 && value.size != 0)
+  {
+    if(tv->value_root.u64[0] == 0)
+    {
+      tv->value_root = c_root_alloc();
+      // The text view sets no other release hook; its user data is `tv`.
+      rd_view_state_from_view(ctx->settings.view, 0)->release_user_data = uishell_text_view_release;
+    }
+    text_key = c_key_make(tv->value_root, c_id_make(0, 0));
+    U128 value_hash = u128_hash_from_str8(value);
+    if(!u128_match(value_hash, tv->value_hash))
+    {
+      Arena *data_arena = arena_alloc();
+      tv->value_hash = c_submit_data(text_key, &data_arena, push_str8_copy(data_arena, value));
+    }
+  }
+  TXT_LangKind lang_kind = TXT_LangKind_Null;
+  String8 lang = wh_view_setting(ctx, str8_lit("lang"));
+  if(lang.size != 0)
+  {
+    lang_kind = txt_lang_kind_from_extension(lang);
+  }
+  else
+  {
+    lang_kind = rd_lang_kind_from_eval(eval);
+  }
+  uishell_text_view_body(ctx, tv, text_key, lang_kind, file_path, props);
   scratch_end(scratch);
 }
 

@@ -1232,6 +1232,13 @@ impl Conversation {
         }
     }
 
+    /// The tool call `id` of a thread shown here, once it is loaded: the
+    /// key its card shows under.
+    pub fn tool_call(&self, id: &str) -> Option<Key> {
+        let shown = self.threads.keys().filter(|thread| self.shown(thread));
+        shown.map(|thread| tool_key(thread, id)).find(|key| self.items.contains_key(key))
+    }
+
     /// The first Interrupt still open, where it shows, and its reason.
     pub fn open_interrupt(&self) -> Option<(Key, &str)> {
         let open = self.asks.values().filter(|a| a.answer.is_none() && self.items.contains_key(&a.key));

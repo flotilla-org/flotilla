@@ -1546,6 +1546,23 @@ pub unsafe extern "C" fn wheelhouse_rich_text_conversation_surface_input(
     .unwrap_or(0)
 }
 
+/// Tool call `id` of the thread shown: 1 with the key of its card, once it
+/// is loaded, else 0.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_rich_text_conversation_tool_call(
+    h: *mut WheelhouseRichText,
+    id: Text,
+    key_out: *mut u64,
+    error_out: *mut *mut c_char,
+) -> u32 {
+    run(h, error_out, |h| {
+        let Some(key) = h.rich.conversation_tool_call(&id.read()?) else { return Ok(0) };
+        *key_out.as_mut().ok_or("null key")? = key.0;
+        Ok(1)
+    })
+    .unwrap_or(0)
+}
+
 /// The first open Interrupt of a watched thread: 1 with the key of the item
 /// it shows in and its reason (such as `approval`), else 0.
 #[no_mangle]

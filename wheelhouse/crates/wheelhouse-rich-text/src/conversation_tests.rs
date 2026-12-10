@@ -367,6 +367,17 @@ fn an_approval_offers_the_producers_decisions_on_its_call_and_shows_the_one_made
 }
 
 #[test]
+fn a_tool_call_is_found_by_its_id_in_the_thread_shown() {
+    let call = line(r#"{"type":"ToolCallStart","threadId":"t","seq":1,"toolCallId":"c","toolCallName":"Task","kind":"subagent"}"#);
+    let mut rich = RichText::open_conversation(&[line(HELLO), call].concat());
+    rich.append(&line(r#"{"type":"RunStarted","threadId":"s","seq":1,"runId":"rs","parent":{"threadId":"t","toolCallId":"c"}}"#));
+    rich.append(&line(r#"{"type":"ToolCallStart","threadId":"s","seq":2,"toolCallId":"d","toolCallName":"Bash","kind":"shell"}"#));
+    assert_eq!(rich.conversation_tool_call("c"), Some(Key::named(&["t", "tool", "c"])));
+    assert_eq!(rich.conversation_tool_call("d"), None, "a subagent's call is in its own thread's View");
+    assert_eq!(rich.conversation_tool_call("x"), None);
+}
+
+#[test]
 fn a_question_is_a_form_that_submits_once_every_field_is_answered() {
     let question = line(
         r#"{"type":"RunFinished","threadId":"t","seq":1,"runId":"r","outcome":{"type":"interrupt","interrupts":[{"id":"q","reason":"question","responseSchema":{"type":"object","required":["branch","why"],"properties":{"branch":{"title":"Branch","description":"Which branch?","anyOf":[{"const":"main","title":"main"},{"const":"dev","title":"dev"},{"type":"string","title":"Other"}]},"why":{"title":"Why","description":"Why that one?"}}}}]}}"#,
