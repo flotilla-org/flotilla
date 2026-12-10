@@ -9,7 +9,7 @@ use flotilla_protocol::{
     CommandAction, CommandCaller, CommandValue, PrincipalRef,
 };
 use flotilla_schema::Table;
-use flotilla_verbs::{Call, Failure, NativeVerb, Picks, Presentation, Verb, VerbRegistry};
+use flotilla_verbs::{Call, Failure, NativeVerb, ParamPresentation, Picks, Presentation, Verb, VerbRegistry};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -76,8 +76,9 @@ fn broken(catalog: &Catalog, name: &str) -> Option<String> {
 // broken, with every reason, rather than dropping it: a `when` that does not parse or reads no
 // column of the subject's table, a confirm naming no column, a destructive verb without a
 // confirm, `picks: set` on a verb that takes one subject a run, a second default of a kind, a
-// subject kind no table serves, or a default that does not fit its parameter. An entry naming
-// no verb is set aside as unmatched.
+// subject kind no table serves, a default that does not fit its parameter, or a picker on a
+// parameter that is no subject or whose `pick_where` reads what the picked kind's table lacks.
+// An entry naming no verb is set aside as unmatched.
 #[test]
 fn the_load_check_lists_broken_verbs_with_their_reasons() {
     let mut registry = VerbRegistry::new();
@@ -90,7 +91,13 @@ fn the_load_check_lists_broken_verbs_with_their_reasons() {
     registry
         .present([
             Presentation { when, picks: Picks::Set, default: true, ..Presentation::new("convoy.wipe") },
-            Presentation { confirm: Some("Retry {metadata.name} after {status.nothing}?".into()), ..Presentation::new("convoy.retry") },
+            Presentation {
+                confirm: Some("Retry {metadata.name} after {status.nothing}?".into()),
+                params: [("_after", "nothing == row.subject"), ("_times", "metadata.name == row.subject")]
+                    .map(|(name, pick)| (name.to_owned(), ParamPresentation { pick_where: Some(pick.into()), pick_view: None }))
+                    .into(),
+                ..Presentation::new("convoy.retry")
+            },
             Presentation { default: true, picks: Picks::Set, ..Presentation::new("convoy.group") },
             Presentation::new("convoy.gone"),
         ])
@@ -109,8 +116,9 @@ fn the_load_check_lists_broken_verbs_with_their_reasons() {
     assert_eq!(broken(&catalog, "vessel.peek").expect("broken"), "no table serves `vessel` subjects");
     assert_eq!(
         broken(&catalog, "convoy.retry").expect("broken"),
-        "confirm names `status.nothing`, which is not a column of `convoys`; parameter `_times`: default `lots` does not parse as integer; parameter `_style`: default `c` is not one of a, b; \
-         parameter `_after`: default `project:flotilla` is not a convoy address"
+        "confirm names `status.nothing`, which is not a column of `convoys`; parameter `_after`: pick_where `nothing == row.subject`: \
+         unknown field nothing; parameter `_times` is not a subject, so it has no picker; parameter `_times`: default `lots` does not parse as integer; \
+         parameter `_style`: default `c` is not one of a, b; parameter `_after`: default `project:flotilla` is not a convoy address"
     );
     let (verbs, params) = catalog.rows();
     assert_eq!(verbs.len(), 5);

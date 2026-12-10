@@ -9,6 +9,8 @@
 //! for the crate to include with [`baked!`]. The binary reads no files and parses no YAML.
 //! `verbs/verbs.schema.json` at the repository root is [`schema_json`], checked in for editors.
 
+use std::collections::BTreeMap;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -67,6 +69,22 @@ pub struct Presentation {
     /// The question asked before the verb runs; `{column}` is filled from the subject's row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm: Option<String>,
+    /// How subject parameters are picked, by parameter name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: BTreeMap<String, ParamPresentation>,
+}
+
+/// How a subject parameter's picker offers rows (binnacle#289 ruling 8 addendum).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ParamPresentation {
+    /// The described table the picker shows; the subject kind's root table when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pick_view: Option<String>,
+    /// A clause in the table `where` language narrowing the picked kind's rows. It may read
+    /// `row.subject`, the address of the row the verb was invoked on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pick_where: Option<String>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -76,7 +94,17 @@ fn is_false(value: &bool) -> bool {
 impl Presentation {
     /// An entry for `verb` saying nothing beyond its name.
     pub fn new(verb: impl Into<String>) -> Self {
-        Self { verb: verb.into(), label: None, help: None, key: None, default: false, picks: Picks::One, when: Vec::new(), confirm: None }
+        Self {
+            verb: verb.into(),
+            label: None,
+            help: None,
+            key: None,
+            default: false,
+            picks: Picks::One,
+            when: Vec::new(),
+            confirm: None,
+            params: BTreeMap::new(),
+        }
     }
 
     /// The columns `confirm` names, as `{column}`.

@@ -67,8 +67,9 @@ pub enum ParamType {
     Bool,
     /// One of the declared options.
     Enum,
-    /// The address of a subject of this ADR 0066 kind. The route checks only that the address
-    /// parses and names this kind; the verb resolves it and answers when no such subject exists.
+    /// A subject of this ADR 0066 kind, as its address or a lenient name. The route checks only
+    /// that an address names this kind; the verb resolves the text and answers when it names no
+    /// such subject.
     Subject(Kind),
 }
 

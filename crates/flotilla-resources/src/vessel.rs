@@ -19,6 +19,9 @@ define_resource!(
 
 pub const ACTUATOR_HOST_REF_ANNOTATION: &str = "flotilla.work/actuator-host-ref";
 pub const ACTUATOR_SOURCE_ROOT_ANNOTATION: &str = "flotilla.work/actuator-source-root";
+/// The canonical address of the convoy a vessel read view serves, as the convoy's subject row
+/// carries it; absent while the convoy is not read here. Read views only.
+pub const CONVOY_ADDRESS_ANNOTATION: &str = "flotilla.work/convoy-address";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VesselSpec {

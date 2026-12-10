@@ -41,15 +41,16 @@ pub fn invocation(subject: String, params: Map<String, Value>) -> Invocation {
 }
 
 /// The one outcome as a command's value: `done` as what was done, anything else as an error
-/// naming why.
+/// naming why. A resume's result is the command's value, saying whether the prompt was delivered
+/// or queued.
 pub fn value(action: &CommandAction, invoked: Invoked) -> CommandValue {
-    let Some(Outcome { status, condition, reason, error, .. }) = invoked.outcomes.into_iter().next() else {
+    let Some(Outcome { status, condition, reason, error, result, .. }) = invoked.outcomes.into_iter().next() else {
         return CommandValue::Error { message: "the daemon answered with no outcome".into() };
     };
     match status {
         Status::Done => match action {
             CommandAction::ConvoyAbandon { name, .. } => CommandValue::ConvoyAbandoned { name: name.clone() },
-            _ => CommandValue::Ok,
+            _ => result.and_then(|result| serde_json::from_value(result).ok()).unwrap_or(CommandValue::Ok),
         },
         Status::NotApplicable => {
             CommandValue::Error { message: format!("not applicable: `{}` does not hold", condition.unwrap_or_default()) }
@@ -93,5 +94,28 @@ mod tests {
         assert!(!operator_on_this_host(false, Some("governor"), false));
         assert!(!operator_on_this_host(false, None, true));
         assert!(!operator_on_this_host(true, None, false));
+    }
+
+    // Behaviour (#4760): a done resume prints what became of the prompt, delivered or queued, as
+    // its command did before it was a verb.
+    #[test]
+    fn a_resume_prints_whether_its_prompt_was_delivered_or_queued() {
+        let resume = CommandAction::ConvoyResume {
+            namespace: None,
+            name: "fix".into(),
+            prompt: "go".into(),
+            vessel: None,
+            role: None,
+            reopen: false,
+            invocation: None,
+        };
+        for (value, printed) in [
+            (CommandValue::ConvoyBriefDelivered { displaced: None }, "brief delivered now"),
+            (CommandValue::ConvoyBriefQueued { displaced: None }, "brief queued for turn end"),
+        ] {
+            let outcome = Outcome::done("convoy:fix".into(), Some(serde_json::to_value(&value).unwrap()));
+            let answered = super::value(&resume, Invoked { invocation: "i".into(), outcomes: vec![outcome] });
+            assert_eq!(crate::cli::format_command_result(&answered), printed);
+        }
     }
 }
