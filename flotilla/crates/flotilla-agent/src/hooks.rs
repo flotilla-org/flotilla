@@ -81,8 +81,8 @@ impl HarnessHookParser for CodexParser {
                 native_codex_hook: true,
             });
         }
-        // N→N+1: accept homes and running crews from the notify generation.
-        // Remove after the next fleet roll.
+        // Shim `codex-notify-payload`: accepts homes and running crews installed with Codex's
+        // notify hook. Retires when no crew home or running crew uses notify.
         let parsed: CodexNotifyPayload =
             serde_json::from_slice(payload).map_err(|error| format!("failed to parse Codex notify payload: {error}"))?;
         let event_type = if parsed.kind == "agent-turn-complete" { AgentEventType::Idle } else { AgentEventType::NoChange };
@@ -451,7 +451,7 @@ fn codex_hook_state_key(source: &str, event: &str, group: usize) -> String {
 }
 
 /// Install/remove only Flotilla's handlers, preserving other native hooks and
-/// unrelated notify integrations. Accept the previous generation's own notify.
+/// unrelated notify integrations. Accept Flotilla's own notify (shim `codex-notify-payload`).
 pub fn update_codex_hooks(document: &mut toml_edit::DocumentMut, install: bool, source: &std::path::Path) -> Result<(), String> {
     use toml_edit::{Array, InlineTable, Item, Value};
     let own_notify = document

@@ -166,3 +166,23 @@ async fn an_operators_forced_completion_settles_a_crew_that_submitted_nothing() 
     let status = convoy.status.expect("status");
     assert_eq!(status.crew_work["coder"]["coder"].phase, CrewWorkPhase::Done);
 }
+
+// An applied document holding a field its kind does not declare is refused, each such field
+// named, and nothing is written.
+#[tokio::test(start_paused = true)]
+async fn an_applied_document_with_an_undeclared_field_is_refused_naming_it() {
+    use flotilla_resources::{Forge, Resource};
+    let fleet = TestDaemon::builder().start().await;
+    let forge = fleet.get::<Forge>(catalog::DUMMY_FORGE_ID).await.expect("dummy forge");
+    let mut spec = serde_json::to_value(&forge.spec).expect("forge spec");
+    spec["mirror"] = serde_json::json!(true);
+    let document = serde_json::json!({
+        "apiVersion": format!("{}/{}", Forge::API_PATHS.group, Forge::API_PATHS.version),
+        "kind": Forge::API_PATHS.kind,
+        "metadata": { "name": "second", "namespace": NAMESPACE },
+        "spec": spec,
+    });
+    let refused = fleet.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document }).await;
+    assert!(error_message(&refused).contains("spec.mirror"), "{refused:?}");
+    assert!(fleet.get::<Forge>("second").await.is_none(), "nothing was written");
+}

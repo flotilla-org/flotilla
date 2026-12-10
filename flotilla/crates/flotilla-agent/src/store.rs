@@ -15,7 +15,6 @@ pub struct AgentEntry {
     pub harness: AgentHarness,
     pub status: AgentStatus,
     pub model: Option<String>,
-    /// Decoder default may be removed one fleet roll after #3051 (ADR 0047).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcript_path: Option<String>,
     pub session_title: Option<String>,

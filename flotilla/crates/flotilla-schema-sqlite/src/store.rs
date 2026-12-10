@@ -28,14 +28,14 @@ use crate::{
     error::{Malformed, StoreError},
     query::{page_limit, Cursor, Page},
     shared::{
-        check_kind_codes, check_kind_columns, has_string_domain, log_predates_changes, schema_ddl, sync_indexes, sync_views, CHANGE_APPEND,
-        CHANGE_EXISTS, CHANGE_GET, CHANGE_ITEMS, CHANGE_ITEM_APPEND, CHANGE_NAMED, CHANGE_NAMING, CHANGE_SEQS, FLOOR_GET, FLOOR_RAISE,
-        FLOOR_SET, HOME_IDS_RESET, HOME_LOG_CLEAR, HOME_MARK_RESET, HOME_SEQ_RESET, IDENTITIES_PAGE, IDENTITY_CREATED, IDENTITY_DELETE,
-        IDENTITY_INSERT, IDENTITY_NAMED, IDENTITY_OF, IDENTITY_RESOLVE, IDENTITY_RESTORE_CREATED, IDENTITY_SEQ, IDENTITY_SET_CREATED,
-        IDENTITY_SET_SEQ, LOG_ABOUT_AFTER, LOG_ABOUT_FIRST, LOG_APPEND, LOG_BY_HOME, LOG_BY_RESOURCE, LOG_CAUSE, LOG_EXPUNGE,
-        LOG_EXPUNGED_AFTER, LOG_LAST_CHANGE, LOG_LAST_EDGE, OBJECT_BYTES, OBJECT_EXISTS, OBJECT_PUT, REMOVED_MAX, SEQUENCE_LAST,
-        SEQUENCE_NEXT, SEQUENCE_RAISE, SHARED_STATEMENTS, SNAPSHOT_CAUSE_DELETE, SNAPSHOT_CAUSE_GET, SNAPSHOT_CAUSE_PUT, STRING_ID,
-        STRING_INSERT, WATERMARK_PUT,
+        check_kind_columns, check_kind_tables, has_string_domain, log_predates_changes, schema_ddl, sync_indexes, sync_views,
+        CHANGE_APPEND, CHANGE_EXISTS, CHANGE_GET, CHANGE_ITEMS, CHANGE_ITEM_APPEND, CHANGE_NAMED, CHANGE_NAMING, CHANGE_SEQS, FLOOR_GET,
+        FLOOR_RAISE, FLOOR_SET, HOME_IDS_RESET, HOME_LOG_CLEAR, HOME_MARK_RESET, HOME_SEQ_RESET, IDENTITIES_PAGE, IDENTITY_CREATED,
+        IDENTITY_DELETE, IDENTITY_INSERT, IDENTITY_NAMED, IDENTITY_OF, IDENTITY_RESOLVE, IDENTITY_RESTORE_CREATED, IDENTITY_SEQ,
+        IDENTITY_SET_CREATED, IDENTITY_SET_SEQ, LOG_ABOUT_AFTER, LOG_ABOUT_FIRST, LOG_APPEND, LOG_BY_HOME, LOG_BY_RESOURCE, LOG_CAUSE,
+        LOG_EXPUNGE, LOG_EXPUNGED_AFTER, LOG_LAST_CHANGE, LOG_LAST_EDGE, OBJECT_BYTES, OBJECT_EXISTS, OBJECT_PUT, REMOVED_MAX,
+        SEQUENCE_LAST, SEQUENCE_NEXT, SEQUENCE_RAISE, SHARED_STATEMENTS, SNAPSHOT_CAUSE_DELETE, SNAPSHOT_CAUSE_GET, SNAPSHOT_CAUSE_PUT,
+        STRING_ID, STRING_INSERT, WATERMARK_PUT,
     },
     sql::{KindSql, TableSql},
 };
@@ -122,6 +122,24 @@ pub struct Snapshot {
     /// records each as an entry of the resource, so a replica reads it as the home does.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub entries: Vec<CarriedEntry>,
+    /// A closed kind's record marked unread: an entry named a part this build does not declare,
+    /// so its rows are not the record.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unread: bool,
+    /// Each table of `rows`, named: what a snapshot sent to another store carries, so a build
+    /// whose tables differ restores the rows by name. Empty for a snapshot of this store's own
+    /// tables, whose rows are positional in them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tables: Vec<TableHeader>,
+}
+
+/// One table of a [`Snapshot`]'s rows, named once: the fields from the root that reach it (none
+/// for the root), its key columns (the owner's left out) and its data columns, in row order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TableHeader {
+    pub path: Vec<String>,
+    pub key: Vec<String>,
+    pub columns: Vec<String>,
 }
 
 /// An earlier entry a [`Snapshot`] carries, with the change it belongs to.
@@ -148,6 +166,9 @@ impl Snapshot {
     pub fn into_value<K: Kind>(self) -> Result<K, StoreError> {
         if self.kind != K::CODE {
             return Err(DecodeError::WrongKind { expected: K::KIND.to_owned(), found: self.kind.to_string() }.into());
+        }
+        if self.unread {
+            return Err(StoreError::Unread { kind: self.kind, name: self.name });
         }
         Ok(Decoder::decode::<K>(self.rows)?.with_identity(&self.name, self.version))
     }
@@ -315,7 +336,7 @@ impl Store {
         }
         // Codes first: a table lacking a column opening adds is rebuilt there with every column,
         // which the column check then finds.
-        check_kind_codes(&tx, &kinds)?;
+        check_kind_tables(&tx, &kinds, home)?;
         check_kind_columns(&tx, &kinds)?;
         sync_indexes(&tx, &kinds)?;
         sync_views(&tx, &kinds)?;
@@ -993,7 +1014,6 @@ impl Write<'_> {
             if identity.home == ctx.runtime.home {
                 return Err(StoreError::OwnHome { home: identity.home.clone() });
             }
-            ctx.sql(identity.kind)?;
             let id = ctx.ensure_identity(identity)?;
             let seq = i64::try_from(home_seq).map_err(|_| Malformed::Sequence { home_seq })?;
             ctx.set_identity_seq(id, seq)
@@ -1282,16 +1302,16 @@ impl Write<'_> {
         })
     }
 
-    /// Applies an event homed elsewhere, as replication receives it: the kind must be registered
-    /// (`UnknownKind`), the home must not be this store's (`OwnHome`), and an event at or below
+    /// Applies an event homed elsewhere, as replication receives it: an entry of a kind this build
+    /// does not register is logged whole and writes no rows; the home must not be this store's (`OwnHome`), and an event at or below
     /// the identity's sequence is `Duplicate` and changes nothing, so replaying a log is
     /// idempotent. The identity's sequence survives a delete, so a replayed event never
     /// resurrects a deleted resource. An expunged identity's entry stays as its tombstone, so a
     /// replayed expunge, or an event of an unknown identity older than a logged expunge of it, is
     /// `AlreadyExpunged`. An event whose `prev_seq` is not the identity's sequence follows one this
     /// store has not applied: it is a `Gap`, and the caller fetches the missing events first. An
-    /// edge's codes are checked against the kind as the writer checks them. Otherwise the effect
-    /// is lowered and executed exactly as a local write's is, objects verified against their
+    /// edge's codes are not checked: its home judged it. Otherwise the effect is lowered and
+    /// executed as a local write's is, the parts this build does not declare left out, objects verified against their
     /// hashes and a named object neither carried nor stored refused (`MissingObject`); the resource's version and the identity's sequence become `home_seq`,
     /// the event is logged under its own home, and that home's `home_sequence` rises to at least
     /// `home_seq`. An expunge removes the identity's entries and identity if this store holds
@@ -1308,9 +1328,10 @@ impl Write<'_> {
     /// begins (#3208 snapshot plus tail): the rows as the snapshot holds them, records stamps
     /// included, and the objects they name. The identity's sequence becomes the snapshot's version,
     /// so the resource's entries after it apply in order. A snapshot is no event: nothing is
-    /// logged, and the entries before it stay with their home. Refused as `OwnHome` for this
-    /// store's own resources, `UnknownKind`, and `Exists` when the resource's rows or an entry at
-    /// or past the version are already here.
+    /// logged, and the entries before it stay with their home. A kind this build does not register
+    /// writes no rows: its identity, sequence and carried entries only, as an entry of it applies.
+    /// Refused as `OwnHome` for this store's own resources, and `Exists` when the resource's rows or
+    /// an entry at or past the version are already here.
     pub fn restore(&mut self, snapshot: &Snapshot) -> Result<Stamp, StoreError> {
         let stamp = self.guarded(|ctx| ctx.restore(snapshot))?;
         self.pending.applied.insert(snapshot.kind);
@@ -2199,10 +2220,9 @@ impl Ctx<'_> {
 
     /// Applies an event homed elsewhere: see [`Write::apply`].
     fn apply(&mut self, event: &Event) -> Result<Applied, StoreError> {
-        let (root, root_table) = {
-            let sql = self.sql(event.kind)?;
-            (sql.root_version.clone(), sql.tables[0].name.clone())
-        };
+        // A kind this build does not register is a later build's: its entries are logged whole
+        // and hold no rows here.
+        let tables = self.runtime.sql.get(&event.kind).map(|sql| (sql.root_version.clone(), sql.tables[0].name.clone()));
         if event.home == self.runtime.home {
             return Err(StoreError::OwnHome { home: event.home.clone() });
         }
@@ -2242,9 +2262,12 @@ impl Ctx<'_> {
             return Err(StoreError::Gap { expected: current, found: event.prev_seq });
         }
         self.require_change(event)?;
-        if let Cause::Edge { edge, from, to } = event.cause {
-            self.check_edge(event.kind, edge, from, to)?;
-        } else if event.about.is_some() || (event.cause == Cause::Delete && !event.effect.changes.is_empty()) {
+        let Some((root, root_table)) = tables else { return self.apply_unregistered(event, known, sequence) };
+        // An edge's codes are not checked: its home, the record's one writer, judged it, and a
+        // later home's edge or label this build does not know reads as unknown.
+        if !matches!(event.cause, Cause::Edge { .. })
+            && (event.about.is_some() || (event.cause == Cause::Delete && !event.effect.changes.is_empty()))
+        {
             return Err(Malformed::Shape { table: root_table }.into());
         }
         let id = match known {
@@ -2276,6 +2299,34 @@ impl Ctx<'_> {
         Ok(Applied::Applied(Stamp { id, version: event.home_seq }))
     }
 
+    /// Another home's entry of a kind this build does not register: logged whole, with the objects
+    /// it carries, and the identity's sequence moved, so later entries of the resource follow it
+    /// and a build that registers the kind finds them. No rows are written.
+    fn apply_unregistered(&mut self, event: &Event, known: Option<ResourceId>, sequence: i64) -> Result<Applied, StoreError> {
+        let identity = event.identity();
+        let id = match known {
+            Some(id) => id,
+            None => self.ensure_identity(&identity)?,
+        };
+        let header = Header {
+            topic: event.topic,
+            cause: event.cause,
+            change: event.change,
+            about: event.about.clone(),
+            arguments: event.arguments.clone(),
+        };
+        self.put_objects(&event.effect.objects)?;
+        let bytes = event.effect.encode()?;
+        self.append_log(&identity, Some(id), header, event.prev_seq, sequence, &bytes)?;
+        self.set_identity_seq(id, sequence)?;
+        if event.cause == Cause::Create {
+            self.set_created(id, &event.home, event.change, event.effect.created)?;
+        }
+        let home = self.intern(HOME_DOMAIN, &event.home)?;
+        self.conn.prepare_cached(SEQUENCE_RAISE)?.execute(params![home, sequence])?;
+        Ok(Applied::Applied(Stamp { id, version: event.home_seq }))
+    }
+
     /// Whether this store logged an expunge of `identity` after `sequence` of its home.
     fn expunged_after(&mut self, identity: &Identity, sequence: i64) -> Result<bool, StoreError> {
         let Some(home) = self.string_id(HOME_DOMAIN, &identity.home)? else { return Ok(false) };
@@ -2294,16 +2345,20 @@ impl Ctx<'_> {
     /// only after its entries were expunged at home) logs the entry alone.
     fn apply_expunge(&mut self, event: &Event, known: Option<ResourceId>, current: u64, sequence: i64) -> Result<Applied, StoreError> {
         let identity = event.identity();
+        let root = self.runtime.sql.get(&event.kind).map(|sql| (sql.tables[0].name.clone(), sql.root_version.clone()));
         if event.effect.expunged.as_ref() != Some(&identity) || !event.effect.changes.is_empty() || event.about.is_some() {
-            return Err(Malformed::Shape { table: self.sql(event.kind)?.tables[0].name.clone() }.into());
+            let table = root.map_or_else(|| event.kind.to_string(), |(table, _)| table);
+            return Err(Malformed::Shape { table }.into());
         }
         if let Some(id) = known {
             if event.prev_seq != current {
                 return Err(StoreError::Gap { expected: current, found: event.prev_seq });
             }
-            let live = self.conn.prepare_cached(&self.sql(event.kind)?.root_version)?.query_row([id.0], |_| Ok(())).optional()?;
-            if live.is_some() {
-                return Err(StoreError::Live { id });
+            // A kind this build does not register holds no rows here.
+            if let Some((_, root_version)) = &root {
+                if self.conn.prepare_cached(root_version)?.query_row([id.0], |_| Ok(())).optional()?.is_some() {
+                    return Err(StoreError::Live { id });
+                }
             }
             self.remove_identity(id, &identity)?;
         }
@@ -2318,7 +2373,7 @@ impl Ctx<'_> {
 
     /// Seeds a resource from its snapshot: see [`Write::restore`].
     fn restore(&mut self, snapshot: &Snapshot) -> Result<Stamp, StoreError> {
-        let root = self.sql(snapshot.kind)?.root_version.clone();
+        let root = self.runtime.sql.get(&snapshot.kind).map(|sql| sql.root_version.clone());
         if snapshot.home == self.runtime.home {
             return Err(StoreError::OwnHome { home: snapshot.home.clone() });
         }
@@ -2329,22 +2384,34 @@ impl Ctx<'_> {
         let identity = Identity { kind: snapshot.kind, name: snapshot.name.clone(), home: snapshot.home.clone() };
         let exists = || StoreError::Exists { kind: identity.kind, name: identity.name.clone() };
         let id = self.ensure_identity(&identity)?;
-        if self.identity_seq(id)? >= snapshot.version
-            || self.conn.prepare_cached(&root)?.query_row([id.0], |_| Ok(())).optional()?.is_some()
-        {
+        if self.identity_seq(id)? >= snapshot.version {
             return Err(exists());
         }
-        let tables = self.sql(snapshot.kind)?.tables.len();
-        if snapshot.rows.tables.len() != tables || snapshot.rows.tables[0].len() != 1 {
-            return Err(Malformed::Shape { table: self.sql(snapshot.kind)?.tables[0].name.clone() }.into());
+        if let Some(root) = &root {
+            if self.conn.prepare_cached(root)?.query_row([id.0], |_| Ok(())).optional()?.is_some() {
+                return Err(exists());
+            }
+            let sql = self.sql(snapshot.kind)?;
+            let mut ops = match snapshot.tables.is_empty() {
+                true => {
+                    if snapshot.rows.tables.len() != sql.tables.len() || snapshot.rows.tables[0].len() != 1 {
+                        return Err(Malformed::Shape { table: sql.tables[0].name.clone() }.into());
+                    }
+                    let mut ops = vec![Op::Root { values: snapshot.rows.tables[0][0].values.clone() }];
+                    for (table, rows) in snapshot.rows.tables.iter().enumerate().skip(1) {
+                        ops.extend(rows.iter().map(|row| Op::Insert { table, key: row.key.clone(), values: row.values.clone() }));
+                    }
+                    ops
+                }
+                false => sql.lower_snapshot(&snapshot.tables, &snapshot.rows)?,
+            };
+            if snapshot.unread && !ops.contains(&Op::Unread) {
+                ops.push(Op::Unread);
+            }
+            self.put_objects(&snapshot.rows.objects)?;
+            self.check_objects(&ops, &snapshot.rows.objects)?;
+            self.execute(snapshot.kind, id, &ops, sequence, None)?;
         }
-        let mut ops = vec![Op::Root { values: snapshot.rows.tables[0][0].values.clone() }];
-        for (table, rows) in snapshot.rows.tables.iter().enumerate().skip(1) {
-            ops.extend(rows.iter().map(|row| Op::Insert { table, key: row.key.clone(), values: row.values.clone() }));
-        }
-        self.put_objects(&snapshot.rows.objects)?;
-        self.check_objects(&ops, &snapshot.rows.objects)?;
-        self.execute(snapshot.kind, id, &ops, sequence, None)?;
         self.set_identity_seq(id, sequence)?;
         if let Some(created_at) = snapshot.created_at {
             self.conn.prepare_cached(IDENTITY_RESTORE_CREATED)?.execute(params![created_at.0, id.0])?;
@@ -2556,6 +2623,12 @@ impl Ctx<'_> {
                     let sql = &self.sql(code)?.root_delete;
                     if self.conn.prepare_cached(sql)?.execute(params![id.0, expected])? == 0 {
                         return Ok(false);
+                    }
+                }
+                Op::Unread => {
+                    if let Some((mark, _)) = &self.sql(code)?.unread {
+                        let mark = mark.clone();
+                        self.conn.prepare_cached(&mark)?.execute([id.0])?;
                     }
                 }
             }
@@ -2873,6 +2946,10 @@ impl Ctx<'_> {
             }
         }
         rows.sort();
+        let unread = match &self.sql(identity.kind)?.unread {
+            Some((_, read)) => conn.prepare_cached(read)?.query_row([id.0], |row| row.get(0))?,
+            None => false,
+        };
         Ok(Some(Snapshot {
             kind: identity.kind,
             name: identity.name,
@@ -2882,6 +2959,8 @@ impl Ctx<'_> {
             cause: None,
             created_at: None,
             entries: Vec::new(),
+            unread,
+            tables: Vec::new(),
         }))
     }
 
@@ -2889,6 +2968,7 @@ impl Ctx<'_> {
     /// snapshots carry: what a snapshot sends, and what a restore records.
     fn snapshot_with_cause(&mut self, id: ResourceId) -> Result<Option<Snapshot>, StoreError> {
         let Some(mut snapshot) = self.snapshot(id)? else { return Ok(None) };
+        snapshot.tables = self.sql(snapshot.kind)?.headers();
         snapshot.cause = self.last_change(id)?;
         snapshot.created_at = self.created(id)?;
         let carried = self.runtime.carriers.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(&snapshot.kind).cloned();

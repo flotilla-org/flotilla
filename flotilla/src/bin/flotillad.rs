@@ -11,7 +11,7 @@ fn main() -> Result<(), String> {
 
 #[cfg(unix)]
 mod unix {
-    use std::{path::PathBuf, sync::OnceLock};
+    use std::path::PathBuf;
 
     use clap::Parser;
     use flotilla_paths::path_policy::{daemon_socket_path, ensure_daemon_socket_belongs_to_config, PathPolicy};
@@ -44,10 +44,7 @@ mod unix {
     }
 
     fn binary_version() -> &'static str {
-        static VERSION: OnceLock<String> = OnceLock::new();
-        VERSION.get_or_init(|| {
-            format!("{} (wire={}, proto={})", env!("CARGO_PKG_VERSION"), flotilla_client::build_id(), flotilla_protocol::PROTOCOL_VERSION)
-        })
+        flotilla_client::binary_version(env!("CARGO_PKG_VERSION"))
     }
 
     impl Cli {

@@ -152,10 +152,11 @@ impl DaemonReply {
         Ok(self)
     }
 
-    /// The daemon's message when this reply refuses the request because the store is busy. The
-    /// wire carries no typed category for it: the previous generation answers a server error whose
+    /// The daemon's message when this reply refuses the request because the store is busy. Shim
+    /// `store-busy-message-sniff`: the wire carries no typed category for it, so a server error whose
     /// status body's `message` is the store's busy refusal, which `ResourceError::is_store_busy`
-    /// recognises, or the command path's interactive-deadline refusal.
+    /// recognises, or the command path's interactive-deadline refusal, is matched by text. Retires
+    /// when the hosts interface carries a typed busy refusal and its oldest version reaches it.
     fn store_busy(&self) -> Option<String> {
         #[derive(Deserialize)]
         struct StatusBody {
@@ -176,8 +177,7 @@ pub async fn validate_daemon(_socket: &Path, _local_roots: Option<&[PathBuf]>, _
     Err(eyre!("daemon resource-socket validation is only supported on Unix"))
 }
 
-/// Query JSON directly over the daemon's resource socket. The command protocol's
-/// fingerprint deliberately rejects mixed generations during a fleet roll.
+/// Query JSON directly over the daemon's resource socket.
 #[cfg(all(unix, test))]
 pub async fn validate_daemon(socket: &Path, local_roots: Option<&[PathBuf]>, skill_catalog: Option<&Path>) -> Result<usize> {
     validate_daemon_with_options(socket, local_roots, skill_catalog, &ValidationOptions::default()).await
@@ -241,8 +241,8 @@ async fn validate_daemon_with_preview(
     for prefix in additional_stores {
         // Deliberately fail closed: admitting an unknown store would skip
         // persisted records that this candidate cannot inventory before a roll.
-        // Only the previous generation advertises `/observed`, its replicated
-        // observations; remove it one roll after #3108's observed store goes.
+        // Shim `observed-store-prefix`: only older daemons advertise `/observed`, their replicated
+        // observations. Retires when no host advertises it.
         if prefix != "/observed" {
             return Err(eyre!("unknown advertised resource store {prefix:?}"));
         }
@@ -578,9 +578,9 @@ fn discovery_kind_namespaces(document: &Value) -> Result<Vec<(String, Vec<String
 /// without local roots fails closed either way; on the daemon's own host the
 /// candidate also re-inspects after any other inventory refusal.
 ///
-/// The 400 match is coupled to the previous generation's wire message for an
-/// unregistered kind ("unknown resource kind '<kind>' (supported: ...)").
-/// Remove it one roll after every host serves the endpoint.
+/// Shim `ops-inventory-endpoint-absent`: the 400 match is coupled to older daemons' message for
+/// an unregistered kind ("unknown resource kind '<kind>' (supported: ...)"). Retires when every
+/// host serves the endpoint.
 #[cfg(unix)]
 fn ops_inventory_endpoint_absent(status: reqwest::StatusCode, body: &str) -> bool {
     status == reqwest::StatusCode::NOT_FOUND || (status == reqwest::StatusCode::BAD_REQUEST && body.contains("unknown resource kind"))
@@ -592,7 +592,8 @@ fn validate_ops_files(files: &[OperationalEntryFile]) -> Result<usize> {
     let mut errors = Vec::new();
     for file in files {
         match parse_operational_entry(&file.contents) {
-            Ok(Some(_)) => count += 1,
+            Ok(Some(entry)) if entry.unknown_fields.is_empty() => count += 1,
+            Ok(Some(entry)) => errors.extend(entry.unknown_fields.iter().map(|field| format!("{}: unknown field `{field}`", file.path))),
             Ok(None) => {}
             Err(error) => errors.push(format!("{}: {error}", file.path)),
         }

@@ -6,7 +6,10 @@ use std::{
 
 use async_trait::async_trait;
 use flotilla_config::RemoteHostConfig;
-use flotilla_protocol::{ConfigLabel, GoodbyeReason, HostName, Message, NodeId, NodeInfo, PeerWireMessage, PROTOCOL_VERSION};
+use flotilla_protocol::{
+    versions::{Interface, VersionRange},
+    ConfigLabel, GoodbyeReason, HostName, Message, NodeId, NodeInfo, PeerWireMessage,
+};
 use flotilla_provider_runtime::ChannelLabel;
 use flotilla_provider_runtime::CommandOutput;
 use flotilla_provider_runtime::CommandProcess;
@@ -262,7 +265,8 @@ impl SshTransport {
         flotilla_protocol::framing::write_message_line(
             &mut stream,
             &Message::Hello {
-                protocol_version: PROTOCOL_VERSION,
+                protocol_version: Interface::Hosts.range().current,
+                oldest_version: Some(Interface::Hosts.range().oldest),
                 node_id: self.local_node_id.clone(),
                 display_name: self.local_display_name.clone(),
                 session_id: self.local_session_id,
@@ -427,10 +431,10 @@ impl SshTransport {
         hello: Message,
     ) -> Result<(NodeInfo, uuid::Uuid), String> {
         match hello {
-            Message::Hello { protocol_version, node_id, display_name, session_id, .. } => {
-                if protocol_version != PROTOCOL_VERSION {
-                    return Err(format!("peer protocol version mismatch: expected {}, got {}", PROTOCOL_VERSION, protocol_version));
-                }
+            Message::Hello { protocol_version, oldest_version, node_id, display_name, session_id, .. } => {
+                Interface::Hosts
+                    .agree(VersionRange::from_hello(protocol_version, oldest_version), "this host", &format!("peer {expected_host_name}"))
+                    .map_err(|refusal| refusal.to_string())?;
                 match expected_node_id {
                     Some(expected_node_id) if &node_id != expected_node_id => {
                         return Err(format!("peer node id mismatch: expected {expected_node_id}, got {node_id}"));
@@ -948,7 +952,8 @@ mod tests {
     #[test]
     fn validate_remote_hello_returns_remote_identity_from_hello() {
         let hello = Message::Hello {
-            protocol_version: flotilla_protocol::PROTOCOL_VERSION,
+            protocol_version: Interface::Hosts.range().current,
+            oldest_version: None,
             node_id: NodeId::new("remote-node-1"),
             display_name: "remote-host".into(),
             session_id: uuid::Uuid::nil(),
@@ -964,9 +969,11 @@ mod tests {
     }
 
     #[test]
-    fn validate_remote_hello_rejects_wrong_protocol_version() {
-        let hello = Message::Hello {
-            protocol_version: flotilla_protocol::PROTOCOL_VERSION + 1,
+    fn a_peer_sharing_a_version_is_accepted_and_one_sharing_none_is_refused_naming_both_ranges() {
+        let ours = Interface::Hosts.range();
+        let hello = |range: VersionRange| Message::Hello {
+            protocol_version: range.current,
+            oldest_version: Some(range.oldest),
             node_id: NodeId::new("remote"),
             display_name: "remote".into(),
             session_id: uuid::Uuid::nil(),
@@ -974,16 +981,22 @@ mod tests {
             surface: None,
             crew_claims: Default::default(),
         };
+        let newer = VersionRange::new(ours.current, ours.current + 3);
+        SshTransport::validate_remote_hello(&HostName::new("remote"), None, hello(newer)).expect("a shared version is spoken");
 
-        let err = SshTransport::validate_remote_hello(&HostName::new("expected-host"), None, hello)
-            .expect_err("unexpected protocol version should be rejected");
-        assert!(err.contains("protocol"));
+        let older = VersionRange::new(ours.oldest - 2, ours.oldest - 1);
+        let err = SshTransport::validate_remote_hello(&HostName::new("remote"), None, hello(older)).expect_err("no shared version");
+        assert_eq!(
+            err,
+            format!("hosts interface version mismatch: this host speaks {ours}, peer remote speaks {older}; peer remote is too old")
+        );
     }
 
     #[test]
     fn validate_remote_hello_accepts_matching_expected_node_id() {
         let hello = Message::Hello {
-            protocol_version: flotilla_protocol::PROTOCOL_VERSION,
+            protocol_version: Interface::Hosts.range().current,
+            oldest_version: None,
             node_id: NodeId::new("expected-node"),
             display_name: "different-display".into(),
             session_id: uuid::Uuid::nil(),
@@ -1000,7 +1013,8 @@ mod tests {
     #[test]
     fn validate_remote_hello_rejects_mismatched_expected_node_id() {
         let hello = Message::Hello {
-            protocol_version: flotilla_protocol::PROTOCOL_VERSION,
+            protocol_version: Interface::Hosts.range().current,
+            oldest_version: None,
             node_id: NodeId::new("actual-node"),
             display_name: "different-display".into(),
             session_id: uuid::Uuid::nil(),
@@ -1017,7 +1031,8 @@ mod tests {
     #[test]
     fn validate_remote_hello_allows_absent_expected_node_id() {
         let hello = Message::Hello {
-            protocol_version: flotilla_protocol::PROTOCOL_VERSION,
+            protocol_version: Interface::Hosts.range().current,
+            oldest_version: None,
             node_id: NodeId::new("someone-else"),
             display_name: "different-display".into(),
             session_id: uuid::Uuid::nil(),
@@ -1128,7 +1143,8 @@ mod tests {
             let mut reader = BufReader::new(&mut stream);
             reader.read_line(&mut line).await.expect("read hello");
             let hello = serde_json::to_string(&Message::Hello {
-                protocol_version: PROTOCOL_VERSION,
+                protocol_version: Interface::Hosts.range().current,
+                oldest_version: None,
                 node_id: NodeId::new("remote"),
                 display_name: "remote".into(),
                 session_id: uuid::Uuid::nil(),

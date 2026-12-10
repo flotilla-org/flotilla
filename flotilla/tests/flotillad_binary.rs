@@ -9,7 +9,7 @@ fn installed_package_exposes_flotillad_binary() {
 }
 
 #[test]
-fn binaries_report_their_wire_generation_and_protocol_version() {
+fn binaries_report_their_build_and_interface_version_ranges() {
     // Every Cargo binary target must report the generated identity, so adding an
     // entry point without initialization cannot silently advertise "unknown".
     let binaries = [("flotilla", env!("CARGO_BIN_EXE_flotilla")), ("flotillad", env!("CARGO_BIN_EXE_flotillad"))];
@@ -46,8 +46,8 @@ fn binaries_report_their_wire_generation_and_protocol_version() {
             binary
         );
         assert!(
-            stdout.contains(&format!("proto={}", flotilla_protocol::PROTOCOL_VERSION)),
-            "{} should report its peer protocol version, got {stdout:?}",
+            stdout.contains(&flotilla_protocol::versions::ranges()),
+            "{} should report its interface version ranges, got {stdout:?}",
             binary
         );
     }

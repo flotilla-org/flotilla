@@ -1891,3 +1891,47 @@ async fn a_coder_waiting_on_its_checks_gets_a_turn_when_they_settle(fail_rate: f
     fleet.wait("the coder acting on its checks turn", answered).await;
     fleet
 }
+
+/// An operational entry holding a field this build does not declare is applied without it, and the
+/// daemon logs the field by name as it writes the entry's definition.
+#[tokio::test(start_paused = true)]
+async fn an_ops_entry_with_a_field_this_build_does_not_declare_is_applied_and_the_field_logged() {
+    use flotilla_resources::{CharterSource, CharterStoreBinding, Project, ProjectRepositoryRole, ProjectRepositorySpec};
+
+    let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::WARN);
+    let _logs = tracing::dispatcher::set_default(&dispatch);
+    let fleet = TestDaemon::builder().start().await;
+    let ops = tempfile::tempdir().expect("ops directory");
+    std::fs::write(
+        ops.path().join("observe.md"),
+        "---\nkind: workflow_template\nname: observe\n---\nvessels:\n  - name: work\n    crew: []\ncolour: blue\n",
+    )
+    .expect("write the entry");
+    let forge = catalog::forge(&catalog_forge_url(&fleet).await);
+    let repository = catalog::repository(&forge).expect("repository");
+    // A charter binding names its host by the id its Host record has.
+    let [host] = fleet.list::<Host>().await.try_into().expect("this daemon's Host");
+    let mut project = fleet.get::<Project>("fleet").await.expect("project").spec;
+    project.repositories = vec![ProjectRepositorySpec::builder()
+        .repo(repository.key())
+        .roles([ProjectRepositoryRole::Code, ProjectRepositoryRole::Ops].into())
+        .charter_store(CharterStoreBinding {
+            host: host.metadata.name,
+            source: CharterSource::LocalDirectory { directory: ops.path().to_string_lossy().into_owned().into() },
+        })
+        .build()];
+    fleet.apply::<Project>("fleet", project).await;
+
+    let workflow = flotilla_charter::ops_entry::materialized_workflow_name("fleet", "observe");
+    fleet.wait("the entry's workflow applied", |template: &ResourceObject<WorkflowTemplate>| template.metadata.name == workflow).await;
+    let ignored = logs
+        .lines()
+        .into_iter()
+        .filter(|line| line.contains("ignoring an operational entry field this build does not declare"))
+        .collect::<Vec<_>>();
+    assert!(
+        matches!(ignored.as_slice(), [line] if line.contains(r#"entry="observe.md""#) && line.contains(r#"field="colour""#)),
+        "{}",
+        logs.text()
+    );
+}

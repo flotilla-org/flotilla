@@ -363,7 +363,8 @@ mod optional_bytes {
     }
 }
 
-/// Default for pre-stream stored entries (remove after one production roll).
+/// Shim `whole-log-topic-default`: the topic a pre-stream stored entry reads as. Retires when no
+/// stored log entry lacks a topic.
 pub fn whole_log_topic() -> Code {
     Code::new("all")
 }

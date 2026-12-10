@@ -21,7 +21,7 @@ use flotilla_resources::{
     CharterSource, DocumentKey, DocumentPhase, DocumentState, ManifestRootSpec, ResolutionAction, ResolutionOutcome, ResourceError,
     MANAGED_BY_LABEL,
 };
-use flotilla_store::{resource_document_spec_hash, validate_resource_document};
+use flotilla_store::{read_resource_document, resource_document_spec_hash};
 use flotilla_vcs::vcs::Vcs;
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -31,13 +31,13 @@ use tracing::{info, warn};
 // Declared in flotilla-resources for the definitions import (#3824 layer 2b); this path goes with
 // the annotation writers when the definitions move onto the engine (layer 2b-ii).
 pub use flotilla_resources::definition_provenance::{
-    MANIFEST_MANAGED_BY_VALUE, MANIFEST_PATH_ANNOTATION, MANIFEST_RECONCILER_ROOT_ANNOTATION, MANIFEST_REVISION_ANNOTATION,
-    MANIFEST_SOURCE_ANNOTATION,
+    IGNORED_FIELDS_ANNOTATION, MANIFEST_MANAGED_BY_VALUE, MANIFEST_PATH_ANNOTATION, MANIFEST_RECONCILER_ROOT_ANNOTATION,
+    MANIFEST_REVISION_ANNOTATION, MANIFEST_SOURCE_ANNOTATION,
 };
 pub const LAST_APPLIED_HASH_ANNOTATION: &str = "flotilla.work/last-applied-hash";
 pub const MANIFEST_BASELINE_HASH_ANNOTATION: &str = "flotilla.work/manifest-baseline-hash";
-// ADR 0047: one-roll read/cleanup compatibility for metadata written before
-// ManifestRoot. Remove this list after the next fleet roll.
+// Shim `legacy-manifest-state-annotations`: state annotations written before ManifestRoot, read
+// and cleaned up. Retires when no stored definition carries them.
 const LEGACY_STATE_ANNOTATIONS: [&str; 5] = [
     "flotilla.work/manifest-refusal",
     "flotilla.work/manifest-live-hash",
@@ -359,7 +359,7 @@ impl ResourceManifestReconciler {
             let mut identities = HashSet::new();
             let validation = files.iter().try_for_each(|(path, parsed)| {
                 for document in parsed.as_ref().map_err(|error| format!("{}: {error}", path.display()))? {
-                    validate_resource_document(document).map_err(|error| format!("{}: {error}", path.display()))?;
+                    read_resource_document(document).map(drop).map_err(|error| format!("{}: {error}", path.display()))?;
                     let identity = document_identity(document, &self.default_namespace)?;
                     if !identities.insert(identity.clone()) {
                         return Err(format!("duplicate charter document {identity}"));
@@ -513,9 +513,8 @@ impl ResourceManifestReconciler {
                 .collect();
             return Ok((snapshot.revision, files));
         }
-        // ADR 0047: previous-generation clean-checkout configuration remains
-        // readable for one roll. Remove this fallback after that fleet roll has
-        // migrated all declared manifest sources to explicit bindings.
+        // Shim `clean-checkout-manifest-fallback`: unbound clean-checkout configuration still
+        // reads. Retires when every declared manifest source has an explicit binding.
         let revision = match &self.fixed_revision {
             Some(revision) => revision.clone(),
             None => self.vcs.as_ref().ok_or("manifest VCS provider unavailable")?.clean_revision().await?,
@@ -940,8 +939,24 @@ impl ResourceManifestReconciler {
     /// Applies `document`. Ownership enforcement can preserve protected fields, so the stored spec
     /// may differ from the requested manifest: the root records the hash of what was persisted
     /// ([`Self::stored_spec_hash`]) as the baseline, so the next pass does not read that
-    /// preservation as drift.
-    async fn apply_manifest_document(&self, document: Value) -> Result<(), String> {
+    /// preservation as drift. Each field `document`, or the operational entry it was read from,
+    /// holds and this build does not declare is logged as it is written.
+    async fn apply_manifest_document(&self, mut document: Value) -> Result<(), String> {
+        let carried = document
+            .pointer_mut("/metadata/annotations")
+            .and_then(Value::as_object_mut)
+            .and_then(|annotations| annotations.remove(IGNORED_FIELDS_ANNOTATION));
+        let undeclared = read_resource_document(&document).map_err(|error| error.to_string())?;
+        let path = document.pointer("/metadata/annotations").and_then(|annotations| annotations.get(MANIFEST_PATH_ANNOTATION)).cloned();
+        for field in carried
+            .as_ref()
+            .and_then(Value::as_str)
+            .into_iter()
+            .flat_map(|fields| fields.split(", "))
+            .chain(undeclared.iter().map(String::as_str))
+        {
+            warn!(path = ?path, kind = ?document.get("kind"), name = ?document.pointer("/metadata/name"), field, "ignoring a manifest field this build does not declare");
+        }
         self.reads.apply(&self.default_namespace, document).await.map_err(|error| error.to_string())?;
         Ok(())
     }
@@ -961,9 +976,9 @@ fn orphan_cause(reason: &str) -> &'static str {
     }
 }
 
-/// A definition's baseline as its annotations record it. ADR 0047 N→N+1: the annotations stay the
-/// first source while definitions carry them (they move onto the engine without them, #3824 layer
-/// 2b-ii); the root's baseline record, the same hash, answers for a definition without them.
+/// A definition's baseline as its annotations record it. Shim `baseline-annotation-first`: the
+/// annotations stay the first source while definitions carry them; the root's baseline record,
+/// the same hash, answers for a definition without them. Retires when no definition carries them.
 fn baseline_annotation(annotations: &BTreeMap<String, String>) -> Option<String> {
     annotations.get(MANIFEST_BASELINE_HASH_ANNOTATION).or_else(|| annotations.get(LAST_APPLIED_HASH_ANNOTATION)).cloned()
 }

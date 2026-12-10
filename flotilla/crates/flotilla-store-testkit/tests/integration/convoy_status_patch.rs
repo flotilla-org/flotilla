@@ -1336,29 +1336,6 @@ fn nudge_budget_survives_stall_clear_and_resets_only_for_progress_by_that_actor(
     assert!(old_status.nudge_obligations.is_empty());
 }
 
-// ADR 0047: a previous-generation Convoy with a durable refusal still decodes;
-// rewriting it omits the retired refusal, without parsing its explanation.
-#[test]
-fn previous_generation_convoy_refusal_decodes_but_is_never_written() {
-    let old = serde_json::json!({
-        "phase": "Active",
-        "crew_work": {"work": {"coder": {
-            "phase": "Working",
-            "completion_refusal": {
-                "expectation": "could not observe PR 42",
-                "consecutive_count": 1,
-                "message": "PR URL"
-            }
-        }}}
-    });
-    let status: ConvoyStatus = serde_json::from_value(old).expect("previous-generation Convoy status");
-    let refusal = status.crew_work["work"]["coder"].completion_refusal.as_ref().expect("refusal retained");
-    assert!(refusal.causes.is_empty());
-    assert_eq!(refusal.expectation, "could not observe PR 42");
-    let rewritten = serde_json::to_value(&status).expect("write current status");
-    assert!(rewritten["crew_work"]["work"]["coder"].get("completion_refusal").is_none());
-}
-
 // A failed or suppressed producer restores only its own speculative activation;
 // concurrent target changes, other crews and aggregate work remain authoritative.
 #[hegel::test]

@@ -278,7 +278,7 @@ impl Connection {
         let hello = json!({
             "type": "hello",
             "build": flotilla_daemon_api::build_info::build_id(),
-            "fingerprint": flotilla_protocol::PROTOCOL_FINGERPRINT,
+            "versions": flotilla_protocol::versions::all(),
             "incarnation": self.state.incarnation,
         });
         // The connection's one daemon event receiver: wait fires and named-query changes.

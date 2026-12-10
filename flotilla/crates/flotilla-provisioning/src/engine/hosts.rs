@@ -219,7 +219,7 @@ fn judged(
         heartbeat_at: heard,
         ready: true,
         daemon_generation: observation.daemon_generation.as_deref().map(String::from),
-        protocol_fingerprint: observation.protocol_fingerprint.as_deref().map(String::from),
+        interface_versions: observation.interface_versions.as_deref().map(String::from),
         below_free_space_floor: observation.below_free_space_floor,
         conditions,
         ..HostStatus::default()

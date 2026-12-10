@@ -61,8 +61,8 @@ pub fn split_configuration(text: &str) -> Result<(String, DrydockSettings), Stri
     }
     let integration = toml::from_str::<Settings>(text).map_err(|error| format!("invalid Flotilla Drydock settings: {error}"))?.flotilla;
     document.remove("flotilla");
-    // Drydock's table was `provider` before its configuration document became
-    // `providers` (drydock#129). Accept the old name for one roll; remove after it.
+    // Shim `drydock-provider-table`: drydock's table was `provider` before its configuration
+    // document became `providers`. Retires when no host's drydock settings use the old name.
     if let Some(providers) = document.remove("provider") {
         if document.contains_key("providers") {
             return Err("drydock configuration names both `provider` and `providers`".into());

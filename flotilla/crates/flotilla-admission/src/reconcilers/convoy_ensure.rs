@@ -447,8 +447,8 @@ impl EnsurePass<'_> {
         if let Some(root) = self.manifest_roots.root(namespace, root).await.map_err(ResourceError::other)? {
             return Ok(root.local);
         }
-        // ADR 0047: previous-generation provenance named the host, not the ManifestRoot.
-        // Match its source too, as manifest resolution does; remove this fallback after one roll.
+        // Shim `manifest-provenance-legacy-root`: older provenance named the host, not the
+        // ManifestRoot. Match its source too, as manifest resolution does.
         let Some(source) = annotations.get(MANIFEST_SOURCE_ANNOTATION) else {
             // The declaration may not have replicated yet. Never adopt its ensure.
             return Ok(false);

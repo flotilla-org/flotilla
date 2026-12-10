@@ -24,3 +24,7 @@ Context files are UTF-8 text, carried inline in the `ImageLayer` definition
 (at most 256 KiB per layer) so the image identity hashes their contents
 directly. Binary assets are not context files: fetch them in the fragment from
 a pinned URL with a `sha256`, like any other download.
+
+A stdlib file may name `{cargo-lock:<package>}`: the build embeds it with the
+commit the workspace's `Cargo.lock` holds for that Git package, so a layer
+builds the source the workspace links (the `fearnought` pin).

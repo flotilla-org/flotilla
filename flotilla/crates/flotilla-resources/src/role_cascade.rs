@@ -11,7 +11,6 @@ use crate::{CrewDefaultsSpec, ProjectHierarchy, ProjectSpec, ResourceError, Skil
 /// `brief_template` is MiniJinja source, with `builtin/crew.md` available for
 /// inheritance. It is carried in Definitions, never read from an ops checkout.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, bon::Builder, Stored)]
-#[serde(deny_unknown_fields)]
 pub struct RoleDefinition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<Text>,
@@ -39,7 +38,6 @@ pub struct RoleDefinition {
 /// Lower priorities receive supervision first; ties use address order.
 /// Subtree subscriptions also receive topics originating in descendants.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
-#[serde(deny_unknown_fields)]
 pub struct RoleSubscription {
     pub topic: String,
     #[serde(default)]

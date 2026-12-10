@@ -6,11 +6,10 @@ use serde::Deserialize;
 pub use flotilla_resources::definition_provenance::{
     BOOTSTRAP_COMMIT_ANNOTATION, BOOTSTRAP_REPOSITORY_ANNOTATION, DECLARATION_FILE, DECLARATION_FILE_ANNOTATION,
 };
-// ADR 0047: retired key used only for cleanup; remove one fleet roll after #2484 ships.
+// Shim `bootstrap-path-annotation`: the retired key, used only for cleanup.
 pub use flotilla_resources::BOOTSTRAP_PATH_ANNOTATION;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ProjectDeclaration {
     // Previous-generation charters omit dispatch policy (ADR 0047).
     #[serde(default)]
@@ -34,10 +33,13 @@ pub struct ProjectDeclaration {
     #[serde(default)]
     pub image: Option<flotilla_resources::ImageSelection>,
     pub members: Vec<ProjectDeclarationMember>,
+    /// The fields the declaration holds that this build does not declare, by path: left out of
+    /// what it registers, and logged.
+    #[serde(skip)]
+    pub unknown_fields: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ProjectDeclarationMember {
     // Previous-generation ops members omit the explicit store binding (ADR 0047).
     #[serde(default)]
@@ -48,7 +50,11 @@ pub struct ProjectDeclarationMember {
 }
 
 pub fn parse_project_declaration(yaml: &str) -> Result<ProjectDeclaration, String> {
-    let mut declaration: ProjectDeclaration = serde_yml::from_str(yaml).map_err(|error| format!("invalid {DECLARATION_FILE}: {error}"))?;
+    let mut unknown_fields = Vec::new();
+    let mut declaration: ProjectDeclaration =
+        serde_ignored::deserialize(serde_yml::Deserializer::from_str(yaml), |path| unknown_fields.push(path.to_string()))
+            .map_err(|error| format!("invalid {DECLARATION_FILE}: {error}"))?;
+    declaration.unknown_fields = unknown_fields;
     declaration.name = required(declaration.name, "name")?;
     declaration.default_workflow = declaration.default_workflow.map(|workflow| required(workflow, "default_workflow")).transpose()?;
     if declaration.members.is_empty() {
@@ -105,6 +111,16 @@ mod tests {
         assert_eq!(policy.missions[0].attributes.priority, flotilla_protocol::Priority::High);
         assert_eq!(policy.lanes[0].labels, std::collections::BTreeSet::from(["bug".into()]));
         assert_eq!(policy.routine_lane, "routine");
+    }
+
+    #[test]
+    fn fields_this_build_does_not_declare_are_named_and_left_out() {
+        let declaration = parse_project_declaration(
+            "name: flotilla\nbudget: 3\nmembers:\n  - alias: flotilla\n    url: https://github.com/flotilla-org/flotilla\n    roles: [code]\n    mirror: true\n",
+        )
+        .expect("a declaration with undeclared fields parses");
+        assert_eq!(declaration.unknown_fields, ["budget", "members.0.mirror"]);
+        assert_eq!(declaration.members[0].alias, "flotilla");
     }
 
     #[test]

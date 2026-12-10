@@ -297,9 +297,9 @@ impl EngineObservations {
         Ok(opened)
     }
 
-    /// Deletes this home's records of `K` not named by their subject's address: an earlier
-    /// generation named them by an encoding of it. The observer writes each demanded one again
-    /// under its address. Remove one roll after this.
+    /// Shim `drop-misnamed-observations`: deletes this home's records of `K` not named by their
+    /// subject's address, as older builds named them by an encoding of it. The observer writes
+    /// each demanded one again under its address. Retires when no store holds a misnamed record.
     fn drop_misnamed<K: Observed>(&self) -> Result<(), String> {
         for record in self.log.list::<K>(&self.home).map_err(|error| error.to_string())? {
             let named = record

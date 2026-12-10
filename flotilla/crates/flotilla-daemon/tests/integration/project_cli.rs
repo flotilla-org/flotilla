@@ -345,6 +345,36 @@ async fn execute_project_command(
     await_command_result(rx, id).await
 }
 
+/// Registering refuses a `project.yaml` field this build does not declare, naming it; a refresh
+/// rereads the registered declaration, perhaps for a later build, and registers it without it.
+#[tokio::test(start_paused = true)]
+async fn register_refuses_an_undeclared_project_yaml_field_and_refresh_reads_past_it() {
+    let (daemon, backend, _config, _runtime, tmp) = start_daemon().await;
+    let bootstrap = RepositorySpec::remote("https://github.com/example/bootstrap").expect("bootstrap spec");
+    daemon
+        .set_repository_inspector(Arc::new(DeclarationInspector {
+            host_ref: daemon.local_host_id().expect("local host").to_string(),
+            bootstrap,
+            commit: Arc::new(RwLock::new("0123456789abcdef".to_string())),
+        }))
+        .await;
+    let mut rx = daemon.subscribe();
+    let declaration =
+        "name: flotilla\nmembers:\n  - alias: flotilla\n    url: https://github.com/flotilla-org/flotilla\n    roles: [code]\n";
+    let register = CommandAction::ProjectRegister { target: tmp.path().to_string_lossy().into_owned() };
+
+    std::fs::write(tmp.path().join("project.yaml"), format!("default_workfow: govern\n{declaration}")).expect("write declaration");
+    let refused = execute_project_command(&daemon, &mut rx, register.clone()).await;
+    assert!(matches!(&refused, CommandValue::Error { message } if message.contains("unknown field `default_workfow`")), "{refused:?}");
+    assert!(backend.keyed::<Project>().get("flotilla", "flotilla").await.is_err(), "nothing is registered");
+
+    std::fs::write(tmp.path().join("project.yaml"), declaration).expect("write declaration");
+    assert!(matches!(execute_project_command(&daemon, &mut rx, register).await, CommandValue::ProjectRegistered { .. }));
+    std::fs::write(tmp.path().join("project.yaml"), format!("budget: 3\n{declaration}")).expect("a later build's field");
+    let refreshed = execute_project_command(&daemon, &mut rx, CommandAction::ProjectRefresh { name: "flotilla".into() }).await;
+    assert!(matches!(refreshed, CommandValue::ProjectRefreshed { .. }), "{refreshed:?}");
+}
+
 #[tokio::test(start_paused = true)]
 async fn project_declarations_register_single_and_multi_member_projects_with_provenance() {
     let (daemon, backend, config, _runtime, tmp) = start_daemon().await;
@@ -920,19 +950,21 @@ async fn ops_entries_materialization_scenario() {
     };
     assert_eq!(ensures.get(NAMESPACE, &ensure_name).await.expect("refreshed ensure").spec.agent_overrides, vec![expected_override]);
 
-    std::fs::write(&ensure_path, "---\nkind: ensure\nrole: quartermaster\n---\nworkflow: all-code\nunknown_option: true\n")
+    std::fs::write(&ensure_path, "---\nkind: ensure\nrole: quartermaster\n---\nworkflow: all-code\nagents: ['quartermaster=']\n")
         .expect("declare invalid ensure");
     let refused = execute_project_command(&daemon, &mut rx, CommandAction::ProjectRefresh { name: "demo".into() }).await;
     assert!(matches!(refused, CommandValue::Error { .. }));
     let project = backend.keyed::<Project>().get(NAMESPACE, "demo").await.expect("project");
     let refusal = project.status.expect("status").declaration_refused.expect("visible refusal condition");
-    assert!(refusal.message.contains("unknown_option"));
+    assert!(refusal.message.contains("agent override must be"), "{}", refusal.message);
     assert_eq!(refusal.entry_path, "quartermaster: named.entry");
     ensures.get(NAMESPACE, &ensure_name).await.expect("last accepted ensure remains");
     // The standing role shows its project's refusal, read from the Project.
     let role =
         flotilla_projections::ports::StandingRoles::reading(&*daemon, NAMESPACE, "demo", "quartermaster").await.expect("the role reads");
-    assert!(role.last_failure.is_some_and(|failure| failure.starts_with("DeclarationRefused:") && failure.contains("unknown_option")));
+    assert!(role
+        .last_failure
+        .is_some_and(|failure| failure.starts_with("DeclarationRefused:") && failure.contains("agent override must be")));
     let refused = |fleet: flotilla_protocol::FleetListResponse| {
         fleet
             .declaration_attention

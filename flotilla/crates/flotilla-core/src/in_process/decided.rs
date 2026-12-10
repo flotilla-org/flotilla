@@ -41,15 +41,7 @@ pub fn opener(state_dir: impl Into<PathBuf>) -> EngineOpener {
 /// host's writes since the roll, so deleting it throws them away: the remedy is a build that opens it.
 fn remedy(error: &flotilla_schema_sqlite::StoreError) -> String {
     use flotilla_schema_sqlite::StoreError::*;
-    if !matches!(
-        error,
-        LegacyDictionarySchema
-            | LegacyLogSchema
-            | KindTableDrift { .. }
-            | KindCodeDrift { .. }
-            | KindCodeRemoved { .. }
-            | KindCodeUnreadable { .. }
-    ) {
+    if !matches!(error, LegacyDictionarySchema | LegacyLogSchema | KindTableDrift { .. } | KindTableUnwritable { .. }) {
         return String::new();
     }
     "; do not delete it: deleting it throws away every write since the roll; keep it, back it up, and install a generation that opens it"
@@ -65,7 +57,7 @@ pub fn open(state_dir: &Path, identity: EngineIdentity) -> Result<ComposedEngine
     std::fs::create_dir_all(state_dir).map_err(|error| format!("create state directory {}: {error}", state_dir.display()))?;
     let path = state_dir.join(ENGINE_STORE);
     if path.exists() {
-        // ADR 0047 N→N+1: the previous generation's retired tables go before the store opens.
+        // Shim `drop-convoy-quota-table`: retired tables go before the store opens.
         rusqlite::Connection::open(&path)
             .and_then(|connection| flotilla_engine_store::drop_retired_tables(&connection))
             .map_err(|error| format!("drop retired tables from decided store {}: {error}", path.display()))?;

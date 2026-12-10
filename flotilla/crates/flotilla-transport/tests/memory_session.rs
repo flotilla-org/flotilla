@@ -32,6 +32,7 @@ async fn message_session_pair_transfers_protocol_messages() {
     right
         .write(Message::Hello {
             protocol_version: 4,
+            oldest_version: None,
             node_id: NodeId::new("remote"),
             display_name: "remote".into(),
             session_id: Default::default(),

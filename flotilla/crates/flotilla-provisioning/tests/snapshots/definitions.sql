@@ -85,7 +85,7 @@ FROM "convoy_ensure";
 CREATE TABLE "credential_spec" (
   "id" INTEGER PRIMARY KEY REFERENCES "resource_identity" ("id"),
   "version" INTEGER NOT NULL,
-  "consumer" TEXT NOT NULL CHECK ("consumer" IN ('cl', 'co', 'cx', 'dr', 'fj', 'ga', 'gh', 'gt', 'rb')),
+  "consumer" TEXT NOT NULL,
   "consumer_actor_login" TEXT,
   "consumer_installation_id" INTEGER,
   "consumer_installation_repository" TEXT,
@@ -101,14 +101,14 @@ CREATE TABLE "credential_spec" (
   "consumer_public_base_url" TEXT,
   "consumer_allow_http" INTEGER CHECK ("consumer_allow_http" IN (0, 1)),
   "consumer_virtual_hosted_style" INTEGER CHECK ("consumer_virtual_hosted_style" IN (0, 1)),
-  "source" TEXT NOT NULL CHECK ("source" IN ('en', 'fi', 'ga', 'ic')),
+  "source" TEXT NOT NULL,
   "source_path" TEXT,
   "source_name" TEXT,
   "source_command" TEXT,
   "source_args" BLOB,
   "source_app_id_path" TEXT,
   "source_private_key_path" TEXT,
-  "lifecycle" TEXT NOT NULL CHECK ("lifecycle" IN ('is', 'rf', 'st')),
+  "lifecycle" TEXT NOT NULL,
   "authorization_epoch" INTEGER NOT NULL,
   CHECK (CASE WHEN "consumer" = 'gh'
       THEN "consumer_actor_login" IS NULL
@@ -419,7 +419,7 @@ CREATE TABLE "forge" (
   "id" INTEGER PRIMARY KEY REFERENCES "resource_identity" ("id"),
   "version" INTEGER NOT NULL,
   "forge_id" TEXT NOT NULL,
-  "forge_kind" TEXT NOT NULL CHECK ("forge_kind" IN ('fj', 'gh')),
+  "forge_kind" TEXT NOT NULL,
   "https_url" TEXT NOT NULL,
   "git_ssh_host" TEXT NOT NULL
 ) STRICT;
@@ -447,9 +447,10 @@ FROM "forge_hosts";
 CREATE TABLE "credential_grant" (
   "id" INTEGER PRIMARY KEY REFERENCES "resource_identity" ("id"),
   "version" INTEGER NOT NULL,
-  "host_action" TEXT CHECK ("host_action" IN ('bs', 'pl', 'ps')),
-  "repository_trust" TEXT CHECK ("repository_trust" IN ('fk', 'ow')),
-  "permissions" BLOB NOT NULL
+  "host_action" TEXT,
+  "repository_trust" TEXT,
+  "permissions" BLOB NOT NULL,
+  "unread" INTEGER
 ) STRICT;
 CREATE TABLE "credential_grant_host_action_hosts" (
   "credential_grant" INTEGER NOT NULL,
@@ -484,7 +485,7 @@ CREATE TABLE "credential_grant_credentials" (
 CREATE TABLE "credential_grant_landing_credentials" (
   "credential_grant" INTEGER NOT NULL,
   "key" TEXT NOT NULL,
-  "tag" TEXT NOT NULL CHECK ("tag" IN ('br', 'tm')),
+  "tag" TEXT NOT NULL,
   "repository" TEXT,
   "branch" TEXT,
   PRIMARY KEY ("credential_grant", "key"),
@@ -545,8 +546,8 @@ CREATE TABLE "image_layer" (
   "version" INTEGER NOT NULL,
   "layer" TEXT NOT NULL,
   "layer_version" TEXT NOT NULL,
-  "tier" TEXT NOT NULL CHECK ("tier" IN ('ar', 'ba', 'pr', 'sh')),
-  "source" TEXT NOT NULL CHECK ("source" IN ('in', 'pr', 'sl')),
+  "tier" TEXT NOT NULL,
+  "source" TEXT NOT NULL,
   "project" TEXT,
   "definition" BLOB NOT NULL REFERENCES "objects" ("hash")
 ) STRICT;

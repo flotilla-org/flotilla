@@ -16,7 +16,10 @@ use axum::{
     Router,
 };
 use chrono::{DateTime, Utc};
-use flotilla_protocol::EnvironmentId;
+use flotilla_protocol::{
+    versions::{Interface, VersionRange},
+    EnvironmentId,
+};
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{AccessDelivery, Clock, InputMeta, CONVOY_LABEL};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -135,17 +138,16 @@ fn environment() -> CallerAuth {
 }
 
 // Every authenticated caller, whatever its listener, sees the same build identity and
-// protocol fingerprint; an unauthenticated TCP caller sees none.
+// interface version ranges; an unauthenticated TCP caller sees none.
 #[tokio::test]
-async fn hello_reports_build_identity_and_protocol_fingerprint() {
+async fn hello_reports_build_identity_and_version_ranges() {
     let daemon = Incarnation::new();
     for caller in [CallerAuth::Socket(None), environment(), CallerAuth::Bearer] {
         let reply = daemon.call(caller, get("/v1/hello")).await;
         assert_eq!(reply.status, StatusCode::OK);
         let hello = reply.json();
         assert_eq!(hello["build_id"], flotilla_daemon_api::build_info::build_id());
-        assert_eq!(hello["protocol_fingerprint"], flotilla_protocol::PROTOCOL_FINGERPRINT);
-        assert_eq!(hello["protocol_version"], flotilla_protocol::PROTOCOL_VERSION);
+        assert_eq!(hello["versions"], serde_json::to_value(flotilla_protocol::versions::all()).expect("ranges"));
     }
     let reply = daemon.call(CallerAuth::Anonymous, get("/v1/hello")).await;
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
@@ -850,11 +852,25 @@ async fn the_change_stream_route_serves_another_host_a_bounded_round() {
         HttpRouter::for_daemon(Arc::clone(&daemon), Arc::new(LoginStore::new(daemon.clock_for_scenarios())), ListenerOrigin::default())
             .into_router();
     let host = || CallerAuth::Host(flotilla_protocol::CallerHost { name: "there".into(), instance: "there-instance".into() });
-    let request = |target: &str, caller: CallerAuth| {
+    let stating = |target: &str, caller: CallerAuth, range: Option<String>| {
         let mut request = get(target);
         request.extensions_mut().insert(caller);
+        if let Some(range) = range {
+            request.headers_mut().insert(flotilla_protocol::versions::HEADER, range.parse().expect("header value"));
+        }
         request
     };
+    let request = |target: &str, caller: CallerAuth| stating(target, caller, Some(Interface::Hosts.range().to_string()));
+    let ours = Interface::Hosts.range();
+    let newer = VersionRange::new(ours.current + 1, ours.current + 2);
+    let refused = Reply::from(router.clone().oneshot(stating(PATH, host(), Some(newer.to_string()))).await.expect("refusal")).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT);
+    assert_eq!(
+        refused.json()["message"],
+        format!("hosts interface version mismatch: this host speaks {ours}, the replicating host speaks {newer}; this host is too old")
+    );
+    let unstated = Reply::from(router.clone().oneshot(stating(PATH, host(), None)).await.expect("refusal")).await;
+    assert_eq!(unstated.status, StatusCode::CONFLICT);
     let mut posted = request(PATH, host());
     *posted.method_mut() = axum::http::Method::POST;
     assert_eq!(router.clone().oneshot(posted).await.expect("method refusal").status(), StatusCode::METHOD_NOT_ALLOWED);
@@ -997,7 +1013,7 @@ async fn root_document_links_only_what_is_served() {
         assert_eq!(reply.headers[header::CONTENT_TYPE], "application/vnd.flotilla.root+json");
         let root = reply.json();
         assert_eq!(root["build_id"], flotilla_daemon_api::build_info::build_id());
-        assert_eq!(root["protocol_fingerprint"], flotilla_protocol::PROTOCOL_FINGERPRINT);
+        assert_eq!(root["versions"], serde_json::to_value(flotilla_protocol::versions::all()).expect("ranges"));
         assert_eq!(rels(&root), ["tables", "verbs", "verb"]);
         assert_eq!(root["links"][0]["href"], "/tables");
         assert_eq!(root["links"][1]["href"], "/tables/verbs/rows");

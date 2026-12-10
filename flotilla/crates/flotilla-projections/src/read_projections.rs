@@ -788,7 +788,7 @@ impl ReadProjections<'_> {
                         .configured(configured)
                         .link(link)
                         .maybe_daemon_generation(daemon_generation)
-                        .maybe_protocol_fingerprint(status.and_then(|status| status.protocol_fingerprint.clone()))
+                        .maybe_interface_versions(status.and_then(|status| status.interface_versions.clone()))
                         .maybe_heartbeat_at(heartbeat_at)
                         .maybe_replica_last_sync(if is_local { Some(now) } else { last_sync })
                         .maybe_replica_generation(replica_generation)

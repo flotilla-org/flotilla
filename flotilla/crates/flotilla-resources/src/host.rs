@@ -83,11 +83,9 @@ pub struct HostSpec {
     pub connection: HostConnection,
     /// Number of Rust crews this host is sized for; does not divide CPU
     /// capacity or build parallelism. Currently no admission or memory budget
-    /// consumes it; retain the sizing metadata and stored shape for ADR 0047.
-    /// If retired later, accept and drop it for one fleet roll before removing
-    /// its decoder (rather than making old Host records undecodable).
-    /// Previous-generation Host records omit it (ADR 0047); remove this
-    /// decoder default one fleet roll after all hosts write the field.
+    /// consumes it.
+    /// Shim `host-rust-crews-default`: a Host record without it reads the default. Retires when
+    /// every stored Host record holds it.
     #[serde(default = "default_expected_concurrent_rust_crews")]
     pub expected_concurrent_rust_crews: u32,
     /// ADR 0047: absent means placement-host builds; retain default for one roll.
@@ -146,8 +144,8 @@ impl HostSpec {
 pub enum HostConnection {
     #[default]
     Daemon,
-    // ADR 0047: the frozen fleet (release/73aa22b9b) still stores the pre-#4001 name, which
-    // #4339 retired too early; the cut-over import (#3108) reads it. Remove one roll after it.
+    // Shim `host-agentless-ssh-alias`: reads the old name `agentless_ssh`, which the cut-over
+    // import meets in older stores. Retires when no stored Host holds it.
     #[serde(alias = "agentless_ssh")]
     SshHost { owning_daemon: String, destination: String },
 }
@@ -173,9 +171,7 @@ pub struct HostStatus {
     /// Last descriptive observation from the owning daemon, useful even offline.
     /// `environments` holds every visible environment; `host_summary()` projects
     /// the provisioned-only list expected by the legacy summary surface.
-    /// HostSummary and its nested types are persisted here: future shape changes
-    /// must obey ADR 0047 and the stored-record golden corpus.
-    /// ADR 0047: previous-generation records omit this; retain the default for one roll.
+    /// HostSummary and its nested types are persisted here: their shape changes are additive.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<HostSummary>,
     #[serde(default)]
@@ -209,16 +205,12 @@ pub struct HostStatus {
     pub blob_sync: Option<flotilla_protocol::BlobSyncStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daemon_generation: Option<String>,
-    /// Wire-generation fingerprint compared by the daemon handshake.
-    /// ADR 0047: previous-generation Host records omit this field; retain the
-    /// decoder default until one fleet roll after all hosts publish it.
+    /// The version ranges the daemon speaks on each interface, as `--version` prints them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub protocol_fingerprint: Option<String>,
+    pub interface_versions: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daemon_version: Option<String>,
-    // ADR 0047: `tender_instance` is retired. Previous-generation records still carry it; serde
-    // ignores unknown fields here, so they decode and the value is dropped. Remove this note one
-    // fleet roll after no host writes it.
+    // `tender_instance` is retired; a record carrying it decodes and the value is dropped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daemon_started_at: Option<DateTime<Utc>>,
     /// Available bytes on the host-direct checkout root used for convoy admission.
@@ -299,7 +291,8 @@ impl From<String> for FulfilmentImage {
 }
 impl<'de> Deserialize<'de> for FulfilmentImage {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        // ADR 0047: remove old string decoding one roll after generation 1.
+        // Shim `fulfilment-image-string`: reads the old bare image string. Retires when no stored
+        // record holds one.
         #[derive(Deserialize)]
         #[serde(untagged)]
         enum Record {
@@ -413,7 +406,7 @@ impl HostStatus {
             resource_store,
             blob_sync,
             daemon_generation,
-            protocol_fingerprint,
+            interface_versions,
             daemon_version,
             daemon_started_at,
             disk_free_bytes,
@@ -432,7 +425,7 @@ impl HostStatus {
             && *resource_store == other.resource_store
             && *blob_sync == other.blob_sync
             && *daemon_generation == other.daemon_generation
-            && *protocol_fingerprint == other.protocol_fingerprint
+            && *interface_versions == other.interface_versions
             && *daemon_version == other.daemon_version
             && *daemon_started_at == other.daemon_started_at
             && *disk_free_bytes == other.disk_free_bytes
@@ -604,10 +597,9 @@ impl HostCondition {
     }
 }
 
-// ADR 0047, N→N+1 only: previous Host conditions lack an observation
-// decision. Preserve their old admission-blocking policy conservatively during
-// decoding, until their owner republishes an explicit classification. Remove
-// this record/from shim after one fleet roll; never default new builders.
+// Shim `host-condition-observation-default`: older Host conditions lack an observation decision;
+// they keep their old admission-blocking policy until their owner republishes an explicit
+// classification. Retires when no stored Host condition lacks one. Never default new builders.
 #[derive(Deserialize)]
 struct StoredHostCondition {
     #[serde(rename = "type")]
@@ -693,7 +685,7 @@ pub enum HostStatusPatch {
         heartbeat_at: DateTime<Utc>,
         ready: bool,
         daemon_generation: Option<String>,
-        protocol_fingerprint: Option<String>,
+        interface_versions: Option<String>,
         /// Whether the free disk is below the admission floor, as the observer judged it: the
         /// figures themselves change with every reading and are the daemon's metrics.
         below_free_space_floor: Option<bool>,
@@ -755,7 +747,7 @@ impl StatusPatch<HostStatus> for HostStatusPatch {
                 heartbeat_at,
                 ready,
                 daemon_generation,
-                protocol_fingerprint,
+                interface_versions,
                 below_free_space_floor,
                 agent_adapter_baseline,
                 conditions,
@@ -788,7 +780,7 @@ impl StatusPatch<HostStatus> for HostStatusPatch {
                 status.conditions.extend(sleep_conditions);
                 status.ready = *ready && !status.readiness_blocked();
                 status.daemon_generation.clone_from(daemon_generation);
-                status.protocol_fingerprint.clone_from(protocol_fingerprint);
+                status.interface_versions.clone_from(interface_versions);
                 status.below_free_space_floor = *below_free_space_floor;
                 status.disk_free_bytes = None;
                 status.admission_free_space_floor_bytes = None;
@@ -878,8 +870,8 @@ impl StatusPatch<HostStatus> for HostStatusPatch {
 mod tests {
     use super::*;
 
-    // ADR 0047: a Host status stored with the retired `tender_instance` still decodes, and the
-    // field is not written back.
+    // A Host status stored with the retired `tender_instance` still decodes, and the field is not
+    // written back.
     #[test]
     fn host_status_stored_with_tender_instance_decodes_and_drops_it() {
         let status: HostStatus =

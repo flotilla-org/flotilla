@@ -1693,6 +1693,7 @@ dependencies = [
 name = "flotilla-address"
 version = "0.1.0"
 dependencies = [
+ "digest 0.10.7",
  "generic-array",
  "hegeltest",
  "libc",
@@ -1704,6 +1705,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "smallvec",
+ "subtle",
  "syn 2.0.117",
  "typenum",
  "zeroize",
@@ -2177,6 +2179,7 @@ dependencies = [
  "hegeltest",
  "libc",
  "serde",
+ "serde_ignored",
  "serde_json",
  "serde_yml",
  "sha2",
@@ -3756,7 +3759,6 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yml",
- "sha2",
  "tempfile",
  "tokio",
  "tracing",
@@ -4171,6 +4173,7 @@ dependencies = [
  "futures",
  "hegeltest",
  "serde",
+ "serde_ignored",
  "serde_json",
  "serde_path_to_error",
  "tokio",
@@ -7316,6 +7319,16 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.6",
+]
+
+[[package]]
+name = "serde_ignored"
+version = "0.1.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "115dffd5f3853e06e746965a20dcbae6ee747ae30b543d91b0e089668bb07798"
+dependencies = [
+ "serde",
+ "serde_core",
 ]
 
 [[package]]

@@ -131,10 +131,9 @@ vessels:
     assert_eq!(spec.stall_nudges["work/coder"].max_per_episode, 0);
     assert!(serde_yml::to_string(&spec).expect("serialize").contains("max_per_episode: 0"));
     let mut invalid = spec;
-    invalid.stall_nudges.insert(
-        "work/reviewer".to_string(),
-        flotilla_resources::StallNudgePolicy { max_per_episode: 1, max_refusals: None, idle_grace_seconds: None },
-    );
+    invalid
+        .stall_nudges
+        .insert("work/reviewer".to_string(), flotilla_resources::StallNudgePolicy { max_per_episode: 1, idle_grace_seconds: None });
     assert!(validate(&invalid)
         .expect_err("unknown role")
         .iter()
@@ -560,7 +559,7 @@ vessels:
 
     let error = serde_yml::from_str::<WorkflowTemplateSpec>(yaml).expect_err("parse should fail");
     let message = error.to_string();
-    assert!(message.contains("data did not match any variant"), "unexpected error: {message}");
+    assert!(message.contains("a crew member names a selector or a command"), "unexpected error: {message}");
 }
 
 #[test]
@@ -578,7 +577,7 @@ vessels:
 
     let error = serde_yml::from_str::<WorkflowTemplateSpec>(yaml).expect_err("parse should fail");
     let message = error.to_string();
-    assert!(message.contains("data did not match any variant"), "unexpected error: {message}");
+    assert!(message.contains("a crew member with a command names no selector"), "unexpected error: {message}");
 }
 
 #[test]
@@ -595,7 +594,7 @@ vessels:
 
     let error = serde_yml::from_str::<WorkflowTemplateSpec>(yaml).expect_err("parse should fail");
     let message = error.to_string();
-    assert!(message.contains("data did not match any variant"), "unexpected error: {message}");
+    assert!(message.contains("a crew member with a command names no selector"), "unexpected error: {message}");
 }
 
 #[test]

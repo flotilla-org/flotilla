@@ -7,7 +7,7 @@ use syn::{parenthesized, spanned::Spanned, Attribute, LitStr};
 /// The closed attribute list, named by every refusal. `flotilla-schema` repeats this text in its
 /// trait diagnostics and a test there keeps the two equal.
 pub(crate) const SUPPORTED: &str = "the storage derive supports only the attributes child, records, history, frozen, cbor, intern, \
-                                    flatten, state, alias and code (fields and variants) and kind, code, state, index, labels, edges and named_by_address (types)";
+                                    flatten, state, alias and code (fields and variants), unknown (variants) and kind, code, state, index, labels, edges and named_by_address (types)";
 
 /// A refusal: names what was refused and the closed list.
 pub(crate) fn refuse(tokens: impl ToTokens, what: impl std::fmt::Display) -> syn::Error {
@@ -21,6 +21,9 @@ pub(crate) fn refuse_at(span: proc_macro2::Span, what: impl std::fmt::Display) -
 
 pub(crate) struct TypeAttrs {
     pub kind: Option<LitStr>,
+    /// `closed`: a record holding a part this build does not declare is marked unread, and loads as
+    /// unknown, not as the parts this build declares.
+    pub closed: Option<syn::Path>,
     pub code: Option<(String, Span)>,
     /// `index(...)` bodies, parsed against the kind's fields by `index::Indexes`.
     pub indexes: Vec<TokenStream>,
@@ -145,6 +148,7 @@ fn path_name(path: &syn::Path) -> String {
 pub(crate) fn type_attrs(attrs: &[Attribute]) -> syn::Result<TypeAttrs> {
     let mut parsed = TypeAttrs {
         kind: None,
+        closed: None,
         code: None,
         indexes: Vec::new(),
         labels: None,
@@ -191,6 +195,11 @@ pub(crate) fn type_attrs(attrs: &[Attribute]) -> syn::Result<TypeAttrs> {
                     let value: syn::Path = meta.value()?.parse()?;
                     if parsed.edges.replace(value).is_some() {
                         return Err(meta.error("`edges` is given twice"));
+                    }
+                }
+                "closed" => {
+                    if parsed.closed.replace(meta.path.clone()).is_some() {
+                        return Err(meta.error("`closed` is given twice"));
                     }
                 }
                 "named_by_address" => {
@@ -310,11 +319,33 @@ pub(crate) fn described_field_attrs(attrs: &[Attribute]) -> syn::Result<FieldAtt
     Ok(found)
 }
 
+/// Whether the variant is the enum's `#[store(unknown)]` variant: the one any code outside the
+/// enum's codes decodes to.
+pub(crate) fn variant_unknown(attrs: &[Attribute]) -> syn::Result<Option<Span>> {
+    let mut unknown = None;
+    for attr in store_attrs(attrs) {
+        attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("unknown") {
+                if unknown.replace(meta.path.span()).is_some() {
+                    return Err(meta.error("`unknown` is given twice"));
+                }
+            } else if meta.input.peek(syn::Token![=]) {
+                let _: syn::Expr = meta.value()?.parse()?;
+            }
+            Ok(())
+        })?;
+    }
+    Ok(unknown)
+}
+
 pub(crate) fn variant_code(attrs: &[Attribute]) -> syn::Result<Option<(String, Span)>> {
     let mut code = None;
     for attr in store_attrs(attrs) {
         attr.parse_nested_meta(|meta| {
             let name = path_name(&meta.path);
+            if name == "unknown" {
+                return Ok(());
+            }
             if name != "code" {
                 return Err(refuse(&meta.path, format_args!("`{name}` is not a variant attribute")));
             }

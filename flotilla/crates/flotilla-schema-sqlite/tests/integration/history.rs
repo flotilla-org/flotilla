@@ -329,11 +329,11 @@ enum Stray {
     Stray,
 }
 
-// Behaviour (#3392 A7, edge-code checks): the writer refuses an edge whose code the kind does not
-// declare (`#[store(edges = E)]`), and `apply` refuses another home's entry whose edge code, or
-// whose `from` or `to` label, is not the kind's; each writes nothing.
+// Behaviour: the writer refuses an edge whose code the kind does not declare
+// (`#[store(edges = E)]`) and writes nothing; `apply` takes another home's edge whose code this
+// build does not know, as its home recorded it.
 #[test]
-fn edge_codes_are_checked_by_the_writer_and_by_apply() {
+fn edge_codes_are_checked_by_the_writer_not_by_apply() {
     let mut source = store();
     let mut write = source.write().expect("write");
     let stamp = write.insert("d", &Dossier::sample(0), &origin()).expect("insert");
@@ -367,17 +367,9 @@ fn edge_codes_are_checked_by_the_writer_and_by_apply() {
     let mut write = target.write().expect("write");
     crate::fixtures::carry_changes(&mut source, &mut write, &entries);
     write.apply(&entries[0]).expect("create");
-    let Cause::Edge { edge, from, to } = entries[1].cause else { panic!("an edge") };
-    for (cause, refusal) in [
-        (Cause::Edge { edge: Code::new("zz"), from, to }, "UnknownEdge"),
-        (Cause::Edge { edge, from: Code::new("zz"), to }, "UnknownLabel"),
-        (Cause::Edge { edge, from, to: Code::new("zz") }, "UnknownLabel"),
-    ] {
-        let tampered = Event { cause, ..entries[1].clone() };
-        let refused = format!("{:?}", write.apply(&tampered));
-        assert!(refused.contains(refusal), "{refused}");
-    }
-    assert!(matches!(write.apply(&entries[1]).expect("the real edge"), Applied::Applied(_)));
+    let Cause::Edge { from, to, .. } = entries[1].cause else { panic!("an edge") };
+    let later = Event { cause: Cause::Edge { edge: Code::new("zz"), from, to }, ..entries[1].clone() };
+    assert!(matches!(write.apply(&later).expect("another home's edge applies unchecked"), Applied::Applied(_)));
     let about = Event { about: entries[0].about.clone().or(Some(entries[0].identity())), ..entries[0].clone() };
     let refused = write.apply(&Event { home_seq: 99, prev_seq: entries[1].home_seq, cause: Cause::Edit, ..about });
     assert!(matches!(refused, Err(StoreError::MalformedEvent(Malformed::Shape { .. }))), "only an edge names a master: {refused:?}");

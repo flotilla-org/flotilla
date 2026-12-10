@@ -293,8 +293,9 @@ impl Facts {
 #[store(kind = "HostObservation", code = "ob")]
 pub struct HostObservation {
     pub daemon_generation: Option<Text>,
-    /// The fingerprint of the protocol the daemon speaks; `flotilla fleet spread` groups by it.
-    pub protocol_fingerprint: Option<Text>,
+    /// The version ranges the daemon speaks, as `--version` prints them; `flotilla fleet spread`
+    /// groups by it.
+    pub interface_versions: Option<Text>,
     /// The image architecture (`amd64`, `arm64`); none for an SSH host.
     pub architecture: Option<Text>,
     /// Free disk is below admission's floor; none when either figure is unknown, which placement
@@ -332,9 +333,12 @@ pub struct HostObservation {
 pub fn register(registry: &mut KindRegistry) -> Result<(), RegistryError> {
     registry.register::<HostRecord>()?;
     registry.register::<HostObservation>()?;
-    // #4584 retired `tender_instance`. A store the previous generation wrote still holds the column;
-    // opening rebuilds the table without it. Remove this one fleet roll after no host holds it.
+    // Shim `retire-host-observation-tender-instance`: an older store still holds the retired
+    // column; opening rebuilds the table without it. Retires when no store holds it.
     registry.retire_columns(KindCode::new("ob"), "host_observation", &["tender_instance"]);
+    // Shim `retire-host-observation-protocol-fingerprint`: an older store still holds the retired
+    // column; opening rebuilds the table without it. Retires when no store holds it.
+    registry.retire_columns(KindCode::new("ob"), "host_observation", &["protocol_fingerprint"]);
     Ok(())
 }
 

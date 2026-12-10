@@ -450,3 +450,85 @@ async fn watchers_of_the_definitions_share_one_follower_and_each_hears_a_write()
     forges.apply(NS, meta("lab2", &DefinitionOrigin::Operator), forge("lab2")).await.expect("apply");
     tick(&mut later).await;
 }
+
+// Behaviour: a later build at another home edits a grant so its selector names a list this build
+// does not declare. Here that grant then reads as unknown: neither listed nor got, so no admission
+// or credential delivery matches it, as the edit arrives and after the store opens again. A grant
+// from the same home naming only declared parts reads as written.
+#[tokio::test(start_paused = true)]
+async fn a_later_builds_grant_naming_an_undeclared_selector_part_reads_as_unknown() {
+    use flotilla_provisioning::stored::definition::CredentialGrantDefinition;
+    use flotilla_resources::CredentialGrant;
+    use flotilla_schema::{Change, Kind, Value};
+    use flotilla_schema_sqlite::stream::{Follower, Frame};
+
+    let directory = tempfile::tempdir().expect("temp dir");
+    let open = |home: &str| {
+        let mut kinds = flotilla_schema::KindRegistry::new();
+        flotilla_provisioning::stored::definition::register(&mut kinds).expect("register");
+        flotilla_provisioning::stored::manifest_root::register(&mut kinds).expect("register roots");
+        flotilla_provisioning::stored::repository::register(&mut kinds).expect("register repositories");
+        flotilla_provisioning::stored::project::register(&mut kinds).expect("register projects");
+        let service = Arc::new(Service::open(&directory.path().join(format!("{home}.sqlite")), home, kinds).expect("store"));
+        let reads = surface(EngineDefinitions::open(Arc::clone(&service), Arc::new(PausedClock::start()) as Arc<dyn Clock>).expect("open"));
+        (service, reads)
+    };
+    let grant = |name: &str, credentials: &[&str]| {
+        serde_json::json!({
+            "kind": "CredentialGrant",
+            "metadata": {"name": name},
+            "spec": {"selector": {"projects": ["flotilla"]}, "credentials": credentials},
+        })
+    };
+    // Beta's entries after `after`, as a later build sends them: its `branched` also selects by
+    // branch.
+    let later = |beta: &Service, after: u64| {
+        let mut frames = Vec::new();
+        beta.serve(Some(after), flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now()), |frame| {
+            let mut frame = Frame::decode(frame)?;
+            if let Frame::Change(entry) = &mut frame {
+                if entry.kind == CredentialGrantDefinition::CODE && entry.name == "branched" {
+                    entry.effect.changes.push(Change::Put {
+                        row: Vec::new(),
+                        collection: "branches".into(),
+                        key: [("value".to_string(), Value::Text("main".into()))].into(),
+                        values: Default::default(),
+                    });
+                }
+            }
+            frames.push(frame.encode()?);
+            Ok(())
+        })
+        .expect("serve beta");
+        frames
+    };
+    let receive = |alpha: &Service, frames: Vec<Vec<u8>>| {
+        alpha
+            .with_store(|store| Follower::new(store).receive("beta", |sink| frames.iter().try_for_each(|frame| sink(frame))))
+            .expect("receive beta");
+        flotilla_engine_store::views::Views::of(&alpha.store()).and_then(|views| views.bring_up("beta")).expect("beta's view");
+    };
+    let names = |grants: Vec<flotilla_resources::ReadResourceObject<CredentialGrant>>| {
+        grants.into_iter().map(|grant| grant.object.metadata.name).collect::<Vec<_>>()
+    };
+
+    let (beta, beta_reads) = open("beta");
+    beta_reads.apply(NS, grant("plain", &["github"])).await.expect("declared at its home");
+    beta_reads.apply(NS, grant("branched", &["github"])).await.expect("declared at its home");
+    let (alpha, alpha_reads) = open("alpha");
+    flotilla_provisioning_testkit::replicate_home(&beta, "beta", &alpha);
+    assert_eq!(names(alpha_reads.listed::<CredentialGrant>().listed(NS).await.expect("list")), ["branched", "plain"]);
+
+    beta_reads.apply(NS, grant("branched", &["github", "forgejo"])).await.expect("edited at its home");
+    receive(&alpha, later(&beta, alpha.last_sequence("beta").expect("beta's sequence here")));
+    assert_eq!(names(alpha_reads.listed::<CredentialGrant>().listed(NS).await.expect("list")), ["plain"]);
+    assert!(alpha_reads.keyed::<CredentialGrant>().get(NS, "branched").await.is_err(), "the branched grant reads as unknown");
+    let plain = alpha_reads.keyed::<CredentialGrant>().get(NS, "plain").await.expect("the plain grant");
+    assert_eq!(plain.spec.credentials, ["github".to_string()].into());
+    drop(alpha_reads);
+    drop(alpha);
+
+    let (_alpha, alpha_reads) = open("alpha");
+    assert_eq!(names(alpha_reads.listed::<CredentialGrant>().listed(NS).await.expect("list after opening again")), ["plain"]);
+    assert!(alpha_reads.keyed::<CredentialGrant>().get(NS, "branched").await.is_err(), "still unknown after opening again");
+}

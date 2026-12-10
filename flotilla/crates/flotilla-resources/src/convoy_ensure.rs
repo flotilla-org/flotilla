@@ -92,8 +92,9 @@ pub fn config_changes(declared: &ConvoyEnsureSpec, admitted: Option<&ConvoyEnsur
     changes
 }
 
-/// The previous generation's stored status: the first-start import reads it and drops it, as a
-/// role's state is derived from its generations (#3108). Remove one roll after that import.
+/// Shim `convoy-ensure-status-import`: the old stored status, which the first-start import reads
+/// and drops, as a role's state is derived from its generations. Retires when no store awaiting
+/// the import holds one.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConvoyEnsureStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]

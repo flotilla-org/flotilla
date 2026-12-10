@@ -242,6 +242,8 @@ fn resource_chunks(snapshot: &Snapshot, send: &mut dyn FnMut(&[u8]) -> Result<()
                 created_at: snapshot.created_at,
                 // The first chunk is the one the follower assembles the rest into.
                 entries: if sent == 1 { snapshot.entries.clone() } else { Vec::new() },
+                unread: snapshot.unread,
+                tables: snapshot.tables.clone(),
             };
             let bytes = FRAMING.encode(&Frame::ResourceChunk { value, last: sent == total }).map_err(|error| {
                 if matches!(error.kind(), flotilla_cbor::ErrorKind::MessageLimit | flotilla_cbor::ErrorKind::ElementLimit) {
@@ -313,6 +315,7 @@ impl<'a> Follower<'a> {
                                 || pending.name != value.name
                                 || pending.version != value.version
                                 || pending.rows.tables.len() != value.rows.tables.len()
+                                || pending.tables != value.tables
                             {
                                 return Err(StoreError::Stream("snapshot chunks changed resource".into()));
                             }
@@ -744,6 +747,8 @@ mod tests {
             cause: None,
             created_at: None,
             entries: Vec::new(),
+            unread: false,
+            tables: Vec::new(),
         }
     }
 

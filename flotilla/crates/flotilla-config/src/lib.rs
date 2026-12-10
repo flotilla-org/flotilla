@@ -64,8 +64,8 @@ pub struct FlotillaConfig {
     pub cloud_agent: CloudAgentConfig,
     #[serde(default)]
     pub ai_utility: AiUtilityConfig,
-    // ADR 0047 / #2915: accept and drop the retired key for one generation.
-    // Remove in #2915 step 5, after the first roll containing steps 3 and 4.
+    // Shim `presentation-manager-key`: accepts and drops the retired key. Retires when no host's
+    // config.toml holds it.
     #[serde(default, rename = "presentation_manager", deserialize_with = "drop_retired_presentation_manager", skip_serializing)]
     _retired_presentation_manager: Option<()>,
     #[serde(default)]
@@ -128,7 +128,8 @@ pub struct KeysConfig {
     pub convoys: HashMap<String, String>,
     #[serde(default)]
     pub project: HashMap<String, String>,
-    /// Retired TUI binding section. Deserialize one generation of stored config; remove after the next fleet roll.
+    /// Shim `tui-convoy-vessels-bindings`: the retired TUI binding section, read and never
+    /// written. Retires when no host's keybindings hold it.
     #[serde(default, skip_serializing)]
     pub convoy_vessels: HashMap<String, String>,
     #[serde(default)]
@@ -629,7 +630,8 @@ fn default_blob_store_region() -> String {
 /// additive desired state.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct ResourceManifestsConfig {
-    /// Bound source; absent only for pre-bound-store config (ADR 0047, one roll).
+    /// Bound source; absent only for pre-bound-store config (shim `manifests-binding-optional`,
+    /// which retires when every host's daemon.toml binds its manifests).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub binding: Option<flotilla_resources::CharterSource>,
     pub dir: PathBuf,

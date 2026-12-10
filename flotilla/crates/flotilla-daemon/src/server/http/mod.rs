@@ -42,6 +42,7 @@ use axum::{
     Extension, Json, Router,
 };
 use flotilla_core::in_process::InProcessDaemon;
+use flotilla_protocol::versions::Interface;
 use futures::StreamExt;
 
 pub(in crate::server) use auth::CallerAuth;
@@ -264,15 +265,14 @@ async fn caller_from_listener(mut request: Request, next: Next) -> Response {
     next.run(request).await
 }
 
-/// The daemon's build identity and protocol fingerprint, as the framed `Hello` carries them.
+/// The daemon's build identity and the version range of each interface it serves.
 async fn hello(Extension(caller): Extension<CallerAuth>) -> Response {
     if let Some(refused) = caller.refusal_unless_authenticated() {
         return refused;
     }
     Json(serde_json::json!({
         "build_id": flotilla_daemon_api::build_info::build_id(),
-        "protocol_version": flotilla_protocol::PROTOCOL_VERSION,
-        "protocol_fingerprint": flotilla_protocol::PROTOCOL_FINGERPRINT,
+        "versions": flotilla_protocol::versions::all(),
     }))
     .into_response()
 }
@@ -369,6 +369,11 @@ async fn resource_api(
         }
         if !matches!(caller, CallerAuth::Socket(_) | CallerAuth::Host(_)) {
             return auth::refusal(StatusCode::FORBIDDEN, "replication reads are made by another host's flotillad");
+        }
+        let stated = request.headers().get(flotilla_protocol::versions::HEADER).and_then(|value| value.to_str().ok());
+        match Interface::Hosts.agree_header(stated, "this host", "the replicating host") {
+            Ok(version) => tracing::debug!(version, "agreed hosts version for replication"),
+            Err(refusal) => return auth::refusal(StatusCode::CONFLICT, &refusal),
         }
     } else if let Some(refused) = caller.refusal_unless_user() {
         return refused;

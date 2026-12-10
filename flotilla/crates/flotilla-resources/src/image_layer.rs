@@ -31,7 +31,8 @@ impl Resource for ImageLayer {
     type Spec = ImageLayerResourceSpec;
     type Status = ();
     type StatusPatch = NoStatusPatch;
-    const API_PATHS: ApiPaths = ApiPaths { group: "flotilla.work", version: "v1", plural: "imagelayers", kind: "ImageLayer" };
+    const API_PATHS: ApiPaths =
+        ApiPaths { group: "flotilla.work", version: crate::resource::API_VERSION, plural: "imagelayers", kind: "ImageLayer" };
     const REPLICATION_CLASS: ReplicationClass = ReplicationClass::Definitions;
     /// Retired records stay admissible so that previous-generation manifests in
     /// ops repositories apply during the roll; they are inert for resolution.
@@ -43,13 +44,10 @@ impl Resource for ImageLayer {
     }
 }
 
-/// The stored spec of an ImageLayer: a current definition, or a retired
-/// ADR 0053 record that decodes for one generation and is ignored by
-/// resolution. Retired values serialize as `{"retired": true}`, never as the
-/// old shape.
-///
-/// ADR 0047: remove `Retired` (and its decoders) one fleet roll after ADR 0062
-/// image layers land.
+/// The stored spec of an ImageLayer: a current definition, or (shim `retired-staged-image-layer`)
+/// a retired staged-layer record that is ignored by resolution. Retired values serialize as
+/// `{"retired": true}`, never as the old shape. The shim retires when no stored ImageLayer or ops
+/// manifest holds a staged record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImageLayerResourceSpec {
     Current(Box<ImageLayerSpec>),
@@ -110,7 +108,6 @@ impl<'de> Deserialize<'de> for ImageLayerResourceSpec {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct RetiredMarker {
     pub(crate) retired: bool,
 }
@@ -137,39 +134,16 @@ pub(crate) fn retired_dispatch(value: &serde_json::Value, current: &str, retired
     }
 }
 
-/// ADR 0053 layer record (stage chain, repository revision, path fragment).
-/// Accepted and dropped for one generation; ADR 0047: remove one roll after
-/// ADR 0062 image layers land.
+/// Shim `retired-staged-image-layer`: a staged layer record, known by its `stage`, accepted and
+/// dropped.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct RetiredImageLayerRecord {
     #[serde(rename = "stage")]
     _stage: serde::de::IgnoredAny,
-    #[serde(default, rename = "parent")]
-    _parent: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "repository")]
-    _repository: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "revision")]
-    _revision: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "fragment")]
-    _fragment: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "args")]
-    _args: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "pins")]
-    _pins: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "provides")]
-    _provides: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "requires")]
-    _requires: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "probes")]
-    _probes: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "input_stability")]
-    _input_stability: Option<serde::de::IgnoredAny>,
 }
 
 /// One layer definition. The spec, not the resource name, is authoritative.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
-#[serde(deny_unknown_fields)]
 pub struct ImageLayerSpec {
     /// Logical layer name, such as `rust` or `harness-codex`.
     pub name: String,
@@ -269,7 +243,6 @@ impl std::fmt::Display for ImageLayerTier {
 /// and the vessel agent's fetch read the same entries; there are no URL
 /// templates.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, bon::Builder)]
-#[serde(deny_unknown_fields)]
 pub struct ImageLayerPin {
     pub version: String,
     /// Keyed by architecture (`amd64`, `arm64`), or the single key
@@ -285,7 +258,6 @@ pub const ANY_ARCHITECTURE: &str = "any";
 
 /// One downloadable artifact, checked by its digest before use.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct PinArtifact {
     pub url: String,
     /// Lowercase hex SHA-256 of the downloaded bytes.
@@ -337,10 +309,9 @@ impl<'de> Deserialize<'de> for ImageLayerPin {
 /// optional `{arch}` template, and one `sha256` or one per architecture) is
 /// accepted and converted; only `artifacts` is written.
 ///
-/// ADR 0047: remove `url`, `sha256`, [`ImagePinDigest`] and
-/// [`legacy_artifacts`] one fleet roll after explicit artifacts land.
+/// Shim `image-pin-url-sha256`: `url`, `sha256`, [`ImagePinDigest`] and [`legacy_artifacts`].
+/// Retires when no stored ImageLayer or layer manifest holds a pin without `artifacts`.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct PinRecord {
     version: String,
     #[serde(default)]
@@ -386,14 +357,13 @@ fn legacy_artifacts(url: Option<String>, sha256: Option<ImagePinDigest>) -> BTre
     }
 }
 
-/// Whether `url` still carries a previous-shape `{arch}` template.
-/// ADR 0047: remove with [`legacy_artifacts`].
+/// Whether `url` still carries a previous-shape `{arch}` template: part of shim
+/// `image-pin-url-sha256`.
 pub fn is_legacy_template(url: &str) -> bool {
     url.contains("{arch}")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ImageContextFile {
     pub content: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

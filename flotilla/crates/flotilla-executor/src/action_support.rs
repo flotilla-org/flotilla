@@ -41,9 +41,9 @@ pub(crate) async fn request_manifest_resolution(
         .and_then(serde_json::Value::as_str)
         .ok_or_else(|| format!("{kind}/{name} has no manifest path"))?;
     let key = DocumentKey { path: path.to_string(), kind: object.kind, namespace: namespace.to_string(), name: name.to_string() };
-    // One-roll compatibility: older provenance named the host rather than the
-    // materialized ManifestRoot. Resolve that host together with its source.
-    // Host config declares one source today; remove this fallback after one roll.
+    // Shim `manifest-provenance-legacy-root`: older provenance named the host rather than the
+    // materialized ManifestRoot. Resolve that host together with its source; host config
+    // declares one source today.
     let found = match roots.root(namespace, root).await? {
         Some(found) => found,
         None => {

@@ -12,6 +12,7 @@ use std::{
 
 use bytes::Bytes;
 use flotilla_core::in_process::InProcessDaemon;
+use flotilla_protocol::versions::Interface;
 use flotilla_schema::{Code, KindCode, Timestamp};
 use flotilla_schema_sqlite::{
     stream::{self, Follower, Frame, Service, FRAMING, HEADER_LEN},
@@ -83,6 +84,7 @@ async fn get(door: &Path, target: &str) -> Result<hyper::Response<hyper::body::I
         tokio::spawn(connection);
         let request = hyper::Request::get(target)
             .header(hyper::header::HOST, "flotilla.local")
+            .header(flotilla_protocol::versions::HEADER, Interface::Hosts.range().to_string())
             .body(http_body_util::Empty::<Bytes>::new())
             .map_err(|error| error.to_string())?;
         sender.send_request(request).await.map_err(|error| error.to_string())

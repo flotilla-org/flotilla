@@ -24,8 +24,8 @@ const IGNORED_CAPABILITIES: [&str; 10] = [
     "store_read_retries",
     "forge_budgets",
     SSH_HOST_CAPABILITY,
-    // The key the frozen fleet's SSH hosts still publish (pre-#4001); remove one roll after the
-    // cut-over (#3108).
+    // Shim `agentless-capability-key`: the key older SSH hosts still publish. Retires when no Host
+    // status carries it.
     "agentless",
     TRANSPORT_CAPABILITY,
     PLACEMENT_CAPABILITY,
@@ -89,7 +89,7 @@ pub fn observation(spec: &HostSpec, status: &HostStatus) -> Result<HostObservati
     let description = status.description.as_ref();
     Ok(HostObservation {
         daemon_generation: status.daemon_generation.as_deref().map(Text::from),
-        protocol_fingerprint: status.protocol_fingerprint.as_deref().map(Text::from),
+        interface_versions: status.interface_versions.as_deref().map(Text::from),
         architecture: description.and_then(|summary| summary.system.arch.as_deref()).map(|arch| canonical_image_architecture(arch).into()),
         below_free_space_floor: match (status.disk_free_bytes, status.admission_free_space_floor_bytes) {
             (Some(free), Some(floor)) => Some(free < floor),
@@ -102,7 +102,8 @@ pub fn observation(spec: &HostSpec, status: &HostStatus) -> Result<HostObservati
         codex_central_login,
         conditions,
         providers,
-        // A previous generation without a baseline compared against its adapters.
+        // Shim `agent-adapter-baseline-fallback`: a status without a baseline compares against its
+        // adapters. Retires when every Host status carries a baseline.
         agent_adapter_baseline: status.agent_adapter_baseline.as_ref().unwrap_or(&agent_adapters).iter().map(Text::from).collect(),
         agent_adapters: agent_adapters.into_iter().map(Text::from).collect(),
         held_credentials: capability(status, HELD_CREDENTIALS_CAPABILITY)?,

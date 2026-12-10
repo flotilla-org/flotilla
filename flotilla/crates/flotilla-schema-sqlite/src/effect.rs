@@ -6,12 +6,18 @@
 //! store writes are always the rows its log entry describes, and a replica that applies the entry
 //! writes the same rows. Names resolve through the descriptor's aliases (`#[store(alias)]`), so an
 //! effect written under a field's earlier name still lowers.
+//!
+//! An effect a later build wrote may name tables, fields and columns this build does not declare.
+//! Lowering leaves those parts out and lowers the rest: the entry is logged whole, so nothing it
+//! carries is lost, and this build's rows hold what this build reads. A closed kind's record that
+//! loses a part this way is marked unread ([`Op::Unread`]): the parts it keeps are not the record.
 
-use flotilla_schema::{Change, ColumnDef, Effect, Named, Row, Step, TableRole, Value};
+use flotilla_schema::{Change, ColumnDef, Effect, Named, Row, Rows, Step, TableRole, Value};
 
 use crate::{
     error::{Malformed, StoreError},
     sql::{KindSql, TableSql},
+    store::TableHeader,
 };
 
 /// One row operation, in a kind's own table and field numbering. Keys exclude the owner.
@@ -53,6 +59,8 @@ pub(crate) enum Op {
     },
     /// The root row, and with it every child row.
     DeleteResource,
+    /// Marks a closed kind's record unread: the entry named a part this build does not declare.
+    Unread,
 }
 
 impl Op {
@@ -61,7 +69,7 @@ impl Op {
         match self {
             Op::Root { .. } | Op::DeleteResource => true,
             Op::Set { table, .. } | Op::State { table, .. } => *table == 0,
-            Op::Insert { .. } | Op::Put { .. } | Op::Delete { .. } => false,
+            Op::Insert { .. } | Op::Put { .. } | Op::Delete { .. } | Op::Unread => false,
         }
     }
 
@@ -74,7 +82,7 @@ impl Op {
             }
             Op::State { key, members, .. } => Box::new(key.iter().chain(members.iter().flatten())),
             Op::Delete { key, .. } => Box::new(key.iter()),
-            Op::DeleteResource => Box::new(std::iter::empty()),
+            Op::DeleteResource | Op::Unread => Box::new(std::iter::empty()),
         }
     }
 }
@@ -111,66 +119,76 @@ impl TableSql {
         self.aliases.get(name).map_or(name, String::as_str)
     }
 
-    fn field(&self, name: &str) -> Result<usize, StoreError> {
-        self.fields
-            .iter()
-            .position(|field| field.name == name || field.aliases.iter().any(|alias| alias == name))
-            .ok_or_else(|| Malformed::UnknownField { table: self.name.clone(), field: name.to_owned() }.into())
+    /// The field named `name`, or `None` for a field this build does not declare.
+    fn field(&self, name: &str) -> Option<usize> {
+        self.fields.iter().position(|field| field.name == name || field.aliases.iter().any(|alias| alias == name))
     }
 
-    /// Values for the data columns in `range` of the row, from `named`: every name must be one of
-    /// those columns, and a column not named is null.
-    fn values(&self, range: std::ops::Range<usize>, named: &Named) -> Result<Vec<Value>, StoreError> {
-        let mut values: Vec<Value> =
-            self.data()[range.clone()].iter().map(|column| column.previous_generation_default().map_or(Value::Null, Value::Int)).collect();
+    /// Values for the data columns in `range` of the row, from `named`: a column not named is null
+    /// (or its stored default), and a name that is none of those columns is a later build's,
+    /// left out, which sets `left_out`.
+    fn values(&self, range: std::ops::Range<usize>, named: &Named, left_out: &mut bool) -> Vec<Value> {
+        let columns = &self.data()[range];
+        let mut values: Vec<Value> = columns.iter().map(|column| column.default().map_or(Value::Null, Value::Int)).collect();
         for (name, value) in named {
             let current = self.current(name);
-            let at = self.data()[range.clone()]
-                .iter()
-                .position(|column| column.name == current)
-                .ok_or_else(|| Malformed::UnknownColumn { table: self.name.clone(), column: name.clone() })?;
-            values[at] = value.clone();
+            match columns.iter().position(|column| column.name == current) {
+                Some(at) => values[at] = value.clone(),
+                None => *left_out = true,
+            }
         }
-        Ok(values)
+        values
     }
 
-    /// The table's own key from `named`: every own key column named, and nothing else.
-    fn own_key(&self, named: &Named) -> Result<Vec<Value>, StoreError> {
+    /// The table's own key from `named`: every own key column named. `None` when the key names a
+    /// column this build does not declare, so the row is a later build's.
+    fn own_key(&self, named: &Named) -> Result<Option<Vec<Value>>, StoreError> {
         let columns = self.own_key_columns();
         let mut key = vec![None; columns.len()];
         for (name, value) in named {
             let current = self.current(name);
-            let at = columns
-                .iter()
-                .position(|column| column.name == current)
-                .ok_or_else(|| Malformed::UnknownColumn { table: self.name.clone(), column: name.clone() })?;
+            let Some(at) = columns.iter().position(|column| column.name == current) else { return Ok(None) };
             key[at] = Some(value.clone());
         }
-        key.into_iter().collect::<Option<Vec<_>>>().ok_or_else(|| Malformed::Shape { table: self.name.clone() }.into())
+        key.into_iter().collect::<Option<Vec<_>>>().map(Some).ok_or_else(|| Malformed::Shape { table: self.name.clone() }.into())
     }
 }
 
 impl KindSql {
-    /// The table storing `field` of `parent`'s rows, in one of `roles`, by its name or an earlier one.
-    pub(crate) fn child(&self, parent: usize, field: &str, roles: &[TableRole]) -> Result<usize, StoreError> {
-        self.tables
-            .iter()
-            .position(|table| {
-                table.parent == Some(parent)
-                    && roles.contains(&table.role)
-                    && (table.field == field || table.field_aliases.iter().any(|alias| alias == field))
-            })
-            .ok_or_else(|| Malformed::UnknownTable { table: format!("{}.{field}", self.tables[parent].name) }.into())
+    /// The table storing `field` of `parent`'s rows, in one of `roles`, by its name or an earlier
+    /// one; `None` for a table this build does not declare.
+    pub(crate) fn child(&self, parent: usize, field: &str, roles: &[TableRole]) -> Option<usize> {
+        self.tables.iter().position(|table| {
+            table.parent == Some(parent)
+                && roles.contains(&table.role)
+                && (table.field == field || table.field_aliases.iter().any(|alias| alias == field))
+        })
     }
 
-    /// The table and full key of the row `path` addresses.
-    fn row(&self, path: &[Step]) -> Result<(usize, Vec<Value>), StoreError> {
+    /// The table and full key of the row `path` addresses; `None` for a row in a table, or keyed
+    /// by a column, this build does not declare.
+    fn row(&self, path: &[Step]) -> Result<Option<(usize, Vec<Value>)>, StoreError> {
         let (mut table, mut key) = (0, Vec::new());
         for step in path {
-            table = self.child(table, &step.field, &[TableRole::Child, TableRole::Records, TableRole::History, TableRole::State])?;
-            key.extend(self.tables[table].own_key(&step.key)?);
+            let Some(child) = self.child(table, &step.field, &[TableRole::Child, TableRole::Records, TableRole::History, TableRole::State])
+            else {
+                return Ok(None);
+            };
+            let Some(own) = self.tables[child].own_key(&step.key)? else { return Ok(None) };
+            table = child;
+            key.extend(own);
         }
-        Ok((table, key))
+        Ok(Some((table, key)))
+    }
+
+    /// The table and full key of the row of `collection` of `row` keyed by `key`, in one of `roles`;
+    /// `None` when any part is a later build's.
+    fn member(&self, row: &[Step], collection: &str, key: &Named, roles: &[TableRole]) -> Result<Option<(usize, Vec<Value>)>, StoreError> {
+        let Some((parent, mut full)) = self.row(row)? else { return Ok(None) };
+        let Some(table) = self.child(parent, collection, roles) else { return Ok(None) };
+        let Some(own) = self.tables[table].own_key(key)? else { return Ok(None) };
+        full.extend(own);
+        Ok(Some((table, full)))
     }
 
     /// The path to the parent of row `key` of `table`, and the row's own key, both named.
@@ -238,7 +256,8 @@ impl KindSql {
     }
 
     /// The row operations `effect` writes, as a write at `sequence`. A create's root fields form
-    /// its root row, which comes first; a delete is the root row's removal.
+    /// its root row, which comes first; a delete is the root row's removal. A closed kind's effect
+    /// naming a part this build does not declare ends with [`Op::Unread`].
     pub(crate) fn lower(&self, effect: &Effect, sequence: i64, create: bool, delete: bool) -> Result<Vec<Op>, StoreError> {
         if delete {
             if !effect.changes.is_empty() {
@@ -246,35 +265,41 @@ impl KindSql {
             }
             return Ok(vec![Op::DeleteResource]);
         }
-        let mut root = create.then(|| {
-            self.tables[0]
-                .data()
-                .iter()
-                .map(|column| column.previous_generation_default().map_or(Value::Null, Value::Int))
-                .collect::<Vec<_>>()
-        });
-        let mut ops = Vec::with_capacity(effect.changes.len() + 1);
+        let mut root =
+            create.then(|| self.tables[0].data().iter().map(|column| column.default().map_or(Value::Null, Value::Int)).collect::<Vec<_>>());
+        let mut ops = Vec::with_capacity(effect.changes.len() + 2);
+        let mut left_out = false;
         for change in &effect.changes {
             match change {
                 Change::Set { row, field, values } => {
-                    let (table, key) = self.row(row)?;
-                    let sql = &self.tables[table];
-                    // A field the previous generation stored and this one retired is dropped.
-                    if sql.retired.contains(field) {
+                    // A field this build does not declare, set to null, holds nothing to leave out.
+                    let Some((table, key)) = self.row(row)? else {
+                        left_out |= !values.is_empty();
                         continue;
-                    }
-                    let field = sql.field(field)?;
+                    };
+                    let sql = &self.tables[table];
+                    let Some(field) = sql.field(field) else {
+                        left_out |= !values.is_empty();
+                        continue;
+                    };
                     let columns = sql.fields[field].columns.clone();
-                    let values = sql.values(columns.clone(), values)?;
+                    let values = sql.values(columns.clone(), values, &mut left_out);
                     match (&mut root, table) {
                         (Some(root), 0) => drop(root.splice(columns, values)),
                         _ => ops.push(Op::Set { table, key, field, values }),
                     }
                 }
                 Change::State { row, field, values } => {
-                    let (table, key) = self.row(row)?;
+                    // A field this build does not declare, set to null, holds nothing to leave out.
+                    let Some((table, key)) = self.row(row)? else {
+                        left_out |= !values.is_empty();
+                        continue;
+                    };
                     let sql = &self.tables[table];
-                    let label = sql.field(field)?;
+                    let Some(label) = sql.field(field) else {
+                        left_out |= !values.is_empty();
+                        continue;
+                    };
                     if !sql.fields[label].label {
                         return Err(Malformed::UnknownField { table: sql.name.clone(), field: field.clone() }.into());
                     }
@@ -285,9 +310,8 @@ impl KindSql {
                     let span = members.iter().map(|&member| sql.fields[member].columns.clone());
                     let (start, end) =
                         span.clone().fold((usize::MAX, 0), |(start, end), range| (start.min(range.start), end.max(range.end)));
-                    // Every name must be a column of one of the state's fields; the columns of a
-                    // state's fields are contiguous, label first.
-                    let all = sql.values(start..end, values)?;
+                    // The columns of a state's fields are contiguous, label first.
+                    let all = sql.values(start..end, values, &mut left_out);
                     let member_values: Vec<Vec<Value>> = span.map(|range| all[range.start - start..range.end - start].to_vec()).collect();
                     match (&mut root, table, sql.fields[label].group) {
                         (Some(root), 0, _) => drop(root.splice(start..end, all)),
@@ -299,35 +323,132 @@ impl KindSql {
                     }
                 }
                 Change::Put { row, collection, key, values } => {
-                    let (parent, mut full) = self.row(row)?;
-                    let table = self.child(parent, collection, &[TableRole::Child, TableRole::State])?;
+                    let Some((table, key)) = self.member(row, collection, key, &[TableRole::Child, TableRole::State])? else {
+                        left_out = true;
+                        continue;
+                    };
                     let sql = &self.tables[table];
-                    full.extend(sql.own_key(key)?);
-                    let values = sql.values(0..sql.data().len(), values)?;
-                    ops.push(Op::Put { table, key: full, values });
+                    let values = sql.values(0..sql.data().len(), values, &mut left_out);
+                    ops.push(Op::Put { table, key, values });
                 }
                 Change::Remove { row, collection, key } => {
                     // Replicates a child collection's replacement or a state row's removal from
                     // a trusted home log, applied in sequence under its version checks. This is
                     // not a public delete command; records and history stay append-only.
-                    let (parent, mut full) = self.row(row)?;
-                    let table = self.child(parent, collection, &[TableRole::Child, TableRole::State])?;
-                    full.extend(self.tables[table].own_key(key)?);
-                    ops.push(Op::Delete { table, key: full });
+                    let Some((table, key)) = self.member(row, collection, key, &[TableRole::Child, TableRole::State])? else {
+                        left_out = true;
+                        continue;
+                    };
+                    ops.push(Op::Delete { table, key });
                 }
                 Change::Append { row, records, position, values } => {
-                    let (parent, mut full) = self.row(row)?;
-                    let table = self.child(parent, records, &[TableRole::Records, TableRole::History])?;
+                    let Some((parent, mut full)) = self.row(row)? else {
+                        left_out = true;
+                        continue;
+                    };
+                    let Some(table) = self.child(parent, records, &[TableRole::Records, TableRole::History]) else {
+                        left_out = true;
+                        continue;
+                    };
                     let sql = &self.tables[table];
                     full.push(Value::Int(i64::from(*position)));
                     let mut row_values = vec![Value::Int(sequence)];
-                    row_values.extend(sql.values(1..sql.data().len(), values)?);
+                    row_values.extend(sql.values(1..sql.data().len(), values, &mut left_out));
                     ops.push(Op::Insert { table, key: full, values: row_values });
                 }
             }
         }
         if let Some(values) = root {
             ops.insert(0, Op::Root { values });
+        }
+        if left_out && self.unread.is_some() {
+            ops.push(Op::Unread);
+        }
+        Ok(ops)
+    }
+
+    /// Each table's header, as a snapshot sent to another store names its rows.
+    pub(crate) fn headers(&self) -> Vec<TableHeader> {
+        (0..self.tables.len())
+            .map(|table| {
+                let mut path = Vec::new();
+                let mut at = table;
+                while let Some(parent) = self.tables[at].parent {
+                    path.push(self.tables[at].field.clone());
+                    at = parent;
+                }
+                path.reverse();
+                let sql = &self.tables[table];
+                let names = |columns: &[ColumnDef]| columns.iter().map(|column| column.name.clone()).collect();
+                TableHeader { path, key: names(&sql.columns[..sql.key_len]), columns: names(sql.data()) }
+            })
+            .collect()
+    }
+
+    /// The row operations restoring `rows`, a snapshot's rows under `headers`, by name: a table,
+    /// key column or column this build does not declare is left out, and a column the snapshot
+    /// does not name takes its default. A closed kind's restore that leaves out a non-null part
+    /// ends with [`Op::Unread`].
+    pub(crate) fn lower_snapshot(&self, headers: &[TableHeader], rows: &Rows) -> Result<Vec<Op>, StoreError> {
+        let shape = || -> StoreError { Malformed::Shape { table: self.tables[0].name.clone() }.into() };
+        if headers.len() != rows.tables.len() || headers.first().is_none_or(|root| !root.path.is_empty()) {
+            return Err(shape());
+        }
+        let mut ops = Vec::new();
+        let mut left_out = false;
+        for (header, rows) in headers.iter().zip(&rows.tables) {
+            let mut table = Some(0);
+            for field in &header.path {
+                table = table.and_then(|parent| {
+                    self.child(parent, field, &[TableRole::Child, TableRole::Records, TableRole::History, TableRole::State])
+                });
+            }
+            let Some(table) = table else {
+                left_out |= !rows.is_empty();
+                continue;
+            };
+            let sql = &self.tables[table];
+            let place = |names: &[String], columns: &[ColumnDef]| -> Option<Vec<Option<usize>>> {
+                let at: Vec<Option<usize>> =
+                    columns.iter().map(|column| names.iter().position(|name| sql.current(name) == column.name)).collect();
+                // A name this build's columns do not hold is a later build's.
+                let held = at.iter().flatten().count();
+                (held == names.len()).then_some(at)
+            };
+            let key_at = place(&header.key, &sql.columns[..sql.key_len]).filter(|at| at.iter().all(Option::is_some));
+            let Some(key_at) = key_at else {
+                left_out |= !rows.is_empty();
+                continue;
+            };
+            let data = sql.data();
+            let values_at: Vec<Option<usize>> =
+                data.iter().map(|column| header.columns.iter().position(|name| sql.current(name) == column.name)).collect();
+            let unknown: Vec<usize> = (0..header.columns.len()).filter(|at| !values_at.contains(&Some(*at))).collect();
+            for row in rows {
+                if row.key.len() != header.key.len() || row.values.len() != header.columns.len() {
+                    return Err(shape());
+                }
+                left_out |= unknown.iter().any(|at| row.values[*at] != Value::Null);
+                let key: Vec<Value> = key_at.iter().map(|at| row.key[at.expect("every key column placed")].clone()).collect();
+                let values: Vec<Value> = data
+                    .iter()
+                    .zip(&values_at)
+                    .map(|(column, at)| match at {
+                        Some(at) => row.values[*at].clone(),
+                        None => column.default().map_or(Value::Null, Value::Int),
+                    })
+                    .collect();
+                ops.push(match table {
+                    0 => Op::Root { values },
+                    _ => Op::Insert { table, key, values },
+                });
+            }
+        }
+        if !matches!(ops.first(), Some(Op::Root { .. })) || ops.iter().filter(|op| matches!(op, Op::Root { .. })).count() != 1 {
+            return Err(shape());
+        }
+        if left_out && self.unread.is_some() {
+            ops.push(Op::Unread);
         }
         Ok(ops)
     }

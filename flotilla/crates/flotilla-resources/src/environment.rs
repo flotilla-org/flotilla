@@ -191,7 +191,7 @@ impl<'de> Deserialize<'de> for CloudSandboxEnvironmentSpec {
         #[derive(Deserialize)]
         struct Stored {
             image: String,
-            /// Absent in specs written before cloud vessels ran composed images; remove this default one roll later.
+            /// Absent in specs written before cloud vessels ran composed images.
             #[serde(default)]
             image_build_ref: Option<String>,
             size: CloudSandboxSize,
@@ -207,12 +207,13 @@ impl<'de> Deserialize<'de> for CloudSandboxEnvironmentSpec {
             capture: Option<String>,
         }
         let mut stored = Stored::deserialize(deserializer)?;
-        // ADR 0047: remove one fleet roll after #3765. Lift preceding-generation
-        // controls on decode; write only typed fields. Explicit new fields win.
+        // Shim `cloud-sandbox-env-lift`: lifts controls older specs carried in `env` into typed
+        // fields and writes only those; explicit new fields win. Retires when no stored cloud
+        // sandbox spec carries them.
         let needs = stored.env.remove("FLOTILLA_CLOUD_IMAGE_NEEDS");
         stored.env.remove("FLOTILLA_DRYDOCK_LAB_FORWARD");
-        // ADR 0047: remove one fleet roll after #3981. The retired Docker carrier
-        // smuggled its inputs here; the vessel and access layers own them now.
+        // Shim `docker-carrier-env-drop`: the retired Docker carrier put its inputs in `env`; the
+        // vessel and access layers own them now. Retires when no stored spec carries them.
         for retired in [
             "FLOTILLA_REQUIRED_AGENT_ADAPTERS",
             crate::CREDENTIAL_REFS_ENV,
@@ -273,23 +274,21 @@ pub struct EnvironmentProviderDescriptor {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostDirectEnvironmentSpec {
-    /// ADR 0047: decode legacy host placement for one roll after #3521.
+    /// Shim `environment-host-ref`: reads the old host placement and never writes it. Retires
+    /// when no stored environment spec holds it.
     #[serde(default, skip_serializing)]
     pub host_ref: String,
     pub repo_default_dir: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-// The retired ADR 0053 `image_composition` field is accepted and dropped by
-// this type's lenient decoding; ADR 0047: no shim to remove, but keep this
-// type lenient until one roll after ADR 0062 images land.
+// The retired `image_composition` field is dropped by this type's tolerant decoding.
 pub struct DockerEnvironmentSpec {
-    /// ADR 0047: decode legacy host placement for one roll after #3521.
+    /// Shim `environment-host-ref`: reads the old host placement and never writes it.
     #[serde(default, skip_serializing)]
     pub host_ref: String,
     pub image: String,
     /// The per-identity ImageBuild that realises `image`.
-    /// ADR 0047: remove decoder default one roll after build references land.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_build_ref: Option<String>,
     /// Agent adapters the placement policy expects discovery to find in the image.
@@ -326,19 +325,17 @@ pub enum EnvironmentPhase {
     Pending,
     Provisioning,
     Ready,
-    // Retired unwritten Terminating decodes as Lost, the nearest unavailable
-    // backing state, not a semantic rename. ADR 0047: remove one roll after #2917.
+    // Shim `environment-terminating-as-lost`: the retired, unwritten `Terminating` reads as Lost,
+    // the nearest unavailable backing state, not a semantic rename. Retires when no stored
+    // environment holds it.
     #[serde(alias = "Terminating")]
     Lost,
     Failed,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-// The retired ADR 0053 `image_build_refs` list is accepted and dropped by
-// this type's lenient decoding (ADR 0047); `DockerEnvironmentSpec.image_build_ref`
-// names the single per-identity build. Likewise the retired `survivors` record
-// (#4163), which no provider populated and nothing read; keep this type lenient
-// until one roll after #4163 lands, then this note can go.
+// The retired `image_build_refs` list and `survivors` record are dropped by this type's tolerant
+// decoding; `DockerEnvironmentSpec.image_build_ref` names the single per-identity build.
 pub struct EnvironmentStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backing_id: Option<String>,
@@ -359,7 +356,7 @@ pub struct EnvironmentStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_ref: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    // ADR 0047: remove image_digest alias one roll after generation 1.
+    // Shim `image-digest-alias`: reads the old name `image_digest`.
     #[serde(alias = "image_digest")]
     pub local_image_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -454,7 +451,7 @@ impl StatusPatch<EnvironmentStatus> for EnvironmentStatusPatch {
 /// crew's cap (about 12 GiB on a 61 GiB host). Caps are limits, not
 /// reservations: a 7.7 GiB cap OOM-killed workspace test builds (#2751).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct EnvironmentMemoryPolicy {
     pub host_memory_percent: u8,
     pub expected_concurrent_crews: u32,
@@ -488,8 +485,8 @@ impl EnvironmentMemoryPolicy {
 mod retired_image_field_tests {
     use super::*;
 
-    // ADR 0047: ADR 0053 Environments carried a frozen composition and a
-    // staged build list; both decode and are dropped on the next write.
+    // Older environments carried a frozen composition and a staged build list; both decode and
+    // are dropped on the next write.
     #[test]
     fn retired_composition_and_build_refs_are_dropped() {
         let spec: EnvironmentSpec = serde_json::from_value(serde_json::json!({
@@ -678,7 +675,7 @@ mod provider_address_tests {
         assert_eq!(decoded, spec);
     }
 
-    // ADR 0047: preceding-generation host fields still decode, and the next
+    // Older host fields still decode, and the next
     // write retires them in favour of an address without losing the place.
     #[hegel::test]
     fn legacy_host_inputs_write_only_provider_address(tc: hegel::TestCase) {

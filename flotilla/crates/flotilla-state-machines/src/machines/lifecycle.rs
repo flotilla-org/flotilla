@@ -100,9 +100,8 @@ impl VanishCause {
     }
 }
 
-/// Every `Vanish` cause the log holds: the current shape, and the bare `Lost`
-/// the previous generation wrote before a lost thing carried its reason.
-/// Remove the bare form one fleet roll after this lands (ADR 0047 N→N+1).
+/// Every `Vanish` cause the log holds: the current shape, and (shim `vanish-cause-bare-lost`) the
+/// bare `Lost` written before a lost thing carried its reason, which retires when no log holds it.
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum VanishCauseRecord {

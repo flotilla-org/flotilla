@@ -24,6 +24,7 @@ mod tests {
     async fn write_message_line_produces_valid_json_line() {
         let msg = Message::Hello {
             protocol_version: 1,
+            oldest_version: None,
             node_id: crate::NodeId::new("test"),
             display_name: "test".into(),
             session_id: uuid::Uuid::nil(),

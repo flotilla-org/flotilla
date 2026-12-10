@@ -41,7 +41,8 @@ impl Resource for ConvoyResource {
     type Status = ConvoyStatus;
     type StatusPatch = ConvoyStatusPatch;
 
-    const API_PATHS: ApiPaths = ApiPaths { group: "flotilla.work", version: "v1", plural: "convoys", kind: "Convoy" };
+    const API_PATHS: ApiPaths =
+        ApiPaths { group: "flotilla.work", version: flotilla_resources::resource::API_VERSION, plural: "convoys", kind: "Convoy" };
 }
 
 #[bon::builder]

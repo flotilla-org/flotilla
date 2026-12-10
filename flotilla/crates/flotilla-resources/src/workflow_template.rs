@@ -22,7 +22,6 @@ define_resource!(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
 pub struct WorkflowTemplateSpec {
     /// Admission freezes both values and their winning layers for explain/launch.
-    // Previous-generation workflow snapshots omit this field (ADR 0047).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cascade: Option<Box<crate::ResolvedCascade>>,
     #[builder(default)]
@@ -84,19 +83,12 @@ pub enum SupervisionTarget {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
-#[serde(deny_unknown_fields)]
 pub struct StallNudgePolicy {
     /// Maximum nudges for one unmet actor obligation (the historical field name is retained).
     pub max_per_episode: u32,
     /// Continuous idle required before nudging; defaults to three minutes.
-    /// Remove the decoder default one fleet roll after this field lands (ADR 0047).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_grace_seconds: Option<u32>,
-    /// Legacy refusal policy, decoded for one generation; no longer enforced.
-    /// The default for previous-generation snapshots is two. The default shim
-    /// can be removed one fleet roll after this field lands.
-    #[serde(default, skip_serializing)]
-    pub max_refusals: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
@@ -123,8 +115,8 @@ pub struct TurnDeliveryTarget {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum HoldAct {
-    /// State-only hold. The alias accepts previous-generation workflow snapshots;
-    /// remove it one fleet roll after #2758 (ADR 0047). Unknown legacy body is dropped.
+    /// State-only hold. Shim `hold-act-cr-comment-alias`: reads the old name
+    /// `change-request-comment`, dropping its body. Retires when no stored workflow snapshot holds it.
     #[serde(alias = "change-request-comment")]
     State,
 }
@@ -391,7 +383,6 @@ pub struct InputDefinition {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
-#[serde(from = "VesselRequirementRecord")]
 pub struct VesselRequirement {
     pub name: String,
     #[builder(default)]
@@ -414,47 +405,6 @@ pub struct VesselRequirement {
     #[builder(default)]
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub needs: BTreeSet<crate::CapabilityNeed>,
-}
-
-/// The accepted stored form of a [`VesselRequirement`]. Unknown fields are
-/// refused, except `stance`: records written before ADR 0046 (stored
-/// templates, frozen workflow snapshots, and the snapshot inside every convoy
-/// status) still carry it. It is accepted and dropped, and never serialized,
-/// so a record loses it on its next write.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct VesselRequirementRecord {
-    name: String,
-    #[serde(default)]
-    depends_on: Vec<String>,
-    #[serde(default)]
-    repository_refs: Option<Vec<RepositoryKey>>,
-    #[serde(default)]
-    credential_refs: BTreeSet<String>,
-    #[serde(default)]
-    credential_scopes: BTreeMap<String, BTreeSet<RepositoryKey>>,
-    #[serde(default)]
-    credential_permissions: BTreeMap<String, BTreeMap<String, String>>,
-    crew: Vec<CrewSpec>,
-    #[serde(default)]
-    needs: BTreeSet<crate::CapabilityNeed>,
-    #[serde(default, rename = "stance")]
-    _legacy_stance: Option<serde::de::IgnoredAny>,
-}
-
-impl From<VesselRequirementRecord> for VesselRequirement {
-    fn from(record: VesselRequirementRecord) -> Self {
-        Self {
-            name: record.name,
-            depends_on: record.depends_on,
-            repository_refs: record.repository_refs,
-            credential_refs: record.credential_refs,
-            credential_scopes: record.credential_scopes,
-            credential_permissions: record.credential_permissions,
-            crew: record.crew,
-            needs: record.needs,
-        }
-    }
 }
 
 impl VesselRequirement {
@@ -506,7 +456,6 @@ impl std::fmt::Display for Stance {
 #[serde(from = "CrewSpecRecord")]
 pub struct CrewSpec {
     pub role: String,
-    // Decoder default for pre-selection snapshots; remove after one roll.
     #[builder(default)]
     #[serde(default)]
     pub skills: crate::ResolvedSkills,
@@ -561,7 +510,6 @@ impl WorkflowTemplateSpec {
 
 /// A declaration has an explicit role owner even before vessel allocation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct TemplatePromise {
     pub kind: crate::promises::PromiseKind,
     pub owner: String,
@@ -573,9 +521,9 @@ impl TemplatePromise {
     }
 }
 
-// ADR 0047: remove completion_conditions/completion_expectations decoding after
-// the fleet roll following the generation deploying #2986, once the stored
-// corpus has been refreshed. This record also decodes frozen Convoy snapshots.
+// Shim `crew-completion-conditions-decoder`: reads `completion_conditions` (and its old name
+// `completion_expectations`) into promises. Retires when no stored workflow template or frozen
+// convoy snapshot holds them. This record also decodes frozen Convoy snapshots.
 #[derive(Deserialize)]
 struct CrewSpecRecord {
     role: String,
@@ -599,9 +547,9 @@ struct CrewSpecRecord {
     labels: BTreeMap<String, String>,
 }
 
-/// The interim caller-home label #3953 wrote on frozen crews (r879). Vessel delivery
-/// (#3964) derives each crew's home at launch instead. ADR 0047: accepted and dropped
-/// on decode; remove one roll after #3964.
+/// Shim `crew-home-key-label`: the interim caller-home label some frozen crews carry, dropped on
+/// decode; vessel delivery derives each crew's home at launch. Retires when no stored frozen
+/// crew carries it.
 const RETIRED_CREW_HOME_KEY_LABEL: &str = "flotilla.work/requester-home-key";
 
 impl From<CrewSpecRecord> for CrewSpec {
@@ -722,7 +670,8 @@ impl ArtifactSubjectBinding {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged, deny_unknown_fields)]
+#[serde(untagged)]
+#[serde(try_from = "CrewSourceRecord")]
 pub enum CrewSource {
     Agent {
         selector: Selector,
@@ -734,6 +683,33 @@ pub enum CrewSource {
     Tool {
         command: String,
     },
+}
+
+/// A crew member is an agent or a tool by which of `selector` and `command` it names, so a
+/// field neither variant declares does not change which one it is.
+#[derive(Deserialize)]
+struct CrewSourceRecord {
+    selector: Option<Selector>,
+    #[serde(default)]
+    prompt: Option<String>,
+    #[serde(default)]
+    brief_template: Option<String>,
+    command: Option<String>,
+}
+
+impl TryFrom<CrewSourceRecord> for CrewSource {
+    type Error = &'static str;
+
+    fn try_from(record: CrewSourceRecord) -> Result<Self, Self::Error> {
+        match record {
+            CrewSourceRecord { selector: Some(selector), prompt, brief_template, command: None } => {
+                Ok(Self::Agent { selector, prompt, brief_template })
+            }
+            CrewSourceRecord { selector: None, prompt: None, brief_template: None, command: Some(command) } => Ok(Self::Tool { command }),
+            CrewSourceRecord { selector: None, command: None, .. } => Err("a crew member names a selector or a command"),
+            CrewSourceRecord { command: Some(_), .. } => Err("a crew member with a command names no selector, prompt or brief_template"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -759,10 +735,9 @@ impl Selector {
     }
 }
 
-/// Compatibility for Project and dispatch references authored before the builtin
-/// consolidation. These retired global names remain reserved builtin aliases;
-/// project-scoped materialized workflows keep precedence at admission. Added 2026-10-05; remove one fleet roll after those references
-/// have been rewritten to `single-agent` (ADR 0047).
+/// Shim `builtin-workflow-name-alias`: Project and dispatch references to the retired builtin
+/// names read as `single-agent`; project-scoped materialized workflows keep precedence at
+/// admission. Retires when no stored Project or authored manifest names them.
 pub fn current_builtin_workflow_name(name: &str) -> &str {
     match name {
         "single-agent-contained" | "single-agent-trusted" => "single-agent",
@@ -1517,20 +1492,6 @@ mod tests {
         assert_eq!(serde_json::from_value::<crate::WorkflowSnapshot>(stored).expect("decode snapshot without rules"), snapshot);
     }
 
-    #[test]
-    fn pre_adr_0046_vessel_stance_is_accepted_and_dropped() {
-        let written =
-            serde_json::to_value(VesselRequirement::builder().name("work".to_string()).crew(vec![crew("coder", agent("code"))]).build())
-                .expect("serialize vessel");
-        let mut stored = written.clone();
-        stored["stance"] = serde_json::json!("contained");
-
-        let vessel: VesselRequirement = serde_json::from_value(stored).expect("pre-ADR-0046 vessel decodes");
-        let rewritten = serde_json::to_value(&vessel).expect("serialize vessel");
-        assert!(rewritten.get("stance").is_none(), "stance must not be written back: {rewritten}");
-        assert_eq!(rewritten, written);
-    }
-
     // ADR 0047, #3964: a frozen crew written by r879 carries #3953's caller-home label.
     // It decodes with the label dropped, keeps the crew's own labels, and is never written back.
     #[test]
@@ -1543,13 +1504,6 @@ mod tests {
 
         let decoded: CrewSpec = serde_json::from_value(stored).expect("r879 crew decodes");
         assert_eq!(serde_json::to_value(&decoded).expect("serialize crew"), written);
-    }
-
-    #[test]
-    fn unknown_vessel_fields_other_than_legacy_stance_are_refused() {
-        let mut typo = serde_json::to_value(VesselRequirement::builder().name("work".to_string()).crew(vec![]).build()).expect("serialize");
-        typo["neds"] = serde_json::json!([]);
-        assert!(serde_json::from_value::<VesselRequirement>(typo).is_err());
     }
 
     // ADR 0062: a leg declares capability needs; previous records omit them,

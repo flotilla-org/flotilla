@@ -6,7 +6,7 @@ use flotilla_schema::{Stored, Text};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Stored)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CharterSource {
     #[store(code = "rp")]
     Repository {
@@ -20,7 +20,6 @@ pub enum CharterSource {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct CharterStoreBinding {
     pub host: String,
     pub source: CharterSource,
@@ -73,7 +72,7 @@ mod tests {
 /// repository inputs are fetched at one immutable branch head on the fleet home.
 /// Contents use ordinary resource documents or existing ops Markdown entries.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CharterPointer {
     Inline {
         #[serde(default)]

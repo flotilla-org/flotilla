@@ -47,7 +47,7 @@ mod effect;
 mod error;
 mod handle;
 mod memory;
-pub use memory::Lowering;
+pub use memory::{Lowered, Lowering};
 mod query;
 mod shared;
 mod sql;
@@ -62,7 +62,7 @@ pub use query::{Cursor, Page, MAX_PAGE};
 pub use shared::{schema_ddl, SORTED_STATEMENTS};
 pub use store::{
     AboutCursor, AboutPage, Applied, CarriedEdges, CarriedEntry, ChangeId, InChange, Loaded, LogReads, Observed, Observer, Read,
-    ResourceId, Snapshot, Staged, Stamp, Store, StoreOptions, Write, MAX_CHANGES_PAGE_BYTES,
+    ResourceId, Snapshot, Staged, Stamp, Store, StoreOptions, TableHeader, Write, MAX_CHANGES_PAGE_BYTES,
 };
 
 mod table_read;

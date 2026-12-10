@@ -23,7 +23,7 @@ use flotilla_schema::{
 };
 use flotilla_schema_sqlite::{
     stream::{CommitListener, Committed},
-    Lowering, Snapshot, StoreError, StoreHandle,
+    Lowered, Lowering, Snapshot, StoreError, StoreHandle,
 };
 use tokio::sync::Notify;
 
@@ -71,6 +71,8 @@ pub struct Partition {
     gone: imbl::OrdMap<KindCode, imbl::OrdMap<String, u64>>,
     /// The watermark it was last loaded from a checkpoint at: what changed before it is unknown.
     loaded_at: u64,
+    /// Each closed kind's records marked unread: held so later entries move them, read by no one.
+    unread: imbl::OrdMap<KindCode, imbl::OrdMap<String, Held>>,
 }
 
 impl Partition {
@@ -83,6 +85,7 @@ impl Partition {
             changes: imbl::OrdMap::new(),
             gone: imbl::OrdMap::new(),
             loaded_at: 0,
+            unread: imbl::OrdMap::new(),
         }
     }
 
@@ -128,8 +131,30 @@ impl Partition {
         self.kinds.entry(kind).or_default().insert(name, held);
     }
 
+    /// Holds `held` as resource `name` of `kind`, marked unread: no reader finds it, and its write
+    /// is among the changes, so a reader that held it learns it is gone from what it reads.
+    fn place_unread(&mut self, kind: KindCode, name: String, held: Held) {
+        self.unplace(kind, &name);
+        self.forget_gone(kind, &name);
+        self.changes.entry(kind).or_default().insert(held.version, name.clone());
+        self.unread.entry(kind).or_default().insert(name, held);
+    }
+
+    /// Resource `name` of `kind` as the views move it, marked unread or not, and whether it is.
+    fn moved(&self, kind: KindCode, name: &str) -> Option<(&Held, bool)> {
+        match self.held(kind, name) {
+            Some(held) => Some((held, false)),
+            None => self.unread.get(&kind)?.get(name).map(|held| (held, true)),
+        }
+    }
+
     /// Takes resource `name` of `kind` out, with its index rows and its place among the changes.
     fn unplace(&mut self, kind: KindCode, name: &str) -> Option<Held> {
+        if let Some(unread) = self.unread.get_mut(&kind).and_then(|unread| unread.remove(name)) {
+            if let Some(changes) = self.changes.get_mut(&kind) {
+                changes.remove(&unread.version);
+            }
+        }
         let held = self.kinds.get_mut(&kind)?.remove(name)?;
         if let Some(rows) = self.indexes.get_mut(&kind) {
             for (index, key) in held.keys.iter() {
@@ -1023,7 +1048,11 @@ impl Inner {
             let arrival = self.arrivals.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let created_at = snapshot.created_at.unwrap_or(CreatedAt(0));
             let cause = snapshot.cause.map(Arc::new);
-            partition.place(snapshot.kind, snapshot.name, Held { version: snapshot.version, value, created_at, cause, arrival, keys });
+            let held = Held { version: snapshot.version, value, created_at, cause, arrival, keys };
+            match snapshot.unread {
+                true => partition.place_unread(snapshot.kind, snapshot.name, held),
+                false => partition.place(snapshot.kind, snapshot.name, held),
+            }
         }
         partition.watermark = position;
         partition.loaded_at = position;
@@ -1034,13 +1063,16 @@ impl Inner {
     fn apply(&self, partition: &mut Partition, entry: &Event, change: Option<&Arc<ChangeHeader>>) -> Result<(), StoreError> {
         partition.watermark = partition.watermark.max(entry.home_seq);
         let Some(typed) = self.kinds.typed(entry.kind) else { return Ok(()) };
-        let held = partition.held(entry.kind, &entry.name).cloned();
+        let (held, was_unread) = match partition.moved(entry.kind, &entry.name) {
+            Some((held, unread)) => (Some(held.clone()), unread),
+            None => (None, false),
+        };
         let before: Option<Rows> = match &held {
             Some(held) => Some((typed.encode)(held.value.as_ref() as &(dyn Any + Send + Sync)).map_err(encode_error)?),
             None => None,
         };
         match self.lowering.apply(before, entry)? {
-            Some(rows) => {
+            Some(Lowered { rows, unread }) => {
                 let keys = self.plans.keys(entry.kind, &rows);
                 let value = (typed.decode)(rows, &entry.name, entry.home_seq).map_err(decode_error)?;
                 let created = matches!(entry.cause, flotilla_schema::Cause::Create);
@@ -1053,7 +1085,12 @@ impl Inner {
                     _ => entry.effect.created.or_else(|| change.map(|change| CreatedAt::from(change.at))).unwrap_or(CreatedAt(0)),
                 };
                 let cause = change.cloned().or_else(|| held.and_then(|held| held.cause));
-                partition.place(entry.kind, entry.name.clone(), Held { version: entry.home_seq, value, created_at, cause, arrival, keys });
+                let held = Held { version: entry.home_seq, value, created_at, cause, arrival, keys };
+                // A mark stays until the record is deleted: the part it named is still held.
+                match unread || was_unread {
+                    true => partition.place_unread(entry.kind, entry.name.clone(), held),
+                    false => partition.place(entry.kind, entry.name.clone(), held),
+                }
             }
             None if matches!(entry.cause, flotilla_schema::Cause::Expunge) => {
                 partition.unplace(entry.kind, &entry.name);

@@ -258,7 +258,7 @@ fn a_label_state_is_one_label_column_and_shared_data() {
         "{ddl}"
     );
     assert!(ddl.contains("CHECK (CASE WHEN \"state\" = 'c2'\n      THEN \"priority\" IS NOT NULL\n      AND \"reason\" IS NULL"), "{ddl}");
-    assert!(ddl.contains("\"state\" TEXT NOT NULL CHECK (\"state\" IN ('c1', 'c2', 'c3'))"), "{ddl}");
+    assert!(ddl.contains("\"state\" TEXT NOT NULL,"), "{ddl}");
     assert_eq!(<TicketState as StateData>::DATA, ["assignees", "notes", "priority", "owner", "hold", "reason", "signature"]);
 }
 

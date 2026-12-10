@@ -13,7 +13,8 @@ impl Resource for FleetDesignation {
     type Spec = FleetDesignationSpec;
     type Status = ();
     type StatusPatch = NoStatusPatch;
-    const API_PATHS: ApiPaths = ApiPaths { group: "flotilla.work", version: "v1", plural: "fleetdesignations", kind: "FleetDesignation" };
+    const API_PATHS: ApiPaths =
+        ApiPaths { group: "flotilla.work", version: crate::resource::API_VERSION, plural: "fleetdesignations", kind: "FleetDesignation" };
     const REPLICATION_CLASS: ReplicationClass = ReplicationClass::Definitions;
 
     fn validate_spec(meta: &InputMeta, spec: &Self::Spec) -> Result<(), ResourceError> {
@@ -41,7 +42,6 @@ pub struct FleetDesignationSpec {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Stored)]
-#[serde(deny_unknown_fields)]
 pub struct ImageCacheBinding {
     /// Registry host and repository prefix, without a tag or digest.
     pub repository: Text,

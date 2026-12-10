@@ -866,6 +866,26 @@ async fn fleet_health_counts_a_capped_hosts_free_slots_from_its_engine_vessels()
     assert_eq!((kind.max_vessels, kind.free_vessel_slots), (Some(4), Some(3)), "{kind:?}");
 }
 
+// A host's status states the version ranges its daemon speaks, as `--version` prints them, and
+// fleet health carries them for `fleet spread` to group hosts by.
+#[tokio::test(start_paused = true)]
+async fn fleet_health_states_each_hosts_interface_versions() {
+    use flotilla_resources::Host;
+    let daemon = TestDaemon::builder().start().await;
+    let ranges = flotilla_protocol::versions::ranges();
+    daemon
+        .wait("the local host's interface versions", |host: &ResourceObject<Host>| {
+            host.status.as_ref().and_then(|status| status.interface_versions.as_deref()) == Some(ranges.as_str())
+        })
+        .await;
+    let health = match daemon.execute(CommandAction::QueryFleetHealth {}).await {
+        CommandValue::FleetHealth(health) => health,
+        other => panic!("fleet health: {other:?}"),
+    };
+    let local = health.hosts.iter().find(|row| row.is_local).unwrap_or_else(|| panic!("the local host: {health:?}"));
+    assert_eq!(local.interface_versions.as_deref(), Some(ranges.as_str()), "{local:?}");
+}
+
 // #4421: a crew whose terminal session vanishes from its pool mid-run is relaunched from its
 // brief, and its convoy lands. The landed convoy then retires, and the lost launch with it.
 #[tokio::test(start_paused = true)]

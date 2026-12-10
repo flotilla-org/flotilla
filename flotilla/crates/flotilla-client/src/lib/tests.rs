@@ -1,26 +1,18 @@
 use super::*;
 
-async fn hello_result(
-    protocol_version: u32,
-    daemon_build: &str,
-    daemon_fingerprint: &str,
-    policy: WireGenerationPolicy,
-) -> Result<Option<String>, String> {
+async fn hello_result(daemon: VersionRange) -> Result<Option<String>, String> {
     let (client, server) = flotilla_transport::message::message_session_pair();
-    let display_name = flotilla_protocol::hello_display_name("daemon", daemon_build, daemon_fingerprint);
     let server_task = tokio::spawn(async move {
-        // Diagnostic identity travels in Hello; protocol compatibility remains independent.
-        let Some(Message::Hello { display_name: client_name, .. }) = server.read().await.expect("read client hello") else {
+        let Some(Message::Hello { protocol_version, oldest_version, .. }) = server.read().await.expect("read client hello") else {
             panic!("expected client Hello");
         };
-        let info = flotilla_protocol::hello_build_info(&client_name).expect("client build metadata");
-        assert_eq!(info.build_id, build_id());
-        assert_eq!(info.protocol_fingerprint, PROTOCOL_FINGERPRINT);
+        assert_eq!(VersionRange::from_hello(protocol_version, oldest_version), Interface::ClientSocket.range());
         server
             .write(Message::Hello {
-                protocol_version,
+                protocol_version: daemon.current,
+                oldest_version: Some(daemon.oldest),
                 node_id: NodeId::new("daemon"),
-                display_name,
+                display_name: flotilla_protocol::hello_display_name("daemon", "daemon-build"),
                 session_id: uuid::Uuid::nil(),
                 connection_role: Some(ConnectionRole::Client),
                 surface: None,
@@ -29,61 +21,30 @@ async fn hello_result(
             .await
             .expect("write daemon hello");
     });
-    let result = do_client_hello_with_surface(&client, None, policy, BTreeMap::new()).await;
+    let result = SocketDaemon::from_session_stateful(client).await.map(|daemon| daemon.build_id().map(str::to_owned));
     server_task.await.expect("join hello server");
     result
 }
 
 #[tokio::test]
-async fn normal_hello_gates_all_protocol_version_and_fingerprint_combinations() {
+async fn a_daemon_sharing_a_version_is_spoken_to_and_one_sharing_none_is_refused_naming_both_ranges() {
+    let interface = Interface::ClientSocket;
+    let ours = interface.range();
+    let newer = VersionRange::new(ours.current, ours.current + 3);
+    assert_eq!(hello_result(newer).await, Ok(Some("daemon-build".to_string())));
+
+    let too_new = VersionRange::new(ours.current + 1, ours.current + 2);
+    let refusal = hello_result(too_new).await.expect_err("no shared version");
     assert_eq!(
-        hello_result(PROTOCOL_VERSION, "different-build", PROTOCOL_FINGERPRINT, WireGenerationPolicy::RequireMatch)
-            .await
-            .expect("matching version and fingerprint"),
-        Some("different-build".to_string()),
-        "build identity must not gate compatibility"
+        refusal,
+        format!(
+            "{} interface version mismatch: this client (build {}) speaks {ours}, the daemon (build daemon-build) speaks \
+             {too_new}; this client (build {}) is too old",
+            interface.name(),
+            build_id(),
+            build_id()
+        )
     );
-
-    let fingerprint_error = hello_result(PROTOCOL_VERSION, "daemon-build", "different-fingerprint", WireGenerationPolicy::RequireMatch)
-        .await
-        .expect_err("matching version with mismatched fingerprint must fail");
-    assert!(fingerprint_error.contains("wire generation mismatch"), "unexpected error: {fingerprint_error}");
-    assert!(fingerprint_error.contains(PROTOCOL_FINGERPRINT), "missing client fingerprint: {fingerprint_error}");
-    assert!(fingerprint_error.contains("different-fingerprint"), "missing daemon fingerprint: {fingerprint_error}");
-    assert!(fingerprint_error.contains(build_id()), "missing client build: {fingerprint_error}");
-    assert!(fingerprint_error.contains("daemon-build"), "missing daemon build: {fingerprint_error}");
-
-    let version_error = hello_result(PROTOCOL_VERSION + 1, "daemon-build", PROTOCOL_FINGERPRINT, WireGenerationPolicy::RequireMatch)
-        .await
-        .expect_err("mismatched version with matching fingerprint must fail");
-    assert!(version_error.contains("protocol version mismatch"), "unexpected error: {version_error}");
-
-    let both_error = hello_result(PROTOCOL_VERSION + 1, "daemon-build", "different-fingerprint", WireGenerationPolicy::RequireMatch)
-        .await
-        .expect_err("mismatched version and fingerprint must fail");
-    assert!(both_error.contains("protocol version mismatch"), "unexpected error: {both_error}");
-    assert!(both_error.contains(PROTOCOL_FINGERPRINT), "missing client fingerprint: {both_error}");
-    assert!(both_error.contains("different-fingerprint"), "missing daemon fingerprint: {both_error}");
-    assert!(both_error.contains(build_id()), "missing client build: {both_error}");
-    assert!(both_error.contains("daemon-build"), "missing daemon build: {both_error}");
-    assert!(both_error.contains(&PROTOCOL_VERSION.to_string()), "missing client protocol version: {both_error}");
-    assert!(both_error.contains(&(PROTOCOL_VERSION + 1).to_string()), "missing daemon protocol version: {both_error}");
-}
-
-#[tokio::test]
-async fn shutdown_hello_allows_only_same_protocol_version() {
-    assert_eq!(
-        hello_result(PROTOCOL_VERSION, "different-build", "different-fingerprint", WireGenerationPolicy::AllowMismatchForShutdown)
-            .await
-            .expect("same-version shutdown hello"),
-        Some("different-build".to_string())
-    );
-
-    let version_error =
-        hello_result(PROTOCOL_VERSION + 1, "different-build", "different-fingerprint", WireGenerationPolicy::AllowMismatchForShutdown)
-            .await
-            .expect_err("shutdown must reject a protocol-version mismatch");
-    assert!(version_error.contains("protocol version mismatch"), "unexpected error: {version_error}");
 }
 
 #[test]
