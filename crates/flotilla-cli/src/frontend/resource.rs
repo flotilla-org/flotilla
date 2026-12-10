@@ -35,18 +35,8 @@ pub async fn run_control_command(cli: &Cli, mut command: Command, format: Output
         Ok(result) => result,
         Err(message) => exit_command_error(message, format),
     };
-    if matches!(
-        result,
-        CommandValue::Error { .. }
-            | CommandValue::Unreached { .. }
-            | CommandValue::CrewEscalationRefused { .. }
-            | CommandValue::FleetPostInstall { failed: true, .. }
-    ) {
-        std::process::exit(1);
-    }
-    // EX_TEMPFAIL: sent and not answered, which a script can tell from a refusal.
-    if matches!(result, CommandValue::Unanswered { .. }) {
-        std::process::exit(75);
+    if let Some(code) = crate::cli::exit_status(&result) {
+        std::process::exit(code);
     }
     if let CommandValue::AttachCommandResolved { plan, binding } = result {
         if format == OutputFormat::Human {
