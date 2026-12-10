@@ -869,7 +869,10 @@ mod tests {
     use flotilla_config::ConfigStore;
     use flotilla_daemon::server::DaemonServer;
     use flotilla_discovery_testkit::fake_discovery;
-    use flotilla_resources::{ConvoySpec, ConvoyStatus, InputMeta, ObjectMeta, Project, ProjectSpec, Resource, ResourceObject};
+    use flotilla_resources::{
+        ConvoySpec, ConvoyStatus, InputMeta, ObjectMeta, Project, ProjectSpec, Resource, ResourceObject, ORIGIN_ROOT_ANNOTATION,
+    };
+    use flotilla_store::replica::LAST_SYNCED_AT_ANNOTATION;
     use flotilla_store::validate_resource_document;
     use flotilla_test_support::TestSocketDir;
     use serde_json::Value;
