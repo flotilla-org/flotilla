@@ -9,14 +9,13 @@ use tokio::{
 };
 use tracing::{debug, info, warn, Instrument};
 
-use super::{remote_commands::RemoteCommandRouter, shared::sync_peer_query_state, PeerConnectedNotice, PeerConnectionEvent, SshTransport};
+use super::{shared::sync_peer_query_state, PeerConnectedNotice, PeerConnectionEvent, SshTransport};
 use crate::peer::{dispatch_pending_sends, HandleResult, InboundPeerEnvelope, PeerManager, PeerSender};
 
 async fn handle_peer_envelope(
     mut env: InboundPeerEnvelope,
     peer_manager_task: &Arc<Mutex<PeerManager>>,
     peer_daemon: &Arc<InProcessDaemon>,
-    remote_command_router_task: &RemoteCommandRouter,
 ) {
     env.msg.sanitize_trace_context();
     let span = env.msg.trace_context().map(flotilla_tracing::receive).unwrap_or_else(tracing::Span::none);
@@ -25,22 +24,12 @@ async fn handle_peer_envelope(
             let mut pm = peer_manager_task.lock().await;
             let post_handle_action = match pm.handle_inbound(env).await {
                 HandleResult::ReconnectSuppressed { peer } => PostHandleAction::ReconnectSuppressed { peer },
-                HandleResult::CommandRequested { request_id, requester_node_id, reply_via, command, caller, session_id } => {
-                    PostHandleAction::CommandRequested { request_id, requester_node_id, reply_via, command, caller, session_id }
-                }
-                HandleResult::CommandCancelRequested { cancel_id, requester_node_id, reply_via, command_request_id } => {
-                    PostHandleAction::CommandCancelRequested { cancel_id, requester_node_id, reply_via, command_request_id }
-                }
-                HandleResult::CommandEventReceived { request_id, responder_node_id, event } => {
-                    PostHandleAction::CommandEventReceived { request_id, responder_node_id, event }
-                }
-                HandleResult::CommandResponseReceived { request_id, responder_node_id, result } => {
-                    PostHandleAction::CommandResponseReceived { request_id, responder_node_id, result }
-                }
-                HandleResult::CommandCancelResponseReceived { cancel_id, responder_node_id: _, error } => {
-                    PostHandleAction::CommandCancelResponseReceived { cancel_id, error }
-                }
-                HandleResult::Ignored => PostHandleAction::Ignored,
+                HandleResult::CommandRequested { .. }
+                | HandleResult::CommandCancelRequested { .. }
+                | HandleResult::CommandEventReceived { .. }
+                | HandleResult::CommandResponseReceived { .. }
+                | HandleResult::CommandCancelResponseReceived { .. }
+                | HandleResult::Ignored => PostHandleAction::Ignored,
             };
             let pending_sends = pm.take_pending_sends();
             (post_handle_action, pending_sends)
@@ -50,23 +39,6 @@ async fn handle_peer_envelope(
         match post_handle_action {
             PostHandleAction::ReconnectSuppressed { peer } => {
                 info!(peer = %peer, "peer requested reconnect suppression");
-            }
-            PostHandleAction::CommandRequested { request_id, requester_node_id, reply_via, command, caller, session_id } => {
-                remote_command_router_task
-                    .spawn_forwarded_command(request_id, requester_node_id, reply_via, command, caller, session_id)
-                    .await;
-            }
-            PostHandleAction::CommandCancelRequested { cancel_id, requester_node_id, reply_via, command_request_id } => {
-                remote_command_router_task.spawn_forwarded_cancel(cancel_id, requester_node_id, reply_via, command_request_id);
-            }
-            PostHandleAction::CommandEventReceived { request_id, responder_node_id, event } => {
-                remote_command_router_task.emit_remote_command_event(request_id, responder_node_id, event).await;
-            }
-            PostHandleAction::CommandResponseReceived { request_id, responder_node_id, result } => {
-                remote_command_router_task.complete_remote_command(request_id, responder_node_id, result).await;
-            }
-            PostHandleAction::CommandCancelResponseReceived { cancel_id, error } => {
-                remote_command_router_task.complete_remote_cancel(cancel_id, error).await;
             }
             PostHandleAction::Ignored => {}
         }
@@ -83,37 +55,7 @@ pub(super) enum ForwardResult {
 }
 
 enum PostHandleAction {
-    ReconnectSuppressed {
-        peer: NodeId,
-    },
-    CommandRequested {
-        request_id: u64,
-        requester_node_id: NodeId,
-        reply_via: NodeId,
-        command: flotilla_protocol::Command,
-        caller: Option<Box<flotilla_protocol::CommandCaller>>,
-        session_id: Option<uuid::Uuid>,
-    },
-    CommandCancelRequested {
-        cancel_id: u64,
-        requester_node_id: NodeId,
-        reply_via: NodeId,
-        command_request_id: u64,
-    },
-    CommandEventReceived {
-        request_id: u64,
-        responder_node_id: NodeId,
-        event: flotilla_protocol::CommandPeerEvent,
-    },
-    CommandResponseReceived {
-        request_id: u64,
-        responder_node_id: NodeId,
-        result: flotilla_protocol::CommandValue,
-    },
-    CommandCancelResponseReceived {
-        cancel_id: u64,
-        error: Option<String>,
-    },
+    ReconnectSuppressed { peer: NodeId },
     Ignored,
 }
 
@@ -173,7 +115,6 @@ pub struct PeerRuntime {
     peer_manager: Arc<Mutex<PeerManager>>,
     inbound_peer_rx: Option<mpsc::Receiver<InboundPeerEnvelope>>,
     inbound_peer_tx: mpsc::Sender<InboundPeerEnvelope>,
-    remote_command_router: RemoteCommandRouter,
 }
 
 impl PeerRuntime {
@@ -182,9 +123,8 @@ impl PeerRuntime {
         peer_manager: Arc<Mutex<PeerManager>>,
         inbound_peer_rx: Option<mpsc::Receiver<InboundPeerEnvelope>>,
         inbound_peer_tx: mpsc::Sender<InboundPeerEnvelope>,
-        remote_command_router: RemoteCommandRouter,
     ) -> Self {
-        Self { daemon, peer_manager, inbound_peer_rx, inbound_peer_tx, remote_command_router }
+        Self { daemon, peer_manager, inbound_peer_rx, inbound_peer_tx }
     }
 
     pub fn spawn(self) -> (tokio::task::JoinHandle<()>, mpsc::UnboundedSender<PeerConnectionEvent>) {
@@ -194,7 +134,6 @@ impl PeerRuntime {
         let (peer_connected_tx, peer_connected_rx) = mpsc::unbounded_channel::<PeerConnectionEvent>();
         let peer_connected_tx_for_ssh = peer_connected_tx.clone();
         let peer_daemon = Arc::clone(&self.daemon);
-        let remote_command_router_task = self.remote_command_router.clone();
         let inbound_peer_rx = self.inbound_peer_rx;
 
         // Aborting the runtime must also stop connection loops and the outbound
@@ -222,7 +161,6 @@ impl PeerRuntime {
                     let tx = inbound_peer_tx_for_ssh.clone();
                     let pm = Arc::clone(&peer_manager_task);
                     let daemon_for_cleanup = Arc::clone(&peer_daemon);
-                    let remote_command_router_for_cleanup = remote_command_router_task.clone();
                     let initial_connection = initial_connections.remove(&target.label);
                     let peer_connected_tx_clone = peer_connected_tx_for_ssh.clone();
                     let target_label = target.label.clone();
@@ -264,7 +202,6 @@ impl PeerRuntime {
                                 }
                             }
                             let plan = disconnect_peer_and_rebuild(&pm, &daemon_for_cleanup, &peer_name, generation).await;
-                            remote_command_router_for_cleanup.fail_pending_remote_commands_for_host(&peer_name).await;
                             if plan.was_active {
                                 daemon_for_cleanup
                                     .publish_peer_connection_status(&initial_connection.node, PeerConnectionState::Disconnected)
@@ -368,7 +305,6 @@ impl PeerRuntime {
                                 }
                             }
                             let plan = disconnect_peer_and_rebuild(&pm, &daemon_for_cleanup, &peer_name, generation).await;
-                            remote_command_router_for_cleanup.fail_pending_remote_commands_for_host(&peer_name).await;
                             if plan.was_active {
                                 daemon_for_cleanup
                                     .publish_peer_connection_status(
@@ -391,7 +327,7 @@ impl PeerRuntime {
                         }
                         maybe_env = rx.recv() => {
                             let Some(env) = maybe_env else { break };
-                            handle_peer_envelope(env, &peer_manager_task, &peer_daemon, &remote_command_router_task).await;
+                            handle_peer_envelope(env, &peer_manager_task, &peer_daemon).await;
                         }
                     }
                 }

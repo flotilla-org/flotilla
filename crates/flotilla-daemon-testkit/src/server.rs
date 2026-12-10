@@ -133,7 +133,7 @@ pub struct InMemoryRequestMesh {
     pub hosts: Vec<Arc<InProcessDaemon>>,
     pub clients: Vec<Arc<SocketDaemon>>,
     pub shutdown_txs: Vec<watch::Sender<bool>>,
-    _doors: Option<HttpDoors>,
+    _doors: HttpDoors,
     _tasks: Vec<tokio::task::JoinHandle<()>>,
     /// The hosts' temporary homes, removed after everything above drops.
     _homes: Vec<tempfile::TempDir>,
@@ -190,9 +190,10 @@ pub async fn spawn_in_memory_request_mesh_with_replication_metrics(
     Ok(spawn_request_graph(hosts, Some(replication_metrics)).await?.holding(homes))
 }
 
-/// Each host following every other home's log through that home's HTTP front door, served on a
-/// socket of its own for that host as a Tender Binding serves it. Dropping it closes the doors
-/// and ends the following.
+/// Each host calling every other home through that home's HTTP front door, served on a socket
+/// of its own for that host as a Tender Binding serves it, and following the other homes' logs
+/// through them when it counts its replication into `metrics`. Dropping it closes the doors and
+/// ends the following.
 struct HttpDoors {
     _replications: Vec<Replication>,
     _serving: Vec<Serving>,
@@ -209,26 +210,40 @@ impl Drop for Serving {
 }
 
 impl HttpDoors {
-    /// Each of `hosts`, holding back the homes its `holds` say and counting into its `metrics`,
-    /// following every other.
+    /// Each of `hosts` calling every other, and, with `metrics`, following every other, holding
+    /// back the homes its `holds` say and counting into its metrics.
     fn open(
         hosts: &[Arc<InProcessDaemon>],
         holds: Vec<StreamHolds>,
-        metrics: Vec<Arc<flotilla_store::load_metrics::ReplicationLoadMetrics>>,
+        metrics: Option<Vec<Arc<flotilla_store::load_metrics::ReplicationLoadMetrics>>>,
     ) -> Result<Self, String> {
         let sockets = tempfile::Builder::new().prefix("fd-").tempdir_in("/tmp").map_err(|error| error.to_string())?;
         let mut serving = Vec::new();
         let mut replications = Vec::new();
-        for (index, ((caller, holds), metrics)) in hosts.iter().zip(holds).zip(metrics).enumerate() {
-            let replication = Replication::new(Arc::clone(caller), holds, metrics);
+        let mut metrics = metrics.map(Vec::into_iter);
+        let routers: Vec<_> = hosts
+            .iter()
+            .enumerate()
+            .map(|(index, home)| {
+                let socket = sockets.path().join(format!("{index}.sock"));
+                flotilla_daemon::server::MainHttp::for_daemon(home, flotilla_daemon::server::HookEndpoint::default(), socket)
+            })
+            .collect();
+        for (index, (caller, holds)) in hosts.iter().zip(holds).enumerate() {
+            let replication = metrics.as_mut().and_then(Iterator::next).map(|metrics| Replication::new(Arc::clone(caller), holds, metrics));
             let host = flotilla_protocol::CallerHost { name: caller.host_name().to_string(), instance: caller.node_id().to_string() };
+            let mut doors = HashMap::new();
             for (other, home) in hosts.iter().enumerate().filter(|(other, _)| *other != index) {
                 let door = sockets.path().join(format!("{index}-{other}.sock"));
                 let listener = tokio::net::UnixListener::bind(&door).map_err(|error| format!("{}: {error}", door.display()))?;
-                serving.push(Serving(tokio::spawn(super::front_door::serve_http_door(listener, Arc::clone(home), host.clone()))));
-                replication.follow(home.node_id().as_str(), door);
+                serving.push(Serving(tokio::spawn(super::front_door::serve_http_door(listener, routers[other].clone(), host.clone()))));
+                if let Some(replication) = &replication {
+                    replication.follow(home.node_id().as_str(), door.clone());
+                }
+                doors.insert(home.node_id().to_string(), door);
             }
-            replications.push(replication);
+            super::front_door::install_socket_doors(caller, doors);
+            replications.extend(replication);
         }
         Ok(Self { _replications: replications, _serving: serving, _sockets: sockets })
     }
@@ -243,7 +258,7 @@ async fn spawn_request_graph(
     if hosts.is_empty() {
         return Err("request mesh needs at least one host".into());
     }
-    super::front_door::install_in_memory_delivery(&hosts.iter().collect::<Vec<_>>());
+    let doors = HttpDoors::open(&hosts, hosts.iter().map(|_| StreamHolds::default()).collect(), replication_metrics)?;
     let peer_managers: Vec<_> = hosts.iter().map(|host| Arc::new(Mutex::new(PeerManager::new(host.node_id().clone())))).collect();
     for (index, peer_manager) in peer_managers.iter().enumerate() {
         for (other_index, other) in hosts.iter().enumerate() {
@@ -280,8 +295,7 @@ async fn spawn_request_graph(
         let (inbound_peer_tx, inbound_peer_rx) = mpsc::channel(256);
         let router = build_remote_command_router(host, peer_manager);
         let (runtime, _connected_tx) =
-            PeerRuntime::new(Arc::clone(host), Arc::clone(peer_manager), Some(inbound_peer_rx), inbound_peer_tx.clone(), router.clone())
-                .spawn();
+            PeerRuntime::new(Arc::clone(host), Arc::clone(peer_manager), Some(inbound_peer_rx), inbound_peer_tx.clone()).spawn();
         tasks.push(runtime);
 
         let (client_session, server_session) = flotilla_transport::message::message_session_pair();
@@ -330,9 +344,6 @@ async fn spawn_request_graph(
     .await
     .map_err(|_| "timed out waiting for in-memory request mesh to connect".to_string())??;
 
-    let doors = replication_metrics
-        .map(|metrics| HttpDoors::open(&hosts, hosts.iter().map(|_| StreamHolds::default()).collect(), metrics))
-        .transpose()?;
     Ok(InMemoryRequestMesh { hosts, clients, shutdown_txs, _doors: doors, _tasks: tasks, _homes: Vec::new() })
 }
 
@@ -390,7 +401,6 @@ async fn spawn_in_memory_request_topology_stateful_with_options(
 ) -> Result<InMemoryRequestTopology, String> {
     let HomedDaemon { daemon: leader, home: leader_home } = leader.into();
     let HomedDaemon { daemon: follower, home: follower_home } = follower.into();
-    super::front_door::install_in_memory_delivery(&[&leader, &follower]);
     let leader_host = leader.host_name().clone();
     let follower_host = follower.host_name().clone();
 
@@ -421,7 +431,6 @@ async fn spawn_in_memory_request_topology_stateful_with_options(
     if let Some(blob_store) = blob_store {
         leader_remote_router.install_blob_store(blob_store)?;
     }
-    let follower_remote_router = build_remote_command_router(&follower, &follower_peer_manager);
     let leader_stream_holds = StreamHolds::default();
     let follower_stream_holds = StreamHolds::default();
 
@@ -431,7 +440,6 @@ async fn spawn_in_memory_request_topology_stateful_with_options(
             Arc::clone(&leader_peer_manager),
             Some(leader_inbound_peer_rx),
             leader_inbound_peer_tx.clone(),
-            leader_remote_router.clone(),
         )
         .spawn();
     let (follower_runtime_handle, _follower_peer_connected_tx): (tokio::task::JoinHandle<()>, mpsc::UnboundedSender<PeerConnectionEvent>) =
@@ -440,7 +448,6 @@ async fn spawn_in_memory_request_topology_stateful_with_options(
             Arc::clone(&follower_peer_manager),
             Some(follower_inbound_peer_rx),
             follower_inbound_peer_tx,
-            follower_remote_router,
         )
         .spawn();
 
@@ -503,7 +510,7 @@ async fn spawn_in_memory_request_topology_stateful_with_options(
     let doors = HttpDoors::open(
         &[Arc::clone(&leader), Arc::clone(&follower)],
         vec![leader_stream_holds.clone(), follower_stream_holds.clone()],
-        vec![Arc::default(), Arc::default()],
+        Some(vec![Arc::default(), Arc::default()]),
     )?;
     Ok(InMemoryRequestTopology {
         leader,
@@ -533,13 +540,11 @@ pub fn spawn_test_peer_networking(
     // Receiver dropped intentionally — None is passed for the inbound task,
     // so no messages are forwarded; the sender satisfies the runtime signature.
     let (inbound_peer_tx, _inbound_peer_rx) = mpsc::channel(256);
-    let remote_command_router = build_remote_command_router(&daemon, &peer_manager);
     PeerRuntime::new(
         daemon,
         peer_manager,
         None, // No inbound task — test drives outbound via PeerConnectionEvent
         inbound_peer_tx,
-        remote_command_router,
     )
     .spawn()
 }
