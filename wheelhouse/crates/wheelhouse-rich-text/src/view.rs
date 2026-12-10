@@ -111,10 +111,15 @@ pub struct View {
 }
 
 pub(crate) fn estimate(doc: &Tree, entry: Entry, metrics: &Metrics) -> f32 {
-    if entry.part != Part::Block {
-        return 0.0;
-    }
     let line = metrics.line_height;
+    // A Section's or Tool Run's header row is guessed at a line, not
+    // nothing: a Window skips rows of no height, and only a row a Window
+    // holds is ever measured. Other Containers' headers are mostly nothing.
+    match entry.part {
+        Part::Header if matches!(doc.kind(entry.node), Kind::Section | Kind::ToolRun) => return line,
+        Part::Header | Part::Footer => return 0.0,
+        Part::Block => {}
+    }
     match doc.kind(entry.node) {
         Kind::Rule => line,
         Kind::Embed => match doc.detail(entry.node) {

@@ -1182,6 +1182,51 @@ fn a_watched_thread_paged_back_in_any_steps_matches_one_read_whole(tc: TestCase)
     assert_eq!(canon(rich.doc()), canon(reference.doc()));
 }
 
+// A producer serves a subagent's thread as a thread of its own, whose run
+// names the call that started it in a thread this stream doesn't carry.
+#[test]
+fn a_watched_subagent_thread_shows_its_own_items() {
+    let hello =
+        Event::Hello(conversation_events::Hello { contract: conversation_events::CONTRACT, thread_id: "kid".into(), ..Default::default() });
+    let lines = [
+        r#"{"type":"RunStarted","threadId":"kid","seq":1,"runId":"r","parent":{"threadId":"main","toolCallId":"c1"}}"#,
+        r#"{"type":"ToolCallStart","threadId":"kid","seq":5,"toolCallId":"k1","toolCallName":"commandExecution","kind":"shell","title":"cat gauge.py"}"#,
+        r#"{"type":"ToolCallEnd","threadId":"kid","seq":6,"toolCallId":"k1"}"#,
+        r#"{"type":"ToolCallResult","threadId":"kid","seq":7,"toolCallId":"k1","messageId":"k1-r","status":"ok","content":"def tide(h)"}"#,
+        r#"{"type":"TextMessageStart","threadId":"kid","seq":2,"messageId":"m","role":"assistant"}"#,
+        r#"{"type":"TextMessageContent","threadId":"kid","seq":3,"messageId":"m","delta":"It doubles h."}"#,
+        r#"{"type":"TextMessageEnd","threadId":"kid","seq":4,"messageId":"m"}"#,
+    ];
+    let events = lines.iter().map(|l| serde_json::from_str(l).unwrap());
+    let mut rich = RichText::watch_conversation(None);
+    rich.receive([hello].into_iter().chain(events).collect());
+    let shown = outline(rich.doc());
+    assert!(shown.contains("It doubles h.") && shown.contains("cat gauge.py"), "{shown}");
+    assert!(!shown.contains("Subagent"), "{shown}");
+}
+
+// A header estimated at nothing was never measured, as only what a
+// Window holds is: one at the very top has to be in it.
+#[test]
+fn a_conversation_that_opens_with_a_call_windows_its_header() {
+    let log = [
+        line(HELLO),
+        line(r#"{"type":"ToolCallStart","threadId":"t","seq":1,"toolCallId":"c","toolCallName":"Bash","kind":"shell","title":"ls"}"#),
+        line(r#"{"type":"ToolCallEnd","threadId":"t","seq":2,"toolCallId":"c"}"#),
+        start("m", "assistant"),
+        content("m", "Done."),
+        end("m"),
+    ]
+    .concat();
+    let mut rich = whole(&log);
+    let sub = rich.subscribe();
+    let (doc, view) = rich.view_mut(sub).unwrap();
+    view.set_viewport(800.0);
+    let window = view.window(doc);
+    let first = window.entries.first().map(|e| (doc.kind(doc.get(e.key).unwrap()), e.part));
+    assert_eq!(first, Some((Kind::Section, Part::Header)));
+}
+
 #[test]
 fn a_watched_thread_says_whether_it_takes_input_and_how_it_stands() {
     let mut rich = RichText::watch_conversation(None);
@@ -1355,4 +1400,165 @@ fn backfill_folds_each_document_as_its_lines_read_in_order(tc: TestCase) {
     while rich.backfill(Duration::from_secs(1)) > 0 {}
     let read: Vec<_> = rich.conversation_documents().into_iter().map(|d| (d.key.clone(), d.value.clone())).collect();
     assert_eq!(read, folded.into_iter().map(|(key, value)| (key.to_owned(), value)).collect::<Vec<_>>());
+}
+
+/// Each Section's kind and its header's name and title, in order.
+fn headings(doc: &Tree) -> Vec<(SectionKind, String, String)> {
+    doc.preorder()
+        .into_iter()
+        .filter_map(|id| match doc.detail(id) {
+            Detail::Section { section, name, title, .. } => Some((*section, name.clone(), title.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn origin_message(id: &str, seq: u64, origin: &str, text: &str) -> Vec<u8> {
+    let text = serde_json::to_string(text).unwrap();
+    [
+        line(&format!(r#"{{"type":"TextMessageStart","threadId":"t","seq":{seq},"messageId":"{id}","role":"system","origin":{origin}}}"#)),
+        line(&format!(r#"{{"type":"TextMessageContent","threadId":"t","seq":{},"messageId":"{id}","delta":{text}}}"#, seq + 1)),
+        line(&format!(r#"{{"type":"TextMessageEnd","threadId":"t","seq":{},"messageId":"{id}"}}"#, seq + 2)),
+    ]
+    .concat()
+}
+
+#[test]
+fn a_message_from_anyone_but_the_user_shows_its_sender() {
+    let log = [
+        line(HELLO),
+        origin_message("p", 10, r#"{"kind":"peer","from":"sess-reviewer","name":"reviewer"}"#, "Look at the parser."),
+        origin_message("c", 20, r#"{"kind":"coordinator"}"#, "Split the work."),
+        origin_message("o", 30, r#"{"kind":"orchestrator","from":"lead"}"#, "Ship it."),
+        origin_message("h", 40, r#"{"kind":"harness","tag":"system-reminder"}"#, "CI passed."),
+        origin_message("b", 50, r#"{"kind":"harness"}"#, "Continue."),
+        origin_message("n", 60, r#"{"kind":"task-notification","toolCallId":"x"}"#, "Tests passed."),
+        origin_message("u", 70, r#"{"kind":"human"}"#, "Thanks."),
+    ]
+    .concat();
+    let rich = whole(&log);
+    let shown: Vec<(SectionKind, String)> = headings(rich.doc()).into_iter().map(|(s, name, _)| (s, name)).collect();
+    let expected = [
+        (SectionKind::Message, "reviewer"),
+        (SectionKind::Message, "coordinator"),
+        (SectionKind::Message, "lead"),
+        (SectionKind::Notice, "system-reminder"),
+        (SectionKind::Notice, "harness"),
+        (SectionKind::Notice, "task notification"),
+    ];
+    assert_eq!(shown, expected.map(|(s, n)| (s, n.to_owned())));
+    let shown = outline(rich.doc());
+    assert!(shown.contains("Look at the parser.") && shown.contains("Thanks."), "{shown}");
+    assert_eq!(rich.doc().preorder().into_iter().filter(|&id| rich.doc().kind(id) == Kind::Turn).count(), 1, "{shown}");
+}
+
+fn command_line(seq: u64, value: &str) -> Vec<u8> {
+    line(&format!(r#"{{"type":"Custom","threadId":"t","seq":{seq},"name":"command","value":{value}}}"#))
+}
+
+const INVOKED: &str =
+    r#"{"name":"review","args":"the parser","body":"<command-name>/review</command-name>\n<command-args>the parser</command-args>"}"#;
+const EXPANDED: &str = r#"{"name":"review","body":"Review the named change for bugs."}"#;
+
+#[test]
+fn a_command_shows_its_line_with_its_expansion_inside() {
+    let log = [line(HELLO), command_line(13, INVOKED), command_line(14, EXPANDED)].concat();
+    let rich = whole(&log);
+    let shown = outline(rich.doc());
+    assert_eq!(headings(rich.doc()), [(SectionKind::Command, "review".into(), "/review the parser".into())], "{shown}");
+    assert!(shown.contains("Review the named change for bugs."), "{shown}");
+    assert!(!shown.contains("command-name"), "{shown}");
+}
+
+#[test]
+fn a_command_read_after_its_expansion_is_the_same_item() {
+    let events = |order: [&str; 2]| -> Vec<Event> {
+        let seq = |v: &str| if v == INVOKED { 13 } else { 14 };
+        let hello = r#"{"type":"Hello","contract":2,"threadId":"t"}"#;
+        [hello.to_owned()]
+            .into_iter()
+            .chain(order.map(|v| format!(r#"{{"type":"Custom","threadId":"t","seq":{},"name":"command","value":{v}}}"#, seq(v))))
+            .map(|l| serde_json::from_str(&l).unwrap())
+            .collect()
+    };
+    let mut forward = RichText::watch_conversation(None);
+    forward.receive(events([INVOKED, EXPANDED]));
+    let mut backward = RichText::watch_conversation(None);
+    backward.receive(events([EXPANDED, INVOKED]));
+    assert_eq!(canon(forward.doc()), canon(backward.doc()));
+    assert_eq!(headings(backward.doc()).len(), 1);
+}
+
+#[test]
+fn a_skill_a_call_loaded_shows_inside_the_call() {
+    let log = [
+        line(HELLO),
+        line(r#"{"type":"ToolCallStart","threadId":"t","seq":15,"toolCallId":"s","toolCallName":"Skill","title":"testing"}"#),
+        line(r#"{"type":"ToolCallEnd","threadId":"t","seq":17,"toolCallId":"s"}"#),
+        command_line(19, r#"{"name":"testing","toolCallId":"s","body":"State the behaviour first."}"#),
+    ]
+    .concat();
+    let rich = whole(&log);
+    let doc = rich.doc();
+    let call = doc.get(Key::named(&["t", "tool", "s"])).unwrap();
+    let inside: Vec<_> =
+        doc.children(call).filter(|&c| matches!(doc.detail(c), Detail::Section { section: SectionKind::Command, .. })).collect();
+    assert_eq!(inside.len(), 1, "{}", outline(doc));
+    assert!(outline(doc).contains("State the behaviour first."));
+}
+
+#[test]
+fn an_image_leaves_a_placeholder_in_its_message_or_call() {
+    let log = [
+        line(HELLO),
+        start("m", "user"),
+        content("m", "What is this?"),
+        end("m"),
+        line(r#"{"type":"Custom","threadId":"t","seq":5,"name":"image","value":{"messageId":"m","mediaType":"image/png","data":"AAAA"}}"#),
+        line(r#"{"type":"ToolCallStart","threadId":"t","seq":10,"toolCallId":"shot","toolCallName":"screenshot","kind":"mcp"}"#),
+        line(r#"{"type":"ToolCallEnd","threadId":"t","seq":12,"toolCallId":"shot"}"#),
+        line(r#"{"type":"Custom","threadId":"t","seq":14,"name":"image","value":{"toolCallId":"shot","mediaType":"image/jpeg","data":"AAAA"}}"#),
+    ]
+    .concat();
+    let rich = whole(&log);
+    let doc = rich.doc();
+    let shown = outline(doc);
+    assert!(shown.contains("A png image, not shown"), "{shown}");
+    let call = doc.get(Key::named(&["t", "tool", "shot"])).unwrap();
+    assert!(doc.children(call).any(|c| doc.text(c) == "A jpeg image, not shown"), "{shown}");
+}
+
+#[test]
+fn a_compaction_divider_says_how_and_from_what_and_folds_its_summary() {
+    let compaction =
+        |seq: u64, value: &str| line(&format!(r#"{{"type":"Custom","threadId":"t","seq":{seq},"name":"compaction","value":{value}}}"#));
+    let log = [
+        line(HELLO),
+        compaction(8, r#"{"trigger":"auto","preTokens":150000,"summary":"Refactoring the parser."}"#),
+        compaction(9, r#"{}"#),
+    ]
+    .concat();
+    let rich = whole(&log);
+    let doc = rich.doc();
+    let dividers: Vec<&str> = doc.preorder().into_iter().filter(|&id| doc.kind(id) == Kind::Divider).map(|id| doc.text(id)).collect();
+    assert_eq!(dividers, ["compaction: automatic, 150k tokens before", "compaction"]);
+    assert_eq!(headings(doc), [(SectionKind::Notice, "Summary".into(), String::new())]);
+    assert!(outline(doc).contains("Refactoring the parser."));
+}
+
+#[test]
+fn a_headed_message_drops_the_element_that_wraps_all_of_it() {
+    let wrapped = r#"<cross-session-message from="reviewer">Look at the parser.</cross-session-message>"#;
+    let log = [
+        line(HELLO),
+        origin_message("p", 10, r#"{"kind":"peer","name":"reviewer"}"#, wrapped),
+        origin_message("h", 20, r#"{"kind":"harness","tag":"system-reminder"}"#, "<system-reminder>\nCI passed.\n</system-reminder>"),
+        start("u", "user"),
+        content("u", "<b>bold</b>"),
+        end("u"),
+    ]
+    .concat();
+    let shown = outline(whole(&log).doc());
+    assert!(shown.contains(r#"Paragraph "Look at the parser.""#) && shown.contains(r#"Paragraph "CI passed.""#), "{shown}");
+    assert!(shown.contains("<b>bold</b>"), "{shown}");
 }

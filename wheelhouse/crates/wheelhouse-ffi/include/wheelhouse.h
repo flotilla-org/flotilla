@@ -636,6 +636,17 @@ typedef struct BinnacleGrid BinnacleGrid;
 // the thread's id.
 #define WHEELHOUSE_RICH_SECTION_SUBAGENT 3
 
+// A message whose sender isn't the session's user or agent: its name is
+// the sender's.
+#define WHEELHOUSE_RICH_SECTION_MESSAGE 4
+
+// A harness notice or task notification: its name is what sent it.
+#define WHEELHOUSE_RICH_SECTION_NOTICE 5
+
+// A slash command or skill the user ran: its title is the command line,
+// its expansion inside.
+#define WHEELHOUSE_RICH_SECTION_COMMAND 6
+
 // A Section's tool kind.
 #define WHEELHOUSE_RICH_TOOL_OTHER 0
 

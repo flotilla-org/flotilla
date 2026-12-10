@@ -13,9 +13,9 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use conversation_events::{
-    parse_line, Capabilities, Event, Interrupt, Lines, Message, Outcome, Page, Parent, ResumeEntry, ResumeStatus, Role as EventRole,
-    ToolCallResult, ToolKind as EventToolKind, ToolStatus as EventToolStatus, Truncated, ANSI, COMPACTION, CONTRACT, DIFF, MARKDOWN,
-    STATUS, STATUS_IDLE,
+    parse_line, Capabilities, Custom, Event, Interrupt, Lines, Message, Origin, OriginKind, Outcome, Page, Parent, ResumeEntry,
+    ResumeStatus, Role as EventRole, ToolCallResult, ToolKind as EventToolKind, ToolStatus as EventToolStatus, Truncated, ANSI, COMPACTION,
+    CONTRACT, DIFF, MARKDOWN, STATUS, STATUS_IDLE,
 };
 use serde_json::{json, Value};
 use wheelhouse_surface::{Form, Input, Item as SurfaceItem, ItemKind as SurfaceKind, Surface, Variant};
@@ -197,6 +197,15 @@ struct ToolResult {
     ended: Option<u64>,
 }
 
+/// What heads a message shown as a Section rather than a Turn: who sent
+/// it, when that isn't the session's user or agent, or the command it is.
+#[derive(Debug, Clone, PartialEq)]
+struct Heading {
+    section: SectionKind,
+    name: String,
+    title: String,
+}
+
 #[derive(Debug)]
 enum Body {
     Text {
@@ -204,6 +213,7 @@ enum Body {
         md: Markdown,
         /// A prompt sent from this View that the producer hasn't echoed.
         pending: bool,
+        heading: Option<Heading>,
     },
     Reasoning {
         md: Markdown,
@@ -267,6 +277,8 @@ struct Item {
     placed: Option<(Key, Order)>,
     /// A snapshot's line set its content: earlier lines only move it.
     snapshot: Option<u64>,
+    /// The tool call it shows inside, once that call is loaded.
+    under: Option<Key>,
     body: Body,
     dirty: bool,
 }
@@ -283,6 +295,9 @@ impl Item {
         };
         let streaming = |md: &Markdown| if md.ended { ToolStatus::Ok } else { ToolStatus::Pending };
         match &self.body {
+            Body::Text { heading: Some(h), md, .. } => {
+                (Kind::Section, "", section(h.section, &h.name, &h.title, ToolKind::Other, streaming(md), None))
+            }
             Body::Text { role, pending, .. } => (Kind::Turn, "", Detail::Turn { role: *role, pending: *pending }),
             Body::Reasoning { md } => (Kind::Section, "", section(SectionKind::Reasoning, "", "", ToolKind::Other, streaming(md), None)),
             Body::Tool { name, kind, result, waiting, started, shown, .. } => {
@@ -367,6 +382,66 @@ fn role(role: EventRole) -> Role {
         EventRole::User => Role::User,
         EventRole::System | EventRole::Developer => Role::System,
         _ => Role::Assistant,
+    }
+}
+
+/// A message's heading when its sender isn't the session's user or agent: a
+/// peer agent or orchestrator by name, a harness notice by its tag.
+fn sender(origin: Option<&Origin>) -> Option<Heading> {
+    let origin = origin?;
+    let field = |name: &str| origin.fields.get(name).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
+    let (section, name) = match &origin.kind {
+        OriginKind::Human => return None,
+        OriginKind::TaskNotification => (SectionKind::Notice, "task notification".to_owned()),
+        OriginKind::Other(kind) if kind == "harness" => (SectionKind::Notice, field("tag").unwrap_or_else(|| kind.clone())),
+        OriginKind::Orchestrator => {
+            (SectionKind::Message, field("name").or_else(|| field("from")).unwrap_or_else(|| "orchestrator".into()))
+        }
+        OriginKind::Peer => (SectionKind::Message, field("name").or_else(|| field("from")).unwrap_or_else(|| "peer".into())),
+        OriginKind::Other(kind) => (SectionKind::Message, field("name").or_else(|| field("from")).unwrap_or_else(|| kind.clone())),
+    };
+    Some(Heading { section, name, title: String::new() })
+}
+
+/// A headed message's text inside the one element that wraps all of it,
+/// such as `<system-reminder>…</system-reminder>`: its header names it.
+fn unwrapped(raw: &str) -> Option<&str> {
+    let rest = raw.trim().strip_prefix('<')?;
+    let name = &rest[..rest.find(|c: char| c.is_whitespace() || c == '>')?];
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return None;
+    }
+    let inner = rest[rest.find('>')? + 1..].strip_suffix('>')?.strip_suffix(name)?.strip_suffix("</")?;
+    Some(inner.trim())
+}
+
+/// A `Custom` event the Claude log feeder sends for a slash command or skill.
+const COMMAND: &str = "command";
+/// A `Custom` event for an image in a message or a tool's result.
+const IMAGE: &str = "image";
+
+fn custom_str<'a>(e: &'a Custom, name: &str) -> &'a str {
+    e.value.get(name).and_then(Value::as_str).unwrap_or("")
+}
+
+/// The Divider's text: the trigger and the size before, when the producer
+/// says them.
+fn compaction(e: &Custom) -> String {
+    let trigger = match custom_str(e, "trigger") {
+        "" => None,
+        "auto" => Some("automatic".to_owned()),
+        trigger => Some(trigger.to_owned()),
+    };
+    let tokens = e.value.get("preTokens").and_then(Value::as_u64).map(|n| match n {
+        10_000.. => format!("{}k tokens before", n / 1000),
+        1_000.. => format!("{:.1}k tokens before", n as f64 / 1000.0),
+        _ => format!("{n} tokens before"),
+    });
+    let parts: Vec<String> = trigger.into_iter().chain(tokens).collect();
+    if parts.is_empty() {
+        COMPACTION.into()
+    } else {
+        format!("{COMPACTION}: {}", parts.join(", "))
     }
 }
 
@@ -745,6 +820,8 @@ pub(crate) struct Conversation {
     /// The thread shown at the root: a subagent's, opened as its own View;
     /// None for the conversation's own threads.
     root: Option<String>,
+    /// The items that show inside each tool call, by the call's key.
+    attached: HashMap<Key, Vec<Key>>,
 }
 
 impl Conversation {
@@ -855,7 +932,7 @@ impl Conversation {
         let order = (u64::MAX, self.pended);
         self.pended += 1;
         let md = Markdown { raw: text.to_owned(), ended: true, ..Markdown::default() };
-        self.create(key, order, "", || Body::Text { role: Role::User, md, pending: true });
+        self.create(key, order, "", || Body::Text { role: Role::User, md, pending: true, heading: None });
         self.pending.insert(id.to_owned(), key);
         self.settle(sink);
     }
@@ -1002,7 +1079,7 @@ impl Conversation {
             MapEntry::Vacant(entry) => {
                 self.created.push(key);
                 self.threads.entry(thread.to_owned()).or_default().items.push(key);
-                let item = Item { thread: thread.to_owned(), order, placed: None, snapshot: None, body: body(), dirty: true };
+                let item = Item { thread: thread.to_owned(), order, placed: None, snapshot: None, under: None, body: body(), dirty: true };
                 Some(entry.insert(item))
             }
         }
@@ -1117,15 +1194,16 @@ impl Conversation {
                 self.subagent_status(at, event, ToolStatus::Failed);
             }
             Event::TextMessageStart(e) => {
-                let r = role(e.role);
-                if let Some(Item { body: Body::Text { role, .. }, .. }) =
+                let (r, h) = (role(e.role), sender(e.origin.as_ref()));
+                if let Some(Item { body: Body::Text { role, heading, .. }, .. }) =
                     self.create(message_key(&thread, &e.message_id), order, &thread, || Body::Text {
                         role: r,
                         md: Markdown::default(),
                         pending: false,
+                        heading: h.clone(),
                     })
                 {
-                    *role = r;
+                    (*role, *heading) = (r, h);
                 }
             }
             Event::ReasoningMessageStart(e) => {
@@ -1133,7 +1211,15 @@ impl Conversation {
             }
             Event::TextMessageContent(e) => self.markdown(message_key(&thread, &e.message_id), |md| md.raw.push_str(&e.delta)),
             Event::ReasoningMessageContent(e) => self.markdown(reasoning_key(&thread, &e.message_id), |md| md.raw.push_str(&e.delta)),
-            Event::TextMessageEnd(e) => self.markdown(message_key(&thread, &e.message_id), |md| md.ended = true),
+            Event::TextMessageEnd(e) => {
+                if let Some(Body::Text { md, heading, .. }) = self.items.get_mut(&message_key(&thread, &e.message_id)).map(|i| &mut i.body)
+                {
+                    if let Some(inner) = heading.as_ref().and(unwrapped(&md.raw)) {
+                        md.raw = inner.to_owned();
+                    }
+                    md.ended = true;
+                }
+            }
             Event::ReasoningMessageEnd(e) => self.markdown(reasoning_key(&thread, &e.message_id), |md| md.ended = true),
             Event::ToolCallStart(e) => {
                 let (n, t, k) = (e.tool_call_name, e.title.unwrap_or_default(), tool_kind(e.kind));
@@ -1179,9 +1265,66 @@ impl Conversation {
             Event::StateSnapshot(e) => self.documents.snapshot(at, &thread, e.key.unwrap_or_default(), e.media_type, e.snapshot),
             Event::StateDelta(e) => self.documents.delta(at, &thread, e.key.unwrap_or_default(), e.media_type, &e.delta),
             Event::Custom(e) if e.name == COMPACTION => {
-                self.create(seq_key(&thread, e.seq, at), order, &thread, || Body::Divider { text: COMPACTION.into() });
+                let text = compaction(&e);
+                self.create(seq_key(&thread, e.seq, at), order, &thread, || Body::Divider { text });
+                let summary = custom_str(&e, "summary");
+                if !summary.is_empty() {
+                    let md = Markdown { raw: summary.to_owned(), ended: true, ..Markdown::default() };
+                    let heading = Some(Heading { section: SectionKind::Notice, name: "Summary".into(), title: String::new() });
+                    let key = Key::named(&[&thread, "summary", &e.seq.to_string(), &at.to_string()]);
+                    self.create(key, (at, 1), &thread, || Body::Text { role: Role::System, md, pending: false, heading });
+                }
+            }
+            Event::Custom(e) if e.name == COMMAND => self.command(at, &thread, &e),
+            Event::Custom(e) if e.name == IMAGE => {
+                let media = custom_str(&e, "mediaType");
+                let text = format!("A {} image, not shown", media.strip_prefix("image/").unwrap_or(media));
+                let call = e.value.get("toolCallId").and_then(Value::as_str).map(|id| tool_key(&thread, id));
+                self.create(seq_key(&thread, e.seq, at), order, &thread, || Body::Notice { text });
+                self.attach(seq_key(&thread, e.seq, at), call);
             }
             _ => {}
+        }
+    }
+
+    /// A slash command or skill. Its invocation names it and its arguments;
+    /// the expansion, on the next line, is its text, or else names the
+    /// Skill call that loaded it. An expansion is keyed by the line before
+    /// it, so the two make one item whichever is read first.
+    fn command(&mut self, at: u64, thread: &str, e: &Custom) {
+        let (name, args, body) = (custom_str(e, "name"), custom_str(e, "args"), custom_str(e, "body"));
+        let call = e.value.get("toolCallId").and_then(Value::as_str).map(|id| tool_key(thread, id));
+        let invoked = body.contains("<command-name>");
+        let key = match e.seq {
+            0 => Key::named(&[thread, "command", name, "at", &at.to_string()]),
+            seq if invoked || call.is_some() => Key::named(&[thread, "command", name, &seq.to_string()]),
+            seq => Key::named(&[thread, "command", name, &(seq - 1).to_string()]),
+        };
+        let line = if invoked { format!("/{name} {args}").trim_end().to_owned() } else { format!("/{name}") };
+        let title = if call.is_some() { name.to_owned() } else { line.clone() };
+        let md = Markdown { raw: if invoked { String::new() } else { body.to_owned() }, ended: true, ..Markdown::default() };
+        let heading = Heading { section: SectionKind::Command, name: name.to_owned(), title };
+        if let Some(Item { body: Body::Text { md: m, heading: Some(h), .. }, .. }) =
+            self.create(key, (at, 0), thread, || Body::Text { role: Role::User, md, pending: false, heading: Some(heading) })
+        {
+            if invoked {
+                h.title = line;
+            } else {
+                m.raw = body.to_owned();
+            }
+        }
+        self.attach(key, call);
+    }
+
+    /// Shows the item `key` inside the call `call`, once that call is loaded.
+    fn attach(&mut self, key: Key, call: Option<Key>) {
+        let Some(call) = call else { return };
+        if let Some(item) = self.items.get_mut(&key) {
+            item.under = Some(call);
+            let attached = self.attached.entry(call).or_default();
+            if !attached.contains(&key) {
+                attached.push(key);
+            }
         }
     }
 
@@ -1332,9 +1475,12 @@ impl Conversation {
                 *shown = Shown::of(n, t, *k, args, nesting.closed());
             }
         }
-        // Subagents it started now go inside it.
+        // Subagents it started, and what was attached to it, now go inside it.
         for name in self.subagents.get(&key).cloned().unwrap_or_default() {
             self.touch(subagent_key(&name));
+        }
+        for attached in self.attached.get(&key).cloned().unwrap_or_default() {
+            self.touch(attached);
         }
     }
 
@@ -1400,8 +1546,10 @@ impl Conversation {
                     let text = m.text();
                     if !text.is_empty() || m.tool_calls.is_empty() {
                         let order = next();
-                        let md = Markdown { raw: text, ended: true, ..Markdown::default() };
-                        let body = Body::Text { role: role(r), md, pending: false };
+                        let heading = sender(m.origin.as_ref());
+                        let raw = heading.as_ref().and(unwrapped(&text)).map_or(text.clone(), str::to_owned);
+                        let md = Markdown { raw, ended: true, ..Markdown::default() };
+                        let body = Body::Text { role: role(r), md, pending: false, heading };
                         if let Some(item) = self.create(message_key(thread, &m.id), order, thread, || Body::Notice { text: String::new() })
                         {
                             item.body = body;
@@ -1419,8 +1567,15 @@ impl Conversation {
         }
     }
 
+    /// The thread at the root: the one opened as its own View, or else a
+    /// watched thread, which is the root even when it names a parent: its
+    /// parent's calls aren't in its stream.
+    fn root_thread(&self) -> Option<&str> {
+        self.root.as_deref().or(Some(self.thread.as_str()).filter(|watched| !watched.is_empty()))
+    }
+
     fn thread_slot(&self, thread: &str) -> Key {
-        if self.root.as_deref() == Some(thread) {
+        if self.root_thread() == Some(thread) {
             return Key::ROOT;
         }
         match self.threads.get(thread).and_then(|t| t.parent.as_ref()) {
@@ -1431,7 +1586,13 @@ impl Conversation {
     }
 
     fn slot(&self, item: &Item) -> Key {
+        if let Some(call) = item.under.filter(|call| self.items.contains_key(call)) {
+            return call;
+        }
         if let Body::Subagent { .. } = item.body {
+            if self.root_thread() == Some(item.thread.as_str()) {
+                return NOWHERE;
+            }
             if let Some((parent, _)) = self.threads.get(&item.thread).and_then(|t| t.parent.as_ref()) {
                 let tool = tool_key(&parent.thread_id, &parent.tool_call_id);
                 return if self.items.contains_key(&tool) { tool } else { self.thread_slot(&parent.thread_id) };
@@ -1862,13 +2023,16 @@ impl Conversation {
         for &(_, key) in self.slots.get(&slot).into_iter().flatten() {
             let Some(item) = self.items.get(&key) else { continue };
             match &item.body {
-                Body::Text { role, md, .. } => {
-                    let label = match role {
-                        Role::User => "User",
-                        Role::Assistant => "Assistant",
-                        Role::System => "System",
+                Body::Text { role, md, heading, .. } => {
+                    let label = match (heading, role) {
+                        (Some(h), _) if h.title.is_empty() => &h.name,
+                        (Some(h), _) => &h.title,
+                        (None, Role::User) => "User",
+                        (None, Role::Assistant) => "Assistant",
+                        (None, Role::System) => "System",
                     };
-                    parts.push(format!("## {label}\n\n{}", md.raw.trim_end_matches('\n')));
+                    let text = md.raw.trim_end_matches('\n');
+                    parts.push(if text.is_empty() { format!("## {label}") } else { format!("## {label}\n\n{text}") });
                 }
                 Body::Reasoning { .. } => {}
                 Body::Tool { name, title, args, result, .. } => {

@@ -864,6 +864,12 @@ global UIShell_RtContainerStyle uishell_rt_chat_rules[] =
    .chrome = UIShell_RtChrome_Header|UIShell_RtChrome_Collapsed, .gap = 0.2f},
   {WHEELHOUSE_RICH_KIND_SECTION, 0, WHEELHOUSE_RICH_SECTION_SUBAGENT,
    .chrome = UIShell_RtChrome_Header|UIShell_RtChrome_Collapsed|UIShell_RtChrome_Thread, .gap = 0.2f},
+  {WHEELHOUSE_RICH_KIND_SECTION, 0, WHEELHOUSE_RICH_SECTION_MESSAGE, .inset_x = 1.2f, .inset_bottom = 0.3f,
+   .chrome = UIShell_RtChrome_Header, .actions = WHEELHOUSE_RICH_ACTION_MESSAGE, .gap = 0.3f},
+  {WHEELHOUSE_RICH_KIND_SECTION, 0, WHEELHOUSE_RICH_SECTION_NOTICE, .inset_x = 1.2f, .inset_bottom = 0.3f,
+   .chrome = UIShell_RtChrome_Header|UIShell_RtChrome_Collapsed, .gap = 0.2f},
+  {WHEELHOUSE_RICH_KIND_SECTION, 0, WHEELHOUSE_RICH_SECTION_COMMAND, .inset_x = 1.2f, .inset_bottom = 0.3f,
+   .chrome = UIShell_RtChrome_Header|UIShell_RtChrome_Collapsed, .gap = 0.2f},
 };
 
 // "document" has no rules: markdown presents its Containers plainly.
@@ -3432,6 +3438,9 @@ uishell_rt_tool_icon(UIShell_RtNode *n, RD_FontSlot *slot_out)
   if(n->kind == WHEELHOUSE_RICH_KIND_TOOL_RUN) { icon = RD_IconKind_List; }
   else if(n->section == WHEELHOUSE_RICH_SECTION_REASONING) { icon = RD_IconKind_Glasses; }
   else if(n->section == WHEELHOUSE_RICH_SECTION_SUBAGENT) { icon = RD_IconKind_Thread; }
+  else if(n->section == WHEELHOUSE_RICH_SECTION_MESSAGE) { icon = RD_IconKind_Person; }
+  else if(n->section == WHEELHOUSE_RICH_SECTION_NOTICE) { icon = RD_IconKind_Info; }
+  else if(n->section == WHEELHOUSE_RICH_SECTION_COMMAND) { icon = RD_IconKind_Play; }
   else switch(n->tool)
   {
     default:

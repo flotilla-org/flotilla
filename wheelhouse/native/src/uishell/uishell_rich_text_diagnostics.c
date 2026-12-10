@@ -1759,7 +1759,7 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
         String8 caret = rd_icon_kind_text_table[RD_IconKind_RightCaret], open_caret = rd_icon_kind_text_table[RD_IconKind_DownCaret];
         B32 no_caret = 1;
         for(U32 kind = WHEELHOUSE_RICH_KIND_SECTION; kind <= WHEELHOUSE_RICH_KIND_TOOL_RUN; kind += 1)
-          for(U32 section = 0; section <= WHEELHOUSE_RICH_SECTION_SUBAGENT; section += 1)
+          for(U32 section = 0; section <= WHEELHOUSE_RICH_SECTION_COMMAND; section += 1)
             for(U32 tool = 0; tool <= WHEELHOUSE_RICH_TOOL_MCP; tool += 1)
             {
               node.kind = kind, node.section = section, node.tool = tool;

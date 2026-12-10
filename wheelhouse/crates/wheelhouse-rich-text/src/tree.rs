@@ -241,6 +241,15 @@ pub enum SectionKind {
     Reasoning,
     /// A subagent's thread, inside the tool call that started it.
     Subagent,
+    /// A message from someone other than the session's user or agent, such
+    /// as a peer agent; its name is the sender.
+    Message,
+    /// A message the harness added, or a task's notification; its name is
+    /// what sent it.
+    Notice,
+    /// A slash command or skill the user ran, its expansion inside; its
+    /// title is the command line.
+    Command,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

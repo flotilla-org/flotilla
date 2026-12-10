@@ -105,6 +105,14 @@ pub const WHEELHOUSE_RICH_SECTION_REASONING: u32 = 2;
 /// A subagent's thread, inside the tool call that started it; its title is
 /// the thread's id.
 pub const WHEELHOUSE_RICH_SECTION_SUBAGENT: u32 = 3;
+/// A message whose sender isn't the session's user or agent: its name is
+/// the sender's.
+pub const WHEELHOUSE_RICH_SECTION_MESSAGE: u32 = 4;
+/// A harness notice or task notification: its name is what sent it.
+pub const WHEELHOUSE_RICH_SECTION_NOTICE: u32 = 5;
+/// A slash command or skill the user ran: its title is the command line,
+/// its expansion inside.
+pub const WHEELHOUSE_RICH_SECTION_COMMAND: u32 = 6;
 
 /// A Section's tool kind.
 pub const WHEELHOUSE_RICH_TOOL_OTHER: u32 = 0;
@@ -465,6 +473,9 @@ fn header(detail: &Detail) -> Header<'_> {
                 SectionKind::Tool => WHEELHOUSE_RICH_SECTION_TOOL,
                 SectionKind::Reasoning => WHEELHOUSE_RICH_SECTION_REASONING,
                 SectionKind::Subagent => WHEELHOUSE_RICH_SECTION_SUBAGENT,
+                SectionKind::Message => WHEELHOUSE_RICH_SECTION_MESSAGE,
+                SectionKind::Notice => WHEELHOUSE_RICH_SECTION_NOTICE,
+                SectionKind::Command => WHEELHOUSE_RICH_SECTION_COMMAND,
             };
             out.tool = match tool {
                 ToolKind::Other => WHEELHOUSE_RICH_TOOL_OTHER,
