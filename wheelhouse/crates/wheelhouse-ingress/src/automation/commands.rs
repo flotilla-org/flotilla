@@ -20,7 +20,11 @@ use wheelhouse_core::{
     WorkspaceId,
 };
 
-use super::{caller_views, cbor_wanted, encode, intents::Intent, reply, Automation, FRAME_WAIT, MODE_UNKNOWN, SCHEMA};
+use super::{
+    caller_views, cbor_wanted, encode,
+    intents::{Applied, Intent},
+    reply, Automation, FRAME_WAIT, MODE_UNKNOWN, SCHEMA,
+};
 use crate::{AUTOMATION_FULL, AUTOMATION_OFF};
 
 /// `UIShell_CmdFlag_ListInUI`: the palette lists it. These mirror
@@ -366,11 +370,12 @@ pub enum Work {
     Apply(Intent),
 }
 
-/// Work done: the cursor of the frame it shows in, and an intent's request.
+/// Work done: the cursor of the frame it shows in, and what an intent's
+/// application gave.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Done {
     pub cursor: String,
-    pub request: Option<u64>,
+    pub applied: Option<Applied>,
 }
 
 /// Where work's answer goes.
@@ -489,7 +494,7 @@ pub trait Host {
     /// After the frame `ticket` ran in: whether it ran, or what refused it.
     fn settle(&mut self, ticket: u64) -> Result<(), Refusal>;
     /// Apply `intent` now: its request, or why it was refused.
-    fn apply(&mut self, ticket: u64, intent: &Intent) -> Result<u64, Refusal>;
+    fn apply(&mut self, ticket: u64, intent: &Intent) -> Result<Applied, Refusal>;
 }
 
 /// Work the UI is doing: taken at one frame's end, and answered at the
@@ -497,8 +502,9 @@ pub trait Host {
 #[derive(Default)]
 pub struct Running {
     next: u64,
-    /// Each one's ticket, an intent's request, and where its answer goes.
-    running: Vec<(u64, Option<u64>, Reply)>,
+    /// Each one's ticket, what an intent's application gave, and where its
+    /// answer goes.
+    running: Vec<(u64, Option<Applied>, Reply)>,
 }
 
 impl Running {
@@ -512,12 +518,12 @@ impl Running {
     /// what this frame did with its cursor, then take what waits: an intent
     /// is applied now, an invocation queued to run in the next frame.
     pub fn frame_end(&mut self, automation: &Automation, mode: u32, generation: u64, host: &mut impl Host) {
-        for (ticket, request, reply) in self.running.drain(..) {
-            let ran = match request {
+        for (ticket, applied, reply) in self.running.drain(..) {
+            let ran = match applied {
                 Some(_) => Ok(()),
                 None => host.settle(ticket),
             };
-            let _ = reply.send(ran.map(|()| Done { cursor: automation.cursor(generation), request }));
+            let _ = reply.send(ran.map(|()| Done { cursor: automation.cursor(generation), applied }));
         }
         let queued = std::mem::take(&mut *automation.queued.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
         for Queued { work, reply } in queued {
@@ -540,7 +546,7 @@ impl Running {
                 Err,
             );
             match taken {
-                Ok(request) => self.running.push((ticket, request, reply)),
+                Ok(applied) => self.running.push((ticket, applied, reply)),
                 Err(refusal) => {
                     let _ = reply.send(Err(refusal));
                 }

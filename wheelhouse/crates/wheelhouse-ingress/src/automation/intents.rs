@@ -16,7 +16,8 @@ use serde::{Deserialize, Serialize};
 use wheelhouse_core::{
     arrangement::{Dir, Owner, OwnerKind},
     automation::{PanelAddress, ViewAddress, ViewOwner},
-    EntityRef,
+    lifecycle::{self, HomeEdit},
+    EntityRef, WorkspaceId,
 };
 
 use super::{
@@ -53,6 +54,33 @@ impl From<Dir> for Side {
             Dir::Up => Side::Up,
             Dir::Right => Side::Right,
             Dir::Down => Side::Down,
+        }
+    }
+}
+
+/// A Workspace Home as a lifecycle intent names it, the Core's [`HomeEdit`]:
+/// a local group, or a project (`null` for none).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "home", content = "id", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Home {
+    Group(String),
+    Project(Option<String>),
+}
+
+impl From<Home> for HomeEdit {
+    fn from(home: Home) -> HomeEdit {
+        match home {
+            Home::Group(group) => HomeEdit::Group(group),
+            Home::Project(project) => HomeEdit::Project(project),
+        }
+    }
+}
+
+impl From<HomeEdit> for Home {
+    fn from(edit: HomeEdit) -> Home {
+        match edit {
+            HomeEdit::Group(group) => Home::Group(group),
+            HomeEdit::Project(project) => Home::Project(project),
         }
     }
 }
@@ -142,6 +170,28 @@ pub enum Body {
         owner: String,
         name: String,
     },
+    NewWorkspace {
+        owner: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        home: Option<Home>,
+    },
+    CloseWorkspace {
+        owner: String,
+        workspace: String,
+        #[serde(default)]
+        keep: bool,
+    },
+    SetWorkspaceHome {
+        owner: String,
+        workspace: String,
+        home: Home,
+    },
+    RemoveEnded {
+        owner: String,
+        entity: EntityRef,
+    },
 }
 
 /// An arrangement intent (`arrangement::Intent`), its panels by their ID in
@@ -190,12 +240,23 @@ pub enum Sidebar {
     ToggleDisplayVariable { name: String },
 }
 
+/// A workspace lifecycle intent (`sidebar::Intent`'s, #631), its workspace
+/// by Workspace ID. A new workspace's ID is the host's to make.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Lifecycle {
+    NewWorkspace { name: Option<String>, home: lifecycle::Home },
+    CloseWorkspace { workspace: WorkspaceId, keep: bool },
+    SetWorkspaceHome { workspace: WorkspaceId, edit: HomeEdit },
+    RemoveEnded { entity: EntityRef },
+}
+
 /// An intent and the owner it is for: an arrangement's, or a window's
-/// sidebar (named by the window or by a workspace it shows).
+/// sidebar or workspaces (named by the window or by a workspace it shows).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Intent {
     Arrangement { owner: Owner, intent: Arrangement },
     Sidebar { owner: ViewOwner, intent: Sidebar },
+    Lifecycle { owner: ViewOwner, intent: Lifecycle },
 }
 
 impl Arrangement {
@@ -226,6 +287,45 @@ impl Sidebar {
             Sidebar::SetVariable { .. } => "set-variable",
             Sidebar::ToggleDisplayVariable { .. } => "toggle-display-variable",
         }
+    }
+}
+
+impl Lifecycle {
+    /// Its stable name, the Core's (`sidebar::Intent::name`).
+    pub fn name(&self) -> &'static str {
+        match self {
+            Lifecycle::NewWorkspace { .. } => "new-workspace",
+            Lifecycle::CloseWorkspace { .. } => "close-workspace",
+            Lifecycle::SetWorkspaceHome { .. } => "set-workspace-home",
+            Lifecycle::RemoveEnded { .. } => "remove-ended",
+        }
+    }
+}
+
+/// A home's IDs are never empty: none is `null`, or no home at all.
+fn home(home: &Home) -> Result<Home, String> {
+    match home {
+        Home::Group(group) if group.is_empty() => Err("a group's ID can't be empty".into()),
+        Home::Project(Some(project)) if project.is_empty() => Err("a project's ID can't be empty; null is none".into()),
+        home => Ok(home.clone()),
+    }
+}
+
+/// A new workspace's home: in a group, or with a project.
+fn new_home(home: Option<Home>) -> lifecycle::Home {
+    match home {
+        None => lifecycle::Home::default(),
+        Some(Home::Group(group)) => lifecycle::Home { group: Some(group), project: None },
+        Some(Home::Project(project)) => lifecycle::Home { group: None, project },
+    }
+}
+
+/// The home a new workspace's body names; a project wins, as in the Core.
+fn new_home_body(home: &lifecycle::Home) -> Option<Home> {
+    match home {
+        lifecycle::Home { project: Some(project), .. } => Some(Home::Project(Some(project.clone()))),
+        lifecycle::Home { group: Some(group), .. } => Some(Home::Group(group.clone())),
+        lifecycle::Home { group: None, project: None } => None,
     }
 }
 
@@ -263,6 +363,11 @@ impl Intent {
         };
         let row = |id: &str| Row::from_automation_id(id).ok_or_else(|| format!("{id} is no sidebar row"));
         let sidebar = |id: &str| ViewOwner::from_automation_id(id).ok_or_else(|| format!("{id} is no workspace or window"));
+        let workspace = |id: &str| match ViewOwner::from_automation_id(id) {
+            Some(ViewOwner::Workspace(workspace)) => Ok(workspace),
+            _ => Err(format!("{id} is no workspace")),
+        };
+        let lived = |owner: &str, intent: Lifecycle| Ok(Intent::Lifecycle { owner: sidebar(owner)?, intent });
         let arranged = |owner: &str, intent: &dyn Fn(Owner) -> Result<Arrangement, String>| {
             let owner = arrangement_owner(owner)?;
             Ok(Intent::Arrangement { owner, intent: intent(owner)? })
@@ -315,6 +420,17 @@ impl Intent {
             Body::ToggleDisplayVariable { owner, name } => {
                 Ok(Intent::Sidebar { owner: sidebar(owner)?, intent: Sidebar::ToggleDisplayVariable { name: name.clone() } })
             }
+            Body::NewWorkspace { owner, name, home: h } => {
+                let home = new_home(h.as_ref().map(home).transpose()?);
+                lived(owner, Lifecycle::NewWorkspace { name: name.clone(), home })
+            }
+            Body::CloseWorkspace { owner, workspace: w, keep } => {
+                lived(owner, Lifecycle::CloseWorkspace { workspace: workspace(w)?, keep: *keep })
+            }
+            Body::SetWorkspaceHome { owner, workspace: w, home: h } => {
+                lived(owner, Lifecycle::SetWorkspaceHome { workspace: workspace(w)?, edit: home(h)?.into() })
+            }
+            Body::RemoveEnded { owner, entity } => lived(owner, Lifecycle::RemoveEnded { entity: entity.clone() }),
         }
     }
 
@@ -359,6 +475,20 @@ impl Intent {
                     Sidebar::ToggleDisplayVariable { name } => Body::ToggleDisplayVariable { owner, name: name.clone() },
                 }
             }
+            Intent::Lifecycle { owner, intent } => {
+                let owner = owner.automation_id();
+                let workspace = |id: &WorkspaceId| ViewOwner::Workspace(*id).automation_id();
+                match intent {
+                    Lifecycle::NewWorkspace { name, home } => Body::NewWorkspace { owner, name: name.clone(), home: new_home_body(home) },
+                    Lifecycle::CloseWorkspace { workspace: w, keep } => {
+                        Body::CloseWorkspace { owner, workspace: workspace(w), keep: *keep }
+                    }
+                    Lifecycle::SetWorkspaceHome { workspace: w, edit } => {
+                        Body::SetWorkspaceHome { owner, workspace: workspace(w), home: edit.clone().into() }
+                    }
+                    Lifecycle::RemoveEnded { entity } => Body::RemoveEnded { owner, entity: entity.clone() },
+                }
+            }
         }
     }
 
@@ -366,12 +496,21 @@ impl Intent {
         match self {
             Intent::Arrangement { intent, .. } => intent.name(),
             Intent::Sidebar { intent, .. } => intent.name(),
+            Intent::Lifecycle { intent, .. } => intent.name(),
         }
     }
 }
 
+/// What the host's application of an intent gave: its request, and for
+/// `new-workspace` the Workspace ID it made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Applied {
+    pub request: u64,
+    pub workspace: Option<WorkspaceId>,
+}
+
 /// The Core's receipt, with the cursor of the frame an accepted intent
-/// shows in.
+/// shows in, and the Automation ID of a workspace it made.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub struct Receipt {
     pub accepted: bool,
@@ -381,12 +520,14 @@ pub struct Receipt {
     pub cursor: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
 }
 
 pub async fn apply(State(automation): State<Arc<Automation>>, headers: HeaderMap, body: Result<Json<Body>, JsonRejection>) -> Response {
     let cbor = cbor_wanted(&headers);
     let refused = |reason: String| {
-        let receipt = Receipt { accepted: false, request: None, cursor: None, reason: Some(reason) };
+        let receipt = Receipt { accepted: false, request: None, cursor: None, reason: Some(reason), workspace: None };
         (StatusCode::UNPROCESSABLE_ENTITY, reply(cbor, encode(&receipt, cbor))).into_response()
     };
     if let Err(refusal) = automation.acting().await {
@@ -402,7 +543,16 @@ pub async fn apply(State(automation): State<Arc<Automation>>, headers: HeaderMap
         Err(reason) => return refused(reason),
     };
     match queue(&automation, Work::Apply(intent)).await {
-        Ok(done) => reply(cbor, encode(&Receipt { accepted: true, request: done.request, cursor: Some(done.cursor), reason: None }, cbor)),
+        Ok(done) => {
+            let receipt = Receipt {
+                accepted: true,
+                request: done.applied.map(|applied| applied.request),
+                cursor: Some(done.cursor),
+                reason: None,
+                workspace: done.applied.and_then(|applied| applied.workspace).map(|id| ViewOwner::Workspace(id).automation_id()),
+            };
+            reply(cbor, encode(&receipt, cbor))
+        }
         Err(Refusal(StatusCode::UNPROCESSABLE_ENTITY, reason)) => refused(reason),
         Err(refusal) => refusal.into_response(),
     }

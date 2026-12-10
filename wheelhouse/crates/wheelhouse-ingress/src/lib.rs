@@ -11,6 +11,8 @@ mod connector;
 mod quit;
 #[cfg(any(unix, windows))]
 mod recording;
+#[cfg(unix)]
+mod sweep;
 
 #[cfg(any(unix, windows))]
 use std::sync::atomic::Ordering::SeqCst;
@@ -18,14 +20,15 @@ use std::sync::atomic::Ordering::SeqCst;
 #[cfg(any(unix, windows))]
 use automation::commands::{self, Arg, ArgKind, ArgValue, Host, Invocation as Planned, Refusal, Target as Named};
 #[cfg(any(unix, windows))]
-use automation::intents;
+use automation::intents::{self, Applied};
 #[cfg(any(unix, windows))]
 use axum::http::StatusCode;
 #[cfg(any(unix, windows))]
 use wheelhouse_core::{
     arrangement::{Dir, OwnerKind},
     automation::{ViewAddress, ViewOwner},
-    EntityRef,
+    lifecycle::HomeEdit,
+    EntityRef, WorkspaceId,
 };
 
 pub type Wake = extern "C" fn();
@@ -133,15 +136,28 @@ pub type AutomationInvoke = unsafe extern "C" fn(context: *mut c_void, invocatio
 /// of what refused it with why in `reason`, which need only last the call.
 pub type AutomationSettle = unsafe extern "C" fn(context: *mut c_void, ticket: u64, reason: *mut Text) -> u32;
 
-/// Applies an intent now: 0 with its request in `request`, or the HTTP
+/// Applies an intent now: 0 with what it gave in `applied`, or the HTTP
 /// status that refuses it (422 for the Core's refusal) with why in
 /// `reason`, which need only last the call.
-pub type AutomationApply = unsafe extern "C" fn(context: *mut c_void, intent: *const Intent, request: *mut u64, reason: *mut Text) -> u32;
+pub type AutomationApply =
+    unsafe extern "C" fn(context: *mut c_void, intent: *const Intent, applied: *mut IntentApplied, reason: *mut Text) -> u32;
+
+/// What applying an intent gave: its request, and the Workspace ID a
+/// `new-workspace` made when `has_workspace`.
+#[repr(C)]
+#[derive(Default)]
+pub struct IntentApplied {
+    pub request: u64,
+    pub has_workspace: u32,
+    pub workspace: [u8; 16],
+}
 
 /// An intent, by its stable name, for its owner, with its fields: an
 /// arrangement's panels by their ID as the Semantic Tree gives them (`to`
 /// is `panel`), its tabs by View; a sidebar's row by its node key and its
-/// entity by parts. Fields the intent doesn't read are empty.
+/// entity by parts; a lifecycle intent's workspace by Workspace ID, and its
+/// home's group and project, empty for none. Fields the intent doesn't read
+/// are empty.
 #[repr(C)]
 pub struct Intent {
     pub ticket: u64,
@@ -169,9 +185,18 @@ pub struct Intent {
     pub variable: Text,
     pub has_value: u32,
     pub value: Text,
+    pub workspace: [u8; 16],
+    /// A new workspace's name; empty for the Core's default.
+    pub workspace_name: Text,
+    pub keep: u32,
+    /// `set-workspace-home` onto `group` rather than with `project`.
+    pub has_group: u32,
+    pub group: Text,
+    pub project: Text,
 }
 pub const INTENT_ARRANGEMENT: u32 = 1;
 pub const INTENT_SIDEBAR: u32 = 2;
+pub const INTENT_LIFECYCLE: u32 = 3;
 pub const INTENT_DIR_NONE: u32 = 0;
 pub const INTENT_DIR_LEFT: u32 = 1;
 pub const INTENT_DIR_UP: u32 = 2;
@@ -251,7 +276,10 @@ mod transport {
     };
     use tokio::sync::{oneshot, Notify};
 
-    use crate::automation::{self, commands::Running, Automation, Generation};
+    use crate::{
+        address::sweep_before_listening,
+        automation::{self, commands::Running, Automation, Generation},
+    };
 
     pub enum Pending {
         /// One request's patches, applied in one drain so no frame shows part
@@ -387,6 +415,7 @@ mod transport {
     impl Ingress {
         pub fn start(path: PathBuf, wake: Wake, recording: Option<(PathBuf, u64, usize)>) -> Result<Self, String> {
             let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+            sweep_before_listening(&path);
             // Unix: a private parent, mode 0600, `<path>.lock` held while it
             // serves, live endpoints refused, stale ones reclaimed.
             #[cfg(unix)]
@@ -1282,19 +1311,21 @@ impl Host for HostInvoker<'_> {
         refusal(unsafe { settle(self.0.context, ticket, &mut reason) }, &reason)
     }
 
-    fn apply(&mut self, ticket: u64, intent: &intents::Intent) -> Result<u64, Refusal> {
+    fn apply(&mut self, ticket: u64, intent: &intents::Intent) -> Result<Applied, Refusal> {
         let apply = self.0.apply.ok_or_else(|| unavailable("this endpoint applies no intents"))?;
         let record = intent_record(ticket, intent);
-        let (mut request, mut reason) = (0, Text { data: std::ptr::null(), len: 0 });
+        let (mut applied, mut reason) = (IntentApplied::default(), Text { data: std::ptr::null(), len: 0 });
         // The record borrows `intent`, which outlives the call.
-        refusal(unsafe { apply(self.0.context, &record, &mut request, &mut reason) }, &reason).map(|()| request)
+        refusal(unsafe { apply(self.0.context, &record, &mut applied, &mut reason) }, &reason)?;
+        let workspace = (applied.has_workspace != 0).then(|| WorkspaceId::from_bytes(applied.workspace));
+        Ok(Applied { request: applied.request, workspace })
     }
 }
 
 /// `source` as the host reads it, borrowing its texts.
 #[cfg(any(unix, windows))]
 fn intent_record(ticket: u64, source: &intents::Intent) -> Intent {
-    use intents::{Arrangement, Intent as Named, Sidebar};
+    use intents::{Arrangement, Intent as Named, Lifecycle, Sidebar};
     let borrow = |s: &str| Text { data: s.as_ptr(), len: s.len() };
     let none = || View { owner: AUTOMATION_OWNER_NONE, id: [0; 16], key: borrow(""), previous: 0 };
     let view = |view: &ViewAddress| {
@@ -1305,6 +1336,7 @@ fn intent_record(ticket: u64, source: &intents::Intent) -> Intent {
         Named::Arrangement { owner, .. } if owner.kind == OwnerKind::Sidebar => (INTENT_ARRANGEMENT, ViewOwner::Window(owner.id)),
         Named::Arrangement { owner, .. } => (INTENT_ARRANGEMENT, ViewOwner::Workspace(owner.id)),
         Named::Sidebar { owner, .. } => (INTENT_SIDEBAR, *owner),
+        Named::Lifecycle { owner, .. } => (INTENT_LIFECYCLE, *owner),
     };
     let (owner, owner_id) = owner_record(owner);
     let mut record = Intent {
@@ -1329,6 +1361,12 @@ fn intent_record(ticket: u64, source: &intents::Intent) -> Intent {
         variable: borrow(""),
         has_value: 0,
         value: borrow(""),
+        workspace: [0; 16],
+        workspace_name: borrow(""),
+        keep: 0,
+        has_group: 0,
+        group: borrow(""),
+        project: borrow(""),
     };
     let dir = |dir: Option<Dir>| match dir {
         None => INTENT_DIR_NONE,
@@ -1372,6 +1410,27 @@ fn intent_record(ticket: u64, source: &intents::Intent) -> Intent {
                     }
                 }
                 Sidebar::ToggleDisplayVariable { name } => record.variable = borrow(name),
+            }
+            (None, None, None, None)
+        }
+        Named::Lifecycle { intent, .. } => {
+            let some = |id: &Option<String>| borrow(id.as_deref().unwrap_or(""));
+            match intent {
+                Lifecycle::NewWorkspace { name, home } => {
+                    (record.workspace_name, record.group, record.project) = (some(name), some(&home.group), some(&home.project));
+                }
+                Lifecycle::CloseWorkspace { workspace, keep } => (record.workspace, record.keep) = (workspace.to_bytes(), u32::from(*keep)),
+                Lifecycle::SetWorkspaceHome { workspace, edit } => {
+                    record.workspace = workspace.to_bytes();
+                    match edit {
+                        HomeEdit::Group(group) => (record.has_group, record.group) = (1, borrow(group)),
+                        HomeEdit::Project(project) => record.project = some(project),
+                    }
+                }
+                Lifecycle::RemoveEnded { entity } => {
+                    (record.entity_provider, record.entity_kind, record.entity_id) =
+                        (borrow(&entity.provider), borrow(&entity.kind), borrow(&entity.id));
+                }
             }
             (None, None, None, None)
         }

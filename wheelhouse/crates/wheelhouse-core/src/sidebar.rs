@@ -1278,16 +1278,20 @@ impl Sidebar {
     }
 
     /// Every registered workspace's Semantic Tree (automation.rs): its name,
-    /// Workspace Subject, panel tree as shown, and the current Views of its
-    /// Slots.
+    /// Workspace Subject or Workspace Home, panel tree as shown, and the
+    /// current Views of its Slots.
     pub fn semantic_workspaces(&self) -> Vec<Node> {
+        let groups = Groups::of(&self.local);
         self.workspaces
             .iter()
             .map(|(&id, entry)| {
                 let record = &entry.record;
                 let overlay = self.overlay(id).expect("a registered workspace");
                 let arrangement = record.arrangement_view(&planner(&self.state, record));
-                workspace_node(id, overlay.name.or(overlay.subject_name), record.subject(), &arrangement.doc, &record.slots.get().slots())
+                let name = overlay.name.or(overlay.subject_name);
+                let mut node = workspace_node(id, name, record.subject(), &arrangement.doc, &record.slots.get().slots());
+                node.props.home = lifecycle::effective_home(record, &groups);
+                node
             })
             .collect()
     }

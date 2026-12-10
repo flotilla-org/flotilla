@@ -5,7 +5,7 @@ use hegel::TestCase;
 use serde_json::json;
 
 use super::*;
-use crate::automation::{frame_end, tests::build, tests::nodes, Generation};
+use crate::automation::{frame_end, intents::Lifecycle, tests::build, tests::nodes, Generation};
 
 const W: &str = "00000000-0000-0000-0000-00000000000a";
 
@@ -207,12 +207,13 @@ impl Host for Ui {
         self.refuse.take().map_or(Ok(()), Err)
     }
 
-    fn apply(&mut self, ticket: u64, intent: &Intent) -> Result<u64, Refusal> {
+    fn apply(&mut self, ticket: u64, intent: &Intent) -> Result<Applied, Refusal> {
         if format!("{:?}", intent.body()).contains("/panel/9") {
             return Err(Refusal::new(StatusCode::UNPROCESSABLE_ENTITY, "no panel 9"));
         }
         self.applied.push((ticket, intent.clone()));
-        Ok(100 + ticket)
+        let made = matches!(intent, Intent::Lifecycle { intent: Lifecycle::NewWorkspace { .. }, .. });
+        Ok(Applied { request: 100 + ticket, workspace: made.then(|| WorkspaceId::from_bytes([ticket as u8; 16])) })
     }
 }
 

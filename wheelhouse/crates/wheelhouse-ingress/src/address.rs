@@ -9,6 +9,9 @@ use std::{
     sync::OnceLock,
 };
 
+#[cfg(unix)]
+use crate::sweep::sweep;
+
 /// This instance's UUID, a random version 4 one made once: its default
 /// address and its event cursors carry it. Uniqueness is all it needs: the
 /// endpoint is protected by the private directory or the pipe's DACL, not by
@@ -45,11 +48,17 @@ fn private_dir(dir: &Path) -> Result<(), String> {
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(|e| format!("{}: {e}", dir.display()))
 }
 
+/// The directory this user's instances' default addresses are in.
+#[cfg(unix)]
+fn default_dir() -> PathBuf {
+    runtime_dir(std::env::var_os("XDG_RUNTIME_DIR"), std::env::temp_dir(), unsafe { libc::geteuid() })
+}
+
 /// This instance's default address, its directory made ready on Unix.
 pub fn default_address() -> Result<PathBuf, String> {
     #[cfg(unix)]
     {
-        let dir = runtime_dir(std::env::var_os("XDG_RUNTIME_DIR"), std::env::temp_dir(), unsafe { libc::geteuid() });
+        let dir = default_dir();
         private_dir(&dir)?;
         Ok(dir.join(instance_uuid()))
     }
@@ -58,6 +67,25 @@ pub fn default_address() -> Result<PathBuf, String> {
         Ok(PathBuf::from(format!(r"\\.\pipe\wheelhouse\{}", instance_uuid())))
     }
 }
+
+/// Before listening at `path`, when it is this instance's default address,
+/// sweeps dead instances' endpoints from its directory (sweep.rs). Never one
+/// a launcher named.
+#[cfg(unix)]
+pub fn sweep_before_listening(path: &Path) {
+    let dir = default_dir();
+    if path != dir.join(instance_uuid()) {
+        return;
+    }
+    let swept = sweep(&dir, instance_uuid());
+    if cfg!(debug_assertions) && swept > 0 {
+        eprintln!("wheelhouse ingress: swept {swept} dead endpoints from {}", dir.display());
+    }
+}
+
+/// Named pipes leave nothing behind to sweep.
+#[cfg(windows)]
+pub fn sweep_before_listening(_: &Path) {}
 
 /// Writes `address` to `path` for a launcher to read: the whole file at once,
 /// so a reader never sees part of it. An empty address says there is none.

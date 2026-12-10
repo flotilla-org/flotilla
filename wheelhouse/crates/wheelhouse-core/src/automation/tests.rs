@@ -9,6 +9,8 @@ use serde_json::Value;
 
 use super::*;
 use crate::{
+    lifecycle::{Home, HomeEdit, DEFAULT_GROUP},
+    sidebar::Intent,
     slots::{SlotInfo, USER_PREFIX},
     suggested_layout::RebindPolicy,
     Sidebar,
@@ -208,4 +210,17 @@ fn the_core_serves_its_workspaces() {
                 ]}],
         })
     );
+}
+
+// A local workspace's node says where the sidebar places it; a subject
+// workspace's, which has no home, doesn't.
+#[test]
+fn a_local_workspaces_node_carries_its_home() {
+    let mut sidebar = Sidebar::new(include_str!("../../../../data/sidebar/fixture.kdl")).unwrap();
+    let id: WorkspaceId = WORKSPACE.parse().unwrap();
+    sidebar.dispatch(Intent::NewWorkspace { workspace: id, name: None, home: Home::default() }).unwrap();
+    let home = |sidebar: &Sidebar| serde_json::to_value(&sidebar.semantic_workspaces()[0].props).unwrap()["home"].clone();
+    assert_eq!(home(&sidebar), serde_json::json!({"home": "group", "id": DEFAULT_GROUP}));
+    sidebar.dispatch(Intent::SetWorkspaceHome { workspace: id, edit: HomeEdit::Project(Some("p".into())) }).unwrap();
+    assert_eq!(home(&sidebar), serde_json::json!({"home": "project", "id": "p"}));
 }

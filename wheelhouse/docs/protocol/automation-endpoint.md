@@ -31,6 +31,16 @@ On Unix the directory is made private to the user (mode 0700), and one that
 isn't is refused. If the default listener can't start, Wheelhouse runs without
 one and says why on stderr.
 
+**Lock files and the sweep.** On Unix an instance holds an `flock` on
+`<instance-uuid>.lock` beside its socket while it listens, and leaves the
+file there when it exits; a crash also leaves the socket. So before
+listening at its default address, Wheelhouse sweeps that directory: for each
+other instance's UUID whose lock nobody holds, it removes the socket if
+connecting to it is refused, and then the lock file. A held lock, a socket
+that answers, a link or other file in a socket's place, and any name that
+isn't an instance's UUID are left alone. It never sweeps a directory named
+on the command line. Windows pipes leave nothing to sweep.
+
 **Explicit address.** A launcher or test names the address and learns it from
 a file, never from the environment:
 
@@ -198,7 +208,9 @@ Empty fields are left out, and the Semantic Tree has no `bounds`.
   View keys go to in its window: the Selected View of the focused panel of
   the workspace the window shows. A window with no focused panel has none.
 - **workspace:** `name` is the user's name for it, else its subject's.
-  `props.subject` is its Workspace Subject, `{provider, kind, id}`. Its child
+  `props.subject` is its Workspace Subject, `{provider, kind, id}`; a
+  workspace without one has `props.home`, its Workspace Home as the sidebar
+  places it: `{"home": "group", "id": …}` or `{"home": "project", "id": …}`. Its child
   is its panel tree, followed by the Views of Slots the arrangement doesn't
   place.
 - **panel:** a split has `props.split` (`row` lays children out left to
@@ -436,8 +448,15 @@ Automation ID; a field the intent doesn't take is refused.
 | `activate-placement`, `toggle-placement` | `key`: a row, `section/<region-key>/row/<node-key>` |
 | `set-variable` | `key`, `name`, `value` (none resets it) |
 | `toggle-display-variable` | `name` |
+| `new-workspace` | `name` (none: the lowest free "Workspace N"), `home` (none: the default group) |
+| `close-workspace` | `workspace`, `keep` (default `false`) |
+| `set-workspace-home` | `workspace`, `home` |
+| `remove-ended` | `entity`: `{provider, kind, id}` |
 
-`dir` is `left`, `up`, `right` or `down`.
+`dir` is `left`, `up`, `right` or `down`. A `home` is
+`{"home": "group", "id": "<group>"}`, or `{"home": "project", "id": "<project>"}`
+(`"id": null` for none: a re-homed workspace goes back to its group), with
+neither ID empty.
 
 - **Arrangement intents** (the first nine) take `workspace/<uuid>`, or
   `window/<uuid>` for a window's sidebar dock, as `owner`, and panels and
@@ -452,6 +471,17 @@ intent's, which is the Core's.
   effects (opening or focusing a workspace, copying a URL) are carried out
   as for a click. The Dashboard part of the Semantic Tree, which will give
   rows their IDs, comes later.
+- **Lifecycle intents** (the last four, #631) open, close, re-home and
+  remove the workspaces of a window, named as for a sidebar intent; the
+  `workspace` they name must be one of that window's, by its
+  `workspace/<uuid>`. Wheelhouse applies them as the palette, the + entry
+  and a row's close and drop do, carrying out what they open, focus, close
+  and detach as for a click, and never asking first. Wheelhouse makes a new
+  workspace's ID: an accepted `new-workspace` answers with it as
+  `"workspace": "workspace/<uuid>"`, and the tree at its cursor has it.
+  Closing the last open workspace opens a fresh one, as a click does. The
+  Core refuses closing a workspace it hasn't seen open, or a kept one, and
+  removing a subject that hasn't ended.
 
 The UI applies an intent at a frame's end; the request waits for the next
 frame's end, by when what it changed is committed, and then:

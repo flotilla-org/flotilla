@@ -10,6 +10,11 @@
 internal UIShell_SidebarState *uishell_sidebar_init(RD_WindowState *ws);
 // Set when a SHOW_WORKSPACE effect is carried out.
 global B32 uishell_workspace_shown;
+// The last lifecycle intent's receipt, for the Automation Endpoint: its
+// request when accepted, else the core's reason, which lasts until the next.
+global U64 uishell_workspace_lifecycle_request;
+global String8 uishell_workspace_lifecycle_refusal;
+global Arena *uishell_workspace_lifecycle_arena;
 internal UIShell_SidebarState *uishell_sidebar_window_state(CFG_Node *window);
 internal void uishell_sidebar_observe(UIShell_SidebarState *state, UIShell_ControlledSplit *split);
 internal void uishell_sidebar_effects(UIShell_SidebarState *state, UIShell_ControlledSplit *split);
@@ -23,6 +28,10 @@ internal WheelhouseEntity uishell_sidebar_card_entity_copy(Arena *arena, Wheelho
 internal B32
 uishell_workspace_lifecycle_apply(CFG_Node *window, WheelhouseIntent *intent)
 {
+  if(uishell_workspace_lifecycle_arena == 0) { uishell_workspace_lifecycle_arena = arena_alloc(); }
+  arena_clear(uishell_workspace_lifecycle_arena);
+  uishell_workspace_lifecycle_request = 0;
+  uishell_workspace_lifecycle_refusal = str8_lit("no window with a sidebar has that workspace");
   RD_WindowState *ws = window != &cfg_nil_node ? rd_window_state_from_cfg__existing(window) : &rd_nil_window_state;
   if(ws == &rd_nil_window_state) { return 0; }
   UIShell_SidebarState *state = uishell_sidebar_init(ws);
@@ -31,8 +40,11 @@ uishell_workspace_lifecycle_apply(CFG_Node *window, WheelhouseIntent *intent)
   UIShell_ControlledSplit split = uishell_root_controlled_split_from_window(scratch.arena, window);
   uishell_sidebar_observe(state, &split);
   char *error = 0;
-  B32 accepted = wheelhouse_apply_intent(state->core, intent, 0, &error) == WHEELHOUSE_INTENT_ACCEPTED;
-  // A refusal (a workspace not open, say) is no error to show.
+  B32 accepted = wheelhouse_apply_intent(state->core, intent, &uishell_workspace_lifecycle_request, &error) == WHEELHOUSE_INTENT_ACCEPTED;
+  // A refusal (a workspace not open, say) is no error to show, but the
+  // endpoint answers with it.
+  uishell_workspace_lifecycle_refusal = accepted ? str8_zero() :
+    push_str8_copy(uishell_workspace_lifecycle_arena, str8_cstring(error ? error : "the core refused it"));
   wheelhouse_string_free(error);
   if(accepted)
   {
@@ -97,8 +109,11 @@ uishell_workspace_close(CFG_Node *window, UIShell_WorkspaceId id, B32 keep)
   WheelhouseIntent intent = {.kind = WHEELHOUSE_INTENT_CLOSE_WORKSPACE, .workspace_id = workspace, .keep = keep != 0};
   uishell_workspace_shown = 0;
   B32 closed = uishell_workspace_lifecycle_apply(window, &intent);
-  // No workspace shown after: it was the last open.
+  // No workspace shown after: it was the last open. The receipt stays the
+  // close's.
+  U64 request = uishell_workspace_lifecycle_request;
   if(closed && !uishell_workspace_shown) { uishell_new_workspace(window); }
+  uishell_workspace_lifecycle_request = request;
   return closed;
 }
 
@@ -117,7 +132,9 @@ uishell_workspace_remove_ended(CFG_Node *window, WheelhouseEntity entity)
   B32 open = cfg_node_child_from_string(window, str8_lit("workspace_id")) != &cfg_nil_node;
   for(CFG_Node *c = window->first; c != &cfg_nil_node && !open; c = c->next)
   { open = str8_match(c->string, str8_lit("workspace"), 0); }
+  U64 request = uishell_workspace_lifecycle_request;
   if(removed && !open) { uishell_new_workspace(window); }
+  uishell_workspace_lifecycle_request = request;
   return removed;
 }
 

@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    lifecycle::EffectiveHome,
     slots::{ArrangementDoc, Panel, PanelNode, SlotInfo},
     suggested_layout::{Axis, CommandLine, Content, LocalRecipe, ViewSpec},
     EntityRef, WorkspaceId,
@@ -64,6 +65,9 @@ pub struct Props {
     /// A workspace's Workspace Subject.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<EntityRef>,
+    /// A local workspace's Workspace Home, as the sidebar places it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<EffectiveHome>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub split: Option<Split>,
     /// A split's children's, in order.

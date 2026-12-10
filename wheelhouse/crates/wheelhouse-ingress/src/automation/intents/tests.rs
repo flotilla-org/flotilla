@@ -3,7 +3,7 @@ use hegel::TestCase;
 use serde_json::{json, Value};
 use wheelhouse_core::{
     arrangement::{self, PanelId},
-    sidebar, PlacementKey, WorkspaceId,
+    sidebar, PlacementKey,
 };
 
 use super::*;
@@ -30,13 +30,50 @@ fn draw_entity(tc: &TestCase) -> EntityRef {
     EntityRef::new(tc.draw(gs::sampled_from(vec!["", "flotilla"])), "vessel", tc.draw(gs::sampled_from(vec!["c/w", "x y"])))
 }
 
+fn draw_workspace(tc: &TestCase) -> WorkspaceId {
+    WorkspaceId::from_bytes(std::array::from_fn(|_| tc.draw(gs::integers::<u8>())))
+}
+
+fn draw_id(tc: &TestCase) -> String {
+    tc.draw(gs::sampled_from(vec!["workspaces", "g-1", "wheelhouse", "a b"])).into()
+}
+
+/// A home as a body can name it: a group, a project, or none.
+fn draw_edit(tc: &TestCase) -> HomeEdit {
+    match tc.draw(gs::integers::<u8>().max_value(2)) {
+        0 => HomeEdit::Group(draw_id(tc)),
+        1 => HomeEdit::Project(Some(draw_id(tc))),
+        _ => HomeEdit::Project(None),
+    }
+}
+
+fn draw_lifecycle(tc: &TestCase) -> Lifecycle {
+    match tc.draw(gs::integers::<u8>().max_value(3)) {
+        0 => {
+            let home = match tc.draw(gs::integers::<u8>().max_value(2)) {
+                0 => lifecycle::Home { group: Some(draw_id(tc)), project: None },
+                1 => lifecycle::Home { group: None, project: Some(draw_id(tc)) },
+                _ => lifecycle::Home::default(),
+            };
+            let name = tc.draw(gs::booleans()).then(|| tc.draw(gs::sampled_from(vec!["", "Mine", "Workspace 2"])).to_owned());
+            Lifecycle::NewWorkspace { name, home }
+        }
+        1 => Lifecycle::CloseWorkspace { workspace: draw_workspace(tc), keep: tc.draw(gs::booleans()) },
+        2 => Lifecycle::SetWorkspaceHome { workspace: draw_workspace(tc), edit: draw_edit(tc) },
+        _ => Lifecycle::RemoveEnded { entity: draw_entity(tc) },
+    }
+}
+
 /// Any intent the endpoint knows, for a workspace's or a window's owner.
 fn draw_intent(tc: &TestCase) -> Intent {
-    let id = WorkspaceId::from_bytes(std::array::from_fn(|_| tc.draw(gs::integers::<u8>())));
+    let id = draw_workspace(tc);
     let window = tc.draw(gs::booleans());
     let owner = if window { ViewOwner::Window(id) } else { ViewOwner::Workspace(id) };
     let maybe = |tc: &TestCase| tc.draw(gs::booleans());
-    let kind = tc.draw(gs::integers::<u8>().max_value(14));
+    let kind = tc.draw(gs::integers::<u8>().max_value(15));
+    if kind == 15 {
+        return Intent::Lifecycle { owner, intent: draw_lifecycle(tc) };
+    }
     if kind >= 9 {
         let row =
             Row { region: tc.draw(gs::sampled_from(vec!["projects", "agents"])).into(), key: PlacementKey::TOP.encode() + "8:p:x/y:z" };
@@ -95,6 +132,41 @@ fn every_intent_maps_from_automation_ids_and_back(tc: TestCase) {
     if let Some(tab) = json.get("tab") {
         assert!(ViewAddress::from_automation_id(tab.as_str().unwrap()).is_some(), "{json}");
     }
+    // A lifecycle intent's workspace is a workspace's Automation ID.
+    if let Some(workspace) = json.get("workspace") {
+        assert!(matches!(ViewOwner::from_automation_id(workspace.as_str().unwrap()), Some(ViewOwner::Workspace(_))), "{json}");
+    }
+}
+
+// Each lifecycle intent is the Core's, field for field: the endpoint's
+// mapped back to the Core's `sidebar::Intent` (with the Workspace ID the
+// host makes for a new one) gives the same intent again.
+#[hegel::test(test_cases = 300)]
+fn lifecycle_intents_are_the_cores(tc: TestCase) {
+    let ours = draw_lifecycle(&tc);
+    let made = draw_workspace(&tc);
+    let core = match ours.clone() {
+        Lifecycle::NewWorkspace { name, home } => sidebar::Intent::NewWorkspace { workspace: made, name, home },
+        Lifecycle::CloseWorkspace { workspace, keep } => sidebar::Intent::CloseWorkspace { workspace, keep },
+        Lifecycle::SetWorkspaceHome { workspace, edit } => sidebar::Intent::SetWorkspaceHome { workspace, edit },
+        Lifecycle::RemoveEnded { entity } => sidebar::Intent::RemoveEnded { entity },
+    };
+    assert_eq!(core.name(), ours.name());
+    let back = match core {
+        sidebar::Intent::NewWorkspace { workspace, name, home } => {
+            assert_eq!(workspace, made);
+            Lifecycle::NewWorkspace { name, home }
+        }
+        sidebar::Intent::CloseWorkspace { workspace, keep } => Lifecycle::CloseWorkspace { workspace, keep },
+        sidebar::Intent::SetWorkspaceHome { workspace, edit } => Lifecycle::SetWorkspaceHome { workspace, edit },
+        sidebar::Intent::RemoveEnded { entity } => Lifecycle::RemoveEnded { entity },
+        other => panic!("{other:?} is no lifecycle intent"),
+    };
+    assert_eq!(back, ours);
+    // A home is the Core's `HomeEdit` on the wire too.
+    if let Lifecycle::SetWorkspaceHome { edit, .. } = &ours {
+        assert_eq!(serde_json::to_value(Home::from(edit.clone())).unwrap(), serde_json::to_value(edit).unwrap());
+    }
 }
 
 // The names are the Core's.
@@ -148,6 +220,69 @@ fn the_names_are_the_cores() {
         Sidebar::ToggleDisplayVariable { name: "n".into() },
     ];
     assert_eq!(ours.iter().map(Sidebar::name).collect::<Vec<_>>(), core.iter().map(sidebar::Intent::name).collect::<Vec<_>>());
+    let entity = EntityRef::new("p", "k", "i");
+    let core = [
+        sidebar::Intent::NewWorkspace { workspace: id, name: None, home: lifecycle::Home::default() },
+        sidebar::Intent::CloseWorkspace { workspace: id, keep: false },
+        sidebar::Intent::SetWorkspaceHome { workspace: id, edit: HomeEdit::Project(None) },
+        sidebar::Intent::RemoveEnded { entity: entity.clone() },
+    ];
+    let ours = [
+        Lifecycle::NewWorkspace { name: None, home: lifecycle::Home::default() },
+        Lifecycle::CloseWorkspace { workspace: id, keep: false },
+        Lifecycle::SetWorkspaceHome { workspace: id, edit: HomeEdit::Project(None) },
+        Lifecycle::RemoveEnded { entity },
+    ];
+    assert_eq!(ours.iter().map(Lifecycle::name).collect::<Vec<_>>(), core.iter().map(sidebar::Intent::name).collect::<Vec<_>>());
+}
+
+// A lifecycle intent's workspace is a workspace's Automation ID, and its home
+// a group's or a project's, with nothing else in it; `keep` is false unless
+// given.
+#[test]
+fn a_lifecycle_intents_workspace_and_home_must_be_well_formed() {
+    let w = format!("workspace/{W}");
+    let ok = |value: Value| named(value).is_ok();
+    let body = |value: Value| serde_json::from_value::<Body>(value);
+    let close = named(json!({"intent": "close-workspace", "owner": format!("window/{X}"), "workspace": w})).unwrap();
+    let id: WorkspaceId = W.parse().unwrap();
+    assert_eq!(
+        close,
+        Intent::Lifecycle {
+            owner: ViewOwner::Window(X.parse().unwrap()),
+            intent: Lifecycle::CloseWorkspace { workspace: id, keep: false }
+        }
+    );
+    assert!(!ok(json!({"intent": "close-workspace", "owner": w, "workspace": format!("window/{W}")})));
+    assert!(!ok(json!({"intent": "close-workspace", "owner": w, "workspace": W})));
+    assert!(!ok(json!({"intent": "close-workspace", "owner": "dashboard/d", "workspace": w})));
+    let new = named(json!({"intent": "new-workspace", "owner": w, "home": {"home": "group", "id": "g"}})).unwrap();
+    assert_eq!(
+        new,
+        Intent::Lifecycle {
+            owner: ViewOwner::Workspace(id),
+            intent: Lifecycle::NewWorkspace { name: None, home: lifecycle::Home { group: Some("g".into()), project: None } }
+        }
+    );
+    assert!(ok(json!({"intent": "new-workspace", "owner": w})));
+    assert!(ok(json!({"intent": "set-workspace-home", "owner": w, "workspace": w, "home": {"home": "project", "id": null}})));
+    // Malformed homes.
+    for home in [
+        json!({"home": "group"}),
+        json!({"home": "group", "id": null}),
+        json!({"home": "section", "id": "s"}),
+        json!({"home": "group", "id": "g", "project": "p"}),
+        json!("g"),
+    ] {
+        assert!(body(json!({"intent": "set-workspace-home", "owner": w, "workspace": w, "home": home})).is_err(), "{home}");
+    }
+    assert!(!ok(json!({"intent": "set-workspace-home", "owner": w, "workspace": w, "home": {"home": "group", "id": ""}})));
+    assert!(!ok(json!({"intent": "new-workspace", "owner": w, "home": {"home": "project", "id": ""}})));
+    assert!(body(json!({"intent": "set-workspace-home", "owner": w, "workspace": w})).is_err());
+    // Fields a lifecycle intent doesn't take: the host makes a new one's ID.
+    assert!(body(json!({"intent": "new-workspace", "owner": w, "workspace": w})).is_err());
+    assert!(body(json!({"intent": "close-workspace", "owner": w, "workspace": w, "kept": true})).is_err());
+    assert!(body(json!({"intent": "remove-ended", "owner": w, "entity": {"provider": "p", "kind": "k", "id": "i"}, "keep": true})).is_err());
 }
 
 fn named(value: Value) -> Result<Intent, String> {
@@ -211,8 +346,18 @@ fn an_intent_answers_with_the_cores_receipt() {
     assert_eq!((status, receipt.accepted), (422, false));
     assert_eq!(refused(apply(json!({"intent": "close-panel", "owner": w, "panel": "p", "x": 1}))).0, 422);
     assert_eq!(endpoint.request("POST", "/v1/intents/apply", "{").0, 400);
+    // A new workspace's receipt names the workspace the host made; no other
+    // receipt names one.
+    let (status, receipt) = apply(json!({"intent": "new-workspace", "owner": format!("window/{X}"), "name": "Mine"}));
+    assert_eq!(status, 200, "{receipt}");
+    let receipt: Receipt = serde_json::from_str(&receipt).unwrap();
+    let ticket = endpoint.ui.lock().unwrap().applied[1].0;
+    assert_eq!(receipt.workspace, Some(format!("workspace/{}", WorkspaceId::from_bytes([ticket as u8; 16]))));
+    let (_, receipt) = apply(json!({"intent": "close-workspace", "owner": w, "workspace": w}));
+    assert_eq!(serde_json::from_str::<Receipt>(&receipt).unwrap().workspace, None);
     endpoint.mode.store(crate::AUTOMATION_OBSERVE, std::sync::atomic::Ordering::SeqCst);
     std::thread::sleep(std::time::Duration::from_millis(50));
     assert_eq!(apply(json!({"intent": "close-tab", "owner": w, "tab": format!("{w}/view/u:1")})).0, 403);
-    assert_eq!(endpoint.ui.lock().unwrap().applied.len(), 1);
+    assert_eq!(apply(json!({"intent": "new-workspace", "owner": w})).0, 403);
+    assert_eq!(endpoint.ui.lock().unwrap().applied.len(), 3);
 }

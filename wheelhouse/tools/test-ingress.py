@@ -539,9 +539,10 @@ class IngressTests(unittest.TestCase):
         lib.wheelhouse_ingress_poll_observed(self.server, self.apply, self.retract, self.observe, None)
         self.assertEqual(self.received, [])
 
-    def launch(self, name, *args, specs=(), label=None, user='', env=None):
+    def launch(self, name, *args, specs=(), label=None, user='', env=None, seed=None):
         """Wheelhouse in a directory of its own, `name`, with one workspace of
-        `specs` (workspace_seed's) when given, and `user` in its user file.
+        `specs` (workspace_seed's) when given, `user` in its user file, and
+        `seed` given the Dashboard's directory to write in first.
         Returns the process, its directory, the Workspace ID and failure(),
         which adds its log to a message. It is stopped at cleanup."""
         binary = str(Path(os.environ['WHEELHOUSE_TEST_BINARY']).resolve())
@@ -550,6 +551,8 @@ class IngressTests(unittest.TestCase):
         dashboard.mkdir(parents=True)
         (dashboard / 'id').write_text(name)
         workspace = specs and workspace_seed.seed(dashboard, root / 'presentation' / (name + '.wheelhouse'), list(specs), label=label)
+        if seed:
+            seed(dashboard)
         (root / 'user').write_text('// uishell 0.1.0 user file\n\n' + user)
         log = tempfile.TemporaryFile()
         self.addCleanup(log.close)
@@ -731,10 +734,11 @@ class IngressTests(unittest.TestCase):
         # A value it doesn't know is taken as off.
         self.assertEqual(self.launch_nested('unknown', automation='of'), ('', 'unset'))
 
-    def start_automation(self, name, *args, user='', sidebar=None):
+    def start_automation(self, name, *args, user='', sidebar=None, dashboard=None):
         """Wheelhouse with one workspace of a terminal and a View of a Cleat
         session, listening at its own socket, with the live sidebar `sidebar`
-        configures when given; returns the socket's path, the Workspace ID and
+        configures when given, and `dashboard` given the Dashboard's directory
+        before launch; returns the socket's path, the Workspace ID and
         Wheelhouse's directory."""
         path = self.endpoint(name)
         if sidebar:
@@ -743,7 +747,7 @@ class IngressTests(unittest.TestCase):
         session = {'content': {'Local': {'CleatBinding': {'scope': 'vessel/test', 'name': 'cleat/none', 'session': 'agent-session'}}},
                    'presentation': 'terminal'}
         process, root, workspace, failure = self.launch(name, ('--andamento_socket:' if sidebar else '--automation_socket:') + path, *args, user=user, label='Automated',
-                                                        specs=[workspace_seed.terminal(WAIT, ELSEWHERE), session])
+                                                        specs=[workspace_seed.terminal(WAIT, ELSEWHERE), session], seed=dashboard)
         self.serve(path, process, failure)
         return path, workspace, root
 
@@ -1053,6 +1057,61 @@ class IngressTests(unittest.TestCase):
         status, receipt = self.intend(path, {'intent': 'toggle-display-variable', 'owner': w, 'name': 'nonesuch'})
         self.assertEqual((status, receipt['accepted']), (422, False))
         self.assertTrue(receipt['reason'])
+
+    @staticmethod
+    def local_groups(dashboard, *groups):
+        """Writes `dashboard`'s record with one local section holding
+        `groups`, each `(id, default)`, as the core keeps them."""
+        def entity(kind, id):
+            return {'provider': 'local', 'kind': kind, 'id': id}
+        section = entity('.section', 'mine')
+        local = [[section, {'.position': {'type': 'text', 'value': '0'}}]]
+        for position, (group, default) in enumerate(groups):
+            local.append([entity('.group', group), {'.section': {'type': 'entity-refs', 'value': [section]},
+                                                    '.position': {'type': 'text', 'value': str(position)},
+                                                    'display.label': {'type': 'text', 'value': group},
+                                                    '.default': {'type': 'bool', 'value': default}}])
+        (Path(dashboard) / 'dashboard.record').write_text(json.dumps({'display': {}, 'local': local, 'sidebar': None}))
+
+    @unittest.skipUnless(os.environ.get('WHEELHOUSE_TEST_BINARY'), 'native executable not selected')
+    def test_lifecycle_intents_open_rehome_and_close_a_workspace(self):
+        path, workspace, _ = self.start_automation('lifecycle', sidebar=ROOT / 'data/sidebar/fixture.kdl',
+                                                   dashboard=lambda d: self.local_groups(d, ('workspaces', True), ('later', False)))
+        w = 'workspace/' + workspace
+
+        def made(cursor, id):
+            return [node for node in self.tree_at(path, cursor)['nodes'] if node['id'] == id]
+        # The host makes the new workspace, named as asked and in the default
+        # group, and the receipt says which it is.
+        status, receipt = self.intend(path, {'intent': 'new-workspace', 'owner': w, 'name': 'Made'})
+        self.assertEqual(status, 200, receipt)
+        self.assertTrue(receipt['accepted'])
+        new = receipt['workspace']
+        self.assertTrue(new.startswith('workspace/') and new != w, receipt)
+        [node] = made(receipt['cursor'], new)
+        self.assertEqual((node['name'], node['props']['home']), ('Made', {'home': 'group', 'id': 'workspaces'}))
+        # Re-homed into another group.
+        status, receipt = self.intend(path, {'intent': 'set-workspace-home', 'owner': w, 'workspace': new,
+                                             'home': {'home': 'group', 'id': 'later'}})
+        self.assertEqual(status, 200, receipt)
+        [node] = made(receipt['cursor'], new)
+        self.assertEqual(node['props']['home'], {'home': 'group', 'id': 'later'})
+        # Closed without keeping it: it is gone.
+        status, receipt = self.intend(path, {'intent': 'close-workspace', 'owner': w, 'workspace': new, 'keep': False})
+        self.assertEqual(status, 200, receipt)
+        self.assertTrue(receipt['accepted'])
+        self.assertNotIn('workspace', receipt)
+        self.assertEqual(made(receipt['cursor'], new), [])
+        # A second close names no workspace there, and changes nothing.
+        status, receipt = self.intend(path, {'intent': 'close-workspace', 'owner': w, 'workspace': new})
+        self.assertEqual((status, receipt['accepted']), (422, False))
+        self.assertTrue(receipt['reason'])
+        self.assertEqual([node['id'] for node in self.get(path, '/v1/observed/semantic')[1]['nodes']], [w])
+        # The Core's own refusal: nothing ended, so nothing to remove.
+        status, receipt = self.intend(path, {'intent': 'remove-ended', 'owner': w,
+                                             'entity': {'provider': 'p', 'kind': 'vessel', 'id': 'v'}})
+        self.assertEqual((status, receipt['accepted']), (422, False))
+        self.assertIn('has not ended', receipt['reason'])
 
     @unittest.skipUnless(os.environ.get('WHEELHOUSE_TEST_BINARY'), 'native executable not selected')
     def test_observe_refuses_commands_with_why(self):

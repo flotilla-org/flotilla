@@ -415,7 +415,9 @@ uishell_automation_ran(U64 ticket, String8 errors)
 // arrangement (rd_arrangement_apply_intent), with a move or drop checked by
 // the dock rules first; its request is the endpoint's ticket. A sidebar
 // intent goes to the window's core, and its host effects are carried out
-// as for a click.
+// as for a click. A lifecycle intent goes through the same entry points as
+// the palette, the + entry and a row's close and drop
+// (uishell_workspace_lifecycle.c), never through a prompt.
 
 typedef struct UIShell_AutomationIntentName UIShell_AutomationIntentName;
 struct UIShell_AutomationIntentName
@@ -464,9 +466,64 @@ uishell_automation_intent_view(const WheelhouseIngressView *view)
   return rd_cfg_from_view(address) != &cfg_nil_node ? address : rd_nil_view_address;
 }
 
-internal U32
-uishell_automation_apply(void *unused, const WheelhouseIngressIntent *in, U64 *request, WheelhouseIngressText *reason)
+read_only global UIShell_AutomationIntentName uishell_automation_lifecycle_intents[] =
 {
+  {str8_lit_comp("new-workspace"), WHEELHOUSE_INTENT_NEW_WORKSPACE},
+  {str8_lit_comp("close-workspace"), WHEELHOUSE_INTENT_CLOSE_WORKSPACE},
+  {str8_lit_comp("set-workspace-home"), WHEELHOUSE_INTENT_SET_WORKSPACE_HOME},
+  {str8_lit_comp("remove-ended"), WHEELHOUSE_INTENT_REMOVE_ENDED},
+};
+
+// Applies a lifecycle intent to `window`'s workspaces, as a click would:
+// 0, or 422 with why. A workspace it names must be one of the window's.
+internal U32
+uishell_automation_apply_lifecycle(Arena *arena, CFG_Node *window, const WheelhouseIngressIntent *in, WheelhouseIngressIntentApplied *applied,
+                                   String8 *why)
+{
+  U32 kind = max_U32;
+  String8 name = uishell_automation_string(in->name);
+  for EachElement(i, uishell_automation_lifecycle_intents)
+  { if(str8_match(uishell_automation_lifecycle_intents[i].name, name, 0)) { kind = uishell_automation_lifecycle_intents[i].kind; break; } }
+  UIShell_WorkspaceId id = {0};
+  MemoryCopy(id.v, in->workspace, sizeof(id.v));
+  CFG_Node *workspace = uishell_workspace_node_from_id(window, id);
+  B32 named = kind == WHEELHOUSE_INTENT_CLOSE_WORKSPACE || kind == WHEELHOUSE_INTENT_SET_WORKSPACE_HOME;
+  if(kind == max_U32) { *why = push_str8f(arena, "no lifecycle intent %S", name); return 422; }
+  if(rd_window_state_from_cfg__existing(window) == &rd_nil_window_state) { *why = str8_lit("no window shows the owner"); return 422; }
+  if(named && workspace == &cfg_nil_node) { *why = str8_lit("no workspace of that window has that ID"); return 422; }
+  B32 accepted = 0;
+  String8 group = uishell_automation_string(in->group), project = uishell_automation_string(in->project);
+  switch(kind)
+  {
+    case WHEELHOUSE_INTENT_NEW_WORKSPACE:
+    {
+      CFG_Node *made = uishell_new_workspace_in(window, uishell_automation_string(in->workspace_name), group, project);
+      accepted = made != &cfg_nil_node;
+      if(accepted)
+      {
+        UIShell_WorkspaceId made_id = uishell_workspace_id_from_cfg(made);
+        applied->has_workspace = 1;
+        MemoryCopy(applied->workspace, made_id.v, sizeof(applied->workspace));
+      }
+    }break;
+    case WHEELHOUSE_INTENT_CLOSE_WORKSPACE: { accepted = uishell_workspace_close(window, id, in->keep != 0); }break;
+    case WHEELHOUSE_INTENT_SET_WORKSPACE_HOME: { accepted = uishell_workspace_set_home(window, workspace, in->has_group != 0, group, project); }break;
+    case WHEELHOUSE_INTENT_REMOVE_ENDED:
+    {
+      WheelhouseEntity entity = {{in->entity_provider.data, in->entity_provider.len}, {in->entity_kind.data, in->entity_kind.len},
+                                 {in->entity_id.data, in->entity_id.len}};
+      accepted = uishell_workspace_remove_ended(window, entity);
+    }break;
+  }
+  if(!accepted) { *why = push_str8_copy(arena, uishell_workspace_lifecycle_refusal); return 422; }
+  applied->request = uishell_workspace_lifecycle_request;
+  return 0;
+}
+
+internal U32
+uishell_automation_apply(void *unused, const WheelhouseIngressIntent *in, WheelhouseIngressIntentApplied *applied, WheelhouseIngressText *reason)
+{
+  U64 *request = &applied->request;
   Temp scratch = scratch_begin(0, 0);
   if(uishell_automation_arena == 0) { uishell_automation_arena = arena_alloc(); }
   if(uishell_automation_runs == 0) { arena_clear(uishell_automation_arena); }
@@ -555,6 +612,10 @@ uishell_automation_apply(void *unused, const WheelhouseIngressIntent *in, U64 *r
       else { why = push_str8_copy(scratch.arena, str8_cstring(error ? error : "the sidebar refused it")); }
       wheelhouse_string_free(error);
     }
+  }
+  else if(in->family == WHEELHOUSE_INGRESS_INTENT_LIFECYCLE)
+  {
+    status = uishell_automation_apply_lifecycle(scratch.arena, window_owned ? host : rd_window_from_cfg(host), in, applied, &why);
   }
   *reason = uishell_ingress_text(push_str8_copy(uishell_automation_arena, why));
   scratch_end(scratch);
