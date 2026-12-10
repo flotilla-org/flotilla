@@ -66,9 +66,8 @@ struct WM_NativeSurface
   WM_NativeSurfaceKind kind;
   union
   {
-    // display is a Display *; window is the window's XID and visual_id its
-    // visual's, which every window shares with the root.
-    struct { void *display; U64 window; U64 visual_id; } x11;
+    // display is a Display *; window and visual_id are XIDs.
+    struct { void *display; U64 window; U64 visual_id; B32 transparent; } x11;
     // display is a wl_display *, surface a wl_surface *.
     struct { void *display; void *surface; B32 popup; } wayland;
     struct { void *hwnd; } win32;
@@ -330,6 +329,11 @@ internal F32            wm_backing_scale_from_window(WM_Window window);
 // For a zero window, the connection alone: kind and display, as a render
 // backend needs before the first window opens.
 internal WM_NativeSurface wm_native_surface(WM_Window window);
+#if OS_LINUX && !WM_STUB
+// Popups can only use an ARGB visual that the active renderer can present to.
+internal B32              wm_x11_has_argb_visual(U64 visual_id);
+internal void             wm_x11_set_popup_visual(U64 visual_id);
+#endif
 // The frame loop calls this after r_window_end_frame has handed a frame to
 // the window: the window manager may now tell the compositor the frame for
 // its last configure exists (X11: the _NET_WM_SYNC_REQUEST counter).
@@ -345,6 +349,8 @@ internal B32            wm_window_frame_pending(WM_Window window);
 // focus; their input arrives as the owner's events, in owner coordinates. An
 // owner may have several; each closes with wm_window_close or with its owner.
 // Zero where the window manager has no popups.
+// Closing a popup or its owner invalidates the popup handle. Unequip the
+// renderer before closing the popup and discard the handle after close.
 // `layer` orders them and says how they behave (WM_PopupLayer).
 typedef enum WM_PopupLayer
 {

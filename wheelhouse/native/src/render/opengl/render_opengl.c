@@ -321,7 +321,7 @@ r_ogl_geo3d_target_alloc(R_OGL_RenderTarget *geo, GLuint *depth_texture, Vec2S32
 // callers submit far to near.
 internal void
 r_ogl_geo3d(R_PassParams_Geo3D *params, F32 backing_scale,
-            R_OGL_RenderTarget *geo, Vec2S32 geo_size, R_OGL_RenderTarget *stage, Vec2S32 stage_size)
+            R_OGL_RenderTarget *geo, Vec2S32 geo_size, R_OGL_RenderTarget *stage, Vec2S32 stage_size, B32 stage_coverage)
 {
   R_OGL_Tex2D *target = r_ogl_tex2d_from_handle(params->target);
   B32 to_surface = (target != 0 && target->id != 0);
@@ -435,6 +435,9 @@ r_ogl_geo3d(R_PassParams_Geo3D *params, F32 backing_scale,
     if(to_surface)
     {
       glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target->id, 0);
+    }
+    if(to_surface || stage_coverage)
+    {
       glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     }
     glViewport(0, 0, attachment_size.x, attachment_size.y);
@@ -471,6 +474,35 @@ r_ogl_geo3d(R_PassParams_Geo3D *params, F32 backing_scale,
 //~ rjf: Backend Hooks
 
 //- rjf: top-level layer initialization
+
+#if OS_LINUX
+internal GLuint
+r_ogl_make_popup_present_program(void)
+{
+  // XRender composites encoded pixels, so encode straight color before
+  // applying coverage again. Encoding premultiplied RGB would brighten edges.
+  R_EffectSources sources = {
+    .glsl_vs = str8_lit("#version 330 core\n"
+    "void main() {\n"
+    "  vec2 p = vec2((gl_VertexID >> 1) & 1, gl_VertexID & 1);\n"
+    "  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n"
+    "}\n"),
+    .glsl_fs = str8_lit("#version 330 core\n"
+    "uniform sampler2D stage;\n"
+    "out vec4 color;\n"
+    "void main() {\n"
+    "  vec4 pixel = texelFetch(stage, ivec2(gl_FragCoord.xy), 0);\n"
+    "  vec3 rgb = clamp(pixel.rgb / max(pixel.a, 1e-6), 0.0, 1.0);\n"
+    "  vec3 srgb = mix(1.055 * pow(rgb, vec3(1.0/2.4)) - 0.055,\n"
+    "                 12.92 * rgb, lessThanEqual(rgb, vec3(0.0031308)));\n"
+    "  color = vec4(srgb * pixel.a, pixel.a);\n"
+    "}\n"),
+  };
+  R_Handle handle = r_effect_alloc(str8_lit("popup present"), &sources);
+  R_OGL_Effect *effect = (R_OGL_Effect *)handle.u64[0];
+  return effect != 0 ? effect->program : 0;
+}
+#endif
 
 r_hook void
 r_init(CmdLine *cmdln)
@@ -597,6 +629,14 @@ r_init(CmdLine *cmdln)
     }
   }
   
+#if OS_LINUX
+  if(r_ogl_lnx_popup_visual_id != 0)
+  {
+    r_ogl_state->popup_present = r_ogl_make_popup_present_program();
+    if(r_ogl_state->popup_present != 0) { wm_x11_set_popup_visual(r_ogl_lnx_popup_visual_id); }
+  }
+#endif
+
   //- rjf: set up options
   glEnable(GL_FRAMEBUFFER_SRGB);
   
@@ -629,6 +669,8 @@ r_window_equip(WM_Window window)
   MemoryZeroStruct(w);
 #if OS_LINUX
   WM_NativeSurface native = wm_native_surface(window);
+  w->x11_popup = native.kind == WM_NativeSurfaceKind_X11 && native.x11.transparent;
+  w->transparent = w->x11_popup;
   if(native.kind == WM_NativeSurfaceKind_Wayland)
   {
     w->transparent = native.wayland.popup;
@@ -646,6 +688,16 @@ r_window_unequip(WM_Window window, R_Handle window_equip)
   R_OGL_Window *w = (R_OGL_Window *)window_equip.u64[0];
   if(w != 0)
   {
+    if(w->x11_popup)
+    {
+      // These targets belong to the popup's drawable lifetime.
+      r_ogl_os_select_window(window, w->os);
+      GLuint fbos[] = {w->stage_target.fbo, w->stage_scratch_target.fbo, w->geo3d_target.fbo};
+      GLuint textures[] = {w->stage_target.color_texture, w->stage_scratch_target.color_texture,
+                           w->geo3d_target.color_texture, w->geo3d_depth_texture};
+      glDeleteFramebuffers(ArrayCount(fbos), fbos);
+      glDeleteTextures(ArrayCount(textures), textures);
+    }
     r_ogl_os_window_unequip(window, w->os);
     SLLStackPush(r_ogl_state->free_window, w);
   }
@@ -958,6 +1010,11 @@ r_window_begin_frame(WM_Window os, R_Handle r)
       {
         // The stage holds linear color (GL_FRAMEBUFFER_SRGB encodes only on the
         // final blit), so 8 bits per channel bands dark gradients and blurs.
+        if(window->x11_popup && idx == 0)
+        {
+          // The popup present shader samples this single-level texture.
+          glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        }
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, pixel_dim.x, pixel_dim.y, 0, GL_RGBA, GL_HALF_FLOAT, 0);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, targets[idx]->color_texture, 0);
       }
@@ -992,8 +1049,25 @@ r_window_end_frame(WM_Window os, R_Handle r)
 {
   R_OGL_Window *window = (R_OGL_Window *)r.u64[0];
   
+  if(window->x11_popup)
+  {
+    glBindFramebufferScope(GL_DRAW_FRAMEBUFFER, 0)
+      glUseProgramScope(r_ogl_state->popup_present)
+      glBindVertexArrayScope(r_ogl_state->all_purpose_vao)
+    {
+      glDisable(GL_BLEND);
+      glDisable(GL_FRAMEBUFFER_SRGB);
+      glActiveTexture(GL_TEXTURE0);
+      glBindTextureScope(GL_TEXTURE_2D, window->stage_target.color_texture)
+      {
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+      }
+      glEnable(GL_FRAMEBUFFER_SRGB);
+      glEnable(GL_BLEND);
+    }
+  }
   //- rjf: blit window's main staging frame buffer to window frame buffer
-  glBindFramebufferScope(GL_READ_FRAMEBUFFER, window->stage_target.fbo) glBindFramebufferScope(GL_DRAW_FRAMEBUFFER, 0)
+  else glBindFramebufferScope(GL_READ_FRAMEBUFFER, window->stage_target.fbo) glBindFramebufferScope(GL_DRAW_FRAMEBUFFER, 0)
   {
     glBlitFramebuffer(0, 0, window->last_pixel_dim.x, window->last_pixel_dim.y,
                       0, 0, window->last_pixel_dim.x, window->last_pixel_dim.y,
@@ -1301,7 +1375,7 @@ r_window_submit(WM_Window window, R_Handle window_equip, R_PassList *passes)
       //
       case R_PassKind_Geo3D:
       {
-        r_ogl_geo3d(pass->params_geo3d, backing_scale, &w->geo3d_target, pixel_dim, &w->stage_target, pixel_dim);
+        r_ogl_geo3d(pass->params_geo3d, backing_scale, &w->geo3d_target, pixel_dim, &w->stage_target, pixel_dim, w->transparent);
       }break;
     }
   }
@@ -1374,7 +1448,7 @@ r_pass_list_readback(Arena *arena, Vec2S32 size, R_PassList *passes)
             {
               r_ogl_geo3d_target_alloc(&geo, &geo_depth_texture, size);
             }
-            r_ogl_geo3d(pass->params_geo3d, 1.f, &geo, size, &stage, size);
+            r_ogl_geo3d(pass->params_geo3d, 1.f, &geo, size, &stage, size, 0);
             continue;
           }
           if(pass->kind == R_PassKind_UI && pass->params_ui != 0)

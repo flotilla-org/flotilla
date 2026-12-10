@@ -22,5 +22,9 @@ typedef GLXContext (*glXCreateContextAttribsARBProc)(Display*, GLXFBConfig, GLXC
 
 global Display *r_ogl_lnx_display = 0;
 global GLXContext r_ogl_lnx_ctx = 0;
+global GLXPbuffer r_ogl_lnx_pbuffer = 0;
+global GLXFBConfig r_ogl_lnx_popup_config = 0;
+global void (*r_ogl_lnx_swap_interval_ext)(Display *, GLXDrawable, int);
+global int (*r_ogl_lnx_swap_interval_mesa)(unsigned int);
 
 #endif // RENDER_OPENGL_LINUX_GLX_H

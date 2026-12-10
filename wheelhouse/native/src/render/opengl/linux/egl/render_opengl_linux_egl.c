@@ -74,10 +74,10 @@ r_ogl_os_init(CmdLine *cmdln)
   }
 
   //- rjf: choose config
-  // The same buffers GLX asked for. X11 windows are created with the root's
-  // visual, and NVIDIA refuses a window surface whose config has another, so
-  // the config must match it. A Wayland compositor blends by a buffer's
-  // alpha, so use an alpha-capable config for the shared owner and popup context.
+  // Match the root visual for ordinary X11 windows. On Wayland, choose
+  // alpha for the EGL config shared by the owner and its popups.
+  B32 configless = 0;
+  U64 popup_visual_id = 0;
   {
     EGLint options[] =
     {
@@ -99,9 +99,10 @@ r_ogl_os_init(CmdLine *cmdln)
       abort_self(1);
     }
     S32 best_score = -1;
+    EGLint popup_swap_min = max_S32;
     for(EGLint idx = 0; idx < configs_count; idx += 1)
     {
-      EGLint visual_id = 0, surface_type = 0, alpha_size = 0;
+      EGLint visual_id = 0, surface_type = 0, alpha_size = 0, min_swap_interval = 0;
       eglGetConfigAttrib(r_ogl_lnx_state->display, configs[idx], EGL_NATIVE_VISUAL_ID, &visual_id);
       eglGetConfigAttrib(r_ogl_lnx_state->display, configs[idx], EGL_SURFACE_TYPE, &surface_type);
       eglGetConfigAttrib(r_ogl_lnx_state->display, configs[idx], EGL_ALPHA_SIZE, &alpha_size);
@@ -112,7 +113,29 @@ r_ogl_os_init(CmdLine *cmdln)
         best_score = score;
         r_ogl_lnx_state->config = configs[idx];
       }
+      if(native.kind == WM_NativeSurfaceKind_X11 && alpha_size >= 8 && visual_id != 0)
+      {
+        // Prefer a config that lets the popup swap without waiting for vblank.
+        eglGetConfigAttrib(r_ogl_lnx_state->display, configs[idx], EGL_MIN_SWAP_INTERVAL, &min_swap_interval);
+        if(min_swap_interval < popup_swap_min && wm_x11_has_argb_visual(visual_id))
+        {
+          popup_visual_id = visual_id;
+          popup_swap_min = min_swap_interval;
+          r_ogl_lnx_state->popup_config = configs[idx];
+        }
+      }
     }
+  }
+
+  // The popup and owner have different color buffers but share one context,
+  // including its VAOs and framebuffer objects.
+  configless = popup_visual_id != 0 &&
+               r_ogl_lnx_has_extension(eglQueryString(r_ogl_lnx_state->display, EGL_EXTENSIONS),
+                                       str8_lit("EGL_KHR_no_config_context"));
+
+  if(popup_visual_id != 0 && !configless)
+  {
+    fprintf(stderr, "X11 popups will draw inside their owner: EGL_KHR_no_config_context is unavailable.\n");
   }
 
   //- rjf: construct context
@@ -129,7 +152,23 @@ r_ogl_os_init(CmdLine *cmdln)
       EGL_CONTEXT_OPENGL_DEBUG, debug_mode ? EGL_TRUE : EGL_FALSE,
       EGL_NONE,
     };
-    r_ogl_lnx_state->context = eglCreateContext(r_ogl_lnx_state->display, r_ogl_lnx_state->config, EGL_NO_CONTEXT, options);
+    if(configless)
+    {
+      r_ogl_lnx_state->context = eglCreateContext(r_ogl_lnx_state->display, EGL_NO_CONFIG_KHR, EGL_NO_CONTEXT, options);
+      if(r_ogl_lnx_state->context != EGL_NO_CONTEXT)
+      {
+        r_ogl_lnx_state->configless_context = 1;
+        r_ogl_lnx_popup_visual_id = popup_visual_id;
+      }
+      else
+      {
+        fprintf(stderr, "X11 popups will draw inside their owner: configless EGL context creation failed (0x%x).\n", eglGetError());
+      }
+    }
+    if(r_ogl_lnx_state->context == EGL_NO_CONTEXT)
+    {
+      r_ogl_lnx_state->context = eglCreateContext(r_ogl_lnx_state->display, r_ogl_lnx_state->config, EGL_NO_CONTEXT, options);
+    }
     if(r_ogl_lnx_state->context == EGL_NO_CONTEXT)
     {
       wm_graphical_message(1, str8_lit("Fatal Error"), str8_lit("Couldn't create OpenGL context with EGL."));
@@ -164,6 +203,7 @@ r_ogl_os_window_equip(WM_Window window)
     w = push_array(r_ogl_lnx_state->arena, R_OGL_LNX_Window, 1);
   }
   MemoryZeroStruct(w);
+  w->unpaced = native.kind == WM_NativeSurfaceKind_Wayland || native.x11.transparent;
   if(native.kind == WM_NativeSurfaceKind_Wayland)
   {
     w->wl_size = r_ogl_pixel_size_from_window(window);
@@ -175,7 +215,8 @@ r_ogl_os_window_equip(WM_Window window)
   {
     // On the X11 platform the native window is a pointer to the XID.
     unsigned long xid = (unsigned long)native.x11.window;
-    w->surface = eglCreatePlatformWindowSurface(r_ogl_lnx_state->display, r_ogl_lnx_state->config, &xid, 0);
+    EGLConfig config = native.x11.transparent ? r_ogl_lnx_state->popup_config : r_ogl_lnx_state->config;
+    w->surface = eglCreatePlatformWindowSurface(r_ogl_lnx_state->display, config, &xid, 0);
   }
   if(w->surface == EGL_NO_SURFACE)
   {
@@ -223,9 +264,15 @@ r_ogl_os_select_window(WM_Window os, R_Handle r)
     }
   }
   eglMakeCurrent(r_ogl_lnx_state->display, w->surface, w->surface, r_ogl_lnx_state->context);
-  // Frame callbacks pace a Wayland window (wm_window_frame_ready); a swap
-  // that waited for its own would block the UI while the window is hidden.
-  if(w->wl_window != 0 && !w->swap_interval_set)
+  // Mesa initially selects GL_FRONT for a configless context, even after
+  // the startup pbuffer is replaced by a double-buffered window surface.
+  if(r_ogl_lnx_state->configless_context)
+  {
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+    glDrawBuffer(GL_BACK);
+  }
+  // Wayland uses frame callbacks. An X11 popup follows the owner's swap.
+  if(w->unpaced && !w->swap_interval_set)
   {
     w->swap_interval_set = 1;
     eglSwapInterval(r_ogl_lnx_state->display, 0);

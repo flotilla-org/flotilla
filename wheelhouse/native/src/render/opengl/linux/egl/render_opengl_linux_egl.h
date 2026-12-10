@@ -33,6 +33,7 @@ struct R_OGL_LNX_Window
   // Wayland: the buffer size, which follows the window's size.
   struct wl_egl_window *wl_window;
   Vec2S32 wl_size;
+  B32 unpaced;
   B32 swap_interval_set;
 };
 
@@ -42,7 +43,9 @@ struct R_OGL_LNX_State
   Arena *arena;
   EGLDisplay display;
   EGLConfig config;
+  EGLConfig popup_config;
   EGLContext context;
+  B32 configless_context;
   // Current until the first window, and whenever none is (#605).
   EGLSurface pbuffer;
   R_OGL_LNX_Window *free_window;

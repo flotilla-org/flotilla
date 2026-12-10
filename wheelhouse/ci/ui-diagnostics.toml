@@ -171,3 +171,7 @@ os = ["macos", "windows"]
 [[diagnostic]]
 command = 'python3 tools/validate-terminal-fixture-ppm.py "$task_dir/terminal.ppm"'
 os = ["macos"]
+
+[[diagnostic]]
+command = "timeout 120s xvfb-run -a python3 tools/test-x11-popup.py"
+os = ["linux"]

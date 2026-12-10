@@ -116,7 +116,7 @@ fi
 
 # --- Per-Build Settings ------------------------------------------------------
 link_dll="-fPIC"
-link_os_gfx="-lX11 -lXext -lXrandr"
+link_os_gfx="-lX11 -lXext -lXrandr -lXrender"
 link_render="-lGL -lEGL"
 link_font_provider="-lfreetype"
 

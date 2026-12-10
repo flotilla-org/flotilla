@@ -16,6 +16,9 @@
 #include <X11/cursorfont.h>
 #include <X11/extensions/sync.h>
 #include <X11/extensions/Xrandr.h>
+#include <X11/extensions/Xrender.h>
+#include <X11/extensions/shape.h>
+#include <X11/extensions/xfixeswire.h>
 #include <X11/Xutil.h>
 // XKBstr.h has a field named `internal`, which base_core.h defines as `static`.
 #pragma push_macro("internal")
@@ -41,6 +44,19 @@ struct LNX_WM_Window
   LNX_WM_Window *next;
   LNX_WM_Window *prev;
   Window window;
+  LNX_WM_Window *popup_owner;
+  VisualID popup_visual_id;
+  U32 popup_layer;
+  B32 popup_shown;
+  B32 popup_mapped;
+  Rng2F32 popup_rect;
+  Vec2S32 popup_root_pos;
+  B32 mapped;
+  Window popup_frame;
+  B32 popup_origin_valid;
+  B32 popup_bounds_valid;
+  Vec2S32 popup_origin;
+  Rng2F32 popup_bounds;
   XIC xic;
   XID counter_xid;
   U64 counter_value;
@@ -80,6 +96,20 @@ struct LNX_WM_State
   Atom net_wm_state_maximized_vert_atom;
   Atom net_wm_state_fullscreen_atom;
   Atom wm_state_atom;
+  Atom compositor_selection;
+  Window compositor;
+  int compositor_event_type;
+  U64 compositor_check_us;
+  Atom net_wm_window_type;
+  Atom popup_types[WM_PopupLayer_Tooltip + 1];
+  Atom net_workarea;
+  Atom net_current_desktop;
+  Atom net_client_list_stacking;
+  Visual *popup_visual;
+  Colormap popup_colormap;
+  B32 shape_input;
+  B32 randr_monitors;
+  int randr_event_base;
   LNX_WM_WindowClientArea *free_client_area;
   Cursor cursors[WM_Cursor_COUNT];
   WM_Cursor last_set_cursor;
