@@ -55,8 +55,8 @@ The gap: Jackstay's shared memory cannot cross hosts, so a remote viewer needs a
 
 ### Track A: offers (flotilla, drydock, Tender, Wheelhouse)
 
-1. **Offer Facets, derived.** flotillad's table description derives a vessel's or convoy's offers when read, from its Tender publications labelled `http` or `jackstay`, its `recording` Artifacts and, later, its live-demo promises (decision 9), and publishes them as Facets with recipes for `http` and `jackstay` Bindings (scope, name, label) and recording URLs (decision 10). Wheelhouse opens them as Slots of the crew's workspace, with no typed addresses.
-2. **Demo web server.** The crew runs a server in its container; a drydock exposure carries the port out; flotillad publishes it through Tender under the vessel's scope with an `http` label; Tender binds it to a loopback port on the viewer's host; Wheelhouse opens that URL in Luchs (macOS renders pages today).
+1. **Offer Facets, derived.** flotillad's table description derives a vessel's or convoy's offers when read, from its Tender publications labelled `http` or `jackstay`, its `recording` Artifacts and, later, its live-demo promises (decision 9), and publishes them as Facets with recipes for `http` and `jackstay` Bindings (scope, name, label) and recording URLs (decision 10). Wheelhouse opens them as Slots of the crew's workspace, with no typed addresses. ([flotilla#4756](https://github.com/flotilla-org/flotilla/issues/4756))
+2. **Demo web server.** The crew runs a server in its container; a drydock exposure carries the port out; flotillad publishes it through Tender under the vessel's scope with an `http` label; Tender binds it to a loopback port on the viewer's host; Wheelhouse opens that URL in Luchs (macOS renders pages today). ([flotilla#4757](https://github.com/flotilla-org/flotilla/issues/4757), [rigging#81](https://github.com/flotilla-org/rigging/issues/81))
 3. **Recorded demo.** porthole or katzensteg records the capture to an mp4 `recording` artifact; Wheelhouse opens its view URL in Luchs, provided the viewer's host can reach the blob store's view URL. This makes the `demo-video` promise kind real.
 4. **Live stream offer (view-only).** The crew's sender socket goes out through a drydock exposure and Tender with a `jackstay` label; on the viewer's host a receiver that Wheelhouse supervises binds it and republishes local Jackstay, which Wheelhouse opens through its existing `jackstay` recipe.
 5. **Interaction.** View-only by default, with an explicit take-control that hands Jackstay's single-controller input from the agent to the human and back.
@@ -64,16 +64,41 @@ The gap: Jackstay's shared memory cannot cross hosts, so a remote viewer needs a
 
 ### Track B: media (jackstay, porthole, katzensteg)
 
-1. **Codec spike** on feta: libvpx VP9 (4:2:0 and 4:4:4) against x264 on recorded demo content (scrolling text, animated UI). Measure CPU per frame, encode latency, bitrate and text sharpness.
-2. **Move the bridge into `jackstay-net`:** the wire format, clock mapping, keyframe requests and input relay, made platform-neutral; the macOS VideoToolbox path becomes one codec profile.
+1. **Codec spike** on feta: libvpx VP9 (4:2:0 and 4:4:4) against x264 on recorded demo content (scrolling text, animated UI). Measure CPU per frame, encode latency, bitrate and text sharpness. ([jackstay#139](https://github.com/flotilla-org/jackstay/issues/139))
+2. **Move the bridge into `jackstay-net`:** the wire format, clock mapping, keyframe requests and input relay, made platform-neutral; the macOS VideoToolbox path becomes one codec profile. ([jackstay#140](https://github.com/flotilla-org/jackstay/issues/140), with B3 and B4)
 3. **CPU-source sender:** any Jackstay CPU publication (katzensteg, the X11 adapter, porthole CPU sessions) can be encoded, not just Mac-native sources.
 4. **Receiver on macOS first**, republishing a local Jackstay CPU source for Wheelhouse, with VP9 decode in software or VideoToolbox.
-5. **Porthole X11 adapter:** Xvfb shared memory, XDamage, XTest, publishing a Jackstay CPU source, and a headless Linux mode for porthole's daemon.
+5. **Porthole X11 adapter:** Xvfb shared memory, XDamage, XTest, publishing a Jackstay CPU source, and a headless Linux mode for porthole's daemon. ([porthole#214](https://github.com/flotilla-org/porthole/issues/214))
 6. **Flow control:** ack pacing and adaptive bitrate (porthole#198), skipping unchanged frames, and repainting still regions at higher quality.
 7. **Audio over the stream:** Jackstay playback tracks encoded (Opus) and republished.
-8. **Later:** the headless wlroots compositor; Mac host-direct crews through ScreenCaptureKit; Windows; a browser viewer over WebCodecs; Wheelhouse decoding directly; Linux GPU frames (jackstay#136); the consumer follower (jackstay#137).
+8. **Later:** the headless wlroots compositor; Mac host-direct crews through ScreenCaptureKit; Windows (below); a browser viewer over WebCodecs; Wheelhouse decoding directly; Linux GPU frames (jackstay#136); the consumer follower (jackstay#137).
 
 The stream joins Track A at A4. Until then each track is usable on its own.
+
+### Windows
+
+Windows is needed on both sides. The viewer side comes first; Windows crews follow once drydock gains Windows VMs.
+
+**Viewer (Wheelhouse on Windows).**
+- **Exists:** Wheelhouse runs on Windows with the CPU path and D3D11 import validated, and Tender runs there over named pipes.
+- **Needed:**
+  - the `jackstay-net` receiver on Windows, decoding VP9 in software, with a Media Foundation and D3D11 fast path later;
+  - Tender's loopback port for `http` on Windows (rigging#81);
+  - a Luchs renderer on Windows, where only a WebView2 spike exists, for web demos and recordings.
+
+**Crew (a demo built and captured on Windows).**
+- **Exists:** porthole captures windows with WGC into D3D11 and injects input with `SendInput`, verified on beaufort over RDP.
+- **Needed:**
+  - drydock Windows VMs (planned);
+  - an encoder on Windows: Media Foundation or vendor hardware (NVENC, AMF, QuickSync), or libvpx in software;
+  - a sender that reads D3D11 sources without a copy through the CPU;
+  - a katzensteg Jackstay connector on Windows.
+- **Isolation:** Windows has no agent-owned compositor. An IddCx virtual monitor is still part of the logged-in desktop, and `SendInput` reaches the one input desktop (porthole's `docs/2026-09-24-capture-experience-research.md`). A Windows crew therefore needs a VM or session of its own, which drydock Windows VMs give.
+
+**Keeping Windows open now:**
+- `jackstay-net` stays platform-neutral, with codec negotiation ready for Media Foundation and D3D11 profiles.
+- The receiver republishes CPU first and D3D11 later.
+- Tender's loopback port gets a Windows answer in rigging#81.
 
 ## Open questions
 
