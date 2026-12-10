@@ -751,7 +751,8 @@ async fn remove_inward(State(s): State<Arc<Shared>>, Path(id): Path<String>) -> 
 
 async fn spawn(State(s): State<Arc<Shared>>, Json(request): Json<Exec>) -> Refusal<Response> {
     let environment = s.settings.lock().await.config.environment.clone();
-    let handle = s.processes.spawn(request, environment)?;
+    let login = crate::caller::lookup(request.user).await.map_err(|e| AgentError::io("process.spawn", &request.program, e))?;
+    let handle = s.processes.spawn(request, login, environment)?;
     let info = handle.info();
     Ok((StatusCode::CREATED, [(header::LOCATION, header_value(format!("/processes/{}", info.id)))], Json(info)).into_response())
 }

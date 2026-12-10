@@ -34,7 +34,11 @@ const AGENTS_OWN: [&str; 6] = ["MAIL", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XD
 /// stays. A user with no passwd entry has no name to give, and its `HOME` is
 /// `/`, as a container engine's own exec gives it (runc's rule), never the
 /// agent's: tools that need a home then find one, though not a writable one.
-pub(crate) fn confine(command: &mut Command, user: Option<User>, inherited: &Inherited) -> std::io::Result<()> {
+///
+/// `entry` is the user's passwd entry from [`lookup`], made before the spawn
+/// so that a slow NSS backend never stalls the thread that spawns.
+pub(crate) fn confine(command: &mut Command, user: Option<User>, entry: Option<Login>, inherited: &Inherited) -> std::io::Result<()> {
+    debug_assert!(user.is_some() || entry.is_none(), "an entry belongs to a named user");
     let explicit: Vec<(OsString, Option<OsString>)> =
         command.as_std().get_envs().map(|(name, value)| (name.to_owned(), value.map(OsStr::to_owned))).collect();
     if let Some(inherited) = inherited {
@@ -46,9 +50,9 @@ pub(crate) fn confine(command: &mut Command, user: Option<User>, inherited: &Inh
             };
         }
     }
-    if let Some(user) = user {
+    if user.is_some() {
         let chosen: Vec<OsString> = explicit.into_iter().map(|(name, _)| name).collect();
-        login_environment(command, login(user.uid)?, &chosen);
+        login_environment(command, entry, &chosen);
     }
     #[cfg(target_os = "linux")]
     if needs_drop()? {
@@ -77,6 +81,14 @@ pub(crate) fn confine(command: &mut Command, user: Option<User>, inherited: &Inh
 pub(crate) struct Login {
     pub(crate) name: OsString,
     pub(crate) home: OsString,
+}
+
+/// The passwd entry of the named `user`, looked up on a blocking thread: on a
+/// host vessel NSS may reach sssd or LDAP, and must not stall the runtime. A
+/// real lookup error fails; no user, or none in passwd, is `None`.
+pub(crate) async fn lookup(user: Option<User>) -> std::io::Result<Option<Login>> {
+    let Some(user) = user else { return Ok(None) };
+    tokio::task::spawn_blocking(move || login(user.uid)).await.map_err(std::io::Error::other)?
 }
 
 /// The passwd entry for `uid`, through the system's own lookup (NSS where the
@@ -258,13 +270,40 @@ mod login_tests {
         let mut command = Command::new("true");
         command.env("CHOSEN", "caller").env_remove("KEPT");
         let uid = rustix::process::geteuid().as_raw();
-        confine(&mut command, Some(drydock_protocol::User { uid, gid: rustix::process::getegid().as_raw() }), &inherited).unwrap();
+        let user = Some(drydock_protocol::User { uid, gid: rustix::process::getegid().as_raw() });
+        confine(&mut command, user, login(uid).unwrap(), &inherited).unwrap();
         let set = environment(&command);
         assert_eq!(set["CHOSEN"].as_deref(), Some("caller"));
         // Removed after the clear, it is simply absent.
         assert_eq!(set.get("KEPT").cloned().flatten(), None);
         let home = login(uid).unwrap().map(|entry| entry.home.to_string_lossy().into_owned());
         assert_eq!(set.get("HOME").cloned().flatten(), home);
+    }
+
+    // A removal the caller made holds against an inherited base that has the
+    // variable, and the identity variables still apply.
+    #[test]
+    fn a_removed_variable_stays_removed_for_a_named_user() {
+        let inherited: super::Inherited =
+            Some([("SECRET", "base"), ("HOME", "/agents/home"), ("USER", "agent")].map(|(k, v)| (k.into(), v.into())).into());
+        let mut command = Command::new("true");
+        command.env_remove("SECRET");
+        let uid = rustix::process::geteuid().as_raw();
+        let user = Some(drydock_protocol::User { uid, gid: rustix::process::getegid().as_raw() });
+        let entry = Some(Login { name: "crew".into(), home: "/home/crew".into() });
+        confine(&mut command, user, entry, &inherited).unwrap();
+        let set = environment(&command);
+        assert_eq!(set.get("SECRET").cloned().flatten(), None);
+        assert_eq!(set["HOME"].as_deref(), Some("/home/crew"));
+        assert_eq!(set["USER"].as_deref(), Some("crew"));
+        assert_eq!(set["LOGNAME"].as_deref(), Some("crew"));
+    }
+
+    #[tokio::test]
+    async fn the_blocking_lookup_matches_the_direct_one() {
+        assert_eq!(super::lookup(None).await.unwrap(), None);
+        let user = drydock_protocol::User { uid: 0, gid: 0 };
+        assert_eq!(super::lookup(Some(user)).await.unwrap(), login(0).unwrap());
     }
 
     #[test]

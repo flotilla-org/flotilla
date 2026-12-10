@@ -182,19 +182,41 @@ async fn a_process_has_its_users_login_identity() {
     let process = client.spawn(Exec { user, ..shell(script) }).await.unwrap();
     let (stdout, stderr, exit) = output(process.output().await.unwrap()).await;
     assert!(exit.success(), "{}", String::from_utf8_lossy(&stderr));
-    let (name, home) = passwd(uid);
-    assert_eq!(String::from_utf8(stdout).unwrap(), format!("{home}|{name}|{name}|unset|unset|kept"));
-}
-/// The name and home in `uid`'s passwd entry, as `id` and the shell's tilde read it.
-fn passwd(uid: u32) -> (String, String) {
-    let run = |script: String| {
-        let out = std::process::Command::new("/bin/sh").arg("-c").arg(script).output().unwrap();
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    let expected = match passwd(uid) {
+        Some((name, home)) => format!("{home}|{name}|{name}|unset|unset|kept"),
+        // No entry: no name to give, and the engine's home for it.
+        None => "/|unset|unset|unset|unset|kept".to_string(),
     };
-    let name = run(format!("id -un {uid}"));
-    let home = run(format!("eval echo ~{name}"));
-    (name, home)
+    assert_eq!(String::from_utf8(stdout).unwrap(), expected);
+}
+
+/// The name and home in `uid`'s passwd entry, read through the C library's own
+/// lookup (as the shell's tilde and `id` do, on every platform); `None` where
+/// it has none. Deliberately not the agent's `caller::login`: the test checks
+/// that code against an independent reading. A real failure panics rather than
+/// passing for "no entry", which this test then expects a process to see.
+fn passwd(uid: u32) -> Option<(String, String)> {
+    use std::ffi::CStr;
+    let mut buffer = vec![0 as libc::c_char; 1024];
+    loop {
+        // SAFETY: all-zero is a valid passwd for the call to fill.
+        let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut found: *mut libc::passwd = std::ptr::null_mut();
+        // SAFETY: every pointer is valid for the call; the strings read below
+        // point into `buffer`, which outlives them.
+        let code = unsafe { libc::getpwuid_r(uid, &mut entry, buffer.as_mut_ptr(), buffer.len(), &mut found) };
+        match code {
+            0 if found.is_null() => return None,
+            0 => {
+                let text = |pointer: *const libc::c_char| unsafe { CStr::from_ptr(pointer) }.to_string_lossy().into_owned();
+                return Some((text(entry.pw_name), text(entry.pw_dir)));
+            }
+            libc::ERANGE if buffer.len() < 1 << 20 => buffer.resize(buffer.len() * 2, 0),
+            // Some C libraries report a missing entry as an error.
+            libc::ENOENT | libc::ESRCH | libc::EBADF | libc::EPERM => return None,
+            code => panic!("getpwuid_r({uid}) failed: {code}"),
+        }
+    }
 }
 
 // A process started for a caller holds no CAP_NET_ADMIN, though it runs as

@@ -302,7 +302,14 @@ impl Processes {
         handle.close();
         Ok(())
     }
-    pub(crate) fn spawn(&self, request: Exec, environment: BTreeMap<String, String>) -> Result<Arc<Handle>, AgentError> {
+    /// `login` is the passwd entry of the request's `user`, from
+    /// [`crate::caller::lookup`], made before the call: it blocks.
+    pub(crate) fn spawn(
+        &self,
+        request: Exec,
+        login: Option<crate::caller::Login>,
+        environment: BTreeMap<String, String>,
+    ) -> Result<Arc<Handle>, AgentError> {
         let draining = self.draining.read().unwrap_or_else(std::sync::PoisonError::into_inner);
         if *draining {
             return Err(AgentError::new(
@@ -346,7 +353,7 @@ impl Processes {
             }
             command.current_dir(cwd);
         }
-        crate::caller::confine(&mut command, request.user, &self.inherited)
+        crate::caller::confine(&mut command, request.user, login, &self.inherited)
             .map_err(|e| AgentError::io("process.spawn", &request.program, e))?;
         // Its own process group, which it leads, so signals reach its children.
         command.process_group(0);
@@ -606,7 +613,7 @@ mod tests {
     async fn removed_handles_are_released() {
         let processes = Processes::new(4096, Arc::new(crate::events::Events::new("test".into())));
         let script = "head -c 1000000 /dev/zero; sleep 30";
-        let handle = processes.spawn(Exec::new("/bin/sh", ["-c", script]), BTreeMap::new()).unwrap();
+        let handle = processes.spawn(Exec::new("/bin/sh", ["-c", script]), None, BTreeMap::new()).unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while handle.info().buffered < 4096 {
             assert!(std::time::Instant::now() < deadline, "the buffer never filled");

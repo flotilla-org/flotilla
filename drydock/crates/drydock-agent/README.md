@@ -439,6 +439,16 @@ agent does. Every process inherits the configured environment, then fixed
 pipeline defaults (`CI=1`, `TERM=dumb`, pagers set to `cat`, no Git terminal
 prompt), then the request's own `environment`.
 
+A process started as a named `user` gets that user's login identity, not the
+agent's: `HOME`, `USER` and `LOGNAME` come from the user's passwd entry (a
+user with no entry gets `HOME=/` and no `USER` or `LOGNAME`). The agent's own
+per-user variables are removed: `MAIL` and `XDG_RUNTIME_DIR`,
+`XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME` and `XDG_CACHE_HOME`. So
+a named user's process has none of them unless the request's `environment`
+sets them explicitly; the rest of the environment, `PATH` included, is kept.
+A variable the request sets, `HOME` among them, wins over the identity. The
+passwd lookup runs on a blocking thread, not the async runtime.
+
 Output is read from pipes into a bounded buffer per process (1 MiB by
 default). When it is full the agent stops reading, so the process blocks on
 its pipe: a process whose client went away never spools output without

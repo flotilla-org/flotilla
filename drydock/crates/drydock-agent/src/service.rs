@@ -171,7 +171,8 @@ impl Services {
         if let Some(cwd) = &service.cwd {
             command.current_dir(cwd);
         }
-        crate::caller::confine(&mut command, service.user, &self.inherited).map_err(|e| AgentError::io(OP, &service.program, e))?;
+        let login = crate::caller::lookup(service.user).await.map_err(|e| AgentError::io(OP, &service.program, e))?;
+        crate::caller::confine(&mut command, service.user, login, &self.inherited).map_err(|e| AgentError::io(OP, &service.program, e))?;
         command.process_group(0).kill_on_drop(false);
         let mut child = command.spawn().map_err(|e| AgentError::io(OP, &service.program, e))?;
         let Some(pid) = child.id() else {
