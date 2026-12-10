@@ -1093,6 +1093,43 @@ pub async fn serve_main_http(
     http::serve_sniffed(stream, first_byte, router, caller, std::future::pending()).await
 }
 
+/// The main socket's HTTP router, built once as flotillad's server builds it: before the runtime
+/// starts, with the hook routes and with the command routes and the verbs they serve. A harness
+/// that composes a daemon without [`DaemonServer`] serves its main socket with this.
+#[derive(Clone)]
+pub struct MainHttp(axum::Router);
+
+impl MainHttp {
+    /// `daemon`'s router, serving hooks with `hooks`; its commands have no peers to route to, and
+    /// a shutdown they ask for goes nowhere.
+    pub fn for_daemon(daemon: &Arc<InProcessDaemon>, hooks: HookEndpoint, socket_path: PathBuf) -> Self {
+        let peer_manager = Arc::new(Mutex::new(PeerManager::new(daemon.node_id().clone())));
+        let commands = build_remote_command_router(daemon, &peer_manager);
+        let (shutdown_requests, _) = mpsc::unbounded_channel();
+        let logins = Arc::new(http::LoginStore::new(daemon.clock_for_scenarios()));
+        let router = http::HttpRouter::for_daemon(Arc::clone(daemon), logins, http::ListenerOrigin::default())
+            .with_hooks(hooks)
+            .with_commands(commands, shutdown_requests, socket_path)
+            .into_router();
+        Self(router)
+    }
+
+    /// Serves one HTTP connection whose first byte, `first_byte`, has been read, to `host`'s
+    /// flotillad or, with none, to this machine's user.
+    pub async fn serve(
+        &self,
+        stream: tokio::net::UnixStream,
+        first_byte: u8,
+        host: Option<flotilla_protocol::CallerHost>,
+    ) -> std::io::Result<()> {
+        let caller = move |peer| match host {
+            Some(host) => http::CallerAuth::Host(host),
+            None => http::CallerAuth::Socket(Some(peer)),
+        };
+        http::serve_sniffed(stream, first_byte, self.0.clone(), caller, std::future::pending()).await
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn handle_client_session_with_caller(
     session: MessageSession,

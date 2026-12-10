@@ -16,8 +16,8 @@ use flotilla_daemon::{
     peer::PeerManager,
     runtime::front_door_call::{FrontDoorCalls, FrontDoors},
     server::{
-        build_remote_command_router, connection_preface, main_socket_caller, refuse_main_socket, serve_local_http, serve_main_http,
-        speaks_http, MainSocketCaller, PeerConnectionEvent,
+        build_remote_command_router, connection_preface, main_socket_caller, refuse_main_socket, serve_local_http, speaks_http, MainHttp,
+        MainSocketCaller, PeerConnectionEvent,
     },
 };
 use flotilla_daemon_api::daemon::DaemonHandle;
@@ -59,12 +59,13 @@ async fn serve_session_as(session: MessageSession, daemon: Arc<InProcessDaemon>,
     .await;
 }
 
-/// Serves `daemon`'s main socket on `listener`, one session per connection, each caller named as
-/// flotillad's server names it with the account's Tender runtime directory `tender`. While
-/// `unanswering` is set, each connection is closed unanswered.
+/// Serves `daemon`'s main socket on `listener`, one session per connection, HTTP with `http`,
+/// each caller named as flotillad's server names it with the account's Tender runtime directory
+/// `tender`. While `unanswering` is set, each connection is closed unanswered.
 pub async fn serve_socket(
     listener: tokio::net::UnixListener,
     daemon: Arc<InProcessDaemon>,
+    http: MainHttp,
     tender: Result<PathBuf, String>,
     unanswering: watch::Receiver<bool>,
 ) {
@@ -73,28 +74,45 @@ pub async fn serve_socket(
         if *unanswering.borrow() {
             continue;
         }
-        let (daemon, tender) = (Arc::clone(&daemon), Arc::clone(&tender));
+        let (daemon, http, tender) = (Arc::clone(&daemon), http.clone(), Arc::clone(&tender));
         tokio::spawn(async move {
             let host = match main_socket_caller(&stream, &tender).await {
                 Ok(MainSocketCaller::Local) => None,
                 Ok(MainSocketCaller::Host(host)) => Some(host),
                 Err(reason) => return refuse_main_socket(stream, reason).await,
             };
-            serve_connection(stream, daemon, host).await;
+            serve_connection(stream, daemon, &http, host).await;
         });
     }
 }
 
 /// Serves one connection to `daemon`'s main socket, HTTP or framed, to `host`'s flotillad or, with
 /// none, to this machine's user.
-async fn serve_connection(mut stream: tokio::net::UnixStream, daemon: Arc<InProcessDaemon>, host: Option<flotilla_protocol::CallerHost>) {
+async fn serve_connection(
+    mut stream: tokio::net::UnixStream,
+    daemon: Arc<InProcessDaemon>,
+    http: &MainHttp,
+    host: Option<flotilla_protocol::CallerHost>,
+) {
     let Some(first_byte) = connection_preface(&mut stream).await else { return };
     if speaks_http(first_byte) {
-        let _ = serve_main_http(stream, first_byte, daemon, host).await;
+        let _ = http.serve(stream, first_byte, host).await;
         return;
     }
     let session = flotilla_transport::message::unix_message_session_with_prefix(stream, vec![first_byte]);
     serve_session_as(session, daemon, host).await;
+}
+
+/// Serves the HTTP of a daemon's main socket on `listener` with `http`, each caller this
+/// machine's user.
+pub async fn serve_http(listener: tokio::net::UnixListener, http: MainHttp) {
+    while let Ok((mut stream, _)) = listener.accept().await {
+        let http = http.clone();
+        tokio::spawn(async move {
+            let Some(first_byte) = connection_preface(&mut stream).await else { return };
+            let _ = http.serve(stream, first_byte, None).await;
+        });
+    }
 }
 
 /// Serves `home`'s HTTP front door on `listener` to `caller`'s flotillad, as a Tender Binding of
