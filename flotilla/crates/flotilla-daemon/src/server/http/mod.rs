@@ -200,7 +200,11 @@ impl HttpRouter {
 
     pub(in crate::server) fn into_router(mut self) -> Router {
         let registry = self.registry.take().unwrap_or_else(|| {
-            crate::runtime::verb_registry(self.daemon.clone()).expect("each native verb and subject table is registered once")
+            let commands = self.daemon.as_ref().zip(self.commands.as_ref()).map(|(daemon, commands)| {
+                Arc::new(verbs::commands::RoutedCommands { router: commands.router().clone(), daemon: Arc::clone(daemon) })
+                    as Arc<dyn flotilla_crew::verbs::ConvoyCommands>
+            });
+            crate::runtime::verb_registry(self.daemon.clone(), commands).expect("each native verb and subject table is registered once")
         });
         self.subjects = SubjectTables::new(registry.subjects());
         let verbs = self.verbs.take().unwrap_or_else(|| {

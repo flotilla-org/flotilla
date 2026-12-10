@@ -1479,7 +1479,7 @@ fn format_person_inbox_human(inbox: &flotilla_protocol::PersonInboxResponse) -> 
 }
 
 /// Format a `CommandValue` as a short human-readable string.
-fn format_command_result(result: &flotilla_protocol::commands::CommandValue) -> String {
+pub(crate) fn format_command_result(result: &flotilla_protocol::commands::CommandValue) -> String {
     use flotilla_protocol::commands::CommandValue;
     match result {
         CommandValue::Ok => "ok".to_string(),

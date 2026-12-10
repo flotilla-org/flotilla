@@ -459,9 +459,53 @@ pub async fn dispatch(resolved: flotilla_commands::Resolved, cli: &Cli, format: 
                     _ => {}
                 }
             }
+            #[cfg(unix)]
+            if super::verbs::verb_for(&command.action).is_some() {
+                if let Err(message) = complete_command_convoy(&mut command) {
+                    exit_command_error(message, format);
+                }
+            }
+            #[cfg(unix)]
+            if let Some((verb, subject, params)) = super::verbs::verb_for(&command.action) {
+                let remote = cli.remote_daemon().map_err(color_eyre::eyre::Report::msg)?.is_some();
+                let crew_role = std::env::var("FLOTILLA_CREW_ROLE").ok();
+                let environment_socket = std::env::var_os("FLOTILLA_DAEMON_SOCKET").is_some();
+                if command.node_id.is_none() && super::verbs::operator_on_this_host(remote, crew_role.as_deref(), environment_socket) {
+                    return run_verb(cli, &command.action, verb, super::verbs::invocation(subject, params), format).await;
+                }
+            }
             run_confirmed_control_command(cli, command, format).await
         }
     }
+}
+
+/// Invokes `verb` on this host's daemon and reports its one outcome as the command's value.
+#[cfg(unix)]
+async fn run_verb(
+    cli: &Cli,
+    action: &CommandAction,
+    verb: &str,
+    invocation: flotilla_protocol::verbs::Invocation,
+    format: OutputFormat,
+) -> Result<()> {
+    // Started here when it is not running, as the command route would start it.
+    connect_daemon(cli).await?;
+    let socket = cli.client_paths().map_err(color_eyre::eyre::Report::msg)?.socket_path;
+    let body = serde_json::to_value(&invocation).expect("an invocation is JSON");
+    let answer = super::daemon_http::post_json(&socket, &format!("/verbs/{verb}"), &body, verb).await;
+    let invoked = match answer.and_then(|answer| serde_json::from_value(answer).map_err(|error| format!("{verb} answer: {error}"))) {
+        Ok(invoked) => invoked,
+        Err(message) => exit_command_error(message, format),
+    };
+    let value = super::verbs::value(action, invoked);
+    if let CommandValue::Error { message } = value {
+        exit_command_error(message, format);
+    }
+    match format {
+        OutputFormat::Human => print!("{}", crate::cli::format_command_result(&value)),
+        OutputFormat::Json => println!("{}", flotilla_protocol::output::json_pretty(&value)),
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -10,7 +10,7 @@ use flotilla_protocol::{
     verbs::{Invocation, Invoked, Outcome},
     CommandCaller,
 };
-use flotilla_verbs::{Call, ParamType, Params, Picks, Subject};
+use flotilla_verbs::{Call, Failure, ParamType, Params, Picks, Subject};
 use serde_json::{Map, Value};
 use tracing::Instrument;
 
@@ -211,10 +211,11 @@ fn bounded(mut text: String) -> String {
     text
 }
 
-fn outcome(subject: &Subject, ran: Result<Option<Value>, String>) -> Outcome {
+fn outcome(subject: &Subject, ran: Result<Option<Value>, Failure>) -> Outcome {
     match ran {
         Ok(result) => Outcome::done(subject.address.to_string(), result),
-        Err(error) => Outcome::failed(subject.address.to_string(), error),
+        Err(Failure::Refused(reason)) => Outcome::refused(subject.address.to_string(), reason),
+        Err(Failure::Failed(error)) => Outcome::failed(subject.address.to_string(), error),
     }
 }
 

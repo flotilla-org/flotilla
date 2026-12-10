@@ -449,25 +449,43 @@ struct Parties {
     to: flotilla_address::Address,
 }
 
+#[derive(Clone)]
 pub struct MessageAttribution {
     /// The sender as record names and logs spell it.
     pub sender: String,
     pub party: Party,
     pub in_reply_to: Option<String>,
+    /// The caller's invocation id, which names the message: a repeat of the invocation finds
+    /// the message it sent and sends no other. Without one, each send is a new message.
+    pub invocation: Option<String>,
 }
 
 impl MessageAttribution {
     pub fn operator(principal: Option<&PrincipalRef>) -> Self {
         let name = principal.map_or(PrincipalRef::IMPLICIT_NAME, |principal| principal.name.as_str());
-        Self { sender: format!("principal:{name}"), party: Party::Person(name.to_owned()), in_reply_to: None }
+        Self { sender: format!("principal:{name}"), party: Party::Person(name.to_owned()), in_reply_to: None, invocation: None }
+    }
+
+    /// The producer key a resume's message is named from.
+    fn resume_key(&self) -> String {
+        match &self.invocation {
+            Some(invocation) => format!("resume:invocation:{invocation}"),
+            None => format!("resume:{}", uuid::Uuid::new_v4()),
+        }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConvoyResumeOutcome {
     Informational,
-    Delivered { displaced: Option<String> },
-    Queued { displaced: Option<String> },
+    /// The invocation already sent its message, which is not sent again.
+    Repeated,
+    Delivered {
+        displaced: Option<String>,
+    },
+    Queued {
+        displaced: Option<String>,
+    },
 }
 
 type ConvoyMessageKey = (String, String);
@@ -1267,7 +1285,7 @@ impl CrewService {
                         convoy_name,
                         message,
                         (Some(vessel), Some(role)),
-                        MessageAttribution { sender, party, in_reply_to },
+                        MessageAttribution { sender, party, in_reply_to, invocation: None },
                         ResumeIntent::Reminder,
                     )
                 })
@@ -2124,6 +2142,11 @@ impl CrewService {
         intent: ResumeIntent,
     ) -> Result<ConvoyResumeOutcome, String> {
         let selected = off_frame(|| self.resume_selection(namespace, name, target)).await?;
+        if attribution.invocation.is_some()
+            && off_frame(|| self.resume_already_sent(namespace, name, &selected, &attribution, intent)).await?
+        {
+            return Ok(ConvoyResumeOutcome::Repeated);
+        }
         if intent == ResumeIntent::Reminder && selected.status().crew_claim_is_settled(&selected.vessel, &selected.role) {
             return off_frame(|| self.publish_settled_reminder(namespace, name, &selected, prompt, attribution)).await;
         }
@@ -2180,6 +2203,52 @@ impl CrewService {
         Ok(ResumeSelection { convoy, vessel, role })
     }
 
+    /// Whether the invocation already sent its message. A repeat finishes what its first send
+    /// left undone: a queued message still awaiting delivery, with no follow-up noted for the crew
+    /// member, has its follow-up noted now, so its delivery still reopens the work.
+    async fn resume_already_sent(
+        &self,
+        namespace: &str,
+        name: &str,
+        selected: &ResumeSelection,
+        attribution: &MessageAttribution,
+        intent: ResumeIntent,
+    ) -> Result<bool, String> {
+        let key = attribution.resume_key();
+        let sent = self.supervisor_intent(namespace, selected, name, attribution.clone(), "").await?;
+        let message_name = intent_record_name(&sent, &key);
+        if self.admitted_message(&sent, &message_name).await.map_err(|error| error.to_string())?.is_none() {
+            return Ok(false);
+        }
+        let (vessel, role, status) = (&selected.vessel, &selected.role, selected.status());
+        let follow_up_noted =
+            status.crew_work.get(vessel).and_then(|crew| crew.get(role)).is_some_and(|state| state.pending_follow_up.is_some());
+        // A reminder to a settled claim only publishes.
+        if follow_up_noted || (intent == ResumeIntent::Reminder && status.crew_claim_is_settled(vessel, role)) {
+            return Ok(true);
+        }
+        let receiver = crew_role_address(selected.project(), name, vessel, role);
+        let message = self.message_to(namespace, &receiver, &message_name).await.map_err(|error| error.to_string())?;
+        // A delivered or closed message is past the follow-up: noting it now would reopen the work again.
+        if message.standing.phase.has_delivery_evidence() || message.standing.phase.is_terminal() {
+            return Ok(true);
+        }
+        flotilla_store::note_convoy(
+            &self.convoy_engine,
+            &*self.reads.convoys,
+            namespace,
+            name,
+            &ConvoyStatusPatch::QueueMessageFollowUp {
+                vessel: vessel.clone(),
+                role: role.clone(),
+                message: Some(ResourceRef::new("flotilla.work/v1", "Message", namespace, &message_name)),
+            },
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+        Ok(true)
+    }
+
     /// A reminder to a crew member whose claim is settled: only the message is published.
     async fn publish_settled_reminder(
         &self,
@@ -2189,8 +2258,9 @@ impl CrewService {
         prompt: &str,
         attribution: MessageAttribution,
     ) -> Result<ConvoyResumeOutcome, String> {
+        let key = attribution.resume_key();
         let intent = self.supervisor_intent(namespace, selected, name, attribution, prompt).await?;
-        let message_name = intent_record_name(&intent, &format!("resume:{}", uuid::Uuid::new_v4()));
+        let message_name = intent_record_name(&intent, &key);
         self.publish_message_intent(namespace, &message_name, &intent).await?;
         Ok(ConvoyResumeOutcome::Informational)
     }
@@ -2298,8 +2368,9 @@ impl CrewService {
         attribution: MessageAttribution,
     ) -> Result<ConvoyResumeOutcome, String> {
         let (vessel, role) = (&selected.vessel, &selected.role);
+        let key = attribution.resume_key();
         let mut intent = self.supervisor_intent(namespace, selected, name, attribution, prompt).await?;
-        let message_name = intent_record_name(&intent, &format!("resume:{}", uuid::Uuid::new_v4()));
+        let message_name = intent_record_name(&intent, &key);
         // A person is the role they send in, so the same operator role is the same sender.
         let prior = self.undelivered_from(&intent).await.map_err(|error| error.to_string())?;
         let displaced = prior.as_ref().map(|message| message.body.clone());
@@ -2355,8 +2426,9 @@ impl CrewService {
             let reason = session.object.status.as_ref().and_then(|status| status.message.as_deref()).unwrap_or("terminal session failed");
             return Err(format!("crew member `{role}` on vessel `{vessel}` failed and cannot be resumed: {reason}"));
         }
+        let key = attribution.resume_key();
         let mut resume_intent = self.supervisor_intent(namespace, selected, name, attribution, prompt).await?;
-        let message_name = intent_record_name(&resume_intent, &format!("resume:{}", uuid::Uuid::new_v4()));
+        let message_name = intent_record_name(&resume_intent, &key);
         resume_intent.supersedes = pending_message
             .as_ref()
             .filter(|message| !message.standing.phase.has_delivery_evidence() && !message.standing.phase.is_terminal())

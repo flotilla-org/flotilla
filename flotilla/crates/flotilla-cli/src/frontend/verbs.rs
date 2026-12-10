@@ -1,0 +1,97 @@
+//! Convoy commands an operator types that are native verbs: `convoy abandon` and `convoy resume
+//! --prompt` invoke `convoy.abandon` and `convoy.resume` through `POST /verbs/{name}` on this
+//! host's daemon, with a fresh invocation id. A crew, and a daemon on another host, keep the
+//! command route, where a crew's supervision scope applies and which a remote daemon serves.
+use flotilla_protocol::{
+    verbs::{Invocation, Invoked, Outcome, Status},
+    CommandAction, CommandValue,
+};
+use serde_json::{json, Map, Value};
+
+/// The verb `action` is, its subject's address and its parameters; none for any other action.
+pub fn verb_for(action: &CommandAction) -> Option<(&'static str, String, Map<String, Value>)> {
+    let (verb, name, params) = match action {
+        CommandAction::ConvoyAbandon { namespace: None, name, reason } => ("convoy.abandon", name, json!({ "reason": reason })),
+        CommandAction::ConvoyResume { namespace: None, name, prompt, vessel, role, reopen: false, invocation: None } => {
+            ("convoy.resume", name, json!({ "prompt": prompt, "vessel": vessel, "role": role }))
+        }
+        _ => return None,
+    };
+    let Value::Object(params) = params else { unreachable!("parameters are an object") };
+    Some((verb, convoy_address(name), params))
+}
+
+/// A convoy as the CLI names it, `<role>@<project>` or a record name, as its address.
+fn convoy_address(name: &str) -> String {
+    match name.split_once('@') {
+        Some((role, project)) if !project.is_empty() => format!("project:{project}/convoy:{role}"),
+        Some((role, _)) => format!("convoy:{role}"),
+        None => format!("convoy:{name}"),
+    }
+}
+
+/// Whether this CLI invokes verbs: an operator's, on this host's daemon.
+pub fn operator_on_this_host(remote: bool, crew_role: Option<&str>, environment_socket: bool) -> bool {
+    !remote && crew_role.is_none_or(|role| role.trim().is_empty()) && !environment_socket
+}
+
+/// The invocation of `verb` on `subject`, with a fresh id.
+pub fn invocation(subject: String, params: Map<String, Value>) -> Invocation {
+    Invocation { invocation: uuid::Uuid::new_v4().to_string(), subjects: vec![subject], params }
+}
+
+/// The one outcome as a command's value: `done` as what was done, anything else as an error
+/// naming why.
+pub fn value(action: &CommandAction, invoked: Invoked) -> CommandValue {
+    let Some(Outcome { status, condition, reason, error, .. }) = invoked.outcomes.into_iter().next() else {
+        return CommandValue::Error { message: "the daemon answered with no outcome".into() };
+    };
+    match status {
+        Status::Done => match action {
+            CommandAction::ConvoyAbandon { name, .. } => CommandValue::ConvoyAbandoned { name: name.clone() },
+            _ => CommandValue::Ok,
+        },
+        Status::NotApplicable => {
+            CommandValue::Error { message: format!("not applicable: `{}` does not hold", condition.unwrap_or_default()) }
+        }
+        Status::Refused => CommandValue::Error { message: reason.unwrap_or_else(|| "refused".into()) },
+        Status::Failed => CommandValue::Error { message: error.unwrap_or_else(|| "failed".into()) },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Behaviour: `convoy abandon` and `convoy resume --prompt` are the convoy verbs on the
+    // convoy the CLI names; `--reopen`, `--withdraw` and any other command keep the command route.
+    #[test]
+    fn convoy_abandon_and_resume_are_verbs() {
+        let abandon = CommandAction::ConvoyAbandon { namespace: None, name: "fix@flotilla".into(), reason: "done".into() };
+        let (verb, subject, params) = verb_for(&abandon).expect("a verb");
+        assert_eq!(
+            (verb, subject.as_str(), Value::Object(params)),
+            ("convoy.abandon", "project:flotilla/convoy:fix", json!({"reason": "done"}))
+        );
+        let resume = |reopen| CommandAction::ConvoyResume {
+            namespace: None,
+            name: "convoy-0123".into(),
+            prompt: "go".into(),
+            vessel: None,
+            role: Some("coder".into()),
+            reopen,
+            invocation: None,
+        };
+        let (verb, subject, params) = verb_for(&resume(false)).expect("a verb");
+        assert_eq!(
+            (verb, subject.as_str(), Value::Object(params)),
+            ("convoy.resume", "convoy:convoy-0123", json!({"prompt": "go", "vessel": null, "role": "coder"}))
+        );
+        assert!(verb_for(&resume(true)).is_none());
+        assert!(verb_for(&CommandAction::ConvoyWithdrawPendingBrief { namespace: None, name: "fix".into() }).is_none());
+        assert!(operator_on_this_host(false, None, false));
+        assert!(!operator_on_this_host(false, Some("governor"), false));
+        assert!(!operator_on_this_host(false, None, true));
+        assert!(!operator_on_this_host(true, None, false));
+    }
+}

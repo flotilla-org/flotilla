@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Array_of_Presentation",
+  "type": "array",
+  "items": {
+    "$ref": "#/$defs/Presentation"
+  },
+  "$defs": {
+    "Picks": {
+      "description": "How a verb takes the rows it is offered.",
+      "oneOf": [
+        {
+          "description": "The cursor row only.",
+          "type": "string",
+          "const": "one"
+        },
+        {
+          "description": "Any number of rows; the verb runs once per subject.",
+          "type": "string",
+          "const": "each"
+        },
+        {
+          "description": "Any number of rows; the verb runs once with them all.",
+          "type": "string",
+          "const": "set"
+        }
+      ]
+    },
+    "Presentation": {
+      "description": "How one native verb is shown, and which rows it applies to: one entry of a\n`verbs/<kind>.yaml` file.",
+      "type": "object",
+      "properties": {
+        "confirm": {
+          "description": "The question asked before the verb runs; `{column}` is filled from the subject's row.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "default": {
+          "description": "Whether Enter on a row runs this verb; at most one per kind.",
+          "type": "boolean"
+        },
+        "help": {
+          "description": "One line saying what the action does.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "key": {
+          "description": "The key that runs the action on the selected rows.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "label": {
+          "description": "The action's name; generated from the verb's name when absent.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "picks": {
+          "description": "How the verb takes the rows it is offered.",
+          "$ref": "#/$defs/Picks",
+          "default": "one"
+        },
+        "verb": {
+          "description": "The native verb presented: `<kind>.<verb>`, where `<kind>` names the file.",
+          "type": "string"
+        },
+        "when": {
+          "description": "Conditions over the subject's row, all of which must hold for the action to show:\n`.<column> <operator> <literal>`, one per line. A hint, re-checked by the route against\nthe subject's current row, never an authorisation.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "verb"
+      ]
+    }
+  }
+}

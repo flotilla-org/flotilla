@@ -1855,10 +1855,16 @@ name = "flotilla-build-features"
 version = "0.1.0"
 dependencies = [
  "displaydoc",
+ "hashbrown 0.16.1",
+ "indexmap",
  "libc",
  "log",
+ "memchr",
  "proc-macro2",
  "quote",
+ "serde",
+ "serde_core",
+ "serde_json",
  "smallvec",
  "syn 2.0.117",
  "syn 3.0.6",
@@ -2120,6 +2126,7 @@ name = "flotilla-cbor"
 version = "0.1.0"
 dependencies = [
  "cbor2",
+ "memchr",
  "serde",
  "serde_core",
  "serde_json",
@@ -2568,6 +2575,7 @@ dependencies = [
  "flotilla-messaging",
  "flotilla-observation",
  "flotilla-paths",
+ "flotilla-presentation-bake",
  "flotilla-protocol",
  "flotilla-protocol-testkit",
  "flotilla-provider-runtime",
@@ -2582,6 +2590,7 @@ dependencies = [
  "flotilla-terminal",
  "flotilla-tracing",
  "flotilla-vcs",
+ "flotilla-verbs",
  "futures",
  "hegeltest",
  "indexmap",
@@ -2721,6 +2730,7 @@ dependencies = [
  "rigging-replay-testkit",
  "rigging-ssh",
  "rigging-tls",
+ "rigging-verbs",
  "rusqlite",
  "serde",
  "serde_json",
@@ -3643,6 +3653,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "flotilla-presentation"
+version = "0.1.0"
+dependencies = [
+ "flotilla-build-features",
+ "flotilla-cbor",
+ "memchr",
+ "schemars",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "flotilla-presentation-bake"
+version = "0.1.0"
+dependencies = [
+ "binnacle-layout",
+ "flotilla-build-features",
+ "flotilla-cbor",
+ "flotilla-presentation",
+ "hashbrown 0.16.1",
+ "indexmap",
+ "memchr",
+ "serde",
+ "serde_json",
+ "serde_yml",
+]
+
+[[package]]
 name = "flotilla-projections"
 version = "0.1.0"
 dependencies = [
@@ -3669,6 +3707,7 @@ dependencies = [
  "flotilla-issue-tracker",
  "flotilla-manifest",
  "flotilla-observation",
+ "flotilla-presentation-bake",
  "flotilla-protocol",
  "flotilla-protocol-testkit",
  "flotilla-provider-runtime",
@@ -4190,6 +4229,8 @@ dependencies = [
  "flotilla-cli",
  "flotilla-client",
  "flotilla-daemon-api",
+ "flotilla-presentation",
+ "flotilla-presentation-bake",
  "ratatui",
  "rigging-tls",
  "serde_json",
@@ -4379,6 +4420,7 @@ dependencies = [
  "flotilla-build-features-os",
  "flotilla-build-features-tracing",
  "flotilla-build-features-types",
+ "flotilla-presentation",
  "flotilla-protocol",
  "flotilla-schema",
  "flotilla-schema-derive",
@@ -6885,6 +6927,17 @@ source = "git+https://github.com/flotilla-org/rigging?branch=main#c68e2202514865
 dependencies = [
  "reqwest 0.13.2",
  "rustls",
+]
+
+[[package]]
+name = "rigging-verbs"
+version = "0.1.0"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#c68e22025148658f376ffb7f362b0e1c52ec97e3"
+dependencies = [
+ "rigging-condition",
+ "serde",
+ "serde_json",
+ "uuid",
 ]
 
 [[package]]

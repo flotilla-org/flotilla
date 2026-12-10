@@ -14,6 +14,14 @@ quote = "1"
 # Purser's certificate parsing (x509-parser, through rcgen) takes displaydoc with `std`.
 displaydoc = "0.2"
 libc = { workspace = true }
+# A build script baking verb and view files (flotilla-presentation-bake) takes serde, serde_json
+# and serde_yml's maps on the host, with the features the target selects.
+serde = { version = "1", features = ["alloc", "derive", "rc"] }
+serde_core = { version = "1", features = ["alloc", "rc"] }
+serde_json = { version = "1", features = ["alloc", "float_roundtrip", "raw_value"] }
+memchr = "2"
+hashbrown = { version = "0.16", features = ["raw-entry"] }
+indexmap = { version = "2", features = ["serde"] }
 log = { version = "0.4", default-features = false, features = ["std"] }
 smallvec = { version = "1", default-features = false, features = ["const_generics", "const_new"] }
 syn = { version = "2", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
