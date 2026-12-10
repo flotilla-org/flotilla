@@ -42,9 +42,16 @@ pub fn bake_into(manifest: &Path, out: &Path) -> Result<(), String> {
 }
 
 /// `manifest/dir/*.extension`, by name, each with its stem; the directory is watched for files
-/// added or removed.
+/// added or removed. A crate without the directory watches its manifest directory instead, which
+/// sees the directory created: Cargo treats a watched path that does not exist as always changed,
+/// so watching the absent directory reran the bake, and rebuilt the crate and every dependent, on
+/// every Cargo invocation.
 fn files(manifest: &Path, dir: &str, extension: &str) -> Result<Vec<(PathBuf, String)>, String> {
     let dir = manifest.join(dir);
+    if !dir.is_dir() {
+        println!("cargo:rerun-if-changed={}", manifest.display());
+        return Ok(Vec::new());
+    }
     println!("cargo:rerun-if-changed={}", dir.display());
     let Ok(entries) = fs::read_dir(&dir) else { return Ok(Vec::new()) };
     let mut files = Vec::new();
