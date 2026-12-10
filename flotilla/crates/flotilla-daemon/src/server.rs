@@ -18,11 +18,10 @@ pub use http::{HookEndpoint, HookLaunch};
 pub use tender_callers::{main_socket_caller, MainSocketCaller};
 
 use std::{
-    collections::HashMap,
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicUsize, Ordering},
         Arc,
     },
     time::Duration,
@@ -50,7 +49,7 @@ use self::{
     environment_sockets::EnvironmentSocketRegistry,
     peer_connection::PeerConnection,
     peer_runtime::PeerRuntime,
-    remote_commands::{ForwardedCommandMap, PendingRemoteCancelMap, PendingRemoteCommandMap, RemoteCommandRouter},
+    remote_commands::RemoteCommandRouter,
     shared::{sync_peer_query_state, SocketPeerSender},
 };
 use crate::{
@@ -140,17 +139,7 @@ pub(crate) enum PeerConnectionEvent {
 }
 
 pub fn build_remote_command_router(daemon: &Arc<InProcessDaemon>, peer_manager: &Arc<Mutex<PeerManager>>) -> RemoteCommandRouter {
-    let pending_remote_commands: PendingRemoteCommandMap = Arc::new(Mutex::new(HashMap::new()));
-    let forwarded_commands: ForwardedCommandMap = Arc::new(Mutex::new(HashMap::new()));
-    let pending_remote_cancels: PendingRemoteCancelMap = Arc::new(Mutex::new(HashMap::new()));
-    RemoteCommandRouter::new(
-        Arc::clone(daemon),
-        Arc::clone(peer_manager),
-        pending_remote_commands,
-        forwarded_commands,
-        pending_remote_cancels,
-        Arc::new(AtomicU64::new(1 << 62)),
-    )
+    RemoteCommandRouter::new(Arc::clone(daemon), Arc::clone(peer_manager))
 }
 
 fn build_peer_manager(
@@ -206,9 +195,7 @@ pub fn spawn_embedded_peer_networking(daemon: Arc<InProcessDaemon>, config: &Con
         });
     }
     let (inbound_peer_tx, inbound_peer_rx) = mpsc::channel(256);
-    let remote_command_router = build_remote_command_router(&daemon, &peer_manager);
-    let (handle, _peer_connected_tx) =
-        spawn_peer_networking_runtime(daemon, peer_manager, Some(inbound_peer_rx), inbound_peer_tx, remote_command_router);
+    let (handle, _peer_connected_tx) = PeerRuntime::new(daemon, peer_manager, Some(inbound_peer_rx), inbound_peer_tx).spawn();
     Ok(handle)
 }
 
@@ -687,14 +674,8 @@ impl DaemonServer {
         });
 
         let peer_manager = self.peer_manager;
-        let (peer_runtime_handle, peer_connected_tx) = PeerRuntime::new(
-            Arc::clone(&daemon),
-            Arc::clone(&peer_manager),
-            inbound_peer_rx,
-            inbound_peer_tx.clone(),
-            remote_command_router.clone(),
-        )
-        .spawn();
+        let (peer_runtime_handle, peer_connected_tx) =
+            PeerRuntime::new(Arc::clone(&daemon), Arc::clone(&peer_manager), inbound_peer_rx, inbound_peer_tx.clone()).spawn();
 
         // SIGTERM handler
         let mut sigterm =
@@ -881,16 +862,6 @@ fn publish_socket_path(discovery_path: &Path, socket_path: &Path) -> Result<(), 
         return Err(format!("failed to publish daemon socket path at {}: {error}", discovery_path.display()));
     }
     Ok(())
-}
-
-fn spawn_peer_networking_runtime(
-    daemon: Arc<InProcessDaemon>,
-    peer_manager: Arc<Mutex<PeerManager>>,
-    inbound_peer_rx: Option<mpsc::Receiver<InboundPeerEnvelope>>,
-    inbound_peer_tx: mpsc::Sender<InboundPeerEnvelope>,
-    remote_command_router: RemoteCommandRouter,
-) -> (tokio::task::JoinHandle<()>, mpsc::UnboundedSender<PeerConnectionEvent>) {
-    PeerRuntime::new(daemon, peer_manager, inbound_peer_rx, inbound_peer_tx, remote_command_router).spawn()
 }
 
 /// Handle a single client connection.

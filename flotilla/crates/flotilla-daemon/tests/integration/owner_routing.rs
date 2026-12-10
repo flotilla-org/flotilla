@@ -5,10 +5,20 @@
 use std::time::Duration;
 
 use flotilla_core::owner_calls::Called;
-use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
+use std::{collections::BTreeSet, sync::Arc};
+
+use flotilla_daemon_testkit::daemon::{ForgeTransport, TestDaemon, NAMESPACE};
+use flotilla_dummy_fleet::catalog;
 use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FULFILMENT_KIND};
-use flotilla_protocol::{commands::CommandValue, result_set::front_door_publication_name, CommandAction};
-use flotilla_resources::{Convoy, Host, ResourceObject, WorkflowTemplate};
+use flotilla_protocol::{
+    call::{CallEvent, CommandCall},
+    commands::CommandValue,
+    result_set::front_door_publication_name,
+    versions::{self, Interface},
+    Command, CommandAction, CommandCaller, PrincipalRef, RepoSelector,
+};
+use flotilla_provider_runtime::{ChannelLabel, CommandOutput, CommandRunner, HttpClient};
+use flotilla_resources::{Convoy, Forge, ForgeKind, ForgeSpec, Host, Repository, RepositorySpec, ResourceObject, WorkflowTemplate};
 use tender_types::{api::PublicationEntry, Availability};
 
 use crate::logged;
@@ -139,16 +149,233 @@ async fn a_home_that_stops_answering_behind_its_published_door_is_followed_once_
     assert!(!logs.text().contains(&unfollowed), "the door stayed published: {}", logs.text());
 }
 
-// A call arriving through a Binding of the home's front door is the calling host's, by the name the
-// home's Trusted Group gives it, never the user's: a call one host does not make of another is
-// refused naming that host.
+// A call runs its command at the home and streams its progress there before its outcome.
 #[tokio::test(start_paused = true)]
-async fn a_caller_through_the_front_door_is_the_calling_host() {
+async fn a_call_streams_the_commands_progress_before_its_outcome() {
+    let (here, there, _peering, convoy) = convoy_homed_at_the_other(true).await;
+    let call = CommandCall { command: Command::builder().action(reconcile_now(&convoy)).build(), on_behalf_of: None };
+    let (called, progress) = here.call_home(&there.home(), call).await;
+    let Called::Answered(answer) = &called else { panic!("answered by the home: {called:?}") };
+    assert!(matches!(&**answer, CommandValue::ResourceReconciled { name, .. } if *name == convoy), "{answer:?}");
+    assert!(matches!(progress.first(), Some(CallEvent::Started { .. })), "{progress:?}");
+}
+
+// A host's call names the person it acts for, and the home runs the command as theirs.
+#[tokio::test(start_paused = true)]
+async fn a_hosts_call_runs_as_the_person_it_acts_for() {
     let (here, there, _peering, _convoy) = convoy_homed_at_the_other(true).await;
-    let refused = here.call_home(&there.home(), CommandAction::QueryHostList {}).await;
-    let Called::Answered(answer) = &refused else { panic!("answered by the home: {refused:?}") };
+    let alice = PrincipalRef { namespace: NAMESPACE.into(), name: "alice".into() };
+    let call = CommandCall {
+        command: Command::builder().action(catalog::dispatch("for-alice", CrewMix::Coder.workflow_name(), DUMMY_FULFILMENT_KIND)).build(),
+        on_behalf_of: Some(CommandCaller { principal_ref: alice.clone(), process: None, crew: None, host: None }),
+    };
+    let (called, _) = here.call_home(&there.home(), call).await;
+    assert!(matches!(&called, Called::Answered(answer) if matches!(**answer, CommandValue::ConvoyStarted { .. })), "{called:?}");
+    let started = there.wait("alice's convoy", |convoy: &ResourceObject<Convoy>| convoy.spec.role == "for-alice").await;
+    assert_eq!(started.spec.dispatching_principal_ref, alice);
+}
+
+/// The home's `gh`: opening a change request in the browser starts and never finishes, until the
+/// work asking for it is dropped.
+#[derive(Default)]
+struct BrowserThatNeverOpens {
+    opening: tokio::sync::Notify,
+    abandoned: tokio::sync::Notify,
+}
+
+/// Notifies `abandoned` when the opening it stands for is dropped.
+struct Opening<'a>(&'a tokio::sync::Notify);
+
+impl Drop for Opening<'_> {
+    fn drop(&mut self) {
+        self.0.notify_one();
+    }
+}
+
+#[async_trait::async_trait]
+impl CommandRunner for BrowserThatNeverOpens {
+    async fn run(&self, cmd: &str, args: &[&str], _cwd: &std::path::Path, _label: &ChannelLabel) -> Result<String, String> {
+        match (cmd, args) {
+            ("gh", ["pr", "view", .., "--web"]) => {
+                let _opening = Opening(&self.abandoned);
+                self.opening.notify_one();
+                std::future::pending().await
+            }
+            ("git", ["--version"]) => Ok("git version 2.43.0".into()),
+            ("gh", ["--version"]) => Ok("gh version 2.49.0".into()),
+            _ => Err(format!("{cmd} {args:?} is not available")),
+        }
+    }
+
+    async fn run_output(&self, cmd: &str, args: &[&str], cwd: &std::path::Path, label: &ChannelLabel) -> Result<CommandOutput, String> {
+        self.run(cmd, args, cwd, label).await.map(|stdout| CommandOutput { stdout, stderr: String::new(), exit_code: Some(0) })
+    }
+
+    async fn exists(&self, cmd: &str, _args: &[&str]) -> bool {
+        matches!(cmd, "gh" | "git")
+    }
+}
+
+/// Answers no HTTP: the home's GitHub is reached through `gh`.
+struct NoHttp;
+
+#[async_trait::async_trait]
+impl HttpClient for NoHttp {
+    async fn execute(&self, request: reqwest::Request, _label: &ChannelLabel) -> Result<http::Response<bytes::Bytes>, String> {
+        Err(format!("{} {} is not available", request.method(), request.url()))
+    }
+}
+
+// Closing a call cancels its command at the home: the work it started there is dropped.
+#[tokio::test(start_paused = true)]
+async fn closing_a_call_cancels_its_command_at_the_home() {
+    let browser = Arc::new(BrowserThatNeverOpens::default());
+    let forges = ForgeTransport { http: Arc::new(NoHttp), commands: Arc::clone(&browser) as Arc<dyn CommandRunner> };
+    let (here, there) = tokio::join!(
+        TestDaemon::builder().settings("host_name = \"here\"\n").tender(true).start(),
+        TestDaemon::builder().settings("host_name = \"there\"\n").tender(true).forges(forges).start()
+    );
+    TestDaemon::trust(&here, &there).await;
+    let spec = github_repository(&there).await;
+
+    let command = Command::builder()
+        .action(CommandAction::OpenChangeRequest { id: "7".into() })
+        .context_repo(RepoSelector::Repository(spec.key()))
+        .build();
+    let home = there.home();
+    let call = here.call_home(&home, CommandCall { command, on_behalf_of: None });
+    tokio::select! {
+        called = call => panic!("the browser never opens, yet the call ended: {called:?}"),
+        () = browser.opening.notified() => {}
+    }
+    tokio::time::timeout(Duration::from_secs(60), browser.abandoned.notified())
+        .await
+        .expect("the home dropped the command's work once its call closed");
+}
+
+/// The home's `gh`, recording each change request it opens in the browser.
+#[derive(Default)]
+struct Browser {
+    opened: std::sync::Mutex<Vec<String>>,
+}
+
+#[async_trait::async_trait]
+impl CommandRunner for Browser {
+    async fn run(&self, cmd: &str, args: &[&str], _cwd: &std::path::Path, _label: &ChannelLabel) -> Result<String, String> {
+        match (cmd, args) {
+            ("gh", ["pr", "view", id, .., "--web"]) => {
+                self.opened.lock().expect("opened").push((*id).to_owned());
+                Ok(String::new())
+            }
+            ("git", ["--version"]) => Ok("git version 2.43.0".into()),
+            ("gh", ["--version"]) => Ok("gh version 2.49.0".into()),
+            _ => Err(format!("{cmd} {args:?} is not available")),
+        }
+    }
+
+    async fn run_output(&self, cmd: &str, args: &[&str], cwd: &std::path::Path, label: &ChannelLabel) -> Result<CommandOutput, String> {
+        self.run(cmd, args, cwd, label).await.map(|stdout| CommandOutput { stdout, stderr: String::new(), exit_code: Some(0) })
+    }
+
+    async fn exists(&self, cmd: &str, _args: &[&str]) -> bool {
+        matches!(cmd, "gh" | "git")
+    }
+}
+
+/// A GitHub repository declared at `daemon`, whose forge it reaches through `gh`.
+async fn github_repository(daemon: &TestDaemon) -> RepositorySpec {
+    let github = ForgeSpec::builder()
+        .forge_id("github".into())
+        .kind(ForgeKind::Github)
+        .hosts(BTreeSet::from(["github.com".into()]))
+        .https_url("https://github.com".into())
+        .git_ssh_host("github.com".into())
+        .build();
+    daemon.apply::<Forge>("github", github.clone()).await;
+    let spec = RepositorySpec::remote("https://github.com/acme/app").expect("remote").on_forge(&github).expect("Forge identity");
+    daemon.apply::<Repository>(&spec.key().to_string(), spec.clone()).await;
+    spec
+}
+
+// `host NAME ...` runs any command at that host's home, through its front door.
+#[tokio::test(start_paused = true)]
+async fn a_command_for_another_host_runs_there() {
+    let browser = Arc::new(Browser::default());
+    let forges = ForgeTransport { http: Arc::new(NoHttp), commands: Arc::clone(&browser) as Arc<dyn CommandRunner> };
+    let (here, there) = tokio::join!(
+        TestDaemon::builder().settings("host_name = \"here\"\n").tender(true).start(),
+        TestDaemon::builder().settings("host_name = \"there\"\n").tender(true).forges(forges).start()
+    );
+    TestDaemon::trust(&here, &there).await;
+    let repository = github_repository(&there).await.key();
+    here.wait("the other host's repository followed", |record: &ResourceObject<Repository>| record.metadata.name == repository.to_string())
+        .await;
+    let opened = here.execute_at(&there.home(), Some(&repository), CommandAction::OpenChangeRequest { id: "7".into() }).await;
+    assert_eq!(opened, CommandValue::Ok);
+    assert_eq!(*browser.opened.lock().expect("opened"), vec!["7".to_owned()]);
+}
+
+/// `call` posted to the front door served at `socket`, stating the host interface `versions`:
+/// the response's status and body.
+async fn post_call(socket: &std::path::Path, versions: &str, call: &CommandCall) -> (hyper::StatusCode, Vec<u8>) {
+    use http_body_util::BodyExt;
+    let stream = tokio::net::UnixStream::connect(socket).await.expect("connect to the main socket");
+    let (mut sender, connection) = hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream)).await.expect("handshake");
+    tokio::spawn(connection);
+    let request = hyper::Request::post("/v1/commands")
+        .header(hyper::header::HOST, "flotilla.local")
+        .header(hyper::header::ACCEPT, "application/jsonl")
+        .header(hyper::header::CONTENT_TYPE, "application/json")
+        .header(versions::HEADER, versions)
+        .body(http_body_util::Full::new(bytes::Bytes::from(serde_json::to_vec(call).expect("encode the call"))))
+        .expect("request");
+    let response = sender.send_request(request).await.expect("response");
+    let status = response.status();
+    (status, response.into_body().collect().await.expect("body").to_bytes().to_vec())
+}
+
+// Only another host's flotillad may name whom a call acts for: this machine's user is refused.
+#[tokio::test(start_paused = true)]
+async fn a_call_acting_for_someone_is_refused_from_anyone_but_a_host() {
+    let daemon = TestDaemon::builder().start().await;
+    let sockets = tempfile::Builder::new().prefix("oc-").tempdir_in("/tmp").expect("socket directory");
+    let socket = sockets.path().join("main.sock");
+    let _serving = daemon.serve_socket(&socket);
+    let alice = PrincipalRef { namespace: NAMESPACE.into(), name: "alice".into() };
+    let call = CommandCall {
+        command: Command::builder().action(CommandAction::QueryHostList {}).build(),
+        on_behalf_of: Some(CommandCaller { principal_ref: alice, process: None, crew: None, host: None }),
+    };
+    let (status, body) = post_call(&socket, &Interface::Hosts.range().to_string(), &call).await;
+    assert_eq!(status, hyper::StatusCode::FORBIDDEN, "{}", String::from_utf8_lossy(&body));
+    assert!(String::from_utf8_lossy(&body).contains("only another host's flotillad names whom a call acts for"));
+}
+
+// A call from a build sharing no version of the host interface with the home is refused, naming
+// both ranges.
+#[tokio::test(start_paused = true)]
+async fn a_call_sharing_no_host_interface_version_is_refused_naming_both() {
+    let daemon = TestDaemon::builder().start().await;
+    let sockets = tempfile::Builder::new().prefix("oc-").tempdir_in("/tmp").expect("socket directory");
+    let socket = sockets.path().join("main.sock");
+    let _serving = daemon.serve_socket(&socket);
+    let call = CommandCall { command: Command::builder().action(CommandAction::QueryHostList {}).build(), on_behalf_of: None };
+    let (status, body) = post_call(&socket, "1-1", &call).await;
+    let refusal = String::from_utf8_lossy(&body);
+    assert_eq!(status, hyper::StatusCode::CONFLICT, "{refusal}");
+    assert!(refusal.contains("1-1") && refusal.contains(&Interface::Hosts.range().to_string()), "{refusal}");
+}
+
+// A home asked to run a command whose record is homed elsewhere refuses, naming the real home: a
+// call is not forwarded.
+#[tokio::test(start_paused = true)]
+async fn a_call_about_a_record_homed_elsewhere_is_refused_naming_its_home() {
+    let (here, there, _peering, convoy) = convoy_homed_at_the_other(true).await;
+    let call = CommandCall { command: Command::builder().action(reconcile_now(&convoy)).build(), on_behalf_of: None };
+    let (called, _) = there.call_home(&here.home(), call).await;
+    let Called::Answered(answer) = &called else { panic!("answered by the home asked: {called:?}") };
     let CommandValue::Error { message } = &**answer else { panic!("refused: {answer:?}") };
-    assert!(message.starts_with("host:here may not "), "{message}");
+    assert!(message.contains("runs at its home on there") && message.contains(&there.home()), "{message}");
 }
 
 /// Whether `listed` has `home`'s front door available.

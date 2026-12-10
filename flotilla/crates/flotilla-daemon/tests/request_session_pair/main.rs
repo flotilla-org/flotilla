@@ -2538,12 +2538,10 @@ async fn definition_mutations_from_another_host_run_at_its_home() {
         matches!(&result, CommandValue::Unreached { record, host, .. } if record == "WorkflowTemplate stranded-template" && host == "feta-root"),
         "{result:?}"
     );
-    let error = topology
-        .client
-        .execute(template_mutation(namespace, "stranded-template", true))
-        .await
-        .expect_err("an unreachable home refuses the delete");
-    assert!(error.starts_with("resource origin feta-root is unreachable"), "{error}");
+    let id = topology.client.execute(template_mutation(namespace, "stranded-template", true)).await.expect("dispatch the delete");
+    let (_, result) = await_command_finished(&mut events, id).await;
+    let CommandValue::Error { message } = &result else { panic!("an unreachable home refuses the delete: {result:?}") };
+    assert!(message.starts_with("resource origin feta-root is unreachable"), "{message}");
     assert!(!held_here("stranded-template").await, "the refused edit wrote no copy here");
     let read = leader.resource_reads().keyed::<WorkflowTemplate>().get_read(namespace, "stranded-template").await.expect("kept");
     assert_eq!(read.object.spec, spec, "feta's declaration stands");

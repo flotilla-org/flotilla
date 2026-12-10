@@ -434,11 +434,17 @@ impl TestDaemon {
         self.daemon.home_named(home).await
     }
 
-    /// Run `action` at `home` through its front door, as the daemon does for work about a record
-    /// that home owns.
-    pub async fn call_home(&self, home: &str, action: CommandAction) -> flotilla_core::owner_calls::Called {
+    /// Make `call` at `home` through its front door, as the daemon does for a command whose home
+    /// that is: what came of it, and the progress the home streamed before it.
+    pub async fn call_home(
+        &self,
+        home: &str,
+        call: flotilla_protocol::call::CommandCall,
+    ) -> (flotilla_core::owner_calls::Called, Vec<flotilla_protocol::call::CallEvent>) {
         let calls = self.daemon.owner_calls().expect("the way to other homes is installed");
-        calls.call(home, action, flotilla_core::owner_calls::ANSWER_DEADLINE).await
+        let mut progress = Vec::new();
+        let called = calls.call(home, call, &mut |event| progress.push(event)).await;
+        (called, progress)
     }
 
     /// Restart the daemon over the same store, as a process restart does.
@@ -535,6 +541,17 @@ impl TestDaemon {
     pub async fn execute(&self, action: CommandAction) -> CommandValue {
         let value = self.operator.execute(action, None).await;
         value
+    }
+
+    /// [`TestDaemon::execute`] at the host whose home is `home`, as `flotilla host NAME ...` sends
+    /// a command, in `repository` when one is given.
+    pub async fn execute_at(&self, home: &str, repository: Option<&RepositoryKey>, action: CommandAction) -> CommandValue {
+        let command = flotilla_protocol::Command::builder()
+            .node_id(flotilla_protocol::NodeId::new(home))
+            .action(action)
+            .maybe_context_repo(repository.cloned().map(RepoSelector::Repository))
+            .build();
+        self.operator.execute_command(command).await
     }
 
     /// The tokens of what the operator's commands wrote: each home's furthest position their
@@ -1280,7 +1297,11 @@ impl Operator {
 
     /// Send `action` and return its value, as `flotilla` does for each command.
     async fn execute(&self, action: CommandAction, repository: Option<RepoSelector>) -> CommandValue {
-        let command = flotilla_protocol::Command::builder().action(action).maybe_context_repo(repository).build();
+        self.execute_command(flotilla_protocol::Command::builder().action(action).maybe_context_repo(repository).build()).await
+    }
+
+    /// Send `command` and return its value.
+    async fn execute_command(&self, command: flotilla_protocol::Command) -> CommandValue {
         if command.action.is_query() {
             return self
                 .client

@@ -33,10 +33,8 @@ use uuid::Uuid;
 
 use super::{auth::command_caller, CallerAuth, RouterState};
 use crate::server::{
-    client_connection::QuerySubscriptions,
-    environment_supervision,
-    remote_commands::RemoteCommandRouter,
-    request_dispatch::{host_refusal, RequestDispatcher},
+    client_connection::QuerySubscriptions, environment_supervision, remote_commands::RemoteCommandRouter,
+    request_dispatch::RequestDispatcher,
 };
 
 const COMMAND_LIMIT: usize = 1024 * 1024;
@@ -335,10 +333,6 @@ pub(super) async fn handle(
         Ok(r) => r,
         Err(e) => return refuse(encoding, StatusCode::BAD_REQUEST, e.to_string()),
     };
-    // A host may make only the calls one host makes of another: any other is its authorization's refusal.
-    if let Some(refusal) = host_refusal(&caller, &rpc) {
-        return encoding.error_code(StatusCode::FORBIDDEN, "unauthorized", refusal);
-    }
     if matches!(rpc, RpcRequest::ArtifactPut { .. } | RpcRequest::ArtifactGet { .. })
         && !matches!(authenticated, CallerAuth::Socket(_) | CallerAuth::Environment { .. })
     {
@@ -714,7 +708,7 @@ fn cancel_status(class: DispatcherErrorClass, state: &CommandState) -> StatusCod
     }
 }
 
-fn error_status(class: DispatcherErrorClass) -> StatusCode {
+pub(super) fn error_status(class: DispatcherErrorClass) -> StatusCode {
     match class {
         DispatcherErrorClass::InvalidInput => StatusCode::BAD_REQUEST,
         DispatcherErrorClass::Forbidden => StatusCode::FORBIDDEN,
@@ -878,22 +872,6 @@ mod tests {
                 assert_eq!(reply.0, StatusCode::FORBIDDEN);
                 assert_eq!(reply.1["message"], "a hook token reaches only the hook routes");
             }
-        }
-    }
-
-    // Another host's flotillad refused a command route is refused as unauthorized, naming itself,
-    // as the user-only routes refuse it.
-    #[tokio::test]
-    async fn a_host_refused_a_command_route_is_unauthorized() {
-        let h = Harness::new().await;
-        let host = CallerAuth::Host(flotilla_protocol::CallerHost { name: "there".into(), instance: "there-instance".into() });
-        for (method, path, body) in
-            [("POST", "/v1/shutdown", None), ("GET", "/v1/repos", None), ("POST", "/v1/commands", Some(watch_command()))]
-        {
-            let reply = h.call(method, path, body, false, host.clone()).await;
-            assert_eq!(reply.0, StatusCode::FORBIDDEN, "{path}: {}", reply.1);
-            assert_eq!(reply.1["code"], "unauthorized", "{path}");
-            assert!(reply.1["message"].as_str().is_some_and(|message| message.starts_with("host:there may not ")), "{path}: {}", reply.1);
         }
     }
 
