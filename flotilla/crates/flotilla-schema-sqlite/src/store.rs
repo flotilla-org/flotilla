@@ -122,6 +122,10 @@ pub struct Snapshot {
     /// records each as an entry of the resource, so a replica reads it as the home does.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub entries: Vec<CarriedEntry>,
+    /// A closed kind's record marked unread: an entry named a part this build does not declare,
+    /// so its rows are not the record.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unread: bool,
 }
 
 /// An earlier entry a [`Snapshot`] carries, with the change it belongs to.
@@ -148,6 +152,9 @@ impl Snapshot {
     pub fn into_value<K: Kind>(self) -> Result<K, StoreError> {
         if self.kind != K::CODE {
             return Err(DecodeError::WrongKind { expected: K::KIND.to_owned(), found: self.kind.to_string() }.into());
+        }
+        if self.unread {
+            return Err(StoreError::Unread { kind: self.kind, name: self.name });
         }
         Ok(Decoder::decode::<K>(self.rows)?.with_identity(&self.name, self.version))
     }
@@ -2378,6 +2385,9 @@ impl Ctx<'_> {
             for (table, rows) in snapshot.rows.tables.iter().enumerate().skip(1) {
                 ops.extend(rows.iter().map(|row| Op::Insert { table, key: row.key.clone(), values: row.values.clone() }));
             }
+            if snapshot.unread {
+                ops.push(Op::Unread);
+            }
             self.put_objects(&snapshot.rows.objects)?;
             self.check_objects(&ops, &snapshot.rows.objects)?;
             self.execute(snapshot.kind, id, &ops, sequence, None)?;
@@ -2593,6 +2603,12 @@ impl Ctx<'_> {
                     let sql = &self.sql(code)?.root_delete;
                     if self.conn.prepare_cached(sql)?.execute(params![id.0, expected])? == 0 {
                         return Ok(false);
+                    }
+                }
+                Op::Unread => {
+                    if let Some((mark, _)) = &self.sql(code)?.unread {
+                        let mark = mark.clone();
+                        self.conn.prepare_cached(&mark)?.execute([id.0])?;
                     }
                 }
             }
@@ -2910,6 +2926,10 @@ impl Ctx<'_> {
             }
         }
         rows.sort();
+        let unread = match &self.sql(identity.kind)?.unread {
+            Some((_, read)) => conn.prepare_cached(read)?.query_row([id.0], |row| row.get(0))?,
+            None => false,
+        };
         Ok(Some(Snapshot {
             kind: identity.kind,
             name: identity.name,
@@ -2919,6 +2939,7 @@ impl Ctx<'_> {
             cause: None,
             created_at: None,
             entries: Vec::new(),
+            unread,
         }))
     }
 

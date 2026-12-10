@@ -146,6 +146,17 @@ mod pass_closed {
     }
 }
 
+mod pass_later {
+    use flotilla_schema::Stored;
+
+    #[derive(Debug, Clone, PartialEq, Eq, Stored)]
+    #[store(kind = "Pass", code = "k4", closed)]
+    pub struct Pass {
+        pub holder: String,
+        pub gate: Option<String>,
+    }
+}
+
 fn earlier_kinds() -> KindRegistry {
     let mut kinds = KindRegistry::new();
     kinds.register::<earlier::Ticket>().expect("earlier ticket");
@@ -357,6 +368,47 @@ fn a_closed_kinds_table_gains_its_unread_column_at_open() {
         .collect::<rusqlite::Result<_>>()
         .expect("columns");
     assert_eq!(columns, ["id", "version", "holder", "unread"]);
+}
+
+// Behaviour: an earlier build applies a later home's passes, of a kind both declare closed. The
+// pass whose entries name a field the earlier build does not declare is marked unread and loads as
+// unknown, through a later edit naming only declared fields too; the pass naming none loads as
+// written. A snapshot of the marked pass carries the mark.
+#[test]
+fn a_later_homes_entry_naming_an_undeclared_field_marks_a_closed_kinds_record_unread() {
+    let kinds = |later: bool| {
+        let mut kinds = KindRegistry::new();
+        if later {
+            kinds.register::<pass_later::Pass>().expect("later pass");
+        } else {
+            kinds.register::<pass_closed::Pass>().expect("earlier pass");
+        }
+        kinds
+    };
+    let mut far = Store::open(Connection::open_in_memory().expect("SQLite"), "far", kinds(true)).expect("later home");
+    let mut write = far.write().expect("write");
+    let gated = write.insert("gated", &pass_later::Pass { holder: "robin".into(), gate: Some("north".into()) }, &origin()).expect("pass");
+    write.insert("open", &pass_later::Pass { holder: "sam".into(), gate: None }, &origin()).expect("pass");
+    let current = write.load::<pass_later::Pass>(gated.id).expect("load").expect("present");
+    write.update(&current, &pass_later::Pass { holder: "kim".into(), ..current.value.clone() }, &origin()).expect("edit");
+    write.commit().expect("commit");
+    let entries = far.read().expect("read").changes_since("far", 0, 10).expect("log");
+    assert_eq!(entries.len(), 3);
+
+    let mut near = Store::open(Connection::open_in_memory().expect("SQLite"), "near", kinds(false)).expect("earlier store");
+    let mut write = near.write().expect("write");
+    carry_changes(&mut far, &mut write, &entries);
+    for entry in &entries {
+        assert!(matches!(write.apply(entry), Ok(Applied::Applied(_))), "{entry:?}");
+    }
+    write.commit().expect("commit");
+    assert_eq!(load::<pass_closed::Pass>(&mut near, "open", "far"), pass_closed::Pass { holder: "sam".into() });
+    let mut read = near.read().expect("read");
+    let id = read.resolve(pass_closed::Pass::CODE, "gated", "far").expect("resolve").expect("stored");
+    let refused = read.load::<pass_closed::Pass>(id).map(|loaded| loaded.map(|loaded| loaded.value));
+    assert!(matches!(&refused, Err(StoreError::Unread { name, .. }) if name == "gated"), "{refused:?}");
+    let snapshot = read.load_snapshot(id).expect("snapshot").expect("held");
+    assert!(snapshot.unread, "{snapshot:?}");
 }
 
 /// One round of `far`'s stream into `near`, from where `near` holds it, as the daemon asks.

@@ -89,6 +89,8 @@ pub(crate) struct KindSql {
     pub edges: Vec<Code>,
     /// The root state an edge moves, and its label codes: what an entry's `from` and `to` name.
     pub edge_state: Option<(String, Vec<Code>)>,
+    /// A closed kind's marking of a record unread, and its read: see [`flotilla_schema::TableSet::closed`].
+    pub unread: Option<(String, String)>,
 }
 
 /// One index's page queries. Each selects `id` then the order columns, filters by the index's own
@@ -164,6 +166,12 @@ impl KindSql {
             ),
             edges: set.edges.clone(),
             edge_state: set.edge_state().map(|(field, codes)| (field.name.clone(), codes)),
+            unread: set.closed().then(|| {
+                (
+                    format!("UPDATE {root} SET \"unread\" = 1 WHERE \"id\" = ?1"),
+                    format!("SELECT \"unread\" IS NOT NULL FROM {root} WHERE \"id\" = ?1"),
+                )
+            }),
         }
     }
 
@@ -195,6 +203,10 @@ impl KindSql {
         out.push((format!("{root} version"), self.root_version.clone()));
         for (field, sql) in &self.labels {
             out.push((format!("{root} label {field}"), sql.clone()));
+        }
+        if let Some((mark, read)) = &self.unread {
+            out.push((format!("{root} mark unread"), mark.clone()));
+            out.push((format!("{root} unread"), read.clone()));
         }
         for index in self.indexes.values() {
             out.push((format!("index {} first", index.object), index.first.clone()));

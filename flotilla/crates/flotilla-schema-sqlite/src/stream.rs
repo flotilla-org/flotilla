@@ -242,6 +242,7 @@ fn resource_chunks(snapshot: &Snapshot, send: &mut dyn FnMut(&[u8]) -> Result<()
                 created_at: snapshot.created_at,
                 // The first chunk is the one the follower assembles the rest into.
                 entries: if sent == 1 { snapshot.entries.clone() } else { Vec::new() },
+                unread: snapshot.unread,
             };
             let bytes = FRAMING.encode(&Frame::ResourceChunk { value, last: sent == total }).map_err(|error| {
                 if matches!(error.kind(), flotilla_cbor::ErrorKind::MessageLimit | flotilla_cbor::ErrorKind::ElementLimit) {
@@ -744,6 +745,7 @@ mod tests {
             cause: None,
             created_at: None,
             entries: Vec::new(),
+            unread: false,
         }
     }
 
