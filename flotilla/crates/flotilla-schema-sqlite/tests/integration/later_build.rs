@@ -445,6 +445,57 @@ fn an_earlier_build_seeds_from_a_later_homes_snapshot() {
     assert_eq!(tail.expect("the tail applies").applied, 1);
 }
 
+// Behaviour: a snapshot names each table and column once, so a store restores another build's
+// rows of a kind both register by name. An earlier build seeds from a later home's tickets, which
+// hold an owner and labels it does not declare: they install, holding what it declares. A later
+// build seeds from an earlier home's ticket: it installs with no owner and no labels.
+#[test]
+fn a_snapshot_of_a_kind_another_build_widened_restores_by_name_both_ways() {
+    let mut later = Store::open(Connection::open_in_memory().expect("SQLite"), "far", later_kinds()).expect("later store");
+    let mut write = later.write().expect("write");
+    write.insert("parked", &later_ticket("parked", later::Phase::Parked), &origin()).expect("ticket");
+    write.commit().expect("commit");
+    let mut earlier = Store::open(Connection::open_in_memory().expect("SQLite"), "near", earlier_kinds()).expect("earlier store");
+    let seeded = Follower::new(&mut earlier).receive("far", |sink| stream::serve(&mut later, None, Timestamp(1), sink).map(|_| ()));
+    assert!(seeded.expect("the later home's snapshot installs").snapshot);
+    let ticket = load::<earlier::Ticket>(&mut earlier, "parked", "far");
+    assert_eq!(ticket.title, "parked");
+    assert!(matches!(ticket.phase.value, earlier::Phase::Unknown(code) if code.code().as_str() == "c3"));
+
+    let mut write = earlier.write().expect("write");
+    let own = earlier::Ticket { title: "earlier".into(), phase: State::new(earlier::Phase::Open, Timestamp(2)) };
+    write.insert("earlier", &own, &origin()).expect("ticket");
+    write.commit().expect("commit");
+    let seeded = Follower::new(&mut later).receive("near", |sink| stream::serve(&mut earlier, None, Timestamp(3), sink).map(|_| ()));
+    assert!(seeded.expect("the earlier home's snapshot installs").snapshot);
+    let ticket = load::<later::Ticket>(&mut later, "earlier", "near");
+    assert_eq!((ticket.title.as_str(), &ticket.phase.value, ticket.owner, ticket.labels), ("earlier", &later::Phase::Open, None, vec![]));
+}
+
+// Behaviour: an earlier build seeds from a later home's snapshot of a closed kind. The pass whose
+// snapshot holds a field the earlier build does not declare installs marked unread and loads as
+// unknown; the pass whose field is null loads as written.
+#[test]
+fn a_closed_kinds_snapshot_holding_an_undeclared_field_installs_unread() {
+    let mut kinds = KindRegistry::new();
+    kinds.register::<pass_later::Pass>().expect("later pass");
+    let mut far = Store::open(Connection::open_in_memory().expect("SQLite"), "far", kinds).expect("later home");
+    let mut write = far.write().expect("write");
+    write.insert("gated", &pass_later::Pass { holder: "robin".into(), gate: Some("north".into()) }, &origin()).expect("pass");
+    write.insert("open", &pass_later::Pass { holder: "sam".into(), gate: None }, &origin()).expect("pass");
+    write.commit().expect("commit");
+    let mut kinds = KindRegistry::new();
+    kinds.register::<pass_closed::Pass>().expect("earlier pass");
+    let mut near = Store::open(Connection::open_in_memory().expect("SQLite"), "near", kinds).expect("earlier store");
+    let seeded = Follower::new(&mut near).receive("far", |sink| stream::serve(&mut far, None, Timestamp(1), sink).map(|_| ()));
+    assert!(seeded.expect("the snapshot installs").snapshot);
+    assert_eq!(load::<pass_closed::Pass>(&mut near, "open", "far"), pass_closed::Pass { holder: "sam".into() });
+    let mut read = near.read().expect("read");
+    let id = read.resolve(pass_closed::Pass::CODE, "gated", "far").expect("resolve").expect("stored");
+    let refused = read.load::<pass_closed::Pass>(id).map(|loaded| loaded.map(|loaded| loaded.value));
+    assert!(matches!(&refused, Err(StoreError::Unread { name, .. }) if name == "gated"), "{refused:?}");
+}
+
 // Behaviour: a later table holding a column that is NOT NULL without a DEFAULT would refuse every
 // row this build writes, so this build refuses the store at open, naming the column.
 #[test]

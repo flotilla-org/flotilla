@@ -12,11 +12,12 @@
 //! carries is lost, and this build's rows hold what this build reads. A closed kind's record that
 //! loses a part this way is marked unread ([`Op::Unread`]): the parts it keeps are not the record.
 
-use flotilla_schema::{Change, ColumnDef, Effect, Named, Row, Step, TableRole, Value};
+use flotilla_schema::{Change, ColumnDef, Effect, Named, Row, Rows, Step, TableRole, Value};
 
 use crate::{
     error::{Malformed, StoreError},
     sql::{KindSql, TableSql},
+    store::TableHeader,
 };
 
 /// One row operation, in a kind's own table and field numbering. Keys exclude the owner.
@@ -359,6 +360,92 @@ impl KindSql {
         }
         if let Some(values) = root {
             ops.insert(0, Op::Root { values });
+        }
+        if left_out && self.unread.is_some() {
+            ops.push(Op::Unread);
+        }
+        Ok(ops)
+    }
+
+    /// Each table's header, as a snapshot sent to another store names its rows.
+    pub(crate) fn headers(&self) -> Vec<TableHeader> {
+        (0..self.tables.len())
+            .map(|table| {
+                let mut path = Vec::new();
+                let mut at = table;
+                while let Some(parent) = self.tables[at].parent {
+                    path.push(self.tables[at].field.clone());
+                    at = parent;
+                }
+                path.reverse();
+                let sql = &self.tables[table];
+                let names = |columns: &[ColumnDef]| columns.iter().map(|column| column.name.clone()).collect();
+                TableHeader { path, key: names(&sql.columns[..sql.key_len]), columns: names(sql.data()) }
+            })
+            .collect()
+    }
+
+    /// The row operations restoring `rows`, a snapshot's rows under `headers`, by name: a table,
+    /// key column or column this build does not declare is left out, and a column the snapshot
+    /// does not name takes its default. A closed kind's restore that leaves out a non-null part
+    /// ends with [`Op::Unread`].
+    pub(crate) fn lower_snapshot(&self, headers: &[TableHeader], rows: &Rows) -> Result<Vec<Op>, StoreError> {
+        let shape = || -> StoreError { Malformed::Shape { table: self.tables[0].name.clone() }.into() };
+        if headers.len() != rows.tables.len() || headers.first().is_none_or(|root| !root.path.is_empty()) {
+            return Err(shape());
+        }
+        let mut ops = Vec::new();
+        let mut left_out = false;
+        for (header, rows) in headers.iter().zip(&rows.tables) {
+            let mut table = Some(0);
+            for field in &header.path {
+                table = table.and_then(|parent| {
+                    self.child(parent, field, &[TableRole::Child, TableRole::Records, TableRole::History, TableRole::State])
+                });
+            }
+            let Some(table) = table else {
+                left_out |= !rows.is_empty();
+                continue;
+            };
+            let sql = &self.tables[table];
+            let place = |names: &[String], columns: &[ColumnDef]| -> Option<Vec<Option<usize>>> {
+                let at: Vec<Option<usize>> =
+                    columns.iter().map(|column| names.iter().position(|name| sql.current(name) == column.name)).collect();
+                // A name this build's columns do not hold is a later build's.
+                let held = at.iter().flatten().count();
+                (held == names.len()).then_some(at)
+            };
+            let key_at = place(&header.key, &sql.columns[..sql.key_len]).filter(|at| at.iter().all(Option::is_some));
+            let Some(key_at) = key_at else {
+                left_out |= !rows.is_empty();
+                continue;
+            };
+            let data = sql.data();
+            let values_at: Vec<Option<usize>> =
+                data.iter().map(|column| header.columns.iter().position(|name| sql.current(name) == column.name)).collect();
+            let unknown: Vec<usize> = (0..header.columns.len()).filter(|at| !values_at.contains(&Some(*at))).collect();
+            for row in rows {
+                if row.key.len() != header.key.len() || row.values.len() != header.columns.len() {
+                    return Err(shape());
+                }
+                left_out |= unknown.iter().any(|at| row.values[*at] != Value::Null);
+                let key: Vec<Value> = key_at.iter().map(|at| row.key[at.expect("every key column placed")].clone()).collect();
+                let values: Vec<Value> = data
+                    .iter()
+                    .zip(&values_at)
+                    .map(|(column, at)| match at {
+                        Some(at) => row.values[*at].clone(),
+                        None => column.default().map_or(Value::Null, Value::Int),
+                    })
+                    .collect();
+                ops.push(match table {
+                    0 => Op::Root { values },
+                    _ => Op::Insert { table, key, values },
+                });
+            }
+        }
+        if !matches!(ops.first(), Some(Op::Root { .. })) || ops.iter().filter(|op| matches!(op, Op::Root { .. })).count() != 1 {
+            return Err(shape());
         }
         if left_out && self.unread.is_some() {
             ops.push(Op::Unread);
