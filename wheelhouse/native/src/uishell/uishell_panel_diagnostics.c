@@ -199,6 +199,15 @@ global U64 uishell_tab_list_count = 0;
 global Rng1F32 uishell_tab_list_spans[32];
 global B32 uishell_tab_list_drop_slot = 0;
 global U64 uishell_tab_list_drop_at = 0;
+global RD_TabDensity uishell_tab_list_density = RD_TabDensity_Full;
+global RD_TabDensity uishell_tab_list_densities[32];
+global B32 uishell_tab_list_hidden[32];
+global U64 uishell_tab_list_hidden_count = 0;
+global F32 uishell_tab_list_lens[32];
+global B32 uishell_tab_list_more = 0;
+global U64 uishell_tab_list_unseen = 0;
+global Rng2F32 uishell_tab_list_visible = {0};
+global U64 uishell_tab_list_selected = 0;
 
 internal void
 uishell_tab_list_capture(RD_PanelAddress panel, RD_TabListParams *params, RD_TabListLayout *layout)
@@ -213,9 +222,21 @@ uishell_tab_list_capture(RD_PanelAddress panel, RD_TabListParams *params, RD_Tab
   uishell_tab_list_thickness = layout->thickness;
   uishell_tab_list_content = layout->content_len;
   uishell_tab_list_count = Min(params->count, ArrayCount(uishell_tab_list_spans));
-  for(U64 i = 0; i < uishell_tab_list_count; i++) { uishell_tab_list_spans[i] = layout->span[i]; }
+  for(U64 i = 0; i < uishell_tab_list_count; i++)
+  {
+    uishell_tab_list_spans[i] = layout->span[i];
+    uishell_tab_list_densities[i] = layout->item_density[i];
+    uishell_tab_list_hidden[i] = layout->hidden[i];
+    uishell_tab_list_lens[i] = layout->len[i];
+  }
   uishell_tab_list_drop_slot = params->drop_slot;
   uishell_tab_list_drop_at = params->drop_at;
+  uishell_tab_list_density = layout->density;
+  uishell_tab_list_hidden_count = layout->hidden_count;
+  uishell_tab_list_more = layout->more;
+  uishell_tab_list_unseen = layout->unseen_count;
+  uishell_tab_list_visible = layout->strip_rect;
+  uishell_tab_list_selected = layout->selected;
 }
 
 // Builds the panel area `frames` times with the pointer at `mouse`, the
@@ -383,10 +404,39 @@ uishell_tab_list_diagnostics(RD_WindowState *ws)
         fprintf(stderr, "%s tab list %.*s %.*s: tab_bar_%.*s puts the strip on that edge of the body\n", placed_edge ? "PASS" : "FAIL",
                 str8_varg(style), str8_varg(edge), str8_varg(edge));
         failures += !placed_edge;
-        B32 crowded = uishell_tab_list_count == ArrayCount(views) && uishell_tab_list_content > dim_2f32(strip).v[run];
-        fprintf(stderr, "%s tab list %.*s %.*s: the strip is crowded (%.0f along %.0f)\n", crowded ? "PASS" : "FAIL", str8_varg(style), str8_varg(edge),
-                uishell_tab_list_content, dim_2f32(strip).v[run]);
+        // Crowded: past what the strip shows, and a "+N" chip says so. A
+        // sharing style hides what doesn't fit; the others scroll.
+        B32 share = style_info->crowding == RD_TabCrowding_Share;
+        B32 crowded = uishell_tab_list_count == ArrayCount(views) && uishell_tab_list_more && uishell_tab_list_unseen > 0 &&
+          (share ? uishell_tab_list_hidden_count > 0 : uishell_tab_list_content > dim_2f32(uishell_tab_list_visible).v[run]);
+        fprintf(stderr, "%s tab list %.*s %.*s: the strip is crowded (%.0f along %.0f, %llu hidden, +%llu)\n", crowded ? "PASS" : "FAIL", str8_varg(style), str8_varg(edge),
+                uishell_tab_list_content, dim_2f32(uishell_tab_list_visible).v[run], (unsigned long long)uishell_tab_list_hidden_count, (unsigned long long)uishell_tab_list_unseen);
         failures += !crowded;
+
+        //- The "+N" chip's menu lists a tab that can't be seen by its whole
+        // title, "##" and all.
+        if(edge_kind == RD_TabEdge_Top)
+        {
+          // Scrolled off the start, or (sharing) hidden before the selected last.
+          RD_ViewAddress first = rd_view_address_from_cfg(views[share ? ArrayCount(views)-2 : 0]);
+          String8 title = str8_lit("Plan ## draft");
+          rd_view_setting_set(first, str8_lit("label"), title);
+          uishell_tab_list_settle(scratch, ws, window, owner);
+          UI_Box *chip = ui_box_from_key(ui_key_from_stringf(ui_key_from_stringf(rd_panel_ui_key(left), "tab_bar"), "more"));
+          Vec2F32 at = center_2f32(chip->rect);
+          uishell_tab_list_frames(scratch, ws, window, owner, 1, at, (UI_Event){.kind = UI_EventKind_Press, .key = WM_Key_LeftMouseButton, .pos = at, .timestamp_us = 50000000});
+          uishell_tab_list_frames(scratch, ws, window, owner, 2, at, (UI_Event){.kind = UI_EventKind_Release, .key = WM_Key_LeftMouseButton, .pos = at, .timestamp_us = 50020000});
+          B32 listed = 0;
+          for(UI_Box *b = ui_state->root; !ui_box_is_nil(b); b = ui_box_rec_df_pre(b, ui_state->root).next)
+          { listed |= (b->flags & UI_BoxFlag_Clickable) && str8_match(ui_box_display_string(b), str8_lit("PLAN ## DRAFT"), StringMatchFlag_CaseInsensitive); }
+          B32 ok = !ui_box_is_nil(chip) && ui_any_ctx_menu_is_open() && listed;
+          fprintf(stderr, "%s tab list %.*s %.*s: the +N menu shows a hidden tab's whole title, \"##\" and all\n", ok ? "PASS" : "FAIL",
+                  str8_varg(style), str8_varg(edge));
+          failures += !ok;
+          ui_ctx_menu_close();
+          rd_view_setting_clear(first, str8_lit("label"));
+          uishell_tab_list_settle(scratch, ws, window, owner);
+        }
 
         //- The prepass's layout is where the build put each tab.
         U32 placed = 0;
@@ -394,6 +444,7 @@ uishell_tab_list_diagnostics(RD_WindowState *ws)
         for(U64 i = 0; i < uishell_tab_list_count; i++)
         {
           UI_Box *tab = uishell_tab_list_box(left, views[i]);
+          if(uishell_tab_list_hidden[i]) { placed += ui_box_is_nil(tab); continue; }
           B32 ok = !ui_box_is_nil(tab) && abs_f32(tab->rect.p0.v[run] - (origin + uishell_tab_list_spans[i].min)) < 0.5f &&
             abs_f32(tab->rect.p1.v[run] - (origin + uishell_tab_list_spans[i].max)) < 0.5f &&
             tab->rect.p0.v[across] >= strip.p0.v[across] - 1.f && tab->rect.p1.v[across] <= strip.p1.v[across] + 1.f &&
@@ -407,13 +458,13 @@ uishell_tab_list_diagnostics(RD_WindowState *ws)
           }
         }
         B32 same = placed == ArrayCount(views);
-        fprintf(stderr, "%s tab list %.*s %.*s: the build places every tab where the prepass laid it out (%u of %u)\n", same ? "PASS" : "FAIL",
+        fprintf(stderr, "%s tab list %.*s %.*s: the build places every tab where the prepass laid it out, and no hidden one (%u of %u)\n", same ? "PASS" : "FAIL",
                 str8_varg(style), str8_varg(edge), placed, (U32)ArrayCount(views));
         failures += !same;
 
         //- The selected tab is fully visible.
         UI_Box *last = uishell_tab_list_box(left, views[ArrayCount(views)-1]);
-        B32 visible = !ui_box_is_nil(last) && last->rect.p0.v[run] >= strip.p0.v[run] && last->rect.p1.v[run] <= strip.p1.v[run];
+        B32 visible = !ui_box_is_nil(last) && last->rect.p0.v[run] >= uishell_tab_list_visible.p0.v[run] && last->rect.p1.v[run] <= uishell_tab_list_visible.p1.v[run];
         fprintf(stderr, "%s tab list %.*s %.*s: the selected tab is fully visible (%.1f..%.1f in %.1f..%.1f)\n", visible ? "PASS" : "FAIL",
                 str8_varg(style), str8_varg(edge), last->rect.p0.v[run], last->rect.p1.v[run], strip.p0.v[run], strip.p1.v[run]);
         failures += !visible;
@@ -433,7 +484,11 @@ uishell_tab_list_diagnostics(RD_WindowState *ws)
           failures += !notched;
         }
 
-        //- Focus and selection move no tab.
+        //- Focus and selection move no tab. Where crowding gave the selected
+        // tab more room than the rest, a newly selected one takes it instead:
+        // it shows in full, wholly in view.
+        B32 by_selection = uishell_tab_list_hidden_count > 0;
+        for(U64 i = 0; i < uishell_tab_list_count; i++) { by_selection |= uishell_tab_list_densities[i] != uishell_tab_list_density; }
         F32 before[2*ArrayCount(views)], after[2*ArrayCount(views)];
         for(U32 i = 0; i < ArrayCount(views); i++)
         {
@@ -447,6 +502,20 @@ uishell_tab_list_diagnostics(RD_WindowState *ws)
           if(s == 1) { rd_fixture_select(views[ArrayCount(views)-3], 1); }
           if(s == 2) { rd_panel_focus_mark(right); }
           uishell_tab_list_settle(scratch, ws, window, owner);
+          if(s == 1 && by_selection)
+          {
+            UI_Box *chosen = uishell_tab_list_box(left, views[ArrayCount(views)-3]);
+            B32 shown = uishell_tab_list_selected == ArrayCount(views)-3 && uishell_tab_list_densities[ArrayCount(views)-3] == uishell_tab_list_density &&
+              !ui_box_is_nil(chosen) && chosen->rect.p0.v[run] >= uishell_tab_list_visible.p0.v[run] - 0.5f && chosen->rect.p1.v[run] <= uishell_tab_list_visible.p1.v[run] + 0.5f;
+            fprintf(stderr, "%s tab list %.*s %.*s: a newly selected tab in a crowded strip shows in full, in view\n", shown ? "PASS" : "FAIL", str8_varg(style), str8_varg(edge));
+            failures += !shown;
+            for(U32 i = 0; i < ArrayCount(views); i++)
+            {
+              Rng2F32 r = uishell_tab_list_box(left, views[i])->rect;
+              before[2*i] = r.p0.v[run]; before[2*i+1] = r.p1.v[run];
+            }
+            continue;
+          }
           B32 still = 1;
           for(U32 i = 0; i < ArrayCount(views); i++)
           {
@@ -488,7 +557,9 @@ uishell_tab_list_diagnostics(RD_WindowState *ws)
           Vec2F32 middle = center_2f32(uishell_tab_list_strip);
 
           //- A wheel's vertical delta and a trackpad's sideways one both
-          // scroll a side strip along its length.
+          // scroll a side strip along its length. A sharing style hides what
+          // doesn't fit instead, so has nothing to scroll.
+          if(!share)
           {
             F32 at0 = ui_box_from_key(strip_key)->view_off_target.y;
             uishell_tab_list_frames(scratch, ws, window, owner, 1, middle, (UI_Event){.kind = UI_EventKind_Scroll, .pos = middle, .delta_2f32 = v2f32(0, -40)});
@@ -588,6 +659,217 @@ uishell_tab_list_diagnostics(RD_WindowState *ws)
       }
       uishell_tab_list_watch = (RD_PanelAddress){0};
       cfg_node_release(rd_state->cfg, owner);
+    }
+  }
+  rd_tab_list_plan_hook = 0;
+  if(had_setting) { cfg_node_new_replacef(rd_state->cfg, setting, "%S", old_setting); }
+  else { cfg_node_release(rd_state->cfg, setting); }
+  ui_select_state(saved_ui);
+  ui_state_release(test_ui);
+  scratch_end(scratch);
+  return failures;
+}
+
+// Density and crowding (#859), for body, line, side_list and rotated.
+//
+// A side strip's width, stepped across the style's thresholds, sets every
+// tab's density: full, compact, icon, stripe for an upright strip; full,
+// icon, stripe for a rotated one. Every tab shows, and a stripe has no
+// notch.
+//
+// A strip's tab count, stepped up, crowds it through the style's policy, in
+// order. Shrink (body, side_list, rotated along its length): full, shrunk
+// (no shorter than the minimum), the unselected ones icons, then scrolling
+// behind a "+N" chip. Share (line): full, shared evenly (no shorter than the
+// minimum), then the first ones that fit and the rest hidden behind the
+// chip. At each count the tabs built are exactly the ones not hidden.
+typedef enum UIShell_TabCrowdPhase
+{
+  UIShell_TabCrowdPhase_Full,
+  UIShell_TabCrowdPhase_Shrunk,
+  UIShell_TabCrowdPhase_Icons,
+  UIShell_TabCrowdPhase_Over,   // scrolled or hidden behind the chip
+  UIShell_TabCrowdPhase_COUNT,
+  UIShell_TabCrowdPhase_Invalid = UIShell_TabCrowdPhase_COUNT,
+}
+UIShell_TabCrowdPhase;
+
+internal U32
+uishell_tab_density_diagnostics(RD_WindowState *ws)
+{
+  Temp scratch = scratch_begin(0, 0);
+  UI_State *saved_ui = ui_state, *test_ui = ui_state_alloc();
+  ui_select_state(test_ui);
+  U32 failures = 0;
+  CFG_Node *window = cfg_node_from_id(ws->cfg_id);
+  CFG_Node *user = cfg_node_child_from_string(cfg_node_root(), str8_lit("user"));
+  CFG_Node *setting = cfg_node_child_from_string(user, str8_lit("tab_style"));
+  B32 had_setting = setting != &cfg_nil_node;
+  String8 old_setting = str8_copy(scratch.arena, setting->first->string);
+  if(!had_setting) { setting = cfg_node_new(rd_state->cfg, user, str8_lit("tab_style")); }
+  rd_tab_list_plan_hook = uishell_tab_list_capture;
+  String8 styles[] = {str8_lit("body"), str8_lit("line"), str8_lit("side_list"), str8_lit("rotated")};
+  char *shrink_phases[] = {"full", "shrunk", "icons", "scrolled behind the chip", "not as the policy says"};
+  char *share_phases[] = {"full", "shared", "icons", "hidden behind the chip", "not as the policy says"};
+  F32 em = 12.f;
+  for EachElement(style_idx, styles)
+  {
+    String8 style = styles[style_idx];
+    RD_TabStyle *style_info = rd_tab_style_from_name(style);
+    B32 rotated = style_info->side_text == RD_TabSideText_Rotated;
+    B32 share = style_info->crowding == RD_TabCrowding_Share;
+    cfg_node_new_replacef(rd_state->cfg, setting, "%S", style);
+
+    //- A side strip's width steps across the thresholds.
+    {
+      CFG_Node *owner = cfg_node_new(rd_state->cfg, window, str8_lit("workspace"));
+      RD_PanelAddress left = rd_fixture_leaf(rd_fixture_owner(owner));
+      rd_fixture_split(left, Dir2_Right);
+      CFG_Node *views[4];
+      for(U32 i = 0; i < ArrayCount(views); i++) { views[i] = rd_fixture_view(left, str8_lit("text"), str8_zero(), i == 1); }
+      UIShell_RegsScope(.window = ws->cfg_id, .panel = left) { uishell_dispatch_tab_command(str8_lit("tab_bar_left")); }
+      uishell_tab_list_watch = left;
+      F32 upright_widths[] = {14.f, 7.f, 3.f, 1.f};
+      RD_TabDensity upright_expect[] = {RD_TabDensity_Full, RD_TabDensity_Compact, RD_TabDensity_Icon, RD_TabDensity_Stripe};
+      F32 rotated_widths[] = {3.f, 1.5f, 1.f};
+      RD_TabDensity rotated_expect[] = {RD_TabDensity_Full, RD_TabDensity_Icon, RD_TabDensity_Stripe};
+      F32 *widths = rotated ? rotated_widths : upright_widths;
+      RD_TabDensity *expect = rotated ? rotated_expect : upright_expect;
+      U32 width_count = rotated ? ArrayCount(rotated_widths) : ArrayCount(upright_widths);
+      UIShell_RegsScope(.window = ws->cfg_id) for(U32 w = 0; w < width_count; w++)
+      {
+        rd_panel_tab_strip_set(left, widths[w]);
+        uishell_tab_list_settle(scratch, ws, window, owner);
+        Axis2 run = uishell_tab_list_run;
+        B32 every = uishell_tab_list_density == expect[w] && uishell_tab_list_count == ArrayCount(views) &&
+          uishell_tab_list_hidden_count == 0 && !uishell_tab_list_more && abs_f32(uishell_tab_list_thickness - floor_f32(widths[w]*em)) <= 1.f;
+        F32 origin = uishell_tab_list_strip.p0.v[run] - floor_f32(uishell_tab_list_scroll);
+        for(U32 i = 0; i < ArrayCount(views); i++)
+        {
+          UI_Box *tab = uishell_tab_list_box(left, views[i]);
+          every = every && uishell_tab_list_densities[i] == expect[w] && !ui_box_is_nil(tab) &&
+            abs_f32(tab->rect.p0.v[run] - (origin + uishell_tab_list_spans[i].min)) < 0.5f;
+        }
+        fprintf(stderr, "%s tab density %.*s: a %.1fem side strip shows every tab %.*s (%.*s, %.0fpx, %llu hidden)\n", every ? "PASS" : "FAIL",
+                str8_varg(style), widths[w], str8_varg(rd_tab_density_names[expect[w]]), str8_varg(rd_tab_density_names[uishell_tab_list_density]),
+                uishell_tab_list_thickness, (unsigned long long)uishell_tab_list_hidden_count);
+        failures += !every;
+        if(style_info->selected == RD_TabTreatment_Body)
+        {
+          Rng1F32 open = {0};
+          U32 opens = uishell_tab_list_open_seam(&open);
+          B32 notch = (expect[w] == RD_TabDensity_Stripe) ? (opens == 0) : (opens == 1);
+          fprintf(stderr, "%s tab density %.*s: at %.1fem the body's edge %s (%u open)\n", notch ? "PASS" : "FAIL", str8_varg(style), widths[w],
+                  expect[w] == RD_TabDensity_Stripe ? "is whole: a stripe has no notch" : "is notched under the selected tab", opens);
+          failures += !notch;
+        }
+      }
+      uishell_tab_list_watch = (RD_PanelAddress){0};
+      cfg_node_release(rd_state->cfg, owner);
+    }
+
+    //- The tab count steps up along a strip: the top, or the left for a
+    // rotated style, which crowds along its length.
+    {
+      U32 counts[] = {2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 16, 20, 30};
+      UIShell_TabCrowdPhase last_phase = UIShell_TabCrowdPhase_Full;
+      B32 seen[UIShell_TabCrowdPhase_COUNT] = {0};
+      B32 in_order = 1;
+      F32 natural = 0;
+      F32 min_len = floor_f32(em*style_info->min_len_em);
+      for EachElement(c, counts)
+      {
+        U32 count = counts[c];
+        CFG_Node *owner = cfg_node_new(rd_state->cfg, window, str8_lit("workspace"));
+        RD_PanelAddress left = rd_fixture_leaf(rd_fixture_owner(owner));
+        rd_fixture_split(left, Dir2_Right);
+        CFG_Node **views = push_array(scratch.arena, CFG_Node *, count);
+        for(U32 i = 0; i < count; i++) { views[i] = rd_fixture_view(left, str8_lit("text"), str8_zero(), i == 0); }
+        if(rotated) UIShell_RegsScope(.window = ws->cfg_id, .panel = left) { uishell_dispatch_tab_command(str8_lit("tab_bar_left")); }
+        uishell_tab_list_watch = left;
+        UIShell_RegsScope(.window = ws->cfg_id) { uishell_tab_list_settle(scratch, ws, window, owner); }
+        Axis2 run = uishell_tab_list_run;
+        U64 n = uishell_tab_list_count;
+        RD_TabDensity strip_density = uishell_tab_list_density;
+        if(c == 0) { for(U64 i = 0; i < n; i++) { natural = Max(natural, uishell_tab_list_lens[i]); } }
+
+        //- What the layout did.
+        U32 icons = 0, short_of_natural = 0, below_min = 0, hidden = 0;
+        for(U64 i = 0; i < n; i++)
+        {
+          if(uishell_tab_list_hidden[i]) { hidden += 1; continue; }
+          if(uishell_tab_list_densities[i] != strip_density) { icons += (uishell_tab_list_densities[i] == RD_TabDensity_Icon); continue; }
+          short_of_natural += uishell_tab_list_lens[i] < natural - 0.5f;
+          below_min += (i != uishell_tab_list_selected && uishell_tab_list_lens[i] < min_len - 0.5f);
+        }
+        B32 selected_full = uishell_tab_list_selected == 0 && !uishell_tab_list_hidden[0] && uishell_tab_list_densities[0] == strip_density;
+        UIShell_TabCrowdPhase phase = UIShell_TabCrowdPhase_Invalid;
+        if(n == count && strip_density == RD_TabDensity_Full && selected_full && below_min == 0)
+        {
+          if(!uishell_tab_list_more && icons == 0 && hidden == 0) { phase = short_of_natural ? UIShell_TabCrowdPhase_Shrunk : UIShell_TabCrowdPhase_Full; }
+          else if(!share && !uishell_tab_list_more && icons == n-1 && hidden == 0) { phase = UIShell_TabCrowdPhase_Icons; }
+          else if(!share && uishell_tab_list_more && icons == n-1 && hidden == 0 && uishell_tab_list_unseen > 0 &&
+                  uishell_tab_list_content > dim_2f32(uishell_tab_list_visible).v[run]) { phase = UIShell_TabCrowdPhase_Over; }
+          else if(share && uishell_tab_list_more && icons == 0 && hidden > 0 && uishell_tab_list_unseen == hidden) { phase = UIShell_TabCrowdPhase_Over; }
+        }
+        // A sharing style hides from the end: what shows is the first ones.
+        B32 prefix = 1;
+        for(U64 i = 1; i < n; i++) { prefix &= !(uishell_tab_list_hidden[i-1] && !uishell_tab_list_hidden[i]); }
+        // The tabs built are exactly the ones shown, where the layout put them.
+        U32 built_right = 0;
+        F32 origin = uishell_tab_list_strip.p0.v[run] - floor_f32(uishell_tab_list_scroll);
+        for(U64 i = 0; i < n; i++)
+        {
+          UI_Box *tab = uishell_tab_list_box(left, views[i]);
+          built_right += uishell_tab_list_hidden[i] ? ui_box_is_nil(tab) :
+            (!ui_box_is_nil(tab) && abs_f32(tab->rect.p0.v[run] - (origin + uishell_tab_list_spans[i].min)) < 0.5f &&
+             abs_f32(tab->rect.p1.v[run] - (origin + uishell_tab_list_spans[i].max)) < 0.5f);
+        }
+        UI_Box *first = uishell_tab_list_box(left, views[0]);
+        B32 selected_in_view = !ui_box_is_nil(first) && first->rect.p0.v[run] >= uishell_tab_list_visible.p0.v[run] - 0.5f &&
+          first->rect.p1.v[run] <= uishell_tab_list_visible.p1.v[run] + 0.5f;
+        B32 ok = phase != UIShell_TabCrowdPhase_Invalid && prefix && built_right == n && selected_in_view;
+        if(phase != UIShell_TabCrowdPhase_Invalid)
+        {
+          in_order &= phase >= last_phase;
+          last_phase = phase;
+          seen[phase] = 1;
+        }
+        fprintf(stderr, "%s tab crowding %.*s: %u tabs along %.0fpx are %s (%u icons, %u hidden, +%llu; natural %.0f, min %.0f; %u of %llu built right)\n",
+                ok ? "PASS" : "FAIL", str8_varg(style), count, dim_2f32(uishell_tab_list_strip).v[run], (share ? share_phases : shrink_phases)[phase], icons, hidden,
+                (unsigned long long)uishell_tab_list_unseen, natural, min_len, built_right, (unsigned long long)n);
+        failures += !ok;
+
+        //- At the last count, pressing the chip opens the list of what
+        // can't be seen.
+        if(c == ArrayCount(counts)-1)
+        {
+          UI_Key bar = ui_key_from_stringf(rd_panel_ui_key(left), "tab_bar");
+          UI_Box *chip = ui_box_from_key(ui_key_from_stringf(bar, "more"));
+          Vec2F32 at = center_2f32(chip->rect);
+          UI_Event press = {.kind = UI_EventKind_Press, .key = WM_Key_LeftMouseButton, .pos = at, .timestamp_us = 40000000};
+          UI_Event release = {.kind = UI_EventKind_Release, .key = WM_Key_LeftMouseButton, .pos = at, .timestamp_us = 40020000};
+          UIShell_RegsScope(.window = ws->cfg_id)
+          {
+            uishell_tab_list_frames(scratch, ws, window, owner, 1, at, press);
+            uishell_tab_list_frames(scratch, ws, window, owner, 1, at, release);
+            uishell_tab_list_frames(scratch, ws, window, owner, 1, at, (UI_Event){0});
+          }
+          UI_Key menu = ui_key_from_stringf(rd_panel_menu_key(left), "more");
+          B32 opened = !ui_box_is_nil(chip) && ui_ctx_menu_is_open(menu);
+          fprintf(stderr, "%s tab crowding %.*s: pressing the +%llu chip opens the list of what can't be seen\n", opened ? "PASS" : "FAIL", str8_varg(style),
+                  (unsigned long long)uishell_tab_list_unseen);
+          failures += !opened;
+          ui_ctx_menu_close();
+        }
+        uishell_tab_list_watch = (RD_PanelAddress){0};
+        cfg_node_release(rd_state->cfg, owner);
+      }
+      B32 every_phase = in_order && seen[UIShell_TabCrowdPhase_Full] && seen[UIShell_TabCrowdPhase_Shrunk] && seen[UIShell_TabCrowdPhase_Over] &&
+        (share ? !seen[UIShell_TabCrowdPhase_Icons] : seen[UIShell_TabCrowdPhase_Icons]);
+      fprintf(stderr, "%s tab crowding %.*s: more tabs step through %s, in order\n", every_phase ? "PASS" : "FAIL", str8_varg(style),
+              share ? "full, shared and hidden, with no icons" : "full, shrunk, icons and scrolled");
+      failures += !every_phase;
     }
   }
   rd_tab_list_plan_hook = 0;
@@ -993,6 +1275,7 @@ uishell_panel_diagnostics(RD_WindowState *ws)
   failures += uishell_panel_drop_site_overlap_diagnostics(ws);
   failures += uishell_panel_header_diagnostics(ws);
   failures += uishell_tab_list_diagnostics(ws);
+  failures += uishell_tab_density_diagnostics(ws);
   failures += !uishell_sidebar_docking_diagnostics(ws);
   failures += !uishell_border_diagnostics(ws);
   fprintf(stderr, "Panel diagnostics: %u failures\n", failures);

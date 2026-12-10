@@ -177,8 +177,10 @@ uishell_sidebar_docking_host_kind(CFG_Node *view)
   return rd_dock_view_from_address(rd_view_address_from_cfg(view)).source.kind;
 }
 
-// Exercise the production tab strip with enough tabs to overflow it. (A
-// sidebar panel has no strip: its header holds its Views.)
+// Exercise the production tab strip with enough tabs to overflow it: a
+// scroll reaches the last tab. Crowded, the unselected tabs are icons, with
+// no grip, so it is the tab itself that must come into view. (A sidebar
+// panel has no strip: its header holds its Views.)
 internal B32
 uishell_sidebar_tab_overflow_diagnostics(RD_WindowState *ws)
 {
@@ -194,7 +196,7 @@ uishell_sidebar_tab_overflow_diagnostics(RD_WindowState *ws)
     for(U32 i = 0; i < 12; i++) { last = rd_fixture_view(panel, str8_lit("text"), str8_zero(), i == 0); }
     ws->window_layout_reset = 1;
     UI_Box *bar = &ui_nil_box;
-    UI_Box *last_grip = &ui_nil_box;
+    UI_Box *last_tab = &ui_nil_box;
     for(U32 frame = 0; frame < 8; frame++)
     {
       UI_EventList events = {0}; UI_EventNode event = {0};
@@ -216,13 +218,11 @@ uishell_sidebar_tab_overflow_diagnostics(RD_WindowState *ws)
       U64 last_key = rd_view_ui_key(rd_view_address_from_cfg(last)).u64[0];
       UI_Key column = ui_key_from_stringf(bar->key, "tab_column_%I64x", last_key);
       UI_Key tab = ui_key_from_stringf(column, "tab_%I64x", last_key);
-      UI_Box *tab_box = ui_box_from_key(tab);
-      for(UI_Box *box = tab_box; !ui_box_is_nil(box); box = ui_box_rec_df_pre(box, tab_box).next)
-      { if(str8_match(ui_box_display_string(box), str8_lit("⋮⋮"), 0)) { last_grip = box; break; } }
+      last_tab = ui_box_from_key(tab);
     }
-    if(ui_box_is_nil(bar) || ui_box_is_nil(last_grip) || bar->view_off_target.x <= 0 ||
-       last_grip->rect.x0 < bar->rect.x0-1 || last_grip->rect.x1 > bar->rect.x1+1)
-    { ok = 0; fprintf(stderr, "FAIL many-tab scroll/grip reachability: offset=%g bar=[%g,%g] grip=[%g,%g]\n", bar->view_off_target.x, bar->rect.x0, bar->rect.x1, last_grip->rect.x0, last_grip->rect.x1); }
+    if(ui_box_is_nil(bar) || ui_box_is_nil(last_tab) || bar->view_off_target.x <= 0 ||
+       last_tab->rect.x0 < bar->rect.x0-1 || last_tab->rect.x1 > bar->rect.x1+1)
+    { ok = 0; fprintf(stderr, "FAIL many-tab scroll reachability: offset=%g bar=[%g,%g] last tab=[%g,%g]\n", bar->view_off_target.x, bar->rect.x0, bar->rect.x1, last_tab->rect.x0, last_tab->rect.x1); }
     cfg_node_release(rd_state->cfg, owner);
     rd_arrangements_release_unowned();
   }

@@ -6728,14 +6728,15 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
           if(rd_tab_list_plan_hook != 0) { rd_tab_list_plan_hook(panel->address, tl, &plan->tab_layout); }
 
           //- The selected tab's notch in the body edge facing the strip, from
-          // the layout (ADR 0007).
+          // the layout (ADR 0007). A stripe has none.
           RD_TabListLayout *lay = &plan->tab_layout;
-          if(tab_style->selected == RD_TabTreatment_Body && panel_border_px >= 1.f && lay->selected < tl->count)
+          if(tab_style->selected == RD_TabTreatment_Body && panel_border_px >= 1.f && lay->selected < tl->count &&
+             lay->item_density[lay->selected] != RD_TabDensity_Stripe)
           {
             Axis2 run = lay->run, across = lay->across;
             Rng2F32 r = rd_tab_list_item_rect(tl, lay, lay->selected);
-            F32 visible0 = Max(r.p0.v[run], plan->tab_bar_rect.p0.v[run]);
-            F32 visible1 = Min(r.p1.v[run], plan->tab_bar_rect.p1.v[run]);
+            F32 visible0 = Max(r.p0.v[run], lay->strip_rect.p0.v[run]);
+            F32 visible1 = Min(r.p1.v[run], lay->strip_rect.p1.v[run]);
             if(visible1 > visible0)
             {
               F32 notch0 = Max(visible0 + panel_border_px, plan->content_rect.p0.v[run]);
@@ -7209,7 +7210,36 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
             }
 
             RD_TabListParams *tl = &chrome_plan->tab_list;
-            RD_TabListSignal sig = rd_tab_list_ui(scratch.arena, tl, &chrome_plan->tab_layout);
+            RD_TabListLayout *lay = &chrome_plan->tab_layout;
+            RD_TabListSignal sig = rd_tab_list_ui(scratch.arena, tl, lay);
+
+            //- The "+N" chip lists the tabs that can't be seen; choosing one
+            // selects it, which brings it into view.
+            UI_Key more_menu_key = ui_key_from_stringf(panel_menu_key, "more");
+            if(sig.more_clicked)
+            {
+              if(ui_ctx_menu_is_open(more_menu_key)) { ui_ctx_menu_close(); }
+              else { ui_ctx_menu_open(more_menu_key, sig.more->key, v2f32(0, dim_2f32(sig.more->rect).y)); }
+            }
+            UI_CtxMenu(more_menu_key) UI_TagF("implicit") UI_PrefWidth(ui_em(22.f, 1)) UI_PrefHeight(ui_em(2.25f, 1))
+            {
+              for(U64 i = 0; i < tl->count; i++)
+              {
+                if(!lay->unseen[i]) { continue; }
+                RD_TabItem *item = &tl->items[i];
+                String8 title = dr_string_from_fstrs(scratch.arena, &item->title);
+                // Keyed by the View; the title is only shown, so a "##" in it
+                // is part of the title, not the start of a key.
+                UI_Signal choice = ui_buttonf("###more_%I64x", rd_view_ui_key(item->view).u64[0]);
+                choice.box->flags |= UI_BoxFlag_DisableIDString;
+                ui_box_equip_display_string(choice.box, title);
+                if(ui_clicked(choice))
+                {
+                  UIShell_RegsScope(.panel = panel->address, .view = item->view, .tab = item->view) { uishell_cmd("focus_tab"); uishell_cmd("focus_panel"); }
+                  ui_ctx_menu_close();
+                }
+              }
+            }
             enum { Hit_Press, Hit_Drag, Hit_Menu, Hit_Middle, Hit_Close, Hit_COUNT };
             U64 hits[Hit_COUNT] = {sig.pressed, sig.drag_started, sig.right_clicked, sig.middle_clicked, sig.close_clicked};
             for EachElement(h, hits)
@@ -7255,6 +7285,7 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
               F32 occupied_x1 = Clamp(tab_bar_rect.x0, sig.content_end, tab_bar_rect.x1);
               Rng2F32 strip_client_rect = r2f32p(tab_bar_rect.x0, tab_bar_rect.y0, occupied_x1, tab_bar_rect.y1);
               wm_window_push_custom_title_bar_client_area(ws->os, strip_client_rect);
+              if(lay->more) { wm_window_push_custom_title_bar_client_area(ws->os, lay->more_rect); }
             }
           }
           
