@@ -337,6 +337,18 @@ async fn try_provision_mounting(
 }
 
 /// What `id -u`:`id -g` prints in the stand-in's vessel, run in `cwd`.
+/// The name and home in `uid`'s passwd entry, as `id` and the shell's tilde read it.
+fn login(uid: u32) -> (String, String) {
+    let run = |script: String| {
+        let out = std::process::Command::new("/bin/sh").arg("-c").arg(script).output().expect("sh");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).expect("utf-8").trim().to_string()
+    };
+    let name = run(format!("id -un {uid}"));
+    let home = run(format!("eval echo ~{name}"));
+    (name, home)
+}
+
 async fn vessel_user(stand_in: &StandIn, cwd: &Path) -> Result<String, String> {
     let commands = stand_in.handle().await.expect("provisioned handle").agent().commands();
     held(commands.run("sh", &["-c", "printf %s:%s \"$(id -u)\" \"$(id -g)\""], cwd, &ChannelLabel::Default)).await
@@ -529,6 +541,18 @@ async fn a_drydock_container_vessel_running_as_a_non_root_user_starts_its_crews_
     assert_eq!(runtime_root, base.join("vessel-layers").join(&digest[..16]).join("cleat"), "below the vessel's own prefix");
     let owner = fs::metadata(&runtime_root).expect("runtime root");
     assert_eq!((owner.uid(), owner.gid()), (user.uid, user.gid), "the vessel's user owns cleat's state");
+    // Cleat finds its recognizers, and the harness its configuration, below the home its
+    // environment names: the vessel user's own, from its passwd entry, never the agent's.
+    let identity = held(commands.run(
+        "sh",
+        &["-c", "printf '%s|%s|%s' \"${HOME-}\" \"${USER-}\" \"${LOGNAME-}\""],
+        Path::new("/"),
+        &ChannelLabel::Default,
+    ))
+    .await
+    .expect("a process as the vessel's user");
+    let (name, home) = login(user.uid);
+    assert_eq!(identity, format!("{home}|{name}|{name}"), "the vessel user's login identity, not the agent's");
     held(handle.destroy()).await.expect("destroy");
     let home = flotilla_resources::account_access::requester_home(
         Path::new(flotilla_environment::environment::runner::CONTAINED_WRITABLE_CONFIG_BASE),
@@ -1315,7 +1339,20 @@ async fn stand_in_built(
     fs::create_dir(root.join("vessel")).expect("vessel directory");
     // The provider prepares linux/amd64 guests, so the stand-in vessel reports
     // that platform on any test host.
-    let gateway = Gateway::start_as(&root.join("vessel"), BUILD, drydock_protocol::Platform::new("linux", "amd64")).expect("gateway");
+    // The vessel's agent stands in for a container's, which runs as root with root's own home.
+    // A process it starts for the vessel's user inherits none of that identity: were it to, the
+    // user's tools (cleat's recognizers, the harness's configuration) would read a home it cannot.
+    let agent_home = root.join("agent-home");
+    fs::create_dir(&agent_home).expect("agent home");
+    let identity = ["HOME", "USER", "LOGNAME"];
+    let agent_environment = std::env::vars_os().filter(|(name, _)| !identity.iter().any(|variable| name == variable)).chain([
+        ("HOME".into(), agent_home.into_os_string()),
+        ("USER".into(), "root".into()),
+        ("LOGNAME".into(), "root".into()),
+    ]);
+    let gateway =
+        Gateway::start_with_environment(&root.join("vessel"), BUILD, drydock_protocol::Platform::new("linux", "amd64"), agent_environment)
+            .expect("gateway");
     let seams = Seams {
         dialer: gateway.clone(),
         builds: Arc::new(Build),
