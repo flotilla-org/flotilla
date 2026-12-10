@@ -18,9 +18,9 @@ pub(crate) struct StoredSubjects {
 }
 
 impl StoredSubjects {
-    /// Describes each registered subject table once, from what its owner declared; an error names
-    /// every one that cannot be described.
-    pub(crate) fn new(catalog: Catalog) -> Result<Self, String> {
+    /// Describes each registered subject table once, from what its owner declared, and names
+    /// each one the stores behind `catalog` cannot describe, which then serves no subject.
+    pub(crate) fn new(catalog: Catalog) -> (Self, Vec<String>) {
         let mut tables = BTreeMap::new();
         let mut failures = Vec::new();
         for subject in catalog.subjects.iter() {
@@ -31,10 +31,7 @@ impl StoredSubjects {
                 Err(failure) => failures.push(format!("`{}` ({} subjects): {}", subject.table, subject.kind, failure.message)),
             }
         }
-        match failures.is_empty() {
-            true => Ok(Self { catalog, tables }),
-            false => Err(format!("subject tables that cannot be described: {}", failures.join("; "))),
-        }
+        (Self { catalog, tables }, failures)
     }
 }
 
