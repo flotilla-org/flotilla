@@ -9,8 +9,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use flotilla_config::ConfigStore;
-use flotilla_paths::path_context::DaemonHostPath;
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_protocol::commands::RepositoryIdentityChange;
 use flotilla_protocol::Command;
@@ -33,19 +31,16 @@ use flotilla_resources::RepositoryKey;
 use flotilla_resources::ResourceError;
 use flotilla_resources::ResourceObject;
 use tokio::sync::Mutex;
-use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
 use crate::action_support::{
     fallback_repo_identity, repository_event_identity, request_manifest_resolution, retry_resource_apply, AddRepoOutcome,
 };
 use crate::executor;
-use crate::step::run_step_plan_with_remote_executor;
-use crate::step::RemoteStepExecutor;
+use crate::step::run_step_plan;
 use flotilla_discovery::environments::EnvironmentLifecycle;
 use flotilla_discovery::registry::ProviderRegistry;
 use flotilla_provider_runtime::CommandRunner;
-use flotilla_provider_runtime::EnvVars;
 
 /// Host-owned rollout result. Serialization failure remains distinct from an
 /// installation failure: the former refuses the command before its finish event.
@@ -91,13 +86,10 @@ pub struct ExecutorActions<'a> {
     /// The generic resource read surface, through which the resource verbs write each kind.
     pub resource_reads: &'a flotilla_read_surface::ResourceReads,
     pub manifest_roots: &'a dyn flotilla_resources::manifest_roots::ManifestRoots,
-    pub config: &'a Arc<ConfigStore>,
     pub active_commands: &'a Arc<Mutex<HashMap<u64, CancellationToken>>>,
     pub observed_checkout_reconciliation: &'a Arc<Mutex<()>>,
     pub environment_lifecycle: Arc<dyn EnvironmentLifecycle>,
     pub runner: &'a Arc<dyn CommandRunner>,
-    pub env: &'a Arc<dyn EnvVars>,
-    pub daemon_socket_path: &'a RwLock<Option<PathBuf>>,
     pub host_name: &'a HostName,
     pub events: flotilla_daemon_api::action_events::ActionEvents<'a>,
 }
@@ -411,17 +403,11 @@ impl ExecutorActions<'_> {
 }
 
 impl ExecutorActions<'_> {
-    pub async fn execute_provider_action(
-        &self,
-        id: u64,
-        command: Command,
-        command_node_id: NodeId,
-        remote_executor: Arc<dyn RemoteStepExecutor>,
-    ) -> Result<u64, String> {
+    pub async fn execute_provider_action(&self, id: u64, command: Command) -> Result<u64, String> {
+        let command_node_id = self.events.node_id.clone();
         // Gather what the spawned task needs — validate repo before broadcasting
         let repo = self.port.resolve_repo_for_command(&command).await?;
         let runner = Arc::clone(self.runner);
-        let env = Arc::clone(self.env);
         let event_sink = self.events.sink.clone();
         let repository = self.port.repository_for_selector(&RepoSelector::Path(repo.clone())).await?;
         let repo_identity = repository_event_identity(&repository.spec, None);
@@ -430,7 +416,6 @@ impl ExecutorActions<'_> {
 
         let description = command.description().to_string();
         let repo_path = repo.to_path_buf();
-        let config_base = DaemonHostPath::new(self.config.base_path().as_path());
 
         let active_ref = Arc::clone(self.active_commands);
         let token = CancellationToken::new();
@@ -449,23 +434,18 @@ impl ExecutorActions<'_> {
 
         let local_host = self.host_name.clone();
         let local_node_id = self.events.node_id.clone();
-        let daemon_socket_path = self.daemon_socket_path.read().await.clone();
-        let environment_lifecycle = Arc::clone(&self.environment_lifecycle);
+        let local_host_id = self.environment_lifecycle.local_host_id().clone();
         let vcs_resolver = self.port.vcs_resolver()?;
         tokio::spawn(flotilla_store::load_metrics::inherit(async move {
             let resolver_registry = Arc::clone(&registry);
             let resolver_providers_data = Arc::clone(&providers_data);
             let resolver_runner = Arc::clone(&runner);
-            let resolver_env = Arc::clone(&env);
-            let resolver_config_base = config_base.clone();
             let resolver_local_host = local_host.clone();
             let ee_repo_path = ExecutionEnvironmentPath::new(&repo_path);
             let resolver_repo = executor::RepoExecutionContext { identity: repo_identity.clone(), root: ee_repo_path.clone() };
-            let daemon_socket_dhp = daemon_socket_path.map(DaemonHostPath::new);
 
-            let plan = executor::build_plan(command, providers_data, local_node_id.clone(), local_host)
-                .await
-                .map_err(executor::PlannerRefusal::into_command_value);
+            let plan =
+                executor::build_plan(command, providers_data, local_host).await.map_err(executor::PlannerRefusal::into_command_value);
 
             match plan {
                 Err(result) => {
@@ -488,15 +468,11 @@ impl ExecutorActions<'_> {
                         registry: resolver_registry,
                         providers_data: resolver_providers_data,
                         runner: resolver_runner,
-                        env: resolver_env,
-                        config_base: resolver_config_base,
-                        daemon_socket_path: daemon_socket_dhp.clone(),
-
                         local_host: resolver_local_host.clone(),
-                        environment_lifecycle: Arc::clone(&environment_lifecycle),
+                        local_host_id,
                         vcs_resolver: Arc::clone(&vcs_resolver),
                     };
-                    let result = run_step_plan_with_remote_executor(
+                    let result = run_step_plan(
                         step_plan,
                         id,
                         local_node_id,
@@ -505,7 +481,6 @@ impl ExecutorActions<'_> {
                         token,
                         event_sink.clone(),
                         &resolver,
-                        remote_executor.as_ref(),
                     )
                     .await;
                     let mut guard = active_ref.lock().await;

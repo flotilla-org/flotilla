@@ -148,15 +148,8 @@ use flotilla_discovery::DiscoveryRuntime;
 use flotilla_engine_convoys::{convoy_engine::ConvoyEngine, convoy_records::EngineConvoyRecords, convoys::Convoys};
 use flotilla_engine_messages::records::MessageRecords;
 use flotilla_environment::environment::EnvironmentHandle;
-use flotilla_executor::executor;
-use flotilla_executor::executor::checkout::CheckoutResolutionScope;
-use flotilla_executor::step::RemoteStepBatchRequest;
-use flotilla_executor::step::RemoteStepExecutor;
-use flotilla_executor::step::RemoteStepProgressSink;
-use flotilla_executor::step::StepOutcome;
-use flotilla_executor::step::StepResolver;
 use flotilla_issue_tracker::IssueProvider;
-use flotilla_paths::path_context::{canonical_or_original, DaemonHostPath, ExecutionEnvironmentPath};
+use flotilla_paths::path_context::{canonical_or_original, ExecutionEnvironmentPath};
 use flotilla_projections::aggregator_projection::AggregatorProjectionState;
 use flotilla_projections::fleet::FleetService;
 use flotilla_projections::host_registry::HostCounts;
@@ -1042,13 +1035,10 @@ impl InProcessDaemon {
             port: self,
             resource_reads: &self.resource_reads,
             manifest_roots: &*self.manifest_roots,
-            config: &self.config,
             active_commands: &self.active_commands,
             observed_checkout_reconciliation: &self.observed_checkout_reconciliation,
             environment_lifecycle: Arc::clone(&self.environment_manager) as Arc<dyn EnvironmentLifecycle>,
             runner: &self.discovery.runner,
-            env: &self.discovery.env,
-            daemon_socket_path: &self.daemon_socket_path,
             host_name: &self.host_name,
             events: action_events::ActionEvents { node_id: &self.node_id, sink: &self.event_sink },
         }
@@ -3210,11 +3200,7 @@ impl InProcessDaemon {
         }
     }
 
-    async fn resolve_checkout_selector(
-        &self,
-        selector: &flotilla_protocol::CheckoutSelector,
-        scope: &CheckoutResolutionScope,
-    ) -> Result<(PathBuf, String), String> {
+    async fn resolve_checkout_selector(&self, selector: &flotilla_protocol::CheckoutSelector) -> Result<(PathBuf, String), String> {
         let namespace = self.provisioning_namespace().await;
         let checkouts = flotilla_admission::repository_addressing::local_checkouts_with_lifecycle_reads(
             &self.discovered_checkouts,
@@ -3238,12 +3224,6 @@ impl InProcessDaemon {
             if !matched {
                 continue;
             }
-            // These are local facts; remote targeting remains a router concern.
-            if matches!(scope, CheckoutResolutionScope::RemoteAny)
-                || matches!(scope, CheckoutResolutionScope::Host(host) if host != &self.host_name)
-            {
-                continue;
-            }
             let root = self
                 .local_checkout_for_repository(checkout.spec.repo_ref())
                 .await?
@@ -3260,19 +3240,13 @@ impl InProcessDaemon {
     async fn resolve_repo_for_command(&self, command: &Command) -> Result<PathBuf, String> {
         use flotilla_protocol::CommandAction;
 
-        let checkout_scope = match (&command.provisioning_target, command.node_id.as_ref()) {
-            (Some(flotilla_protocol::ProvisioningTarget::Host { host }), _) => CheckoutResolutionScope::Host(host.clone()),
-            (_, Some(node_id)) if *node_id != self.node_id => CheckoutResolutionScope::RemoteAny,
-            _ => CheckoutResolutionScope::Any,
-        };
-
         match &command.action {
             CommandAction::Checkout { repo, .. } => self.resolve_repo_selector(repo).await.map_err(String::from),
             CommandAction::RemoveCheckout { checkout, .. } => {
                 if let Some(selector) = command.context_repo.as_ref() {
                     self.resolve_repo_selector(selector).await.map_err(String::from)
                 } else {
-                    self.resolve_checkout_selector(checkout, &checkout_scope).await.map(|(repo, _)| repo)
+                    self.resolve_checkout_selector(checkout).await.map(|(repo, _)| repo)
                 }
             }
             CommandAction::Refresh { repo: Some(selector) } => self.resolve_repo_selector(selector).await.map_err(String::from),
@@ -5689,16 +5663,6 @@ impl InProcessDaemon {
         Ok((provider, source))
     }
 
-    pub async fn execute_with_remote_executor(
-        &self,
-        command: Command,
-        remote_executor: Arc<dyn RemoteStepExecutor>,
-    ) -> Result<u64, String> {
-        flotilla_store::load_metrics::inherit_or(COMMANDS, self.execute_impl(command, remote_executor, true, None))
-            .await
-            .map_err(String::from)
-    }
-
     pub async fn execute_for_principal(&self, command: Command, principal_ref: Option<PrincipalRef>) -> Result<u64, String> {
         let caller =
             principal_ref.map(|principal_ref| flotilla_protocol::CommandCaller { principal_ref, process: None, crew: None, host: None });
@@ -5728,7 +5692,7 @@ impl InProcessDaemon {
         command: Command,
         caller: Option<flotilla_protocol::CommandCaller>,
     ) -> Result<u64, flotilla_protocol::DispatcherError> {
-        let execution = self.execute_impl(command, Arc::new(flotilla_executor::step::UnsupportedRemoteStepExecutor), false, caller);
+        let execution = self.execute_impl(command, caller);
         flotilla_store::load_metrics::inherit_or(COMMANDS, execution).await
     }
 
@@ -5814,43 +5778,6 @@ impl InProcessDaemon {
         }
 
         providers
-    }
-
-    pub async fn execute_remote_step_batch(
-        &self,
-        request: RemoteStepBatchRequest,
-        progress_sink: Arc<dyn RemoteStepProgressSink>,
-        cancel: CancellationToken,
-    ) -> Result<Vec<StepOutcome>, String> {
-        let repository = self.repository_for_selector(&flotilla_protocol::RepoSelector::Identity(request.repo_identity.clone())).await?;
-        let local_repo_path = self
-            .local_checkout_for_repository(&repository.spec.key())
-            .await?
-            .ok_or_else(|| format!("Repository {} has no observed checkout on this host", repository.spec.key()))?;
-        let registry = self.execution_registry(&repository, &local_repo_path).await?;
-        let providers_data = Arc::new(self.executor_provider_data(&request.repo_identity, &local_repo_path, &registry).await);
-
-        let config_base = DaemonHostPath::new(self.config.base_path().as_path());
-        let daemon_socket_path = self.daemon_socket_path.read().await.clone().map(DaemonHostPath::new);
-        let resolver = executor::ExecutorStepResolver {
-            repo: executor::RepoExecutionContext {
-                identity: request.repo_identity.clone(),
-                root: ExecutionEnvironmentPath::new(&local_repo_path),
-            },
-            registry,
-            providers_data,
-            runner: Arc::clone(&self.discovery.runner),
-            env: Arc::clone(&self.discovery.env),
-            config_base,
-            daemon_socket_path,
-
-            local_host: self.host_name.clone(),
-            environment_lifecycle: Arc::clone(&self.environment_manager) as Arc<dyn EnvironmentLifecycle>,
-            vcs_resolver: self.self_weak.upgrade().ok_or("VCS resolver daemon unavailable")?
-                as Arc<dyn flotilla_vcs::vcs::CheckoutVcsResolver>,
-        };
-
-        execute_local_remote_step_batch(self.node_id.clone(), request, progress_sink, cancel, &resolver).await
     }
 
     /// Returns the admitted record, or the delivered message that suppresses it (ADR 0055). A
@@ -5976,17 +5903,15 @@ impl InProcessDaemon {
     async fn execute_impl(
         &self,
         command: Command,
-        remote_executor: Arc<dyn RemoteStepExecutor>,
-        allow_remote_host: bool,
         caller: Option<flotilla_protocol::CommandCaller>,
     ) -> Result<u64, flotilla_protocol::DispatcherError> {
         let dispatching_principal_ref = caller.as_ref().map(|caller| caller.principal_ref.clone());
         let command_node_id = command.node_id.clone().unwrap_or_else(|| self.node_id.clone());
         debug!(
-            %command_node_id, local_node = %self.node_id, %allow_remote_host,
+            %command_node_id, local_node = %self.node_id,
             desc = %command.description(), "execute_impl"
         );
-        if !allow_remote_host && command_node_id != self.node_id {
+        if command_node_id != self.node_id {
             return Err(format!("remote command routing not implemented yet for node {command_node_id}").into());
         }
 
@@ -6116,73 +6041,8 @@ impl InProcessDaemon {
             _ => {}
         }
 
-        self.executor_actions().execute_provider_action(id, command, command_node_id, remote_executor).await.map_err(Into::into)
+        self.executor_actions().execute_provider_action(id, command).await.map_err(Into::into)
     }
-}
-
-async fn execute_local_remote_step_batch(
-    local_host: NodeId,
-    request: RemoteStepBatchRequest,
-    progress_sink: Arc<dyn RemoteStepProgressSink>,
-    cancel: CancellationToken,
-    resolver: &dyn StepResolver,
-) -> Result<Vec<StepOutcome>, String> {
-    let mut outcomes = Vec::new();
-    let step_count = request.steps.len();
-
-    for (index, step) in request.steps.into_iter().enumerate() {
-        if step.host.node_id() != &local_host {
-            return Err(format!("remote step {} targets {:?}, expected remote node {}", index, step.host, local_host));
-        }
-        if cancel.is_cancelled() {
-            return Err("cancelled".into());
-        }
-
-        progress_sink
-            .emit(flotilla_executor::step::RemoteStepProgressUpdate {
-                batch_step_index: index,
-                batch_step_count: step_count,
-                description: step.description.clone(),
-                status: flotilla_protocol::StepStatus::Started,
-            })
-            .await;
-
-        let outcome = resolver.resolve(&step.description, &step.host, step.action, &outcomes).await;
-        if cancel.is_cancelled() {
-            return Err("cancelled".into());
-        }
-
-        match outcome {
-            Ok(step_outcome) => {
-                let status = match &step_outcome {
-                    StepOutcome::Skipped => flotilla_protocol::StepStatus::Skipped,
-                    _ => flotilla_protocol::StepStatus::Succeeded,
-                };
-                progress_sink
-                    .emit(flotilla_executor::step::RemoteStepProgressUpdate {
-                        batch_step_index: index,
-                        batch_step_count: step_count,
-                        description: step.description,
-                        status,
-                    })
-                    .await;
-                outcomes.push(step_outcome);
-            }
-            Err(message) => {
-                progress_sink
-                    .emit(flotilla_executor::step::RemoteStepProgressUpdate {
-                        batch_step_index: index,
-                        batch_step_count: step_count,
-                        description: step.description,
-                        status: flotilla_protocol::StepStatus::Failed { message: message.clone() },
-                    })
-                    .await;
-                return Err(message);
-            }
-        }
-    }
-
-    Ok(outcomes)
 }
 
 impl InProcessDaemon {
