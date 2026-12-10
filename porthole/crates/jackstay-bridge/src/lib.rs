@@ -14,10 +14,13 @@
 
 // The platform-neutral link pieces live in `jackstay-net`; these re-exports keep
 // the bridge's public paths stable for portholed and the binary.
-pub use jackstay_net::{clock, host_now_ns};
+/// The relay carries input over Unix sockets.
+#[cfg(unix)]
+pub use jackstay_net::input_relay;
 /// The framing carries the arena's frame descriptor, and the arena is Unix-only.
 #[cfg(unix)]
-pub use jackstay_net::{input_relay, wire};
+pub use jackstay_net::wire;
+pub use jackstay_net::{clock, host_now_ns};
 
 #[cfg(target_os = "macos")]
 pub mod launchd;
