@@ -1019,7 +1019,7 @@ checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 [[package]]
 name = "jackstay"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/jackstay?rev=ea316bd493b66ac3c62bc6ea7f4384f6c29159bf#ea316bd493b66ac3c62bc6ea7f4384f6c29159bf"
+source = "git+https://github.com/flotilla-org/jackstay?rev=5ed4d438e24b06950e5f7844b36296dadd5aea63#5ed4d438e24b06950e5f7844b36296dadd5aea63"
 dependencies = [
  "cc",
  "flotilla-cbor",
@@ -1050,7 +1050,7 @@ dependencies = [
 [[package]]
 name = "jackstay-graph"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/jackstay?rev=ea316bd493b66ac3c62bc6ea7f4384f6c29159bf#ea316bd493b66ac3c62bc6ea7f4384f6c29159bf"
+source = "git+https://github.com/flotilla-org/jackstay?rev=5ed4d438e24b06950e5f7844b36296dadd5aea63#5ed4d438e24b06950e5f7844b36296dadd5aea63"
 dependencies = [
  "getrandom",
  "serde",
@@ -1060,7 +1060,7 @@ dependencies = [
 [[package]]
 name = "jackstay-net"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/jackstay?rev=ea316bd493b66ac3c62bc6ea7f4384f6c29159bf#ea316bd493b66ac3c62bc6ea7f4384f6c29159bf"
+source = "git+https://github.com/flotilla-org/jackstay?rev=5ed4d438e24b06950e5f7844b36296dadd5aea63#5ed4d438e24b06950e5f7844b36296dadd5aea63"
 dependencies = [
  "jackstay",
  "jackstay-graph",

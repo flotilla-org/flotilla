@@ -20,11 +20,11 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/flotilla-org/porthole"
 
 [workspace.dependencies]
-jackstay = { git = "https://github.com/flotilla-org/jackstay", rev = "ea316bd493b66ac3c62bc6ea7f4384f6c29159bf" }
+jackstay = { git = "https://github.com/flotilla-org/jackstay", rev = "5ed4d438e24b06950e5f7844b36296dadd5aea63" }
 # Graph-manager vocabulary; bridge execution lives in this workspace.
-jackstay-graph = { git = "https://github.com/flotilla-org/jackstay", rev = "ea316bd493b66ac3c62bc6ea7f4384f6c29159bf" }
+jackstay-graph = { git = "https://github.com/flotilla-org/jackstay", rev = "5ed4d438e24b06950e5f7844b36296dadd5aea63" }
 # Cross-host framing, clock mapping and input relay the bridge is built on.
-jackstay-net = { git = "https://github.com/flotilla-org/jackstay", rev = "ea316bd493b66ac3c62bc6ea7f4384f6c29159bf" }
+jackstay-net = { git = "https://github.com/flotilla-org/jackstay", rev = "5ed4d438e24b06950e5f7844b36296dadd5aea63" }
 async-trait = "0.1"
 async-stream = "0.3"
 base64 = "0.22"
