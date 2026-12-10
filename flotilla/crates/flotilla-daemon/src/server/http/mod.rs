@@ -210,7 +210,15 @@ impl HttpRouter {
         self.subjects = SubjectTables::new(registry.subjects());
         let verbs = self.verbs.take().unwrap_or_else(|| {
             let stores = Catalog::stores(self.reads.clone(), table_api::store(&self), self.subjects.clone(), self.incarnation.clone());
-            let subjects = verbs::subjects::StoredSubjects::new(stores);
+            let (subjects, undescribed) = verbs::subjects::StoredSubjects::new(stores);
+            // A daemon's stores describe every registered subject table; one they cannot would
+            // leave its verbs broken, so the daemon refuses to start. A router over bare stores
+            // serves the subjects they hold.
+            if !undescribed.is_empty() {
+                let undescribed = undescribed.join("; ");
+                assert!(self.daemon.is_none(), "subject tables the daemon cannot describe: {undescribed}");
+                tracing::info!(%undescribed, "subject tables these stores do not hold");
+            }
             Arc::new(verbs::serve(registry, Arc::new(subjects)))
         });
         self.derived = vec![Arc::new(verbs.tables())];
