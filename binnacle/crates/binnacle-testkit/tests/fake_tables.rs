@@ -240,6 +240,32 @@ fn a_where_clause_keeps_the_rows_it_is_true_for() {
 }
 
 #[test]
+fn row_subject_in_a_clause_reads_its_binding_and_unbound_is_an_invalid_filter() {
+    let fake = FakeTables::new().generate("big", 30).start().unwrap();
+    let rows = |query: &str| {
+        let target = format!("/tables/big/rows?namespace=flotilla&{query}");
+        let response = fetch(fake.addr(), &target, &[]).unwrap();
+        let items = items(Encoding::Ndjson, &response.body);
+        match &items[..] {
+            [error] if response.status == 400 => Err(error.as_map().unwrap()["code"].clone()),
+            _ => {
+                let Wire::Array(rows) = &items[1].as_map().unwrap()["rows"] else {
+                    panic!()
+                };
+                Ok(rows.len())
+            }
+        }
+    };
+    let clause = encode("phase == row.subject");
+    let done = rows(&format!("where={}", encode(r#"phase == "Done""#)));
+    assert!(done.as_ref().is_ok_and(|&n| n > 0));
+    assert_eq!(rows(&format!("bind.row.subject=Done&where={clause}")), done);
+    assert_eq!(rows(&format!("bind.row.subject=Done&scope={clause}")), done);
+    let unbound = rows(&format!("where={clause}"));
+    assert_eq!(unbound, Err(Wire::Text("invalid_filter".into())));
+}
+
+#[test]
 fn values_count_each_field_over_the_wheres_on_others_and_more_marks_a_cut() {
     let fake = FakeTables::new().generate("big", 150).start().unwrap();
     let target = format!(

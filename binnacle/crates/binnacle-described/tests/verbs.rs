@@ -11,7 +11,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use binnacle_core::{Action, ActionMark, Effect, Key, ParamValue};
-use binnacle_described::{DescribedSource, HostRequest, Message, Row, Schema, Scope, Verbs, Wire};
+use binnacle_described::{
+    DescribedSource, HostRequest, Listing, Message, Row, Schema, Scope, Verbs, Wire,
+};
 use binnacle_described_http::{Blocking, Endpoint, Event, Options};
 use binnacle_testkit::Scenario;
 use binnacle_testkit::fake_tables::{
@@ -19,7 +21,7 @@ use binnacle_testkit::fake_tables::{
 };
 use rigging_verbs::wire::Invocation;
 use serde_json::json;
-use support::{Table, VIEWPORT, feed, scenario};
+use support::{Table, VIEWPORT, column_down, feed, scenario, until_synced};
 
 fn fixture(name: &str) -> FakeTable {
     let path = format!(
@@ -75,6 +77,29 @@ fn fleet() -> FakeTable {
         .with_mixed_subject("address")
 }
 
+/// Vessels `v1` and `v2` of convoy `a`, and `v3` of convoy `c`.
+fn vessels() -> FakeTable {
+    let schema = Schema::from_json(&json!({
+        "fields": [
+            {"name": "name", "type": "string"},
+            {"name": "address", "type": "string"},
+            {"name": "convoy", "type": "string"},
+        ],
+        "primaryKey": ["name"],
+    }))
+    .unwrap();
+    let rows = [("v1", "a"), ("v2", "a"), ("v3", "c")].map(|(name, convoy)| {
+        Row::from([
+            ("name".into(), text(name)),
+            ("address".into(), text(&format!("vessel:{name}"))),
+            ("convoy".into(), text(&format!("convoy:{convoy}"))),
+        ])
+    });
+    FakeTable::new("vessels", schema)
+        .with_rows(rows.into())
+        .with_subject("vessel", "address")
+}
+
 fn invocation(request: &Request) -> Invocation {
     serde_json::from_slice(&request.body).unwrap()
 }
@@ -86,11 +111,13 @@ fn answer(status: u16, body: serde_json::Value) -> (u16, Vec<u8>) {
 /// Abandon answers by subject: `a` done, `b` not applicable, `c`
 /// refused, `d` failed. Look answers what the convoy holds. Split goes on
 /// as command `c1`, which has no outcome the first time it is read and
-/// names the new convoy after.
+/// names the new convoy after. Assign is done; the vessels are there to
+/// pick from.
 fn server(table: FakeTable) -> Running {
     let reads = Arc::new(AtomicUsize::new(0));
     FakeTables::new()
         .table(table)
+        .table(vessels())
         .table(fixture("verbs"))
         .table(fixture("verbs_params"))
         .route("POST", "/verbs/convoy.abandon", |request| {
@@ -116,6 +143,14 @@ fn server(table: FakeTable) -> Running {
             let invocation = invocation(request);
             let outcomes = [json!({"subject": invocation.subjects[0], "status": "done",
                                    "result": {"held": 3}})];
+            answer(
+                200,
+                json!({"invocation": invocation.invocation, "outcomes": outcomes}),
+            )
+        })
+        .route("POST", "/verbs/convoy.assign", |request| {
+            let invocation = invocation(request);
+            let outcomes = [json!({"subject": invocation.subjects[0], "status": "done"})];
             answer(
                 200,
                 json!({"invocation": invocation.invocation, "outcomes": outcomes}),
@@ -477,5 +512,73 @@ fn each_invocation_id_takes_the_sources_random_bytes() {
     assert_eq!(
         posted.invocation,
         rigging_verbs::wire::new_invocation_id([7; 16])
+    );
+}
+
+/// A catalogue row as the fake holds it.
+fn catalogue_row(row: serde_json::Value) -> Row {
+    (row.as_object().unwrap().iter())
+        .map(|(k, v)| (k.clone(), Wire::from_json(v)))
+        .collect()
+}
+
+#[test]
+fn a_subject_param_picks_from_the_invoking_convoys_vessels_and_sends_the_pick() {
+    let (mut host, mut s, verbs) = synced(convoys());
+    let fake = host.fake.as_ref().unwrap();
+    fake.push(Step::Upsert {
+        table: "verbs".into(),
+        row: catalogue_row(json!({"name": "convoy.assign", "subject": "convoy",
+            "label": "Assign", "default": false, "effect": "write", "idempotent": true,
+            "picks": "one", "when": [], "reads": [], "source": "builtin"})),
+    });
+    fake.push(Step::Upsert {
+        table: "verbs_params".into(),
+        row: catalogue_row(json!({"verb": "convoy.assign", "name": "vessel",
+            "label": "Vessel", "type": "vessel", "required": true, "default": null,
+            "options": null, "pick_view": null, "pick_where": "convoy == row.subject"})),
+    });
+    host.run(&mut s, &verbs, |_, s| menu(s, "a").len() == 4);
+    assert_eq!(menu(&mut s, "a"), ["Abandon", "Assign", "Look", "Split"]);
+    s.input(|g| {
+        g.choose_row_action(1);
+        g.pick_subject(0);
+    });
+    let effects = s.effects();
+    let Some(Effect::PickSubject(pick)) = effects.last() else {
+        panic!("{effects:?}")
+    };
+    assert_eq!(pick.subject.as_deref(), Some("convoy:a"));
+
+    let listing = fetch(&host.addr, "/tables", &[]).unwrap().body;
+    let listing = Listing::from_json_bytes(&listing).unwrap();
+    let mut picker = scenario(s.source.0.picker(pick, &listing).expect("a picker"));
+    let transport = Blocking::new(Options::new(Endpoint::Tcp(host.url.clone()))).unwrap();
+    until_synced(&mut picker, &transport);
+    assert_eq!(column_down(&mut picker, "name"), ["v1", "v2"]);
+
+    let v2 = picker.source.0.row_key(&[text("v2")]).unwrap();
+    let address = picker.source.0.row_subject(v2).unwrap().to_owned();
+    s.input(|g| {
+        g.fill_param(0, &address);
+        g.submit_params();
+    });
+    let effects = s.effects();
+    let Some(Effect::ActionInvoked {
+        action,
+        rows,
+        values,
+    }) = effects.last()
+    else {
+        panic!("{effects:?}")
+    };
+    assert!(s.source.0.invoke(&mut s.grid, action, rows, values));
+    host.run(&mut s, &verbs, |_, s| mark(s, "a").is_none());
+    let posted = (host.requests().into_iter())
+        .find(|r| r.method == "POST")
+        .unwrap();
+    assert_eq!(
+        invocation(&posted).params,
+        *json!({"vessel": "vessel:v2"}).as_object().unwrap()
     );
 }

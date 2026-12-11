@@ -983,6 +983,7 @@ fn rows(
             .collect()
     };
     let (scope, clauses) = (all("scope"), all("where"));
+    let row_subject = param("bind.row.subject");
     let values: Vec<String> = (all("values").into_iter())
         .flat_map(|v| v.split(','))
         .map(String::from)
@@ -1020,7 +1021,9 @@ fn rows(
         let schema = &state.tables[i].schema;
         let parsed = (|| {
             let parse = |clauses: &[&str]| -> Result<Vec<Where>, Refused> {
-                clauses.iter().map(|c| Where::parse(c, schema)).collect()
+                (clauses.iter())
+                    .map(|c| Where::parse(c, schema, row_subject))
+                    .collect()
             };
             if let Some(name) = values.iter().find(|v| !filterable(schema, v)) {
                 return Err(("unknown_column", format!("{name} is not filterable")));

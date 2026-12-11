@@ -258,6 +258,14 @@ pub struct PickSubject {
     pub subject: Option<String>,
 }
 
+impl PickSubject {
+    /// Whether `where_` names [`ROW_SUBJECT`], so it can't be read without
+    /// `subject`.
+    pub fn needs_subject(&self) -> bool {
+        self.where_.as_deref().is_some_and(uses_row_subject)
+    }
+}
+
 /// A parameter's value as `ActionInvoked` carries it; an enum's option is
 /// its text.
 #[derive(Clone, Debug, PartialEq)]
@@ -285,7 +293,7 @@ impl Availability {
 /// What a `one` action says while two or more rows are its targets.
 const ONE_ROW: &str = "acts on one row";
 /// The variable a `where` clause names the invoking row's subject by.
-const ROW_SUBJECT: &str = "row.subject";
+pub const ROW_SUBJECT: &str = "row.subject";
 /// How many targets' lines a confirm prompt shows.
 const CONFIRM_LINES: usize = 5;
 

@@ -1,7 +1,8 @@
 // A server's verbs through the wasm bindings, end to end: the catalogue
 // syncs into a Described Table's row menu, a verb goes through its form and
 // prompt, is posted, and its outcomes mark the row; a 202 is followed to a
-// subject to open; a Facet opens.
+// subject to open; a Facet opens; a subject parameter's picker reads the
+// invoking convoy's vessels.
 
 import { beforeAll, expect, test } from "vitest";
 import { isEffect, type Effect } from "../src/effects";
@@ -56,6 +57,18 @@ const verbs = lines(
         source: "builtin",
       },
       {
+        name: "convoy.assign",
+        subject: "convoy",
+        label: "Assign",
+        default: false,
+        effect: "write",
+        idempotent: true,
+        picks: "one",
+        when: [],
+        reads: [],
+        source: "builtin",
+      },
+      {
         name: "convoy.split",
         subject: "convoy",
         label: "Split",
@@ -79,7 +92,13 @@ const params = lines(
     table: "verbs_params",
     schema: { fields: [{ name: "verb", type: "string" }, { name: "name", type: "string" }], primaryKey: ["verb", "name"] },
   },
-  { type: "rows", rows: [{ verb: "convoy.abandon", name: "reason", label: "Reason", type: "text", required: true }] },
+  {
+    type: "rows",
+    rows: [
+      { verb: "convoy.abandon", name: "reason", label: "Reason", type: "text", required: true },
+      { verb: "convoy.assign", name: "vessel", label: "Vessel", type: "vessel", required: true, pick_where: "convoy == row.subject" },
+    ],
+  },
   { type: "synced" },
 );
 
@@ -195,4 +214,31 @@ test("a Facet opens with the command its row fills", () => {
   g.choose_row_action(menu.entries.findIndex((e) => e.kind === "open"));
   const opened = pump(d, g).find((e) => e.type === "FacetOpened");
   expect(opened).toMatchObject({ subject: { kind: "address", address: "convoy:a" }, opening: { kind: "command", argv: ["flotilla", "attach", "convoy:a"] } });
+});
+
+test("a subject parameter asks for a picker over the invoking row's vessels, which fills it or is cancelled", () => {
+  const { d, g } = setUp();
+  g.open_row_menu();
+  pump(d, g);
+  g.choose_row_action(entry(g, "convoy.assign"));
+  g.pick_subject(0);
+  const pick = pump(d, g).find((e) => e.type === "PickSubject");
+  expect(pick).toMatchObject({ action: "convoy.assign", param: "vessel", kind: "vessel", where: "convoy == row.subject", subject: "convoy:a" });
+
+  const listing = JSON.stringify({ kinds: [{ kind: "Vessel", root: "vessels", tables: ["vessels"] }] });
+  const picker = d.picker(pick, listing);
+  const watch = picker?.pollRequest() as Request;
+  expect(watch.table).toBe("vessels");
+  expect(watch.target).toContain("&scope=convoy%20%3D%3D%20row.subject&bind.row.subject=convoy%3Aa");
+  expect(d.picker({ ...pick, subject: undefined }, listing)).toBeUndefined();
+  expect(d.picker(pick, JSON.stringify({ kinds: [] }))).toBeUndefined();
+
+  // Cancelled, the field takes text again; a pick is the field's text.
+  g.pick_cancelled();
+  g.fill_param(0, "typed");
+  expect(g.row_form()).toMatchObject({ fields: ["typed"] });
+  g.pick_subject(0);
+  g.fill_param(0, "vessel:v2");
+  g.submit_params();
+  expect(pump(d, g).find((e) => e.type === "ActionInvoked")).toMatchObject({ action: "convoy.assign", values: { vessel: "vessel:v2" } });
 });

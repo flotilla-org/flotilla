@@ -33,7 +33,7 @@ extern "C" {
  * a struct's fields or layout, a constant's value, a function's signature,
  * or a declaration added or removed. binnacle-ffi's tests/abi.rs fails until
  * the version is bumped and the new header pinned. */
-#define BINNACLE_ABI_VERSION 28u
+#define BINNACLE_ABI_VERSION 29u
 
 /* The BINNACLE_ABI_VERSION of the header the library was built with. */
 uint32_t binnacle_abi_version(void);
@@ -220,6 +220,13 @@ uint32_t binnacle_abi_version(void);
  * "subject", "result"}, result as the server sent it (a string where the text
  * the source holds is not JSON). Show it as you like. */
 #define BINNACLE_EFFECT_ACTION_RESULT 23
+/* Run the Subject Picker for parameter param of the form of action text:
+ * detail is a JSON object {"action", "param", "kind", "view", "where",
+ * "subject"}, view, where and subject null for none. Show the rows of
+ * address kind kind (a described source makes the picker's source with
+ * binnacle_described_source_picker), then give the picked row's address with
+ * binnacle_grid_fill_param, or end it with binnacle_grid_pick_cancelled. */
+#define BINNACLE_EFFECT_PICK_SUBJECT 24
 
 /* binnacle_grid_edit_ended: the host kept the new value, or threw it away. */
 #define BINNACLE_EDIT_COMMIT 0
@@ -2083,7 +2090,10 @@ uint64_t binnacle_group_layer_held(const BinnacleGroupLayer *layer);
 #define BINNACLE_MARK_FAILED 2
 
 /* One parameter of an action's form: options for an ENUM, and an empty
- * default_text for none. */
+ * default_text for none. A SUBJECT is an address typed or picked:
+ * subject_kind its address kind, pick_view the table its picker shows (empty
+ * for the kind's root table) and pick_where the clause narrowing it (empty
+ * for none; row.subject names the invoking row's address). */
 typedef struct {
   BinnacleText name;
   BinnacleText label;
@@ -2092,6 +2102,9 @@ typedef struct {
   size_t options_len;
   uint32_t required;
   BinnacleText default_text;
+  BinnacleText subject_kind;
+  BinnacleText pick_view;
+  BinnacleText pick_where;
 } BinnacleActionParam;
 
 /* One action of a catalogue. id names it in ACTION_INVOKED. Empty help,
@@ -2152,7 +2165,8 @@ typedef struct {
 
 /* One field of the parameter form: its parameter, its text, and why it holds
  * no value yet ("required", "not a number", "not true or false", "not an
- * option") when has_problem is 1. */
+ * option") when has_problem is 1. offers_picker is 1 for a SUBJECT field
+ * binnacle_grid_pick_subject opens a picker for: hint it (Alt+Down). */
 typedef struct {
   BinnacleText name;
   BinnacleText label;
@@ -2163,6 +2177,7 @@ typedef struct {
   BinnacleText text;
   uint32_t has_problem;
   BinnacleText problem;
+  uint32_t offers_picker;
 } BinnacleFormField;
 
 /* The open parameter form: the action's label, its fields, and the field the
@@ -2219,6 +2234,14 @@ int binnacle_grid_row_form(BinnacleGrid *grid, uint32_t *open, BinnacleRowForm *
 
 /* Sets the text of the form's field index. */
 int binnacle_grid_fill_param(BinnacleGrid *grid, size_t index, BinnacleText text);
+
+/* Asks for the Subject Picker for the form's field index (PICK_SUBJECT), if
+ * it offers one. Until the pick ends, by binnacle_grid_fill_param on that
+ * field or binnacle_grid_pick_cancelled, the form takes no other input. */
+int binnacle_grid_pick_subject(BinnacleGrid *grid, size_t index);
+
+/* Ends the pending pick with the field unchanged. */
+int binnacle_grid_pick_cancelled(BinnacleGrid *grid);
 
 /* Submits the form once every field holds a value of its type: the action
  * goes on to its prompt, else runs on its targets answered again. */
@@ -2495,6 +2518,18 @@ BinnacleDescribedSource *binnacle_described_source_new(BinnacleText table,
                                                        BinnacleText namespace_name,
                                                        const BinnacleText *wheres,
                                                        size_t wheres_len);
+
+/* A new source for the Subject Picker a PICK_SUBJECT Effect asks for, pick its
+ * detail, read with the server's listing (the JSON GET /tables answers): the
+ * rows of the pick's view, else of its kind's root table, in src's namespace,
+ * narrowed by its where with row.subject bound to its subject. A view, where
+ * or subject that is not a string counts as none. NULL when there is no
+ * table, the clause names row.subject and the pick has no subject, or either
+ * text is not that JSON. Drive it as any described source, with its own
+ * Grid. */
+BinnacleDescribedSource *binnacle_described_source_picker(BinnacleDescribedSource *src,
+                                                          BinnacleText pick,
+                                                          BinnacleText listing);
 
 /* Frees the source, and with it every pointer its calls filled. The Grid is
  * the host's to free. */

@@ -776,7 +776,8 @@ static uint32_t mark_of(BinnacleGrid *grid, uint64_t row, BinnacleText *text) {
 /* Row Actions end to end: a server's verbs reach a convoy's menu once its
  * catalogue syncs; Abandon goes through its form and prompt, is posted, and
  * its outcome clears the mark; Split is followed through its command to a
- * subject to open; a refusal marks the row failed; a Facet opens. */
+ * subject to open; a refusal marks the row failed; Assign's vessel is
+ * picked; a Facet opens. */
 static void row_actions(void) {
   BinnacleDescribedSource *src =
       binnacle_described_source_new(ctext("convoys"), ctext("flotilla"), NULL, 0);
@@ -825,6 +826,9 @@ static void row_actions(void) {
        "\"key\":\"a\",\"default\":false,\"effect\":\"destructive\",\"idempotent\":false,"
        "\"picks\":\"each\",\"when\":[\".status.phase != Landed\"],"
        "\"confirm\":\"Abandon {name}?\",\"reads\":[\"status.phase\"],\"source\":\"builtin\"},"
+       "{\"name\":\"convoy.assign\",\"subject\":\"convoy\",\"label\":\"Assign\","
+       "\"default\":false,\"effect\":\"write\",\"idempotent\":true,\"picks\":\"one\","
+       "\"when\":[],\"reads\":[],\"source\":\"builtin\"},"
        "{\"name\":\"convoy.split\",\"subject\":\"convoy\",\"label\":\"Split\","
        "\"default\":true,\"effect\":\"write\",\"idempotent\":false,\"picks\":\"one\","
        "\"when\":[],\"reads\":[],\"result_subject\":\"convoy\",\"source\":\"builtin\"}]}"},
@@ -835,7 +839,9 @@ static void row_actions(void) {
        "\"primaryKey\":[\"verb\",\"name\"]}}"},
       {"verbs_params",
        "{\"type\":\"rows\",\"rows\":[{\"verb\":\"convoy.abandon\",\"name\":\"reason\","
-       "\"label\":\"Reason\",\"type\":\"text\",\"required\":true}]}"},
+       "\"label\":\"Reason\",\"type\":\"text\",\"required\":true},"
+       "{\"verb\":\"convoy.assign\",\"name\":\"vessel\",\"label\":\"Vessel\","
+       "\"type\":\"vessel\",\"required\":true,\"pick_where\":\"convoy == row.subject\"}]}"},
       {"verbs_params", "{\"type\":\"synced\"}"},
   };
   for (size_t i = 0; i < sizeof verb_lines / sizeof verb_lines[0]; i++) {
@@ -919,6 +925,61 @@ static void row_actions(void) {
   CHECK(mark_of(grid, row, &said) == BINNACLE_MARK_FAILED && text_is(said, "lost contact"));
   CHECK(binnacle_grid_set_action_mark(grid, row, BINNACLE_MARK_NONE, ctext("")));
   CHECK(mark_of(grid, row, &said) == BINNACLE_MARK_NONE);
+
+  /* Assign: its subject field offers a picker, which PICK_SUBJECT asks for
+   * with the convoy's address; the picker's source watches that convoy's
+   * vessels. Cancelled, the field can ask again; a pick fills it. */
+  CHECK(act(grid, BINNACLE_ACTION_OPEN_ROW_MENU));
+  described_frame(src, grid);
+  CHECK(binnacle_grid_choose_row_action(grid, entry(grid, "convoy.assign")));
+  CHECK(binnacle_grid_row_form(grid, &open, &form) && open && form.fields_len == 1);
+  CHECK(form.fields[0].param_type == BINNACLE_PARAM_SUBJECT && form.fields[0].offers_picker);
+  CHECK(binnacle_grid_pick_subject(grid, 0));
+  e = next_effect(src, grid, BINNACLE_EFFECT_PICK_SUBJECT);
+  CHECK(text_is(e.text, "convoy.assign") && has(e.detail, "\"subject\":\"convoy:a\""));
+  char pick[256];
+  CHECK(e.detail.len < sizeof pick);
+  memcpy(pick, e.detail.data, e.detail.len);
+  pick[e.detail.len] = 0;
+  const char *listing = "{\"kinds\":[{\"kind\":\"Vessel\",\"root\":\"vessels\","
+                        "\"tables\":[\"vessels\"]}]}";
+  BinnacleDescribedSource *picker =
+      binnacle_described_source_picker(src, ctext(pick), ctext(listing));
+  CHECK(picker != NULL);
+  CHECK(binnacle_described_source_poll_request(picker, &request));
+  CHECK(text_is(request.table, "vessels") && has(request.target, "bind.row.subject=convoy%3Aa"));
+  binnacle_described_source_free(picker);
+  CHECK(binnacle_described_source_picker(src, ctext(pick), ctext("{\"kinds\":[]}")) == NULL);
+  CHECK(binnacle_grid_pick_cancelled(grid));
+  CHECK(binnacle_grid_pick_subject(grid, 0));
+  e = next_effect(src, grid, BINNACLE_EFFECT_PICK_SUBJECT);
+  CHECK(binnacle_grid_fill_param(grid, 0, ctext("vessel:v2")));
+  CHECK(binnacle_grid_submit_params(grid));
+  e = next_effect(src, grid, BINNACLE_EFFECT_ACTION_INVOKED);
+  CHECK(text_is(e.detail, "{\"vessel\":\"vessel:v2\"}"));
+
+  /* A host's own subject parameter carries its kind, table and clause. */
+  BinnacleActionParam berth = {.name = ctext("berth"), .label = ctext("Berth"),
+                               .param_type = BINNACLE_PARAM_SUBJECT, .required = 1,
+                               .subject_kind = ctext("berth"), .pick_view = ctext("free_berths"),
+                               .pick_where = ctext("open == true")};
+  BinnacleRowAction moor = {.id = ctext("host.moor"), .kind = BINNACLE_ROW_ACTION_INVOKE,
+                            .label = ctext("Moor"), .picks = BINNACLE_PICKS_ONE,
+                            .params = &berth, .params_len = 1};
+  CHECK(binnacle_grid_set_row_actions(grid, BINNACLE_ORIGIN_HOST, &moor, 1));
+  CHECK(act(grid, BINNACLE_ACTION_OPEN_ROW_MENU));
+  e = next_effect(src, grid, BINNACLE_EFFECT_ROW_ACTIONS_REQUESTED);
+  BinnacleAvailability moorable = {.id = ctext("host.moor"), .availability = BINNACLE_AVAILABLE};
+  CHECK(binnacle_grid_row_actions_answered(grid, BINNACLE_ORIGIN_HOST, row, &moorable, 1));
+  described_frame(src, grid);
+  CHECK(binnacle_grid_choose_row_action(grid, entry(grid, "host.moor")));
+  CHECK(binnacle_grid_pick_subject(grid, 0));
+  e = next_effect(src, grid, BINNACLE_EFFECT_PICK_SUBJECT);
+  CHECK(has(e.detail, "\"kind\":\"berth\"") && has(e.detail, "\"view\":\"free_berths\""));
+  CHECK(has(e.detail, "\"where\":\"open == true\""));
+  CHECK(binnacle_grid_pick_cancelled(grid));
+  CHECK(binnacle_grid_close_row_menu(grid));
+  CHECK(binnacle_grid_set_row_actions(grid, BINNACLE_ORIGIN_HOST, NULL, 0));
 
   /* A Facet opens with the command its row fills. */
   CHECK(act(grid, BINNACLE_ACTION_OPEN_ROW_MENU));

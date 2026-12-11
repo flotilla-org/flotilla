@@ -186,13 +186,13 @@ fn rust_layouts() -> Vec<Layout> {
         BinnacleGroupViewed { applied, totals, notices, notices_len }
         BinnacleGroupItem { key, outline }
         BinnacleGroupSummary { kind, path, path_len, children, figures, figures_len }
-        BinnacleActionParam { name, label, param_type, options, options_len, required, default_text }
+        BinnacleActionParam { name, label, param_type, options, options_len, required, default_text, subject_kind, pick_view, pick_where }
         BinnacleRowAction { id, kind, label, help, key, picks, confirm, destructive, is_default, broken, params, params_len }
         BinnacleAvailability { id, availability, reason }
         BinnacleRowMenuEntry { id, origin, kind, text, key, availability, destructive }
         BinnacleRowMenu { row, entries, entries_len, cursor, answered }
         BinnacleRowConfirm { label, destructive, lines, lines_len }
-        BinnacleFormField { name, label, param_type, options, options_len, required, text, has_problem, problem }
+        BinnacleFormField { name, label, param_type, options, options_len, required, text, has_problem, problem, offers_picker }
         BinnacleRowForm { label, fields, fields_len, field }
         BinnacleBytes { data, len }
         BinnacleCategory { value, has_label, label }

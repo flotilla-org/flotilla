@@ -8,11 +8,12 @@ use std::collections::BTreeMap;
 
 use binnacle_core::{
     ActionOrigin, Axis, Blanks, Compared, Distinct, DistinctQuery, FilterSpec, FindDirection,
-    FindMatch, FindQuery, Key, Located, ParamValue, TextQuery, TextSupport, Totals, ViewSpec,
+    FindMatch, FindQuery, Key, Located, ParamValue, PickSubject, TextQuery, TextSupport, Totals,
+    ViewSpec,
 };
 use binnacle_described::{
-    Category, Column, Decoder, DescribedSource, Encoding, HostRequest, Message, Received, Scope,
-    Verbs,
+    Category, Column, Decoder, DescribedSource, Encoding, HostRequest, Listing, Message, Received,
+    Scope, Verbs,
 };
 use binnacle_format::Value;
 use binnacle_layout::IdMap;
@@ -283,6 +284,18 @@ struct WireFindCount {
     hidden: f64,
 }
 
+/// A `PickSubject` Effect as `picker` reads it.
+#[derive(Deserialize)]
+struct WirePick {
+    action: String,
+    param: String,
+    kind: String,
+    view: Option<String>,
+    #[serde(rename = "where")]
+    where_: Option<String>,
+    subject: Option<String>,
+}
+
 fn js_error(e: impl std::fmt::Display) -> JsError {
     JsError::new(&e.to_string())
 }
@@ -430,6 +443,37 @@ impl WebDescribed {
         })
     }
 
+    /// The source of the Subject Picker a `PickSubject` Effect asks for,
+    /// read with the server's listing (`GET /tables`, its JSON text):
+    /// `undefined` when there is no table, or the clause names
+    /// `row.subject` and the Effect has no subject. A listing that is not
+    /// JSON throws.
+    pub fn picker(&self, pick: JsValue, listing: &str) -> Result<Option<WebDescribed>, JsError> {
+        let WirePick {
+            action,
+            param,
+            kind,
+            view,
+            where_,
+            subject,
+        } = from_js(pick)?;
+        let pick = PickSubject {
+            action,
+            param,
+            kind,
+            view,
+            where_,
+            subject,
+        };
+        let listing = Listing::from_json_bytes(listing.as_bytes()).map_err(js_error)?;
+        Ok(
+            (self.source.picker(&pick, &listing)).map(|source| WebDescribed {
+                source: source.random(js_random),
+                decoder: None,
+            }),
+        )
+    }
+
     /// The next request: the watch to open, `{ kind: "openWatch", table,
     /// path, query, target, limit }`, or a verb run's (`invokeVerb`,
     /// `followCommand`); `undefined` when none waits.
@@ -457,6 +501,9 @@ impl WebDescribed {
         for row in rows.into_iter().map(Key) {
             grid.grid
                 .facet_routes_answered(row, self.source.facet_routes(row));
+            if let Some(subject) = self.source.row_subject(row) {
+                grid.grid.row_subject_answered(row, subject);
+            }
             let actions = self.source.row_actions(row);
             grid.grid
                 .row_actions_answered(ActionOrigin::Source, row, actions);

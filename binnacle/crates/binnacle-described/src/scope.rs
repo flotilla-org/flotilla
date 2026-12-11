@@ -2,8 +2,9 @@
 //! raises for its host to open the watch.
 
 /// What a Described Table's rows are read within: a namespace, which every
-/// request needs (a request without one silently gets no rows), and fixed
-/// `where` clauses. There is no default, so a source can't be built without
+/// request needs (a request without one silently gets no rows), fixed
+/// `where` clauses and the values of the variables they name. There is no
+/// default, so a source can't be built without
 /// a namespace:
 ///
 /// ```compile_fail
@@ -11,12 +12,13 @@
 /// ```
 ///
 /// ```compile_fail
-/// let scope = binnacle_described::Scope { namespace: String::new(), wheres: Vec::new() };
+/// let scope = binnacle_described::Scope { namespace: String::new(), wheres: Vec::new(), bindings: Vec::new() };
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Scope {
     namespace: String,
     wheres: Vec<String>,
+    bindings: Vec<(String, String)>,
 }
 
 impl Scope {
@@ -32,6 +34,7 @@ impl Scope {
         Scope {
             namespace,
             wheres: Vec::new(),
+            bindings: Vec::new(),
         }
     }
 
@@ -44,12 +47,25 @@ impl Scope {
         self
     }
 
+    /// This scope with variable `variable` bound to `value` in every
+    /// clause the watch sends, such as [`binnacle_core::ROW_SUBJECT`] to
+    /// a subject's address. The server refuses a clause naming a variable
+    /// that is not bound (`invalid_filter`).
+    pub fn with_binding(mut self, variable: impl Into<String>, value: impl Into<String>) -> Scope {
+        self.bindings.push((variable.into(), value.into()));
+        self
+    }
+
     pub fn namespace(&self) -> &str {
         &self.namespace
     }
 
     pub fn wheres(&self) -> &[String] {
         &self.wheres
+    }
+
+    pub fn bindings(&self) -> &[(String, String)] {
+        &self.bindings
     }
 }
 
@@ -138,8 +154,9 @@ impl WatchRequest {
     }
 
     /// `watch&limit=10000&namespace=…&count=exact`, then a `values=…` for
-    /// each field, a `scope=…` for each of the Scope's clauses and a
-    /// `where=…` for each of the filter's, each value percent-encoded. The
+    /// each field, a `scope=…` for each of the Scope's clauses, a
+    /// `bind.{variable}=…` for each of its bindings and a `where=…` for
+    /// each of the filter's, each value percent-encoded. The
     /// server keeps the rows every clause keeps, and counts the total over
     /// the `scope` clauses alone.
     pub fn query(&self) -> String {
@@ -149,10 +166,15 @@ impl WatchRequest {
             encode(self.scope.namespace())
         );
         let params = (self.values.iter().map(|v| ("values", v)))
-            .chain(self.scope.wheres().iter().map(|c| ("scope", c)))
-            .chain(self.wheres.iter().map(|c| ("where", c)));
+            .chain(self.scope.wheres().iter().map(|c| ("scope", c)));
         for (name, value) in params {
             query.push_str(&format!("&{name}={}", encode(value)));
+        }
+        for (variable, value) in self.scope.bindings() {
+            query.push_str(&format!("&bind.{}={}", encode(variable), encode(value)));
+        }
+        for clause in &self.wheres {
+            query.push_str(&format!("&where={}", encode(clause)));
         }
         query
     }

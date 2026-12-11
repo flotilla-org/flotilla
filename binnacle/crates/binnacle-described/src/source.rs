@@ -10,8 +10,8 @@ use binnacle_core::{
     ActionMark, ActionOrigin, ActionParam, Aggregate, Availability, Axis, Blanks, ChangeNotice,
     Compared, Condition, ConditionTree, Distinct, DistinctQuery, DistinctValue, FacetOpening,
     FacetRoute, FacetSubject, FindDirection, FindMatch, FindQuery, Grid, Key, Located, ParamType,
-    ParamValue, Picks, Position, RowAction, SortColumn, SortSpec, Support, TextQuery, TextSupport,
-    Totals, ViewSpec,
+    ParamValue, PickSubject, Picks, Position, ROW_SUBJECT, RowAction, SortColumn, SortSpec,
+    Support, TextQuery, TextSupport, Totals, ViewSpec,
 };
 use binnacle_format::{
     FixedOffset, FormatContext, FormatOptions, Role, Timestamp, Value, ValueType, Zone,
@@ -25,6 +25,7 @@ use binnacle_memory::{
 use crate::clause::{clauses, native_sent};
 use crate::facet::{self, ADDRESS, Endpoint, Facet, Relation};
 use crate::keys::StableKeys;
+use crate::listing::Listing;
 use crate::message::{Category, Field, FieldType, ForeignKey, Message, Row, RowsMessage, Schema};
 use crate::scope::{CommandRequest, HostRequest, ROW_CAP, Scope, VerbRequest, WatchRequest};
 use crate::verbs::Verbs;
@@ -732,6 +733,31 @@ impl DescribedSource {
             (Some(kind), _) => Some(kind),
             (None, _) => crate::address_kind(address),
         }
+    }
+
+    /// The source a Subject Picker shows for `pick`: the rows of its
+    /// `view`, else of its kind's root table in `listing` (which names
+    /// kinds capitalised, `Convoy` for `convoy`), within this
+    /// source's namespace and narrowed by its `where_` as a scope clause,
+    /// [`ROW_SUBJECT`] bound to its `subject`, in this source's zone.
+    /// `None` when there is no such table, or the clause names
+    /// [`ROW_SUBJECT`] and `pick` has no subject.
+    pub fn picker(&self, pick: &PickSubject, listing: &Listing) -> Option<DescribedSource> {
+        let root = || {
+            let kind = (listing.kinds.iter()).find(|k| k.kind.eq_ignore_ascii_case(&pick.kind))?;
+            kind.root.clone()
+        };
+        let table = pick.view.clone().or_else(root)?;
+        let mut scope = Scope::new(self.scope.namespace());
+        if let Some(clause) = &pick.where_ {
+            scope = scope.with_where(clause);
+        }
+        if pick.needs_subject() {
+            scope = scope.with_binding(ROW_SUBJECT, pick.subject.as_deref()?);
+        }
+        let mut source = DescribedSource::new(table, scope);
+        source.zone = self.zone.clone();
+        Some(source)
     }
 
     /// Row `row`'s subject address, as it came: `None` if the schema names
@@ -1952,6 +1978,10 @@ impl PumpSource for DescribedSource {
         self.over().move_items(axis, keys, to)
     }
 
+    fn row_subject(&mut self, row: Key) -> Option<String> {
+        DescribedSource::row_subject(self, row).map(String::from)
+    }
+
     /// Each presentation of the row's Facets: available if one of its
     /// routes can be reached, else greyed with the first reason the row
     /// gives; then each verb of its subject kind, greyed with the first
@@ -2038,8 +2068,8 @@ fn verb_action(catalogue: &rigging_verbs::Catalogue, verb: &rigging_verbs::Verb)
             "enum" => ParamType::Enum(param.options.clone().unwrap_or_default()),
             kind => ParamType::Subject {
                 kind: kind.into(),
-                view: None,
-                where_: None,
+                view: param.pick_view.clone(),
+                where_: param.pick_where.clone(),
             },
         };
         let mut field = ActionParam::new(&param.name, &param.label, ty).required(param.required);

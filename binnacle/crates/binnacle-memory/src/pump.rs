@@ -149,6 +149,13 @@ pub trait PumpSource {
         Vec::new()
     }
 
+    /// The address of the subject of the row with `row`, which [`pump`]
+    /// gives the Grid ahead of [`PumpSource::row_actions`] for a Subject
+    /// Picker's `row.subject`. The default gives none.
+    fn row_subject(&mut self, _row: Key) -> Option<String> {
+        None
+    }
+
     /// The route each available Open action of the Table Source's
     /// catalogue takes on the row with `row`, by action id, which [`pump`]
     /// gives the Grid ahead of [`PumpSource::row_actions`]. The default
@@ -253,6 +260,9 @@ pub fn pump(
             Effect::RowActionsRequested { rows } => {
                 for &row in rows {
                     grid.facet_routes_answered(row, source.facet_routes(row));
+                    if let Some(subject) = source.row_subject(row) {
+                        grid.row_subject_answered(row, subject);
+                    }
                     let actions = source.row_actions(row);
                     grid.row_actions_answered(ActionOrigin::Source, row, actions);
                 }

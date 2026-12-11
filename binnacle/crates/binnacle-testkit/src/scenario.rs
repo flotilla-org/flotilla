@@ -556,6 +556,10 @@ impl<S: ScenarioSource> PumpSource for Answering<'_, S> {
         }
         answer
     }
+
+    fn row_subject(&mut self, row: Key) -> Option<String> {
+        self.source.row_subject(row)
+    }
 }
 
 /// A host in miniature: a Grid, its Table Source and a log of what passed

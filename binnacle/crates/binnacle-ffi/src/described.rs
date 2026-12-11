@@ -9,8 +9,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use binnacle_core::{Axis, Blanks, Condition, DistinctQuery, Effect, FilterSpec, Key};
 use binnacle_described::{
-    Column, DescribedSource, HostRequest, Message, Received, Scope, Verbs, decode_cbor_item,
-    decode_json_line,
+    Column, DescribedSource, HostRequest, Listing, Message, Received, Scope, Verbs,
+    decode_cbor_item, decode_json_line,
 };
 use binnacle_format::{
     Align, FixedOffset, FormatContext, FormatOptions, Style, Timestamp, Value, ValueType, Zone,
@@ -18,7 +18,7 @@ use binnacle_format::{
 };
 use binnacle_memory::{PumpSource, pump};
 
-use crate::actions::values_from_json;
+use crate::actions::{pick_from_json, values_from_json};
 use crate::{
     BinnacleGrid, BinnacleText, BinnacleWindowRequest, BinnacleWindowRequests, axis, borrowed,
     flag, write_out,
@@ -700,6 +700,40 @@ pub unsafe extern "C" fn binnacle_described_source_new(
         Some(Box::into_raw(BinnacleDescribedSource::from_source(source)))
     });
     made.flatten().unwrap_or(std::ptr::null_mut())
+}
+
+/// A new source for the Subject Picker a PICK_SUBJECT Effect asks for,
+/// `pick` its detail, read with the server's `listing` (`GET /tables`, its
+/// JSON); NULL when there is no table, the clause names `row.subject` and
+/// the Effect has no subject, or either text is not that JSON. It reads
+/// `src`'s namespace and clock. Free it with
+/// [`binnacle_described_source_free`].
+///
+/// # Safety
+/// `src` is NULL or a live handle; each text's non-NULL `data` is valid
+/// for its `len` reads.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn binnacle_described_source_picker(
+    src: *mut BinnacleDescribedSource,
+    pick: BinnacleText,
+    listing: BinnacleText,
+) -> *mut BinnacleDescribedSource {
+    let mut made = std::ptr::null_mut();
+    // SAFETY: the caller's contract.
+    unsafe {
+        with_source(src, |h| {
+            // SAFETY: the caller's contract.
+            let (pick, listing) = (text_in(pick)?, text_in(listing)?);
+            let pick = pick_from_json(&serde_json::from_str(pick).ok()?)?;
+            let listing = Listing::from_json_bytes(listing.as_bytes()).ok()?;
+            let mut picker =
+                BinnacleDescribedSource::from_source(h.source.picker(&pick, &listing)?);
+            picker.now = h.now;
+            made = Box::into_raw(picker);
+            Some(())
+        });
+    }
+    made
 }
 
 /// # Safety

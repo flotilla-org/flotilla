@@ -6,15 +6,15 @@ use std::ffi::c_void;
 
 use binnacle_core::{
     ActionKind, ActionMark, ActionOrigin, ActionParam, Availability, Effect, FacetOpening,
-    FacetSubject, Key, ParamType, ParamValue, Picks, RowAction,
+    FacetSubject, Key, ParamType, ParamValue, PickSubject, Picks, RowAction,
 };
 use serde_json::{Value as Json, json};
 
 use crate::{
     BINNACLE_EFFECT_ACTION_INVOKED, BINNACLE_EFFECT_ACTION_MARK_DISMISSED,
     BINNACLE_EFFECT_ACTION_RESULT, BINNACLE_EFFECT_FACET_OPENED, BINNACLE_EFFECT_OPENED,
-    BINNACLE_EFFECT_OTHER, BINNACLE_EFFECT_ROW_ACTIONS_REQUESTED, BinnacleEffect, BinnacleGrid,
-    BinnacleText, borrowed, flag, with_handle, write_out,
+    BINNACLE_EFFECT_OTHER, BINNACLE_EFFECT_PICK_SUBJECT, BINNACLE_EFFECT_ROW_ACTIONS_REQUESTED,
+    BinnacleEffect, BinnacleGrid, BinnacleText, borrowed, flag, with_handle, write_out,
 };
 
 pub const BINNACLE_ORIGIN_SOURCE: u32 = 0;
@@ -52,6 +52,11 @@ pub struct BinnacleActionParam {
     pub options_len: usize,
     pub required: u32,
     pub default_text: BinnacleText,
+    /// A SUBJECT's address kind, the table its picker shows (empty for the
+    /// kind's root table) and the clause narrowing it (empty for none).
+    pub subject_kind: BinnacleText,
+    pub pick_view: BinnacleText,
+    pub pick_where: BinnacleText,
 }
 
 /// One action of a catalogue. Empty help, confirm and broken texts are
@@ -128,6 +133,7 @@ pub struct BinnacleFormField {
     pub text: BinnacleText,
     pub has_problem: u32,
     pub problem: BinnacleText,
+    pub offers_picker: u32,
 }
 
 #[repr(C)]
@@ -260,11 +266,13 @@ impl BinnacleActionParam {
             BINNACLE_PARAM_ENUM => {
                 ParamType::Enum(unsafe { texts_in(self.options, self.options_len) }?)
             }
-            // The C surface names no kind, table or clause yet.
-            BINNACLE_PARAM_SUBJECT => ParamType::Subject {
-                kind: String::new(),
-                view: None,
-                where_: None,
+            // SAFETY: the caller's contract.
+            BINNACLE_PARAM_SUBJECT => unsafe {
+                ParamType::Subject {
+                    kind: text_in(self.subject_kind)?.into(),
+                    view: some_text(self.pick_view)?,
+                    where_: some_text(self.pick_where)?,
+                }
             },
             _ => return None,
         };
@@ -595,6 +603,7 @@ pub unsafe extern "C" fn binnacle_grid_row_form(
                     text: kept.keep(form.fields.get(i).map_or("", String::as_str)),
                     has_problem: flag(problem.is_some()),
                     problem: kept.keep(problem.unwrap_or_default()),
+                    offers_picker: flag(form.offers_picker(i)),
                 });
             }
             let c = BinnacleRowForm {
@@ -629,6 +638,37 @@ pub unsafe extern "C" fn binnacle_grid_fill_param(
                 h.grid.fill_param(index, text);
                 Some(())
             }
+        })
+    }
+}
+
+/// Asks for the Subject Picker for the open form's field `index`, if it
+/// offers one.
+///
+/// # Safety
+/// `grid` is NULL or a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn binnacle_grid_pick_subject(grid: *mut BinnacleGrid, index: usize) -> i32 {
+    // SAFETY: the caller's contract.
+    unsafe {
+        with_handle(grid, |h| {
+            h.grid.pick_subject(index);
+            Some(())
+        })
+    }
+}
+
+/// Ends the pending pick with the field unchanged.
+///
+/// # Safety
+/// `grid` is NULL or a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn binnacle_grid_pick_cancelled(grid: *mut BinnacleGrid) -> i32 {
+    // SAFETY: the caller's contract.
+    unsafe {
+        with_handle(grid, |h| {
+            h.grid.pick_cancelled();
+            Some(())
         })
     }
 }
@@ -815,6 +855,11 @@ impl BinnacleGrid {
                     Some(json!({ "invocation": invocation, "subject": subject, "result": result }));
                 BINNACLE_EFFECT_ACTION_RESULT
             }
+            Effect::PickSubject(pick) => {
+                text = Some(pick.action.clone());
+                detail = Some(pick_json(&pick));
+                BINNACLE_EFFECT_PICK_SUBJECT
+            }
             _ => BINNACLE_EFFECT_OTHER,
         };
         if let Some(text) = text {
@@ -838,4 +883,30 @@ impl BinnacleGrid {
             c.keys_len = self.move_keys.len();
         }
     }
+}
+
+/// A `PickSubject` as PICK_SUBJECT's detail, which
+/// `binnacle_described_source_picker` reads back.
+fn pick_json(pick: &PickSubject) -> Json {
+    json!({
+        "action": pick.action,
+        "param": pick.param,
+        "kind": pick.kind,
+        "view": pick.view,
+        "where": pick.where_,
+        "subject": pick.subject,
+    })
+}
+
+/// PICK_SUBJECT's detail read back; `None` if it is not one.
+pub(crate) fn pick_from_json(json: &Json) -> Option<PickSubject> {
+    let text = |name: &str| json.get(name)?.as_str().map(String::from);
+    Some(PickSubject {
+        action: text("action")?,
+        param: text("param")?,
+        kind: text("kind")?,
+        view: text("view"),
+        where_: text("where"),
+        subject: text("subject"),
+    })
 }

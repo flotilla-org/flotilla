@@ -31,7 +31,7 @@ use binnacle_core::{
 
 /// The version of the ABI `binnacle.h` describes; see the header for when it
 /// changes.
-pub const BINNACLE_ABI_VERSION: u32 = 28;
+pub const BINNACLE_ABI_VERSION: u32 = 29;
 
 pub const BINNACLE_EDGE_LEADING: u32 = 0;
 pub const BINNACLE_EDGE_TRAILING: u32 = 1;
@@ -106,6 +106,7 @@ pub const BINNACLE_EFFECT_ACTION_MARK_DISMISSED: u32 = 20;
 pub const BINNACLE_EFFECT_FACET_OPENED: u32 = 21;
 pub const BINNACLE_EFFECT_OPENED: u32 = 22;
 pub const BINNACLE_EFFECT_ACTION_RESULT: u32 = 23;
+pub const BINNACLE_EFFECT_PICK_SUBJECT: u32 = 24;
 
 pub const BINNACLE_EDIT_COMMIT: u32 = 0;
 pub const BINNACLE_EDIT_CANCEL: u32 = 1;

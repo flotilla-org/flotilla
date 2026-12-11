@@ -173,7 +173,7 @@ fn compare(fixture: &Fixture, condition: &Condition) -> bool {
         return false;
     };
     let clause = clause.clone();
-    let server = Where::parse(&clause, &fixture.schema)
+    let server = Where::parse(&clause, &fixture.schema, None)
         .unwrap_or_else(|e| panic!("{clause} on {}: {e:?}", fixture.name));
     let shown: BTreeSet<Key> = (source.window(Axis::Rows, 0..source.count(Axis::Rows)).keys)
         .into_iter()

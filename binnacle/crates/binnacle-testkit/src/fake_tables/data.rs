@@ -10,7 +10,7 @@ use binnacle_described::{
 };
 use rigging_condition::{
     CheckError, Checked, Condition as Clause, Lookup, Path as ConditionPath, Row as ConditionRow,
-    Schema as ConditionSchema, Timestamp, Type, Value as ConditionValue,
+    Schema as ConditionSchema, Timestamp, Type, Value as ConditionValue, Variable,
 };
 use serde_json::json;
 
@@ -300,11 +300,16 @@ pub struct Where {
 pub type Refused = (&'static str, String);
 
 impl Where {
-    /// Reads canonical clause text against `schema`'s fields, or says why
-    /// it can't, as flotillad's 400 does: `invalid_filter` for text that
-    /// does not parse, `unknown_column` or `type_mismatch` for a clause
-    /// that does not check.
-    pub fn parse(clause: &str, schema: &Schema) -> Result<Where, Refused> {
+    /// Reads canonical clause text against `schema`'s fields, `row.subject`
+    /// bound to `row_subject`, or says why it can't, as flotillad's 400
+    /// does: `invalid_filter` for text that does not parse or names
+    /// `row.subject` unbound, `unknown_column` or `type_mismatch` for a
+    /// clause that does not check.
+    pub fn parse(
+        clause: &str,
+        schema: &Schema,
+        row_subject: Option<&str>,
+    ) -> Result<Where, Refused> {
         let parsed = Clause::parse_strict(clause).map_err(|e| ("invalid_filter", e.to_string()))?;
         let fields = declared(schema);
         let mut declared = ConditionSchema::new();
@@ -314,6 +319,11 @@ impl Where {
                 let _ = declared.insert_field(path.clone(), ty, field.nullable());
             }
         }
+        let variable = (ConditionPath::new(["row", "subject"]).ok())
+            .and_then(|path| Variable::new(path).ok())
+            .expect("row.subject is a variable");
+        // A table with a field `row` has no `row.subject`.
+        let _ = declared.insert_variable(variable.clone(), Type::String);
         let checked = Checked::new(parsed, &declared).map_err(|e| {
             let code = match e {
                 CheckError::UnknownField(_) => "unknown_column",
@@ -324,6 +334,16 @@ impl Where {
             };
             (code, e.to_string())
         })?;
+        let checked = match row_subject {
+            None => checked,
+            Some(subject) => {
+                let bound = [(variable, ConditionValue::String(subject.into()))];
+                (checked.bind(&bound.into())).map_err(|e| ("invalid_filter", e.to_string()))?
+            }
+        };
+        if let Some(unbound) = checked.unbound().first() {
+            return Err(("invalid_filter", format!("variable {unbound} is unbound")));
+        }
         let reads = reads(&checked).map(|paths| {
             (fields.iter())
                 .filter(|(p, _)| paths.contains(p))

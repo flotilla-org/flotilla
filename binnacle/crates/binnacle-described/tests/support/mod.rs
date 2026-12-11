@@ -170,6 +170,10 @@ impl PumpSource for Table {
     fn facet_routes(&mut self, row: Key) -> Vec<(String, FacetRoute)> {
         self.0.facet_routes(row)
     }
+
+    fn row_subject(&mut self, row: Key) -> Option<String> {
+        self.0.row_subject(row).map(String::from)
+    }
 }
 
 /// Feeds `message` to the scenario's source, then tells the Grid what
