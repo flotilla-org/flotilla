@@ -85,6 +85,69 @@ pub struct Terminal {
     pub cursor_col: u32,
     pub cursor_visible: u32,
 }
+/// What a placed node has beyond its ID, kind and name: whether its ID is
+/// durable, a row's role (the Core's index for it), depth and subject, the
+/// workspace of a row or tile, an overlay's query and visible items (their
+/// Automation IDs), and a window's place on its screen and scale. A `has_`
+/// field of 0 leaves its value out, as does empty text.
+#[repr(C)]
+pub struct PlacementProps {
+    pub durable: u32,
+    pub has_role: u32,
+    pub role: u32,
+    pub has_depth: u32,
+    pub depth: u32,
+    pub entity_provider: Text,
+    pub entity_kind: Text,
+    pub entity_id: Text,
+    pub has_workspace: u32,
+    pub workspace: [u8; 16],
+    pub has_query: u32,
+    pub query: Text,
+    pub items: *const Text,
+    pub item_count: usize,
+    pub has_screen: u32,
+    pub screen_x: f32,
+    pub screen_y: f32,
+    pub scale: f32,
+}
+/// One annotated box of a window's walk, parents first: its kind
+/// (`PLACEMENT_*` of automation::placement), the parts of its Automation ID
+/// and its name, its nearest annotated ancestor's index ([`PLACEMENT_ROOT`]
+/// for none), its rect in logical pixels in window coordinates, its
+/// `PLACEMENT_*` state flags, and its props (NULL: none, and its ID durable).
+#[repr(C)]
+pub struct PlacementNode {
+    pub kind: u32,
+    pub id: AutomationIdParts,
+    pub name: Text,
+    pub parent: usize,
+    pub x0: f32,
+    pub y0: f32,
+    pub x1: f32,
+    pub y1: f32,
+    pub state: u32,
+    pub props: *const PlacementProps,
+}
+pub const PLACEMENT_ROOT: usize = usize::MAX;
+pub const PLACEMENT_VISIBLE: u32 = 1;
+pub const PLACEMENT_ACTIVE: u32 = 2;
+pub const PLACEMENT_FOCUSED: u32 = 4;
+pub const PLACEMENT_SELECTED: u32 = 8;
+/// An Automation ID's parts, by the kind of node it names
+/// (automation::placement::IdParts): a window's or workspace's ID in
+/// `view.id`; a panel's owner in `view`, its key (or, when that is empty,
+/// `number`); a View as `view`; a section's region key in `view.key`, and a
+/// row's node key in `row`, beside their window's ID; a card's key or an
+/// overlay's name in `view.key` beside its window's ID; a tile's workspace
+/// in `other`.
+#[repr(C)]
+pub struct AutomationIdParts {
+    pub view: View,
+    pub number: u64,
+    pub row: Text,
+    pub other: [u8; 16],
+}
 pub type Emit = unsafe extern "C" fn(*mut c_void, *const Workdir);
 pub type Observe = unsafe extern "C" fn(*mut c_void, Emit, *mut c_void) -> u32;
 pub type Apply = unsafe extern "C" fn(*mut c_void, *const u8, usize) -> u32;
@@ -1271,17 +1334,16 @@ pub unsafe extern "C" fn wheelhouse_ingress_automation(server: *mut Ingress, hos
         }
         let malformed = &mut server.malformed;
         let settling = server.running.any();
-        automation::frame_end(&server.automation, &mut server.generation, host.mode, settling, |screens| {
-            let observe = host.observe?;
-            let mut build = AutomationBuild { valid: true, ..Default::default() };
-            let ok = observe(host.context, &mut build, u32::from(screens)) == 1;
+        automation::frame_end(&server.automation, &mut server.generation, host.mode, settling, |screens, build| {
+            let Some(observe) = host.observe else { return false };
+            let ok = observe(host.context, build, u32::from(screens)) == 1;
             if ok && !build.valid && !*malformed {
-                eprintln!("wheelhouse ingress: the Semantic Tree's observer gave malformed JSON or text; answering 503");
+                eprintln!("wheelhouse ingress: the automation observer gave malformed JSON, text or placement; answering 503");
             }
             if ok {
                 *malformed = !build.valid;
             }
-            (ok && build.valid).then_some(build)
+            ok && build.valid
         });
         let mode = server.automation.mode.load(SeqCst);
         server.running.frame_end(&server.automation, mode, server.generation.generation, &mut HostInvoker(host));
@@ -1631,6 +1693,47 @@ pub unsafe extern "C" fn wheelhouse_ingress_automation_terminal(out: *mut Automa
     let _ = (out, terminal);
 }
 
+/// Whether a client wants the Placement Tree: a read waiting for it, or a
+/// stream that asked for it. Only then does the UI annotate its boxes and
+/// walk them.
+///
+/// # Safety
+/// `server` is NULL or from `wheelhouse_ingress_start`.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_ingress_automation_placement_wanted(server: *const Ingress) -> u32 {
+    #[cfg(any(unix, windows))]
+    if let Some(server) = server.as_ref() {
+        return u32::from(server.automation.placement.load(SeqCst) > 0);
+    }
+    #[cfg(not(any(unix, windows)))]
+    let _ = server;
+    0
+}
+
+/// Gives `out` one window's Placement Tree: the nodes its walk found,
+/// parents first, and whether its camera is still (`settled` 1) or in a
+/// flight. The records are copied; they need last only for the call. A
+/// record that can't be read is left out, not the rest (Walks::push).
+///
+/// # Safety
+/// `out` is the observer's; `nodes` valid for `count` records, their texts,
+/// props and items for their lengths.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_ingress_automation_placement(
+    out: *mut AutomationBuild,
+    nodes: *const PlacementNode,
+    count: usize,
+    settled: u32,
+) {
+    #[cfg(any(unix, windows))]
+    if let Some(out) = out.as_mut() {
+        let records = if count == 0 || nodes.is_null() { &[][..] } else { std::slice::from_raw_parts(nodes, count) };
+        out.placement.push(records, settled != 0);
+    }
+    #[cfg(not(any(unix, windows)))]
+    let _ = (out, nodes, count, settled);
+}
+
 /// `t`'s text: `None` when empty, an error when it isn't UTF-8.
 unsafe fn text(t: &Text) -> Result<Option<&str>, std::str::Utf8Error> {
     if t.len == 0 || t.data.is_null() {
@@ -1686,6 +1789,9 @@ unsafe fn apply_request(context: *mut c_void, apply: Apply, retract: Option<Retr
     }
     outcome
 }
+
+#[cfg(all(test, any(unix, windows)))]
+mod placement_tests;
 
 /// Stop the worker and release the listener.
 ///

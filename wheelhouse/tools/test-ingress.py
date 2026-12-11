@@ -825,6 +825,66 @@ class IngressTests(unittest.TestCase):
         self.assertIn('/v1/observed/events', paths)
 
     @unittest.skipUnless(os.environ.get('WHEELHOUSE_TEST_BINARY'), 'native executable not selected')
+    def test_automation_routes_serve_the_placement_tree(self):
+        path, workspace, _ = self.start_automation('placement', sidebar=ROOT / 'data/sidebar/fixture.kdl')
+        w = 'workspace/' + workspace
+        # The workspace's panels are placed once it has been built.
+        deadline = time.monotonic() + 10
+        while True:
+            status, tree = self.get(path, '/v1/observed/placement')
+            self.assertEqual(status, 200)
+            dump = json.dumps(tree, indent=1)
+            if w + '/panel/1' in dump or time.monotonic() > deadline:
+                break
+            time.sleep(.1)
+        [window] = tree['nodes']
+        self.assertEqual(window['kind'], 'window', dump)
+        self.assertRegex(window['id'], r'^window/[0-9a-f-]{36}$')
+        self.assertGreater(window['bounds']['width'], 0, dump)
+        self.assertIn('scale', window['props'])
+        nodes = {}
+        def walk(node, parent):
+            nodes[node['id']] = (node, parent)
+            for child in node.get('children', []):
+                walk(child, node['id'])
+        walk(window, None)
+        # The shown workspace, its panel and both Views of its tab panel: the
+        # selected one with its bounds inside its panel's.
+        node, parent = nodes[w]
+        self.assertEqual((node['kind'], parent), ('workspace', window['id']), dump)
+        panel, parent = nodes[w + '/panel/1']
+        self.assertEqual(parent, w, dump)
+        view, parent = nodes[w + '/view/u:1']
+        self.assertEqual(parent, w + '/panel/1', dump)
+        self.assertIn('selected', view['state'])
+        # Focused as the Semantic Tree has it.
+        semantic = self.get(path, '/v1/observed/semantic?root=' + w + '/view/u:1')[1]['nodes'][0]
+        self.assertEqual('focused' in view['state'], 'focused' in semantic.get('state', []), dump)
+        inside = lambda a, b: (b['x'] <= a['x'] and b['y'] <= a['y'] and a['x'] + a['width'] <= b['x'] + b['width']
+                               and a['y'] + a['height'] <= b['y'] + b['height'])
+        self.assertTrue(inside(view['bounds'], panel['bounds']), dump)
+        self.assertTrue(inside(panel['bounds'], window['bounds']), dump)
+        self.assertEqual(nodes[w + '/panel/1/tabs'][1], w + '/panel/1', dump)
+        # The sidebar's row for the workspace, under its section in this
+        # window, by the Core's row key, opening the workspace; the section
+        # reads alone by its ID.
+        [(row, section)] = [(node, parent) for node, parent in nodes.values() if node['kind'] == 'row'
+                            and node['props'].get('workspace') == w]
+        self.assertEqual((nodes[section][0]['kind'], row['props']['role']), ('section', 'row'), dump)
+        self.assertTrue(section.startswith(window['id'] + '/section/'), dump)
+        self.assertTrue(row['id'].startswith(section + '/row/'), dump)
+        self.assertIn('selected', row['state'])
+        self.assertEqual(self.get(path, '/v1/observed/placement?root=' + section)[1]['nodes'][0]['id'], section)
+        # A subtree by ID, and its changes on the event stream when asked.
+        self.assertEqual(self.get(path, '/v1/observed/placement?root=' + w + '/panel/1')[1]['nodes'][0]['id'], w + '/panel/1')
+        connection = UnixHTTPConnection(path)
+        connection.request('GET', '/v1/observed/events?include=placement')
+        response = connection.getresponse()
+        kinds = [json.loads(response.readline())['event']['kind'] for _ in range(2)]
+        self.assertEqual(kinds, ['snapshot', 'placement'])
+        connection.close()
+
+    @unittest.skipUnless(os.environ.get('WHEELHOUSE_TEST_BINARY'), 'native executable not selected')
     @unittest.skipIf(os.environ.get('WHEELHOUSE_CLEAT_FEATURES') == 'none', 'terminals run no program without a VT engine')
     def test_a_terminals_screen_is_read_only_when_allowed_and_asked(self):
         def launch(name, user):
@@ -865,7 +925,8 @@ class IngressTests(unittest.TestCase):
         # A value it doesn't know is off too.
         for value in ('off', 'disabled'):
             path, _, _ = self.start_automation(value, user='automation: "%s"\n' % value)
-            for target in ['/v1/observed/semantic', '/v1/observed/self?session=agent-session', '/v1/observed/events', '/v1/commands']:
+            for target in ['/v1/observed/semantic', '/v1/observed/placement', '/v1/observed/self?session=agent-session',
+                           '/v1/observed/events', '/v1/observed/events?include=placement', '/v1/commands']:
                 self.assertEqual(self.get(path, target)[0], 404, (value, target))
             self.assertEqual(self.post(path, '/v1/commands/invoke', {'command': 'command/exit'})[0], 404, value)
             self.assertEqual(self.intend(path, {'intent': 'toggle-display-variable', 'owner': 'window/x', 'name': 'x'})[0], 404, value)

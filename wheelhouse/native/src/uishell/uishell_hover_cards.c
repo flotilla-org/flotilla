@@ -1191,6 +1191,10 @@ uishell_sidebar_cards_ui_at(RD_WindowState *ws, U64 now, B32 window_focused, B32
       { root = ui_build_box_from_key((cap ? 0 : UI_BoxFlag_DrawBorder|UI_BoxFlag_DrawDropShadow)|UI_BoxFlag_DrawBackground|
           UI_BoxFlag_DrawBackgroundBlur|UI_BoxFlag_DefaultFocusNavY|
           UI_BoxFlag_DisableFocusOverlay|UI_BoxFlag_DisableFocusBorder, key); }
+      // A hover card is the sidebar's, while the pointer keeps it; only a
+      // Detached Card is placed. One in a popup isn't: its box is in the
+      // popup's coordinates.
+      if(slot >= ArrayCount(state->cards) && !in_popups) { uishell_placement_annotate_card(root, ws, card->source_key, 0); }
       if(cap) UI_Parent(root) { outline = uishell_sidebar_card_outline_begin(key); }
       if(cap) UI_Parent(root)
       { cap_action = uishell_sidebar_card_cap(state, card, index, card->rect, window, card->rect.p0, radius, reveal, live); }

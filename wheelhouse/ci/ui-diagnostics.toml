@@ -92,6 +92,12 @@ flag = "sidebar"
 prefix = ""
 os = ["linux", "macos", "windows"]
 
+# The Placement Tree's box annotations and walk (#564).
+[[diagnostic]]
+flag = "placement"
+prefix = "placement"
+os = ["linux", "macos", "windows"]
+
 [[diagnostic]]
 flag = "scroll_region"
 prefix = "scroll"

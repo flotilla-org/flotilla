@@ -210,8 +210,9 @@ pub enum Arrangement {
     EqualizePanel { panel: String },
 }
 
-/// A sidebar row, `section/<region-key>/row/<node-key>`: the core keys
-/// intents by the node key (a placement's encoded key).
+/// A sidebar row, `section/<region-key>/row/<node-key>`, or as the
+/// Placement Tree names it, under the window that draws it: the core keys
+/// intents by the node key (a placement's encoded key), whichever window.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     pub region: String,
@@ -220,6 +221,10 @@ pub struct Row {
 
 impl Row {
     pub fn from_automation_id(id: &str) -> Option<Row> {
+        let id = match id.strip_prefix("window/").and_then(|rest| rest.split_once('/')) {
+            Some((window, rest)) if window.parse::<WorkspaceId>().is_ok() => rest,
+            _ => id,
+        };
         let (region, key) = id.strip_prefix("section/")?.split_once("/row/")?;
         (!region.is_empty() && !key.is_empty()).then(|| Row { region: region.to_owned(), key: key.to_owned() })
     }

@@ -1037,6 +1037,7 @@ uishell_sidebar_inline_ui(RD_WindowState *ws, String8 key, F32 width)
       UI_Box *root = ui_build_box_from_stringf((c->cap_drawn ? 0 : UI_BoxFlag_DrawBorder)|UI_BoxFlag_DrawBackground|UI_BoxFlag_DefaultFocusNavY|
         UI_BoxFlag_DisableFocusOverlay|UI_BoxFlag_DisableFocusBorder, "###inline_card_%p", c);
       c->mask.key = root->key;
+      uishell_placement_annotate_card(root, ws, c->source_key, 0);
       UI_Parent(root) UI_FocusHot(UI_FocusKind_Root) UI_FocusActive(UI_FocusKind_Root)
       UI_PrefHeight(ui_em(1.6f, 1))
       {
@@ -1116,6 +1117,7 @@ uishell_sidebar_ghost_card(UIShell_SidebarState *state, RD_WindowState *ws, UISh
       UI_Box *body = ui_build_box_from_stringf((c->cap_drawn ? 0 : UI_BoxFlag_DrawBorder)|UI_BoxFlag_DrawBackground|UI_BoxFlag_DefaultFocusNavY|
         UI_BoxFlag_DisableFocusOverlay|UI_BoxFlag_DisableFocusBorder, "###pinned_card_%S", saved->ghost);
       c->mask.key = body->key;
+      uishell_placement_annotate_card(body, ws, c->source_key, 1);
       UI_Parent(body) UI_PrefHeight(ui_em(1.6f, 1)) UI_FocusHot(UI_FocusKind_Root) UI_FocusActive(UI_FocusKind_Root)
       {
         ui_spacer(ui_px(4.f, 1));

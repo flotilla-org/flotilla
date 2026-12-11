@@ -296,6 +296,11 @@ struct UIShell_SidebarState
   // The row row_begin is building, so a drag from its label or a chip lifts
   // the whole row.
   UI_Box *building_row;
+  // The region whose rows are being built, and the window drawing it, for
+  // their Automation IDs; empty for a row built elsewhere (a lifted copy, a
+  // diagnostic's). The key borrows the Core's strings for this build only.
+  String8 placement_region;
+  UIShell_WindowId placement_window;
   B32 row_drag_released;
   // The workspace a row drag carries (its live workspace), and the move a
   // local one claimed: the project it would live with (empty: the Workspaces
@@ -374,6 +379,9 @@ struct UIShell_SidebarState
   F64 overview_clock_ms;
   U64 overview_clock_frame;
   B32 overview_toggle_seen;
+  // The overview's camera was in a flight at the last frame: the Placement
+  // Tree keeps the window as it was before it (uishell_automation_observe).
+  B32 overview_flying;
   // The view mode the overview was last given from the user's setting. It
   // starts zeroed, which is rows, the core's own start (asserted in
   // uishell_overview.c).
@@ -2609,6 +2617,7 @@ uishell_sidebar_menu_open_at_pointer(UI_Key menu, UI_Box *anchor)
 }
 
 internal void uishell_sidebar_row_begin(UIShell_SidebarState *state, UIShell_SidebarRow *r);
+internal void uishell_sidebar_placement_row(UIShell_SidebarState *state, UIShell_SidebarRow *r);
 internal void uishell_sidebar_row_end(UIShell_SidebarState *state, UIShell_SidebarRow *r);
 
 // A section's menu, by its key: its header builds it, or one of its panel's
@@ -3645,6 +3654,7 @@ uishell_sidebar_row_begin(UIShell_SidebarState *state, UIShell_SidebarRow *r)
     if(r->project) { ui_box_equip_display_string(r->row, push_str8f(arena, "###entry_%S", r->key)); }
   }
   state->building_row = r->row;
+  uishell_sidebar_placement_row(state, r);
   ui_push_parent(r->row);
   ui_push_pref_height(ui_pct(1, 1));
   if(r->project)
@@ -3721,6 +3731,36 @@ uishell_sidebar_row_begin(UIShell_SidebarState *state, UIShell_SidebarRow *r)
     r->toggle = uishell_sidebar_disclosure(r->expanded, push_str8f(arena, "###toggle_%S", r->key));
     ui_spacer(ui_pct(1, 0));
   }
+}
+
+// A row in the Placement Tree, as the Core keys it: its role, its depth
+// from its section, its entity and the workspace it opens.
+internal void
+uishell_sidebar_placement_row(UIShell_SidebarState *state, UIShell_SidebarRow *r)
+{
+  if(!uishell_placement_annotating || state->placement_region.size == 0 || !r->present || r->node.is_section) { return; }
+  UIShell_SidebarNode *n = &r->node;
+  String8 key = uishell_sidebar_string(n->key);
+  if(key.size == 0) { return; }
+  WheelhouseIngressPlacementNode *node = uishell_placement_node(WHEELHOUSE_PLACEMENT_ROW, 0, state->placement_window);
+  node->id.view.key = uishell_placement_copy(state->placement_region);
+  node->id.row = uishell_placement_copy(key);
+  node->name = uishell_placement_copy(r->text);
+  WheelhouseIngressPlacementProps *props = uishell_placement_props(node, 1);
+  props->has_role = 1;
+  props->role = n->role;
+  props->has_depth = 1;
+  props->depth = n->depth;
+  props->entity_provider = uishell_placement_copy(uishell_sidebar_string(n->entity.provider));
+  props->entity_kind = uishell_placement_copy(uishell_sidebar_string(n->entity.kind));
+  props->entity_id = uishell_placement_copy(uishell_sidebar_string(n->entity.id));
+  UIShell_WorkspaceId workspace = uishell_workspace_id_from_core(n->workspace_id);
+  if(!uishell_workspace_id_is_zero(workspace))
+  {
+    props->has_workspace = 1;
+    MemoryCopy(props->workspace, workspace.v, sizeof(props->workspace));
+  }
+  uishell_placement_annotate(r->row, node, r->selected ? UI_AnnotationFlag_Selected : 0);
 }
 
 internal void
@@ -4071,6 +4111,8 @@ uishell_sidebar_row_lift(UIShell_SidebarState *state)
     UIShell_SidebarRow r = {.node = node, .present = present, .key = str8_lit("lift"), .text = state->row_drag_label,
       .status = present ? uishell_sidebar_chip_status(state, node) : str8_zero(), .height = height,
       .width = dim_2f32(lift).x, .indent = 0.3f};
+    // A copy following the pointer: the row itself is placed where it is.
+    state->placement_region = str8_zero();
     uishell_sidebar_row_begin(state, &r);
     uishell_sidebar_row_end(state, &r);
     ui_pop_parent();
@@ -4431,6 +4473,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
       F32 header_h = row_height - header_top;
       UI_Rect(r2f32p(0, y+header_top, dim.x, y+row_height)) UI_ChildLayoutAxis(Axis2_X)
       { header = ui_build_box_from_stringf(states[n]->collapsed && contains_selected[sections[n]] ? UI_BoxFlag_DrawBorder : 0, "###section_header_%S", key); }
+      uishell_placement_annotate_section(header, ws, key, title);
       // Header chrome (#210): the grip and inactive actions appear while the
       // header is hovered; the section's collapse sits with its × at the
       // right; the count shows only when collapsed. `header` still holds last frame's rect.
@@ -4775,6 +4818,9 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
       UI_ScrollRegionSignal scroll = ui_scroll_region_build(root, content_key, &region, axes,
         UI_BoxFlag_ViewScrollY|UI_BoxFlag_ViewClamp|UI_BoxFlag_AllowOverflowY);
       UI_Box *body = scroll.content_box;
+      uishell_placement_annotate_section(body, ws, key, title);
+      state->placement_region = key;
+      if(uishell_placement_annotating) { state->placement_window = uishell_placement_window_id(ws); }
       body->view_off_target.y = (F32)scroll.position.y.idx + scroll.position.y.target_off;
       body->view_off.y = Clamp(0.f, body->view_off.y, (F32)axes[Axis2_Y].range.max);
       body->child_layout_axis = Axis2_Y;
@@ -5343,6 +5389,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
     if(!section_panel)
     { uishell_sidebar_footer_ui(r2f32p(0, dim.y-footer_height, dim.x, dim.y), split); }
   }
+  state->placement_region = str8_zero();
   scratch_end(scratch);
   // Intents go after the rows are built, before topology mutations.
   if(state->core != 0)

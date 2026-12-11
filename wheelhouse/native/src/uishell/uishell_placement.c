@@ -1,0 +1,198 @@
+//- The Placement Tree's annotations (#564; docs/protocol/automation-endpoint.md).
+// The UI toolkit keeps an annotation on a box and walks them after layout
+// (ui_annotated_nodes_from_root); what each annotated box is, said here, is
+// a record on the build arena: its kind, the parts Rust makes its
+// Automation ID from, its name and props. uishell_automation_observe fills
+// in each one's place from the walk and hands them on. Boxes are annotated
+// only on frames that build for a client wanting the tree
+// (uishell_placement_annotating); on every other frame each helper returns
+// at once.
+
+// Whether this frame's build annotates its boxes: a client wanted the
+// Placement Tree when it began.
+global B32 uishell_placement_annotating;
+
+internal WheelhouseIngressText
+uishell_placement_text(String8 text)
+{
+  return (WheelhouseIngressText){text.str, text.size};
+}
+
+// Text kept on the build arena, so it holds until the walk at the frame's end.
+internal WheelhouseIngressText
+uishell_placement_copy(String8 text)
+{
+  return uishell_placement_text(push_str8_copy(ui_build_arena(), text));
+}
+
+// A node of `kind` named by `owner` and `id`, on the build arena; its ID is
+// durable.
+internal WheelhouseIngressPlacementNode *
+uishell_placement_node(U32 kind, U32 owner, UIShell_WorkspaceId id)
+{
+  WheelhouseIngressPlacementNode *node = push_array(ui_build_arena(), WheelhouseIngressPlacementNode, 1);
+  node->kind = kind;
+  node->id.view.owner = owner;
+  MemoryCopy(node->id.view.id, id.v, sizeof(node->id.view.id));
+  return node;
+}
+
+// The node's props, made on first use: its ID durable or not.
+internal WheelhouseIngressPlacementProps *
+uishell_placement_props(WheelhouseIngressPlacementNode *node, B32 durable)
+{
+  WheelhouseIngressPlacementProps *props = (WheelhouseIngressPlacementProps *)node->props;
+  if(props == 0)
+  {
+    props = push_array(ui_build_arena(), WheelhouseIngressPlacementProps, 1);
+    node->props = props;
+  }
+  props->durable = !!durable;
+  return props;
+}
+
+internal void
+uishell_placement_annotate(UI_Box *box, WheelhouseIngressPlacementNode *node, UI_AnnotationFlags flags)
+{
+  if(ui_box_is_nil(box)) { return; }
+  UI_Annotation annotation = {node->kind, flags, node};
+  ui_box_equip_annotation(box, &annotation);
+}
+
+// Nothing under `box` is placed: a workspace built only for its preview.
+internal void
+uishell_placement_hide(UI_Box *box)
+{
+  if(!uishell_placement_annotating || ui_box_is_nil(box)) { return; }
+  UI_Annotation annotation = {.flags = UI_AnnotationFlag_Hidden};
+  ui_box_equip_annotation(box, &annotation);
+}
+
+internal UIShell_WindowId
+uishell_placement_window_id(RD_WindowState *ws)
+{
+  return uishell_window_id_from_cfg(cfg_node_from_id(ws->cfg_id));
+}
+
+internal void
+uishell_placement_annotate_window(UI_Box *box, RD_WindowState *ws)
+{
+  if(!uishell_placement_annotating) { return; }
+  WheelhouseIngressPlacementNode *node = uishell_placement_node(WHEELHOUSE_PLACEMENT_WINDOW, 0, uishell_placement_window_id(ws));
+  WheelhouseIngressPlacementProps *props = uishell_placement_props(node, 1);
+  // The UI lays out in points times the layout scale; the tree is in points.
+  F32 layout = wm_layout_scale_from_window(ws->os);
+  layout = layout > 0 ? layout : 1.f;
+  Rng2F32 screen = wm_rect_from_window(ws->os);
+  props->has_screen = 1;
+  props->screen_x = screen.x0/layout;
+  props->screen_y = screen.y0/layout;
+  props->scale = layout*wm_backing_scale_from_window(ws->os);
+  uishell_placement_annotate(box, node, wm_window_is_focused(ws->os) ? UI_AnnotationFlag_Active : 0);
+}
+
+internal void
+uishell_placement_annotate_workspace(UI_Box *box, CFG_Node *workspace, UI_AnnotationFlags flags)
+{
+  if(!uishell_placement_annotating || workspace == &cfg_nil_node) { return; }
+  uishell_placement_annotate(box, uishell_placement_node(WHEELHOUSE_PLACEMENT_WORKSPACE, 0, uishell_workspace_id_from_cfg(workspace)), flags);
+}
+
+// A panel, or its tab strip, by its owner as an Automation ID names it: a
+// workspace's, or a window's sidebar's. A View Dock's panels have no IDs.
+internal void
+uishell_placement_annotate_panel_part(UI_Box *box, U32 kind, RD_PanelAddress panel, UI_AnnotationFlags flags)
+{
+  if(!uishell_placement_annotating) { return; }
+  U32 owner = (panel.owner.kind == RD_PanelOwnerKind_Workspace ? WHEELHOUSE_AUTOMATION_OWNER_WORKSPACE :
+               panel.owner.kind == RD_PanelOwnerKind_Sidebar ? WHEELHOUSE_AUTOMATION_OWNER_WINDOW : WHEELHOUSE_AUTOMATION_OWNER_NONE);
+  if(owner == WHEELHOUSE_AUTOMATION_OWNER_NONE) { return; }
+  WheelhouseIngressPlacementNode *node = uishell_placement_node(kind, owner, panel.owner.id);
+  // Its key: the word its provider's document named it by, else its number.
+  RD_ArrangementPanel *p = rd_arrangement_panel_from_id(rd_arrangement_live(panel.owner), panel.id);
+  if(p != &rd_nil_arrangement_panel && p->doc_id.size) { node->id.view.key = uishell_placement_copy(p->doc_id); }
+  node->id.number = panel.id;
+  uishell_placement_annotate(box, node, flags);
+}
+
+internal void
+uishell_placement_annotate_panel(UI_Box *box, RD_PanelAddress panel, UI_AnnotationFlags flags)
+{
+  uishell_placement_annotate_panel_part(box, WHEELHOUSE_PLACEMENT_PANEL, panel, flags);
+}
+
+internal void
+uishell_placement_annotate_tab_strip(UI_Box *box, RD_PanelAddress panel)
+{
+  uishell_placement_annotate_panel_part(box, WHEELHOUSE_PLACEMENT_TAB_STRIP, panel, 0);
+}
+
+// A View, `@previous` included; one on a transient host isn't durable, and
+// one its address can't name (a Dashboard's) isn't placed.
+internal void
+uishell_placement_annotate_view(UI_Box *box, RD_ViewAddress view, UI_AnnotationFlags flags)
+{
+  if(!uishell_placement_annotating) { return; }
+  U32 owner = (view.owner == RD_ViewOwnerKind_Workspace ? WHEELHOUSE_AUTOMATION_OWNER_WORKSPACE :
+               view.owner == RD_ViewOwnerKind_Window ? WHEELHOUSE_AUTOMATION_OWNER_WINDOW : WHEELHOUSE_AUTOMATION_OWNER_NONE);
+  CFG_Node *cfg = rd_cfg_from_view(view);
+  if(owner == WHEELHOUSE_AUTOMATION_OWNER_NONE || cfg == &cfg_nil_node) { return; }
+  WheelhouseIngressPlacementNode *node = uishell_placement_node(WHEELHOUSE_PLACEMENT_VIEW, owner, view.id);
+  node->id.view.key = uishell_placement_copy(rd_view_key_from_cfg(cfg, 0));
+  node->id.view.previous = (view.instance == RD_ViewInstance_Previous);
+  uishell_placement_props(node, !uishell_workspace_id_is_zero(view.id));
+  uishell_placement_annotate(box, node, flags);
+}
+
+// A Detached Card, by the key of the row it came from; its ID lasts while
+// it does, and across a relaunch when it is pinned.
+internal void
+uishell_placement_annotate_card(UI_Box *box, RD_WindowState *ws, String8 key, B32 pinned)
+{
+  if(!uishell_placement_annotating || key.size == 0) { return; }
+  WheelhouseIngressPlacementNode *node = uishell_placement_node(WHEELHOUSE_PLACEMENT_CARD, 0, uishell_placement_window_id(ws));
+  node->id.view.key = uishell_placement_copy(key);
+  uishell_placement_props(node, pinned);
+  uishell_placement_annotate(box, node, 0);
+}
+
+// A window's overlay, by name, with what has been typed into it. Its ID
+// lasts while it is open.
+internal void
+uishell_placement_annotate_overlay(UI_Box *box, RD_WindowState *ws, String8 name, String8 query)
+{
+  if(!uishell_placement_annotating) { return; }
+  WheelhouseIngressPlacementNode *node = uishell_placement_node(WHEELHOUSE_PLACEMENT_OVERLAY, 0, uishell_placement_window_id(ws));
+  node->id.view.key = uishell_placement_copy(name);
+  WheelhouseIngressPlacementProps *props = uishell_placement_props(node, 0);
+  props->has_query = 1;
+  props->query = uishell_placement_copy(query);
+  uishell_placement_annotate(box, node, UI_AnnotationFlag_Focused);
+}
+
+// A workspace in a window's overview: not durable, as the overview isn't.
+internal void
+uishell_placement_annotate_tile(UI_Box *box, CFG_Node *window, CFG_Node *workspace, String8 name, UI_AnnotationFlags flags)
+{
+  if(!uishell_placement_annotating || workspace == &cfg_nil_node) { return; }
+  UIShell_WorkspaceId id = uishell_workspace_id_from_cfg(workspace);
+  WheelhouseIngressPlacementNode *node = uishell_placement_node(WHEELHOUSE_PLACEMENT_TILE, 0, uishell_window_id_from_cfg(window));
+  MemoryCopy(node->id.other, id.v, sizeof(node->id.other));
+  node->name = uishell_placement_copy(name);
+  WheelhouseIngressPlacementProps *props = uishell_placement_props(node, 0);
+  props->has_workspace = 1;
+  MemoryCopy(props->workspace, id.v, sizeof(props->workspace));
+  uishell_placement_annotate(box, node, flags);
+}
+
+// A sidebar region in a window: its header and its body, each a piece of
+// the one node (Rust joins the pieces).
+internal void
+uishell_placement_annotate_section(UI_Box *box, RD_WindowState *ws, String8 region, String8 title)
+{
+  if(!uishell_placement_annotating || region.size == 0) { return; }
+  WheelhouseIngressPlacementNode *node = uishell_placement_node(WHEELHOUSE_PLACEMENT_SECTION, 0, uishell_placement_window_id(ws));
+  node->id.view.key = uishell_placement_copy(region);
+  node->name = uishell_placement_copy(title);
+  uishell_placement_annotate(box, node, 0);
+}

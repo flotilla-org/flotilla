@@ -116,6 +116,43 @@ pub enum Role {
 }
 
 impl Role {
+    /// Its index across the FFIs (`WHEELHOUSE_ROLE_*`).
+    pub const fn code(self) -> u32 {
+        match self {
+            Self::Row => 0,
+            Self::Card => 1,
+            Self::Chip => 2,
+            Self::Section => 3,
+            Self::Container => 4,
+            Self::PassThrough => 5,
+        }
+    }
+
+    /// The role at index `code`; `None` for one this Core doesn't have.
+    pub const fn from_code(code: u32) -> Option<Role> {
+        Some(match code {
+            0 => Self::Row,
+            1 => Self::Card,
+            2 => Self::Chip,
+            3 => Self::Section,
+            4 => Self::Container,
+            5 => Self::PassThrough,
+            _ => return None,
+        })
+    }
+
+    /// Its name, as it serialises.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Row => "row",
+            Self::Card => "card",
+            Self::Chip => "chip",
+            Self::Section => "section",
+            Self::Container => "container",
+            Self::PassThrough => "pass-through",
+        }
+    }
+
     pub fn is_row(&self) -> bool {
         *self == Self::Row
     }

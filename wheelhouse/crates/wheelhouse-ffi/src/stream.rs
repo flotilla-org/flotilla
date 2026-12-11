@@ -738,15 +738,17 @@ pub unsafe extern "C" fn wheelhouse_apply_intent(
 }
 
 fn role_code(role: Role) -> u32 {
-    match role {
-        Role::Row => WHEELHOUSE_ROLE_ROW,
-        Role::Card => WHEELHOUSE_ROLE_CARD,
-        Role::Chip => WHEELHOUSE_ROLE_CHIP,
-        Role::Section => WHEELHOUSE_ROLE_SECTION,
-        Role::Container => WHEELHOUSE_ROLE_CONTAINER,
-        Role::PassThrough => WHEELHOUSE_ROLE_PASS_THROUGH,
-    }
+    role.code()
 }
+
+const _: () = assert!(
+    Role::Row.code() == WHEELHOUSE_ROLE_ROW
+        && Role::Card.code() == WHEELHOUSE_ROLE_CARD
+        && Role::Chip.code() == WHEELHOUSE_ROLE_CHIP
+        && Role::Section.code() == WHEELHOUSE_ROLE_SECTION
+        && Role::Container.code() == WHEELHOUSE_ROLE_CONTAINER
+        && Role::PassThrough.code() == WHEELHOUSE_ROLE_PASS_THROUGH
+);
 
 fn close_code(close: Option<CloseKind>) -> u32 {
     match close {

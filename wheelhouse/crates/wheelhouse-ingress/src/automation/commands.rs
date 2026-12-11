@@ -403,7 +403,7 @@ impl Automation {
     /// observe is 403. Before any frame has said, one is waited for.
     pub(super) async fn acting(self: &Arc<Self>) -> Result<(), Refusal> {
         if self.mode.load(SeqCst) == MODE_UNKNOWN {
-            self.fresh(false).await.map_err(|status| Refusal::new(status, ""))?;
+            self.fresh(false, false).await.map_err(|status| Refusal::new(status, ""))?;
         }
         match self.mode.load(SeqCst) {
             AUTOMATION_OFF => Err(Refusal::new(StatusCode::NOT_FOUND, "")),
@@ -460,7 +460,7 @@ async fn invoked(automation: &Arc<Automation>, body: Result<Json<Invoke>, JsonRe
     // The Caller Context, resolved as `self` does, only when needed.
     let context = match (&named, body.session.as_deref().filter(|session| !session.is_empty())) {
         (None, Some(session)) => {
-            let published = automation.fresh(false).await.map_err(|status| Refusal::new(status, ""))?;
+            let published = automation.fresh(false, false).await.map_err(|status| Refusal::new(status, ""))?;
             let all = published.tree.as_deref().map_or(&[][..], Vec::as_slice);
             caller_views(all, session, None).map(|views| views.into_iter().map(|view| view.id).collect())
         }

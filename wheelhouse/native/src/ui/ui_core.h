@@ -387,6 +387,29 @@ typedef U64 UI_BoxFlags;
 # define UI_BoxFlag_DisableFocusEffects (UI_BoxFlag_DisableFocusBorder|UI_BoxFlag_DisableFocusOverlay)
 //}
 
+//- Automation annotations: what the app says a box is, for the Automation
+// Endpoint's Placement Tree and, later, AccessKit. The toolkit keeps and
+// walks them; the kind and the record are the app's. Small and fixed, from
+// the build arena, as the box's other equips are.
+typedef U32 UI_AnnotationFlags;
+enum
+{
+  // Nothing in the box's subtree is presented, the box included.
+  UI_AnnotationFlag_Hidden   = (1<<0),
+  UI_AnnotationFlag_Selected = (1<<1),
+  UI_AnnotationFlag_Focused  = (1<<2),
+  UI_AnnotationFlag_Active   = (1<<3),
+};
+
+typedef struct UI_Annotation UI_Annotation;
+struct UI_Annotation
+{
+  U32 kind;
+  UI_AnnotationFlags flags;
+  // The app's own record for the node; it must last the build.
+  void *user;
+};
+
 typedef struct UI_Box UI_Box;
 struct UI_Box
 {
@@ -435,6 +458,7 @@ struct UI_Box
   F32 text_padding;
   String8 surface_effect; // effect chain on this box's surface (RenderToSurface only); name resolved at draw time
   Vec4F32 surface_effect_params[2];
+  UI_Annotation *annotation;
   
   //- rjf: per-build artifacts
   DR_FStrList display_fstrs;
@@ -461,6 +485,25 @@ struct UI_Box
   UI_Key default_nav_focus_active_key;
   UI_Key default_nav_focus_next_hot_key;
   UI_Key default_nav_focus_next_active_key;
+};
+
+// One annotated box as a walk finds it after layout: its parent is the
+// nearest annotated ancestor's index, or max_U64 for none. Visible: some
+// of its rect is inside every clip above it.
+typedef struct UI_AnnotatedNode UI_AnnotatedNode;
+struct UI_AnnotatedNode
+{
+  UI_Annotation *annotation;
+  Rng2F32 rect;
+  U64 parent;
+  B32 visible;
+};
+
+typedef struct UI_AnnotatedNodeArray UI_AnnotatedNodeArray;
+struct UI_AnnotatedNodeArray
+{
+  UI_AnnotatedNode *v;
+  U64 count;
 };
 
 typedef struct UI_BoxRec UI_BoxRec;
@@ -1045,6 +1088,10 @@ internal inline void       ui_box_equip_display_fstrs(UI_Box *box, DR_FStrList *
 internal inline void       ui_box_equip_fuzzy_match_ranges(UI_Box *box, FuzzyMatchRangeList *matches);
 internal inline void       ui_box_equip_draw_bucket(UI_Box *box, DR_Bucket *bucket);
 internal inline void       ui_box_equip_custom_draw(UI_Box *box, UI_BoxCustomDrawFunctionType *custom_draw, void *user_data);
+internal void              ui_box_equip_annotation(UI_Box *box, UI_Annotation *annotation);
+
+//- Automation annotations, walked after layout
+internal UI_AnnotatedNodeArray ui_annotated_nodes_from_root(Arena *arena, UI_Box *root);
 
 //- rjf: box accessors / queries
 internal String8           ui_box_display_string(UI_Box *box);

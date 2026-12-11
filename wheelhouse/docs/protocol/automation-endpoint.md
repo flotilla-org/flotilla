@@ -10,8 +10,7 @@ Automation IDs (#346), the Semantic and Placement Trees (#347), Caller
 Context and discovery (#348), and gating in
 [ADR 0014](../adr/0014-automation-endpoint-invokes-named-commands.md).
 
-The Placement Tree (#564) and the Dashboard part of the Semantic Tree come
-later.
+The Dashboard part of the Semantic Tree comes later.
 
 ## Discovery
 
@@ -102,10 +101,17 @@ app runs.
 | Workspace | `workspace/<uuid>` | yes |
 | Panel | `workspace/<uuid>/panel/<panel-id>` | yes |
 | View | `<owner>/view/<key>`, and `<owner>/view/<key>@previous` for an instance a keep-previous rebind kept. The owner is `workspace/<uuid>`, or `window/<uuid>` for a window's own Views; a workspace View's key is its Slot key. | yes; not on transient hosts |
+| Window | `window/<uuid>`, its Window ID | yes |
+| A window's sidebar panel | `window/<uuid>/panel/<panel-id>` | yes |
+| Tab strip | `<panel>/tabs`, under its panel's ID | yes |
+| Sidebar region | `window/<uuid>/section/<region-key>`, under the window that draws it | yes |
+| Sidebar row | `window/<uuid>/section/<region-key>/row/<node-key>`, the Core's row key | yes, while the Core keys the row so |
+| Detached Card | `window/<uuid>/card/<card-key>`, the key of the row it came from | only when pinned |
+| Overlay | `window/<uuid>/overlay/<name>`; the query is named by its command | no |
+| Overview tile | `window/<uuid>/overview/tile/<workspace-uuid>` | no |
 
-Windows, sidebar sections and rows, detached cards and overlays have IDs of
-their own (#343), which the Placement Tree (#564) and the Dashboard part
-will carry.
+The Placement Tree (below) carries every kind; the Semantic Tree carries
+workspaces, panels and Views.
 
 ## Routes
 
@@ -114,7 +120,8 @@ All responses are `Cache-Control: no-store`.
 | Route | Answers |
 | --- | --- |
 | `GET /v1/observed/semantic` | the Semantic Tree, once |
-| `GET /v1/observed/events?since=<cursor>` | the Semantic Tree, held open: a snapshot first and after every change |
+| `GET /v1/observed/placement` | the Placement Tree, once |
+| `GET /v1/observed/events?since=<cursor>` | the Semantic Tree, held open: a snapshot first and after every change; with `include=placement`, the Placement Tree too |
 | `GET /v1/observed/self?session=<cleat-session-id>` | the Caller Context: the views in this process showing that session |
 
 Each takes:
@@ -127,6 +134,9 @@ Each takes:
   `self` ignores it. On the event stream, screens come with the snapshots
   that other changes send: a screen changing alone sends nothing, by design,
   so a client wanting live text polls `semantic`.
+- `include=placement`: on the event stream, the Placement Tree as
+  `placement` events. Both values go comma-separated:
+  `include=terminal_text,placement`.
 
 Unknown parameters are ignored. 400 is a malformed query (or `self` without
 a session), 404 every route while automation is off, and 503 when the UI
@@ -149,18 +159,23 @@ profile, written by `flotilla-cbor`: deterministic, text map keys, and no
 tags. No field in schema 1 can exceed 2^53; one that ever can follows ADR
 0063's JSON rule.
 
-**Change detection.** One `generation` counter, which the Placement Tree will
-share when it lands. While a read waits for the tree or an event stream is
-open, the UI builds the tree at each frame's end and compares it with the
-last one, and the generation goes up when it differs. Otherwise nothing is
-built. A terminal's screen text doesn't count as a change, but its size
+**Change detection.** One `generation` counter for both trees. While a read
+waits for a tree or an event stream is open, the UI builds the trees at
+each frame's end and compares them with the last ones, and the generation
+goes up when either differs. Otherwise nothing is built. The Placement Tree
+is built only while a read waits for it or a stream asked for it; its
+clients going, or the first coming back, doesn't move the generation. A
+terminal's screen text doesn't count as a change, but its size
 does. Screens are read only for a waiting read that asks for
 `include=terminal_text`, or, for a stream that asks, on a frame where the
 tree changed.
 
-**Cost.** While any stream is open, every frame builds and serialises the
-whole tree to compare it, until Core deltas (#441) give a cheaper signal.
-Close streams you no longer read.
+**Cost.** With no client, a frame does nothing here and allocates nothing.
+While any stream is open, every frame builds and serialises the Semantic
+Tree to compare it, until a cheap change signal (#922) lets it skip that. The
+Placement Tree costs a walk of the window's annotated boxes, copied into a
+reused buffer and compared as bytes; nodes and Automation IDs are made only
+when it changed. Close streams you no longer read.
 
 ### Events
 
@@ -183,6 +198,10 @@ drydock's `/v1/events` does. Each line is one event:
   goes. A later snapshot over 4 MiB, even without terminal text, breaks it
   off instead: the body stops unfinished (no final chunk), so a client can
   tell the two apart. A first one over is a 500, as for a single read.
+- **With `include=placement`,** a `placement` event, `{"kind": "placement",
+  "tree": {...}}`, follows the first snapshot and comes after each change
+  to the Placement Tree; a change to one tree sends only that tree's event.
+  The stream ends when its `root` is in neither tree.
 - **Screen text never makes an event by itself.** A stream that asks for
   `include=terminal_text` gets the screens in the snapshots structural
   changes send, not live screen updates.
@@ -201,12 +220,15 @@ With `Accept: application/cbor`, each event is an ADR 0063 frame: the magic
 Nested nodes, each `{id, kind, name, state, durable, bounds, props, children}`.
 Empty fields are left out, and the Semantic Tree has no `bounds`.
 
-- **kind:** `workspace`, `panel` or `view`. The Placement Tree (#564) adds
-  its own.
+- **kind:** `workspace`, `panel` or `view`; in the Placement Tree also
+  `window`, `tab_strip`, `section`, `row`, `card`, `overlay` and `tile`.
 - **state:** flags. `selected` is a window's shown workspace, or the View a
   panel shows. `collapsed` is a panel shown without space. `focused` is the
   View keys go to in its window: the Selected View of the focused panel of
   the workspace the window shows. A window with no focused panel has none.
+  In the Placement Tree, `visible` is a node some of which is drawn inside
+  every clip above it, and `active` a window with the keyboard or a
+  workspace's focused panel.
 - **workspace:** `name` is the user's name for it, else its subject's.
   `props.subject` is its Workspace Subject, `{provider, kind, id}`; a
   workspace without one has `props.home`, its Workspace Home as the sidebar
@@ -286,6 +308,128 @@ mode 0600, or the pipe's DACL on Windows (ADR 0011).
                   "kind": "view",
                   "durable": true,
                   "props": {"slot": "u:1", "content": "sessions"}
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
+```
+
+### The Placement Tree
+
+What each window drew where (#564), from the shell's annotations on its UI
+boxes, walked after layout: an annotated box's node goes under its nearest
+annotated ancestor's, and boxes without one are skipped. It shares
+Automation IDs with the Semantic Tree, so a client can match a View it
+reads about to where it is on screen, and interpret a screenshot.
+
+- **Roots are windows,** with `props.screen_origin` (`{x, y}`, the window's
+  place on its screen in points) and `props.scale` (device pixels per
+  point).
+- **Bounds** are `{x, y, width, height}` in logical pixels (points) in the
+  window's coordinates, each edge rounded to the nearest pixel.
+- **The shown workspace** holds its panels, nested under their splits as in
+  the Semantic Tree, each split bounded by what it holds. Each panel has
+  its bounds, its tab strip (`tab_strip`) and its Selected View, `@previous`
+  included. Workspaces built only for their previews aren't placed.
+- **The sidebar** is its window's panels, each holding its regions
+  (`section`), each holding its rows (`row`): `props.role` is how the Core
+  draws the row (`row`, `card`, `chip`, `section`, `container`,
+  `pass-through`; none for a role this build doesn't know), so groups,
+  summaries and references are rows too;
+  `props.depth` is its steps in from its section, `props.entity` its
+  subject, and `props.workspace` the workspace it opens. Rows scrolled out
+  of a region aren't built, so aren't placed.
+- **Detached Cards** (`card`) are under the window, or the row or region
+  that holds them; one floated into a popup window of its own isn't placed
+  yet. An **overlay** (`overlay`, the query) has `props.query`,
+  what has been typed into it. Its visible items aren't placed yet.
+- **The overview,** while it shows, is a `tile` per workspace, with
+  `props.workspace` and its bounds after the camera, the current one
+  `selected`; its workspaces' panels aren't placed.
+- **Camera flights.** While a window's camera is in a flight, the window is
+  reported with its last still placement, bounds included, and the
+  generation holds until the camera settles. A window not yet seen still
+  is reported without bounds. Actions name their targets by ID, not
+  pixels, so bounds that lag a flight don't affect them.
+
+```json
+{
+  "schema": 1,
+  "generation": 12,
+  "nodes": [
+    {
+      "id": "window/0193a0c4-6f1e-7b2a-9c3d-4e5f60718293",
+      "kind": "window",
+      "state": ["active", "visible"],
+      "durable": true,
+      "bounds": {"x": 0, "y": 0, "width": 900, "height": 600},
+      "props": {"screen_origin": {"x": 120.0, "y": 80.0}, "scale": 2.0},
+      "children": [
+        {
+          "id": "window/0193a0c4-6f1e-7b2a-9c3d-4e5f60718293/panel/7",
+          "kind": "panel",
+          "state": ["visible"],
+          "durable": true,
+          "bounds": {"x": 3, "y": 105, "width": 285, "height": 468},
+          "children": [
+            {
+              "id": "window/0193a0c4-6f1e-7b2a-9c3d-4e5f60718293/section/.section:workspaces",
+              "kind": "section",
+              "name": "Workspaces",
+              "state": ["visible"],
+              "durable": true,
+              "bounds": {"x": 3, "y": 105, "width": 285, "height": 468},
+              "children": [
+                {
+                  "id": "window/0193a0c4-6f1e-7b2a-9c3d-4e5f60718293/section/.section:workspaces/row/1:p7:section5:local8:.section10:workspaces4:item10:wheelhouse10:.workspace36:0192f1a2-3b4c-7d5e-8f60-718293a4b5c6",
+                  "kind": "row",
+                  "name": "work",
+                  "state": ["selected", "visible"],
+                  "durable": true,
+                  "bounds": {"x": 7, "y": 133, "width": 261, "height": 20},
+                  "props": {
+                    "role": "row",
+                    "depth": 0,
+                    "entity": {"provider": "wheelhouse", "kind": ".workspace", "id": "0192f1a2-3b4c-7d5e-8f60-718293a4b5c6"},
+                    "workspace": "workspace/0192f1a2-3b4c-7d5e-8f60-718293a4b5c6"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "workspace/0192f1a2-3b4c-7d5e-8f60-718293a4b5c6",
+          "kind": "workspace",
+          "state": ["selected", "visible"],
+          "durable": true,
+          "bounds": {"x": 0, "y": 0, "width": 900, "height": 600},
+          "children": [
+            {
+              "id": "workspace/0192f1a2-3b4c-7d5e-8f60-718293a4b5c6/panel/1",
+              "kind": "panel",
+              "state": ["active", "visible"],
+              "durable": true,
+              "bounds": {"x": 328, "y": 33, "width": 569, "height": 564},
+              "children": [
+                {
+                  "id": "workspace/0192f1a2-3b4c-7d5e-8f60-718293a4b5c6/panel/1/tabs",
+                  "kind": "tab_strip",
+                  "state": ["visible"],
+                  "durable": true,
+                  "bounds": {"x": 328, "y": 33, "width": 536, "height": 33}
+                },
+                {
+                  "id": "workspace/0192f1a2-3b4c-7d5e-8f60-718293a4b5c6/view/primary",
+                  "kind": "view",
+                  "state": ["selected", "focused", "visible"],
+                  "durable": true,
+                  "bounds": {"x": 328, "y": 65, "width": 569, "height": 531}
                 }
               ]
             }
@@ -445,7 +589,7 @@ Automation ID; a field the intent doesn't take is refused.
 | `resize-panel` | `panel`, `delta` (of its parent, for the boundary after it; the Core keeps both sides at `floor`), `floor` (0 to 0.5, default 0) |
 | `equalize-panel` | `panel` |
 | `copy-subject-url`, `activate` | `entity`: `{provider, kind, id}` |
-| `activate-placement`, `toggle-placement` | `key`: a row, `section/<region-key>/row/<node-key>` |
+| `activate-placement`, `toggle-placement` | `key`: a row, `window/<uuid>/section/<region-key>/row/<node-key>` as the Placement Tree has it, or `section/<region-key>/row/<node-key>`; the Core's row is the same in every window |
 | `set-variable` | `key`, `name`, `value` (none resets it) |
 | `toggle-display-variable` | `name` |
 | `new-workspace` | `name` (none: the lowest free "Workspace N"), `home` (none: the default group) |

@@ -123,6 +123,7 @@ uishell_overview_refresh(RD_WindowState *ws, UIShell_Overview *o)
     if(f->flying) { rd_request_frame(); }
   }
   o->state->overview_toggle_seen = !!ws->workspace_zoom_open;
+  o->state->overview_flying = (f != 0 && f->flying);
   // The stretch in pixels: a row moves with its slide; the content moves
   // against the camera.
   o->over = v2f32(0, 0);
@@ -495,6 +496,11 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
           UI_Box *box = ui_build_box_from_stringf(UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawBorder|
                                                   (interactive ? UI_BoxFlag_Clickable|UI_BoxFlag_DrawHotEffects : 0),
                                                   "###overview_tile_%I64u", cfg_id);
+          if(uishell_placement_annotating)
+          {
+            uishell_placement_annotate_tile(box, split->owner_cfg, cfg_node_from_id(cfg_id), uishell_overview_text(scratch.arena, tile->title),
+                                            tile->current ? UI_AnnotationFlag_Selected : 0);
+          }
           if(cfg_id != 0)
           {
             rd_workspace_preview_demand_push(ws, cfg_id, dim_2f32(rect).x);

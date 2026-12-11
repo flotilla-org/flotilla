@@ -1,10 +1,12 @@
-//- The Automation Endpoint's read routes (#554;
+//- The Automation Endpoint's read routes (#554, #564;
 // docs/protocol/automation-endpoint.md). At each frame's end the ingress
-// asks for the Semantic Tree while a client wants it: every window's core
-// gives its workspaces (wheelhouse_semantic_workspaces), and this adds what
-// only the UI knows: which workspace each window shows, the View keys go to
-// in each, and each terminal's session, size and, when the setting allows,
-// screen. Rust builds the values.
+// asks for the Semantic and Placement Trees while a client wants them. For
+// the Semantic Tree, every window's core gives its workspaces
+// (wheelhouse_semantic_workspaces), and this adds what only the UI knows:
+// which workspace each window shows, the View keys go to in each, and each
+// terminal's session, size and, when the setting allows, screen. For the
+// Placement Tree, it walks each window's annotated boxes
+// (uishell_placement.c). Rust builds the values.
 
 // The `automation` user setting: off, observe or full (the default when
 // missing). Any other value is off, as at launch (uishell_automation_enabled).
@@ -90,6 +92,51 @@ uishell_automation_session(Arena *arena, CFG_Node *view, UIShell_TerminalViewSta
   return session;
 }
 
+// A window's Placement Tree: its annotated boxes as its last build laid
+// them out, in points (the UI lays out in points times the layout scale).
+// While the overview's camera is in a flight, Rust keeps the window as it
+// was before it.
+internal void
+uishell_automation_placement(Arena *arena, RD_WindowState *ws, WheelhouseIngressAutomationBuild *out)
+{
+  UI_AnnotatedNodeArray walked = ui_annotated_nodes_from_root(arena, ui_root_from_state(ws->ui));
+  WheelhouseIngressPlacementNode *nodes = push_array(arena, WheelhouseIngressPlacementNode, walked.count);
+  F32 layout = wm_layout_scale_from_window(ws->os);
+  layout = layout > 0 ? layout : 1.f;
+  for(U64 i = 0; i < walked.count; i++)
+  {
+    UI_AnnotatedNode *n = &walked.v[i];
+    UI_Annotation *a = n->annotation;
+    WheelhouseIngressPlacementNode *node = &nodes[i];
+    *node = *(WheelhouseIngressPlacementNode *)a->user;
+    node->parent = n->parent == max_U64 ? WHEELHOUSE_PLACEMENT_ROOT : (size_t)n->parent;
+    node->x0 = n->rect.x0/layout;
+    node->y0 = n->rect.y0/layout;
+    node->x1 = n->rect.x1/layout;
+    node->y1 = n->rect.y1/layout;
+    node->state = ((n->visible ? WHEELHOUSE_PLACEMENT_VISIBLE : 0)|
+                   (a->flags & UI_AnnotationFlag_Active ? WHEELHOUSE_PLACEMENT_ACTIVE : 0)|
+                   (a->flags & UI_AnnotationFlag_Focused ? WHEELHOUSE_PLACEMENT_FOCUSED : 0)|
+                   (a->flags & UI_AnnotationFlag_Selected ? WHEELHOUSE_PLACEMENT_SELECTED : 0));
+  }
+  B32 flying = ws->sidebar != 0 && ws->sidebar->overview_flying;
+  wheelhouse_ingress_automation_placement(out, nodes, walked.count, !flying);
+}
+
+// Whether this frame's build can give a client wanting the Placement Tree
+// (`wanted`) its tree: not if no one wanted it when the frame began, so the
+// build didn't annotate. Then another frame is asked for, which does.
+internal B32
+uishell_automation_placement_ready(B32 wanted)
+{
+  if(wanted && !uishell_placement_annotating)
+  {
+    rd_request_frame();
+    return 0;
+  }
+  return 1;
+}
+
 // The ingress's observer: every window's workspaces, the one it shows, and
 // what the UI knows of its terminals; their screens only when a client asked
 // and the setting allows.
@@ -99,8 +146,15 @@ uishell_automation_observe(void *unused, WheelhouseIngressAutomationBuild *out, 
   Temp scratch = scratch_begin(0, 0);
   U32 result = 1;
   B32 screens = wanted && uishell_automation_terminal_text();
+  B32 placement = wheelhouse_ingress_automation_placement_wanted(uishell_ingress);
+  if(!uishell_automation_placement_ready(placement))
+  {
+    scratch_end(scratch);
+    return 0;
+  }
   for(RD_WindowState *ws = rd_state->first_window_state; ws != &rd_nil_window_state; ws = ws->order_next)
   {
+    if(placement) { uishell_automation_placement(scratch.arena, ws, out); }
     UIShell_SidebarState *state = uishell_sidebar_init(ws);
     if(state->core == 0) { continue; }
     WheelhouseBytes bytes = {0};

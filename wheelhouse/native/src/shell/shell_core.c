@@ -6835,6 +6835,9 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
                                 !ws->hover_eval_focused &&
                                 panel_tree.focused == panel &&
                                 rd_dock_host_kind_from_panel_owner(panel->address.owner) == active_host_kind);
+        // A workspace's focused panel: its Selected View is where keys go
+        // in the window, as the Automation Endpoint's trees say focused.
+        B32 panel_has_keys = (panel_tree.focused == panel && panel->address.owner.kind == RD_PanelOwnerKind_Workspace);
         RD_ViewAddress selected_tab = panel->selected_tab;
         CFG_Node *selected_tab_cfg = rd_cfg_from_view(selected_tab);
         RD_ViewState *selected_tab_view_state = rd_view_state_from_view(selected_tab, 0);
@@ -7019,6 +7022,8 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
                                               UI_BoxFlag_DisableFocusBorder|
                                               ((DEV_draw_panel_surface && panel_tree.focused == panel)*UI_BoxFlag_RenderToSurface),
                                               panel_key);
+            uishell_placement_annotate_panel(panel_box, panel->address, (panel_tree.focused == panel ? UI_AnnotationFlag_Active : 0)|
+                                             (panel_has_keys ? UI_AnnotationFlag_Focused : 0));
             panel_box->view_off.x = panel_box->view_off_target.x = (view_reaches_tab && tab_across == Axis2_X) ? 1.f : 0.f;
             panel_box->view_off.y = panel_box->view_off_target.y = (view_reaches_tab && tab_across == Axis2_Y) ? 1.f : 0.f;
           }
@@ -7085,6 +7090,7 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
             {
               view_container_box = ui_build_box_from_key(0, ui_key_zero());
             }
+            uishell_placement_annotate_view(view_container_box, selected_tab, UI_AnnotationFlag_Selected|(panel_has_keys ? UI_AnnotationFlag_Focused : 0));
             
             //- rjf: build empty view
             UI_Parent(view_container_box) if(rd_view_address_is_nil(selected_tab) && panel->parent != &rd_nil_panel_node)
@@ -7218,6 +7224,11 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
             RD_TabListParams *tl = &chrome_plan->tab_list;
             RD_TabListLayout *lay = &chrome_plan->tab_layout;
             RD_TabListSignal sig = rd_tab_list_ui(scratch.arena, tl, lay);
+            if(uishell_placement_annotating)
+            {
+              UI_Box *strip_box = ui_box_from_key(tl->key);
+              if(strip_box->last_touched_build_index == ui_state->build_index) { uishell_placement_annotate_tab_strip(strip_box, panel->address); }
+            }
 
             //- The "+N" chip lists the tabs that can't be seen; choosing one
             // selects it, which brings it into view.
@@ -8252,6 +8263,7 @@ rd_window_frame(void)
       if(rd_state->frame_replay.suppress_input) { MemoryZeroStruct(&ws->ui_events); }
       if(rd_state->frame_replay.inject_input) { ws->ui_events = rd_state->frame_replay.events; }
       ui_begin_build(ws->os, &ws->ui_events, &icon_info, ws->theme, &animation_info, rd_state->frame_dt, rd_state->frame_dt);
+      uishell_placement_annotate_window(ui_state->root, ws);
       ui_state->scroll_bars_reserved = wm_get_system_info()->scroll_bars_always_shown;
       // With popup windows, menus, tooltips and cards may
       // reach past the window to the screen's edges.
@@ -9219,6 +9231,12 @@ rd_window_frame(void)
                                                   (UI_BoxFlag_SquishAnchored*!!is_anchored),
                                                   "floating_view_container_%I64x", rd_view_ui_key(rd_view_address_from_cfg(view)).u64[0]);
           }
+          if(t == query_floating_view_task && uishell_placement_annotating)
+          {
+            RD_ViewState *query_vs = rd_view_state_from_view(rd_view_address_from_cfg(view), 0);
+            String8 name = t->regs && t->regs->cmd_name.size ? t->regs->cmd_name : str8_lit("query");
+            uishell_placement_annotate_overlay(container, ws, name, str8(query_vs->query_buffer, query_vs->query_string_size));
+          }
           
           // rjf: peek press inside/outside events
           {
@@ -10148,6 +10166,7 @@ rd_window_frame(void)
         UI_Key wrapper_key = ui_key_from_stringf(ui_key_zero(), "###workspace_surface_%I64u", workspace_id);
         ui_set_next_rect(window_rect);
         UI_Box *wrapper = ui_build_box_from_key(UI_BoxFlag_RenderToSurface, wrapper_key);
+        uishell_placement_annotate_workspace(wrapper, workspace_mount->owner_cfg, UI_AnnotationFlag_Selected);
         ws->workspace_surface_entries[ws->workspace_surface_entry_count] = (RD_WorkspaceSurfaceEntry){wrapper_key.u64[0], workspace_id, 1};
         ws->active_workspace_surface_entry = &ws->workspace_surface_entries[ws->workspace_surface_entry_count];
         ws->workspace_surface_entry_count += 1;
@@ -10180,6 +10199,8 @@ rd_window_frame(void)
         UI_Key child_key = ui_key_from_stringf(ui_key_zero(), "###workspace_surface_%I64u", child->id);
         ui_set_next_rect(window_rect);
         UI_Box *child_wrapper = ui_build_box_from_key(UI_BoxFlag_RenderToSurface|UI_BoxFlag_IgnoreInteraction, child_key);
+        // Built for its preview: the overview places its tile instead.
+        uishell_placement_hide(child_wrapper);
         // the zoom view's selected child renders at full resolution: its
         // composite interpolates to/from the full workspace presentation, &
         // sharing the normal wrapper's texture size makes the handoff seamless
@@ -10442,11 +10463,23 @@ rd_window_frame(void)
     else
     {
       // direct build (no preview surfaces demanded — e.g. sidebar collapsed):
-      // gets the same tabs-in-title-bar raise/insets as the surface path above
+      // gets the same tabs-in-title-bar raise/insets as the surface path above.
+      // Only while annotating, a plain box spanning the window holds the
+      // workspace's annotation, as the surface path's wrapper does. Its key
+      // is zero and it sits at the window's origin, so the boxes inside keep
+      // their keys and rects either way.
+      if(uishell_placement_annotating)
+      {
+        ui_set_next_rect(window_rect);
+        UI_Box *direct = ui_build_box_from_key(0, ui_key_zero());
+        uishell_placement_annotate_workspace(direct, workspace_mount->owner_cfg, UI_AnnotationFlag_Selected);
+        ui_push_parent(direct);
+      }
       UI_ThemeScope(selected_workspace_theme)
       {
         rd_panel_area_ui(scratch, main_workspace_rect, window_rect, ws, workspace_mount, window_is_focused, query_is_open, main_tab_inset_left, main_tab_inset_right, tabs_in_title_bar);
       }
+      if(uishell_placement_annotating) { ui_pop_parent(); }
     }
     
     uishell_overview_end(&overview);

@@ -134,3 +134,17 @@ fn a_collapse_streams_the_roles_it_changes() {
     assert_eq!(view, StreamView::of(&sidebar.snapshot()));
     assert!(view.nodes.values().any(|node| node.entity.kind == "note" && node.role == Role::Chip));
 }
+
+// A role crosses the FFIs as its index (WHEELHOUSE_ROLE_*): every index
+// reads back to the role that gives it, the first past them is no role, and
+// each role's name is the one it serialises as.
+#[test]
+fn a_role_reads_back_from_its_index_and_names_itself_as_it_serialises() {
+    let mut code = 0;
+    while let Some(role) = Role::from_code(code) {
+        assert_eq!(role.code(), code);
+        assert_eq!(serde_json::to_value(role).unwrap(), role.name());
+        code += 1;
+    }
+    assert_eq!(code, 6);
+}

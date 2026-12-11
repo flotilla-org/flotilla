@@ -112,6 +112,7 @@
 #include "uishell/uishell_rich_text.c"
 #include "uishell/uishell_agent_documents.c"
 #include "uishell/uishell_jackstay.c"
+#include "uishell/uishell_placement.c"
 #include "shell/shell_inc.c"
 #include "uishell/uishell_automation.c"
 #include "uishell/uishell_jackstay_diagnostics.c"
@@ -143,6 +144,7 @@
 #include "uishell/uishell_workspace_lifecycle_diagnostics.c"
 #include "uishell/uishell_local_groups_diagnostics.c"
 #include "uishell/uishell_overview_diagnostics.c"
+#include "uishell/uishell_placement_diagnostics.c"
 #include "uishell/uishell_overview_benchmark.c"
 #include "uishell/uishell_table_diagnostics.c"
 #include "uishell/uishell_rich_text_diagnostics.c"
@@ -182,6 +184,8 @@ frame(void)
     uishell_jackstay_tick(1,0);
     uishell_overview_benchmark_begin();
     uishell_terminal_retire_gestures(0);
+    // Boxes are annotated for the Placement Tree only while a client wants it.
+    uishell_placement_annotating = (uishell_ingress != 0 && wheelhouse_ingress_automation_placement_wanted(uishell_ingress));
     rd_frame();
     uishell_terminal_retire_gestures(1);
     uishell_cleat_attachments_end_frame();
@@ -387,6 +391,9 @@ entry_point(CmdLine *cmd_line)
 #endif
       if(cmd_line_has_flag(cmd_line, str8_lit("panel_diagnostics")))
       { rd_state->frame_diagnostic = uishell_panel_diagnostics; }
+      // In a frame, as rd_panel_area_ui needs the frame's eval context.
+      if(cmd_line_has_flag(cmd_line, str8_lit("placement_diagnostics")))
+      { rd_state->frame_diagnostic = uishell_placement_diagnostics; }
       if(cmd_line_has_flag(cmd_line, str8_lit("tab_edge_diagnostics")))
       {
         rd_state->frame_diagnostic = uishell_tab_edge_diagnostics;
@@ -549,6 +556,7 @@ entry_point(CmdLine *cmd_line)
                                     "--jackstay_input_diagnostics\nCheck web address focus and global shortcut routing and exit.\n\n"
                                     "--scroll_region_diagnostics\nRun scroll layout and interaction checks and exit.\n\n"
                                     "--preview_diagnostics\nCheck workspace preview isolation and dimming and exit.\n\n"
+                                    "--placement_diagnostics\nCheck the Placement Tree's box annotations and walk on a seeded workspace and the overview, and exit.\n\n"
                                     "--table_diagnostics\nCheck the table View over the canned tables, print TABLE_BENCH frame costs, and exit.\n\n"
                                     "--rich_text_diagnostics\nCheck the Rich Text View over synthetic markdown and a conversation, print RICH_TEXT_BENCH layout costs for the 10k-line document and RICH_TEXT_CONVERSATION_BENCH for the 35 MB transcript, and exit.\n\n"
                                     "--text_view_diagnostics\nCheck the text view's token lookup, print TEXT_VIEW_BENCH frame costs scrolling a 10k-line file, and exit.\n\n"

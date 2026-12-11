@@ -2705,6 +2705,7 @@ ui_build_box_from_key(UI_BoxFlags flags, UI_Key key)
     MemoryZeroStruct(&box->draw_bucket);
     MemoryZeroStruct(&box->surface_effect); // set conditionally; a stale string would dangle into a dead arena
     MemoryZeroArray(box->surface_effect_params);
+    box->annotation = 0;
   }
   
   //- rjf: hook into persistent state table
@@ -2997,6 +2998,98 @@ ui_box_equip_custom_draw(UI_Box *box, UI_BoxCustomDrawFunctionType *custom_draw,
 {
   box->custom_draw = custom_draw;
   box->custom_draw_user_data = user_data;
+}
+
+internal void
+ui_box_equip_annotation(UI_Box *box, UI_Annotation *annotation)
+{
+  UI_Annotation *copy = push_array_no_zero(ui_build_arena(), UI_Annotation, 1);
+  *copy = *annotation;
+  box->annotation = copy;
+}
+
+//- Automation annotations, walked after layout
+
+typedef struct UI_AnnotatedNodeChunk UI_AnnotatedNodeChunk;
+struct UI_AnnotatedNodeChunk
+{
+  UI_AnnotatedNodeChunk *next;
+  UI_AnnotatedNode v;
+};
+
+// What a box's children inherit: their nearest annotated ancestor's index,
+// and the clip they are drawn in.
+typedef struct UI_AnnotatedLevel UI_AnnotatedLevel;
+struct UI_AnnotatedLevel
+{
+  U64 parent;
+  Rng2F32 clip;
+};
+
+// Every annotated box under `root`, root included, parents first. A hidden
+// annotation drops its whole subtree; boxes without one are passed through,
+// their annotated descendants going to the nearest annotated ancestor.
+internal UI_AnnotatedNodeArray
+ui_annotated_nodes_from_root(Arena *arena, UI_Box *root)
+{
+  Temp scratch = scratch_begin(&arena, 1);
+  UI_AnnotatedNodeChunk first = {0}, *last = &first;
+  U64 count = 0;
+  // Depth first, without recursion, as layout walks: `level` is what the
+  // current box and its siblings inherit, and `stack` holds each ancestor's.
+  U64 depth = 0, capacity = 64;
+  UI_AnnotatedLevel *stack = push_array_no_zero(scratch.arena, UI_AnnotatedLevel, capacity);
+  UI_AnnotatedLevel level = {max_U64, r2f32p(-inf32(), -inf32(), inf32(), inf32())};
+  for(UI_Box *box = root; !ui_box_is_nil(box);)
+  {
+    UI_Annotation *annotation = box->annotation;
+    B32 hidden = (annotation != 0 && annotation->flags & UI_AnnotationFlag_Hidden);
+    UI_AnnotatedLevel inner = level;
+    if(!hidden)
+    {
+      // Layout never sets a build's root's rect: it is the window, at its
+      // origin, at its fixed size.
+      Rng2F32 rect = ui_box_is_nil(box->parent) ? r2f32p(0, 0, box->fixed_size.x, box->fixed_size.y) : box->rect;
+      Rng2F32 shown = intersect_2f32(level.clip, rect);
+      if(annotation != 0)
+      {
+        UI_AnnotatedNodeChunk *node = push_array(scratch.arena, UI_AnnotatedNodeChunk, 1);
+        node->v.annotation = annotation;
+        node->v.rect = rect;
+        node->v.parent = level.parent;
+        node->v.visible = (shown.x1 > shown.x0 && shown.y1 > shown.y0);
+        last->next = node;
+        last = node;
+        inner.parent = count++;
+      }
+      if(box->flags & UI_BoxFlag_Clip) { inner.clip = shown; }
+    }
+    if(!hidden && !ui_box_is_nil(box->first))
+    {
+      if(depth == capacity)
+      {
+        UI_AnnotatedLevel *grown = push_array_no_zero(scratch.arena, UI_AnnotatedLevel, capacity*2);
+        MemoryCopy(grown, stack, sizeof(*stack)*capacity);
+        stack = grown;
+        capacity *= 2;
+      }
+      stack[depth++] = level;
+      level = inner;
+      box = box->first;
+      continue;
+    }
+    while(box != root && ui_box_is_nil(box->next) && depth > 0)
+    {
+      box = box->parent;
+      level = stack[--depth];
+    }
+    box = (box == root) ? &ui_nil_box : box->next;
+  }
+  UI_AnnotatedNodeArray result = {push_array(arena, UI_AnnotatedNode, count), count};
+  U64 i = 0;
+  for(UI_AnnotatedNodeChunk *node = first.next; node != 0; node = node->next) { result.v[i++] = node->v; }
+  scratch_end(scratch);
+  return result;
 }
 
 //- rjf: box accessors / queries

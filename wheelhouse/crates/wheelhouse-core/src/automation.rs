@@ -3,7 +3,8 @@
 //! the current Views of its Slots, with no geometry. Nodes carry Automation
 //! IDs that mirror View Address (docs/protocol/automation-endpoint.md).
 //! Frontends add what only they know, such as a terminal's size, to the
-//! nodes by ID.
+//! nodes by ID. The Placement Tree (#564) has the same nodes, with bounds and
+//! kinds of its own; frontends build it, and it is assembled in [`placement`].
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -13,8 +14,8 @@ use crate::{
     EntityRef, WorkspaceId,
 };
 
-/// One Semantic Tree node: `{id, kind, name, state, durable, props,
-/// children}`, empty fields left out.
+/// One Semantic or Placement Tree node: `{id, kind, name, state, durable,
+/// bounds, props, children}`, empty fields left out.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Node {
     pub id: String,
@@ -24,22 +25,37 @@ pub struct Node {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub state: Vec<State>,
     pub durable: bool,
+    /// Where it is drawn: Placement Tree nodes only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<Bounds>,
     #[serde(default, skip_serializing_if = "Props::is_empty")]
     pub props: Props,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<Node>,
 }
 
-/// The kinds the Semantic Tree has; the Placement Tree (#564) adds its own.
+/// The Semantic Tree's kinds are a workspace, a panel and a View; the
+/// Placement Tree has those and the rest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum Kind {
     Workspace,
     Panel,
     View,
+    Window,
+    /// A panel's strip of tabs.
+    TabStrip,
+    /// A sidebar region, or the block of roots that holds its rows.
+    Section,
+    Row,
+    /// A Detached Card.
+    Card,
+    Overlay,
+    /// A workspace in the overview.
+    Tile,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum State {
     /// A workspace a window shows, or the View its panel shows.
@@ -49,6 +65,45 @@ pub enum State {
     /// The View keys go to in its window: the Selected View of the focused
     /// panel of the workspace the window shows.
     Focused,
+    /// Placement: some of it is drawn, inside every clip above it.
+    Visible,
+    /// Placement: a window with the keyboard, or the focused panel of a
+    /// workspace.
+    Active,
+}
+
+/// Where a node is drawn, in logical pixels in its window's coordinates,
+/// rounded to whole pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bounds {
+    pub x: i64,
+    pub y: i64,
+    pub width: i64,
+    pub height: i64,
+}
+
+impl Bounds {
+    /// The rectangle from `(x0, y0)` to `(x1, y1)`, its edges rounded.
+    pub fn from_edges(x0: f32, y0: f32, x1: f32, y1: f32) -> Self {
+        let round = |v: f32| v.round() as i64;
+        let (x, y) = (round(x0), round(y0));
+        Bounds { x, y, width: (round(x1) - x).max(0), height: (round(y1) - y).max(0) }
+    }
+
+    /// The smallest rectangle holding both.
+    pub fn union(self, other: Bounds) -> Bounds {
+        let (x, y) = (self.x.min(other.x), self.y.min(other.y));
+        let x1 = (self.x + self.width).max(other.x + other.width);
+        let y1 = (self.y + self.height).max(other.y + other.height);
+        Bounds { x, y, width: x1 - x, height: y1 - y }
+    }
+}
+
+/// A window's place on its screen: its top left, in logical pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Point {
+    pub x: f64,
+    pub y: f64,
 }
 
 /// How a split lays out its children: a row left to right, a column top to
@@ -83,6 +138,27 @@ pub struct Props {
     pub role: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal: Option<Terminal>,
+    /// A window's top left on its screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_origin: Option<Point>,
+    /// A window's physical pixels per logical pixel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f64>,
+    /// A sidebar row's steps in from its section.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<u32>,
+    /// A sidebar row's subject.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity: Option<EntityRef>,
+    /// The Automation ID of a row's or a tile's workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    /// What an overlay's query field holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    /// An overlay's visible items, as Automation IDs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<String>,
 }
 
 impl Props {
@@ -120,8 +196,8 @@ pub struct Cursor {
 }
 
 impl Node {
-    fn new(id: String, kind: Kind) -> Self {
-        Node { id, kind, name: None, state: Vec::new(), durable: true, props: Props::default(), children: Vec::new() }
+    pub fn new(id: String, kind: Kind) -> Self {
+        Node { id, kind, name: None, state: Vec::new(), durable: true, bounds: None, props: Props::default(), children: Vec::new() }
     }
 
     /// This node and every node under it, parents first.
@@ -333,6 +409,8 @@ pub fn workspace_node(
     }
     node
 }
+
+pub mod placement;
 
 #[cfg(test)]
 mod tests;

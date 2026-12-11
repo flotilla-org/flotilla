@@ -1,8 +1,9 @@
 //! The Automation Endpoint (docs/protocol/automation-endpoint.md). Its read
-//! routes (#554), `GET /v1/observed/semantic`, `/v1/observed/self` and
-//! `/v1/observed/events`, are here: the UI thread builds the Semantic Tree at
-//! a frame's end while a client wants it, and publishes `(generation, tree)`
-//! on a watch channel; handlers read and follow that. Commands are in
+//! routes (#554, #564), `GET /v1/observed/semantic`, `/v1/observed/placement`,
+//! `/v1/observed/self` and `/v1/observed/events`, are here: the UI thread
+//! builds the Semantic and Placement Trees at a frame's end while a client
+//! wants them, and publishes `(generation, trees)` on a watch channel;
+//! handlers read and follow that. Commands are in
 //! [`commands`], and intents in [`intents`].
 use std::{
     borrow::Cow,
@@ -27,7 +28,7 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use wheelhouse_core::{
-    automation::{Cursor, Node, State as Flag, Terminal},
+    automation::{placement::nest_panels, Cursor, Kind, Node, State as Flag, Terminal},
     EntityRef, WorkspaceId,
 };
 
@@ -57,7 +58,8 @@ pub const MAX_STREAMS: usize = 64;
 pub struct Params {
     /// An Automation ID: only that node and what is under it.
     pub root: Option<String>,
-    /// `terminal_text`: terminals' screens, where the setting allows.
+    /// `terminal_text`: terminals' screens, where the setting allows;
+    /// `placement`: the event stream's Placement Tree events.
     pub include: Option<String>,
     /// `self`'s Cleat session.
     pub session: Option<String>,
@@ -66,12 +68,24 @@ pub struct Params {
 }
 
 impl Params {
+    fn includes(&self, wanted: &str) -> bool {
+        self.include.as_deref().is_some_and(|include| include.split(',').any(|item| item == wanted))
+    }
+
     fn terminal_text(&self) -> bool {
-        self.include.as_deref().is_some_and(|include| include.split(',').any(|item| item == "terminal_text"))
+        self.includes("terminal_text")
     }
 }
 
-/// The Semantic Tree, as `semantic` answers and a snapshot carries it.
+/// Which of the two trees a read is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Which {
+    Semantic,
+    Placement,
+}
+
+/// The Semantic or Placement Tree, as `semantic` or `placement` answers and
+/// an event carries it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Tree {
     pub schema: u32,
@@ -99,9 +113,11 @@ impl flotilla_cbor::Message for Record<'_> {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Event<'a> {
-    /// The whole tree: first, after every change, and for a cursor that
-    /// can't be resumed.
+    /// The whole Semantic Tree: first, after every change, and for a cursor
+    /// that can't be resumed.
     Snapshot { tree: Cow<'a, Tree> },
+    /// The whole Placement Tree, for a stream that asked: as a snapshot is.
+    Placement { tree: Cow<'a, Tree> },
 }
 
 /// `self`: the views showing a Cleat session.
@@ -127,8 +143,19 @@ pub struct Published {
     /// The last read it built for ([`Automation::requested`]).
     pub served: u64,
     pub generation: u64,
-    /// `None` while automation is off.
+    /// The Semantic Tree; `None` while automation is off.
     pub tree: Option<Arc<Vec<Node>>>,
+    /// The Placement Tree: its windows. `None` while automation is off.
+    pub placement: Option<Arc<Vec<Node>>>,
+}
+
+impl Published {
+    fn nodes(&self, which: Which) -> Option<&Arc<Vec<Node>>> {
+        match which {
+            Which::Semantic => self.tree.as_ref(),
+            Which::Placement => self.placement.as_ref(),
+        }
+    }
 }
 
 /// What the routes and the UI thread share.
@@ -146,6 +173,9 @@ pub struct Automation {
     /// Streams that asked for terminal text: the UI gives screens only when
     /// the tree has changed.
     pub screen_streams: AtomicUsize,
+    /// Reads waiting for the Placement Tree and streams that asked for it:
+    /// while there are none, the UI neither annotates nor walks its boxes.
+    pub placement: AtomicUsize,
     pub published: watch::Sender<Arc<Published>>,
     /// The command tables, as the UI gave them once.
     pub commands: OnceLock<Vec<commands::Command>>,
@@ -162,6 +192,7 @@ impl Automation {
             streams: AtomicUsize::new(0),
             screens: AtomicUsize::new(0),
             screen_streams: AtomicUsize::new(0),
+            placement: AtomicUsize::new(0),
             published: watch::channel(Arc::default()).0,
             commands: OnceLock::new(),
             queued: Mutex::new(Vec::new()),
@@ -173,14 +204,16 @@ impl Automation {
         format!("{}:{generation}", instance_uuid())
     }
 
-    /// The tree as of the UI's next frame, with `screens` if asked: 404
-    /// while automation is off, 503 when no frame comes in time.
-    async fn fresh(self: &Arc<Self>, screens: bool) -> Result<Arc<Published>, StatusCode> {
+    /// The trees as of the UI's next frame, with `screens` and the
+    /// `placement` if asked: 404 while automation is off, 503 when no frame
+    /// comes in time.
+    async fn fresh(self: &Arc<Self>, screens: bool, placement: bool) -> Result<Arc<Published>, StatusCode> {
         if self.mode.load(SeqCst) == AUTOMATION_OFF {
             return Err(StatusCode::NOT_FOUND);
         }
         // Counted before the ticket, so the frame that serves it sees it.
         let _screens = screens.then(|| Held::new(self, |a| &a.screens));
+        let _placement = placement.then(|| Held::new(self, |a| &a.placement));
         let mut published = self.published.subscribe();
         let ticket = self.requested.fetch_add(1, SeqCst) + 1;
         (self.wake)();
@@ -193,6 +226,7 @@ impl Automation {
 pub fn router(automation: Arc<Automation>) -> Router {
     Router::new()
         .route("/v1/observed/semantic", get(semantic))
+        .route("/v1/observed/placement", get(placement))
         .route("/v1/observed/self", get(caller))
         .route("/v1/observed/events", get(events))
         .route("/v1/commands", get(commands::commands))
@@ -222,12 +256,20 @@ fn reply(cbor: bool, body: Option<Vec<u8>>) -> Response {
 }
 
 async fn semantic(State(automation): State<Arc<Automation>>, Query(params): Query<Params>, headers: HeaderMap) -> Response {
+    read(automation, params, headers, Which::Semantic).await
+}
+
+async fn placement(State(automation): State<Arc<Automation>>, Query(params): Query<Params>, headers: HeaderMap) -> Response {
+    read(automation, params, headers, Which::Placement).await
+}
+
+async fn read(automation: Arc<Automation>, params: Params, headers: HeaderMap, which: Which) -> Response {
     let cbor = cbor_wanted(&headers);
-    let published = match automation.fresh(params.terminal_text()).await {
+    let published = match automation.fresh(params.terminal_text(), which == Which::Placement).await {
         Ok(published) => published,
         Err(status) => return status.into_response(),
     };
-    match tree(&published, &params) {
+    match tree(&published, &params, which) {
         Some(tree) => reply(cbor, fit(Cow::Owned(tree), |tree| encode(tree, cbor))),
         None => StatusCode::NOT_FOUND.into_response(),
     }
@@ -239,7 +281,7 @@ async fn caller(State(automation): State<Arc<Automation>>, Query(params): Query<
         return (StatusCode::BAD_REQUEST, "session is required").into_response();
     };
     // `self` gives no screens.
-    let published = match automation.fresh(false).await {
+    let published = match automation.fresh(false, false).await {
         Ok(published) => published,
         Err(status) => return status.into_response(),
     };
@@ -275,9 +317,10 @@ impl Drop for Held {
 }
 
 /// A snapshot first, unless `since` is current, then one after each change
-/// (with a `root`, each change under it). The stream ends when automation
-/// turns off or `root` goes. A first snapshot over [`MAX_RESPONSE`] is a
-/// 500; a later one breaks the stream off unfinished.
+/// (with a `root`, each change under it); with `include=placement`, a
+/// placement event beside each, for the Placement Tree. The stream ends when
+/// automation turns off or `root` goes from both trees. A first event over
+/// [`MAX_RESPONSE`] is a 500; a later one breaks the stream off unfinished.
 async fn events(State(automation): State<Arc<Automation>>, Query(params): Query<Params>, headers: HeaderMap) -> Response {
     let cbor = cbor_wanted(&headers);
     // The cap first, so a refused client never makes the UI build.
@@ -285,21 +328,20 @@ async fn events(State(automation): State<Arc<Automation>>, Query(params): Query<
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     let screens = params.terminal_text().then(|| Held::new(&automation, |a| &a.screen_streams));
-    let published = match automation.fresh(params.terminal_text()).await {
+    let placement = params.includes("placement");
+    // Held with the stream, so every frame walks while it is open.
+    let screens = (screens, placement.then(|| Held::new(&automation, |a| &a.placement)));
+    let published = match automation.fresh(params.terminal_text(), placement).await {
         Ok(published) => published,
         Err(status) => return status.into_response(),
     };
-    let Some(first) = tree(&published, &params) else {
-        return StatusCode::NOT_FOUND.into_response();
+    let mut last = Sent::default();
+    let first = match last.update(&automation, &published, &params, cbor) {
+        Update::Gone => return StatusCode::NOT_FOUND.into_response(),
+        Update::TooLarge => return reply(cbor, None),
+        Update::Send(lines) => lines,
     };
-    let last = subtree(&params, &first);
-    let first = match params.since.as_deref() == Some(&automation.cursor(published.generation)) {
-        true => None,
-        false => match event(&automation, &first, cbor) {
-            None => return reply(cbor, None),
-            line => line,
-        },
-    };
+    let first = (params.since.as_deref() != Some(&automation.cursor(published.generation))).then_some(first);
     let state = (stream, screens, automation.published.subscribe(), published.generation, last, params);
     let rest = futures_util::stream::unfold(state, move |(stream, screens, mut changes, mut sent, mut last, params)| async move {
         loop {
@@ -308,35 +350,75 @@ async fn events(State(automation): State<Arc<Automation>>, Query(params): Query<
             published.tree.as_ref()?;
             if sent != published.generation {
                 sent = published.generation;
-                let tree = tree(&published, &params)?;
-                let seen = subtree(&params, &tree);
-                if seen.is_some() && seen == last {
-                    continue;
-                }
-                last = seen;
-                // Too large: break off, unlike the clean end of turning off.
-                let line = event(&stream.0, &tree, cbor).ok_or_else(|| std::io::Error::other("the snapshot exceeds 4 MiB"));
-                return Some((line, (stream, screens, changes, sent, last, params)));
+                let lines = match last.update(&stream.0, &published, &params, cbor) {
+                    Update::Gone => return None,
+                    // Too large: break off, unlike the clean end of turning off.
+                    Update::TooLarge => Err(std::io::Error::other("the event exceeds 4 MiB")),
+                    Update::Send(lines) if lines.is_empty() => continue,
+                    Update::Send(lines) => Ok(lines),
+                };
+                return Some((lines, (stream, screens, changes, sent, last, params)));
             }
             changes.changed().await.ok()?;
         }
     });
-    let lines = futures_util::stream::iter(first.map(Ok)).chain(rest);
+    let lines = futures_util::stream::iter(first.filter(|lines| !lines.is_empty()).map(Ok)).chain(rest);
     let content_type = if cbor { "application/cbor" } else { "application/x-ndjson" };
     ([(header::CACHE_CONTROL, "no-store"), (header::CONTENT_TYPE, content_type)], Body::from_stream(lines)).into_response()
 }
 
-/// With a `root`, the nodes a stream sends, to skip changes elsewhere.
-fn subtree(params: &Params, tree: &Tree) -> Option<Vec<u8>> {
-    params.root.as_ref().and_then(|_| serde_json::to_vec(&tree.nodes).ok())
+/// What a stream last sent of each tree, to send only what changed.
+#[derive(Default)]
+struct Sent {
+    semantic: Option<Vec<u8>>,
+    placement: Option<Vec<u8>>,
 }
 
-/// `tree` as one event, a line of JSON or a CBOR frame; `None` past
-/// [`MAX_RESPONSE`].
-fn event(automation: &Automation, tree: &Tree, cbor: bool) -> Option<Vec<u8>> {
+enum Update {
+    /// The events for what changed since the last, each a line or frame.
+    Send(Vec<u8>),
+    /// The `root` is in neither tree.
+    Gone,
+    TooLarge,
+}
+
+impl Sent {
+    /// The events `published` makes for a stream that last sent `self`.
+    fn update(&mut self, automation: &Automation, published: &Published, params: &Params, cbor: bool) -> Update {
+        let wants_placement = params.includes("placement");
+        let semantic = tree(published, params, Which::Semantic);
+        let placement = wants_placement.then(|| tree(published, params, Which::Placement)).flatten();
+        if semantic.is_none() && placement.is_none() {
+            return Update::Gone;
+        }
+        let mut lines = Vec::new();
+        for (tree, last, which) in [(semantic, &mut self.semantic, Which::Semantic), (placement, &mut self.placement, Which::Placement)] {
+            let Some(tree) = tree else { continue };
+            // Compared without the generation, which moves for either tree.
+            let seen = serde_json::to_vec(&tree.nodes).ok();
+            if seen.is_some() && *last == seen {
+                continue;
+            }
+            *last = seen;
+            match event(automation, &tree, which, cbor) {
+                Some(line) => lines.extend(line),
+                None => return Update::TooLarge,
+            }
+        }
+        Update::Send(lines)
+    }
+}
+
+/// `tree` as one event, a snapshot or a placement event as `which` it is,
+/// a line of JSON or a CBOR frame; `None` past [`MAX_RESPONSE`].
+fn event(automation: &Automation, tree: &Tree, which: Which, cbor: bool) -> Option<Vec<u8>> {
     let cursor = automation.cursor(tree.generation);
     fit(Cow::Borrowed(tree), |tree| {
-        let record = Record { frame: None, cursor: cursor.clone(), event: Event::Snapshot { tree: Cow::Borrowed(tree) } };
+        let event = match which {
+            Which::Semantic => Event::Snapshot { tree: Cow::Borrowed(tree) },
+            Which::Placement => Event::Placement { tree: Cow::Borrowed(tree) },
+        };
+        let record = Record { frame: None, cursor: cursor.clone(), event };
         if cbor {
             FRAMING.encode(&Record { frame: Some("event".into()), ..record }).ok()
         } else {
@@ -349,10 +431,10 @@ fn event(automation: &Automation, tree: &Tree, cbor: bool) -> Option<Vec<u8>> {
     })
 }
 
-/// What `params` read of `published`: `None` while automation is off, or
-/// when no node has the `root` asked for.
-pub fn tree(published: &Published, params: &Params) -> Option<Tree> {
-    let all = published.tree.as_ref()?;
+/// What `params` read of `published`'s `which` tree: `None` while
+/// automation is off, or when no node has the `root` asked for.
+pub fn tree(published: &Published, params: &Params, which: Which) -> Option<Tree> {
+    let all = published.nodes(which)?;
     let mut nodes = match &params.root {
         Some(root) => vec![find(all, root)?.clone()],
         None => all.to_vec(),
@@ -423,9 +505,11 @@ fn caller_views(workspaces: &[Node], session: &str, root: Option<&str>) -> Optio
     Some(views)
 }
 
-/// The tree as the UI gives it at a frame's end: each core's workspaces,
-/// which workspaces windows show, which View has focus, and what it knows
-/// of terminals.
+/// The trees as the UI gives them at a frame's end: each core's workspaces,
+/// which workspaces windows show, which View has focus, what it knows of
+/// terminals, and what each window drew where, as bytes
+/// ([`placement::Walks`]). Kept across frames and cleared, so its
+/// buffers are reused.
 #[derive(Default)]
 pub struct Build {
     pub workspaces: Vec<Node>,
@@ -434,6 +518,7 @@ pub struct Build {
     pub terminals: Vec<(String, Terminal)>,
     /// The Automation IDs of the Views keys go to, one per window at most.
     pub focused: Vec<String>,
+    pub placement: placement::Walks,
     pub valid: bool,
 }
 
@@ -442,19 +527,29 @@ pub struct Build {
 pub struct Screens(HashMap<String, (Option<Vec<String>>, Option<Cursor>)>);
 
 impl Build {
+    /// Empty, keeping its buffers' room.
+    pub fn clear(&mut self) {
+        self.workspaces.clear();
+        self.selected.clear();
+        self.terminals.clear();
+        self.focused.clear();
+        self.placement.clear();
+        self.valid = true;
+    }
+
     /// The Semantic Tree, with what the UI knows merged into its nodes, all
     /// but the screens, which it gives apart.
-    pub fn assemble(self) -> (Vec<Node>, Screens) {
+    pub fn assemble(&mut self) -> (Vec<Node>, Screens) {
         let mut screens = HashMap::new();
         let terminals: HashMap<_, _> = self
             .terminals
-            .into_iter()
+            .drain(..)
             .map(|(id, mut known)| {
                 screens.insert(id.clone(), (known.text.take(), known.cursor.take()));
                 (id, known)
             })
             .collect();
-        let mut nodes = self.workspaces;
+        let mut nodes = std::mem::take(&mut self.workspaces);
         for workspace in &mut nodes {
             if self.selected.iter().any(|id| workspace.id == format!("workspace/{id}")) {
                 workspace.state.push(Flag::Selected);
@@ -475,6 +570,21 @@ impl Build {
     }
 }
 
+/// Each window's placement, a shown workspace's panels under the splits
+/// its Semantic Tree node has.
+fn nest_workspaces(windows: &mut [Node], semantic: &[Node]) {
+    for window in windows {
+        window.visit_mut(&mut |node| {
+            if node.kind != Kind::Workspace {
+                return;
+            }
+            if let Some(semantic) = semantic.iter().find(|semantic| semantic.id == node.id) {
+                nest_panels(node, semantic);
+            }
+        });
+    }
+}
+
 impl Screens {
     /// `nodes` with their terminals' screens; an Automation ID names one node.
     pub fn merge(mut self, mut nodes: Vec<Node>) -> Vec<Node> {
@@ -489,47 +599,55 @@ impl Screens {
     }
 }
 
-/// Change detection: the generation moves when the tree, compared before
-/// its screens are merged, differs from the last one built.
+/// Change detection: the generation moves when either tree, the Semantic
+/// Tree compared before its screens are merged, differs from the last one
+/// built. Its buffers are reused from frame to frame.
 #[derive(Default)]
 pub struct Generation {
     pub generation: u64,
-    last: Option<Vec<u8>>,
+    semantic: Vec<u8>,
+    last: Vec<u8>,
+    stale: bool,
+    placement: placement::Frames,
+    /// The last Placement Tree built, while a client wants it.
+    tree: Option<Arc<Vec<Node>>>,
+    build: Build,
 }
 
 impl Generation {
-    /// Forget the last tree, so the next one counts as a change.
+    /// Forget the last trees, so the next ones count as a change.
     pub fn forget(&mut self) {
-        self.last = None;
+        self.stale = true;
+        self.placement.forget();
     }
 
-    /// Compare `nodes` with the last tree; whether the generation moved.
-    pub fn observe(&mut self, nodes: &[Node]) -> bool {
+    /// Compare the Semantic Tree with the last one; whether it changed.
+    fn observe(&mut self, semantic: &[Node]) -> bool {
+        self.semantic.clear();
         // Called from C, so no panics: a tree that won't serialise counts as
         // changed.
-        let bytes = serde_json::to_vec(nodes).ok();
-        let changed = bytes.is_none() || self.last != bytes;
+        let written = serde_json::to_writer(&mut self.semantic, semantic).is_ok();
+        let changed = !written || self.stale || self.semantic != self.last;
         if changed {
-            self.generation += 1;
-            self.last = bytes;
+            std::mem::swap(&mut self.semantic, &mut self.last);
+            self.stale = !written;
         }
         changed
     }
 }
 
 /// The UI's side, at each frame's end: note the setting, and while a read
-/// waits or a stream is open, build the tree with `build`, compare it, and
-/// publish it if a read waits or it changed. `build` is told whether to give
-/// screens: when a waiting read asked, or when the tree changed and a stream
-/// asked. It gives `None` when the tree isn't available now; reads then time
-/// out. A setting it doesn't know is taken as off. `settling` is that this
-/// frame did commands or intents, whose cursor must follow what they did.
+/// waits or a stream is open, have `build` fill the trees in (with screens,
+/// if a waiting read asked), and publish them if a read waits or they
+/// changed. `build` gives false when there is nothing to publish this frame.
+/// Nothing is allocated here on a frame where nothing is wanted, or nothing
+/// changed and no read waits, beyond what `build` does.
 pub fn frame_end(
     automation: &Automation,
     generation: &mut Generation,
     mode: u32,
     settling: bool,
-    mut build: impl FnMut(bool) -> Option<Build>,
+    mut build: impl FnMut(bool, &mut Build) -> bool,
 ) {
     let mode = if mode > AUTOMATION_FULL { AUTOMATION_OFF } else { mode };
     automation.mode.store(mode, SeqCst);
@@ -539,35 +657,67 @@ pub fn frame_end(
     if !waiting && automation.streams.load(SeqCst) == 0 {
         return;
     }
-    let screens = automation.screens.load(SeqCst) > 0;
-    let mut tree = match mode {
-        AUTOMATION_OFF => None,
-        _ => match build(screens) {
-            Some(built) => Some(built.assemble()),
-            None => return,
-        },
+    let publish = |generation: &Generation, tree: Option<Vec<Node>>, placement: Option<Arc<Vec<Node>>>| {
+        let served = requested.max(current.served);
+        let tree = tree.map(Arc::new);
+        automation.published.send_replace(Arc::new(Published { served, generation: generation.generation, tree, placement }));
     };
-    let changed = match &tree {
-        Some((nodes, _)) => generation.observe(nodes),
+    if mode == AUTOMATION_OFF {
         // Turning off ends the streams.
-        None => current.tree.is_some(),
+        generation.forget();
+        generation.tree = None;
+        if waiting || current.tree.is_some() {
+            publish(generation, None, None);
+        }
+        return;
+    }
+    let screens = automation.screens.load(SeqCst) > 0;
+    let mut built = std::mem::take(&mut generation.build);
+    built.clear();
+    if !build(screens, &mut built) {
+        generation.build = built;
+        return;
+    }
+    let (semantic, mut screened) = built.assemble();
+    let wanted = automation.placement.load(SeqCst) > 0;
+    let placement_changed = if wanted {
+        generation.placement.settle(built.placement.bytes())
+    } else {
+        generation.placement.clear();
+        false
     };
+    generation.build = built;
+    let changed = generation.observe(&semantic) | placement_changed;
+    if changed {
+        generation.generation += 1;
+    }
+    if !wanted {
+        generation.tree = None;
+    } else if changed || generation.tree.is_none() {
+        generation.tree = generation.placement.decode().map(|mut windows| {
+            nest_workspaces(&mut windows, &semantic);
+            Arc::new(windows)
+        });
+    }
     // Streams that asked get screens with each change, not every frame: a
     // second build, reading every core again, but only on frames that
     // changed. If it fails, nothing is published, and the next frame tries
-    // again.
-    if changed && tree.is_some() && !screens && automation.screen_streams.load(SeqCst) > 0 {
-        match build(true) {
-            Some(screened) => tree = Some(screened.assemble()),
-            None => return generation.forget(),
+    // again. Its trees were compared already, so only its screens are kept.
+    if changed && !screens && automation.screen_streams.load(SeqCst) > 0 {
+        let mut again = Build::default();
+        again.clear();
+        if !build(true, &mut again) {
+            return generation.forget();
         }
+        screened = again.assemble().1;
     }
     if waiting || changed {
-        let served = requested.max(current.served);
-        let tree = tree.map(|(nodes, screens)| Arc::new(screens.merge(nodes)));
-        automation.published.send_replace(Arc::new(Published { served, generation: generation.generation, tree }));
+        publish(generation, Some(screened.merge(semantic)), generation.tree.clone());
     }
 }
 
+#[cfg(test)]
+mod allocation_tests;
+pub mod placement;
 #[cfg(test)]
 mod tests;
