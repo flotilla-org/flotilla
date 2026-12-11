@@ -83,6 +83,19 @@ typedef struct {
 extern void wheelhouse_ingress_automation_workspaces(WheelhouseIngressAutomationBuild *, WheelhouseIngressText json);
 extern void wheelhouse_ingress_automation_selected(WheelhouseIngressAutomationBuild *, const uint8_t (*workspace_id)[16]);
 extern void wheelhouse_ingress_automation_terminal(WheelhouseIngressAutomationBuild *, const WheelhouseIngressTerminal *);
+// A Slot's View's wait (WH_SlotWait): its state, and the placeholder's title
+// and detail while one shows (empty otherwise). Every View of a Slot gives
+// one, WHEELHOUSE_SLOT_WAIT_NONE when it isn't waiting.
+#define WHEELHOUSE_SLOT_WAIT_NONE 0u
+#define WHEELHOUSE_SLOT_WAIT_UNAVAILABLE 1u
+#define WHEELHOUSE_SLOT_WAIT_HELD 2u
+#define WHEELHOUSE_SLOT_WAIT_FAILED 3u
+typedef struct {
+  WheelhouseIngressView view;
+  uint32_t state;
+  WheelhouseIngressText title, detail;
+} WheelhouseIngressWait;
+extern void wheelhouse_ingress_automation_wait(WheelhouseIngressAutomationBuild *, const WheelhouseIngressWait *);
 // A View keys go to in its window: the Selected View of the focused panel of
 // the workspace the window shows.
 extern void wheelhouse_ingress_automation_focused(WheelhouseIngressAutomationBuild *, const WheelhouseIngressView *);

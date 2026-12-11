@@ -241,7 +241,8 @@ Empty fields are left out, and the Semantic Tree has no `bounds`.
   panel's children are its Views in tab order.
 - **view:** the current instance of a Slot. `props.slot` is the Slot key,
   `props.content` what it shows (`terminal`, `sessions`, `table`, `jackstay`,
-  ...), and `props.role` its role when it has one.
+  ...), `props.role` its role when it has one, and `props.wait` whether it
+  [waits](#waits).
 
 ### Terminals
 
@@ -258,6 +259,33 @@ A terminal View carries `props.terminal`:
 Screen text can hold anything a terminal shows. Who may read it is who may
 reach the endpoint: the user, through the socket's private directory and
 mode 0600, or the pipe's DACL on Windows (ADR 0011).
+
+### Waits
+
+Every View of a Slot that Wheelhouse has built carries `props.wait`: whether
+its Slot is attached to its content, and if not, why. It is the Slot's, not
+the terminal's, so a Jackstay or web View has it too.
+
+```json
+"wait": {"state": "unavailable", "title": "This terminal can't attach yet", "detail": "Its provider hasn't said how to attach yet. It connects on its own once it does."}
+```
+
+| Field | |
+| --- | --- |
+| `state` | `none` (attached), `unavailable` (its provider hasn't said what it is or how to reach it), `held` (its provider is holding it) or `failed` (starting or updating it failed; it waits for the user to retry) |
+| `title`, `detail` | the placeholder's words, as drawn, only while a placeholder shows |
+
+**Key on `state`, never on the words.** The words are for people: they
+change (#918) and will be translated (#557). A machine-readable `reason`
+joins `state` with #918.
+
+A View that shows a live instance its provider no longer resolves keeps
+showing it: its state is `unavailable`, with no words, as no placeholder
+shows. A View Wheelhouse hasn't built has no `props.wait`: a Slot the
+arrangement doesn't place, or one of a workspace no window has open.
+
+A change of state, or of the words, moves the generation, as any change to
+the tree does.
 
 ### Example: the Semantic Tree
 
@@ -294,7 +322,8 @@ mode 0600, or the pipe's DACL on Windows (ADR 0011).
                     "slot": "primary",
                     "content": "terminal",
                     "role": "agent",
-                    "terminal": {"session": "convoy-1-work", "cwd": "/repo", "process": "claude", "cols": 120, "rows": 40}
+                    "terminal": {"session": "convoy-1-work", "cwd": "/repo", "process": "claude", "cols": 120, "rows": 40},
+                    "wait": {"state": "none"}
                   }
                 }
               ]
@@ -308,7 +337,7 @@ mode 0600, or the pipe's DACL on Windows (ADR 0011).
                   "id": "workspace/0192f1a2-3b4c-7d5e-8f60-718293a4b5c6/view/u:1",
                   "kind": "view",
                   "durable": true,
-                  "props": {"slot": "u:1", "content": "sessions"}
+                  "props": {"slot": "u:1", "content": "sessions", "wait": {"state": "none"}}
                 }
               ]
             }
@@ -616,8 +645,11 @@ intent's, which is the Core's.
 - **Sidebar intents** (the rest) take the window whose sidebar it is, or
   `workspace/<uuid>` for the window that shows that workspace. Their host
   effects (opening or focusing a workspace, copying a URL) are carried out
-  as for a click. The Dashboard part of the Semantic Tree, which will give
-  rows their IDs, comes later.
+  as for a click. A row is named by the ID the Placement Tree gives it.
+  `activate` names its row by subject instead, and the Core finds it,
+  whether or not it is placed: a row scrolled out of its region, or under a
+  collapsed one, still activates. When no row shows the subject (itself, or
+  as a reference's target), it is a 422 that says so, and nothing changes.
 - **Lifecycle intents** (the last six, #631 and #676) open, close,
   re-home, name, give a mood to and remove the workspaces of a window, named as for a sidebar intent; the
   `workspace` they name must be one of that window's, by its
@@ -656,6 +688,34 @@ aren't safe to repeat.
 
 A row's region is read but not checked: the Core keys rows by node key
 alone, so a wrong region with a right key still names that row.
+
+### Opening a subject and waiting for it
+
+`activate` with a subject (or `activate-placement` with its row) opens the
+subject's workspace, or shows it when it is open, as a click on its row
+does. A lifecycle intent opens what it opens the same way. What happens next
+arrives on the event stream: the workspace appears with its subject in
+`props.subject`, and its primary View (`props.slot` `primary`) either
+attaches (`props.wait.state` `none`) or settles into a [wait](#waits). Each
+step moves the generation.
+
+1. Open `/v1/observed/events` (or resume it with the last cursor you have),
+   so no change is missed.
+2. Send the intent and take the `cursor` from its receipt. The tree at that
+   cursor already has what the intent did; later steps come after it.
+3. Read events until one at or past that cursor shows the subject's
+   workspace with its primary View's `props.wait` where you want it, or until
+   your own deadline. A Slot that waits on its provider can wait
+   indefinitely: decide how long to give it.
+
+```sh
+curl -sN --unix-socket "$WHEELHOUSE_SOCKET" http://wheelhouse/v1/observed/events &
+curl -s --unix-socket "$WHEELHOUSE_SOCKET" http://wheelhouse/v1/intents/apply \
+  -d '{"intent": "activate", "owner": "window/<uuid>", "entity": {"provider": "flotilla", "kind": "vessel", "id": "convoy-1/work"}}'
+```
+
+A client that checks only once reads `/v1/observed/semantic` after the
+receipt instead: its generation is at least the cursor's.
 
 ## Observed workdirs
 

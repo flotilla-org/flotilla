@@ -2,7 +2,7 @@ use super::*;
 use hegel::generators as gs;
 use hegel::TestCase;
 use serde_json::{json, Value};
-use wheelhouse_core::automation::placement::strip_bounds;
+use wheelhouse_core::automation::{placement::strip_bounds, WaitState};
 
 use super::placement::{Frames, Walks, PLACEMENT_PANEL, PLACEMENT_WINDOW};
 use crate::{AutomationIdParts, PlacementNode, Text, View, AUTOMATION_OWNER_WORKSPACE, PLACEMENT_ROOT};
@@ -218,6 +218,73 @@ fn the_generation_only_increases_and_moves_only_on_change(tc: TestCase) {
         last_shape = Some(shape);
         last_placement = wanted.then_some(placement);
     }
+}
+
+// Each View carries the wait the UI gave for it, and nothing else does: a
+// wait given for a panel is dropped. A change of a wait's state or words
+// moves the generation; the same waits again don't.
+#[hegel::test(test_cases = 200)]
+fn a_views_wait_joins_it_and_moves_the_generation_when_it_changes(tc: TestCase) {
+    extern "C" fn wake() {}
+    let automation = Automation::new(wake);
+    automation.streams.store(1, SeqCst);
+    let ids = [format!("{A}/view/u:1"), format!("{A}/view/u:2"), format!("{B}/view/u:1"), format!("{A}/panel/1")];
+    let states = [WaitState::None, WaitState::Unavailable, WaitState::Held, WaitState::Failed];
+    let mut generation = Generation::default();
+    let mut last = None;
+    for _ in 0..tc.draw(gs::integers::<usize>().max_value(10)) {
+        let waits: Vec<Option<Wait>> = ids
+            .iter()
+            .map(|_| {
+                let state = tc.draw(gs::integers::<usize>().max_value(states.len()));
+                let words = tc.draw(gs::booleans());
+                states.get(state).map(|&state| Wait {
+                    state,
+                    title: words.then(|| "title".to_owned()),
+                    detail: words.then(|| "detail".to_owned()),
+                })
+            })
+            .collect();
+        let before = generation.generation;
+        frame_end(&automation, &mut generation, AUTOMATION_FULL, false, |_, out| {
+            *out = build(nodes(), false);
+            out.waits.extend(ids.iter().zip(&waits).filter_map(|(id, wait)| Some((id.clone(), wait.clone()?))));
+            true
+        });
+        let tree = automation.published.borrow().tree.clone().unwrap();
+        let shown: Vec<_> = ids
+            .iter()
+            .map(|id| tree.iter().flat_map(Node::preorder).find(|node| &node.id == id).and_then(|node| node.props.wait.clone()))
+            .collect();
+        let mut expected = waits;
+        expected[3] = None;
+        assert_eq!(shown, expected);
+        assert_eq!(generation.generation, before + u64::from(last.as_ref() != Some(&expected)));
+        last = Some(expected);
+    }
+}
+
+// A wait whose View no address names is left out; a state the endpoint
+// doesn't know, or words that aren't UTF-8, fail the build.
+#[test]
+fn a_wait_it_cant_read_fails_the_build() {
+    let wait = |owner, state, title: &[u8]| crate::Wait {
+        view: crate::View { owner, id: [1; 16], key: crate::Text { data: b"u:1".as_ptr(), len: 3 }, previous: 0 },
+        state,
+        title: crate::Text { data: title.as_ptr(), len: title.len() },
+        detail: no_text(),
+    };
+    let mut build = Build { valid: true, ..Build::default() };
+    unsafe { crate::wheelhouse_ingress_automation_wait(&mut build, &wait(crate::AUTOMATION_OWNER_NONE, crate::SLOT_WAIT_HELD, b"t")) };
+    assert!(build.valid && build.waits.is_empty());
+    unsafe { crate::wheelhouse_ingress_automation_wait(&mut build, &wait(AUTOMATION_OWNER_WORKSPACE, crate::SLOT_WAIT_HELD, b"t")) };
+    assert!(build.valid);
+    assert_eq!(build.waits[0].1, Wait { state: WaitState::Held, title: Some("t".into()), detail: None });
+    unsafe { crate::wheelhouse_ingress_automation_wait(&mut build, &wait(AUTOMATION_OWNER_WORKSPACE, 9, b"t")) };
+    assert!(!build.valid);
+    let mut build = Build { valid: true, ..Build::default() };
+    unsafe { crate::wheelhouse_ingress_automation_wait(&mut build, &wait(AUTOMATION_OWNER_WORKSPACE, crate::SLOT_WAIT_NONE, b"\xff")) };
+    assert!(!build.valid);
 }
 
 // During a camera flight a window's placement stays as it was when the

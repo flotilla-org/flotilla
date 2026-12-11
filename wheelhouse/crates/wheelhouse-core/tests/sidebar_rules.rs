@@ -778,6 +778,21 @@ fn a_collapsed_parent_shows_only_the_open_line() {
     assert!(!child(&homes(&closed, &c)[0], &open_session).open_line);
 }
 
+/// A subject's row is the Core's, whether or not a frontend builds it: a
+/// session under a collapsed convoy is found, and a role no row presents
+/// isn't (#916).
+#[test]
+fn a_subject_under_a_collapsed_parent_has_its_row() {
+    let (p, c, session) = (entity("project", "p"), entity("convoy", "c"), entity("session", "s"));
+    let mut sidebar = Sidebar::new(DAILY_DRIVER).unwrap();
+    sidebar.feed(100, [project(), convoy("c", p.clone()), subject("session", "s", "coder", [c.clone()], "Live")]);
+    let snapshot = sidebar.snapshot();
+    let convoy_node = homes(&snapshot.surface, &c)[0].clone();
+    assert!(convoy_node.collapsed && !child(&convoy_node, &session).open_line, "the session is folded away");
+    assert_eq!(sidebar.row_for_entity(&session), Some(child(&convoy_node, &session).key.clone()));
+    assert_eq!(sidebar.row_for_entity(&entity("role", "project:ghostty/role:governor")), None);
+}
+
 /// Only the active workspaces' lines show through collapsed parents: with
 /// two open, the line follows the one selected.
 #[test]

@@ -141,6 +141,8 @@ pub struct Props {
     pub role: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal: Option<Terminal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait: Option<Wait>,
     /// A window's top left on its screen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen_origin: Option<Point>,
@@ -189,6 +191,27 @@ pub struct Terminal {
     pub text: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<Cursor>,
+}
+
+/// Clients key on `state` (and, with #918, a reason code), never on the
+/// words: they are the placeholder's, as drawn, and will be localised (#557).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Wait {
+    pub state: WaitState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// A Slot's wait (`WH_SlotWait`, native/src/shell/shell_core.h).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WaitState {
+    None,
+    Unavailable,
+    Held,
+    Failed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

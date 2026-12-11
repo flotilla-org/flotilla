@@ -1694,6 +1694,28 @@ fn local_sections_groups_and_refs_nest_and_present_their_targets() {
     assert_eq!(ghost.state, PresentationState::Live { workspace_id: tab_workspace_id(44), selected: false });
 }
 
+/// A subject only a ghost presents has the ghost's row, as a click on it
+/// activates the subject; a subject no row presents has none.
+#[test]
+fn a_subject_only_a_ghost_presents_has_its_row() {
+    let mut sidebar = Sidebar::new(LOCAL_SECTIONS_CONFIG).unwrap();
+    let (section, group, vessel) = (entity(".section", "s1"), entity(".group", "g1"), entity("vessel", "v"));
+    sidebar.feed(
+        100,
+        [
+            patch(section.clone(), &[("display.label", text("Pinned"))]),
+            patch(group.clone(), &[("display.label", text("Workspaces")), (".section", refs(section.clone()))]),
+            patch(vessel.clone(), &[("display.label", text("Worker"))]),
+            patch(entity(".ref", "r1"), &[(".group", refs(group.clone())), (".target", refs(vessel.clone()))]),
+        ],
+    );
+    let snapshot = sidebar.snapshot();
+    let ghost = common::nodes(&snapshot.surface).into_iter().find(|node| node.entity == entity(".ref", "r1")).unwrap().key.clone();
+    assert!(common::nodes(&snapshot.surface).iter().all(|node| node.entity != vessel), "only the ghost presents the vessel");
+    assert_eq!(sidebar.row_for_entity(&vessel), Some(ghost));
+    assert_eq!(sidebar.row_for_entity(&entity("vessel", "elsewhere")), None);
+}
+
 /// With several default groups, the first placed one covers leftover tabs;
 /// one that isn't placed (its section is missing) doesn't hide it.
 #[test]

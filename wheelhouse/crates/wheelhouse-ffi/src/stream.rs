@@ -720,6 +720,14 @@ impl IntentView {
     }
 }
 
+/// 1 when a row the core places presents `entity`, itself or as a
+/// reference's target, whether or not the host has built the row; 0 when
+/// none does, or on error.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_entity_has_row(h: *mut WheelhouseCore, entity: EntityView, error_out: *mut *mut c_char) -> u32 {
+    run(h, error_out, |h| Ok(h.sidebar.row_for_entity(&entity.read()?).is_some())).unwrap_or(false) as u32
+}
+
 /// Apply an intent: WHEELHOUSE_INTENT_ACCEPTED, _REFUSED or _INVALID. An
 /// accepted intent's request ID is written to `request_out` (when not NULL),
 /// and a later delta lists it.

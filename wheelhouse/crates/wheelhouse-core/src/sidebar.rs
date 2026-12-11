@@ -1925,6 +1925,18 @@ impl Sidebar {
         self.state.subject_url(entity)
     }
 
+    /// The key of a row presenting `entity`, itself or as a reference's
+    /// target: any the Core places, whether or not a frontend has built it
+    /// (scrolled out of its region, or under a collapsed row).
+    pub fn row_for_entity(&self, entity: &EntityRef) -> Option<PlacementKey> {
+        self.snapshot_shared()
+            .surface
+            .find_node(|node| {
+                node.entity == *entity || (node.entity.kind == system::REF && self.state.presented_entity(&node.entity) == *entity)
+            })
+            .map(|node| node.key.clone())
+    }
+
     /// Apply an intent. An accepted one is listed in every subscription's
     /// next delta, which holds all it changed.
     pub fn apply_intent(&mut self, intent: Intent) -> IntentReceipt {

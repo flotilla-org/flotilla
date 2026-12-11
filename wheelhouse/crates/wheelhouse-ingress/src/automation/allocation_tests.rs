@@ -13,8 +13,9 @@ use super::intents::{Applied, Intent};
 use super::placement::{PLACEMENT_PANEL, PLACEMENT_WINDOW};
 use super::*;
 use crate::{
-    wheelhouse_ingress_automation_placement, wheelhouse_ingress_automation_workspaces, AutomationIdParts, PlacementNode, Text, View,
-    AUTOMATION_OWNER_WORKSPACE, PLACEMENT_ROOT, PLACEMENT_VISIBLE,
+    wheelhouse_ingress_automation_placement, wheelhouse_ingress_automation_wait, wheelhouse_ingress_automation_workspaces,
+    AutomationIdParts, PlacementNode, Text, View, Wait, AUTOMATION_OWNER_WORKSPACE, PLACEMENT_ROOT, PLACEMENT_VISIBLE, SLOT_WAIT_NONE,
+    SLOT_WAIT_UNAVAILABLE,
 };
 use wheelhouse_core::{automation::to_json, Sidebar};
 
@@ -268,4 +269,45 @@ fn asking_whether_a_read_waits_allocates_nothing() {
     assert!(!automation.read_pending(), "a frame serves the ticket");
     eprintln!("allocations asking whether a read waits: {idle} idle, {waiting} waiting");
     assert_eq!((idle, waiting), (0, 0));
+}
+
+// The same frame with every View's wait (#916), as the observer gives one
+// per Slot's View, one of each pair waiting with a placeholder's words. A
+// wait costs a few allocations per View per built frame (its ID, its words,
+// the map that joins it to its node), and nothing grows as frames go by. A
+// frame nobody asked for doesn't build, so allocates none of it (above).
+#[test]
+fn an_idle_frame_with_waits_allocates_no_more_as_frames_go_by() {
+    let automation = automation(1, 1);
+    let sidebar = core(3);
+    let keys = ["u:1", "u:2"];
+    let frame = |generation: &mut Generation, waits: bool| {
+        frame_end(&automation, generation, AUTOMATION_FULL, false, |_, out| {
+            let json = to_json(&sidebar.semantic_workspaces());
+            unsafe { wheelhouse_ingress_automation_workspaces(out, Text { data: json.as_ptr(), len: json.len() }) };
+            for w in 0..3u8 {
+                for (i, key) in keys.iter().enumerate().filter(|_| waits) {
+                    let wait = Wait {
+                        view: View { owner: AUTOMATION_OWNER_WORKSPACE, id: [w + 1; 16], key: text(key), previous: 0 },
+                        state: if i == 0 { SLOT_WAIT_NONE } else { SLOT_WAIT_UNAVAILABLE },
+                        title: text(if i == 0 { "" } else { "This terminal can't attach yet" }),
+                        detail: text(if i == 0 { "" } else { "It connects on its own once it does." }),
+                    };
+                    unsafe { wheelhouse_ingress_automation_wait(out, &wait) };
+                }
+            }
+            true
+        })
+    };
+    let mut without = Generation::default();
+    allocations(|| (0..3).for_each(|_| frame(&mut without, false)));
+    let bare = allocations(|| (0..100).for_each(|_| frame(&mut without, false)));
+    let mut generation = Generation::default();
+    allocations(|| (0..3).for_each(|_| frame(&mut generation, true)));
+    let before = generation.generation;
+    let first = allocations(|| (0..100).for_each(|_| frame(&mut generation, true)));
+    let second = allocations(|| (0..100).for_each(|_| frame(&mut generation, true)));
+    eprintln!("allocations over 100 idle frames, 3 workspaces of 2 Views: {bare} without waits; {first}, then {second}, with them");
+    assert_eq!(generation.generation, before, "the generation moved without a change");
+    assert!(second <= first, "{first} then {second}");
 }

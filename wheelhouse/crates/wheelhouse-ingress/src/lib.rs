@@ -85,6 +85,19 @@ pub struct Terminal {
     pub cursor_col: u32,
     pub cursor_visible: u32,
 }
+pub const SLOT_WAIT_NONE: u32 = 0;
+pub const SLOT_WAIT_UNAVAILABLE: u32 = 1;
+pub const SLOT_WAIT_HELD: u32 = 2;
+pub const SLOT_WAIT_FAILED: u32 = 3;
+/// A Slot's View's wait: its `SLOT_WAIT_*` state, and the placeholder's
+/// words while one shows (empty otherwise).
+#[repr(C)]
+pub struct Wait {
+    pub view: View,
+    pub state: u32,
+    pub title: Text,
+    pub detail: Text,
+}
 /// What a placed node has beyond its ID, kind and name: whether its ID is
 /// durable, a row's role (the Core's index for it), depth and subject, the
 /// workspace of a row or tile, an overlay's query and visible items (their
@@ -1697,6 +1710,38 @@ pub unsafe extern "C" fn wheelhouse_ingress_automation_terminal(out: *mut Automa
     }
     #[cfg(not(any(unix, windows)))]
     let _ = (out, terminal);
+}
+
+/// Gives `out` a Slot's View's wait.
+///
+/// # Safety
+/// `out` is the observer's; `wait` valid, its texts for their lengths.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_ingress_automation_wait(out: *mut AutomationBuild, wait: *const Wait) {
+    #[cfg(any(unix, windows))]
+    if let (Some(out), Some(w)) = (out.as_mut(), wait.as_ref()) {
+        use wheelhouse_core::automation::{Wait, WaitState};
+        let state = match w.state {
+            SLOT_WAIT_NONE => WaitState::None,
+            SLOT_WAIT_UNAVAILABLE => WaitState::Unavailable,
+            SLOT_WAIT_HELD => WaitState::Held,
+            SLOT_WAIT_FAILED => WaitState::Failed,
+            _ => {
+                out.valid = false;
+                return;
+            }
+        };
+        let (Ok(title), Ok(detail)) = (text(&w.title), text(&w.detail)) else {
+            out.valid = false;
+            return;
+        };
+        let Some(id) = w.view.automation_id() else {
+            return;
+        };
+        out.waits.push((id, Wait { state, title: title.map(str::to_owned), detail: detail.map(str::to_owned) }));
+    }
+    #[cfg(not(any(unix, windows)))]
+    let _ = (out, wait);
 }
 
 /// Whether a client wants the Placement Tree: a read waiting for it, or a

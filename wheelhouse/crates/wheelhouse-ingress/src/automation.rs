@@ -28,7 +28,7 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use wheelhouse_core::{
-    automation::{placement::nest_panels, Cursor, Kind, Node, State as Flag, Terminal},
+    automation::{placement::nest_panels, Cursor, Kind, Node, State as Flag, Terminal, Wait},
     EntityRef, WorkspaceId,
 };
 
@@ -520,6 +520,8 @@ pub struct Build {
     pub selected: Vec<WorkspaceId>,
     /// By the View's Automation ID.
     pub terminals: Vec<(String, Terminal)>,
+    /// Slots' waits, by the View's Automation ID.
+    pub waits: Vec<(String, Wait)>,
     /// The Automation IDs of the Views keys go to, one per window at most.
     pub focused: Vec<String>,
     pub placement: placement::Walks,
@@ -536,6 +538,7 @@ impl Build {
         self.workspaces.clear();
         self.selected.clear();
         self.terminals.clear();
+        self.waits.clear();
         self.focused.clear();
         self.placement.clear();
         self.valid = true;
@@ -553,6 +556,7 @@ impl Build {
                 (id, known)
             })
             .collect();
+        let mut waits: HashMap<_, _> = self.waits.drain(..).collect();
         let mut nodes = std::mem::take(&mut self.workspaces);
         for workspace in &mut nodes {
             if self.selected.iter().any(|id| workspace.id == format!("workspace/{id}")) {
@@ -567,6 +571,9 @@ impl Build {
                     terminal.session = known.session.clone().or(terminal.session.take());
                     terminal.cols = known.cols;
                     terminal.rows = known.rows;
+                }
+                if node.kind == Kind::View {
+                    node.props.wait = waits.remove(&node.id);
                 }
             });
         }

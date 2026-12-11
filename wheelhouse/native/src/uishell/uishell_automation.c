@@ -92,6 +92,30 @@ uishell_automation_session(Arena *arena, CFG_Node *view, UIShell_TerminalViewSta
   return session;
 }
 
+// A Slot's View's wait, as its Slot Host has it this frame, with the
+// placeholder's words while it draws one (wh_slot_host_ui). Every tab pays
+// for this, but only on frames a client wants the tree for: the observer
+// isn't called otherwise.
+internal void
+uishell_automation_wait(Arena *arena, WheelhouseIngressAutomationBuild *out, RD_ViewAddress address, CFG_Node *view)
+{
+  WH_Renderer *renderer = wh_renderer_from_name(view->string);
+  WH_ViewContext ctx = wh_view_context_from_view(arena, address, renderer, 0, r2f32p(0, 0, 0, 0));
+  if(!(ctx.status & WH_SlotStatus_Slot)) { return; }
+  WheelhouseIngressWait wait = {0};
+  wait.view = uishell_automation_view(arena, view);
+  wait.state = (ctx.wait == WH_SlotWait_Unavailable ? WHEELHOUSE_SLOT_WAIT_UNAVAILABLE :
+                ctx.wait == WH_SlotWait_Held ? WHEELHOUSE_SLOT_WAIT_HELD :
+                ctx.wait == WH_SlotWait_Failed ? WHEELHOUSE_SLOT_WAIT_FAILED : WHEELHOUSE_SLOT_WAIT_NONE);
+  if(ctx.status & WH_SlotStatus_Waiting)
+  {
+    WH_SlotPlaceholder words = wh_slot_placeholder_from_ctx(arena, renderer, &ctx);
+    wait.title = uishell_ingress_text(words.title);
+    wait.detail = uishell_ingress_text(words.detail);
+  }
+  wheelhouse_ingress_automation_wait(out, &wait);
+}
+
 // A window's Placement Tree: its annotated boxes as its last build laid
 // them out, in points (the UI lays out in points times the layout scale).
 // While the overview's camera is in a flight, Rust keeps the window as it
@@ -186,6 +210,7 @@ uishell_automation_observe(void *unused, WheelhouseIngressAutomationBuild *out, 
         for(RD_ArrangementTab *tab = p->first_tab; tab; tab = tab->next)
         {
           CFG_Node *view = rd_cfg_from_view(tab->view);
+          uishell_automation_wait(scratch.arena, out, tab->view, view);
           if(!str8_match(view->string, str8_lit("terminal"), 0)) { continue; }
           RD_ViewState *vs = rd_view_state_from_view(tab->view, 0);
           UIShell_TerminalViewState *tv = vs != 0 && vs != &rd_nil_view_state ? vs->user_data : 0;
@@ -677,7 +702,14 @@ uishell_automation_apply(void *unused, const WheelhouseIngressIntent *in, Wheelh
       intent.value = (WheelhouseText){in->value.data, in->value.len};
       uishell_sidebar_labels_invalidate(state);
       char *error = 0;
-      if(wheelhouse_apply_intent(state->core, &intent, request, &error) == WHEELHOUSE_INTENT_ACCEPTED)
+      // The Core activates a subject no row shows by asking to inspect it,
+      // which changes nothing a client can see: refuse it here instead.
+      if(intent.kind == WHEELHOUSE_INTENT_ACTIVATE && !wheelhouse_entity_has_row(state->core, intent.entity, &error))
+      {
+        why = error ? push_str8_copy(scratch.arena, str8_cstring(error)) :
+                      push_str8f(scratch.arena, "no row shows %S %S", uishell_automation_string(in->entity_kind), uishell_automation_string(in->entity_id));
+      }
+      else if(wheelhouse_apply_intent(state->core, &intent, request, &error) == WHEELHOUSE_INTENT_ACCEPTED)
       {
         status = 0;
         UIShell_ControlledSplit split = uishell_root_controlled_split_from_window(scratch.arena, window);

@@ -4276,6 +4276,11 @@ uint32_t wheelhouse_delta_error(const WheelhouseDelta *d,
 
 void wheelhouse_delta_release(WheelhouseDelta *d);
 
+// 1 when a row the core places presents `entity`, itself or as a
+// reference's target, whether or not the host has built the row; 0 when
+// none does, or on error.
+uint32_t wheelhouse_entity_has_row(WheelhouseCore *h, WheelhouseEntity entity, char **error_out);
+
 // Apply an intent: WHEELHOUSE_INTENT_ACCEPTED, _REFUSED or _INVALID. An
 // accepted intent's request ID is written to `request_out` (when not NULL),
 // and a later delta lists it.

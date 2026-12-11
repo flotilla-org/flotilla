@@ -468,6 +468,15 @@ impl SurfaceSnapshot {
         self.sections.iter().filter(|section| !section.is_empty_workspace_fallback())
     }
 
+    /// The first node, sections in order and parents first, for which
+    /// `matches` holds; collapsed descendants included.
+    pub fn find_node(&self, mut matches: impl FnMut(&PlacementNode) -> bool) -> Option<&PlacementNode> {
+        self.sections.iter().find_map(|section| {
+            visit_nodes(&section.nodes, &mut |node| if matches(node) { ControlFlow::Break(node) } else { ControlFlow::Continue(()) })
+                .break_value()
+        })
+    }
+
     pub fn node(&self, key: &PlacementKey) -> Option<&PlacementNode> {
         self.sections.iter().find_map(|section| {
             visit_nodes(&section.nodes, &mut |node| {

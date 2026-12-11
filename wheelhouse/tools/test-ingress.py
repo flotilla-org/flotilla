@@ -163,7 +163,7 @@ core.wheelhouse_snapshot_release.argtypes = [C.c_void_p]
 PROVIDER_NAME = b'wheelhouse'
 PROVIDER = Text(C.cast(C.c_char_p(PROVIDER_NAME), C.c_void_p), len(PROVIDER_NAME))
 core.wheelhouse_abi_version.restype = C.c_uint32
-assert core.wheelhouse_abi_version() == 23
+assert core.wheelhouse_abi_version() == 24
 
 lib.wheelhouse_ingress_start_recorded.argtypes = [C.c_char_p, C.c_size_t, WAKE,
     C.c_char_p, C.c_size_t, C.c_uint64, C.c_size_t, C.c_void_p, C.c_size_t]
@@ -783,6 +783,8 @@ class IngressTests(unittest.TestCase):
         self.assertEqual(terminal['props']['terminal']['cwd'], ELSEWHERE)
         self.assertEqual(terminal['props']['terminal']['process'], WAIT)
         self.assertEqual(cleat['props']['terminal']['session'], 'agent-session')
+        # A terminal running its command waits for nothing.
+        self.assertEqual(terminal['props']['wait'], {'state': 'none'})
         # A subtree, by its Automation ID.
         status, sub = self.get(path, '/v1/observed/semantic?root=' + w + '/view/u:2')
         self.assertEqual(sub['nodes'], [cleat])
@@ -1138,6 +1140,62 @@ class IngressTests(unittest.TestCase):
         status, receipt = self.intend(path, {'intent': 'toggle-display-variable', 'owner': w, 'name': 'nonesuch'})
         self.assertEqual((status, receipt['accepted']), (422, False))
         self.assertTrue(receipt['reason'])
+
+    @unittest.skipUnless(os.environ.get('WHEELHOUSE_TEST_BINARY'), 'native executable not selected')
+    def test_activating_a_subject_opens_it_and_its_primary_settles_into_a_wait(self):
+        path, workspace, _ = self.start_automation('open', sidebar=ROOT / 'data/sidebar/fixture.kdl')
+        w = 'workspace/' + workspace
+        # A vessel, which opens a workspace, with no recipe: its primary waits for its provider.
+        publish(path, patch('project', 'p', {'display.label': 'P', 'flotilla.project': 'p'}))
+        publish(path, patch('vessel', 'v', {'display.label': 'V', 'flotilla.project': 'p'}))
+        vessel = {'provider': 'wheelhouse', 'kind': 'vessel', 'id': 'v'}
+        # An entity no row shows is refused, with why, and changes nothing.
+        generation = self.get(path, '/v1/observed/semantic')[1]['generation']
+        status, receipt = self.intend(path, {'intent': 'activate', 'owner': w,
+                                             'entity': {'provider': 'wheelhouse', 'kind': 'role', 'id': 'project:ghostty/role:governor'}})
+        self.assertEqual((status, receipt['accepted']), (422, False), receipt)
+        self.assertIn('no row', receipt['reason'])
+        self.assertEqual(self.get(path, '/v1/observed/semantic')[1]['generation'], generation)
+        # Opened as a click on its row opens it, followed on the event stream,
+        # opened first so no change is missed.
+        connection = UnixHTTPConnection(path)
+        self.addCleanup(connection.close)
+        connection.request('GET', '/v1/observed/events')
+        events = connection.getresponse()
+        self.assertEqual(json.loads(events.readline())['event']['kind'], 'snapshot')
+        status, receipt = self.intend(path, {'intent': 'activate', 'owner': w, 'entity': vessel})
+        self.assertEqual(status, 200, receipt)
+        self.assertTrue(receipt['accepted'])
+        opened = int(receipt['cursor'].rsplit(':', 1)[1])
+
+        def primary(tree):
+            for node in tree['nodes']:
+                subject = node.get('props', {}).get('subject', {})
+                if (subject.get('kind'), subject.get('id')) == ('vessel', 'v'):
+                    return node['id'], next((view for view in self.preorder([node]) if view['kind'] == 'view'
+                                             and view.get('props', {}).get('slot') == 'primary'), None)
+            return None, None
+        deadline = time.monotonic() + 10
+        while True:
+            self.assertLess(time.monotonic(), deadline, 'the subject\'s primary never settled')
+            event = json.loads(events.readline())
+            tree = event['event']['tree']
+            subject, view = primary(tree)
+            wait = view and view.get('props', {}).get('wait')
+            if wait and wait['state'] == 'unavailable':
+                break
+        self.assertGreaterEqual(tree['generation'], opened)
+        self.assertEqual(event['cursor'].rsplit(':', 1)[1], str(tree['generation']))
+        # Its words are the placeholder's, as drawn; clients key on the state.
+        self.assertTrue(wait['title'] and wait['detail'], wait)
+        # A placed row's ID activates it: the first workspace's row shows it again.
+        _, placement = self.get(path, '/v1/observed/placement')
+        [row] = [node for node in self.preorder(placement['nodes']) if node['kind'] == 'row'
+                 and node.get('props', {}).get('workspace') == w]
+        status, receipt = self.intend(path, {'intent': 'activate-placement', 'owner': subject, 'key': row['id']})
+        self.assertEqual(status, 200, receipt)
+        [shown] = [node for node in self.tree_at(path, receipt['cursor'])['nodes'] if 'selected' in node.get('state', [])]
+        self.assertEqual(shown['id'], w)
 
     @staticmethod
     def local_groups(dashboard, *groups):
