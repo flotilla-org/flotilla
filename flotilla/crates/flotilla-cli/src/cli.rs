@@ -1373,7 +1373,6 @@ pub(crate) fn format_command_result(result: &flotilla_protocol::commands::Comman
         }
         CommandValue::Error { message } => format!("error: {message}"),
         CommandValue::Cancelled => "cancelled".to_string(),
-        CommandValue::AttachCommandResolved { .. } => "internal step result".to_string(),
         CommandValue::RepositoryResolved { key: Some(key) } => format!("Repository/{key}"),
         CommandValue::RepositoryResolved { key: None } => "no matching Repository".into(),
         CommandValue::RepoProviders(providers) => format_repo_providers_human(providers),
@@ -1498,8 +1497,8 @@ pub(crate) fn format_command_result(result: &flotilla_protocol::commands::Comman
             format!("account rebound: {convoy} {role} -> {credential}{account}, {selection}; its harness restarts on the new account and continues its conversation")
         }
         CommandValue::ConvoyAbandoned { name } => format!("convoy abandoned: {name}"),
-        CommandValue::ConvoyStarted { name, attach_plan, warnings, .. } => {
-            let mut output = format!("convoy started: {name}{}", if attach_plan.is_some() { " (crew ready)" } else { "" });
+        CommandValue::ConvoyStarted { name, warnings, .. } => {
+            let mut output = format!("convoy started: {name}");
             for warning in warnings {
                 let _ = write!(output, "\nWarning: {warning}");
             }
