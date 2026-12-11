@@ -1,8 +1,8 @@
 # Fearnought (requires toolchain:node and toolchain:rust). The build stage
 # fetches the pinned commit, which git checks against its object ids, compiles
-# the server and installs the feeders
-# with their Node dependencies; the output stage copies only the result with
-# COPY --link. A feeder is a Node script, started by a wrapper on PATH so the
+# the server and installs the feeders with their Node dependencies, and the
+# Claude session log translator the SDK feeder replays a resumed session's
+# history through; the output stage copies only the result with COPY --link. A feeder is a Node script, started by a wrapper on PATH so the
 # server's argv names it as the connectors do. The rust layer leaves RUSTUP_HOME
 # out of ENV, so the cargo build names the baked toolchain's home itself.
 FROM ${BASE} AS fearnought-build
@@ -17,7 +17,7 @@ RUN set -eu; \
     RUSTUP_HOME=/opt/flotilla/toolchains/rust/rustup CARGO_HOME=/tmp/cargo-home CARGO_TARGET_DIR=/tmp/fearnought-target \
         cargo build --locked --release --manifest-path "${src}/Cargo.toml" -p fearnought --bin fearnought; \
     install -m 0755 /tmp/fearnought-target/release/fearnought "${dest}/bin/fearnought"; \
-    cp -R "${src}/feeders/claude-sdk" "${src}/feeders/codex" "${dest}/feeders/"; \
+    cp -R "${src}/feeders/claude-sdk" "${src}/feeders/claude-log" "${src}/feeders/codex" "${dest}/feeders/"; \
     npm_config_cache=/tmp/npm-cache npm ci --prefix "${dest}/feeders/claude-sdk" --omit=dev --no-audit --no-fund; \
     printf '#!/bin/sh\nexec node /opt/flotilla/fearnought/feeders/claude-sdk/claude-sdk-feeder.mjs "$@"\n' > "${dest}/bin/fearnought-claude-sdk-feeder"; \
     printf '#!/bin/sh\nexec node /opt/flotilla/fearnought/feeders/codex/codex-feeder.mjs "$@"\n' > "${dest}/bin/fearnought-codex-feeder"; \

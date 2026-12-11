@@ -41,7 +41,7 @@ pub enum ConvoyVerb {
     Unlink(ConvoyUnlinkArgs),
     /// Abandon a convoy; its teardown archives any work its checkouts hold
     Abandon(ConvoyAbandonArgs),
-    /// Close a crew's account binding and open a new one; its harness starts afresh
+    /// Close a crew's account binding and open a new one; its harness restarts on it and continues its conversation
     Rebind(ConvoyRebindArgs),
     /// Send crew a message; use --reopen to reactivate a settled completion
     Resume(ConvoyResumeArgs),

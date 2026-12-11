@@ -1670,7 +1670,7 @@ pub(crate) fn format_command_result(result: &flotilla_protocol::commands::Comman
         CommandValue::ConvoyCreated { name } => format!("convoy created: {name}"),
         CommandValue::AccountRebound { convoy, role, credential, account, selection } => {
             let account = account.as_deref().map(|account| format!(" (account {account})")).unwrap_or_default();
-            format!("account rebound: {convoy} {role} -> {credential}{account}, {selection}; its harness starts afresh")
+            format!("account rebound: {convoy} {role} -> {credential}{account}, {selection}; its harness restarts on the new account and continues its conversation")
         }
         CommandValue::ConvoyAbandoned { name } => format!("convoy abandoned: {name}"),
         CommandValue::ConvoyStarted { name, attach_plan, warnings, .. } => {
