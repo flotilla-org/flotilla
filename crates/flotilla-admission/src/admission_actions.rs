@@ -21,7 +21,6 @@ use crate::convoy_admission::resolve_and_validate_workflow_credentials;
 use crate::convoy_admission::validate_convoy_name;
 use crate::convoy_admission::ConvoyAdmission;
 use crate::convoy_admission::ConvoyCreateAdmission;
-use crate::convoy_admission::ConvoyStartKey;
 use crate::convoy_admission::ConvoyStartTask;
 use crate::project_ops::is_declaration_backed_project;
 use crate::project_ops::validate_project_name;
@@ -101,7 +100,7 @@ impl AdmissionActions<'_> {
             let empty_identity = self.events.start(id, command.description().to_string());
             let acting_namespace = self.provisioning_namespace().await;
             let default_namespace = intent.namespace.clone().unwrap_or_else(|| acting_namespace.clone());
-            let (namespace, intent) = match normalize_convoy_start_intent(&default_namespace, intent) {
+            let (_, intent) = match normalize_convoy_start_intent(&default_namespace, intent) {
                 Ok(resolved) => resolved,
                 Err(message) => {
                     self.finish_admission(id, empty_identity, CommandValue::Error { message });
@@ -110,23 +109,9 @@ impl AdmissionActions<'_> {
             };
             let dispatching_principal_ref =
                 dispatching_principal_ref.clone().unwrap_or_else(|| PrincipalRef::implicit_for_namespace(&acting_namespace));
-            let key = ConvoyStartKey::new(namespace, &intent);
-            if !self.admission.mark_pending(key.clone()).await {
-                self.finish_admission(
-                    id,
-                    empty_identity,
-                    CommandValue::Error { message: format!("convoy start for project {} is already in progress", intent.project_ref) },
-                );
-                return Ok(id);
-            }
-            let task = ConvoyStartTask::builder()
-                .command_id(id)
-                .intent(intent)
-                .key(key.clone())
-                .dispatching_principal_ref(dispatching_principal_ref)
-                .build();
+            let task =
+                ConvoyStartTask::builder().command_id(id).intent(intent).dispatching_principal_ref(dispatching_principal_ref).build();
             if !self.port.spawn_convoy_start(task) {
-                self.admission.clear_pending(&key).await;
                 self.finish_admission(
                     id,
                     empty_identity,

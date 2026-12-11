@@ -3838,7 +3838,7 @@ impl InProcessDaemon {
     }
 
     async fn supervise_convoy_start(&self, task: ConvoyStartTask) {
-        let ConvoyStartTask { command_id, intent, key, dispatching_principal_ref } = task;
+        let ConvoyStartTask { command_id, intent, dispatching_principal_ref } = task;
         let result = match AssertUnwindSafe(self.run_convoy_start(intent, dispatching_principal_ref)).catch_unwind().await {
             Ok(result) => result,
             Err(_) => {
@@ -3850,7 +3850,6 @@ impl InProcessDaemon {
         if let flotilla_protocol::CommandValue::Error { message } = &result {
             warn!(command_id, %message, "convoy admission refused");
         }
-        self.admission.clear_pending(&key).await;
         self.finish_context_free_command(command_id, empty_repo_identity(), result);
     }
 
