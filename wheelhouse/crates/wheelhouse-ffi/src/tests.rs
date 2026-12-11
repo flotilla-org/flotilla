@@ -1974,3 +1974,18 @@ fn a_daemon_over_ssh_or_a_malformed_publication_starts_no_provider_and_says_why(
         assert!(refused("ssh://feta", "flotilla/http").starts_with("failed: "));
     }
 }
+
+// A Core made again restarts its stamp's clock, so the host tells it apart
+// by its identity, which no two Cores share.
+#[test]
+fn no_two_cores_share_an_identity() {
+    unsafe {
+        let (a, b) = (create(""), create(""));
+        assert_eq!(wheelhouse_semantic_stamp(a), wheelhouse_semantic_stamp(b));
+        assert_ne!(wheelhouse_core_identity(a), wheelhouse_core_identity(b));
+        assert_ne!(wheelhouse_core_identity(a), 0);
+        assert_eq!(wheelhouse_core_identity(ptr::null_mut()), 0);
+        wheelhouse_destroy(a);
+        wheelhouse_destroy(b);
+    }
+}

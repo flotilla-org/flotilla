@@ -1,5 +1,6 @@
 //! Wheelhouse's HTTP ingress. UI state stays on the C host's main thread.
 use std::ffi::c_void;
+use std::slice::from_raw_parts;
 
 #[cfg(any(unix, windows))]
 mod address;
@@ -171,15 +172,50 @@ pub type Apply = unsafe extern "C" fn(*mut c_void, *const u8, usize) -> u32;
 /// there is refused).
 pub type Retract = unsafe extern "C" fn(*mut c_void) -> u32;
 
-/// Builds the Semantic Tree on the UI thread, giving it to `out` through
-/// `wheelhouse_ingress_automation_workspaces`, `_selected` and `_terminal`,
-/// with terminals' screens only when `screens` is 1 (a client asked);
-/// returns 1, or 0 when it isn't available now.
-pub type AutomationObserve = unsafe extern "C" fn(context: *mut c_void, out: *mut AutomationBuild, screens: u32) -> u32;
+/// Builds the trees on the UI thread, giving them to `out`: the Semantic
+/// Tree when `semantic` is 1, through `wheelhouse_ingress_automation_workspaces`,
+/// `_selected` and `_terminal`, with terminals' screens only when `screens`
+/// is 1 (a client asked); the Placement Tree while a client wants it,
+/// through `_placement`. Returns 1, or 0 when they aren't available now.
+pub type AutomationObserve = unsafe extern "C" fn(context: *mut c_void, out: *mut AutomationBuild, screens: u32, semantic: u32) -> u32;
+/// The UI's input stamp: it moves whenever anything the Semantic Tree is
+/// built from may have changed. Called once a frame while a stream is open
+/// or a read waits, so it must not allocate.
+pub type AutomationStamp = unsafe extern "C" fn(context: *mut c_void) -> u64;
 #[cfg(any(unix, windows))]
 pub use automation::Build as AutomationBuild;
 #[cfg(not(any(unix, windows)))]
 pub enum AutomationBuild {}
+/// What one window's Semantic Tree is built from beyond the frame-wide
+/// inputs: its config ID, its Core's `wheelhouse_core_identity` and
+/// `wheelhouse_semantic_stamp` (when `has_core`), and the config ID of the
+/// workspace it shows. The identity keeps a recreated Core's clock, which
+/// starts again, from reaching the old one's stamp unseen.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct AutomationWindowInputs {
+    pub window: u64,
+    pub has_core: u32,
+    pub core_identity: u64,
+    pub core: u64,
+    pub shown: u64,
+}
+
+/// Everything the Semantic Tree is built from, as counters the UI keeps:
+/// `config` moves with any change to its config tree (windows opened or
+/// closed, Views' settings, the focused panel, the `automation` setting),
+/// `arrangements` with any live arrangement set, `terminals` with any
+/// terminal's session or size; and each window's own. The windows borrow
+/// the caller's memory for the call.
+#[repr(C)]
+pub struct AutomationInputs {
+    pub config: u64,
+    pub arrangements: u64,
+    pub terminals: u64,
+    pub windows: *const AutomationWindowInputs,
+    pub window_count: usize,
+}
+
 /// The `automation` setting: off serves none of the routes, nor does any
 /// value but these.
 pub const AUTOMATION_OFF: u32 = 0;
@@ -193,6 +229,8 @@ pub struct AutomationHost {
     pub mode: u32,
     pub observe: Option<AutomationObserve>,
     pub context: *mut c_void,
+    /// Without one, the Semantic Tree is built every frame a client wants it.
+    pub stamp: Option<AutomationStamp>,
     pub commands: Option<AutomationCommands>,
     pub invoke: Option<AutomationInvoke>,
     pub settle: Option<AutomationSettle>,
@@ -377,6 +415,8 @@ mod transport {
         pub running: Running,
         /// The observer's last tree was malformed; said once, not each frame.
         pub malformed: bool,
+        /// Frames ended, the stamp of a host that gives none.
+        pub frames: u64,
         shutdown: Option<oneshot::Sender<()>>,
         thread: Option<thread::JoinHandle<()>>,
     }
@@ -548,6 +588,7 @@ mod transport {
                 generation: Generation::default(),
                 running: Running::default(),
                 malformed: false,
+                frames: 0,
                 shutdown: Some(shutdown),
                 thread: Some(thread),
             })
@@ -801,6 +842,7 @@ mod transport {
                 generation: Generation::default(),
                 running: Running::default(),
                 malformed: false,
+                frames: 0,
                 shutdown: None,
                 thread: None,
             }
@@ -845,7 +887,7 @@ mod transport {
         // none of it.
         #[test]
         fn a_failed_automation_observer_publishes_nothing() {
-            unsafe extern "C" fn observe(context: *mut c_void, out: *mut AutomationBuild, _: u32) -> u32 {
+            unsafe extern "C" fn observe(context: *mut c_void, out: *mut AutomationBuild, _: u32, _: u32) -> u32 {
                 let json = br#"[{"id":"workspace/w","kind":"workspace","durable":true}]"#;
                 wheelhouse_ingress_automation_workspaces(out, Text { data: json.as_ptr(), len: json.len() });
                 *(context as *const u32)
@@ -858,6 +900,7 @@ mod transport {
                     mode: AUTOMATION_FULL,
                     observe: Some(observe),
                     context: &result as *const u32 as *mut c_void,
+                    stamp: None,
                     commands: None,
                     invoke: None,
                     settle: None,
@@ -866,6 +909,61 @@ mod transport {
                 unsafe { wheelhouse_ingress_automation(&mut server, &host) };
                 assert_eq!(server.automation.published.borrow().tree.is_some(), published);
             }
+        }
+        // A host's stamp decides whether its observer is asked for the
+        // Semantic Tree: once built, not again until the stamp moves; and
+        // with no stamp, every frame.
+        #[test]
+        fn the_observer_builds_the_semantic_tree_only_when_the_stamp_moves() {
+            #[derive(Default)]
+            struct Observed {
+                stamp: u64,
+                semantic: u32,
+                asked: u32,
+            }
+            unsafe extern "C" fn observe(context: *mut c_void, out: *mut AutomationBuild, _: u32, semantic: u32) -> u32 {
+                let observed = &mut *(context as *mut Observed);
+                observed.asked += 1;
+                observed.semantic += semantic;
+                let json = br#"[{"id":"workspace/w","kind":"workspace","durable":true}]"#;
+                if semantic == 1 {
+                    wheelhouse_ingress_automation_workspaces(out, Text { data: json.as_ptr(), len: json.len() });
+                }
+                1
+            }
+            unsafe extern "C" fn stamp(context: *mut c_void) -> u64 {
+                (*(context as *const Observed)).stamp
+            }
+            let (_queue, receiver) = mpsc::sync_channel(1);
+            let mut server = ingress(receiver);
+            server.automation.streams.store(1, SeqCst);
+            let mut observed = Observed::default();
+            let mut frame = |observed: &mut Observed, stamped: bool| {
+                let host = AutomationHost {
+                    mode: AUTOMATION_FULL,
+                    observe: Some(observe),
+                    context: observed as *mut Observed as *mut c_void,
+                    stamp: stamped.then_some(stamp as AutomationStamp),
+                    commands: None,
+                    invoke: None,
+                    settle: None,
+                    apply: None,
+                };
+                unsafe { wheelhouse_ingress_automation(&mut server, &host) };
+            };
+            for _ in 0..5 {
+                frame(&mut observed, true);
+            }
+            assert_eq!((observed.asked, observed.semantic), (1, 1));
+            observed.stamp = 1;
+            for _ in 0..5 {
+                frame(&mut observed, true);
+            }
+            assert_eq!((observed.asked, observed.semantic), (2, 2));
+            for _ in 0..3 {
+                frame(&mut observed, false);
+            }
+            assert_eq!((observed.asked, observed.semantic), (5, 5));
         }
         #[test]
         fn failed_observation_is_shared_only_within_the_drain() {
@@ -964,11 +1062,11 @@ pub unsafe extern "C" fn wheelhouse_ingress_start_recorded(
     let result = if path.is_null() || len == 0 {
         Err("socket path must not be null or empty".into())
     } else {
-        std::str::from_utf8(std::slice::from_raw_parts(path, len)).map_err(|e| e.to_string()).and_then(|p| {
+        std::str::from_utf8(from_raw_parts(path, len)).map_err(|e| e.to_string()).and_then(|p| {
             let recording = if recording_path.is_null() {
                 None
             } else {
-                let path = std::str::from_utf8(std::slice::from_raw_parts(recording_path, recording_len)).map_err(|e| e.to_string())?;
+                let path = std::str::from_utf8(from_raw_parts(recording_path, recording_len)).map_err(|e| e.to_string())?;
                 Some((path.into(), bytes, files))
             };
             Ingress::start(p.into(), wake, recording)
@@ -1016,7 +1114,7 @@ pub unsafe extern "C" fn wheelhouse_ingress_write_address_file(path: Text, addre
         if t.len == 0 {
             return Ok("");
         }
-        std::str::from_utf8(std::slice::from_raw_parts(t.data, t.len)).map_err(|e| e.to_string())
+        std::str::from_utf8(from_raw_parts(t.data, t.len)).map_err(|e| e.to_string())
     };
     #[cfg(any(unix, windows))]
     let result = text(&path).and_then(|path| {
@@ -1097,13 +1195,13 @@ pub unsafe extern "C" fn wheelhouse_connector_start(
         if t.len == 0 {
             return Ok(String::new());
         }
-        std::str::from_utf8(std::slice::from_raw_parts(t.data, t.len)).map(str::to_owned).map_err(|e| e.to_string())
+        std::str::from_utf8(from_raw_parts(t.data, t.len)).map(str::to_owned).map_err(|e| e.to_string())
     }
     unsafe fn list(items: *const Text, count: usize) -> Result<Vec<String>, String> {
         if count == 0 {
             return Ok(Vec::new());
         }
-        std::slice::from_raw_parts(items, count).iter().map(|t| text(t)).collect()
+        from_raw_parts(items, count).iter().map(|t| text(t)).collect()
     }
     #[cfg(any(unix, windows))]
     let result = (|| {
@@ -1348,9 +1446,15 @@ pub unsafe extern "C" fn wheelhouse_ingress_automation(server: *mut Ingress, hos
         }
         let malformed = &mut server.malformed;
         let settling = server.running.any();
-        automation::frame_end(&server.automation, &mut server.generation, host.mode, settling, |screens, build| {
+        server.frames += 1;
+        let frames = server.frames;
+        let stamp = || match host.stamp {
+            Some(stamp) => stamp(host.context),
+            None => frames,
+        };
+        automation::frame_end(&server.automation, &mut server.generation, host.mode, settling, stamp, |wanted, build| {
             let Some(observe) = host.observe else { return false };
-            let ok = observe(host.context, build, u32::from(screens)) == 1;
+            let ok = observe(host.context, build, u32::from(wanted.screens), u32::from(wanted.semantic)) == 1;
             if ok && !build.valid && !*malformed {
                 eprintln!("wheelhouse ingress: the automation observer gave malformed JSON, text or placement; answering 503");
             }
@@ -1688,7 +1792,7 @@ pub unsafe extern "C" fn wheelhouse_ingress_automation_terminal(out: *mut Automa
     #[cfg(any(unix, windows))]
     if let (Some(out), Some(t)) = (out.as_mut(), terminal.as_ref()) {
         use wheelhouse_core::automation::{Cursor, Terminal};
-        let screen = (!t.screen.is_null()).then(|| std::slice::from_raw_parts(t.screen, t.screen_rows));
+        let screen = (!t.screen.is_null()).then(|| from_raw_parts(t.screen, t.screen_rows));
         let rows: Option<Result<Vec<String>, _>> =
             screen.map(|rows| rows.iter().map(|row| text(row).map(|row| row.unwrap_or_default().to_owned())).collect());
         let (Ok(session), Ok(rows)) = (text(&t.session), rows.transpose()) else {
@@ -1745,6 +1849,21 @@ pub unsafe extern "C" fn wheelhouse_ingress_automation_wait(out: *mut Automation
     let _ = (out, wait);
 }
 
+/// The input stamp of `inputs`, for an `AutomationStamp` to return: it
+/// differs whenever any input does, but for a 64-bit hash's collisions.
+/// Allocates nothing. 0 for NULL.
+///
+/// # Safety
+/// `inputs` NULL or valid for the call, its windows for `window_count`
+/// records.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_ingress_automation_stamp(inputs: *const AutomationInputs) -> u64 {
+    let Some(inputs) = inputs.as_ref() else { return 0 };
+    let windows =
+        if inputs.window_count == 0 || inputs.windows.is_null() { &[][..] } else { from_raw_parts(inputs.windows, inputs.window_count) };
+    automation::stamp(inputs.config, inputs.arrangements, inputs.terminals, windows)
+}
+
 /// Whether a client wants the Placement Tree: a read waiting for it, or a
 /// stream that asked for it. Only then does the UI annotate its boxes and
 /// walk them.
@@ -1796,7 +1915,7 @@ pub unsafe extern "C" fn wheelhouse_ingress_automation_placement(
 ) {
     #[cfg(any(unix, windows))]
     if let Some(out) = out.as_mut() {
-        let records = if count == 0 || nodes.is_null() { &[][..] } else { std::slice::from_raw_parts(nodes, count) };
+        let records = if count == 0 || nodes.is_null() { &[][..] } else { from_raw_parts(nodes, count) };
         out.placement.push(records, settled != 0);
     }
     #[cfg(not(any(unix, windows)))]
@@ -1808,7 +1927,7 @@ unsafe fn text(t: &Text) -> Result<Option<&str>, std::str::Utf8Error> {
     if t.len == 0 || t.data.is_null() {
         return Ok(None);
     }
-    std::str::from_utf8(std::slice::from_raw_parts(t.data, t.len)).map(Some)
+    std::str::from_utf8(from_raw_parts(t.data, t.len)).map(Some)
 }
 
 impl View {

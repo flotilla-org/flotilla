@@ -3516,6 +3516,17 @@ uint64_t wheelhouse_workspace_name_generation(WheelhouseCore *h, char **error_ou
 // with wheelhouse_bytes_free.
 uint32_t wheelhouse_semantic_workspaces(WheelhouseCore *h, WheelhouseBytes *out, char **error_out);
 
+// A stamp of everything wheelhouse_semantic_workspaces reads: it moves
+// whenever the tree may differ, and may move when it doesn't. Allocates
+// nothing, so the host reads it every frame to learn whether to build the
+// tree at all. 0 for a NULL or failed handle.
+uint64_t wheelhouse_semantic_stamp(WheelhouseCore *h);
+
+// This Core's identity, which no other Core in the process shares: a
+// Core made again starts its stamp's clock again, so a host comparing
+// stamps across frames compares this too. 0 for a NULL handle.
+uint64_t wheelhouse_core_identity(WheelhouseCore *h);
+
 // A registered workspace's lifecycle part. Free it with
 // wheelhouse_workspace_life_free.
 WheelhouseWorkspaceLife *wheelhouse_workspace_life(WheelhouseCore *h,

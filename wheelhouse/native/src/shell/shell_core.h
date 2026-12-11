@@ -1058,6 +1058,11 @@ struct RD_State
   B32 terminal_glyph_trace_all_rows;
   U64 terminal_glyph_trace_row;
   S32 frame_depth;
+  // The immediate trees used since the last frame's end, which keeps them.
+  // Held outside the config so that using a tree doesn't move its
+  // generation every frame. One past the capacity keeps them all.
+  CFG_ID hot_immediates[32];
+  U64 hot_immediates_count;
   U64 frame_eval_memread_endt_us;
 
   // rjf: config bucket paths
@@ -1461,6 +1466,7 @@ internal B32 rd_tweak_write_default_to_source(RD_TweakNode *tweak, F32 value);
 
 internal CFG_Node *rd_immediate_cfg_from_key(String8 string);
 internal CFG_Node *rd_immediate_cfg_from_keyf(char *fmt, ...);
+internal void rd_immediate_cfg_mark_hot(CFG_Node *immediate);
 
 ////////////////////////////////
 //~ rjf: Evaluation Spaces

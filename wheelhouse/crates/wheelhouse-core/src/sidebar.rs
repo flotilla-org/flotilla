@@ -1386,6 +1386,21 @@ impl Sidebar {
             .collect()
     }
 
+    /// Moves whenever [`semantic_workspaces`](Self::semantic_workspaces) may
+    /// give another tree, and may move when it gives the same one. Its
+    /// inputs: which workspaces are registered, each record's parts (slots,
+    /// arrangement, layout choice, resolutions, subject, life), the subject
+    /// labels names fall back to, managed content's resolutions, and the
+    /// facts, templates and local groups the layout plans and homes read.
+    /// Each of those moves the [`revision`](Self::revision) or a generation,
+    /// all taken from the one clock, which only moves forward: so their
+    /// greatest moves on any change. Allocates nothing; read it every frame.
+    /// `overlay_revision` overlaps the others today, but registering a
+    /// workspace restamps a subject without moving them, so it stays.
+    pub fn semantic_stamp(&self) -> u64 {
+        self.revision.max(self.content_revision()).max(self.overlay_revision()).max(self.life_generation())
+    }
+
     /// A registered workspace's slots, in default placement order.
     pub fn slots(&self, workspace: WorkspaceId) -> Result<Vec<SlotInfo>, String> {
         Ok(self.workspace(workspace)?.slots.get().slots())

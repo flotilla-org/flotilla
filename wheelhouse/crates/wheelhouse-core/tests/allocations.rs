@@ -76,10 +76,12 @@ fn session() -> Sidebar {
 }
 
 /// What native's frame asks the core whatever happened (the workspace
-/// store's gate), and when the name generation moved, the overlays it
-/// copies labels and themes from. Returns the generation it saw.
+/// store's gate, and the Automation Endpoint's stamp), and when the name
+/// generation moved, the overlays it copies labels and themes from. Returns
+/// the generation it saw.
 fn frame(sidebar: &Sidebar, copied: u64) -> u64 {
-    let gate = [sidebar.revision(), sidebar.content_revision(), sidebar.overlay_revision(), sidebar.life_generation()];
+    let gate =
+        [sidebar.revision(), sidebar.content_revision(), sidebar.overlay_revision(), sidebar.life_generation(), sidebar.semantic_stamp()];
     black_box(gate);
     let names = sidebar.name_generation();
     if names != copied {

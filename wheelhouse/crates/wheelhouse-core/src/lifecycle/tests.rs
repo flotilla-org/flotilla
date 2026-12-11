@@ -13,6 +13,8 @@ use super::*;
 use crate::presentation::{PlacementNode, PresentationState};
 use crate::scaling_tests::{patch, text, CONFIG, PROVIDER};
 use crate::sidebar::{HostEffect, Intent, IntentReceipt, Sidebar, Workspace};
+use crate::slots::{ArrangementDoc, Panel, PanelNode};
+use crate::suggested_layout::{Axis, CommandLine, Content, LocalRecipe, RebindPolicy, ViewSpec};
 use crate::versioned::Clock;
 
 const SUBJECTS: usize = 3;
@@ -61,6 +63,8 @@ struct World {
     next_id: u64,
     now: u64,
     groups: Vec<String>,
+    /// The group that is the default.
+    default: String,
     /// The subjects the host's provider ended.
     ended: BTreeSet<usize>,
     reference: Option<reference::Window>,
@@ -99,6 +103,7 @@ impl World {
             next_id: 1,
             now: 1,
             groups: vec![DEFAULT_GROUP.into()],
+            default: DEFAULT_GROUP.into(),
             ended: BTreeSet::new(),
             reference,
         };
@@ -361,7 +366,11 @@ impl World {
                 if self.groups.len() < 2 {
                     return;
                 }
-                let group = self.groups.remove(1 + pick(self.groups.len() - 1));
+                let index = 1 + pick(self.groups.len() - 1);
+                if self.groups[index] == self.default {
+                    return;
+                }
+                let group = self.groups.remove(index);
                 let homed: BTreeSet<WorkspaceId> =
                     self.registered().filter(|id| self.life(*id).0.home.group.as_deref() == Some(group.as_str())).collect();
                 let before: BTreeMap<WorkspaceId, _> = self.registered().map(|id| (id, self.life(id))).collect();
@@ -374,7 +383,7 @@ impl World {
                         assert_eq!(after.home.group, None);
                         assert_eq!(after.home.project, life.home.project);
                         if life.home.project.is_none() {
-                            assert_eq!(home_after, Some(EffectiveHome::Group(DEFAULT_GROUP.into())));
+                            assert_eq!(home_after, Some(EffectiveHome::Group(self.default.clone())));
                         }
                     } else {
                         assert_eq!((after, home_after), (life, home), "{id} wasn't in {group}");
@@ -470,6 +479,104 @@ fn live_rows(sidebar: &Sidebar) -> Vec<(WorkspaceId, Option<CloseKind>)> {
         add(&section.nodes, &mut out);
     }
     out
+}
+
+impl World {
+    /// An edit to what workspaces' Semantic Trees show: a registered
+    /// workspace renamed, a slot added or removed, an arrangement of its
+    /// slots committed; time passing, the default group moving, or a
+    /// subject's label changing.
+    fn edit_content(&mut self, tc: &TestCase) {
+        let registered: Vec<WorkspaceId> = self.registered().collect();
+        let pick = |len: usize| tc.draw(gs::integers::<usize>().max_value(len.max(1) - 1));
+        let Some(&id) = registered.get(pick(registered.len())) else { return };
+        let slots: Vec<String> = self.sidebar.slots(id).unwrap().into_iter().map(|slot| slot.key).collect();
+        match tc.draw(gs::integers::<u8>().max_value(6)) {
+            5 => {
+                // Another group becomes the default, where workspaces whose
+                // group is gone live: only the local facts change.
+                self.default = self.groups[pick(self.groups.len())].clone();
+                for (position, group) in self.groups.iter().enumerate() {
+                    self.sidebar.set_local(local(system::GROUP, group), group_facts(position, *group == self.default)).unwrap();
+                }
+            }
+            6 => {
+                // A subject's label changes, which names its workspaces.
+                let s = pick(SUBJECTS);
+                let label = format!("{} {}", subject_label(s), pick(2));
+                self.sidebar
+                    .apply(self.now, PROVIDER, [patch("vessel", &format!("v{s}"), vec![("display.label".into(), text(label))])])
+                    .unwrap();
+            }
+            0 => {
+                let name = tc.draw(gs::booleans()).then(|| ["Mine", "Other"][pick(2)].to_owned());
+                // Refused, and so no change, when it would leave a
+                // subjectless workspace without a name.
+                self.sidebar.apply_intent(Intent::RenameWorkspace { workspace: id, name });
+            }
+            1 => {
+                let line = CommandLine::Shell(["top", "ls"][pick(2)].to_owned());
+                let spec = ViewSpec { content: Content::Local(LocalRecipe::Command { line, cwd: None }), presentation: None, role: None };
+                self.sidebar.set_slot(id, &format!("u:{}", pick(3)), spec, RebindPolicy::Replace).unwrap();
+            }
+            2 => {
+                if let Some(key) = slots.get(pick(slots.len())) {
+                    let _ = self.sidebar.remove_slot(id, key);
+                }
+            }
+            3 => {
+                let (mut first, mut second) = (Vec::new(), Vec::new());
+                for key in slots {
+                    if tc.draw(gs::booleans()) { &mut first } else { &mut second }.push(key);
+                }
+                let tabs = |id: &str, tabs: Vec<String>, weight: f64| Panel {
+                    id: id.into(),
+                    weight,
+                    node: PanelNode::Tabs { selected: tabs.first().cloned().filter(|_| tc.draw(gs::booleans())), tabs },
+                };
+                let root = if tc.draw(gs::booleans()) {
+                    let axis = if tc.draw(gs::booleans()) { Axis::Row } else { Axis::Column };
+                    let weight = f64::from(tc.draw(gs::integers::<u8>().min_value(1).max_value(3)));
+                    Panel {
+                        id: "1".into(),
+                        weight: 1.0,
+                        node: PanelNode::Split { axis, children: vec![tabs("2", first, weight), tabs("3", second, 1.0)] },
+                    }
+                } else {
+                    first.extend(second);
+                    tabs("1", first, 1.0)
+                };
+                let expected = self.sidebar.arrangement(id).unwrap().generation;
+                let _ = self.sidebar.set_arrangement(id, ArrangementDoc { root: Some(root), docks: Vec::new() }, expected);
+            }
+            _ => {
+                self.now += tc.draw(gs::integers::<u64>().max_value(60_000));
+                self.sidebar.tick(self.now);
+            }
+        }
+    }
+}
+
+/// The Semantic Tree's stamp never misses a change to the tree: through any
+/// window history (World::step) mixed with edits to workspaces' content
+/// (World::edit_content), a step that leaves Sidebar::semantic_stamp where
+/// it was leaves Sidebar::semantic_workspaces as it was.
+#[hegel::test(test_cases = 300)]
+fn the_semantic_stamp_moves_with_every_change_to_the_tree(tc: TestCase) {
+    let mut world = World::new(false);
+    let mut last = (world.sidebar.semantic_stamp(), world.sidebar.semantic_workspaces());
+    for _ in 0..tc.draw(gs::integers::<usize>().max_value(30)) {
+        if tc.draw(gs::booleans()) {
+            world.step(&tc);
+        } else {
+            world.edit_content(&tc);
+        }
+        let now = (world.sidebar.semantic_stamp(), world.sidebar.semantic_workspaces());
+        if now.0 == last.0 {
+            assert_eq!(now.1, last.1, "the tree changed under stamp {}", now.0);
+        }
+        last = now;
+    }
 }
 
 fn history(tc: TestCase, with_reference: bool) {

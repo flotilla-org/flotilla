@@ -161,22 +161,40 @@ tags. No field in schema 1 can exceed 2^53; one that ever can follows ADR
 0063's JSON rule.
 
 **Change detection.** One `generation` counter for both trees. While a read
-waits for a tree or an event stream is open, the UI builds the trees at
-each frame's end and compares them with the last ones, and the generation
-goes up when either differs. Otherwise nothing is built. The Placement Tree
-is built only while a read waits for it or a stream asked for it; its
-clients going, or the first coming back, doesn't move the generation. A
-terminal's screen text doesn't count as a change, but its size
-does. Screens are read only for a waiting read that asks for
-`include=terminal_text`, or, for a stream that asks, on a frame where the
-tree changed.
+waits for a tree or an event stream is open, the UI reads an input stamp at
+each frame's end: a hash of counters that move with everything the Semantic
+Tree is built from. Those are each Core's `wheelhouse_semantic_stamp` (its
+workspaces, their arrangements, Slots, subjects and lifecycle) and
+`wheelhouse_core_identity`, the config tree's generation (windows, View
+settings such as a Slot's wait, the focused panel, the automation setting; a
+transient tree such as an open command palette's moves it only when it
+changes, not each frame it is used), the live arrangements' version (each
+panel's Selected View), a counter of terminals' sessions and sizes, and the
+workspace each window shows. The identity keeps a Core made again, whose
+clock starts again, from reaching its predecessor's stamp unseen. The
+Semantic Tree is built only when the stamp moved, a read waits, or no tree
+has been built yet; then it is compared with the last one, and the
+generation goes up when it differs. A stamp may move with nothing in the
+tree changed, which costs a build and no event, but never stays still when
+the tree changes. The Placement Tree is built only while a read waits for it
+or a stream asked for it: the UI lays out every frame, so its walk is its
+own change signal. Its clients going, or the first coming back, doesn't move
+the generation. A terminal's screen text doesn't count as a change, but its
+size does: the terminal counter covers only the session and its size, which
+is all the tree reads of a terminal, so reading more (its cwd or process)
+needs that to move too. Screens are read only for a waiting read that asks
+for `include=terminal_text`, or, for a stream that asks, on a frame where
+the tree changed.
 
 **Cost.** With no client, a frame does nothing here and allocates nothing.
-While any stream is open, every frame builds and serialises the Semantic
-Tree to compare it, until a cheap change signal (#922) lets it skip that. The
-Placement Tree costs a walk of the window's annotated boxes, copied into a
-reused buffer and compared as bytes; nodes and Automation IDs are made only
-when it changed. Close streams you no longer read.
+While a stream is open and nothing changes, a frame reads the stamp and
+builds nothing: no allocation in Rust, and about 0.2 µs over 20 workspaces,
+against about 120 µs when every frame built and serialised the Semantic
+Tree. An open command palette, hover evaluation or autocomplete list doesn't
+make frames change. A changed frame builds and compares it. The Placement
+Tree costs a walk of the window's annotated boxes, copied into a reused
+buffer and compared as bytes; nodes and Automation IDs are made only when it
+changed. Close streams you no longer read.
 
 ### Events
 

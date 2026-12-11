@@ -146,6 +146,7 @@
 #include "uishell/uishell_local_groups_diagnostics.c"
 #include "uishell/uishell_overview_diagnostics.c"
 #include "uishell/uishell_placement_diagnostics.c"
+#include "uishell/uishell_automation_diagnostics.c"
 #include "uishell/uishell_overview_benchmark.c"
 #include "uishell/uishell_table_diagnostics.c"
 #include "uishell/uishell_rich_text_diagnostics.c"
@@ -397,6 +398,8 @@ entry_point(CmdLine *cmd_line)
       // In a frame, as rd_panel_area_ui needs the frame's eval context.
       if(cmd_line_has_flag(cmd_line, str8_lit("placement_diagnostics")))
       { rd_state->frame_diagnostic = uishell_placement_diagnostics; }
+      if(cmd_line_has_flag(cmd_line, str8_lit("automation_diagnostics")))
+      { rd_state->frame_diagnostic = uishell_automation_diagnostics; }
       if(cmd_line_has_flag(cmd_line, str8_lit("tab_edge_diagnostics")))
       {
         rd_state->frame_diagnostic = uishell_tab_edge_diagnostics;
@@ -566,6 +569,7 @@ entry_point(CmdLine *cmd_line)
                                     "--scroll_region_diagnostics\nRun scroll layout and interaction checks and exit.\n\n"
                                     "--preview_diagnostics\nCheck workspace preview isolation and dimming and exit.\n\n"
                                     "--placement_diagnostics\nCheck the Placement Tree's box annotations and walk on a seeded workspace and the overview, and exit.\n\n"
+                                    "--automation_diagnostics\nCheck that idle frames with an event stream open build no Semantic Tree and that each edit sends one event, print the idle frame_end cost over 20 workspaces, and exit (Linux, macOS).\n\n"
                                     "--table_diagnostics\nCheck the table View over the canned tables, print TABLE_BENCH frame costs, and exit.\n\n"
                                     "--rich_text_diagnostics\nCheck the Rich Text View over synthetic markdown and a conversation, print RICH_TEXT_BENCH layout costs for the 10k-line document and RICH_TEXT_CONVERSATION_BENCH for the 35 MB transcript, and exit.\n\n"
                                     "--rich_text_queue_diagnostics [--rich_text_screenshot:PATH]\nCheck prompts steering a running turn and queued behind it (#864), write the View to a PPM at PATH, and exit.\n\n"

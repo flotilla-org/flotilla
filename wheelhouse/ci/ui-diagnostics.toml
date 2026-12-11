@@ -98,6 +98,13 @@ flag = "placement"
 prefix = "placement"
 os = ["linux", "macos", "windows"]
 
+# The Automation Endpoint's input stamp: no Semantic Tree built while
+# nothing changes, one event per edit (#922).
+[[diagnostic]]
+flag = "automation"
+prefix = "automation"
+os = ["linux", "macos"]
+
 [[diagnostic]]
 flag = "scroll_region"
 prefix = "scroll"

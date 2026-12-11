@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use wheelhouse_core::automation::{placement::strip_bounds, WaitState};
 
 use super::placement::{Frames, Walks, PLACEMENT_PANEL, PLACEMENT_WINDOW};
-use crate::{AutomationIdParts, PlacementNode, Text, View, AUTOMATION_OWNER_WORKSPACE, PLACEMENT_ROOT};
+use crate::{AutomationIdParts, AutomationWindowInputs, PlacementNode, Text, View, AUTOMATION_OWNER_WORKSPACE, PLACEMENT_ROOT};
 #[cfg(unix)]
 use std::sync::Mutex;
 
@@ -183,40 +183,200 @@ fn window_id(n: u8) -> String {
     format!("window/{}", WorkspaceId::from_bytes([n; 16]))
 }
 
-// The generation never goes down, and moves exactly when either tree
-// differs from the last frame's: semantic shapes and placement shapes are
-// drawn apart, so a frame may change either, both or neither. Screens
-// alone don't count. A stream is open; whether a client wants the
-// Placement Tree is drawn each frame too, and its clients going or coming
-// back is no change to the trees anyone still there is shown.
-#[hegel::test(test_cases = 200)]
-fn the_generation_only_increases_and_moves_only_on_change(tc: TestCase) {
+/// One window of [`Inputs`]: what its Core's workspace is named and the
+/// Core's stamp, the workspace it shows, its panels, its terminal's size and
+/// whether its View is focused.
+#[derive(Clone, Debug)]
+struct ModelWindow {
+    id: u8,
+    identity: u64,
+    core: u64,
+    name: u8,
+    shown: u8,
+    panels: u8,
+    cols: u8,
+    focused: bool,
+}
+
+/// A model of what the UI builds the Semantic Tree from: the counters it
+/// keeps (crate::AutomationInputs) and the state they count changes of.
+#[derive(Clone, Debug, Default)]
+struct Inputs {
+    config: u64,
+    arrangements: u64,
+    terminals: u64,
+    windows: Vec<ModelWindow>,
+    next: u8,
+    cores: u64,
+}
+
+impl Inputs {
+    /// One edit, drawn: each changes the state and moves the counter the UI
+    /// moves for it, as a Core's stamp moves for its own changes; or moves a
+    /// counter alone, as the UI may.
+    fn edit(&mut self, tc: &TestCase) {
+        let edit = tc.draw(gs::integers::<u8>().max_value(8));
+        let count = self.windows.len();
+        if count == 0 || edit == 4 {
+            self.next += 1;
+            self.cores += 1;
+            let (id, identity) = (self.next, self.cores);
+            self.windows.push(ModelWindow { id, identity, core: 1, name: 0, shown: 0, panels: 1, cols: 80, focused: false });
+            self.config += 1;
+            return;
+        }
+        let w = &mut self.windows[tc.draw(gs::integers::<usize>().max_value(count - 1))];
+        let value = tc.draw(gs::integers::<u8>().max_value(3));
+        match edit {
+            // Rename a workspace: the Core's.
+            0 => {
+                w.name = value;
+                w.core += 1;
+            }
+            // Split a panel, or switch tabs: the live arrangement.
+            1 => {
+                w.panels = value + 1;
+                self.arrangements += 1;
+            }
+            // Resize a terminal.
+            2 => {
+                w.cols = 80 + value;
+                self.terminals += 1;
+            }
+            // Switch the shown workspace: the window's own.
+            3 => w.shown = value,
+            // Focus moves: the config's.
+            5 => {
+                w.focused = !w.focused;
+                self.config += 1;
+            }
+            6 => {
+                self.windows.remove(tc.draw(gs::integers::<usize>().max_value(count - 1)));
+                self.config += 1;
+            }
+            // A counter moves with nothing changed.
+            7 => match value {
+                0 => self.config += 1,
+                1 => self.arrangements += 1,
+                2 => self.terminals += 1,
+                _ => w.core += 1,
+            },
+            // The window's Core made again: its clock starts again, so it
+            // may reach the stamp the last one had with another name.
+            _ => {
+                self.cores += 1;
+                w.identity = self.cores;
+                w.core = 1;
+                w.name = value;
+            }
+        }
+    }
+
+    fn stamp(&self) -> u64 {
+        let windows: Vec<_> = self
+            .windows
+            .iter()
+            .map(|w| AutomationWindowInputs {
+                window: u64::from(w.id),
+                has_core: 1,
+                core_identity: w.identity,
+                core: w.core,
+                shown: u64::from(w.shown),
+            })
+            .collect();
+        stamp(self.config, self.arrangements, self.terminals, &windows)
+    }
+
+    /// The Semantic Tree these inputs build.
+    fn tree(&self) -> Vec<Node> {
+        let nodes: Vec<Value> = self
+            .windows
+            .iter()
+            .map(|w| {
+                let id = format!("workspace/00000000-0000-0000-0000-0000000000{:02x}", w.id);
+                let mut workspace = node(&id, "workspace", vec![]);
+                workspace["name"] = format!("W{}", w.name).into();
+                workspace["props"] = json!({"workspace": format!("shown {}", w.shown)});
+                let mut view = terminal(&format!("{id}/view/u:1"), "s", "");
+                view["props"]["terminal"] = json!({"cols": w.cols});
+                if w.focused {
+                    view["state"] = json!(["focused"]);
+                }
+                let panels = (0..w.panels).map(|p| node(&format!("{id}/panel/{p}"), "panel", vec![view.clone()])).collect();
+                workspace["children"] = Value::Array(panels);
+                workspace
+            })
+            .collect();
+        serde_json::from_value(Value::Array(nodes)).unwrap()
+    }
+}
+
+/// `published`'s Semantic Tree, as a stream reading no screens sees it.
+fn shown(published: &Published) -> Option<Vec<Node>> {
+    tree(published, &params(""), Which::Semantic).map(|tree| tree.nodes)
+}
+
+// The stamp never misses a change the tree shows. A stream is open while
+// random edits are made to the inputs (Inputs::edit), several or none a
+// frame, and a frame is ended with the input stamp: it builds the Semantic
+// Tree only when the stamp moved, and publishes just what a frame that
+// builds the tree every frame does, at the same generation. That moves
+// exactly when either tree differs from the last frame's: placement shapes
+// are drawn too, and whether a client wants the Placement Tree, whose
+// clients going and coming back is no change to the trees anyone still
+// there is shown.
+#[hegel::test(test_cases = 300)]
+fn a_frame_whose_stamp_is_unchanged_builds_no_tree_and_misses_no_change(tc: TestCase) {
     extern "C" fn wake() {}
-    let automation = Automation::new(wake);
-    automation.streams.store(1, SeqCst);
-    let shapes = [nodes(), nodes()[..1].to_vec(), Vec::new()];
+    let (stamped, every) = (Automation::new(wake), Automation::new(wake));
+    stamped.streams.store(1, SeqCst);
+    every.streams.store(1, SeqCst);
     let placements: [&[(u8, f32)]; 4] = [&[(1, 0.0)], &[(1, 5.0)], &[(1, 0.0), (2, 0.0)], &[]];
-    let mut generation = Generation::default();
-    let (mut last_shape, mut last_placement) = (None, None);
-    for _ in 0..tc.draw(gs::integers::<usize>().max_value(12)) {
-        let shape = tc.draw(gs::integers::<usize>().max_value(2));
+    let (mut generation, mut reference) = (Generation::default(), Generation::default());
+    let mut inputs = Inputs::default();
+    let (mut last_stamp, mut last_tree, mut last_placement) = (None, None, None);
+    for frame in 0..tc.draw(gs::integers::<u64>().max_value(16)) {
+        for _ in 0..tc.draw(gs::integers::<u8>().max_value(2)) {
+            inputs.edit(&tc);
+        }
         let placement = tc.draw(gs::integers::<usize>().max_value(3));
-        let screens = tc.draw(gs::booleans());
         let wanted = tc.draw(gs::booleans());
-        automation.placement.store(usize::from(wanted), SeqCst);
-        let before = generation.generation;
-        frame_end(&automation, &mut generation, AUTOMATION_FULL, false, |_, out| {
-            *out = build(shapes[shape].clone(), screens);
+        stamped.placement.store(usize::from(wanted), SeqCst);
+        every.placement.store(usize::from(wanted), SeqCst);
+        let give = |asked: Wanted, out: &mut Build| {
+            if asked.semantic {
+                *out = build(inputs.tree(), false);
+            }
             for &(n, x) in placements[placement] {
                 walk(n, x, true, &mut out.placement);
             }
             true
-        });
+        };
+        let stamp = inputs.stamp();
+        let before = generation.generation;
+        let mut built = false;
+        frame_end(
+            &stamped,
+            &mut generation,
+            AUTOMATION_FULL,
+            false,
+            || stamp,
+            |asked, out| {
+                built |= asked.semantic;
+                give(asked, out)
+            },
+        );
+        frame_end(&every, &mut reference, AUTOMATION_FULL, false, || frame, give);
+        assert_eq!(built, last_stamp != Some(stamp), "built at an unchanged stamp, or not at a moved one");
+        let (published, expected) = (stamped.published.borrow().clone(), every.published.borrow().clone());
+        assert_eq!(shown(&published), shown(&expected), "the stamp missed a change");
+        assert_eq!(published.placement, expected.placement);
+        assert_eq!(published.generation, expected.generation);
+        let tree = inputs.tree();
         let placement_changed = wanted && last_placement.is_some_and(|last| last != placement);
-        let changed = last_shape != Some(shape) || placement_changed;
+        let changed = last_tree.as_ref() != Some(&tree) || placement_changed;
         assert_eq!(generation.generation, before + u64::from(changed));
-        last_shape = Some(shape);
-        last_placement = wanted.then_some(placement);
+        (last_stamp, last_tree, last_placement) = (Some(stamp), Some(tree), wanted.then_some(placement));
     }
 }
 
@@ -232,7 +392,7 @@ fn a_views_wait_joins_it_and_moves_the_generation_when_it_changes(tc: TestCase) 
     let states = [WaitState::None, WaitState::Unavailable, WaitState::Held, WaitState::Failed];
     let mut generation = Generation::default();
     let mut last = None;
-    for _ in 0..tc.draw(gs::integers::<usize>().max_value(10)) {
+    for frame in 0..tc.draw(gs::integers::<usize>().max_value(10)) {
         let waits: Vec<Option<Wait>> = ids
             .iter()
             .map(|_| {
@@ -246,11 +406,19 @@ fn a_views_wait_joins_it_and_moves_the_generation_when_it_changes(tc: TestCase) 
             })
             .collect();
         let before = generation.generation;
-        frame_end(&automation, &mut generation, AUTOMATION_FULL, false, |_, out| {
-            *out = build(nodes(), false);
-            out.waits.extend(ids.iter().zip(&waits).filter_map(|(id, wait)| Some((id.clone(), wait.clone()?))));
-            true
-        });
+        // A changed wait moves the UI's input stamp (#922).
+        frame_end(
+            &automation,
+            &mut generation,
+            AUTOMATION_FULL,
+            false,
+            || frame as u64 + 1,
+            |_, out| {
+                *out = build(nodes(), false);
+                out.waits.extend(ids.iter().zip(&waits).filter_map(|(id, wait)| Some((id.clone(), wait.clone()?))));
+                true
+            },
+        );
         let tree = automation.published.borrow().tree.clone().unwrap();
         let shown: Vec<_> = ids
             .iter()
@@ -371,15 +539,25 @@ impl Endpoint {
         };
         endpoint.frames = Some(std::thread::spawn(move || {
             let mut generation = Generation::default();
+            // A new stamp each frame: the tree is built every frame.
+            let mut frame = 0;
             while !stop.load(SeqCst) {
-                frame_end(&automation, &mut generation, mode.load(SeqCst), false, |asked, out| {
-                    screens.store(asked, SeqCst);
-                    *out = build(tree.lock().unwrap().clone(), asked);
-                    for &(n, x) in placement.lock().unwrap().iter() {
-                        walk(n, x, true, &mut out.placement);
-                    }
-                    true
-                });
+                frame += 1;
+                frame_end(
+                    &automation,
+                    &mut generation,
+                    mode.load(SeqCst),
+                    false,
+                    || frame,
+                    |asked, out| {
+                        screens.store(asked.screens, SeqCst);
+                        *out = build(tree.lock().unwrap().clone(), asked.screens);
+                        for &(n, x) in placement.lock().unwrap().iter() {
+                            walk(n, x, true, &mut out.placement);
+                        }
+                        true
+                    },
+                );
                 std::thread::sleep(Duration::from_millis(10));
             }
         }));
@@ -640,15 +818,85 @@ fn reads_answer_from_the_next_frame() {
     assert_eq!(endpoint.read("/v1/observed/semantic?root=workspace/none", "").0, 404);
 }
 
+// A frame whose build failed recorded no stamp, so the next frame builds
+// again at the same stamp, and only a successful build lets one go by.
+#[test]
+fn a_failed_build_is_retried_at_the_same_stamp() {
+    extern "C" fn wake() {}
+    let automation = Automation::new(wake);
+    automation.streams.store(1, SeqCst);
+    let mut generation = Generation::default();
+    let mut frame = |stamp: u64, succeeds: bool| {
+        let mut asked_semantic = false;
+        frame_end(
+            &automation,
+            &mut generation,
+            AUTOMATION_FULL,
+            false,
+            || stamp,
+            |asked, out| {
+                asked_semantic = asked.semantic;
+                *out = build(nodes(), asked.screens);
+                succeeds
+            },
+        );
+        asked_semantic
+    };
+    assert!(frame(1, true));
+    assert!(frame(2, false));
+    assert!(frame(2, true), "the failed build's stamp was kept");
+    assert!(!frame(2, true), "built again at an unchanged stamp");
+}
+
+// A read that waits is served a tree built for it, whatever the stamp says:
+// never one a skipped frame left, nor none.
+#[test]
+fn a_waiting_read_builds_the_tree_at_an_unchanged_stamp() {
+    extern "C" fn wake() {}
+    let automation = Automation::new(wake);
+    automation.streams.store(1, SeqCst);
+    let mut generation = Generation::default();
+    let mut frame = || {
+        let mut asked_semantic = false;
+        frame_end(
+            &automation,
+            &mut generation,
+            AUTOMATION_FULL,
+            false,
+            || 7,
+            |asked, out| {
+                asked_semantic = asked.semantic;
+                *out = build(nodes(), asked.screens);
+                true
+            },
+        );
+        asked_semantic
+    };
+    assert!(frame());
+    assert!(!frame(), "built at an unchanged stamp with no read waiting");
+    let ticket = automation.requested.fetch_add(1, SeqCst) + 1;
+    assert!(frame(), "a waiting read was served without a build");
+    let published = automation.published.borrow().clone();
+    assert!(published.served >= ticket, "the read wasn't served");
+    assert!(published.tree.as_ref().is_some_and(|tree| !tree.is_empty()), "the read was served no tree");
+}
+
 // A setting the ingress doesn't know is taken as off.
 #[test]
 fn an_unknown_mode_is_off() {
     extern "C" fn wake() {}
     let automation = Automation::new(wake);
-    frame_end(&automation, &mut Generation::default(), AUTOMATION_FULL + 1, false, |screens, out| {
-        *out = build(nodes(), screens);
-        true
-    });
+    frame_end(
+        &automation,
+        &mut Generation::default(),
+        AUTOMATION_FULL + 1,
+        false,
+        || 0,
+        |asked, out| {
+            *out = build(nodes(), asked.screens);
+            true
+        },
+    );
     assert_eq!(automation.mode.load(SeqCst), AUTOMATION_OFF);
 }
 
@@ -744,15 +992,30 @@ fn a_change_waits_for_its_screens() {
     automation.streams.store(1, SeqCst);
     automation.screen_streams.store(1, SeqCst);
     let mut generation = Generation::default();
-    frame_end(&automation, &mut generation, AUTOMATION_FULL, false, |screens, out| {
-        *out = build(nodes(), false);
-        !screens
-    });
+    frame_end(
+        &automation,
+        &mut generation,
+        AUTOMATION_FULL,
+        false,
+        || 0,
+        |asked, out| {
+            *out = build(nodes(), false);
+            !asked.screens
+        },
+    );
     assert!(automation.published.borrow().tree.is_none(), "published without its screens");
-    frame_end(&automation, &mut generation, AUTOMATION_FULL, false, |screens, out| {
-        *out = build(nodes(), screens);
-        true
-    });
+    // The same stamp: the failed build is built again.
+    frame_end(
+        &automation,
+        &mut generation,
+        AUTOMATION_FULL,
+        false,
+        || 0,
+        |asked, out| {
+            *out = build(nodes(), asked.screens);
+            true
+        },
+    );
     let published = automation.published.borrow().clone();
     assert_eq!(published.tree.as_deref(), Some(&nodes()));
 }

@@ -261,10 +261,17 @@ impl Endpoint {
                     };
                     tree[1].name = Some(format!("ran {ran}"));
                     let mode = mode.load(SeqCst);
-                    frame_end(&automation, &mut generation, mode, running.any(), |screens, out| {
-                        *out = build(tree.clone(), screens);
-                        true
-                    });
+                    frame_end(
+                        &automation,
+                        &mut generation,
+                        mode,
+                        running.any(),
+                        || ran as u64,
+                        |asked, out| {
+                            *out = build(tree.clone(), asked.screens);
+                            true
+                        },
+                    );
                     running.frame_end(&automation, mode, generation.generation, &mut *ui.lock().unwrap());
                     std::thread::sleep(Duration::from_millis(10));
                 }

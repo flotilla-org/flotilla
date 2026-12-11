@@ -79,6 +79,7 @@ uishell_managed_install(CFG_Node *view, UIShell_ManagedPrepared *prepared, Strin
     tv->initialized = 1;
     tv->provider = prepared->provider;
     tv->session = prepared->session;
+    uishell_terminal_automation_touch();
     uishell_terminal_clipboard_register(tv, rd_view_address_from_cfg(view), uishell_regs()->window);
     vs->release_user_data = uishell_terminal_runtime_release;
     cleat_provider_set_wake_callback(prepared->provider, uishell_terminal_provider_wake, tv);

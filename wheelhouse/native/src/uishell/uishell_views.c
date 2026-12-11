@@ -46,6 +46,11 @@ struct UIShell_TerminalViewState
   B32 clipboard_identity_valid;
   UIShell_TerminalPreviewRequest preview_start, preview_update;
   cleat_provider *provider;
+  // The Automation Endpoint builds its Semantic Tree only when its input
+  // stamp moves, and the stamp reads uishell_terminal_automation_generation,
+  // not these: whatever sets session, shared (or a shared attachment's
+  // session), cols or rows calls uishell_terminal_automation_touch, or event
+  // streams miss the change.
   cleat_session *session;
   // Test double only at the provider input boundary. Native views use Cleat.
   B32 (*input_sink)(void *user, cleat_input_event const *input, cleat_input_result *result);
@@ -85,6 +90,7 @@ struct UIShell_TerminalViewState
   U64 retained_bucket_frame; // the shell frame that built retained_bucket
   FNT_AtlasUse retained_bucket_atlases; // the run atlases its glyphs come from
   UIShell_TerminalRowCache row_cache; // retained_bucket's rows, rebuilt only where damaged
+  // Call uishell_terminal_automation_touch with these (see session).
   U16 cols;
   U16 rows;
   F32 cell_width_px;
@@ -561,6 +567,7 @@ uishell_terminal_runtime_release(void *data)
                     tv->image_cache.arena, tv->image_cache.placement_arena};
   for(U64 i = 0; i < ArrayCount(arenas); i++) { if(arenas[i]) { arena_release(arenas[i]); } }
   uishell_terminal_row_cache_release(&tv->row_cache);
+  uishell_terminal_automation_touch();
   MemoryZeroStruct(tv);
 }
 
@@ -4285,6 +4292,7 @@ uishell_terminal_move(UIShell_TerminalViewState *tv, B32 adopt)
   }
   else
   {
+    uishell_terminal_automation_touch();
     // Hosting transfer has no stable provider document identity at this pin.
     // Conservatively clear coordinates; the handle and retained content survive.
     uishell_terminal_clear_selection(tv);
@@ -4365,6 +4373,7 @@ WH_VIEW_UI_FUNCTION_DEF(terminal)
   rd_view_state_from_view(uishell_regs()->view, 0)->release_user_data = uishell_terminal_runtime_release;
   // Reconnecting a remote endpoint starts it afresh: a new bridge and attach.
   if(tv->remote_reconnect) { uishell_terminal_runtime_release(tv); }
+  if(!tv->native_view) { uishell_terminal_automation_touch(); }
   tv->native_view = 1;
   tv->input_frame = rd_state->frame_index;
   tv->input_window = rd_window_state_from_cfg(cfg_node_from_id(uishell_regs()->window))->os;
@@ -4494,6 +4503,7 @@ WH_VIEW_UI_FUNCTION_DEF(terminal)
       tv->shared = uishell_cleat_view_acquire(route, endpoint_session, session_colors, cols, rows, cell_width_px, cell_height_px);
       tv->cols = cols;
       tv->rows = rows;
+      uishell_terminal_automation_touch();
     }
     else if(daemon_backend)
     {
@@ -4534,11 +4544,13 @@ WH_VIEW_UI_FUNCTION_DEF(terminal)
       session_desc.id = attach_session_id.str;
       session_desc.id_len = attach_session_id.size;
       tv->session = cleat_session_attach(tv->provider, &session_desc);
+      uishell_terminal_automation_touch();
     }
     // An endpoint names a session that exists; it never creates one.
     else if(tv->provider != 0 && endpoint_session.size == 0)
     {
       tv->session = cleat_session_create(tv->provider, &session_desc);
+      uishell_terminal_automation_touch();
       // persist the daemon session's identity so reopening this workspace
       // reattaches to the still-running session instead of spawning a new one
       if(daemon_backend && tv->session != 0)
@@ -4576,6 +4588,7 @@ WH_VIEW_UI_FUNCTION_DEF(terminal)
     uishell_terminal_clear_selection(tv);
     tv->cols = cols;
     tv->rows = rows;
+    uishell_terminal_automation_touch();
     U64 resize_begin_us = metrics != 0 ? now_time_us() : 0;
     if(metrics != 0 && (view_dim.x <= 0 || view_dim.y <= 0))
     { metrics->empty_layout_resizes++; }

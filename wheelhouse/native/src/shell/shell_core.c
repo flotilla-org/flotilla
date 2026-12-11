@@ -929,8 +929,22 @@ rd_immediate_cfg_from_key(String8 string)
     immediate = cfg_node_new(rd_state->cfg, transient, str8_lit("immediate"));
     cfg = cfg_node_new(rd_state->cfg, immediate, string);
   }
-  cfg_node_child_from_string_or_alloc(rd_state->cfg, immediate, str8_lit("hot"));
+  rd_immediate_cfg_mark_hot(immediate);
   return cfg;
+}
+
+internal void
+rd_immediate_cfg_mark_hot(CFG_Node *immediate)
+{
+  U64 count = rd_state->hot_immediates_count;
+  if(count > ArrayCount(rd_state->hot_immediates)) { return; }
+  for(U64 i = 0; i < count; i++)
+  {
+    if(rd_state->hot_immediates[i] == immediate->id) { return; }
+  }
+  if(count < ArrayCount(rd_state->hot_immediates)) { rd_state->hot_immediates[count] = immediate->id; }
+  else { log_infof("more than %u immediate trees used in a frame: none are released this frame", (U32)ArrayCount(rd_state->hot_immediates)); }
+  rd_state->hot_immediates_count = count + 1;
 }
 
 internal CFG_Node *
@@ -8466,7 +8480,7 @@ rd_window_frame(void)
           }
           if(immediate_parent != &cfg_nil_node)
           {
-            cfg_node_child_from_string_or_alloc(rd_state->cfg, immediate_parent, str8_lit("hot"));
+            rd_immediate_cfg_mark_hot(immediate_parent);
           }
           rd_drag_view_floater_ui(ws, rd_state->drag_drop_regs->view);
         }
@@ -13273,31 +13287,24 @@ rd_frame(void)
   if(rd_state->frame_depth == 1)
   {
     CFG_Node *transient = cfg_node_child_from_string(cfg_node_root(), str8_lit("transient"));
-    for(CFG_Node *tln = transient->first, *next = &cfg_nil_node; tln != &cfg_nil_node; tln = next)
+    B32 keep_all = rd_state->hot_immediates_count > ArrayCount(rd_state->hot_immediates);
+    for(CFG_Node *tln = transient->first, *next = &cfg_nil_node; tln != &cfg_nil_node && !keep_all; tln = next)
     {
       next = tln->next;
       if(str8_match(tln->string, str8_lit("immediate"), 0))
       {
-        if(cfg_node_child_from_string(tln, str8_lit("hot")) == &cfg_nil_node)
+        B32 hot = 0;
+        for(U64 i = 0; i < rd_state->hot_immediates_count && !hot; i++)
+        {
+          hot = rd_state->hot_immediates[i] == tln->id;
+        }
+        if(!hot)
         {
           cfg_node_release(rd_state->cfg, tln);
         }
       }
     }
-    for(CFG_Node *tln = transient->first; tln != &cfg_nil_node; tln = tln->next)
-    {
-      if(str8_match(tln->string, str8_lit("immediate"), 0))
-      {
-        for(CFG_Node *child = tln->first, *next = &cfg_nil_node; child != &cfg_nil_node; child = next)
-        {
-          next = child->next;
-          if(str8_match(child->string, str8_lit("hot"), 0))
-          {
-            cfg_node_release(rd_state->cfg, child);
-          }
-        }
-      }
-    }
+    rd_state->hot_immediates_count = 0;
   }
   
   //////////////////////////////

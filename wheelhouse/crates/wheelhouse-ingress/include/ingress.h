@@ -59,11 +59,13 @@ extern void wheelhouse_ingress_poll_observed(WheelhouseIngress *,
 // /self and /events; docs/protocol/automation-endpoint.md). At each frame's end,
 // wheelhouse_ingress_automation takes the host's automation setting (mode:
 // off, or any other value, serves none of them, 404), and while a client
-// wants the Semantic Tree calls observe on the UI thread, which gives out,
-// synchronously, each core's workspaces (a JSON array from
-// wheelhouse_semantic_workspaces), the workspaces windows show, and what it
-// knows of terminals, their screens only when screens is 1; then returns 1,
-// or 0 when it can't now.
+// wants a tree calls stamp, then observe on the UI thread. When semantic is
+// 1, which it is only when the stamp moved since the last build or a read
+// waits, observe gives out, synchronously, each core's workspaces (a JSON
+// array from wheelhouse_semantic_workspaces), the workspaces windows show,
+// and what it knows of terminals, their screens only when screens is 1;
+// and while a client wants the Placement Tree, each window's walk. It
+// returns 1, or 0 when it can't now. A NULL stamp builds every frame.
 #define WHEELHOUSE_AUTOMATION_OFF 0u
 #define WHEELHOUSE_AUTOMATION_OBSERVE 1u
 #define WHEELHOUSE_AUTOMATION_FULL 2u
@@ -115,6 +117,26 @@ extern void wheelhouse_ingress_automation_focused(WheelhouseIngressAutomationBui
 extern uint32_t wheelhouse_ingress_automation_placement_wanted(const WheelhouseIngress *);
 // Whether a read of the trees waits for a frame; the UI builds one while it does.
 extern uint32_t wheelhouse_ingress_automation_read_pending(const WheelhouseIngress *);
+// The input stamp (#922): what the Semantic Tree is built from, as counters.
+// config moves with any change to the config tree, arrangements with any
+// live arrangement set, terminals with any terminal's session or size; each
+// window gives its config ID, its Core's wheelhouse_core_identity and
+// wheelhouse_semantic_stamp when has_core, and the workspace it shows. wheelhouse_ingress_automation_stamp
+// hashes them without allocating, for the host's stamp to return; windows
+// need last only for the call.
+typedef struct {
+  uint64_t window;
+  uint32_t has_core;
+  uint64_t core_identity;
+  uint64_t core;
+  uint64_t shown;
+} WheelhouseIngressAutomationWindowInputs;
+typedef struct {
+  uint64_t config, arrangements, terminals;
+  const WheelhouseIngressAutomationWindowInputs *windows;
+  size_t window_count;
+} WheelhouseIngressAutomationInputs;
+extern uint64_t wheelhouse_ingress_automation_stamp(const WheelhouseIngressAutomationInputs *);
 #define WHEELHOUSE_PLACEMENT_WINDOW 1u
 #define WHEELHOUSE_PLACEMENT_WORKSPACE 2u
 #define WHEELHOUSE_PLACEMENT_PANEL 3u
@@ -271,8 +293,9 @@ typedef struct {
 // applies none.
 typedef struct {
   uint32_t mode;
-  uint32_t (*observe)(void *context, WheelhouseIngressAutomationBuild *out, uint32_t screens);
+  uint32_t (*observe)(void *context, WheelhouseIngressAutomationBuild *out, uint32_t screens, uint32_t semantic);
   void *context;
+  uint64_t (*stamp)(void *context);
   void (*commands)(void *context, WheelhouseIngressCommandTable *out);
   uint32_t (*invoke)(void *context, const WheelhouseIngressInvocation *invocation, WheelhouseIngressText *reason);
   uint32_t (*settle)(void *context, uint64_t ticket, WheelhouseIngressText *reason);

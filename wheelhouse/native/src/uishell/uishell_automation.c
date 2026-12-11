@@ -161,11 +161,61 @@ uishell_automation_placement_ready(B32 wanted)
   return 1;
 }
 
-// The ingress's observer: every window's workspaces, the one it shows, and
-// what the UI knows of its terminals; their screens only when a client asked
-// and the setting allows.
+// Semantic Trees the observer has built, and a stamp left out so every
+// frame builds as before it, for the diagnostics that check none is built
+// while nothing changes and time the difference
+// (uishell_automation_diagnostics.c).
+global U64 uishell_automation_semantic_builds = 0;
+global B32 uishell_automation_unstamped = 0;
+
+// The Semantic Tree is built only when this moves (#922), so it must take a
+// counter for every input observe reads. Some aren't obvious: the config
+// generation carries a Slot's wait (a View setting) and the focused panel,
+// and the arrangement version each panel's Selected View. It runs every
+// frame a stream is open, so it must not allocate.
+internal U64
+uishell_automation_stamp(void *unused)
+{
+  Temp scratch = scratch_begin(0, 0);
+  U64 count = 0;
+  for(RD_WindowState *ws = rd_state->first_window_state; ws != &rd_nil_window_state; ws = ws->order_next) { count += 1; }
+  // Past 16 windows the list comes from the scratch arena, which is no heap
+  // allocation either.
+  WheelhouseIngressAutomationWindowInputs few[16] = {0};
+  WheelhouseIngressAutomationWindowInputs *windows = count <= ArrayCount(few) ? few : push_array(scratch.arena, WheelhouseIngressAutomationWindowInputs, count);
+  U64 i = 0;
+  for(RD_WindowState *ws = rd_state->first_window_state; ws != &rd_nil_window_state; ws = ws->order_next, i += 1)
+  {
+    WheelhouseIngressAutomationWindowInputs *w = &windows[i];
+    w->window = ws->cfg_id;
+    w->shown = ws->root_controlled_split_selected_workspace_id;
+    UIShell_SidebarState *state = ws->sidebar;
+    if(state != 0 && state->core != 0)
+    {
+      w->has_core = 1;
+      w->core_identity = wheelhouse_core_identity(state->core);
+      w->core = wheelhouse_semantic_stamp(state->core);
+    }
+  }
+  WheelhouseIngressAutomationInputs inputs =
+  {
+    .config = cfg_tree_gen(),
+    .arrangements = rd_state->arrangement_version,
+    .terminals = uishell_terminal_automation_generation,
+    .windows = windows,
+    .window_count = count,
+  };
+  U64 stamp = wheelhouse_ingress_automation_stamp(&inputs);
+  scratch_end(scratch);
+  return stamp;
+}
+
+// The ingress's observer: when `semantic`, every window's workspaces, the
+// one it shows, and what the UI knows of its terminals, their screens only
+// when a client asked and the setting allows; and each window's Placement
+// Tree while a client wants it.
 internal U32
-uishell_automation_observe(void *unused, WheelhouseIngressAutomationBuild *out, U32 wanted)
+uishell_automation_observe(void *unused, WheelhouseIngressAutomationBuild *out, U32 wanted, U32 semantic)
 {
   Temp scratch = scratch_begin(0, 0);
   U32 result = 1;
@@ -179,6 +229,7 @@ uishell_automation_observe(void *unused, WheelhouseIngressAutomationBuild *out, 
   for(RD_WindowState *ws = rd_state->first_window_state; ws != &rd_nil_window_state; ws = ws->order_next)
   {
     if(placement) { uishell_automation_placement(scratch.arena, ws, out); }
+    if(!semantic) { continue; }
     UIShell_SidebarState *state = uishell_sidebar_init(ws);
     if(state->core == 0) { continue; }
     WheelhouseBytes bytes = {0};
@@ -231,6 +282,7 @@ uishell_automation_observe(void *unused, WheelhouseIngressAutomationBuild *out, 
       }
     }
   }
+  uishell_automation_semantic_builds += semantic && result;
   scratch_end(scratch);
   return result;
 }
@@ -741,6 +793,7 @@ uishell_automation_frame_end(void)
   {
     .mode = uishell_automation_mode(),
     .observe = uishell_automation_observe,
+    .stamp = uishell_automation_unstamped ? 0 : uishell_automation_stamp,
     .commands = uishell_automation_commands,
     .invoke = uishell_automation_invoke,
     .settle = uishell_automation_settle,
