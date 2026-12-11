@@ -144,11 +144,8 @@ pub async fn run_event_loop(mut terminal: ratatui::DefaultTerminal, mut app: App
                     crate::terminal::restore_terminal();
                     return Ok(EventLoopExit::DaemonDisconnected(Box::new(app)));
                 }
-                Event::CommandDispatchCompleted { session_id, result, pending_ctx } => {
-                    app::executor::handle_dispatch_completion(session_id, result, pending_ctx, &mut app);
-                }
-                Event::AttachDispatchCompleted { session_id, result } => {
-                    app::executor::handle_attach_dispatch_completion(session_id, result, &mut app);
+                Event::CommandDispatchCompleted { session_id, result, pending_ctx, attach } => {
+                    app::executor::handle_dispatch_completion(session_id, result, pending_ctx, attach, &mut app);
                 }
                 Event::ProjectAddressesLoaded { session_id, result } => {
                     app.handle_project_addresses_loaded(session_id, result);
@@ -210,9 +207,9 @@ pub async fn run_event_loop(mut terminal: ratatui::DefaultTerminal, mut app: App
         while let Some((cmd, pending_ctx)) = app.proto_commands.take_next() {
             app::executor::dispatch(cmd, &mut app, pending_ctx, events.sender());
         }
-        if let Some(plan) = app.pending_attach_plan.take() {
+        if let Some(convoy) = app.pending_attach.take() {
             events.pause_terminal_input().await;
-            let (next_terminal, result) = crate::terminal::run_temporary_attach(&plan);
+            let (next_terminal, result) = crate::terminal::run_temporary_attach(&app.viewer_args, &convoy);
             terminal = next_terminal;
             terminal_title = None;
             events.resume_terminal_input();

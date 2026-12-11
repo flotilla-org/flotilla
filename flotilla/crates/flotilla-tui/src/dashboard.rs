@@ -83,6 +83,12 @@ pub(crate) async fn run_tui(cli: Cli, scoped_view: Option<flotilla_protocol::Vie
     let startup_repo_roots = startup_repo_roots(&cli.repo_root).await;
     let cli_theme = cli.theme.clone();
     let socket_path = paths.socket_path;
+    let mut viewer_args: Vec<std::ffi::OsString> =
+        vec!["--config-dir".into(), resolved_config_dir.clone().into(), "--state-dir".into(), resolved_state_dir.as_path().into()];
+    match &cli.daemon {
+        Some(daemon) => viewer_args.extend(["--daemon".into(), daemon.into()]),
+        None => viewer_args.extend(["--socket".into(), socket_path.clone().into()]),
+    }
     let require_host_daemon = host_daemon_socket_required(std::env::var_os("FLOTILLA_CONTAINED_HOST_DAEMON").as_deref());
 
     // Connect to the daemon concurrently with terminal initialization.
@@ -159,6 +165,7 @@ pub(crate) async fn run_tui(cli: Cli, scoped_view: Option<flotilla_protocol::Vie
         Some(address) => app::App::new_scoped(daemon.clone(), repos_info, Arc::clone(&config), initial_theme.clone(), address),
         None => app::App::new_with_default_landing(daemon.clone(), repos_info, Arc::clone(&config), initial_theme.clone(), default_landing),
     };
+    app.viewer_args = viewer_args;
     restore_tui_handoff(&mut app);
 
     loop {

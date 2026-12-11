@@ -408,7 +408,6 @@ pub struct DetailField {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TableIntent {
-    AttachPane { reference: String, host: HostName },
     OpenChangeRequest { id: String, repository_key: RepositoryKey, host: Option<HostName> },
     ForceCompleteWork { convoy: String, vessel: String, host: HostName },
     StartConvoy { namespace: String, project: String, issue: TableIssueStart },
@@ -1070,10 +1069,8 @@ static VESSEL_COLUMNS: [ColumnSpec<VesselProjection>; 7] = [
     },
 ];
 
-static VESSEL_ACTIONS: [ActionSpec<VesselProjection>; 2] = [
-    ActionSpec { id: "attach", label: "Attach session", key: 'a', resolve: attach_vessel },
-    ActionSpec { id: "force_complete", label: "Force-complete work", key: 'x', resolve: force_complete_vessel },
-];
+static VESSEL_ACTIONS: [ActionSpec<VesselProjection>; 1] =
+    [ActionSpec { id: "force_complete", label: "Force-complete work", key: 'x', resolve: force_complete_vessel }];
 
 static INDEPENDENT_COLUMNS: [ColumnSpec<IndependentRow>; 5] = [
     ColumnSpec {
@@ -1113,8 +1110,7 @@ static INDEPENDENT_COLUMNS: [ColumnSpec<IndependentRow>; 5] = [
     },
 ];
 
-static INDEPENDENT_ACTIONS: [ActionSpec<IndependentRow>; 1] =
-    [ActionSpec { id: "attach", label: "Attach temporarily", key: 'a', resolve: attach_independent }];
+static INDEPENDENT_ACTIONS: [ActionSpec<IndependentRow>; 0] = [];
 
 static ISSUE_COLUMNS: [ColumnSpec<ScopedIssueProjection>; 4] = [
     ColumnSpec {
@@ -1483,10 +1479,6 @@ fn vessel_description(row: &VesselProjection) -> Vec<DetailField> {
     fields
 }
 
-fn attach_vessel(row: &VesselProjection) -> Option<TableIntent> {
-    Some(TableIntent::AttachPane { reference: row.vessel.materialize_ref.clone()?, host: row.vessel.host.clone()? })
-}
-
 fn force_complete_vessel(row: &VesselProjection) -> Option<TableIntent> {
     let target = row.vessel.completion_target.as_ref()?;
     Some(TableIntent::ForceCompleteWork { convoy: target.convoy.clone(), vessel: target.vessel.clone(), host: target.host.clone() })
@@ -1515,10 +1507,6 @@ fn independent_description(row: &IndependentRow) -> Vec<DetailField> {
         DetailField { label: "Phase", value: row.phase.to_string() },
         DetailField { label: "Attach", value: if row.attach.is_some() { "available" } else { "unavailable" }.to_string() },
     ]
-}
-
-fn attach_independent(row: &IndependentRow) -> Option<TableIntent> {
-    Some(TableIntent::AttachPane { reference: row.attach.clone()?, host: row.host.clone() })
 }
 
 #[cfg(test)]
@@ -2055,7 +2043,6 @@ mod tests {
         assert!(implement.rows[0].describe.contains(&DetailField { label: "Local image ID", value: "sha256:test-image".to_string() }));
     }
 
-    // Attach uses the TerminalSession capability without a personal workspace.
     #[test]
     fn vessel_actions_are_resolved_only_when_capability_fields_allow_them() {
         let mut actionable = vessel("implement", &[], WorkPhase::Running);
@@ -2065,13 +2052,12 @@ mod tests {
         let row = convoy(vec![actionable, vessel("review", &["implement"], WorkPhase::Pending)]);
         let view = project_convoys("convoy/dev/tables", &[&row]).expect("project table");
 
-        assert_eq!(view.rows[0].actions.iter().map(|action| action.id).collect::<Vec<_>>(), vec!["attach", "force_complete"]);
-        assert_eq!(view.rows[0].actions[0].intent, TableIntent::AttachPane { reference: "terminal-1".into(), host: HostName::new("kiwi") });
+        assert_eq!(view.rows[0].actions.iter().map(|action| action.id).collect::<Vec<_>>(), vec!["force_complete"]);
         assert_eq!(view.rows[1].actions.iter().map(|action| action.id).collect::<Vec<_>>(), Vec::<&str>::new());
     }
 
     #[test]
-    fn independent_projection_has_typed_columns_and_truthful_attach_action() {
+    fn independent_projection_has_typed_columns() {
         let available = independent("scratch", "kiwi", Some("terminal-scratch"));
         let unavailable = independent("wedged", "feta", None);
         let query = QueryId::Independents { scope: None };
@@ -2088,12 +2074,7 @@ mod tests {
         assert_eq!(view.columns.iter().map(|column| column.id).collect::<Vec<_>>(), vec!["name", "repo", "host", "phase", "attach"]);
         assert_eq!(view.rows.iter().map(|row| row.cells[0].text.as_str()).collect::<Vec<_>>(), vec!["scratch", "wedged"]);
         assert_eq!(view.rows[0].cells[4], CellValue::toned("available", CellTone::Success));
-        assert_eq!(
-            view.rows[0].actions[0].intent,
-            TableIntent::AttachPane { reference: "terminal-scratch".to_string(), host: HostName::new("kiwi") }
-        );
         assert_eq!(view.rows[1].cells[4], CellValue::toned("unavailable", CellTone::Muted));
-        assert!(view.rows[1].actions.is_empty(), "an unavailable attach must not render as an action");
     }
 
     #[test]
@@ -2205,10 +2186,7 @@ mod tests {
                 },
             }
         );
-        assert_eq!(
-            panels[3].table.rows[0].actions[0].intent,
-            TableIntent::AttachPane { reference: "terminal-governor".into(), host: HostName::new("feta") }
-        );
+        assert_eq!(panels[3].table.rows[0].cells[0].text, "governor");
     }
 
     #[test]
