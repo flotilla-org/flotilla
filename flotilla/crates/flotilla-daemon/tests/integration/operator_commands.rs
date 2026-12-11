@@ -213,6 +213,6 @@ async fn a_branch_a_live_convoy_holds_is_refused_naming_it() {
     intent.branch = Some("dummy/holder".into());
     let refused = fleet.execute(CommandAction::ConvoyStart { intent }).await;
     let message = error_message(&refused);
-    assert!(message.contains("dummy/holder") && message.contains("holder"), "{message}");
+    assert!(message.contains("dummy/holder") && message.contains("holder@fleet"), "{message}");
     assert_eq!(fleet.list::<Convoy>().await.len(), 1, "the refused convoy was not created");
 }

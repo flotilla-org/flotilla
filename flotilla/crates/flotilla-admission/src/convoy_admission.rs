@@ -3792,17 +3792,14 @@ async fn convoy_admission_inventory(
         }
     }
     if let Some(repository) = &spec.continuation {
-        let mut branch =
-            StoreQuery { fields: BTreeMap::from([("spec.repositories.*.repo_ref".into(), repository.to_string())]), ..Default::default() };
-        match &spec.r#ref {
-            Some(reference) => {
-                branch.fields.insert("spec.ref".into(), reference.clone());
-            }
-            None => {
-                branch.missing_fields.insert("spec.ref".into());
-            }
+        // With a branch, the repositories' selection above already covers the continuation.
+        if spec.r#ref.is_none() {
+            selections.push(StoreQuery {
+                fields: BTreeMap::from([("spec.repositories.*.repo_ref".into(), repository.to_string())]),
+                missing_fields: BTreeSet::from(["spec.ref".into()]),
+                ..Default::default()
+            });
         }
-        selections.push(branch);
         let subjects = spec
             .declared_subjects()?
             .into_iter()
