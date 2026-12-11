@@ -638,6 +638,36 @@ impl Intent {
     }
 }
 
+/// One item of a level's view menu (sidebar-rules.md, decision 10): a Show
+/// filter (check), one of the level's orders (radio, the chosen one
+/// checked), or Reset (action).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Tsify)]
+pub struct LevelMenuItem {
+    pub label: String,
+    pub kind: LevelMenuKind,
+    pub checked: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Tsify)]
+#[serde(rename_all = "kebab-case")]
+pub enum LevelMenuKind {
+    Check,
+    Radio,
+    Action,
+}
+
+impl From<&wheelhouse_core::sidebar::LevelMenuItem> for LevelMenuItem {
+    fn from(item: &wheelhouse_core::sidebar::LevelMenuItem) -> Self {
+        use wheelhouse_core::sidebar::LevelMenuKind as Core;
+        let kind = match item.kind {
+            Core::Check => LevelMenuKind::Check,
+            Core::Radio => LevelMenuKind::Radio,
+            Core::Action => LevelMenuKind::Action,
+        };
+        Self { label: item.label.clone(), kind, checked: item.checked }
+    }
+}
+
 /// What the page carries out for an intent it sent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Tsify)]
 #[serde(tag = "effect", rename_all = "kebab-case")]

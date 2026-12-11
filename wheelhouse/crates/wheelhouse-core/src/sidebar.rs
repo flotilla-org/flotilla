@@ -22,7 +22,7 @@ use crate::{
     records::{recordable, DashboardRecord, DashboardState, RecordName, SubjectRecord},
     sidebar_arrangement::{self, Declared, LocalSection, Report, SidebarArrangement, SidebarDoc, SidebarView},
     slots::{ArrangementCommit, ArrangementDoc, ArrangementView, Baseline, OverlayView, Resolve, SlotInfo, USER_PREFIX},
-    state::{ControllerState, ControllerTab, EntityActivation, RevisionEvaluation},
+    state::{ControllerState, ControllerTab, EntityActivation, LevelOffers, RevisionEvaluation},
     stream::{self, SidebarDelta, SubscriptionId, UnknownSubscription},
     suggested_layout::{
         AgentOpensAs, Content, Facet, PrimarySlot, RebindPolicy, Slot, SlotResolution, SuggestedLayout, ViewSpec, PRIMARY_SLOT,
@@ -123,6 +123,46 @@ pub enum Intent {
     RemoveEnded {
         entity: EntityRef,
     },
+    /// Turn one of the Show filters of the level under `key` on or off
+    /// (sidebar-rules.md, decision 12). The top level is the default key.
+    SetLevelShow {
+        key: PlacementKey,
+        name: String,
+        show: bool,
+    },
+    /// Sort the level under `key` by one of the sorts its rule offers, or
+    /// (None) by its default order (decision 10).
+    SetLevelSort {
+        key: PlacementKey,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sort: Option<String>,
+    },
+    /// Forget the view of the level under `key`: its Show filters, sort and
+    /// hand order. Collapse stays.
+    ResetLevel {
+        key: PlacementKey,
+    },
+}
+
+/// One item of a level's view menu: what it says, how it shows, and the
+/// intent choosing it sends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LevelMenuItem {
+    pub label: String,
+    pub kind: LevelMenuKind,
+    pub checked: bool,
+    pub intent: Intent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LevelMenuKind {
+    /// A Show filter: on or off.
+    Check,
+    /// One of the level's orders: the chosen one is checked.
+    Radio,
+    /// Reset.
+    Action,
 }
 
 /// The name [`Sidebar::dispatch`]'s callers use; it goes with `dispatch`.
@@ -144,6 +184,9 @@ impl Intent {
             Self::RenameWorkspace { .. } => "rename-workspace",
             Self::SetWorkspaceMood { .. } => "set-workspace-mood",
             Self::RemoveEnded { .. } => "remove-ended",
+            Self::SetLevelShow { .. } => "set-level-show",
+            Self::SetLevelSort { .. } => "set-level-sort",
+            Self::ResetLevel { .. } => "reset-level",
         }
     }
 }
@@ -1109,6 +1152,7 @@ impl Sidebar {
             collapsed: self.state.collapsed_placements().clone(),
             orders: self.state.sibling_orders().clone(),
             variables: self.state.placement_variables(),
+            views: self.state.level_views().clone(),
             local: self.local.clone(),
         }
     }
@@ -1721,6 +1765,56 @@ impl Sidebar {
         self.snapshot_shared().clone()
     }
 
+    /// The view menu of the level under `key` (sidebar-rules.md, decision
+    /// 10): a check per Show filter, the orders it offers as radio items,
+    /// then Reset while it has a view to reset. Empty for a level offering
+    /// nothing, or no level. The top level is the default key.
+    pub fn level_menu(&self, key: &PlacementKey) -> Vec<LevelMenuItem> {
+        self.snapshot_shared();
+        let Some(LevelOffers { hides, sorts }) = self.state.level_offers(key) else {
+            return vec![];
+        };
+        let view = self.state.level_views().get(key);
+        let mut items = vec![];
+        for (name, shown) in hides {
+            let checked = view.and_then(|view| view.show.get(&name)).copied().unwrap_or(shown);
+            items.push(LevelMenuItem {
+                label: format!("Show {name}"),
+                kind: LevelMenuKind::Check,
+                checked,
+                intent: Intent::SetLevelShow { key: key.clone(), name, show: !checked },
+            });
+        }
+        if !sorts.is_empty() {
+            let chosen = self.state.chosen_sort(key);
+            let sorted = chosen.as_ref();
+            items.push(LevelMenuItem {
+                label: "Default order".into(),
+                kind: LevelMenuKind::Radio,
+                checked: sorted.is_none(),
+                intent: Intent::SetLevelSort { key: key.clone(), sort: None },
+            });
+            for choice in sorts {
+                items.push(LevelMenuItem {
+                    label: format!("Sort by {}", choice.label),
+                    kind: LevelMenuKind::Radio,
+                    checked: sorted == Some(&choice.key),
+                    intent: Intent::SetLevelSort { key: key.clone(), sort: Some(choice.key) },
+                });
+            }
+        }
+        let ordered = self.state.sibling_orders().keys().any(|loop_key| loop_key.parent == *key);
+        if !items.is_empty() && (view.is_some() || ordered) {
+            items.push(LevelMenuItem {
+                label: "Reset view".into(),
+                kind: LevelMenuKind::Action,
+                checked: false,
+                intent: Intent::ResetLevel { key: key.clone() },
+            });
+        }
+        items
+    }
+
     /// Borrow the retained immutable snapshot, rebuilding only after a change.
     pub fn snapshot_shared(&self) -> &Snapshot {
         self.snapshot_rc()
@@ -1979,6 +2073,36 @@ impl Sidebar {
             Intent::RenameWorkspace { workspace, name } => self.rename_workspace(workspace, name.filter(|name| !name.is_empty())),
             Intent::SetWorkspaceMood { workspace, mood } => self.set_workspace_mood(workspace, mood.filter(|mood| !mood.is_empty())),
             Intent::RemoveEnded { entity } => self.remove_ended(&entity),
+            Intent::SetLevelShow { key, name, show } => {
+                // What the level offers is read from the evaluation.
+                self.snapshot_shared();
+                let offers = self.state.level_offers(&key).ok_or("not a level")?;
+                if !offers.hides.iter().any(|(hide, _)| *hide == name) {
+                    return Err("the level has no such Show filter".into());
+                }
+                self.state.apply_rail_ui_action(RailUiAction::SetLevelShow { key, name, show });
+                self.invalidate();
+                Ok(vec![])
+            }
+            Intent::SetLevelSort { key, sort } => {
+                // What the level offers is read from the evaluation.
+                self.snapshot_shared();
+                let offers = self.state.level_offers(&key).ok_or("not a level")?;
+                if sort.as_ref().is_some_and(|sort| !offers.sorts.iter().any(|choice| choice.key == *sort)) {
+                    return Err("the level offers no such sort".into());
+                }
+                self.state.apply_rail_ui_action(RailUiAction::SetLevelSort { key, sort });
+                self.invalidate();
+                Ok(vec![])
+            }
+            Intent::ResetLevel { key } => {
+                // What the level offers is read from the evaluation.
+                self.snapshot_shared();
+                self.state.level_offers(&key).ok_or("not a level")?;
+                self.state.apply_rail_ui_action(RailUiAction::ResetLevel { key });
+                self.invalidate();
+                Ok(vec![])
+            }
         }
     }
 

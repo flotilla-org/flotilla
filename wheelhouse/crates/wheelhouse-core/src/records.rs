@@ -12,7 +12,8 @@ use std::{
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 use crate::{
-    sidebar_arrangement::SidebarArrangement, DisplayVariableValue, EntityRef, MetadataValue, PlacementKey, PlacementLoopKey, WorkspaceId,
+    sidebar_arrangement::SidebarArrangement, DisplayVariableValue, EntityRef, LevelView, MetadataValue, PlacementKey, PlacementLoopKey,
+    WorkspaceId,
 };
 
 /// The name of a record: `dashboard`, or `workspace/<id>` for a registered
@@ -71,6 +72,9 @@ pub struct DashboardState {
     /// Placement variables set on rows (`SetVariable`).
     #[serde(rename = "row_variables", default, with = "pairs")]
     pub variables: BTreeMap<PlacementKey, BTreeMap<String, String>>,
+    /// Levels' views (Show filters and sort), by parent.
+    #[serde(rename = "level_views", default, with = "pairs")]
+    pub views: BTreeMap<PlacementKey, LevelView>,
     /// Local sections, groups and refs, with their facts.
     #[serde(with = "pairs")]
     pub local: BTreeMap<EntityRef, BTreeMap<String, MetadataValue>>,
@@ -171,7 +175,11 @@ mod tests {
                     // The same kind and ID under two providers are two entities.
                     vec![entity("vessel", "b"), EntityRef::new("sub-2", "vessel", "b")],
                 )]),
-                variables: BTreeMap::from([(project, BTreeMap::from([("density".into(), "compact".into())]))]),
+                variables: BTreeMap::from([(project.clone(), BTreeMap::from([("density".into(), "compact".into())]))]),
+                views: BTreeMap::from([(
+                    project,
+                    LevelView { show: BTreeMap::from([("finished".into(), true)]), sort: Some("subject.state".into()) },
+                )]),
                 local: BTreeMap::from([(
                     EntityRef::local(".group", "g1"),
                     BTreeMap::from([

@@ -89,3 +89,29 @@ button {
 .revealed > .row .label {
   color: var(--muted);
 }
+/* A level's view menu, under its ⋯. */
+.level-menu {
+  position: relative;
+}
+.level-menu .more {
+  color: var(--muted);
+  padding: 0 4px;
+}
+.level-menu menu {
+  position: absolute;
+  right: 0;
+  z-index: 1;
+  margin: 0;
+  padding: 4px 0;
+  list-style: none;
+  background: var(--bg, Canvas);
+  border: 1px solid var(--line);
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: normal;
+}
+.level-menu menu button {
+  display: block;
+  width: 100%;
+  padding: 2px 10px;
+}

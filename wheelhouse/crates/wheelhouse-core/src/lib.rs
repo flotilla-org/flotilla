@@ -190,10 +190,43 @@ pub enum RailUiAction {
     ResetScroll,
     /// Host-owned sibling order for one loop invocation. An empty order clears
     /// it. Entities the order doesn't name keep data order relative to it.
+    /// Ordering a sorted level by hand returns it to its default order.
     SetSiblingOrder {
         loop_key: PlacementLoopKey,
         order: Vec<EntityRef>,
     },
+    /// Turn one of a level's Show filters on or off (sidebar-rules.md,
+    /// decision 12).
+    SetLevelShow {
+        key: PlacementKey,
+        name: String,
+        show: bool,
+    },
+    /// Sort a level by a fact its rule offers, or (None) by its default.
+    SetLevelSort {
+        key: PlacementKey,
+        sort: Option<String>,
+    },
+    /// Forget a level's view: its Show filters, sort and sibling orders.
+    ResetLevel {
+        key: PlacementKey,
+    },
+}
+
+/// A level's view (sidebar-rules.md, decision 10): the Show filters you
+/// turned on or off, and the sort chosen. Kept per parent.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LevelView {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub show: BTreeMap<String, bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort: Option<String>,
+}
+
+impl LevelView {
+    pub fn is_empty(&self) -> bool {
+        self.show.is_empty() && self.sort.is_none()
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -216,6 +249,9 @@ pub struct RailUiState {
     /// strings; on restore, empty orders are dropped and a later key wins.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sibling_orders: Vec<(PlacementLoopKey, Vec<EntityRef>)>,
+    /// Levels' views, by parent; on restore, empty ones are dropped.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub level_views: Vec<(PlacementKey, LevelView)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

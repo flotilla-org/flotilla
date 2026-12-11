@@ -55,6 +55,20 @@ test("clicks change the core by intent, and the page follows", async ({ page }) 
     const view = await compare(page);
     await expect(page.locator("li[data-key]")).toHaveCount(shown(view));
   }
+  // A level's view menu: hiding a convoy's issues takes their rows away,
+  // and Reset brings them back.
+  const rows = async () => shown(await compare(page));
+  const convoy = page.locator('li[data-key]:has(> .row button.label:text-is("Ship sidebar subjects"))').first();
+  if ((await convoy.locator("> .row button.caret").textContent()) === "▸") await convoy.locator("> .row button.caret").click();
+  const unfiltered = await rows();
+  await convoy.locator("> .row .more").click();
+  await convoy.locator('> .row menu button:has-text("Show issues")').click();
+  const filtered = await rows();
+  expect(filtered).toBeLessThan(unfiltered);
+  await expect(page.locator("li[data-key]")).toHaveCount(filtered);
+  await convoy.locator("> .row .more").click();
+  await convoy.locator('> .row menu button:has-text("Reset view")').click();
+  expect(await rows()).toBe(unfiltered);
   // Opening a latent node fails in the browser, and the error shows.
   const latent = page.locator('button.label[data-state="latent"]').first();
   await latent.click();

@@ -124,8 +124,12 @@ illustrative. They show the shape, not the final grammar.
     header). Show filters (finished, issues, sessions and so on) live in
     each level's menu. A level that hides things ends with a summary row,
     such as "3 finished", which expands in place.
-    - The template's children entries say what each level hides by
-      default.
+    - The template's children entries say what each level hides: a
+      named `hide` block, hidden by default unless `shown=true`. The
+      `sort` choices a level offers are on its `children` block (for the
+      top level, on its `roots` blocks, together). A chosen sort orders
+      every entry's run at that level. A saved sort the template no longer
+      offers counts as no sort.
     - The count is of what is still hidden: a revealed row isn't counted.
     - Expanding it turns on that level's Show filter, the same personal
       setting as the menu's, kept per parent. The expanded level ends with
@@ -166,13 +170,18 @@ roots {
 }
 rule "project" kind="project" {
   role "card"
-  children { kind "convoy" collapsed=true }
+  children {
+    sort "subject.state" label="state"   // offered in the view menu
+    kind "convoy" collapsed=true {
+      hide "finished" { match "subject.state" value="Landed"; }
+    }
+  }
 }
 rule "convoy" kind="convoy" {
   role "row"
   children {
     kind "cr"      role="chip" inline=true
-    kind "issue"   role="chip" inline=true show="issues"
+    kind "issue"   role="chip" inline=true { hide "issues" shown=true; }
     kind "session" hidden=true      // revealed when opened
     kind "convoy"  collapsed=true   // sub-convoys
   }

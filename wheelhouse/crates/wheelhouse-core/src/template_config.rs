@@ -378,7 +378,7 @@ impl ExternalTemplateConfig {
                 }
             }
         }
-        self.tree.validate(&visibility_names)?;
+        self.tree.validate()?;
         Ok(())
     }
 }
@@ -609,7 +609,6 @@ impl TemplateConfigCatalog {
         for placement in &placements {
             collect_visibility_names(&placement.loops, &mut referenced_visibility);
         }
-        referenced_visibility.extend(tree.entries().filter_map(|entry| entry.visibility.clone()));
         for layer in &layers {
             for template in &layer.config.templates {
                 collect_visibility_names(&template.loops, &mut referenced_visibility);
@@ -1198,6 +1197,9 @@ pub struct TreeRules {
 pub struct RootsDefinition {
     pub name: String,
     pub entries: Vec<ChildEntry>,
+    /// The sorts its level's view menu offers.
+    #[serde(default)]
+    pub sorts: Vec<SortChoice>,
 }
 
 /// How nodes a rule matches are drawn, and how their children show.
@@ -1217,6 +1219,9 @@ pub struct RuleDefinition {
     /// How its nodes' children show, first matching entry first.
     #[serde(default)]
     pub children: Vec<ChildEntry>,
+    /// The sorts its nodes' view menu offers for their children.
+    #[serde(default)]
+    pub sorts: Vec<SortChoice>,
     /// The default rule's only: the order of the children no entry lists.
     #[serde(default)]
     pub order: Vec<PlacementOrder>,
@@ -1247,12 +1252,37 @@ pub struct ChildEntry {
     /// Listed, so not given the default, but not shown.
     #[serde(default)]
     pub hidden: bool,
+    /// What it hides until its parent's view shows it (sidebar-rules.md,
+    /// decision 12).
     #[serde(default)]
-    pub visibility: Option<String>,
+    pub hides: Vec<HideFilter>,
     #[serde(default)]
     pub order: Vec<PlacementOrder>,
     #[serde(default)]
     pub tier: Option<AbbreviationTier>,
+}
+
+/// A named Show filter on a children entry: the children it matches are
+/// hidden while their parent's view doesn't show the name. Its matches all
+/// hold; several with one name hide what any of them matches. With no
+/// matches it hides them all. `shown`: the view shows it until you turn it
+/// off.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct HideFilter {
+    pub name: String,
+    #[serde(default)]
+    pub predicates: Vec<PlacementPredicate>,
+    #[serde(default)]
+    pub shown: bool,
+}
+
+/// A sort a level's view menu offers: a fact key, and its label there.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct SortChoice {
+    pub key: String,
+    pub label: String,
 }
 
 /// How a rule's node is drawn.
@@ -1275,7 +1305,7 @@ impl TreeRules {
         self.roots.iter().flat_map(|roots| &roots.entries).chain(self.rules.iter().chain(&self.default).flat_map(|rule| &rule.children))
     }
 
-    fn validate(&self, visibility: &BTreeSet<String>) -> Result<(), TemplateConfigError> {
+    fn validate(&self) -> Result<(), TemplateConfigError> {
         let invalid = |message: String| Err(TemplateConfigError::Validation(message));
         let mut roots = BTreeSet::new();
         for block in &self.roots {
@@ -1285,7 +1315,10 @@ impl TreeRules {
             if let Some(entry) = block.entries.iter().find(|entry| entry.kind.is_none()) {
                 return invalid(format!("roots {} entry {} must name a kind", block.name, entry.name));
             }
-            validate_entries(&format!("roots {}", block.name), &block.entries, visibility)?;
+            if let Some(entry) = block.entries.iter().find(|entry| !entry.hides.is_empty()) {
+                return invalid(format!("roots {} entry {} hides; only a rule's children do", block.name, entry.name));
+            }
+            validate_entries(&format!("roots {}", block.name), &block.entries)?;
         }
         let mut names = BTreeSet::new();
         for rule in &self.rules {
@@ -1298,19 +1331,19 @@ impl TreeRules {
             if !rule.order.is_empty() {
                 return invalid(format!("rule {} declares an order; an entry orders what it lists", rule.name));
             }
-            validate_entries(&format!("rule {}", rule.name), &rule.children, visibility)?;
+            validate_entries(&format!("rule {}", rule.name), &rule.children)?;
         }
         if let Some(default) = &self.default {
             if !default.predicates.is_empty() {
                 return invalid("the default rule matches every node; it takes no kind= or match".into());
             }
-            validate_entries("the default rule", &default.children, visibility)?;
+            validate_entries("the default rule", &default.children)?;
         }
         Ok(())
     }
 }
 
-fn validate_entries(owner: &str, entries: &[ChildEntry], visibility: &BTreeSet<String>) -> Result<(), TemplateConfigError> {
+fn validate_entries(owner: &str, entries: &[ChildEntry]) -> Result<(), TemplateConfigError> {
     let mut names = BTreeSet::new();
     for entry in entries {
         if entry.name.is_empty() || [TREE_DEFAULT_SEGMENT, TREE_ORPHAN_SEGMENT].contains(&entry.name.as_str()) {
@@ -1319,8 +1352,14 @@ fn validate_entries(owner: &str, entries: &[ChildEntry], visibility: &BTreeSet<S
         if !names.insert(&entry.name) {
             return Err(TemplateConfigError::Validation(format!("{owner} has two entries named {}; name= one of them", entry.name)));
         }
-        if entry.visibility.as_ref().is_some_and(|name| !visibility.contains(name)) {
-            return Err(TemplateConfigError::Validation(format!("{owner} entry {} names an undeclared visibility policy", entry.name)));
+        if entry.hides.iter().any(|hide| hide.name.is_empty()) {
+            return Err(TemplateConfigError::Validation(format!("{owner} entry {} hides under an empty name", entry.name)));
+        }
+    }
+    // One name is one Show filter, so it is shown by default or not.
+    for hide in entries.iter().flat_map(|entry| &entry.hides) {
+        if entries.iter().flat_map(|entry| &entry.hides).any(|other| other.name == hide.name && other.shown != hide.shown) {
+            return Err(TemplateConfigError::Validation(format!("{owner} hides {} both shown and not by default", hide.name)));
         }
     }
     Ok(())
@@ -1328,7 +1367,7 @@ fn validate_entries(owner: &str, entries: &[ChildEntry], visibility: &BTreeSet<S
 
 impl ChildEntry {
     /// The loop matching what this entry lists in the placement index: its
-    /// kind and constant matches, visibility and order.
+    /// kind and constant matches, and order.
     pub(crate) fn as_loop(&self) -> PlacementLoop {
         let mut predicates = self.predicates.clone();
         if let Some(kind) = &self.kind {
@@ -1338,7 +1377,7 @@ impl ChildEntry {
             binding: self.name.clone(),
             in_key: None,
             of: None,
-            visibility: self.visibility.clone(),
+            visibility: None,
             predicates,
             order: self.order.clone(),
             fields: vec![],
@@ -1357,8 +1396,9 @@ fn parse_kdl_tree(document: &KdlDocument) -> Result<TreeRules, TemplateConfigErr
         match node.name().value() {
             "roots" => {
                 let name = kdl_node_arg_string(node, 0).unwrap_or("tree").to_owned();
-                let entries = node.children().map(|children| parse_kdl_entries(children, &format!("roots {name}"))).transpose()?;
-                tree.roots.push(RootsDefinition { name, entries: entries.unwrap_or_default() });
+                let (entries, sorts) =
+                    node.children().map(|children| parse_kdl_entries(children, &format!("roots {name}"))).transpose()?.unwrap_or_default();
+                tree.roots.push(RootsDefinition { name, entries, sorts });
             }
             "rule" => {
                 let name = kdl_required_arg_string(node, 0, "rule name")?;
@@ -1378,7 +1418,8 @@ fn parse_kdl_tree(document: &KdlDocument) -> Result<TreeRules, TemplateConfigErr
 
 fn parse_kdl_rule(node: &KdlNode, name: String) -> Result<RuleDefinition, TemplateConfigError> {
     let invalid = |message: String| TemplateConfigError::Validation(message);
-    let mut rule = RuleDefinition { name, predicates: vec![], role: None, apply_template: None, children: vec![], order: vec![] };
+    let mut rule =
+        RuleDefinition { name, predicates: vec![], role: None, apply_template: None, children: vec![], sorts: vec![], order: vec![] };
     if let Some(kind) = kdl_optional_string(node, "kind")? {
         rule.predicates.push(PlacementPredicate { key: "entity.kind".into(), value: Some(kind), of: None });
     }
@@ -1394,8 +1435,13 @@ fn parse_kdl_rule(node: &KdlNode, name: String) -> Result<RuleDefinition, Templa
             "match" => rule.predicates.push(parse_kdl_placement_predicate(child, &rule.name, &BTreeSet::new())?),
             "order" => rule.order.push(parse_kdl_placement_order(child)?),
             "children" => {
-                let entries = child.children().map(|children| parse_kdl_entries(children, &format!("rule {}", rule.name))).transpose()?;
-                rule.children.extend(entries.unwrap_or_default());
+                let (entries, sorts) = child
+                    .children()
+                    .map(|children| parse_kdl_entries(children, &format!("rule {}", rule.name)))
+                    .transpose()?
+                    .unwrap_or_default();
+                rule.children.extend(entries);
+                rule.sorts.extend(sorts);
             }
             other => return Err(invalid(format!("rule {} has unsupported child {other}", rule.name))),
         }
@@ -1414,9 +1460,11 @@ fn parse_kdl_rule_role(value: &str) -> Result<RuleRole, TemplateConfigError> {
 }
 
 /// `kind "<kind>" …` or `any …`, each with `name=`, `role=`, `inline=`,
-/// `collapsed=`, `hidden=`, `visibility=`, `order=` (with `natural=`) and
-/// `tier=`, and a block of constant `match`es and `order`s.
-fn parse_kdl_entries(children: &KdlDocument, owner: &str) -> Result<Vec<ChildEntry>, TemplateConfigError> {
+/// `collapsed=`, `hidden=`, `order=` (with `natural=`) and `tier=`, and a
+/// block of constant `match`es, `order`s and `hide "<name>"` filters (each
+/// with its own `match`es); and `sort "<key>" label=…`, the sorts the
+/// level's view menu offers.
+fn parse_kdl_entries(children: &KdlDocument, owner: &str) -> Result<(Vec<ChildEntry>, Vec<SortChoice>), TemplateConfigError> {
     let invalid = |message: String| TemplateConfigError::Validation(message);
     let flag = |node: &KdlNode, key: &str| -> Result<bool, TemplateConfigError> {
         node.get(key)
@@ -1424,11 +1472,20 @@ fn parse_kdl_entries(children: &KdlDocument, owner: &str) -> Result<Vec<ChildEnt
             .transpose()
             .map(Option::unwrap_or_default)
     };
-    let mut entries = vec![];
+    let (mut entries, mut sorts) = (vec![], vec![]);
     for node in children.nodes() {
         let kind = match node.name().value() {
             "kind" => Some(kdl_required_arg_string(node, 0, "kind")?),
             "any" => None,
+            "sort" => {
+                let key = kdl_required_arg_string(node, 0, "sort key")?;
+                let label = kdl_optional_string(node, "label")?.unwrap_or_else(|| key.clone());
+                if sorts.iter().any(|sort: &SortChoice| sort.key == key) {
+                    return Err(invalid(format!("{owner} offers sort {key} twice")));
+                }
+                sorts.push(SortChoice { key, label });
+                continue;
+            }
             other => return Err(invalid(format!("{owner} lists {other}; an entry is kind \"<kind>\" or any"))),
         };
         let name = match kdl_optional_string(node, "name")? {
@@ -1439,11 +1496,22 @@ fn parse_kdl_entries(children: &KdlDocument, owner: &str) -> Result<Vec<ChildEnt
         if let Some(key) = kdl_optional_string(node, "order")? {
             order.push(PlacementOrder { key, natural: flag(node, "natural")?, direction: Default::default(), absent: Default::default() });
         }
-        let mut predicates = vec![];
+        let (mut predicates, mut hides) = (vec![], vec![]);
         for child in node.children().map(|children| children.nodes()).unwrap_or_default() {
             match child.name().value() {
                 "match" => predicates.push(parse_kdl_placement_predicate(child, &name, &BTreeSet::new())?),
                 "order" => order.push(parse_kdl_placement_order(child)?),
+                "hide" => {
+                    let hide = kdl_required_arg_string(child, 0, "hide name")?;
+                    let mut matches = vec![];
+                    for test in child.children().map(|children| children.nodes()).unwrap_or_default() {
+                        if test.name().value() != "match" {
+                            return Err(invalid(format!("{owner} entry {name} hide {hide} has unsupported child {}", test.name().value())));
+                        }
+                        matches.push(parse_kdl_placement_predicate(test, &name, &BTreeSet::new())?);
+                    }
+                    hides.push(HideFilter { name: hide, predicates: matches, shown: flag(child, "shown")? });
+                }
                 other => return Err(invalid(format!("{owner} entry {name} has unsupported child {other}"))),
             }
         }
@@ -1460,7 +1528,7 @@ fn parse_kdl_entries(children: &KdlDocument, owner: &str) -> Result<Vec<ChildEnt
             inline: flag(node, "inline")?,
             collapsed: flag(node, "collapsed")?,
             hidden: flag(node, "hidden")?,
-            visibility: kdl_optional_string(node, "visibility")?,
+            hides,
             name,
             kind,
             predicates,
@@ -1468,7 +1536,7 @@ fn parse_kdl_entries(children: &KdlDocument, owner: &str) -> Result<Vec<ChildEnt
             tier,
         });
     }
-    Ok(entries)
+    Ok((entries, sorts))
 }
 
 /// The text a value is indexed under. Predicates compare against this, so a

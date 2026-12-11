@@ -78,7 +78,11 @@ impl Text {
         Self { data: s.as_ptr(), len: s.len() }
     }
     unsafe fn read(self) -> Result<String, String> {
-        Ok(std::str::from_utf8(slice(self.data, self.len)?).map_err(|e| e.to_string())?.to_owned())
+        Ok(self.borrow()?.to_owned())
+    }
+    /// The text, borrowed for the length of the call.
+    unsafe fn borrow<'a>(self) -> Result<&'a str, String> {
+        std::str::from_utf8(slice(self.data, self.len)?).map_err(|e| e.to_string())
     }
 }
 unsafe fn slice<'a, T>(data: *const T, len: usize) -> Result<&'a [T], String> {
@@ -145,6 +149,10 @@ pub struct WheelhouseCore {
     /// The window's overview, and the sidebar revision it last read.
     overview: wheelhouse_core::overview::OverviewWindow,
     overview_revision: Option<u64>,
+    /// The level menu wheelhouse_level_menu last read, and the key and
+    /// sidebar revision it was read at: an open menu asks every frame.
+    level_menu: Vec<wheelhouse_core::sidebar::LevelMenuItem>,
+    level_menu_at: Option<(String, u64)>,
 }
 impl Handle for WheelhouseCore {
     const NAME: &'static str = "sidebar";
@@ -275,6 +283,8 @@ pub unsafe extern "C" fn wheelhouse_create(config_kdl: *const u8, len: usize, er
             effects: vec![],
             overview: Default::default(),
             overview_revision: None,
+            level_menu: vec![],
+            level_menu_at: None,
         })),
         Err(message) => {
             if !error_out.is_null() {

@@ -975,6 +975,14 @@ typedef struct BinnacleGrid BinnacleGrid;
 
 #define WHEELHOUSE_INTENT_SET_WORKSPACE_MOOD 11
 
+// How a level menu item shows: a Show filter, on or off; one of the
+// level's orders, the chosen one checked; or Reset.
+#define WHEELHOUSE_LEVEL_MENU_CHECK 0
+
+#define WHEELHOUSE_LEVEL_MENU_RADIO 1
+
+#define WHEELHOUSE_LEVEL_MENU_ACTION 2
+
 // What a node's close control offers: nothing; close its workspace and
 // keep it (CLOSE_WORKSPACE with keep); close and destroy it (without
 // keep); for a pin, remove the pin; or, for an ended row no open
@@ -2483,6 +2491,14 @@ typedef struct {
   WheelhouseText group;
   WheelhouseText project;
 } WheelhouseIntent;
+
+// One item of a level's view menu, as of the last wheelhouse_level_menu.
+typedef struct {
+  WheelhouseText label;
+  // WHEELHOUSE_LEVEL_MENU_*.
+  uint32_t kind;
+  uint32_t checked;
+} WheelhouseLevelMenuItem;
 
 typedef struct {
   // WHEELHOUSE_STRIP_*.
@@ -4267,6 +4283,25 @@ uint32_t wheelhouse_apply_intent(WheelhouseCore *h,
                                  const WheelhouseIntent *intent,
                                  uint64_t *request_out,
                                  char **error_out);
+
+// Read the view menu of the level under the node with `key` (a key a delta
+// gave; empty: the top level), and return how many items it has: Show
+// filters, then orders, then Reset (sidebar-rules.md, decision 10). Its
+// items stay readable, and choosable, until the next call; read it again
+// as a menu opens, since a choice is what the item said when read. Asked
+// again with nothing changed, it allocates nothing.
+size_t wheelhouse_level_menu(WheelhouseCore *h, WheelhouseText key, char **error_out);
+
+// Item `index` of the menu wheelhouse_level_menu last read; 0 past its end.
+uint32_t wheelhouse_level_menu_item(WheelhouseCore *h, size_t index, WheelhouseLevelMenuItem *out);
+
+// Choose item `index` of the menu wheelhouse_level_menu last read: apply
+// its intent, as wheelhouse_apply_intent does, and return what that
+// returns.
+uint32_t wheelhouse_level_menu_choose(WheelhouseCore *h,
+                                      size_t index,
+                                      uint64_t *request_out,
+                                      char **error_out);
 
 // The strip of subject's workspace, as the sidebar's current facts give it:
 // empty for a subject not in the catalog or a kind without a strip. It

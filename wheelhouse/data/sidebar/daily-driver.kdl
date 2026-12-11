@@ -32,7 +32,7 @@ workspace kind="project" {
   }
   strip {
     related {
-      for "convoy" kind="convoy" visibility="wheelhouse/activity" { match "subject.parent" of="project"; order "display.label"; };
+      for "convoy" kind="convoy" visibility="wheelhouse/strip-active" { match "subject.parent" of="project"; order "display.label"; };
     };
   }
 }
@@ -76,17 +76,14 @@ workspace kind="session" {
   }
 }
 
-display-variable "show-issues" type="bool" default=true label="Issues" icon="I" persist=true
+// A project workspace's strip leaves finished convoys out. Nothing sets
+// strip-finished: the sidebar's levels choose what they show for themselves
+// (sidebar-rules.md, decision 12).
+display-variable "strip-finished" type="bool" default=false label="Strip: finished" icon="F" persist=false
 
-display-variable "show-finished" type="bool" default=false label="Show finished" icon="F" persist=true
-
-// First matching rule wins: finished subjects follow Show finished, issues
-// Show issues. An open subject stays at its home whatever this says, and a
-// subject hidden with its parent shows at the top of the tree while open.
-visibility "wheelhouse/activity" {
-  when kind="convoy" visible-when="show-finished" { match "subject.state" value="Landed"; }
-  when kind="convoy" visible-when="show-finished" { match "subject.state" value="Abandoned"; }
-  when kind="issue" visible-when="show-issues"
+visibility "wheelhouse/strip-active" {
+  when kind="convoy" visible-when="strip-finished" { match "subject.state" value="Landed"; }
+  when kind="convoy" visible-when="strip-finished" { match "subject.state" value="Abandoned"; }
 }
 
 // The sidebar is one tree, drawn by rules (docs/design/sidebar-rules.md):
@@ -104,8 +101,6 @@ region "tree" root-template="wheelhouse/projects" form="compact" roots="tree" de
 
 template "wheelhouse/projects" slot="compact" node-kind="entity" {
   field "label" source="literal" value="Projects"
-  control "display-variable" variable="show-issues"
-  control "display-variable" variable="show-finished"
 }
 
 roots "tree" {
@@ -114,8 +109,16 @@ roots "tree" {
 rule "project" kind="project" {
   role "card"
   apply-template "project/native"
+  // Each level's view menu turns on what its entries hide
+  // (sidebar-rules.md, decisions 10 and 12). An open subject shows whatever
+  // they say, with the line of parents up to it.
   children {
-    kind "convoy" collapsed=true visibility="wheelhouse/activity" order="display.label"
+    sort "display.label" label="name"
+    sort "subject.state" label="state"
+    kind "convoy" collapsed=true order="display.label" {
+      hide "finished" { match "subject.state" value="Landed"; }
+      hide "finished" { match "subject.state" value="Abandoned"; }
+    }
   }
 }
 // A convoy's row is its workspace. The change requests and issues it links
@@ -125,12 +128,17 @@ rule "convoy" kind="convoy" {
   apply-template "convoy/native"
   children {
     kind "cr" role="chip" inline=true tier="medium" order="display.label"
-    kind "issue" role="chip" inline=true tier="medium" visibility="wheelhouse/activity" order="display.label"
+    kind "issue" role="chip" inline=true tier="medium" order="display.label" {
+      hide "issues" shown=true
+    }
     // Running sessions only: the tables keep ended ones.
     kind "session" order="display.label" {
       match "subject.state" value="Live"
     }
-    kind "convoy" collapsed=true visibility="wheelhouse/activity" order="display.label"
+    kind "convoy" collapsed=true order="display.label" {
+      hide "finished" { match "subject.state" value="Landed"; }
+      hide "finished" { match "subject.state" value="Abandoned"; }
+    }
   }
 }
 rule "session" kind="session" {

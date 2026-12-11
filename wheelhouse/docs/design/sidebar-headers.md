@@ -56,8 +56,10 @@ predict.
   hovered, as the Claude app's groups do, and it names a new workspace in
   the group's footer. A header's menu is a right-click on it, or `⋯` in its
   status slot, as a row's is. A project's menu is its project workspace's
-  (its close, its layouts) with Reset order, so its `⋯` shows only while
-  that has an item. A section header's `+` offers New workspace (when its footer makes
+  (its close, its layouts) with Reset order and its level's view (Show
+  filters, sorts, Reset view; sidebar-rules.md, decision 10). Its `⋯`
+  always shows, and opens only if the menu has an item: whether it does is
+  asked as it is clicked, not every frame. A section header's `+` offers New workspace (when its footer makes
   them: one group, or Workspaces) and New group (a section you made); with
   one, it does that. The footers below open on hover only with the dev
   toggle `sidebar_footer_rows`, kept to compare (see Making workspaces and

@@ -755,9 +755,20 @@ uishell_sidebar_docking_diagnostics(RD_WindowState *ws)
   // A display value crosses to a new core instance in the core's dashboard
   // record, imported before the first delta as at startup.
   UIShell_SidebarState display = {0};
+  // The daily driver's header has no display toggles of its own now (each
+  // level's view menu has its Show filters), so this adds two to it: one
+  // whose value persists, one whose value doesn't.
   String8 daily = str8_cstring((char *)uishell_sidebar_daily_config);
+  String8 title = str8_lit("value=\"Projects\"");
+  U64 title_at = str8_find_needle(daily, 0, title, 0);
+  DockFailure(title_at == daily.size);
+  String8 controlled = push_str8f(scratch.arena, "%S\n  control \"display-variable\" variable=\"kept\"\n"
+    "  control \"display-variable\" variable=\"passing\"%S\n"
+    "display-variable \"kept\" type=\"bool\" default=false label=\"Kept\" icon=\"K\" persist=true\n"
+    "display-variable \"passing\" type=\"bool\" default=false label=\"Passing\" icon=\"P\" persist=false\n",
+    str8_prefix(daily, title_at+title.size), str8_skip(daily, title_at+title.size));
   char *error = 0;
-  display.core = wheelhouse_create(daily.str, daily.size, &error);
+  display.core = wheelhouse_create(controlled.str, controlled.size, &error);
   DockFailure(!uishell_sidebar_result(&display, display.core != 0, error));
   uishell_sidebar_refresh(&display);
   UIShell_SidebarNode section = {0}; uishell_sidebar_node(&display, 0, &section);
@@ -770,7 +781,7 @@ uishell_sidebar_docking_diagnostics(RD_WindowState *ws)
   uishell_sidebar_refresh(&display);
   String8 record = uishell_sidebar_record_get(scratch.arena, display.core, str8_lit("dashboard"));
   uishell_sidebar_release(&display); MemoryZeroStruct(&display);
-  error = 0; display.core = wheelhouse_create(daily.str, daily.size, &error);
+  error = 0; display.core = wheelhouse_create(controlled.str, controlled.size, &error);
   DockFailure(!uishell_sidebar_result(&display, display.core != 0, error));
   error = 0;
   DockFailure(!uishell_sidebar_result(&display, wheelhouse_record_put(display.core, uishell_sidebar_text(str8_lit("dashboard")),
@@ -907,32 +918,28 @@ uishell_sidebar_docking_diagnostics(RD_WindowState *ws)
   uishell_sidebar_section_set_collapsed(view, 0);
   ws->sidebar = state;
   // Values of display variables that don't persist stay out of the record:
-  // restored where the variable persists, it has its default again, while
-  // one that persists keeps its value.
-  String8 persisted = str8_lit("display-variable \"show-finished\" type=\"bool\" default=false label=\"Show finished\" icon=\"F\" persist=true");
-  U64 declaration_at = str8_find_needle(daily, 0, persisted, 0);
-  DockFailure(declaration_at == daily.size);
-  String8 ephemeral = push_str8f(scratch.arena, "%Sdisplay-variable \"show-finished\" type=\"bool\" default=false label=\"Show finished\" icon=\"F\" persist=false%S",
-                                 str8_prefix(daily, declaration_at), str8_skip(daily, declaration_at+persisted.size));
-  error = 0;
-  DockFailure(!wheelhouse_configure(display.core, uishell_sidebar_text(ephemeral), &error));
-  if(error) { wheelhouse_string_free(error); }
-  error = 0;
-  DockFailure(!uishell_sidebar_result(&display, wheelhouse_set_display_variable(display.core, uishell_sidebar_text(str8_lit("show-finished")),
-                                                                                uishell_sidebar_text(str8_lit("true")), &error), error));
+  // restored, one that doesn't persist has its default again, while one
+  // that persists keeps its value.
+  String8 names[] = {str8_lit("kept"), str8_lit("passing")};
+  for(U64 i = 0; i < ArrayCount(names); i++)
+  {
+    error = 0;
+    DockFailure(!uishell_sidebar_result(&display, wheelhouse_set_display_variable(display.core, uishell_sidebar_text(names[i]),
+                                                                                  uishell_sidebar_text(str8_lit("true")), &error), error));
+  }
   uishell_sidebar_refresh(&display);
-  S32 issues = uishell_sidebar_docking_variable(&display, str8_lit("show-issues"));
-  DockFailure(issues < 0 || uishell_sidebar_docking_variable(&display, str8_lit("show-finished")) != 1);
+  DockFailure(uishell_sidebar_docking_variable(&display, str8_lit("kept")) != 1 ||
+              uishell_sidebar_docking_variable(&display, str8_lit("passing")) != 1);
   record = uishell_sidebar_record_get(scratch.arena, display.core, str8_lit("dashboard"));
   UIShell_SidebarState reread = {.initialized = 1};
-  error = 0; reread.core = wheelhouse_create(daily.str, daily.size, &error);
+  error = 0; reread.core = wheelhouse_create(controlled.str, controlled.size, &error);
   DockFailure(!uishell_sidebar_result(&reread, reread.core != 0, error));
   error = 0;
   DockFailure(!uishell_sidebar_result(&reread, wheelhouse_record_put(reread.core, uishell_sidebar_text(str8_lit("dashboard")),
     uishell_sidebar_text(record), &error), error));
   uishell_sidebar_refresh(&reread);
-  DockFailure(uishell_sidebar_docking_variable(&reread, str8_lit("show-issues")) != issues);
-  DockFailure(uishell_sidebar_docking_variable(&reread, str8_lit("show-finished")) != 0);
+  DockFailure(uishell_sidebar_docking_variable(&reread, str8_lit("kept")) != 1);
+  DockFailure(uishell_sidebar_docking_variable(&reread, str8_lit("passing")) != 0);
   uishell_sidebar_release(&reread);
   uishell_sidebar_release(&display);
   ws->active_panel = saved_sidebar_focus;

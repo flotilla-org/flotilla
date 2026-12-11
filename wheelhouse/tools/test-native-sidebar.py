@@ -53,6 +53,9 @@ def workspace_text(number):
     return '-'.join([raw[:8], raw[8:12], raw[12:16], raw[16:20], raw[20:]])
 
 
+class LevelMenuItem(C.Structure):
+    _fields_ = [('label', Text), ('kind', U32), ('checked', U32)]
+
 class Node(C.Structure):
     _fields_ = [('parent', Size), ('is_section', U32), ('key', Text), ('entity', Entity), ('stale', U32)] + [
         (x, Text) for x in ['label', 'layout', 'form', 'loop_key']] + [
@@ -121,6 +124,8 @@ def load(path):
         'effects_release': (None, [Ptr]), 'complete': (U32, [Ptr, U64, U32, WorkspaceId, Text, Ptr]),
         'observe': (U32, [Ptr, C.POINTER(Workspace), Size, Ptr, Size, Ptr]),
         'strip_get': (C.POINTER(Strip), [Ptr, Entity, Ptr]), 'strip_free': (None, [C.POINTER(Strip)]),
+        'level_menu': (Size, [Ptr, Text, Ptr]), 'level_menu_item': (U32, [Ptr, Size, C.POINTER(LevelMenuItem)]),
+        'level_menu_choose': (U32, [Ptr, Size, Ptr, Ptr]),
     }
     for name, (result, args) in signatures.items():
         fn = getattr(lib, 'wheelhouse_' + name)
@@ -345,11 +350,11 @@ int main(void) {
         self.assertNotIn('host:h/convoy:multi/role:planner/session:s0', ids)
         self.assertNotIn(SUPERSEDED, ids)
         self.assertNotIn(LANDED, ids)
-        self.toggle_variable('Show finished')
+        self.choose(PROJECT, 'Show finished')
         _, nodes = self.snapshot()
         self.assertEqual([n.entity_id.string() for n in self.children(nodes, SUPERSEDED)], [cr('wheelhouse', 281)])
         self.assertIn(LANDED, [n.entity_id.string() for n in nodes])
-        self.toggle_variable('Issues')
+        self.choose(BUILD, 'Show issues')
         _, nodes = self.snapshot()
         self.assertNotIn(FIXTURE_ISSUE, [n.entity_id.string() for n in nodes])
 
@@ -479,16 +484,8 @@ int main(void) {
                 self.assertIn('project:p/convoy:' + state.lower(), ids)
             for state in ('Landed', 'Abandoned'):
                 self.assertEqual('project:p/convoy:' + state.lower() in ids, show)
-            controls = []
-            for node in nodes:
-                for index in range(node.first_control, node.first_control + node.control_count):
-                    control = Control()
-                    self.assertTrue(lib.wheelhouse_snapshot_control(snapshot, index, C.byref(control)))
-                    if control.label.string() == 'Show finished':
-                        controls.append(control)
-            self.assertEqual(len(controls), 1)
-            self.assertEqual(bool(controls[0].checked), show)
-            self.assertTrue(lib.wheelhouse_dispatch(self.core, snapshot, controls[0].action, None))
+            self.assertIn(('Show finished', show), self.level_menu(PROJECT))
+            self.choose(PROJECT, 'Show finished')
 
     def tearDown(self):
         for snapshot in self.snapshots:
@@ -517,16 +514,23 @@ int main(void) {
         lib.wheelhouse_effects_release(batch)
         return result
 
-    def toggle_variable(self, label):
-        snapshot, nodes = self.snapshot()
-        for node in nodes:
-            for index in range(node.first_control, node.first_control + node.control_count):
-                control = Control()
-                self.assertTrue(lib.wheelhouse_snapshot_control(snapshot, index, C.byref(control)))
-                if control.label.string() == label:
-                    self.assertTrue(lib.wheelhouse_dispatch(self.core, snapshot, control.action, None))
-                    return
-        self.fail('no control ' + label)
+    # The view menu of the level under a node, by its entity: its items'
+    # labels and whether each is checked.
+    def level_menu(self, entity):
+        _, nodes = self.snapshot()
+        key = next(n.key.string() for n in nodes if n.entity_id.string() == entity)
+        items = []
+        for index in range(lib.wheelhouse_level_menu(self.core, Text.of(key), None)):
+            item = LevelMenuItem()
+            self.assertTrue(lib.wheelhouse_level_menu_item(self.core, index, C.byref(item)))
+            items.append((item.label.string(), bool(item.checked)))
+        return items
+
+    # Choose the item with `label` from the view menu of the level under a node.
+    def choose(self, entity, label):
+        labels = [item for item, _ in self.level_menu(entity)]
+        self.assertIn(label, labels)
+        self.assertEqual(lib.wheelhouse_level_menu_choose(self.core, labels.index(label), None, None), 1)
 
     # Lifecycle scenario through the real daily-driver KDL and C ABI: an ended
     # workspace stays on its subject, follows Show finished, and remains focusable.
@@ -537,7 +541,7 @@ int main(void) {
         self.apply_fact(dict(convoy, set={}, unset=list(convoy['set'])))
         _, nodes = self.snapshot()
         self.assertTrue(any(n.workspace_id == 42 for n in nodes))
-        self.toggle_variable('Show finished')
+        self.choose(PROJECT, 'Show finished')
         snapshot, nodes = self.snapshot()
         retained = next(n for n in nodes if n.workspace_id == 42 and n.entity_id.string() == CONVOY)
         self.assertEqual((retained.entity_kind.string(), retained.entity_id.string(), retained.state), ('convoy', CONVOY, 3))
@@ -659,7 +663,7 @@ int main(void) {
             self.apply_fact(update('convoy', CONVOY, **{'subject.state': state}))
             _, nodes = self.snapshot()
             self.assertTrue(any(n.workspace_id == 42 for n in nodes))
-        self.toggle_variable('Show finished')
+        self.choose(PROJECT, 'Show finished')
         snapshot, nodes = self.snapshot()
         live = next(n for n in nodes if n.entity_id.string() == CONVOY and n.workspace_id == 42)
         self.assertEqual(self.values(snapshot, live)[2], 'ended')
@@ -801,16 +805,8 @@ int main(void) {
         snapshot, nodes = self.snapshot()
         original = next(n.key.string() for n in nodes if n.entity_id.string() == ISSUE)
         for checked in (True, False):
-            controls = []
-            for node in nodes:
-                for index in range(node.first_control, node.first_control + node.control_count):
-                    control = Control()
-                    self.assertTrue(lib.wheelhouse_snapshot_control(snapshot, index, C.byref(control)))
-                    if control.label.string() == 'Issues':
-                        controls.append(control)
-            self.assertEqual(len(controls), 1)
-            self.assertEqual((controls[0].value_kind, bool(controls[0].checked)), (1, checked))
-            self.assertTrue(lib.wheelhouse_dispatch(self.core, snapshot, controls[0].action, None))
+            self.assertIn(('Show issues', checked), self.level_menu(CONVOY))
+            self.choose(CONVOY, 'Show issues')
             snapshot, nodes = self.snapshot()
             self.assertEqual(any(n.entity_id.string() == ISSUE for n in nodes), not checked)
             self.assertTrue(any(n.entity_id.string() == CONVOY for n in nodes))

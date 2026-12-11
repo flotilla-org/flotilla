@@ -237,8 +237,8 @@ uishell_workspace_lifecycle_diagnostics(CFG_Node *window)
   //- A project's header is its project workspace (sidebar-headers.md, One
   //  row, one workspace): a click on it opens the workspace, leaving the
   //  project open (its disclosure collapses it). ⋯ in its status slot, as
-  //  a row's, opens the project workspace's menu, so it shows only once that
-  //  has something.
+  //  a row's, opens the project workspace's menu and its level's view, so it
+  //  shows before the workspace opens: the project's level offers sorts.
   {
     UIShell_SidebarNode project = {0};
     LifecycleCheck(uishell_workspace_lifecycle_find(state, str8_lit("project:p"), 0, &project) && project.state != WHEELHOUSE_LIVE,
@@ -249,7 +249,7 @@ uishell_workspace_lifecycle_diagnostics(CFG_Node *window)
     Vec2F32 title = {0};
     B32 more_closed = 0, more_open = 0, more_inside = 0, menu_opened = 0;
     Vec2F32 more_at = {0};
-    // Frames: 0-1 hover the header (no ⋯), 2 presses its title, 3 releases,
+    // Frames: 0-1 hover the header (⋯, for its view), 2 presses its title, 3 releases,
     // 4-5 hover it again (⋯, the workspace open), 6 presses ⋯, 7 releases,
     // 8 settles with its menu open.
     for(U32 frame = 0; frame < 9; frame++)
@@ -310,7 +310,7 @@ uishell_workspace_lifecycle_diagnostics(CFG_Node *window)
     uishell_sidebar_observe(state, &split);
     uishell_sidebar_refresh(state);
     uishell_workspace_lifecycle_find(state, str8_lit("project:p"), 0, &project);
-    LifecycleCheck(title.x > 0 && !more_closed, "a project with no open workspace or order shows no ⋯");
+    LifecycleCheck(title.x > 0 && more_closed, "a project with no open workspace or order shows ⋯ for its level's view");
     LifecycleCheck(project.state == WHEELHOUSE_LIVE && !project.collapsed, "a click on its header opens its workspace, and leaves it open");
     LifecycleCheck(more_open && more_inside && uishell_sidebar_close_kind(project) != UIShell_SidebarCloseKind_None,
                    "once open, it shows ⋯ in its status slot, as a row does, for the workspace's menu, which leads with its close");

@@ -312,6 +312,31 @@ uishell_logical_display(UIShell_LogicalText *t, U64 depth, UIShell_SidebarState 
   }
 }
 
+// Each level with a view of its own (its menu offers Reset): its Show
+// filters, on or off, and the order chosen.
+internal void
+uishell_logical_views(UIShell_LogicalText *t, U64 depth, UIShell_SidebarState *state)
+{
+  for(U64 i = 0; i < uishell_sidebar_node_count(state); i++)
+  {
+    UIShell_SidebarNode node = {0}; uishell_sidebar_node(state, i, &node);
+    U64 count = uishell_sidebar_level_menu_read(state, node);
+    WheelhouseLevelMenuItem last = {0};
+    if(!count || !wheelhouse_level_menu_item(state->core, count-1, &last) || last.kind != WHEELHOUSE_LEVEL_MENU_ACTION) { continue; }
+    String8List checked = {0};
+    for(U64 c = 0; c+1 < count; c++)
+    {
+      WheelhouseLevelMenuItem item = {0};
+      if(!wheelhouse_level_menu_item(state->core, c, &item)) { continue; }
+      String8 label = uishell_sidebar_string(item.label);
+      if(item.kind == WHEELHOUSE_LEVEL_MENU_CHECK) { str8_list_pushf(t->arena, &checked, "%S=%s", label, item.checked ? "on" : "off"); }
+      else if(item.checked) { str8_list_push(t->arena, &checked, push_str8_copy(t->arena, label)); }
+    }
+    String8 labels = str8_list_join(t->arena, &checked, &(StringJoin){.sep = str8_lit(", ")});
+    uishell_logical_linef(t, depth, "view %S/%S: %S", uishell_sidebar_string(node.entity.kind), uishell_sidebar_string(node.entity.id), labels);
+  }
+}
+
 internal void
 uishell_logical_rows(UIShell_LogicalText *t, U64 depth, UIShell_SidebarState *state)
 {
@@ -452,6 +477,7 @@ uishell_logical_sidebar(UIShell_LogicalText *t, U64 depth, CFG_Node *window)
   else
   {
     uishell_logical_display(t, depth+1, state);
+    uishell_logical_views(t, depth+1, state);
     uishell_logical_linef(t, depth+1, "rows");
     uishell_logical_rows(t, depth+2, state);
     uishell_logical_linef(t, depth+1, "orders");

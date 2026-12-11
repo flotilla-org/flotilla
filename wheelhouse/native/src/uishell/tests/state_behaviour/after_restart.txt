@@ -47,8 +47,7 @@ window 1
         panel weight=0.28
           tab text view=workspace:"u:2" expression="query:output" selected
   sidebar
-    display show-issues=off
-    display show-finished=off
+    view convoy/project:p/convoy:build: Show issues=off, Show finished=off
     rows
       region "Projects"
         row project/project:p "Example project" openable collapsed

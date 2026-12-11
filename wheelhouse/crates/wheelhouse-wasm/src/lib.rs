@@ -4,11 +4,13 @@
 //! state by intent. The TypeScript types are generated from `types`.
 use tsify::{Ts, Tsify};
 use wasm_bindgen::prelude::*;
-use wheelhouse_core::{stream::SubscriptionId, MetadataPatch, Sidebar, WorkspaceId};
+use wheelhouse_core::{
+    sidebar::LevelMenuItem as CoreLevelMenuItem, stream::SubscriptionId, MetadataPatch, PlacementKey, Sidebar, WorkspaceId,
+};
 
 pub mod arrangement;
 pub mod types;
-use types::{Delta, Intent, Receipt, View};
+use types::{Delta, Intent, LevelMenuItem, Receipt, View};
 
 #[cfg(test)]
 mod tests;
@@ -16,6 +18,8 @@ mod tests;
 #[wasm_bindgen]
 pub struct Core {
     sidebar: Sidebar,
+    /// The level menu levelMenu last read.
+    level_menu: Vec<CoreLevelMenuItem>,
 }
 
 fn error(message: impl ToString) -> JsError {
@@ -32,7 +36,7 @@ impl Core {
     /// A sidebar configured with a template catalog (KDL).
     #[wasm_bindgen(constructor)]
     pub fn new(config_kdl: &str) -> Result<Core, JsError> {
-        Ok(Self { sidebar: Sidebar::new(config_kdl).map_err(error)? })
+        Ok(Self { sidebar: Sidebar::new(config_kdl).map_err(error)?, level_menu: vec![] })
     }
 
     /// Apply a batch of patches from `provider` (a subscription ID), as JSON
@@ -79,6 +83,28 @@ impl Core {
     #[wasm_bindgen(js_name = applyIntent)]
     pub fn apply_intent(&mut self, intent: Ts<Intent>) -> Result<Ts<Receipt>, JsError> {
         let intent = intent.to_rust()?.read().map_err(error)?;
+        Ok(Receipt::from(self.sidebar.apply_intent(intent)).into_ts()?)
+    }
+
+    /// The view menu of the level under the node with `key` (a key a delta
+    /// gave; empty: the top level): Show filters, then orders, then Reset.
+    /// Its items stay choosable until the next call.
+    #[wasm_bindgen(js_name = levelMenu)]
+    pub fn level_menu(&mut self, key: &str) -> Result<Vec<Ts<LevelMenuItem>>, JsError> {
+        let key = if key.is_empty() {
+            PlacementKey::default()
+        } else {
+            PlacementKey::decode(key).ok_or_else(|| error("malformed placement key"))?
+        };
+        self.level_menu = self.sidebar.level_menu(&key);
+        self.level_menu.iter().map(|item| Ok(LevelMenuItem::from(item).into_ts()?)).collect()
+    }
+
+    /// Choose item `index` of the menu levelMenu last read, as applyIntent
+    /// would its intent.
+    #[wasm_bindgen(js_name = chooseLevelMenu)]
+    pub fn choose_level_menu(&mut self, index: usize) -> Result<Ts<Receipt>, JsError> {
+        let intent = self.level_menu.get(index).ok_or_else(|| error("no such level menu item"))?.intent.clone();
         Ok(Receipt::from(self.sidebar.apply_intent(intent)).into_ts()?)
     }
 

@@ -655,18 +655,7 @@ uishell_sidebar_chip_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit *sp
     ok = wheelhouse_observe(fixture.core, &retained, 1, 0, 0, 0) && ok;
     String8 terminal_patch = str8_lit(ChipPatch("session", ChipSession, "\"set\":{\"subject.state\":{\"value\":{\"type\":\"text\",\"value\":\"Ended\"}}},\"unset\":[]"));
     ok = wheelhouse_apply_patch_json(fixture.core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(terminal_patch), 0) && ok;
-    uishell_sidebar_refresh(&fixture);
-    B32 toggled = 0;
-    for(U64 i = 0; !toggled && i < uishell_sidebar_node_count(&fixture); i++)
-    {
-      UIShell_SidebarNode node = {0}; uishell_sidebar_node(&fixture, i, &node);
-      for(U64 c = 0; c < node.control_count; c++)
-      {
-        WheelhouseControl control = {0}; control = uishell_sidebar_node_control(&fixture, node, c);
-        if(str8_match(uishell_sidebar_string(control.label), str8_lit("Show finished"), 0))
-        { toggled = uishell_sidebar_intend(&fixture, uishell_sidebar_control_intent(control), 0); break; }
-      }
-    }
+    // Its open workspace keeps the ended session's row (sidebar-rules.md, 13).
     uishell_sidebar_refresh(&fixture);
     B32 ended_chip = 0;
     for(U64 i = 0; i < uishell_sidebar_node_count(&fixture); i++)
@@ -688,8 +677,8 @@ uishell_sidebar_chip_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit *sp
         }
       }
     }
-    ok = toggled && ended_chip && ok;
-    if(!toggled || !ended_chip) { fprintf(stderr, "FAIL retained chip setup: materialized %d toggled %d ended %d\n", materialized, toggled, ended_chip); }
+    ok = ended_chip && ok;
+    if(!ended_chip) { fprintf(stderr, "FAIL retained chip setup: materialized %d ended %d\n", materialized, ended_chip); }
   }
   else { ok = 0; }
   if(!faded || !whole) { ok = 0; fprintf(stderr, "FAIL chip fade: across widths, faded %d whole %d\n", faded, whole); }

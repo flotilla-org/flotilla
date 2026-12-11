@@ -3084,6 +3084,53 @@ uishell_sidebar_order_reset_button(UIShell_SidebarState *state, String8 loop)
   }
 }
 
+// The view menu of the level under a node (sidebar-rules.md, decision 10):
+// the core gives its items, labelled and checked, and applies the one
+// chosen. Read only while a menu is built.
+internal U64
+uishell_sidebar_level_menu_read(UIShell_SidebarState *state, UIShell_SidebarNode node)
+{
+  char *error = 0;
+  U64 count = wheelhouse_level_menu(state->core, node.key, &error);
+  if(error) { wheelhouse_string_free(error); }
+  return count;
+}
+
+// A row menu's width with its level's view items in it, each as drawn.
+internal F32
+uishell_sidebar_level_menu_width(UIShell_SidebarState *state, UIShell_SidebarNode node, F32 row_width)
+{
+  String8 labels[16];
+  U64 count = Min(uishell_sidebar_level_menu_read(state, node), ArrayCount(labels));
+  for(U64 i = 0; i < count; i++)
+  {
+    WheelhouseLevelMenuItem item = {0};
+    wheelhouse_level_menu_item(state->core, i, &item);
+    labels[i] = push_str8f(ui_build_arena(), "\xe2\x9c\x93 %S", uishell_sidebar_string(item.label));
+  }
+  return Max(row_width, uishell_sidebar_menu_width(labels, count));
+}
+
+internal void
+uishell_sidebar_level_menu_buttons(UIShell_SidebarState *state, UIShell_SidebarNode node)
+{
+  U64 count = uishell_sidebar_level_menu_read(state, node);
+  for(U64 i = 0; i < count; i++)
+  {
+    WheelhouseLevelMenuItem item = {0};
+    if(!wheelhouse_level_menu_item(state->core, i, &item)) { break; }
+    String8 label = uishell_sidebar_string(item.label);
+    if(!ui_clicked(ui_buttonf("%s%S###level_%I64u", item.checked ? "\xe2\x9c\x93 " : "", label, i))) { continue; }
+    uishell_sidebar_labels_invalidate(state);
+    char *error = 0;
+    B32 ok = wheelhouse_level_menu_choose(state->core, i, 0, &error) == WHEELHOUSE_INTENT_ACCEPTED;
+    uishell_sidebar_result(state, ok, error);
+    ui_ctx_menu_close();
+    rd_request_frame();
+    break;
+  }
+}
+
 internal UIShell_SidebarIntent
 uishell_sidebar_entry_signal(UIShell_SidebarState *state, RD_WindowState *ws,
                              UIShell_SidebarNode node, U64 node_index, UI_Signal sig, String8 context,
@@ -3169,22 +3216,24 @@ uishell_sidebar_entry_signal(UIShell_SidebarState *state, RD_WindowState *ws,
     // reordered. New workspace is the header's +.
     UI_Key menu_key = ui_key_from_stringf(sig.box->key, "project_menu");
     String8 items_loop = uishell_sidebar_project_items_loop(state, node_index);
-    UIShell_SidebarMenu(menu_key, uishell_sidebar_row_menu_width(node, close_kind))
+    UIShell_SidebarMenu(menu_key, uishell_sidebar_level_menu_width(state, node, uishell_sidebar_row_menu_width(node, close_kind)))
     {
       if(close_kind != UIShell_SidebarCloseKind_None && ui_clicked(ui_button(uishell_sidebar_close_label(close_kind))))
       { uishell_sidebar_close_workspace(ws, node, close_kind); ui_ctx_menu_close(); }
       uishell_sidebar_discard_button(ws, node, close_kind);
       uishell_sidebar_layout_buttons(node);
+      uishell_sidebar_level_menu_buttons(state, node);
       if(items_loop.size && uishell_sidebar_order_saved(state, items_loop)) { uishell_sidebar_order_reset_button(state, items_loop); }
     }
     // An empty menu doesn't open.
     B32 has_menu = close_kind != UIShell_SidebarCloseKind_None || (items_loop.size && uishell_sidebar_order_saved(state, items_loop));
-    if(ui_right_clicked(sig) && has_menu) { uishell_sidebar_menu_open_at_pointer(menu_key, sig.box); }
+    if(ui_right_clicked(sig) && (has_menu || uishell_sidebar_level_menu_read(state, node)))
+    { uishell_sidebar_menu_open_at_pointer(menu_key, sig.box); }
   }
   else if(subject)
   {
     UI_Key menu_key = ui_key_from_stringf(sig.box->key, "subject_menu");
-    UIShell_SidebarMenu(menu_key, uishell_sidebar_row_menu_width(node, close_kind))
+    UIShell_SidebarMenu(menu_key, uishell_sidebar_level_menu_width(state, node, uishell_sidebar_row_menu_width(node, close_kind)))
     {
       // As a workspace row's, it leads with the close the core chooses.
       if(close_kind != UIShell_SidebarCloseKind_None && ui_clicked(ui_button(uishell_sidebar_close_label(close_kind))))
@@ -3200,6 +3249,7 @@ uishell_sidebar_entry_signal(UIShell_SidebarState *state, RD_WindowState *ws,
       }
       uishell_sidebar_layout_buttons(node);
       uishell_sidebar_discard_button(ws, node, close_kind);
+      uishell_sidebar_level_menu_buttons(state, node);
       if(ordered) { uishell_sidebar_order_reset_button(state, loop); }
     }
     if(ui_right_clicked(sig)) { uishell_sidebar_menu_open_at_pointer(menu_key, sig.box); }
@@ -5283,11 +5333,12 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
             }
             UIShell_SidebarCloseKind close = uishell_sidebar_close_kind(node);
             // A header's menu is a right-click on it, or ⋯ in its status slot
-            // as a row's is: a group's, or a project's workspace's while that
-            // has an item (uishell_sidebar_entry_signal builds them).
+            // as a row's is: a group's, or a project's (its workspace's items
+            // and its level's view; uishell_sidebar_entry_signal builds them).
+            // Whether a project's has items is asked only as ⋯ is clicked, so
+            // an idle frame asks the core nothing.
             String8 items_loop = project_header ? uishell_sidebar_project_items_loop(state, i) : str8_zero();
-            B32 header_menu = local_header ||
-              (project_header && (close != UIShell_SidebarCloseKind_None || (items_loop.size && uishell_sidebar_order_saved(state, items_loop))));
+            B32 header_menu = local_header || project_header;
             UI_Key menu_key = ui_key_from_stringf(r.row->key, local_header ? "group_menu" : project_header ? "project_menu" :
                                                   uishell_sidebar_is_subject(node) ? "subject_menu" : "workspace_menu");
             r.menu = project ? header_menu : (close != UIShell_SidebarCloseKind_None || uishell_sidebar_is_subject(node));
@@ -5315,8 +5366,12 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
               CFG_Node *window = cfg_node_from_id(ws->cfg_id);
               UIShell_LocalGroup *group = local_header ? uishell_sidebar_local_group(window, uishell_sidebar_string(node.entity.id)) : 0;
               F32 width = local_header ? uishell_sidebar_local_menu_width(state, window, 0, group) : uishell_sidebar_row_menu_width(node, close);
+              if(project_header || uishell_sidebar_is_subject(node)) { width = uishell_sidebar_level_menu_width(state, node, width); }
+              // An empty menu doesn't open.
+              B32 items = !project_header || close != UIShell_SidebarCloseKind_None ||
+                (items_loop.size && uishell_sidebar_order_saved(state, items_loop)) || uishell_sidebar_level_menu_read(state, node);
               state->confirm_delete = 0;
-              ui_ctx_menu_open(menu_key, r.more.box->key, v2f32(dim_2f32(r.more.box->rect).x-width, dim_2f32(r.more.box->rect).y));
+              if(items) { ui_ctx_menu_open(menu_key, r.more.box->key, v2f32(dim_2f32(r.more.box->rect).x-width, dim_2f32(r.more.box->rect).y)); }
             }
             // Project cards already stop short of the margin.
             ui_spacer(ui_px(4.f+(owner == WHEELHOUSE_NONE ? side_margin : 0), 1));
@@ -6523,19 +6578,13 @@ uishell_sidebar_diagnostics(CFG_Node *window)
          tree.root->first->tabs.count == 1 && tree.root->last->tabs.count == 2;
     // Authoritative end and focus retain the host's user-selected overflow tab
     // and panel identities, including content that the producer did not create.
-    String8 daily = str8_cstring((char *)uishell_sidebar_daily_config), finished = str8_lit("\"show-finished\" type=\"bool\" default=false");
-    U64 finished_at = str8_find_needle(daily, 0, finished, 0);
-    String8 retained_config = push_str8f(scratch.arena, "%S\"show-finished\" type=\"bool\" default=true%S",
-                                        str8_prefix(daily, finished_at), str8_skip(daily, finished_at+finished.size));
-    error = 0;
-    B32 retained_call_ok = finished_at < daily.size && wheelhouse_configure(state->core, uishell_sidebar_text(retained_config), &error);
-    ok = uishell_sidebar_result(state, retained_call_ok, error) && ok;
+    // The ended subject's open workspace keeps its row (sidebar-rules.md, 13).
     WheelhouseFact end_fact = {0};
     end_fact.key = uishell_sidebar_text(str8_lit("subject.state"));
     end_fact.kind = WHEELHOUSE_FACT_TEXT;
     end_fact.text = uishell_sidebar_text(str8_lit("Landed"));
     error = 0;
-    retained_call_ok = wheelhouse_apply_entity(state->core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(str8_lit("convoy")),
+    B32 retained_call_ok = wheelhouse_apply_entity(state->core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(str8_lit("convoy")),
       uishell_sidebar_text(str8_lit(UIShell_FixtureMulti)), uishell_sidebar_text(str8_lit("flotilla-tables")), &end_fact, 1, &error);
     ok = uishell_sidebar_result(state, retained_call_ok, error) && ok;
     uishell_sidebar_refresh(state);
@@ -6623,6 +6672,36 @@ uishell_sidebar_diagnostics(CFG_Node *window)
                  rd_cfg_from_view(tree.root->last->selected_tab) == tools_tab;
     fprintf(stderr, "Sidebar unavailable restore diagnostics: %s\n", restore_ok ? "passed" : "FAILED");
     ok = restore_ok && ok;
+    // A level's view menu (sidebar-rules.md, decision 10) comes from the
+    // core: the project's Show finished, its orders, and Reset once it has
+    // a view; choosing an item applies it.
+    B32 menu_ok = 0;
+    for(U64 i = 0; i < uishell_sidebar_node_count(state); i++)
+    {
+      UIShell_SidebarNode node = {0}; uishell_sidebar_node(state, i, &node);
+      if(!str8_match(uishell_sidebar_string(node.entity.kind), str8_lit("project"), 0)) { continue; }
+      String8 expected[] = {str8_lit("Show finished"), str8_lit("Default order"), str8_lit("Sort by name"), str8_lit("Sort by state")};
+      U64 count = uishell_sidebar_level_menu_read(state, node);
+      menu_ok = count == ArrayCount(expected);
+      for(U64 c = 0; menu_ok && c < count; c++)
+      {
+        WheelhouseLevelMenuItem item = {0};
+        menu_ok = wheelhouse_level_menu_item(state->core, c, &item) && str8_match(uishell_sidebar_string(item.label), expected[c], 0) &&
+          item.checked == (c == 1) && item.kind == (c == 0 ? WHEELHOUSE_LEVEL_MENU_CHECK : WHEELHOUSE_LEVEL_MENU_RADIO);
+      }
+      menu_ok = menu_ok && wheelhouse_level_menu_choose(state->core, 0, 0, 0) == WHEELHOUSE_INTENT_ACCEPTED;
+      uishell_sidebar_refresh(state);
+      WheelhouseLevelMenuItem shown = {0}, reset = {0};
+      count = uishell_sidebar_level_menu_read(state, node);
+      menu_ok = menu_ok && count == ArrayCount(expected)+1 && wheelhouse_level_menu_item(state->core, 0, &shown) && shown.checked &&
+        wheelhouse_level_menu_item(state->core, count-1, &reset) && reset.kind == WHEELHOUSE_LEVEL_MENU_ACTION &&
+        wheelhouse_level_menu_choose(state->core, count-1, 0, 0) == WHEELHOUSE_INTENT_ACCEPTED;
+      uishell_sidebar_refresh(state);
+      menu_ok = menu_ok && uishell_sidebar_level_menu_read(state, node) == ArrayCount(expected);
+      break;
+    }
+    if(!menu_ok) { fprintf(stderr, "FAIL level menu: the project's view menu\n"); }
+    ok = menu_ok && ok;
   }
   ok = markers_ok && ok;
   ok = ok && selection_ok && reorder_ok && coverage_ok && disclosure_ok;

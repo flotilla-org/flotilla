@@ -454,6 +454,25 @@ state_click(RD_WindowState *ws, UIShell_SidebarIntent action)
   state_frame(ws);
 }
 
+// Chooses the item labelled `label` from the view menu of the level under
+// a node, as clicking it in the node's menu does.
+internal void
+state_level_choose(RD_WindowState *ws, String8 kind, String8 id, String8 label)
+{
+  UIShell_SidebarState *state = ws->sidebar;
+  UIShell_SidebarNode node = {0};
+  StateCheck(state_find(state, kind, id, &node));
+  U64 items = uishell_sidebar_level_menu_read(state, node);
+  U64 chosen = items;
+  for(U64 i = 0; i < items && chosen == items; i++)
+  {
+    WheelhouseLevelMenuItem item = {0};
+    if(wheelhouse_level_menu_item(state->core, i, &item) && str8_match(uishell_sidebar_string(item.label), label, 0)) { chosen = i; }
+  }
+  StateCheck(chosen < items && wheelhouse_level_menu_choose(state->core, chosen, 0, 0) == WHEELHOUSE_INTENT_ACCEPTED);
+  state_frame(ws);
+}
+
 // Opens a subject's workspace from its row, as clicking it does.
 internal CFG_Node *
 state_open_subject(RD_WindowState *ws, String8 kind, String8 id)
@@ -840,12 +859,7 @@ state_has_view_state(RD_ViewAddress view)
 internal void
 state_toggle_finished(RD_WindowState *ws)
 {
-  UIShell_DisplayControlIterator it = {ws->sidebar};
-  WheelhouseControl control = {0}; WheelhouseText name = {0};
-  UIShell_SidebarIntent toggle = {0};
-  while(uishell_sidebar_next_persistent_control(&it, &control, &name))
-  { if(str8_match(uishell_sidebar_string(name), str8_lit("show-finished"), 0)) { toggle = uishell_sidebar_control_intent(control); break; } }
-  state_click(ws, toggle);
+  state_level_choose(ws, str8_lit("project"), str8_lit("project:p"), str8_lit("Show finished"));
 }
 
 // Opens session coder's workspace from its row, kept or not. Its convoy
@@ -1360,15 +1374,10 @@ entry_point(CmdLine *cmdline)
   state_producer(state);
   state_frame(ws);
 
-  //- Sidebar: a display variable off, a project collapsed, and the
-  // Workspaces group's rows reordered.
+  //- Sidebar: a convoy's issues hidden from its view menu, a project
+  // collapsed, and the Workspaces group's rows reordered.
   {
-    UIShell_DisplayControlIterator it = {state};
-    WheelhouseControl control = {0}; WheelhouseText name = {0};
-    UIShell_SidebarIntent toggle = {0};
-    while(uishell_sidebar_next_persistent_control(&it, &control, &name))
-    { if(str8_match(uishell_sidebar_string(name), str8_lit("show-issues"), 0)) { toggle = uishell_sidebar_control_intent(control); break; } }
-    state_click(ws, toggle);
+    state_level_choose(ws, str8_lit("convoy"), str8_lit("project:p/convoy:build"), str8_lit("Show issues"));
     UIShell_SidebarNode project = {0};
     StateCheck(state_find(state, str8_lit("project"), str8_lit("project:p"), &project) && !project.collapsed);
     state_click(ws, uishell_sidebar_toggle_intent(project));
@@ -2847,13 +2856,8 @@ entry_point(CmdLine *cmdline)
   {
     state = ws->sidebar;
     String8 path = push_str8f(scratch.arena, "%S/dashboard.record", state->records_dir);
-    UIShell_DisplayControlIterator it = {state};
-    WheelhouseControl control = {0}; WheelhouseText name = {0};
-    UIShell_SidebarIntent toggle = {0};
-    while(uishell_sidebar_next_persistent_control(&it, &control, &name))
-    { if(str8_match(uishell_sidebar_string(name), str8_lit("show-finished"), 0)) { toggle = uishell_sidebar_control_intent(control); break; } }
     String8 before = data_from_file_path(scratch.arena, path);
-    state_click(ws, toggle);
+    state_toggle_finished(ws);
     U64 now = 1000000;
     uishell_sidebar_records_save(state, now, 0);
     uishell_sidebar_records_save(state, now+999, 0);
@@ -2866,7 +2870,7 @@ entry_point(CmdLine *cmdline)
     // A write that fails (here a directory where the record goes; on
     // Windows, a reader holding the file) is tried again a second later,
     // with nothing else changing.
-    state_click(ws, toggle);
+    state_toggle_finished(ws);
     delete_file_at_path(path);
     String8 blocker = push_str8f(scratch.arena, "%S/blocker", path);
     make_directory(path);

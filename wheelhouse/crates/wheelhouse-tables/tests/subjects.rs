@@ -15,7 +15,8 @@ use binnacle_described_http::Endpoint;
 use binnacle_testkit::fake_tables::{FakeTable, FakeTables, Running, Step};
 use serde_json::{json, Value as Json};
 use support::*;
-use wheelhouse_core::{DisplayVariableValue, MetadataPatch, MetadataTarget, Sidebar};
+use wheelhouse_core::sidebar::Action;
+use wheelhouse_core::{MetadataPatch, MetadataTarget, PlacementKey, Sidebar};
 use wheelhouse_tables::Provider;
 
 const CR: &str = "forge:github/repo:org%2Frepo/cr:5";
@@ -51,12 +52,13 @@ fn the_tree_is_projects_and_their_convoys_by_parent() {
 }
 
 /// A convoy's running sessions are rows under it; an ended one isn't,
-/// whatever Show finished says.
+/// whatever its view's Show finished says.
 #[test]
 fn a_convoy_shows_only_its_running_sessions() {
     let mut fleet = crewed();
     fleet.upsert("agent_session", json!(["feta", "s2"]), session("s2", "c1", "ended", "Ended"));
-    fleet.sidebar.set_display_variable("show-finished", Some(DisplayVariableValue::Bool(true))).unwrap();
+    let key = PlacementKey::Subject(fleet.entity("convoy", "project:wheelhouse/convoy:c1"));
+    fleet.sidebar.dispatch(Action::SetLevelShow { key, name: "finished".into(), show: true }).unwrap();
     assert_eq!(fleet.tree(), crewed_tree());
     fleet.upsert("agent_session", json!(["feta", "s1"]), session("s1", "c1", "coder", "Ended"));
     assert_eq!(fleet.tree(), convoy_tree());
@@ -96,7 +98,8 @@ fn finished_convoys_show_only_with_show_finished() {
     fleet.rows("projects", vec![project("wheelhouse", "Wheelhouse")]);
     fleet.rows("convoys", vec![convoy("c1", "wheelhouse", "coder", "Active"), convoy("c2", "wheelhouse", "landed", "Landed")]);
     assert_eq!(fleet.tree(), convoy_tree());
-    fleet.sidebar.set_display_variable("show-finished", Some(DisplayVariableValue::Bool(true))).unwrap();
+    let key = PlacementKey::Subject(fleet.entity("project", "project:wheelhouse"));
+    fleet.sidebar.dispatch(Action::SetLevelShow { key, name: "finished".into(), show: true }).unwrap();
     assert_eq!(fleet.tree(), tree(&[(0, "project", "Wheelhouse"), (1, "convoy", "coder"), (1, "convoy", "landed")]));
 }
 

@@ -55,8 +55,6 @@ window 1
         panel weight=0.28
           tab text view=workspace:"u:2" expression="query:output" selected
   sidebar
-    display show-issues=off
-    display show-finished=off
     rows
       region "Projects"
         row project/p "Example project" openable
@@ -75,6 +73,7 @@ window 1
             row cr/forge:fixture/repo:flotilla-org%2Fcleat/cr:1000 "flotilla-org/cleat!1000" layout=inline
             row cr/forge:fixture/repo:flotilla-org%2Fwheelhouse/cr:2508 "flotilla-org/wheelhouse!2508" layout=inline
             row cr/forge:fixture/repo:flotilla-org%2Fwheelhouse/cr:281 "flotilla-org/wheelhouse!281" layout=inline
+            row issue/forge:fixture/repo:flotilla-org%2Fwheelhouse/issue:137 "flotilla-org/wheelhouse#137" layout=inline
         row vessel/chip-v "Subject workspace" live
         row vessel/multi "Example workspace" live status="ended"
       region "Git"

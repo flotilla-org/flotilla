@@ -10,9 +10,7 @@ use common::{entity, patch, refs, text, Feed};
 use wheelhouse_core::presentation::{PlacementNode, PresentationState, Role, Section, SurfaceSnapshot, UNPLACED_WORKSPACES_SECTION};
 use wheelhouse_core::sidebar::{Action, Workspace};
 use wheelhouse_core::stream::StreamView;
-use wheelhouse_core::{
-    tab_workspace_id, DisplayVariableValue, EntityRef, MetadataPatch, MetadataTarget, MetadataValue, PlacementKey, Sidebar,
-};
+use wheelhouse_core::{tab_workspace_id, EntityRef, MetadataPatch, MetadataTarget, MetadataValue, PlacementKey, Sidebar};
 
 const DAILY_DRIVER: &str = include_str!("../../../data/sidebar/daily-driver.kdl");
 
@@ -357,7 +355,11 @@ fn deltas_build_the_snapshot() {
 enum Step {
     Feed(u64, Vec<MetadataPatch>),
     Observe(Vec<Workspace>),
-    Variable(&'static str, bool),
+    /// A level's Show filter turned on or off, under the parent given.
+    Show(EntityRef, &'static str, bool),
+    Sort(EntityRef, Option<&'static str>),
+    Order(wheelhouse_core::PlacementLoopKey, Vec<EntityRef>),
+    Reset(EntityRef),
     Toggle(PlacementKey),
 }
 
@@ -378,7 +380,20 @@ impl Twin {
         match step {
             Step::Feed(now, patches) => sidebar.feed(*now, patches.clone()),
             Step::Observe(workspaces) => sidebar.observe(workspaces.clone(), vec![]),
-            Step::Variable(name, value) => sidebar.set_display_variable(name, Some(DisplayVariableValue::Bool(*value))).unwrap(),
+            Step::Sort(parent, sort) => {
+                let key = PlacementKey::Subject(parent.clone());
+                sidebar.dispatch(Action::SetLevelSort { key, sort: sort.map(str::to_owned) }).unwrap();
+            }
+            Step::Order(loop_key, order) => {
+                sidebar.set_sibling_order(loop_key.clone(), order.clone()).unwrap();
+            }
+            Step::Reset(parent) => {
+                sidebar.dispatch(Action::ResetLevel { key: PlacementKey::Subject(parent.clone()) }).unwrap();
+            }
+            Step::Show(parent, name, show) => {
+                let key = PlacementKey::Subject(parent.clone());
+                sidebar.dispatch(Action::SetLevelShow { key, name: (*name).into(), show: *show }).unwrap();
+            }
             Step::Toggle(key) => {
                 sidebar.dispatch(Action::TogglePlacement { key: key.clone() }).unwrap();
             }
@@ -438,7 +453,7 @@ fn an_open_subject_stays_under_its_parent_whatever_hides_it() {
             bind(3, &issue),
         ],
     );
-    twin.step("Issues off", Step::Variable("show-issues", false));
+    twin.step("Issues off", Step::Show(c.clone(), "issues", false));
     let closed = twin.feed("the session ending", 200, [subject("session", "s", "coder", [c.clone()], "Ended")]);
     for entity in [&session, &done, &issue] {
         assert!(appearances(&closed, entity).is_empty(), "closed, {entity:?} is hidden");
@@ -487,13 +502,13 @@ fn home_is_the_first_parent_shown() {
     assert_eq!(parent_of(&home[0]), &b);
     assert_eq!(child(&home[0], &cr).role, Role::Chip, "its children come with it");
 
-    let shown = twin.step("its first parent shown", Step::Variable("show-finished", true));
+    let shown = twin.step("its first parent shown", Step::Show(p.clone(), "finished", true));
     let home = homes(&shown, &sub);
     assert_eq!(parent_of(&home[0]), &a, "home under the first parent by address once it is shown");
     let under_b = child(&child(&tree(&shown).nodes[0], &b), &sub);
     assert!(under_b.reference && under_b.children.is_empty());
     assert_eq!(under_b.key, PlacementKey::Reference { parent: b.clone(), subject: sub.clone() });
-    twin.step("Show finished off", Step::Variable("show-finished", false));
+    twin.step("Show finished off", Step::Show(p.clone(), "finished", false));
 
     // A shown parent that sorts first comes, and goes.
     let a0 = entity("convoy", "a0");
@@ -537,13 +552,13 @@ fn kept_evaluation_matches_a_fresh_one() {
         500,
         [convoy("a0", p.clone()), subject("cr", "r", "R", [entity("convoy", "a0"), a.clone(), b.clone()], "Open")],
     );
-    twin.step("Issues off", Step::Variable("show-issues", false));
+    twin.step("Issues off", Step::Show(a.clone(), "issues", false));
     twin.feed("the issue bound", 600, [bind(4, &entity("issue", "i"))]);
     twin.step("the issue opened", Step::Observe(vec![workspace(4, "issue")]));
-    twin.step("Show finished on", Step::Variable("show-finished", true));
-    twin.step("Show finished off", Step::Variable("show-finished", false));
+    twin.step("Show finished on", Step::Show(p.clone(), "finished", true));
+    twin.step("Show finished off", Step::Show(p.clone(), "finished", false));
     twin.step("the issue closed", Step::Observe(vec![]));
-    twin.step("Issues on", Step::Variable("show-issues", true));
+    twin.step("Issues on", Step::Show(a.clone(), "issues", true));
     let shown = twin.feed("the cr closing its links", 700, [subject("cr", "r", "R", [b.clone()], "Open")]);
     assert_eq!(parent_of(&homes(&shown, &r)[0]), &b);
 }
@@ -670,12 +685,12 @@ fn an_open_subject_under_a_hidden_parent_reveals_it() {
     assert!(!session_node.revealed, "the open session itself isn't marked");
     assert!(appearances(&open, &other).is_empty(), "its landed sibling stays hidden");
     assert!(tree(&open).nodes.iter().all(|node| node.entity == p), "nothing at the top");
-    let finished = twin.step("Show finished on", Step::Variable("show-finished", true));
+    let finished = twin.step("Show finished on", Step::Show(p.clone(), "finished", true));
     let shown = homes(&finished, &done);
     assert_eq!(shown.len(), 1);
     assert!(!shown[0].revealed, "shown by the filter, it isn't marked");
     assert_eq!(appearances(&finished, &other).len(), 1);
-    let hidden = twin.step("Show finished off", Step::Variable("show-finished", false));
+    let hidden = twin.step("Show finished off", Step::Show(p.clone(), "finished", false));
     assert!(homes(&hidden, &done)[0].revealed);
     let closed = twin.step("its workspace closing", Step::Observe(vec![]));
     assert!(appearances(&closed, &session).is_empty());
@@ -815,4 +830,173 @@ fn a_hidden_child_shows_when_its_own_facts_change() {
     assert_eq!(segment(&child(&child(&project_node, &c), &session)), "session");
     let ended = twin.feed("the session ending again", 300, [subject("session", "s", "coder", [c.clone()], "Ended")]);
     assert!(appearances(&ended, &session).is_empty());
+}
+
+/// Each level shows what its own view turns on (decisions 10 and 12): a
+/// project's finished convoys with Show finished on for that project only,
+/// a convoy's issues until Show issues is off for that convoy. Reset
+/// returns the level to its template's defaults.
+#[test]
+fn each_level_shows_what_its_own_view_turns_on() {
+    let (p, q) = (entity("project", "p"), entity("project", "q"));
+    let (a, b, done, done_q) = (entity("convoy", "a"), entity("convoy", "b"), entity("convoy", "done"), entity("convoy", "done-q"));
+    let (i, j) = (entity("issue", "i"), entity("issue", "j"));
+    let mut twin = Twin::new();
+    let fleet = twin.feed(
+        "two projects, each with a landed convoy, and two convoys with an issue each",
+        100,
+        [
+            project(),
+            subject("project", "q", "Q", [], "Active"),
+            convoy("a", p.clone()),
+            convoy("b", p.clone()),
+            landed("done", p.clone()),
+            landed("done-q", q.clone()),
+            subject("issue", "i", "I", [a.clone()], "Open"),
+            subject("issue", "j", "J", [b.clone()], "Open"),
+        ],
+    );
+    assert!(appearances(&fleet, &done).is_empty() && appearances(&fleet, &done_q).is_empty(), "finished is hidden by default");
+    assert!(!appearances(&fleet, &i).is_empty() && !appearances(&fleet, &j).is_empty(), "issues show by default");
+    let shown = twin.step("Show finished on for p", Step::Show(p.clone(), "finished", true));
+    assert_eq!(homes(&shown, &done).len(), 1);
+    assert!(appearances(&shown, &done_q).is_empty(), "q's view is its own");
+    let quiet = twin.step("Show issues off for a", Step::Show(a.clone(), "issues", false));
+    assert!(appearances(&quiet, &i).is_empty());
+    assert_eq!(appearances(&quiet, &j).len(), 1, "b's issues still show");
+    let reset = twin.step("a reset", Step::Reset(a.clone()));
+    assert_eq!(appearances(&reset, &i).len(), 1, "reset, a's issues show again");
+    assert_eq!(homes(&reset, &done).len(), 1, "p's view is untouched");
+}
+
+/// A level sorts by a sort its rule offers, within each entry's run; a hand
+/// order applies only with no sort chosen, and ordering a sorted level by
+/// hand returns it to its default order (decisions 5 and 10).
+#[test]
+fn a_level_sorts_by_what_its_rule_offers() {
+    let p = entity("project", "p");
+    let mut twin = Twin::new();
+    let labels =
+        |snapshot: &SurfaceSnapshot| tree(snapshot).nodes[0].children.iter().map(|node| node.entity.id.clone()).collect::<Vec<_>>();
+    let fleet = twin.feed(
+        "three convoys in different states",
+        100,
+        [
+            project(),
+            subject("convoy", "a", "a", [p.clone()], "Review"),
+            subject("convoy", "b", "b", [p.clone()], "Active"),
+            subject("convoy", "c", "c", [p.clone()], "Blocked"),
+        ],
+    );
+    assert_eq!(labels(&fleet), ["a", "b", "c"], "by name, the entry's order");
+    let by_state = twin.step("sorted by state", Step::Sort(p.clone(), Some("subject.state")));
+    assert_eq!(labels(&by_state), ["b", "c", "a"], "Active, Blocked, Review");
+    let loop_key = tree(&by_state).nodes[0].children[0].loop_key.clone();
+    let by_hand = vec![entity("convoy", "c"), entity("convoy", "a"), entity("convoy", "b")];
+    let ordered = twin.step("ordered by hand", Step::Order(loop_key.clone(), by_hand));
+    assert_eq!(labels(&ordered), ["c", "a", "b"], "a hand order returns the level to its default order, and applies");
+    let resorted = twin.step("sorted by state again", Step::Sort(p.clone(), Some("subject.state")));
+    assert_eq!(labels(&resorted), ["b", "c", "a"], "a sort sets the hand order aside");
+    let default = twin.step("default order", Step::Sort(p.clone(), None));
+    assert_eq!(labels(&default), ["c", "a", "b"], "the hand order is back");
+    let cleared = twin.step("sorted, then a hand order cleared", Step::Sort(p.clone(), Some("subject.state")));
+    assert_eq!(labels(&cleared), ["b", "c", "a"]);
+    let cleared = twin.step("hand order cleared", Step::Order(loop_key.clone(), vec![]));
+    assert_eq!(labels(&cleared), ["b", "c", "a"], "clearing a hand order leaves the sort");
+    let reset = twin.step("reset", Step::Reset(p.clone()));
+    assert_eq!(labels(&reset), ["a", "b", "c"], "reset forgets the hand order too");
+}
+
+/// A saved sort the template no longer offers is no sort: the level's hand
+/// order applies again, and the menu has Default order checked.
+#[test]
+fn a_sort_no_longer_offered_is_no_sort() {
+    let p = entity("project", "p");
+    let mut sidebar = Sidebar::new(DAILY_DRIVER).unwrap();
+    sidebar.feed(
+        100,
+        [
+            project(),
+            subject("convoy", "a", "a", [p.clone()], "Review"),
+            subject("convoy", "b", "b", [p.clone()], "Active"),
+            subject("convoy", "c", "c", [p.clone()], "Blocked"),
+        ],
+    );
+    let key = PlacementKey::Subject(p.clone());
+    let labels = |sidebar: &Sidebar| {
+        tree(&sidebar.snapshot().surface).nodes[0].children.iter().map(|node| node.entity.id.clone()).collect::<Vec<_>>()
+    };
+    let loop_key = tree(&sidebar.snapshot().surface).nodes[0].children[0].loop_key.clone();
+    sidebar.set_sibling_order(loop_key, vec![entity("convoy", "c"), entity("convoy", "a"), entity("convoy", "b")]).unwrap();
+    sidebar.dispatch(Action::SetLevelSort { key: key.clone(), sort: Some("subject.state".into()) }).unwrap();
+    assert_eq!(labels(&sidebar), ["b", "c", "a"]);
+    sidebar.configure(&DAILY_DRIVER.replace("sort \"subject.state\" label=\"state\"", "")).unwrap();
+    assert_eq!(labels(&sidebar), ["c", "a", "b"], "the hand order applies again");
+    let menu = sidebar.level_menu(&key);
+    assert!(menu.iter().any(|item| item.label == "Default order" && item.checked));
+    assert!(!menu.iter().any(|item| item.label == "Sort by state"));
+}
+
+/// A level's view menu: a check per Show filter, its orders as radio items,
+/// and Reset once there is something to reset. The core refuses a filter or
+/// sort the level doesn't offer.
+#[test]
+fn a_levels_menu_offers_its_filters_and_sorts() {
+    use wheelhouse_core::sidebar::LevelMenuKind;
+    let (p, a) = (entity("project", "p"), entity("convoy", "a"));
+    let mut sidebar = Sidebar::new(DAILY_DRIVER).unwrap();
+    sidebar.feed(100, [project(), convoy("a", p.clone())]);
+    let key = PlacementKey::Subject(p.clone());
+    let menu =
+        |sidebar: &Sidebar| sidebar.level_menu(&key).into_iter().map(|item| (item.label, item.kind, item.checked)).collect::<Vec<_>>();
+    assert_eq!(
+        menu(&sidebar),
+        [
+            ("Show finished".to_owned(), LevelMenuKind::Check, false),
+            ("Default order".to_owned(), LevelMenuKind::Radio, true),
+            ("Sort by name".to_owned(), LevelMenuKind::Radio, false),
+            ("Sort by state".to_owned(), LevelMenuKind::Radio, false),
+        ]
+    );
+    let show = sidebar.level_menu(&key).remove(0).intent;
+    sidebar.dispatch(show).unwrap();
+    let after = menu(&sidebar);
+    assert_eq!(after[0], ("Show finished".to_owned(), LevelMenuKind::Check, true));
+    assert_eq!(after.last().unwrap(), &("Reset view".to_owned(), LevelMenuKind::Action, false));
+    // Turned back off, the filter is at its default: the level has no view.
+    let hide = sidebar.level_menu(&key).remove(0).intent;
+    sidebar.dispatch(hide).unwrap();
+    assert_eq!(menu(&sidebar).len(), 4, "no Reset once the level is at its defaults");
+    let convoy_menu = sidebar.level_menu(&PlacementKey::Subject(a.clone()));
+    assert_eq!(convoy_menu.iter().map(|item| item.label.as_str()).collect::<Vec<_>>(), ["Show issues", "Show finished"]);
+    assert!(convoy_menu[0].checked, "issues show by default");
+    assert!(sidebar.dispatch(Action::SetLevelShow { key: key.clone(), name: "issues".into(), show: true }).is_err(), "p hides no issues");
+    assert!(sidebar.dispatch(Action::SetLevelSort { key: key.clone(), sort: Some("subject.number".into()) }).is_err());
+    assert!(sidebar.level_menu(&PlacementKey::Subject(entity("session", "nope"))).is_empty());
+}
+
+/// A level's view is kept in the dashboard record, by its parent.
+#[test]
+fn a_levels_view_is_kept_in_the_dashboard_record() {
+    let (p, done) = (entity("project", "p"), entity("convoy", "done"));
+    let mut sidebar = Sidebar::new(DAILY_DRIVER).unwrap();
+    sidebar.feed(100, [project(), landed("done", p.clone())]);
+    let key = PlacementKey::Subject(p.clone());
+    sidebar.dispatch(Action::SetLevelShow { key: key.clone(), name: "finished".into(), show: true }).unwrap();
+    sidebar.dispatch(Action::SetLevelSort { key, sort: Some("subject.state".into()) }).unwrap();
+    let record = sidebar.export_record("dashboard").unwrap();
+    let mut restored = Sidebar::new(DAILY_DRIVER).unwrap();
+    restored.import_record("dashboard", &record).unwrap();
+    restored.feed(100, [project(), landed("done", p.clone())]);
+    assert_eq!(homes(&restored.snapshot().surface, &done).len(), 1);
+}
+
+/// A Show filter is a rule's children's: a roots entry can't hide, and one
+/// name can't both show and hide by default.
+#[test]
+fn a_show_filter_is_declared_once() {
+    let roots = daily_driver().replace(r#"kind "project" order="display.label""#, r#"kind "project" order="display.label" { hide "x"; }"#);
+    assert!(Sidebar::new(&roots).is_err());
+    let mixed = daily_driver().replace(r#"hide "issues" shown=true"#, r#"hide "issues" shown=true; hide "finished" shown=true"#);
+    assert!(Sidebar::new(&mixed).is_err());
 }

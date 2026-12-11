@@ -9,7 +9,7 @@ use super::*;
 use wheelhouse_core::{
     lifecycle::{CloseKind, Home, HomeEdit},
     presentation::{Content, Presented, Role},
-    sidebar::{Intent, IntentReceipt},
+    sidebar::{Intent, IntentReceipt, LevelMenuKind},
     stream::{ListOp, NodeContent, Parent, SectionContent, SidebarDelta, SidebarOp, SubscriptionId},
 };
 
@@ -53,6 +53,12 @@ pub const WHEELHOUSE_INTENT_SET_WORKSPACE_HOME: u32 = 8;
 pub const WHEELHOUSE_INTENT_REMOVE_ENDED: u32 = 9;
 pub const WHEELHOUSE_INTENT_RENAME_WORKSPACE: u32 = 10;
 pub const WHEELHOUSE_INTENT_SET_WORKSPACE_MOOD: u32 = 11;
+
+/// How a level menu item shows: a Show filter, on or off; one of the
+/// level's orders, the chosen one checked; or Reset.
+pub const WHEELHOUSE_LEVEL_MENU_CHECK: u32 = 0;
+pub const WHEELHOUSE_LEVEL_MENU_RADIO: u32 = 1;
+pub const WHEELHOUSE_LEVEL_MENU_ACTION: u32 = 2;
 
 /// What a node's close control offers: nothing; close its workspace and
 /// keep it (CLOSE_WORKSPACE with keep); close and destroy it (without
@@ -726,6 +732,90 @@ pub unsafe extern "C" fn wheelhouse_apply_intent(
 ) -> u32 {
     let result = run(h, error_out, |h| {
         let intent = intent.as_ref().ok_or("null intent")?.read()?;
+        Ok(match h.sidebar.apply_intent(intent) {
+            IntentReceipt::Accepted { request, effects } => {
+                h.effects.extend(effects);
+                if let Some(out) = request_out.as_mut() {
+                    *out = request;
+                }
+                Ok(())
+            }
+            IntentReceipt::Refused { reason } => Err(reason),
+        })
+    });
+    match result {
+        Some(Ok(())) => WHEELHOUSE_INTENT_ACCEPTED,
+        Some(Err(reason)) => {
+            if !error_out.is_null() {
+                *error_out = string(reason);
+            }
+            WHEELHOUSE_INTENT_REFUSED
+        }
+        None => WHEELHOUSE_INTENT_INVALID,
+    }
+}
+
+/// One item of a level's view menu, as of the last wheelhouse_level_menu.
+#[repr(C)]
+pub struct LevelMenuItemView {
+    pub label: Text,
+    /// WHEELHOUSE_LEVEL_MENU_*.
+    pub kind: u32,
+    pub checked: u32,
+}
+
+/// Read the view menu of the level under the node with `key` (a key a delta
+/// gave; empty: the top level), and return how many items it has: Show
+/// filters, then orders, then Reset (sidebar-rules.md, decision 10). Its
+/// items stay readable, and choosable, until the next call; read it again
+/// as a menu opens, since a choice is what the item said when read. Asked
+/// again with nothing changed, it allocates nothing.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_level_menu(h: *mut WheelhouseCore, key: Text, error_out: *mut *mut c_char) -> usize {
+    run(h, error_out, |h| {
+        let text = key.borrow()?;
+        let revision = h.sidebar.revision();
+        if h.level_menu_at.as_ref().is_some_and(|(at, seen)| at == text && *seen == revision) {
+            return Ok(h.level_menu.len());
+        }
+        let key = if text.is_empty() { PlacementKey::default() } else { decode_key(text)? };
+        h.level_menu = h.sidebar.level_menu(&key);
+        h.level_menu_at = Some((text.to_owned(), revision));
+        Ok(h.level_menu.len())
+    })
+    .unwrap_or(0)
+}
+
+/// Item `index` of the menu wheelhouse_level_menu last read; 0 past its end.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_level_menu_item(h: *mut WheelhouseCore, index: usize, out: *mut LevelMenuItemView) -> u32 {
+    let (Some(h), Some(out)) = (h.as_ref(), out.as_mut()) else {
+        return 0;
+    };
+    let Some(item) = h.level_menu.get(index) else {
+        return 0;
+    };
+    let kind = match item.kind {
+        LevelMenuKind::Check => WHEELHOUSE_LEVEL_MENU_CHECK,
+        LevelMenuKind::Radio => WHEELHOUSE_LEVEL_MENU_RADIO,
+        LevelMenuKind::Action => WHEELHOUSE_LEVEL_MENU_ACTION,
+    };
+    *out = LevelMenuItemView { label: Text::borrowed(&item.label), kind, checked: item.checked as u32 };
+    1
+}
+
+/// Choose item `index` of the menu wheelhouse_level_menu last read: apply
+/// its intent, as wheelhouse_apply_intent does, and return what that
+/// returns.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_level_menu_choose(
+    h: *mut WheelhouseCore,
+    index: usize,
+    request_out: *mut u64,
+    error_out: *mut *mut c_char,
+) -> u32 {
+    let result = run(h, error_out, |h| {
+        let intent = h.level_menu.get(index).ok_or("no such level menu item")?.intent.clone();
         Ok(match h.sidebar.apply_intent(intent) {
             IntentReceipt::Accepted { request, effects } => {
                 h.effects.extend(effects);

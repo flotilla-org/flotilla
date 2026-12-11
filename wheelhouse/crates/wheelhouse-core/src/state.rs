@@ -59,9 +59,9 @@ use crate::profile;
 use crate::template_config::PlacementDefinition;
 use crate::template_config::{
     placement_index_text, AbbreviationTier, NodeVariableDefinition, PlacementOrder, PlacementOrderAbsent, PlacementOrderDirection,
-    PlacementVisibility, PlacementVisibilityRule, ResolutionKey, SurfaceRegionDefinition, TemplateAddress, TemplateConfigCatalog,
-    TemplateConfigLayerKind, TemplateConfigMatchContext, TemplateConfigNodeKind, TemplateConfigOrigin, TemplateConfigRenderReady,
-    TemplateConfigRenderedField, TemplateConfigSlot,
+    PlacementVisibility, PlacementVisibilityRule, ResolutionKey, SortChoice, SurfaceRegionDefinition, TemplateAddress,
+    TemplateConfigCatalog, TemplateConfigLayerKind, TemplateConfigMatchContext, TemplateConfigNodeKind, TemplateConfigOrigin,
+    TemplateConfigRenderReady, TemplateConfigRenderedField, TemplateConfigSlot,
 };
 use crate::WorkspaceId;
 use crate::{
@@ -75,8 +75,8 @@ use crate::{
         TREE_ORPHAN_SEGMENT,
     },
     ControllerBootstrapSnapshot, ControllerViewModel, DisplayVariableValue, EffectiveKdl, EffectiveNodeVariables, EffectiveVariableValue,
-    EntityRef, LatentMaterializationState, LatentTab, MaterializeLatentRequest, MetadataControls, MetadataEntry, MetadataIdentity,
-    MetadataPatch, MetadataSourceEntry, MetadataTarget, MetadataTriState, MetadataValue, MetadataValueUpdate, NodeKey,
+    EntityRef, LatentMaterializationState, LatentTab, LevelView, MaterializeLatentRequest, MetadataControls, MetadataEntry,
+    MetadataIdentity, MetadataPatch, MetadataSourceEntry, MetadataTarget, MetadataTriState, MetadataValue, MetadataValueUpdate, NodeKey,
     NodeVariableOverrides, ObservedMetadataIdentity, PaneTarget, PlacementKey, PlacementLoopKey, PluginPlacement, PluginRegistrationHello,
     Priority, RailConfig, RailUiAction, RailUiRevision, RailUiState, ReachableMetadataIdentity, RendererHello, ResolvedMetadata,
     ResolvedMetadataTarget, ResolvedTemplateSlot, ResolvedTemplateSlots, SetPaneStatus, SortMode, TabCard, TabStatusSummary,
@@ -209,6 +209,8 @@ struct PlacementInputs {
     /// whatever its entry's matches and visibility say, and one whose home
     /// isn't shown is an orphan.
     open: BTreeSet<EntityRef>,
+    /// Levels' views: what each parent shows, and how it sorts.
+    views: BTreeMap<PlacementKey, LevelView>,
 }
 
 /// Where a loop is evaluated: each enclosing match, bound under its loop's
@@ -699,6 +701,16 @@ struct TreeContext<'a, 'f> {
     revealed: &'a BTreeSet<EntityRef>,
     roots: &'a FastHashSet<usize>,
     homes: &'a Homes,
+    /// Levels' views, by parent.
+    views: &'a BTreeMap<PlacementKey, LevelView>,
+}
+
+impl TreeContext<'_, '_> {
+    /// The view of the level under `parent`, at its home. Views are few, and
+    /// a scan needs no key built for each child.
+    fn view(&self, parent: &EntityRef) -> Option<&LevelView> {
+        self.views.iter().find_map(|(key, view)| matches!(key, PlacementKey::Subject(subject) if subject == parent).then_some(view))
+    }
 }
 
 /// Where an entity is home in the tree.
@@ -1093,6 +1105,13 @@ fn placement_sort_fact<'a>(entity: &'a CatalogEntity, key: &str) -> Option<Cow<'
     }
 }
 
+/// What a level's view menu offers: its Show filters' names, each with
+/// whether it shows by default, and its sorts.
+pub(crate) struct LevelOffers {
+    pub hides: Vec<(String, bool)>,
+    pub sorts: Vec<SortChoice>,
+}
+
 #[derive(Debug, Default)]
 struct ControllerRailUiState {
     revision: RailUiRevision,
@@ -1100,6 +1119,8 @@ struct ControllerRailUiState {
     /// or expanded ones of a `default-collapsed` loop.
     collapsed_placements: BTreeSet<PlacementKey>,
     sibling_orders: BTreeMap<PlacementLoopKey, Vec<EntityRef>>,
+    /// Levels' views, by parent; none empty.
+    level_views: BTreeMap<PlacementKey, LevelView>,
     scroll_offset: isize,
     variables: BTreeMap<String, DisplayVariableValue>,
 }
@@ -1536,14 +1557,44 @@ impl ControllerState {
                 self.rail_ui.scroll_offset = 0;
             }
             RailUiAction::SetSiblingOrder { loop_key, order } => {
+                // Ordering by hand returns the level to its default order
+                // (decision 5); clearing a hand order leaves its sort be.
+                if !order.is_empty() {
+                    self.update_level_view(&loop_key.parent, |view| view.sort = None);
+                }
                 if order.is_empty() {
                     self.rail_ui.sibling_orders.remove(&loop_key);
                 } else {
                     self.rail_ui.sibling_orders.insert(loop_key, order);
                 }
             }
+            RailUiAction::SetLevelShow { key, name, show } => {
+                // A filter put back to its default is no setting of the level's.
+                let default = self.level_offers(&key).and_then(|offers| offers.hides.into_iter().find(|(hide, _)| *hide == name));
+                self.update_level_view(&key, |view| match default {
+                    Some((_, shown)) if shown == show => {
+                        view.show.remove(&name);
+                    }
+                    _ => {
+                        view.show.insert(name, show);
+                    }
+                })
+            }
+            RailUiAction::SetLevelSort { key, sort } => self.update_level_view(&key, |view| view.sort = sort),
+            RailUiAction::ResetLevel { key } => {
+                self.rail_ui.level_views.remove(&key);
+                self.rail_ui.sibling_orders.retain(|loop_key, _| loop_key.parent != key);
+            }
         }
         true
+    }
+
+    fn update_level_view(&mut self, key: &PlacementKey, update: impl FnOnce(&mut LevelView)) {
+        let mut view = self.rail_ui.level_views.remove(key).unwrap_or_default();
+        update(&mut view);
+        if !view.is_empty() {
+            self.rail_ui.level_views.insert(key.clone(), view);
+        }
     }
 
     pub fn rail_ui_state(&self) -> RailUiState {
@@ -1553,6 +1604,7 @@ impl ControllerState {
             scroll_offset: self.rail_ui.scroll_offset,
             variables: self.rail_ui.variables.clone(),
             sibling_orders: self.rail_ui.sibling_orders.clone().into_iter().collect(),
+            level_views: self.rail_ui.level_views.clone().into_iter().collect(),
         }
     }
 
@@ -1566,6 +1618,7 @@ impl ControllerState {
             scroll_offset: state.scroll_offset,
             variables: state.variables,
             sibling_orders: state.sibling_orders.into_iter().filter(|(_, order)| !order.is_empty()).collect(),
+            level_views: state.level_views.into_iter().filter(|(_, view)| !view.is_empty()).collect(),
         };
         true
     }
@@ -2086,7 +2139,15 @@ impl ControllerState {
             metadata_controls: self.clients.get(&0).map(|client| client.metadata_controls.clone()).unwrap_or_default(),
             inspected_node: None,
             collapsed_placements: self.rail_ui.collapsed_placements.iter().cloned().collect(),
-            sibling_orders: self.rail_ui.sibling_orders.clone().into_iter().collect(),
+            // A hand order applies only to a level with no sort chosen
+            // (sidebar-rules.md, decision 5).
+            sibling_orders: self
+                .rail_ui
+                .sibling_orders
+                .iter()
+                .filter(|(key, _)| self.chosen_sort(&key.parent).is_none())
+                .map(|(key, order)| (key.clone(), order.clone()))
+                .collect(),
             display_variables: self.template_catalog.as_ref().map(|catalog| catalog.display_variables().to_vec()).unwrap_or_default(),
             display_variable_values: self.rail_ui.variables.clone(),
             presentation: None,
@@ -2597,6 +2658,7 @@ impl ControllerState {
             ended: self.ended_subjects.clone(),
             retained: self.retained_subjects.keys().cloned().collect(),
             open: open.clone(),
+            views: self.rail_ui.level_views.clone(),
         };
         let mut kept = self.kept.placements.borrow_mut();
         let (previous, mut orphans) = match kept.take() {
@@ -2657,6 +2719,7 @@ impl ControllerState {
                             revealed: &revealed,
                             roots: &rooted,
                             homes: &homes,
+                            views: &self.rail_ui.level_views,
                         };
                         let roots: Vec<RootsMemo> = plan.into_iter().map(|plan| self.evaluate_roots(&cx, plan)).collect();
                         let placed = roots.iter().flat_map(|roots| roots.nodes.iter().map(|node| node.placement.clone())).collect();
@@ -2728,9 +2791,20 @@ impl ControllerState {
     /// A roots entry's nodes, at the top of the tree: those of its matches no
     /// earlier entry placed, each reusing its node from last time.
     fn evaluate_roots(&self, cx: &TreeContext, plan: RootsPlan) -> RootsMemo {
-        let RootsPlan { entry, reads, matches, placed, mut earlier } = plan;
+        let RootsPlan { entry, reads, matches, mut placed, mut earlier } = plan;
         let placed_by = PlacedBy::entry(entry, false);
         let top = PlacementKey::default();
+        // The top level's view sorts each roots entry's run, as a parent's
+        // does its children's.
+        let sort = cx
+            .views
+            .get(&top)
+            .and_then(|view| view.sort.as_ref())
+            .filter(|sort| cx.tree.roots.iter().any(|roots| roots.sorts.iter().any(|choice| &choice.key == *sort)));
+        if let Some(sort) = sort {
+            let order = [PlacementOrder { key: sort.clone(), natural: true, direction: Default::default(), absent: Default::default() }];
+            placed.sort_by(|left, right| placement_entity_order(&cx.catalog.entities[*left], &cx.catalog.entities[*right], &order));
+        }
         let nodes = placed
             .into_iter()
             .map(|position| {
@@ -2924,8 +2998,17 @@ impl ControllerState {
         let mut earlier: FastHashMap<EntityRef, TreeMemo> = earlier.into_iter().map(|node| (node.placement.entity.clone(), node)).collect();
         let default_order = cx.tree.default.as_ref().map_or(&[][..], |rule| &rule.order);
         let mut children = vec![];
+        // A sort the level's view chose, among those its rule offers,
+        // orders each entry's run (decision 10).
+        let sorted = cx
+            .view(&entity.entity)
+            .and_then(|view| view.sort.as_ref())
+            .filter(|sort| rule.is_some_and(|rule| rule.sorts.iter().any(|choice| &choice.key == *sort)))
+            .map(|sort| {
+                vec![PlacementOrder { key: sort.clone(), natural: true, direction: Default::default(), absent: Default::default() }]
+            });
         for (at, mut run) in runs.into_iter().enumerate() {
-            let order = entries.get(at).map_or(default_order, |entry| &entry.order);
+            let order = sorted.as_deref().unwrap_or_else(|| entries.get(at).map_or(default_order, |entry| &entry.order));
             run.sort_by(|(left, _), (right, _)| placement_entity_order(&cx.catalog.entities[*left], &cx.catalog.entities[*right], order));
             for (position, placed_by) in run {
                 let prior = earlier.remove(&cx.catalog.entities[position].entity);
@@ -2968,11 +3051,14 @@ impl ControllerState {
             return Some(Admission::Default);
         }
         let (at, chosen) = listed.find(|(_, entry)| open || entity_meets(child, &entry.predicates))?;
-        let visible = chosen
-            .visibility
-            .as_ref()
-            .is_none_or(|name| cx.index.visibility.get(name).and_then(|visible| visible.get(position)).copied().unwrap_or(false));
-        (open || (!chosen.hidden && visible)).then_some(Admission::Entry(at))
+        // Hidden by a Show filter its parent's view doesn't show.
+        let filtered = !chosen.hides.is_empty() && {
+            let view = cx.view(&parent.entity);
+            chosen.hides.iter().any(|hide| {
+                !view.and_then(|view| view.show.get(&hide.name)).copied().unwrap_or(hide.shown) && entity_meets(child, &hide.predicates)
+            })
+        };
+        (open || (!chosen.hidden && !filtered)).then_some(Admission::Entry(at))
     }
 
     /// The positions of `child`'s parents, by address: its `subject.parent`s,
@@ -3070,7 +3156,8 @@ impl ControllerState {
             return revealed;
         }
         let (none, homes) = (BTreeSet::new(), Homes::default());
-        let cx = TreeContext { catalog, index, form: "", tree, open, revealed: &none, roots, homes: &homes };
+        let cx =
+            TreeContext { catalog, index, form: "", tree, open, revealed: &none, roots, homes: &homes, views: &self.rail_ui.level_views };
         for entity in open {
             let Some(mut at) = catalog.position(entity) else {
                 continue;
@@ -3123,7 +3210,17 @@ impl ControllerState {
             return;
         }
         let tree = templates.tree();
-        let cx = TreeContext { catalog, index, form: &sections[top_at].definition.form, tree, open, revealed, roots, homes };
+        let cx = TreeContext {
+            catalog,
+            index,
+            form: &sections[top_at].definition.form,
+            tree,
+            open,
+            revealed,
+            roots,
+            homes,
+            views: &self.rail_ui.level_views,
+        };
         let orphans: Vec<usize> = open
             .union(revealed)
             .filter_map(|entity| catalog.position(entity))
@@ -3167,7 +3264,7 @@ impl ControllerState {
                 Some((at, _, key, line)) if in_group => (sections[*at].definition.form.as_str(), key.clone(), line.clone()),
                 _ => (sections[top_at].definition.form.as_str(), PlacementKey::TOP, vec![]),
             };
-            let cx = TreeContext { catalog, index, form, tree, open, revealed, roots, homes };
+            let cx = TreeContext { catalog, index, form, tree, open, revealed, roots, homes, views: &self.rail_ui.level_views };
             let mut placed_by = PlacedBy::default(tree, TREE_ORPHAN_SEGMENT, false);
             // Orphans are open subjects and the parents revealed for their
             // lines (decision 6). Only a revealed parent is drawn dimmed, not
@@ -3992,6 +4089,47 @@ impl ControllerState {
         &self.rail_ui.sibling_orders
     }
 
+    pub(crate) fn level_views(&self) -> &BTreeMap<PlacementKey, LevelView> {
+        &self.rail_ui.level_views
+    }
+
+    /// The sort a level's view chose, while the level still offers it: a
+    /// sort the template no longer declares is no sort.
+    pub(crate) fn chosen_sort(&self, key: &PlacementKey) -> Option<String> {
+        let sort = self.rail_ui.level_views.get(key)?.sort.clone()?;
+        self.level_offers(key)?.sorts.iter().any(|choice| choice.key == sort).then_some(sort)
+    }
+
+    /// What the view menu of the level under `key` offers, as of the last
+    /// evaluation: its Show filters' names, in entry order, each with
+    /// whether it shows by default, and its sorts.
+    /// The top level (the default key) offers its roots' sorts. None when
+    /// `key` is no parent's home.
+    pub(crate) fn level_offers(&self, key: &PlacementKey) -> Option<LevelOffers> {
+        let tree = self.template_catalog.as_ref()?.tree();
+        if *key == PlacementKey::default() {
+            let mut sorts: Vec<SortChoice> = vec![];
+            for choice in tree.roots.iter().flat_map(|roots| &roots.sorts) {
+                if !sorts.iter().any(|sort| sort.key == choice.key) {
+                    sorts.push(choice.clone());
+                }
+            }
+            return Some(LevelOffers { hides: vec![], sorts });
+        }
+        let PlacementKey::Subject(subject) = key else {
+            return None;
+        };
+        let kept = self.kept.catalog.borrow();
+        let rule = tree_rule(tree, kept.evaluation.as_ref()?.entity(subject)?)?;
+        let mut hides: Vec<(String, bool)> = vec![];
+        for hide in rule.children.iter().flat_map(|entry| &entry.hides) {
+            if !hides.iter().any(|(name, _)| *name == hide.name) {
+                hides.push((hide.name.clone(), hide.shown));
+            }
+        }
+        Some(LevelOffers { hides, sorts: rule.sorts.clone() })
+    }
+
     pub(crate) fn placement_variables(&self) -> BTreeMap<PlacementKey, BTreeMap<String, String>> {
         self.node_variable_overrides
             .iter()
@@ -4014,6 +4152,7 @@ impl ControllerState {
         self.rail_ui.variables.extend(record.display.iter().map(|(name, value)| (name.clone(), value.clone())));
         self.rail_ui.collapsed_placements = record.collapsed.clone();
         self.rail_ui.sibling_orders = record.orders.clone();
+        self.rail_ui.level_views = record.views.iter().filter(|(_, view)| !view.is_empty()).map(|(k, v)| (k.clone(), v.clone())).collect();
         self.node_variable_overrides.retain(|node, _| !matches!(node, NodeKey::Placement(_)));
         for (key, values) in &record.variables {
             if !values.is_empty() {
@@ -6293,6 +6432,7 @@ placement "identity-descending" {
                 scroll_offset: 8,
                 variables: BTreeMap::new(),
                 sibling_orders: vec![],
+                level_views: vec![],
             }
         );
     }
@@ -6331,6 +6471,7 @@ placement "identity-descending" {
             scroll_offset: 99,
             variables: BTreeMap::new(),
             sibling_orders: vec![],
+            level_views: vec![],
         }));
         assert_eq!(
             state.rail_ui_state(),
@@ -6340,6 +6481,7 @@ placement "identity-descending" {
                 scroll_offset: 10,
                 variables: BTreeMap::new(),
                 sibling_orders: vec![],
+                level_views: vec![],
             }
         );
     }
