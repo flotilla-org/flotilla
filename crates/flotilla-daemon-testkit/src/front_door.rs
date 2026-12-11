@@ -128,3 +128,32 @@ impl FrontDoors for SocketDoors {
 pub fn install_socket_doors(daemon: &Arc<InProcessDaemon>, doors: HashMap<String, PathBuf>) {
     let _ = daemon.install_owner_calls(Arc::new(FrontDoorCalls::new(daemon, Arc::new(SocketDoors(doors)))));
 }
+
+/// Invokes `verb` on `subject` through `POST /verbs/{verb}` on the main socket at `socket`, as
+/// `flotilla convoy abandon` and `convoy resume --prompt` do for an operator on this host, and
+/// returns the answer's status and JSON body.
+pub async fn invoke_verb(socket: &std::path::Path, verb: &str, subject: &str, params: serde_json::Value) -> (u16, serde_json::Value) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let invocation = serde_json::json!({ "invocation": uuid::Uuid::new_v4().to_string(), "subjects": [subject], "params": params });
+    let body = serde_json::to_vec(&invocation).expect("an invocation is JSON");
+    let stream = tokio::net::UnixStream::connect(socket).await.expect("connect to the main socket");
+    let mut stream = flotilla_transport::traffic::Tracked::new(stream);
+    let head = format!(
+        "POST /verbs/{verb} HTTP/1.1\r\nHost: flotilla.local\r\nAccept: application/json\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).await.expect("send request head");
+    stream.write_all(&body).await.expect("send request body");
+    let mut response = Vec::new();
+    tokio::time::timeout(std::time::Duration::from_secs(60), stream.read_to_end(&mut response))
+        .await
+        .expect("an answer in time")
+        .expect("read the answer");
+    let split = response.windows(4).position(|window| window == b"\r\n\r\n").expect("response head");
+    let head = String::from_utf8_lossy(&response[..split]).to_ascii_lowercase();
+    assert!(!head.contains("transfer-encoding: chunked"), "a JSON answer has a length: {head}");
+    let status = head.split_whitespace().nth(1).and_then(|code| code.parse().ok()).expect("status code");
+    let body = &response[split + 4..];
+    let json = serde_json::from_slice(body).unwrap_or_else(|_| serde_json::Value::String(String::from_utf8_lossy(body).into_owned()));
+    (status, json)
+}

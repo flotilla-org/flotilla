@@ -157,6 +157,7 @@ pub fn handle_result(result: CommandValue, app: &mut App) {
     match result {
         CommandValue::Ok
         | CommandValue::ResourceReconciled { .. }
+        | CommandValue::VerbInvoked { .. }
         | CommandValue::ConvoyBriefDelivered { .. }
         | CommandValue::ConvoyBriefInformational { .. }
         | CommandValue::ConvoyBriefQueued { .. }

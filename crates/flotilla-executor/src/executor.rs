@@ -122,6 +122,7 @@ pub async fn build_plan(cmd: Command, providers_data: Arc<ProviderData>, local_h
         | CommandAction::ResourceWatch { .. } => {
             Err(PlannerRefusal::new("resource commands should be handled by the daemon resource dispatcher"))
         }
+        CommandAction::InvokeVerb { .. } => Err(PlannerRefusal::new("a verb runs through the verb route at its subjects' home")),
         CommandAction::Checkout { target, issue_ids, .. } => {
             let (branch, create_branch, intent) = match target {
                 CheckoutTarget::Branch(branch) => (branch, false, CheckoutIntent::ExistingBranch),

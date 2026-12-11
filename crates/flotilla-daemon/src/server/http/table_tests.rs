@@ -1182,7 +1182,7 @@ async fn messages_filter_under_a_convoy_address() {
 #[tokio::test(start_paused = true)]
 async fn convoy_rows_name_their_subject_by_address() {
     use crate::server::{
-        tables::{Catalog, SubjectTables},
+        tables::{Catalog, Held, SubjectTables},
         verbs::{catalog::Subjects, subjects::StoredSubjects},
     };
     let directory = tempfile::tempdir().unwrap();
@@ -1233,7 +1233,7 @@ async fn convoy_rows_name_their_subject_by_address() {
     let subjects = StoredSubjects::new(Catalog::stores(reads.clone(), Some(decided), SubjectTables::registered(), "test".into())).0;
     for row in &all {
         let address: flotilla_schema::Address = row["address"].as_str().unwrap().parse().unwrap();
-        let resolved = subjects.row("test", &address).await.unwrap().expect("the row's address names a convoy");
+        let Held::Here(resolved) = subjects.held("test", &address).await.unwrap() else { panic!("the row's address names a convoy here") };
         assert_eq!(resolved["metadata.name"], row["metadata.name"], "{address}");
         assert_eq!(resolved["address"], row["address"]);
     }
@@ -1528,7 +1528,7 @@ async fn a_sessions_attach_is_reachable_only_while_its_terminal_runs() {
 #[tokio::test(start_paused = true)]
 async fn a_retired_session_is_not_listed_and_still_reads_by_its_address() {
     use crate::server::{
-        tables::{Catalog, SubjectTables},
+        tables::{Catalog, Held, SubjectTables},
         verbs::{catalog::Subjects, subjects::StoredSubjects},
     };
     use flotilla_state_machines::machines::agent_session::{End, EndReason, Holds, Retire, SessionEnd};
@@ -1572,7 +1572,7 @@ async fn a_retired_session_is_not_listed_and_still_reads_by_its_address() {
 
     let subjects = StoredSubjects::new(Catalog::stores(reads, Some(service), SubjectTables::registered(), "default".into())).0;
     let address = flotilla_engine_messages::session_address("home", &launched, "coder", "retired").expect("an address");
-    let read = subjects.row("default", &address).await.unwrap().expect("a retired session reads by its address");
+    let Held::Here(read) = subjects.held("default", &address).await.unwrap() else { panic!("a retired session reads by its address") };
     assert_eq!((read["state"].as_str(), read["reason"].as_str()), (Some("Retired"), Some("Completed")));
 }
 
