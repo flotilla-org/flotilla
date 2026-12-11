@@ -20,6 +20,8 @@ pub enum Called {
     Unreachable(String),
     /// The two hosts speak no common version of the call: nothing was sent.
     Incompatible(String),
+    /// The home refused the call, for this reason: the command did not run there.
+    Refused(String),
     /// The call was made, and ended before the home sent the command's outcome.
     Lost(String),
 }
@@ -50,7 +52,7 @@ impl Delivery for CallDelivery {
                 CommandValue::Error { message } => Err(Undelivered::Refused(message)),
                 value => Err(Undelivered::Refused(format!("unexpected admission result: {value:?}"))),
             },
-            Called::Incompatible(reason) => Err(Undelivered::Refused(reason)),
+            Called::Incompatible(reason) | Called::Refused(reason) => Err(Undelivered::Refused(reason)),
             Called::Unreachable(reason) | Called::Lost(reason) => Err(Undelivered::Unreachable(reason)),
         }
     }

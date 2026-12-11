@@ -103,7 +103,7 @@ async fn run(door: &Path, call: &CommandCall, progress: &mut (dyn FnMut(CallEven
             .or_else(|| serde_json::from_slice(&refusal).ok())
             .and_then(|refusal| refusal.get("message").and_then(serde_json::Value::as_str).map(str::to_owned))
             .unwrap_or_else(|| status.to_string());
-        return Ok(Called::Answered(Box::new(flotilla_protocol::CommandValue::Error { message })));
+        return Ok(Called::Refused(message));
     }
     let mut items = Items::new(Encoding::Cbor);
     loop {
