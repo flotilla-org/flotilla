@@ -10,8 +10,9 @@ use flotilla_resources::{
 };
 
 use super::support::{create_docker_placement, host_direct_kind, put_host, read_host, test_meta};
-use crate::in_process::{placement_target_host, InProcessDaemon};
+use crate::in_process::InProcessDaemon;
 use crate::testkits::discovery::fake_discovery;
+use flotilla_admission::support::placement_target_host;
 
 #[tokio::test(start_paused = true)]
 async fn capability_admission_resolves_display_name_kind_and_policy_host_refs() {
@@ -306,7 +307,6 @@ async fn self_targeted_admission_resolves_display_name_policy_to_live_local_host
         .await
         .expect("resolve display-name host reference");
     assert_eq!(target.reference.as_str(), host_id);
-    assert_eq!(daemon.remote_placement_host("flotilla", Some("self-targeted")).await.expect("resolve host-direct routing"), None);
     daemon
         .check_remote_placement_free_space_floor(
             "flotilla",

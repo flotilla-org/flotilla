@@ -23,14 +23,20 @@ use tender_types::{api::PublicationEntry, Availability};
 
 use crate::logged;
 
+/// Two hosts, `there` started first: each seeds the Fleet project, and `there`'s copy, the earliest,
+/// makes it the project's home, where the project's convoys are admitted.
+async fn here_and_there() -> (TestDaemon, TestDaemon) {
+    let there = TestDaemon::builder().settings("host_name = \"there\"\n").tender(true).start().await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let here = TestDaemon::builder().settings("host_name = \"here\"\n").tender(true).start().await;
+    (here, there)
+}
+
 /// Two hosts whose daemons follow each other's records, each with its own Tender instance: the
 /// second's convoy, and its name. Trusted, each follows the other through the other's front door;
 /// untrusted, neither holds a Binding of the other's door, and a peering carries the records.
 async fn convoy_homed_at_the_other(trusted: bool) -> (TestDaemon, TestDaemon, Option<flotilla_daemon_testkit::daemon::Linked>, String) {
-    let (here, there) = tokio::join!(
-        TestDaemon::builder().settings("host_name = \"here\"\n").tender(true).start(),
-        TestDaemon::builder().settings("host_name = \"there\"\n").tender(true).start()
-    );
+    let (here, there) = here_and_there().await;
     let peering = if trusted {
         TestDaemon::trust(&here, &there).await;
         None
@@ -91,10 +97,7 @@ async fn a_command_whose_home_stopped_is_refused_naming_its_host() {
 async fn a_home_is_followed_through_its_front_door_while_it_is_published() {
     let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::INFO);
     let _logs = tracing::dispatcher::set_default(&dispatch);
-    let (here, there) = tokio::join!(
-        TestDaemon::builder().settings("host_name = \"here\"\n").tender(true).start(),
-        TestDaemon::builder().settings("host_name = \"there\"\n").tender(true).start()
-    );
+    let (here, there) = here_and_there().await;
     TestDaemon::trust(&here, &there).await;
     let home = there.home();
     let convoy = there.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
@@ -117,10 +120,7 @@ async fn a_home_is_followed_through_its_front_door_while_it_is_published() {
 async fn a_home_that_stops_answering_behind_its_published_door_is_followed_once_it_answers() {
     let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::INFO);
     let _logs = tracing::dispatcher::set_default(&dispatch);
-    let (here, there) = tokio::join!(
-        TestDaemon::builder().settings("host_name = \"here\"\n").tender(true).start(),
-        TestDaemon::builder().settings("host_name = \"there\"\n").tender(true).start()
-    );
+    let (here, there) = here_and_there().await;
     TestDaemon::trust(&here, &there).await;
     let home = there.home();
     let convoy = there.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;

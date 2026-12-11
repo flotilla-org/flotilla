@@ -38,7 +38,7 @@ pub(crate) fn ensure_reads(reads: &ResourceReads) -> EnsureReads {
     EnsureReads {
         ensures: reads.queried(),
         declared: flotilla_store::Followed::new(reads.listed()),
-        projects: reads.keyed(),
+        projects: reads.queried(),
         repositories: reads.keyed(),
         workflows: reads.keyed(),
         fulfilment_kinds: reads.keyed(),

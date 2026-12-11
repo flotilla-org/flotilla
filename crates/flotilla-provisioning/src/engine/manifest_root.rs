@@ -143,7 +143,7 @@ impl EngineManifestRoots {
     /// The view of `root`, homed at `home`.
     fn view(&self, home: &str, root: &Resource<ManifestRoot>) -> RootView {
         let judged = (home == self.home).then(|| locked(&self.judged).get(root.name()).cloned()).flatten();
-        view(base(root.name()), home == self.home, root, judged.as_ref(), self.clock.now())
+        view(base(root.name()), home, home == self.home, root, judged.as_ref(), self.clock.now())
     }
 
     /// Root `name`'s live generation at each home. A retired generation keeps its records for
@@ -219,6 +219,7 @@ fn outcome(outcome: &Outcome) -> Option<ResolutionOutcome> {
 /// with `judged` (the last pass's judgement, at the root's home) for each document it covers.
 fn view(
     name: &str,
+    home: &str,
     local: bool,
     root: &Resource<ManifestRoot>,
     judged: Option<&BTreeMap<DocumentKey, DocumentState>>,
@@ -284,6 +285,7 @@ fn view(
     RootView {
         name: name.to_owned(),
         local,
+        home: home.to_owned(),
         spec: ManifestRootSpec {
             binding: state.binding().cloned(),
             host: spec.host.to_string(),

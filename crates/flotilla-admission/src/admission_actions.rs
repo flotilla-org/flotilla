@@ -17,7 +17,6 @@ use flotilla_resources::ResourceError;
 use flotilla_store::kind_ports::ApplyMeta;
 
 use crate::convoy_admission::normalize_convoy_start_intent;
-use crate::convoy_admission::refuse_live_convoy_in;
 use crate::convoy_admission::resolve_and_validate_workflow_credentials;
 use crate::convoy_admission::validate_convoy_name;
 use crate::convoy_admission::ConvoyAdmission;
@@ -181,15 +180,7 @@ impl AdmissionActions<'_> {
                     return Ok(id);
                 }
             }
-            // Use the admission transaction before checking identity or writing
-            // adopted checkout resources. A duplicate must have no side effects.
-            let admission_guard = self.admission.lock().await;
             let kinds = self.admission.kinds();
-            if let Err(message) = refuse_live_convoy_in(&*kinds.convoys, &namespace, project_ref, &role).await {
-                let result = CommandValue::Error { message };
-                self.finish_admission(id, empty_identity, result);
-                return Ok(id);
-            }
             // The launch is named before anything keyed by it is written.
             let record_name = match self.admission.reserve_launch(&convoy_record_name()).await {
                 Ok(launch) => launch,
@@ -372,7 +363,6 @@ impl AdmissionActions<'_> {
                         .vessel_placements(vessel_placements)
                         .image_builds(image_builds)
                         .build(),
-                    admission_guard,
                 )
                 .await;
             self.finish_admission(id, empty_identity, result);

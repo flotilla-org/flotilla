@@ -31,6 +31,8 @@ pub struct RootView {
     pub name: String,
     /// Whether this daemon is the root's home, and so its only writer.
     pub local: bool,
+    /// The root's home.
+    pub home: String,
     pub spec: ManifestRootSpec,
     /// The applied revision, the source error, each document's records and, at the root's home,
     /// its last pass's judgement; and the stall the records amount to.

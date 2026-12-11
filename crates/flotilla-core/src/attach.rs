@@ -2465,6 +2465,15 @@ mod tests {
     async fn bare_role_prefers_newest_generation() {
         let (daemon, resources, _temp) = attach_fixture().await;
         let convoy_old = create_identity_convoy(&daemon, "convoy-old", "coder", "flotilla").await;
+        // A role holds one live convoy at a time, so each generation ends before the next.
+        let end = |name: String| {
+            let (daemon, resources) = (&daemon, &resources);
+            async move {
+                let convoy = resources.keyed::<ResourceConvoy>().get("flotilla", &name).await.expect("convoy");
+                convoy_engine(daemon).fail(&convoy, "operator", "failed").await.expect("end the generation");
+            }
+        };
+        end(convoy_old.clone()).await;
         let successor = ConvoySpec::builder()
             .workflow_ref("review".to_string())
             .project_ref("flotilla".to_string())
@@ -2493,6 +2502,7 @@ mod tests {
         let old = resolver.resolve_attach(&convoy_old, None, false, AttachMode::Shared, None).await.expect("explicit old generation");
         assert_eq!(old.binding.and_then(|binding| binding.session), Some("terminal-old".to_string()));
 
+        end(convoy_new.clone()).await;
         let convoy_peer = identity_launch(&daemon, "convoy-peer", successor).await;
         let peer = create_running_session(&engine, &environment, "terminal-peer", &convoy_peer, "coder").await;
         // A launch's generation is its launch number, so no two launches at one home share one:

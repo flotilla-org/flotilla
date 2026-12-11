@@ -62,7 +62,7 @@ fn service(dir: &tempfile::TempDir) -> Arc<Service> {
 /// Admits `request` as admission does: reserves its launch, then creates it.
 fn admit(convoys: &Convoys, request: ConvoyRequest, at: Timestamp) -> Result<String, WriteError<Convoy>> {
     let launch = convoys.reserve(&request.launch_of, at)?;
-    convoys.create_reserved(&launch, request, at)?;
+    convoys.create_reserved(&launch, request.clone(), flotilla_engine_convoys::admitting::Uniqueness::of(&request), at)?;
     Ok(launch)
 }
 

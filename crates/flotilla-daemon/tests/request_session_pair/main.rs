@@ -68,12 +68,10 @@ use flotilla_resources::terminal_records::{
 };
 use flotilla_resources::{
     Artifact, ArtifactSpec, ArtifactSubjectBinding, Convoy, ConvoyPhase as ResourceConvoyPhase, ConvoySpec, ConvoyStatus,
-    CredentialConsumer, CredentialGrant, CredentialGrantSelector, CredentialGrantSpec, CredentialLifecycle,
-    CredentialPlacementRequirements, CredentialSource, CredentialSpec, CredentialSpecSpec, CrewCompletionExpectation, CrewSource, CrewSpec,
-    CrewWorkPhase, CrewWorkState, FulfilmentKind, FulfilmentKindSpec, Host, HostSpec, HostStatus, InputMeta, Message, RepositoryKey,
-    Resource, ResourceError, ResourceProvenance, Selector, TerminalBrief, TerminalCrewContext, TerminalSession, TerminalSessionSource,
-    TerminalSessionSpec, VesselRequirement, WorkPhase as ResourceWorkPhase, WorkState, WorkflowSnapshot, WorkflowTemplate,
-    WorkflowTemplateSpec, AGENT_ADAPTERS_CAPABILITY, HELD_CREDENTIALS_CAPABILITY, ROLE_LABEL,
+    CrewCompletionExpectation, CrewSource, CrewSpec, CrewWorkPhase, CrewWorkState, FulfilmentKind, FulfilmentKindSpec, Host, HostSpec,
+    HostStatus, InputMeta, Message, RepositoryKey, Resource, ResourceError, ResourceProvenance, Selector, TerminalBrief,
+    TerminalCrewContext, TerminalSession, TerminalSessionSource, TerminalSessionSpec, VesselRequirement, WorkPhase as ResourceWorkPhase,
+    WorkState, WorkflowSnapshot, WorkflowTemplate, WorkflowTemplateSpec, AGENT_ADAPTERS_CAPABILITY, ROLE_LABEL,
 };
 use flotilla_store::kind_ports::{ApplyMeta, KindListed};
 use flotilla_store::off_frame;
@@ -200,7 +198,7 @@ async fn daemon_named_without_engine(host_name: &str, free_space_floor_gib: Opti
                 .reads(flotilla_admission::reconcilers::convoy_ensure::EnsureReads {
                     ensures: daemon.resource_reads().queried(),
                     declared: flotilla_store::Followed::new(daemon.resource_reads().listed()),
-                    projects: daemon.resource_reads().keyed(),
+                    projects: daemon.resource_reads().queried(),
                     repositories: daemon.resource_reads().keyed(),
                     workflows: daemon.resource_reads().keyed(),
                     fulfilment_kinds: daemon.resource_reads().keyed(),
@@ -275,22 +273,6 @@ async fn await_host_capacity(daemon: &Arc<InProcessDaemon>, host_id: &str) {
         daemon.resource_reads().listed::<Host>().listed("flotilla").await.expect("list federated hosts").into_iter().any(|source| {
             source.object.metadata.name == host_id && source.object.status.is_some_and(|status| status.below_free_space_floor.is_some())
         })
-    })
-    .await;
-}
-
-async fn await_placement_workflow(topology: &InMemoryRequestTopology, name: &str, adapter: Option<&str>) {
-    eventually(Duration::from_secs(5), Duration::from_millis(10), "placement host should see the admitted workflow", || async {
-        let workflow = topology.follower.resource_reads().keyed::<WorkflowTemplate>().get("flotilla", name).await;
-        let project_ready =
-            topology.follower.resource_reads().keyed::<flotilla_resources::Project>().get("flotilla", "flotilla").await.is_ok();
-        project_ready
-            && workflow.is_ok_and(|workflow| {
-                matches!(
-                    &workflow.spec.vessels[0].crew[0].source,
-                    flotilla_resources::CrewSource::Agent { selector, .. } if selector.adapter.as_deref() == adapter
-                )
-            })
     })
     .await;
 }
@@ -446,6 +428,13 @@ async fn wait_for_host_resource_visibility(hosts: &[Arc<InProcessDaemon>], name:
     .await;
 }
 
+/// How many hosts' copies of project `flotilla` `host` holds: a host resolves the project's home
+/// from every copy it holds.
+async fn project_copies(host: &InProcessDaemon) -> usize {
+    let query = flotilla_store::StoreQuery::names(["flotilla".to_owned()], true);
+    host.resource_reads().queried::<flotilla_resources::Project>().query("flotilla", &query).await.expect("project copies").len()
+}
+
 async fn paired_world_trace(home_index: usize, issuer_index: usize) -> Vec<String> {
     let hosts = vec![empty_daemon_named("pair-a").await, empty_daemon_named("pair-b").await, empty_daemon_named("pair-c").await];
     let home = Arc::clone(&hosts[home_index]);
@@ -459,13 +448,17 @@ async fn paired_world_trace(home_index: usize, issuer_index: usize) -> Vec<Strin
         .create("flotilla", &InputMeta::builder().name(policy_name.clone()).build(), host_direct_kind(&host_id))
         .await
         .expect("pair kind");
-    for host in &mesh.hosts {
+    // The home's Project copy is the earliest, so the home is the project's home, where it admits.
+    seed_trusted_remote_convoy_project(&mesh.hosts[home_index], "flotilla").await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    for (_, host) in mesh.hosts.iter().enumerate().filter(|(index, _)| *index != home_index) {
         seed_trusted_remote_convoy_project(host, "flotilla").await;
     }
     eventually(Duration::from_secs(5), Duration::from_millis(10), "pair placement visible", || async {
         let issuer = mesh.hosts[issuer_index].resource_reads();
         issuer.keyed::<Host>().get_read("flotilla", &host_id).await.is_ok()
             && issuer.keyed::<FulfilmentKind>().get_read("flotilla", &policy_name).await.is_ok()
+            && project_copies(&mesh.hosts[issuer_index]).await == mesh.hosts.len()
     })
     .await;
     let mut trace = Vec::new();
@@ -863,62 +856,6 @@ fn generated_session_lookup_covers_remote_home_for_local_only_fault_model() {
     assert!(failure.is_err(), "the local-only TerminalSession fault escaped the generated CI budget");
 }
 
-#[test]
-fn generated_admission_covers_remote_placement_for_origin_first_fault_model() {
-    // Generator coverage control: origin-first targeting differs from production
-    // placement targeting for a drawn remote issuer.
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        hegel::Hegel::new(|tc: hegel::TestCase| {
-            let placement_index = tc.draw(gs::integers::<usize>().min_value(0).max_value(2));
-            let issuer_index = tc.draw(gs::integers::<usize>().min_value(0).max_value(2));
-            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("paused runtime");
-            runtime.block_on(async {
-                let hosts = vec![
-                    empty_daemon_named("admission-a").await,
-                    empty_daemon_named("admission-b").await,
-                    empty_daemon_named("admission-c").await,
-                ];
-                let placement = Arc::clone(&hosts[placement_index]);
-                seed_host_capacity(&placement, 100 * 1024 * 1024 * 1024, 20 * 1024 * 1024 * 1024).await;
-                let mesh = spawn_in_memory_request_mesh(hosts).await.expect("request mesh");
-                let host_id = placement.local_host_id().expect("placement host id").to_string();
-                let policy_name = format!("host-direct-{host_id}");
-                placement
-                    .resource_reads()
-                    .keyed::<FulfilmentKind>()
-                    .create("flotilla", &InputMeta::builder().name(policy_name.clone()).build(), host_direct_kind(&host_id))
-                    .await
-                    .expect("placement kind");
-                eventually(Duration::from_secs(5), Duration::from_millis(10), "issuer sees placement", || async {
-                    let issuer = mesh.hosts[issuer_index].resource_reads();
-                    issuer.keyed::<Host>().get_read("flotilla", &host_id).await.is_ok()
-                        && issuer.keyed::<FulfilmentKind>().get_read("flotilla", &policy_name).await.is_ok()
-                })
-                .await;
-                let action = CommandAction::ConvoyStart {
-                    intent: Box::new(
-                        ConvoyStartIntent::builder()
-                            .project_ref("flotilla".to_string())
-                            .name("ordering-fault".to_string())
-                            .branch("test/ordering-fault".to_string())
-                            .placement_policy(policy_name)
-                            .auto_attach(flotilla_protocol::ConvoyAutoAttach::Never)
-                            .build(),
-                    ),
-                };
-                let issuer = &mesh.hosts[issuer_index];
-                let correct = issuer.resolve_command_target(&action, None).await.expect("placement target").host;
-                let origin_first =
-                    issuer.resource_mutation_origin(&action).await.expect("origin lookup").map_or(TargetHost::Local, TargetHost::Node);
-                assert_eq!(origin_first, correct, "origin-first ordering lost placement {placement_index} from issuer {issuer_index}");
-            });
-        })
-        .settings(hegel::Settings::new().test_cases(12).seed(Some(2335)))
-        .run();
-    }));
-    assert!(failure.is_err(), "the #2335 origin-first fault escaped the generated CI budget");
-}
-
 // The checkout on another host is the engine's, released at its home when its convoy ends
 // (#3108): `flotilla-provisioning`'s `checkout_controller` tests cover that half. An abandon
 // dispatched from a third host ends the convoy at its home.
@@ -993,7 +930,9 @@ async fn codex_version_admission_row(issuer_index: usize, minor: u32) {
         },
     );
     backend.keyed::<Host>().set_status("flotilla", &host_id, &host.metadata.resource_version, &status).await.expect("probe facts");
-    for host in &hosts {
+    // The project is defined at the home alone, so the home is the project's home, where it admits.
+    {
+        let host = &home;
         seed_trusted_remote_convoy_project(host, "flotilla").await;
         let workflows = host.resource_reads().listed::<WorkflowTemplate>();
         let mut workflow = workflows.get("flotilla", "remote-workflow").await.expect("workflow");
@@ -1015,6 +954,7 @@ async fn codex_version_admission_row(issuer_index: usize, minor: u32) {
         let issuer = mesh.hosts[issuer_index].resource_reads();
         issuer.keyed::<Host>().get_read("flotilla", &host_id).await.is_ok()
             && issuer.keyed::<FulfilmentKind>().get_read("flotilla", "codex-direct").await.is_ok()
+            && project_copies(&mesh.hosts[issuer_index]).await == 1
     })
     .await;
     let mut events = mesh.hosts[issuer_index].subscribe();
@@ -1073,7 +1013,8 @@ fn generated_codex_version_admission(tc: hegel::TestCase) {
 }
 
 #[hegel::test]
-fn generated_convoy_admission_is_homed_on_placement(tc: hegel::TestCase) {
+fn generated_convoy_admission_is_homed_at_its_projects_home(tc: hegel::TestCase) {
+    let home_index = tc.draw(gs::integers::<usize>().min_value(0).max_value(2));
     let placement_index = tc.draw(gs::integers::<usize>().min_value(0).max_value(2));
     let issuing_index = tc.draw(gs::integers::<usize>().min_value(0).max_value(2));
     let deleting_index = tc.draw(gs::integers::<usize>().min_value(0).max_value(2));
@@ -1092,13 +1033,15 @@ fn generated_convoy_admission_is_homed_on_placement(tc: hegel::TestCase) {
             .create("flotilla", &InputMeta::builder().name(policy_name.clone()).build(), host_direct_kind(&host_id))
             .await
             .expect("fulfilment kind");
-        for host in &mesh.hosts {
-            seed_trusted_remote_convoy_project(host, "flotilla").await;
-        }
-        eventually(Duration::from_secs(5), Duration::from_millis(10), "issuer sees placement", || async {
+        // The project is defined at one host, its home, which admits and homes its convoys
+        // wherever they are placed and whichever host the start is typed at.
+        let home = Arc::clone(&mesh.hosts[home_index]);
+        seed_trusted_remote_convoy_project(&home, "flotilla").await;
+        eventually(Duration::from_secs(5), Duration::from_millis(10), "issuer sees placement and project", || async {
             let issuer = mesh.hosts[issuing_index].resource_reads();
             issuer.keyed::<Host>().get_read("flotilla", &host_id).await.is_ok()
                 && issuer.keyed::<FulfilmentKind>().get_read("flotilla", &policy_name).await.is_ok()
+                && project_copies(&mesh.hosts[issuing_index]).await == 1
         })
         .await;
         let mut events = mesh.hosts[issuing_index].subscribe();
@@ -1124,12 +1067,16 @@ fn generated_convoy_admission_is_homed_on_placement(tc: hegel::TestCase) {
         assert!(matches!(result, CommandValue::ConvoyStarted { .. }), "admission failed: {result:?}");
         for (index, host) in mesh.hosts.iter().enumerate() {
             let count = host.resource_reads().listed::<Convoy>().local("flotilla").await.expect("local convoys").len();
-            assert_eq!(count, usize::from(index == placement_index), "issuer={issuing_index}, placement={placement_index}, host={index}");
+            assert_eq!(
+                count,
+                usize::from(index == home_index),
+                "home={home_index}, issuer={issuing_index}, placement={placement_index}, host={index}"
+            );
         }
-        let convoy_name = convoy_record_name(&placement.resource_reads(), "generated-work").await;
+        let convoy_name = convoy_record_name(&home.resource_reads(), "generated-work").await;
         for (index, host) in mesh.hosts.iter().enumerate() {
-            if index != placement_index {
-                apply_convoy_replica_feed(host, "flotilla", &convoy_name, placement.host_name().clone()).await;
+            if index != home_index {
+                apply_convoy_replica_feed(host, "flotilla", &convoy_name, home.host_name().clone()).await;
             }
         }
         let delivery_steps = tc.draw(gs::integers::<usize>().min_value(0).max_value(4));
@@ -1156,7 +1103,7 @@ fn generated_convoy_admission_is_homed_on_placement(tc: hegel::TestCase) {
                 .await
                 .expect("dispatch resume or nudge");
             let (node_id, result) = await_command_finished(&mut events, command_id).await;
-            assert_eq!(node_id, *placement.node_id(), "{prompt} ran away from the convoy home");
+            assert_eq!(node_id, *home.node_id(), "{prompt} ran away from the convoy home");
             assert!(matches!(result, CommandValue::Error { .. }), "the no-crew case should refuse at home: {result:?}");
         }
         eventually(Duration::from_secs(5), Duration::from_millis(10), "all hosts see the convoy before deletion", || async {
@@ -1181,7 +1128,7 @@ fn generated_convoy_admission_is_homed_on_placement(tc: hegel::TestCase) {
             .await
             .expect("dispatch abandon");
         assert!(matches!(await_command_result(&mut delete_events, delete_id).await, CommandValue::ConvoyAbandoned { .. }));
-        assert_eq!(convoy_phase(&placement, &convoy_name).await, Some(ResourceConvoyPhase::Abandoned));
+        assert_eq!(convoy_phase(&home, &convoy_name).await, Some(ResourceConvoyPhase::Abandoned));
         let resource_name = "generated-resource";
         create_sample(&placement, resource_name).await.expect("create resource at home");
         eventually(Duration::from_secs(5), Duration::from_millis(10), "issuer sees home resource", || async {
@@ -2770,8 +2717,13 @@ async fn assert_convoy_start_routes_through_peer_session(caller: Option<CommandC
     let placement_policy = format!("host-direct-{remote_host_id}");
     seed_target_fulfilment_kind(&topology, namespace, &placement_policy).await;
     await_host_capacity(&topology.leader, &remote_host_id).await;
-    seed_trusted_remote_convoy_project(&topology.leader, namespace).await;
-    await_placement_workflow(&topology, "remote-workflow", None).await;
+    // The project is defined at feta alone, so feta is its home: a start typed at kiwi is admitted
+    // there, for its caller.
+    seed_trusted_remote_convoy_project(&topology.follower, namespace).await;
+    eventually(Duration::from_secs(5), Duration::from_millis(10), "kiwi holds the project", || async {
+        project_copies(&topology.leader).await == 1
+    })
+    .await;
 
     let mut events = topology.leader.subscribe();
     let command_id = topology
@@ -2805,7 +2757,7 @@ async fn assert_convoy_start_routes_through_peer_session(caller: Option<CommandC
     })
     .await
     .expect("routed admission finishes");
-    assert!(matches!(result, CommandValue::ConvoyStarted { .. }), "placement admission failed: {result:?}");
+    assert!(matches!(result, CommandValue::ConvoyStarted { .. }), "admission at the project's home failed: {result:?}");
 
     let dispatcher = topology.leader.resource_reads();
     let placement = topology.follower.resource_reads();
@@ -2858,12 +2810,12 @@ async fn assert_convoy_start_routes_through_peer_session(caller: Option<CommandC
 }
 
 #[tokio::test]
-async fn convoy_start_routes_admission_to_placement_over_peer_session() {
+async fn convoy_start_routes_admission_to_its_projects_home_over_peer_session() {
     assert_convoy_start_routes_through_peer_session(None).await;
 }
 
 #[tokio::test]
-async fn governor_crew_caller_routes_admission_to_placement_over_peer_session() {
+async fn governor_crew_caller_routes_admission_to_its_projects_home_over_peer_session() {
     let caller = CommandCaller {
         principal_ref: PrincipalRef { namespace: "flotilla".to_string(), name: "governor".to_string() },
         process: None,
@@ -2881,256 +2833,18 @@ async fn governor_crew_caller_routes_admission_to_placement_over_peer_session() 
     assert_convoy_start_routes_through_peer_session(Some(caller)).await;
 }
 
-// Behaviour (#2340): explicit and automatic starts route using placement identity,
-// even when dispatcher observations lag. Destination credentials remain authoritative.
-async fn lagging_start_placement_scenario(explicit: bool, destination_holds_credential: bool, destination_has_capacity: bool) {
-    let leader = empty_daemon_named("kiwi").await;
-    let follower = empty_daemon_named_with_floor("feta", (!destination_has_capacity).then_some(1_000_000)).await;
-    seed_host_capacity(&follower, 100 * 1024 * 1024 * 1024, 20 * 1024 * 1024 * 1024).await;
-    follower.set_local_placement_capabilities(&BTreeSet::from(["claude-code".to_string()]), &["cleat".to_string()]).await;
-    let remote_host_id = follower.local_host_id().expect("follower host identity").to_string();
-    let follower_hosts = follower.resource_reads().listed::<Host>();
-    let remote_host = follower_hosts.get("flotilla", &remote_host_id).await.expect("feta self-report");
-    let mut remote_status = remote_host.status.expect("feta status");
-    remote_status.capabilities.extend([
-        (AGENT_ADAPTERS_CAPABILITY.to_string(), serde_json::json!(["claude-code"])),
-        (
-            HELD_CREDENTIALS_CAPABILITY.to_string(),
-            serde_json::json!(if destination_holds_credential { vec!["claude-max"] } else { vec![] }),
-        ),
-    ]);
-    remote_status.heartbeat_at = Some(flotilla_resources::clock::now());
-    remote_status.daemon_generation = Some("feta-fresh-generation".to_string());
-    remote_status.daemon_started_at = Some(flotilla_resources::clock::now() - chrono::Duration::minutes(1));
-    follower_hosts
-        .set_status("flotilla", &remote_host_id, &remote_host.metadata.resource_version, &remote_status)
-        .await
-        .expect("publish feta credential self-report");
-
-    let topology = spawn_in_memory_request_topology_stateful(leader, follower).await.expect("spawn stateful topology");
-    let namespace = "flotilla";
-    let placement_policy = format!("host-direct-{remote_host_id}");
-    seed_target_fulfilment_kind(&topology, namespace, &placement_policy).await;
-    eventually(Duration::from_secs(5), Duration::from_millis(10), "kiwi should read feta's single home-authored Host replica", || async {
-        let sources = topology
-            .leader
-            .resource_reads()
-            .listed::<Host>()
-            .listed(namespace)
-            .await
-            .expect("list kiwi host view")
-            .into_iter()
-            .filter(|source| source.object.metadata.name == remote_host_id)
-            .collect::<Vec<_>>();
-        let fresh_replica = sources.iter().any(|source| {
-            matches!(source.provenance, ResourceProvenance::Replica { .. })
-                && source.object.status.as_ref().is_some_and(|status| {
-                    status.daemon_generation.as_deref() == Some("feta-fresh-generation")
-                        && status.held_credentials().expect("decode replica held credentials").contains("claude-max")
-                            == destination_holds_credential
-                })
-        });
-        sources.len() == 1 && fresh_replica
-    })
-    .await;
-
-    seed_trusted_remote_convoy_project(&topology.leader, namespace).await;
-    let workflows = topology.leader.resource_reads().listed::<WorkflowTemplate>();
-    let workflow = workflows.get(namespace, "remote-workflow").await.expect("remote workflow");
-    let mut workflow_spec = workflow.spec;
-    let flotilla_resources::CrewSource::Agent { selector, .. } = &mut workflow_spec.vessels[0].crew[0].source else {
-        panic!("remote workflow crew should be an agent");
-    };
-    selector.adapter = Some("claude-code".to_string());
-    workflows
-        .update(namespace, &InputMeta::from(&workflow.metadata), &workflow.metadata.resource_version, workflow_spec)
-        .await
-        .expect("select claude-code for the remote workflow");
-    topology
-        .leader
-        .resource_reads()
-        .keyed::<CredentialSpec>()
-        .create(
-            namespace,
-            &InputMeta::builder().name("claude-max".to_string()).build(),
-            CredentialSpecSpec {
-                consumer: CredentialConsumer::ClaudeOauth { account_email: "crew@example.com".into() },
-                source: CredentialSource::Env { name: "TEST_CLAUDE_TOKEN".into() },
-                lifecycle: CredentialLifecycle::Static,
-                placement: CredentialPlacementRequirements::default(),
-                authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,
-            },
-        )
-        .await
-        .expect("create Claude credential declaration");
-    topology
-        .leader
-        .resource_reads()
-        .keyed::<CredentialGrant>()
-        .create(
-            namespace,
-            &InputMeta::builder().name("claude-max-trusted".to_string()).build(),
-            CredentialGrantSpec::builder()
-                .selector(CredentialGrantSelector::builder().projects(BTreeSet::from(["flotilla".to_string()])).build())
-                .credentials(BTreeSet::from(["claude-max".to_string()]))
-                .build(),
-        )
-        .await
-        .expect("grant Claude credential to trusted workflow");
-
-    await_placement_workflow(&topology, "remote-workflow", Some("claude-code")).await;
-    eventually(Duration::from_secs(5), Duration::from_millis(10), "placement host should see credential declarations", || async {
-        let backend = topology.follower.resource_reads();
-        backend.keyed::<CredentialSpec>().get(namespace, "claude-max").await.is_ok()
-            && backend.keyed::<CredentialGrant>().get(namespace, "claude-max-trusted").await.is_ok()
-    })
-    .await;
-
-    // This is the replication boundary: the dispatcher holds an older self-report
-    // than the destination, whose own record stays authoritative. Feta reports the
-    // older one, kiwi installs it, and kiwi installs nothing feta reports after.
-    let destination_hosts = topology.follower.resource_reads().listed::<Host>();
-    let current = destination_hosts.get(namespace, &remote_host_id).await.expect("destination host");
-    let mut status = current.status.clone().expect("host status");
-    status.disk_free_bytes = Some(0);
-    status.admission_free_space_floor_bytes = None;
-    status.ready = false;
-    status.heartbeat_at = Some(flotilla_resources::clock::now() - chrono::Duration::hours(1));
-    status.capabilities.insert(AGENT_ADAPTERS_CAPABILITY.to_string(), serde_json::json!([]));
-    status.capabilities.insert(
-        HELD_CREDENTIALS_CAPABILITY.to_string(),
-        serde_json::json!(if destination_holds_credential { vec![] } else { vec!["claude-max"] }),
-    );
-    let older = destination_hosts
-        .set_status(namespace, &remote_host_id, &current.metadata.resource_version, &status)
-        .await
-        .expect("older self-report");
-    topology.hold_follower_stream_at_leader().await;
-    destination_hosts
-        .set_status(namespace, &remote_host_id, &older.metadata.resource_version, current.status.as_ref().expect("host status"))
-        .await
-        .expect("current self-report");
-    let held = topology
-        .leader
-        .resource_reads()
-        .keyed::<Host>()
-        .get_read(namespace, &remote_host_id)
-        .await
-        .expect("dispatcher's replica")
-        .object
-        .status
-        .expect("replica status")
-        .held_credentials()
-        .expect("decode replica held credentials");
-    assert_eq!(held.contains("claude-max"), !destination_holds_credential, "the dispatcher must hold the older self-report");
-    let action = CommandAction::ConvoyStart {
-        intent: Box::new(
-            ConvoyStartIntent::builder()
-                .project_ref("flotilla".to_string())
-                .name("kiwi-to-feta".to_string())
-                .branch("fix/kiwi-to-feta".to_string())
-                .workflow_ref("remote-workflow".to_string())
-                .maybe_placement_policy(explicit.then_some(placement_policy))
-                .auto_attach(flotilla_protocol::ConvoyAutoAttach::Never)
-                .build(),
-        ),
-    };
-    // The router resolves the destination without accepting the stale refusal.
-    assert_eq!(
-        topology.leader.resolve_command_target(&action, None).await.expect("route lagging start").host,
-        TargetHost::Placement(flotilla_protocol::qualified_path::HostId::new(&remote_host_id))
-    );
-    let mut events = topology.leader.subscribe();
-    let command_id = topology.client.execute(Command::builder().action(action).build()).await.expect("dispatch kiwi-to-feta convoy start");
-
-    let result = await_command_result(&mut events, command_id).await;
-    if destination_holds_credential && destination_has_capacity {
-        assert_eq!(
-            result,
-            CommandValue::ConvoyStarted {
-                warnings: Vec::new(),
-                naming: Some(flotilla_protocol::ConvoyNaming::Explicit),
-                name: "kiwi-to-feta@flotilla".to_string(),
-                attach_plan: None,
-                binding: None
-            }
-        );
-    } else {
-        let CommandValue::Error { message } = result else {
-            panic!("expected credential refusal: {result:?}");
-        };
-        // Preparation decides placement before the destination's own floor
-        // can be judged, so a missing credential is reported first.
-        if !destination_holds_credential {
-            assert!(message.contains("does not hold"), "{message}");
-        } else {
-            assert!(message.contains("below the 1000000.0 GiB floor"), "{message}");
-        }
-    }
-    for (daemon, expected) in
-        [(&topology.leader, 0), (&topology.follower, usize::from(destination_holds_credential && destination_has_capacity))]
-    {
-        assert_eq!(daemon.resource_reads().listed::<Convoy>().local(namespace).await.expect("authored convoys").len(), expected);
-    }
-}
-
-#[tokio::test]
-async fn explicit_start_routes_with_lagging_dispatcher_observations() {
-    lagging_start_placement_scenario(true, true, true).await;
-}
-
-#[tokio::test]
-async fn automatic_start_routes_with_lagging_dispatcher_observations() {
-    lagging_start_placement_scenario(false, true, true).await;
-}
-
-#[tokio::test]
-async fn automatic_start_destination_refuses_optimistic_credential_replica() {
-    lagging_start_placement_scenario(false, false, true).await;
-}
-
-#[tokio::test]
-async fn automatic_start_destination_refuses_capacity_with_lagging_replica() {
-    lagging_start_placement_scenario(false, true, false).await;
-}
-
-// Enumerate both routing choices and destination credential/capacity boundaries:
-// the eight rows are fewer than a generated budget would draw.
-// Every scenario checks the router, request dispatch, result, and authored stores.
-#[test]
-fn start_placement_with_lagging_replicas_every_row() {
-    for explicit in [false, true] {
-        for destination_holds_credential in [false, true] {
-            for destination_has_capacity in [false, true] {
-                let runtime =
-                    tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("paused runtime");
-                runtime.block_on(lagging_start_placement_scenario(explicit, destination_holds_credential, destination_has_capacity));
-            }
-        }
-    }
-}
-
 #[tokio::test]
 async fn placement_host_convoy_start_enforces_capacity_before_persistence() {
-    placement_host_capacity_scenario(false).await;
+    placement_host_capacity_scenario().await;
 }
 
-#[tokio::test]
-async fn placement_host_capacity_without_project_replication() {
-    placement_host_capacity_scenario(true).await;
-}
-
-// Behaviour (#3599): the placement host admits the start and refuses its own
-// insufficient capacity before persisting a Convoy, even with no definition replication.
-async fn placement_host_capacity_scenario(hold_definitions: bool) {
+// Behaviour (#3599): the placement host, here the project's home, admits the start and refuses its
+// own insufficient capacity before persisting a Convoy.
+async fn placement_host_capacity_scenario() {
     let leader = empty_daemon_named("leader").await;
     let follower = empty_daemon_named_with_floor("follower", Some(1_000_000)).await;
     seed_host_capacity(&follower, 0, 1_000_000 * 1024 * 1024 * 1024).await;
     follower.set_local_placement_capabilities(&BTreeSet::from(["codex".to_string()]), &["cleat".to_string()]).await;
-    // Admission runs on the placement host. Holding definition replication
-    // verifies that admission needs neither definition replicated to the origin:
-    // the engine, which replicates a home's log whole, is held from before the
-    // follower writes them.
     let topology = spawn_in_memory_request_topology_stateful(leader, follower).await.expect("spawn stateful topology");
     let namespace = "flotilla";
     let remote_host_id = topology.follower.local_host_id().expect("follower host identity").to_string();
@@ -3138,11 +2852,12 @@ async fn placement_host_capacity_scenario(hold_definitions: bool) {
 
     seed_target_fulfilment_kind(&topology, namespace, &placement_policy).await;
     await_host_capacity(&topology.leader, &remote_host_id).await;
-    if hold_definitions {
-        topology.hold_follower_stream_at_leader().await;
-    }
-    // The follower performs admission; seed its prerequisites synchronously.
+    // The project is defined at the follower alone, so the follower admits its convoys.
     seed_trusted_remote_convoy_project(&topology.follower, namespace).await;
+    eventually(Duration::from_secs(5), Duration::from_millis(10), "the leader holds the project", || async {
+        project_copies(&topology.leader).await == 1
+    })
+    .await;
 
     let mut events = topology.leader.subscribe();
     let command_id = topology
@@ -3175,9 +2890,6 @@ async fn placement_host_capacity_scenario(hold_definitions: bool) {
     assert!(message.contains("reap settled convoys"), "{message}");
     assert!(message.contains("scripts/prune-target.sh"), "{message}");
     assert!(message.contains("pick another host"), "{message}");
-    // No absence check at the origin: Project and WorkflowTemplate are engine definitions now and
-    // reach it with the follower's log, which the old-store kind filter cannot hold back.
-
     assert!(
         matches!(
             topology.leader.resource_reads().keyed::<Convoy>().get(namespace, "remote-disk-hungry").await,

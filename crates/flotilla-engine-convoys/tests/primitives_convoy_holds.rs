@@ -188,7 +188,14 @@ impl Fixture {
             world.authority.put(&Ref::new("granted"), true);
         });
         let reserved = convoys.reserve("fix-it", Timestamp(1_000_000)).expect("reserved");
-        convoys.create_reserved(&reserved, request(document), Timestamp(1_000_000)).expect("admitted");
+        convoys
+            .create_reserved(
+                &reserved,
+                request(document.clone()),
+                flotilla_engine_convoys::admitting::Uniqueness::of(&request(document)),
+                Timestamp(1_000_000),
+            )
+            .expect("admitted");
         let launch = convoys.get("fix-it").expect("the log reads").expect("launch").name().to_owned();
         Fixture { service, convoys, launch }
     }
