@@ -22,6 +22,61 @@ uishell_managed_diagnostic_marker(cleat_session *session, U32 marker)
   return 0;
 }
 
+// The View Dock toggle at or under `box`, if any.
+internal UI_Box *
+uishell_managed_diagnostic_dock(UI_Box *box)
+{
+  if(str8_find_needle(box->string, 0, str8_lit("view_dock_toggle_"), 0) < box->string.size) { return box; }
+  for(UI_Box *child = box->first; !ui_box_is_nil(child); child = child->next)
+  {
+    UI_Box *found = uishell_managed_diagnostic_dock(child);
+    if(!ui_box_is_nil(found)) { return found; }
+  }
+  return &ui_nil_box;
+}
+
+// Where `workspace`'s View Dock is built when its panels are built as the
+// overview builds them, into a surface spanning the window origin.
+typedef enum UIShell_ManagedDockPlace
+{
+  UIShell_ManagedDockPlace_None,
+  // A child of the surface, beside its panel's box: inside the surface, so
+  // it scales into the tile, and not in the View, so a drag preview leaves
+  // it out.
+  UIShell_ManagedDockPlace_BesidePanel,
+  UIShell_ManagedDockPlace_Elsewhere,
+}
+UIShell_ManagedDockPlace;
+
+internal UIShell_ManagedDockPlace
+uishell_managed_diagnostic_dock_place(RD_WindowState *ws, CFG_Node *workspace)
+{
+  Temp scratch = scratch_begin(0, 0);
+  UI_IconInfo icons = ws->ui->icon_info;
+  UI_AnimationInfo animation = {0};
+  UI_EventList events = {0};
+  Rng2F32 rect = r2f32p(0, 0, 1280, 800);
+  ui_begin_build(ws->os, &events, &icons, ws->theme, &animation, 1.f/60, 1.f/60);
+  ui_set_next_rect(rect);
+  UI_Box *surface = ui_build_box_from_key(UI_BoxFlag_RenderToSurface, ui_key_from_string(ui_key_zero(), str8_lit("###managed_diagnostic_surface")));
+  UI_Parent(surface) UIShell_RegsScope(.window = ws->cfg_id) UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(12)
+  {
+    UIShell_WorkspaceMount mount = uishell_workspace_mount_from_owner_cfg(scratch.arena, cfg_node_from_id(ws->cfg_id), workspace);
+    rd_panel_area_ui(scratch, rect, rect, ws, &mount, 0, 0, 0, 0, 0);
+  }
+  UI_Box *dock = uishell_managed_diagnostic_dock(surface);
+  B32 outside = 0;
+  for(UI_Box *child = ui_root_from_state(ui_state)->first; !ui_box_is_nil(child); child = child->next)
+  {
+    if(child != surface) { outside |= !ui_box_is_nil(uishell_managed_diagnostic_dock(child)); }
+  }
+  UIShell_ManagedDockPlace place = (ui_box_is_nil(dock) && !outside ? UIShell_ManagedDockPlace_None :
+                                    dock->parent == surface && !outside ? UIShell_ManagedDockPlace_BesidePanel : UIShell_ManagedDockPlace_Elsewhere);
+  ui_end_build();
+  scratch_end(scratch);
+  return place;
+}
+
 internal void
 uishell_managed_diagnostic_frame(RD_WindowState *ws, CFG_Node *view)
 {
@@ -98,6 +153,8 @@ uishell_managed_content_diagnostics(RD_WindowState *ws)
   CFG_Node *personal = rd_fixture_view(panels, str8_lit("terminal_fixture"), str8_zero(), 0);
   CFG_ID workspace_id = workspace->id, view_id = view->id, personal_id = personal->id;
   uishell_managed_diagnostic_frame(ws, view);
+  ManagedCheck(!rd_view_has_dock(rd_view_address_from_cfg(view)) && uishell_managed_diagnostic_dock_place(ws, workspace) == UIShell_ManagedDockPlace_None,
+               "a terminal View without Facets builds no dock");
   UIShell_TerminalViewState *tv = rd_view_state_from_view(rd_view_address_from_cfg(view), 0)->user_data;
   ManagedCheck(tv && uishell_managed_diagnostic_marker(tv->session, 'A'), "original live terminal emits A");
   UIShell_RegsScope(.window = window->id, .panel = panels, .dst_panel = panels,
@@ -454,11 +511,16 @@ uishell_managed_content_diagnostics(RD_WindowState *ws)
                  str8_match(rd_cfg_setting_child(facet_view, str8_lit("facet"))->first->string, str8_lit("primary"), 0) &&
                  str8_match(rd_cfg_setting_child(facet_view, str8_lit("entity_label"))->first->string, str8_lit("Facet agent"), 0),
                  "the primary lists its entity's Facets and name");
+    ManagedCheck(uishell_managed_diagnostic_dock_place(ws, facet_workspace) == UIShell_ManagedDockPlace_BesidePanel,
+                 "a View with Facets gets its dock beside its panel, inside the workspace's surface, not in the View");
     rd_view_setting_set(address, str8_lit("dock_width"), str8_lit("0.4"));
     uishell_store_set_facet(&opened, facet_workspace, str8_lit("primary"), str8_lit("conversation"));
     uishell_sidebar_reconcile_workspace(&opened, facet_workspace);
     facet_view = rd_cfg_from_view(uishell_store_slot_view(facet_workspace, str8_lit("primary"), RD_ViewInstance_Current));
     RD_ViewAddress previous = uishell_store_slot_view(facet_workspace, str8_lit("primary"), RD_ViewInstance_Previous);
+    ManagedCheck(uishell_rt_view_is_conversation(uishell_store_slot_view(facet_workspace, str8_lit("primary"), RD_ViewInstance_Current)) &&
+                 uishell_managed_diagnostic_dock_place(ws, facet_workspace) == UIShell_ManagedDockPlace_BesidePanel,
+                 "the conversation Facet reads as a conversation from its settings, and keeps its dock beside its panel");
     ManagedCheck(str8_match(facet_view->string, str8_lit("rich_text"), 0) &&
                  str8_match(rd_cfg_setting_child(facet_view, str8_lit("agent_thread"))->first->string, str8_lit("t1"), 0) &&
                  str8_match(rd_cfg_setting_child(facet_view, str8_lit("facet"))->first->string, str8_lit("conversation"), 0),

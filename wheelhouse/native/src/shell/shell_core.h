@@ -112,8 +112,6 @@ struct WH_ViewContext
   U64 state_size;
   WH_ViewSettings settings;
   Rng2F32 rect;
-  // The Slot Host gave the View its View Dock: `rect` is what is left of it.
-  B32 docked;
   // The evaluator escape hatch until it is retired (#313): the View's
   // expression, evaluated, for Renderers with RD_ViewTrait_LegacyEval.
   E_Eval legacy_eval;
@@ -1646,6 +1644,7 @@ internal RD_PanelOwner rd_dock_owner_from_view(RD_ViewAddress host);
 internal RD_ViewAddress rd_dock_host_from_owner_id(RD_PanelOwner owner);
 internal B32 rd_dock_return(RD_ViewAddress view);
 internal B32 rd_dock_hosted_by(RD_PanelOwner owner, RD_ViewAddress view);
+internal B32 rd_view_has_dock(RD_ViewAddress view);
 internal Rng2F32 rd_view_dock_ui(RD_ViewAddress host, Rng2F32 rect);
 internal void rd_arrangements_set(RD_Arrangement **arrangements, U64 count);
 // The owner's host: a window or a workspace node.

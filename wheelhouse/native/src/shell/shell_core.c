@@ -1878,13 +1878,6 @@ wh_slot_host_ui(WH_Renderer *renderer, WH_ViewContext *ctx, RD_ViewState *vs)
     return;
   }
   wh_slot_host_replay_cmds(vs);
-  // A View of an entity that has Facets keeps its View Dock whichever Facet
-  // shows, so the dock is the host's margin, not the Renderer's.
-  if(rd_view_setting_from_view(ctx->settings.view, str8_lit("facets")).size)
-  {
-    ctx->rect = rd_view_dock_ui(ctx->settings.view, ctx->rect);
-    ctx->docked = 1;
-  }
   renderer->ui(ctx);
   // An unverified instance gets a thin line over its top edge, drawn over
   // the content rather than beside it: its provider's resolution can come
@@ -7082,6 +7075,11 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
               view_rect = below_banner;
             }
             
+            if(!rd_view_address_is_nil(selected_tab) && rd_view_has_dock(selected_tab)) UI_Parent(panel_box->parent) UI_FontSize(rd_font_size())
+            {
+              view_rect = rd_view_dock_ui(selected_tab, view_rect);
+            }
+            
             //- rjf: build view container
             UI_Box *view_container_box = &ui_nil_box;
             UI_FixedWidth(dim_2f32(view_rect).x)
@@ -7540,9 +7538,19 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
 // so), a strip; both are the host's Presentation State. Its panels are the
 // panel area's, as the workspace's and the sidebar's are, so its Views drag
 // out to the workspace and back like any tab, and anywhere else in the column
-// (the strip, collapsed) takes a dropped View as a new section. It is drawn
-// in window coordinates, over the host, so the host's drag preview leaves it
-// out.
+// (the strip, collapsed) takes a dropped View as a new section. Its panel
+// builds it right after the panel's own box, under the same parent, in
+// window coordinates: so it renders into whatever surface the workspace does
+// (the overview's tile), reads next to its View, and stays out of the View's
+// drag preview, which is the View's container alone.
+
+// Whether `view` has a View Dock: an entity's View with Facets keeps one
+// whichever Facet shows, and a conversation has one.
+internal B32
+rd_view_has_dock(RD_ViewAddress view)
+{
+  return rd_view_setting_from_view(view, str8_lit("facets")).size != 0 || uishell_rt_view_is_conversation(view);
+}
 
 // How docks draw their panels (rd_state->dock_style): 0 tab strips with the
 // workspace's borders, 1 a pill per section, 2 one sectioned pill.
@@ -7609,7 +7617,7 @@ rd_view_dock_ui(RD_ViewAddress host, Rng2F32 rect)
   RD_DockHostNode *node = rd_dock_host_node(owner);
   if(node) { node->rect = column; }
   UI_Key key = ui_key_from_stringf(ui_key_zero(), "view_dock_%I64x_%I64x", *(U64 *)owner.id.v, *(U64 *)(owner.id.v+8));
-  UI_Parent(ui_root_from_state(ui_state)) UIShell_RegsScope(.view = rd_nil_view_address, .tab = rd_nil_view_address)
+  UIShell_RegsScope(.view = rd_nil_view_address, .tab = rd_nil_view_address)
   {
     // The toggle: at the top of the strip, or at the foot of the column.
     Rng2F32 toggle = collapsed ? r2f32p(column.x0, column.y0, column.x1, column.y0 + strip) : r2f32p(column.x0, column.y1 - strip, column.x0 + strip, column.y1);
