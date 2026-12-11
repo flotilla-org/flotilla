@@ -243,6 +243,15 @@ CREATE TABLE "convoy_subjects" (
   PRIMARY KEY ("convoy", "pos"),
   FOREIGN KEY ("convoy") REFERENCES "convoy" ("id") ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID;
+CREATE TABLE "convoy_branches" (
+  "convoy" INTEGER NOT NULL,
+  "pos" INTEGER NOT NULL,
+  "version" INTEGER NOT NULL,
+  "repository" INTEGER NOT NULL REFERENCES "strings" ("id"),
+  "branch" INTEGER NOT NULL REFERENCES "strings" ("id"),
+  PRIMARY KEY ("convoy", "pos"),
+  FOREIGN KEY ("convoy") REFERENCES "convoy" ("id") ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
 CREATE TABLE "convoy_duties" (
   "convoy" INTEGER NOT NULL,
   "key" INTEGER NOT NULL,
@@ -313,6 +322,7 @@ CREATE TABLE "convoy_retired_duties" (
   PRIMARY KEY ("convoy", "value"),
   FOREIGN KEY ("convoy") REFERENCES "convoy" ("id") ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID;
+CREATE INDEX "convoy_branches_by_branch" ON "convoy_branches" ("repository", "branch");
 CREATE INDEX "convoy_by_launch" ON "convoy" ("project", "launch_of", "launch");
 CREATE INDEX "convoy_open_by_project" ON "convoy" ("project") WHERE "state" IN ('op');
 CREATE INDEX "convoy_open_by_role" ON "convoy" ("project", "role") WHERE "state" IN ('op');
@@ -386,6 +396,13 @@ CREATE VIEW "convoy_subjects_view" AS SELECT
   (SELECT "name" FROM "codes" WHERE "kind" = 'cv' AND "field" = 'subjects.source' AND "code" = "convoy_subjects"."source") AS "source",
   "convoy_subjects"."unlinked"
 FROM "convoy_subjects";
+CREATE VIEW "convoy_branches_view" AS SELECT
+  "convoy_branches"."convoy",
+  "convoy_branches"."pos",
+  "convoy_branches"."version",
+  (SELECT "s" FROM "strings" WHERE "id" = "convoy_branches"."repository") AS "repository",
+  (SELECT "s" FROM "strings" WHERE "id" = "convoy_branches"."branch") AS "branch"
+FROM "convoy_branches";
 CREATE VIEW "convoy_duties_view" AS SELECT
   "convoy_duties"."convoy",
   "convoy_duties"."key",

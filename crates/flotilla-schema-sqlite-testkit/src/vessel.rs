@@ -9,7 +9,7 @@ use flotilla_schema::{Edge, State};
 use flotilla_state_machines::{
     machines::{
         convoy::{Priority, VesselClass},
-        vessel::{Vessel, VesselKind, VesselSpec},
+        vessel::{Realisation, Vessel, VesselKind, VesselSpec},
     },
     placement::{Dimension, Host},
     Resource,
@@ -17,10 +17,11 @@ use flotilla_state_machines::{
 use hegel::{generators as gs, TestCase};
 
 use super::{
+    code_enum,
     engine::{self, resource},
     name, reference,
     terminal::{candidates, state_value},
-    timestamp, Fixture, Pick,
+    timestamp, Fixture, Pick, SHAPES,
 };
 
 /// Covering indexes: the label is digit 0 (base 4); the shape takes every size in turn.
@@ -49,6 +50,10 @@ pub fn spec(tc: &TestCase, pick: Pick) -> VesselSpec {
         shape: shape(tc, pick.nth(2)),
         priority: Priority(tc.draw(gs::integers::<u32>())),
         host: Host::new(format!("host-{}", tc.draw(gs::integers::<u32>().max_value(3)))),
+        realisation: pick
+            .nth(3)
+            .some(tc, SHAPES / 2)
+            .then(|| code_enum(tc, pick.nth(4), &[Realisation::HostDirect, Realisation::DockerPerVessel, Realisation::Drydock])),
     }
 }
 

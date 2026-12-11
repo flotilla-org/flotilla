@@ -82,6 +82,7 @@ impl World {
             shape: BTreeMap::new(),
             priority: Priority(0),
             host: Host::new(HOME),
+            realisation: None,
         };
         let vessel = self.vessels.request(&format!("vessel-{name}"), lease, at(1)).expect("lease").name().to_owned();
         let spec = EnvironmentSpec {

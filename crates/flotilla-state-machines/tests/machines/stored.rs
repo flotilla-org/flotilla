@@ -439,6 +439,7 @@ fn convoy_and_awaiting_reply_round_trip() {
         priority: Priority(3),
         kinds: Frozen::new(kinds).expect("frozen"),
         subjects,
+        branches: Records::new(),
         duties,
         seats,
         promises,
