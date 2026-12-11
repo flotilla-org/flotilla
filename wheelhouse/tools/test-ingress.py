@@ -825,6 +825,26 @@ class IngressTests(unittest.TestCase):
         self.assertIn('/v1/observed/events', paths)
 
     @unittest.skipUnless(os.environ.get('WHEELHOUSE_TEST_BINARY'), 'native executable not selected')
+    def test_automation_reads_build_a_frame_while_every_window_is_idle(self):
+        path, workspace, _ = self.start_automation('idle-read', sidebar=ROOT / 'data/sidebar/fixture.kdl')
+        w = 'workspace/' + workspace
+        # Startup settles, then an idle window builds nothing (#912); a read
+        # must still be answered from a frame that built the window.
+        time.sleep(4)
+        status, semantic = self.get(path, '/v1/observed/semantic')
+        self.assertEqual(status, 200)
+        dump = json.dumps(semantic, indent=1)
+        self.assertIn(w + '/panel/1', dump)
+        self.assertIn(w + '/view/u:1', dump)
+        time.sleep(1)
+        status, placement = self.get(path, '/v1/observed/placement')
+        self.assertEqual(status, 200)
+        dump = json.dumps(placement, indent=1)
+        [window] = placement['nodes']
+        self.assertEqual(window['kind'], 'window', dump)
+        self.assertTrue(window.get('children'), dump)
+
+    @unittest.skipUnless(os.environ.get('WHEELHOUSE_TEST_BINARY'), 'native executable not selected')
     def test_automation_routes_serve_the_placement_tree(self):
         path, workspace, _ = self.start_automation('placement', sidebar=ROOT / 'data/sidebar/fixture.kdl')
         w = 'workspace/' + workspace

@@ -1716,6 +1716,23 @@ pub unsafe extern "C" fn wheelhouse_ingress_automation_placement_wanted(server: 
     0
 }
 
+/// Whether a read waits for a frame. An idle window builds none on a bare
+/// wake, so the UI asks for one while this holds; the frame that serves the
+/// read must have built the windows.
+///
+/// # Safety
+/// `server` is NULL or from `wheelhouse_ingress_start`.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_ingress_automation_read_pending(server: *const Ingress) -> u32 {
+    #[cfg(any(unix, windows))]
+    if let Some(server) = server.as_ref() {
+        return u32::from(server.automation.read_pending());
+    }
+    #[cfg(not(any(unix, windows)))]
+    let _ = server;
+    0
+}
+
 /// Gives `out` one window's Placement Tree: the nodes its walk found,
 /// parents first, and whether its camera is still (`settled` 1) or in a
 /// flight. The records are copied; they need last only for the call. A

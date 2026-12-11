@@ -98,6 +98,8 @@ extern void wheelhouse_ingress_automation_focused(WheelhouseIngressAutomationBui
 // WHEELHOUSE_ROLE_*. A record Rust can't read is left out, not the rest. Rust copies what it keeps: the records need last only for
 // the call.
 extern uint32_t wheelhouse_ingress_automation_placement_wanted(const WheelhouseIngress *);
+// Whether a read of the trees waits for a frame; the UI builds one while it does.
+extern uint32_t wheelhouse_ingress_automation_read_pending(const WheelhouseIngress *);
 #define WHEELHOUSE_PLACEMENT_WINDOW 1u
 #define WHEELHOUSE_PLACEMENT_WORKSPACE 2u
 #define WHEELHOUSE_PLACEMENT_PANEL 3u

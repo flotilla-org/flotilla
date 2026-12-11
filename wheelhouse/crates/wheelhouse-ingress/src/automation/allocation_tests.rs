@@ -255,3 +255,17 @@ fn an_idle_frame_with_the_semantic_tree_allocates_no_more_as_frames_go_by() {
     assert_eq!(generation.generation, before, "the generation moved without a change");
     assert!(second <= first, "{first} then {second}");
 }
+
+// The UI asks this every frame, so it must not allocate whether or not a
+// read waits; a read is pending until a frame serves its ticket.
+#[test]
+fn asking_whether_a_read_waits_allocates_nothing() {
+    let automation = automation(0, 0);
+    let idle = allocations(|| assert!(!automation.read_pending()));
+    automation.requested.fetch_add(1, SeqCst);
+    let waiting = allocations(|| assert!(automation.read_pending()));
+    frame_end(&automation, &mut Generation::default(), AUTOMATION_FULL, false, |_, _| true);
+    assert!(!automation.read_pending(), "a frame serves the ticket");
+    eprintln!("allocations asking whether a read waits: {idle} idle, {waiting} waiting");
+    assert_eq!((idle, waiting), (0, 0));
+}

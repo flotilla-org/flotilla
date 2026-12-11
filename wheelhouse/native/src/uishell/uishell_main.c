@@ -186,6 +186,8 @@ frame(void)
     uishell_terminal_retire_gestures(0);
     // Boxes are annotated for the Placement Tree only while a client wants it.
     uishell_placement_annotating = (uishell_ingress != 0 && wheelhouse_ingress_automation_placement_wanted(uishell_ingress));
+    // A read is answered by a built frame, and a bare wake builds none.
+    if(uishell_ingress != 0 && wheelhouse_ingress_automation_read_pending(uishell_ingress)) { rd_request_frame(); }
     rd_frame();
     uishell_terminal_retire_gestures(1);
     uishell_cleat_attachments_end_frame();

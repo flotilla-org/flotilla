@@ -204,6 +204,10 @@ impl Automation {
         format!("{}:{generation}", instance_uuid())
     }
 
+    pub fn read_pending(&self) -> bool {
+        self.requested.load(SeqCst) > self.published.borrow().served
+    }
+
     /// The trees as of the UI's next frame, with `screens` and the
     /// `placement` if asked: 404 while automation is off, 503 when no frame
     /// comes in time.
