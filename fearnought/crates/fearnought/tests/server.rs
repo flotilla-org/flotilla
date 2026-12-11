@@ -3,12 +3,12 @@
 mod common;
 
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::{is_text, prompt, settle, test_feeder, test_feeder_path, waker, Served, Watcher, WITHIN};
 use conversation_events::{Capabilities, FileKind, Hello, Root, TaskOutput};
 use fearnought_client::{Connection, Output, PostStatus, Update};
-use serde_json::{from_value, json, Value};
+use serde_json::{from_slice, from_value, json, Value};
 
 fn hello_of(watcher: &Watcher) -> Hello {
     watcher.seen.iter().find_map(|u| if let Update::Hello(h) = u { Some(h.clone()) } else { None }).expect("a hello")
@@ -308,7 +308,14 @@ fn a_queued_prompt_is_withdrawn_through_its_feeder() {
     let queued = json!({"mode": "queue", "messages": [{"id": "q1", "role": "user", "content": "later"}]});
     assert_eq!(served.post("/threads/t1/run", queued).0, 202);
     let withdraw = |thread: &str, message: &str| served.post(&format!("/threads/{thread}/withdraw"), json!({"messageId": message}));
-    assert_eq!(withdraw("t1", "q1"), (200, json!({"withdrawn": true})));
+    // Through the client, as Wheelhouse reads it.
+    let withdrawn = endpoint.post("/threads/t1/withdraw", json!({"messageId": "q1"}).to_string().into_bytes());
+    let deadline = Instant::now() + WITHIN;
+    while withdrawn.status() == PostStatus::Sending && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(withdrawn.status(), PostStatus::Accepted);
+    assert_eq!(from_slice::<Value>(&withdrawn.reply().unwrap()).unwrap(), json!({"withdrawn": true}));
     assert_eq!(withdraw("t1", "q1"), (200, json!({"withdrawn": false})));
     assert_eq!(withdraw("t1", "nowhere"), (200, json!({"withdrawn": false})));
     assert_eq!(withdraw("t2", "q1"), (409, json!({"error": "thread t2 can't withdraw a queued prompt"})));
