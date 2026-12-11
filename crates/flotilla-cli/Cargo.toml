@@ -23,6 +23,7 @@ binnacle-format = { workspace = true }
 tender-types = { workspace = true }
 flotilla-commands = { path = "../flotilla-commands" }
 flotilla-manifest = { path = "../flotilla-manifest" }
+flotilla-address = { path = "../flotilla-address" }
 flotilla-protocol = { path = "../flotilla-protocol" }
 flotilla-resources = { path = "../flotilla-resources" }
 tokio = { workspace = true }

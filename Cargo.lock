@@ -2201,6 +2201,7 @@ dependencies = [
  "clap",
  "color-eyre",
  "comfy-table",
+ "flotilla-address",
  "flotilla-agent",
  "flotilla-build-features",
  "flotilla-build-features-async",

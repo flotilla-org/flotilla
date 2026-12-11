@@ -7,6 +7,7 @@ use std::path::Path;
 use binnacle_core::Key;
 use binnacle_described::{decode_json_line, DescribedSource, Opening, Scope, Wire};
 use binnacle_format::Value;
+use flotilla_address::{Address, Kind as AddressKind};
 use flotilla_protocol::result_set::CleatEndpoint;
 use serde::Serialize;
 
@@ -165,34 +166,17 @@ impl Candidate {
         }
         let role = self.role.as_str();
         let mut forms = vec![role.to_owned()];
-        let shown = self.convoy_address.as_deref().and_then(convoy_named);
-        for convoy in self.convoy.iter().chain(shown.as_ref()) {
-            forms.push(convoy.clone());
+        let address = self.convoy_address.as_deref().and_then(|address| address.parse::<Address>().ok());
+        let shown =
+            address.as_ref().and_then(|address| address.get(AddressKind::Convoy)).filter(|shown| self.convoy.as_deref() != Some(*shown));
+        for convoy in self.convoy.as_deref().into_iter().chain(shown) {
+            forms.push(convoy.to_owned());
             forms.push(format!("{convoy}/{role}"));
             forms.extend(self.vessel.as_ref().map(|vessel| format!("{convoy}/{vessel}/{role}")));
-            forms.extend(self.project.as_ref().map(|project| format!("{convoy}@{project}")));
         }
         forms.extend(self.project.as_ref().map(|project| format!("{role}@{project}")));
         forms.iter().any(|form| form == reference)
     }
-}
-
-/// The convoy name a convoy address ends with, as a person names it.
-fn convoy_named(address: &str) -> Option<String> {
-    let encoded = address.rsplit('/').find_map(|segment| segment.strip_prefix("convoy:"))?;
-    let mut decoded = Vec::with_capacity(encoded.len());
-    let mut bytes = encoded.bytes();
-    while let Some(byte) = bytes.next() {
-        let hex = (byte == b'%').then(|| bytes.clone().take(2).collect::<Vec<u8>>());
-        match hex.and_then(|hex| u8::from_str_radix(std::str::from_utf8(&hex).ok()?, 16).ok()) {
-            Some(value) => {
-                decoded.push(value);
-                bytes.nth(1);
-            }
-            None => decoded.push(byte),
-        }
-    }
-    String::from_utf8(decoded).ok()
 }
 
 /// The one facet `reference` selects among `candidates`: the one live match.
