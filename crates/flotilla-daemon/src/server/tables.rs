@@ -1,7 +1,7 @@
 //! Carrier-neutral table reads. Sources lower conditions; paging and live reconciliation
 //! have one implementation shared by every carrier and both storage adapters.
 mod decided;
-mod filter;
+pub(crate) mod filter;
 mod position;
 mod query;
 #[cfg(test)]
@@ -63,13 +63,26 @@ impl SubjectTables {
     }
 }
 
-/// `row` with its subject's address in the derived field, from what the row is read from.
+/// `row` with its subject's address in the derived field, and its parent's in the subject's
+/// parent column, from what the row is read from.
 fn addressed(mut row: Row, subject: Option<&SubjectTable>, source: &Value) -> Row {
     if let Some(subject) = subject {
-        let address = (subject.address)(source).map_or(Value::Null, |address| Value::String(address.as_str().to_owned()));
-        row.insert(ADDRESS.into(), address);
+        let address = (subject.address)(source);
+        let text = |address: Option<Address>| address.map_or(Value::Null, |address| Value::String(address.as_str().to_owned()));
+        if let Some(parent) = subject.parent {
+            row.insert(parent.into(), text(address.as_ref().and_then(Address::parent)));
+        }
+        row.insert(ADDRESS.into(), text(address));
     }
     row
+}
+
+/// The address column `name`, titled `title`.
+fn address_column(name: &str, title: &str) -> flotilla_schema::ColumnDef {
+    let mut column = flotilla_schema::ColumnDef::new(name, ColumnType::Text, false);
+    column.address = true;
+    column.properties.insert("title".into(), json!(title));
+    column
 }
 #[derive(Debug, Clone)]
 pub(crate) struct Failure {
@@ -154,6 +167,9 @@ pub(crate) fn descriptor(kind: &str, subject: Option<&SubjectTable>) -> Table {
         }
     }
     let mut table = layout.finish().tables.remove(0);
+    if let Some(parent) = subject.and_then(|subject| subject.parent) {
+        table.columns.push(address_column(parent, "Parent"));
+    }
     let marks = subject.map_or(&[][..], |subject| subject.described);
     for mark in marks {
         let (Described::Role { column, .. } | Described::Parent { column, .. }) = *mark else { continue };
@@ -208,6 +224,8 @@ pub(crate) struct Query {
     scope: Option<rigging_condition::Checked<rigging_condition::Condition>>,
     /// Each `where` apart, for the distinct values of the fields they mention.
     clauses: Vec<filter::Clause>,
+    /// Each `bind.<variable>`'s value, by variable.
+    bindings: BTreeMap<String, String>,
     /// The fields whose distinct values the read sends.
     distinct: Vec<String>,
     /// The fields the filter reads, for sources that evaluate it over their rows.
@@ -242,6 +260,9 @@ struct Cursor {
     sort: Vec<(String, bool)>,
     filter: Option<String>,
     values: Vec<Value>,
+    /// The bound values; absent in a cursor of a read that bound none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    bindings: BTreeMap<String, String>,
 }
 const CURSOR_VERSION: u8 = 2;
 impl Query {
@@ -249,7 +270,7 @@ impl Query {
         let get = |name: &str| params.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str());
         let fields: BTreeSet<_> = table.key.iter().chain(&table.columns).map(|column| column.name.as_str()).collect();
         let filterable = filter::fields(table);
-        let filter::Conditions { filter, scope, clauses } = filter::parse(params, table, &filterable)?;
+        let filter::Conditions { filter, scope, clauses, bindings } = filter::parse(params, table, &filterable)?;
         let mut distinct = Vec::new();
         for name in params.iter().filter(|(key, _)| key == "values").flat_map(|(_, value)| value.split(',')) {
             let name = filter::distinct_field(name, table, &filterable)?;
@@ -335,6 +356,7 @@ impl Query {
             filter,
             scope,
             clauses,
+            bindings,
             distinct,
             fields: filterable,
             sort,
@@ -447,6 +469,7 @@ impl Query {
             sort: self.sort.clone(),
             filter: self.filter_text(),
             values: self.values(row),
+            bindings: self.bindings.clone(),
         };
         flotilla_cbor::to_vec(&cursor, &Default::default()).map(|bytes| URL_SAFE_NO_PAD.encode(bytes)).map_err(|error| error.to_string())
     }
@@ -459,6 +482,7 @@ impl Query {
             || cursor.namespace != self.namespace
             || cursor.sort != self.sort
             || cursor.filter != self.filter_text()
+            || cursor.bindings != self.bindings
             || cursor.values.len() != self.sort.len()
         {
             return Err("cursor does not describe this query".into());
@@ -893,10 +917,7 @@ impl TableSource {
                 // The rows wire names enum values; codes stay in storage (ADR 0047: wire only).
                 table = table.with_natural_references().with_read_fields().readable();
                 if let Some(subject) = subject {
-                    let mut address = flotilla_schema::ColumnDef::new(ADDRESS, ColumnType::Text, false);
-                    address.address = true;
-                    address.properties.insert("title".into(), json!("Address"));
-                    table.columns.push(address);
+                    table.columns.push(address_column(ADDRESS, "Address"));
                     table.subject = Some(flotilla_schema::Subject { kind: Some(subject.kind), field: ADDRESS.into() });
                 }
                 mark_scalar_columns(&mut table);
@@ -952,8 +973,11 @@ impl TableSource {
             Self::Query(source) => Some(source.query()?),
             _ => None,
         };
-        let parameters = serde_json::to_vec(&(self.name(), named, &query.namespace, query.filter_text(), &query.sort, &query.columns))
-            .map_err(|error| Failure::from(error.to_string()))?;
+        let parameters = (self.name(), named, &query.namespace, query.filter_text(), &query.sort, &query.columns);
+        // A read binding nothing names the parameters it named before bindings existed.
+        let parameters =
+            if query.bindings.is_empty() { serde_json::to_vec(&parameters) } else { serde_json::to_vec(&(parameters, &query.bindings)) }
+                .map_err(|error| Failure::from(error.to_string()))?;
         let digest = Sha256::digest(parameters);
         snapshot.incarnation =
             format!("{}~{}", snapshot.incarnation, digest[..8].iter().map(|byte| format!("{byte:02x}")).collect::<String>());

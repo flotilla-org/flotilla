@@ -26,7 +26,7 @@ mod subject;
 
 pub use declaration::{Param, ParamDeclaration, ParamType, Verb, VerbDeclaration, VerbEffect};
 pub use flotilla_address::Kind;
-pub use flotilla_presentation::{baked, presentations, BakedVerbs, Picks, Presentation};
+pub use flotilla_presentation::{baked, presentations, BakedVerbs, ParamPresentation, Picks, Presentation};
 pub use flotilla_schema_derive::Verb;
 pub use native::{Call, Failure, Handler, NativeVerb, Params, Subject};
 pub use registry::{Duplicate, Registered, VerbRegistry, Verbs};

@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use flotilla_address::{Address, Kind};
 use flotilla_protocol::{CommandAction, CommandCaller, CommandValue};
 use flotilla_verbs::{Call, Duplicate, Failure, NativeVerb, Verb, VerbRegistry};
 use serde_json::Value;
@@ -46,7 +47,9 @@ struct Resume {
     prompt: String,
     /// The crew role; inferred when exactly one active or completed crew member matches.
     role: Option<String>,
-    /// The vessel's name; inferred when exactly one active or completed crew member matches.
+    /// The vessel, as its address or its name in the convoy; inferred when exactly one active or
+    /// completed crew member matches.
+    #[param(subject = "vessel")]
     vessel: Option<String>,
 }
 
@@ -67,15 +70,33 @@ fn convoy(call: &Call<'_>) -> Result<(Option<String>, String), Failure> {
 }
 
 /// A command's value as the verb's answer: the operation's own error is its refusal, and any
-/// other value is `done` with nothing more, so a repeat of the invocation reads as the first did.
-fn answer(value: Result<CommandValue, String>) -> Result<Option<Value>, Failure> {
+/// other value is `done`. Abandon answers with nothing more, so a repeat of the invocation reads
+/// as the first did; resume answers with the value, which says whether the prompt was delivered
+/// or queued.
+fn answer(value: Result<CommandValue, String>) -> Result<CommandValue, Failure> {
     match value.map_err(Failure::Failed)? {
         CommandValue::Error { message } => Err(Failure::Refused(message)),
         unreached @ (CommandValue::Unreached { .. } | CommandValue::Unanswered { .. }) => {
             Err(Failure::Failed(serde_json::to_string(&unreached).unwrap_or_else(|_| "the convoy's home did not answer".into())))
         }
-        _ => Ok(None),
+        value => Ok(value),
     }
+}
+
+/// The name, in `convoy`, of the vessel `text` names: its address, or a lenient name resolved
+/// under the convoy. A name that resolves to no vessel of the convoy is the subject's refusal.
+fn vessel_name(convoy: &Address, text: &str) -> Result<String, Failure> {
+    let refused = |reason: String| Failure::Refused(format!("vessel `{text}`: {reason}"));
+    let address = flotilla_address::resolve(text, &flotilla_address::BuiltinForges)
+        .or_else(|_| convoy.child(Kind::Vessel, text.trim()))
+        .map_err(|error| refused(error.to_string()))?;
+    if address.kind() != Kind::Vessel {
+        return Err(refused(format!("`{address}` is not a vessel")));
+    }
+    if address.parent().as_ref() != Some(convoy) {
+        return Err(refused(format!("`{address}` is not a vessel of `{convoy}`")));
+    }
+    Ok(address.name().to_owned())
 }
 
 #[async_trait]
@@ -85,7 +106,7 @@ impl NativeVerb for AbandonConvoy {
     async fn run(&self, call: Call<'_>, params: &Abandon) -> Result<Option<Value>, Failure> {
         let (namespace, name) = convoy(&call)?;
         let action = CommandAction::ConvoyAbandon { namespace, name, reason: params.reason.clone() };
-        answer(self.commands.run(call.caller, action).await)
+        answer(self.commands.run(call.caller, action).await).map(|_| None)
     }
 }
 
@@ -95,16 +116,18 @@ impl NativeVerb for ResumeConvoy {
 
     async fn run(&self, call: Call<'_>, params: &Resume) -> Result<Option<Value>, Failure> {
         let (namespace, name) = convoy(&call)?;
+        let vessel = params.vessel.as_deref().map(|text| vessel_name(&call.subjects[0].address, text)).transpose()?;
         let action = CommandAction::ConvoyResume {
             namespace,
             name,
             prompt: params.prompt.clone(),
-            vessel: params.vessel.clone(),
+            vessel,
             role: params.role.clone(),
             reopen: false,
             invocation: Some(call.invocation.to_owned()),
         };
-        answer(self.commands.run(call.caller, action).await)
+        let value = answer(self.commands.run(call.caller, action).await)?;
+        serde_json::to_value(value).map(Some).map_err(|error| Failure::Failed(error.to_string()))
     }
 }
 
@@ -113,12 +136,13 @@ mod tests {
     use super::*;
 
     // Behaviour: the operation's own error is the subject's refusal, with its reason; a home that
-    // did not answer is a failure; any value is `done` with nothing more.
+    // did not answer is a failure; any other value is `done`.
     #[test]
     fn a_commands_value_answers_the_verb() {
         let refused = answer(Ok(CommandValue::Error { message: "convoy `fix` is not yours".into() }));
         assert_eq!(refused, Err(Failure::Refused("convoy `fix` is not yours".into())));
         assert!(matches!(answer(Err("the daemon stopped".into())), Err(Failure::Failed(_))));
-        assert_eq!(answer(Ok(CommandValue::ConvoyAbandoned { name: "fix".into() })), Ok(None));
+        let abandoned = CommandValue::ConvoyAbandoned { name: "fix".into() };
+        assert_eq!(answer(Ok(abandoned.clone())), Ok(abandoned));
     }
 }
