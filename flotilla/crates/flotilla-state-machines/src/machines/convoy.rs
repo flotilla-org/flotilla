@@ -285,6 +285,19 @@ pub struct SubjectLink {
     pub unlinked: bool,
 }
 
+/// A branch the convoy works on in one of its repositories, fixed at admission.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Stored)]
+// The convoys holding a branch: admission's branch guard reads them by key.
+#[store(index(name = "by_branch", eq(repository, branch)))]
+pub struct HeldBranch {
+    /// The repository's key, interned (domain `rp`).
+    #[store(intern = "rp")]
+    pub repository: Text,
+    /// The branch, interned (domain `br`).
+    #[store(intern = "br")]
+    pub branch: Text,
+}
+
 /// Why a convoy ended without delivering.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Stored)]
 pub enum AbandonCause {
@@ -354,6 +367,12 @@ impl ConvoySpec {
         flotilla_schema::IndexQuery::new(<Self as flotilla_schema::KindSpec>::CODE, "by_launch", values())
     }
 
+    /// The convoys holding `branch` of `repository`: through [`HeldBranch`]'s `by_branch` index.
+    pub fn holding_branch(repository: &str, branch: &str) -> flotilla_schema::IndexQuery<ConvoySpec> {
+        let values = vec![flotilla_schema::interned_value(&Text::from(repository)), flotilla_schema::interned_value(&Text::from(branch))];
+        flotilla_schema::IndexQuery::new(<Self as flotilla_schema::KindSpec>::CODE, "by_branch", Ok(values))
+    }
+
     /// The convoys holding a link of `subject`, an unlinked one included: through
     /// [`SubjectLink`]'s `by_subject` index, each convoy once.
     pub fn linked_to(subject: &Address) -> flotilla_schema::IndexQuery<ConvoySpec> {
@@ -408,6 +427,11 @@ pub struct ConvoySpec {
     pub kinds: Frozen<PromiseKinds>,
     #[store(records)]
     pub subjects: Records<SubjectLink>,
+    /// The branches it holds. Shim `convoy-unstored-branches`: empty on a launch admitted before
+    /// branches were stored. Retires when no open convoy lacks them.
+    #[store(records)]
+    #[serde(default)]
+    pub branches: Records<HeldBranch>,
     #[store(child)]
     pub duties: BTreeMap<DutyId, Duty>,
     #[store(records)]
@@ -1289,6 +1313,7 @@ impl Machine for Convoy {
             priority: request.priority,
             kinds: request.kinds,
             subjects: Records::new(),
+            branches: Records::new(),
             duties: request.duties,
             seats: Records::new(),
             promises: Records::new(),
