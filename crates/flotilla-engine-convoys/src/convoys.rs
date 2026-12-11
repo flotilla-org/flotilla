@@ -29,7 +29,11 @@ use flotilla_state_machines::{
     Edge as _, Home, Ref, Resource, Version, WriteError,
 };
 
-use super::{delivery::ConvoyLog, holds::holds};
+use super::{
+    admitting::{AdmittingLog, Rules, Uniqueness},
+    delivery::ConvoyLog,
+    holds::holds,
+};
 
 /// This home's Convoy records and the world their gates read.
 ///
@@ -43,7 +47,9 @@ use super::{delivery::ConvoyLog, holds::holds};
 pub struct Convoys {
     home_name: String,
     service: Arc<Service>,
-    home: Home<Convoy, StoreLog>,
+    home: Home<Convoy, AdmittingLog>,
+    /// Each reserved launch's rules, decided in its create.
+    rules: Rules,
     world: Mutex<MemoryConvoyWorld>,
     /// What this home observes of its launches, shared with their readers.
     memory: Arc<ConvoyMemory>,
@@ -63,11 +69,13 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Convoys {
     /// Opens the Convoy home at `home` over `service`.
     pub fn open(home: &str, service: &Arc<Service>) -> Result<Self, String> {
-        let convoys = Home::with_log(home, StoreLog::new(service.store())).map_err(|error| format!("Convoy home: {error:?}"))?;
+        let (log, rules) = AdmittingLog::new(StoreLog::new(service.store()));
+        let convoys = Home::with_log(home, log).map_err(|error| format!("Convoy home: {error:?}"))?;
         Ok(Self {
             home_name: home.to_owned(),
             service: Arc::clone(service),
             home: convoys,
+            rules,
             world: Mutex::new(MemoryConvoyWorld::default()),
             memory: Arc::default(),
         })
@@ -156,13 +164,21 @@ impl Convoys {
     }
 
     /// Admits the launch `launch` that [`Convoys::reserve`] reserved for `request.launch_of`.
-    /// Refused when `launch` is not such a reservation or the machine refuses the request.
-    pub fn create_reserved(&self, launch: &str, request: ConvoyRequest, now: Timestamp) -> Result<(), WriteError<Convoy>> {
+    /// Refused when `launch` is not such a reservation, the machine refuses the request, or an
+    /// open convoy here holds what `rule` names ([`crate::admitting::Held`]).
+    pub fn create_reserved(
+        &self,
+        launch: &str,
+        request: ConvoyRequest,
+        rule: Uniqueness,
+        now: Timestamp,
+    ) -> Result<(), WriteError<Convoy>> {
         let n = launch
             .strip_prefix(request.launch_of.as_str())
             .and_then(|rest| rest.strip_prefix('#'))
             .and_then(|n| n.parse().ok())
             .ok_or_else(|| WriteError::Unreserved(request.launch_of.clone(), 0))?;
+        let _armed = self.rules.arm(n, rule);
         self.home.create_launch(request, &self.world_now(), now, n)?;
         Ok(())
     }

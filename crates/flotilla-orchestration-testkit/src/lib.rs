@@ -9,8 +9,8 @@ use flotilla_protocol::{CommandAction, HostName, NodeId};
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::BRIEF_ARTIFACTS_ANNOTATION;
 use flotilla_resources::{
-    CheckoutSpec as ResourceCheckoutSpec, Clock, Convoy as ResourceConvoy, ConvoyEnsure, Host as ResourceHost, InputMeta, Project,
-    ProjectSpec, Repository, RepositoryKey, RepositorySpec, ResourceObject, WorkflowTemplate,
+    CheckoutSpec as ResourceCheckoutSpec, Clock, Convoy as ResourceConvoy, ConvoyEnsure, InputMeta, Project, ProjectSpec, Repository,
+    RepositoryKey, RepositorySpec, ResourceObject, WorkflowTemplate,
 };
 use flotilla_store::kind_ports::ApplyMeta;
 use std::{sync::Arc, time::Duration};
@@ -88,7 +88,7 @@ pub fn ensure_reads(daemon: &InProcessDaemon) -> EnsureReads {
     EnsureReads {
         ensures: reads.queried(),
         declared: flotilla_store::Followed::new(reads.listed()),
-        projects: reads.keyed(),
+        projects: reads.queried(),
         repositories: reads.keyed(),
         workflows: reads.keyed(),
         fulfilment_kinds: reads.keyed(),
@@ -487,22 +487,6 @@ async fn fail_ensured_generation(daemon: &InProcessDaemon) -> String {
     convoy_ref
 }
 
-async fn fail_latest_ensured_generation(daemon: &InProcessDaemon, clock: &VirtualClock) -> String {
-    let convoy = daemon
-        .resource_reads()
-        .listed::<ResourceConvoy>()
-        .local("flotilla")
-        .await
-        .expect("generations")
-        .into_iter()
-        .max_by_key(|convoy| convoy.spec.generation)
-        .expect("latest generation");
-    // It fails as soon as it was admitted, which the engine's view gives as its start.
-    clock.set(convoy.status.as_ref().and_then(|status| status.started_at).expect("an admitted generation's start"));
-    fail_generation(daemon, &convoy.metadata.name, "placement failed").await;
-    convoy.metadata.name
-}
-
 /// Sets the standing ensure's agent overrides; the fixture already placed its governor agent.
 async fn configure_standing_ensure_agent(daemon: &InProcessDaemon, overrides: Vec<flotilla_protocol::AgentOverride>) {
     let ensures = daemon.resource_reads().keyed::<ConvoyEnsure>();
@@ -561,17 +545,6 @@ impl BriefArtifactWriter for RecordingBriefArtifacts {
         self.writes.lock().await.push((convoy.to_string(), role.to_string(), content.to_vec()));
         Ok(format!("{:x}", Sha256::digest(content)))
     }
-}
-
-async fn set_ensure_driver(reads: &ResourceReads, driver_ref: &str) {
-    let ensures = reads.keyed::<ConvoyEnsure>();
-    let ensure = ensures.get("flotilla", "quartermaster").await.expect("ensure");
-    let mut spec = ensure.spec;
-    spec.driver_ref = Some(driver_ref.to_string());
-    ensures
-        .update("flotilla", &InputMeta::from(&ensure.metadata), &ensure.metadata.resource_version, spec)
-        .await
-        .expect("set ensure driver");
 }
 
 async fn placement_kind(daemon: &InProcessDaemon, name: &str, host_ref: &str) -> ResourceObject<FulfilmentKind> {
@@ -672,5 +645,3 @@ use flotilla_protocol::PrincipalRef;
 use flotilla_resources::{ConvoySpec, FulfilmentKind};
 use flotilla_store::apply_status_patch as apply_resource_status_patch;
 use sha2::{Digest, Sha256};
-
-use flotilla_admission::convoy_admission::refuse_live_convoy_in;

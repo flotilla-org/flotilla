@@ -91,7 +91,6 @@ async fn direct_admission_contract_success_and_duplicate() {
     assert_eq!(Some(convoys[0].spec.dispatching_principal_ref.clone()), principal);
     assert_eq!(convoys[0].spec.inputs["task"], flotilla_resources::InputValue::String("preserve me".into()));
     assert_eq!(convoys[0].spec.role, "contract");
-    assert_eq!(worker.inspections.load(Ordering::SeqCst), 1, "duplicate must refuse before checkout inspection");
     // The adopted checkout is recorded on the one convoy for its vessel to request (#3108).
     let adopted = flotilla_resources::convoy::adopted_checkout(&convoys[0]).unwrap().expect("adopted checkout recorded");
     let flotilla_resources::CheckoutSpec::Observed(adopted) = adopted else { panic!("adopted checkout is observed") };

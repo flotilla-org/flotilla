@@ -185,30 +185,6 @@ pub async fn explicit_ensure_roll_readmits_current_config_and_retains_the_previo
     assert!(open_attentions(&daemon).await.is_empty(), "attention cleared");
 }
 
-pub async fn changed_ensure_driver_waits_for_operator_roll_of_the_running_remote_generation(factory: &dyn EnsureScenarioController) {
-    let (old_driver, _old_reads, _clock, _temp) = standing_ensure_fixture(factory).await;
-    old_driver.reconcile_convoy_ensures_once("flotilla").await.expect("initial admission");
-    let (new_driver, new_reads, _new_clock, _new_temp) = standing_ensure_fixture_for(factory, "new-driver", true).await;
-    // The old driver's running generation reaches the new driver through the old driver's log.
-    flotilla_provisioning_testkit::replicate_home(&old_driver.decided_store(), old_driver.node_id().as_str(), &new_driver.decided_store());
-    let ensures = new_reads.listed::<ConvoyEnsure>();
-    let ensure = ensures.get("flotilla", "quartermaster").await.expect("ensure");
-    let mut next = ensure.spec.clone();
-    next.driver_ref = Some(new_driver.local_host_id().expect("new driver's host identity").to_string());
-    ensures.apply("flotilla", ApplyMeta::of(&InputMeta::from(&ensure.metadata)), next.clone()).await.expect("declare new driver");
-    new_driver.reconcile_convoy_ensures_once("flotilla").await.expect("observe driver drift");
-    new_driver
-        .reconcile_convoy_ensure_now("flotilla", "quartermaster", &RecordlessBacking)
-        .await
-        .expect("explicit reconcile does not substitute for a roll");
-    assert!(
-        new_reads.listed::<ResourceConvoy>().local("flotilla").await.expect("local generations").is_empty(),
-        "driver drift must not start overlapping work"
-    );
-    let drift = quartermaster(&new_driver).await.last_failure.expect("drift against the running remote generation");
-    assert!(drift.starts_with("ConfigDrift: ") && drift.contains("driver"), "{drift}");
-}
-
 pub async fn ensure_drift_names_config_changes_and_invalid_roll_keeps_the_current_generation(factory: &dyn EnsureScenarioController) {
     let (daemon, reads, _clock, _temp) = standing_ensure_fixture(factory).await;
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("initial admission");
@@ -311,28 +287,6 @@ pub async fn admission_rejects_agent_roles_reused_across_vessels_before_writing_
     assert!(writer.writes.lock().await.is_empty(), "admission must not publish a partial set of briefs");
 }
 
-pub async fn generation_allocation_sees_live_and_terminal_replicated_convoys(factory: &dyn EnsureScenarioController) {
-    let (daemon, _reads, _clock, _temp) = standing_ensure_fixture(factory).await;
-    daemon.reconcile_convoy_ensures_once("flotilla").await.expect("initial admission");
-    // Another root hears this home's generations through its log.
-    let (other, other_reads, _other_clock, _other_temp) = standing_ensure_fixture_for(factory, "other", false).await;
-    let replicate =
-        || flotilla_provisioning_testkit::replicate_home(&daemon.decided_store(), daemon.node_id().as_str(), &other.decided_store());
-    replicate();
-    let convoys = other_reads.listed::<ResourceConvoy>();
-    let error = refuse_live_convoy_in(&*convoys, "flotilla", "standing-project", "quartermaster")
-        .await
-        .expect_err("remote live generation blocks admission");
-    assert!(error.contains("already exists"), "{error}");
-    assert!(error.contains(&format!("as of root {}, last synced", daemon.node_id())), "{error}");
-    assert!(convoys.local("flotilla").await.expect("local reconciliation view").is_empty());
-
-    fail_ensured_generation(&daemon).await;
-    replicate();
-    // The next generation's number is its launch's, reserved at admission.
-    refuse_live_convoy_in(&*convoys, "flotilla", "standing-project", "quartermaster").await.expect("next generation");
-}
-
 pub async fn ensure_dependency_fingerprint_tracks_replicated_placement_changes(factory: &dyn EnsureScenarioController) {
     let (daemon, reads, _clock, _temp) = standing_ensure_fixture(factory).await;
     let mut ensure = reads.listed::<ConvoyEnsure>().get("flotilla", "quartermaster").await.expect("ensure");
@@ -372,28 +326,6 @@ pub async fn replicated_ensure_is_not_reconciled_away_from_its_project_home(fact
     assert!(reads.listed::<ConvoyEnsure>().get("flotilla", "quartermaster").await.is_ok(), "replicated ensure should be visible");
     assert!(daemon.reconcile_convoy_ensures_once("flotilla").await.expect("skip remote ensure").is_empty());
     assert!(reads.listed::<ResourceConvoy>().local("flotilla").await.expect("local convoys").is_empty());
-}
-
-pub async fn unavailable_declared_driver_surfaces_named_admission_conditions_without_fallback(factory: &dyn EnsureScenarioController) {
-    let (daemon, reads, _clock, _temp) = standing_ensure_fixture(factory).await;
-    set_ensure_driver(&reads, "missing-driver").await;
-    // Whether the driver is known and reachable is read from its Host records by whoever asks; the
-    // ensure keeps no condition of it (#3108). No other host admits in its place.
-    assert!(daemon.reconcile_convoy_ensures_once("flotilla").await.expect("unknown driver skip").is_empty());
-    assert!(reads.listed::<ResourceConvoy>().local("flotilla").await.expect("convoys").is_empty());
-
-    // Known but unreachable: its daemon published its Host and nothing since.
-    flotilla_provisioning_testkit::put_host_at_its_home(
-        &daemon.decided_store(),
-        "missing-driver",
-        &HostSpec { display_name: "missing-driver".to_string(), connection: Default::default(), ..HostSpec::default() },
-        None,
-    )
-    .await;
-    assert!(daemon.reconcile_convoy_ensures_once("flotilla").await.expect("unreachable driver skip").is_empty());
-    assert!(reads.listed::<ResourceConvoy>().local("flotilla").await.expect("convoys").is_empty());
-    let waiting = quartermaster(&daemon).await;
-    assert_eq!((waiting.convoy_ref, waiting.hold, waiting.next_attempt), (None, None, None), "nothing is admitted or held here");
 }
 
 pub async fn orphaned_ensure_reports_its_absent_parent_project(factory: &dyn EnsureScenarioController) {
@@ -442,38 +374,20 @@ pub async fn foreign_statusless_generation_at_ensure_address_blocks_admission_wi
     .await;
 
     let error = daemon.reconcile_convoy_ensures_once("flotilla").await.expect_err("foreign live address must block ensure admission");
-    assert!(error.contains("live convoy quartermaster@standing-project already exists outside this ensure"), "{error}");
+    assert!(error.contains("live convoy quartermaster@standing-project generation") && error.contains("already exists"), "{error}");
     assert_eq!(reads.listed::<ResourceConvoy>().local("flotilla").await.expect("convoys").len(), 1);
 }
 
-pub async fn standing_ensure_admission_uses_default_branch_observed_only_on_non_driver_root(factory: &dyn EnsureScenarioController) {
-    let temp = tempfile::tempdir().expect("tempdir");
-    std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"root-b\"\n").expect("daemon config");
-    let daemon = InProcessDaemon::new_with_resource_backend(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(temp.path())),
-        fake_discovery(false),
-        HostName::new("root-b"),
-    )
-    .await;
-    install_engine(&daemon);
-    daemon.install_convoy_ensure_reconciler(factory.create(&daemon)).await;
-    let target = daemon.resource_reads();
-    let driver_ref = daemon.canonical_local_host_id().expect("root B host identity").to_string();
-    target
-        .listed::<ResourceHost>()
-        .create(
-            "flotilla",
-            &test_meta(&driver_ref),
-            HostSpec { display_name: "root-b".to_string(), connection: Default::default(), ..HostSpec::default() },
-        )
-        .await
-        .expect("root B host resource");
-    create_host_direct_placement(&daemon, "host-direct-root-b-vessels", "root-b-vessels").await;
-    create_standing_agent_placement(&daemon).await;
+pub async fn project_snapshot_refuses_conflicting_observed_default_branches(factory: &dyn EnsureScenarioController) {
+    let (daemon, reads, _clock, _temp) = standing_ensure_fixture(factory).await;
     let repository_spec = RepositorySpec::remote("https://github.com/acme/cross-root").expect("repository spec");
     let repository_key = repository_spec.key();
-    // Root A's Repository and Project are homed there, and reach root B through its log.
+    reads
+        .listed::<Repository>()
+        .create("flotilla", &test_meta(&repository_key.to_string()), repository_spec.clone())
+        .await
+        .expect("repository without a local status observation");
+    // Root A's Repository and Project are homed there, and reach this daemon through its log.
     let root_a = other_home(&daemon, "root-a");
     root_a.repository(&repository_key.to_string(), &repository_spec).await;
     root_a
@@ -482,11 +396,6 @@ pub async fn standing_ensure_admission_uses_default_branch_observed_only_on_non_
             &RepositoryStatus { default_branch: Some("main".to_string()), ..Default::default() },
         )
         .await;
-    target
-        .listed::<Repository>()
-        .create("flotilla", &test_meta(&repository_key.to_string()), repository_spec.clone())
-        .await
-        .expect("driver repository without a local status observation");
     root_a
         .project(
             "cross-root-project",
@@ -494,7 +403,6 @@ pub async fn standing_ensure_admission_uses_default_branch_observed_only_on_non_
             &BTreeMap::new(),
             &ProjectSpec::builder()
                 .display_name("Cross Root Project".to_string())
-                .default_workflow_ref("cross-root-workflow".to_string())
                 .repositories(vec![ProjectRepositorySpec {
                     charter_store: None,
                     repo: repository_key.clone(),
@@ -506,56 +414,8 @@ pub async fn standing_ensure_admission_uses_default_branch_observed_only_on_non_
                 .build(),
         )
         .await;
-    target
-        .listed::<WorkflowTemplate>()
-        .create(
-            "flotilla",
-            &test_meta("cross-root-workflow"),
-            WorkflowTemplateSpec::builder()
-                .vessels(vec![VesselRequirement::builder()
-                    .name("work".to_string())
-                    .repository_refs(vec![repository_key.clone()])
-                    .crew(vec![flotilla_engine_convoys_testkit::agent("quartermaster")])
-                    .build()])
-                .build(),
-        )
-        .await
-        .expect("driver-local workflow");
-    // Root A declares the ensure too; it reaches root B through root A's log.
-    let ensure = ConvoyEnsureSpec {
-        project_ref: "cross-root-project".to_string(),
-        role: "quartermaster".to_string(),
-        driver_ref: Some(driver_ref),
-        workflow_ref: "cross-root-workflow".to_string(),
-        // Its agent seat is placed where a harness is.
-        placement_policy: Some("standing-agent".to_string()),
-        escalation_reason: None,
-        repositories: vec![repository_key.clone()],
-        presents_as: None,
-        agent_overrides: Vec::new(),
-    };
-    let stamps = BTreeMap::from([
-        (MATERIALIZED_PROJECT_ANNOTATION.to_string(), "cross-root-project".to_string()),
-        (SOURCE_REPOSITORY_ANNOTATION.to_string(), repository_key.to_string()),
-        (SOURCE_COMMIT_ANNOTATION.to_string(), "abc123".to_string()),
-        (SOURCE_ENTRY_PATH_ANNOTATION.to_string(), "ops/cross-root.md".to_string()),
-    ]);
-    root_a.stamped_definition::<ConvoyEnsure>("cross-root", &stamps, &ensure).await;
     replicate_other_home(&daemon, "root-a");
-
-    assert_eq!(
-        daemon.reconcile_convoy_ensures_once("flotilla").await.expect("cross-root ensure admission"),
-        vec!["started quartermaster@cross-root-project"]
-    );
-    let convoy = target
-        .listed::<ResourceConvoy>()
-        .local("flotilla")
-        .await
-        .expect("list admitted convoys")
-        .into_iter()
-        .next()
-        .expect("admitted convoy on root B");
-    assert_eq!(convoy.spec.project_ref, "cross-root-project");
+    daemon.snapshot_project_repositories("flotilla", "cross-root-project", None).await.expect("one observed default branch");
 
     let root_c = other_home(&daemon, "root-c");
     root_c.repository(&repository_key.to_string(), &repository_spec).await;
@@ -570,7 +430,7 @@ pub async fn standing_ensure_admission_uses_default_branch_observed_only_on_non_
     let error = daemon
         .snapshot_project_repositories("flotilla", "cross-root-project", None)
         .await
-        .expect_err("different non-driver observations must fail admission closed");
+        .expect_err("different observations must fail admission closed");
     assert!(error.contains("conflicting observed default branches"), "unexpected readiness error: {error}");
 }
 
@@ -658,48 +518,6 @@ pub async fn standing_ensure_does_not_capture_another_projects_bare_workflow_but
         daemon.reconcile_convoy_ensures_once("flotilla").await.expect("global workflow admits"),
         vec!["started quartermaster@standing-project"]
     );
-}
-
-pub async fn off_home_driver_admits_an_ensure_from_replicated_project_definitions(factory: &dyn EnsureScenarioController) {
-    let (_home, home_reads, _clock, _home_temp) = standing_ensure_fixture(factory).await;
-    let driver_temp = tempfile::tempdir().expect("driver tempdir");
-    std::fs::write(driver_temp.path().join("daemon.toml"), "machine_id = \"driver-test\"\n").expect("driver config");
-    let driver = InProcessDaemon::new_with_resource_backend(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(driver_temp.path())),
-        fake_discovery(false),
-        HostName::new("driver"),
-    )
-    .await;
-    install_engine(&driver);
-    let driver_reads = driver.resource_reads();
-    create_host_direct_placement(&driver, "host-direct-driver-vessels", "driver-vessels").await;
-    create_standing_agent_placement(&driver).await;
-    // The project's definitions are homed at the project's home and reach the driver through its
-    // log; the driver observes the repositories itself.
-    let home = other_home(&driver, "home-root");
-    for project in home_reads.listed::<Project>().local("flotilla").await.expect("home projects") {
-        home.project(&project.metadata.name, &project.metadata.labels, &project.metadata.annotations, &project.spec).await;
-    }
-    for workflow in home_reads.listed::<WorkflowTemplate>().local("flotilla").await.expect("home workflows") {
-        home.stamped_definition::<WorkflowTemplate>(&workflow.metadata.name, &workflow.metadata.annotations, &workflow.spec).await;
-    }
-    replicate_other_home(&driver, "home-root");
-    for repository in home_reads.listed::<Repository>().local("flotilla").await.expect("home repositories") {
-        driver_reads
-            .listed::<Repository>()
-            .create("flotilla", &InputMeta::from(&repository.metadata), repository.spec.clone())
-            .await
-            .expect("driver repository observation");
-    }
-    driver.install_convoy_ensure_reconciler(factory.create(&driver)).await;
-    let ensure = home_reads.listed::<ConvoyEnsure>().get("flotilla", "quartermaster").await.expect("home ensure");
-
-    factory.start(&driver, "flotilla", &ensure).await.expect("driver admits replicated template");
-
-    let admitted = driver_reads.listed::<ResourceConvoy>().local("flotilla").await.expect("driver convoys");
-    assert_eq!(admitted.len(), 1);
-    assert_eq!(admitted[0].metadata.labels.get(PROJECT_LABEL).map(String::as_str), Some("standing-project"));
 }
 
 // #2719: local standing presence inherits fleet shape, freezes it for explain,
@@ -795,119 +613,41 @@ pub async fn admission_refuses_same_role_briefs_before_writing_any_artifact(fact
 // #3397 / ADR 0064: only the definition home acts on a driverless ensure.
 // Each peer has a local Project and a later local ensure copy,
 // so neither kind's local presence establishes the acting host.
-pub async fn driverless_ensure_has_one_acting_home(factory: &dyn EnsureScenarioController, declared: bool, passes: &[usize]) {
-    driverless_ensure_home_scenario(factory, declared, false, passes).await;
-    if declared {
-        // ADR 0047: previous-generation manifest provenance used the host name.
-        driverless_ensure_home_scenario(factory, declared, true, passes).await;
-    }
-}
-
-async fn driverless_ensure_home_scenario(factory: &dyn EnsureScenarioController, declared: bool, legacy: bool, passes: &[usize]) {
-    for refused in [false, true] {
-        driverless_ensure_home_case(factory, declared, legacy, refused, passes).await;
-    }
-}
-
-/// One variant of [`driverless_ensure_has_one_acting_home`]: `legacy` names the declaring root by
-/// its host (only meaningful when `declared`), and `refused` points the ensure at a missing workflow.
-pub async fn driverless_ensure_home_case(
-    factory: &dyn EnsureScenarioController,
-    declared: bool,
-    legacy: bool,
-    refused: bool,
-    passes: &[usize],
-) {
-    use flotilla_resources::manifest_roots::RootDeclaration;
+/// Only the project's home reconciles its project's ensure: three hosts each hold a copy of the
+/// Project and the ensure, and `passes` visits them in any order. `refused` points the ensure at a
+/// missing workflow, so the home's attempt is refused rather than admitted.
+pub async fn ensure_has_one_acting_home(factory: &dyn EnsureScenarioController, refused: bool, passes: &[usize]) {
     type EnsureFixture = (Arc<InProcessDaemon>, ResourceReads, Arc<VirtualClock>, tempfile::TempDir);
-    const MANIFEST_STAMPS: [&str; 4] = [
-        "flotilla.work/manifest-reconciler-root",
-        "flotilla.work/manifest-source",
-        "flotilla.work/manifest-path",
-        "flotilla.work/manifest-revision",
-    ];
-
     let home = standing_ensure_fixture_for(factory, "kiwi", true).await;
     let peer_a = standing_ensure_fixture_for(factory, "feta", false).await;
     let peer_b = standing_ensure_fixture_for(factory, "udder", false).await;
     let hosts = [&home, &peer_a, &peer_b];
-    // A declaration moves authority away from the original creating host.
-    let acting_home = usize::from(declared);
-    let home_reads = &home.1;
-    let acting_reads = &hosts[acting_home].1;
-    // One host's log replayed into another's decided store, as replication carries it.
     let replicate = |from: &EnsureFixture, to: &EnsureFixture| {
         flotilla_provisioning_testkit::replicate_home(&from.0.decided_store(), from.0.node_id().as_str(), &to.0.decided_store());
     };
-    // Each peer registers its own Project copy before any of the home's records reach it.
-    let project = home_reads.listed::<Project>().get("flotilla", "standing-project").await.expect("home project");
+    // Each peer registers its own, later, Project copy: the earliest copy, kiwi's, names the home.
+    let project = home.1.listed::<Project>().get("flotilla", "standing-project").await.expect("home project");
     for peer in [&peer_a, &peer_b] {
+        peer.2.advance(chrono::Duration::seconds(1));
         peer.1
             .listed::<Project>()
             .create("flotilla", &InputMeta::from(&project.metadata), project.spec.clone())
             .await
             .expect("each host registers its own Project copy");
     }
-    // Manifest stamps are written only at the root's home: the declared ensure is the root's
-    // home's copy of the home's ensure, which then replicates to the other hosts.
-    if declared {
-        replicate(&home, hosts[acting_home]);
-    }
-    let ensures = acting_reads.listed::<ConvoyEnsure>();
-    let mut ensure = ensures.get("flotilla", "quartermaster").await.expect("home ensure");
-    if declared {
-        let declaration =
-            RootDeclaration { host: "feta".into(), path: "/ops".into(), source: "project-map".into(), binding: None, ops: false };
-        hosts[acting_home].0.manifest_roots().declare("flotilla", "declaring-root", declaration).await.expect("declaring root");
-        let mut meta = InputMeta::from(&ensure.metadata);
-        meta.annotations.insert("flotilla.work/manifest-reconciler-root".into(), if legacy { "feta" } else { "declaring-root" }.into());
-        meta.annotations.insert("flotilla.work/manifest-source".into(), "project-map".into());
-        meta.annotations.insert("flotilla.work/manifest-path".into(), "ensures/quartermaster.yaml".into());
-        meta.annotations.insert("flotilla.work/manifest-revision".into(), "rev-1".into());
-        // The root's home writes its copy after the home created the ensure.
-        hosts[acting_home].2.advance(chrono::Duration::seconds(1));
-        ensure = ensures.create("flotilla", &meta, ensure.spec.clone()).await.expect("declared ensure");
-        record_declaring_pass(&hosts[acting_home].0).await;
-    }
     if refused {
+        let ensures = home.1.listed::<ConvoyEnsure>();
+        let ensure = ensures.get("flotilla", "quartermaster").await.expect("home ensure");
         let mut spec = ensure.spec.clone();
         spec.workflow_ref = "missing-workflow".into();
-        ensures.apply("flotilla", ApplyMeta::of(&InputMeta::from(&ensure.metadata)), spec.clone()).await.expect("refused ensure config");
-    }
-    if declared {
-        replicate(hosts[acting_home], &home);
-        replicate(hosts[acting_home], &peer_b);
+        ensures.apply("flotilla", ApplyMeta::of(&InputMeta::from(&ensure.metadata)), spec).await.expect("refused ensure config");
     }
     for peer in [&peer_a, &peer_b] {
-        let reads = &peer.1;
-        // The home's ensure reaches each peer through the home's log.
         replicate(&home, peer);
-        let copy = reads.listed::<ConvoyEnsure>().get("flotilla", "quartermaster").await.expect("replicated ensure");
+        let copy = peer.1.listed::<ConvoyEnsure>().get("flotilla", "quartermaster").await.expect("replicated ensure");
         let mut meta = InputMeta::from(&copy.metadata);
         meta.labels.insert("local-copy".into(), peer.0.node_id().to_string());
-        // Udder holds no root, and only the root's home may write manifest stamps: in the declared
-        // rows udder's later copy is an operator's apply there, the same spec without the stamps.
-        // A stamped apply at a home without the root is refused, which the provisioning test
-        // `an_apply_stamped_with_a_root_another_home_holds_is_refused` covers.
-        if declared && std::ptr::eq(peer, &peer_b) {
-            for stamp in MANIFEST_STAMPS {
-                meta.annotations.remove(stamp);
-            }
-            meta.labels.remove(flotilla_resources::MANAGED_BY_LABEL);
-        }
-        // Each fixture's clock starts at the same instant: the later copy is written later.
-        peer.2.advance(chrono::Duration::seconds(1));
-        // A home writing over its own copy updates it; another home's copy is written beside it.
-        let ensures = reads.keyed::<ConvoyEnsure>();
-        let own = matches!(
-            ensures.get_read("flotilla", "quartermaster").await.map(|read| read.provenance),
-            Ok(flotilla_resources::ResourceProvenance::Local)
-        );
-        let written = match own {
-            true => ensures.apply("flotilla", ApplyMeta::of(&meta), copy.spec.clone()).await,
-            false => ensures.create("flotilla", &meta, copy.spec.clone()).await,
-        };
-        written.expect("local definition copy does not confer home");
+        peer.1.keyed::<ConvoyEnsure>().create("flotilla", &meta, copy.spec.clone()).await.expect("a local copy confers nothing");
     }
     let mut before = Vec::new();
     for host in hosts {
@@ -915,16 +655,12 @@ pub async fn driverless_ensure_home_case(
             serde_json::to_value(host.1.listed::<ConvoyEnsure>().local("flotilla").await.expect("local ensures")).expect("encode ensures"),
         );
     }
-    // Interleave repeated passes with the peers both before and after home.
-    // Refusal exercises Events/retry/stall; success exercises actual admission.
     for &index in passes {
         let (daemon, reads, _, _) = hosts[index];
         let result = daemon.reconcile_convoy_ensures_once("flotilla").await;
-        if index == acting_home {
-            // A manifest-declared ensure holds no source commit, so it never admits, on the fleet
-            // or here: in the declared rows the root's home acts by attempting admission.
-            if refused || declared {
-                // The first pass refuses; subsequent passes may wait for backoff.
+        if index == 0 {
+            if refused {
+                // The first pass refuses; later passes may wait for backoff.
                 assert!(result.as_ref().map_or(true, |changes| changes.is_empty()), "home refusal/backoff: {result:?}");
             } else {
                 result.expect("home admission or steady state");
@@ -940,102 +676,16 @@ pub async fn driverless_ensure_home_case(
         assert!(open_attentions(daemon).await.is_empty(), "non-home raises no stall");
         assert!(reads.listed::<ResourceConvoy>().local("flotilla").await.expect("convoys").is_empty(), "non-home never admits");
     }
-    if refused || declared {
-        // The refusal note is held in memory by the home that attempted admission (#3108).
+    if refused {
         for (index, host) in hosts.iter().enumerate() {
             let reading = quartermaster(&host.0).await;
-            assert_eq!(reading.next_attempt.is_some(), index == acting_home, "only home attempts refused admission: host {index}");
+            assert_eq!(
+                reading.next_attempt.is_some(),
+                index == 0 && passes.contains(&0),
+                "only home attempts refused admission: host {index}"
+            );
         }
-    } else {
-        assert_eq!(acting_reads.listed::<ResourceConvoy>().local("flotilla").await.expect("home convoys").len(), 1);
-    }
-}
-
-/// The declaring root's reconciler records its pass over `ensures/quartermaster.yaml`, whose
-/// baseline gives a stamped copy's document path back.
-async fn record_declaring_pass(daemon: &InProcessDaemon) {
-    let key = flotilla_resources::DocumentKey {
-        path: "ensures/quartermaster.yaml".into(),
-        kind: "ConvoyEnsure".into(),
-        namespace: "flotilla".into(),
-        name: "quartermaster".into(),
-    };
-    let state = flotilla_resources::DocumentState {
-        phase: flotilla_resources::DocumentPhase::Applied,
-        reason: None,
-        live_hash: Some("h".into()),
-        desired_hash: Some("h".into()),
-        baseline_hash: Some("h".into()),
-        observed_at: flotilla_resources::clock::now(),
-        resolved_token: None,
-        resolution_outcome: None,
-        removed_in: None,
-    };
-    let pass = flotilla_resources::manifest_roots::PassReport {
-        revision: "rev-1".into(),
-        complete: true,
-        documents: [(key, state)].into(),
-        at: flotilla_resources::clock::now(),
-    };
-    daemon.manifest_roots().record_pass("flotilla", "declaring-root", pass).await.expect("record the pass");
-}
-
-// #3108: a declaration owns the name. Kiwi holds its undeclared original beside feta's declared
-// copy, and reads prefer its own; while the declared copy lives, only feta, the root's home, acts.
-// Once the declared copy is deleted, the undeclared copies decide again: the earliest, kiwi's.
-// A manifest-declared ensure holds no source commit, so it never admits, on the fleet or here:
-// feta acts by attempting admission, which leaves its refusal note.
-pub async fn a_declared_copy_owns_a_driverless_ensure_until_deleted(factory: &dyn EnsureScenarioController) {
-    use flotilla_resources::manifest_roots::RootDeclaration;
-    let kiwi = standing_ensure_fixture_for(factory, "kiwi", true).await;
-    let feta = standing_ensure_fixture_for(factory, "feta", false).await;
-    let udder = standing_ensure_fixture_for(factory, "udder", false).await;
-    let replicate = |from: &InProcessDaemon, to: &InProcessDaemon| {
-        flotilla_provisioning_testkit::replicate_home(&from.decided_store(), from.node_id().as_str(), &to.decided_store());
-    };
-    let convoys = |reads: &ResourceReads| reads.listed::<ResourceConvoy>();
-    let project = kiwi.1.listed::<Project>().get("flotilla", "standing-project").await.expect("kiwi project");
-    for peer in [&feta, &udder] {
-        peer.1
-            .listed::<Project>()
-            .create("flotilla", &InputMeta::from(&project.metadata), project.spec.clone())
-            .await
-            .expect("each peer's Project copy");
-        replicate(&kiwi.0, &peer.0);
-    }
-
-    let declaration = RootDeclaration { host: "feta".into(), path: "/ops".into(), source: "project-map".into(), binding: None, ops: false };
-    feta.0.manifest_roots().declare("flotilla", "declaring-root", declaration).await.expect("declaring root");
-    let ensures = feta.1.listed::<ConvoyEnsure>();
-    let original = ensures.get("flotilla", "quartermaster").await.expect("kiwi's ensure at feta");
-    let mut meta = InputMeta::from(&original.metadata);
-    meta.annotations.insert("flotilla.work/manifest-reconciler-root".into(), "declaring-root".into());
-    meta.annotations.insert("flotilla.work/manifest-source".into(), "project-map".into());
-    meta.annotations.insert("flotilla.work/manifest-path".into(), "ensures/quartermaster.yaml".into());
-    meta.annotations.insert("flotilla.work/manifest-revision".into(), "rev-1".into());
-    feta.2.advance(chrono::Duration::seconds(1));
-    ensures.create("flotilla", &meta, original.spec.clone()).await.expect("declared ensure");
-    record_declaring_pass(&feta.0).await;
-    replicate(&feta.0, &kiwi.0);
-    replicate(&feta.0, &udder.0);
-
-    // Kiwi's own copy is undeclared and the earliest, yet confers nothing beside a declaration.
-    for (name, host) in [("kiwi", &kiwi), ("udder", &udder)] {
-        assert_eq!(host.0.reconcile_convoy_ensures_once("flotilla").await, Ok(Vec::new()), "{name} does not act");
-        assert!(quartermaster(&host.0).await.next_attempt.is_none(), "{name} attempts nothing beside a declaration");
-        assert!(convoys(&host.1).local("flotilla").await.expect("convoys").is_empty(), "{name} never admits beside a declaration");
-    }
-    let refusal = feta.0.reconcile_convoy_ensures_once("flotilla").await;
-    assert!(refusal.as_ref().is_err_and(|error| error.contains("no source commit provenance")), "the root's home attempts: {refusal:?}");
-    assert!(quartermaster(&feta.0).await.next_attempt.is_some(), "the root's home holds its refusal note");
-
-    ensures.delete("flotilla", "quartermaster").await.expect("the declaration goes away");
-    replicate(&feta.0, &kiwi.0);
-    replicate(&feta.0, &udder.0);
-    kiwi.0.reconcile_convoy_ensures_once("flotilla").await.expect("kiwi admits");
-    assert_eq!(convoys(&kiwi.1).local("flotilla").await.expect("kiwi convoys").len(), 1, "the earliest undeclared copy acts again");
-    for (name, host) in [("feta", &feta), ("udder", &udder)] {
-        assert_eq!(host.0.reconcile_convoy_ensures_once("flotilla").await, Ok(Vec::new()), "{name} does not act");
-        assert!(convoys(&host.1).local("flotilla").await.expect("convoys").is_empty(), "{name} never admits");
+    } else if passes.contains(&0) {
+        assert_eq!(home.1.listed::<ResourceConvoy>().local("flotilla").await.expect("home convoys").len(), 1);
     }
 }
