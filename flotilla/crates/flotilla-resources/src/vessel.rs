@@ -101,10 +101,29 @@ pub struct VesselStatus {
     pub requested_stance: Option<Stance>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effective_stance: Option<Stance>,
+    /// Whether the vessel's backing runs or is suspended, and since when; absent for a vessel
+    /// never suspended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power: Option<VesselPower>,
     // Retired with credential delivery's controller (#3108): `held_credentials`,
     // `credential_delivery_retry` and `credential_refresh_retry`. Retired with the vessel's
     // move onto the engine (#3108): `runtime_observation`, now its environment's home memory.
     // Earlier records carrying them still decode, as the struct accepts and drops unknown fields.
+}
+
+/// Whether a vessel's backing runs or is suspended, and since when.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VesselPower {
+    pub state: VesselPowerState,
+    pub since: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VesselPowerState {
+    Running,
+    /// Suspended with its memory kept, waiting for a delivery.
+    Suspended,
 }
 
 /// How a drydock vessel's checkout reached it.

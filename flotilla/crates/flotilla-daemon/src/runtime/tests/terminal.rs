@@ -31,6 +31,7 @@ async fn agent_launch_reads_grants_from_its_own_vessel_pin() {
                     pool: "test".to_string(),
                     cost_class: Default::default(),
                     grants,
+                    idle_suspend_grace_seconds: None,
                     realisation: FulfilmentRealisation::HostDirect,
                 },
             )
