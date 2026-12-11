@@ -1,0 +1,34 @@
+# Working in this repo
+
+Rules for anyone changing Wheelhouse, people and agents alike. The terms used
+here are defined in [CONTEXT.md](CONTEXT.md).
+
+## Allocation
+
+The native side allocates from frame and scratch arenas and frees them in one
+step. Rust code on the same paths gets no arena by default, so it has to take
+care to match.
+
+- **An idle frame allocates nothing in Rust.** A frame where nothing changed
+  must not touch the heap. Work that only a client or reader needs (building
+  Automation IDs, walking a tree, encoding an image) runs when that client
+  asks, not every frame.
+- **C keeps its arenas.** Across the FFI, Rust borrows what C hands it for the
+  length of the call and copies only what it keeps.
+- **State that lasts across frames reuses its buffers.** Clear and refill a
+  `Vec` or `String` rather than building a new one. No `String` or `Box` per
+  node on hot paths.
+- **The usual Rust tools are welcome** where they help: `bumpalo` for a
+  per-frame or per-request arena, `slotmap` for stable handles instead of
+  `Box` or `Rc` graphs, `smallvec` or `arrayvec` for short lists, and interned
+  or borrowed strings. Say in the PR why you picked one.
+- **Prove it.** A change to a per-frame or FFI path adds a test that counts
+  allocations with a counting `#[global_allocator]` over an idle frame and a
+  busy one, and puts the numbers in the PR.
+
+## Code
+
+- **Comments say why, not what.** Keep a comment only when the code cannot say
+  it: a constraint, a reason, a trap. Delete the rest.
+- **Import, don't qualify.** `use` the item and name it, rather than writing
+  `crate::a::b::Item` or `other_crate::Item` inline.
