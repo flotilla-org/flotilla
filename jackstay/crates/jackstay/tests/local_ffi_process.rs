@@ -56,6 +56,18 @@ fn endpoint(name: &CString) -> FtLocalEndpoint {
     }
 }
 
+/// A killed Unix producer cannot remove its socket, so the test does. A
+/// Windows pipe has no file, and its removal fails harmlessly.
+struct RemoveKilledSocket<'a>(&'a CString);
+impl Drop for RemoveKilledSocket<'_> {
+    fn drop(&mut self) {
+        use jackstay::local::{Endpoint, Scope, Transport};
+        if let Ok(path) = Endpoint::new(Scope::User, self.0.to_str().unwrap(), Transport::LocalStream).and_then(|e| e.render()) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 fn user(identity: &FtPeerIdentity) -> String {
     // SAFETY: the library NUL-terminates the fixed buffer.
     unsafe { std::ffi::CStr::from_ptr(identity.user.as_ptr()) }
@@ -423,6 +435,8 @@ fn local_ffi_consumer_child() {
 fn a_killed_producer_process_is_observed_through_setup_liveness_and_input() {
     let control = setup::Listener::bind("local-ffi-producer");
     let name = CString::new(unique("local-ffi-producer")).unwrap();
+    // Declared before the child, so it drops after the kill.
+    let _socket = RemoveKilledSocket(&name);
     let mut child = child::KillOnDrop(
         Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", "local_ffi_producer_child", "--nocapture"])
