@@ -214,8 +214,9 @@ done"#
 
 /// Shell defining `reap DIR`: ends every process that carries the server directory `DIR` in its
 /// environment (the server, its feeders and their harnesses), waiting up to 5s before killing
-/// what remains. It names processes by that mark, never by a recorded process id, which a process
-/// started since may hold. Without `/proc` it ends nothing.
+/// what remains; a process gone before its signal is no failure, under the caller's `set -e`.
+/// It names processes by that mark, never by a recorded process id, which a process started
+/// since may hold. Without `/proc` it ends nothing.
 const REAP: &str = r#"reap() {
     [ -d /proc/self ] || return 0
     tries=100
@@ -228,10 +229,10 @@ const REAP: &str = r#"reap() {
         done
         [ -n "$left" ] || return 0
         if [ "$tries" -eq 0 ]; then
-            kill -KILL $left 2>/dev/null
+            kill -KILL $left 2>/dev/null || :
             return 0
         fi
-        [ "$tries" -eq 100 ] && kill -TERM $left 2>/dev/null
+        if [ "$tries" -eq 100 ]; then kill -TERM $left 2>/dev/null || :; fi
         tries=$((tries - 1))
         sleep 0.05
     done
