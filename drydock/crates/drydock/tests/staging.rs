@@ -326,6 +326,7 @@ impl Provider for PullingProvider {
             workspace_root: "/workspace".into(),
             suspend_resume: false,
             suspend_preserves_memory: None,
+            pause: false,
             export: false,
             egress: EgressCapability { routes: vec![EgressRoute::Open], model: EgressModel::unfiltered() },
             fallback_runner: false,

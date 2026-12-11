@@ -44,6 +44,8 @@ def check_archive(data):
             paths.append(path)
         if "opt/drydock/drydock-agent" not in paths:
             raise AssertionError("missing agent")
+        if "opt/drydock/drydock-init" not in paths:
+            raise AssertionError("missing init")
 
 
 def check_saved_image(data):

@@ -76,6 +76,7 @@ pub trait ProviderApi: Send + Sync {
     async fn destroy(&self, provider: &str, id: &str) -> Result<(), Error>;
     async fn reach(&self, provider: &str, id: &str) -> Result<Reach, Error>;
     async fn suspend(&self, provider: &str, id: &str) -> Result<ResumeToken, Error>;
+    async fn pause(&self, provider: &str, id: &str) -> Result<ResumeToken, Error>;
     async fn resume(&self, provider: &str, id: &str, token: &ResumeToken) -> Result<(), Error>;
     async fn export(&self, provider: &str, id: &str) -> Result<Export, Error>;
     async fn quota(&self, provider: &str) -> Result<Quota, Error>;
@@ -243,6 +244,9 @@ impl ProviderApi for Client {
     }
     async fn suspend(&self, provider: &str, id: &str) -> Result<ResumeToken, Error> {
         self.call::<_, ()>(Method::POST, &["v1", "providers", provider, "environments", id, "suspend"], None).await
+    }
+    async fn pause(&self, provider: &str, id: &str) -> Result<ResumeToken, Error> {
+        self.call::<_, ()>(Method::POST, &["v1", "providers", provider, "environments", id, "pause"], None).await
     }
     async fn resume(&self, provider: &str, id: &str, token: &ResumeToken) -> Result<(), Error> {
         self.call(Method::POST, &["v1", "providers", provider, "environments", id, "resume"], Some(token)).await
@@ -429,6 +433,7 @@ fn routes() -> OpenApiRouter<Surface> {
         .routes(routes!(push_access))
         .routes(routes!(event))
         .routes(routes!(suspend))
+        .routes(routes!(pause))
         .routes(routes!(resume))
         .routes(routes!(export))
         .routes(routes!(usage))
@@ -674,6 +679,15 @@ responses((status = 200, description = "Resume token", body = ResumeToken), Erro
 )]
 async fn suspend(Api(api): Api, ApiPath((p, id)): ApiPath<(String, String)>) -> ApiResult<Json<ResumeToken>> {
     Ok(Json(api.suspend(&p, &id).await?))
+}
+/// Pauses the environment in place, its memory kept resident; resume with the
+/// token continues it.
+#[utoipa::path(post, tag = "host", path = "/v1/providers/{provider}/environments/{id}/pause",
+params(("provider" = String, Path, description = "Opaque provider"),("id" = String, Path, description = "Opaque id")),
+responses((status = 200, description = "Resume token", body = ResumeToken), ErrorResponses)
+)]
+async fn pause(Api(api): Api, ApiPath((p, id)): ApiPath<(String, String)>) -> ApiResult<Json<ResumeToken>> {
+    Ok(Json(api.pause(&p, &id).await?))
 }
 #[utoipa::path(post, tag = "host", path = "/v1/providers/{provider}/environments/{id}/resume",
 params(("provider" = String, Path, description = "Opaque provider"),("id" = String, Path, description = "Opaque id")),

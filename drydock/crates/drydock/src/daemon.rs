@@ -959,6 +959,11 @@ impl ProviderApi for Daemon {
         self.exposures.poke(p, id);
         environment(result)
     }
+    async fn pause(&self, p: &str, id: &str) -> Result<ResumeToken, Error> {
+        let result = self.invalidating(p, self.runtime(p)?.pause(p, id).await).await;
+        self.exposures.poke(p, id);
+        environment(result)
+    }
     async fn resume(&self, p: &str, id: &str, token: &ResumeToken) -> Result<(), Error> {
         let mut result = self.invalidating(p, self.runtime(p)?.resume(p, id, token).await).await;
         // The supervisor died with the vessel's processes; start it again.
@@ -1280,6 +1285,7 @@ fn conservative_capabilities() -> Capabilities {
         workspace_root: String::new(),
         suspend_resume: false,
         suspend_preserves_memory: None,
+        pause: false,
         export: false,
         egress: EgressCapability { routes: vec![], model: EgressModel { shapes: vec![], ..EgressModel::unfiltered() } },
         fallback_runner: false,

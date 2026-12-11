@@ -1,0 +1,24 @@
+[package]
+name = "drydock-init"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "PID 1 of a drydock Firecracker guest, and the kernel command line that configures it"
+
+# The library (the configuration's encoding, the kernel command line and the
+# guest kernel's required options) builds everywhere; the binary is the guest's
+# init and builds for Linux only.
+[[bin]]
+name = "drydock-init"
+path = "src/main.rs"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+rustix = { version = "1", features = ["fs", "mount", "process", "system"] }
+netlink-packet-core = "0.9"
+netlink-packet-route = "0.34"
+netlink-sys = { version = "0.9", default-features = false }
+
+[dev-dependencies]
+hegeltest = "=0.48.1"
+tempfile = "3"

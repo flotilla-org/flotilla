@@ -89,6 +89,7 @@ pub(super) enum Gate {
     Reach,
     Relay,
     Suspend,
+    Pause,
     Resume,
     Export,
     Exec,
@@ -110,6 +111,7 @@ impl Gate {
             Self::Reach => "reach",
             Self::Relay => "relay",
             Self::Suspend => "suspend",
+            Self::Pause => "pause",
             Self::Resume => "resume",
             Self::Export => "export",
             Self::Exec => "exec",
@@ -124,7 +126,7 @@ impl Gate {
     /// Long mutations keep the deadline the Daemon gave its POST routes.
     fn deadline(self, ordinary: std::time::Duration) -> std::time::Duration {
         match self {
-            Self::Prepare | Self::Provision | Self::Reach | Self::Suspend | Self::Resume | Self::Export | Self::Files => {
+            Self::Prepare | Self::Provision | Self::Reach | Self::Suspend | Self::Pause | Self::Resume | Self::Export | Self::Files => {
                 LONG_CALL.max(ordinary)
             }
             _ => ordinary,
@@ -138,6 +140,7 @@ impl Gate {
                 | Self::Provision
                 | Self::Destroy
                 | Self::Suspend
+                | Self::Pause
                 | Self::Resume
                 | Self::Export
                 | Self::Exec
@@ -149,6 +152,7 @@ impl Gate {
         match self {
             Self::Prepare | Self::Provision | Self::List | Self::Inspect | Self::Destroy | Self::Reach | Self::Relay => true,
             Self::Suspend | Self::Resume => c.suspend_resume,
+            Self::Pause => c.pause,
             Self::Export => c.export,
             Self::Exec => c.fallback_runner,
             // The port itself is the declaration.

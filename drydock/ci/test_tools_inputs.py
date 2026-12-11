@@ -6,11 +6,11 @@ import tools_inputs as inputs
 
 
 class ToolsInputs(unittest.TestCase):
-    # The agent's own path dependencies count; crates that only depend on the agent don't.
+    # The agent's and the init's own path dependencies count; crates that only depend on them don't.
     def test_inputs_follow_the_agents_path_dependencies(self):
         metadata = json.loads(subprocess.check_output(["cargo", "metadata", "--format-version", "1", "--no-deps", "--locked"], cwd=inputs.ROOT))
         crates = [i for i in inputs.agent_inputs(metadata) if i.startswith("crates/")]
-        self.assertEqual(crates, ["crates/drydock-agent/", "crates/drydock-protocol/", "crates/drydock-transport/"])
+        self.assertEqual(crates, ["crates/drydock-agent/", "crates/drydock-init/", "crates/drydock-protocol/", "crates/drydock-transport/"])
 
     # Docs, including the agent's own README, and host-only changes skip; an input
     # file, or anything under an input directory, builds.

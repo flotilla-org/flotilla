@@ -777,3 +777,39 @@ async fn discovery_without_hosts_or_listener() {
         assert!(!run.join("api.sock").exists());
     }
 }
+
+// A host that answers being configured with something other than a
+// provider's refusal fails as a whole, and says why: drydockd reports the
+// host's reason as its providers' readiness, not "host unavailable". (A
+// single provider's refusal is that provider's own readiness; see
+// tests/configuration.rs.)
+#[tokio::test]
+async fn a_hosts_configuration_failure_is_its_readiness() {
+    let dir = tempfile::tempdir().unwrap();
+    let (socket, task) = reference(dir.path()).await;
+    let config = Config::parse(&format!(
+        "[providers.failing]\nmodule = \"reference\"\ncredential = {{ env = \"PATH\" }}\nimage = \"image@sha256:{}\"\nsettings = {{ unavailable_to_configure = true }}\n",
+        "a".repeat(64)
+    ))
+    .unwrap();
+    let run = dir.path().join("run");
+    let daemon = Daemon::start(
+        config,
+        &run,
+        run.join("keys"),
+        vec![HostOption { name: "rust".into(), optional: false, connection: HostConnection::ExternalUnix { path: socket } }],
+    )
+    .await
+    .unwrap();
+    let mut readiness = None;
+    for _ in 0..500 {
+        readiness = daemon.providers().into_iter().find(|p| p.provider == "failing").map(|p| p.readiness);
+        if matches!(&readiness, Some(Readiness::Unknown { reason }) if reason.contains("the reference vendor is down")) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(matches!(&readiness, Some(Readiness::Unknown { reason }) if reason.contains("the reference vendor is down")), "{readiness:?}");
+    drop(daemon);
+    task.abort();
+}

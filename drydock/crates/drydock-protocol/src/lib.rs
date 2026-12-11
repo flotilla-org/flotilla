@@ -201,8 +201,8 @@ pub enum Ownership {
 #[serde(default, deny_unknown_fields)]
 pub struct SemanticOptions {
     /// Provision and resume answer once drydockd observes the environment
-    /// running, and suspend once it observes it stopped. drydockd waits on
-    /// its own observation of the provider, which watches the environment
+    /// running, and suspend and pause once it observes it stopped. drydockd
+    /// waits on its own observation of the provider, which watches the environment
     /// closely until the vendor says it has settled. A provision whose
     /// wait fails has still made its environment, which `list` shows under
     /// the client's label.
@@ -300,6 +300,9 @@ pub struct ProviderDeclaration {
 pub struct Ports {
     pub exec: bool,
     pub suspend_resume: bool,
+    /// Pauses an environment in place; resume continues it.
+    #[serde(default)]
+    pub pause: bool,
     pub export: bool,
     pub usage: bool,
     pub quota: bool,
@@ -408,6 +411,12 @@ pub struct Capabilities {
     /// Whether suspend retains running processes/memory, when supported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suspend_preserves_memory: Option<bool>,
+    /// A second way to stop an environment, beside suspend: pause stops its
+    /// CPUs and keeps it, memory and all, resident where it runs, holding
+    /// what it holds while running; resume continues it at once. Suspend
+    /// stores it away and gives those up. Needs `suspend_resume` for resume.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pause: bool,
     pub export: bool,
     pub egress: EgressCapability,
     pub fallback_runner: bool,
@@ -492,6 +501,7 @@ impl Default for Capabilities {
             workspace_root: String::new(),
             suspend_resume: false,
             suspend_preserves_memory: None,
+            pause: false,
             export: false,
             egress: EgressCapability { routes: vec![EgressRoute::Open], model: EgressModel::unfiltered() },
             fallback_runner: false,
@@ -1212,6 +1222,8 @@ pub enum TransitionPhase {
 #[serde(rename_all = "snake_case")]
 pub enum StopCause {
     SuspendedByRequest,
+    /// Paused, resident, by a client's pause.
+    PausedByRequest,
     PausedByProvider,
     GuestHalted,
 }

@@ -2251,6 +2251,86 @@
         }
       }
     },
+    "/v1/providers/{provider}/environments/{id}/pause": {
+      "post": {
+        "tags": [
+          "host"
+        ],
+        "summary": "Pauses the environment in place, its memory kept resident; resume with the\ntoken continues it.",
+        "operationId": "pause",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "description": "Opaque provider",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Opaque id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Drydock-Credential",
+            "in": "header",
+            "description": "Opaque provider credential for this request only, passed as-is; never stored or logged",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Resume token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResumeToken"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Loopback bearer authentication required; not used on managed UDS"
+          },
+          "402": {
+            "$ref": "#/components/responses/Error402"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "424": {
+            "$ref": "#/components/responses/Error424"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        }
+      }
+    },
     "/v1/providers/{provider}/environments/{id}/reach": {
       "post": {
         "tags": [
@@ -3397,6 +3477,10 @@
               "$ref": "#/components/schemas/ImageRoute"
             },
             "description": "How a vessel image reaches this provider, preferred first. A prepare\nrequest that names no route gets the first; one naming another is refused."
+          },
+          "pause": {
+            "type": "boolean",
+            "description": "A second way to stop an environment, beside suspend: pause stops its\nCPUs and keeps it, memory and all, resident where it runs, holding\nwhat it holds while running; resume continues it at once. Suspend\nstores it away and gives those up. Needs `suspend_resume` for resume."
           },
           "platforms": {
             "type": "array",
@@ -5567,6 +5651,10 @@
             "type": "boolean",
             "description": "Writes a file into a guest: how drydock puts the agent in a vessel on\n[`BootstrapRoute::Upload`]."
           },
+          "pause": {
+            "type": "boolean",
+            "description": "Pauses an environment in place; resume continues it."
+          },
           "push_access": {
             "type": "boolean",
             "description": "Mints push access to the provider's own registry, for the\n[`ImageRoute::ProviderPush`] route."
@@ -6607,7 +6695,7 @@
           },
           "settle": {
             "type": "boolean",
-            "description": "Provision and resume answer once drydockd observes the environment\nrunning, and suspend once it observes it stopped. drydockd waits on\nits own observation of the provider, which watches the environment\nclosely until the vendor says it has settled. A provision whose\nwait fails has still made its environment, which `list` shows under\nthe client's label.",
+            "description": "Provision and resume answer once drydockd observes the environment\nrunning, and suspend and pause once it observes it stopped. drydockd\nwaits on its own observation of the provider, which watches the environment\nclosely until the vendor says it has settled. A provision whose\nwait fails has still made its environment, which `list` shows under\nthe client's label.",
             "default": true
           },
           "wait_seconds": {
@@ -6843,6 +6931,7 @@
         "type": "string",
         "enum": [
           "suspended_by_request",
+          "paused_by_request",
           "paused_by_provider",
           "guest_halted"
         ]

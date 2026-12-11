@@ -19,6 +19,9 @@ impl Module for ReferenceModule {
     async fn configure(&self, name: &str, c: &ProviderConfiguration, _http: Arc<dyn HttpClient>) -> Result<Arc<dyn Provider>> {
         let settings: ReferenceSettings = serde_json::from_value(serde_json::to_value(&c.settings).expect("settings map"))
             .map_err(|_| refused("invalid reference settings"))?;
+        if settings.unavailable_to_configure {
+            return Err(ProtocolError::unavailable("the reference vendor is down", None));
+        }
         Ok(Arc::new(Reference { name: name.to_owned(), state: Mutex::new(Memory::default()), settings }))
     }
 }
@@ -44,6 +47,11 @@ impl Module for CarriedReference {
 struct ReferenceSettings {
     #[serde(default)]
     fault: Option<ProtocolError>,
+    /// Fail being configured as unavailable: a host that answers with
+    /// something other than a provider's refusal. (A reason given in settings
+    /// would come back masked, as drydockd masks every settings string.)
+    #[serde(default)]
+    unavailable_to_configure: bool,
     #[serde(default)]
     fixture: bool,
     #[serde(default)]
@@ -57,6 +65,9 @@ struct ReferenceSettings {
     /// Declare that vessels run the drydock agent (no guest exists here).
     #[serde(default)]
     agent: bool,
+    /// Declare pause, a suspend under its own cause.
+    #[serde(default)]
+    pause: bool,
     /// Drydock's own account: not owner scoped, and ready with no credential.
     #[serde(default)]
     owned: bool,
@@ -230,6 +241,7 @@ impl Provider for Reference {
         Operations {
             exec: Some(self),
             suspend_resume: Some(self),
+            pause: self.settings.pause.then_some(self),
             export: Some(self),
             usage: Some(self),
             quota: Some(self),
@@ -245,6 +257,7 @@ impl Provider for Reference {
             workspace_root: self.settings.workspace_root.clone(),
             suspend_resume: true,
             suspend_preserves_memory: Some(true),
+            pause: self.settings.pause,
             export: true,
             // A fixture with no guest network: it accepts deny-all and open, and enforces neither.
             egress: EgressCapability {
@@ -542,19 +555,7 @@ impl Mounts for Reference {
 #[async_trait::async_trait]
 impl SuspendResume for Reference {
     async fn suspend(&self, id: &str, _: &Credentials) -> Result<ResumeToken> {
-        self.check()?;
-        let mut state = self.state.recover();
-        state.switch();
-        let s = state.environments.get(id).ok_or_else(|| ProtocolError::not_found("unknown environment"))?;
-        if matches!(s.state, Observation::Stopped { .. }) {
-            return state.tokens.get(id).cloned().ok_or_else(|| refused("missing resume token"));
-        }
-        state.stop_billing(id);
-        let stopped = Observation::Stopped { cause: Some(StopCause::SuspendedByRequest) };
-        state.begin_switch(id, self.settings.switch_ms, TransitionPhase::Stopping, stopped);
-        let token = ResumeToken { token: Secret::new(format!("{}:{id}", self.name)) };
-        state.tokens.insert(id.into(), token.clone());
-        Ok(token)
+        self.stop(id, StopCause::SuspendedByRequest)
     }
     async fn resume(&self, id: &str, token: ResumeToken, _: &Credentials) -> Result<()> {
         self.check()?;
@@ -569,6 +570,32 @@ impl SuspendResume for Reference {
         state.running_since.entry(id.into()).or_insert_with(chrono::Utc::now);
         state.begin_switch(id, self.settings.switch_ms, TransitionPhase::Starting, Observation::Running);
         Ok(())
+    }
+}
+
+/// Pause is suspend under another cause: the reference keeps nothing away.
+#[async_trait::async_trait]
+impl Pause for Reference {
+    async fn pause(&self, id: &str, _: &Credentials) -> Result<ResumeToken> {
+        self.stop(id, StopCause::PausedByRequest)
+    }
+}
+
+impl Reference {
+    fn stop(&self, id: &str, cause: StopCause) -> Result<ResumeToken> {
+        self.check()?;
+        let mut state = self.state.recover();
+        state.switch();
+        let s = state.environments.get(id).ok_or_else(|| ProtocolError::not_found("unknown environment"))?;
+        if matches!(s.state, Observation::Stopped { .. }) {
+            return state.tokens.get(id).cloned().ok_or_else(|| refused("missing resume token"));
+        }
+        state.stop_billing(id);
+        let stopped = Observation::Stopped { cause: Some(cause) };
+        state.begin_switch(id, self.settings.switch_ms, TransitionPhase::Stopping, stopped);
+        let token = ResumeToken { token: Secret::new(format!("{}:{id}", self.name)) };
+        state.tokens.insert(id.into(), token.clone());
+        Ok(token)
     }
 }
 

@@ -197,6 +197,8 @@ impl Runtime {
             let ports = provider.operations();
             if capabilities.fallback_runner != ports.exec.is_some()
                 || capabilities.suspend_resume != ports.suspend_resume.is_some()
+                || capabilities.pause != ports.pause.is_some()
+                || (capabilities.pause && !capabilities.suspend_resume)
                 || capabilities.export != ports.export.is_some()
                 || capabilities.usage != ports.usage.is_some()
                 || capabilities.quota != ports.quota.is_some()

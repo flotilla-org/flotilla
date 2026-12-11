@@ -198,10 +198,14 @@ class ToolsImage(unittest.TestCase):
                     tar.addfile(member)
             return data.getvalue()
         agent = ("opt/drydock/drydock-agent", tarfile.REGTYPE)
-        runtime.check_archive(archive([("opt", tarfile.DIRTYPE), ("opt/drydock", tarfile.DIRTYPE), agent]))
+        init = ("opt/drydock/drydock-init", tarfile.REGTYPE)
+        runtime.check_archive(archive([("opt", tarfile.DIRTYPE), ("opt/drydock", tarfile.DIRTYPE), agent, init]))
+        for tools in [[agent], [init]]:
+            with self.subTest(tools=tools), self.assertRaises(AssertionError):
+                runtime.check_archive(archive(tools))
         for entry in [("etc/init", tarfile.REGTYPE), ("opt/drydock/../../init", tarfile.REGTYPE), ("opt/drydock/.wh.agent", tarfile.REGTYPE), ("opt/drydock/link", tarfile.SYMTYPE)]:
             with self.subTest(entry=entry), self.assertRaises(AssertionError):
-                runtime.check_archive(archive([agent, entry]))
+                runtime.check_archive(archive([agent, init, entry]))
         with self.assertRaises(AssertionError):
             runtime.check_archive(archive([]))
 
@@ -212,6 +216,7 @@ class ToolsImage(unittest.TestCase):
             layer = io.BytesIO()
             with tarfile.open(fileobj=layer, mode="w") as tar:
                 tar.addfile(tarfile.TarInfo("opt/drydock/drydock-agent"))
+                tar.addfile(tarfile.TarInfo("opt/drydock/drydock-init"))
             outer = io.BytesIO()
             with tarfile.open(fileobj=outer, mode="w") as tar:
                 files = {"manifest.json": json.dumps([{"Config": "config.json", "Layers": layers}]).encode(),

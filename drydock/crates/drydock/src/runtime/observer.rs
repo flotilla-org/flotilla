@@ -451,7 +451,7 @@ fn transitions(
                 cause => cause,
             };
             kinds.push(match cause {
-                Some(StopCause::PausedByProvider) => EventKind::Paused { cause: StopCause::PausedByProvider },
+                Some(cause @ (StopCause::PausedByProvider | StopCause::PausedByRequest)) => EventKind::Paused { cause: cause.clone() },
                 cause => EventKind::Stopped { cause: cause.clone() },
             });
         }

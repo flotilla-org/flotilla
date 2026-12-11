@@ -1,8 +1,8 @@
 """Decide whether a change touches anything the tools image is built from.
 
-The image holds only the drydock-agent build, so it changes only when the
-agent's workspace crates, the lockfile, the toolchain pin or the image build
-itself change. Everything else reuses the published image.
+The image holds only the drydock-agent and drydock-init builds, so it changes
+only when their workspace crates, the lockfile, the toolchain pin or the image
+build itself change. Everything else reuses the published image.
 """
 import argparse
 import json
@@ -11,7 +11,8 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-AGENT = "drydock-agent"
+# The crates the image carries a build of.
+BUILT = ["drydock-agent", "drydock-init"]
 # The workspace manifest carries shared dependency versions and profiles.
 FIXED_INPUTS = [
     "Cargo.toml",
@@ -28,11 +29,11 @@ NO_COMMIT = "0" * 40
 
 
 def agent_inputs(metadata):
-    """Directories of the agent and every workspace crate it reaches by path."""
+    """Directories of the built crates and every workspace crate they reach by path."""
     root = Path(metadata["workspace_root"])
     by_dir = {str(Path(p["manifest_path"]).parent): p for p in metadata["packages"]}
-    agent = next(p for p in metadata["packages"] if p["name"] == AGENT)
-    pending, seen = [str(Path(agent["manifest_path"]).parent)], set()
+    pending = [str(Path(p["manifest_path"]).parent) for p in metadata["packages"] if p["name"] in BUILT]
+    seen = set()
     while pending:
         directory = pending.pop()
         if directory in seen:

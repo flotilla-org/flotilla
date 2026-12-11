@@ -199,6 +199,8 @@ pub type Registry = BTreeMap<String, Arc<dyn Module>>;
 pub struct Operations<'a> {
     pub exec: Option<&'a dyn Exec>,
     pub suspend_resume: Option<&'a dyn SuspendResume>,
+    /// Present exactly when the capabilities declare `pause`.
+    pub pause: Option<&'a dyn Pause>,
     pub export: Option<&'a dyn ExportOperation>,
     pub usage: Option<&'a dyn UsageOperation>,
     pub quota: Option<&'a dyn QuotaOperation>,
@@ -264,6 +266,13 @@ pub trait SuspendResume: Send + Sync {
     async fn suspend(&self, id: &str, c: &Credentials) -> Result<ResumeToken>;
     async fn resume(&self, id: &str, token: ResumeToken, c: &Credentials) -> Result<()>;
 }
+/// Pauses an environment where it runs, keeping its memory resident. The
+/// token it returns resumes it through [`SuspendResume::resume`], which
+/// continues a paused environment as well as a suspended one.
+#[async_trait]
+pub trait Pause: Send + Sync {
+    async fn pause(&self, id: &str, c: &Credentials) -> Result<ResumeToken>;
+}
 #[async_trait]
 pub trait ExportOperation: Send + Sync {
     async fn export(&self, id: &str, c: &Credentials) -> Result<Export>;
@@ -282,6 +291,7 @@ impl From<Operations<'_>> for Ports {
         Self {
             exec: p.exec.is_some(),
             suspend_resume: p.suspend_resume.is_some(),
+            pause: p.pause.is_some(),
             export: p.export.is_some(),
             usage: p.usage.is_some(),
             quota: p.quota.is_some(),

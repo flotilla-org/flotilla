@@ -163,6 +163,13 @@ impl ProviderApi for Runtime {
             })
             .await?)
     }
+    async fn pause(&self, p: &str, id: &str) -> ApiResult<ResumeToken> {
+        let id = id.to_owned();
+        let instance = self.instance(p).await?;
+        Ok(instance
+            .call(Gate::Pause, self.credential.clone(), |p, c| async move { operation_port(p.operations().pause)?.pause(&id, &c).await })
+            .await?)
+    }
     async fn resume(&self, p: &str, id: &str, token: &ResumeToken) -> ApiResult<()> {
         let instance = self.instance(p).await?;
         let generation = *instance.observation_generation.recover();

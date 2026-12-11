@@ -988,14 +988,14 @@ mod semantics_layer {
 
     // An operation drydockd starts settles when the vendor has switched, not
     // at the observer's next list: with lists 30 s apart and a vendor that
-    // answers at once and takes a second to stop or start, suspend and
-    // resume each answer, and their stop and start are events, within
+    // answers at once and takes a second to stop or start, suspend, pause
+    // and resume each answer, and their stop and start are events, within
     // moments of the switch.
     #[tokio::test(start_paused = true)]
     async fn operations_settle_when_the_vendor_switches() {
         let host = Runtime::new(reference::registry());
         let request = serde_json::from_value(serde_json::json!({
-            "providers": {"a": {"module": "reference", "settings": {"switch_ms": 1000, "poll_interval_ms": 30_000}}}
+            "providers": {"a": {"module": "reference", "settings": {"switch_ms": 1000, "poll_interval_ms": 30_000, "pause": true}}}
         }))
         .unwrap();
         host.configure(ConfigUpdate::Replace(request)).await.unwrap();
@@ -1022,6 +1022,13 @@ mod semantics_layer {
         ProviderApi::resume(&host, "a", &id, &token).await.unwrap();
         let took = started.elapsed();
         assert!(took >= switch && took < 2 * switch, "resume settled after {took:?}");
+        next(|e| matches!(e, EventKind::Resumed)).await;
+        let started = tokio::time::Instant::now();
+        let token = ProviderApi::pause(&host, "a", &id).await.unwrap();
+        let took = started.elapsed();
+        assert!(took >= switch && took < 2 * switch, "pause settled after {took:?}");
+        next(|e| matches!(e, EventKind::Paused { cause: StopCause::PausedByRequest })).await;
+        ProviderApi::resume(&host, "a", &id, &token).await.unwrap();
         next(|e| matches!(e, EventKind::Resumed)).await;
     }
 

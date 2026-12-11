@@ -486,7 +486,9 @@ impl Supervisor {
                     if !initialized {
                         client.reconnect(runtime::remote::registry(raw_client.clone(), &raw_hello)).await;
                         // One provider's refusal leaves the others configured. Runtime calls carry their own deadlines.
-                        refused = configure_each(&raw_client, &client, &configuration, Document::Owned { kept: &kept }).await?;
+                        refused = configure_each(&raw_client, &client, &configuration, Document::Owned { kept: &kept })
+                            .await
+                            .map_err(HostFailure::Configure)?;
                         for (name, reason) in &refused {
                             tracing::warn!(host = %spec.name, provider = %name, reason = %masker.text(reason), "provider configuration refused");
                         }
@@ -516,7 +518,7 @@ impl Supervisor {
                         }
                     }
                     let refused = refused.iter().map(|(name, reason)| (name.clone(), configuration_refused(&masker.text(reason)))).collect();
-                    Ok::<_, client::Error>((raw_hello.loadable_modules, providers, refused))
+                    Ok::<_, HostFailure>((raw_hello.loadable_modules, providers, refused))
                 }
                 .await;
                 let readiness = match result {
@@ -524,13 +526,26 @@ impl Supervisor {
                         status.send_replace(HostStatus { readiness: Readiness::Ready, loadable_modules, providers, refused, generation });
                         None
                     }
-                    Err(client::Error::VersionMismatch) => {
-                        Some(Readiness::VersionMismatch { reason: "incompatible hello protocol version".into() })
+                    // A provider's refusal is that provider's readiness
+                    // (`refused` above). Any other answer the host gives to
+                    // being configured fails the whole host: its reason is
+                    // the host's readiness, not an unavailable host.
+                    Err(HostFailure::Configure(client::Error::Protocol(error)))
+                        if !matches!(error, ProtocolError::CredentialRejected { .. }) =>
+                    {
+                        let reason = masker.text(&format!("host configuration failed: {}", error));
+                        tracing::warn!(host = %spec.name, %reason, "host configuration failed");
+                        Some(Readiness::Unknown { reason })
                     }
-                    Err(client::Error::Protocol(ProtocolError::CredentialRejected { .. })) => {
-                        Some(Readiness::MissingCredential { reason: "missing credential".into() })
-                    }
-                    Err(_) => Some(Readiness::Unknown { reason: "host unavailable".into() }),
+                    Err(HostFailure::Configure(error) | HostFailure::Other(error)) => match error {
+                        client::Error::VersionMismatch => {
+                            Some(Readiness::VersionMismatch { reason: "incompatible hello protocol version".into() })
+                        }
+                        client::Error::Protocol(ProtocolError::CredentialRejected { .. }) => {
+                            Some(Readiness::MissingCredential { reason: "missing credential".into() })
+                        }
+                        _ => Some(Readiness::Unknown { reason: "host unavailable".into() }),
+                    },
                 };
                 if let Some(readiness) = readiness {
                     status.send_replace(HostStatus::new(readiness.clone(), generation));
@@ -549,6 +564,21 @@ impl Supervisor {
             status.send_replace(HostStatus::new(Readiness::Unknown { reason: "host exited; restarting".into() }, generation));
             tokio::time::sleep(self.restart_delay).await;
         }
+    }
+}
+/// Why a pass over a host failed: its configuration refused, or anything else.
+enum HostFailure {
+    Configure(client::Error),
+    Other(client::Error),
+}
+impl From<client::Error> for HostFailure {
+    fn from(error: client::Error) -> Self {
+        Self::Other(error)
+    }
+}
+impl From<ProtocolError> for HostFailure {
+    fn from(error: ProtocolError) -> Self {
+        Self::Other(error.into())
     }
 }
 fn missing_credential() -> client::Error {

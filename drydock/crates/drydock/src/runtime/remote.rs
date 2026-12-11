@@ -117,6 +117,7 @@ impl Provider for RemoteProvider {
         Operations {
             exec: ports.exec.then_some(self),
             suspend_resume: ports.suspend_resume.then_some(self),
+            pause: ports.pause.then_some(self),
             export: ports.export.then_some(self),
             usage: ports.usage.then_some(self),
             quota: ports.quota.then_some(self),
@@ -200,6 +201,12 @@ impl SuspendResume for RemoteProvider {
     }
     async fn resume(&self, id: &str, token: ResumeToken, c: &Credentials) -> Result<()> {
         self.host(c).resume(self.name(), id, &token).await.map_err(mutation)
+    }
+}
+#[async_trait]
+impl Pause for RemoteProvider {
+    async fn pause(&self, id: &str, c: &Credentials) -> Result<ResumeToken> {
+        self.host(c).pause(self.name(), id).await.map_err(mutation)
     }
 }
 #[async_trait]

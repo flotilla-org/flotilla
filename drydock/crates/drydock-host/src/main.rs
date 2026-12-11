@@ -12,6 +12,8 @@ async fn main() -> std::io::Result<()> {
     registry.insert("docker_engine".into(), std::sync::Arc::new(drydock_host::docker_engine::DockerEngineModule));
     registry.insert("docker_sandboxes".into(), std::sync::Arc::new(drydock_host::docker_sandboxes::DockerSandboxesModule::new()?));
     registry.insert("e2b".into(), std::sync::Arc::new(drydock_host::e2b::E2bModule::new()));
+    #[cfg(target_os = "linux")]
+    registry.insert("firecracker".into(), std::sync::Arc::new(drydock_host::firecracker::FirecrackerModule));
     registry.insert("local".into(), std::sync::Arc::new(drydock_host::local::LocalModule));
     registry.insert("runtime".into(), std::sync::Arc::new(drydock_host::runtime::RuntimeModule));
     registry.insert("sail".into(), std::sync::Arc::new(drydock_host::sail::SailModule::new()?));

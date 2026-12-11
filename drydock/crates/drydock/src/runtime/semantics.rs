@@ -13,7 +13,7 @@
 //! vendor says it has settled ([`Watch`]), so its transition is seen within
 //! moments of the vendor's switch rather than at the next list.
 use super::*;
-use module::{ByteStream, Exec, ExportOperation, GuestFiles, Mounts, Operations, ProvisionResult, Provisioned, SuspendResume};
+use module::{ByteStream, Exec, ExportOperation, GuestFiles, Mounts, Operations, Pause, ProvisionResult, Provisioned, SuspendResume};
 use std::time::Duration;
 use tokio::{sync::Notify, time::Instant};
 
@@ -304,6 +304,9 @@ impl Provider for Added {
         if ops.export.is_some() {
             ops.export = Some(self);
         }
+        if ops.pause.is_some() {
+            ops.pause = Some(self);
+        }
         if ops.mounts.is_some() {
             ops.mounts = Some(self);
         }
@@ -490,5 +493,21 @@ impl SuspendResume for Added {
             self.running(id).await?;
         }
         Ok(())
+    }
+}
+
+/// A pause drydockd asks for is watched and settled like a suspend: it
+/// answers, under `settle`, once drydockd observes the environment stopped.
+#[async_trait::async_trait]
+impl Pause for Added {
+    async fn pause(&self, id: &str, c: &Credentials) -> Result<ResumeToken> {
+        let port = self.inner.operations().pause.ok_or_else(|| refused("pause is not supported"))?;
+        self.guard(id)?;
+        let token = port.pause(id, c).await?;
+        self.observed.watch(id, "pause", Settles::Stopped);
+        if self.settle {
+            self.until(id, "stopped", |s| matches!(s, Observation::Stopped { .. })).await?;
+        }
+        Ok(token)
     }
 }

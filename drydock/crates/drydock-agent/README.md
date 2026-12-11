@@ -793,7 +793,8 @@ The guest/provider must supply:
   resolver. DNS libraries must have a nameserver to contact in the first place.
 - Routes sufficient for an initial TCP SYN/DNS packet to reach the output hook,
   even under `--network none`. The provider owns any dummy default route (the
-  Firecracker route is separate work); the agent does not configure interfaces.
+  Firecracker module's init brings one up on a dummy device); the agent does
+  not configure interfaces.
 - Provider-side isolation/enforcement. The nft table only captures; guest root
   with network-administration privileges can alter it. The kind still prevents
   external bypasses, as required by ADR 0044 P4a.

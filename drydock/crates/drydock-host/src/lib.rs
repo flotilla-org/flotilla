@@ -3,6 +3,8 @@ pub mod daytona;
 pub mod docker_engine;
 pub mod docker_sandboxes;
 pub mod e2b;
+#[cfg(target_os = "linux")]
+pub mod firecracker;
 pub mod kit;
 pub use drydock_provider as module;
 pub mod local;
@@ -220,6 +222,10 @@ impl ProviderApi for Host {
     async fn suspend(&self, p: &str, id: &str) -> ApiResult<ResumeToken> {
         let provider = self.instance(p).await?;
         Ok(port(provider.operations().suspend_resume)?.suspend(id, &self.credentials).await?)
+    }
+    async fn pause(&self, p: &str, id: &str) -> ApiResult<ResumeToken> {
+        let provider = self.instance(p).await?;
+        Ok(port(provider.operations().pause)?.pause(id, &self.credentials).await?)
     }
     async fn resume(&self, p: &str, id: &str, token: &ResumeToken) -> ApiResult<()> {
         let provider = self.instance(p).await?;

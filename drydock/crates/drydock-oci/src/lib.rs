@@ -111,7 +111,8 @@ impl Manifest {
     pub fn image_bytes(&self) -> Result<u64> {
         Ok(std::iter::once(self.config()?).chain(self.layers()?).map(|d| d.size).sum())
     }
-    fn layers(&self) -> Result<Vec<Descriptor>> {
+    /// The layers, bottom first.
+    pub fn layers(&self) -> Result<Vec<Descriptor>> {
         self.json["layers"].as_array().ok_or_else(|| malformed("manifest has no layers"))?.iter().map(Descriptor::parse).collect()
     }
 }
@@ -548,6 +549,43 @@ impl Registry {
         let headers = [(header::CONTENT_TYPE, "application/octet-stream".to_owned())];
         let response = self.send(&push_scope(repository), Method::PUT, location, &headers, Some(body), "upload").await?;
         self.check(&response, &[201], "upload")
+    }
+    /// Reads a blob of any size into `sink` in ranged reads of at most
+    /// `chunk` bytes, each bounded by the client's deadline, and fails unless
+    /// the bytes match the descriptor's size and digest. `sink` may hold a
+    /// prefix of a failed read: the caller discards it.
+    pub async fn pull_blob(
+        &self,
+        repository: &str,
+        blob: &Descriptor,
+        chunk: u64,
+        sink: &mut (dyn FnMut(&[u8]) -> std::io::Result<()> + Send),
+    ) -> Result<()> {
+        let mut hasher = Sha256::new();
+        let mut offset = 0;
+        let url = self.url(repository, &["blobs", &blob.digest]);
+        while offset < blob.size {
+            let end = (offset + chunk).min(blob.size) - 1;
+            let range = [(header::RANGE, format!("bytes={offset}-{end}"))];
+            let response = self.get(&pull_scope(repository), url.clone(), &range, "blob").await?;
+            self.check(&response, &[200, 206], "blob")?;
+            let bytes = match response.status().as_u16() {
+                200 if offset == 0 && blob.size <= chunk => response.into_body(),
+                206 => response.into_body(),
+                _ => return Err(malformed("registry ignored a ranged blob read")),
+            };
+            if bytes.is_empty() || offset + bytes.len() as u64 > blob.size {
+                return Err(malformed("blob size does not match its descriptor"));
+            }
+            hasher.update(&bytes);
+            sink(&bytes)
+                .map_err(|e| ProtocolError::Internal { reason: "storing a pulled blob failed".into(), provider_error: e.to_string() })?;
+            offset += bytes.len() as u64;
+        }
+        if format!("sha256:{:x}", hasher.finalize()) != blob.digest {
+            return Err(malformed("blob content does not match its digest"));
+        }
+        Ok(())
     }
     /// Uploads a small blob in one request unless the registry already has it.
     pub async fn put_blob(&self, repository: &str, digest: &str, body: Bytes) -> Result<()> {

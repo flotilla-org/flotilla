@@ -44,6 +44,14 @@ tonic = { version = "0.14", default-features = false, features = ["channel", "co
 tonic-prost = "0.14"
 drydock-client = { version = "0.1.0", path = "../drydock-client" }
 
+# The Firecracker module: systemd over D-Bus, gzip layers, and the guest's
+# init configuration.
+[target.'cfg(target_os = "linux")'.dependencies]
+drydock-init = { path = "../drydock-init" }
+flate2 = "1"
+tempfile = "3"
+zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] }
+
 [dev-dependencies]
 base64 = "0.22"
 drydock = { path = "../drydock" }
