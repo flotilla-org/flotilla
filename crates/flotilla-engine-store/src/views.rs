@@ -438,7 +438,9 @@ impl ViewRead {
         named
     }
 
-    /// The resources of kind `K` `query` selects, at every home, in its index's order.
+    /// The resources of kind `K` `query` selects, at every home, in its index's order: different
+    /// homes' rows interleave by its key, so where that orders by a home's own sequence the
+    /// interleaving orders nothing; read such an index a home at a time.
     pub fn query<Q, K: Kind + Send + Sync + 'static>(
         &self,
         query: &IndexQuery<Q>,
@@ -457,13 +459,35 @@ impl ViewRead {
 
     /// The resources of kind `K` `query` selects, at every home, handed to `take` in its index's
     /// order, or from its end when `down`, until `take` answers false: only those handed are read.
+    /// Homes interleave as in [`Self::query`].
     pub fn walk<Q, K: Kind + Send + Sync + 'static>(
         &self,
         query: &IndexQuery<Q>,
         down: bool,
+        take: impl FnMut(Found<K>) -> bool,
+    ) -> Result<(), flotilla_schema_sqlite::StoreError> {
+        self.walk_in(query, self.partitions.values(), down, take)
+    }
+
+    /// [`Self::walk`] of the resources homed at `home`.
+    pub fn walk_at<Q, K: Kind + Send + Sync + 'static>(
+        &self,
+        query: &IndexQuery<Q>,
+        home: &str,
+        down: bool,
+        take: impl FnMut(Found<K>) -> bool,
+    ) -> Result<(), flotilla_schema_sqlite::StoreError> {
+        self.walk_in(query, self.partitions.get(home), down, take)
+    }
+
+    fn walk_in<'a, Q, K: Kind + Send + Sync + 'static>(
+        &'a self,
+        query: &IndexQuery<Q>,
+        partitions: impl IntoIterator<Item = &'a Arc<Partition>>,
+        down: bool,
         mut take: impl FnMut(Found<K>) -> bool,
     ) -> Result<(), flotilla_schema_sqlite::StoreError> {
-        let mut rows = self.selected(query, self.partitions.values())?;
+        let mut rows = self.selected(query, partitions)?;
         if down {
             rows.reverse();
         }

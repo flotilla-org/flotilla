@@ -76,6 +76,7 @@ fn standing(seat: &str, name: &str, at: DateTime<Utc>) -> flotilla_messaging::Se
         name: name.to_owned(),
         phase: Default::default(),
         reason: None,
+        home: "home".to_owned(),
         accepted_sequence: 0,
         created: at,
         since: at,

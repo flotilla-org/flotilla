@@ -53,7 +53,9 @@ pub struct SeatMessage {
     pub name: String,
     pub phase: flotilla_resources::MessagePhase,
     pub reason: Option<String>,
-    /// Its place in its inbox's admission order.
+    /// The home that admitted it.
+    pub home: String,
+    /// Its place in its home's admission order to its inbox: no order with another home's.
     pub accepted_sequence: u64,
     pub created: chrono::DateTime<chrono::Utc>,
     /// When it entered its phase.

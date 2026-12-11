@@ -2352,8 +2352,14 @@ pub async fn message_views(
         records
             .retain(|record| receivers.may_address_convoy(&record.object.spec.receiver, &convoy.spec.project_ref, &convoy.metadata.name));
     }
-    records.sort_by_key(|record| {
-        (record.object.metadata.creation_timestamp, record.object.status.as_ref().and_then(|status| status.accepted_sequence))
+    // An accepted sequence orders only its own home's messages, so it breaks a tie of creation
+    // times only between messages of one home.
+    records.sort_by_cached_key(|record| {
+        let home = match &record.provenance {
+            ResourceProvenance::Local => None,
+            ResourceProvenance::Replica { origin_root, .. } => Some(origin_root.clone()),
+        };
+        (record.object.metadata.creation_timestamp, home, record.object.status.as_ref().and_then(|status| status.accepted_sequence))
     });
     let mut views = Vec::new();
     for source in records {

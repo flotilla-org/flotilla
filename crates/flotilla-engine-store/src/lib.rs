@@ -537,8 +537,8 @@ pub enum SubjectRule {
     /// A delivered message from its sender about its subject revision awaiting an answer
     /// suppresses it ([`Suppressed`]); otherwise it supersedes an undelivered one admitted here.
     Revision,
-    /// It supersedes the newest open message from its sender about its subject, at any revision:
-    /// a notice that a later revision replaces.
+    /// It supersedes the newest open message from its sender about its subject admitted here, at
+    /// any revision: a notice that a later revision replaces.
     Succession,
 }
 
@@ -628,7 +628,7 @@ impl Log<Message> for MessageLog {
         if let Some(rule) = subject.by_subject.take().filter(|_| spec.supersedes.is_none()) {
             spec.supersedes = match rule {
                 SubjectRule::Revision => same_subject(&mut write, &spec, &self.inner.home)?,
-                SubjectRule::Succession => newest_about(&mut write, &spec)?,
+                SubjectRule::Succession => newest_about(&mut write, &spec, &self.inner.home)?,
             };
             subject.decided = spec.supersedes.clone();
         }
@@ -690,9 +690,10 @@ fn same_subject(write: &mut Write<'_>, spec: &MessageSpec, home: &str) -> Result
     Ok(replaced)
 }
 
-/// The newest open message in `spec`'s inbox from its sender about its subject at any revision,
-/// read in the write's transaction.
-fn newest_about(write: &mut Write<'_>, spec: &MessageSpec) -> Result<Option<MessageRef>, LogError> {
+/// The newest open message in `spec`'s inbox from its sender about its subject at any revision
+/// admitted here, read in the write's transaction. Only a home's own admission order says which
+/// is newest, and only a message admitted here is superseded here.
+fn newest_about(write: &mut Write<'_>, spec: &MessageSpec, home: &str) -> Result<Option<MessageRef>, LogError> {
     let Some(subject) = spec.subject() else { return Ok(None) };
     let mut newest: Option<(u64, MessageRef)> = None;
     for label in [MessageLabel::Pending, MessageLabel::Awaiting] {
@@ -703,7 +704,8 @@ fn newest_about(write: &mut Write<'_>, spec: &MessageSpec) -> Result<Option<Mess
             for id in page.ids {
                 let Some(message) = write.load::<Resource<Message>>(id).map_err(refused)? else { continue };
                 let older = message.value.spec();
-                if older.sender == spec.sender
+                if message.home == home
+                    && older.sender == spec.sender
                     && older.subject().is_some_and(|about| about.address == subject.address)
                     && newest.as_ref().is_none_or(|(admitted, _)| older.admitted_seq > *admitted)
                 {
