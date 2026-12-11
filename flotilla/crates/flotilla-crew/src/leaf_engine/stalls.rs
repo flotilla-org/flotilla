@@ -1508,12 +1508,9 @@ impl ReconcilerWake {
             }
             obligation.progress.extend(progress);
             let receiver_address = crew_role_address(&convoy.spec.project_ref, &convoy.metadata.name, vessel, role);
-            let current_message = messages
-                .iter()
-                .filter(|message| {
-                    message.seat == receiver_address && (!message.phase.is_terminal() || message.phase.has_delivery_evidence())
-                })
-                .max_by_key(|message| (message.accepted_sequence, message.created));
+            let current_message = latest_admitted(messages.iter().filter(|message| {
+                message.seat == receiver_address && (!message.phase.is_terminal() || message.phase.has_delivery_evidence())
+            }));
             let session_status = session.and_then(|session| session.status.as_ref());
             let message_id = current_message.map(|message| message.name.clone());
             let delivered_id = messages
@@ -2550,4 +2547,17 @@ impl ReconcilerWake {
             }
         }
     }
+}
+
+/// The latest of `messages`: of one home's, the last it admitted; of several homes' last, whose
+/// admission orders say nothing of each other, the one created last, then by home.
+fn latest_admitted<'a>(messages: impl Iterator<Item = &'a flotilla_messaging::SeatMessage>) -> Option<&'a flotilla_messaging::SeatMessage> {
+    let mut last: BTreeMap<&str, &flotilla_messaging::SeatMessage> = BTreeMap::new();
+    for message in messages {
+        let held = last.entry(message.home.as_str()).or_insert(message);
+        if message.accepted_sequence > held.accepted_sequence {
+            *held = message;
+        }
+    }
+    last.into_values().max_by_key(|message| (message.created, message.home.as_str()))
 }
