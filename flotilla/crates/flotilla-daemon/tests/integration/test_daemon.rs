@@ -8,7 +8,7 @@ use flotilla_dummy_fleet::{
     DummyVendor,
 };
 use flotilla_protocol::{
-    commands::{AttachMode, CommandValue, CrewSupervisionAction},
+    commands::{CommandValue, CrewSupervisionAction},
     table::{Message, Row},
     AgentActivity, AgentSessionReading, CommandAction, QueryId, ResultSet,
 };
@@ -97,113 +97,6 @@ async fn cloud_sandbox_becomes_lost(vendor: fn(&DummyVendor, &str) -> bool) {
             text(row, "resource.name") == name && text(row, "state") == "Gone" && text(row, "ending") == "Lost"
         })
         .await;
-}
-
-// Attach is offered only while a session's environment is live on the engine (owner ruling): once
-// the vendor deletes the crew's backing and the probe ends it Lost, attaching to the crew's
-// session is refused for that reason and its vessel row offers no attach. The dummy fleet's
-// containers offer no terminal route, so before the loss attach is refused for that instead.
-#[tokio::test(start_paused = true)]
-async fn a_lost_environment_withdraws_its_sessions_attach() {
-    let daemon = TestDaemon::builder().agent("turn_delay_ms = 60000").start().await;
-    let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    let ready = daemon.wait_row("a Realised environment", "environment", "", of_convoy(&convoy, "Realised")).await;
-    let name = text(&ready, "resource.name").to_owned();
-    let vessel_row = |set: &ResultSet| {
-        set.rows
-            .as_convoys()
-            .and_then(|rows| rows.iter().find(|row| row.resource.name == convoy))
-            .and_then(|row| row.vessels.first().cloned())
-    };
-    let launched = daemon
-        .wait_query(QueryId::Convoys { scope: None }, |set| {
-            vessel_row(set).is_some_and(|vessel| vessel.crew.iter().any(|crew| crew.session.is_some()))
-        })
-        .await;
-    // The row names the session by address; attach takes its name.
-    let address = vessel_row(&launched).and_then(|vessel| vessel.crew.into_iter().find_map(|crew| crew.session)).expect("session");
-    let session = address.rsplit('/').next().unwrap_or(&address).to_owned();
-    let attach = || CommandAction::Attach { reference: session.clone(), host: None, mode: AttachMode::default() };
-    let lost = format!("environment {name} is Lost");
-    let before = daemon.execute(attach()).await;
-    assert!(!matches!(&before, CommandValue::Error { message } if message.contains(&lost)), "{before:?}");
-    assert!(DummyVendor::vanish(daemon.vendor(), &name), "{ready:?}");
-    daemon
-        .wait_row("Lost", "environment", "", |row| {
-            text(row, "resource.name") == name && text(row, "state") == "Gone" && text(row, "ending") == "Lost"
-        })
-        .await;
-    let refused = daemon.execute(attach()).await;
-    let CommandValue::Error { message } = &refused else { panic!("attach to {session} on a lost environment: {refused:?}") };
-    assert!(message.contains(&lost), "{message}");
-    daemon.wait_query(QueryId::Convoys { scope: None }, |set| vessel_row(set).is_some_and(|vessel| vessel.materialize.is_none())).await;
-}
-
-// `flotilla attach {address}` takes a subject row's address. A session's address attaches
-// to the terminal launch declaring that session, and a convoy's to its crew, as their names do.
-// The dummy fleet's containers offer no terminal route, so each attach reaches its terminal and is
-// refused for that.
-#[tokio::test(start_paused = true)]
-async fn attach_takes_a_subject_rows_address() {
-    let daemon = TestDaemon::builder().agent("turn_delay_ms = 60000").start().await;
-    let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    let session = daemon
-        .wait_row("the crew's addressed session", "agent_session", "", |row| {
-            text(row, "convoy") == convoy && !text(row, "address").is_empty()
-        })
-        .await;
-    let name = text(&session, "resource.name").to_owned();
-    let terminal = daemon
-        .wait_row("its running terminal", "terminal_session", "", |row| {
-            text(row, "agent_session") == name && text(row, "state") == "Realised"
-        })
-        .await;
-    let attach = |reference: &str| {
-        daemon.execute(CommandAction::Attach { reference: reference.to_owned(), host: None, mode: AttachMode::default() })
-    };
-    let by_name = attach(text(&terminal, "launch_of")).await;
-    assert!(matches!(&by_name, CommandValue::Error { message } if message.contains("selected terminal")), "{by_name:?}");
-    assert_eq!(attach(text(&session, "address")).await, by_name);
-    let mut convoys = daemon.watch_table("convoys").await;
-    let address = loop {
-        match convoys.next().await {
-            Message::Rows { rows, .. } => {
-                if let Some(row) = rows.iter().find(|row| text(row, "metadata.name") == convoy) {
-                    break text(row, "address").to_owned();
-                }
-            }
-            other @ Message::Synced { .. } => panic!("no convoys row for {convoy}: {other:?}"),
-            _ => {}
-        }
-    };
-    assert_eq!(attach(&address).await, by_name);
-    assert_eq!(attach(&convoy).await, by_name);
-}
-
-// A project's row renders `flotilla attach project:<name>`. A project runs no session, so attach
-// refuses it and names the addresses of the live convoys it holds; an unknown project is named.
-#[tokio::test(start_paused = true)]
-async fn attaching_a_project_names_its_live_convoys() {
-    let daemon = TestDaemon::builder().agent("turn_delay_ms = 60000").start().await;
-    let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    let mut convoys = daemon.watch_table("convoys").await;
-    let row = loop {
-        match convoys.next().await {
-            Message::Rows { rows, .. } => {
-                if let Some(row) = rows.into_iter().find(|row| text(row, "metadata.name") == convoy) {
-                    break row;
-                }
-            }
-            other @ Message::Synced { .. } => panic!("no convoys row for {convoy}: {other:?}"),
-            _ => {}
-        }
-    };
-    let project = text(&row, "spec.project_ref").to_owned();
-    let attach = |reference: String| daemon.execute(CommandAction::Attach { reference, host: None, mode: AttachMode::default() });
-    let refused = attach(format!("project:{project}")).await;
-    let expected = format!("project {project} has no session to attach; attach one of its live convoys: {}", text(&row, "address"));
-    assert_eq!(refused, CommandValue::Error { message: expected });
-    assert_eq!(attach("project:absent".into()).await, CommandValue::Error { message: "no project absent".into() });
 }
 
 // A vessel whose backing the vendor deletes mid-exchange is relaunched, and its role passes to

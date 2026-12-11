@@ -491,10 +491,7 @@ async fn paired_world_trace(home_index: usize, issuer_index: usize) -> Vec<Strin
     let (node, result) = await_command_finished(&mut events, id).await;
     assert_eq!(node, *home.node_id());
     let started_name = match result {
-        CommandValue::ConvoyStarted { name, attach_plan, binding, .. } => {
-            trace.push(format!("started:attach_plan={}:binding={}", attach_plan.is_some(), binding.is_some()));
-            name
-        }
+        CommandValue::ConvoyStarted { name, .. } => name,
         other => panic!("admission failed: {other:?}"),
     };
     for host in &mesh.hosts {
@@ -3051,8 +3048,6 @@ async fn lagging_start_placement_scenario(explicit: bool, destination_holds_cred
                 warnings: Vec::new(),
                 naming: Some(flotilla_protocol::ConvoyNaming::Explicit),
                 name: "kiwi-to-feta@flotilla".to_string(),
-                attach_plan: None,
-                binding: None
             }
         );
     } else {

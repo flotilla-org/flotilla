@@ -17,7 +17,7 @@ use flotilla_discovery_api::{
 };
 use flotilla_environment::environment::dummy::{dummy_draw, DUMMY_FLEET_ENV};
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
-use flotilla_protocol::{arg::Arg, result_set::CleatEndpoint, TerminalStatus};
+use flotilla_protocol::{result_set::CleatEndpoint, TerminalStatus};
 use flotilla_provider_runtime::CommandRunner;
 use flotilla_terminal::{
     ScreenActivity, TerminalEnvVars, TerminalPool, TerminalSession, TerminalSessionLiveness, TerminalSessionTag, TerminalSubmission,
@@ -413,10 +413,6 @@ impl TerminalPool for DummyTerminalPool {
             return Ok(());
         }
         self.launch(session_name, command, cwd, env_vars)
-    }
-
-    fn attach_args(&self, session_name: &str, _cwd: &ExecutionEnvironmentPath, _env: &TerminalEnvVars) -> Result<Vec<Arg>, String> {
-        Err(format!("dummy session {session_name} runs in the daemon and cannot be attached"))
     }
 
     async fn kill_session(&self, session_name: &str) -> Result<(), String> {

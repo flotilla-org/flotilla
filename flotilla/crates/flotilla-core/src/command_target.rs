@@ -137,8 +137,6 @@ impl InProcessDaemon {
             | A::QueryIssues { .. }
             | A::QueryIssueFetchByIds { .. }
             | A::QueryIssueOpenInBrowser { .. }
-            | A::Attach { .. }
-            | A::AttachTransient { .. }
             | A::ResourceWatch { .. } => TargetReason::LocalRead,
             A::Checkout { .. }
             | A::RemoveCheckout { .. }

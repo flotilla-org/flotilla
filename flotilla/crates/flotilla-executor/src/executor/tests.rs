@@ -491,14 +491,6 @@ impl TerminalPool for MockTerminalPool {
     ) -> Result<(), String> {
         Ok(())
     }
-    fn attach_args(
-        &self,
-        session_name: &str,
-        _cwd: &ExecutionEnvironmentPath,
-        _env_vars: &TerminalEnvVars,
-    ) -> Result<Vec<flotilla_protocol::arg::Arg>, String> {
-        Ok(vec![flotilla_protocol::arg::Arg::Literal(format!("attach:{session_name}"))])
-    }
     async fn kill_session(&self, session_name: &str) -> Result<(), String> {
         self.killed.lock().await.push(session_name.to_string());
         Ok(())
