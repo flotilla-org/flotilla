@@ -9,6 +9,7 @@ use crate::convoy_admission::PreparedConvoyAdmission;
 use crate::convoy_ensure::ConvoyEnsureAdmission;
 use crate::convoy_ensure::ConvoyEnsureReconciler;
 use crate::convoy_ensure::StandingConvoyBackingInspector;
+use crate::homes::DefinitionHome;
 use crate::ports::ConvoyTeardown;
 use crate::standing::{self, Decision, Ending, GenerationEnd, HoldAttention, StandingHold, StandingReading, StandingRole};
 use async_trait::async_trait;
@@ -409,9 +410,12 @@ impl EnsurePass<'_> {
 
     /// Whether this home is project `project`'s home, which alone admits its convoys.
     async fn is_project_home(&self, namespace: &str, project: &str) -> Result<bool, String> {
-        let home = crate::homes::project_home(&*self.reads.projects, &*self.manifest_roots, namespace, project, self.home).await?;
-        // With no copy of the project here, the parent check reports the orphan.
-        Ok(home.as_ref().is_none_or(|home| home == self.home))
+        Ok(match crate::homes::project_home(&*self.reads.projects, &*self.manifest_roots, namespace, project, self.home).await? {
+            // With no copy of the project here, the parent check reports the orphan.
+            DefinitionHome::Unheld => true,
+            DefinitionHome::Undecided(_) => false,
+            DefinitionHome::At(home) => home == *self.home,
+        })
     }
 
     pub async fn reconcile_convoy_ensures(

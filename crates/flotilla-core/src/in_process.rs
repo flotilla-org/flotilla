@@ -2901,13 +2901,15 @@ impl InProcessDaemon {
     }
 
     /// Where a convoy of `project` is admitted: at the project's home. A project held at no home
-    /// this daemon follows is admitted here, which refuses it as unknown.
+    /// this daemon follows is admitted here, which refuses it as unknown; one whose home is not
+    /// known here yet is refused, since no other home decides in its place.
     pub async fn project_home_target(&self, namespace: &str, project: &str) -> Result<crate::command_target::TargetHost, String> {
+        use flotilla_admission::homes::{project_home, DefinitionHome};
         let projects = self.listed::<flotilla_resources::Project>();
-        let home = flotilla_admission::homes::project_home(&*projects, &*self.manifest_roots, namespace, project, &self.node_id).await?;
-        Ok(match home {
-            Some(home) if home != self.node_id => crate::command_target::TargetHost::Node(home),
-            _ => crate::command_target::TargetHost::Local,
+        Ok(match project_home(&*projects, &*self.manifest_roots, namespace, project, &self.node_id).await? {
+            DefinitionHome::At(home) if home != self.node_id => crate::command_target::TargetHost::Node(home),
+            DefinitionHome::At(_) | DefinitionHome::Unheld => crate::command_target::TargetHost::Local,
+            DefinitionHome::Undecided(why) => return Err(format!("project {project}'s home is not known here: {why}")),
         })
     }
 
