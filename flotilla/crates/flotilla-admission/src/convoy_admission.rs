@@ -709,6 +709,7 @@ impl ConvoyAdmission {
         .await?;
         Self::refuse_live_continuation_holder(&admission.spec, &inventory)?;
         refuse_live_convoy(&inventory, &admission.spec.project_ref, &admission.spec.role)?;
+        refuse_held_branch(&inventory, &admission.spec)?;
         admission.name = self.reserve_launch(&convoy_record_name()).await?;
         let bindings = self
             .choose_account_bindings(
@@ -3161,7 +3162,10 @@ impl AdmissionReadContext<'_> {
         let fallback_slug = change_request
             .as_ref()
             .map(|change_request| convoy_fallback_slug(&change_request.binding.title, &change_request.binding.id))
-            .unwrap_or_else(|| convoy_issues_fallback_slug(&issues, &project.spec.display_name, project_ref));
+            .unwrap_or_else(|| match intent.name.as_deref().filter(|_| issues.is_empty()) {
+                Some(name) => convoy_fallback_slug(name, "").trim_end_matches('-').to_string(),
+                None => convoy_issues_fallback_slug(&issues, &project.spec.display_name, project_ref),
+            });
         let generated = if change_request.is_none() && (intent.name.is_none() || intent.branch.is_none()) {
             let issue_context = (!issues.is_empty()).then(|| issues.iter().map(convoy_issue_name_context).collect::<Vec<_>>().join("\n\n"));
             let context = [
@@ -3776,18 +3780,26 @@ async fn convoy_admission_inventory(
             ..Default::default()
         });
     }
-    if let Some(repository) = &spec.continuation {
-        let mut branch =
-            StoreQuery { fields: BTreeMap::from([("spec.repositories.*.repo_ref".into(), repository.to_string())]), ..Default::default() };
-        match &spec.r#ref {
-            Some(reference) => {
-                branch.fields.insert("spec.ref".into(), reference.clone());
-            }
-            None => {
-                branch.missing_fields.insert("spec.ref".into());
-            }
+    if let Some(reference) = &spec.r#ref {
+        for repository in &spec.repositories {
+            selections.push(StoreQuery {
+                fields: BTreeMap::from([
+                    ("spec.repositories.*.repo_ref".into(), repository.repo_ref.to_string()),
+                    ("spec.ref".into(), reference.clone()),
+                ]),
+                ..Default::default()
+            });
         }
-        selections.push(branch);
+    }
+    if let Some(repository) = &spec.continuation {
+        // With a branch, the repositories' selection above already covers the continuation.
+        if spec.r#ref.is_none() {
+            selections.push(StoreQuery {
+                fields: BTreeMap::from([("spec.repositories.*.repo_ref".into(), repository.to_string())]),
+                missing_fields: BTreeSet::from(["spec.ref".into()]),
+                ..Default::default()
+            });
+        }
         let subjects = spec
             .declared_subjects()?
             .into_iter()
@@ -3819,6 +3831,24 @@ pub async fn refuse_live_convoy_in(
 ) -> Result<(), String> {
     let generations = convoys.query(namespace, &convoy_identity_query(project, role)).await.map_err(|error| error.to_string())?;
     refuse_live_convoy(&generations, project, role)
+}
+
+/// Refuses a branch that a live convoy holds in any repository the new convoy uses.
+fn refuse_held_branch(inventory: &[ReadResourceObject<ResourceConvoy>], spec: &ConvoySpec) -> Result<(), String> {
+    let Some(branch) = &spec.r#ref else { return Ok(()) };
+    for source in inventory {
+        let other = &source.object;
+        let live = other.metadata.deletion_timestamp.is_none() && other.status.as_ref().is_none_or(|status| !status.phase.is_terminal());
+        let shares_repository =
+            other.spec.repositories.iter().any(|held| spec.repositories.iter().any(|new| new.repo_ref == held.repo_ref));
+        if live && shares_repository && other.spec.r#ref.as_ref() == Some(branch) {
+            return Err(format!(
+                "branch `{branch}` is already held by live convoy {}; pass --branch to choose another",
+                convoy_address(&other.spec.role, &other.spec.project_ref)
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The identity guard and continuation guard share a single selected inventory
