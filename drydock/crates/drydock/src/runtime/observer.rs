@@ -1,6 +1,7 @@
 //! Server-owned observation: list polling and the relay's vendor events, one
 //! task per instance. Retains last-seen vendor state and emits transitions.
 use super::*;
+use semantics::Settles;
 use std::{sync::Weak, time::Duration};
 
 /// How often to list: the installation's `poll_seconds`, else every
@@ -70,6 +71,12 @@ pub(super) fn spawn(
             };
             let mut way = ObservedWay::Poll;
             let mut gap = None;
+            let probe = async {
+                match observed.next_probe() {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
+            };
             tokio::select! {
                 // A due list goes first, so the first list precedes a relay's backlog.
                 biased;
@@ -82,16 +89,25 @@ pub(super) fn spawn(
                     claim(&instance, &mut seen, &mut pushed);
                     continue;
                 }
+                // A new watch may be due sooner than the probe awaited.
+                _ = observed.watch_now.notified() => continue,
+                // A watched environment the vendor says has settled is listed now.
+                _ = probe => {
+                    let Some(instance) = weak.upgrade() else { break };
+                    if !self::probe(&instance).await { continue; }
+                }
                 next = frame => match next {
                     relay::Next::Gap(cursor) => (way, gap) = (ObservedWay::Reconstruction, Some(cursor)),
                     relay::Next::Ready(cursor) => { relay.as_mut().expect("a frame came from the relay").commit(cursor); continue; }
                     relay::Next::Delivery(delivery) => {
                         let Some(instance) = weak.upgrade() else { break };
                         let reader = relay.as_mut().expect("a frame came from the relay");
+                        let read_from = tokio::time::Instant::now();
                         match deliver(&instance, &mut seen, &mut pushed, &delivery).await {
                             Ok(()) => reader.commit(delivery.cursor),
                             Err(()) => reader.reconnect(),
                         }
+                        settle(&instance, read_from);
                         continue;
                     }
                 },
@@ -110,6 +126,7 @@ pub(super) fn spawn(
             }
             let generation = instance.auth.recover().generation;
             let observation_generation = *instance.observation_generation.recover();
+            let read_from = tokio::time::Instant::now();
             let rows = tokio::select! {
                 result = instance.call_with_budget(Gate::List, true, None, |p,c| async move { p.list(&c).await }) => match result {
                     Ok(rows) => rows,
@@ -132,6 +149,7 @@ pub(super) fn spawn(
                 _ = stopping.changed() => break,
             };
             reconcile(&instance, &mut seen, &mut pushed, rows, observation_generation, way);
+            settle(&instance, read_from);
             if let (Some(cursor), Some(reader)) = (gap, relay.as_mut()) {
                 reader.commit(cursor);
             }
@@ -140,6 +158,87 @@ pub(super) fn spawn(
             observed.polls.send_replace(None);
         }
     })
+}
+
+/// End each watch whose environment the observer now holds settled, or gone
+/// or in an unknown state when it was to settle otherwise, logging how long
+/// it took. A destroyed environment is settled once a list has recorded its
+/// destruction. Only a watch that began before the observer read the vendor,
+/// at `read_from`, is judged: what the observer held before then can be a
+/// state the operation has since changed.
+fn settle(instance: &Instance, read_from: tokio::time::Instant) {
+    if instance.observed.watches.recover().values().all(|watch| watch.started >= read_from) {
+        return;
+    }
+    // Locked in reconcile's order: destroyed, then the log.
+    let destroyed = instance.destroyed.recover();
+    let log = instance.events.shared.log.recover();
+    let Some(rows) = log.inventories.get(&instance.name) else { return };
+    instance.observed.watches.recover().retain(|id, watch| {
+        if watch.started >= read_from {
+            return true;
+        }
+        let state = rows.iter().find(|row| &row.id == id).map(|row| &row.state);
+        let ended = match state {
+            Some(state) if watch.settles.by(state) => "settled",
+            None if watch.settles == Settles::Gone && !destroyed.contains_key(id) => "settled",
+            Some(Observation::Gone { .. } | Observation::Unknown { .. }) => "ended unsettled",
+            _ => return true,
+        };
+        let settle_ms = u64::try_from(watch.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let seen = state.map_or_else(|| "absent".to_owned(), |state| serde_json::to_string(state).unwrap_or_default());
+        tracing::info!(provider = %instance.name, environment_id = %id, operation = watch.operation, settle_ms, %seen, "operation {ended}");
+        false
+    });
+}
+
+/// Ask the vendor about each watched environment that is due, alone; true
+/// when one has settled there, so a list now records its transition. A watch
+/// that has run out ends, and its environment is seen at the usual interval.
+async fn probe(instance: &Instance) -> bool {
+    let now = tokio::time::Instant::now();
+    let due: Vec<_> = {
+        let mut watches = instance.observed.watches.recover();
+        watches.retain(|id, watch| {
+            let live = watch.until > now;
+            if !live {
+                tracing::warn!(provider = %instance.name, environment_id = %id, operation = watch.operation, "operation not seen to settle; watching at the usual interval");
+            }
+            live
+        });
+        watches
+            .iter_mut()
+            .filter(|(_, watch)| watch.next <= now)
+            .map(|(id, watch)| {
+                watch.back_off(now);
+                (id.clone(), watch.settles)
+            })
+            .collect()
+    };
+    // Together, so one slow inspect holds the observer for one request
+    // timeout at most, however many environments are watched.
+    let probes = due.into_iter().map(|(id, settles)| async move {
+        let target = id.clone();
+        let read = instance.call_with_budget(Gate::Inspect, false, None, |p, c| async move { p.inspect(&target, &c).await });
+        // Gone and unknown end a wait for any state, as `until` has it: the
+        // list records them, and the watch ends with them.
+        match tokio::time::timeout(instance.request_timeout, read).await {
+            Ok(Ok(row)) => settles.by(&row.state) || matches!(row.state, Observation::Gone { .. } | Observation::Unknown { .. }),
+            Ok(Err(ProtocolError::NotFound { .. })) => {
+                // Absent at the vendor: settled for a destroy. Any other watch
+                // ends here, since no list will show the row it waits for.
+                if settles != Settles::Gone
+                    && let Some(watch) = instance.observed.watches.recover().remove(&id)
+                {
+                    let settle_ms = u64::try_from(watch.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                    tracing::info!(provider = %instance.name, environment_id = %id, operation = watch.operation, settle_ms, seen = "absent", "operation ended unsettled");
+                }
+                true
+            }
+            Ok(Err(_)) | Err(_) => false,
+        }
+    });
+    futures::future::join_all(probes).await.into_iter().any(|settled| settled)
 }
 
 /// Apply one relay delivery, as the module reads it. A delivery the module

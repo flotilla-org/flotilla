@@ -7,6 +7,11 @@
 //! wakes on each change to the event log. On an instance that hears of
 //! changes only by listing, it asks the observer to poll once. It makes no
 //! vendor calls of its own.
+//!
+//! An operation drydockd starts on an environment (provision, suspend,
+//! resume, destroy) has the observer watch that environment closely until the
+//! vendor says it has settled ([`Watch`]), so its transition is seen within
+//! moments of the vendor's switch rather than at the next list.
 use super::*;
 use module::{ByteStream, Exec, ExportOperation, GuestFiles, Mounts, Operations, ProvisionResult, Provisioned, SuspendResume};
 use std::time::Duration;
@@ -34,9 +39,16 @@ pub(super) struct Observed {
     /// The credential drydockd holds for the provider, which the observer
     /// lists with.
     auth: Arc<Mutex<Authentication>>,
+    /// The environments drydockd started an operation on and has not yet
+    /// seen settle, which the observer watches closely.
+    pub(super) watches: Mutex<BTreeMap<String, Watch>>,
+    /// Tells the observer a watch began.
+    pub(super) watch_now: Notify,
+    /// The longest a watch lasts.
+    watch_for: Duration,
 }
 impl Observed {
-    pub(super) fn new(log: &EventLog, provider: &str, pushed: bool, auth: Arc<Mutex<Authentication>>) -> Arc<Self> {
+    pub(super) fn new(log: &EventLog, provider: &str, pushed: bool, auth: Arc<Mutex<Authentication>>, watch_for: Duration) -> Arc<Self> {
         Arc::new(Self {
             log: log.clone(),
             provider: provider.to_owned(),
@@ -47,6 +59,9 @@ impl Observed {
             claimed: Mutex::default(),
             suspended: Mutex::default(),
             auth,
+            watches: Mutex::default(),
+            watch_now: Notify::new(),
+            watch_for,
         })
     }
     pub(super) fn row(&self, id: &str) -> Option<Environment> {
@@ -56,6 +71,64 @@ impl Observed {
     /// provision returned of it before any list showed it.
     fn held(&self, id: &str) -> Option<Environment> {
         self.row(id).or_else(|| self.claimed.recover().get(id).cloned())
+    }
+    /// Watch `id` closely until the observer holds it as `settles` says,
+    /// after drydockd's `operation` on it. An instance that hears of changes
+    /// as they happen needs no watch.
+    pub(super) fn watch(&self, id: &str, operation: &'static str, settles: Settles) {
+        if self.pushed {
+            return;
+        }
+        let now = Instant::now();
+        let watch = Watch { operation, settles, started: now, until: now + self.watch_for, step: FIRST_PROBE, next: now + FIRST_PROBE };
+        self.watches.recover().insert(id.to_owned(), watch);
+        self.watch_now.notify_one();
+    }
+    /// When the next watched environment is due a probe.
+    pub(super) fn next_probe(&self) -> Option<Instant> {
+        self.watches.recover().values().map(|w| w.next).min()
+    }
+}
+
+/// The first probe of a watched environment comes this long after its
+/// operation, and each next one twice as long after the last, up to
+/// [`LAST_PROBE`].
+const FIRST_PROBE: Duration = Duration::from_millis(250);
+const LAST_PROBE: Duration = Duration::from_secs(2);
+
+/// What a watched environment settles to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Settles {
+    Running,
+    Stopped,
+    Gone,
+}
+impl Settles {
+    pub(super) fn by(self, state: &Observation) -> bool {
+        matches!(
+            (self, state),
+            (Self::Running, Observation::Running) | (Self::Stopped, Observation::Stopped { .. }) | (Self::Gone, Observation::Gone { .. })
+        )
+    }
+}
+
+/// An environment drydockd started an operation on. The observer asks the
+/// vendor about it alone, more slowly each time, and lists once the vendor
+/// says it has settled. At `until` the watch ends, and the environment is
+/// seen at the observer's usual interval.
+pub(super) struct Watch {
+    pub(super) operation: &'static str,
+    pub(super) settles: Settles,
+    pub(super) started: Instant,
+    pub(super) until: Instant,
+    step: Duration,
+    pub(super) next: Instant,
+}
+impl Watch {
+    /// Probe again later, twice as long after this probe as the last.
+    pub(super) fn back_off(&mut self, now: Instant) {
+        self.step = (self.step * 2).min(LAST_PROBE);
+        self.next = now + self.step;
     }
 }
 
@@ -293,6 +366,9 @@ impl Provider for Added {
                 described(&e)
             ))));
         }
+        if created || e.state != Observation::Running {
+            self.observed.watch(&e.id, "provision", Settles::Running);
+        }
         let e = match self.settle && (created || e.state != Observation::Running) {
             true => self.running(&e.id).await.map_err(left)?,
             false => e,
@@ -396,6 +472,7 @@ impl SuspendResume for Added {
                 }
             })?
         };
+        self.observed.watch(id, "suspend", Settles::Stopped);
         if self.settle {
             self.until(id, "stopped", |s| matches!(s, Observation::Stopped { .. })).await?;
         }
@@ -408,6 +485,7 @@ impl SuspendResume for Added {
             port.resume(id, token, c).await?;
         }
         self.observed.suspended.recover().remove(id);
+        self.observed.watch(id, "resume", Settles::Running);
         if self.settle {
             self.running(id).await?;
         }

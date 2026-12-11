@@ -99,6 +99,12 @@ struct ReferenceSettings {
     /// transparent proxy route), for tests whose stand-in agent captures.
     #[serde(default)]
     captures: bool,
+    /// How long the modelled vendor takes to stop or start an environment
+    /// after answering a suspend or resume at once, as Sail does when asked
+    /// not to wait: until then the environment is stopping or starting, and
+    /// the module leaves settling to drydockd. Zero switches within the call.
+    #[serde(default)]
+    switch_ms: u64,
 }
 fn default_exclusive_label() -> bool {
     true
@@ -131,9 +137,35 @@ struct Memory {
     running_since: BTreeMap<String, chrono::DateTime<chrono::Utc>>,
     usage: Vec<(Size, chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)>,
     mounts: BTreeMap<String, Vec<Mount>>,
+    /// Environments mid-switch: when each switch ends, and the state it ends in.
+    switching: BTreeMap<String, (tokio::time::Instant, Observation)>,
 }
 
 impl Memory {
+    /// Ends each switch whose time has come.
+    fn switch(&mut self) {
+        let now = tokio::time::Instant::now();
+        let ended: Vec<_> = self.switching.iter().filter(|(_, (at, _))| *at <= now).map(|(id, _)| id.clone()).collect();
+        for id in ended {
+            let (_, state) = self.switching.remove(&id).expect("listed above");
+            if let Some(environment) = self.environments.get_mut(&id) {
+                environment.state = state;
+            }
+        }
+    }
+    /// Puts `id` in `phase` until the switch ends in `state`, or in `state`
+    /// at once when switches take no time. A switch begun mid-switch
+    /// replaces it, its time starting again: a fixture needs no more.
+    fn begin_switch(&mut self, id: &str, switch_ms: u64, phase: TransitionPhase, state: Observation) {
+        let Some(environment) = self.environments.get_mut(id) else { return };
+        if switch_ms == 0 {
+            environment.state = state;
+            return;
+        }
+        environment.state = Observation::Transitioning { phase };
+        let at = tokio::time::Instant::now() + std::time::Duration::from_millis(switch_ms);
+        self.switching.insert(id.to_owned(), (at, state));
+    }
     fn stop_billing(&mut self, id: &str) {
         if let Some(start) = self.running_since.remove(id)
             && let Some(size) = self.environments.get(id).and_then(|row| row.granted_size.clone())
@@ -144,7 +176,8 @@ impl Memory {
 }
 impl Reference {
     fn find(&self, id: &str) -> Result<Environment> {
-        let state = self.state.recover();
+        let mut state = self.state.recover();
+        state.switch();
         state.environments.get(id).map(|e| self.observed(&state, e)).ok_or_else(|| ProtocolError::not_found("unknown environment"))
     }
     /// The row with its mounts, each naming the other environments it is attached to.
@@ -245,7 +278,12 @@ impl Provider for Reference {
             exclusive_label: self.settings.exclusive_label,
             agent_tcp_port: None,
             reach_ways: if self.settings.agent { vec![ReachWay::OutwardExposure] } else { vec![] },
-            semantics: Semantics { settles: true, idempotent: true, owner_scoped: !self.settings.owned, token_is_id: false },
+            semantics: Semantics {
+                settles: self.settings.switch_ms == 0,
+                idempotent: true,
+                owner_scoped: !self.settings.owned,
+                token_is_id: false,
+            },
             carries: vec![],
             storage: self.settings.storage.clone(),
             remaps_users: self.settings.remaps_users,
@@ -308,7 +346,8 @@ impl Provider for Reference {
     }
     async fn list(&self, _: &Credentials) -> Result<Vec<Environment>> {
         self.check()?;
-        let state = self.state.recover();
+        let mut state = self.state.recover();
+        state.switch();
         if state.inventory_error {
             return Err(ProtocolError::unavailable("fixture inventory unavailable", None));
         }
@@ -333,6 +372,7 @@ impl Provider for Reference {
         let mut state = self.state.recover();
         state.stop_billing(id);
         state.environments.remove(id);
+        state.switching.remove(id);
         state.tokens.remove(id);
         state.tools_generation.remove(id);
         state.mounts.remove(id);
@@ -504,15 +544,16 @@ impl SuspendResume for Reference {
     async fn suspend(&self, id: &str, _: &Credentials) -> Result<ResumeToken> {
         self.check()?;
         let mut state = self.state.recover();
-        let mut s = state.environments.get(id).cloned().ok_or_else(|| ProtocolError::not_found("unknown environment"))?;
+        state.switch();
+        let s = state.environments.get(id).ok_or_else(|| ProtocolError::not_found("unknown environment"))?;
         if matches!(s.state, Observation::Stopped { .. }) {
             return state.tokens.get(id).cloned().ok_or_else(|| refused("missing resume token"));
         }
         state.stop_billing(id);
-        s.state = Observation::Stopped { cause: Some(StopCause::SuspendedByRequest) };
+        let stopped = Observation::Stopped { cause: Some(StopCause::SuspendedByRequest) };
+        state.begin_switch(id, self.settings.switch_ms, TransitionPhase::Stopping, stopped);
         let token = ResumeToken { token: Secret::new(format!("{}:{id}", self.name)) };
         state.tokens.insert(id.into(), token.clone());
-        state.environments.insert(id.into(), s);
         Ok(token)
     }
     async fn resume(&self, id: &str, token: ResumeToken, _: &Credentials) -> Result<()> {
@@ -524,8 +565,9 @@ impl SuspendResume for Reference {
         if state.tokens.get(id) != Some(&token) {
             return Err(refused("invalid resume token for this provider/environment"));
         }
+        state.switch();
         state.running_since.entry(id.into()).or_insert_with(chrono::Utc::now);
-        state.environments.get_mut(id).ok_or_else(|| ProtocolError::not_found("unknown environment"))?.state = Observation::Running;
+        state.begin_switch(id, self.settings.switch_ms, TransitionPhase::Starting, Observation::Running);
         Ok(())
     }
 }

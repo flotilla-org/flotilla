@@ -144,6 +144,9 @@ impl ProviderApi for Runtime {
         let result = instance.call(Gate::Destroy, self.credential.clone(), |p, c| async move { p.destroy(&target, &c).await }).await;
         attempt.finish(result.is_ok());
         result?;
+        // Watched once the destroy is confirmed, so the list that settles it
+        // also attributes the destruction to the request.
+        instance.observed.watch(id, "destroy", semantics::Settles::Gone);
         evict_observation(&instance, id);
         Ok(())
     }

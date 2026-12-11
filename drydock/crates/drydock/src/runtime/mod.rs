@@ -186,7 +186,9 @@ impl Runtime {
             let credentials = Credentials::default();
             let (credential_changes, _) = watch::channel(credentials.clone());
             let auth = Arc::new(Mutex::new(Authentication { credentials, rejected: false, rejection_error: None, generation: 0 }));
-            let observed = Observed::new(&self.events, name, relay.is_some(), auth.clone());
+            // A watch of what drydockd starts lasts as long as a settling wait may.
+            let observed =
+                Observed::new(&self.events, name, relay.is_some(), auth.clone(), std::time::Duration::from_secs(p.semantics.wait_seconds));
             let declared = provider.capabilities().semantics;
             let foreign_possible = p.ownership == Ownership::SharedAccount && !declared.owner_scoped;
             let exclusive = provider.capabilities().exclusive_label;

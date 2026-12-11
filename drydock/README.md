@@ -963,10 +963,11 @@ The values shown are the defaults.
 - `settle`: provision and resume return once drydockd observes the
   environment running, and suspend once it observes it stopped. The wait reads
   drydockd's own observer and wakes on each event it logs. On an instance
-  without a push way in it asks for one poll at once, then follows the
-  observer's polls, so it can take up to one observation interval after the
-  vendor got there; with a relay it waits for the vendor's event. It makes no
-  vendor calls of its own. Without a relay it needs the credential drydockd
+  without a push way in it asks for one poll at once, and the observer
+  watches the environment closely until the vendor says it has settled (see
+  [Settling what drydockd starts](#settling-what-drydockd-starts)); with a
+  relay it waits for the vendor's event. The wait makes no vendor calls of its
+  own. Without a relay it needs the credential drydockd
   holds for the instance, since that is what the observer polls with: when
   drydockd holds none, or the vendor rejected it, a wait answers unavailable
   at once, naming the cause, and never polls with the request's credential.
@@ -1042,6 +1043,26 @@ client reads `left` on every failed provision, whatever its class: a `refused`
 one can still name an environment. What a provision left stays listed under
 its label: the client destroys it, retries the label into it, or keeps it to
 look at. A launch's failure says the same.
+
+### Settling what drydockd starts
+
+An operation drydockd starts on an environment (provision, suspend, resume or
+destroy) is seen to settle within moments of the vendor's switch, not at the
+observer's next list, whether or not `settle` makes the call wait for it. On
+an instance without a relay, once the vendor accepts the operation drydockd's
+observer inspects that environment alone, 250 ms later and then twice as long
+after each inspect, up to every 2 s. When the vendor says it has settled
+(running after a provision or resume, stopped after a suspend, gone after a
+destroy, or gone or in an unknown state after any), the observer lists at once,
+and the list records the transition as any list does. The watch ends when the
+observer holds the environment settled, logging the time it took as
+`settle_ms` (`operation settled`), or after `wait_seconds`; the environment
+is then seen at the observer's usual interval. Other environments are still
+listed at that interval. Each watched environment costs one inspect per
+probe, as a route call under the module's declared rate limits, so N
+operations started together make up to N inspects every 2 s while they
+settle. With a relay the vendor's own events settle it, and
+there is no watch.
 
 ### Vendor events
 
