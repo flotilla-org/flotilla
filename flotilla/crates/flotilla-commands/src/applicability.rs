@@ -60,6 +60,9 @@ pub fn tui_actionable_action(action: &CommandAction) -> bool {
         | CommandAction::PersonInbox { .. }
         | CommandAction::ResourceWatch { .. } => false,
 
+        // A verb's call between homes; surfaces invoke verbs through the verb route.
+        CommandAction::InvokeVerb { .. } => false,
+
         // Controller transport commands are unavailable to interactive surfaces.
         CommandAction::Attach { .. }
         | CommandAction::AttachTransient { .. }
