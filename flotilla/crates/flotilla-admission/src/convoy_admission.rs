@@ -56,7 +56,7 @@ use flotilla_store::{
     resolve_project_issue_sources, PlacementImageSourceStoreExt, RequestSnapshot, StoreQuery, ViewSnapshot,
 };
 use sha2::{Digest, Sha256};
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::RwLock;
 use tracing::warn;
 
 use crate::account_access::AccountAccessReads;
@@ -145,8 +145,6 @@ pub struct ConvoyAdmission {
     fulfilment_decider: Arc<dyn FulfilmentDecider>,
     /// The engine's convoys, which admission reserves and creates launches on.
     convoys: EngineConvoyPath,
-    #[builder(default)]
-    pending_starts: Mutex<HashSet<ConvoyStartKey>>,
 }
 
 /// Decisions use one explicit inventory per participating kind. Runtime
@@ -252,14 +250,6 @@ impl ConvoyAdmission {
 
     fn canonical_local_host_id(&self) -> Option<CanonicalHostId> {
         self.environments.host_id_for_environment(&self.local_environment_id).map(|host_id| CanonicalHostId::resolved(host_id.as_str()))
-    }
-
-    pub async fn mark_pending(&self, key: ConvoyStartKey) -> bool {
-        self.pending_starts.lock().await.insert(key)
-    }
-
-    pub async fn clear_pending(&self, key: &ConvoyStartKey) {
-        self.pending_starts.lock().await.remove(key);
     }
 }
 
@@ -3172,7 +3162,6 @@ impl AdmissionReadContext<'_> {
 pub struct ConvoyStartTask {
     pub command_id: u64,
     pub intent: flotilla_protocol::ConvoyStartIntent,
-    pub key: ConvoyStartKey,
     pub dispatching_principal_ref: PrincipalRef,
 }
 
@@ -3765,52 +3754,6 @@ pub fn issue_snapshot_is_fresh(issue: &flotilla_protocol::Issue) -> bool {
     let Some(observed_at) = issue.observed_at else { return false };
     let age = flotilla_resources::clock::now().signed_duration_since(observed_at);
     (ChronoDuration::zero()..=ISSUE_SNAPSHOT_FRESHNESS).contains(&age)
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct ConvoyStartKey {
-    namespace: String,
-    project_ref: String,
-    subject: ConvoyStartSubject,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-enum ConvoyStartSubject {
-    Continuation(flotilla_protocol::ConvoyContinuation),
-    ChangeRequest(String),
-    Issues(Vec<flotilla_protocol::IssueSelector>),
-    Name(String),
-    Anonymous {
-        branch: Option<String>,
-        workflow_ref: Option<String>,
-        inputs: Vec<(String, String)>,
-        instruction: Option<String>,
-        placement_policy: Option<String>,
-    },
-}
-
-impl ConvoyStartKey {
-    pub fn new(namespace: String, intent: &flotilla_protocol::ConvoyStartIntent) -> Self {
-        let subject = if let Some(continuation) = &intent.continuation {
-            ConvoyStartSubject::Continuation(continuation.clone())
-        } else if let Some(change_request) = &intent.change_request {
-            ConvoyStartSubject::ChangeRequest(change_request.clone())
-        } else if intent.issues.is_empty() {
-            match &intent.name {
-                Some(name) => ConvoyStartSubject::Name(name.clone()),
-                None => ConvoyStartSubject::Anonymous {
-                    branch: intent.branch.clone(),
-                    workflow_ref: intent.workflow_ref.clone(),
-                    inputs: intent.inputs.clone(),
-                    instruction: intent.instruction.clone(),
-                    placement_policy: intent.placement_policy.clone(),
-                },
-            }
-        } else {
-            ConvoyStartSubject::Issues(intent.issues.clone())
-        };
-        Self { namespace, project_ref: intent.project_ref.clone(), subject }
-    }
 }
 
 pub struct ResolvedConvoyChangeRequestAdmission {
