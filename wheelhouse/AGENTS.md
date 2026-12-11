@@ -30,5 +30,9 @@ care to match.
 
 - **Comments say why, not what.** Keep a comment only when the code cannot say
   it: a constraint, a reason, a trap. Delete the rest.
+- **Module headers point, they don't narrate.** A file's header says in a line
+  or two what the module is for and links the doc that describes the design.
+  It doesn't walk through the call sequence: that belongs in the doc, and in
+  the code it goes stale.
 - **Import, don't qualify.** `use` the item and name it, rather than writing
   `crate::a::b::Item` or `other_crate::Item` inline.
