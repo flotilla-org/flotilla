@@ -2,7 +2,8 @@
 use crate::credentials::CredentialReference;
 use drydock_agent::Target;
 use drydock_protocol::{
-    Configuration, CredentialLocation, EgressRequest, EventsConfiguration, Ownership, Parent, ProviderConfiguration, SemanticOptions, Size,
+    Capabilities, Configuration, CredentialLocation, EgressRequest, EventsConfiguration, ImageRoute, Ownership, Parent,
+    ProviderConfiguration, RegistryAuthKind, SemanticOptions, Size,
 };
 use rigging_process::EnvVars;
 use serde::{Deserialize, Serialize};
@@ -113,6 +114,29 @@ impl Config {
     pub fn document(&self) -> Configuration {
         let providers = self.providers.iter().map(|(name, p)| (name.clone(), p.configuration())).collect();
         Configuration { providers }
+    }
+}
+impl Config {
+    /// Why `provider` cannot take images from the registries it pulls from:
+    /// one of them is private (it has `pull` credentials), while every
+    /// registry-pull route its module declares pulls anonymously. Staged
+    /// images would land there and the provider could not pull them.
+    pub fn pull_contradiction(&self, provider: &str, capabilities: &Capabilities) -> Option<String> {
+        let pulls: Vec<_> = capabilities
+            .image_routes
+            .iter()
+            .filter_map(|route| match route {
+                ImageRoute::RegistryPull { auth, .. } => Some(*auth),
+                _ => None,
+            })
+            .collect();
+        if pulls.is_empty() || pulls.iter().any(|auth| *auth != RegistryAuthKind::Anonymous) {
+            return None;
+        }
+        let private = self.providers.get(provider)?.pull_from.iter().find(|r| self.registries.get(*r).is_some_and(|r| r.pull.is_some()))?;
+        Some(format!(
+            "provider {provider} pulls from registry {private:?}, which takes pull credentials, but its module pulls images anonymously only"
+        ))
     }
 }
 impl Provider {

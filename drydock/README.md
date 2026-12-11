@@ -88,7 +88,17 @@ drydock destroy daytona PROVIDER_ID
 drydock prepare daytona --egress deny-all
 ```
 
-Commands connect to the same long-lived daemon, starting the companion `drydockd`
+`drydock validate` checks the configuration without starting a daemon, for
+example before a restart: drydock's own checks, then each provider configured
+on the host that would load its module, as drydockd would configure it, so the
+module checks its settings. No credential is delivered. It prints a verdict per
+provider (`valid`, `refused` with the reason, or `missing_tool` when no
+installed host loads its module) and fails unless all are valid.
+`--external-host PATH` checks against running hosts instead of installed
+companions; there each provider is configured under a name of its own and
+removed again.
+
+Other commands connect to the same long-lived daemon, starting the companion `drydockd`
 when absent. It keeps hosts, polling, status caching and credential refresh alive
 between calls. `drydockd` also runs directly in the foreground. The daemon owns
 provider configuration; restart it after edits. Stop its foreground process or
@@ -116,6 +126,11 @@ pull = { username = "flotilla-bot", credential = { file = "~/.config/drydock/ghc
 module = "e2b"
 pull_from = ["ghcr"]
 ```
+
+A registry with `pull` credentials is private. An instance whose module pulls
+anonymously only (every registry-pull route it declares is `anonymous`, as
+Docker Sandboxes' is) cannot pull from it, so listing one in its `pull_from` is
+refused once the module declares that: the instance's readiness says why.
 
 When such an instance prepares by the `registry_pull` route and the image is in
 none of its `pull_from` registries (a reference naming the repository or a path
@@ -188,7 +203,12 @@ an older agent and are prepared again, once: the prepared form's key no
 longer includes the tools image.
 
 The daemon discovers loadable modules from host `hello`, then sends only the
-providers assigned to each host. A failed optional host is logged and skipped;
+providers assigned to each host. A host takes each provider on its own: one it
+or drydockd refuses (a module refusing its settings, say) leaves the others
+configured and ready, and reports `unknown` readiness reading `configuration
+refused: ` and the reason; calls to it are refused with that readiness. It is
+tried again only when its host is configured afresh, so fix it and restart
+drydockd, after `drydock validate` passes. A failed optional host is logged and skipped;
 providers with no available module remain visible with a missing-tool reason.
 The Rust host is bundled. TypeScript/Python
 companions (`drydock-host-typescript`, `drydock-host-python`) become candidates

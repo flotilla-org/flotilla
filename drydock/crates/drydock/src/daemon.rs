@@ -439,9 +439,13 @@ impl Daemon {
     /// stored credential rejection, is the host Runtime's admission policy.
     fn ready_host(&self, provider: &str) -> Result<&ManagedHost, Error> {
         let host = self.host(provider)?;
-        match host.handle.status.borrow().readiness.clone() {
+        let status = host.handle.status.borrow().clone();
+        match status.readiness {
             Readiness::Ready => {}
             readiness => return Err(Error::NotReady(readiness)),
+        }
+        if let Some(readiness) = self.refusal(provider, &status) {
+            return Err(Error::NotReady(readiness));
         }
         match self.parent_unready(provider, &self.statuses()) {
             Some(readiness) => Err(Error::NotReady(readiness)),
@@ -515,6 +519,16 @@ impl Daemon {
         let readiness = self.parent_unready(parent, statuses).unwrap_or_else(|| self.declared(parent, statuses).readiness);
         (readiness != Readiness::Ready).then(|| Readiness::ParentNotReady { parent: parent.clone(), reason: readiness.to_string() })
     }
+    /// Why a provider's configuration is refused, once its ready host has said
+    /// what it declares: the host or drydockd refused it, or it contradicts
+    /// that declaration.
+    fn refusal(&self, name: &str, status: &crate::HostStatus) -> Option<Readiness> {
+        if let Some(readiness) = status.refused.get(name) {
+            return Some(readiness.clone());
+        }
+        let declaration = status.providers.iter().find(|p| p.provider == name)?;
+        self.config.pull_contradiction(name, &declaration.capabilities).map(|reason| crate::configuration_refused(&reason))
+    }
     /// What the provider's host declares, or why there is no declaration.
     fn declared(&self, name: &str, statuses: &[crate::HostStatus]) -> ProviderDeclaration {
         let carrier = self.carrier(name);
@@ -554,6 +568,8 @@ impl Daemon {
             && !matches!(status.readiness, Readiness::Ready)
         {
             declaration.readiness = status.readiness.clone();
+        } else if let Some(readiness) = status.and_then(|status| self.refusal(name, status)) {
+            declaration.readiness = readiness;
         }
         declaration
     }
@@ -1061,14 +1077,29 @@ fn environment<T>(result: Result<T, Error>) -> Result<T, Error> {
 async fn discover(option: &HostOption, run: &FsPath) -> Result<Hello, String> {
     let socket = run.join(format!("discover-{}.sock", option.name));
     let mut child = None;
+    let result = open_host(option, &socket, &mut child).await.map(|(_, hello)| hello);
+    if let Some(mut child) = child {
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+        let _ = tokio::fs::remove_file(socket).await;
+    }
+    result
+}
+/// A client of the host `option` names, and its hello. A managed host is
+/// started on `socket`, and `child` holds it: the caller stops it.
+pub(crate) async fn open_host(
+    option: &HostOption,
+    socket: &FsPath,
+    child: &mut Option<tokio::process::Child>,
+) -> Result<(Client, Hello), String> {
     let client = match &option.connection {
         HostConnection::Managed { command, .. } => {
             let (program, args) = command.split_first().ok_or("empty host command")?;
-            child = Some(
+            *child = Some(
                 tokio::process::Command::new(program)
                     .args(args)
                     .arg("--unix")
-                    .arg(&socket)
+                    .arg(socket)
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::inherit())
@@ -1076,7 +1107,7 @@ async fn discover(option: &HostOption, run: &FsPath) -> Result<Hello, String> {
                     .spawn()
                     .map_err(|e| format!("discover {}: {e}", option.name))?,
             );
-            Client::unix(&socket)
+            Client::unix(socket)
         }
         HostConnection::ExternalUnix { path } => Client::unix(path),
         HostConnection::External { url, token_file } => {
@@ -1084,10 +1115,10 @@ async fn discover(option: &HostOption, run: &FsPath) -> Result<Hello, String> {
         }
     }
     .map_err(|e| e.to_string())?;
-    let result = tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             match client.hello().await {
-                Ok(hello) => return Ok(hello),
+                Ok(hello) => return Ok((client.clone(), hello)),
                 Err(Error::VersionMismatch) => return Err("host protocol version mismatch".to_owned()),
                 Err(_) => {
                     if let Some(c) = child.as_mut()
@@ -1102,13 +1133,7 @@ async fn discover(option: &HostOption, run: &FsPath) -> Result<Hello, String> {
     })
     .await
     .map_err(|_| "host discovery timed out".to_owned())
-    .and_then(|v| v);
-    if let Some(mut child) = child {
-        let _ = child.kill().await;
-        let _ = child.wait().await;
-        let _ = tokio::fs::remove_file(socket).await;
-    }
-    result
+    .and_then(|v| v)
 }
 #[derive(Deserialize)]
 #[serde(untagged)]

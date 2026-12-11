@@ -45,6 +45,13 @@ enum Command {
         provider: String,
         id: String,
     },
+    /// Check the configuration, each provider's module settings included,
+    /// without a daemon: a JSON verdict per provider, failing unless all are valid.
+    Validate {
+        /// Check against these externally owned hosts instead of installed companions.
+        #[arg(long)]
+        external_host: Vec<PathBuf>,
+    },
     /// Run destructive ADR 0070 checks against a configured provider.
     Conformance {
         #[arg(long)]
@@ -87,6 +94,9 @@ async fn progress<T>(message: &str, operation: impl std::future::Future<Output =
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
     let (config, socket) = resolve_paths(args.config, args.socket, &rigging_process::ProcessEnvVars)?;
+    if let Command::Validate { external_host } = args.command {
+        return validate(&config, external_host).await;
+    }
     let client = drydock::local::connect(&std::path::absolute(config)?, &std::path::absolute(socket)?)
         .await?
         .with_request_timeout(Duration::from_secs(600));
@@ -116,6 +126,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             return Ok(());
         }
+        Command::Validate { .. } => unreachable!("validated without a daemon"),
         Command::Conformance { provider, options, live } => {
             let options: drydock::conformance::Options =
                 serde_json::from_slice(&tokio::fs::read(options).await?).map_err(|_| "invalid conformance options")?;
@@ -141,5 +152,28 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
     println!("{}", serde_json::to_string(&output)?);
+    Ok(())
+}
+async fn validate(config: &std::path::Path, external_hosts: Vec<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
+    let config = drydock::config::Config::load(config).await?;
+    let options = if external_hosts.is_empty() {
+        drydock::daemon::HostOption::installed().await?
+    } else {
+        external_hosts
+            .into_iter()
+            .enumerate()
+            .map(|(i, path)| drydock::daemon::HostOption {
+                optional: false,
+                name: format!("external-{i}"),
+                connection: drydock::HostConnection::ExternalUnix { path },
+            })
+            .collect()
+    };
+    let run = tempfile::Builder::new().prefix("drydock-validate").tempdir()?;
+    let report = drydock::validate::validate(&config, &run.path().join("run"), options).await?;
+    println!("{}", serde_json::to_string(&report)?);
+    if !report.valid {
+        return Err("configuration is not valid".into());
+    }
     Ok(())
 }

@@ -12,6 +12,7 @@ pub mod local;
 pub mod runtime;
 pub mod shell;
 pub mod staging;
+pub mod validate;
 use api::{ConfigUpdate, ProviderApi};
 use client::Client;
 use credentials::*;
@@ -78,13 +79,116 @@ pub struct HostStatus {
     pub loadable_modules: Vec<LoadableModule>,
     pub readiness: Readiness,
     pub providers: Vec<ProviderDeclaration>,
+    /// Providers whose configuration the host or drydockd refused, each with
+    /// the refusal as its readiness. The host's other providers are configured.
+    pub refused: BTreeMap<String, Readiness>,
     /// Incremented only after successful handshake/configuration of a new process.
     pub generation: u64,
 }
 impl HostStatus {
     fn new(readiness: Readiness, generation: u64) -> Self {
-        Self { readiness, loadable_modules: Vec::new(), providers: Vec::new(), generation }
+        Self { readiness, loadable_modules: Vec::new(), providers: Vec::new(), refused: BTreeMap::new(), generation }
     }
+}
+/// The readiness of a provider whose configuration was refused, for `reason`.
+pub fn configuration_refused(reason: &str) -> Readiness {
+    Readiness::Unknown { reason: format!("configuration refused: {reason}") }
+}
+/// A refusal of the configuration itself, as against a host that cannot
+/// answer or any other failure, which is the host's.
+fn refusal(error: &client::Error) -> Option<String> {
+    match error {
+        client::Error::Protocol(error @ ProtocolError::Refused { .. }) => Some(error.to_string()),
+        _ => None,
+    }
+}
+/// Whose document a host's configuration is, when providers are configured on it.
+#[derive(Clone, Copy)]
+pub(crate) enum Document<'a> {
+    /// drydockd's own: each configure replaces it. `kept` are the providers
+    /// the host accepted last time.
+    Owned { kept: &'a std::collections::BTreeSet<String> },
+    /// Shared with providers drydockd does not own, such as an external
+    /// host's live ones: each provider is added by merge patch, and nothing
+    /// else on the host changes.
+    Shared,
+}
+/// Configure each provider of `configuration` on the host and then in
+/// `runtime`, one at a time, so a provider either refuses leaves the others
+/// configured. Returns each refused provider with its reason; any other
+/// failure is the host's.
+///
+/// On an owned document the whole document goes first, in one call, or, when
+/// some were refused last time, the `kept` ones do, so a host still holding
+/// them keeps them, and their state. Only after a refusal is each remaining
+/// provider tried on its own, each trial replacing the document with those
+/// accepted so far and it: O(n) calls, each re-validating the accepted ones,
+/// which a document of a few providers affords.
+pub(crate) async fn configure_each(
+    host: &Client,
+    runtime: &runtime::Runtime,
+    configuration: &Configuration,
+    document: Document<'_>,
+) -> Result<BTreeMap<String, String>, client::Error> {
+    let for_host = |providers: &BTreeMap<String, ProviderConfiguration>| Configuration {
+        providers: providers.iter().map(|(name, p)| (name.clone(), p.for_host())).collect(),
+    };
+    let mut refused = BTreeMap::new();
+    let mut accepted = BTreeMap::new();
+    if let Document::Owned { kept } = document {
+        // The whole document at once, or, when some were refused last time, those that were not.
+        let first: BTreeMap<_, _> = if kept.is_empty() {
+            configuration.providers.clone()
+        } else {
+            configuration.providers.iter().filter(|(name, _)| kept.contains(*name)).map(|(n, p)| (n.clone(), p.clone())).collect()
+        };
+        match host.configure(ConfigUpdate::Replace(for_host(&first))).await {
+            Ok(()) => accepted = first,
+            Err(error) if refusal(&error).is_some() => {}
+            Err(error) => return Err(error),
+        }
+    }
+    for (name, p) in &configuration.providers {
+        if accepted.contains_key(name) {
+            continue;
+        }
+        let update = match document {
+            Document::Owned { .. } => {
+                let mut trial = accepted.clone();
+                trial.insert(name.clone(), p.clone());
+                ConfigUpdate::Replace(for_host(&trial))
+            }
+            Document::Shared => ConfigUpdate::MergePatch(serde_json::json!({ "providers": { name: p.for_host() } })),
+        };
+        match host.configure(update).await {
+            Ok(()) => {
+                accepted.insert(name.clone(), p.clone());
+            }
+            Err(error) => match refusal(&error) {
+                Some(reason) => {
+                    refused.insert(name.clone(), reason);
+                }
+                None => return Err(error),
+            },
+        }
+    }
+    // The runtime's own checks refuse per provider too. The host keeps a
+    // provider the runtime refuses, but nothing routes to it.
+    let mut configured = BTreeMap::new();
+    for (name, p) in accepted {
+        let mut trial = configured.clone();
+        trial.insert(name.clone(), p.clone());
+        match runtime.configure(ConfigUpdate::Replace(Configuration { providers: trial })).await {
+            Ok(()) => {
+                configured.insert(name, p);
+            }
+            Err(error @ ProtocolError::Refused { .. }) => {
+                refused.insert(name, error.to_string());
+            }
+            Err(error) => return Err(client::Error::Protocol(error)),
+        }
+    }
+    Ok(refused)
 }
 pub struct HostHandle {
     pub client: runtime::Runtime,
@@ -131,6 +235,7 @@ impl HostHandle {
                         .iter()
                         .find(|p| &p.provider == name)
                         .map(|p| p.readiness.clone())
+                        .or_else(|| status.refused.get(name).cloned())
                         .unwrap_or(Readiness::Unknown { reason: "instance absent from hello".into() })
                 } else {
                     status.readiness.clone()
@@ -258,9 +363,10 @@ impl Supervisor {
         client: &runtime::Runtime,
         previous: &mut BTreeMap<String, Secret>,
         masker: &mut DiagnosticMasker,
+        refused: &BTreeMap<String, String>,
     ) -> Result<BTreeMap<String, Readiness>, client::Error> {
         let mut unavailable = BTreeMap::new();
-        for (name, configured) in &spec.configuration.providers {
+        for (name, configured) in spec.configuration.providers.iter().filter(|(name, _)| !refused.contains_key(*name)) {
             // A provider configured without a credential holds none to deliver. Its
             // host decides whether it needs one: a module that does reports it missing.
             if configured.credential.is_none() && !spec.credentials.contains_key(name) {
@@ -355,15 +461,13 @@ impl Supervisor {
             }
             let mut initialized = false;
             let mut previous = BTreeMap::new();
+            // Refused providers, with their reasons, and those the host took.
+            let mut refused = BTreeMap::new();
+            let mut kept = std::collections::BTreeSet::new();
             let mut changes = self.credentials.changes();
             loop {
                 let mut configuration = spec.configuration.clone();
                 configuration.providers.extend(carried.lock().unwrap().clone());
-                // The host receives the document without server-only keys.
-                let mut document = configuration.clone();
-                for provider in document.providers.values_mut() {
-                    *provider = provider.for_host();
-                }
                 if let Some(child) = &mut child
                     && !matches!(child.try_wait(), Ok(None))
                 {
@@ -374,14 +478,19 @@ impl Supervisor {
                     // A host that lost its providers, for example by restarting,
                     // invalidates the server's remote providers.
                     let listed = raw_client.providers().await?;
-                    if initialized && configuration.providers.keys().any(|name| !listed.iter().any(|d| &d.provider == name)) {
+                    if initialized
+                        && configuration.providers.keys().any(|name| !refused.contains_key(name) && !listed.iter().any(|d| &d.provider == name))
+                    {
                         initialized = false;
                     }
                     if !initialized {
-                        raw_client.configure(ConfigUpdate::Replace(document.clone())).await?;
                         client.reconnect(runtime::remote::registry(raw_client.clone(), &raw_hello)).await;
-                        // Runtime calls carry their own deadlines.
-                        client.configure(ConfigUpdate::Replace(configuration.clone())).await?;
+                        // One provider's refusal leaves the others configured. Runtime calls carry their own deadlines.
+                        refused = configure_each(&raw_client, &client, &configuration, Document::Owned { kept: &kept }).await?;
+                        for (name, reason) in &refused {
+                            tracing::warn!(host = %spec.name, provider = %name, reason = %masker.text(reason), "provider configuration refused");
+                        }
+                        kept = configuration.providers.keys().filter(|name| !refused.contains_key(*name)).cloned().collect();
                         generation += 1;
                         initialized = true;
                         previous.clear();
@@ -391,7 +500,7 @@ impl Supervisor {
                             previous.remove(&provider.provider);
                         }
                     }
-                    let mut unavailable = self.refresh(&spec, &client, &mut previous, &mut masker).await?;
+                    let mut unavailable = self.refresh(&spec, &client, &mut previous, &mut masker, &refused).await?;
                     let mut providers = client.providers().await?;
                     for provider in &mut providers {
                         match &mut provider.readiness {
@@ -406,12 +515,13 @@ impl Supervisor {
                             provider.readiness = readiness;
                         }
                     }
-                    Ok::<_, client::Error>((raw_hello.loadable_modules, providers))
+                    let refused = refused.iter().map(|(name, reason)| (name.clone(), configuration_refused(&masker.text(reason)))).collect();
+                    Ok::<_, client::Error>((raw_hello.loadable_modules, providers, refused))
                 }
                 .await;
                 let readiness = match result {
-                    Ok((loadable_modules, providers)) => {
-                        status.send_replace(HostStatus { readiness: Readiness::Ready, loadable_modules, providers, generation });
+                    Ok((loadable_modules, providers, refused)) => {
+                        status.send_replace(HostStatus { readiness: Readiness::Ready, loadable_modules, providers, refused, generation });
                         None
                     }
                     Err(client::Error::VersionMismatch) => {
