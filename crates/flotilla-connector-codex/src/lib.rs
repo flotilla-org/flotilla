@@ -12,6 +12,16 @@ pub const HARNESS: &str = "codex";
 pub const APP_SERVER_SHAPE: &str = "app-server";
 /// The Codex app-server feeder, installed beside `fearnought`.
 pub const APP_SERVER_FEEDER: &str = "fearnought-codex-feeder";
+/// Codex's own program, which its TUI is.
+pub const PROGRAM: &str = "codex";
+
+/// Keep the launch environment, `PATH` included, in the TUI's tool commands (#4173).
+/// At Codex 0.174.0, `allow_login_shell` (default true, codex-rs/config/src/config_toml.rs) runs
+/// model commands as `$shell -lc`, and the stable `shell_snapshot` feature
+/// (codex-rs/features/src/lib.rs) replays the exports of a login shell taken from passwd, `PATH`
+/// included, over every command. Both are needed: the snapshot is taken with a login shell
+/// whatever `allow_login_shell` says (codex-rs/core/src/environment_selection.rs).
+pub const LAUNCH_ENVIRONMENT_OVERRIDES: &[&str] = &["allow_login_shell=false", "features.shell_snapshot=false"];
 
 pub struct Codex;
 
@@ -20,26 +30,55 @@ impl Launcher for Codex {
         HARNESS
     }
 
+    /// Both shapes resume a thread by its id: the TUI as `codex resume`, the app-server feeder
+    /// by naming the thread.
     fn shapes(&self) -> Vec<SessionShape> {
         vec![
-            SessionShape { id: ShapeId::new(TUI_SHAPE), interactive: true },
-            SessionShape { id: ShapeId::new(APP_SERVER_SHAPE), interactive: false },
+            SessionShape { id: ShapeId::new(TUI_SHAPE), interactive: true, resumes: true },
+            SessionShape { id: ShapeId::new(APP_SERVER_SHAPE), interactive: false, resumes: true },
         ]
     }
 
-    /// The app-server feeder starts a new thread, whose id the app-server picks and the feeder
-    /// declares. The TUI is launched by its terminal adapter.
+    /// A new thread's id is Codex's to pick, declared by its hooks or by the feeder; a resumed
+    /// one continues the thread it names.
     fn launch(&self, shape: &ShapeId, request: &LaunchRequest) -> Result<LaunchPlan, String> {
-        if shape.as_str() != APP_SERVER_SHAPE {
-            return Err(format!(
-                "{HARNESS} launches only its {APP_SERVER_SHAPE} shape here; `{shape}` is launched by its terminal adapter"
-            ));
+        match shape.as_str() {
+            TUI_SHAPE => Ok(tui(request)),
+            APP_SERVER_SHAPE => {
+                let start = match &request.resume {
+                    Some(resumed) => vec!["--thread".to_owned(), resumed.to_string()],
+                    None => vec!["--new".to_owned()],
+                };
+                Ok(feeder(start, request))
+            }
+            _ => Err(format!("{HARNESS} has no shape `{shape}`")),
         }
-        Ok(feeder(vec!["--new".to_owned()], request, None))
     }
 }
 
-fn feeder(start: Vec<String>, request: &LaunchRequest, thread: Option<&ThreadId>) -> LaunchPlan {
+/// `codex [options] [resume <thread>] [prompt]`: the options stay before the subcommand, where a
+/// new launch has always had them, and `resume` takes them from there.
+fn tui(request: &LaunchRequest) -> LaunchPlan {
+    let mut args = Vec::new();
+    if request.autonomous {
+        args.push("--dangerously-bypass-approvals-and-sandbox".to_owned());
+    }
+    args.push("--no-daemon".to_owned());
+    for value in LAUNCH_ENVIRONMENT_OVERRIDES {
+        args.extend(["-c".to_owned(), (*value).to_owned()]);
+    }
+    if let Some(model) = &request.model {
+        args.extend(["--model".to_owned(), model.clone()]);
+    }
+    args.extend(request.args.iter().cloned());
+    if let Some(resumed) = &request.resume {
+        args.extend(["resume".to_owned(), resumed.to_string()]);
+    }
+    args.extend(request.prompt.iter().cloned());
+    LaunchPlan { program: PROGRAM.to_owned(), args, env: request.env.clone(), thread: request.resume.as_ref().map(ToString::to_string) }
+}
+
+fn feeder(start: Vec<String>, request: &LaunchRequest) -> LaunchPlan {
     let mut args = vec!["--spawn".to_owned()];
     args.extend(start);
     args.extend(["--cwd".to_owned(), request.cwd.clone()]);
@@ -50,7 +89,12 @@ fn feeder(start: Vec<String>, request: &LaunchRequest, thread: Option<&ThreadId>
         args.extend(["--approval".to_owned(), "never".to_owned()]);
     }
     args.extend(request.args.iter().cloned());
-    LaunchPlan { program: APP_SERVER_FEEDER.to_owned(), args, env: request.env.clone(), thread: thread.map(ToString::to_string) }
+    LaunchPlan {
+        program: APP_SERVER_FEEDER.to_owned(),
+        args,
+        env: request.env.clone(),
+        thread: request.resume.as_ref().map(ToString::to_string),
+    }
 }
 
 impl SessionLogs for Codex {
@@ -106,13 +150,6 @@ impl SessionLog for Rollouts {
         }
         restore
     }
-
-    fn resume(&self, shape: &ShapeId, thread: &ThreadId, request: &LaunchRequest) -> Result<LaunchPlan, String> {
-        if shape.as_str() != APP_SERVER_SHAPE {
-            return Err(format!("{HARNESS} resumes only its {APP_SERVER_SHAPE} shape here; `{shape}` is launched by its terminal adapter"));
-        }
-        Ok(feeder(vec!["--thread".to_owned(), thread.to_string()], request, Some(thread)))
-    }
 }
 
 /// The rollout a `session_meta` line names as holding the thread's earlier history. Codex calls
@@ -136,27 +173,66 @@ fn rollout_id(path: &str) -> Option<&str> {
 mod tests {
     use super::*;
 
+    const THREAD: &str = "01a23340-4f9e-73f3-a89f-a01dd7db0b80";
+
+    fn request(resume: Option<&str>) -> LaunchRequest {
+        LaunchRequest {
+            cwd: "/workspace".into(),
+            autonomous: true,
+            resume: resume.map(|thread| ThreadId::new(thread).expect("a thread id")),
+            ..LaunchRequest::default()
+        }
+    }
+
+    fn tui_request(resume: Option<&str>) -> LaunchRequest {
+        LaunchRequest {
+            model: Some("gpt-5".into()),
+            args: vec!["-c".into(), "notify=[]".into()],
+            prompt: Some("Read your brief.".into()),
+            ..request(resume)
+        }
+    }
+
+    const TUI_OPTIONS: [&str; 10] = [
+        "--dangerously-bypass-approvals-and-sandbox",
+        "--no-daemon",
+        "-c",
+        "allow_login_shell=false",
+        "-c",
+        "features.shell_snapshot=false",
+        "--model",
+        "gpt-5",
+        "-c",
+        "notify=[]",
+    ];
+
+    #[test]
+    fn a_new_tui_thread_is_codexs_to_pick() {
+        let plan = Codex.launch(&ShapeId::new(TUI_SHAPE), &tui_request(None)).expect("the TUI launches");
+        assert_eq!(plan.program, PROGRAM);
+        assert_eq!(plan.args, [&TUI_OPTIONS[..], &["Read your brief."]].concat());
+        assert_eq!(plan.thread, None);
+    }
+
+    #[test]
+    fn a_resumed_tui_continues_its_thread() {
+        let plan = Codex.launch(&ShapeId::new(TUI_SHAPE), &tui_request(Some(THREAD))).expect("the TUI resumes");
+        assert_eq!(plan.args, [&TUI_OPTIONS[..], &["resume", THREAD, "Read your brief."]].concat());
+        assert_eq!(plan.thread.as_deref(), Some(THREAD));
+    }
+
     #[test]
     fn the_app_server_feeder_spawns_its_own_app_server_for_a_new_thread() {
-        let request = LaunchRequest { cwd: "/workspace".into(), autonomous: true, ..LaunchRequest::default() };
-        let plan = Codex.launch(&ShapeId::new(APP_SERVER_SHAPE), &request).expect("app-server launches");
+        let plan = Codex.launch(&ShapeId::new(APP_SERVER_SHAPE), &request(None)).expect("app-server launches");
         assert_eq!(plan.program, APP_SERVER_FEEDER);
         assert_eq!(plan.args, ["--spawn", "--new", "--cwd", "/workspace", "--approval", "never"]);
-        assert!(Codex.launch(&ShapeId::new(TUI_SHAPE), &request).is_err());
     }
 
     #[test]
     fn the_app_server_feeder_resumes_a_thread_by_its_id() {
-        let log = Codex.session_log(&flotilla_session_log_testkit::pinned_version(HARNESS)).expect("the pinned version is declared");
-        let thread = ThreadId::new("01a23340-4f9e-73f3-a89f-a01dd7db0b80").expect("a thread id");
-        let request = LaunchRequest { cwd: "/workspace".into(), autonomous: true, ..LaunchRequest::default() };
-        let plan = log.resume(&ShapeId::new(APP_SERVER_SHAPE), &thread, &request).expect("app-server resumes");
+        let plan = Codex.launch(&ShapeId::new(APP_SERVER_SHAPE), &request(Some(THREAD))).expect("app-server resumes");
         assert_eq!(plan.program, APP_SERVER_FEEDER);
-        assert_eq!(
-            plan.args,
-            ["--spawn", "--thread", "01a23340-4f9e-73f3-a89f-a01dd7db0b80", "--cwd", "/workspace", "--approval", "never"]
-        );
-        assert_eq!(plan.thread.as_deref(), Some(thread.as_str()));
-        assert!(log.resume(&ShapeId::new(TUI_SHAPE), &thread, &request).is_err());
+        assert_eq!(plan.args, ["--spawn", "--thread", THREAD, "--cwd", "/workspace", "--approval", "never"]);
+        assert_eq!(plan.thread.as_deref(), Some(THREAD));
     }
 }

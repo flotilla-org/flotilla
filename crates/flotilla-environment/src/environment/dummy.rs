@@ -59,7 +59,7 @@ pub const DUMMY_HOME: &str = "/home/crew";
 pub const DUMMY_FLEET_ENV: &str = "FLOTILLA_DUMMY_FLEET";
 
 /// The dummy crew's harness, the one program a dummy environment's detection finds.
-pub const DUMMY_CREW_BINARY: &str = "flotilla-dummy-crew";
+pub const DUMMY_CREW_BINARY: &str = flotilla_connector_dummy::CREW;
 
 /// `$0` of the agent exit-receipt batch script run by `flotilla_agent::process`.
 const EXIT_RECEIPT_BATCH: &str = "flotilla-agent-exits";

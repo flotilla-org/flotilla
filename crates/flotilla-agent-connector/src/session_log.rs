@@ -1,12 +1,10 @@
 //! The session-log aspect: which files under a harness home hold a thread's log, how the harness
-//! changes them, which of them a resume needs, and the command that resumes a thread.
+//! changes them, and which of them a resume needs; the launcher plans the resume itself.
 //!
 //! A log is shipped as one stream per thread, keyed by the harness and the thread's id alone, so a
 //! later session resuming the thread keeps appending to the same stream.
 
 use std::{collections::BTreeSet, fmt};
-
-use crate::connector::{LaunchPlan, LaunchRequest, ShapeId};
 
 /// A harness's own id for a conversation thread. It becomes a segment of a store key and a
 /// command-line argument, so it is ASCII letters, digits and `-`, and does not start with `-`.
@@ -209,8 +207,6 @@ pub trait SessionLog: Send + Sync {
             .map(|(path, _)| path)
             .collect()
     }
-    /// How to start `shape` again on `thread`, its log restored.
-    fn resume(&self, shape: &ShapeId, thread: &ThreadId, request: &LaunchRequest) -> Result<LaunchPlan, String>;
 }
 
 /// The thread a file under the harness home belongs to and its role there, read from its path

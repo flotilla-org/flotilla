@@ -6,6 +6,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use flotilla_agent::adapter::{AgentAdapter, AgentAdapterFactory, AgentLaunchPlan, AgentLaunchRequest, Harness, TRUSTED_IMPLICIT_STANCE};
+use flotilla_agent_connector::{LaunchRequest, Launcher, ShapeId, TUI_SHAPE};
+use flotilla_connector_dummy::Dummy;
 use flotilla_discovery_api::EnvironmentBag;
 use flotilla_environment::environment::dummy::{DUMMY_CREW_BINARY, DUMMY_FLEET_ENV};
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
@@ -41,11 +43,17 @@ impl AgentAdapter for DummyAgentAdapter {
         Ok(())
     }
 
+    /// The command is the dummy connector's; the script it runs is this adapter's, in its
+    /// environment.
     fn launch(&self, request: &AgentLaunchRequest) -> Result<AgentLaunchPlan, String> {
         let script = CrewScript::from_brief(&request.brief.content, self.long_runner_turns)?;
+        let plan = Dummy.launch(
+            &ShapeId::new(TUI_SHAPE),
+            &LaunchRequest { resume: request.resume.as_ref().map(|resumed| resumed.thread.clone()), ..LaunchRequest::default() },
+        )?;
         let mut env = request.environment.clone();
         env.push((DUMMY_SCRIPT_ENV.into(), script.render()));
-        Ok(AgentLaunchPlan { command: DUMMY_CREW_BINARY.into(), env, stance: TRUSTED_IMPLICIT_STANCE.into() })
+        Ok(AgentLaunchPlan { command: plan.program, env, stance: TRUSTED_IMPLICIT_STANCE.into() })
     }
 
     /// A dummy crew stands in for Claude Code, which reports its attention only through its
@@ -85,6 +93,7 @@ mod tests {
             brief: TerminalBrief { path: "brief.md".into(), content: brief.into(), artifact_digest: None, copies: Vec::new() },
             environment: vec![("HOME".into(), "/home/crew".into())],
             fulfilment_grants: None,
+            resume: None,
         }
     }
 

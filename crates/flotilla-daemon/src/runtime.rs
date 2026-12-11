@@ -1780,6 +1780,45 @@ async fn open_provisioning_lifecycles(
     ))
 }
 
+/// The harness thread launch `launch` of a crew continues (#4742): the one its newest earlier
+/// launch was identified with, where `harness`'s connector says its `shape` resumes. None starts
+/// a new thread, as an unreadable record does: a crew is never kept from launching by it.
+async fn earlier_thread(
+    daemon: &InProcessDaemon,
+    harness: &str,
+    shape: &str,
+    launch: &str,
+) -> Option<flotilla_agent::adapter::ResumedThread> {
+    let launcher = flotilla_protocol::agent_choice::launcher(harness)?;
+    if !launcher.resumes(&flotilla_agent_connector::ShapeId::new(shape)) {
+        return None;
+    }
+    let sessions = Arc::clone(daemon.message_primitives().sessions());
+    let (named, recorded) = (launch.to_owned(), harness.to_owned());
+    let found = tokio::task::spawn_blocking(move || sessions.earlier_thread(&named, &recorded)).await;
+    let earlier = match found {
+        Ok(Ok(earlier)) => earlier?,
+        Ok(Err(error)) => {
+            warn!(%launch, %error, "the crew's earlier thread could not be read; it starts a new one");
+            return None;
+        }
+        Err(error) => {
+            warn!(%launch, %error, "the read of the crew's earlier thread did not finish; it starts a new one");
+            return None;
+        }
+    };
+    match flotilla_agent_connector::ThreadId::new(earlier.thread) {
+        Ok(thread) => {
+            info!(%launch, %harness, %thread, started_by = %earlier.started_by, "the launch continues its crew's earlier thread");
+            Some(flotilla_agent::adapter::ResumedThread { thread, started_by: earlier.started_by })
+        }
+        Err(error) => {
+            warn!(%launch, %error, "the crew's earlier thread cannot be resumed; it starts a new one");
+            None
+        }
+    }
+}
+
 /// Each new feeder launch's AgentSession, created with the launch and named as it, for its role
 /// aboard its vessel: a session served by a feeder has no terminal to create it.
 fn feeder_sessions(daemon: &Arc<InProcessDaemon>) -> flotilla_provisioning::engine::feeders::SessionMaker {

@@ -9,6 +9,7 @@ use flotilla_agent::adapter::AgentAdapterRegistry;
 use flotilla_agent::adapter::AgentLaunchRequest;
 use flotilla_agent::adapter::CapabilityTable;
 use flotilla_agent::{CLAUDE_CODE_HOOK_TOKEN_ENV, CLAUDE_CODE_HOOK_URL_ENV};
+use flotilla_agent_connector::TUI_SHAPE;
 use flotilla_capability_contract::SessionCapabilitySource;
 use flotilla_credentials::crew_git_identity_environment;
 use flotilla_discovery::registry::ProviderRegistry;
@@ -585,12 +586,15 @@ impl TerminalControllerRuntime {
                 let crew_id = launch.to_owned();
                 credential_env.retain(|(key, _)| key != "FLOTILLA_CREW_ID");
                 credential_env.push(("FLOTILLA_CREW_ID".to_string(), crew_id));
+                // Its AgentSession is named as the launch, as its earlier launches' were.
+                let resume = super::earlier_thread(&self.state.daemon, &requirement.adapter, TUI_SHAPE, launch).await;
                 let plan = adapter.launch(&AgentLaunchRequest {
                     role: spec.role.clone(),
                     model: requirement.model.clone(),
                     brief: materialized_brief,
                     environment: credential_env.clone(),
                     fulfilment_grants,
+                    resume,
                 })?;
                 let vessel_name = vessel_name_of(&*cards.vessels, context).await;
                 let version =

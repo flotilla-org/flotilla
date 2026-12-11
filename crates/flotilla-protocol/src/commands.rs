@@ -1054,7 +1054,8 @@ pub enum CommandAction {
         reason: String,
     },
     /// Close a requester's account binding and open a new one, by pin or
-    /// draw; its harness starts afresh on the new account (#3907).
+    /// draw; its harness restarts on the new account and continues its conversation (#3907,
+    /// #4742).
     ConvoyRebind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         namespace: Option<String>,

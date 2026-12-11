@@ -24,7 +24,7 @@ use flotilla_agent::{
     account_access::{declared_account_access, CLAUDE_OAUTH_TOKEN_FILE_ENV},
     adapter::{may_run_unattended, TRUSTED_IMPLICIT_STANCE},
 };
-use flotilla_agent_connector::{LaunchRequest, ShapeId};
+use flotilla_agent_connector::{LaunchRequest, ShapeId, ThreadId};
 use flotilla_capability_contract::SessionCapabilitySource;
 use flotilla_crew::crew_capabilities::{kept_promises, seat_card, CardSeat};
 use flotilla_environment::environment::VesselAgent;
@@ -168,18 +168,26 @@ impl Place {
     /// Starts the server detached in its directory, recording its process id, and returns once it
     /// listens on its socket, or fails if it exits first or does not within 10s. The wait runs in
     /// the script, so the runtime waits on it as on any child.
+    ///
+    /// The server carries its directory in its environment, as everything it starts inherits it,
+    /// so a server that was lost is reaped whole before another starts: a harness left running
+    /// would hold the thread a relaunch resumes.
     async fn start(&self) -> Result<(), String> {
-        let script = r#"set -e
+        let script = format!(
+            r#"set -e
+{REAP}
 mkdir -p "$1" && chmod 700 "$1" && rm -f "$1/s"
-nohup "$2" serve --socket "$1/s" </dev/null >"$1/log" 2>&1 &
+reap "$1"
+FLOTILLA_FEARNOUGHT_SERVER="$1" nohup "$2" serve --socket "$1/s" </dev/null >"$1/log" 2>&1 &
 echo $! >"$1/pid"
 tries=200
 until [ -S "$1/s" ]; do
     if ! kill -0 "$(cat "$1/pid")" 2>/dev/null || [ "$tries" -eq 0 ]; then cat "$1/log" >&2; exit 1; fi
     tries=$((tries - 1))
     sleep 0.05
-done"#;
-        self.sh(script).await.map(drop)
+done"#
+        );
+        self.sh(&script).await.map(drop)
     }
 
     /// The end of its log, where its feeders' stderr goes: what a feeder that failed said last.
@@ -197,11 +205,38 @@ done"#;
         self.sh(r#"kill -0 "$(cat "$1/pid")" 2>/dev/null"#).await.is_ok()
     }
 
-    /// Ends the server and removes its directory.
+    /// Ends the server, with whatever it started, and removes its directory. The recorded process
+    /// is also signalled, as before #4742, for a server started before servers carried their mark.
     async fn stop(&self) -> Result<(), String> {
-        self.sh(r#"kill "$(cat "$1/pid" 2>/dev/null)" 2>/dev/null; rm -rf "$1""#).await.map(drop)
+        self.sh(&format!("{REAP}\nkill \"$(cat \"$1/pid\" 2>/dev/null)\" 2>/dev/null\nreap \"$1\"; rm -rf \"$1\"")).await.map(drop)
     }
 }
+
+/// Shell defining `reap DIR`: ends every process that carries the server directory `DIR` in its
+/// environment (the server, its feeders and their harnesses), waiting up to 5s before killing
+/// what remains; a process gone before its signal is no failure, under the caller's `set -e`.
+/// It names processes by that mark, never by a recorded process id, which a process started
+/// since may hold. Without `/proc` it ends nothing.
+const REAP: &str = r#"reap() {
+    [ -d /proc/self ] || return 0
+    tries=100
+    while :; do
+        left=
+        for d in /proc/[0-9]*; do
+            if { tr '\0' '\n' <"$d/environ"; } 2>/dev/null | grep -qxF "FLOTILLA_FEARNOUGHT_SERVER=$1"; then
+                left="$left ${d#/proc/}"
+            fi
+        done
+        [ -n "$left" ] || return 0
+        if [ "$tries" -eq 0 ]; then
+            kill -KILL $left 2>/dev/null || :
+            return 0
+        fi
+        if [ "$tries" -eq 100 ]; then kill -TERM $left 2>/dev/null || :; fi
+        tries=$((tries - 1))
+        sleep 0.05
+    done
+}"#;
 
 /// This host's vessels' Fearnought servers.
 pub(super) struct FearnoughtServers {
@@ -348,7 +383,23 @@ impl FearnoughtServers {
         String::from_utf8(body).map_err(|error| format!("brief artifact is not UTF-8: {error}"))
     }
 
-    async fn start_feeder(&self, record: &FeederRecord) -> Result<FeederLaunched, String> {
+    /// Starts the feeder on the thread of its crew's earlier launch where there is one, and on a
+    /// new thread when there is none or the harness cannot continue it: a resume that fails (its
+    /// transcript lost, its thread still held) leaves the crew working as before #4742.
+    async fn start_continued(&self, record: &FeederRecord) -> Result<FeederLaunched, String> {
+        let resume =
+            super::earlier_thread(&self.state.daemon, &record.harness, &record.shape, &record.name).await.map(|resumed| resumed.thread);
+        let Some(thread) = resume else { return self.start_feeder(record, None).await };
+        match self.start_feeder(record, Some(thread.clone())).await {
+            Ok(launched) => Ok(launched),
+            Err(error) => {
+                warn!(feeder = %record.name, thread = thread.as_str(), %error, "the feeder could not continue its crew's thread; it starts a new one");
+                self.start_feeder(record, None).await
+            }
+        }
+    }
+
+    async fn start_feeder(&self, record: &FeederRecord, resume: Option<ThreadId>) -> Result<FeederLaunched, String> {
         let launcher = launcher(&record.harness).ok_or_else(|| format!("no connector launches {}", record.harness))?;
         let role = Self::role(record)?.to_owned();
         let vessel = self.vessel(record).await?;
@@ -366,6 +417,9 @@ impl FearnoughtServers {
             autonomous: self.autonomous(record, &convoy).await,
             env,
             args: Vec::new(),
+            // Its AgentSession is named as the launch, as its earlier launches' were.
+            resume,
+            prompt: None,
         };
         let plan = launcher.launch(&ShapeId::new(&record.shape), &request)?;
         let env: Vec<(String, String)> = plan.env.clone().into_iter().collect();
@@ -417,7 +471,8 @@ impl FearnoughtServers {
         Ok(FeederLaunched { feeder: started.id.to_string(), agent })
     }
 
-    /// Identifies the feeder's AgentSession with the thread it declared, and gives it its brief.
+    /// Gives the feeder its brief, then identifies its AgentSession with the thread it declared:
+    /// a feeder that fails to take its brief, such as one whose resume failed, names no thread.
     async fn brief_feeder(
         &self,
         record: &FeederRecord,
@@ -427,6 +482,9 @@ impl FearnoughtServers {
         started: &FeederEntry,
         thread: String,
     ) -> Result<(), String> {
+        let mut brief = self.brief(&record.brief).await?;
+        self.tell(&mut brief, record, vessel, role).await;
+        run(local, &thread, &format!("{}-brief", record.name), &brief).await?;
         if let Some(session) = &record.agent_session {
             let sessions = Arc::clone(self.state.daemon.message_primitives().sessions());
             let (session, harness, thread) = (session.clone(), record.harness.clone(), thread.clone());
@@ -435,9 +493,6 @@ impl FearnoughtServers {
                 .await
                 .map_err(|error| error.to_string())??;
         }
-        let mut brief = self.brief(&record.brief).await?;
-        self.tell(&mut brief, record, vessel, role).await;
-        run(local, &thread, &format!("{}-brief", record.name), &brief).await?;
         info!(feeder = %record.name, id = started.id, %thread, "started a feeder on its vessel's Fearnought server");
         Ok(())
     }
@@ -542,7 +597,7 @@ impl FearnoughtServers {
 #[async_trait]
 impl FeederProvider for FearnoughtServers {
     async fn launch(&self, record: &FeederRecord) -> Result<FeederLaunched, LaunchFailure> {
-        let started = self.start_feeder(record).await;
+        let started = self.start_continued(record).await;
         if started.is_err() {
             self.ended(record).await;
         }
