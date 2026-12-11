@@ -19,6 +19,7 @@ mod owner_routing;
 mod planner_hosts;
 mod project_cli;
 mod project_directories;
+mod project_home;
 mod reconciled_remote_turn;
 mod session_logs;
 mod test_daemon;
