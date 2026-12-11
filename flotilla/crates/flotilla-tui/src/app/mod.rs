@@ -497,8 +497,9 @@ pub struct App {
     /// A convoy this TUI started, waiting for the event loop to leave raw
     /// mode, view it with `flotilla attach --follow`, and then restore the TUI.
     pub pending_attach: Option<String>,
-    /// The `flotilla` options that reach this TUI's daemon, passed to the viewer it runs.
-    pub viewer_args: Vec<std::ffi::OsString>,
+    /// The `flotilla` options that reach this TUI's daemon, passed to the viewer it runs; none
+    /// when the daemon is another host's, whose sessions this host's viewer does not reach.
+    pub viewer_args: Option<Vec<std::ffi::OsString>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -599,7 +600,7 @@ impl App {
             query_seqs: HashMap::new(),
             subscriptions_dirty: true,
             pending_attach: None,
-            viewer_args: Vec::new(),
+            viewer_args: None,
             local_attach_effects: LocalAttachEffects::default(),
         }
     }

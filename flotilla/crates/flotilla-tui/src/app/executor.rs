@@ -47,6 +47,7 @@ pub fn dispatch(cmd: Command, app: &mut App, pending_ctx: Option<PendingActionCo
     }
 
     let attach = match &cmd.action {
+        CommandAction::ConvoyStart { .. } if app.viewer_args.is_none() => false,
         CommandAction::ConvoyStart { intent } => match intent.auto_attach {
             ConvoyAutoAttach::Always => true,
             ConvoyAutoAttach::Never => false,
