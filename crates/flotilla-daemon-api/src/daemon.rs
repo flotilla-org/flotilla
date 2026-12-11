@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use async_trait::async_trait;
-use flotilla_protocol::{commands::CommandValue, Command, DaemonEvent, QueryCursor, RepoInfo, StatusResponse, StreamKey, TopologyResponse};
+use flotilla_protocol::{commands::CommandValue, Command, DaemonEvent, QueryCursor, RepoInfo, StatusResponse, StreamKey};
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
@@ -95,7 +95,4 @@ pub trait DaemonHandle: Send + Sync {
 
     /// High-level status: repos, health, counts.
     async fn get_status(&self) -> Result<StatusResponse, String>;
-
-    /// Multi-host routing view.
-    async fn get_topology(&self) -> Result<TopologyResponse, String>;
 }

@@ -128,14 +128,7 @@ fn independent_rows(result_set: &ResultSet) -> &[IndependentRow] {
 async fn scoped_checkout_queries_emit_observed_rows_and_removal_deltas() {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let config = test_config(tmp.path().join("config"));
-    let daemon = InProcessDaemon::new(
-        vec![],
-        Arc::clone(&config),
-        fake_discovery(false),
-        HostName::new("local"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon = InProcessDaemon::new(vec![], Arc::clone(&config), fake_discovery(false), HostName::new("local")).await;
     // Repository and Project are the daemon's engine records, written through its store.
     let backend = daemon.resource_reads();
     let repository_spec = RepositorySpec::remote("https://github.com/widgets/api.git").expect("remote repository");
@@ -316,14 +309,7 @@ async fn scoped_checkout_queries_emit_observed_rows_and_removal_deltas() {
 async fn runtime_start_republishes_engine_adopted_checkouts_before_query_bootstrap() {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let config = test_config(tmp.path().join("config"));
-    let daemon = InProcessDaemon::new(
-        vec![],
-        Arc::clone(&config),
-        fake_discovery(false),
-        HostName::new("local"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon = InProcessDaemon::new(vec![], Arc::clone(&config), fake_discovery(false), HostName::new("local")).await;
     // The Repository is the daemon's engine record, written through its store.
     let repository_spec = RepositorySpec::remote("https://github.com/widgets/api.git").expect("remote repository");
     let repository_key = repository_spec.key();
@@ -405,14 +391,7 @@ async fn project_issue_subscription_materializes_window_and_ephemeral_search() {
     let discovery = fake_discovery_with_provider_set(
         FakeDiscoveryProviders::new().with_issue_tracker(Arc::clone(&provider) as Arc<dyn flotilla_issue_tracker::IssueProvider>),
     );
-    let daemon = InProcessDaemon::new(
-        vec![],
-        Arc::clone(&config),
-        discovery,
-        HostName::new("local"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon = InProcessDaemon::new(vec![], Arc::clone(&config), discovery, HostName::new("local")).await;
     // Repository and Project are the daemon's engine records, written through its store.
     let repository_spec = RepositorySpec::remote("https://github.com/widgets/api.git").expect("remote repository");
     let repository_key = repository_spec.key();
@@ -508,14 +487,7 @@ async fn aggregator_emits_result_set_events() {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let config = test_config(tmp.path().join("config"));
 
-    let daemon = InProcessDaemon::new(
-        vec![],
-        Arc::clone(&config),
-        fake_discovery(false),
-        HostName::new("local"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon = InProcessDaemon::new(vec![], Arc::clone(&config), fake_discovery(false), HostName::new("local")).await;
 
     // Subscribe before starting the runtime so we don't miss the first event.
     let mut rx = daemon.subscribe();
@@ -562,14 +534,7 @@ async fn an_undecodable_launch_is_listed_and_the_daemon_serves_the_others() {
 
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let config = test_config(tmp.path().join("config"));
-    let daemon = InProcessDaemon::new(
-        vec![],
-        Arc::clone(&config),
-        fake_discovery(false),
-        HostName::new("local"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon = InProcessDaemon::new(vec![], Arc::clone(&config), fake_discovery(false), HostName::new("local")).await;
     let backend = daemon.resource_reads();
     // Held before this start.
     let readable = admit_convoy(&daemon, engine_convoy("readable", convoy_spec("w"))).await;
@@ -636,14 +601,7 @@ async fn an_attention_raised_on_the_engine_marks_its_convoys_row() {
     };
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let config = test_config(tmp.path().join("config"));
-    let daemon = InProcessDaemon::new(
-        vec![],
-        Arc::clone(&config),
-        fake_discovery(false),
-        HostName::new("local"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon = InProcessDaemon::new(vec![], Arc::clone(&config), fake_discovery(false), HostName::new("local")).await;
     let backend = daemon.resource_reads();
     let mut rx = daemon.subscribe();
     let options = RuntimeOptions {
@@ -718,7 +676,6 @@ async fn running_convoyless_session_emits_attachable_independent_row() {
         Arc::clone(&config),
         fake_discovery_with_provider_set(FakeDiscoveryProviders::new().with_terminal_pool(pool.clone())),
         HostName::new("local"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
     // Repository and Project are the daemon's engine records, written through its store.
@@ -985,14 +942,7 @@ async fn subscribe_queries_replays_result_set_after_seq() {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let config = test_config(tmp.path().join("config"));
 
-    let daemon = InProcessDaemon::new(
-        vec![],
-        Arc::clone(&config),
-        fake_discovery(false),
-        HostName::new("local"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon = InProcessDaemon::new(vec![], Arc::clone(&config), fake_discovery(false), HostName::new("local")).await;
 
     // Subscribe before starting the runtime.
     let mut rx = daemon.subscribe();
@@ -1121,14 +1071,7 @@ async fn assert_adopted_checkout_cleanup(admission_conflict: bool) {
     use flotilla_resources::{CrewSource, CrewSpec, WorkflowTemplate, WorkflowTemplateSpec};
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let config = test_config(tmp.path().join("config"));
-    let daemon = InProcessDaemon::new(
-        vec![],
-        Arc::clone(&config),
-        fake_discovery(false),
-        HostName::new("local"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon = InProcessDaemon::new(vec![], Arc::clone(&config), fake_discovery(false), HostName::new("local")).await;
     let backend = daemon.resource_reads();
     let options = RuntimeOptions::builder()
         .namespace("flotilla".to_string())

@@ -38,7 +38,6 @@ fn client_route(request: &Request) -> &'static str {
         Request::FetchMore { .. } => "client FetchMore",
         Request::SubscribeWait { .. } => "client SubscribeWait",
         Request::GetStatus => "client GetStatus",
-        Request::GetTopology => "client GetTopology",
         Request::AgentHook { .. } => "client AgentHook",
     }
 }
@@ -48,25 +47,7 @@ fn is_interactive_request(request: &Request) -> bool {
     // cancelled setup could leave a live subscription after an error response.
     // FetchMore performs its side effect only after its last await.
     matches!(request, Request::Execute { command, .. } if command.action.is_query())
-        || matches!(
-            request,
-            Request::ListRepos | Request::GetStatus | Request::GetTopology | Request::FetchMore { .. } | Request::RecoverQueries { .. }
-        )
-}
-
-/// Why `caller`, when it is another host's flotillad, may not make `request`: a host reaches only
-/// the calls one host makes of another, which are commands about a record run at its home (among
-/// them a Message's admission and a request intent, both applies of a record).
-pub(super) fn host_refusal(caller: &CommandCaller, request: &Request) -> Option<String> {
-    caller.host.as_ref()?;
-    let what = match request {
-        Request::Execute { command, .. } if command.about_record().is_some() => return None,
-        Request::Execute { command, .. } => command.description().trim_end_matches("...").to_owned(),
-        _ => "make this request".to_owned(),
-    };
-    Some(format!(
-        "{caller} may not {what}: another host's flotillad reaches only commands about a record run at its home and replication reads"
-    ))
+        || matches!(request, Request::ListRepos | Request::GetStatus | Request::FetchMore { .. } | Request::RecoverQueries { .. })
 }
 
 fn absolute_crew_path(path: &Path, cwd: &str) -> std::path::PathBuf {
@@ -185,7 +166,7 @@ impl<'a> RequestDispatcher<'a> {
     }
 
     async fn artifact_home_action(&self, node_id: &flotilla_protocol::NodeId, action: CommandAction) -> Result<CommandValue, String> {
-        let mut events = self.daemon.subscribe();
+        let finished = self.daemon.capture_completion();
         let command_id = self
             .remote_command_router
             .dispatch_execute_for_caller(
@@ -193,17 +174,10 @@ impl<'a> RequestDispatcher<'a> {
                 Some(self.caller.clone()),
             )
             .await?;
-        tokio::time::timeout(Duration::from_secs(30), async {
-            loop {
-                match events.recv().await {
-                    Ok(DaemonEvent::CommandFinished { command_id: finished, result, .. }) if finished == command_id => return Ok(result),
-                    Ok(_) => {}
-                    Err(error) => return Err(format!("artifact home command event unavailable: {error}")),
-                }
-            }
-        })
-        .await
-        .map_err(|_| "artifact home command timed out".to_string())?
+        match finished.finished(command_id).await {
+            Some(DaemonEvent::CommandFinished { result, .. }) => Ok(result),
+            _ => Err("the daemon stopped before the artifact home command finished".into()),
+        }
     }
 
     async fn dispatch_request_artifact_put(&self, id: u64, request: Request) -> Message {
@@ -565,14 +539,6 @@ impl<'a> RequestDispatcher<'a> {
         }
     }
 
-    async fn dispatch_request_get_topology(&self, id: u64, request: Request) -> Message {
-        let Request::GetTopology = request else { return Message::error_response(id, "GetTopology request selected the wrong handler") };
-        match self.daemon.get_topology().await {
-            Ok(topology) => Message::ok_response(id, Response::GetTopology(topology)),
-            Err(e) => Message::error_response(id, e),
-        }
-    }
-
     async fn dispatch_request_agent_hook(&self, id: u64, request: Request) -> Message {
         let Request::AgentHook { event } = request else {
             return Message::error_response(id, "AgentHook request selected the wrong handler");
@@ -587,10 +553,6 @@ impl<'a> RequestDispatcher<'a> {
     }
 
     async fn dispatch_inner(&self, id: u64, request: Request) -> Message {
-        if let Some(refusal) = host_refusal(&self.caller, &request) {
-            warn!(%refusal, "host caller refused");
-            return Message::error_response(id, refusal);
-        }
         match request {
             request @ Request::Shutdown => Box::pin(self.dispatch_request_shutdown(id, request)).await,
             request @ Request::ListRepos => Box::pin(self.dispatch_request_list_repos(id, request)).await,
@@ -609,7 +571,6 @@ impl<'a> RequestDispatcher<'a> {
             request @ Request::FetchMore { .. } => Box::pin(self.dispatch_request_fetch_more(id, request)).await,
             request @ Request::SubscribeWait { .. } => Box::pin(self.dispatch_request_subscribe_wait(id, request)).await,
             request @ Request::GetStatus => Box::pin(self.dispatch_request_get_status(id, request)).await,
-            request @ Request::GetTopology => Box::pin(self.dispatch_request_get_topology(id, request)).await,
             request @ Request::AgentHook { .. } => Box::pin(self.dispatch_request_agent_hook(id, request)).await,
         }
     }

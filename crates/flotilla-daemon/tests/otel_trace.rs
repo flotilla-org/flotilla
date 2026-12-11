@@ -27,7 +27,6 @@ async fn message_home_daemon(name: &str) -> HomedDaemon {
         Arc::new(ConfigStore::with_base(home.path().to_path_buf())),
         flotilla_discovery_testkit::fake_discovery(false),
         HostName::new(name),
-        Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
     HomedDaemon::new(daemon, home)

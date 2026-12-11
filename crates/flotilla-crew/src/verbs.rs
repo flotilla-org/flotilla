@@ -76,7 +76,7 @@ fn convoy(call: &Call<'_>) -> Result<(Option<String>, String), Failure> {
 fn answer(value: Result<CommandValue, String>) -> Result<CommandValue, Failure> {
     match value.map_err(Failure::Failed)? {
         CommandValue::Error { message } => Err(Failure::Refused(message)),
-        unreached @ (CommandValue::Unreached { .. } | CommandValue::Unanswered { .. }) => {
+        unreached @ CommandValue::Unreached { .. } => {
             Err(Failure::Failed(serde_json::to_string(&unreached).unwrap_or_else(|_| "the convoy's home did not answer".into())))
         }
         value => Ok(value),

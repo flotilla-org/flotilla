@@ -83,7 +83,7 @@ pub fn agree_api_version(stated: &str, group: &str) -> Result<u32, String> {
 pub enum Interface {
     /// A client (the CLI, the TUI, a surface) on a daemon's main socket.
     ClientSocket,
-    /// Host to host: the front door, replication through it, and the peer mesh.
+    /// Host to host: the front door, its command call and replication through it.
     Hosts,
     /// The CLI pushed into a vessel, and the agent hooks it runs, on the vessel's environment socket.
     Vessel,
@@ -97,8 +97,8 @@ impl Interface {
     /// The versions this build speaks of the interface.
     pub const fn range(self) -> VersionRange {
         match self {
-            Interface::ClientSocket => VersionRange::new(22, 22),
-            Interface::Hosts => VersionRange::new(22, 22),
+            Interface::ClientSocket => VersionRange::new(23, 23),
+            Interface::Hosts => VersionRange::new(23, 23),
             Interface::Vessel => VersionRange::new(22, 22),
             Interface::ResourceApi => VersionRange::new(1, api_number(RESOURCE_API_VERSION)),
         }
@@ -139,6 +139,13 @@ impl Interface {
     }
 }
 
+impl Interface {
+    /// The range of this interface among `ranges` as [`ranges`] writes them, if it is stated there.
+    pub fn stated_in(self, ranges: &str) -> Option<VersionRange> {
+        ranges.split(',').filter_map(|range| range.trim().split_once('=')).find(|(name, _)| *name == self.name())?.1.parse().ok()
+    }
+}
+
 /// Every interface's range by name, as the HTTP API's hello and root document state them.
 pub fn all() -> std::collections::BTreeMap<&'static str, VersionRange> {
     Interface::ALL.iter().map(|interface| (interface.name(), interface.range())).collect()
@@ -175,3 +182,17 @@ impl fmt::Display for Disagreement {
 }
 
 impl std::error::Error for Disagreement {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stated_range_is_read_back_by_its_interface_name() {
+        for interface in Interface::ALL {
+            assert_eq!(interface.stated_in(&ranges()), Some(interface.range()));
+        }
+        assert_eq!(Interface::Hosts.stated_in("client=22-22, hosts=21-23"), Some(VersionRange::new(21, 23)));
+        assert_eq!(Interface::Hosts.stated_in("client=22-22"), None);
+    }
+}

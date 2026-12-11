@@ -1,21 +1,13 @@
 //! Installer readiness and interface-version diagnostics from the daemon's typed query.
 use std::{collections::BTreeMap, fmt::Write};
 
-use flotilla_protocol::{CommandValue, PeerConnectionState};
+use flotilla_protocol::CommandValue;
 
 /// The matching CLI/daemon handshake has already succeeded. Readiness additionally
 /// requires the control plane to return a fleet response containing this host.
-/// The `Ok` lines name peers the daemon refused.
-pub fn check(result: Result<CommandValue, String>) -> Result<Vec<String>, String> {
+pub fn check(result: Result<CommandValue, String>) -> Result<(), String> {
     match result? {
-        CommandValue::FleetHealth(response) if response.hosts.iter().any(|host| host.is_local) => Ok(response
-            .hosts
-            .iter()
-            .filter_map(|host| match &host.link {
-                PeerConnectionState::Rejected { reason } => Some(format!("{}: rejected: {reason}", host.host)),
-                _ => None,
-            })
-            .collect()),
+        CommandValue::FleetHealth(response) if response.hosts.iter().any(|host| host.is_local) => Ok(()),
         CommandValue::Error { message } => Err(message),
         _ => Err("daemon did not return fleet health containing the local host".into()),
     }
@@ -77,9 +69,7 @@ fn roll_label(generation: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use flotilla_protocol::{
-        FleetHealthResponse, FleetHostRow, FleetHostStaleness, FleetObservationAgreement, HostName, PeerConnectionState,
-    };
+    use flotilla_protocol::{FleetHealthResponse, FleetHostRow, FleetHostStaleness, FleetObservationAgreement, HostName};
 
     use super::*;
 
@@ -87,8 +77,7 @@ mod tests {
         FleetHostRow::builder()
             .host(HostName::new(name))
             .is_local(local)
-            .configured(true)
-            .link(PeerConnectionState::Connected)
+            .linked(true)
             .daemon_generation(format!("instance-{name}"))
             .maybe_interface_versions(versions.map(str::to_string))
             .crew_count(0)
@@ -148,14 +137,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn check_names_rejected_peers() {
-        let mut feta = host("feta", false, None);
-        feta.link = PeerConnectionState::Rejected { reason: "peer feta runs a different build".into() };
-        let refused = check(Ok(response(vec![host("kiwi", true, None), feta]))).expect("local row present");
-        assert_eq!(refused, vec!["feta: rejected: peer feta runs a different build".to_string()]);
     }
 
     // Generation diagnostics are invariant under host ordering, preserve all

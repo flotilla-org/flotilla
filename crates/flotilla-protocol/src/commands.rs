@@ -1669,9 +1669,6 @@ pub enum CommandValue {
     ResourceDeleted(Box<ResourceJsonResponse>),
     ResourceAlreadyDeleted(Box<ResourceJsonResponse>),
     ResourceWatchEvent(Box<ResourceReadEnvelope>),
-    EnvironmentSpecRead {
-        spec: crate::EnvironmentSpec,
-    },
     IssuePage(IssueResultPage),
     IssuesByIds {
         items: Vec<crate::provider_data::Issue>,
@@ -1729,13 +1726,6 @@ pub enum CommandValue {
         record: String,
         host: String,
         reason: String,
-    },
-    /// `command` was sent to `host`, the home of the record it is about, and no answer came
-    /// within `within_secs`: it may still run there.
-    Unanswered {
-        host: String,
-        command: String,
-        within_secs: u64,
     },
 }
 
@@ -1837,7 +1827,7 @@ mod tests {
             HostListResponse, HostProvidersResponse, HostStatusResponse, RepoProvidersResponse,
         },
         test_helpers::assert_json_roundtrip,
-        HostEnvironment, HostProviderStatus, HostSummary, NodeId, NodeInfo, PeerConnectionState, RepoIdentity, SystemInfo, ToolInventory,
+        HostEnvironment, HostProviderStatus, HostSummary, NodeId, NodeInfo, RepoIdentity, SystemInfo, ToolInventory,
     };
 
     fn repo_identity() -> RepoIdentity {
@@ -2132,9 +2122,7 @@ mod tests {
                     host_name: crate::HostName::new("desktop"),
                     node: Some(NodeInfo::new(NodeId::new("desktop"), "Desktop")),
                     is_local: true,
-                    configured: true,
-                    connection_status: PeerConnectionState::Connected,
-                    reconnect: None,
+                    linked: true,
                     has_summary: true,
                     repo_count: 1,
                 }],
@@ -2146,8 +2134,7 @@ mod tests {
                 host_name: crate::HostName::new("desktop"),
                 node: NodeInfo::new(NodeId::new("desktop"), "Desktop"),
                 is_local: true,
-                configured: true,
-                connection_status: PeerConnectionState::Connected,
+                linked: true,
                 summary: Some(HostSummary {
                     environment_id: EnvironmentId::host(HostId::new("desktop-host")),
                     host_name: Some(crate::HostName::new("desktop")),
@@ -2179,8 +2166,7 @@ mod tests {
                 host_name: crate::HostName::new("desktop"),
                 node: NodeInfo::new(NodeId::new("desktop"), "Desktop"),
                 is_local: true,
-                configured: true,
-                connection_status: PeerConnectionState::Connected,
+                linked: true,
                 summary: HostSummary {
                     environment_id: EnvironmentId::host(HostId::new("desktop-host")),
                     host_name: Some(crate::HostName::new("desktop")),
@@ -2279,12 +2265,6 @@ mod tests {
                     })),
                 }],
             })),
-            CommandValue::EnvironmentSpecRead {
-                spec: crate::EnvironmentSpec {
-                    image: crate::ImageSource::Registry("ubuntu:24.04".into()),
-                    token_env_vars: vec!["GITHUB_TOKEN".into()],
-                },
-            },
             CommandValue::IssuePage(crate::issue_query::IssueResultPage { items: vec![], total: Some(10), has_more: true }),
             CommandValue::IssuesByIds { items: vec![] },
             CommandValue::ConvoyCreated { name: "my-convoy".into() },

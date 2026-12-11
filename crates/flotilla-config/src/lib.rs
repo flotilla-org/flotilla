@@ -19,7 +19,6 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
-use flotilla_protocol::NodeId;
 use flotilla_resources::RepositoryVcsSpec;
 use provider_config::{AiUtilityConfig, ChangeRequestConfig, CloudAgentConfig, IssueTrackerConfig, TerminalPoolConfig};
 use serde::{Deserialize, Serialize};
@@ -204,12 +203,10 @@ pub struct HostsConfig {
 pub struct RemoteHostConfig {
     pub hostname: String,
     pub expected_host_name: String,
-    #[serde(default)]
-    pub expected_node_id: Option<NodeId>,
     pub user: Option<String>,
     pub ssh_multiplex: Option<bool>,
     /// This host has no flotillad. The owning daemon may use SSH to actuate
-    /// host-direct placements there, but it must not enter the peer mesh.
+    /// host-direct placements there, but it has no front door.
     pub ssh_host: bool,
     /// What the host supplies to commands flotilla runs there (#3722).
     pub supplies: Vec<HostSupply>,
@@ -300,8 +297,6 @@ struct RawHostsConfig {
 struct RawRemoteHostConfig {
     hostname: String,
     expected_host_name: Option<String>,
-    #[serde(default)]
-    expected_node_id: Option<NodeId>,
     user: Option<String>,
     ssh_multiplex: Option<bool>,
     #[serde(default)]
@@ -333,7 +328,6 @@ impl<'de> Deserialize<'de> for HostsConfig {
                     RemoteHostConfig {
                         hostname: host.hostname,
                         expected_host_name,
-                        expected_node_id: host.expected_node_id,
                         user: host.user,
                         ssh_multiplex: host.ssh_multiplex,
                         ssh_host: host.ssh_host,

@@ -25,7 +25,7 @@ use std::{
 use flotilla_agent::{ClaudeCodeHookTransport, CLAUDE_CODE_HOOK_TOKEN_ENV, CLAUDE_CODE_HOOK_URL_ENV};
 use flotilla_client::SocketDaemon;
 use flotilla_daemon_api::daemon::DaemonHandle;
-use flotilla_protocol::{commands::CommandValue, AgentHookTerminalRef, Command, CommandAction};
+use flotilla_protocol::{commands::CommandValue, versions::Interface, AgentHookTerminalRef, Command, CommandAction};
 use flotilla_transport::traffic::{self, Tracked};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -143,9 +143,10 @@ impl CrewLink<'_> {
     /// the crew tries again.
     async fn connect(&self) -> Result<Arc<SocketDaemon>, String> {
         let claims = flotilla_protocol::crew_claims_from(|key| self.identity.claim(key));
+        let interface = if self.fleet.on_host(self.environment) { Interface::ClientSocket } else { Interface::Vessel };
         self.patiently(|socket| {
             let claims = claims.clone();
-            async move { SocketDaemon::connect_with_crew_claims(&socket, claims).await }
+            async move { SocketDaemon::connect_with_crew_claims(&socket, interface, claims).await }
         })
         .await
     }

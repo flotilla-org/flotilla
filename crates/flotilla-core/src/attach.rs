@@ -780,11 +780,6 @@ impl<'a> AttachResolver<'a> {
         reference: &str,
         seat: AttachMode,
     ) -> Result<ResolvedAttachPlan, String> {
-        let next_hop = self.host_registry.next_hop_host_for_target_host(target_host).await?.unwrap_or_else(|| target_host.clone());
-        if next_hop == *self.host_name {
-            return Err(format!("unreachable next hop for host '{target_host}': route points back to local host"));
-        }
-
         let hosts = self.config.load_hosts()?;
         let connections = hosts
             .hosts
@@ -800,9 +795,9 @@ impl<'a> AttachResolver<'a> {
         let resolver = SshRemoteHopResolver::new(self.config.base_path().clone(), connections);
         let command = recursive_attach_command(target_host, reference, seat);
         resolver
-            .one_hop_command_args(&next_hop, command)
+            .one_hop_command_args(target_host, command)
             .map(ResolvedAttachPlan::command)
-            .map_err(|err| format!("unreachable next hop '{next_hop}' for host '{target_host}': {err}"))
+            .map_err(|err| format!("host '{target_host}' is unreachable over SSH: {err}"))
     }
 
     pub(super) async fn route_remote_attach_binding(&self, binding: &AttachBinding) -> Result<ResolvedAttachPlan, String> {
@@ -1604,14 +1599,8 @@ mod tests {
     ) -> (Arc<InProcessDaemon>, ResourceReads, tempfile::TempDir) {
         let temp = tempfile::tempdir().expect("tempdir");
         std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"attach-test\"\n").expect("daemon config");
-        let daemon = InProcessDaemon::new(
-            Vec::new(),
-            Arc::new(ConfigStore::with_base(temp.path())),
-            discovery,
-            HostName::new("local"),
-            std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-        )
-        .await;
+        let daemon =
+            InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), discovery, HostName::new("local")).await;
         let reads = daemon.resource_reads();
         flotilla_engine_messages_testkit::designate_fleet(&reads, "flotilla").await;
         (daemon, reads, temp)
@@ -1969,7 +1958,6 @@ mod tests {
                     Arc::new(ConfigStore::with_base(temp.path())),
                     fake_discovery(false),
                     HostName::new("local"),
-                    Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
                 )
                 .await;
                 daemon.install_lifecycle_reads(engine.reads()).expect("engine reads");

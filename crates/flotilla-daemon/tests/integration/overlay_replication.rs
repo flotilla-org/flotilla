@@ -6,7 +6,7 @@ use flotilla_daemon::runtime::DaemonRuntime;
 use flotilla_daemon::runtime::RuntimeOptions;
 use flotilla_daemon_testkit::server::spawn_in_memory_request_topology;
 use flotilla_discovery_testkit::fake_discovery;
-use flotilla_protocol::{FleetStaleness, HostName, PeerConnectionState, QueryId, Relationship, SubjectKind};
+use flotilla_protocol::{FleetStaleness, HostName, QueryId, Relationship, SubjectKind};
 use flotilla_resources::{
     terminal_records::{TerminalLaunchRequest, TerminalLaunchSource},
     Checkout, CheckoutSpec, Convoy, ConvoyRepositorySpec, ConvoySpec, ConvoyStatus, Host, HostSpec, HostStatus, InputMeta,
@@ -22,21 +22,15 @@ fn config(path: std::path::PathBuf, machine_id: &str) -> Arc<ConfigStore> {
 }
 
 async fn daemon(path: std::path::PathBuf, machine_id: &str, host: &str) -> Arc<InProcessDaemon> {
-    InProcessDaemon::new(
-        vec![],
-        config(path, machine_id),
-        fake_discovery(false),
-        HostName::new(host),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await
+    InProcessDaemon::new(vec![], config(path, machine_id), fake_discovery(false), HostName::new(host)).await
 }
 
 /// Waits until `at` holds `home`'s own Host, written at its home and replicated through the
-/// engine store's change stream, and returns it.
+/// engine store's change stream, and returns it once `at` presents it, as the runtime's host
+/// description projection does on each change of a Host.
 async fn await_host_replica(at: &InProcessDaemon, home: &InProcessDaemon) -> flotilla_resources::ResourceObject<Host> {
     let name = home.local_host_id().expect("home host id").to_string();
-    tokio::time::timeout(Duration::from_secs(5), async {
+    let host = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let hosts = at.resource_reads().listed::<Host>().listed("flotilla").await.expect("list host sources");
             if let Some(host) = hosts.into_iter().find(|host| {
@@ -45,11 +39,13 @@ async fn await_host_replica(at: &InProcessDaemon, home: &InProcessDaemon) -> flo
             }) {
                 break host.object;
             }
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
-    .unwrap_or_else(|_| panic!("{} did not replicate its Host to {}", home.host_name(), at.host_name()))
+    .unwrap_or_else(|_| panic!("{} did not replicate its Host to {}", home.host_name(), at.host_name()));
+    at.refresh_resource_host_summaries().await.expect("present host descriptions");
+    host
 }
 
 // A host's self-report reaches its peers' fleet health. On the engine (ADR 0064) a Host keeps
@@ -66,7 +62,11 @@ async fn daemons_expose_remote_host_self_report_in_fleet_health() {
     let reported_at = flotilla_resources::clock::now();
     let feta_hosts = feta.resource_reads().listed::<Host>();
     let feta_host = feta_hosts
-        .create("flotilla", &InputMeta::builder().name(feta_host_id.clone()).build(), HostSpec::default())
+        .create(
+            "flotilla",
+            &InputMeta::builder().name(feta_host_id.clone()).build(),
+            HostSpec { display_name: feta.host_name().to_string(), ..HostSpec::default() },
+        )
         .await
         .expect("create feta host self-report");
     feta_hosts
@@ -75,6 +75,7 @@ async fn daemons_expose_remote_host_self_report_in_fleet_health() {
             &feta_host_id,
             &feta_host.metadata.resource_version,
             &HostStatus {
+                description: Some(feta.local_host_description().await),
                 heartbeat_at: Some(reported_at),
                 ready: true,
                 daemon_generation: Some("feta-generation".to_string()),
@@ -95,7 +96,7 @@ async fn daemons_expose_remote_host_self_report_in_fleet_health() {
 
     assert_eq!(row.daemon_generation.as_deref(), Some("feta-generation"));
     assert!(row.heartbeat_at.is_some_and(|heard| heard >= reported_at), "the heartbeat is when feta was last heard: {row:?}");
-    assert_eq!(row.link, PeerConnectionState::Connected);
+    assert!(row.linked, "kiwi follows feta through its front door: {row:?}");
     drop(topology);
 }
 
@@ -110,7 +111,11 @@ async fn fleet_list_and_health_include_replicated_remote_crew_without_snapshot_f
     let feta_host_id = feta.local_host_id().expect("feta host id").to_string();
     let feta_hosts = feta.resource_reads().listed::<Host>();
     let host = feta_hosts
-        .create("flotilla", &InputMeta::builder().name(feta_host_id.clone()).build(), HostSpec::default())
+        .create(
+            "flotilla",
+            &InputMeta::builder().name(feta_host_id.clone()).build(),
+            HostSpec { display_name: feta.host_name().to_string(), ..HostSpec::default() },
+        )
         .await
         .expect("create feta host");
     feta_hosts
@@ -119,6 +124,7 @@ async fn fleet_list_and_health_include_replicated_remote_crew_without_snapshot_f
             &feta_host_id,
             &host.metadata.resource_version,
             &HostStatus {
+                description: Some(feta.local_host_description().await),
                 heartbeat_at: Some(flotilla_resources::clock::now()),
                 daemon_generation: Some("feta-generation".to_string()),
                 ready: true,
@@ -156,19 +162,18 @@ async fn fleet_list_and_health_include_replicated_remote_crew_without_snapshot_f
     });
 
     let topology = spawn_in_memory_request_topology(Arc::clone(&kiwi), Arc::clone(&feta)).await.expect("connect daemons");
+    await_host_replica(&kiwi, &feta).await;
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let list = kiwi.fleet_list_internal().await.expect("fleet list");
             if list.rows.iter().any(|row| row.session.as_deref() == Some("feta-session")) {
                 break;
             }
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
     .expect("remote crew did not appear in fleet list");
-    // The Host travels the engine store's change stream, beside the old store's replication.
-    await_host_replica(&kiwi, &feta).await;
     let list = kiwi.fleet_list_internal().await.expect("fleet list");
     let row = list.rows.iter().find(|row| row.session.as_deref() == Some("feta-session")).expect("feta crew row");
     assert_eq!(row.host, HostName::new("feta"));
@@ -378,15 +383,9 @@ async fn a_replica_delete_of_an_engine_record_is_refused_naming_its_home() {
         .expect("create feta's Host at its home");
     let link = spawn_in_memory_request_topology(Arc::clone(&kiwi), Arc::clone(&feta)).await.expect("connect kiwi and feta");
     let host = await_host_replica(&kiwi, &feta).await;
-    // A replica delete is offered only for a disconnected origin. Dropping the in-memory link
-    // stops both peer runtimes, which leaves no runtime to publish the loss, so it is published
-    // here as the runtime publishes it on a lost link.
+    // A replica delete is offered only for an origin no longer followed: dropping the link stops
+    // the following.
     drop(link);
-    kiwi.publish_peer_connection_status(
-        &flotilla_protocol::NodeInfo::new(feta.node_id().clone(), "feta".to_string()),
-        PeerConnectionState::Disconnected,
-    )
-    .await;
 
     let mut events = kiwi.subscribe();
     let command_id = kiwi
@@ -498,7 +497,7 @@ async fn remote_checkout_queries_and_independent_attach_targets_follow_their_hos
                 if rows.len() == 2 && rows.iter().any(|row| row.host == HostName::new("feta") && row.branch == branch) {
                     break;
                 }
-                tokio::task::yield_now().await;
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
@@ -515,7 +514,7 @@ async fn remote_checkout_queries_and_independent_attach_targets_follow_their_hos
             if let Ok(resolved) = kiwi.resolve_attach_command_on_host_internal("terminal-independent", Some(&HostName::new("feta"))).await {
                 break resolved;
             }
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
@@ -552,7 +551,7 @@ async fn remote_checkout_queries_and_independent_attach_targets_follow_their_hos
             if rows.len() == 1 && rows[0].host == HostName::new("kiwi") && detached {
                 break;
             }
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
@@ -573,7 +572,11 @@ async fn attach_routes_by_session_host_when_convoy_is_homed_elsewhere() {
     let feta_host_id = feta.local_host_id().expect("feta host id").to_string();
     let feta_hosts = feta.resource_reads().listed::<Host>();
     let host = feta_hosts
-        .create("flotilla", &InputMeta::builder().name(feta_host_id.clone()).build(), HostSpec::default())
+        .create(
+            "flotilla",
+            &InputMeta::builder().name(feta_host_id.clone()).build(),
+            HostSpec { display_name: feta.host_name().to_string(), ..HostSpec::default() },
+        )
         .await
         .expect("feta host");
     feta_hosts
@@ -581,7 +584,12 @@ async fn attach_routes_by_session_host_when_convoy_is_homed_elsewhere() {
             "flotilla",
             &feta_host_id,
             &host.metadata.resource_version,
-            &HostStatus { heartbeat_at: Some(flotilla_resources::clock::now()), ready: true, ..HostStatus::default() },
+            &HostStatus {
+                description: Some(feta.local_host_description().await),
+                heartbeat_at: Some(flotilla_resources::clock::now()),
+                ready: true,
+                ..HostStatus::default()
+            },
         )
         .await
         .expect("feta heartbeat");
@@ -638,11 +646,12 @@ async fn attach_routes_by_session_host_when_convoy_is_homed_elsewhere() {
             if !sessions.is_empty() && !convoys.is_empty() {
                 break;
             }
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
     .expect("replication");
+    await_host_replica(&kiwi, &feta).await;
 
     let feta_name = HostName::new("feta");
     for reference in ["coder@flotilla", convoy.as_str()] {
@@ -797,14 +806,7 @@ mod governor_template {
             std::fs::write(config_path.join("daemon.toml"), format!("machine_id = \"{host}\"\n[admission]\nfree_space_floor_gib = 0\n"))
                 .expect("machine identity");
             let config = Arc::new(ConfigStore::with_base(config_path));
-            let daemon = InProcessDaemon::new(
-                vec![],
-                config,
-                fake_discovery(false),
-                HostName::new(host),
-                std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-            )
-            .await;
+            let daemon = InProcessDaemon::new(vec![], config, fake_discovery(false), HostName::new(host)).await;
             roots.push((daemon, ()));
         }
         let feta = &roots[0].0;

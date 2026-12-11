@@ -27,26 +27,13 @@ async fn modern_remote_nudge_uses_ordinary_message_admission() {
     let home_dir = tempfile::tempdir().expect("home config");
     std::fs::write(home_dir.path().join("daemon.toml"), "machine_id = \"home\"\n").expect("home identity");
     let home_daemon = Arc::new(
-        InProcessDaemon::new(
-            Vec::new(),
-            Arc::new(ConfigStore::with_base(home_dir.path())),
-            fake_discovery(false),
-            HostName::local(),
-            std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-        )
-        .await,
+        InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(home_dir.path())), fake_discovery(false), HostName::local()).await,
     );
     let placement_dir = tempfile::tempdir().expect("placement config");
     std::fs::write(placement_dir.path().join("daemon.toml"), "machine_id = \"placement\"\n").expect("placement identity");
     let placement_daemon = Arc::new(
-        InProcessDaemon::new(
-            Vec::new(),
-            Arc::new(ConfigStore::with_base(placement_dir.path())),
-            fake_discovery(false),
-            HostName::local(),
-            std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-        )
-        .await,
+        InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(placement_dir.path())), fake_discovery(false), HostName::local())
+            .await,
     );
 
     let home = home_daemon.resource_reads();

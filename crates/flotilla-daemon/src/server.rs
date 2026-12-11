@@ -5,11 +5,8 @@ mod environment_connection;
 pub mod environment_sockets;
 mod environment_supervision;
 mod http;
-mod peer_connection;
-pub mod peer_runtime;
 pub mod remote_commands;
 mod request_dispatch;
-mod shared;
 mod tables;
 mod tender_callers;
 mod verbs;
@@ -18,11 +15,10 @@ pub use http::{HookEndpoint, HookLaunch};
 pub use tender_callers::{main_socket_caller, MainSocketCaller};
 
 use std::{
-    collections::HashMap,
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicUsize, Ordering},
         Arc,
     },
     time::Duration,
@@ -34,27 +30,19 @@ use flotilla_core::in_process::InProcessDaemon;
 use flotilla_discovery::DiscoveryRuntime;
 use flotilla_protocol::{
     versions::{Interface, VersionRange},
-    ConfigLabel, ConnectionRole, EnvironmentId, GoodbyeReason, HostName, Message, NodeId,
+    ConnectionRole, EnvironmentId, HostName, Message,
 };
 use flotilla_store::load_metrics::{attributed, caller as reads_caller};
 use flotilla_transport::message::{unix_message_session_with_prefix, MessageSession};
 use tokio::{
     net::UnixListener,
-    sync::{mpsc, watch, Mutex, Notify},
+    sync::{mpsc, watch, Notify},
     task::JoinSet,
 };
 use tracing::{debug, error, info, warn};
 
-use self::{
-    client_connection::ClientConnection,
-    environment_sockets::EnvironmentSocketRegistry,
-    peer_connection::PeerConnection,
-    peer_runtime::PeerRuntime,
-    remote_commands::{ForwardedCommandMap, PendingRemoteCancelMap, PendingRemoteCommandMap, RemoteCommandRouter},
-    shared::{sync_peer_query_state, SocketPeerSender},
-};
+use self::{client_connection::ClientConnection, environment_sockets::EnvironmentSocketRegistry, remote_commands::RemoteCommandRouter};
 use crate::{
-    peer::{ConnectionDirection, ConnectionMeta, InboundPeerEnvelope, PeerManager, SshTransport, SshTransportPaths},
     startup::{phase, result_phase},
     DAEMON_SOCKET_DISCOVERY_RELATIVE_PATH,
 };
@@ -119,97 +107,8 @@ impl AcceptErrorBackoff {
     }
 }
 
-/// Notification sent from connection sites to the outbound task when a
-/// peer connects or reconnects. The outbound task responds by sending
-/// current local state for all repos to the specific peer.
-///
-/// Public construction lets dev-only testkits and integration tests drive
-/// the outbound task.
-#[visibility::make(pub)]
-pub(crate) struct PeerConnectedNotice {
-    pub peer: NodeId,
-    pub generation: u64,
-}
-
-/// Lifecycle event sent from connection sites to the outbound task.
-///
-/// `Connected` drives outbound state sync for the connection's generation.
-#[visibility::make(pub)]
-pub(crate) enum PeerConnectionEvent {
-    Connected(PeerConnectedNotice),
-}
-
-pub fn build_remote_command_router(daemon: &Arc<InProcessDaemon>, peer_manager: &Arc<Mutex<PeerManager>>) -> RemoteCommandRouter {
-    let pending_remote_commands: PendingRemoteCommandMap = Arc::new(Mutex::new(HashMap::new()));
-    let forwarded_commands: ForwardedCommandMap = Arc::new(Mutex::new(HashMap::new()));
-    let pending_remote_cancels: PendingRemoteCancelMap = Arc::new(Mutex::new(HashMap::new()));
-    RemoteCommandRouter::new(
-        Arc::clone(daemon),
-        Arc::clone(peer_manager),
-        pending_remote_commands,
-        forwarded_commands,
-        pending_remote_cancels,
-        Arc::new(AtomicU64::new(1 << 62)),
-    )
-}
-
-fn build_peer_manager(
-    daemon: &Arc<InProcessDaemon>,
-    config: &ConfigStore,
-    local_daemon_socket_path: &Path,
-) -> Result<Arc<Mutex<PeerManager>>, String> {
-    let host_name = daemon.host_name().clone();
-    let local_node_id = daemon.node_id().clone();
-    let hosts_config = config.load_hosts()?;
-
-    let peer_count = hosts_config.hosts.values().filter(|host| !host.ssh_host).count();
-    let mut peer_manager = PeerManager::new(local_node_id.clone());
-    let command_runner = daemon.local_command_runner().ok_or_else(|| "local command runner unavailable".to_string())?;
-    for (name, host_config) in hosts_config.hosts {
-        if host_config.ssh_host {
-            continue;
-        }
-        let expected_host_name = HostName::new(&host_config.expected_host_name);
-        let expected_node_id = host_config.expected_node_id.clone();
-        match SshTransport::new(
-            local_node_id.clone(),
-            host_name.to_string(),
-            ConfigLabel(name.clone()),
-            host_config,
-            expected_node_id.clone(),
-            daemon.session_id(),
-            Arc::clone(&command_runner),
-            SshTransportPaths { state_dir: config.state_dir().as_path(), daemon_socket: local_daemon_socket_path },
-        ) {
-            Ok(transport) => {
-                peer_manager.add_configured_target(ConfigLabel(name), expected_host_name, expected_node_id, Box::new(transport));
-            }
-            Err(e) => {
-                warn!(host = %name, err = %e, "skipping peer with invalid host name");
-            }
-        }
-    }
-
-    info!(host = %host_name, %peer_count, "initialized PeerManager");
-
-    Ok(Arc::new(Mutex::new(peer_manager)))
-}
-
-pub fn spawn_embedded_peer_networking(daemon: Arc<InProcessDaemon>, config: &ConfigStore) -> Result<tokio::task::JoinHandle<()>, String> {
-    let local_daemon_socket_path = flotilla_paths::path_policy::daemon_socket_path(config.base_path().as_path());
-    let peer_manager = build_peer_manager(&daemon, config, local_daemon_socket_path.as_path())?;
-    {
-        let daemon = Arc::clone(&daemon);
-        let peer_manager = Arc::clone(&peer_manager);
-        tokio::spawn(async move {
-            sync_peer_query_state(&peer_manager, &daemon).await;
-        });
-    }
-    let (inbound_peer_tx, inbound_peer_rx) = mpsc::channel(256);
-    let remote_command_router = build_remote_command_router(&daemon, &peer_manager);
-    let (handle, _peer_connected_tx) =
-        spawn_peer_networking_runtime(daemon, peer_manager, Some(inbound_peer_rx), inbound_peer_tx, remote_command_router);
-    Ok(handle)
+pub fn build_remote_command_router(daemon: &Arc<InProcessDaemon>) -> RemoteCommandRouter {
+    RemoteCommandRouter::new(Arc::clone(daemon))
 }
 
 /// A declared loopback HTTP listen address, resolved and checked at startup (ADR 0065).
@@ -257,11 +156,6 @@ pub struct DaemonServer {
     shutdown_tx: watch::Sender<bool>,
     shutdown_rx: watch::Receiver<bool>,
     startup_ready: watch::Sender<bool>,
-    /// Channel for inbound peer wire messages tagged with connection authority.
-    inbound_peer_tx: mpsc::Sender<InboundPeerEnvelope>,
-    inbound_peer_rx: Option<mpsc::Receiver<InboundPeerEnvelope>>,
-    /// Manages live connections and routing between remote peer hosts.
-    peer_manager: Arc<Mutex<PeerManager>>,
     remote_command_router: RemoteCommandRouter,
     agent_state_store: SharedAgentStateStore,
     /// Registry of per-environment sockets, populated by provisioning/adoption
@@ -320,15 +214,14 @@ pub struct EnvironmentFrontDoor {
 
 impl EnvironmentFrontDoor {
     /// A front door for `daemon` alone, whose sockets live under `directory`: its HTTP router
-    /// serves the hook routes with `hooks`, and its commands have no peers to route to.
+    /// serves the hook routes with `hooks`.
     pub fn for_daemon(
         daemon: &Arc<InProcessDaemon>,
         hooks: HookEndpoint,
         directory: flotilla_protocol::DaemonHostPath,
         shutdown: watch::Receiver<bool>,
     ) -> Self {
-        let peer_manager = Arc::new(Mutex::new(PeerManager::new(daemon.node_id().clone())));
-        let router = build_remote_command_router(daemon, &peer_manager);
+        let router = build_remote_command_router(daemon);
         let logins = Arc::new(http::LoginStore::new(daemon.clock_for_scenarios()));
         let http_router =
             http::HttpRouter::for_daemon(Arc::clone(daemon), logins, http::ListenerOrigin::default()).with_hooks(hooks).into_router();
@@ -444,7 +337,7 @@ impl DaemonServer {
     /// Create a new daemon server.
     ///
     /// `repo_paths` — initial repos to track.
-    /// `config` — daemon configuration store, used for hostname and peer config.
+    /// `config` — daemon configuration store, used for the hostname.
     /// `discovery` — discovery runtime used to initialize tracked repos.
     /// `socket_path` — path to the Unix domain socket.
     /// `idle_timeout` — how long to wait after the last active connection disconnects before shutting down.
@@ -494,19 +387,15 @@ impl DaemonServer {
                 discovery,
                 host_name.clone(),
                 Arc::new(flotilla_resources::SystemClock),
-                std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
                 engine,
             ),
         )
         .await?;
-        let peer_manager = build_peer_manager(&daemon, &config, &socket_path)?;
-        phase("sync_peer_query_state", sync_peer_query_state(&peer_manager, &daemon)).await;
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let (shutdown_request_tx, shutdown_request_rx) = mpsc::unbounded_channel();
-        let (inbound_peer_tx, inbound_peer_rx) = mpsc::channel(256);
 
         let agent_state_store = Arc::clone(daemon.agent_state_store());
-        let remote_command_router = build_remote_command_router(&daemon, &peer_manager);
+        let remote_command_router = build_remote_command_router(&daemon);
         let logins = Arc::new(http::LoginStore::new(daemon.clock_for_scenarios()));
         let tcp_origin = http::ListenerOrigin::default();
         let state_dir = config.state_dir().as_path().to_path_buf();
@@ -530,9 +419,6 @@ impl DaemonServer {
             shutdown_tx,
             shutdown_rx,
             startup_ready: watch::channel(false).0,
-            inbound_peer_tx,
-            inbound_peer_rx: Some(inbound_peer_rx),
-            peer_manager,
             remote_command_router,
             agent_state_store,
             environment_sockets: Arc::new(tokio::sync::Mutex::new(EnvironmentSocketRegistry::new())),
@@ -558,14 +444,6 @@ impl DaemonServer {
     pub fn with_tender_runtime(mut self, runtime: Result<PathBuf, String>) -> Self {
         self.tender_runtime = Arc::new(runtime);
         self
-    }
-
-    /// Take the receiver for inbound peer wire messages.
-    ///
-    /// Returns `Some` on the first call, `None` thereafter. The PeerManager
-    /// consumes this to process data arriving from peer daemons.
-    pub fn take_inbound_peer_rx(&mut self) -> Option<mpsc::Receiver<InboundPeerEnvelope>> {
-        self.inbound_peer_rx.take()
     }
 
     /// The hook endpoint crew launches deliver Claude Code hooks to: through a vessel's
@@ -647,9 +525,6 @@ impl DaemonServer {
         // can get FLOTILLA_DAEMON_SOCKET injected.
         self.daemon.set_daemon_socket_path(self.socket_path.clone()).await;
 
-        // Take the inbound receiver before destructuring self.
-        let inbound_peer_rx = self.take_inbound_peer_rx();
-
         let daemon = self.daemon;
         let client_count = self.client_count;
         let shutdown_tx = self.shutdown_tx;
@@ -658,7 +533,6 @@ impl DaemonServer {
         let mut shutdown_request_rx = self.shutdown_request_rx.take().expect("shutdown request receiver available once");
         let idle_timeout = self.idle_timeout;
         let client_notify = self.client_notify;
-        let inbound_peer_tx = self.inbound_peer_tx;
         let agent_state_store = self.agent_state_store;
         let remote_command_router = self.remote_command_router;
         let http_router = self.http_router;
@@ -686,16 +560,6 @@ impl DaemonServer {
             }
         });
 
-        let peer_manager = self.peer_manager;
-        let (peer_runtime_handle, peer_connected_tx) = PeerRuntime::new(
-            Arc::clone(&daemon),
-            Arc::clone(&peer_manager),
-            inbound_peer_rx,
-            inbound_peer_tx.clone(),
-            remote_command_router.clone(),
-        )
-        .spawn();
-
         // SIGTERM handler
         let mut sigterm =
             tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("failed to register SIGTERM handler");
@@ -722,10 +586,7 @@ impl DaemonServer {
                             let client_count = Arc::clone(&client_count);
                             let client_notify = Arc::clone(&client_notify);
                             let shutdown_rx = shutdown_rx.clone();
-                            let inbound_peer_tx = inbound_peer_tx.clone();
-                            let peer_manager = Arc::clone(&peer_manager);
                             let remote_command_router = remote_command_router.clone();
-                            let peer_connected_tx = peer_connected_tx.clone();
                             let agent_state_store = Arc::clone(&agent_state_store);
                             let http_router = http_router.clone();
                             let tender_runtime = Arc::clone(&tender_runtime);
@@ -743,12 +604,9 @@ impl DaemonServer {
                                     daemon,
                                     shutdown_request_tx,
                                     shutdown_rx,
-                                    inbound_peer_tx,
-                                    peer_manager,
                                     remote_command_router,
                                     client_count,
                                     client_notify,
-                                    peer_connected_tx,
                                     agent_state_store,
                                     None,
                                     host,
@@ -797,20 +655,8 @@ impl DaemonServer {
             }
         }
 
-        // Stop peer reconnect loops deliberately and tell every connected peer
-        // why the transport is closing before connection tasks see shutdown.
-        let peer_senders = peer_manager.lock().await.active_peer_senders();
-        for (peer, sender) in peer_senders {
-            if let Err(error) = sender.retire(GoodbyeReason::Shutdown).await {
-                warn!(%peer, %error, "failed to send shutdown goodbye to peer");
-            }
-        }
-        peer_manager.lock().await.disconnect_all().await;
-        peer_runtime_handle.abort();
-        let _ = peer_runtime_handle.await;
-
         // SIGINT/SIGTERM enter the common path without having touched the
-        // channel. Broadcasting here closes client, peer, handshake, and HTTP
+        // channel. Broadcasting here closes client, handshake, and HTTP
         // connection handlers after any request they are currently serving.
         let _ = shutdown_tx.send(true);
         while let Some(result) = connection_tasks.join_next().await {
@@ -883,16 +729,6 @@ fn publish_socket_path(discovery_path: &Path, socket_path: &Path) -> Result<(), 
     Ok(())
 }
 
-fn spawn_peer_networking_runtime(
-    daemon: Arc<InProcessDaemon>,
-    peer_manager: Arc<Mutex<PeerManager>>,
-    inbound_peer_rx: Option<mpsc::Receiver<InboundPeerEnvelope>>,
-    inbound_peer_tx: mpsc::Sender<InboundPeerEnvelope>,
-    remote_command_router: RemoteCommandRouter,
-) -> (tokio::task::JoinHandle<()>, mpsc::UnboundedSender<PeerConnectionEvent>) {
-    PeerRuntime::new(daemon, peer_manager, inbound_peer_rx, inbound_peer_tx, remote_command_router).spawn()
-}
-
 /// Handle a single client connection.
 ///
 /// `environment_context` — when `Some(id)`, this connection was accepted on a
@@ -906,12 +742,9 @@ async fn handle_client(
     daemon: Arc<InProcessDaemon>,
     shutdown_request_tx: mpsc::UnboundedSender<()>,
     shutdown_rx: watch::Receiver<bool>,
-    inbound_peer_tx: mpsc::Sender<InboundPeerEnvelope>,
-    peer_manager: Arc<Mutex<PeerManager>>,
     remote_command_router: RemoteCommandRouter,
     client_count: Arc<AtomicUsize>,
     client_notify: Arc<Notify>,
-    peer_connected_tx: mpsc::UnboundedSender<PeerConnectionEvent>,
     agent_state_store: SharedAgentStateStore,
     environment_context: Option<EnvironmentId>,
 ) {
@@ -923,12 +756,9 @@ async fn handle_client(
         daemon,
         shutdown_request_tx,
         shutdown_rx,
-        inbound_peer_tx,
-        peer_manager,
         remote_command_router,
         client_count,
         client_notify,
-        peer_connected_tx,
         agent_state_store,
         environment_context,
         None,
@@ -943,12 +773,9 @@ async fn handle_client_with_caller(
     daemon: Arc<InProcessDaemon>,
     shutdown_request_tx: mpsc::UnboundedSender<()>,
     shutdown_rx: watch::Receiver<bool>,
-    inbound_peer_tx: mpsc::Sender<InboundPeerEnvelope>,
-    peer_manager: Arc<Mutex<PeerManager>>,
     remote_command_router: RemoteCommandRouter,
     client_count: Arc<AtomicUsize>,
     client_notify: Arc<Notify>,
-    peer_connected_tx: mpsc::UnboundedSender<PeerConnectionEvent>,
     agent_state_store: SharedAgentStateStore,
     environment_context: Option<EnvironmentId>,
     host: Option<flotilla_protocol::CallerHost>,
@@ -984,12 +811,9 @@ async fn handle_client_with_caller(
         daemon,
         shutdown_request_tx,
         shutdown_rx,
-        inbound_peer_tx,
-        peer_manager,
         remote_command_router,
         client_count,
         client_notify,
-        peer_connected_tx,
         agent_state_store,
         environment_context,
         identity,
@@ -1027,12 +851,9 @@ async fn handle_client_session(
     daemon: Arc<InProcessDaemon>,
     shutdown_request_tx: mpsc::UnboundedSender<()>,
     shutdown_rx: watch::Receiver<bool>,
-    inbound_peer_tx: mpsc::Sender<InboundPeerEnvelope>,
-    peer_manager: Arc<Mutex<PeerManager>>,
     remote_command_router: RemoteCommandRouter,
     client_count: Arc<AtomicUsize>,
     client_notify: Arc<Notify>,
-    peer_connected_tx: mpsc::UnboundedSender<PeerConnectionEvent>,
     agent_state_store: SharedAgentStateStore,
     environment_context: Option<EnvironmentId>,
 ) {
@@ -1041,12 +862,9 @@ async fn handle_client_session(
         daemon,
         shutdown_request_tx,
         shutdown_rx,
-        inbound_peer_tx,
-        peer_manager,
         remote_command_router,
         client_count,
         client_notify,
-        peer_connected_tx,
         agent_state_store,
         environment_context,
         None,
@@ -1100,11 +918,9 @@ pub async fn serve_main_http(
 pub struct MainHttp(axum::Router);
 
 impl MainHttp {
-    /// `daemon`'s router, serving hooks with `hooks`; its commands have no peers to route to, and
-    /// a shutdown they ask for goes nowhere.
+    /// `daemon`'s router, serving hooks with `hooks`; a shutdown its commands ask for goes nowhere.
     pub fn for_daemon(daemon: &Arc<InProcessDaemon>, hooks: HookEndpoint, socket_path: PathBuf) -> Self {
-        let peer_manager = Arc::new(Mutex::new(PeerManager::new(daemon.node_id().clone())));
-        let commands = build_remote_command_router(daemon, &peer_manager);
+        let commands = build_remote_command_router(daemon);
         let (shutdown_requests, _) = mpsc::unbounded_channel();
         let logins = Arc::new(http::LoginStore::new(daemon.clock_for_scenarios()));
         let router = http::HttpRouter::for_daemon(Arc::clone(daemon), logins, http::ListenerOrigin::default())
@@ -1136,12 +952,9 @@ pub async fn handle_client_session_with_caller(
     daemon: Arc<InProcessDaemon>,
     shutdown_request_tx: mpsc::UnboundedSender<()>,
     shutdown_rx: watch::Receiver<bool>,
-    inbound_peer_tx: mpsc::Sender<InboundPeerEnvelope>,
-    peer_manager: Arc<Mutex<PeerManager>>,
     remote_command_router: RemoteCommandRouter,
     client_count: Arc<AtomicUsize>,
     client_notify: Arc<Notify>,
-    peer_connected_tx: mpsc::UnboundedSender<PeerConnectionEvent>,
     agent_state_store: SharedAgentStateStore,
     environment_context: Option<EnvironmentId>,
     caller: Option<flotilla_protocol::CommandCaller>,
@@ -1151,12 +964,9 @@ pub async fn handle_client_session_with_caller(
         daemon,
         shutdown_request_tx,
         shutdown_rx,
-        inbound_peer_tx,
-        peer_manager,
         remote_command_router,
         client_count,
         client_notify,
-        peer_connected_tx,
         agent_state_store,
         environment_context,
         CallerIdentity::Supplied(caller.map(Box::new)),
@@ -1186,12 +996,9 @@ async fn handle_client_session_with_identity(
     daemon: Arc<InProcessDaemon>,
     shutdown_request_tx: mpsc::UnboundedSender<()>,
     mut shutdown_rx: watch::Receiver<bool>,
-    inbound_peer_tx: mpsc::Sender<InboundPeerEnvelope>,
-    peer_manager: Arc<Mutex<PeerManager>>,
     remote_command_router: RemoteCommandRouter,
     client_count: Arc<AtomicUsize>,
     client_notify: Arc<Notify>,
-    peer_connected_tx: mpsc::UnboundedSender<PeerConnectionEvent>,
     agent_state_store: SharedAgentStateStore,
     environment_context: Option<EnvironmentId>,
     identity: CallerIdentity,
@@ -1234,13 +1041,12 @@ async fn handle_client_session_with_identity(
             crew_claims: _,
         } => {
             if environment_context.is_some() {
-                warn!("peer/client hello on per-environment socket is unsupported");
+                warn!("client hello on per-environment socket is unsupported");
                 return;
             }
 
             if connection_role == Some(ConnectionRole::Client) {
-                // Only framed clients use crew identity. Peer and HTTP authority
-                // remain on their existing transport-specific paths.
+                // Only framed clients use crew identity; HTTP authority stays on its own path.
                 let (caller, transport_bound) = match identity {
                     CallerIdentity::UnixPeer { peer, socket_path } => {
                         let namespace = daemon.provisioning_namespace().await;
@@ -1332,18 +1138,10 @@ async fn handle_client_session_with_identity(
                 .run_stateful(Arc::clone(&session), session_id, surface)
                 .await;
             } else {
-                if let CallerIdentity::Supplied(Some(caller)) = &identity {
-                    if caller.host.is_some() {
-                        let refusal = format!("{caller} may not connect as a peer");
-                        warn!(%refusal, "main socket caller refused");
-                        let _ = session.write(Message::error_response(0, refusal)).await;
-                        return;
-                    }
-                }
-                // Peer path (ConnectionRole::Peer or None) — existing behavior.
-                PeerConnection::new(daemon, shutdown_rx, inbound_peer_tx, peer_manager, peer_connected_tx, client_count, client_notify)
-                    .run(session, VersionRange::from_hello(protocol_version, oldest_version), node_id, display_name, session_id)
-                    .await;
+                // Hosts reach each other through their front doors, never this framed protocol.
+                let refusal = format!("{node_id} said Hello as no client: only clients speak the framed protocol");
+                warn!(%refusal, "main socket caller refused");
+                let _ = session.write(Message::error_response(0, refusal)).await;
             }
         }
         other => {

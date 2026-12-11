@@ -3,7 +3,6 @@ use std::{
     sync::{Arc, Barrier},
 };
 
-use flotilla_protocol::NodeId;
 use flotilla_resources::{RepositoryGitSpec, RepositoryProviderPreference, RepositorySpec, RepositoryVcsSpec};
 #[cfg(unix)]
 use hegel::generators as gs;
@@ -263,7 +262,6 @@ fn parse_hosts_config() {
 [hosts.desktop]
 hostname = "desktop.local"
 expected_host_name = "desktop"
-expected_node_id = "1b4d1d6b-f7b5-4c1c-8f61-6f2d8e4c91ab"
 user = "robert"
 
 [hosts.cloud]
@@ -274,7 +272,6 @@ expected_host_name = "cloud"
     assert_eq!(config.hosts.len(), 2);
     assert_eq!(config.hosts["desktop"].hostname, "desktop.local");
     assert_eq!(config.hosts["desktop"].expected_host_name, "desktop");
-    assert_eq!(config.hosts["desktop"].expected_node_id, Some(NodeId::new("1b4d1d6b-f7b5-4c1c-8f61-6f2d8e4c91ab")));
     assert_eq!(config.hosts["desktop"].user, Some("robert".into()));
     assert_eq!(config.hosts["cloud"].expected_host_name, "cloud");
     assert_eq!(config.hosts["cloud"].user, None);
@@ -290,7 +287,6 @@ hostname = "desktop.local"
     assert_eq!(config.hosts.len(), 1);
     assert_eq!(config.hosts["desktop"].hostname, "desktop.local");
     assert_eq!(config.hosts["desktop"].expected_host_name, "desktop");
-    assert_eq!(config.hosts["desktop"].expected_node_id, None);
     assert!(!config.hosts["desktop"].ssh_host);
 }
 
@@ -474,17 +470,12 @@ fn load_hosts_missing_file_returns_default() {
 fn load_hosts_from_file() {
     let dir = tempdir().unwrap();
     let base = dir.path();
-    std::fs::write(
-        base.join("hosts.toml"),
-        "[hosts.desktop]\nhostname = \"desktop.local\"\nexpected_host_name = \"desktop\"\nexpected_node_id = \"1b4d1d6b-f7b5-4c1c-8f61-6f2d8e4c91ab\"\n",
-    )
-    .unwrap();
+    std::fs::write(base.join("hosts.toml"), "[hosts.desktop]\nhostname = \"desktop.local\"\nexpected_host_name = \"desktop\"\n").unwrap();
     let store = ConfigStore::with_base(base);
     let config = store.load_hosts().unwrap();
     assert_eq!(config.hosts.len(), 1);
     assert_eq!(config.hosts["desktop"].hostname, "desktop.local");
     assert_eq!(config.hosts["desktop"].expected_host_name, "desktop");
-    assert_eq!(config.hosts["desktop"].expected_node_id, Some(NodeId::new("1b4d1d6b-f7b5-4c1c-8f61-6f2d8e4c91ab")));
 }
 
 #[test]

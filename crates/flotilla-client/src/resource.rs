@@ -5,8 +5,7 @@ use std::{
 
 use flotilla_daemon_api::daemon::DaemonHandle;
 use flotilla_protocol::{
-    Command, CommandAction, CommandValue, DaemonEvent, HostListEntry, NodeId, PeerConnectionState, ResourceCursor, ResourceReadEnvelope,
-    StepStatus,
+    Command, CommandAction, CommandValue, DaemonEvent, HostListEntry, NodeId, ResourceCursor, ResourceReadEnvelope, StepStatus,
 };
 use tokio::sync::broadcast;
 
@@ -329,7 +328,7 @@ fn sweep_roots_from_hosts(hosts: &[HostListEntry]) -> Result<Vec<SweepRoot>, Str
         let Some(host_id) = environment_id.host_id() else {
             continue;
         };
-        if !host.is_local && host.connection_status != PeerConnectionState::Connected {
+        if !host.linked {
             return Err(format!("cannot sweep while host {} ({host_id}) is unreachable", host.host_name));
         }
         let node = host.node.as_ref().ok_or_else(|| format!("cannot sweep host {} ({host_id}) without a node identity", host.host_name))?;
@@ -480,9 +479,7 @@ mod tests {
                 host_name: HostName::new(name),
                 node: Some(NodeInfo::new(NodeId::new(format!("root-{name}")), name)),
                 is_local: name == "a",
-                configured: name != "a",
-                connection_status: PeerConnectionState::Connected,
-                reconnect: None,
+                linked: true,
                 has_summary: true,
                 repo_count: 0,
             })
@@ -580,7 +577,7 @@ mod tests {
     #[test]
     fn dedup_sweep_refuses_an_unreachable_fleet_host() {
         let mut hosts = three_root_hosts();
-        hosts[1].connection_status = PeerConnectionState::Disconnected;
+        hosts[1].linked = false;
 
         let error = sweep_roots_from_hosts(&hosts).expect_err("unreachable host must abort inventory");
         assert!(error.contains("host-b"));

@@ -410,7 +410,13 @@ async fn a_crew_reaches_the_daemon_through_its_vessels_forward() {
         ("FLOTILLA_CREW_ID".to_string(), "another-crew".to_string()),
         ("FLOTILLA_TERMINAL_SESSION".to_string(), session.metadata.name.clone()),
     ]);
-    let refused = match flotilla_client::SocketDaemon::connect_with_crew_claims(&socket, forged).await {
+    let refused = match flotilla_client::SocketDaemon::connect_with_crew_claims(
+        &socket,
+        flotilla_protocol::versions::Interface::Vessel,
+        forged,
+    )
+    .await
+    {
         Ok(client) => {
             let query = CommandAction::QueryCrewCapabilities { context: Default::default() };
             let command = flotilla_protocol::Command::builder().action(query).build();
@@ -1851,7 +1857,7 @@ async fn apply_transport_fixtures(fleet: &TestDaemon, host: &str) {
     apply_json::<ConvoyEnsure>(fleet, &format!("{host}-ensure"), ensure).await;
 }
 
-// Both peer runtimes consume the real change stream. What each host made is
+// Both hosts follow the other's real change stream. What each host made is
 // listed at the other, as `flotilla get` shows it there, and home-local kinds
 // stay home.
 #[tokio::test(start_paused = true)]
@@ -1872,7 +1878,7 @@ async fn two_daemons_replicate_every_kind() {
     let (before_a, before_b) = tokio::join!(inventories(&a), inventories(&b));
     let unmade: Vec<_> = before_a.iter().filter(|(_, records)| records.is_empty()).map(|(kind, _)| *kind).collect();
     assert!(unmade.is_empty(), "every kind has a record to replicate: {unmade:?}");
-    let _peering = TestDaemon::peer(&a, &b).await;
+    let _peering = TestDaemon::link(&a, &b).await;
     assert_every_kind_replicated(&before_a, &before_b, &b).await;
     assert_every_kind_replicated(&before_b, &before_a, &a).await;
 }

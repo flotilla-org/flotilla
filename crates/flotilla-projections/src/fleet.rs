@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use flotilla_protocol::{
     result_set::{ConvoyRow, ResultSet, Rows},
     CanonicalHostId, ChangeStreamStatus, CredentialAttention, CredentialAttentionSeverity, FleetListRow, FleetObservationAgreement,
-    FleetStaleness, HostName, NodeId, PeerConnectionState,
+    FleetStaleness, HostName, NodeId,
 };
 use flotilla_resources::canonical_placement_host_ref_from_sources;
 use flotilla_resources::checkout_records::latest_launches;
@@ -55,7 +55,6 @@ pub struct ReplicatedHostReport {
 pub async fn replicated_host_reports(
     sources: &[ReadResourceObject<ResourceHost>],
     host_registry: &HostRegistry,
-    configured_by_node: &HashMap<NodeId, HostName>,
     streams: &HashMap<NodeId, ChangeStreamStatus>,
 ) -> HashMap<HostName, ReplicatedHostReport> {
     let mut reports = HashMap::<HostName, ReplicatedHostReport>::new();
@@ -64,10 +63,7 @@ pub async fn replicated_host_reports(
         if !is_host_self_report(source, host_registry).await {
             continue;
         }
-        let Some(host) = host_registry.host_name_for_node(origin_root).await.or_else(|| configured_by_node.get(origin_root).cloned())
-        else {
-            continue;
-        };
+        let Some(host) = host_registry.host_name_for_node(origin_root).await else { continue };
         let followed_at = streams.get(origin_root).and_then(|stream| stream.followed_at);
         if reports.get(&host).is_some_and(|existing| {
             existing.followed_at > followed_at || (existing.followed_at == followed_at && existing.host_id <= source.object.metadata.name)
@@ -400,7 +396,7 @@ impl FleetService {
             }
         }
         {
-            let reports = replicated_host_reports(&host_sources, host_registry, &HashMap::new(), &streams).await;
+            let reports = replicated_host_reports(&host_sources, host_registry, &streams).await;
             for row in &mut rows {
                 if row.host == self.host_name || !matches!(row.staleness, FleetStaleness::Local) {
                     continue;
@@ -479,27 +475,20 @@ pub fn host_credential_attention(
     attention
 }
 
+/// Whether the link this host's Tender reports and the host's own heartbeat agree: a linked host
+/// should be heartbeating, and an unlinked one should have fallen silent.
 pub fn fleet_observation_agreement(
-    link: &PeerConnectionState,
+    linked: bool,
     heartbeat_at: Option<DateTime<Utc>>,
     heartbeat_fresh: bool,
     daemon_generation: Option<&str>,
     is_local: bool,
 ) -> FleetObservationAgreement {
     if is_local {
-        return FleetObservationAgreement::Agree;
-    }
-    let link_disagrees = match link {
-        PeerConnectionState::Connected => !heartbeat_fresh,
-        PeerConnectionState::Disconnected | PeerConnectionState::Rejected { .. } => heartbeat_fresh,
-        PeerConnectionState::Connecting | PeerConnectionState::Reconnecting => false,
-    };
-    if link_disagrees {
+        FleetObservationAgreement::Agree
+    } else if linked != heartbeat_fresh {
         FleetObservationAgreement::Disagree
-    } else if heartbeat_at.is_none()
-        || matches!(link, PeerConnectionState::Connecting | PeerConnectionState::Reconnecting)
-        || daemon_generation.is_none()
-    {
+    } else if heartbeat_at.is_none() || daemon_generation.is_none() {
         FleetObservationAgreement::Unknown
     } else {
         FleetObservationAgreement::Agree
@@ -666,22 +655,11 @@ mod tests {
     #[test]
     fn agreement_distinguishes_disagreement_from_missing_evidence() {
         let now = flotilla_store_testkit::fixed_now();
-        assert_eq!(
-            fleet_observation_agreement(&PeerConnectionState::Connected, Some(now), true, Some("a"), false),
-            FleetObservationAgreement::Agree
-        );
-        assert_eq!(
-            fleet_observation_agreement(&PeerConnectionState::Disconnected, Some(now), true, Some("a"), false),
-            FleetObservationAgreement::Disagree
-        );
-        assert_eq!(
-            fleet_observation_agreement(&PeerConnectionState::Connecting, Some(now), true, Some("a"), false),
-            FleetObservationAgreement::Unknown
-        );
-        assert_eq!(
-            fleet_observation_agreement(&PeerConnectionState::Disconnected, Some(now), true, Some("a"), true),
-            FleetObservationAgreement::Agree
-        );
+        assert_eq!(fleet_observation_agreement(true, Some(now), true, Some("a"), false), FleetObservationAgreement::Agree);
+        assert_eq!(fleet_observation_agreement(false, Some(now), true, Some("a"), false), FleetObservationAgreement::Disagree);
+        assert_eq!(fleet_observation_agreement(true, Some(now), false, Some("a"), false), FleetObservationAgreement::Disagree);
+        assert_eq!(fleet_observation_agreement(false, None, false, None, false), FleetObservationAgreement::Unknown);
+        assert_eq!(fleet_observation_agreement(false, Some(now), true, Some("a"), true), FleetObservationAgreement::Agree);
     }
 }
 

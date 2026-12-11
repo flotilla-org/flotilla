@@ -15,8 +15,8 @@
 //!   providers behind a test's transports;
 //! - the daemon process, through [`TestDaemon::restart`] over the same store,
 //!   while vendor backings and running crews survive;
-//! - another daemon, through [`TestDaemon::peer`], as the daemon's own peer
-//!   runtime connects to one;
+//! - another daemon, through [`TestDaemon::link`], each calling and following the other through
+//!   its front door as a Tender Binding of it serves it;
 //! - the engine's tables, through [`TestDaemon::rows`], as an operator reads
 //!   them over the main socket.
 //!
@@ -343,7 +343,6 @@ async fn compose(
         discovery,
         composition.host.clone(),
         Arc::clone(&composition.clock),
-        Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
         engine,
     )
     .await
@@ -434,11 +433,17 @@ impl TestDaemon {
         self.daemon.home_named(home).await
     }
 
-    /// Run `action` at `home` through its front door, as the daemon does for work about a record
-    /// that home owns.
-    pub async fn call_home(&self, home: &str, action: CommandAction) -> flotilla_core::owner_calls::Called {
+    /// Make `call` at `home` through its front door, as the daemon does for a command whose home
+    /// that is: what came of it, and the progress the home streamed before it.
+    pub async fn call_home(
+        &self,
+        home: &str,
+        call: flotilla_protocol::call::CommandCall,
+    ) -> (flotilla_core::owner_calls::Called, Vec<flotilla_protocol::call::CallEvent>) {
         let calls = self.daemon.owner_calls().expect("the way to other homes is installed");
-        calls.call(home, action, flotilla_core::owner_calls::ANSWER_DEADLINE).await
+        let mut progress = Vec::new();
+        let called = calls.call(home, call, &mut |event| progress.push(event)).await;
+        (called, progress)
     }
 
     /// Restart the daemon over the same store, as a process restart does.
@@ -537,6 +542,17 @@ impl TestDaemon {
         value
     }
 
+    /// [`TestDaemon::execute`] at the host whose home is `home`, as `flotilla host NAME ...` sends
+    /// a command, in `repository` when one is given.
+    pub async fn execute_at(&self, home: &str, repository: Option<&RepositoryKey>, action: CommandAction) -> CommandValue {
+        let command = flotilla_protocol::Command::builder()
+            .node_id(flotilla_protocol::NodeId::new(home))
+            .action(action)
+            .maybe_context_repo(repository.cloned().map(RepoSelector::Repository))
+            .build();
+        self.operator.execute_command(command).await
+    }
+
     /// The tokens of what the operator's commands wrote: each home's furthest position their
     /// commits moved it to. A read that must see those writes asks for them.
     pub fn written(&self) -> Tokens {
@@ -619,7 +635,7 @@ impl TestDaemon {
     }
 
     /// Every `T`, as `flotilla get` lists them: with the replicas of every
-    /// peer's.
+    /// followed home's.
     pub async fn list<T: Resource>(&self) -> Vec<ResourceObject<T>> {
         let request =
             ResourceListRequest::builder().kind(T::API_PATHS.kind.into()).namespace(NAMESPACE.into()).include_replicas(true).build();
@@ -771,13 +787,13 @@ impl TestDaemon {
         })
     }
 
-    /// Connect `a` and `b` as the daemon's peer runtime connects two hosts.
-    /// Dropping the [`Peering`] disconnects them.
-    pub async fn peer(a: &TestDaemon, b: &TestDaemon) -> Peering {
+    /// Link `a` and `b`: each calls the other and follows its log through the other's front door,
+    /// served as a Tender Binding of it serves it. Dropping the [`Linked`] unlinks them.
+    pub async fn link(a: &TestDaemon, b: &TestDaemon) -> Linked {
         let topology = super::server::spawn_in_memory_request_topology_stateful(Arc::clone(&a.daemon), Arc::clone(&b.daemon))
             .await
-            .expect("peer runtimes");
-        Peering { topology }
+            .expect("front doors");
+        Linked { topology }
     }
 
     /// The rows of the table `table` that satisfy `condition` (the tables
@@ -1020,14 +1036,14 @@ impl Drop for MainSocket {
     }
 }
 
-/// Two peered daemons; dropping it disconnects them.
-pub struct Peering {
+/// Two linked daemons; dropping it unlinks them.
+pub struct Linked {
     topology: super::server::InMemoryRequestTopology,
 }
 
-impl Peering {
-    /// Hold back, at the second daemon [`TestDaemon::peer`] was given, what `home` commits from
-    /// now on: its change stream's rounds are fetched but not installed until [`Peering::release`].
+impl Linked {
+    /// Hold back, at the second daemon [`TestDaemon::link`] was given, what `home` commits from
+    /// now on: its change stream's rounds are fetched but not installed until [`Linked::release`].
     pub fn hold(&self, home: &str) {
         self.topology.follower_stream_holds.hold(home);
     }
@@ -1280,7 +1296,11 @@ impl Operator {
 
     /// Send `action` and return its value, as `flotilla` does for each command.
     async fn execute(&self, action: CommandAction, repository: Option<RepoSelector>) -> CommandValue {
-        let command = flotilla_protocol::Command::builder().action(action).maybe_context_repo(repository).build();
+        self.execute_command(flotilla_protocol::Command::builder().action(action).maybe_context_repo(repository).build()).await
+    }
+
+    /// Send `command` and return its value.
+    async fn execute_command(&self, command: flotilla_protocol::Command) -> CommandValue {
         if command.action.is_query() {
             return self
                 .client

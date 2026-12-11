@@ -6,7 +6,7 @@ use std::{
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::{EnvironmentInfo, HostName, HostSummary, IssueSource, NodeInfo, PeerConnectionState, RepositoryKey, ViewAddress};
+use crate::{EnvironmentInfo, HostName, HostSummary, IssueSource, NodeInfo, RepositoryKey, ViewAddress};
 
 /// Provider health across categories. Outer key: category (e.g. "vcs",
 /// "change_request"). Inner key: provider name. Value: healthy.
@@ -480,8 +480,9 @@ pub struct FleetHostRow {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fulfilments: Vec<FulfilmentRow>,
     pub is_local: bool,
-    pub configured: bool,
-    pub link: PeerConnectionState,
+    /// Whether this host's Tender holds an available Binding of the host's front door, through
+    /// which its log is followed.
+    pub linked: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daemon_generation: Option<String>,
     /// The version ranges the host's daemon speaks on each interface, as `--version` prints them.
@@ -704,22 +705,12 @@ pub struct HostListEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<NodeInfo>,
     pub is_local: bool,
-    /// `true` only for non-local hosts that appear in `hosts.toml`.
-    pub configured: bool,
-    pub connection_status: PeerConnectionState,
-    /// Live redial details when `connection_status` is `Reconnecting`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reconnect: Option<PeerReconnectStatus>,
+    /// Whether this host's Tender holds an available Binding of the host's front door.
+    pub linked: bool,
     /// Indicates whether `get_host_status` would be able to return a
     /// non-`None` summary for this host.
     pub has_summary: bool,
     pub repo_count: usize,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PeerReconnectStatus {
-    pub attempt: u32,
-    pub next_dial_in_seconds: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -730,9 +721,8 @@ pub struct HostStatusResponse {
     pub host_name: HostName,
     pub node: NodeInfo,
     pub is_local: bool,
-    /// `true` only for non-local hosts that appear in `hosts.toml`.
-    pub configured: bool,
-    pub connection_status: PeerConnectionState,
+    /// Whether this host's Tender holds an available Binding of the host's front door.
+    pub linked: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<HostSummary>,
     #[serde(default)]
@@ -748,34 +738,11 @@ pub struct HostProvidersResponse {
     pub host_name: HostName,
     pub node: NodeInfo,
     pub is_local: bool,
-    /// `true` only for non-local hosts that appear in `hosts.toml`.
-    pub configured: bool,
-    pub connection_status: PeerConnectionState,
+    /// Whether this host's Tender holds an available Binding of the host's front door.
+    pub linked: bool,
     pub summary: HostSummary,
     #[serde(default)]
     pub visible_environments: Vec<EnvironmentInfo>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TopologyResponse {
-    pub local_node: NodeInfo,
-    pub routes: Vec<TopologyRoute>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TopologyRoute {
-    pub target: NodeInfo,
-    pub next_hop: NodeInfo,
-    pub direct: bool,
-    pub connected: bool,
-    #[serde(default)]
-    pub fallbacks: Vec<NodeInfo>,
-    /// Most recent dial attempt for this configured direct peer.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_attempt: Option<DateTime<Utc>>,
-    /// Error from the most recent failed dial. Cleared after a successful dial.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_error: Option<String>,
 }
 
 /// Escalation rung shared by stored convoy conditions and query rows.
@@ -862,12 +829,10 @@ mod tests {
 
     use serde_json::json;
 
-    use super::{
-        HostListEntry, HostListResponse, HostProvidersResponse, HostStatusResponse, TopologyResponse, TopologyRoute, UnmetRequirementInfo,
-    };
+    use super::{HostListEntry, HostListResponse, HostProvidersResponse, HostStatusResponse, UnmetRequirementInfo};
     use crate::{
         qualified_path::HostId, test_helpers::assert_roundtrip, EnvironmentId, EnvironmentInfo, EnvironmentStatus, HostEnvironment,
-        HostName, HostProviderStatus, HostSummary, ImageId, NodeId, NodeInfo, PeerConnectionState, SystemInfo, ToolInventory,
+        HostName, HostProviderStatus, HostSummary, ImageId, NodeId, NodeInfo, SystemInfo, ToolInventory,
     };
 
     #[test]
@@ -942,9 +907,7 @@ mod tests {
                 host_name: HostName::new("remote-laptop"),
                 node: Some(NodeInfo::new(NodeId::new("node-remote-1"), "Remote Laptop")),
                 is_local: false,
-                configured: true,
-                connection_status: PeerConnectionState::Disconnected,
-                reconnect: None,
+                linked: false,
                 has_summary: false,
                 repo_count: 0,
             }],
@@ -965,8 +928,7 @@ mod tests {
             host_name: HostName::new("desktop"),
             node: NodeInfo::new(NodeId::new("node-desktop-1"), "Desktop Workstation"),
             is_local: true,
-            configured: true,
-            connection_status: PeerConnectionState::Connected,
+            linked: true,
             summary: Some(sample_host_summary()),
             visible_environments: sample_visible_environments(),
             repo_count: 2,
@@ -987,8 +949,7 @@ mod tests {
             host_name: HostName::new("desktop"),
             node: NodeInfo::new(NodeId::new("node-desktop-1"), "Desktop Workstation"),
             is_local: true,
-            configured: true,
-            connection_status: PeerConnectionState::Connected,
+            linked: true,
             summary: sample_host_summary(),
             visible_environments: sample_visible_environments(),
         };
@@ -1006,8 +967,7 @@ mod tests {
             host_name: HostName::new("desktop"),
             node: NodeInfo::new(NodeId::new("node-desktop-1"), "Desktop Workstation"),
             is_local: true,
-            configured: true,
-            connection_status: PeerConnectionState::Connected,
+            linked: true,
             summary: Some(sample_host_summary()),
             visible_environments: vec![],
             repo_count: 2,
@@ -1018,24 +978,6 @@ mod tests {
 
         let decoded: HostStatusResponse = serde_json::from_value(value).expect("deserialize without visible environments");
         assert!(decoded.visible_environments.is_empty());
-    }
-
-    #[test]
-    fn topology_response_roundtrips_fallbacks() {
-        let response = TopologyResponse {
-            local_node: NodeInfo::new(NodeId::new("node-desktop-1"), "Desktop Workstation"),
-            routes: vec![TopologyRoute {
-                target: NodeInfo::new(NodeId::new("node-worker-1"), "Worker"),
-                next_hop: NodeInfo::new(NodeId::new("node-relay-1"), "Relay"),
-                direct: false,
-                connected: true,
-                fallbacks: vec![NodeInfo::new(NodeId::new("node-backup-relay-1"), "Backup Relay")],
-                last_attempt: None,
-                last_error: None,
-            }],
-        };
-
-        assert_roundtrip(&response);
     }
 }
 

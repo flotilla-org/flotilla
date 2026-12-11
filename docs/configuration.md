@@ -195,7 +195,7 @@ The remote account needs a writable `HOME`, a `XDG_RUNTIME_DIR` in its SSH
 login, Git, and the selected agent adapter. SSH access must work in batch
 mode. The owning daemon probes the host, publishes its stable Host identity and
 a `host-direct-<host-id>` FulfilmentKind, and provisions the checkout through
-its SSH connection. SSH hosts are excluded from the daemon peer mesh and
+its SSH connection. SSH hosts have no front door and are excluded
 from contained placement. No container image is built or pulled.
 
 Each vessel on the host runs through its own drydock vessel agent, as a Docker

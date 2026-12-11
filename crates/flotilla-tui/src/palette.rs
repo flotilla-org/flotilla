@@ -2,7 +2,7 @@ use std::sync::OnceLock;
 
 use clap::Subcommand;
 use flotilla_commands::{complete::CompletionItem, NounCommand, Resolved};
-use flotilla_protocol::{EnvironmentInfo, ViewAddress};
+use flotilla_protocol::ViewAddress;
 
 use crate::{app::TuiModel, keymap::Action};
 
@@ -605,46 +605,14 @@ fn open_address_completions(partial: &str, model: &TuiModel, namespaces: &crate:
     )
 }
 
-/// Completions for the `target` palette command, built from known hosts.
-///
-/// For each known host:
-/// - Always offer `@<hostname>` (bare host)
-/// - For each provider with `category == "environment_provider"`, offer `+<impl>@<hostname>`
-/// - For each running environment, offer `=<env_id>@<hostname>`
+/// Completions for the `target` palette command: `@<hostname>` for each known host.
 fn target_completions(partial: &str, model: &TuiModel) -> Vec<PaletteCompletion> {
-    let mut completions = Vec::new();
-
-    // Sort hosts for deterministic ordering.
     let mut hosts: Vec<_> = model.hosts.values().collect();
     hosts.sort_by_key(|h| h.host_name.as_str());
-
-    for host_state in hosts {
-        let hostname = host_state.host_name.as_str();
-        let summary = &host_state.summary;
-
-        // @<hostname> — bare host target
-        let bare = format!("@{hostname}");
-        completions.push(PaletteCompletion { value: bare, description: "bare host".to_string(), key_hint: None });
-
-        // +<provider>@<hostname> — new environment via provider
-        for provider in &summary.providers {
-            if provider.category == "environment_provider" && !provider.implementation.is_empty() {
-                let value = format!("+{}@{hostname}", provider.implementation);
-                let description = format!("new {} environment", provider.name);
-                completions.push(PaletteCompletion { value, description, key_hint: None });
-            }
-        }
-
-        // =<env_id>@<hostname> — existing running environment
-        for env in &summary.environments {
-            let EnvironmentInfo::Provisioned { id, .. } = env else {
-                continue;
-            };
-            let value = format!("={}@{hostname}", id);
-            completions.push(PaletteCompletion { value, description: "existing environment".to_string(), key_hint: None });
-        }
-    }
-
+    let completions = hosts
+        .into_iter()
+        .map(|host| PaletteCompletion { value: format!("@{}", host.host_name), description: "bare host".to_string(), key_hint: None })
+        .collect();
     rank_completions(completions, partial)
 }
 
@@ -830,7 +798,7 @@ mod tests {
                 environment_id: EnvironmentId::host(HostId::new("feta-env")),
                 host_name: HostName::new("feta"),
                 is_local: false,
-                status: crate::app::PeerStatus::Connected,
+                linked: true,
                 summary: stub_host_summary("feta"),
             },
         );
@@ -840,7 +808,7 @@ mod tests {
                 environment_id: EnvironmentId::host(HostId::new("brie-env")),
                 host_name: HostName::new("brie"),
                 is_local: false,
-                status: crate::app::PeerStatus::Connected,
+                linked: true,
                 summary: stub_host_summary("brie"),
             },
         );
@@ -850,7 +818,7 @@ mod tests {
                 environment_id: EnvironmentId::host(HostId::new("status-env")),
                 host_name: HostName::new("status"),
                 is_local: false,
-                status: crate::app::PeerStatus::Connected,
+                linked: true,
                 summary: stub_host_summary("status"),
             },
         );
@@ -1048,7 +1016,7 @@ mod tests {
                 environment_id: EnvironmentId::host(HostId::new("feta-env")),
                 host_name: HostName::new("feta"),
                 is_local: false,
-                status: crate::app::PeerStatus::Connected,
+                linked: true,
                 summary: feta_summary,
             },
         );
@@ -1060,7 +1028,7 @@ mod tests {
                 environment_id: EnvironmentId::host(HostId::new("brie-env")),
                 host_name: HostName::new("brie"),
                 is_local: false,
-                status: crate::app::PeerStatus::Connected,
+                linked: true,
                 summary: stub_host_summary("brie"),
             },
         );
@@ -1075,26 +1043,6 @@ mod tests {
         let values: Vec<&str> = completions.iter().map(|c| c.value.as_str()).collect();
         assert!(values.contains(&"@feta"), "expected '@feta' in {values:?}");
         assert!(values.contains(&"@brie"), "expected '@brie' in {values:?}");
-    }
-
-    #[test]
-    fn target_shows_environment_providers_and_existing_envs() {
-        let model = model_with_rich_hosts();
-        let completions = palette_completions("target ", &model, &Default::default());
-        let values: Vec<&str> = completions.iter().map(|c| c.value.as_str()).collect();
-
-        // Bare hosts always present.
-        assert!(values.contains(&"@feta"), "expected '@feta' in {values:?}");
-        assert!(values.contains(&"@brie"), "expected '@brie' in {values:?}");
-
-        // Docker provider on feta → +docker@feta (lowercased).
-        assert!(values.contains(&"+docker@feta"), "expected '+docker@feta' in {values:?}");
-
-        // Running environment on feta → =env-abc123@feta.
-        assert!(values.contains(&"=env-abc123@feta"), "expected '=env-abc123@feta' in {values:?}");
-
-        // brie has no environment providers.
-        assert!(!values.iter().any(|v| v.contains("@brie") && v.starts_with('+')), "brie should have no +provider completions");
     }
 
     #[test]

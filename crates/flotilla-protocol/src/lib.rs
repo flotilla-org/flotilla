@@ -3,6 +3,7 @@ pub use dispatch::{compare_dispatch_rows, DispatchScore, MissionAttributes, Miss
 pub mod agent_choice;
 pub mod arg;
 pub mod attach_plan;
+pub mod call;
 pub mod commands;
 pub mod delta;
 pub mod environment;
@@ -17,7 +18,6 @@ pub use message_reference::MessageReference;
 mod lifecycle;
 pub mod output;
 pub mod path_context;
-pub mod peer;
 mod placement;
 pub mod provider;
 pub mod provider_data;
@@ -42,28 +42,27 @@ pub use environment::{
 };
 pub use host::{HostName, HostPath, RepoIdentity};
 pub use host_summary::{
-    DiscoveryFact, HostEnvironment, HostIdentity, HostProviderStatus, HostSnapshot, HostSummary, NodeInfo, SystemInfo, ToolInventory,
+    DiscoveryFact, HostEnvironment, HostProviderStatus, HostSnapshot, HostSummary, NodeInfo, SystemInfo, ToolInventory,
     AGENT_ADAPTER_PROVIDER_CATEGORY, TERMINAL_POOL_PROVIDER_CATEGORY,
 };
 pub use leaf::{Leaf, LeafAddress, LeafFire, LeafKind, LeafOperator, LeafWaitFailure, WaitSubscriptionRequest};
 pub use lifecycle::{LifecycleAuthority, LifecycleReading};
 pub use path_context::{DaemonHostPath, ExecutionEnvironmentPath};
-pub use peer::{CommandPeerEvent, GoodbyeReason, PeerWireMessage, RoutedPeerMessage};
 pub use placement::{
     CanonicalHostId, ConfiguredResourceLimits, FulfilmentAllocation, FulfilmentAllocationCandidate, PlacementDecision, PlacementRefusal,
     PlacementTargetHost, PlacementViableCandidate,
 };
 pub use provisioning_target::ProvisioningTarget;
 pub use repository::{RepositoryKey, UNKNOWN_REPOSITORY_LABEL};
-pub use step::{CheckoutIntent, Step, StepAction, StepExecutionContext, StepOutcome};
+pub use step::{CheckoutIntent, Step, StepAction, StepOutcome};
 pub use subject::{ReferenceContext, Relationship, RepositoryAlias, Subject, SubjectKind};
 pub use view_address::ViewAddress;
 
-/// Stable mesh identity for a daemon node.
+/// Stable identity for a daemon node.
 ///
-/// This is the routing key for peer discovery, replay cursors, and event
+/// This names a home: the key for routing commands, replay cursors, and event
 /// attribution. `HostName` remains only for display metadata and
-/// legacy execution/path contexts that are not mesh identity.
+/// legacy execution/path contexts that are not a home's identity.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct NodeId(String);
@@ -116,8 +115,8 @@ pub struct CommandCaller {
     pub process: Option<CallerProcess>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crew: Option<CallerCrew>,
-    /// Another host's flotillad, arriving through this host's front door. Nothing names the person
-    /// or crew it acts for, so it reaches only the calls one host makes of another.
+    /// Another host's flotillad, arriving through this host's front door, acting for the person or
+    /// crew named beside it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<CallerHost>,
 }
@@ -214,9 +213,9 @@ pub use query::{
     DispatchBoardRepository, DispatchBoardResponse, DispatchQueueResponse, DispatchQueueRow, DispatchReadyKey, FleetHealthResponse,
     FleetHostRow, FleetHostStaleness, FleetListResponse, FleetListRow, FleetObservationAgreement, FleetReplicaStatus, FleetStaleness,
     FleetSurfaceCounts, FulfilmentHarness, FulfilmentListResponse, FulfilmentModel, FulfilmentRow, HostListEntry, HostListResponse,
-    HostProvidersResponse, HostStatusResponse, PeerReconnectStatus, PersonInboxItem, PersonInboxResponse, ProjectListEntry,
-    ProjectListRepository, ProjectListResponse, ProjectRepositoryRole, ProviderHealthMap, ProviderInfo, RepoProvidersResponse, RepoSummary,
-    SleepInhibitionHealth, StallRung, StatusResponse, TopologyResponse, TopologyRoute, UnmetRequirementInfo,
+    HostProvidersResponse, HostStatusResponse, PersonInboxItem, PersonInboxResponse, ProjectListEntry, ProjectListRepository,
+    ProjectListResponse, ProjectRepositoryRole, ProviderHealthMap, ProviderInfo, RepoProvidersResponse, RepoSummary, SleepInhibitionHealth,
+    StallRung, StatusResponse, UnmetRequirementInfo,
 };
 pub use repository::{RepositoryRelation, RepositoryUpstream};
 pub use resource_ref::ResourceRef;
@@ -232,7 +231,6 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConnectionRole {
     Client,
-    Peer,
 }
 
 /// Attention identity declared by a client surface when it connects.
@@ -248,9 +246,6 @@ impl SurfaceDeclaration {
 }
 
 pub use snapshot::{CategoryLabels, ProviderError, RepoInfo, RepoKey, RepoLabels};
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct ConfigLabel(pub String);
 
 const BUILD_ID_SEPARATOR: &str = "\u{1f}flotilla-build:";
 
@@ -371,7 +366,6 @@ pub enum Request {
         subscription: WaitSubscriptionRequest,
     },
     GetStatus,
-    GetTopology,
     AgentHook {
         event: AgentHookEvent,
     },
@@ -420,7 +414,6 @@ pub enum Response {
         subscription_id: uuid::Uuid,
     },
     GetStatus(StatusResponse),
-    GetTopology(TopologyResponse),
     AgentHook,
     QueryResult {
         command_id: u64,
@@ -533,8 +526,6 @@ pub enum Message {
         #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
         crew_claims: std::collections::BTreeMap<String, String>,
     },
-    #[serde(rename = "peer")]
-    Peer(Box<PeerWireMessage>),
 }
 
 impl Message {
@@ -568,8 +559,7 @@ pub enum DaemonEvent {
     #[serde(rename = "repo_delta")]
     RepoDelta(Box<RepoDelta>),
     /// A local provider refresh cycle completed for a repo. This is distinct
-    /// from snapshot/delta publication, which can also be caused by replay or
-    /// peer-overlay changes.
+    /// from snapshot/delta publication, which can also be caused by replay.
     #[serde(rename = "repo_refresh_completed")]
     RepoRefreshCompleted {
         repo_identity: RepoIdentity,
@@ -617,11 +607,8 @@ pub enum DaemonEvent {
         description: String,
         status: commands::StepStatus,
     },
-    /// A peer node's connection status changed.
-    #[serde(rename = "peer_status")]
-    PeerStatusChanged { node_id: NodeId, status: PeerConnectionState },
     /// Full node snapshot — sent on initial connect/replay and when
-    /// a node's summary or connection status changes.
+    /// a node's summary or link changes.
     #[serde(rename = "host_snapshot")]
     HostSnapshot(Box<HostSnapshot>),
     /// Node stream tombstone — sent when a previously visible node disappears.
@@ -640,16 +627,6 @@ pub enum DaemonEvent {
     /// A connection-owned wait subscription failed, and why.
     #[serde(rename = "leaf_wait_failed")]
     LeafWaitFailed(LeafWaitFailure),
-}
-
-/// Peer connection state as seen by the TUI.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum PeerConnectionState {
-    Connected,
-    Disconnected,
-    Connecting,
-    Reconnecting,
-    Rejected { reason: String },
 }
 
 /// A delta update for the provider snapshot consumed by convoy refresh.

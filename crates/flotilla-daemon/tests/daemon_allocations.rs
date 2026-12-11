@@ -77,7 +77,6 @@ async fn memory_scenario(n: usize) -> Vec<(usize, usize, usize, usize)> {
         Arc::new(ConfigStore::with_base(temp.path())),
         fake_discovery(false),
         HostName::new("memory-scenario"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
     let convoys = daemon.resource_reads().listed::<Convoy>();

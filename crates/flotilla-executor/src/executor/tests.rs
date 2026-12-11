@@ -1,13 +1,10 @@
 use std::{path::PathBuf, sync::Arc};
 
 use flotilla_ai_utility::AiUtility;
-use flotilla_change_request::ChangeRequestTracker;
 use flotilla_cloud_agent::CloudAgentService;
 use flotilla_cloud_agent::RepoCriteria;
-use flotilla_discovery_api::EnvironmentBag;
 use flotilla_discovery_api::ProviderCategory;
 use flotilla_discovery_api::ProviderDescriptor;
-use flotilla_paths::path_context::DaemonHostPath;
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_provider_runtime::CommandRunner;
 use flotilla_terminal::{TerminalEnvVars, TerminalPool, TerminalSession, TerminalSessionTag};
@@ -17,24 +14,16 @@ use flotilla_vcs::vcs::Vcs;
 
 use super::{
     build_plan,
-    checkout::{resolve_checkout_branch, CheckoutIntent, CheckoutResolutionScope, CheckoutService},
+    checkout::{resolve_checkout_branch, CheckoutIntent, CheckoutService},
     ExecutorStepResolver, PlannerRefusal, RepoExecutionContext,
 };
 use crate::provider_data::ProviderData;
 use crate::step::StepAction;
-use crate::step::StepExecutionContext;
-use crate::step::StepOutcome;
-use crate::step::StepResolver;
-use crate::testkits::discovery::fake_discovery;
 use crate::testkits::discovery::test_vcs_resolver;
-use crate::testkits::discovery::DiscoveryMockRunner;
-use crate::testkits::discovery::TestEnvVars;
 use crate::testkits::replay::testing::MockRunner;
-use flotilla_discovery::environment_manager::EnvironmentManager;
 use flotilla_discovery::registry::ProviderRegistry;
-use flotilla_environment::environment::{EnvironmentProvisionError, PrepareOpts, PreparedEnvironment, ProvisionOpts, ProvisionedMount};
 use flotilla_issue_tracker::IssueProvider;
-use flotilla_protocol::{ChangeRequest, Checkout, CloudAgentSession, Issue};
+use flotilla_protocol::{Checkout, CloudAgentSession, Issue};
 use flotilla_protocol_testkit::event_sink::RecordingEventSink;
 
 fn desc(name: &str) -> ProviderDescriptor {
@@ -132,101 +121,15 @@ impl Vcs for MockCheckoutManager {
 }
 
 /// A mock ChangeRequestTracker provider.
-struct MockChangeRequestTracker;
-
-#[async_trait]
-impl ChangeRequestTracker for MockChangeRequestTracker {
-    async fn list_change_requests(&self, _limit: usize) -> Result<Vec<(String, ChangeRequest)>, String> {
-        Ok(vec![])
-    }
-    async fn get_change_request(&self, _id: &str) -> Result<(String, ChangeRequest), String> {
-        Err("not implemented".to_string())
-    }
-    async fn open_in_browser(&self, _id: &str) -> Result<(), String> {
-        Ok(())
-    }
-    async fn close_change_request(&self, _id: &str) -> Result<(), String> {
-        Ok(())
-    }
-    async fn merge_change_request(&self, _id: &str) -> Result<(), String> {
-        Ok(())
-    }
-    async fn list_merged_branch_names(&self, _limit: usize) -> Result<Vec<String>, String> {
-        Ok(vec![])
-    }
-}
-
-/// A change-request provider whose browser and close operations fail.
-struct FailingChangeRequestTracker(&'static str);
-
-#[async_trait]
-impl ChangeRequestTracker for FailingChangeRequestTracker {
-    async fn list_change_requests(&self, _limit: usize) -> Result<Vec<(String, ChangeRequest)>, String> {
-        Ok(vec![])
-    }
-    async fn get_change_request(&self, _id: &str) -> Result<(String, ChangeRequest), String> {
-        Err("not implemented".to_string())
-    }
-    async fn open_in_browser(&self, _id: &str) -> Result<(), String> {
-        Err(self.0.to_string())
-    }
-    async fn close_change_request(&self, _id: &str) -> Result<(), String> {
-        Err(self.0.to_string())
-    }
-    async fn merge_change_request(&self, _id: &str) -> Result<(), String> {
-        Ok(())
-    }
-    async fn list_merged_branch_names(&self, _limit: usize) -> Result<Vec<String>, String> {
-        Ok(vec![])
-    }
-}
-
-struct MergeChangeRequestTracker {
-    calls: tokio::sync::Mutex<Vec<String>>,
-    result: Result<(), String>,
-}
-
-#[async_trait]
-impl ChangeRequestTracker for MergeChangeRequestTracker {
-    async fn list_change_requests(&self, _limit: usize) -> Result<Vec<(String, ChangeRequest)>, String> {
-        Ok(vec![])
-    }
-    async fn get_change_request(&self, _id: &str) -> Result<(String, ChangeRequest), String> {
-        Err("not implemented".to_string())
-    }
-    async fn open_in_browser(&self, _id: &str) -> Result<(), String> {
-        Ok(())
-    }
-    async fn close_change_request(&self, _id: &str) -> Result<(), String> {
-        Ok(())
-    }
-    async fn merge_change_request(&self, id: &str) -> Result<(), String> {
-        self.calls.lock().await.push(id.to_string());
-        self.result.clone()
-    }
-    async fn list_merged_branch_names(&self, _limit: usize) -> Result<Vec<String>, String> {
-        Ok(vec![])
-    }
-}
-
 /// In-memory fake for the external issue-source API boundary.
 struct MockIssueProvider {
     fetched_by_id: tokio::sync::Mutex<Vec<Vec<String>>>,
     fetched_issues: Vec<(String, Issue)>,
-    open_result: Result<(), String>,
 }
 
 impl MockIssueProvider {
-    fn empty() -> Self {
-        Self { fetched_by_id: tokio::sync::Mutex::new(Vec::new()), fetched_issues: Vec::new(), open_result: Ok(()) }
-    }
-
-    fn failing_open(message: &str) -> Self {
-        Self { open_result: Err(message.to_string()), ..Self::empty() }
-    }
-
     fn with_fetched_issues(fetched_issues: Vec<(String, Issue)>) -> Self {
-        Self { fetched_by_id: tokio::sync::Mutex::new(Vec::new()), fetched_issues, open_result: Ok(()) }
+        Self { fetched_by_id: tokio::sync::Mutex::new(Vec::new()), fetched_issues }
     }
 }
 
@@ -268,7 +171,7 @@ impl IssueProvider for MockIssueProvider {
     }
 
     async fn open_in_browser(&self, _reference: &IssueRef) -> Result<(), String> {
-        self.open_result.clone()
+        Ok(())
     }
 }
 
@@ -343,10 +246,6 @@ fn repo_root() -> ExecutionEnvironmentPath {
     ExecutionEnvironmentPath::new("/tmp/test-repo")
 }
 
-fn config_base() -> DaemonHostPath {
-    DaemonHostPath::new("/tmp/test-config")
-}
-
 fn runner_ok() -> MockRunner {
     MockRunner::new(vec![])
 }
@@ -357,10 +256,6 @@ fn repo_selector() -> RepoSelector {
 
 fn local_command(action: CommandAction) -> Command {
     Command::builder().action(action).build()
-}
-
-fn command_with_host(host: &str, action: CommandAction) -> Command {
-    Command::builder().action(action).node_id(NodeId::new(host)).build()
 }
 
 fn local_host() -> HostName {
@@ -375,13 +270,8 @@ fn local_node_id() -> NodeId {
     node_id("local-node")
 }
 
-fn local_environment_id() -> EnvironmentId {
-    EnvironmentId::new("test-local-environment")
-}
-
-async fn empty_environment_manager() -> Arc<EnvironmentManager> {
-    let discovery = fake_discovery(false);
-    Arc::new(EnvironmentManager::new_local(&discovery, local_environment_id(), HostId::new("test-local-host-id")).await)
+fn local_host_id() -> HostId {
+    HostId::new("test-local-host-id")
 }
 
 fn repo_identity() -> flotilla_protocol::RepoIdentity {
@@ -707,273 +597,13 @@ async fn fetch_checkout_status_populates_uncommitted_files() {
 // Tests: OpenChangeRequest
 // -----------------------------------------------------------------------
 
-#[tokio::test]
-async fn open_change_request_requires_provider() {
-    let registry = empty_registry();
-    let runner = runner_ok();
-
-    let result =
-        run_build_plan_to_completion(CommandAction::OpenChangeRequest { id: "42".to_string() }, registry, empty_data(), runner).await;
-
-    assert_error_contains(result, "change request provider");
-}
-
-#[tokio::test]
-async fn open_change_request_surfaces_provider_failure() {
-    let mut registry = empty_registry();
-    registry.change_requests.insert("github", desc("github"), Arc::new(FailingChangeRequestTracker("gh: HTTP 403")));
-
-    let result =
-        run_build_plan_to_completion(CommandAction::OpenChangeRequest { id: "42".to_string() }, registry, empty_data(), runner_ok()).await;
-
-    assert_error_eq(result, "gh: HTTP 403");
-}
-
-#[tokio::test]
-async fn open_change_request_with_provider() {
-    let mut registry = empty_registry();
-    registry.change_requests.insert("github", desc("github"), Arc::new(MockChangeRequestTracker));
-    let runner = runner_ok();
-
-    let result =
-        run_build_plan_to_completion(CommandAction::OpenChangeRequest { id: "42".to_string() }, registry, empty_data(), runner).await;
-
-    assert_ok(result);
-}
-
 // -----------------------------------------------------------------------
 // Tests: CloseChangeRequest
 // -----------------------------------------------------------------------
 
-#[tokio::test]
-async fn close_change_request_requires_provider() {
-    let registry = empty_registry();
-    let runner = runner_ok();
-
-    let result =
-        run_build_plan_to_completion(CommandAction::CloseChangeRequest { id: "42".to_string() }, registry, empty_data(), runner).await;
-
-    assert_error_contains(result, "change request provider");
-}
-
-#[tokio::test]
-async fn close_change_request_surfaces_provider_failure() {
-    let mut registry = empty_registry();
-    registry.change_requests.insert("github", desc("github"), Arc::new(FailingChangeRequestTracker("gh: HTTP 403")));
-
-    let result =
-        run_build_plan_to_completion(CommandAction::CloseChangeRequest { id: "42".to_string() }, registry, empty_data(), runner_ok()).await;
-
-    assert_error_eq(result, "gh: HTTP 403");
-}
-
-#[tokio::test]
-async fn close_change_request_with_provider() {
-    let mut registry = empty_registry();
-    registry.change_requests.insert("github", desc("github"), Arc::new(MockChangeRequestTracker));
-    let runner = runner_ok();
-
-    let result =
-        run_build_plan_to_completion(CommandAction::CloseChangeRequest { id: "42".to_string() }, registry, empty_data(), runner).await;
-
-    assert_ok(result);
-}
-
 // -----------------------------------------------------------------------
 // Tests: MergeChangeRequest
 // -----------------------------------------------------------------------
-
-#[tokio::test]
-async fn merge_change_request_requires_confirmation() {
-    let result = run_build_plan_to_completion(
-        CommandAction::MergeChangeRequest { id: "42".to_string(), confirmed: false },
-        empty_registry(),
-        empty_data(),
-        runner_ok(),
-    )
-    .await;
-
-    assert_error_contains(result, "confirmation");
-}
-
-#[tokio::test]
-async fn merge_change_request_requires_provider() {
-    let result = run_build_plan_to_completion(
-        CommandAction::MergeChangeRequest { id: "42".to_string(), confirmed: true },
-        empty_registry(),
-        empty_data(),
-        runner_ok(),
-    )
-    .await;
-
-    assert_error_contains(result, "change request provider");
-}
-
-#[tokio::test]
-async fn merge_change_request_calls_provider() {
-    let provider = Arc::new(MergeChangeRequestTracker { calls: tokio::sync::Mutex::new(Vec::new()), result: Ok(()) });
-    let mut registry = empty_registry();
-    registry.change_requests.insert("github", desc("github"), provider.clone());
-
-    let result = run_build_plan_to_completion(
-        CommandAction::MergeChangeRequest { id: "42".to_string(), confirmed: true },
-        registry,
-        empty_data(),
-        runner_ok(),
-    )
-    .await;
-
-    assert_ok(result);
-    assert_eq!(provider.calls.lock().await.as_slice(), ["42"]);
-}
-
-#[tokio::test]
-async fn merge_change_request_surfaces_provider_failure() {
-    let provider = Arc::new(MergeChangeRequestTracker {
-        calls: tokio::sync::Mutex::new(Vec::new()),
-        result: Err("merge blocked by required checks".to_string()),
-    });
-    let mut registry = empty_registry();
-    registry.change_requests.insert("github", desc("github"), provider);
-
-    let result = run_build_plan_to_completion(
-        CommandAction::MergeChangeRequest { id: "42".to_string(), confirmed: true },
-        registry,
-        empty_data(),
-        runner_ok(),
-    )
-    .await;
-
-    assert_error_eq(result, "merge blocked by required checks");
-}
-
-// -----------------------------------------------------------------------
-// Tests: OpenIssue
-// -----------------------------------------------------------------------
-
-#[tokio::test]
-async fn open_issue_requires_provider() {
-    let registry = empty_registry();
-    let runner = runner_ok();
-
-    let result = run_build_plan_to_completion(CommandAction::OpenIssue { id: "10".to_string() }, registry, empty_data(), runner).await;
-
-    assert_error_contains(result, "issue provider");
-}
-
-#[tokio::test]
-async fn open_issue_surfaces_provider_failure() {
-    let mut registry = empty_registry();
-    registry.issue_trackers.insert("github", desc("github"), Arc::new(MockIssueProvider::failing_open("gh: HTTP 404")));
-
-    let result = run_build_plan_to_completion(CommandAction::OpenIssue { id: "10".to_string() }, registry, empty_data(), runner_ok()).await;
-
-    assert_error_eq(result, "gh: HTTP 404");
-}
-
-#[tokio::test]
-async fn open_issue_with_provider() {
-    let mut registry = empty_registry();
-    registry.issue_trackers.insert("github", desc("github"), Arc::new(MockIssueProvider::empty()));
-    let runner = runner_ok();
-
-    let result = run_build_plan_to_completion(CommandAction::OpenIssue { id: "10".to_string() }, registry, empty_data(), runner).await;
-
-    assert_ok(result);
-}
-
-// -----------------------------------------------------------------------
-// Tests: LinkIssuesToChangeRequest
-// -----------------------------------------------------------------------
-
-fn link_request_response(body: &str) -> String {
-    format!("HTTP/2.0 200 OK\n\n{}", serde_json::json!({"number": 55, "title": "PR", "head": {"ref": "feature"}, "body": body}))
-}
-
-fn install_link_provider(registry: &mut ProviderRegistry, runner: MockRunner) {
-    use flotilla_forge_github::github::GhApiClient;
-
-    use flotilla_github_providers::change_request::GitHubChangeRequest;
-    let runner: Arc<dyn CommandRunner> = Arc::new(runner);
-    let provider = GitHubChangeRequest::new("github".into(), "owner/repo".into(), Arc::new(GhApiClient::new(runner.clone())), runner);
-    registry.change_requests.insert("github", desc("github"), Arc::new(provider));
-}
-
-#[tokio::test]
-async fn link_issues_success_with_existing_body() {
-    let mut registry = empty_registry();
-    // Subprocess boundary: the provider reads the explicitly addressed GitHub API.
-    // Second call: gh pr edit succeeds
-    let runner = MockRunner::new(vec![Ok(link_request_response("Existing PR body")), Ok(String::new())]);
-
-    install_link_provider(&mut registry, runner);
-    let result = run_build_plan_to_completion(
-        CommandAction::LinkIssuesToChangeRequest {
-            change_request_id: "55".to_string(),
-            issue_ids: vec!["10".to_string(), "20".to_string()],
-        },
-        registry,
-        empty_data(),
-        MockRunner::new(vec![]),
-    )
-    .await;
-
-    assert_ok(result);
-}
-
-#[tokio::test]
-async fn link_issues_success_with_empty_body() {
-    let mut registry = empty_registry();
-    let runner = MockRunner::new(vec![
-        Ok(link_request_response("  \n")), // empty/whitespace body
-        Ok(String::new()),                 // edit succeeds
-    ]);
-
-    install_link_provider(&mut registry, runner);
-    let result = run_build_plan_to_completion(
-        CommandAction::LinkIssuesToChangeRequest { change_request_id: "55".to_string(), issue_ids: vec!["10".to_string()] },
-        registry,
-        empty_data(),
-        MockRunner::new(vec![]),
-    )
-    .await;
-
-    assert_ok(result);
-}
-
-#[tokio::test]
-async fn link_issues_view_fails() {
-    let mut registry = empty_registry();
-    let runner = MockRunner::new(vec![Err("gh not found".to_string())]);
-
-    install_link_provider(&mut registry, runner);
-    let result = run_build_plan_to_completion(
-        CommandAction::LinkIssuesToChangeRequest { change_request_id: "55".to_string(), issue_ids: vec!["10".to_string()] },
-        registry,
-        empty_data(),
-        MockRunner::new(vec![]),
-    )
-    .await;
-
-    assert_error_eq(result, "gh not found");
-}
-
-#[tokio::test]
-async fn link_issues_edit_fails() {
-    let mut registry = empty_registry();
-    let runner = MockRunner::new(vec![Ok(link_request_response("body text")), Err("permission denied".to_string())]);
-
-    install_link_provider(&mut registry, runner);
-    let result = run_build_plan_to_completion(
-        CommandAction::LinkIssuesToChangeRequest { change_request_id: "55".to_string(), issue_ids: vec!["10".to_string()] },
-        registry,
-        empty_data(),
-        MockRunner::new(vec![]),
-    )
-    .await;
-
-    assert_error_eq(result, "permission denied");
-}
 
 // -----------------------------------------------------------------------
 // Tests: ArchiveSession
@@ -1202,8 +832,7 @@ async fn run_build_plan(
     providers_data: ProviderData,
     _runner: MockRunner,
 ) -> Result<crate::step::StepPlan, PlannerRefusal> {
-    let _config_base = config_base();
-    build_plan(local_command(action), Arc::new(providers_data), local_node_id(), local_host()).await
+    build_plan(local_command(action), Arc::new(providers_data), local_host()).await
 }
 
 async fn run_build_plan_to_completion(
@@ -1212,8 +841,7 @@ async fn run_build_plan_to_completion(
     providers_data: ProviderData,
     runner: MockRunner,
 ) -> CommandValue {
-    let config_base = config_base();
-    run_build_plan_to_completion_with(action, registry, providers_data, runner, repo_root(), config_base).await
+    run_build_plan_to_completion_with(action, registry, providers_data, runner, repo_root()).await
 }
 
 async fn run_build_plan_to_completion_with(
@@ -1222,7 +850,6 @@ async fn run_build_plan_to_completion_with(
     providers_data: ProviderData,
     runner: MockRunner,
     root: ExecutionEnvironmentPath,
-    config_base: DaemonHostPath,
 ) -> CommandValue {
     use tokio_util::sync::CancellationToken;
 
@@ -1241,7 +868,7 @@ async fn run_build_plan_to_completion_with(
         }
         None => test_vcs_resolver(runner.clone()),
     };
-    let plan = build_plan(local_command(action), Arc::clone(&providers_data), local_node_id(), local_host.clone()).await;
+    let plan = build_plan(local_command(action), Arc::clone(&providers_data), local_host.clone()).await;
 
     match plan {
         Err(refusal) => refusal.into_command_value(),
@@ -1253,12 +880,8 @@ async fn run_build_plan_to_completion_with(
                 providers_data,
                 runner: runner.clone(),
                 vcs_resolver,
-                env: Arc::new(TestEnvVars::default()),
-                config_base,
-                daemon_socket_path: None,
-
                 local_host: local_host.clone(),
-                environment_lifecycle: empty_environment_manager().await,
+                local_host_id: local_host_id(),
             };
             run_step_plan(step_plan, 1, local_node_id(), repo_identity(), repo_root(), cancel, tx, &resolver).await
         }
@@ -1417,18 +1040,6 @@ async fn build_plan_generate_branch_name_without_ai_returns_fallback() {
     assert_branch_name_generated(result, "issue-42", &[("issues", "42")]);
 }
 
-#[tokio::test]
-async fn build_plan_simple_command_returns_ok() {
-    let mut registry = empty_registry();
-    registry.change_requests.insert("github", desc("github"), Arc::new(MockChangeRequestTracker));
-    let runner = runner_ok();
-
-    let result =
-        run_build_plan_to_completion(CommandAction::OpenChangeRequest { id: "42".to_string() }, registry, empty_data(), runner).await;
-
-    assert_ok(result);
-}
-
 // -----------------------------------------------------------------------
 // Tests: environment checkout plan
 // -----------------------------------------------------------------------
@@ -1443,12 +1054,7 @@ fn resolve_checkout_branch_path_found() {
     data.checkouts.insert(hp("/repo/wt-feat").into(), TestCheckout::new("feat-branch").build());
     let local_host = HostName::local();
 
-    let result = resolve_checkout_branch(
-        &CheckoutSelector::Path(PathBuf::from("/repo/wt-feat")),
-        &data,
-        &local_host,
-        &CheckoutResolutionScope::Local,
-    );
+    let result = resolve_checkout_branch(&CheckoutSelector::Path(PathBuf::from("/repo/wt-feat")), &data, &local_host);
 
     assert_eq!(result.expect("path lookup should succeed"), "feat-branch");
 }
@@ -1458,12 +1064,7 @@ fn resolve_checkout_branch_path_not_found() {
     let data = empty_data();
     let local_host = HostName::local();
 
-    let result = resolve_checkout_branch(
-        &CheckoutSelector::Path(PathBuf::from("/nonexistent")),
-        &data,
-        &local_host,
-        &CheckoutResolutionScope::Local,
-    );
+    let result = resolve_checkout_branch(&CheckoutSelector::Path(PathBuf::from("/nonexistent")), &data, &local_host);
 
     assert!(result.is_err());
     assert!(result.unwrap_err().contains("checkout not found"));
@@ -1475,8 +1076,7 @@ fn resolve_checkout_branch_query_exact_match() {
     data.checkouts.insert(hp("/repo/wt-feat").into(), TestCheckout::new("feat-login").build());
     let local_host = HostName::local();
 
-    let result =
-        resolve_checkout_branch(&CheckoutSelector::Query("feat-login".to_string()), &data, &local_host, &CheckoutResolutionScope::Local);
+    let result = resolve_checkout_branch(&CheckoutSelector::Query("feat-login".to_string()), &data, &local_host);
 
     assert_eq!(result.expect("exact query should match"), "feat-login");
 }
@@ -1487,8 +1087,7 @@ fn resolve_checkout_branch_query_substring_match() {
     data.checkouts.insert(hp("/repo/wt-feat").into(), TestCheckout::new("feat-login-page").build());
     let local_host = HostName::local();
 
-    let result =
-        resolve_checkout_branch(&CheckoutSelector::Query("login".to_string()), &data, &local_host, &CheckoutResolutionScope::Local);
+    let result = resolve_checkout_branch(&CheckoutSelector::Query("login".to_string()), &data, &local_host);
 
     assert_eq!(result.expect("substring query should match"), "feat-login-page");
 }
@@ -1499,8 +1098,7 @@ fn resolve_checkout_branch_query_not_found() {
     data.checkouts.insert(hp("/repo/wt-feat").into(), TestCheckout::new("feat-login").build());
     let local_host = HostName::local();
 
-    let result =
-        resolve_checkout_branch(&CheckoutSelector::Query("nonexistent".to_string()), &data, &local_host, &CheckoutResolutionScope::Local);
+    let result = resolve_checkout_branch(&CheckoutSelector::Query("nonexistent".to_string()), &data, &local_host);
 
     assert!(result.is_err());
     assert!(result.unwrap_err().contains("checkout not found"));
@@ -1513,49 +1111,10 @@ fn resolve_checkout_branch_query_ambiguous() {
     data.checkouts.insert(hp("/repo/wt-feat-b").into(), TestCheckout::new("feat-b").build());
     let local_host = HostName::local();
 
-    let result = resolve_checkout_branch(&CheckoutSelector::Query("feat".to_string()), &data, &local_host, &CheckoutResolutionScope::Local);
+    let result = resolve_checkout_branch(&CheckoutSelector::Query("feat".to_string()), &data, &local_host);
 
     assert!(result.is_err());
     assert!(result.unwrap_err().contains("ambiguous"));
-}
-
-#[test]
-fn resolve_checkout_branch_remote_any_ignores_local_matches() {
-    let mut data = empty_data();
-    data.checkouts.insert(hp("/repo/wt-feat-local").into(), TestCheckout::new("feat").build());
-    let remote = HostPath::new(HostName::new("remote-box"), PathBuf::from("/repo/wt-feat-remote"));
-    let mut remote_checkout = TestCheckout::new("feat").build();
-    remote_checkout.host_name = Some(HostName::new("remote-box"));
-    data.checkouts.insert(remote.into(), remote_checkout);
-    let local_host = HostName::local();
-
-    let result =
-        resolve_checkout_branch(&CheckoutSelector::Query("feat".to_string()), &data, &local_host, &CheckoutResolutionScope::RemoteAny);
-
-    assert_eq!(result.expect("remote scope should ignore local match"), "feat");
-}
-
-#[test]
-fn resolve_checkout_branch_host_scope_matches_remote_host_name() {
-    let mut data = empty_data();
-    let remote_a = HostPath::new(HostName::new("alpha"), PathBuf::from("/repo/wt-feat-a"));
-    let mut remote_a_checkout = TestCheckout::new("feat").build();
-    remote_a_checkout.host_name = Some(HostName::new("alpha"));
-    data.checkouts.insert(remote_a.into(), remote_a_checkout);
-    let remote_b = HostPath::new(HostName::new("beta"), PathBuf::from("/repo/wt-feat-b"));
-    let mut remote_b_checkout = TestCheckout::new("feat").build();
-    remote_b_checkout.host_name = Some(HostName::new("beta"));
-    data.checkouts.insert(remote_b.into(), remote_b_checkout);
-    let local_host = HostName::local();
-
-    let result = resolve_checkout_branch(
-        &CheckoutSelector::Query("feat".to_string()),
-        &data,
-        &local_host,
-        &CheckoutResolutionScope::Host(HostName::new("beta")),
-    );
-
-    assert_eq!(result.expect("host scope should resolve targeted remote host"), "feat");
 }
 
 // -----------------------------------------------------------------------
@@ -1636,343 +1195,13 @@ async fn checkout_service_validate_target_propagates_checkout_manager_error() {
 // Tests: Environment lifecycle actions
 // -----------------------------------------------------------------------
 
-use flotilla_protocol::{EnvironmentId, EnvironmentSpec, ImageId};
-
-use flotilla_environment::environment::{EnvironmentHandle, EnvironmentProvider, ProvisionedEnvironment};
-
-struct MockEnvironmentProvider {
-    create_results: tokio::sync::Mutex<Vec<Result<EnvironmentHandle, String>>>,
-    seen_create_opts: tokio::sync::Mutex<Vec<ProvisionOpts>>,
-}
-
-#[async_trait]
-impl EnvironmentProvider for MockEnvironmentProvider {
-    flotilla_discovery_testkit::injected_environment_provider!();
-    async fn prepare(&self, _spec: &flotilla_resources::EnvironmentSpec, _opts: &PrepareOpts) -> Result<PreparedEnvironment, String> {
-        Ok(PreparedEnvironment::new(&Arc::new(()), ()))
-    }
-
-    async fn provision(
-        &self,
-        _id: EnvironmentId,
-        _image: &PreparedEnvironment,
-        opts: ProvisionOpts,
-    ) -> Result<EnvironmentHandle, EnvironmentProvisionError> {
-        self.seen_create_opts.lock().await.push(opts);
-        self.create_results.lock().await.remove(0).map_err(Into::into)
-    }
-    async fn list(&self) -> Result<Vec<EnvironmentHandle>, String> {
-        Ok(vec![])
-    }
-    async fn destroy(&self, _container_id: &str) -> Result<(), String> {
-        Err("unused in test".to_string())
-    }
-}
-
-struct MockProvisionedEnvironment {
-    id: EnvironmentId,
-    image: ImageId,
-    runner: Arc<dyn CommandRunner>,
-}
-
-#[async_trait]
-impl ProvisionedEnvironment for MockProvisionedEnvironment {
-    flotilla_discovery_testkit::injected_environment_handle!();
-
-    fn id(&self) -> &EnvironmentId {
-        &self.id
-    }
-    fn image(&self) -> &ImageId {
-        &self.image
-    }
-    fn container_name(&self) -> Option<&str> {
-        Some("mock-container")
-    }
-    fn provisioned_mounts(&self) -> Vec<ProvisionedMount> {
-        vec![]
-    }
-    async fn observe(&self) -> flotilla_environment::environment::ProviderObservation {
-        flotilla_environment::environment::ProviderObservation::new(flotilla_environment::environment::ObservationState::Running)
-    }
-    async fn env_vars(&self) -> Result<std::collections::HashMap<String, String>, String> {
-        let mut vars = std::collections::HashMap::new();
-        vars.insert("PATH".to_string(), "/usr/bin".to_string());
-        Ok(vars)
-    }
-    fn runner(&self) -> Arc<dyn CommandRunner> {
-        Arc::clone(&self.runner)
-    }
-    async fn destroy(&self) -> Result<(), String> {
-        Ok(())
-    }
-}
-
-fn registry_with_env_provider(provider: Arc<dyn EnvironmentProvider>) -> ProviderRegistry {
-    let mut registry = ProviderRegistry::new();
-    let desc = ProviderDescriptor::named(ProviderCategory::EnvironmentProvider, "Docker");
-    registry.environment_providers.insert("docker", desc, provider);
-    registry
-}
-
-async fn manager_with_provisioned_environment(
-    env_id: &EnvironmentId,
-    handle: EnvironmentHandle,
-    registry: Option<Arc<ProviderRegistry>>,
-) -> Arc<EnvironmentManager> {
-    let manager = empty_environment_manager().await;
-    manager
-        .register_provisioned_environment(env_id.clone(), handle, EnvironmentBag::new(), registry)
-        .expect("register provisioned environment");
-    manager
-}
-
-#[tokio::test]
-async fn remove_checkout_resolves_for_remote_host() {
-    let remote = HostName::new("remote-box");
-    let remote_hp = HostPath::new(remote.clone(), PathBuf::from("/repo/wt-feat"));
-    let mut data = empty_data();
-    data.checkouts.insert(remote_hp.into(), TestCheckout::new("feat").build());
-
-    let _config_base = config_base();
-    let plan =
-        build_plan(command_with_host("remote-box", remove_checkout_action("feat")), Arc::new(data), local_node_id(), local_host()).await;
-
-    let plan = plan.expect("remote host target should resolve remote-owned checkout");
-    assert_eq!(plan.steps.len(), 1);
-    assert_eq!(plan.steps[0].host, StepExecutionContext::Host(NodeId::new("remote-box")));
-}
-
-#[tokio::test]
-async fn remove_checkout_disambiguates_by_target_host() {
-    // Same branch on two hosts — command.host should disambiguate
-    let local = hp("/repo/wt-feat");
-    let remote = HostPath::new(HostName::new("remote-box"), PathBuf::from("/repo/wt-feat"));
-    let mut data = empty_data();
-    data.checkouts.insert(local.into(), TestCheckout::new("feat").build());
-    data.checkouts.insert(remote.into(), TestCheckout::new("feat").build());
-
-    let _config_base = config_base();
-    let plan =
-        build_plan(command_with_host("remote-box", remove_checkout_action("feat")), Arc::new(data), local_node_id(), local_host()).await;
-
-    let plan = plan.expect("build_plan should resolve the targeted checkout");
-    assert_eq!(plan.steps.len(), 1);
-    assert_eq!(plan.steps[0].host, StepExecutionContext::Host(NodeId::new("remote-box")));
-    match &plan.steps[0].action {
-        StepAction::RemoveCheckout { branch } => assert_eq!(branch, "feat"),
-        other => panic!("expected RemoveCheckout step, got {other:?}"),
-    }
-}
-
-#[tokio::test]
-async fn remove_checkout_remote_node_ignores_local_duplicate_branch() {
-    let local = hp("/repo/wt-feat-local");
-    let remote = HostPath::new(HostName::new("remote-box"), PathBuf::from("/repo/wt-feat-remote"));
-    let mut data = empty_data();
-    data.checkouts.insert(local.into(), TestCheckout::new("feat").build());
-    let mut remote_checkout = TestCheckout::new("feat").build();
-    remote_checkout.host_name = Some(HostName::new("remote-box"));
-    data.checkouts.insert(remote.into(), remote_checkout);
-
-    let _config_base = config_base();
-    let plan = build_plan(
-        Command::builder()
-            .action(remove_checkout_action("feat"))
-            .node_id(NodeId::new("remote-box"))
-            .context_repo(RepoSelector::Identity(repo_identity()))
-            .build(),
-        Arc::new(data),
-        local_node_id(),
-        local_host(),
-    )
-    .await
-    .expect("build_plan should resolve remote checkout without considering local duplicate");
-
-    assert_eq!(plan.steps.len(), 1);
-    assert_eq!(plan.steps[0].host, StepExecutionContext::Host(NodeId::new("remote-box")));
-    match &plan.steps[0].action {
-        StepAction::RemoveCheckout { branch } => assert_eq!(branch, "feat"),
-        other => panic!("expected RemoveCheckout step, got {other:?}"),
-    }
-}
-
-#[tokio::test]
-async fn fetch_checkout_status_targets_remote_node_when_command_is_remote() {
-    let _registry = empty_registry();
-    let _config_base = config_base();
-    let plan = build_plan(
-        Command::builder()
-            .action(CommandAction::FetchCheckoutStatus {
-                branch: "feat".to_string(),
-                checkout_path: Some(PathBuf::from("/repo/wt")),
-                change_request_id: None,
-            })
-            .node_id(NodeId::new("remote-box"))
-            .context_repo(RepoSelector::Identity(repo_identity()))
-            .build(),
-        Arc::new(empty_data()),
-        local_node_id(),
-        local_host(),
-    )
-    .await
-    .expect("build_plan should succeed");
-
-    assert_eq!(plan.steps.len(), 1);
-    assert_eq!(plan.steps[0].host, StepExecutionContext::Host(NodeId::new("remote-box")));
-}
-
-#[tokio::test]
-async fn executor_step_resolver_create_environment() {
-    let config_base = config_base();
-    let env_id = EnvironmentId::new("env-test-1");
-    let image_id = ImageId::new("flotilla:test-abc123");
-
-    let mock_env: EnvironmentHandle = Arc::new(MockProvisionedEnvironment {
-        id: env_id.clone(),
-        image: image_id.clone(),
-        runner: Arc::new(DiscoveryMockRunner::builder().build()),
-    });
-
-    let provider = Arc::new(MockEnvironmentProvider {
-        create_results: tokio::sync::Mutex::new(vec![Ok(mock_env)]),
-        seen_create_opts: tokio::sync::Mutex::new(vec![]),
-    });
-    let registry = registry_with_env_provider(provider.clone());
-    // resolve_reference_repo calls `git rev-parse --git-common-dir`
-    let runner = Arc::new(MockRunner::new(vec![Ok("/tmp/test-repo/.git".into())]));
-    let resolver = ExecutorStepResolver {
-        repo: RepoExecutionContext { identity: repo_identity(), root: repo_root() },
-        registry: Arc::new(registry),
-        providers_data: Arc::new(empty_data()),
-        runner: runner.clone(),
-        vcs_resolver: test_vcs_resolver(runner),
-        env: Arc::new(TestEnvVars::new([("GITHUB_TOKEN", "gh-test-token")])),
-        config_base: config_base.clone(),
-        daemon_socket_path: Some(DaemonHostPath::new("/tmp/flotilla.sock")),
-        local_host: local_host(),
-        environment_lifecycle: empty_environment_manager().await,
-    };
-
-    let spec = EnvironmentSpec {
-        image: flotilla_protocol::ImageSource::Registry("test:latest".into()),
-        token_env_vars: vec!["GITHUB_TOKEN".into()],
-    };
-    let prior = vec![StepOutcome::Produced(CommandValue::EnvironmentSpecRead { spec })];
-    let action = StepAction::CreateEnvironment { env_id: env_id.clone(), provider: "docker".into() };
-    let context = StepExecutionContext::Host(local_node_id());
-    let outcome = resolver.resolve("create env", &context, action, &prior).await;
-    assert!(matches!(outcome, Ok(StepOutcome::Completed)));
-
-    assert!(
-        resolver.environment_lifecycle.environment_runner(&env_id).is_some(),
-        "environment manager should expose the created environment runner"
-    );
-    let seen_create_opts = provider.seen_create_opts.lock().await;
-    assert_eq!(seen_create_opts.len(), 1);
-    assert_eq!(seen_create_opts[0].tokens, vec![("GITHUB_TOKEN".to_string(), "gh-test-token".to_string())]);
-}
-
-#[tokio::test]
-async fn executor_step_resolver_create_environment_errors_without_spec_outcome() {
-    let config_base = config_base();
-    let env_id = EnvironmentId::new("env-test-missing-image");
-    let resolver = ExecutorStepResolver {
-        repo: RepoExecutionContext { identity: repo_identity(), root: repo_root() },
-        registry: Arc::new(empty_registry()),
-        providers_data: Arc::new(empty_data()),
-        runner: Arc::new(runner_ok()),
-        vcs_resolver: test_vcs_resolver(Arc::new(runner_ok())),
-        env: Arc::new(TestEnvVars::default()),
-        config_base: config_base.clone(),
-        daemon_socket_path: Some(DaemonHostPath::new("/tmp/flotilla.sock")),
-        local_host: local_host(),
-        environment_lifecycle: empty_environment_manager().await,
-    };
-
-    let action = StepAction::CreateEnvironment { env_id, provider: "docker".into() };
-    let context = StepExecutionContext::Host(local_node_id());
-    let outcome = resolver.resolve("create env", &context, action, &[]).await;
-
-    assert!(outcome.is_err(), "create environment should fail without an environment spec");
-    assert!(outcome.unwrap_err().contains("spec not produced by prior ReadEnvironmentSpec step"));
-}
-
-#[tokio::test]
-async fn executor_step_resolver_destroy_environment() {
-    let config_base = config_base();
-    let env_id = EnvironmentId::new("env-destroy-1");
-    let image_id = ImageId::new("flotilla:test");
-
-    let mock_env: EnvironmentHandle =
-        Arc::new(MockProvisionedEnvironment { id: env_id.clone(), image: image_id, runner: Arc::new(runner_ok()) });
-
-    let environment_manager = manager_with_provisioned_environment(&env_id, mock_env, None).await;
-
-    let resolver = ExecutorStepResolver {
-        repo: RepoExecutionContext { identity: repo_identity(), root: repo_root() },
-        registry: Arc::new(empty_registry()),
-        providers_data: Arc::new(empty_data()),
-        runner: Arc::new(runner_ok()),
-        vcs_resolver: test_vcs_resolver(Arc::new(runner_ok())),
-        env: Arc::new(TestEnvVars::default()),
-        config_base: config_base.clone(),
-        daemon_socket_path: None,
-        local_host: local_host(),
-        environment_lifecycle: environment_manager,
-    };
-
-    let action = StepAction::DestroyEnvironment { env_id: env_id.clone() };
-    let context = StepExecutionContext::Host(local_node_id());
-    let outcome = resolver.resolve("destroy env", &context, action, &[]).await;
-    assert!(matches!(outcome, Ok(StepOutcome::Completed)), "destroy should complete: {outcome:?}");
-
-    assert!(
-        resolver.environment_lifecycle.environment_runner(&env_id).is_none(),
-        "environment manager should remove the destroyed environment"
-    );
-}
-
-#[tokio::test]
-async fn executor_step_resolver_destroy_environment_not_found() {
-    let config_base = config_base();
-    let resolver = ExecutorStepResolver {
-        repo: RepoExecutionContext { identity: repo_identity(), root: repo_root() },
-        registry: Arc::new(empty_registry()),
-        providers_data: Arc::new(empty_data()),
-        runner: Arc::new(runner_ok()),
-        vcs_resolver: test_vcs_resolver(Arc::new(runner_ok())),
-        env: Arc::new(TestEnvVars::default()),
-        config_base: config_base.clone(),
-        daemon_socket_path: None,
-        local_host: local_host(),
-        environment_lifecycle: empty_environment_manager().await,
-    };
-
-    let action = StepAction::DestroyEnvironment { env_id: EnvironmentId::new("nonexistent") };
-    let context = StepExecutionContext::Host(local_node_id());
-    let outcome = resolver.resolve("destroy env", &context, action, &[]).await;
-    assert!(outcome.is_err(), "should fail when handle not found");
-    assert!(outcome.unwrap_err().contains("environment handle not found"));
-}
-
-// #2918: checkout creates code and optional issue links, never a personal workspace.
-// Generate host, new-environment and existing-environment destinations, fresh/existing
-// branches, and empty/nonempty issue lists; routing and returned checkout intent survive.
+// A checkout creates code and optional issue links, never a personal workspace. Generate
+// fresh/existing branches and empty/nonempty issue lists; the returned checkout intent survives.
 #[hegel::test]
-fn checkout_plans_are_headless_for_every_destination(tc: hegel::TestCase) {
-    use flotilla_protocol::ProvisioningTarget;
+fn checkout_plans_are_headless(tc: hegel::TestCase) {
     use hegel::generators as gs;
-    let destination = tc.draw(gs::integers::<usize>().min_value(0).max_value(2));
     let fresh = tc.draw(gs::booleans());
     let linked = tc.draw(gs::booleans());
-    let target_host = HostName::new("checkout-host");
-    let target_node = NodeId::new("checkout-node");
-    let env_id = EnvironmentId::new("existing-environment");
-    let target = match destination {
-        0 => ProvisioningTarget::Host { host: target_host },
-        1 => ProvisioningTarget::NewEnvironment { host: target_host, provider: "docker".into() },
-        _ => ProvisioningTarget::ExistingEnvironment { host: target_host, env_id: env_id.clone() },
-    };
     let branch = "headless-checkout";
     let issue_ids = if linked { vec![("github".into(), "42".into())] } else { vec![] };
     let cmd = Command::builder()
@@ -1981,11 +1210,9 @@ fn checkout_plans_are_headless_for_every_destination(tc: hegel::TestCase) {
             target: if fresh { CheckoutTarget::FreshBranch(branch.into()) } else { CheckoutTarget::Branch(branch.into()) },
             issue_ids: issue_ids.clone(),
         })
-        .node_id(target_node.clone())
-        .provisioning_target(target)
         .build();
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
-    let plan = runtime.block_on(build_plan(cmd, Arc::new(empty_data()), local_node_id(), local_host())).expect("checkout plan");
+    let plan = runtime.block_on(build_plan(cmd, Arc::new(empty_data()), local_host())).expect("checkout plan");
     let checkout = plan.steps.iter().find(|step| matches!(step.action, StepAction::CreateCheckout { .. })).expect("checkout step");
     match &checkout.action {
         StepAction::CreateCheckout { branch: actual, create_branch, intent, issue_ids: actual_issues } => {
@@ -1996,23 +1223,6 @@ fn checkout_plans_are_headless_for_every_destination(tc: hegel::TestCase) {
         }
         _ => unreachable!(),
     }
-    match (&checkout.host, destination) {
-        (StepExecutionContext::Host(node), 0) => assert_eq!(node, &target_node),
-        (StepExecutionContext::Environment(node, actual_env), 1 | 2) => {
-            assert_eq!(node, &target_node);
-            if destination == 2 {
-                assert_eq!(actual_env, &env_id);
-            }
-        }
-        other => panic!("wrong checkout destination: {other:?}"),
-    }
-    assert_eq!(plan.steps.len(), 1 + usize::from(linked) + if destination == 1 { 2 } else { 0 });
-    assert_eq!(plan.steps.iter().filter(|step| matches!(step.action, StepAction::LinkIssuesToBranch { .. })).count(), usize::from(linked));
-    assert!(plan.steps.iter().all(|step| matches!(
-        step.action,
-        StepAction::ReadEnvironmentSpec
-            | StepAction::CreateEnvironment { .. }
-            | StepAction::CreateCheckout { .. }
-            | StepAction::LinkIssuesToBranch { .. }
-    )));
+    assert_eq!(plan.steps.len(), 1 + usize::from(linked));
+    assert!(plan.steps.iter().all(|step| matches!(step.action, StepAction::CreateCheckout { .. } | StepAction::LinkIssuesToBranch { .. })));
 }

@@ -89,7 +89,7 @@ pub async fn resolve_environment_target(
             continue;
         };
         if environment_id == *target_environment_id {
-            return Ok((provisioning_target_for_environment(&entry.host_name, &environment_id), node.node_id));
+            return Ok((flotilla_protocol::ProvisioningTarget::Host { host: entry.host_name }, node.node_id));
         }
 
         let status = daemon
@@ -124,10 +124,7 @@ pub async fn resolve_environment_target(
         };
 
         if response.visible_environments.iter().any(|environment| environment.environment_id() == target_environment_id) {
-            return Ok((
-                flotilla_protocol::ProvisioningTarget::ExistingEnvironment { host: entry.host_name, env_id: target_environment_id.clone() },
-                node.node_id,
-            ));
+            return Ok((flotilla_protocol::ProvisioningTarget::Host { host: entry.host_name }, node.node_id));
         }
     }
 
@@ -236,14 +233,6 @@ pub fn complete_command_convoy(command: &mut Command) -> Result<(), String> {
     Ok(())
 }
 
-fn provisioning_target_for_environment(host: &HostName, environment_id: &EnvironmentId) -> flotilla_protocol::ProvisioningTarget {
-    if environment_id.is_host() {
-        flotilla_protocol::ProvisioningTarget::Host { host: host.clone() }
-    } else {
-        flotilla_protocol::ProvisioningTarget::ExistingEnvironment { host: host.clone(), env_id: environment_id.clone() }
-    }
-}
-
 pub fn resolve_repo_from_env(cli: &Cli) -> Option<RepoSelector> {
     match (&cli.repo, std::env::var("FLOTILLA_REPO").ok()) {
         (Some(repo), _) => Some(RepoSelector::Query(repo.clone())),
@@ -288,9 +277,7 @@ mod tests {
     use crate::cli::args::{DomainCommand, SubCommand};
 
     use clap::Parser;
-    use flotilla_protocol::{
-        qualified_path::HostId, EnvironmentId, HostListEntry, HostName, NodeId, NodeInfo, PeerConnectionState, ProvisioningTarget,
-    };
+    use flotilla_protocol::{qualified_path::HostId, EnvironmentId, HostListEntry, HostName, NodeId, NodeInfo};
     #[test]
     fn issue_list_without_repo_infers_cwd_without_adopting_it() {
         let cli = Cli::try_parse_from(["flotilla", "issue"]).expect("issue list");
@@ -332,7 +319,6 @@ mod tests {
             config.clone(),
             fake_discovery_with_provider_set(FakeDiscoveryProviders::new().with_issue_tracker(issues.clone())),
             HostName::new("test"),
-            std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
         )
         .await;
         // Path lookups read the engine's checkouts, as a composed daemon's do.
@@ -480,9 +466,7 @@ mod tests {
             host_name: HostName::new("desktop"),
             node: Some(NodeInfo::new(NodeId::new("node-a"), "Builder")),
             is_local: false,
-            configured: true,
-            connection_status: PeerConnectionState::Connected,
-            reconnect: None,
+            linked: true,
             has_summary: true,
             repo_count: 0,
         }];
@@ -500,9 +484,7 @@ mod tests {
                 host_name: HostName::new("desktop"),
                 node: Some(NodeInfo::new(NodeId::new("node-a"), "Desktop")),
                 is_local: false,
-                configured: true,
-                connection_status: PeerConnectionState::Connected,
-                reconnect: None,
+                linked: true,
                 has_summary: true,
                 repo_count: 0,
             },
@@ -511,9 +493,7 @@ mod tests {
                 host_name: HostName::new("desktop"),
                 node: Some(NodeInfo::new(NodeId::new("node-b"), "Desktop")),
                 is_local: false,
-                configured: true,
-                connection_status: PeerConnectionState::Connected,
-                reconnect: None,
+                linked: true,
                 has_summary: true,
                 repo_count: 0,
             },
@@ -524,23 +504,5 @@ mod tests {
         assert!(message.contains("ambiguous host: desktop"), "unexpected error: {message}");
         assert!(message.contains("desktop-a"), "unexpected error: {message}");
         assert!(message.contains("desktop-b"), "unexpected error: {message}");
-    }
-
-    #[test]
-    fn provisioning_target_for_host_environment_uses_host_target() {
-        let host = HostName::new("desktop");
-        let environment_id = EnvironmentId::host(HostId::new("desktop-a"));
-
-        let target = provisioning_target_for_environment(&host, &environment_id);
-        assert_eq!(target, ProvisioningTarget::Host { host });
-    }
-
-    #[test]
-    fn provisioning_target_for_non_host_environment_preserves_environment_identity() {
-        let host = HostName::new("desktop");
-        let environment_id = EnvironmentId::new("builder-1");
-
-        let target = provisioning_target_for_environment(&host, &environment_id);
-        assert_eq!(target, ProvisioningTarget::ExistingEnvironment { host, env_id: environment_id });
     }
 }

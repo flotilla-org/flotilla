@@ -355,7 +355,6 @@ mod tests {
         for mut request in [
             Request::Shutdown,
             Request::GetStatus,
-            Request::GetTopology,
             Request::ListRepos,
             Request::Execute {
                 request_key: None,

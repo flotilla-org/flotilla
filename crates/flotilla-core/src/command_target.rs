@@ -33,17 +33,10 @@ pub enum TargetHost {
     ConvoyHome(ExistingConvoyTarget),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RemoteDelivery {
-    Command,
-    Steps,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandTarget {
     pub host: TargetHost,
     pub reason: TargetReason,
-    pub delivery: RemoteDelivery,
 }
 
 #[derive(Debug)]
@@ -83,15 +76,15 @@ impl InProcessDaemon {
 
         // Keep this exhaustive: adding a command requires choosing its execution
         // semantics here, before the transport sees it.
-        let (mut reason, mut delivery) = match action {
-            A::FleetPostInstall { .. } | A::FleetForgetHome { .. } => (TargetReason::LocalMutation, RemoteDelivery::Command),
+        let mut reason = match action {
+            A::FleetPostInstall { .. } | A::FleetForgetHome { .. } => TargetReason::LocalMutation,
             // Any daemon may ask for a composed image: the check reads the
             // project's repository and demands the image build at this home,
             // which its builder launches.
-            A::ImageCheck { .. } => (TargetReason::LocalMutation, RemoteDelivery::Command),
+            A::ImageCheck { .. } => TargetReason::LocalMutation,
             // A build's launches are written only at its builder's home.
-            A::ImageBuildRetry { .. } => (TargetReason::RecordHome, RemoteDelivery::Command),
-            A::ConvoyStart { .. } | A::ConvoyCreate { .. } => (TargetReason::Admission, RemoteDelivery::Command),
+            A::ImageBuildRetry { .. } => TargetReason::RecordHome,
+            A::ConvoyStart { .. } | A::ConvoyCreate { .. } => TargetReason::Admission,
             A::ConvoyLink { .. }
             | A::ConvoyUnlink { .. }
             | A::ConvoyAbandon { .. }
@@ -115,9 +108,9 @@ impl InProcessDaemon {
             | A::ResourceStatusPatch { .. }
             | A::ResourceDelete { .. }
             | A::ProjectRefresh { .. }
-            | A::RepositoryRemoteRemove { .. } => (TargetReason::RecordHome, RemoteDelivery::Command),
-            A::QueryCrewCapabilities { .. } => (TargetReason::CrewSessionHome, RemoteDelivery::Command),
-            A::ArchiveSession { .. } => (TargetReason::CrewSessionHome, RemoteDelivery::Steps),
+            | A::RepositoryRemoteRemove { .. } => TargetReason::RecordHome,
+            A::QueryCrewCapabilities { .. } => TargetReason::CrewSessionHome,
+            A::ArchiveSession { .. } => TargetReason::CrewSessionHome,
             A::QueryHostList { .. }
             | A::QueryExplainProject { .. }
             | A::QueryProjectList { .. }
@@ -146,7 +139,7 @@ impl InProcessDaemon {
             | A::QueryIssueOpenInBrowser { .. }
             | A::Attach { .. }
             | A::AttachTransient { .. }
-            | A::ResourceWatch { .. } => (TargetReason::LocalRead, RemoteDelivery::Command),
+            | A::ResourceWatch { .. } => TargetReason::LocalRead,
             A::Checkout { .. }
             | A::RemoveCheckout { .. }
             | A::FetchCheckoutStatus { .. }
@@ -162,7 +155,7 @@ impl InProcessDaemon {
             | A::ProjectRegister { .. }
             | A::TrackRepoPath { .. }
             | A::UntrackRepo { .. }
-            | A::Refresh { .. } => (TargetReason::LocalMutation, RemoteDelivery::Steps),
+            | A::Refresh { .. } => TargetReason::LocalMutation,
         };
 
         let host = match action {
@@ -203,7 +196,6 @@ impl InProcessDaemon {
                 if let Some(origin) =
                     off_frame(|| self.resource_mutation_origin(&session_action)).await.map_err(TargetError::CrewSessionHome)?
                 {
-                    delivery = RemoteDelivery::Command;
                     TargetHost::Node(origin)
                 } else if let Some(node) = requested_node {
                     reason = TargetReason::Explicit;
@@ -264,6 +256,6 @@ impl InProcessDaemon {
                 }
             }
         };
-        Ok(CommandTarget { host, reason, delivery })
+        Ok(CommandTarget { host, reason })
     }
 }

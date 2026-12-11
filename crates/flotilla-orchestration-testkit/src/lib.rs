@@ -401,7 +401,6 @@ async fn start_daemon(dir: &std::path::Path, host: &str, clock: Arc<VirtualClock
         fake_discovery(false),
         HostName::new(host),
         clock,
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
     install_engine(&daemon);
