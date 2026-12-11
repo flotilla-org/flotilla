@@ -679,6 +679,29 @@ typedef struct BinnacleGrid BinnacleGrid;
 // Named by an Interrupt that hasn't been answered, such as an approval.
 #define WHEELHOUSE_RICH_STATUS_WAITING 5
 
+// A pending prompt's (#864), sent into the running turn or behind it; one
+// sent as the producer chose is PENDING. Its title says which.
+#define WHEELHOUSE_RICH_STATUS_STEERING 6
+
+#define WHEELHOUSE_RICH_STATUS_QUEUED 7
+
+// How a prompt is sent, for wheelhouse_rich_text_pend_user_message: as the
+// producer chooses, or with its `steer` or `queue` mode (#864).
+#define WHEELHOUSE_RICH_PENDING_SENT 0
+
+#define WHEELHOUSE_RICH_PENDING_STEERING 1
+
+#define WHEELHOUSE_RICH_PENDING_QUEUED 2
+
+// What a watched thread's input offers, the bits of
+// wheelhouse_rich_text_conversation_offers' mask: its `modes`, and
+// withdrawing a queued prompt before it starts.
+#define WHEELHOUSE_RICH_OFFERS_STEER 1
+
+#define WHEELHOUSE_RICH_OFFERS_QUEUE 2
+
+#define WHEELHOUSE_RICH_OFFERS_WITHDRAW 4
+
 // A Section's `duration_ms` when its call's start or end time isn't known:
 // compare against it before showing a duration.
 #define WHEELHOUSE_RICH_NO_DURATION UINT64_MAX
@@ -768,8 +791,8 @@ typedef struct BinnacleGrid BinnacleGrid;
 
 #define WHEELHOUSE_RICH_COPY_MARKDOWN 2
 
-// What a Container's hover action copies (wheelhouse#546), and the bits of
-// wheelhouse_rich_text_copy_actions' mask.
+// What a Container's hover action does (wheelhouse#546), and the bits of
+// wheelhouse_rich_text_actions' mask.
 // A Turn's markdown as plain text, without reasoning or tool calls.
 #define WHEELHOUSE_RICH_ACTION_MESSAGE 1
 
@@ -778,6 +801,10 @@ typedef struct BinnacleGrid BinnacleGrid;
 
 // A tool call's `command` argument.
 #define WHEELHOUSE_RICH_ACTION_COMMAND 4
+
+// Withdraws a queued prompt before it starts (#864): not a copy, see
+// wheelhouse_rich_text_removable.
+#define WHEELHOUSE_RICH_ACTION_REMOVE 8
 
 #define WHEELHOUSE_RICH_FIND_REGEX 1
 
@@ -3007,6 +3034,11 @@ uint64_t wheelhouse_agent_input_post(WheelhouseText transport,
 // `why_out`. An unknown ticket reads as failed.
 uint32_t wheelhouse_agent_input_status(uint64_t ticket, WheelhouseBytes *why_out, char **error_out);
 
+// Whether a `withdraw` post's reply says its prompt was withdrawn
+// (`{"withdrawn": true}`, fearnought#18): 0 while it is out, when it failed,
+// and when the prompt had already started.
+uint32_t wheelhouse_agent_input_withdrawn(uint64_t ticket);
+
 void wheelhouse_agent_input_forget(uint64_t ticket);
 
 // Asks the producer at the Local Endpoint endpoint, reached as
@@ -3895,11 +3927,26 @@ uint32_t wheelhouse_rich_text_has_user_message(WheelhouseRichText *h,
                                                char **error_out);
 
 // Shows a prompt sent as user message `id` at the conversation's end,
-// pending, until the producer's message with that id replaces it.
+// pending, until the producer's message with that id replaces it; `how`
+// is a WHEELHOUSE_RICH_PENDING_*.
 uint32_t wheelhouse_rich_text_pend_user_message(WheelhouseRichText *h,
                                                 WheelhouseText id,
                                                 WheelhouseText text,
+                                                uint32_t how,
                                                 char **error_out);
+
+// The WHEELHOUSE_RICH_OFFERS_* bits of a watched thread; 0 for markdown and
+// for a thread whose hello offers none.
+uint32_t wheelhouse_rich_text_conversation_offers(WheelhouseRichText *h, char **error_out);
+
+// Whether the Container `key` is a queued prompt that can be withdrawn
+// (its WHEELHOUSE_RICH_ACTION_REMOVE), and if so its message id, for the
+// `withdraw` control's `messageId`. Free the bytes with
+// wheelhouse_bytes_free.
+uint32_t wheelhouse_rich_text_removable(WheelhouseRichText *h,
+                                        uint64_t key,
+                                        WheelhouseBytes *id_out,
+                                        char **error_out);
 
 // Takes out a pending prompt that won't arrive, such as one that failed
 // to send.
@@ -3914,12 +3961,12 @@ uint32_t wheelhouse_rich_text_copy_block(WheelhouseRichText *h,
                                          WheelhouseBytes *out,
                                          char **error_out);
 
-// The WHEELHOUSE_RICH_ACTION_* bits that copy something of the Container
-// `key`; 0 for none, and for markdown.
-uint32_t wheelhouse_rich_text_copy_actions(WheelhouseRichText *h,
-                                           uint64_t key,
-                                           uint32_t *out,
-                                           char **error_out);
+// The WHEELHOUSE_RICH_ACTION_* bits the Container `key` offers: what of it
+// can be copied, and Remove; 0 for none, and for markdown.
+uint32_t wheelhouse_rich_text_actions(WheelhouseRichText *h,
+                                      uint64_t key,
+                                      uint32_t *out,
+                                      char **error_out);
 
 // What one WHEELHOUSE_RICH_ACTION_* copies of the Container `key`,
 // collapsed or not; an error if it doesn't apply. Free the bytes with

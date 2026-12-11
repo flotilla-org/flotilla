@@ -275,6 +275,15 @@ pub enum ToolStatus {
     Waiting,
 }
 
+/// How a prompt sent from this View went: as the producer chose, or into
+/// the running turn, or behind it (#864).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Pending {
+    Sent,
+    Steering,
+    Queued,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub enum Detail {
     #[default]
@@ -307,7 +316,7 @@ pub enum Detail {
     Turn {
         role: Role,
         /// Sent from this View, not yet echoed by the producer.
-        pending: bool,
+        pending: Option<Pending>,
     },
     /// What a frontend draws a Section's header from. A subagent's title is
     /// its thread's id.

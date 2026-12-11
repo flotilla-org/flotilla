@@ -70,6 +70,31 @@ pub unsafe extern "C" fn wheelhouse_agent_input_status(ticket: u64, why_out: *mu
     .unwrap_or(WHEELHOUSE_AGENT_INPUT_FAILED)
 }
 
+/// Whether a `withdraw` post's reply says its prompt was withdrawn
+/// (`{"withdrawn": true}`, fearnought#18): 0 while it is out, when it failed,
+/// and when the prompt had already started.
+#[no_mangle]
+pub extern "C" fn wheelhouse_agent_input_withdrawn(ticket: u64) -> u32 {
+    TICKETS.lock().unwrap().as_ref().and_then(|t| t.get(&ticket)).and_then(reply).is_some_and(|r| withdrawn(&r)) as u32
+}
+
+/// An accepted post's reply. The pinned fearnought-client keeps none
+/// (fearnought#20), so until it does a withdrawal reads as not taken, and
+/// the prompt starts.
+fn reply(_post: &Post) -> Option<Vec<u8>> {
+    None
+}
+
+#[cfg(feature = "json")]
+fn withdrawn(reply: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(reply).is_ok_and(|v| v["withdrawn"] == true)
+}
+
+#[cfg(not(feature = "json"))]
+fn withdrawn(_reply: &[u8]) -> bool {
+    false
+}
+
 #[no_mangle]
 pub extern "C" fn wheelhouse_agent_input_forget(ticket: u64) {
     if let Some(tickets) = TICKETS.lock().unwrap().as_mut() {
@@ -136,6 +161,18 @@ mod tests {
         let Some((head, body)) = text.split_once("\r\n\r\n") else { return false };
         let length = head.lines().find_map(|l| l.strip_prefix("Content-Length: ")).and_then(|n| n.parse().ok()).unwrap_or(0);
         body.len() >= length
+    }
+
+    // A withdrawal is taken only when its reply says so (fearnought#18); an
+    // unknown ticket, a reply saying it had started, and one that isn't the
+    // control's answer all leave the prompt to start.
+    #[test]
+    fn only_a_reply_saying_withdrawn_withdraws() {
+        assert!(withdrawn(br#"{"withdrawn":true}"#));
+        for reply in [&br#"{"withdrawn":false}"#[..], b"{}", b"true", b"", br#"{"withdrawn":"true"}"#] {
+            assert!(!withdrawn(reply), "{}", String::from_utf8_lossy(reply));
+        }
+        assert_eq!(wheelhouse_agent_input_withdrawn(u64::MAX), 0);
     }
 
     #[test]

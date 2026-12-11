@@ -812,15 +812,16 @@ typedef enum UIShell_RtAlign
 }
 UIShell_RtAlign;
 
-// A rule for the Containers of `kind`, and of `role` and `section` unless
-// they are 0 (WHEELHOUSE_RICH_ROLE_NONE, _SECTION_NONE: any). Lengths are
-// in ems of the theme's size.
+// A rule for the Containers of `kind`, and of `role`, `section` and
+// `status` unless they are 0 (WHEELHOUSE_RICH_ROLE_NONE, _SECTION_NONE,
+// _STATUS_NONE: any). Lengths are in ems of the theme's size.
 typedef struct UIShell_RtContainerStyle UIShell_RtContainerStyle;
 struct UIShell_RtContainerStyle
 {
   U32 kind;
   U32 role;
   U32 section;
+  U32 status;
   // Between the chrome's edges and the Blocks.
   F32 inset_x;
   F32 inset_top;
@@ -852,6 +853,14 @@ struct UIShell_RtStyleSet
 // First match wins.
 global UIShell_RtContainerStyle uishell_rt_chat_rules[] =
 {
+  // A prompt steering the running turn, or queued behind it (#864), says
+  // which in a header over its bubble, where a queued one offers Remove.
+  {WHEELHOUSE_RICH_KIND_TURN, WHEELHOUSE_RICH_ROLE_USER, 0, WHEELHOUSE_RICH_STATUS_STEERING, .inset_x = 0.8f, .inset_top = 0.3f,
+   .inset_bottom = 0.5f, .max_width = 0.75f, .align = UIShell_RtAlign_End, .chrome = UIShell_RtChrome_Background|UIShell_RtChrome_Header,
+   .radius = 0.9f, .actions = WHEELHOUSE_RICH_ACTION_MESSAGE, .gap = 0.3f},
+  {WHEELHOUSE_RICH_KIND_TURN, WHEELHOUSE_RICH_ROLE_USER, 0, WHEELHOUSE_RICH_STATUS_QUEUED, .inset_x = 0.8f, .inset_top = 0.3f,
+   .inset_bottom = 0.5f, .max_width = 0.75f, .align = UIShell_RtAlign_End, .chrome = UIShell_RtChrome_Background|UIShell_RtChrome_Header,
+   .radius = 0.9f, .actions = WHEELHOUSE_RICH_ACTION_MESSAGE|WHEELHOUSE_RICH_ACTION_REMOVE, .gap = 0.3f},
   {WHEELHOUSE_RICH_KIND_TURN, WHEELHOUSE_RICH_ROLE_USER, 0, .inset_x = 0.8f, .inset_top = 0.5f, .inset_bottom = 0.5f, .max_width = 0.75f,
    .align = UIShell_RtAlign_End, .chrome = UIShell_RtChrome_Background, .radius = 0.9f, .actions = WHEELHOUSE_RICH_ACTION_MESSAGE, .gap = 0.3f},
   {WHEELHOUSE_RICH_KIND_TURN, 0, 0, .actions = WHEELHOUSE_RICH_ACTION_MESSAGE, .gap = 0.3f},
@@ -896,7 +905,11 @@ uishell_rt_container_style(UIShell_RtStyleSet *set, UIShell_RtNode *n)
   for(U64 i = 0; i < set->rule_count; i += 1)
   {
     UIShell_RtContainerStyle *r = &set->rules[i];
-    if(r->kind == n->kind && (r->role == 0 || r->role == n->role) && (r->section == 0 || r->section == n->section)) { return r; }
+    if(r->kind == n->kind && (r->role == 0 || r->role == n->role) && (r->section == 0 || r->section == n->section) &&
+       (r->status == 0 || r->status == n->status))
+    {
+      return r;
+    }
   }
   return 0;
 }
@@ -1709,6 +1722,10 @@ struct UIShell_RtPending
 {
   char id[32];
   U64 ticket;
+  // Its WHEELHOUSE_RICH_PENDING_*, and its Remove's `withdraw` while that is
+  // out (#864).
+  U32 how;
+  U64 withdraw_ticket;
   U64 sent_us;
   U8 text[4096];
   U64 text_size;
@@ -1893,6 +1910,13 @@ uishell_rt_free_tables(UIShell_RichTextState *s)
 internal void uishell_rt_free_surfaces(UIShell_RichTextState *s);
 
 internal void
+uishell_rt_pending_forget(UIShell_RtPending *p)
+{
+  wheelhouse_agent_input_forget(p->ticket);
+  if(p->withdraw_ticket) { wheelhouse_agent_input_forget(p->withdraw_ticket); }
+}
+
+internal void
 uishell_rt_release(void *user_data)
 {
   UIShell_RichTextState *s = (UIShell_RichTextState *)user_data;
@@ -1911,7 +1935,7 @@ uishell_rt_release(void *user_data)
   if(s->popup) { wheelhouse_composer_popup_free(s->popup); s->popup = 0; }
   if(s->completion) { wheelhouse_composer_free(s->completion); s->completion = 0; }
   if(s->arena) { arena_release(s->arena); s->arena = 0; }
-  for(U64 i = 0; i < s->pending_count; i += 1) { wheelhouse_agent_input_forget(s->pending[i].ticket); }
+  for(U64 i = 0; i < s->pending_count; i += 1) { uishell_rt_pending_forget(&s->pending[i]); }
   s->pending_count = 0;
   wheelhouse_agent_input_forget(s->answer_ticket);
   s->answer_ticket = 0;
@@ -2925,6 +2949,15 @@ uishell_rt_bubble_color(UIShell_RtTheme *t)
   return mix_4f32(t->background, t->text, 0.07f);
 }
 
+// Whether a Turn is a prompt sent from this View that the producer hasn't
+// echoed yet, however it was sent.
+internal B32
+uishell_rt_pending_turn(UIShell_RtNode *c)
+{
+  return c->kind == WHEELHOUSE_RICH_KIND_TURN && (c->status == WHEELHOUSE_RICH_STATUS_PENDING || c->status == WHEELHOUSE_RICH_STATUS_STEERING ||
+                                                  c->status == WHEELHOUSE_RICH_STATUS_QUEUED);
+}
+
 // A pending prompt's bubble: fainter than a sent one's.
 internal Vec4F32
 uishell_rt_pending_wash(UIShell_RtTheme *t, F32 alpha)
@@ -2942,7 +2975,7 @@ uishell_rt_in_pending_turn(UIShell_RichTextState *s, UIShell_RtNode *n)
   UIShell_RtContainerStyle *st = 0;
   for(UIShell_RtNode *c = uishell_rt_styled_parent(s, n, &st); c != 0; c = uishell_rt_styled_parent(s, c, &st))
   {
-    if(c->kind == WHEELHOUSE_RICH_KIND_TURN) { return c->status == WHEELHOUSE_RICH_STATUS_PENDING; }
+    if(c->kind == WHEELHOUSE_RICH_KIND_TURN) { return uishell_rt_pending_turn(c); }
   }
   return 0;
 }
@@ -3441,6 +3474,8 @@ uishell_rt_tool_icon(UIShell_RtNode *n, RD_FontSlot *slot_out)
   else if(n->section == WHEELHOUSE_RICH_SECTION_MESSAGE) { icon = RD_IconKind_Person; }
   else if(n->section == WHEELHOUSE_RICH_SECTION_NOTICE) { icon = RD_IconKind_Info; }
   else if(n->section == WHEELHOUSE_RICH_SECTION_COMMAND) { icon = RD_IconKind_Play; }
+  else if(n->status == WHEELHOUSE_RICH_STATUS_STEERING) { icon = RD_IconKind_RightArrow; }
+  else if(n->status == WHEELHOUSE_RICH_STATUS_QUEUED) { icon = RD_IconKind_Pause; }
   else switch(n->tool)
   {
     default:
@@ -4540,6 +4575,7 @@ uishell_rt_action_label(U32 action)
     case WHEELHOUSE_RICH_ACTION_MESSAGE: return str8_lit("Copy");
     case WHEELHOUSE_RICH_ACTION_TOOL_OUTPUT: return str8_lit("Copy output");
     case WHEELHOUSE_RICH_ACTION_COMMAND: return str8_lit("Copy command");
+    case WHEELHOUSE_RICH_ACTION_REMOVE: return str8_lit("Remove");
   }
   return str8_zero();
 }
@@ -4592,7 +4628,7 @@ uishell_rt_actions(UIShell_RichTextState *s, UIShell_RtPlacement *pl, UIShell_Rt
   {
     char *error = 0;
     s->actions_mask = 0;
-    wheelhouse_rich_text_copy_actions(s->doc, s->hover_key, &s->actions_mask, &error);
+    wheelhouse_rich_text_actions(s->doc, s->hover_key, &s->actions_mask, &error);
     uishell_rt_error(&error);
     s->actions_key = s->hover_key;
     s->actions_generation = s->model.generation;
@@ -4603,7 +4639,7 @@ uishell_rt_actions(UIShell_RichTextState *s, UIShell_RtPlacement *pl, UIShell_Rt
   F32 h = header ? uishell_rt_header_row(t) : uishell_rt_action_row(t);
   F32 pad = uishell_rt_em(t, 0.5f), x1 = row->rect.x1 - (header ? pad : 0);
   U64 count = 0;
-  U32 order[] = {WHEELHOUSE_RICH_ACTION_COMMAND, WHEELHOUSE_RICH_ACTION_TOOL_OUTPUT, WHEELHOUSE_RICH_ACTION_MESSAGE};
+  U32 order[] = {WHEELHOUSE_RICH_ACTION_REMOVE, WHEELHOUSE_RICH_ACTION_COMMAND, WHEELHOUSE_RICH_ACTION_TOOL_OUTPUT, WHEELHOUSE_RICH_ACTION_MESSAGE};
   for EachElement(i, order)
   {
     if(!(mask & order[i]) || count == cap) { continue; }
@@ -4614,9 +4650,12 @@ uishell_rt_actions(UIShell_RichTextState *s, UIShell_RtPlacement *pl, UIShell_Rt
   return count;
 }
 
+internal void uishell_rt_remove(UIShell_RichTextState *s, U64 key);
+
 internal void
 uishell_rt_do_action(UIShell_RichTextState *s, UIShell_RtAction *a)
 {
+  if(a->action == WHEELHOUSE_RICH_ACTION_REMOVE) { uishell_rt_remove(s, a->key); return; }
   WheelhouseBytes bytes = {0};
   char *error = 0;
   if(wheelhouse_rich_text_copy_action(s->doc, a->key, a->action, &bytes, &error))
@@ -5500,7 +5539,7 @@ uishell_rt_agent_follow(UIShell_RichTextState *s, String8 transport, String8 hos
   {
     // Another thread: the draft, its Up and the prompts on their way were
     // for the last one. The reopen keeps them only across a restart.
-    for(U64 i = 0; i < s->pending_count; i += 1) { wheelhouse_agent_input_forget(s->pending[i].ticket); }
+    for(U64 i = 0; i < s->pending_count; i += 1) { uishell_rt_pending_forget(&s->pending[i]); }
     s->pending_count = 0;
     s->compose_size = 0;
     s->last_prompt_size = 0;
@@ -5723,55 +5762,102 @@ uishell_rt_set_notice(UIShell_RichTextState *s, String8 notice)
   s->notice_until_us = now_time_us() + 6000000;
 }
 
-// A prompt that didn't send goes back to an empty composer, so nothing
-// typed is lost.
+// A prompt taken out goes back to the composer, after a blank line if a
+// draft is there, so nothing typed is lost; what the field can't hold is
+// said in a notice.
 internal void
-uishell_rt_unsend(UIShell_RichTextState *s, U64 index, String8 why)
+uishell_rt_take_out(UIShell_RichTextState *s, U64 index)
 {
   UIShell_RtPending *p = &s->pending[index];
-  if(s->compose_size == 0)
+  String8 gap = s->compose_size ? str8_lit("\n\n") : str8_zero();
+  U64 room = sizeof(s->compose) - s->compose_size;
+  U64 kept = room > gap.size ? Min(p->text_size, room - gap.size) : 0;
+  while(kept > 0 && kept < p->text_size && (p->text[kept] & 0xC0) == 0x80) { kept -= 1; }
+  if(kept)
   {
-    MemoryCopy(s->compose, p->text, p->text_size);
-    s->compose_size = p->text_size;
+    MemoryCopy(s->compose + s->compose_size, gap.str, gap.size);
+    MemoryCopy(s->compose + s->compose_size + gap.size, p->text, kept);
+    s->compose_size += gap.size + kept;
     s->compose_cursor = s->compose_mark = txt_pt(1, 1 + s->compose_size);
   }
-  Temp scratch = scratch_begin(0, 0);
-  uishell_rt_set_notice(s, push_str8f(scratch.arena, "Couldn't send: %S", why));
-  scratch_end(scratch);
+  if(kept < p->text_size) { uishell_rt_set_notice(s, str8_lit("The draft is full: part of the prompt taken out is lost")); }
   char *error = 0;
   wheelhouse_rich_text_withdraw_user_message(s->doc, uishell_rt_wt(str8_cstring(p->id)), &error);
   uishell_rt_error(&error);
-  wheelhouse_agent_input_forget(p->ticket);
+  uishell_rt_pending_forget(p);
   MemoryCopy(p, p + 1, sizeof(*p)*(s->pending_count - index - 1));
   s->pending_count -= 1;
 }
 
+internal void
+uishell_rt_unsend(UIShell_RichTextState *s, U64 index, String8 why)
+{
+  Temp scratch = scratch_begin(0, 0);
+  uishell_rt_set_notice(s, push_str8f(scratch.arena, "Couldn't send: %S", why));
+  scratch_end(scratch);
+  uishell_rt_take_out(s, index);
+}
+
+// Remove (#864): asks the producer to withdraw the queued prompt whose Turn
+// is or holds `key`, or with no key the newest one it can withdraw. It goes only if
+// the reply says it was still queued; one that started meanwhile stays.
+internal void
+uishell_rt_remove(UIShell_RichTextState *s, U64 key)
+{
+  char *error = 0;
+  String8 id = str8_zero();
+  WheelhouseBytes bytes = {0};
+  for(U64 k = key; k && k != WHEELHOUSE_RICH_ROOT_KEY && !id.size;)
+  {
+    if(wheelhouse_rich_text_removable(s->doc, k, &bytes, &error)) { id = str8(bytes.data, bytes.len); }
+    uishell_rt_error(&error);
+    UIShell_RtNode *n = uishell_rt_node(&s->model, k);
+    k = n ? n->parent : 0;
+  }
+  B32 withdraws = (wheelhouse_rich_text_conversation_offers(s->doc, &error) & WHEELHOUSE_RICH_OFFERS_WITHDRAW) != 0, asked = 0;
+  uishell_rt_error(&error);
+  for(U64 i = s->pending_count; i > 0 && (id.size || (key == 0 && withdraws)); i -= 1)
+  {
+    UIShell_RtPending *p = &s->pending[i - 1];
+    if(p->how != WHEELHOUSE_RICH_PENDING_QUEUED || p->withdraw_ticket || (id.size && !str8_match(id, str8_cstring(p->id), 0))) { continue; }
+    Temp scratch = scratch_begin(0, 0);
+    String8 body = push_str8f(scratch.arena, "{\"threadId\":%S,\"messageId\":\"%s\"}", uishell_rt_json_string(scratch.arena, s->agent_thread), p->id);
+    p->withdraw_ticket = uishell_rt_input_post(s, str8_lit("/withdraw"), body);
+    scratch_end(scratch);
+    asked = 1;
+    break;
+  }
+  if(!asked) { uishell_rt_set_notice(s, str8_lit("No queued prompt to remove")); }
+  if(bytes.data) { wheelhouse_bytes_free(bytes); }
+}
+
 // A prompt goes as AG-UI's RunAgentInput, with only the new message: the
 // harness keeps the history. It shows at the conversation's end, pending,
-// until the conversation has a user message with its id.
+// until the conversation has a user message with its id, marked by `how`, a
+// WHEELHOUSE_RICH_PENDING_*. `mode` is the input mode it asks for, if any.
 internal void
-uishell_rt_send_prompt(UIShell_RichTextState *s, String8 text, B32 queue, Arena *scratch)
+uishell_rt_send_prompt(UIShell_RichTextState *s, String8 text, String8 mode, U32 how, Arena *scratch)
 {
   if(s->pending_count == UISHELL_RT_PENDING_MAX)
   {
-    wheelhouse_agent_input_forget(s->pending[0].ticket);
+    uishell_rt_pending_forget(&s->pending[0]);
     MemoryCopy(&s->pending[0], &s->pending[1], sizeof(s->pending[0])*(UISHELL_RT_PENDING_MAX - 1));
     s->pending_count -= 1;
   }
   UIShell_RtPending *p = &s->pending[s->pending_count++];
   MemoryZeroStruct(p);
   p->sent_us = now_time_us();
+  p->how = how;
   snprintf(p->id, sizeof(p->id), "wh-%llu", (unsigned long long)p->sent_us);
   p->text_size = Min(text.size, sizeof(p->text));
   MemoryCopy(p->text, text.str, p->text_size);
   s->last_prompt_size = p->text_size;
   MemoryCopy(s->last_prompt, p->text, p->text_size);
-  // While the agent waits on an answer, a prompt waits its turn and never answers it (#695).
-  String8 body = push_str8f(scratch, "{\"threadId\":%S,\"runId\":\"%s\",\"messages\":[{\"id\":\"%s\",\"role\":\"user\",\"content\":%S}]%s}",
-                            uishell_rt_json_string(scratch, s->agent_thread), p->id, p->id, uishell_rt_json_string(scratch, text),
-                            queue ? ",\"mode\":\"queue\"" : "");
+  String8 mode_field = mode.size ? push_str8f(scratch, ",\"mode\":\"%S\"", mode) : str8_zero();
+  String8 body = push_str8f(scratch, "{\"threadId\":%S,\"runId\":\"%s\",\"messages\":[{\"id\":\"%s\",\"role\":\"user\",\"content\":%S}]%S}",
+                            uishell_rt_json_string(scratch, s->agent_thread), p->id, p->id, uishell_rt_json_string(scratch, text), mode_field);
   char *error = 0;
-  wheelhouse_rich_text_pend_user_message(s->doc, uishell_rt_wt(str8_cstring(p->id)), uishell_rt_wt(str8(p->text, p->text_size)), &error);
+  wheelhouse_rich_text_pend_user_message(s->doc, uishell_rt_wt(str8_cstring(p->id)), uishell_rt_wt(str8(p->text, p->text_size)), p->how, &error);
   uishell_rt_error(&error);
   p->ticket = uishell_rt_input_post(s, str8_lit("/run"), body);
   if(p->ticket == 0) { uishell_rt_unsend(s, s->pending_count - 1, str8_lit("the producer's input isn't reachable")); }
@@ -5790,7 +5876,7 @@ uishell_rt_pending_update(UIShell_RichTextState *s)
     uishell_rt_error(&error);
     if(arrived)
     {
-      wheelhouse_agent_input_forget(p->ticket);
+      uishell_rt_pending_forget(p);
       MemoryCopy(p, p + 1, sizeof(*p)*(s->pending_count - i - 1));
       s->pending_count -= 1;
       continue;
@@ -5807,14 +5893,59 @@ uishell_rt_pending_update(UIShell_RichTextState *s)
       scratch_end(scratch);
       continue;
     }
+    if(why.data) { wheelhouse_bytes_free(why); }
+    // A Remove answered: withdrawn, it goes; else it starts as it would.
+    if(p->withdraw_ticket)
+    {
+      WheelhouseBytes refused = {0};
+      U32 withdrawal = wheelhouse_agent_input_status(p->withdraw_ticket, &refused, &error);
+      uishell_rt_error(&error);
+      if(refused.data) { wheelhouse_bytes_free(refused); }
+      if(withdrawal != WHEELHOUSE_AGENT_INPUT_SENDING)
+      {
+        if(wheelhouse_agent_input_withdrawn(p->withdraw_ticket)) { uishell_rt_take_out(s, i); continue; }
+        uishell_rt_set_notice(s, str8_lit("Too late to remove: the prompt has started"));
+        wheelhouse_agent_input_forget(p->withdraw_ticket);
+        p->withdraw_ticket = 0;
+      }
+    }
     // A file opened again has lost it: show it there too.
-    wheelhouse_rich_text_pend_user_message(s->doc, uishell_rt_wt(str8_cstring(p->id)), uishell_rt_wt(str8(p->text, p->text_size)), &error);
+    wheelhouse_rich_text_pend_user_message(s->doc, uishell_rt_wt(str8_cstring(p->id)), uishell_rt_wt(str8(p->text, p->text_size)), p->how, &error);
     uishell_rt_error(&error);
     i += 1;
   }
 }
 
 //~ The composer (the agent View prototype, #683)
+
+// Offered both modes, a prompt sent while a turn runs steers it, or with
+// Alt (Option) queues behind it (#864); offered fewer, it goes as the
+// producer chooses.
+internal B32
+uishell_rt_chooses_mode(U32 offers, B32 running)
+{
+  return running && (offers & WHEELHOUSE_RICH_OFFERS_STEER) && (offers & WHEELHOUSE_RICH_OFFERS_QUEUE);
+}
+
+// How a prompt goes: the mode it asks for, if any, and its pending mark.
+typedef struct UIShell_RtSend UIShell_RtSend;
+struct UIShell_RtSend
+{
+  String8 mode;
+  U32 pending;
+};
+
+internal UIShell_RtSend
+uishell_rt_send_how(U32 offers, B32 running, B32 asked, B32 alt)
+{
+  B32 marks_queue = (offers & WHEELHOUSE_RICH_OFFERS_QUEUE) != 0;
+  // While the agent waits on an answer, a prompt waits its turn and never
+  // answers it (#695). A producer that offers no queue mode queues it all
+  // the same, but hasn't said so: no mark.
+  if(asked) { return (UIShell_RtSend){str8_lit("queue"), marks_queue ? WHEELHOUSE_RICH_PENDING_QUEUED : WHEELHOUSE_RICH_PENDING_SENT}; }
+  if(!uishell_rt_chooses_mode(offers, running)) { return (UIShell_RtSend){str8_zero(), WHEELHOUSE_RICH_PENDING_SENT}; }
+  return alt ? (UIShell_RtSend){str8_lit("queue"), WHEELHOUSE_RICH_PENDING_QUEUED} : (UIShell_RtSend){str8_lit("steer"), WHEELHOUSE_RICH_PENDING_STEERING};
+}
 
 // The composer's text as the lines it shows: wrapped at `width` and at its
 // newlines, each a byte range of the text without its newline.
@@ -6027,6 +6158,9 @@ uishell_rt_composer(UIShell_RichTextState *s, UI_Box *root, F32 bottom, F32 colu
   uishell_rt_error(&error);
   String8 asking = str8_match(str8(reason.data, reason.len), str8_lit("approval"), 0) ? str8_lit("approval") : str8_lit("an answer");
   if(reason.data) { wheelhouse_bytes_free(reason); }
+  U32 offers = wheelhouse_rich_text_conversation_offers(s->doc, &error);
+  uishell_rt_error(&error);
+  B32 chooses = uishell_rt_chooses_mode(offers, running);
   // An answer another window gave first is refused; the card shows theirs.
   if(s->answer_ticket)
   {
@@ -6076,7 +6210,7 @@ uishell_rt_composer(UIShell_RichTextState *s, UI_Box *root, F32 bottom, F32 colu
   s->completion_click = 0;
 
   //- Keys, while the field has them.
-  B32 send = 0, stop = 0;
+  B32 send = 0, stop = 0, queue = 0;
   UIShell_RtComposeLines lines = uishell_rt_compose_lines(scratch, str8(s->compose, s->compose_size), font, size, text_w);
   if(active)
   {
@@ -6124,6 +6258,7 @@ uishell_rt_composer(UIShell_RichTextState *s, UI_Box *root, F32 bottom, F32 colu
       else if(evt->kind == UI_EventKind_Press && (evt->slot == UI_EventActionSlot_Accept || evt->key == WM_Key_Return))
       {
         send = 1;
+        queue = (evt->modifiers & WM_Modifier_Alt) != 0;
       }
       else if(evt->kind == UI_EventKind_Press && (evt->slot == UI_EventActionSlot_Cancel || evt->key == WM_Key_Esc))
       {
@@ -6298,7 +6433,7 @@ uishell_rt_composer(UIShell_RichTextState *s, UI_Box *root, F32 bottom, F32 colu
       }
       String8 what = running_tool.size ? push_str8f(scratch, " · %S", running_tool) : str8_zero();
       left = push_str8f(scratch, "Working%s %llus%S", dots[(now/400000) % 4], (unsigned long long)elapsed, what);
-      right = str8_lit("Esc to stop");
+      right = !chooses ? str8_lit("Esc to stop") : OS_MAC ? str8_lit("Option+Enter to queue · Esc to stop") : str8_lit("Alt+Enter to queue · Esc to stop");
     }
     else
     {
@@ -6459,7 +6594,8 @@ uishell_rt_composer(UIShell_RichTextState *s, UI_Box *root, F32 bottom, F32 colu
   String8 prompt = str8_skip_chop_whitespace(str8(s->compose, s->compose_size));
   if(send && prompt.size)
   {
-    uishell_rt_send_prompt(s, prompt, asked, scratch);
+    UIShell_RtSend how = uishell_rt_send_how(offers, running, asked, queue);
+    uishell_rt_send_prompt(s, prompt, how.mode, how.pending, scratch);
     s->compose_size = 0;
     s->compose_cursor = s->compose_mark = txt_pt(1, 1);
     s->compose_first_line = 0;
@@ -6664,7 +6800,7 @@ WH_VIEW_UI_FUNCTION_DEF(rich_text)
   }
   uishell_rt_error(&error);
 
-  //- Commands: find, and Copy as Markdown.
+  //- Commands: find, Copy as Markdown, and Remove (#864).
   for(UIShell_Cmd *cmd = 0; uishell_next_view_cmd(&cmd);)
   {
     B32 forward = str8_match(cmd->name, str8_lit("search"), 0) || str8_match(cmd->name, str8_lit("find_next"), 0);
@@ -6681,6 +6817,10 @@ WH_VIEW_UI_FUNCTION_DEF(rich_text)
       String8 markdown = s->focus_embed ? uishell_rt_embed_copy(scratch.arena, s, s->focus_embed, WHEELHOUSE_RICH_COPY_MARKDOWN, 1)
                                         : uishell_rt_copy(scratch.arena, s, WHEELHOUSE_RICH_COPY_MARKDOWN);
       if(markdown.size) { wm_set_clipboard_text(markdown); }
+    }
+    else if(str8_match(cmd->name, str8_lit("remove_queued_prompt"), 0))
+    {
+      uishell_rt_remove(s, s->focus_stop >= 0 ? s->focus_stop_value.key : 0);
     }
   }
   // Typing in the query bar highlights as it goes.
@@ -6794,6 +6934,21 @@ WH_VIEW_UI_FUNCTION_DEF(rich_text)
   UI_Parent(bars.content_box)
   {
 
+    //- The hovered Container's actions, over everything: built first, as RAD
+    // draws the first box built on top, so a hovered header's wash is under
+    // those in its row.
+    UIShell_RtAction actions[3];
+    U64 action_count = uishell_rt_actions(s, &pl, actions, ArrayCount(actions));
+    for(U64 i = 0; i < action_count; i += 1)
+    {
+      B32 copied = copied_showing && s->copied_key == actions[i].key && s->copied_action == actions[i].action;
+      UI_Rect(actions[i].rect) UI_TextAlignment(UI_TextAlign_Center) UI_TagF("weak")
+      {
+        ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawText|UI_BoxFlag_DrawBorder|UI_BoxFlag_DrawBackground,
+                                  "%S###rt_action_%u", copied ? str8_lit("Copied") : uishell_rt_action_label(actions[i].action), actions[i].action);
+      }
+    }
+
     //- Headers (#667): the chevron, an icon for the kind, the title, or the
     // name when there is none, then the duration and a status mark. A Tool
     // Run's is its summary, its failures in red.
@@ -6834,7 +6989,7 @@ WH_VIEW_UI_FUNCTION_DEF(rich_text)
       B32 thread = (p->style->chrome & UIShell_RtChrome_Thread) != 0;
       RD_IconKind chevron = thread ? RD_IconKind_RightArrow : d->collapsed ? RD_IconKind_RightCaret : RD_IconKind_DownCaret;
       RD_IconKind status = run ? RD_IconKind_Null : uishell_rt_status_icon(n->status);
-      B32 pending = !run && n->status == WHEELHOUSE_RICH_STATUS_PENDING;
+      B32 pending = !run && (n->status == WHEELHOUSE_RICH_STATUS_PENDING || n->status == WHEELHOUSE_RICH_STATUS_STEERING);
       RD_FontSlot icon_slot = RD_FontSlot_Icons;
       String8 icon = uishell_rt_tool_icon(n, &icon_slot);
       UI_Box *box = &ui_nil_box;
@@ -7075,18 +7230,6 @@ WH_VIEW_UI_FUNCTION_DEF(rich_text)
       }
     }
 
-    //- The hovered Container's actions, over everything.
-    UIShell_RtAction actions[3];
-    U64 action_count = uishell_rt_actions(s, &pl, actions, ArrayCount(actions));
-    for(U64 i = 0; i < action_count; i += 1)
-    {
-      B32 copied = copied_showing && s->copied_key == actions[i].key && s->copied_action == actions[i].action;
-      UI_Rect(actions[i].rect) UI_TextAlignment(UI_TextAlign_Center) UI_TagF("weak")
-      {
-        ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawText|UI_BoxFlag_DrawBorder|UI_BoxFlag_DrawBackground,
-                                  "%S###rt_action_%u", copied ? str8_lit("Copied") : uishell_rt_action_label(actions[i].action), actions[i].action);
-      }
-    }
     //- Chrome behind the Blocks, built last: RAD draws siblings last to first, so
     // the first box built is drawn on top. A background over a Container's rows,
     // from its header to its bottom inset (or as far as the Window goes).
@@ -7113,7 +7256,7 @@ WH_VIEW_UI_FUNCTION_DEF(rich_text)
           Rng1F32 x = uishell_rt_chrome_column(s, c, st);
           if(at == count)
           {
-            B32 pending = c->kind == WHEELHOUSE_RICH_KIND_TURN && c->status == WHEELHOUSE_RICH_STATUS_PENDING;
+            B32 pending = uishell_rt_pending_turn(c);
             Vec4F32 color = pending ? uishell_rt_pending_wash(t, 1) : uishell_rt_bubble_color(t);
             chromes[count] = (UIShell_RtChromeDraw){c->key, color, uishell_rt_em(t, st->radius)};
             rects[count++] = r2f32p(x.min, y0, x.max, y1);

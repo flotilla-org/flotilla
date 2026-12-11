@@ -462,7 +462,7 @@ static void drive_conversation(const char *jsonl) {
     for (size_t i = 0; i < m.count; ++i) {
         Node *n = &m.nodes[i];
         uint32_t actions = 0;
-        ok(wheelhouse_rich_text_copy_actions(h, n->key, &actions, &error));
+        ok(wheelhouse_rich_text_actions(h, n->key, &actions, &error));
         WheelhouseBytes copied = {0};
         if (actions & WHEELHOUSE_RICH_ACTION_MESSAGE) {
             ok(wheelhouse_rich_text_copy_action(h, n->key, WHEELHOUSE_RICH_ACTION_MESSAGE, &copied, &error));
@@ -493,6 +493,31 @@ static void drive_conversation(const char *jsonl) {
     ok(wheelhouse_rich_text_copy_all(h, &all, &error));
     assert(all.len > 0);
     wheelhouse_bytes_free(all);
+    clear(&m);
+    m.generation = 0;
+    wheelhouse_rich_text_free(h);
+
+    /* A thread offering both input modes (#864): a prompt queued behind its
+     * running turn is marked so, and without `withdraw` offers no Remove. */
+    const char *modes = "{\"type\":\"Hello\",\"contract\":2,\"threadId\":\"t\",\"capabilities\":{\"input\":true,\"modes\":[\"steer\",\"queue\"]}}\n";
+    h = wheelhouse_rich_text_open_conversation(bytes(modes, strlen(modes)), &error);
+    assert(h && !error);
+    assert(wheelhouse_rich_text_conversation_offers(h, &error) == (WHEELHOUSE_RICH_OFFERS_STEER | WHEELHOUSE_RICH_OFFERS_QUEUE) && !error);
+    ok(wheelhouse_rich_text_subscribe(h, &sub, &error));
+    ok(wheelhouse_rich_text_pend_user_message(h, bytes("wh-1", 4), bytes("Next", 4), WHEELHOUSE_RICH_PENDING_QUEUED, &error));
+    follow(h, sub, &m);
+    size_t queued = 0;
+    for (size_t i = 0; i < m.count; ++i) {
+        Node *n = &m.nodes[i];
+        if (n->kind != WHEELHOUSE_RICH_KIND_TURN || n->status != WHEELHOUSE_RICH_STATUS_QUEUED) continue;
+        queued += 1;
+        uint32_t actions = 0;
+        ok(wheelhouse_rich_text_actions(h, n->key, &actions, &error));
+        WheelhouseBytes id = {0};
+        assert(!(actions & WHEELHOUSE_RICH_ACTION_REMOVE) && !wheelhouse_rich_text_removable(h, n->key, &id, &error) && !error);
+    }
+    assert(queued == 1);
+    fails(wheelhouse_rich_text_pend_user_message(h, bytes("wh-2", 4), bytes("Odd", 3), 9, &error));
     clear(&m);
     m.generation = 0;
     wheelhouse_rich_text_free(h);

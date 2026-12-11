@@ -169,6 +169,14 @@ flag = "rich_text"
 prefix = "rich-text"
 os = ["linux", "macos", "windows"]
 
+# Prompts steering a running turn and queued behind it (#864), over a
+# synthetic conversation, with the View read back as a screenshot.
+[[diagnostic]]
+flag = "rich_text_queue"
+prefix = "rich-text-queue"
+args = ['--rich_text_screenshot:"$task_dir/rich-text-queue.ppm"']
+os = ["linux", "macos", "windows"]
+
 # The text view's token lookup and its 10k-line timing test (#622), and
 # the visual lines it lays out each frame as that file grows, narrows and
 # is rewritten (#890).

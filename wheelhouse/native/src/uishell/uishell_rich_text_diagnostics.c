@@ -2613,3 +2613,367 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
   return ok;
 }
 #undef RichCheck
+
+////////////////////////////////
+//~ Steering and queueing (#864)
+
+// A running turn with one prompt steering it and one queued behind it, the
+// queued one's Remove showing, written to --rich_text_screenshot as a PPM:
+// crews have no GPU, so this is the visual check (llvmpipe on Linux).
+global String8 uishell_rt_diag_screenshot_path;
+
+#define RichCheck(condition, label) do { if(!(condition)) { fprintf(stderr, "FAIL rich text queue: %s (line %d)\n", label, __LINE__); d->failures++; } \
+                                         else { fprintf(stderr, "PASS rich text queue: %s\n", label); } } while(0)
+
+// The test UI's boxes into a bucket as the window draws them: backgrounds,
+// borders, text, clips and custom draws, without blur, shadows or effects.
+internal void
+uishell_rt_diag_draw_boxes(UI_Box *root)
+{
+  for(UI_Box *box = root; !ui_box_is_nil(box);)
+  {
+    UI_BoxRec rec = ui_box_rec_df_post(box, &ui_nil_box);
+    if(box->flags & UI_BoxFlag_DrawBackground)
+    {
+      R_Rect2DInst *inst = dr_rect(box->rect, box->background_color, 0, 0, 1.f);
+      MemoryCopyArray(inst->corner_radii, box->corner_radii);
+    }
+    if(box->flags & UI_BoxFlag_DrawText)
+    {
+      Vec2F32 at = ui_box_text_position(box);
+      FNT_Run ellipses = dr_fnt_run_from_string(box->font, box->font_size, 0, box->tab_size, box->text_raster_flags, str8_lit("..."));
+      dr_truncated_fancy_run_list(at, &box->display_fruns, box->rect.x1 - at.x, ellipses);
+    }
+    if(box->flags & UI_BoxFlag_DrawBorder)
+    {
+      R_Rect2DInst *inst = dr_rect(pad_2f32(box->rect, 1.f), box->border_color, 0, 1.f, 1.f);
+      MemoryCopyArray(inst->corner_radii, box->corner_radii);
+    }
+    if(box->flags & UI_BoxFlag_Clip)
+    {
+      Rng2F32 clip = (box->flags & UI_BoxFlag_ClipToRect) ? box->rect : pad_2f32(box->rect, -1);
+      Rng2F32 top = dr_top_clip();
+      if(top.x1 != 0 || top.y1 != 0) { clip = intersect_2f32(clip, top); }
+      dr_push_clip(clip);
+    }
+    if(box->custom_draw != 0) { box->custom_draw(box, box->custom_draw_user_data); }
+    S32 popped = 0;
+    for(UI_Box *b = box; !ui_box_is_nil(b) && popped <= rec.pop_count; b = b->parent)
+    {
+      popped += 1;
+      if(b == box && rec.push_count != 0) { continue; }
+      if(b->flags & UI_BoxFlag_Clip) { dr_pop_clip(); }
+    }
+    box = rec.next;
+  }
+}
+
+// The View as the last frame built it, read back through the renderer.
+internal B32
+uishell_rt_diag_screenshot(UIShell_RtDiag *d, String8 path)
+{
+  Temp scratch = scratch_begin(&d->arena, 1);
+  Vec2S32 size = v2s32((S32)dim_2f32(d->rect).x, (S32)dim_2f32(d->rect).y);
+  DR_Bucket *bucket = dr_bucket_make();
+  DR_BucketScope(bucket)
+  {
+    dr_rect(d->rect, ui_color_from_name(str8_lit("background")), 0, 0, 0);
+    uishell_rt_diag_draw_boxes(ui_state->root);
+  }
+  R_Readback rb = r_pass_list_readback(scratch.arena, size, &bucket->passes);
+  B32 ok = rb.format == R_Tex2DFormat_BGRA8 && rb.data.size >= (U64)size.x*size.y*4;
+  if(ok)
+  {
+    U64 count = (U64)size.x*size.y;
+    U8 *rgb = push_array_no_zero(scratch.arena, U8, count*3);
+    for(U64 i = 0; i < count; i += 1) { rgb[3*i] = rb.data.str[4*i+2]; rgb[3*i+1] = rb.data.str[4*i+1]; rgb[3*i+2] = rb.data.str[4*i]; }
+    String8List out = {0};
+    str8_list_push(scratch.arena, &out, push_str8f(scratch.arena, "P6\n%i %i\n255\n", size.x, size.y));
+    str8_list_push(scratch.arena, &out, str8(rgb, count*3));
+    ok = write_data_list_to_file_path(path, out);
+  }
+  scratch_end(scratch);
+  return ok;
+}
+
+// A user Turn in the model whose first Block starts with `prefix`, and its
+// place among the root's children.
+internal UIShell_RtNode *
+uishell_rt_diag_turn(UIShell_RichTextState *s, String8 prefix, U64 *index_out)
+{
+  UIShell_RtNode *turn = uishell_rt_diag_container(s, WHEELHOUSE_RICH_KIND_TURN, WHEELHOUSE_RICH_ROLE_USER, prefix);
+  UIShell_RtNode *root = uishell_rt_node(&s->model, WHEELHOUSE_RICH_ROOT_KEY);
+  *index_out = max_U64;
+  for(U64 i = 0; turn && root && i < root->child_count; i += 1) { if(root->children[i] == turn->key) { *index_out = i; } }
+  return turn;
+}
+
+internal String8
+uishell_rt_diag_queue_fixture(Arena *arena, B32 modes)
+{
+  String8 capabilities = modes ? str8_lit("{\"input\":true,\"modes\":[\"steer\",\"queue\"],\"withdraw\":true}") : str8_lit("{\"input\":true}");
+  return push_str8f(arena,
+    "{\"type\":\"Hello\",\"contract\":2,\"threadId\":\"t\",\"capabilities\":%S}\n"
+    "{\"type\":\"RunStarted\",\"threadId\":\"t\",\"seq\":1,\"runId\":\"r\"}\n"
+    "{\"type\":\"TextMessageStart\",\"threadId\":\"t\",\"seq\":2,\"messageId\":\"u1\",\"role\":\"user\"}\n"
+    "{\"type\":\"TextMessageContent\",\"threadId\":\"t\",\"seq\":3,\"messageId\":\"u1\",\"delta\":\"Chart the eastern shoals before the tide turns.\"}\n"
+    "{\"type\":\"TextMessageEnd\",\"threadId\":\"t\",\"seq\":4,\"messageId\":\"u1\"}\n"
+    "{\"type\":\"TextMessageStart\",\"threadId\":\"t\",\"seq\":5,\"messageId\":\"a1\",\"role\":\"assistant\"}\n"
+    "{\"type\":\"TextMessageContent\",\"threadId\":\"t\",\"seq\":6,\"messageId\":\"a1\",\"delta\":\"Sounding the channel now. The first pass shows the bar has moved north since the last survey.\"}\n"
+    "{\"type\":\"TextMessageEnd\",\"threadId\":\"t\",\"seq\":7,\"messageId\":\"a1\"}\n"
+    "{\"type\":\"ToolCallStart\",\"threadId\":\"t\",\"seq\":8,\"toolCallId\":\"c1\",\"toolCallName\":\"Bash\",\"title\":\"plot-soundings --east\",\"kind\":\"shell\"}\n",
+    capabilities);
+}
+
+internal UIShell_RichTextState *
+uishell_rt_diag_open_composer(UIShell_RtDiag *d, String8 path)
+{
+  UIShell_RichTextState *s = uishell_rt_diag_open(d, path);
+  if(s && s->doc)
+  {
+    // As a watched thread that takes input has it, with no root to search.
+    WheelhouseText none = {(const uint8_t *)"", 0};
+    char *error = 0;
+    s->input_size = 1;
+    s->completion = wheelhouse_composer_new(none, none, none, 0, &error);
+    uishell_rt_error(&error);
+    s = uishell_rt_diag_frames(d, 2);
+  }
+  return s;
+}
+
+internal void
+uishell_rt_diag_pend(UIShell_RichTextState *s, char *id, char *text, U32 how)
+{
+  char *error = 0;
+  wheelhouse_rich_text_pend_user_message(s->doc, uishell_rt_wt(str8_cstring(id)), uishell_rt_wt(str8_cstring(text)), how, &error);
+  uishell_rt_error(&error);
+}
+
+internal B32
+uishell_rich_text_queue_diagnostics(RD_WindowState *ws)
+{
+  Arena *arena = arena_alloc();
+  UIShell_RtDiag diag = {0}, *d = &diag;
+  d->ws = ws;
+  d->arena = arena;
+  d->rect = r2f32p(0, 0, 720, 560);
+  d->now_us = 1000000;
+  UI_State *saved_ui = ui_state, *saved_window_ui = ws->ui, *test_ui = ui_state_alloc();
+  UIShell_CmdList saved_commands[2] = {rd_state->cmds[0], rd_state->cmds[1]};
+  U64 saved_generation = rd_state->cmds_gen;
+  rd_state->cmds[0] = rd_state->cmds[1] = (UIShell_CmdList){0};
+  rd_state->cmds_gen = 0;
+  ws->ui = test_ui;
+  ui_select_state(test_ui);
+  String8 dir = str8_chop_last_slash(uishell_launch_user_path);
+  if(dir.size == 0) { dir = get_current_path(arena); }
+
+  //- How a prompt goes, by what the thread offers, whether a turn runs, an
+  // Interrupt waits, and Alt is held. Offered neither mode, it goes as it
+  // always has: queued (unmarked) only while an Interrupt waits (#695).
+  {
+    U32 both = WHEELHOUSE_RICH_OFFERS_STEER|WHEELHOUSE_RICH_OFFERS_QUEUE;
+    U32 offers[] = {0, WHEELHOUSE_RICH_OFFERS_STEER, WHEELHOUSE_RICH_OFFERS_QUEUE, both, both|WHEELHOUSE_RICH_OFFERS_WITHDRAW};
+    B32 as_today = 1, both_choose = 1, fewer_dont = 1;
+    for EachElement(o, offers) for(U32 bits = 0; bits < 8; bits += 1)
+    {
+      B32 running = bits & 1, asked = (bits >> 1) & 1, alt = (bits >> 2) & 1;
+      UIShell_RtSend how = uishell_rt_send_how(offers[o], running, asked, alt);
+      B32 choosing = (offers[o] & both) == both && running && !asked;
+      if(offers[o] == 0)
+      {
+        as_today &= how.pending == WHEELHOUSE_RICH_PENDING_SENT && str8_match(how.mode, asked ? str8_lit("queue") : str8_zero(), 0);
+      }
+      else if(choosing)
+      {
+        both_choose &= alt ? (how.pending == WHEELHOUSE_RICH_PENDING_QUEUED && str8_match(how.mode, str8_lit("queue"), 0))
+                           : (how.pending == WHEELHOUSE_RICH_PENDING_STEERING && str8_match(how.mode, str8_lit("steer"), 0));
+      }
+      else if(asked)
+      {
+        fewer_dont &= str8_match(how.mode, str8_lit("queue"), 0) &&
+                      how.pending == ((offers[o] & WHEELHOUSE_RICH_OFFERS_QUEUE) ? WHEELHOUSE_RICH_PENDING_QUEUED : WHEELHOUSE_RICH_PENDING_SENT);
+      }
+      else
+      {
+        fewer_dont &= how.pending == WHEELHOUSE_RICH_PENDING_SENT && how.mode.size == 0;
+      }
+    }
+    RichCheck(as_today, "offered no modes, a prompt goes as it always has");
+    RichCheck(both_choose, "offered both modes while a turn runs, Enter steers and Alt+Enter queues");
+    RichCheck(fewer_dont, "otherwise it goes as the producer chooses, and queues while an Interrupt waits");
+  }
+
+  //- A running turn, a prompt steering it and one queued behind it: each
+  // marked in a header over its bubble, the queued one below.
+  {
+    String8 path = push_str8f(arena, "%S/queue.events.jsonl", dir);
+    write_data_to_file_path(path, uishell_rt_diag_queue_fixture(arena, 1));
+    UIShell_RichTextState *s = uishell_rt_diag_open_composer(d, path);
+    RichCheck(s && s->doc, "the running turn opens");
+    if(s && s->doc)
+    {
+      char *error = 0;
+      U32 offers = wheelhouse_rich_text_conversation_offers(s->doc, &error);
+      RichCheck(offers == (WHEELHOUSE_RICH_OFFERS_STEER|WHEELHOUSE_RICH_OFFERS_QUEUE),
+                "the thread offers both modes, and no withdraw until the pinned contract has it");
+      uishell_rt_diag_pend(s, "wh-queued", "Then draft the harbour notice from the new chart.", WHEELHOUSE_RICH_PENDING_QUEUED);
+      uishell_rt_diag_pend(s, "wh-steer", "Also mark the wreck by the north buoy.", WHEELHOUSE_RICH_PENDING_STEERING);
+      s = uishell_rt_diag_frames(d, 4);
+      U64 steer_at = 0, queued_at = 0, asked_at = 0;
+      UIShell_RtNode *steer = uishell_rt_diag_turn(s, str8_lit("Also mark"), &steer_at);
+      UIShell_RtNode *queued = uishell_rt_diag_turn(s, str8_lit("Then draft"), &queued_at);
+      uishell_rt_diag_turn(s, str8_lit("Chart the"), &asked_at);
+      RichCheck(steer && steer->status == WHEELHOUSE_RICH_STATUS_STEERING && queued && queued->status == WHEELHOUSE_RICH_STATUS_QUEUED,
+                "each pending prompt is marked as it was sent");
+      UIShell_RtNode *root = uishell_rt_node(&s->model, WHEELHOUSE_RICH_ROOT_KEY);
+      RichCheck(root && steer_at > asked_at && queued_at == root->child_count - 1 && steer_at == queued_at - 1,
+                "both wait under the running turn, the queued one last");
+      UI_Box *steer_header = steer ? uishell_rt_diag_drawn(uishell_rt_header_draw, steer->key) : &ui_nil_box;
+      UI_Box *queued_header = queued ? uishell_rt_diag_drawn(uishell_rt_header_draw, queued->key) : &ui_nil_box;
+      RichCheck(str8_match(uishell_rt_diag_text(uishell_rt_diag_named(steer_header, str8_lit("###rt_label"))), str8_lit("Steering"), 0) &&
+                str8_match(uishell_rt_diag_text(uishell_rt_diag_named(queued_header, str8_lit("###rt_label"))), str8_lit("Queued"), 0),
+                "their headers say Steering and Queued");
+
+      //- Remove: hovered, the queued prompt offers what the core grants it.
+      // Without `withdraw` that is no Remove; with it (granted here as the
+      // core will once fearnought#18 is pinned), Remove shows in its header.
+      if(queued && !ui_box_is_nil(queued_header))
+      {
+        d->mouse = v2f32(queued_header->rect.x0 + 40, center_2f32(queued_header->rect).y);
+        s = uishell_rt_diag_frames(d, 3);
+        RichCheck(s->hover_key == queued->key && ui_box_is_nil(uishell_rt_diag_box_named(str8_lit("###rt_action_8"))),
+                  "without withdraw, a queued prompt offers no Remove");
+        s->actions_mask |= WHEELHOUSE_RICH_ACTION_REMOVE;
+        s = uishell_rt_diag_frame(d, 0);
+        UI_Box *remove = uishell_rt_diag_box_named(str8_lit("###rt_action_8"));
+        RichCheck(!ui_box_is_nil(remove) && str8_match(uishell_rt_diag_text(remove), str8_lit("Remove"), 0) &&
+                  contains_2f32(queued_header->rect, center_2f32(remove->rect)),
+                  "with withdraw, Remove shows in the queued prompt's header");
+        // RAD draws the first sibling built on top: the actions over the
+        // hovered header's wash.
+        B32 above = 0;
+        for(UI_Box *b = remove->parent->first; !ui_box_is_nil(b) && b != queued_header; b = b->next) { above |= b == remove; }
+        RichCheck(above, "a header's actions draw over its hover wash");
+        if(uishell_rt_diag_screenshot_path.size)
+        {
+          RichCheck(uishell_rt_diag_screenshot(d, uishell_rt_diag_screenshot_path), "the View reads back as a screenshot");
+        }
+        // Granted only here, the core still refuses it, and the command
+        // leaves the prompt where it was.
+        s = uishell_rt_diag_cmd(d, str8_lit("remove_queued_prompt"), str8_zero());
+        s = uishell_rt_diag_frames(d, 2);
+        RichCheck(uishell_rt_diag_turn(s, str8_lit("Then draft"), &queued_at) != 0 &&
+                  str8_match(str8(s->notice, s->notice_size), str8_lit("No queued prompt to remove"), 0),
+                  "Remove the core doesn't grant withdraws nothing, and says so");
+      }
+
+      //- A prompt taken out (withdrawn, or not sent) goes back to the
+      // composer after a draft already there, so neither is lost.
+      {
+        UIShell_RtPending *p = &s->pending[s->pending_count++];
+        MemoryZeroStruct(p);
+        snprintf(p->id, sizeof(p->id), "wh-taken");
+        String8 taken = str8_lit("Plot the buoys too.");
+        MemoryCopy(p->text, taken.str, taken.size);
+        p->text_size = taken.size;
+        p->how = WHEELHOUSE_RICH_PENDING_QUEUED;
+        uishell_rt_diag_pend(s, p->id, "Plot the buoys too.", p->how);
+        String8 draft = str8_lit("Next:");
+        MemoryCopy(s->compose, draft.str, draft.size);
+        s->compose_size = draft.size;
+        U64 count = s->pending_count;
+        uishell_rt_take_out(s, count - 1);
+        s = uishell_rt_diag_frames(d, 2);
+        RichCheck(str8_match(str8(s->compose, s->compose_size), str8_lit("Next:\n\nPlot the buoys too."), 0) &&
+                  s->pending_count == count - 1 && uishell_rt_diag_turn(s, str8_lit("Plot the buoys"), &queued_at) == 0,
+                  "a prompt taken out joins the draft after a blank line, and its Turn goes");
+
+        // A nearly full draft keeps what fits, whole characters only.
+        p = &s->pending[s->pending_count++];
+        MemoryZeroStruct(p);
+        snprintf(p->id, sizeof(p->id), "wh-full");
+        String8 tail = str8_lit("a\xc3\xa9");
+        MemoryCopy(p->text, tail.str, tail.size);
+        p->text_size = tail.size;
+        U64 full = sizeof(s->compose) - 2 - 2;
+        MemorySet(s->compose, 'x', full);
+        s->compose_size = full;
+        uishell_rt_take_out(s, s->pending_count - 1);
+        RichCheck(s->compose_size == full + 3 && str8_match(str8(s->compose + full, 3), str8_lit("\n\na"), 0) &&
+                  str8_match(str8(s->notice, s->notice_size), str8_lit("The draft is full: part of the prompt taken out is lost"), 0),
+                  "a prompt taken out into a nearly full draft stops at a whole character, and says so");
+        s->compose_size = 0;
+        s->compose_cursor = s->compose_mark = txt_pt(1, 1);
+      }
+
+      //- Each arrives as the producer's message, the queued one once the
+      // turn ends, and nothing pending is left.
+      append_data_to_file_path(path, str8_lit(
+        "{\"type\":\"TextMessageStart\",\"threadId\":\"t\",\"seq\":9,\"messageId\":\"wh-steer\",\"role\":\"user\"}\n"
+        "{\"type\":\"TextMessageContent\",\"threadId\":\"t\",\"seq\":10,\"messageId\":\"wh-steer\",\"delta\":\"Also mark the wreck by the north buoy.\"}\n"
+        "{\"type\":\"TextMessageEnd\",\"threadId\":\"t\",\"seq\":11,\"messageId\":\"wh-steer\"}\n"));
+      B32 steered = 0;
+      for(U32 i = 0; i < 400 && !steered; i += 1)
+      {
+        d->now_us += 2000000;
+        s = uishell_rt_diag_frame(d, 0);
+        steer = uishell_rt_diag_turn(s, str8_lit("Also mark"), &steer_at);
+        steered = steer && steer->status == WHEELHOUSE_RICH_STATUS_NONE;
+        if(!steered) { sleep_ms(5); }
+      }
+      queued = uishell_rt_diag_turn(s, str8_lit("Then draft"), &queued_at);
+      root = uishell_rt_node(&s->model, WHEELHOUSE_RICH_ROOT_KEY);
+      RichCheck(steered && queued && queued->status == WHEELHOUSE_RICH_STATUS_QUEUED && root && queued_at == root->child_count - 1,
+                "a steering prompt's message replaces it, and the queued one stays last");
+      append_data_to_file_path(path, str8_lit(
+        "{\"type\":\"RunFinished\",\"threadId\":\"t\",\"seq\":12,\"runId\":\"r\"}\n"
+        "{\"type\":\"RunStarted\",\"threadId\":\"t\",\"seq\":13,\"runId\":\"r2\"}\n"
+        "{\"type\":\"TextMessageStart\",\"threadId\":\"t\",\"seq\":14,\"messageId\":\"wh-queued\",\"role\":\"user\"}\n"
+        "{\"type\":\"TextMessageContent\",\"threadId\":\"t\",\"seq\":15,\"messageId\":\"wh-queued\",\"delta\":\"Then draft the harbour notice from the new chart.\"}\n"
+        "{\"type\":\"TextMessageEnd\",\"threadId\":\"t\",\"seq\":16,\"messageId\":\"wh-queued\"}\n"));
+      B32 started = 0;
+      for(U32 i = 0; i < 400 && !started; i += 1)
+      {
+        d->now_us += 2000000;
+        s = uishell_rt_diag_frame(d, 0);
+        queued = uishell_rt_diag_turn(s, str8_lit("Then draft"), &queued_at);
+        started = queued && queued->status == WHEELHOUSE_RICH_STATUS_NONE;
+        if(!started) { sleep_ms(5); }
+      }
+      RichCheck(started, "a queued prompt's message replaces it once it starts");
+    }
+  }
+
+  //- A producer without modes: a prompt is pending as before, in a plain
+  // bubble with no header, and the composer offers no choice.
+  {
+    String8 path = push_str8f(arena, "%S/plain.events.jsonl", dir);
+    write_data_to_file_path(path, uishell_rt_diag_queue_fixture(arena, 0));
+    UIShell_RichTextState *s = uishell_rt_diag_open_composer(d, path);
+    if(s && s->doc)
+    {
+      char *error = 0;
+      RichCheck(wheelhouse_rich_text_conversation_offers(s->doc, &error) == 0, "a producer without modes offers none");
+      uishell_rt_diag_pend(s, "wh-plain", "Chart the western reach next.", WHEELHOUSE_RICH_PENDING_SENT);
+      s = uishell_rt_diag_frames(d, 3);
+      U64 at = 0;
+      UIShell_RtNode *plain = uishell_rt_diag_turn(s, str8_lit("Chart the western"), &at);
+      RichCheck(plain && plain->status == WHEELHOUSE_RICH_STATUS_PENDING && ui_box_is_nil(uishell_rt_diag_drawn(uishell_rt_header_draw, plain->key)) &&
+                !uishell_rt_diag_label_with(str8_lit("to queue")),
+                "without modes a prompt is pending as before, with no mark and no queue hint");
+    }
+  }
+
+  fprintf(stderr, "rich text queue diagnostics %s (%u failures)\n", d->failures == 0 ? "passed" : "failed", d->failures);
+  rd_state->cmds[0] = saved_commands[0];
+  rd_state->cmds[1] = saved_commands[1];
+  rd_state->cmds_gen = saved_generation;
+  ws->ui = saved_window_ui;
+  ui_select_state(saved_ui);
+  B32 ok = d->failures == 0;
+  arena_release(arena);
+  return ok;
+}
+#undef RichCheck

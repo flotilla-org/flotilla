@@ -93,6 +93,7 @@ read_only global UIShell_CmdInfo uishell_app_viewer_cmd_info_table[] =
   UISHELL_CMD_IN("view", "goto_address", "Go To Address", Null, "Jumps to a file offset in the binary view.", "offset,address", UISHELL_CMD_FLAG_UI, UISHELL_Q_ADDR),
   UISHELL_CMD_IN("view", "copy_markdown", "Copy as Markdown", Clipboard, "Copies the Rich Text selection as markdown.", "copy,markdown,rich text", UISHELL_CMD_FLAG_UI, UISHELL_Q_NONE),
   UISHELL_CMD_IN("view", "open_conversation_thread", "Open Conversation Thread", Thread, "Opens a conversation's subagent thread as a View of its own.", "conversation,thread,subagent,rich text", UISHELL_CMD_FLAG_UI, UISHELL_Q_NONE),
+  UISHELL_CMD_IN("view", "remove_queued_prompt", "Remove Queued Prompt", Trash, "Withdraws a prompt queued behind a running agent turn before it starts: the focused one, or the newest when nothing in the View has focus.", "remove,withdraw,queue,prompt,agent,composer", UISHELL_CMD_FLAG_UI, UISHELL_Q_NONE),
   UISHELL_CMD_IN("view", "toggle_markdown_source", "Toggle Markdown Source", FileOutline, "Shows a markdown file's source, or its Rich Text again.", "markdown,source,rich text", UISHELL_CMD_FLAG_UI, UISHELL_Q_NONE),
   
   UISHELL_CMD("output", "Output", List, "Opens an Output tab.", "tab", UISHELL_CMD_FLAG_TAB, UISHELL_Q_NONE),

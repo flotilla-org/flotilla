@@ -560,8 +560,8 @@ fn a_user_message_is_known_by_its_id() {
     assert!(!rich.has_user_message("a"));
 }
 
-/// The root's Turns, by text and whether each is pending.
-fn turns(doc: &Tree) -> Vec<(String, bool)> {
+/// The root's Turns, by text and how each is pending.
+fn turns(doc: &Tree) -> Vec<(String, Option<Pending>)> {
     doc.children(doc.root().unwrap())
         .filter_map(|id| match *doc.detail(id) {
             Detail::Turn { pending, .. } => {
@@ -573,27 +573,110 @@ fn turns(doc: &Tree) -> Vec<(String, bool)> {
         .collect()
 }
 
-// A sent prompt shows at the end, pending, with later messages above it,
-// until its echo replaces it: the tree is then as if it was never pending.
+const MODES: &str = r#"{"type":"Hello","contract":2,"threadId":"t","capabilities":{"input":true,"modes":["steer","queue"]}}"#;
+
+// A thread's hello names the input modes it offers besides the producer's
+// own choice; one that names none offers none.
 #[test]
-fn a_pending_prompt_waits_at_the_end_for_its_echo() {
-    let head = [line(HELLO), start("a", "assistant"), content("a", "Hello"), end("a")].concat();
-    let mut rich = RichText::open_conversation(&head);
-    rich.pend_user_message("wh-1", "Do the thing");
-    let reply = [start("b", "assistant"), content("b", "Still going"), end("b")].concat();
-    rich.append(&reply);
-    assert_eq!(turns(rich.doc()), [("Hello".into(), false), ("Still going".into(), false), ("Do the thing".into(), true)]);
-    let echo = [start("wh-1", "user"), content("wh-1", "Do the thing"), end("wh-1")].concat();
-    rich.append(&echo);
-    assert_eq!(turns(rich.doc()), [("Hello".into(), false), ("Still going".into(), false), ("Do the thing".into(), false)]);
-    assert_eq!(canon(rich.doc()), canon(RichText::open_conversation(&[head, reply, echo].concat()).doc()));
+fn a_threads_modes_come_from_its_hello() {
+    assert_eq!(RichText::open_conversation(&line(MODES)).conversation_modes(), ["steer", "queue"]);
+    assert!(RichText::open_conversation(&line(HELLO)).conversation_modes().is_empty());
+    assert!(RichText::open("# hi").conversation_modes().is_empty());
+}
+
+fn pending_key(id: &str) -> Key {
+    Key::named(&["", "pending", id])
+}
+
+// Remove is offered only for a queued prompt, and only by a thread that lets
+// one be withdrawn. Until the pinned conversation-events has fearnought#18's
+// `withdraw`, none does, whatever its hello says.
+#[test]
+fn only_a_queued_prompt_of_a_thread_that_withdraws_offers_remove() {
+    let hello = r#"{"type":"Hello","contract":2,"threadId":"t","capabilities":{"input":true,"modes":["steer","queue"],"withdraw":true}}"#;
+    let mut rich =
+        RichText::open_conversation(&[line(hello), line(r#"{"type":"RunStarted","threadId":"t","seq":1,"runId":"r"}"#)].concat());
+    rich.pend_user_message("wh-1", "Steer", Pending::Steering);
+    rich.pend_user_message("wh-2", "Next", Pending::Queued);
+    rich.pend_user_message("wh-3", "Plain", Pending::Sent);
+    assert!(!rich.conversation_withdraws());
+    assert_eq!(["wh-1", "wh-2", "wh-3"].map(|id| rich.removable(pending_key(id))), [None; 3]);
+    rich.conversation.as_mut().unwrap().withdraw = true;
+    assert_eq!(["wh-1", "wh-2", "wh-3"].map(|id| rich.removable(pending_key(id))), [None, Some("wh-2"), None]);
+    // Once it starts, it is the producer's message: nothing to withdraw.
+    rich.append(&[start("wh-2", "user"), content("wh-2", "Next"), end("wh-2")].concat());
+    assert_eq!(rich.removable(pending_key("wh-2")), None);
+    assert_eq!(rich.removable(Key::named(&["t", "message", "wh-2"])), None);
+}
+
+#[derive(Debug)]
+enum Step {
+    Pend(Pending),
+    Reply,
+    Echo(usize),
+}
+
+// Sent prompts wait at the conversation's end, under the running turn,
+// each marked as it was sent, while the turn's own messages go above them:
+// a queued one stays below the rest, since it starts only once the turn
+// ends. A prompt's echo takes its place, and once every prompt has echoed
+// the tree is as if none was ever pending. The steps draw every mark,
+// replies between them, and echoes in any order, of any pending prompt.
+#[hegel::test(test_cases = 200)]
+fn pending_prompts_wait_under_the_running_turn_until_they_echo(tc: TestCase) {
+    let mut c = Draws(&tc);
+    let mut bytes = [line(MODES), line(r#"{"type":"RunStarted","threadId":"t","seq":1,"runId":"r"}"#)].concat();
+    let mut rich = RichText::open_conversation(&bytes);
+    let mut waiting: Vec<(String, Pending)> = vec![];
+    let (mut sent, mut replies) = (0, 0);
+    let steps = 1 + c.below(16);
+    for _ in 0..steps {
+        let step = match c.below(3) {
+            0 => Step::Pend([Pending::Sent, Pending::Steering, Pending::Queued][c.below(3)]),
+            1 => Step::Reply,
+            _ if waiting.is_empty() => Step::Reply,
+            _ => Step::Echo(c.below(waiting.len())),
+        };
+        let more = match step {
+            Step::Pend(how) => {
+                sent += 1;
+                let id = format!("wh-{sent}");
+                rich.pend_user_message(&id, &id, how);
+                waiting.push((id, how));
+                vec![]
+            }
+            Step::Reply => {
+                replies += 1;
+                let id = format!("a{replies}");
+                [start(&id, "assistant"), content(&id, &id), end(&id)].concat()
+            }
+            Step::Echo(i) => {
+                let (id, _) = waiting.remove(i);
+                [start(&id, "user"), content(&id, &id), end(&id)].concat()
+            }
+        };
+        rich.append(&more);
+        bytes.extend(more);
+        let shown = turns(rich.doc());
+        let mut expected: Vec<_> = waiting.iter().filter(|(_, how)| *how != Pending::Queued).collect();
+        expected.extend(waiting.iter().filter(|(_, how)| *how == Pending::Queued));
+        let tail: Vec<_> = shown[shown.len() - waiting.len()..].iter().map(|(text, how)| (text.as_str(), *how)).collect();
+        assert_eq!(tail, expected.iter().map(|(id, how)| (id.as_str(), Some(*how))).collect::<Vec<_>>(), "{step:?}");
+        assert!(shown[..shown.len() - waiting.len()].iter().all(|(_, how)| how.is_none()), "{step:?}");
+    }
+    for (id, _) in std::mem::take(&mut waiting) {
+        let echo = [start(&id, "user"), content(&id, &id), end(&id)].concat();
+        rich.append(&echo);
+        bytes.extend(echo);
+    }
+    assert_eq!(canon(rich.doc()), canon(RichText::open_conversation(&bytes).doc()));
 }
 
 #[test]
 fn a_withdrawn_prompt_leaves_nothing_behind() {
     let head = [line(HELLO), start("a", "assistant"), content("a", "Hello"), end("a")].concat();
     let mut rich = RichText::open_conversation(&head);
-    rich.pend_user_message("wh-1", "Do the thing");
+    rich.pend_user_message("wh-1", "Do the thing", Pending::Sent);
     rich.withdraw_user_message("wh-1");
     assert_eq!(canon(rich.doc()), canon(RichText::open_conversation(&head).doc()));
 }

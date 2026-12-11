@@ -25,7 +25,7 @@ use super::ingest::{parse_into, Staged};
 use super::log::Log;
 use super::ring::Ring;
 use super::tail::{repair, Fence};
-use super::tree::{Alert, Attr, Detail, Key, Kind, Role, RunSummary, SectionKind, Span, ToolKind, ToolStatus, Tree};
+use super::tree::{Alert, Attr, Detail, Key, Kind, Pending, Role, RunSummary, SectionKind, Span, ToolKind, ToolStatus, Tree};
 use super::view::View;
 
 /// The file offset of an item's first line, then its place in that line (a
@@ -212,7 +212,7 @@ enum Body {
         role: Role,
         md: Markdown,
         /// A prompt sent from this View that the producer hasn't echoed.
-        pending: bool,
+        pending: Option<Pending>,
         heading: Option<Heading>,
     },
     Reasoning {
@@ -776,6 +776,8 @@ pub(crate) struct Conversation {
     unsupported: bool,
     /// What a watch stream's hello says the thread offers.
     capabilities: Option<Capabilities>,
+    /// Whether the hello offers `withdraw` (fearnought#18).
+    pub(crate) withdraw: bool,
     /// A watch stream's completed items not loaded yet, and the oldest
     /// `seq` loaded: older pages are asked for before it.
     earlier: u64,
@@ -923,18 +925,40 @@ impl Conversation {
     }
 
     /// Shows a prompt sent as message `id` at the end, marked pending,
-    /// until a user message with that id arrives. Later items go above it.
-    pub fn pend(&mut self, id: &str, text: &str, sink: &mut Sink) {
+    /// until a user message with that id arrives. Later items go above it,
+    /// and a queued prompt stays below the rest: it starts only once the
+    /// running turn ends.
+    pub fn pend(&mut self, id: &str, text: &str, how: Pending, sink: &mut Sink) {
         if self.user_messages.contains(id) || self.pending.contains_key(id) {
             return;
         }
         let key = Key::named(&["", "pending", id]);
-        let order = (u64::MAX, self.pended);
+        let order = (if how == Pending::Queued { u64::MAX } else { u64::MAX - 1 }, self.pended);
         self.pended += 1;
         let md = Markdown { raw: text.to_owned(), ended: true, ..Markdown::default() };
-        self.create(key, order, "", || Body::Text { role: Role::User, md, pending: true, heading: None });
+        self.create(key, order, "", || Body::Text { role: Role::User, md, pending: Some(how), heading: None });
         self.pending.insert(id.to_owned(), key);
         self.settle(sink);
+    }
+
+    /// The input modes the thread offers besides the producer's own choice.
+    pub fn modes(&self) -> &[String] {
+        self.capabilities.as_ref().map_or(&[], |c| &c.modes)
+    }
+
+    /// Whether a queued prompt can be withdrawn before it starts.
+    pub fn withdraws(&self) -> bool {
+        self.withdraw
+    }
+
+    /// The message id of a queued prompt that can still be withdrawn, by its
+    /// Turn's key.
+    pub fn removable(&self, key: Key) -> Option<&str> {
+        if !self.withdraws() {
+            return None;
+        }
+        let Body::Text { pending: Some(Pending::Queued), .. } = self.items.get(&key)?.body else { return None };
+        self.pending.iter().find(|(_, &k)| k == key).map(|(id, _)| id.as_str())
     }
 
     /// Takes out a pending prompt that won't arrive, such as one that
@@ -1117,6 +1141,9 @@ impl Conversation {
         let order = (at, 0);
         match event {
             Event::Hello(hello) => {
+                // Until the pinned conversation-events has fearnought#18's
+                // `Capabilities::withdraw`, no thread offers it.
+                self.withdraw = false;
                 self.capabilities = hello.capabilities;
                 self.thread = hello.thread_id;
                 if let Some(snapshot) = hello.snapshot {
@@ -1199,7 +1226,7 @@ impl Conversation {
                     self.create(message_key(&thread, &e.message_id), order, &thread, || Body::Text {
                         role: r,
                         md: Markdown::default(),
-                        pending: false,
+                        pending: None,
                         heading: h.clone(),
                     })
                 {
@@ -1272,7 +1299,7 @@ impl Conversation {
                     let md = Markdown { raw: summary.to_owned(), ended: true, ..Markdown::default() };
                     let heading = Some(Heading { section: SectionKind::Notice, name: "Summary".into(), title: String::new() });
                     let key = Key::named(&[&thread, "summary", &e.seq.to_string(), &at.to_string()]);
-                    self.create(key, (at, 1), &thread, || Body::Text { role: Role::System, md, pending: false, heading });
+                    self.create(key, (at, 1), &thread, || Body::Text { role: Role::System, md, pending: None, heading });
                 }
             }
             Event::Custom(e) if e.name == COMMAND => self.command(at, &thread, &e),
@@ -1305,7 +1332,7 @@ impl Conversation {
         let md = Markdown { raw: if invoked { String::new() } else { body.to_owned() }, ended: true, ..Markdown::default() };
         let heading = Heading { section: SectionKind::Command, name: name.to_owned(), title };
         if let Some(Item { body: Body::Text { md: m, heading: Some(h), .. }, .. }) =
-            self.create(key, (at, 0), thread, || Body::Text { role: Role::User, md, pending: false, heading: Some(heading) })
+            self.create(key, (at, 0), thread, || Body::Text { role: Role::User, md, pending: None, heading: Some(heading) })
         {
             if invoked {
                 h.title = line;
@@ -1549,7 +1576,7 @@ impl Conversation {
                         let heading = sender(m.origin.as_ref());
                         let raw = heading.as_ref().and(unwrapped(&text)).map_or(text.clone(), str::to_owned);
                         let md = Markdown { raw, ended: true, ..Markdown::default() };
-                        let body = Body::Text { role: role(r), md, pending: false, heading };
+                        let body = Body::Text { role: role(r), md, pending: None, heading };
                         if let Some(item) = self.create(message_key(thread, &m.id), order, thread, || Body::Notice { text: String::new() })
                         {
                             item.body = body;

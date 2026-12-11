@@ -39,8 +39,8 @@ pub use pages::PAGE;
 pub use ring::{Delta, Op, RING_CAPACITY};
 pub use select::{copy_block, rendered, Format, Point, Selection};
 pub use tree::{
-    Alert, Align, Attr, Cell, Children, Color, Detail, Entry, InlineObject, Key, Kind, NodeContent, NodeId, Part, Role, RunSummary,
-    SectionKind, Span, Table, ToolKind, ToolStatus, Tree, NO_STRING, TABLE_MEDIA_TYPE,
+    Alert, Align, Attr, Cell, Children, Color, Detail, Entry, InlineObject, Key, Kind, NodeContent, NodeId, Part, Pending, Role,
+    RunSummary, SectionKind, Span, Table, ToolKind, ToolStatus, Tree, NO_STRING, TABLE_MEDIA_TYPE,
 };
 pub use view::{Anchor, Metrics, Position, Thumb, View, Window, WindowEntry, OVERSCAN};
 
@@ -213,14 +213,30 @@ impl RichText {
 
     /// Shows a prompt sent as user message `id` at a conversation's end,
     /// pending, until the producer's message with that id replaces it.
-    pub fn pend_user_message(&mut self, id: &str, text: &str) {
+    pub fn pend_user_message(&mut self, id: &str, text: &str, how: Pending) {
         // Pending already, or arrived: nothing changes, so nothing settles.
         if self.conversation.as_ref().is_none_or(|c| c.has_user_message(id) || c.is_pending(id)) {
             return;
         }
         let Some(mut conversation) = self.conversation.take() else { return };
-        self.edit(|sink| conversation.pend(id, text, sink));
+        self.edit(|sink| conversation.pend(id, text, how, sink));
         self.conversation = Some(conversation);
+    }
+
+    /// The input modes the watched thread offers: `steer`, `queue`.
+    pub fn conversation_modes(&self) -> &[String] {
+        self.conversation.as_ref().map_or(&[], |c| c.modes())
+    }
+
+    /// Whether the watched thread lets a queued prompt be withdrawn.
+    pub fn conversation_withdraws(&self) -> bool {
+        self.conversation.as_ref().is_some_and(|c| c.withdraws())
+    }
+
+    /// The message id of the queued prompt whose Turn is `key`, if it can
+    /// be withdrawn: its Remove.
+    pub fn removable(&self, key: Key) -> Option<&str> {
+        self.conversation.as_ref()?.removable(key)
     }
 
     /// Takes out a pending prompt that won't arrive.

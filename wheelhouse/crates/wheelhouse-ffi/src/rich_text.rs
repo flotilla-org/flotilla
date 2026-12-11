@@ -15,8 +15,8 @@ use std::time::Duration;
 use conversation_events::STATUS_REQUIRES_ACTION;
 use wheelhouse_rich_text::{
     copy_block, Alert, Align, Anchor, Attr, Color, CopyAction, Delta, Detail, FindOptions, FindStatus, Format, Input, Key, ListOp, Match,
-    Metrics, NodeContent, Op, Part, Point, Position, RichText, Role, SectionKind, SubscriptionId, SurfaceKind, SurfaceVariant, ToolKind,
-    ToolStatus, Tree, View, Window, BACKFILL_BUDGET, MATCH_LIMIT, NO_STRING,
+    Metrics, NodeContent, Op, Part, Pending, Point, Position, RichText, Role, SectionKind, SubscriptionId, SurfaceKind, SurfaceVariant,
+    ToolKind, ToolStatus, Tree, View, Window, BACKFILL_BUDGET, MATCH_LIMIT, NO_STRING,
 };
 
 /// A node's content, new or changed: read it with wheelhouse_rich_delta_node.
@@ -133,6 +133,23 @@ pub const WHEELHOUSE_RICH_STATUS_FAILED: u32 = 3;
 pub const WHEELHOUSE_RICH_STATUS_CANCELLED: u32 = 4;
 /// Named by an Interrupt that hasn't been answered, such as an approval.
 pub const WHEELHOUSE_RICH_STATUS_WAITING: u32 = 5;
+/// A pending prompt's (#864), sent into the running turn or behind it; one
+/// sent as the producer chose is PENDING. Its title says which.
+pub const WHEELHOUSE_RICH_STATUS_STEERING: u32 = 6;
+pub const WHEELHOUSE_RICH_STATUS_QUEUED: u32 = 7;
+
+/// How a prompt is sent, for wheelhouse_rich_text_pend_user_message: as the
+/// producer chooses, or with its `steer` or `queue` mode (#864).
+pub const WHEELHOUSE_RICH_PENDING_SENT: u32 = 0;
+pub const WHEELHOUSE_RICH_PENDING_STEERING: u32 = 1;
+pub const WHEELHOUSE_RICH_PENDING_QUEUED: u32 = 2;
+
+/// What a watched thread's input offers, the bits of
+/// wheelhouse_rich_text_conversation_offers' mask: its `modes`, and
+/// withdrawing a queued prompt before it starts.
+pub const WHEELHOUSE_RICH_OFFERS_STEER: u32 = 1;
+pub const WHEELHOUSE_RICH_OFFERS_QUEUE: u32 = 2;
+pub const WHEELHOUSE_RICH_OFFERS_WITHDRAW: u32 = 4;
 
 /// A Section's `duration_ms` when its call's start or end time isn't known:
 /// compare against it before showing a duration.
@@ -191,14 +208,17 @@ pub const WHEELHOUSE_RICH_COPY_PLAIN: u32 = 0;
 pub const WHEELHOUSE_RICH_COPY_HTML: u32 = 1;
 pub const WHEELHOUSE_RICH_COPY_MARKDOWN: u32 = 2;
 
-/// What a Container's hover action copies (wheelhouse#546), and the bits of
-/// wheelhouse_rich_text_copy_actions' mask.
+/// What a Container's hover action does (wheelhouse#546), and the bits of
+/// wheelhouse_rich_text_actions' mask.
 /// A Turn's markdown as plain text, without reasoning or tool calls.
 pub const WHEELHOUSE_RICH_ACTION_MESSAGE: u32 = 1;
 /// A tool call's output, without its ANSI escapes.
 pub const WHEELHOUSE_RICH_ACTION_TOOL_OUTPUT: u32 = 2;
 /// A tool call's `command` argument.
 pub const WHEELHOUSE_RICH_ACTION_COMMAND: u32 = 4;
+/// Withdraws a queued prompt before it starts (#864): not a copy, see
+/// wheelhouse_rich_text_removable.
+pub const WHEELHOUSE_RICH_ACTION_REMOVE: u32 = 8;
 
 pub const WHEELHOUSE_RICH_FIND_REGEX: u32 = 1;
 pub const WHEELHOUSE_RICH_FIND_CASE_SENSITIVE: u32 = 2;
@@ -464,9 +484,12 @@ fn header(detail: &Detail) -> Header<'_> {
                 Role::System => WHEELHOUSE_RICH_ROLE_SYSTEM,
             };
             // A prompt not yet echoed reads as pending, as a running call does.
-            if *pending {
-                out.status = WHEELHOUSE_RICH_STATUS_PENDING;
-            }
+            (out.status, out.title) = match pending {
+                None => (WHEELHOUSE_RICH_STATUS_NONE, ""),
+                Some(Pending::Sent) => (WHEELHOUSE_RICH_STATUS_PENDING, ""),
+                Some(Pending::Steering) => (WHEELHOUSE_RICH_STATUS_STEERING, "Steering"),
+                Some(Pending::Queued) => (WHEELHOUSE_RICH_STATUS_QUEUED, "Queued"),
+            };
         }
         Detail::Section { section, name, title, tool, status, duration_ms } => {
             out.section = match section {
@@ -1630,19 +1653,61 @@ pub unsafe extern "C" fn wheelhouse_rich_text_has_user_message(h: *mut Wheelhous
 }
 
 /// Shows a prompt sent as user message `id` at the conversation's end,
-/// pending, until the producer's message with that id replaces it.
+/// pending, until the producer's message with that id replaces it; `how`
+/// is a WHEELHOUSE_RICH_PENDING_*.
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_rich_text_pend_user_message(
     h: *mut WheelhouseRichText,
     id: Text,
     text: Text,
+    how: u32,
     error_out: *mut *mut c_char,
 ) -> u32 {
     run(h, error_out, |h| {
-        h.rich.pend_user_message(&id.read()?, &text.read()?);
+        let how = match how {
+            WHEELHOUSE_RICH_PENDING_SENT => Pending::Sent,
+            WHEELHOUSE_RICH_PENDING_STEERING => Pending::Steering,
+            WHEELHOUSE_RICH_PENDING_QUEUED => Pending::Queued,
+            _ => return Err(format!("unknown pending {how}")),
+        };
+        h.rich.pend_user_message(&id.read()?, &text.read()?, how);
         Ok(())
     })
     .is_some() as u32
+}
+
+/// The WHEELHOUSE_RICH_OFFERS_* bits of a watched thread; 0 for markdown and
+/// for a thread whose hello offers none.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_rich_text_conversation_offers(h: *mut WheelhouseRichText, error_out: *mut *mut c_char) -> u32 {
+    run(h, error_out, |h| {
+        let modes = h.rich.conversation_modes();
+        let offers = [("steer", WHEELHOUSE_RICH_OFFERS_STEER), ("queue", WHEELHOUSE_RICH_OFFERS_QUEUE)]
+            .into_iter()
+            .filter(|(mode, _)| modes.iter().any(|m| m == mode))
+            .fold(0, |mask, (_, bit)| mask | bit);
+        Ok(offers | if h.rich.conversation_withdraws() { WHEELHOUSE_RICH_OFFERS_WITHDRAW } else { 0 })
+    })
+    .unwrap_or(0)
+}
+
+/// Whether the Container `key` is a queued prompt that can be withdrawn
+/// (its WHEELHOUSE_RICH_ACTION_REMOVE), and if so its message id, for the
+/// `withdraw` control's `messageId`. Free the bytes with
+/// wheelhouse_bytes_free.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_rich_text_removable(
+    h: *mut WheelhouseRichText,
+    key: u64,
+    id_out: *mut Bytes,
+    error_out: *mut *mut c_char,
+) -> u32 {
+    run(h, error_out, |h| {
+        let Some(id) = h.rich.removable(Key(key)) else { return Ok(false) };
+        write_bytes(id_out, id.as_bytes().to_vec())?;
+        Ok(true)
+    })
+    .unwrap_or(false) as u32
 }
 
 /// Takes out a pending prompt that won't arrive, such as one that failed
@@ -1684,10 +1749,10 @@ fn action_bit(action: CopyAction) -> u32 {
     }
 }
 
-/// The WHEELHOUSE_RICH_ACTION_* bits that copy something of the Container
-/// `key`; 0 for none, and for markdown.
+/// The WHEELHOUSE_RICH_ACTION_* bits the Container `key` offers: what of it
+/// can be copied, and Remove; 0 for none, and for markdown.
 #[no_mangle]
-pub unsafe extern "C" fn wheelhouse_rich_text_copy_actions(
+pub unsafe extern "C" fn wheelhouse_rich_text_actions(
     h: *mut WheelhouseRichText,
     key: u64,
     out: *mut u32,
@@ -1695,7 +1760,8 @@ pub unsafe extern "C" fn wheelhouse_rich_text_copy_actions(
 ) -> u32 {
     run(h, error_out, |h| {
         let out = out.as_mut().ok_or("null output")?;
-        *out = CopyAction::ALL.into_iter().filter(|&a| h.rich.can_copy(Key(key), a)).map(action_bit).fold(0, |m, b| m | b);
+        let copies = CopyAction::ALL.into_iter().filter(|&a| h.rich.can_copy(Key(key), a)).map(action_bit).fold(0, |m, b| m | b);
+        *out = copies | if h.rich.removable(Key(key)).is_some() { WHEELHOUSE_RICH_ACTION_REMOVE } else { 0 };
         Ok(())
     })
     .is_some() as u32
