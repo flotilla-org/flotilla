@@ -168,20 +168,17 @@ impl Place {
     /// Starts the server detached in its directory, recording its process id, and returns once it
     /// listens on its socket, or fails if it exits first or does not within 10s. The wait runs in
     /// the script, so the runtime waits on it as on any child.
-    /// A server started where `setsid` is leads its own process group, its feeders and their
-    /// harnesses in it, so a server that was lost is reaped whole before another starts: a
-    /// harness left running would hold the thread a relaunch resumes.
+    ///
+    /// The server carries its directory in its environment, as everything it starts inherits it,
+    /// so a server that was lost is reaped whole before another starts: a harness left running
+    /// would hold the thread a relaunch resumes.
     async fn start(&self) -> Result<(), String> {
         let script = format!(
             r#"set -e
 {REAP}
 mkdir -p "$1" && chmod 700 "$1" && rm -f "$1/s"
 reap "$1"
-if command -v setsid >/dev/null; then
-    setsid nohup "$2" serve --socket "$1/s" </dev/null >"$1/log" 2>&1 &
-else
-    nohup "$2" serve --socket "$1/s" </dev/null >"$1/log" 2>&1 &
-fi
+FLOTILLA_FEARNOUGHT_SERVER="$1" nohup "$2" serve --socket "$1/s" </dev/null >"$1/log" 2>&1 &
 echo $! >"$1/pid"
 tries=200
 until [ -S "$1/s" ]; do
@@ -208,25 +205,36 @@ done"#
         self.sh(r#"kill -0 "$(cat "$1/pid")" 2>/dev/null"#).await.is_ok()
     }
 
-    /// Ends the server, with whatever it started, and removes its directory.
+    /// Ends the server, with whatever it started, and removes its directory. The recorded process
+    /// is also signalled, as before #4742, for a server started before servers carried their mark.
     async fn stop(&self) -> Result<(), String> {
-        self.sh(&format!("{REAP}\nreap \"$1\"; rm -rf \"$1\"")).await.map(drop)
+        self.sh(&format!("{REAP}\nkill \"$(cat \"$1/pid\" 2>/dev/null)\" 2>/dev/null\nreap \"$1\"; rm -rf \"$1\"")).await.map(drop)
     }
 }
 
-/// Shell defining `reap DIR`: ends the server whose process id `DIR/pid` records, with its process
-/// group where it leads one, and waits up to 5s for them to go before killing what remains. A
-/// server started without `setsid` leads no group, and only it is ended.
+/// Shell defining `reap DIR`: ends every process that carries the server directory `DIR` in its
+/// environment (the server, its feeders and their harnesses), waiting up to 5s before killing
+/// what remains. It names processes by that mark, never by a recorded process id, which a process
+/// started since may hold. Without `/proc` it ends nothing.
 const REAP: &str = r#"reap() {
-    p=$(cat "$1/pid" 2>/dev/null) || return 0
-    [ -n "$p" ] || return 0
-    kill -TERM -"$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null || return 0
+    [ -d /proc/self ] || return 0
     tries=100
-    while { kill -0 -"$p" 2>/dev/null || kill -0 "$p" 2>/dev/null; } && [ "$tries" -gt 0 ]; do
+    while :; do
+        left=
+        for d in /proc/[0-9]*; do
+            if { tr '\0' '\n' <"$d/environ"; } 2>/dev/null | grep -qxF "FLOTILLA_FEARNOUGHT_SERVER=$1"; then
+                left="$left ${d#/proc/}"
+            fi
+        done
+        [ -n "$left" ] || return 0
+        if [ "$tries" -eq 0 ]; then
+            kill -KILL $left 2>/dev/null
+            return 0
+        fi
+        [ "$tries" -eq 100 ] && kill -TERM $left 2>/dev/null
         tries=$((tries - 1))
         sleep 0.05
     done
-    kill -KILL -"$p" 2>/dev/null || kill -KILL "$p" 2>/dev/null || true
 }"#;
 
 /// This host's vessels' Fearnought servers.
