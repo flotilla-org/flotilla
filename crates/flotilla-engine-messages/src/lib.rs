@@ -1679,18 +1679,13 @@ impl MessagePrimitives {
         rows.sort_by_cached_key(|(home, row)| (place(home), admitted(row)));
     }
 
-    /// The latest of `rows`: of one home's, the last it admitted; of several homes' last, whose
-    /// admission orders say nothing of each other, the one created last, then by home.
+    /// The latest of `rows`, as [`flotilla_messaging::latest_admitted`] picks it.
     fn latest_admitted(&self, rows: Vec<(String, Resource<Message>)>) -> Result<Option<(String, Resource<Message>)>, ResourceError> {
-        let mut last: BTreeMap<String, Resource<Message>> = BTreeMap::new();
-        for (home, message) in rows {
-            if last.get(&home).is_none_or(|held| message.spec().admitted_seq > held.spec().admitted_seq) {
-                last.insert(home, message);
-            }
-        }
-        let last: Vec<_> = last.into_iter().collect();
-        let created = self.created_of(&last)?;
-        Ok(last.into_iter().zip(created).max_by(|((left, _), at), ((right, _), other)| (at, left).cmp(&(other, right))).map(|(row, _)| row))
+        let created = self.created_of(&rows)?;
+        let latest = flotilla_messaging::latest_admitted(rows.into_iter().zip(created), |((home, message), created)| {
+            (home.clone(), message.spec().admitted_seq, *created)
+        });
+        Ok(latest.map(|(row, _)| row))
     }
 
     /// The pending messages in `inbox`, with their homes, in [`Self::in_admission_order`].
