@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise real HTTP/UDS ingress and the real core C decoder."""
+import contextlib
 import concurrent.futures
 import ctypes as C
 import faulthandler
@@ -52,6 +53,8 @@ if WINDOWS:
 # A command line that keeps its terminal open, for the shell each platform
 # runs a terminal's command line in: `cmd.exe /D /C` on Windows.
 WAIT = 'pause >nul' if WINDOWS else 'read answer'
+# A screen full of text, then waiting.
+FILL = ('(for /L %i in (1,1,80) do @echo ' + 'W' * 100 + ') & ' + WAIT) if WINDOWS else "printf 'W%.0s' $(seq 1 4000); " + WAIT
 # A directory a terminal can start in, other than the test's own.
 ELSEWHERE = tempfile.gettempdir() if WINDOWS else '/tmp'
 PIPES = '\\\\.\\pipe\\'
@@ -130,6 +133,55 @@ def publish(path, value):
 
 WAKE = C.CFUNCTYPE(None)
 APPLY = C.CFUNCTYPE(C.c_uint32, C.c_void_p, C.c_void_p, C.c_size_t)
+def split_multipart(body, boundary):
+    """A multipart/mixed body's parts: each its content type and bytes."""
+    parts = []
+    delimiter = b'--' + boundary.encode()
+    for chunk in body.split(delimiter)[1:]:
+        if chunk.startswith(b'--'):
+            break
+        head, _, rest = chunk[2:].partition(b'\r\n\r\n')
+        headers = dict(line.split(': ', 1) for line in head.decode().split('\r\n'))
+        parts.append((headers['Content-Type'], rest[:int(headers['Content-Length'])]))
+    return parts
+
+
+def decode_png(data):
+    """An 8-bit RGBA PNG as (width, height, rows of (r, g, b, a) tuples)."""
+    import zlib
+    assert data[:8] == b'\x89PNG\r\n\x1a\n'
+    at, idat, width, height = 8, b'', 0, 0
+    while at < len(data):
+        length, kind = struct.unpack('>I4s', data[at:at + 8])
+        chunk = data[at + 8:at + 8 + length]
+        if kind == b'IHDR':
+            width, height, depth, color = struct.unpack('>IIBB', chunk[:10])
+            assert (depth, color) == (8, 6), (depth, color)
+        elif kind == b'IDAT':
+            idat += chunk
+        at += 12 + length
+    raw, stride, rows, previous = zlib.decompress(idat), width * 4, [], bytearray(width * 4)
+    for y in range(height):
+        kind, line = raw[y * (stride + 1)], bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+        for i in range(stride):
+            a = line[i - 4] if i >= 4 else 0
+            b = previous[i]
+            c = previous[i - 4] if i >= 4 else 0
+            if kind == 1:
+                line[i] = (line[i] + a) & 255
+            elif kind == 2:
+                line[i] = (line[i] + b) & 255
+            elif kind == 3:
+                line[i] = (line[i] + (a + b) // 2) & 255
+            elif kind == 4:
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+        rows.append([tuple(line[x * 4:x * 4 + 4]) for x in range(width)])
+        previous = line
+    return width, height, rows
+
+
 class Text(C.Structure):
     _fields_ = [('data', C.c_void_p), ('len', C.c_size_t)]
 class View(C.Structure):
@@ -905,6 +957,476 @@ class IngressTests(unittest.TestCase):
         kinds = [json.loads(response.readline())['event']['kind'] for _ in range(2)]
         self.assertEqual(kinds, ['snapshot', 'placement'])
         connection.close()
+
+    def image(self, path, target, accept=None):
+        """GETs an image: the status, then for a 200 its pixels (decode_png's,
+        or the bytes of another format) and its metadata, else no pixels and
+        the reason, so a caller's status check reports it."""
+        connection = UnixHTTPConnection(path)
+        try:
+            connection.request('GET', target, headers={'Accept': accept} if accept else {})
+            response = connection.getresponse()
+            body = response.read()
+            if response.status != 200:
+                return response.status, (0, 0, []), body.decode(errors='replace')
+            self.assertEqual(response.getheader('cache-control'), 'no-store')
+            content_type = response.getheader('content-type')
+            self.assertTrue(content_type.startswith('multipart/mixed; boundary='), content_type)
+            [(image_type, image), (meta_type, meta)] = split_multipart(body, content_type.split('boundary=', 1)[1])
+            self.assertEqual(meta_type, accept or 'application/json')
+            if image_type == 'image/png':
+                image = decode_png(image)
+            return 200, image, (json.loads(meta) if meta_type == 'application/json' else meta)
+        finally:
+            connection.close()
+
+    def placed(self, path, ids):
+        """The Placement Tree once it places every one of `ids`."""
+        deadline = time.monotonic() + 10
+        while True:
+            status, tree = self.get(path, '/v1/observed/placement')
+            self.assertEqual(status, 200)
+            dump = json.dumps(tree)
+            if all('"%s"' % id in dump for id in ids):
+                return tree
+            self.assertLess(time.monotonic(), deadline, dump)
+            time.sleep(.1)
+
+    @staticmethod
+    def node(nodes, id):
+        return next(node for node in IngressTests.preorder(nodes) if node['id'] == id)
+
+    def assertSizeIs(self, meta, bounds):
+        """The image is `bounds`, logical pixels, at its scale, to a pixel."""
+        for side, length in (('width', bounds['width']), ('height', bounds['height'])):
+            self.assertLessEqual(abs(meta[side] / meta['scale'] - length), 1, (meta, bounds))
+
+    @unittest.skipUnless(os.environ.get('WHEELHOUSE_TEST_BINARY'), 'native executable not selected')
+    def test_images_of_a_window_and_its_placed_nodes(self):
+        path, workspace, root = self.start_automation('images', '--ingress_record', sidebar=ROOT / 'data/sidebar/fixture.kdl')
+        w = 'workspace/' + workspace
+        [window] = self.placed(path, [w + '/panel/1'])['nodes']
+        # A window: its size at the image's scale, its node at the image's
+        # top left.
+        status, (width, height, rows), meta = self.image(path, '/v1/observed/image?id=' + window['id'])
+        self.assertEqual(status, 200, meta)
+        self.assertEqual((width, height), (meta['width'], meta['height']))
+        self.assertSizeIs(meta, window['bounds'])
+        self.assertRegex(meta['cursor'], r'^[0-9a-f-]{36}:\d+$')
+        self.assertEqual((meta['nodes'][0]['id'], meta['nodes'][0]['bounds']), (window['id'], {'x': 0, 'y': 0, 'width': width, 'height': height}))
+        # A panel, by its Automation ID: the bounds the Placement Tree has for
+        # it at the image's cursor. The generation moves only with a change;
+        # one between the two reads is tried again.
+        for _ in range(5):
+            status, (width, height, rows), meta = self.image(path, '/v1/observed/image?id=' + w + '/panel/1')
+            self.assertEqual(status, 200, meta)
+            tree = self.get(path, '/v1/observed/placement')[1]
+            if '%s:%d' % (meta['cursor'].split(':')[0], tree['generation']) == meta['cursor']:
+                break
+        self.assertEqual('%s:%d' % (meta['cursor'].split(':')[0], tree['generation']), meta['cursor'])
+        self.assertSizeIs(meta, self.node(tree['nodes'], w + '/panel/1')['bounds'])
+        self.assertEqual(self.node(meta['nodes'], w + '/view/u:1')['kind'], 'view')
+        # max bounds the longer side, keeping the aspect.
+        status, (small_w, small_h, _), small = self.image(path, '/v1/observed/image?id=' + w + '/panel/1&max=100')
+        self.assertEqual(max(small_w, small_h), 100, small)
+        self.assertLessEqual(abs(small_w / small_h - width / height), .05)
+        # Marks: each node outlined, its short ID at its top left.
+        status, (_, _, marked), _ = self.image(path, '/v1/observed/image?id=' + w + '/panel/1&marks=1')
+        self.assertEqual(marked[height - 1][width // 2], (0xff, 0x2d, 0x95, 0xff))
+        # WebP and CBOR.
+        status, webp, cbor = self.image(path, '/v1/observed/image?id=' + w + '&format=webp', accept='application/cbor')
+        self.assertEqual((status, webp[:4], webp[8:12]), (200, b'RIFF', b'WEBP'))
+        self.assertIsInstance(cbor, bytes)
+        # A View its panel doesn't show isn't built: 409. Unknown IDs and bad
+        # queries.
+        self.assertEqual(self.image(path, '/v1/observed/image?id=' + w + '/view/u:2')[0], 409)
+        self.assertEqual(self.image(path, '/v1/observed/image?id=' + w + '/view/u:9')[0], 404)
+        self.assertEqual(self.image(path, '/v1/observed/image?id=' + window['id'] + '/card/none')[0], 404)
+        self.assertEqual(self.image(path, '/v1/observed/image?id=nothing')[0], 404)
+        for query in ['', '?id=' + w + '&format=gif', '?id=' + w + '&max=0', '?id=' + w + '&marks=2']:
+            self.assertEqual(self.image(path, '/v1/observed/image' + query)[0], 400, query)
+        # Recorded with its metadata, never its pixels.
+        capture = root / 'logs' / 'ingress.jsonl'
+        deadline = time.monotonic() + 5
+        while True:
+            records = [json.loads(line) for line in capture.read_text().splitlines()] if capture.exists() else []
+            images = [r for r in records if r['path'] == '/v1/observed/image' and r['status'] == 200]
+            if len(images) >= 3 or time.monotonic() > deadline:
+                break
+            time.sleep(.05)
+        self.assertEqual(images[0]['response']['nodes'][0]['id'], window['id'])
+        self.assertNotIn('image', json.dumps(images[0]['response']))
+
+    @unittest.skipUnless(os.environ.get('WHEELHOUSE_TEST_BINARY'), 'native executable not selected')
+    def test_an_image_of_an_idle_window(self):
+        path, workspace, _ = self.start_automation('idle', sidebar=ROOT / 'data/sidebar/fixture.kdl')
+        [window] = self.placed(path, ['workspace/' + workspace + '/panel/1'])['nodes']
+        # Long enough for startup to settle and the window to build no frames
+        # (#912): nothing but the request asks for the one that serves it.
+        time.sleep(4)
+        status, _, meta = self.image(path, '/v1/observed/image?id=' + window['id'])
+        self.assertEqual(status, 200, meta)
+        self.assertEqual(meta['nodes'][0]['id'], window['id'])
+
+    @unittest.skipUnless(os.environ.get('WHEELHOUSE_TEST_BINARY'), 'native executable not selected')
+    def test_images_come_from_the_frame_that_draws_them(self):
+        path, workspace, _ = self.start_automation('fresh', sidebar=ROOT / 'data/sidebar/fixture.kdl')
+        w = 'workspace/' + workspace
+        # Nothing has read the Placement Tree: an image builds its own.
+        status, _, meta = self.image(path, '/v1/observed/image?id=' + w + '/view/u:1')
+        self.assertEqual(status, 200, meta)
+        self.assertEqual(meta['redacted'], [w + '/view/u:1'])
+        self.assertEqual(self.image(path, '/v1/observed/image?id=' + w + '/view/u:2')[0], 409)
+        self.assertEqual(self.image(path, '/v1/observed/image?id=' + w)[0], 200)
+        # The window path, after the terminal moves and nothing reads the
+        # tree again: blanked where it is now, as the tree at the image's
+        # cursor has it.
+        [window] = self.placed(path, [w + '/view/u:1'])['nodes']
+        status, receipt = self.intend(path, {'intent': 'split-panel', 'owner': w, 'panel': w + '/panel/1', 'dir': 'left'})
+        self.assertEqual(status, 200, receipt)
+        # The tree read after it can be a frame on: read again until it is
+        # the image's.
+        for attempt in range(10):
+            status, (_, _, rows), meta = self.image(path, '/v1/observed/image?id=' + window['id'])
+            self.assertEqual(status, 200, meta)
+            tree = self.get(path, '/v1/observed/placement')[1]
+            if meta['cursor'].rsplit(':', 1)[1] == str(tree['generation']):
+                break
+        self.assertEqual(meta['cursor'].rsplit(':', 1)[1], str(tree['generation']))
+        self.assertEqual(meta['redacted'], [w + '/view/u:1'])
+        moved = self.node(meta['nodes'], w + '/view/u:1')['bounds']
+        placed = self.node(tree['nodes'], w + '/view/u:1')['bounds']
+        self.assertNotEqual(placed, self.node([window], w + '/view/u:1')['bounds'], 'the split moved nothing')
+        self.assertEqual(moved, {k: round(v * meta['scale']) for k, v in placed.items()})
+        _, share = self.dominant(rows, moved)
+        self.assertGreater(share, .97)
+
+    @unittest.skipUnless(os.environ.get('WHEELHOUSE_TEST_BINARY'), 'native executable not selected')
+    def test_previews_are_drawn_through_the_capture_walk(self):
+        self.check_previews(screens=False)
+
+    @unittest.skipUnless(os.environ.get('WHEELHOUSE_TEST_BINARY'), 'native executable not selected')
+    @unittest.skipIf(os.environ.get('WHEELHOUSE_CLEAT_FEATURES') == 'none', 'terminals run no program without a VT engine')
+    def test_previews_show_terminals_whose_screens_may_be_read(self):
+        self.check_previews(screens=True)
+
+    def check_previews(self, screens):
+        """A preview is drawn by walking what it shows, with the same
+        predicate: a hover card's and an overview tile's terminal is its
+        placeholder, listed by its own ID, or, with `screens`, drawn."""
+        path, w, window = self.start_filled('previews', 'automation_terminal_text: "screen"\n' if screens else '')
+        view = w + '/view/u:1'
+        # A hover card on the workspace's row, another workspace shown:
+        # its preview is the only place the terminal is drawn. Opening one
+        # takes a pointer, moved here through X.
+        status, receipt = self.post(path, '/v1/commands/invoke', {'command': 'command/new_workspace', 'target': window})
+        self.assertEqual(status, 200, receipt)
+        if sys.platform.startswith('linux') and os.environ.get('DISPLAY'):
+            self.check_hover_card(path, w, window, view, screens)
+        else:
+            print('%s: hover card half skipped: it needs X to move the pointer' % self.id(), file=sys.stderr)
+        # Split so the terminal is in a panel of its own, away from the
+        # workspace's top left: a nested walk clips it where the tile
+        # draws it, not where the workspace would.
+        status, receipt = self.intend(path, {'intent': 'split-panel', 'owner': w, 'panel': w + '/panel/1', 'dir': 'left'})
+        self.assertEqual(status, 200, receipt)
+        # The overview: the workspace's tile, its tab strip drawn, its
+        # terminal as above.
+        status, receipt = self.post(path, '/v1/commands/invoke', {'command': 'command/toggle_overview', 'target': window})
+        self.assertEqual(status, 200, receipt)
+        tile = self.placed_tile(path, w)
+        status, (_, _, rows), meta = self.image(path, '/v1/observed/image?id=' + tile['id'])
+        self.assertEqual(status, 200, meta)
+        self.assertEqual(meta['redacted'], [] if screens else [view])
+        height, width = len(rows), len(rows[0])
+        middle = {'x': width // 4, 'y': height // 3, 'width': width // 2, 'height': height // 3}
+        top = {'x': 2, 'y': 2, 'width': width - 4, 'height': max(1, height // 12)}
+        body = {'x': 2, 'y': height // 12 + 2, 'width': width - 4, 'height': height - height // 12 - 4}
+        (_, inside), (_, strip) = self.dominant(rows, middle), self.dominant(rows, top)
+        self.assertLess(strip, .995, 'the tab strip is drawn')
+        if screens:
+            self.assertLess(inside, .9)
+            self.assertGreater(self.bright(rows, middle), .05)
+        else:
+            # No terminal text anywhere in it: the panels' layout, and so
+            # which colour the middle is, differs by platform.
+            self.assertLess(self.bright(rows, body), .02)
+        # The workspaces built for their tiles are drawn only there: the
+        # overview's empty space stays empty.
+        _, (_, _, rows), _ = self.image(path, '/v1/observed/image?id=' + window)
+        height, width = len(rows), len(rows[0])
+        _, empty = self.dominant(rows, {'x': width * 6 // 10, 'y': height * 7 // 10, 'width': width * 3 // 10, 'height': height // 5})
+        self.assertGreater(empty, .99)
+
+    def check_hover_card(self, path, w, window, view, screens):
+        """The hover card on `w`'s row: its terminal is its placeholder,
+        listed by its own ID, or, with `screens`, drawn."""
+        row = self.placed_row(path, w)
+        _, (_, _, before), _ = self.image(path, '/v1/observed/image?id=' + window)
+        self.hover(row['x'] + row['width'] // 2, row['y'] + row['height'] // 2)
+        deadline = time.monotonic() + 10
+        while True:
+            status, (_, _, after), meta = self.image(path, '/v1/observed/image?id=' + window)
+            card = self.changed(before, after)
+            if card and card['width'] > 100 or time.monotonic() > deadline:
+                break
+            time.sleep(.2)
+        self.assertTrue(card and card['width'] > 100, 'no card opened')
+        # The workspace it previews has built for a moment: its terminal
+        # has a screen to draw.
+        time.sleep(1)
+        status, (_, _, after), meta = self.image(path, '/v1/observed/image?id=' + window)
+        # Inside it, the terminal: its placeholder, listed by its own ID;
+        # or, its screen readable, drawn.
+        self.assertEqual(meta['redacted'], [] if screens else [view])
+        text = self.bright(after, card)
+        if screens:
+            self.assertGreater(text, .03)
+        else:
+            self.assertLess(text, .01)
+
+    def start_filled(self, name, user):
+        """Wheelhouse with a workspace of a terminal whose screen is full of
+        text, and `user` its user file: the socket's path, the workspace's
+        Automation ID and its window's."""
+        path = self.endpoint(name)
+        process, _, workspace, failure = self.launch(name, '--automation_socket:' + path, user=user, specs=[
+            workspace_seed.terminal(FILL, ELSEWHERE)])
+        self.serve(path, process, failure)
+        w = 'workspace/' + workspace
+        # The screen is full before an image is taken.
+        deadline = time.monotonic() + 10
+        while True:
+            tree = self.get(path, '/v1/observed/semantic?include=terminal_text')[1]
+            terminal = next((n for n in self.preorder(tree['nodes']) if n['id'] == w + '/view/u:1'), None)
+            text = terminal['props']['terminal'].get('text', []) if terminal else []
+            if 'WWWWWWWW' in ''.join(text) or terminal and 'screen' not in user and time.monotonic() > deadline - 8:
+                break
+            self.assertLess(time.monotonic(), deadline, tree)
+            time.sleep(.1)
+        [window] = self.placed(path, [w + '/view/u:1'])['nodes']
+        return path, w, window['id']
+
+    def placed_row(self, path, workspace):
+        """The bounds of `workspace`'s sidebar row, once placed."""
+        deadline = time.monotonic() + 10
+        while True:
+            tree = self.get(path, '/v1/observed/placement')[1]
+            rows = [n for n in self.preorder(tree['nodes']) if n['kind'] == 'row' and n.get('props', {}).get('workspace') == workspace]
+            if rows and rows[0].get('bounds'):
+                return rows[0]['bounds']
+            self.assertLess(time.monotonic(), deadline, tree)
+            time.sleep(.1)
+
+    def placed_tile(self, path, workspace):
+        """`workspace`'s overview tile, once the camera is still."""
+        deadline = time.monotonic() + 20
+        while True:
+            tree = self.get(path, '/v1/observed/placement')[1]
+            tiles = [n for n in self.preorder(tree['nodes']) if n['kind'] == 'tile' and n.get('bounds') and n['props']['workspace'] == workspace]
+            if tiles:
+                return tiles[0]
+            self.assertLess(time.monotonic(), deadline, tree)
+            time.sleep(.1)
+
+    @unittest.skipUnless(os.environ.get('WHEELHOUSE_TEST_BINARY'), 'native executable not selected')
+    @unittest.skipUnless(sys.platform.startswith('linux') and os.environ.get('DISPLAY'), 'it needs X to drag')
+    @unittest.skipIf(os.environ.get('WHEELHOUSE_CLEAT_FEATURES') == 'none', 'terminals run no program without a VT engine')
+    def test_a_dragged_terminals_floater_is_blanked(self):
+        # A dragged View draws into a texture its floater shows: the floater
+        # walks that View's box, under the one marked sensitive.
+        for screens in (False, True):
+            path, w, window = self.start_filled('drag-%s' % screens, 'automation_terminal_text: "screen"\n' if screens else '')
+            tree = self.get(path, '/v1/observed/placement')[1]
+            tabs = self.node(tree['nodes'], w + '/panel/1/tabs')['bounds']
+            _, (_, _, before), _ = self.image(path, '/v1/observed/image?id=' + window)
+            x, y = tabs['x'] + 40, tabs['y'] + tabs['height'] // 2
+            with self.pressed(x, y) as move:
+                for step in range(1, 9):
+                    move(x + step * 25, y + step * 30)
+                time.sleep(.5)
+                status, (_, _, after), meta = self.image(path, '/v1/observed/image?id=' + window)
+            self.assertEqual(status, 200, meta)
+            floater = self.changed(before, after)
+            self.assertTrue(floater and floater['width'] > 100, 'no floater %s' % floater)
+            text = self.bright(after, floater)
+            if screens:
+                self.assertGreater(text, .03, floater)
+            else:
+                self.assertLess(text, .01, floater)
+
+    @staticmethod
+    @contextlib.contextmanager
+    def pressed(x, y):
+        """The pointer's first button held at (x, y) on the X screen, and a
+        function moving it, released at the end."""
+        import ctypes
+        x11, xtst = ctypes.CDLL('libX11.so.6'), ctypes.CDLL('libXtst.so.6')
+        x11.XOpenDisplay.restype = ctypes.c_void_p
+        display = ctypes.c_void_p(x11.XOpenDisplay(None))
+
+        def move(to_x, to_y):
+            xtst.XTestFakeMotionEvent(display, -1, to_x, to_y, 0)
+            x11.XFlush(display)
+            time.sleep(.05)
+        move(x, y)
+        # No window manager under Xvfb gives the window focus, which a drag
+        # draws its floater only with: the window under the pointer takes it.
+        x11.XDefaultRootWindow.restype = ctypes.c_ulong
+        root = ctypes.c_ulong(x11.XDefaultRootWindow(display))
+        under, child, coords, mask = ctypes.c_ulong(), ctypes.c_ulong(), (ctypes.c_int * 4)(), ctypes.c_uint()
+        x11.XQueryPointer(display, root, ctypes.byref(under), ctypes.byref(child),
+                          *(ctypes.byref(coords, 4 * i) for i in range(4)), ctypes.byref(mask))
+        if child.value:
+            x11.XSetInputFocus(display, child, 2, 0)
+            x11.XFlush(display)
+            time.sleep(.2)
+        xtst.XTestFakeButtonEvent(display, 1, 1, 0)
+        x11.XFlush(display)
+        time.sleep(.1)
+        try:
+            yield move
+        finally:
+            xtst.XTestFakeButtonEvent(display, 1, 0, 0)
+            x11.XFlush(display)
+            x11.XCloseDisplay(display)
+
+    @staticmethod
+    def hover(x, y):
+        """The pointer moved to (x, y) on the X screen, as a person would
+        (the window is at the screen's origin under Xvfb)."""
+        import ctypes
+        x11, xtst = ctypes.CDLL('libX11.so.6'), ctypes.CDLL('libXtst.so.6')
+        x11.XOpenDisplay.restype = ctypes.c_void_p
+        display = ctypes.c_void_p(x11.XOpenDisplay(None))
+        for dx in (0, 1, 2):
+            xtst.XTestFakeMotionEvent(display, -1, x + dx, y, 0)
+            x11.XFlush(display)
+            time.sleep(.1)
+        x11.XCloseDisplay(display)
+
+    @staticmethod
+    def changed(before, after):
+        """The bounds of every pixel that differs between two images of a
+        size; None when none does."""
+        xs, ys = [], []
+        for y, (a, b) in enumerate(zip(before, after)):
+            for x, (p, q) in enumerate(zip(a, b)):
+                if p != q:
+                    xs.append(x)
+                    ys.append(y)
+        if not xs:
+            return None
+        return {'x': min(xs), 'y': min(ys), 'width': max(xs) - min(xs) + 1, 'height': max(ys) - min(ys) + 1}
+
+    @staticmethod
+    def bright(rows, bounds):
+        """The share of pixels inside `bounds` lighter than mid grey: text,
+        on a dark theme."""
+        x0, y0 = bounds['x'], bounds['y']
+        pixels = [rows[y][x] for y in range(y0, y0 + bounds['height']) for x in range(x0, x0 + bounds['width'])]
+        return sum(1 for p in pixels if sum(p[:3]) > 3 * 100) / max(1, len(pixels))
+
+    @staticmethod
+    def dominant(rows, bounds):
+        """The commonest colour inside `bounds`, and the share of pixels it
+        has."""
+        import collections
+        x0, y0 = bounds['x'], bounds['y']
+        counts = collections.Counter(p for row in rows[y0:y0 + bounds['height']] for p in row[x0:x0 + bounds['width']])
+        colour, n = counts.most_common(1)[0]
+        return colour, n / sum(counts.values())
+
+    @unittest.skipUnless(os.environ.get('WHEELHOUSE_TEST_BINARY'), 'native executable not selected')
+    @unittest.skipIf(os.environ.get('WHEELHOUSE_CLEAT_FEATURES') == 'none', 'terminals run no program without a VT engine')
+    def test_images_blank_terminals_unless_their_screens_may_be_read(self):
+        def terminal(path, target, view):
+            """The terminal's commonest colour and its share, in an image of
+            `target`, and what the image blanked."""
+            status, (_, _, rows), meta = self.image(path, '/v1/observed/image?id=' + target)
+            self.assertEqual(status, 200, meta)
+            return self.dominant(rows, self.node(meta['nodes'], view)['bounds']), meta['redacted']
+
+        # The setting off: the terminal is its placeholder on both paths,
+        # one flat colour but for its one-line label, and it is listed.
+        path, w, window = self.start_filled('blanked', '')
+        view = w + '/view/u:1'
+        (window_colour, window_share), window_redacted = terminal(path, window, view)
+        (workspace_colour, workspace_share), workspace_redacted = terminal(path, w, view)
+        self.assertEqual((window_redacted, workspace_redacted), ([view], [view]))
+        self.assertGreater(window_share, .97)
+        self.assertGreater(workspace_share, .97)
+        self.assertEqual(window_colour, workspace_colour)
+        self.assertIn('sensitive', self.node(self.get(path, '/v1/observed/placement')[1]['nodes'], view)['state'])
+        # With screens readable, it is drawn: its text shows, on both paths.
+        path, w, window = self.start_filled('drawn', 'automation_terminal_text: "screen"\n')
+        view = w + '/view/u:1'
+        for target in (window, w):
+            (_, share), redacted = terminal(path, target, view)
+            self.assertEqual(redacted, [])
+            self.assertLess(share, .9)
+        self.assertNotIn('sensitive', self.node(self.get(path, '/v1/observed/placement')[1]['nodes'], view)['state'])
+
+    @unittest.skipUnless(os.environ.get('WHEELHOUSE_TEST_BINARY'), 'native executable not selected')
+    def test_images_of_a_workspace_not_shown_and_through_a_camera_flight(self):
+        # A slow camera (only the overview's clock), so the flight outlasts
+        # an image.
+        path, workspace, _ = self.start_automation('unshown', sidebar=ROOT / 'data/sidebar/fixture.kdl', user='animation_speed: 0.05\n',
+                                                   dashboard=lambda d: self.local_groups(d, ('workspaces', True)))
+        w = 'workspace/' + workspace
+        [window] = self.placed(path, [w + '/panel/1'])['nodes']
+        status, receipt = self.intend(path, {'intent': 'new-workspace', 'owner': w, 'name': 'Other'})
+        self.assertEqual(status, 200, receipt)
+        other = receipt['workspace']
+        # Once still, the window shows one of the two; the slow camera
+        # flies to the new one first.
+        deadline = time.monotonic() + 60
+        while True:
+            tree = self.placed(path, [other])
+            shown = [n['id'] for n in self.preorder(tree['nodes']) if n['kind'] == 'workspace' and n.get('bounds')]
+            if shown:
+                break
+            self.assertLess(time.monotonic(), deadline, tree)
+            time.sleep(.1)
+        [unshown] = {w, other} - set(shown)
+        # A workspace the window doesn't show: its workspace-space bounds,
+        # the window's region, at the image's scale.
+        status, (width, height, _), meta = self.image(path, '/v1/observed/image?id=' + unshown)
+        self.assertEqual(status, 200, meta)
+        self.assertEqual(meta['nodes'][0]['id'], unshown)
+        self.assertEqual(meta['nodes'][0]['bounds'], {'x': 0, 'y': 0, 'width': width, 'height': height})
+        self.assertSizeIs(meta, window['bounds'])
+        # Windows and macOS CI runners never show the window in a flight
+        # (its bounds stay through 5 s, on two runs each), for reasons not
+        # yet known: that half runs on Linux.
+        if not sys.platform.startswith('linux'):
+            print('%s: flight half skipped: no camera flight on this runner' % self.id(), file=sys.stderr)
+            return
+        # Switch to it, and ask for its image in the flight: the same as once
+        # it settles, as the camera doesn't apply. The camera would move every
+        # pixel; only the fades of its widgets becoming current may differ.
+        [row] = [n['id'] for n in self.preorder(tree['nodes']) if n['kind'] == 'row' and n.get('props', {}).get('workspace') == unshown]
+        status, receipt = self.intend(path, {'intent': 'activate-placement', 'owner': w, 'key': row})
+        self.assertEqual(status, 200, receipt)
+        # The flight starts on a frame after the intent's.
+        deadline = time.monotonic() + 5
+        while 'bounds' in self.get(path, '/v1/observed/placement')[1]['nodes'][0]:
+            self.assertLess(time.monotonic(), deadline, 'no flight')
+            time.sleep(.05)
+        status, flying, _ = self.image(path, '/v1/observed/image?id=' + unshown)
+        self.assertEqual(status, 200)
+        [window] = self.get(path, '/v1/observed/placement')[1]['nodes']
+        self.assertNotIn('bounds', window, 'the flight ended before the image')
+        deadline = time.monotonic() + 60
+        while 'bounds' not in self.get(path, '/v1/observed/placement')[1]['nodes'][0]:
+            self.assertLess(time.monotonic(), deadline, 'the flight never ended')
+            time.sleep(.2)
+        time.sleep(1)
+        status, settled, _ = self.image(path, '/v1/observed/image?id=' + unshown)
+        self.assertEqual(status, 200)
+        self.assertEqual(flying[:2], settled[:2])
+        differing = sum(a != b for x, y in zip(flying[2], settled[2]) for a, b in zip(x, y))
+        self.assertLess(differing, flying[0] * flying[1] * 3 // 100)
 
     @unittest.skipUnless(os.environ.get('WHEELHOUSE_TEST_BINARY'), 'native executable not selected')
     def test_the_palettes_overlay_lists_the_commands_it_shows(self):

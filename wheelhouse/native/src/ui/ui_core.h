@@ -374,6 +374,9 @@ typedef U64 UI_BoxFlags;
 # define UI_BoxFlag_Debug                     (UI_BoxFlags)(1ull<<53)
 // With Clip: clip to the rect itself, rather than one pixel inside it.
 # define UI_BoxFlag_ClipToRect                (UI_BoxFlags)(1ull<<59)
+//- what a box draws, as an image's capture walk asks (uishell_sensitive): a terminal's screen; another process's pixels
+# define UI_BoxFlag_TerminalContent          (UI_BoxFlags)(1ull<<60)
+# define UI_BoxFlag_ForeignContent           (UI_BoxFlags)(1ull<<61)
 
 //- rjf: bundles
 # define UI_BoxFlag_Clickable           (UI_BoxFlag_MouseClickable|UI_BoxFlag_KeyboardClickable)
@@ -399,6 +402,8 @@ enum
   UI_AnnotationFlag_Selected = (1<<1),
   UI_AnnotationFlag_Focused  = (1<<2),
   UI_AnnotationFlag_Active   = (1<<3),
+  // An image of it is blanked: its content is never drawn into one.
+  UI_AnnotationFlag_Sensitive = (1<<4),
 };
 
 typedef struct UI_Annotation UI_Annotation;
@@ -1092,6 +1097,9 @@ internal void              ui_box_equip_annotation(UI_Box *box, UI_Annotation *a
 
 //- Automation annotations, walked after layout
 internal UI_AnnotatedNodeArray ui_annotated_nodes_from_root(Arena *arena, UI_Box *root);
+// The same, under a root its own Hidden flag doesn't hide: a subtree built
+// only offscreen, walked for that.
+internal UI_AnnotatedNodeArray ui_annotated_nodes_from_subtree(Arena *arena, UI_Box *root);
 
 //- rjf: box accessors / queries
 internal String8           ui_box_display_string(UI_Box *box);

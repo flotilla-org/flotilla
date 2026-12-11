@@ -16,7 +16,12 @@ mod recording;
 mod sweep;
 
 #[cfg(any(unix, windows))]
-use std::sync::atomic::Ordering::SeqCst;
+use std::{ptr, slice, sync::atomic::Ordering::SeqCst};
+
+#[cfg(any(unix, windows))]
+use automation::capture::{self, Route, Taken};
+#[cfg(any(unix, windows))]
+use automation::placement::nodes as placement_nodes;
 
 #[cfg(any(unix, windows))]
 use automation::commands::{self, Arg, ArgKind, ArgValue, Host, Invocation as Planned, Refusal, Target as Named};
@@ -27,7 +32,7 @@ use axum::http::StatusCode;
 #[cfg(any(unix, windows))]
 use wheelhouse_core::{
     arrangement::{Dir, OwnerKind},
-    automation::{ViewAddress, ViewOwner},
+    automation::{Bounds, ViewAddress, ViewOwner},
     lifecycle::HomeEdit,
     EntityRef, WorkspaceId,
 };
@@ -102,9 +107,10 @@ pub struct Wait {
 /// What a placed node has beyond its ID, kind and name: whether its ID is
 /// durable, a row's role (the Core's index for it), depth and subject, the
 /// workspace of a row or tile, an overlay's query and visible items (their
-/// keys, which Rust puts under the overlay's Automation ID), and a window's
-/// place on its screen and scale. A `has_` field of 0 leaves its value out,
-/// as does empty text.
+/// keys, which Rust puts under the overlay's Automation ID), a window's
+/// place on its screen and scale, and a sensitive node's placeholder label
+/// and colour (0xRRGGBBAA), which only the native capture walk reads. A
+/// `has_` field of 0 leaves its value out, as does empty text.
 #[repr(C)]
 pub struct PlacementProps {
     pub durable: u32,
@@ -125,6 +131,8 @@ pub struct PlacementProps {
     pub screen_x: f32,
     pub screen_y: f32,
     pub scale: f32,
+    pub placeholder: Text,
+    pub placeholder_color: u32,
 }
 /// One annotated box of a window's walk, parents first: its kind
 /// (`PLACEMENT_*` of automation::placement), the parts of its Automation ID
@@ -149,6 +157,8 @@ pub const PLACEMENT_VISIBLE: u32 = 1;
 pub const PLACEMENT_ACTIVE: u32 = 2;
 pub const PLACEMENT_FOCUSED: u32 = 4;
 pub const PLACEMENT_SELECTED: u32 = 8;
+/// An image blanks it (#882).
+pub const PLACEMENT_SENSITIVE: u32 = 16;
 /// An Automation ID's parts, by the kind of node it names
 /// (automation::placement::IdParts): a window's or workspace's ID in
 /// `view.id`; a panel's owner in `view`, its key (or, when that is empty,
@@ -235,6 +245,50 @@ pub struct AutomationHost {
     pub invoke: Option<AutomationInvoke>,
     pub settle: Option<AutomationSettle>,
     pub apply: Option<AutomationApply>,
+    pub capture: Option<AutomationCapture>,
+}
+
+/// Rows packed, top first, in `READBACK_*` order.
+#[repr(C)]
+pub struct Readback {
+    pub width: u32,
+    pub height: u32,
+    pub format: u32,
+    pub data: *const u8,
+    pub len: usize,
+    /// Each a root: its parent is unread.
+    pub blanked: *const PlacementNode,
+    pub blanked_count: usize,
+    pub covers: *const CaptureRect,
+    pub cover_count: usize,
+    pub overflowed: u32,
+}
+/// A rect in the walk's logical pixels.
+#[repr(C)]
+pub struct CaptureRect {
+    pub x0: f32,
+    pub y0: f32,
+    pub x1: f32,
+    pub y1: f32,
+}
+pub const READBACK_RGBA8: u32 = 1;
+pub const READBACK_BGRA8: u32 = 2;
+pub const CAPTURE_WINDOW: u32 = 1;
+pub const CAPTURE_WORKSPACE: u32 = 2;
+/// `out`'s bytes need last only until the host's next call.
+pub type AutomationCapture = unsafe extern "C" fn(context: *mut c_void, out: *mut Readback) -> u32;
+pub const CAPTURE_NOT_NOW: u32 = 0;
+pub const CAPTURED: u32 = 1;
+/// The crop in the walk's logical pixels, and the image's size.
+#[repr(C)]
+#[derive(Default)]
+pub struct CaptureCrop {
+    pub x0: f32,
+    pub y0: f32,
+    pub x1: f32,
+    pub y1: f32,
+    pub width: u32,
+    pub height: u32,
 }
 
 /// Gives `out` every command table entry, through
@@ -905,6 +959,7 @@ mod transport {
                     invoke: None,
                     settle: None,
                     apply: None,
+                    capture: None,
                 };
                 unsafe { wheelhouse_ingress_automation(&mut server, &host) };
                 assert_eq!(server.automation.published.borrow().tree.is_some(), published);
@@ -948,6 +1003,7 @@ mod transport {
                     invoke: None,
                     settle: None,
                     apply: None,
+                    capture: None,
                 };
                 unsafe { wheelhouse_ingress_automation(&mut server, &host) };
             };
@@ -1452,7 +1508,7 @@ pub unsafe extern "C" fn wheelhouse_ingress_automation(server: *mut Ingress, hos
             Some(stamp) => stamp(host.context),
             None => frames,
         };
-        automation::frame_end(&server.automation, &mut server.generation, host.mode, settling, stamp, |wanted, build| {
+        let built = automation::frame_end(&server.automation, &mut server.generation, host.mode, settling, stamp, |wanted, build| {
             let Some(observe) = host.observe else { return false };
             let ok = observe(host.context, build, u32::from(wanted.screens), u32::from(wanted.semantic)) == 1;
             if ok && !build.valid && !*malformed {
@@ -1463,11 +1519,119 @@ pub unsafe extern "C" fn wheelhouse_ingress_automation(server: *mut Ingress, hos
             }
             ok && build.valid
         });
+        let generation = &server.generation;
+        let placement = if built { generation.placement() } else { None };
+        capture::frame_end(&server.automation, generation.generation, placement, || capture_from_host(host));
         let mode = server.automation.mode.load(SeqCst);
         server.running.frame_end(&server.automation, mode, server.generation.generation, &mut HostInvoker(host));
     }
     #[cfg(not(any(unix, windows)))]
     let _ = (server, host);
+}
+
+/// A host without a capture reads nothing back, so its images time out.
+#[cfg(any(unix, windows))]
+unsafe fn capture_from_host(host: &AutomationHost) -> Taken<'_> {
+    let Some(take) = host.capture else { return Taken::NotNow };
+    let mut out = Readback {
+        width: 0,
+        height: 0,
+        format: 0,
+        data: ptr::null(),
+        len: 0,
+        blanked: ptr::null(),
+        blanked_count: 0,
+        covers: ptr::null(),
+        cover_count: 0,
+        overflowed: 0,
+    };
+    if take(host.context, &mut out) != CAPTURED || out.data.is_null() {
+        return Taken::NotNow;
+    }
+    let blanked = if out.blanked.is_null() { &[][..] } else { slice::from_raw_parts(out.blanked, out.blanked_count) };
+    let covers = if out.covers.is_null() { &[][..] } else { slice::from_raw_parts(out.covers, out.cover_count) };
+    Taken::Pixels(capture::Readback {
+        width: out.width,
+        height: out.height,
+        format: out.format,
+        data: slice::from_raw_parts(out.data, out.len),
+        blanked: placement_nodes(blanked).into_iter().map(|node| node.id).collect(),
+        covers: covers.iter().map(rounded_out).collect(),
+        overflowed: out.overflowed != 0,
+    })
+}
+
+/// `r` as every logical pixel it touches.
+#[cfg(any(unix, windows))]
+fn rounded_out(r: &CaptureRect) -> Bounds {
+    let (x0, y0) = (r.x0.floor() as i64, r.y0.floor() as i64);
+    let (x1, y1) = (r.x1.ceil() as i64, r.y1.ceil() as i64);
+    Bounds { x: x0, y: y0, width: (x1 - x0).max(0), height: (y1 - y0).max(0) }
+}
+
+/// [`CAPTURE_WINDOW`] or [`CAPTURE_WORKSPACE`] with its ID in `id`, or 0.
+/// Called each frame; allocates nothing while no image is wanted.
+///
+/// # Safety
+/// `server` NULL or from `wheelhouse_ingress_start`; `id` NULL or
+/// writable.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_ingress_capture_wanted(server: *const Ingress, id: *mut [u8; 16]) -> u32 {
+    #[cfg(any(unix, windows))]
+    if let (Some(server), Some(id)) = (server.as_ref(), id.as_mut()) {
+        match capture::wanted(&server.automation) {
+            Some(Route::Window(window)) => {
+                *id = window;
+                return CAPTURE_WINDOW;
+            }
+            Some(Route::Workspace(workspace)) => {
+                *id = workspace;
+                return CAPTURE_WORKSPACE;
+            }
+            None => {}
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    let _ = (server, id);
+    0
+}
+
+/// The wanted walk's records, as the placement takes them, and its device
+/// pixels per logical pixel: 1 with what to render in `crop`, or 0 when the
+/// request was answered instead.
+///
+/// # Safety
+/// `server` NULL or from `wheelhouse_ingress_start`; `nodes` valid for
+/// `count` records as for the placement; `crop` writable.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_ingress_capture_locate(
+    server: *const Ingress,
+    nodes: *const PlacementNode,
+    count: usize,
+    finest: f32,
+    crop: *mut CaptureCrop,
+) -> u32 {
+    #[cfg(any(unix, windows))]
+    if let (Some(server), Some(crop)) = (server.as_ref(), crop.as_mut()) {
+        let records = if count == 0 || nodes.is_null() { &[][..] } else { slice::from_raw_parts(nodes, count) };
+        let walk = placement_nodes(records);
+        let finest = if finest > 0.0 { f64::from(finest) } else { 1.0 };
+        if let Some((bounds, plan)) = capture::locate(&server.automation, walk, finest) {
+            let edge = |v: i64| v as f32;
+            *crop = CaptureCrop {
+                x0: edge(bounds.x),
+                y0: edge(bounds.y),
+                x1: edge(bounds.x + bounds.width),
+                y1: edge(bounds.y + bounds.height),
+                width: plan.width,
+                height: plan.height,
+            };
+            return 1;
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    let _ = (server, nodes, count, finest, crop);
+    0
 }
 
 /// The host's invoke and settle, as invocation needs them; a host without

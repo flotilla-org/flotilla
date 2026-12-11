@@ -134,6 +134,16 @@ struct UIShell_TerminalViewState
   U64 glyph_trace_last_render_generation;
 };
 
+internal B32
+uishell_terminal_view_size(RD_ViewState *vs, U32 *cols, U32 *rows)
+{
+  UIShell_TerminalViewState *tv = (vs != 0 && vs != &rd_nil_view_state) ? vs->user_data : 0;
+  if(tv == 0 || tv->cols == 0 || tv->rows == 0) { return 0; }
+  *cols = tv->cols;
+  *rows = tv->rows;
+  return 1;
+}
+
 global UIShell_TerminalViewState *uishell_terminal_gestures;
 global UIShell_TerminalViewState *uishell_terminal_clipboard_views;
 internal void uishell_terminal_clipboard_unregister(UIShell_TerminalViewState *tv);

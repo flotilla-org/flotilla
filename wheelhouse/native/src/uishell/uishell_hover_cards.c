@@ -709,6 +709,8 @@ uishell_sidebar_card_preview(RD_WindowState *ws, U64 slot, UIShell_SidebarNode n
       {
         RD_WorkspacePreviewDraw *preview = push_array(ui_build_arena(), RD_WorkspacePreviewDraw, 1);
         preview->node = mini; preview->src_uv = r2f32p(0, 0, 1, 1); preview->keep_aspect = 1;
+        preview->source = rd_workspace_surface_key(workspace);
+        preview->source_is_workspace = 1;
         ui_box_equip_custom_draw(preview_box, rd_workspace_preview_box_draw, preview);
       }
       else { rd_request_frame(); }

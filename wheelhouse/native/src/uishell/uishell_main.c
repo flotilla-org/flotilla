@@ -115,6 +115,7 @@
 #include "uishell/uishell_agent_documents.c"
 #include "uishell/uishell_jackstay.c"
 #include "shell/shell_inc.c"
+#include "uishell/uishell_capture.c"
 #include "uishell/uishell_automation.c"
 #include "uishell/uishell_jackstay_diagnostics.c"
 #include "uishell/uishell_presentation_diagnostics.c"
@@ -190,6 +191,7 @@ frame(void)
     uishell_placement_annotating = (uishell_ingress != 0 && wheelhouse_ingress_automation_placement_wanted(uishell_ingress));
     // A read is answered by a built frame, and a bare wake builds none.
     if(uishell_ingress != 0 && wheelhouse_ingress_automation_read_pending(uishell_ingress)) { rd_request_frame(); }
+    uishell_capture_frame_begin();
     rd_frame();
     uishell_terminal_retire_gestures(1);
     uishell_cleat_attachments_end_frame();

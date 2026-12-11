@@ -124,25 +124,7 @@ internal void
 uishell_automation_placement(Arena *arena, RD_WindowState *ws, WheelhouseIngressAutomationBuild *out)
 {
   UI_AnnotatedNodeArray walked = ui_annotated_nodes_from_root(arena, ui_root_from_state(ws->ui));
-  WheelhouseIngressPlacementNode *nodes = push_array(arena, WheelhouseIngressPlacementNode, walked.count);
-  F32 layout = wm_layout_scale_from_window(ws->os);
-  layout = layout > 0 ? layout : 1.f;
-  for(U64 i = 0; i < walked.count; i++)
-  {
-    UI_AnnotatedNode *n = &walked.v[i];
-    UI_Annotation *a = n->annotation;
-    WheelhouseIngressPlacementNode *node = &nodes[i];
-    *node = *(WheelhouseIngressPlacementNode *)a->user;
-    node->parent = n->parent == max_U64 ? WHEELHOUSE_PLACEMENT_ROOT : (size_t)n->parent;
-    node->x0 = n->rect.x0/layout;
-    node->y0 = n->rect.y0/layout;
-    node->x1 = n->rect.x1/layout;
-    node->y1 = n->rect.y1/layout;
-    node->state = ((n->visible ? WHEELHOUSE_PLACEMENT_VISIBLE : 0)|
-                   (a->flags & UI_AnnotationFlag_Active ? WHEELHOUSE_PLACEMENT_ACTIVE : 0)|
-                   (a->flags & UI_AnnotationFlag_Focused ? WHEELHOUSE_PLACEMENT_FOCUSED : 0)|
-                   (a->flags & UI_AnnotationFlag_Selected ? WHEELHOUSE_PLACEMENT_SELECTED : 0));
-  }
+  WheelhouseIngressPlacementNode *nodes = uishell_placement_records(arena, walked, wm_layout_scale_from_window(ws->os));
   B32 flying = ws->sidebar != 0 && ws->sidebar->overview_flying;
   wheelhouse_ingress_automation_placement(out, nodes, walked.count, !flying);
 }
@@ -798,6 +780,8 @@ uishell_automation_frame_end(void)
     .invoke = uishell_automation_invoke,
     .settle = uishell_automation_settle,
     .apply = uishell_automation_apply,
+    .capture = uishell_capture_take,
   };
   wheelhouse_ingress_automation(uishell_ingress, &host);
+  uishell_capture_release();
 }

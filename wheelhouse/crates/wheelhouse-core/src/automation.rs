@@ -70,6 +70,9 @@ pub enum State {
     /// Placement: a window with the keyboard, or the focused panel of a
     /// workspace.
     Active,
+    /// Placement: an image of it is blanked, its content never drawn
+    /// (#882).
+    Sensitive,
 }
 
 /// Where a node is drawn, in logical pixels in its window's coordinates,

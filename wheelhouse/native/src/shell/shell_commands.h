@@ -47,6 +47,7 @@ read_only global UIShell_AppCmdInfo uishell_shell_window_cmd_info_table[] =
   UISHELL_SHELL_CMD_IN("workspace", "select_workspace", "Select Workspace", Null, "Selects a workspace in the current window.", "workspace", UIShell_CmdFlag_GlobalShortcut|UIShell_CmdFlag_Automation, UISHELL_SHELL_Q_NONE),
   UISHELL_SHELL_CMD_IN("workspace", "close_workspace", "Close Workspace", X, "Closes and discards a workspace in the current window.", "workspace", 0, UISHELL_SHELL_Q_NONE),
   UISHELL_SHELL_CMD_IN("workspace", "detach_workspace", "Detach Workspace", X, "Closes a workspace, keeping its layout to reopen from its sidebar entry.", "workspace", 0, UISHELL_SHELL_Q_NONE),
+  UISHELL_SHELL_CMD_IN("workspace", "toggle_overview", "Toggle Overview", Grid, "Opens or closes the overview of the window showing a workspace.", "overview,workspace", UISHELL_SHELL_CMD_FLAG_UI|UIShell_CmdFlag_Automation, UISHELL_SHELL_Q_NONE),
   UISHELL_SHELL_CMD_IN("workspace", "next_workspace_layout", "Next Workspace Layout", Window, "Shows the current workspace's next layout.", "workspace,layout", UISHELL_SHELL_CMD_FLAG_UI, UISHELL_SHELL_Q_NONE),
   UISHELL_SHELL_CMD_IN("workspace", "default_workspace_layout", "Default Workspace Layout", Window, "Shows the current workspace's default layout.", "workspace,layout", UISHELL_SHELL_CMD_FLAG_UI, UISHELL_SHELL_Q_NONE),
   UISHELL_SHELL_CMD_IN("workspace", "reset_workspace_layout", "Reset Workspace Layout", Window, "Drops your rearrangement of the current workspace's layout.", "workspace,layout", UISHELL_SHELL_CMD_FLAG_UI, UISHELL_SHELL_Q_NONE),

@@ -115,7 +115,8 @@ extern void wheelhouse_ingress_automation_focused(WheelhouseIngressAutomationBui
 // the overlay's ID. A record Rust can't read is left out, not the rest.
 // Rust copies what it keeps: the records need last only for the call.
 extern uint32_t wheelhouse_ingress_automation_placement_wanted(const WheelhouseIngress *);
-// Whether a read of the trees waits for a frame; the UI builds one while it does.
+// Whether a read (of the trees, or an image) waits for a frame; the UI
+// builds one while it does, so an idle window serves it.
 extern uint32_t wheelhouse_ingress_automation_read_pending(const WheelhouseIngress *);
 // The input stamp (#922): what the Semantic Tree is built from, as counters.
 // config moves with any change to the config tree, arrangements with any
@@ -152,6 +153,9 @@ extern uint64_t wheelhouse_ingress_automation_stamp(const WheelhouseIngressAutom
 #define WHEELHOUSE_PLACEMENT_ACTIVE 2u
 #define WHEELHOUSE_PLACEMENT_FOCUSED 4u
 #define WHEELHOUSE_PLACEMENT_SELECTED 8u
+// An image blanks it (GET /v1/observed/image, #882): its props say what is
+// drawn in its place.
+#define WHEELHOUSE_PLACEMENT_SENSITIVE 16u
 // An Automation ID's parts, by the node's kind: a window's or workspace's ID
 // in view.id; a panel's (or its tab strip's) owner in view, its key, or
 // number when that is empty; a View as view; a section's region key in
@@ -177,6 +181,10 @@ typedef struct {
   size_t item_count;
   uint32_t has_screen;
   float screen_x, screen_y, scale;
+  // A sensitive node's placeholder: its one-line label, and its colour as
+  // 0xRRGGBBAA, the theme's panel background.
+  WheelhouseIngressText placeholder;
+  uint32_t placeholder_color;
 } WheelhouseIngressPlacementProps;
 typedef struct {
   uint32_t kind;
@@ -291,6 +299,54 @@ typedef struct {
 // apply applies an intent at once: 0 with what it gave, or an HTTP status
 // (422 for a refusal) and why in reason, which need last only the call; NULL
 // applies none.
+//
+// Images (GET /v1/observed/image, #882; capture.rs). At a frame's start,
+// capture_wanted names the window or workspace an image wants walked. The
+// frame gives capture_locate that one's annotated boxes, its own first (a
+// workspace's in its own coordinates), and renders the crop it answers at
+// the size it says, through the capture walk, with placeholders for
+// sensitive boxes; capture then reads that back. capture writes the pixels
+// and what the walk blanked to out, whose bytes need last only the call,
+// and returns WHEELHOUSE_CAPTURED, or _NOT_NOW when this frame rendered
+// nothing. NULL captures nothing.
+#define WHEELHOUSE_READBACK_RGBA8 1u
+#define WHEELHOUSE_READBACK_BGRA8 2u
+// A rect in the walk's logical pixels.
+typedef struct {
+  float x0, y0, x1, y1;
+} WheelhouseIngressCaptureRect;
+typedef struct {
+  uint32_t width, height, format;
+  const uint8_t *data;
+  size_t len;
+  // The annotated boxes drawn as placeholders, inside previews too: their
+  // records, each with parent WHEELHOUSE_PLACEMENT_ROOT.
+  const WheelhouseIngressPlacementNode *blanked;
+  size_t blanked_count;
+  // Boxes blanked that no annotated box places (a preview that couldn't be
+  // walked, a View dragged).
+  const WheelhouseIngressCaptureRect *covers;
+  size_t cover_count;
+  // More were blanked than fit: the node asked for is listed as holding them.
+  uint32_t overflowed;
+} WheelhouseIngressReadback;
+#define WHEELHOUSE_CAPTURE_WINDOW 1u
+#define WHEELHOUSE_CAPTURE_WORKSPACE 2u
+#define WHEELHOUSE_CAPTURE_NOT_NOW 0u
+#define WHEELHOUSE_CAPTURED 1u
+// The crop, in logical pixels in the walk's coordinates, and the image's
+// size in pixels.
+typedef struct {
+  float x0, y0, x1, y1;
+  uint32_t width, height;
+} WheelhouseIngressCaptureCrop;
+// WHEELHOUSE_CAPTURE_WINDOW or _WORKSPACE with its ID in id, or 0.
+extern uint32_t wheelhouse_ingress_capture_wanted(const WheelhouseIngress *, uint8_t (*id)[16]);
+// 1 with what to render in crop, or 0: nothing to render (the node isn't
+// among the boxes or its window shows none of it, and the request will be
+// answered). finest is the walk's device pixels per logical pixel.
+extern uint32_t wheelhouse_ingress_capture_locate(const WheelhouseIngress *, const WheelhouseIngressPlacementNode *nodes,
+  size_t count, float finest, WheelhouseIngressCaptureCrop *crop);
 typedef struct {
   uint32_t mode;
   uint32_t (*observe)(void *context, WheelhouseIngressAutomationBuild *out, uint32_t screens, uint32_t semantic);
@@ -301,6 +357,7 @@ typedef struct {
   uint32_t (*settle)(void *context, uint64_t ticket, WheelhouseIngressText *reason);
   uint32_t (*apply)(void *context, const WheelhouseIngressIntent *intent, WheelhouseIngressIntentApplied *applied,
     WheelhouseIngressText *reason);
+  uint32_t (*capture)(void *context, WheelhouseIngressReadback *out);
 } WheelhouseIngressAutomationHost;
 extern void wheelhouse_ingress_automation(WheelhouseIngress *, const WheelhouseIngressAutomationHost *);
 extern void wheelhouse_ingress_stop(WheelhouseIngress *);

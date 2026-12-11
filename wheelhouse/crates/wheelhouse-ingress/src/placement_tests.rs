@@ -106,6 +106,8 @@ fn props() -> PlacementProps {
         screen_x: 0.0,
         screen_y: 0.0,
         scale: 0.0,
+        placeholder: borrow(""),
+        placeholder_color: 0,
     }
 }
 

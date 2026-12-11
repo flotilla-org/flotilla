@@ -6,8 +6,13 @@
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     cell::Cell,
+    sync::Arc,
 };
 
+use axum::http::StatusCode;
+use tokio::sync::oneshot::Receiver;
+
+use super::capture::{Asked, Readback, Shot, Taken};
 use super::commands::{Host, Invocation, Refusal, Running};
 use super::intents::{Applied, Intent};
 use super::placement::{PLACEMENT_OVERLAY, PLACEMENT_PANEL, PLACEMENT_WINDOW};
@@ -15,10 +20,10 @@ use super::*;
 use crate::{
     wheelhouse_ingress_automation_placement, wheelhouse_ingress_automation_stamp, wheelhouse_ingress_automation_wait,
     wheelhouse_ingress_automation_workspaces, AutomationIdParts, AutomationInputs, AutomationWindowInputs, PlacementNode, PlacementProps,
-    Text, View, Wait, AUTOMATION_OWNER_WORKSPACE, PLACEMENT_ROOT, PLACEMENT_VISIBLE, SLOT_WAIT_NONE, SLOT_WAIT_UNAVAILABLE,
+    Text, View, Wait, AUTOMATION_OWNER_WORKSPACE, PLACEMENT_ROOT, PLACEMENT_VISIBLE, READBACK_RGBA8, SLOT_WAIT_NONE, SLOT_WAIT_UNAVAILABLE,
 };
 use wheelhouse_core::{
-    automation::to_json,
+    automation::{to_json, Bounds, Kind, Split},
     sidebar::{self, IntentReceipt},
     Sidebar,
 };
@@ -104,6 +109,8 @@ fn walk(out: &mut Build, windows: u8, panels: usize, x: f32) {
             screen_x: 0.0,
             screen_y: 0.0,
             scale: 0.0,
+            placeholder: none(),
+            placeholder_color: 0,
         };
         let parts = |owner, number| AutomationIdParts {
             view: View { owner, id: [w + 1; 16], key: none(), previous: 0 },
@@ -223,7 +230,7 @@ fn an_unchanged_placement_frame_allocates_nothing() {
                 walk(out, 3, 40, 0.0);
                 true
             },
-        )
+        );
     };
     // Warming up: the first frames publish and size the buffers.
     allocations(|| (0..3).for_each(|_| frame(&mut generation)));
@@ -254,7 +261,7 @@ fn a_changed_frame_allocates_no_more_as_frames_go_by() {
                     walk(out, 3, 40, (f % 7) as f32);
                     true
                 },
-            )
+            );
         });
         counts.push(n);
     }
@@ -312,7 +319,7 @@ fn frame(automation: &Automation, generation: &mut Generation, sidebar: &Sidebar
             walk(out, 3, 40, 0.0);
             true
         },
-    )
+    );
 }
 
 // With a stream open and nothing changing, a frame allocates nothing: the
@@ -414,7 +421,7 @@ fn an_idle_frame_with_waits_allocates_no_more_as_frames_go_by() {
                 }
                 true
             },
-        )
+        );
     };
     let mut without = Generation::default();
     allocations(|| (0..3).for_each(|_| frame(&mut without, false)));
@@ -427,4 +434,115 @@ fn an_idle_frame_with_waits_allocates_no_more_as_frames_go_by() {
     eprintln!("allocations over 100 idle frames, 3 workspaces of 2 Views: {bare} without waits; {first}, then {second}, with them");
     assert_eq!(generation.generation, before, "the generation moved without a change");
     assert!(second <= first, "{first} then {second}");
+}
+
+/// Queues an image of `id`, as `GET /v1/observed/image` does.
+fn ask_image(automation: &Automation, id: &str) -> Receiver<Result<Shot, StatusCode>> {
+    let params = capture::Params { id: Some(id.to_owned()), ..capture::Params::default() };
+    capture::queue(automation, Asked::from_params(params).unwrap()).unwrap()
+}
+
+const IMAGE_WINDOW: &str = "window/01a26286-0118-7346-8498-3f6dbbae3a97";
+
+fn image_window(side: i64) -> Vec<Node> {
+    let mut window = Node::new(IMAGE_WINDOW.to_owned(), Kind::Window);
+    window.bounds = Some(Bounds { x: 0, y: 0, width: side, height: side });
+    vec![window]
+}
+
+// An idle frame's image side: nothing waits, so asking whether a read wants
+// a frame, what to walk, and ending the frame allocate nothing. The pump
+// asks the first on every pass, idle or not.
+#[test]
+fn a_frame_with_no_image_waiting_allocates_nothing() {
+    let automation = automation(1, 1);
+    let placement = image_window(100);
+    let n = allocations(|| {
+        for _ in 0..100 {
+            assert!(!automation.read_pending());
+            assert_eq!(capture::wanted(&automation), None);
+            capture::frame_end(&automation, 1, Some(&placement), || unreachable!());
+        }
+    });
+    assert_eq!(n, 0);
+}
+
+// A frame with an image waiting that can't be walked yet (its window's
+// camera in a flight): asked for each frame, never located, it goes behind
+// the others, and allocates nothing.
+#[test]
+fn a_frame_with_an_image_waiting_on_a_flight_allocates_nothing() {
+    let automation = automation(1, 1);
+    let placement = image_window(100);
+    let _waiting = ask_image(&automation, IMAGE_WINDOW);
+    capture::wanted(&automation);
+    capture::frame_end(&automation, 1, Some(&placement), || unreachable!());
+    let n = allocations(|| {
+        for _ in 0..100 {
+            assert!(automation.read_pending());
+            assert!(capture::wanted(&automation).is_some());
+            capture::frame_end(&automation, 1, Some(&placement), || unreachable!());
+        }
+    });
+    eprintln!("allocations over 100 frames with an image waiting on a flight: {n}");
+    assert_eq!(n, 0);
+}
+
+// A frame serving an image of a window that shows a workspace of `panels`
+// panels, with the Semantic Tree published: the walk's panels are nested
+// under their splits, per image. The tree itself is shared, not copied.
+#[test]
+fn a_frame_serving_an_image_nests_its_workspaces_panels_per_image() {
+    const WORKSPACE: &str = "workspace/01a26286-0118-7346-8498-3f6dbbae3a98";
+    let automation = automation(1, 1);
+    let mut counts = Vec::new();
+    for panels in [1_i64, 8, 32] {
+        let mut semantic = Node::new(WORKSPACE.to_owned(), Kind::Workspace);
+        let mut root = Node::new(format!("{WORKSPACE}/panel/0"), Kind::Panel);
+        root.props.split = Some(Split::Row);
+        root.props.weights = vec![1.0; panels as usize];
+        let mut placement = image_window(64);
+        let mut shown = Node::new(WORKSPACE.to_owned(), Kind::Workspace);
+        shown.bounds = Some(Bounds { x: 0, y: 0, width: 64, height: 64 });
+        for i in 1..=panels {
+            root.children.push(Node::new(format!("{WORKSPACE}/panel/{i}"), Kind::Panel));
+            let mut panel = Node::new(format!("{WORKSPACE}/panel/{i}"), Kind::Panel);
+            panel.bounds = Some(Bounds { x: 0, y: 0, width: 1, height: 64 });
+            shown.children.push(panel);
+        }
+        semantic.children.push(root);
+        placement[0].children.push(shown);
+        automation.published.send_replace(Arc::new(Published {
+            generation: 1,
+            tree: Some(Arc::new(vec![semantic])),
+            ..Published::default()
+        }));
+        let data = vec![7_u8; 64 * 64 * 4];
+        let mut frames = Vec::new();
+        for _ in 0..2 {
+            let mut answer = ask_image(&automation, IMAGE_WINDOW);
+            let walk = placement.clone();
+            frames.push(allocations(|| {
+                assert!(capture::wanted(&automation).is_some());
+                assert!(capture::locate(&automation, walk, 1.0).is_some());
+                capture::frame_end(&automation, 1, Some(&placement), || {
+                    Taken::Pixels(Readback {
+                        width: 64,
+                        height: 64,
+                        format: READBACK_RGBA8,
+                        data: &data,
+                        blanked: Vec::new(),
+                        covers: Vec::new(),
+                        overflowed: false,
+                    })
+                })
+            }));
+            answer.try_recv().unwrap().unwrap();
+        }
+        eprintln!("image of a window showing {panels} panels: frame {} allocations", frames[1]);
+        counts.push(frames[1]);
+    }
+    // What grows is the walk's own panels, nested: a few allocations each
+    // (the located subtree's copy, and nesting's map and IDs).
+    assert!(counts[2] - counts[0] <= 4 * 31, "{counts:?}");
 }

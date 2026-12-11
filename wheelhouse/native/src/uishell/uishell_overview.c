@@ -504,7 +504,7 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
           if(cfg_id != 0)
           {
             rd_workspace_preview_demand_push(ws, cfg_id, dim_2f32(rect).x);
-            UI_Key wrapper_key = ui_key_from_stringf(ui_key_zero(), "###workspace_surface_%I64u", cfg_id);
+            UI_Key wrapper_key = rd_workspace_surface_key(cfg_id);
             RD_SurfaceCacheNode *node = rd_window_surface_node_lookup(ws, wrapper_key.u64[0]);
             B32 workspace_surface = node != 0 && node->rendered_hash != 0;
             if(!workspace_surface) { node = rd_window_surface_node_lookup(ws, rd_workspace_preview_surface_key(cfg_id)); }
@@ -514,6 +514,8 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
               draw->node = node;
               draw->workspace_surface = workspace_surface;
               draw->src_uv = r2f32p(0, 0, 1, 1);
+              draw->source = wrapper_key;
+              draw->source_is_workspace = 1;
               ui_box_equip_custom_draw(box, rd_workspace_preview_box_draw, draw);
             }
           }

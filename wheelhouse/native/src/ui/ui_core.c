@@ -3029,8 +3029,22 @@ struct UI_AnnotatedLevel
 // Every annotated box under `root`, root included, parents first. A hidden
 // annotation drops its whole subtree; boxes without one are passed through,
 // their annotated descendants going to the nearest annotated ancestor.
+internal UI_AnnotatedNodeArray ui_annotated_nodes_walk(Arena *arena, UI_Box *root, B32 show_root);
+
 internal UI_AnnotatedNodeArray
 ui_annotated_nodes_from_root(Arena *arena, UI_Box *root)
+{
+  return ui_annotated_nodes_walk(arena, root, 0);
+}
+
+internal UI_AnnotatedNodeArray
+ui_annotated_nodes_from_subtree(Arena *arena, UI_Box *root)
+{
+  return ui_annotated_nodes_walk(arena, root, 1);
+}
+
+internal UI_AnnotatedNodeArray
+ui_annotated_nodes_walk(Arena *arena, UI_Box *root, B32 show_root)
 {
   Temp scratch = scratch_begin(&arena, 1);
   UI_AnnotatedNodeChunk first = {0}, *last = &first;
@@ -3043,7 +3057,7 @@ ui_annotated_nodes_from_root(Arena *arena, UI_Box *root)
   for(UI_Box *box = root; !ui_box_is_nil(box);)
   {
     UI_Annotation *annotation = box->annotation;
-    B32 hidden = (annotation != 0 && annotation->flags & UI_AnnotationFlag_Hidden);
+    B32 hidden = (annotation != 0 && annotation->flags & UI_AnnotationFlag_Hidden && !(show_root && box == root));
     UI_AnnotatedLevel inner = level;
     if(!hidden)
     {

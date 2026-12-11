@@ -2279,6 +2279,9 @@ rd_view_ui(Rng2F32 rect)
       container_key = rd_view_surface_key(address);
     }
     view_container = ui_build_box_from_key(container_flags, container_key);
+    // Its content marked on the box that holds it, not only on a parent:
+    // a dragged View's floater, a preview of it, walks from this box.
+    uishell_placement_mark_content(view_container, view);
     if(DEV_crt_views)
     {
       view_container->surface_effect = str8_lit("crt");
@@ -3101,6 +3104,7 @@ internal B32
 rd_workspace_surface_admitted(RD_WindowState *ws, RD_WorkspaceSurfaceEntry *entry)
 {
   if(entry == 0 || entry->composite || entry->full_res || !rd_state->preview_render_budget) { return 1; }
+  if(uishell_capture_renders(ws, entry->workspace_id)) { return 1; }
   if(ws->workspace_surface_admit_frame != rd_state->frame_index) { return 0; }
   for(U64 k = 0; k < ws->workspace_surface_admit_count; k += 1)
   {
@@ -3125,6 +3129,11 @@ struct RD_WorkspacePreviewDraw
   B32 keep_aspect;
   B32 workspace_surface;
   Rng2F32 src_uv; // subrect of the surface to show ({0,0,1,1} = whole)
+  // The box whose subtree the texture holds, for an image's capture walk
+  // to draw instead (uishell_capture_nest_begin): a workspace's wrapper,
+  // the texture its content (ws->workspace_content_uv); or a View's.
+  UI_Key source;
+  B32 source_is_workspace;
 };
 
 internal UI_BOX_CUSTOM_DRAW(rd_workspace_preview_box_draw)
@@ -3197,6 +3206,7 @@ rd_drag_view_floater_ui(RD_WindowState *ws, RD_ViewAddress address)
         ui_set_next_pref_height(ui_em(40.f, 1.f));
         ui_set_next_child_layout_axis(Axis2_Y);
         UI_Box *view_preview_container = ui_build_box_from_stringf(UI_BoxFlag_DrawBorder|UI_BoxFlag_DrawBackground|UI_BoxFlag_Clip, "###view_preview_container");
+        uishell_placement_mark_content(view_preview_container, view);
         UI_Parent(view_preview_container) UI_Focus(UI_FocusKind_Off) UI_WidthFill
         {
           rd_view_ui(view_preview_container->rect);
@@ -3209,6 +3219,7 @@ rd_drag_view_floater_ui(RD_WindowState *ws, RD_ViewAddress address)
         UI_Box *view_preview = ui_build_box_from_stringf(UI_BoxFlag_DrawBorder|UI_BoxFlag_Clip, "###view_preview_container");
         RD_WorkspacePreviewDraw *preview = push_array(ui_build_arena(), RD_WorkspacePreviewDraw, 1);
         preview->node = surface; preview->src_uv = r2f32p(0, 0, 1, 1); preview->keep_aspect = 1;
+        preview->source = rd_view_surface_key(address);
         ui_box_equip_custom_draw(view_preview, rd_workspace_preview_box_draw, preview);
       }
     }
@@ -9296,6 +9307,7 @@ rd_window_frame(void)
             // The container already paints the floating background over its
             // blur; painting it again here would double its opacity (#275).
             UI_Box *view_contents_container = ui_build_box_from_stringf(UI_BoxFlag_DrawBorder|UI_BoxFlag_Clip, "###view_contents_container");
+            uishell_placement_mark_content(view_contents_container, view);
             UI_Parent(view_contents_container) UI_WidthFill
             {
               WheelhouseIngressPlacementProps *outer_items = uishell_placement_items;
@@ -10189,7 +10201,7 @@ rd_window_frame(void)
       if(!workspace_zoom_open)
       {
         U64 workspace_id = workspace_mount->owner_cfg->id;
-        UI_Key wrapper_key = ui_key_from_stringf(ui_key_zero(), "###workspace_surface_%I64u", workspace_id);
+        UI_Key wrapper_key = rd_workspace_surface_key(workspace_id);
         ui_set_next_rect(window_rect);
         UI_Box *wrapper = ui_build_box_from_key(UI_BoxFlag_RenderToSurface, wrapper_key);
         uishell_placement_annotate_workspace(wrapper, workspace_mount->owner_cfg, UI_AnnotationFlag_Selected);
@@ -10222,11 +10234,11 @@ rd_window_frame(void)
         {
           continue;
         }
-        UI_Key child_key = ui_key_from_stringf(ui_key_zero(), "###workspace_surface_%I64u", child->id);
+        UI_Key child_key = rd_workspace_surface_key(child->id);
         ui_set_next_rect(window_rect);
         UI_Box *child_wrapper = ui_build_box_from_key(UI_BoxFlag_RenderToSurface|UI_BoxFlag_IgnoreInteraction, child_key);
         // Built for its preview: the overview places its tile instead.
-        uishell_placement_hide(child_wrapper);
+        uishell_placement_annotate_workspace(child_wrapper, child->mount.owner_cfg, UI_AnnotationFlag_Hidden);
         // the zoom view's selected child renders at full resolution: its
         // composite interpolates to/from the full workspace presentation, &
         // sharing the normal wrapper's texture size makes the handoff seamless
@@ -10338,7 +10350,7 @@ rd_window_frame(void)
             for(UIShell_MaterializedWorkspace *child = root_controlled_split.inventory.first; child != 0; child = child->next)
             {
               if(child->mount.owner_cfg == &cfg_nil_node) { continue; }
-              UI_Key wrapper_key = ui_key_from_stringf(ui_key_zero(), "###workspace_surface_%I64u", child->id);
+              UI_Key wrapper_key = rd_workspace_surface_key(child->id);
               RD_SurfaceCacheNode *node = rd_window_surface_node_lookup(ws, wrapper_key.u64[0]);
               //- apple-style layout (ratios from surveyed implementations): rotation
               // completes by half a step then clamps, so every side card shares one
@@ -10801,11 +10813,39 @@ rd_window_frame(void)
     if(rd_state->preview_render_budget) { rd_workspace_surface_schedule(ws); }
     B32 in_popup = 0;
     UI_Box *popup_box = &ui_nil_box;
+    // An image's walk draws a popup part where the window lays it out, as
+    // its popup shows it: unclipped by the window, which it can lie past.
+    UI_Box *capture_popup_box = &ui_nil_box;
     Vec2F32 popup_origin = {0};
-    for(UI_Box *box = ui_root_from_state(ws->ui); !ui_box_is_nil(box);)
+    // A preview's `rec` is kept in `nest`, so its pops run once its
+    // source's subtree ends, as if the source had been its children.
+    UI_Box *walk_root = ui_root_from_state(ws->ui);
+    B32 capture = 0;
+    struct { UI_Box *box; UI_BoxRec rec; UI_Box *root; } nest[UISHELL_CAPTURE_NEST];
+    U64 nest_count = 0;
+    UI_BoxRec rec = {0};
+    B32 defer_surface = 0;
+    B32 skipped = 0;
+    draw_walk:;
+    for(UI_Box *box = walk_root;;)
     {
+      if(ui_box_is_nil(box))
+      {
+        if(nest_count == 0) { break; }
+        // A preview's source is drawn: on from the preview, as after its
+        // custom draw.
+        nest_count -= 1;
+        uishell_capture_nest_end();
+        box = nest[nest_count].box;
+        rec = nest[nest_count].rec;
+        walk_root = nest[nest_count].root;
+        defer_surface = 0;
+        skipped = 0;
+        goto end_box_draw;
+      }
+
       // A popup part's subtree draws into its popup's bucket.
-      if(!in_popup)
+      if(!in_popup && !capture)
       {
         for(U64 k = 0; k < popup_part_count; k++)
         {
@@ -10829,10 +10869,10 @@ rd_window_frame(void)
       };
       
       // rjf: get recursion
-      UI_BoxRec rec = ui_box_rec_df_post(box, &ui_nil_box);
-      B32 defer_surface = 0;
+      rec = ui_box_rec_df_post(box, capture ? walk_root : &ui_nil_box);
+      defer_surface = 0;
       RD_WorkspaceSurfaceEntry *preview_entry = rd_workspace_surface_entry_from_box_key(ws, box->key.u64[0]);
-      if(rd_state->preview_render_budget && preview_entry != 0 && preview_entry->defer_render)
+      if(!capture && rd_state->preview_render_budget && preview_entry != 0 && preview_entry->defer_render)
       {
         defer_surface = 1;
         RD_SurfaceCacheNode *node = rd_window_surface_node_lookup(ws, box->key.u64[0]);
@@ -10843,7 +10883,25 @@ rd_window_frame(void)
         rd_request_frame();
       }
 
-      if(defer_surface) { goto end_box_draw; }
+      B32 blanked = (capture && uishell_capture_blanks(box, nest_count));
+      skipped = (blanked || (capture && uishell_capture_skips(ws, box, walk_root)));
+      if(blanked) { uishell_capture_placeholder(box); }
+      if(skipped) { rec = ui_box_rec_df_skip_children(box, walk_root, OffsetOf(UI_Box, prev)); }
+      // Popup parts are the window's own boxes, never inside a preview's
+      // source, so only the outer walk meets them.
+      if(capture && !skipped && nest_count == 0 && ui_box_is_nil(capture_popup_box))
+      {
+        for(U64 k = 0; k < popup_part_count; k++)
+        {
+          if(popup_part_boxes[k] != box) { continue; }
+          // An empty clip is the bucket's "none", as the popup's own is.
+          dr_push_clip(r2f32p(0, 0, 0, 0));
+          capture_popup_box = box;
+          break;
+        }
+      }
+
+      if(defer_surface || skipped) { goto end_box_draw; }
       
       // rjf: sum to box heatmap
       if(DEV_draw_ui_box_heatmap)
@@ -10904,7 +10962,7 @@ rd_window_frame(void)
       // rjf: blur background
       // (skipped inside a surface bracket - a blur pass would sever the surface's
       // UI pass & its result would composite under, not into, the surface)
-      if(do_background_blur && box->flags & UI_BoxFlag_DrawBackgroundBlur && surface_box_count == 0 && !in_popup)
+      if(do_background_blur && box->flags & UI_BoxFlag_DrawBackgroundBlur && surface_box_count == 0 && !in_popup && !capture)
       {
         R_PassParams_Blur *params = dr_blur(pad_2f32(box->rect, 1.f), box->blur_size*(1-box->transparency), 0);
         MemoryCopyArray(params->corner_radii, box_corner_radii);
@@ -10912,7 +10970,8 @@ rd_window_frame(void)
 
       // begin offscreen surface -> this box & its subtree draw into a cached
       // render-target texture keyed by the box's key, composited back at its rect on pop
-      if(box->flags & UI_BoxFlag_RenderToSurface &&
+      // An image's render draws straight into its own texture.
+      if(box->flags & UI_BoxFlag_RenderToSurface && !capture &&
          !ui_key_match(box->key, ui_key_zero()) &&
          surface_box_count < ArrayCount(surface_box_stack))
       {
@@ -11143,8 +11202,10 @@ rd_window_frame(void)
       {
         Rng2F32 top_clip = dr_top_clip();
         Rng2F32 new_clip = (box->flags & UI_BoxFlag_ClipToRect) ? box->rect : pad_2f32(box->rect, -1);
-        // Clips are in the target's pixels, untransformed: a popup's are offset.
+        // Clips are in the target's pixels, untransformed: a popup's are
+        // offset, a walked preview's mapped to where it draws.
         if(in_popup) { new_clip = shift_2f32(new_clip, v2f32(-popup_origin.x, -popup_origin.y)); }
+        if(capture) { new_clip = uishell_capture_map(new_clip); }
         if(top_clip.x1 != 0 || top_clip.y1 != 0)
         {
           new_clip = intersect_2f32(new_clip, top_clip);
@@ -11156,7 +11217,8 @@ rd_window_frame(void)
       if(box->flags & UI_BoxFlag_DrawBucket)
       {
         Mat3x3F32 xform = make_translate_3x3f32(box->position_delta);
-        DR_XForm2DScope(xform)
+        // Under a walked preview's transform, in an image's walk.
+        DR_XForm2DScope(capture ? mul_3x3f32(dr_top_xform2d(), xform) : xform)
         {
           dr_sub_bucket(box->draw_bucket);
         }
@@ -11165,7 +11227,26 @@ rd_window_frame(void)
       // rjf: call custom draw callback
       if(box->custom_draw != 0)
       {
-        box->custom_draw(box, box->custom_draw_user_data);
+        // Never the preview's texture: no placeholder stood in for its content.
+        UI_Box *source = capture ? uishell_capture_nest_begin(ws, box, nest_count) : &ui_nil_box;
+        if(!ui_box_is_nil(source))
+        {
+          nest[nest_count].box = box;
+          nest[nest_count].rec = rec;
+          nest[nest_count].root = walk_root;
+          nest_count += 1;
+          walk_root = source;
+          box = source;
+          continue;
+        }
+        if(!capture || box->custom_draw != rd_workspace_preview_box_draw)
+        {
+          box->custom_draw(box, box->custom_draw_user_data);
+        }
+        else
+        {
+          uishell_capture_placeholder(box);
+        }
       }
       
       end_box_draw:;
@@ -11176,7 +11257,7 @@ rd_window_frame(void)
         for(UI_Box *b = box; !ui_box_is_nil(b) && pop_idx <= rec.pop_count; b = b->parent)
         {
           pop_idx += 1;
-          if(b == box && (rec.push_count != 0 || defer_surface))
+          if(b == box && (rec.push_count != 0 || defer_surface || skipped))
           {
             continue;
           }
@@ -11403,6 +11484,12 @@ rd_window_frame(void)
             dr_pop_transparency();
           }
 
+          if(b == capture_popup_box)
+          {
+            dr_pop_clip();
+            capture_popup_box = &ui_nil_box;
+          }
+
           // Leaving the popup's subtree
           if(b == popup_box && in_popup)
           {
@@ -11422,6 +11509,18 @@ rd_window_frame(void)
     for(; surface_box_count != 0; surface_box_count -= 1)
     {
       dr_surface_end_composite();
+    }
+
+    //- an image's render of a workspace this window built (#882)
+    if(!capture)
+    {
+      walk_root = uishell_capture_begin(ws, base_background_color);
+      capture = !ui_box_is_nil(walk_root);
+      if(capture) { goto draw_walk; }
+    }
+    else
+    {
+      uishell_capture_end();
     }
 
     //- (DEV) draw a thumbnail strip of all live surfaces - second consumers
@@ -12148,6 +12247,14 @@ rd_gather_auto_exprs(Arena *arena)
 
 ////////////////////////////////
 //~ rjf: Continuous Frame Requests
+
+// The key of a workspace's surface wrapper: previews name their source by
+// it, so every place that makes or finds one shares it.
+internal UI_Key
+rd_workspace_surface_key(U64 workspace)
+{
+  return ui_key_from_stringf(ui_key_zero(), "###workspace_surface_%I64u", workspace);
+}
 
 internal void
 rd_request_frame(void)
@@ -13164,6 +13271,7 @@ rd_window_state_release(RD_WindowState *ws)
   U64 slot_idx = u64_djb2_hash_from_str8(str8_struct(&ws->cfg_id))%rd_state->window_state_slots_count;
   rd_drag_kill_from_window(ws->cfg_id);
   uishell_sidebar_release(ws->sidebar);
+  uishell_capture_forget(ws->ui);
   ui_state_release(ws->ui);
   // Renderer teardown uses the native handle, so it must finish before
   // close returns the popup record to the window manager's pool.

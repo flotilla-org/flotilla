@@ -1787,6 +1787,19 @@ internal UIShell_WorkspaceMount uishell_workspace_mount_from_window(Arena *arena
 internal UIShell_WorkspaceMount uishell_workspace_mount_from_cfg(Arena *arena, CFG_Node *cfg);
 internal UIShell_WorkspaceMount uishell_workspace_mount_from_current_regs(Arena *arena);
 internal UIShell_ControlledSplit uishell_root_controlled_split_from_window(Arena *arena, CFG_Node *window);
+// An image's capture walk (uishell_capture.c). Previews walked in place,
+// one inside another, at most this deep.
+#define UISHELL_CAPTURE_NEST 4
+internal B32 uishell_capture_renders(RD_WindowState *ws, U64 workspace);
+internal UI_Box *uishell_capture_begin(RD_WindowState *ws, Vec4F32 background);
+internal void uishell_capture_forget(UI_State *ui);
+internal void uishell_capture_end(void);
+internal B32 uishell_capture_blanks(UI_Box *box, U64 depth);
+internal B32 uishell_capture_skips(RD_WindowState *ws, UI_Box *box, UI_Box *walk_root);
+internal void uishell_capture_placeholder(UI_Box *box);
+internal Rng2F32 uishell_capture_map(Rng2F32 rect);
+internal UI_Box *uishell_capture_nest_begin(RD_WindowState *ws, UI_Box *box, U64 depth);
+internal void uishell_capture_nest_end(void);
 internal void rd_window_save_presentation(RD_WindowState *ws);
 internal void rd_window_restore_presentation(RD_WindowState *ws);
 internal void rd_save_presentation(void);
@@ -1853,6 +1866,7 @@ internal String8Array rd_gather_auto_exprs(Arena *arena);
 //~ rjf: Continuous Frame Requests
 
 internal void rd_request_frame(void);
+internal UI_Key rd_workspace_surface_key(U64 workspace);
 internal void rd_request_frame_at(U64 at_us);
 internal void rd_request_idle_poll_at(U64 at_us);
 

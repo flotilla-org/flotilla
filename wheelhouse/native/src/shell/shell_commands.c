@@ -1509,6 +1509,18 @@ uishell_dispatch_window_command(String8 name)
       ws->window_layout_reset = 1;
     }
   }
+  else if(str8_match(name, str8_lit("toggle_overview"), 0))
+  {
+    CFG_Node *workspace = cfg_node_from_id(uishell_regs()->cfg);
+    CFG_Node *window = workspace != &cfg_nil_node ? rd_window_from_cfg(workspace) : cfg_node_from_id(uishell_regs()->window);
+    RD_WindowState *ws = rd_window_state_from_cfg(window);
+    // As the toolbar's toggle does.
+    if(ws != &rd_nil_window_state)
+    {
+      ws->workspace_zoom_open ^= 1;
+      rd_request_frame();
+    }
+  }
   else if(str8_match(name, str8_lit("close_workspace"), 0) ||
           str8_match(name, str8_lit("detach_workspace"), 0))
   {

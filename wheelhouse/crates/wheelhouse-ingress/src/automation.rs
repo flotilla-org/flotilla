@@ -3,11 +3,11 @@
 //! `/v1/observed/self` and `/v1/observed/events`, are here: the UI thread
 //! builds the Semantic and Placement Trees at a frame's end while a client
 //! wants them, and publishes `(generation, trees)` on a watch channel;
-//! handlers read and follow that. Commands are in
-//! [`commands`], and intents in [`intents`].
+//! handlers read and follow that. Images (`/v1/observed/image`, #882) are in
+//! [`capture`], commands in [`commands`], and intents in [`intents`].
 use std::{
     borrow::Cow,
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     hash::{DefaultHasher, Hash, Hasher},
     sync::{
         atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::SeqCst},
@@ -35,7 +35,9 @@ use wheelhouse_core::{
 
 use crate::{address::instance_uuid, AutomationWindowInputs, Wake, AUTOMATION_FULL, AUTOMATION_OFF};
 
+pub mod capture;
 pub mod commands;
+pub mod image;
 pub mod intents;
 
 /// The schema every response carries.
@@ -182,6 +184,10 @@ pub struct Automation {
     pub commands: OnceLock<Vec<commands::Command>>,
     /// Commands and intents waiting for a frame's end.
     pub queued: Mutex<Vec<commands::Queued>>,
+    /// Images waiting for the UI thread, served first come first.
+    pub captures: Mutex<VecDeque<capture::Waiting>>,
+    /// How many wait: read each frame without the lock.
+    pub capturing: AtomicUsize,
 }
 
 impl Automation {
@@ -197,6 +203,8 @@ impl Automation {
             published: watch::channel(Arc::default()).0,
             commands: OnceLock::new(),
             queued: Mutex::new(Vec::new()),
+            captures: Mutex::new(VecDeque::new()),
+            capturing: AtomicUsize::new(0),
         }
     }
 
@@ -205,8 +213,11 @@ impl Automation {
         format!("{}:{generation}", instance_uuid())
     }
 
+    /// Whether a read waits for a frame: a tree read's ticket not yet
+    /// served, or an image queued. An idle window builds no frame of its
+    /// own accord, so the UI asks for one while this holds.
     pub fn read_pending(&self) -> bool {
-        self.requested.load(SeqCst) > self.published.borrow().served
+        self.requested.load(SeqCst) > self.published.borrow().served || self.capturing.load(SeqCst) > 0
     }
 
     /// The trees as of the UI's next frame, with `screens` and the
@@ -234,6 +245,7 @@ pub fn router(automation: Arc<Automation>) -> Router {
         .route("/v1/observed/placement", get(placement))
         .route("/v1/observed/self", get(caller))
         .route("/v1/observed/events", get(events))
+        .route("/v1/observed/image", get(capture::image))
         .route("/v1/commands", get(commands::commands))
         .route("/v1/commands/invoke", post(commands::invoke))
         .route("/v1/intents/apply", post(intents::apply))
@@ -452,7 +464,9 @@ pub fn tree(published: &Published, params: &Params, which: Which) -> Option<Tree
 
 /// The node with Automation ID `id`, at any depth.
 pub fn find<'a>(nodes: &'a [Node], id: &str) -> Option<&'a Node> {
-    nodes.iter().flat_map(Node::preorder).find(|node| node.id == id)
+    // Recursive rather than Node::preorder, whose stack is a Vec: a capture
+    // waiting on a flight looks its node up every frame.
+    nodes.iter().find_map(|node| if node.id == id { Some(node) } else { find(&node.children, id) })
 }
 
 /// Remove every terminal's screen; whether there was any.
@@ -649,6 +663,11 @@ pub struct Generation {
 }
 
 impl Generation {
+    /// The last Placement Tree built, while a client wants it.
+    pub fn placement(&self) -> Option<&[Node]> {
+        self.tree.as_deref().map(Vec::as_slice)
+    }
+
     /// Forget the last trees, so the next ones are built and count as a
     /// change.
     pub fn forget(&mut self) {
@@ -681,7 +700,8 @@ impl Generation {
 /// waits; otherwise `build` is asked only for the Placement Tree, and not at
 /// all while no client wants that. Nothing is allocated here on a frame
 /// where nothing is wanted, or nothing changed and no read waits, beyond
-/// what `build` does.
+/// what `build` does. Whether `build` gave this frame's trees: an image is
+/// served only from a frame that built them.
 pub fn frame_end(
     automation: &Automation,
     generation: &mut Generation,
@@ -689,15 +709,16 @@ pub fn frame_end(
     settling: bool,
     stamp: impl FnOnce() -> u64,
     mut build: impl FnMut(Wanted, &mut Build) -> bool,
-) {
+) -> bool {
     let mode = if mode > AUTOMATION_FULL { AUTOMATION_OFF } else { mode };
     automation.mode.store(mode, SeqCst);
     let requested = automation.requested.load(SeqCst);
     let current = automation.published.borrow().clone();
-    let waiting = requested > current.served || settling;
+    // An image waiting is a read: it is served from this frame's trees.
+    let waiting = requested > current.served || settling || automation.capturing.load(SeqCst) > 0;
     // Before the stamp: with no client, a frame reads nothing of the UI.
     if !waiting && automation.streams.load(SeqCst) == 0 {
-        return;
+        return false;
     }
     let publish = |generation: &Generation, tree: Option<Arc<Vec<Node>>>, placement: Option<Arc<Vec<Node>>>| {
         let served = requested.max(current.served);
@@ -710,7 +731,7 @@ pub fn frame_end(
         if waiting || current.tree.is_some() {
             publish(generation, None, None);
         }
-        return;
+        return false;
     }
     let stamp = stamp();
     let semantic = waiting || generation.stamp != Some(stamp) || current.tree.is_none();
@@ -719,7 +740,7 @@ pub fn frame_end(
         generation.placement.clear();
         generation.tree = None;
         if !semantic {
-            return;
+            return false;
         }
     }
     let screens = semantic && automation.screens.load(SeqCst) > 0;
@@ -727,7 +748,7 @@ pub fn frame_end(
     built.clear();
     if !build(Wanted { screens, semantic }, &mut built) {
         generation.build = built;
-        return;
+        return false;
     }
     let assembled = semantic.then(|| built.assemble());
     let placement_changed = wanted && generation.placement.settle(built.placement.bytes());
@@ -751,12 +772,13 @@ pub fn frame_end(
         });
     }
     if !(waiting || changed) {
-        return;
+        return true;
     }
     // Unbuilt, the Semantic Tree is the one last published, screens and
     // all, so a stream reading screens sees no change in it.
     let Some((nodes, mut screened)) = assembled else {
-        return publish(generation, current.tree.clone(), generation.tree.clone());
+        publish(generation, current.tree.clone(), generation.tree.clone());
+        return true;
     };
     // Streams that asked get screens with each change, not every frame: a
     // second build, reading every core again, but only on frames that
@@ -766,11 +788,13 @@ pub fn frame_end(
         let mut again = Build::default();
         again.clear();
         if !build(Wanted { screens: true, semantic: true }, &mut again) {
-            return generation.forget();
+            generation.forget();
+            return false;
         }
         screened = again.assemble().1;
     }
     publish(generation, Some(Arc::new(screened.merge(nodes))), generation.tree.clone());
+    true
 }
 
 #[cfg(test)]

@@ -10,6 +10,8 @@ use std::{
     thread,
 };
 
+use crate::automation::capture::Recorded;
+
 enum Record {
     Request {
         recording_id: String,
@@ -21,6 +23,8 @@ enum Record {
         body: Option<axum::body::Bytes>,
         status: u16,
         pid: Option<i32>,
+        /// What a route kept of its response: an image's metadata.
+        response: Option<serde_json::Value>,
     },
     #[cfg(test)]
     Value(serde_json::Value),
@@ -30,14 +34,18 @@ impl Record {
         match self {
             #[cfg(test)]
             Self::Value(value) => value,
-            Self::Request { recording_id, sequence, received_ms, timestamp_ms, path, method, body, status, pid } => {
+            Self::Request { recording_id, sequence, received_ms, timestamp_ms, path, method, body, status, pid, response } => {
                 let text = body.as_ref().and_then(|b| std::str::from_utf8(b).ok());
                 let decoded = text.and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
                 let producer = decoded.as_ref().and_then(|v| v.get("source_id")).cloned();
-                serde_json::json!({"recording_id": recording_id, "sequence": sequence,
+                let mut value = serde_json::json!({"recording_id": recording_id, "sequence": sequence,
                     "received_ms": received_ms, "timestamp_ms": timestamp_ms,
                     "producer": producer, "path": path, "method": method,
-                    "body": decoded, "body_utf8": text, "status": status, "pid": pid})
+                    "body": decoded, "body_utf8": text, "status": status, "pid": pid});
+                if let (Some(response), Some(fields)) = (response, value.as_object_mut()) {
+                    fields.insert("response".into(), response);
+                }
+                value
             }
         }
     }
@@ -249,6 +257,7 @@ pub async fn capture(
             body: None,
             status: response.status().as_u16(),
             pid,
+            response: response.extensions().get::<Recorded>().map(|recorded| recorded.0.clone()),
         });
         return response;
     }
@@ -274,6 +283,7 @@ pub async fn capture(
         body,
         status: response.status().as_u16(),
         pid,
+        response: None,
     });
     response
 }
