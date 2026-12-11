@@ -247,6 +247,17 @@ floor does not bypass the memory check. Missing or malformed pressure
 observations refuse with a diagnostic. Relieve the reported pressure or free
 space, then retry the installer.
 
+Beside the store validation, and while the old daemon still runs, the
+candidate reads this host's configuration as its start would:
+`flotillad --config-dir … --state-dir … --check-config` loads `daemon.toml`,
+`hosts.toml`, the blob stores and `drydock.toml`, and asks each drydockd it names
+for its providers, without opening the store or binding a socket. It exits 1 with
+the error the start would print (a drydock instance named like a built-in
+environment provider, `docker` or `host-direct`, say), and the install stops
+with no generation switched. A start makes the same checks before it opens the
+store, so a start refused on its configuration leaves the store as the previous
+generation wrote it, and rollback can start that generation over it.
+
 Normal health confirmation waits 90 seconds, allowing the daemon's first
 60-second pending-phase warning to arrive. A structured
 `daemon startup phase remains pending` warning written since this activation
@@ -397,13 +408,17 @@ follows a fleet home or routes a command to one. Its `daemon.toml` names its hos
 credential. The scratch checkout has a private local bare repository as a
 `file://` remote, so convoy admission has a clonable transport; the host
 worktree checkout mode keeps that path outside the container. The generation
-no longer packages a crew-image baseline. The canary reads the newest Ready
-local Docker Environment's `local_image_id` through the installed host client
-(with auto-spawn forbidden), then freezes that concrete image in a no-layer
-composition for the isolated daemon. It does not build or discover image tags.
-An operator can select another built local ID or pinned registry reference with
-`FLEET_CANARY_IMAGE`; missing/malformed evidence fails the gate rather than
-selecting an older image. The canary uses `if_not_present` acquisition with
+no longer packages a crew-image baseline. The canary probes with the image
+flotilla's own crews run: through the installed host client (with auto-spawn
+forbidden) it reads this host's vessels of the `flotilla` project's convoys and
+takes the newest one's image, its pinned registry reference when it has one (a
+drydock vessel's), else its local image ID. It then freezes that concrete image
+in a no-layer composition for the isolated daemon. Another project's vessels
+and environments are never used. It does not build or discover image tags.
+When no flotilla vessel shows an image, the canary refuses, saying so, before it
+starts anything. An operator can select another built local ID or pinned
+registry reference with `FLEET_CANARY_IMAGE`; missing/malformed evidence fails
+the gate rather than selecting an older image. The canary uses `if_not_present` acquisition with
 `docker_per_vessel` and the shared crew memory-policy default
 (currently 80% of host RAM divided among four crews, with zero swap). The
 `fleet-canary` adapter is available only when `FLOTILLA_FLEET_CANARY=1` is
@@ -426,12 +441,13 @@ by discovery. Host Cleat cleanup checks both its executable and private runtime
 environment, using Linux pidfds (Linux 5.3+ and Python 3.9+) to avoid PID reuse;
 stale or inaccessible PID
 files never authorize signalling another process. Successful runs remove scratch
-state. Failures retain state, logs, and any surviving canary container for
-inspection. The diagnostic names the failed assertion and log directory, and failed
+state. Passed or failed, the canary removes every container its daemon started:
+those its environments name, by the `flotilla.environment` label Docker gives
+each. Failures retain state and logs for inspection. The diagnostic names the failed assertion and log directory, and failed
 commands include both stdout (including CLI JSON errors) and stderr;
 no active generation is switched. Inspect `daemon.log`, `commands.log`, and
-`crew-report.json` when present. After inspection, remove only the container ID
-recorded by that canary and its `/tmp/fleet-canary.*` directory.
+`crew-report.json` when present. After inspection, remove that canary's
+`/tmp/fleet-canary.*` directory.
 
 A home that joined the fleet and went (as a canary did before it had its own
 Tender root, #4708) leaves its records replicated on every host that followed it,

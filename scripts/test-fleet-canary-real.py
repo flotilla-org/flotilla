@@ -57,6 +57,10 @@ fi
 if [ "$1" = rm ] && [ "$2" = --force ]; then
     exit 0
 fi
+# Teardown asks for the containers of the environments it requested; none was ever launched.
+case "$*" in
+    "ps -aq --no-trunc --filter label=flotilla.environment="*) exit 0 ;;
+esac
 echo "pre-Docker admission test" >&2
 exit 1
 ''')

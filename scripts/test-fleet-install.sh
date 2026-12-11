@@ -174,6 +174,18 @@ if [[ "\${1:-}" == --config-dir && "\${3:-}" == --state-dir && "\${5:-}" == reso
 fi
 EOF
     fi
+    if [[ "$name" == flotillad ]]; then
+      cat >>"$bundle/bin/$name" <<EOF
+if [[ "\${5:-}" == --check-config ]]; then
+  [[ "\$1" == --config-dir && "\$3" == --state-dir ]] || exit 97
+  if [[ "\${FLEET_CONFIG_REFUSED_FOR:-}" == "$generation" ]]; then
+    printf 'Error: "duplicate environment provider instance docker"\\n' >&2
+    exit 1
+  fi
+  exit 0
+fi
+EOF
+    fi
     if [[ "$name" == flotilla ]]; then
       add_post_install_fixture "$bundle/bin/$name" "$generation"
       add_sibling_fixture "$bundle/bin" "$generation"
@@ -782,6 +794,21 @@ grep -Fq 'failed live-store or frozen-reference validation' "$test_root/validati
   || fail 'candidate validation failure was not reported'
 test "$(link_generation "$test_root/home/.local/opt/flotilla-fleet/current")" = "$generation_one" \
   || fail 'candidate validation failure switched current'
+
+# A candidate that would refuse this host's configuration at start fails the gate while the old
+# daemon still runs: nothing is stopped, restarted or switched.
+: >"$test_root/systemctl.log"
+if FLEET_CONFIG_REFUSED_FOR="$generation_two" run_installer "$generation_two" >"$test_root/config-refusal.out" 2>&1; then
+  fail 'candidate refusing the host configuration was installed'
+fi
+grep -Fq "checking this host's daemon configuration with candidate generation $generation_two" "$test_root/config-refusal.out" \
+  || fail 'config check was not shown'
+grep -Fq 'duplicate environment provider instance docker' "$test_root/config-refusal.out" \
+  || fail 'config refusal was not reported'
+! grep -Fq 'daemon stop requested' "$test_root/config-refusal.out" || fail 'config refusal stopped the old daemon'
+! grep -Fxq -- '--user restart flotillad.service' "$test_root/systemctl.log" || fail 'config refusal restarted flotillad'
+test "$(link_generation "$test_root/home/.local/opt/flotilla-fleet/current")" = "$generation_one" \
+  || fail 'config refusal switched current'
 
 if DAEMON_RUNNING=1 STOP_FAIL=1 run_installer "$generation_two" >"$test_root/daemon.out" 2>&1; then
   fail 'daemon stop refusal was ignored'
