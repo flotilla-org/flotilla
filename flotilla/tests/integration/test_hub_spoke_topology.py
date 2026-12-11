@@ -1,6 +1,6 @@
 """Three-node hub-spoke topology coverage for the compose harness.
 
-The workstation peers directly with two heterogeneous followers:
+The workstation follows two heterogeneous followers through their front doors:
 homelab-1 has codex, while homelab-2 has gemini. Commands run through the real CLI/daemon/SSH
 boundary and assertions use the current JSON protocol.
 """
@@ -99,10 +99,9 @@ def wait_for_follower(follower: str):
                 host
                 for host in hub_json("workstation", "host list")["hosts"]
                 if host["host"] == follower
-            )["link"]
-            == "Connected"
+            )["linked"]
         ),
-        f"{follower} connected to workstation",
+        f"workstation follows {follower}",
         timeout=90,
         interval=0.5,
     )
@@ -149,25 +148,6 @@ def hub_spoke_topology():
                 "git commit --allow-empty -m init",
             )
             assert result.returncode == 0, f"git init failed on {node}: {result.stderr}"
-
-        result = hub_exec(
-            "workstation",
-            "\n".join(
-                [
-                    "mkdir -p ~/.config/flotilla",
-                    "cat > ~/.config/flotilla/hosts.toml << 'TOML'",
-                    "[hosts.homelab-1]",
-                    'hostname = "homelab-1"',
-                    'expected_host_name = "homelab-1"',
-                    "",
-                    "[hosts.homelab-2]",
-                    'hostname = "homelab-2"',
-                    'expected_host_name = "homelab-2"',
-                    "TOML",
-                ]
-            ),
-        )
-        assert result.returncode == 0, f"hosts.toml write failed: {result.stderr}"
 
         for follower in FOLLOWERS:
             result = hub_exec(
@@ -241,23 +221,6 @@ def test_all_daemons_running(hub_spoke_topology):
     for node in NODES:
         result = hub_json(node, "status")
         assert result["repos"]
-
-
-def test_topology_shows_star_shape(hub_spoke_topology):
-    """The workstation has two direct routes with no follower as next hop."""
-    result = hub_json("workstation", "topology")
-    assert result["local_node"]["display_name"] == "workstation"
-
-    routes = result["routes"]
-    for follower in FOLLOWERS:
-        route = next(
-            (route for route in routes if route["target"]["display_name"] == follower),
-            None,
-        )
-        assert route is not None, f"no route to {follower}: {routes}"
-        assert route["direct"]
-        assert route["connected"]
-        assert route["next_hop"]["display_name"] == follower
 
 
 def test_provider_heterogeneity(hub_spoke_topology):
