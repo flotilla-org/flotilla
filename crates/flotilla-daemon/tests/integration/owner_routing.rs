@@ -387,7 +387,7 @@ async fn subject(daemon: &TestDaemon, convoy: &str) -> String {
 }
 
 // A verb invoked by an operator on one host, about a convoy homed on another, runs at the
-// convoy's home for that operator, and answers with the home's outcome.
+// convoy's home, called by that host, and answers with the home's outcome.
 #[tokio::test(start_paused = true)]
 async fn a_verb_about_a_record_runs_at_its_home_wherever_it_is_invoked() {
     let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::INFO);
@@ -411,7 +411,7 @@ async fn a_verb_about_a_record_runs_at_its_home_wherever_it_is_invoked() {
             record.metadata.name == convoy && record.status.as_ref().is_some_and(|status| status.phase == ConvoyPhase::Abandoned)
         })
         .await;
-    // The home ran it for the operator, through the host that called.
+    // The home ran it as the calling host's.
     logged(&logs, &[r#"verb.caller="host:here""#, r#"verb.name="convoy.abandon""#, r#"verb invoked outcomes=[{"subject""#]).await;
 }
 
