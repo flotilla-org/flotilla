@@ -43,7 +43,11 @@ async fn hello_and_tagged_configuration_on_both_transports() {
         let hello = h.client.hello().clone();
         assert_eq!(hello.fingerprint, "test-build");
         assert_eq!(hello.platform, Some(Platform::current()));
-        assert!(hello.features.contains(&"forwards".into()) && hello.features.contains(&"processes".into()));
+        assert!(
+            hello.features.contains(&"forwards".into())
+                && hello.features.contains(&"processes".into())
+                && hello.features.contains(&"activity".into())
+        );
         assert!(hello.boot_id.len() == 32 && hello.boot_id.bytes().all(|b| b.is_ascii_hexdigit()), "{}", hello.boot_id);
         assert!(!hello.probation);
         let initial = h.client.configuration().await.unwrap();

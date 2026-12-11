@@ -525,6 +525,10 @@ impl Client {
     pub async fn processes(&self) -> io::Result<Vec<ProcessInfo>> {
         self.link.json("GET", "/processes", empty()).await
     }
+    /// The agent's latest sample of process activity in the vessel.
+    pub async fn activity(&self) -> io::Result<crate::Activity> {
+        self.link.json("GET", "/activity", empty()).await
+    }
     /// Start a service under `name` unless it already runs from the same
     /// request; one running from another request is refused.
     pub async fn put_service(&self, name: &str, service: &crate::Service) -> io::Result<crate::ServiceInfo> {

@@ -103,6 +103,9 @@ pub(crate) struct Shared {
     pub(crate) holder: Option<String>,
     processes: crate::process::Processes,
     services: Arc<crate::service::Services>,
+    /// The latest process activity sample, and how often one is taken.
+    activity: std::sync::Mutex<crate::Activity>,
+    activity_period: std::time::Duration,
 }
 impl Shared {
     /// The way out for a fetch: the configured egress, as for guest traffic.
@@ -171,6 +174,8 @@ impl Agent {
             executable,
             upgrade: Mutex::new(()),
             restart: tx,
+            activity: std::sync::Mutex::new(crate::activity::unsampled()),
+            activity_period: crate::ACTIVITY_PERIOD,
         });
         Self { listeners: vec![Box::new(listener)], shared, restart }
     }
@@ -219,6 +224,14 @@ impl Agent {
         Arc::get_mut(&mut shared.services).expect("the environment is chosen before the agent runs").inherited = Some(inherited);
         self
     }
+    /// Sample process activity every `period` instead of every
+    /// [`crate::ACTIVITY_PERIOD`]; at least every millisecond. Like the other
+    /// builders, it is called before [`Agent::run`].
+    pub fn with_activity_period(mut self, period: std::time::Duration) -> Self {
+        Arc::get_mut(&mut self.shared).expect("the activity period is chosen before the agent runs").activity_period =
+            period.max(std::time::Duration::from_millis(1));
+        self
+    }
     /// Serve another listener (e.g. vsock). All listeners share state.
     pub fn add_listener(&mut self, listener: impl Connections) {
         self.listeners.push(Box::new(listener));
@@ -255,6 +268,7 @@ impl Agent {
         // Dropped, and so stopped, when the agent stops serving.
         let mut background = JoinSet::new();
         background.spawn(self.shared.services.clone().rotate_logs());
+        background.spawn(sample_activity(self.shared.clone()));
         for mut listener in self.listeners.drain(..) {
             let router = router.clone();
             tasks.spawn(async move {
@@ -326,6 +340,7 @@ fn router(shared: Arc<Shared>) -> Router {
         .route("/processes/{id}/output", get(attach))
         .route("/processes/{id}/stdin", put(write_stdin))
         .route("/processes/{id}/signals", post(signal))
+        .route("/activity", get(activity))
         .route("/services", get(list_services))
         .route("/services/{name}", get(service).put(put_service).delete(remove_service))
         .route("/files/{*path}", get(get_file).head(head_file).put(put_file))
@@ -785,6 +800,60 @@ async fn signal(State(s): State<Arc<Shared>>, Path(id): Path<String>, Json(reque
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Takes a sample at once, then one each period, for as long as the agent serves.
+async fn sample_activity(s: Arc<Shared>) {
+    let mut sampler = crate::activity::Sampler::new();
+    let mut ticks = tokio::time::interval(s.activity_period);
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        ticks.tick().await;
+        let sample = match tokio::task::spawn_blocking(move || {
+            let sample = sampler.sample();
+            (sampler, sample)
+        })
+        .await
+        {
+            Ok((back, sample)) => {
+                sampler = back;
+                sample
+            }
+            // The next sample starts afresh, as the agent's first does.
+            Err(error) => {
+                tracing::warn!(%error, "process activity sample failed; the next one starts afresh, with no window for any tree");
+                sampler = crate::activity::Sampler::new();
+                continue;
+            }
+        };
+        *s.activity.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = sample;
+    }
+}
+/// The latest sample, its roots named by the agent's processes and services.
+/// They are looked up now, not at the sample: a root that exited since and
+/// whose PID a new agent process took would be named after that process.
+async fn activity(State(s): State<Arc<Shared>>) -> Json<crate::Activity> {
+    let mut activity = s.activity.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+    if activity.trees.is_empty() {
+        return Json(activity);
+    }
+    let processes: BTreeMap<u32, String> =
+        s.processes.list().into_iter().filter(|p| p.state == ProcessState::Running).map(|p| (p.pid, p.id)).collect();
+    let services: BTreeMap<u32, String> = s
+        .services
+        .list()
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "activity names no services: their records are unreadable");
+            Vec::new()
+        })
+        .into_iter()
+        .filter(|service| service.state == ServiceState::Running)
+        .map(|service| (service.pid, service.name))
+        .collect();
+    for tree in &mut activity.trees {
+        tree.process = processes.get(&tree.pid).cloned();
+        tree.service = services.get(&tree.pid).cloned();
+    }
+    Json(activity)
+}
 async fn list_services(State(s): State<Arc<Shared>>) -> Refusal<Json<Vec<ServiceInfo>>> {
     Ok(Json(s.services.list()?))
 }

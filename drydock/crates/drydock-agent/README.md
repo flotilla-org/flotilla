@@ -192,6 +192,7 @@ refused. Forward IDs are one percent-encoded route segment.
 | GET | `/processes/{id}/output?stdout=N&stderr=M` | Become the reader; framed output from those offsets, then the exit |
 | PUT | `/processes/{id}/stdin` | Stream the body to stdin, then close it |
 | POST | `/processes/{id}/signals` | `{ "signal": N }` to the process group |
+| GET | `/activity` | The latest sample of process activity, as `Activity` |
 | GET | `/services` | Every service the agent has a record of, as `ServiceInfo` |
 | GET / PUT / DELETE | `/services/{name}` | `ServiceInfo` / start a `Service` unless it already runs (201 or 200) / stop it and forget it |
 | GET / HEAD / PUT | `/files/{path}` | Stream a file (Range, `ETag`, `If-Match`; `?follow=true` stays open for appends) / its size / an atomic streamed write |
@@ -560,6 +561,45 @@ the service has exited, and removes the record but keeps the log until the
 name starts again. An upgrade's drain does not wait for services, and
 `Activated.running` does not list them.
 
+### Process activity
+
+`GET /activity` reports facts about process activity in the vessel, so that a
+client can judge for itself whether the vessel is idle; the agent holds no
+threshold. It samples every ten seconds (`ACTIVITY_PERIOD`) and answers with
+the latest sample:
+
+```json
+{"observed": true, "sampled_at_ms": 1765400000000, "window_ms": 10002,
+ "trees": [{"pid": 412, "started_at_ms": 1765399000000, "argv": ["node", "claude"],
+            "process": "7", "processes": 9, "cpu_ms": 81230,
+            "window_cpu_ms": 40, "last_active_at_ms": 1765400000000}]}
+```
+
+A tree is rooted at a process whose parent is init (PID 1), the agent or one
+of its ancestors, or outside the vessel's PID namespace (parent 0). Each
+process or service the agent starts is a tree, named by its `process` ID or
+`service` name, and so is whatever is detached with `nohup` or by a script
+once its starter exits, since the kernel hands orphans to init (or to a
+subreaper among the agent's ancestors). Kernel threads, and the processes
+roots hang from, are in no tree. `cpu_ms` is the user and system time of the
+tree's live processes, and of exited descendants they waited for, so short
+commands a script runs between samples count too. `window_cpu_ms` is what the
+tree used since the sample before (`window_ms`), absent where its CPU then is
+unknown: in the first sample, and for a tree that was part of another one
+then. `last_active_at_ms` is the latest sample in which it was above zero;
+absent means not seen active since the agent began watching the tree (which
+restarts with the agent), so it is unknown, not idle. A sample that fails is
+logged and skipped, so `sampled_at_ms` older than a period or two says the
+sample shown is stale.
+
+Roots' command lines can carry secrets passed as arguments; like everything
+else on the control socket, they reach only drydock, the socket's one trusted
+client.
+
+Only Linux is observed, from `/proc`. Elsewhere, and on Linux whenever
+`/proc` does not show the agent itself, `observed` is false and `trees` is
+empty, which then says nothing about what runs.
+
 ### Configuration, forwards and restarts
 
 `Configuration` replaces egress, CA, enabled features and process environment
@@ -874,7 +914,9 @@ reaching `/hello` and following `/events` on the socket (`tests/contract.rs`);
 processes with stdin, separate streams, exit codes, signals, kill, timeout,
 reattach and bounded output (`tests/processes.rs`); services with unread
 output, log rotation, idempotent starts, stops escalating to SIGKILL, and
-status, stop and the exit event across a re-exec (`tests/services.rs`); file operations, ranges,
+status, stop and the exit event across a re-exec (`tests/services.rs`);
+CPU in the window for a busy tree and none for a sleeping one, and trees for a
+service and a detached process (`tests/activity.rs`); file operations, ranges,
 modes, digests, resumable uploads and tree unpacks (`tests/files.rs`);
 following a growing file from an offset to its replacement or truncation
 (`tests/follow.rs`);

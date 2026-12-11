@@ -1,5 +1,7 @@
 //! Drydock's vessel control API and host client. The agent's socket is the
 //! trust boundary: only drydock may reach it; outward forwards carry opaque IDs.
+mod activity;
+pub use activity::{ACTIVITY_PERIOD, Activity, ProcessTree};
 mod artifacts;
 mod caller;
 mod client;
@@ -34,8 +36,20 @@ use serde::{Deserialize, Serialize};
 pub use server::Agent;
 use std::{collections::BTreeMap, io, net::SocketAddr, path::PathBuf};
 
-pub const FEATURES: &[&str] =
-    &["configuration", "processes", "files", "uploads", "trees", "forwards", "egress", "upgrade", "artifacts", "destinations", "services"];
+pub const FEATURES: &[&str] = &[
+    "configuration",
+    "processes",
+    "files",
+    "uploads",
+    "trees",
+    "forwards",
+    "egress",
+    "upgrade",
+    "artifacts",
+    "destinations",
+    "services",
+    "activity",
+];
 /// Fingerprint of the actual executable, including its linked implementation.
 pub fn fingerprint() -> io::Result<String> {
     use sha2::{Digest, Sha256};
