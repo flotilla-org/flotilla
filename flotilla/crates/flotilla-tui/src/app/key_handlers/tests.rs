@@ -35,7 +35,7 @@ fn notification_history_uses_configured_binding() {
 use crate::{
     app::{
         test_support::{key, stub_app},
-        PeerStatus, TuiHostState,
+        TuiHostState,
     },
     table_view::{RowId, TableIntent, TableIssueStart},
 };
@@ -61,7 +61,7 @@ fn insert_peer_host(model: &mut crate::app::TuiModel, name: &str) {
             environment_id: environment_id.clone(),
             host_name: host_name.clone(),
             is_local: false,
-            status: PeerStatus::Connected,
+            linked: true,
             summary: flotilla_protocol::HostSummary {
                 environment_id,
                 host_name: Some(host_name),

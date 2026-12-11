@@ -73,10 +73,10 @@ impl Doors {
     }
 
     /// Follows `home` through an available door of it, or stops following it when it has none.
-    fn settle(&self, home: &str, replication: &Replication) {
+    async fn settle(&self, home: &str, replication: &Replication) {
         match self.door(home) {
-            Some(door) => replication.follow(home, door),
-            None => replication.unfollow(home),
+            Some(door) => replication.follow(home, door).await,
+            None => replication.unfollow(home).await,
         }
     }
 }
@@ -102,14 +102,14 @@ async fn read(runtime: &Path, doors: &DoorChanges, replication: &Replication) ->
                 // Every Binding Tender holds has been told: a home followed with none has no door.
                 Event::Current => {
                     for home in replication.followed() {
-                        bound.settle(&home, replication);
+                        bound.settle(&home, replication).await;
                     }
                     None
                 }
                 _ => None,
             };
             if let Some(home) = home {
-                bound.settle(&home, replication);
+                bound.settle(&home, replication).await;
                 doors.changed(&home);
             }
         }

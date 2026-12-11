@@ -240,7 +240,6 @@ impl HttpRouter {
             .route("/v1/commands", axum::routing::any(commands_or_call))
             .route("/v1/commands/{id}", axum::routing::any(commands::handle))
             .route("/v1/status", axum::routing::any(commands::handle))
-            .route("/v1/topology", axum::routing::any(commands::handle))
             .route("/v1/repos", axum::routing::any(commands::handle))
             .route("/v1/repos/refresh", axum::routing::any(commands::handle))
             .route("/v1/artifacts", axum::routing::any(commands::handle))

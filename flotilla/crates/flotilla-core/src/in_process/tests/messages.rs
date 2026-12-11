@@ -21,14 +21,9 @@ async fn resource_message_mutations_use_durable_inbox_admission() {
     use flotilla_state_machines::machines::message::{DropReason, MessageState};
     let temp = tempfile::tempdir().expect("config directory");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"message-test\"\n").expect("machine identity");
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(temp.path())),
-        fake_discovery(false),
-        HostName::new("test-host"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon =
+        InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), fake_discovery(false), HostName::new("test-host"))
+            .await;
     let resources = daemon.resource_reads();
     designate_fleet(&resources).await;
     let primitives = install_engine_messages(&daemon);
@@ -56,14 +51,9 @@ async fn new_message_mutations_route_to_the_absent_receivers_home() {
     use crate::command_target::TargetHost;
     let temp = tempfile::tempdir().expect("config directory");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"message-test\"\n").expect("machine identity");
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(temp.path())),
-        fake_discovery(false),
-        HostName::new("sender"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon =
+        InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), fake_discovery(false), HostName::new("sender"))
+            .await;
     let resources = daemon.resource_reads();
     super::test_engine(&daemon);
     let remote = flotilla_engine_convoys_testkit::EngineHome::open("receiver");
@@ -93,14 +83,9 @@ async fn new_message_mutations_route_to_the_absent_receivers_home() {
 async fn message_admission_exposes_canonical_suppression() {
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"message-review-test\"\n").unwrap();
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(temp.path())),
-        fake_discovery(false),
-        HostName::new("local"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon =
+        InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), fake_discovery(false), HostName::new("local"))
+            .await;
     let resources = daemon.resource_reads();
     let mut document = serde_json::json!({
         "apiVersion":"flotilla.work/v1", "kind":"Message", "metadata":{"name":"first"},
@@ -132,14 +117,9 @@ async fn message_admission_exposes_canonical_suppression() {
 async fn message_routing_refuses_unknown_homes_and_finished_convoys() {
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"message-review-test\"\n").unwrap();
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(temp.path())),
-        fake_discovery(false),
-        HostName::new("local"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon =
+        InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), fake_discovery(false), HostName::new("local"))
+            .await;
     let resources = daemon.resource_reads();
     super::test_engine(&daemon);
     let document =
@@ -218,14 +198,9 @@ async fn message_routing_refuses_unknown_homes_and_finished_convoys() {
 async fn explaining_a_standing_launch_lists_its_crews_messages() {
     let temp = tempfile::tempdir().expect("config directory");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"standing-explain-test\"\n").expect("machine identity");
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(temp.path())),
-        fake_discovery(false),
-        HostName::new("local"),
-        Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon =
+        InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), fake_discovery(false), HostName::new("local"))
+            .await;
     let resources = daemon.resource_reads();
     super::test_engine(&daemon);
     designate_fleet(&resources).await;
@@ -246,14 +221,9 @@ async fn a_finite_launchs_seat_is_spelled_without_a_label_search() {
     use flotilla_store::load_metrics::measure;
     let temp = tempfile::tempdir().expect("config directory");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"finite-seat-test\"\n").expect("machine identity");
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(temp.path())),
-        fake_discovery(false),
-        HostName::new("local"),
-        Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon =
+        InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), fake_discovery(false), HostName::new("local"))
+            .await;
     let resources = daemon.resource_reads();
     super::test_engine(&daemon);
     designate_fleet(&resources).await;
@@ -282,14 +252,9 @@ async fn message_send_reads_ignore_unrelated_history() {
     async fn send_reads(unrelated: usize) -> (ReadCounts, ReadCounts) {
         let temp = tempfile::tempdir().expect("config directory");
         std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"message-budget-test\"\n").expect("machine identity");
-        let daemon = InProcessDaemon::new(
-            Vec::new(),
-            Arc::new(ConfigStore::with_base(temp.path())),
-            fake_discovery(false),
-            HostName::new("local"),
-            std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-        )
-        .await;
+        let daemon =
+            InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), fake_discovery(false), HostName::new("local"))
+                .await;
         let resources = daemon.resource_reads();
         super::test_engine(&daemon);
         designate_fleet(&resources).await;
@@ -340,14 +305,9 @@ async fn a_persons_message_traces_its_principal_and_records_its_role() {
     let _subscriber = tracing::dispatcher::set_default(&logging);
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"principal-trace-test\"\n").expect("daemon config");
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(temp.path())),
-        fake_discovery(false),
-        HostName::new("test-host"),
-        Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon =
+        InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), fake_discovery(false), HostName::new("test-host"))
+            .await;
     let resources = daemon.resource_reads();
     let primitives = install_engine_messages(&daemon);
     designate_fleet(&resources).await;
@@ -376,14 +336,9 @@ async fn a_declared_principal_reads_back_under_its_own_name() {
 
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"declared-principal-test\"\n").expect("daemon config");
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(temp.path())),
-        fake_discovery(false),
-        HostName::new("test-host"),
-        Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon =
+        InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), fake_discovery(false), HostName::new("test-host"))
+            .await;
     let resources = daemon.resource_reads();
     let primitives = install_engine_messages(&daemon);
     designate_fleet(&resources).await;
@@ -425,14 +380,9 @@ async fn engine_conditions_read_this_homes_observations_as_fresh() {
     use flotilla_resources::{Issue, IssueSpec, IssueStatus, Observation, ObservedIssueState, ThreeValue};
     let temp = tempfile::tempdir().expect("config directory");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"condition-test\"\n").expect("machine identity");
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(temp.path())),
-        fake_discovery(false),
-        HostName::new("test-host"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon =
+        InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), fake_discovery(false), HostName::new("test-host"))
+            .await;
     let resources = daemon.resource_reads();
     let primitives = install_engine_messages(&daemon);
     let address = flotilla_resources::address::stored_issue_address("github.com", "team/repo", 1, &[]).expect("issue address");

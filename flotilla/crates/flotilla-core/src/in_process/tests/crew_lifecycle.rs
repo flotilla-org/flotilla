@@ -451,14 +451,9 @@ async fn replica_wake_engine_does_not_write_stalled_condition() {
     );
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"replica-stall-test\"\n").expect("daemon config");
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(temp.path())),
-        fake_discovery(false),
-        HostName::new("replica"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon =
+        InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), fake_discovery(false), HostName::new("replica"))
+            .await;
     let replica = daemon.resource_reads();
     super::test_engine(&daemon);
     flotilla_provisioning_testkit::replicate_home(authority.service(), "authority", &daemon.decided_store());

@@ -56,14 +56,8 @@ async fn convoy_change_request_resolution_uses_forge_aware_factory_and_credentia
         .await;
     let mut discovery = fake_discovery(false);
     discovery.factories.change_requests = vec![Box::new(ForgeAwareTestChangeRequestFactory(provider))];
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(temp.path())),
-        discovery,
-        HostName::new("test-host"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon =
+        InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), discovery, HostName::new("test-host")).await;
     let resources = daemon.resource_reads();
     super::test_engine(&daemon);
     let forge = flotilla_resources::ForgeSpec::builder()
@@ -256,14 +250,7 @@ async fn concurrent_duplicate_adopted_convoy_creates_leave_only_the_winning_chec
     let mut discovery = fake_discovery(false);
     discovery.available_space_probe =
         Arc::new(ConcurrentCreateSpaceProbe { arrivals: std::sync::Barrier::new(2), calls: AtomicUsize::new(0) });
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(temp.path())),
-        discovery,
-        HostName::local(),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon = InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), discovery, HostName::local()).await;
     super::test_engine(&daemon);
     daemon.set_repository_inspector(Arc::new(ConcurrentCreateRepositoryInspector)).await;
     let resources = daemon.resource_reads();
@@ -423,14 +410,9 @@ async fn prepared_placement_snapshot_rejects_a_different_replica_spec() {
 async fn bound_change_request_resolution_uses_durable_observation_for_a_mirror_checkout() {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"bound-pr-test\"\n").expect("daemon config");
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(temp.path())),
-        fake_discovery(false),
-        HostName::new("test-host"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon =
+        InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), fake_discovery(false), HostName::new("test-host"))
+            .await;
     let resources = daemon.resource_reads();
     daemon.set_provisioning_namespace("flotilla".to_string()).await;
     let repository_spec = RepositorySpec::remote("https://github.com/flotilla-org/flotilla")
@@ -558,14 +540,7 @@ async fn rehearsal_binding_preserves_copied_forge_data() {
         ).expect("daemon config");
         let config = Arc::new(ConfigStore::with_base(temp.path()));
         let discovery = fake_discovery(false);
-        let daemon = InProcessDaemon::new(
-            Vec::new(),
-            config.clone(),
-            discovery,
-            HostName::new("rehearsal"),
-            Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-        )
-        .await;
+        let daemon = InProcessDaemon::new(Vec::new(), config.clone(), discovery, HostName::new("rehearsal")).await;
         let resources = daemon.resource_reads();
         let mut repository = RepositorySpec::remote(format!("{service}/team/repo")).expect("copied repository");
         if declared {

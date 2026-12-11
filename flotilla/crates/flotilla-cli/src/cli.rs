@@ -14,8 +14,8 @@ use flotilla_protocol::{
     output::OutputFormat,
     CliListKind, CliListResponse, Command, CommandValue, CrewListResponse, DaemonEvent, EnvironmentInfo, EnvironmentStatus,
     EvidenceFreshness, FleetHealthResponse, FleetHostStaleness, FleetListResponse, FleetObservationAgreement, FleetStaleness,
-    FulfilmentListResponse, FulfilmentRow, HostProvidersResponse, HostStatusResponse, NodeId, NodeInfo, PeerConnectionState,
-    ProjectListResponse, RepoProvidersResponse, StatusResponse, StreamKey, TopologyResponse,
+    FulfilmentListResponse, FulfilmentRow, HostProvidersResponse, HostStatusResponse, NodeInfo, ProjectListResponse, RepoProvidersResponse,
+    StatusResponse, StreamKey,
 };
 
 use crate::socket::{DaemonEndpoint, SocketDaemon};
@@ -57,13 +57,11 @@ fn format_status_response_human(status: &StatusResponse) -> String {
     format!("{table}\n")
 }
 
-fn format_connection_status(status: &PeerConnectionState) -> &'static str {
-    match status {
-        PeerConnectionState::Connected => "connected",
-        PeerConnectionState::Disconnected => "disconnected",
-        PeerConnectionState::Connecting => "connecting",
-        PeerConnectionState::Reconnecting => "reconnecting",
-        PeerConnectionState::Rejected { .. } => "rejected",
+fn format_link(linked: bool) -> &'static str {
+    if linked {
+        "linked"
+    } else {
+        "unlinked"
     }
 }
 
@@ -125,19 +123,13 @@ fn format_host_list_human(response: &flotilla_protocol::HostListResponse) -> Str
 
     let mut table = Table::new();
     table.load_preset(UTF8_FULL_CONDENSED);
-    table.set_header(vec!["Host", "Node", "Local", "Configured", "Status", "Summary", "Repos"]);
+    table.set_header(vec!["Host", "Node", "Local", "Link", "Summary", "Repos"]);
     for host in &response.hosts {
         table.add_row(vec![
             Cell::new(host.host_name.as_str()),
             Cell::new(host.node.as_ref().map(node_label).unwrap_or("-")),
             Cell::new(if host.is_local { "yes" } else { "no" }),
-            Cell::new(if host.configured { "yes" } else { "no" }),
-            Cell::new(match &host.reconnect {
-                Some(reconnect) => {
-                    format!("reconnecting (attempt {}, next dial in {}s)", reconnect.attempt, reconnect.next_dial_in_seconds)
-                }
-                None => format_connection_status(&host.connection_status).to_string(),
-            }),
+            Cell::new(format_link(host.linked)),
             Cell::new(if host.has_summary { "yes" } else { "no" }),
             Cell::new(host.repo_count),
         ]);
@@ -230,7 +222,7 @@ pub(crate) fn format_fleet_health_human(response: &FleetHealthResponse) -> Strin
                 Cell::new(host.daemon_version.as_deref().unwrap_or("-")),
                 Cell::new(host.daemon_generation.as_deref().unwrap_or("-")),
                 Cell::new(host.daemon_uptime_seconds.map_or_else(|| "-".to_string(), |seconds| format!("{seconds}s"))),
-                Cell::new(format_connection_status(&host.link)),
+                Cell::new(format_link(host.linked)),
                 Cell::new(format_observation_time(host.heartbeat_at, now)),
                 Cell::new(format_observation_time(host.replica_last_sync, now)),
                 Cell::new(host.replica_generation.as_deref().unwrap_or("-")),
@@ -481,8 +473,7 @@ fn format_host_status_human(response: &HostStatusResponse) -> String {
     let mut out = String::new();
     out.push_str(&format!("Host: {}\n", response.host_name));
     out.push_str(&format!("Node: {}\n", node_label(&response.node)));
-    out.push_str(&format!("Status: {}\n", format_connection_status(&response.connection_status)));
-    out.push_str(&format!("Configured: {}\n", if response.configured { "yes" } else { "no" }));
+    out.push_str(&format!("Link: {}\n", format_link(response.linked)));
     out.push_str(&format!("Repositories: {}\n", response.repo_count));
     if let Some(stream) = &response.change_stream {
         out.push_str(&format!("Change stream: watermark {}, {} consecutive failures\n", stream.watermark, stream.consecutive_failures));
@@ -523,8 +514,7 @@ fn format_host_providers_human(response: &HostProvidersResponse) -> String {
     let mut out = String::new();
     out.push_str(&format!("Host: {}\n", response.host_name));
     out.push_str(&format!("Node: {}\n", node_label(&response.node)));
-    out.push_str(&format!("Status: {}\n", format_connection_status(&response.connection_status)));
-    out.push_str(&format!("Configured: {}\n", if response.configured { "yes" } else { "no" }));
+    out.push_str(&format!("Link: {}\n", format_link(response.linked)));
 
     out.push_str("\nInventory:\n");
     if !response.is_local {
@@ -564,170 +554,6 @@ fn format_host_providers_human(response: &HostProvidersResponse) -> String {
     out.push_str(&table.to_string());
     out.push('\n');
     out.push_str(&format_visible_environments_human(&response.visible_environments));
-    out
-}
-
-fn format_topology_human(response: &TopologyResponse) -> String {
-    let mut out = String::new();
-    out.push_str(&format!("Local Node: {}\n", node_label(&response.local_node)));
-    if response.routes.is_empty() {
-        out.push_str("No routes.\n");
-        return out;
-    }
-
-    let mut table = Table::new();
-    table.load_preset(UTF8_FULL_CONDENSED);
-    table.set_header(vec!["Target", "Via", "Direct", "Connected", "Last attempt", "Last error", "Fallbacks"]);
-    for route in &response.routes {
-        let fallbacks = if route.fallbacks.is_empty() {
-            "-".to_string()
-        } else {
-            route.fallbacks.iter().map(node_label).collect::<Vec<_>>().join(", ")
-        };
-        table.add_row(vec![
-            Cell::new(node_label(&route.target)),
-            Cell::new(node_label(&route.next_hop)),
-            Cell::new(if route.direct { "yes" } else { "no" }),
-            Cell::new(if route.connected { "yes" } else { "no" }),
-            Cell::new(
-                route.last_attempt.map(|attempt| attempt.format("%Y-%m-%d %H:%M:%SZ").to_string()).unwrap_or_else(|| "-".to_string()),
-            ),
-            Cell::new(route.last_error.as_deref().unwrap_or("-")),
-            Cell::new(fallbacks),
-        ]);
-    }
-    out.push_str(&table.to_string());
-    out.push('\n');
-    out
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TopologyOutputFormat {
-    Human,
-    Json,
-    Dot,
-}
-
-impl From<OutputFormat> for TopologyOutputFormat {
-    fn from(format: OutputFormat) -> Self {
-        match format {
-            OutputFormat::Human => Self::Human,
-            OutputFormat::Json => Self::Json,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct TopologyGraphNode {
-    label: String,
-    local: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum TopologyGraphEdgeKind {
-    Direct,
-    Routed,
-    Fallback,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct TopologyGraphEdge {
-    from: NodeId,
-    to: NodeId,
-    kind: TopologyGraphEdgeKind,
-    connected: Option<bool>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct TopologyGraph {
-    nodes: BTreeMap<NodeId, TopologyGraphNode>,
-    edges: BTreeSet<TopologyGraphEdge>,
-}
-
-impl From<&TopologyResponse> for TopologyGraph {
-    fn from(response: &TopologyResponse) -> Self {
-        let mut nodes = BTreeMap::new();
-        nodes.insert(
-            response.local_node.node_id.clone(),
-            TopologyGraphNode { label: response.local_node.display_name.clone(), local: true },
-        );
-
-        let mut edges = BTreeSet::new();
-        for route in &response.routes {
-            insert_graph_node(&mut nodes, &route.target);
-            insert_graph_node(&mut nodes, &route.next_hop);
-
-            edges.insert(TopologyGraphEdge {
-                from: if route.direct { response.local_node.node_id.clone() } else { route.next_hop.node_id.clone() },
-                to: route.target.node_id.clone(),
-                kind: if route.direct { TopologyGraphEdgeKind::Direct } else { TopologyGraphEdgeKind::Routed },
-                connected: Some(route.connected),
-            });
-
-            for fallback in &route.fallbacks {
-                insert_graph_node(&mut nodes, fallback);
-                edges.insert(TopologyGraphEdge {
-                    from: if fallback.node_id == route.target.node_id {
-                        response.local_node.node_id.clone()
-                    } else {
-                        fallback.node_id.clone()
-                    },
-                    to: route.target.node_id.clone(),
-                    kind: TopologyGraphEdgeKind::Fallback,
-                    connected: None,
-                });
-            }
-        }
-
-        Self { nodes, edges }
-    }
-}
-
-fn insert_graph_node(nodes: &mut BTreeMap<NodeId, TopologyGraphNode>, node: &NodeInfo) {
-    nodes.entry(node.node_id.clone()).or_insert_with(|| TopologyGraphNode { label: node.display_name.clone(), local: false });
-}
-
-fn dot_quote(value: &str) -> String {
-    let mut quoted = String::with_capacity(value.len() + 2);
-    quoted.push('"');
-    for character in value.chars() {
-        match character {
-            '"' => quoted.push_str("\\\""),
-            '\\' => quoted.push_str("\\\\"),
-            '\n' => quoted.push_str("\\n"),
-            '\r' => quoted.push_str("\\r"),
-            '\t' => quoted.push_str("\\t"),
-            character => quoted.push(character),
-        }
-    }
-    quoted.push('"');
-    quoted
-}
-
-fn format_topology_dot(response: &TopologyResponse) -> String {
-    let graph = TopologyGraph::from(response);
-    let mut out = String::from("digraph topology {\n  graph [rankdir=LR];\n  node [shape=ellipse];\n");
-
-    for (node_id, node) in graph.nodes {
-        let local_attribute = if node.local { ", shape=doublecircle" } else { "" };
-        writeln!(out, "  {} [label={}{}];", dot_quote(node_id.as_str()), dot_quote(&node.label), local_attribute)
-            .expect("writing to a string cannot fail");
-    }
-
-    for edge in graph.edges {
-        let attributes = match (edge.kind, edge.connected) {
-            (TopologyGraphEdgeKind::Direct, Some(true)) => "label=\"direct\"",
-            (TopologyGraphEdgeKind::Direct, Some(false)) => "label=\"direct, disconnected\", color=red, style=dashed",
-            (TopologyGraphEdgeKind::Routed, Some(true)) => "label=\"route\"",
-            (TopologyGraphEdgeKind::Routed, Some(false)) => "label=\"route, disconnected\", color=red, style=dashed",
-            (TopologyGraphEdgeKind::Fallback, _) => "label=\"fallback\", style=dotted",
-            (_, None) => unreachable!("only fallback edges omit connection state"),
-        };
-        writeln!(out, "  {} -> {} [{attributes}];", dot_quote(edge.from.as_str()), dot_quote(edge.to.as_str()))
-            .expect("writing to a string cannot fail");
-    }
-
-    out.push_str("}\n");
     out
 }
 
@@ -1691,14 +1517,11 @@ pub(crate) fn format_command_result(result: &flotilla_protocol::commands::Comman
         CommandValue::Unreached { record, host, reason } => {
             format!("{record} runs at its home {host}, which is unreachable ({reason}); nothing was sent")
         }
-        CommandValue::Unanswered { host, command, within_secs } => {
-            format!("sent to {host}, no answer within {within_secs}s: {command} may still run there")
-        }
     }
 }
 
 pub(crate) fn format_event_human(event: &flotilla_protocol::DaemonEvent) -> String {
-    use flotilla_protocol::{DaemonEvent, PeerConnectionState};
+    use flotilla_protocol::DaemonEvent;
     match event {
         DaemonEvent::RepoDelta(delta) => {
             format!("[repo]     {}: provider delta (seq {})", repo_label(delta.repo.as_deref(), &delta.repo_identity), delta.seq)
@@ -1725,7 +1548,7 @@ pub(crate) fn format_event_human(event: &flotilla_protocol::DaemonEvent) -> Stri
                 // Query commands have no repo context — show result directly
                 let ran = match (result, ran_at) {
                     // It ran nowhere yet.
-                    (CommandValue::Unreached { .. } | CommandValue::Unanswered { .. }, _) => return format_command_result(result),
+                    (CommandValue::Unreached { .. }, _) => return format_command_result(result),
                     (_, Some(flotilla_protocol::RanAt { host, home_of: Some(record) })) => format!("ran at {host}, the home of {record}"),
                     (_, Some(flotilla_protocol::RanAt { host, home_of: None })) => format!("ran at {host}"),
                     (_, None) => format!("ran on {node_id}"),
@@ -1742,25 +1565,8 @@ pub(crate) fn format_event_human(event: &flotilla_protocol::DaemonEvent) -> Stri
         DaemonEvent::CommandStepUpdate { repo_identity, repo, description, step_index, step_count, .. } => {
             format!("[step]     {}: {} ({}/{})", repo_label(repo.as_deref(), repo_identity), description, step_index + 1, step_count)
         }
-        DaemonEvent::PeerStatusChanged { node_id, status } => {
-            let state = match status {
-                PeerConnectionState::Connected => "connected".to_string(),
-                PeerConnectionState::Disconnected => "disconnected".to_string(),
-                PeerConnectionState::Connecting => "connecting".to_string(),
-                PeerConnectionState::Reconnecting => "reconnecting".to_string(),
-                PeerConnectionState::Rejected { reason } => format!("rejected: {reason}"),
-            };
-            format!("[peer]     {node_id}: {state}")
-        }
         DaemonEvent::HostSnapshot(snap) => {
-            let state = match &snap.connection_status {
-                PeerConnectionState::Connected => "connected",
-                PeerConnectionState::Disconnected => "disconnected",
-                PeerConnectionState::Connecting => "connecting",
-                PeerConnectionState::Reconnecting => "reconnecting",
-                PeerConnectionState::Rejected { .. } => "rejected",
-            };
-            format!("[host]     {}: {} (seq {})", node_label(&snap.node), state, snap.seq)
+            format!("[host]     {}: {} (seq {})", node_label(&snap.node), format_link(snap.linked), snap.seq)
         }
         DaemonEvent::HostRemoved { environment_id, seq } => {
             format!("[host]     {environment_id}: removed (seq {seq})")
@@ -1796,7 +1602,6 @@ fn event_stream_seq(event: &DaemonEvent) -> Option<(StreamKey, u64)> {
         | DaemonEvent::CommandStarted { .. }
         | DaemonEvent::CommandFinished { .. }
         | DaemonEvent::CommandStepUpdate { .. }
-        | DaemonEvent::PeerStatusChanged { .. }
         | DaemonEvent::LeafFired(_)
         | DaemonEvent::LeafWaitFailed(_) => None,
     }
@@ -1808,17 +1613,6 @@ pub async fn run_status(endpoint: &DaemonEndpoint, format: OutputFormat) -> Resu
     let output = match format {
         OutputFormat::Human => format_status_response_human(&status),
         OutputFormat::Json => flotilla_protocol::output::json_pretty(&status),
-    };
-    print!("{output}");
-    Ok(())
-}
-
-pub async fn run_topology(daemon: &dyn DaemonHandle, format: TopologyOutputFormat) -> Result<(), String> {
-    let topology = daemon.get_topology().await?;
-    let output = match format {
-        TopologyOutputFormat::Human => format_topology_human(&topology),
-        TopologyOutputFormat::Json => flotilla_protocol::output::json_pretty(&topology),
-        TopologyOutputFormat::Dot => format_topology_dot(&topology),
     };
     print!("{output}");
     Ok(())
@@ -1985,7 +1779,6 @@ pub fn exit_status(result: &CommandValue) -> Option<i32> {
         | CommandValue::Unreached { .. }
         | CommandValue::CrewEscalationRefused { .. }
         | CommandValue::FleetPostInstall { failed: true, .. } => Some(1),
-        CommandValue::Unanswered { .. } => Some(75),
         _ => None,
     }
 }

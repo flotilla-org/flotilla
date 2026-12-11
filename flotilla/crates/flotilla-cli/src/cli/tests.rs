@@ -5,11 +5,10 @@ use flotilla_protocol::{
     result_set::ConvoySubjectRow,
     CanonicalHostId, CommandValue, ConvoyExplanation, DaemonEvent, EnvironmentId, EvidenceFreshness, ExplainedDecisionLedger,
     ExplainedSettlement, ExplainedUnclaimedWork, ExplainedUnmetExpectation, FulfilmentAllocation, HostName, HostSnapshot, HostSummary,
-    IssueSource, NodeId, NodeInfo, PeerConnectionState, PlacementDecision, PlacementTargetHost, Relationship, StreamKey, Subject,
-    SubjectKind, TopologyResponse, TopologyRoute,
+    IssueSource, NodeId, NodeInfo, PlacementDecision, PlacementTargetHost, Relationship, StreamKey, Subject, SubjectKind,
 };
 
-use super::{event_stream_seq, format_command_result, format_convoy_explanation_human, format_event_human, format_topology_dot};
+use super::{event_stream_seq, format_command_result, format_convoy_explanation_human, format_event_human};
 
 #[test]
 fn project_list_displays_zero_one_and_multiple_resolved_issue_sources() {
@@ -664,7 +663,7 @@ fn host_snapshot_formats_and_exposes_its_stream() {
         environment_id: environment_id.clone(),
         node: NodeInfo::new(NodeId::new("node-1"), "host-1"),
         is_local: false,
-        connection_status: PeerConnectionState::Connected,
+        linked: true,
         summary: HostSummary {
             environment_id: environment_id.clone(),
             host_name: Some(HostName::new("host-1")),
@@ -696,76 +695,13 @@ fn repo_tracked_has_no_replay_stream() {
 }
 
 #[test]
-fn topology_dot_renders_hosts_and_route_semantics_deterministically() {
-    let response = TopologyResponse {
-        local_node: NodeInfo::new(NodeId::new("local-node"), "workstation"),
-        routes: vec![
-            TopologyRoute {
-                target: NodeInfo::new(NodeId::new("remote-b"), "build host"),
-                next_hop: NodeInfo::new(NodeId::new("remote-b"), "build host"),
-                direct: true,
-                connected: true,
-                fallbacks: vec![],
-                last_attempt: None,
-                last_error: None,
-            },
-            TopologyRoute {
-                target: NodeInfo::new(NodeId::new("remote-c"), "cloud runner"),
-                next_hop: NodeInfo::new(NodeId::new("remote-b"), "build host"),
-                direct: false,
-                connected: false,
-                fallbacks: vec![NodeInfo::new(NodeId::new("remote-d"), "backup")],
-                last_attempt: None,
-                last_error: None,
-            },
-            TopologyRoute {
-                target: NodeInfo::new(NodeId::new("remote-e"), "test host"),
-                next_hop: NodeInfo::new(NodeId::new("remote-b"), "build host"),
-                direct: false,
-                connected: true,
-                fallbacks: vec![],
-                last_attempt: None,
-                last_error: None,
-            },
-        ],
-    };
-
-    assert_eq!(
-        format_topology_dot(&response),
-        concat!(
-            "digraph topology {\n",
-            "  graph [rankdir=LR];\n",
-            "  node [shape=ellipse];\n",
-            "  \"local-node\" [label=\"workstation\", shape=doublecircle];\n",
-            "  \"remote-b\" [label=\"build host\"];\n",
-            "  \"remote-c\" [label=\"cloud runner\"];\n",
-            "  \"remote-d\" [label=\"backup\"];\n",
-            "  \"remote-e\" [label=\"test host\"];\n",
-            "  \"local-node\" -> \"remote-b\" [label=\"direct\"];\n",
-            "  \"remote-b\" -> \"remote-c\" [label=\"route, disconnected\", color=red, style=dashed];\n",
-            "  \"remote-b\" -> \"remote-e\" [label=\"route\"];\n",
-            "  \"remote-d\" -> \"remote-c\" [label=\"fallback\", style=dotted];\n",
-            "}\n",
-        )
-    );
-}
-
-#[test]
-fn topology_dot_uses_stable_ids_and_escapes_labels() {
-    let response = TopologyResponse { local_node: NodeInfo::new(NodeId::new("node \"one"), "desk\\office\nprimary"), routes: vec![] };
-
-    assert!(format_topology_dot(&response).contains(r#"  "node \"one" [label="desk\\office\nprimary", shape=doublecircle];"#));
-}
-
-#[test]
 fn blob_sync_diagnostics_render_in_host_list_and_status() {
     let sync = flotilla_protocol::BlobSyncStatus { pending_count: 2, last_error: Some("endpoint unavailable".to_string()) };
     let fleet = flotilla_protocol::FleetHealthResponse {
         hosts: vec![flotilla_protocol::FleetHostRow::builder()
             .host(HostName::new("local"))
             .is_local(true)
-            .configured(false)
-            .link(PeerConnectionState::Connected)
+            .linked(true)
             .crew_count(0)
             .convoy_count(0)
             .staleness(flotilla_protocol::FleetHostStaleness::Current)
@@ -789,8 +725,7 @@ fn blob_sync_diagnostics_render_in_host_list_and_status() {
         host_name: HostName::new("local"),
         node: NodeInfo::new(NodeId::new("local-node"), "Local"),
         is_local: true,
-        configured: false,
-        connection_status: PeerConnectionState::Connected,
+        linked: true,
         summary: None,
         visible_environments: Vec::new(),
         repo_count: 0,
@@ -1174,8 +1109,7 @@ fn host_providers(is_local: bool) -> flotilla_protocol::HostProvidersResponse {
         host_name: HostName::new("h"),
         node: NodeInfo::new(NodeId::new("n"), "H"),
         is_local,
-        configured: !is_local,
-        connection_status: PeerConnectionState::Connected,
+        linked: true,
         summary,
         visible_environments: Vec::new(),
     }
@@ -1239,11 +1173,4 @@ fn an_unreached_command_says_nothing_was_sent_and_no_host_it_ran_at() {
         format_event_human(&here),
         "Project wheelhouse runs at its home kiwi, which is unreachable (kiwi's front door: no route reaches it); nothing was sent"
     );
-}
-
-// A command sent to a home that did not answer by the deadline says so, and that it may still run.
-#[test]
-fn an_unanswered_command_says_it_was_sent() {
-    let unanswered = CommandValue::Unanswered { host: "kiwi".into(), command: "project refresh wheelhouse".into(), within_secs: 30 };
-    assert_eq!(format_command_result(&unanswered), "sent to kiwi, no answer within 30s: project refresh wheelhouse may still run there");
 }

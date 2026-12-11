@@ -54,14 +54,7 @@ async fn composed_image_routing_row(issuer: usize, satisfiable: bool) {
         let config_dir = tempfile::tempdir().unwrap();
         let config = test_config_store(config_dir.path().to_path_buf());
         config_dirs.push(config_dir);
-        let daemon = InProcessDaemon::new(
-            vec![],
-            config,
-            discovery,
-            HostName::new(name),
-            Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-        )
-        .await;
+        let daemon = InProcessDaemon::new(vec![], config, discovery, HostName::new(name)).await;
         // Composed with its engine, as the runtime composes a daemon: its convoys are the engine's
         // launches, read through its views (#3108).
         engine(&daemon);

@@ -231,7 +231,6 @@ fn route(method: &Method, path: &str) -> Option<(&'static str, usize)> {
     match (method.as_str(), path) {
         ("POST", "/v1/commands") => Some(("execute", COMMAND_LIMIT)),
         ("GET", "/v1/status") => Some(("get_status", 0)),
-        ("GET", "/v1/topology") => Some(("get_topology", 0)),
         ("GET", "/v1/repos") => Some(("list_repos", 0)),
         ("POST", "/v1/repos") => Some(("add_repo", SMALL_LIMIT)),
         ("DELETE", "/v1/repos") => Some(("remove_repo", SMALL_LIMIT)),
@@ -324,11 +323,8 @@ pub(super) async fn handle(
         }
     };
     let params = if kind == "execute" { json!({"command": params}) } else { params };
-    let envelope = if matches!(kind, "get_status" | "get_topology" | "list_repos" | "shutdown") {
-        json!({"kind":kind})
-    } else {
-        json!({"kind":kind,"params":params})
-    };
+    let envelope =
+        if matches!(kind, "get_status" | "list_repos" | "shutdown") { json!({"kind":kind}) } else { json!({"kind":kind,"params":params}) };
     let mut rpc: RpcRequest = match serde_json::from_value(envelope) {
         Ok(r) => r,
         Err(e) => return refuse(encoding, StatusCode::BAD_REQUEST, e.to_string()),
@@ -761,22 +757,14 @@ mod tests {
             let temp = tempfile::tempdir().unwrap();
             std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"http-command-test\"\n").unwrap();
             let config = Arc::new(ConfigStore::with_base(temp.path()));
-            let daemon = InProcessDaemon::new(
-                vec![],
-                config,
-                discovery,
-                HostName::new("http-test"),
-                Arc::new(crate::peer::HostPeerOverlay::default()),
-            )
-            .await;
+            let daemon = InProcessDaemon::new(vec![], config, discovery, HostName::new("http-test")).await;
             // Composed with its engine, as the runtime composes a daemon.
             install_engine(&daemon);
             Self::from_daemon(temp, daemon)
         }
 
         fn from_daemon(temp: tempfile::TempDir, daemon: Arc<InProcessDaemon>) -> Self {
-            let manager = Arc::new(Mutex::new(crate::peer::PeerManager::new(daemon.node_id().clone())));
-            let remote = crate::server::build_remote_command_router(&daemon, &manager);
+            let remote = crate::server::build_remote_command_router(&daemon);
             let blobs = Arc::new(TieredBlobStore::new(temp.path(), vec![]));
             remote.install_blob_store(blobs.clone()).unwrap();
             let (shutdown, receiver) = mpsc::unbounded_channel();
@@ -1100,7 +1088,6 @@ mod tests {
     async fn routes_have_equal_json_and_cbor_outcomes() {
         for (method, path, body, status) in [
             ("GET", "/v1/status", None, StatusCode::OK),
-            ("GET", "/v1/topology", None, StatusCode::OK),
             ("GET", "/v1/repos", None, StatusCode::OK),
             ("POST", "/v1/repos", Some(json!({"path":"/missing-http-test-repo"})), StatusCode::CREATED),
             ("DELETE", "/v1/repos", Some(json!({"path":"/missing-http-test-repo"})), StatusCode::NOT_FOUND),

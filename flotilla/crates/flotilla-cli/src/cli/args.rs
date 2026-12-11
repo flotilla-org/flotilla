@@ -81,9 +81,7 @@ pub enum SubCommand {
     Watch,
     /// Block until one condition leaf becomes true
     Wait(WaitArgs),
-    /// Show the daemon's current multi-host routing view
-    Topology(TopologyArgs),
-    /// Read structured daemon logs from this host or a peer
+    /// Read structured daemon logs from this host or another
     Logs(LogsArgs),
     /// Show fleet-wide host health without collapsing independent observations
     Fleet {
@@ -187,13 +185,6 @@ pub struct WaitArgs {
     /// Maximum seconds to block
     #[arg(long)]
     pub timeout: Option<u64>,
-}
-
-#[derive(clap::Args)]
-pub struct TopologyArgs {
-    /// Output the topology as a Graphviz DOT graph
-    #[arg(long, conflicts_with = "json")]
-    pub dot: bool,
 }
 
 #[derive(clap::Args)]
@@ -644,7 +635,7 @@ pub struct ResourceListArgs {
     /// Resource namespace
     #[arg(long, default_value = "flotilla")]
     pub namespace: String,
-    /// Route the query to a peer host
+    /// Run the query at another host
     #[arg(long)]
     pub host: Option<String>,
     /// Show only records authored by the queried host
@@ -664,7 +655,7 @@ pub struct ResourceGetArgs {
     /// Resource namespace
     #[arg(long, default_value = "flotilla")]
     pub namespace: String,
-    /// Route the query to a peer host
+    /// Run the query at another host
     #[arg(long)]
     pub host: Option<String>,
 }
@@ -689,7 +680,7 @@ pub struct ResourceManifestResolutionArgs {
     /// Resource namespace
     #[arg(long, default_value = "flotilla")]
     pub namespace: String,
-    /// Route the mutation to a peer host
+    /// Run the mutation at another host
     #[arg(long)]
     pub host: Option<String>,
 }
@@ -703,7 +694,7 @@ pub struct ResourceWatchArgs {
     /// Resource namespace
     #[arg(long, default_value = "flotilla")]
     pub namespace: String,
-    /// Route the watch to a peer host
+    /// Run the watch at another host
     #[arg(long)]
     pub host: Option<String>,
     /// Include read-only replicas from peer roots
@@ -740,7 +731,7 @@ pub struct ResourceRemoveRemoteArgs {
     /// Resource namespace
     #[arg(long, default_value = "flotilla")]
     pub namespace: String,
-    /// Route the mutation to a peer host
+    /// Run the mutation at another host
     #[arg(long)]
     pub host: Option<String>,
 }
@@ -753,7 +744,7 @@ pub struct ResourceApplyArgs {
     /// Default namespace when metadata.namespace is omitted
     #[arg(long, default_value = "flotilla")]
     pub namespace: String,
-    /// Route the mutation to a peer host
+    /// Run the mutation at another host
     #[arg(long)]
     pub host: Option<String>,
 }
@@ -770,7 +761,7 @@ pub struct ResourceStatusPatchArgs {
     /// Resource namespace
     #[arg(long, default_value = "flotilla")]
     pub namespace: String,
-    /// Route the mutation to a peer host
+    /// Run the mutation at another host
     #[arg(long)]
     pub host: Option<String>,
 }
@@ -1032,27 +1023,6 @@ mod tests {
     }
 
     #[test]
-    fn cli_parses_topology_subcommand() {
-        let cli = Cli::try_parse_from(["flotilla", "topology"]).expect("topology cli should parse");
-        assert!(matches!(cli.command, Some(SubCommand::Topology(TopologyArgs { dot: false }))));
-        assert!(!cli.json);
-    }
-
-    #[test]
-    fn cli_parses_topology_with_global_json() {
-        let cli = Cli::try_parse_from(["flotilla", "topology", "--json"]).expect("topology json should parse");
-        assert!(matches!(cli.command, Some(SubCommand::Topology(TopologyArgs { dot: false }))));
-        assert!(cli.json);
-    }
-
-    #[test]
-    fn cli_parses_topology_dot() {
-        let cli = Cli::try_parse_from(["flotilla", "topology", "--dot"]).expect("topology dot should parse");
-        assert!(matches!(cli.command, Some(SubCommand::Topology(TopologyArgs { dot: true }))));
-        assert!(!cli.json);
-    }
-
-    #[test]
     fn cli_parses_remote_filtered_logs() {
         let cli = Cli::try_parse_from([
             "flotilla",
@@ -1064,7 +1034,7 @@ mod tests {
             "--level",
             "warn",
             "--target",
-            "flotilla_daemon::peer",
+            "flotilla_daemon::server",
         ])
         .expect("logs cli should parse");
 
@@ -1078,7 +1048,7 @@ mod tests {
             })) if host == "feta"
                 && since == std::time::Duration::from_secs(7200)
                 && level == "warn"
-                && target == "flotilla_daemon::peer"
+                && target == "flotilla_daemon::server"
         ));
     }
 
@@ -1736,8 +1706,8 @@ mod tests {
 
     #[test]
     fn cli_global_json_before_subcommand() {
-        let cli = Cli::try_parse_from(["flotilla", "--json", "topology"]).expect("json before subcommand should parse");
-        assert!(matches!(cli.command, Some(SubCommand::Topology(TopologyArgs { dot: false }))));
+        let cli = Cli::try_parse_from(["flotilla", "--json", "status"]).expect("json before subcommand should parse");
+        assert!(matches!(cli.command, Some(SubCommand::Status)));
         assert!(cli.json);
     }
 

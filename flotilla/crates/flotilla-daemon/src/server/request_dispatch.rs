@@ -38,7 +38,6 @@ fn client_route(request: &Request) -> &'static str {
         Request::FetchMore { .. } => "client FetchMore",
         Request::SubscribeWait { .. } => "client SubscribeWait",
         Request::GetStatus => "client GetStatus",
-        Request::GetTopology => "client GetTopology",
         Request::AgentHook { .. } => "client AgentHook",
     }
 }
@@ -48,10 +47,7 @@ fn is_interactive_request(request: &Request) -> bool {
     // cancelled setup could leave a live subscription after an error response.
     // FetchMore performs its side effect only after its last await.
     matches!(request, Request::Execute { command, .. } if command.action.is_query())
-        || matches!(
-            request,
-            Request::ListRepos | Request::GetStatus | Request::GetTopology | Request::FetchMore { .. } | Request::RecoverQueries { .. }
-        )
+        || matches!(request, Request::ListRepos | Request::GetStatus | Request::FetchMore { .. } | Request::RecoverQueries { .. })
 }
 
 fn absolute_crew_path(path: &Path, cwd: &str) -> std::path::PathBuf {
@@ -543,14 +539,6 @@ impl<'a> RequestDispatcher<'a> {
         }
     }
 
-    async fn dispatch_request_get_topology(&self, id: u64, request: Request) -> Message {
-        let Request::GetTopology = request else { return Message::error_response(id, "GetTopology request selected the wrong handler") };
-        match self.daemon.get_topology().await {
-            Ok(topology) => Message::ok_response(id, Response::GetTopology(topology)),
-            Err(e) => Message::error_response(id, e),
-        }
-    }
-
     async fn dispatch_request_agent_hook(&self, id: u64, request: Request) -> Message {
         let Request::AgentHook { event } = request else {
             return Message::error_response(id, "AgentHook request selected the wrong handler");
@@ -583,7 +571,6 @@ impl<'a> RequestDispatcher<'a> {
             request @ Request::FetchMore { .. } => Box::pin(self.dispatch_request_fetch_more(id, request)).await,
             request @ Request::SubscribeWait { .. } => Box::pin(self.dispatch_request_subscribe_wait(id, request)).await,
             request @ Request::GetStatus => Box::pin(self.dispatch_request_get_status(id, request)).await,
-            request @ Request::GetTopology => Box::pin(self.dispatch_request_get_topology(id, request)).await,
             request @ Request::AgentHook { .. } => Box::pin(self.dispatch_request_agent_hook(id, request)).await,
         }
     }

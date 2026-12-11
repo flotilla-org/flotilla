@@ -97,7 +97,7 @@ impl Interface {
     /// The versions this build speaks of the interface.
     pub const fn range(self) -> VersionRange {
         match self {
-            Interface::ClientSocket => VersionRange::new(22, 22),
+            Interface::ClientSocket => VersionRange::new(23, 23),
             Interface::Hosts => VersionRange::new(23, 23),
             Interface::Vessel => VersionRange::new(22, 22),
             Interface::ResourceApi => VersionRange::new(1, api_number(RESOURCE_API_VERSION)),

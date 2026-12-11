@@ -15,8 +15,8 @@
 //!   providers behind a test's transports;
 //! - the daemon process, through [`TestDaemon::restart`] over the same store,
 //!   while vendor backings and running crews survive;
-//! - another daemon, through [`TestDaemon::peer`], as the daemon's own peer
-//!   runtime connects to one;
+//! - another daemon, through [`TestDaemon::link`], each calling and following the other through
+//!   its front door as a Tender Binding of it serves it;
 //! - the engine's tables, through [`TestDaemon::rows`], as an operator reads
 //!   them over the main socket.
 //!
@@ -343,7 +343,6 @@ async fn compose(
         discovery,
         composition.host.clone(),
         Arc::clone(&composition.clock),
-        Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
         engine,
     )
     .await
@@ -636,7 +635,7 @@ impl TestDaemon {
     }
 
     /// Every `T`, as `flotilla get` lists them: with the replicas of every
-    /// peer's.
+    /// followed home's.
     pub async fn list<T: Resource>(&self) -> Vec<ResourceObject<T>> {
         let request =
             ResourceListRequest::builder().kind(T::API_PATHS.kind.into()).namespace(NAMESPACE.into()).include_replicas(true).build();
@@ -788,13 +787,13 @@ impl TestDaemon {
         })
     }
 
-    /// Connect `a` and `b` as the daemon's peer runtime connects two hosts.
-    /// Dropping the [`Peering`] disconnects them.
-    pub async fn peer(a: &TestDaemon, b: &TestDaemon) -> Peering {
+    /// Link `a` and `b`: each calls the other and follows its log through the other's front door,
+    /// served as a Tender Binding of it serves it. Dropping the [`Linked`] unlinks them.
+    pub async fn link(a: &TestDaemon, b: &TestDaemon) -> Linked {
         let topology = super::server::spawn_in_memory_request_topology_stateful(Arc::clone(&a.daemon), Arc::clone(&b.daemon))
             .await
-            .expect("peer runtimes");
-        Peering { topology }
+            .expect("front doors");
+        Linked { topology }
     }
 
     /// The rows of the table `table` that satisfy `condition` (the tables
@@ -1037,14 +1036,14 @@ impl Drop for MainSocket {
     }
 }
 
-/// Two peered daemons; dropping it disconnects them.
-pub struct Peering {
+/// Two linked daemons; dropping it unlinks them.
+pub struct Linked {
     topology: super::server::InMemoryRequestTopology,
 }
 
-impl Peering {
-    /// Hold back, at the second daemon [`TestDaemon::peer`] was given, what `home` commits from
-    /// now on: its change stream's rounds are fetched but not installed until [`Peering::release`].
+impl Linked {
+    /// Hold back, at the second daemon [`TestDaemon::link`] was given, what `home` commits from
+    /// now on: its change stream's rounds are fetched but not installed until [`Linked::release`].
     pub fn hold(&self, home: &str) {
         self.topology.follower_stream_holds.hold(home);
     }

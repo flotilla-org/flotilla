@@ -18,8 +18,8 @@ use std::{
 use flotilla_config::ConfigStore;
 use flotilla_daemon_api::daemon::{DaemonHandle, QuerySubscription};
 use flotilla_protocol::{
-    Command, CommandAction, CommandValue, DaemonEvent, EnvironmentId, HostName, HostSummary, NodeId, PeerConnectionState,
-    ProvisioningTarget, RepoIdentity, RepoInfo, RepoLabels, RepoSelector, StepStatus, ViewAddress,
+    Command, CommandAction, CommandValue, DaemonEvent, EnvironmentId, HostName, HostSummary, NodeId, ProvisioningTarget, RepoIdentity,
+    RepoInfo, RepoLabels, RepoSelector, StepStatus, ViewAddress,
 };
 use indexmap::IndexMap;
 pub use open_views::{OpenView, OpenViews, ViewTarget};
@@ -42,35 +42,14 @@ pub enum ProviderStatus {
     Error,
 }
 
-/// Connection status for a remote peer host.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PeerStatus {
-    Connected,
-    Disconnected,
-    Connecting,
-    Reconnecting,
-    Rejected,
-}
-
-impl From<PeerConnectionState> for PeerStatus {
-    fn from(state: PeerConnectionState) -> Self {
-        match state {
-            PeerConnectionState::Connected => PeerStatus::Connected,
-            PeerConnectionState::Disconnected => PeerStatus::Disconnected,
-            PeerConnectionState::Connecting => PeerStatus::Connecting,
-            PeerConnectionState::Reconnecting => PeerStatus::Reconnecting,
-            PeerConnectionState::Rejected { .. } => PeerStatus::Rejected,
-        }
-    }
-}
-
 /// Combined host state for display in the TUI.
 #[derive(Debug, Clone)]
 pub struct TuiHostState {
     pub environment_id: EnvironmentId,
     pub host_name: HostName,
     pub is_local: bool,
-    pub status: PeerStatus,
+    /// Whether this host's Tender holds an available Binding of the host's front door.
+    pub linked: bool,
     pub summary: HostSummary,
 }
 
@@ -370,14 +349,11 @@ pub struct VisibleStatusItem {
 }
 
 fn peer_status_item(index: usize, host: &TuiHostState) -> Option<VisibleStatusItem> {
-    let label = match host.status {
-        PeerStatus::Disconnected => "HOST DOWN",
-        PeerStatus::Connecting => "HOST CONNECTING",
-        PeerStatus::Reconnecting => "HOST RECONNECTING",
-        PeerStatus::Connected => return None,
-        PeerStatus::Rejected => "HOST REJECTED",
-    };
-    Some(VisibleStatusItem { id: index + 1, text: format!("{label} {}", host.host_name), kind: NotificationKind::Error })
+    (!host.linked).then(|| VisibleStatusItem {
+        id: index + 1,
+        text: format!("HOST DOWN {}", host.host_name),
+        kind: NotificationKind::Error,
+    })
 }
 
 pub fn collect_visible_status_items(model: &TuiModel, ui: &UiState) -> Vec<VisibleStatusItem> {
@@ -1085,11 +1061,7 @@ impl App {
     pub fn handle_daemon_event(&mut self, event: DaemonEvent) {
         if matches!(
             &event,
-            DaemonEvent::ResultSet(_)
-                | DaemonEvent::ResultDelta(_)
-                | DaemonEvent::HostSnapshot(_)
-                | DaemonEvent::HostRemoved { .. }
-                | DaemonEvent::PeerStatusChanged { .. }
+            DaemonEvent::ResultSet(_) | DaemonEvent::ResultDelta(_) | DaemonEvent::HostSnapshot(_) | DaemonEvent::HostRemoved { .. }
         ) {
             self.query_tables.projection.invalidate();
         }
@@ -1175,19 +1147,13 @@ impl App {
                     }
                 }
             }
-            DaemonEvent::PeerStatusChanged { node_id, status } => {
-                let peer_status = PeerStatus::from(status);
-                let clear_target = matches!(peer_status, PeerStatus::Disconnected | PeerStatus::Rejected)
-                    && self.model.node_id_for_host(self.ui.provisioning_target.host()).is_some_and(|target| *target == node_id);
-                for entry in self.model.hosts.values_mut().filter(|entry| entry.summary.node.node_id == node_id) {
-                    entry.status = peer_status;
-                }
+            DaemonEvent::HostSnapshot(snap) => {
+                let clear_target = !snap.linked
+                    && !snap.is_local
+                    && self.model.node_id_for_host(self.ui.provisioning_target.host()).is_some_and(|target| *target == snap.node.node_id);
                 if clear_target {
                     self.ui.provisioning_target = ProvisioningTarget::Host { host: HostName::local() };
                 }
-            }
-            DaemonEvent::HostSnapshot(snap) => {
-                let status = PeerStatus::from(snap.connection_status);
                 let environment_id = snap.environment_id.clone();
                 let host_name = self
                     .model
@@ -1198,7 +1164,7 @@ impl App {
                     .unwrap_or_else(|| HostName::new(&snap.node.display_name));
                 self.model.hosts.insert(
                     environment_id.clone(),
-                    TuiHostState { environment_id, host_name, is_local: snap.is_local, status, summary: snap.summary },
+                    TuiHostState { environment_id, host_name, is_local: snap.is_local, linked: snap.linked, summary: snap.summary },
                 );
             }
             DaemonEvent::HostRemoved { environment_id, .. } => {

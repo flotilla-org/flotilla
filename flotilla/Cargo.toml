@@ -110,7 +110,6 @@ drydock-protocol = { git = "https://github.com/flotilla-org/drydock", branch = "
 drydock-agent = { git = "https://github.com/flotilla-org/drydock", branch = "main" }
 drydock-transport = { git = "https://github.com/flotilla-org/drydock", branch = "main" }
 drydock-host = { git = "https://github.com/flotilla-org/drydock", branch = "main" }
-rigging-ssh = { git = "https://github.com/flotilla-org/rigging", branch = "main" }
 rigging-stream = { git = "https://github.com/flotilla-org/rigging", branch = "main" }
 rigging-tls = { git = "https://github.com/flotilla-org/rigging", branch = "main" }
 rigging-process = { git = "https://github.com/flotilla-org/rigging", branch = "main" }
