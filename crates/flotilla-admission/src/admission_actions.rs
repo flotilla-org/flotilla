@@ -100,7 +100,7 @@ impl AdmissionActions<'_> {
             let empty_identity = self.events.start(id, command.description().to_string());
             let acting_namespace = self.provisioning_namespace().await;
             let default_namespace = intent.namespace.clone().unwrap_or_else(|| acting_namespace.clone());
-            let (_, intent) = match normalize_convoy_start_intent(&default_namespace, intent) {
+            let intent = match normalize_convoy_start_intent(&default_namespace, intent) {
                 Ok(resolved) => resolved,
                 Err(message) => {
                     self.finish_admission(id, empty_identity, CommandValue::Error { message });
