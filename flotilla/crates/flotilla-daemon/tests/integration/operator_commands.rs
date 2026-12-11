@@ -186,3 +186,33 @@ async fn an_applied_document_with_an_undeclared_field_is_refused_naming_it() {
     assert!(error_message(&refused).contains("spec.mirror"), "{refused:?}");
     assert!(fleet.get::<Forge>("second").await.is_none(), "nothing was written");
 }
+
+// Without a naming utility the branch falls back to the convoy's own name, so two convoys of one
+// project never share it.
+#[tokio::test(start_paused = true)]
+async fn differently_named_convoys_without_a_branch_get_their_own_fallback_branches() {
+    let fleet = TestDaemon::builder().environment("").start().await;
+    for name in ["first", "second"] {
+        let mut intent = start_of(name, CrewMix::Coder);
+        intent.branch = None;
+        let started = fleet.execute(CommandAction::ConvoyStart { intent }).await;
+        assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
+    }
+    let mut branches: Vec<_> = fleet.list::<Convoy>().await.into_iter().map(|convoy| convoy.spec.r#ref.expect("a branch")).collect();
+    branches.sort();
+    assert_eq!(branches, ["first", "second"]);
+}
+
+// A branch a live convoy holds is refused at admission, naming that convoy, and no convoy is made.
+#[tokio::test(start_paused = true)]
+async fn a_branch_a_live_convoy_holds_is_refused_naming_it() {
+    let fleet = TestDaemon::builder().environment("").start().await;
+    let first = fleet.execute(CommandAction::ConvoyStart { intent: start_of("holder", CrewMix::Coder) }).await;
+    assert!(matches!(first, CommandValue::ConvoyStarted { .. }), "{first:?}");
+    let mut intent = start_of("claimant", CrewMix::Coder);
+    intent.branch = Some("dummy/holder".into());
+    let refused = fleet.execute(CommandAction::ConvoyStart { intent }).await;
+    let message = error_message(&refused);
+    assert!(message.contains("dummy/holder") && message.contains("holder"), "{message}");
+    assert_eq!(fleet.list::<Convoy>().await.len(), 1, "the refused convoy was not created");
+}
