@@ -673,23 +673,3 @@ async fn a_feeder_only_convoy_offers_its_conversation_and_no_attach() {
     let attach = opened.iter().find(|opening| opening.starts_with("command")).expect("its Attach");
     assert!(attach.contains("reachable=false") && attach.contains("this session has no terminal"), "{attach}");
 }
-
-// Behaviour (#4695): `flotilla attach` on a convoy whose crew runs as a feeder refuses truthfully:
-// it names the host the crew runs on, and that the crew runs as a conversation.
-#[tokio::test(start_paused = true)]
-async fn attaching_a_feeder_only_convoy_names_its_host_and_its_conversation() {
-    use flotilla_protocol::commands::AttachMode;
-    let daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).start().await;
-    let kind = host_direct_kind(&daemon).await;
-    let started = start(&daemon, "fed", &kind, "coding=dummy:feeder").await;
-    assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
-    daemon.wait_row("the feeder running", "process", "", |row| text(row, "state") == "Realised").await;
-    let convoy = convoy_named(&daemon, "fed").await;
-    let vessels = daemon.rows("vessel", "").await;
-    let host = text(vessels.first().expect("its vessel"), "host").to_owned();
-    assert!(!host.is_empty(), "{vessels:?}");
-
-    let refused = daemon.execute(CommandAction::Attach { reference: convoy.clone(), host: None, mode: AttachMode::default() }).await;
-    let CommandValue::Error { message } = refused else { panic!("attach refused: {refused:?}") };
-    assert_eq!(message, format!("{convoy} runs on {host} as a conversation, with no terminal to attach; open its agent view"));
-}

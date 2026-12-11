@@ -4,7 +4,7 @@ pub mod environment;
 pub mod generation;
 
 use async_trait::async_trait;
-use flotilla_protocol::{arg::Arg, commands::AttachMode, result_set::CleatEndpoint, TerminalStatus};
+use flotilla_protocol::{result_set::CleatEndpoint, TerminalStatus};
 
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 
@@ -161,48 +161,6 @@ pub trait TerminalPool: Send + Sync {
         initial_size: Option<TerminalSize>,
     ) -> Result<(), String> {
         self.ensure_session_with_size(session_name, script, cwd, env_vars, tags, initial_size).await
-    }
-
-    /// Returns a structured `Arg` tree representing the attach command.
-    /// Callers that need a flat string can use `flatten(&args, 0)`.
-    fn attach_args(&self, session_name: &str, cwd: &ExecutionEnvironmentPath, env_vars: &TerminalEnvVars) -> Result<Vec<Arg>, String>;
-
-    /// Verify that the resolved pool supports the requested seat semantics.
-    async fn preflight_attach(&self, mode: AttachMode) -> Result<(), String> {
-        match mode {
-            AttachMode::Shared => Ok(()),
-            AttachMode::Watch | AttachMode::Strict | AttachMode::Take => {
-                Err("terminal pool supports only a plain attach: no watch or controller-seat options".to_string())
-            }
-        }
-    }
-
-    /// Returns attach arguments for the requested controller-seat behavior.
-    fn attach_args_for_mode(
-        &self,
-        session_name: &str,
-        cwd: &ExecutionEnvironmentPath,
-        env_vars: &TerminalEnvVars,
-        mode: AttachMode,
-    ) -> Result<Vec<Arg>, String> {
-        match mode {
-            AttachMode::Shared => self.attach_args(session_name, cwd, env_vars),
-            AttachMode::Watch | AttachMode::Strict | AttachMode::Take => {
-                Err("terminal pool supports only a plain attach: no watch or controller-seat options".to_string())
-            }
-        }
-    }
-
-    /// Returns the attach command as a flat shell string.
-    /// Default implementation calls `attach_args()` + `flatten()`.
-    async fn attach_command(
-        &self,
-        session_name: &str,
-        cwd: &ExecutionEnvironmentPath,
-        env_vars: &TerminalEnvVars,
-    ) -> Result<String, String> {
-        let args = self.attach_args(session_name, cwd, env_vars)?;
-        Ok(flotilla_protocol::arg::flatten(&args, 0))
     }
 
     async fn kill_session(&self, session_name: &str) -> Result<(), String>;

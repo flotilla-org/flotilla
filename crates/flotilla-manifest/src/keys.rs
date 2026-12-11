@@ -8,17 +8,8 @@ pub const SOURCE_FLOTILLA: &str = "flotilla";
 
 // Pane-stamp keys (`flotilla attach`, Pane target, no TTL).
 
-/// `<host>/<session-name>` — the canonical pane → session join key.
-pub const KEY_SESSION: &str = "flotilla.session";
-/// Denormalized binding facts: survive daemon outages and give grouping
-/// rules something direct to match on.
-pub const KEY_VESSEL: &str = "flotilla.vessel";
-/// Canonical `<namespace>/<convoy>@<origin>` resource identity.
-pub const KEY_CONVOY: &str = "flotilla.convoy";
-pub const KEY_NAMESPACE: &str = "flotilla.namespace";
-pub const KEY_HOST: &str = "flotilla.host";
-pub const KEY_CREW_ROLE: &str = "flotilla.crew.role";
-pub const KEY_ATTACH_REF: &str = "flotilla.attach.ref";
+/// The address of the facet `flotilla attach` views in the pane.
+pub const KEY_FACET: &str = "flotilla.facet";
 
 // Cross-producer vocabulary.
 

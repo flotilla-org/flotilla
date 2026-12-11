@@ -71,15 +71,6 @@ impl TerminalPool for DeliveryProbePool {
         Ok(())
     }
 
-    fn attach_args(
-        &self,
-        _session_name: &str,
-        _cwd: &ExecutionEnvironmentPath,
-        _env_vars: &TerminalEnvVars,
-    ) -> Result<Vec<flotilla_protocol::arg::Arg>, String> {
-        Ok(Vec::new())
-    }
-
     async fn kill_session(&self, _session_name: &str) -> Result<(), String> {
         self.lifecycle_changes.fetch_add(1, Ordering::SeqCst);
         Ok(())
@@ -153,10 +144,6 @@ impl TerminalPool for HooklessComposerPool {
         unreachable!("scenario starts with a running crew")
     }
 
-    fn attach_args(&self, _: &str, _: &ExecutionEnvironmentPath, _: &TerminalEnvVars) -> Result<Vec<flotilla_protocol::arg::Arg>, String> {
-        Ok(Vec::new())
-    }
-
     async fn kill_session(&self, _: &str) -> Result<(), String> {
         unreachable!("scenario never tears down its crew")
     }
@@ -198,10 +185,6 @@ impl TerminalPool for KeyedPool {
         _: &[TerminalSessionTag],
     ) -> Result<(), String> {
         unreachable!("scenario starts with a running crew")
-    }
-
-    fn attach_args(&self, _: &str, _: &ExecutionEnvironmentPath, _: &TerminalEnvVars) -> Result<Vec<flotilla_protocol::arg::Arg>, String> {
-        Ok(Vec::new())
     }
 
     async fn kill_session(&self, _: &str) -> Result<(), String> {
@@ -251,18 +234,6 @@ impl TerminalPool for AttachableToolPool {
     }
     async fn kill_session(&self, name: &str) -> Result<(), String> {
         self.0.kill_session(name).await
-    }
-    fn attach_args(
-        &self,
-        name: &str,
-        cwd: &ExecutionEnvironmentPath,
-        env: &TerminalEnvVars,
-    ) -> Result<Vec<flotilla_protocol::arg::Arg>, String> {
-        self.0.attach_args(name, cwd, env)
-    }
-    // Cleat takes every attach role.
-    async fn preflight_attach(&self, mode: flotilla_protocol::commands::AttachMode) -> Result<(), String> {
-        self.0.preflight_attach(mode).await
     }
     async fn cleat_endpoint(&self, session: &str) -> Result<Option<flotilla_protocol::result_set::CleatEndpoint>, String> {
         Ok(Some(flotilla_protocol::result_set::CleatEndpoint {

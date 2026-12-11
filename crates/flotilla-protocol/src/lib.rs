@@ -2,7 +2,6 @@ pub mod dispatch;
 pub use dispatch::{compare_dispatch_rows, DispatchScore, MissionAttributes, MissionFields, MissionWeight, Priority};
 pub mod agent_choice;
 pub mod arg;
-pub mod attach_plan;
 pub mod call;
 pub mod commands;
 pub mod delta;
@@ -35,7 +34,6 @@ pub mod view_address;
 
 use std::fmt;
 
-pub use attach_plan::{ResolvedAttachAction, ResolvedAttachPlan};
 pub use environment::{
     EnvironmentExitCause, EnvironmentId, EnvironmentInfo, EnvironmentKind, EnvironmentMemoryLimits, EnvironmentRuntimeObservation,
     EnvironmentSpec, EnvironmentStatus, EnvironmentTermination, ImageId, ImageSource,

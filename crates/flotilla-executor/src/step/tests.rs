@@ -266,10 +266,7 @@ async fn symbolic_step_action_succeeds() {
 async fn produced_does_not_override_final_result() {
     let (cancel, tx) = setup();
     let resolver = TestResolver::new(vec![
-        Ok(StepOutcome::Produced(CommandValue::AttachCommandResolved {
-            plan: flotilla_protocol::ResolvedAttachPlan::shell_command("attach cmd"),
-            binding: None,
-        })),
+        Ok(StepOutcome::Produced(CommandValue::BranchNameGenerated { name: "produced".into(), issue_ids: Vec::new() })),
         Ok(StepOutcome::Completed),
     ]);
     let plan = StepPlan::new(vec![make_step("step-a"), make_step("step-b")]);

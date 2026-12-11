@@ -215,8 +215,6 @@ pub async fn build_plan(cmd: Command, providers_data: Arc<ProviderData>, local_h
         | CommandAction::QueryDaemonLogs { .. }
         | CommandAction::QueryHostStatus { .. }
         | CommandAction::QueryHostProviders { .. }
-        | CommandAction::Attach { .. }
-        | CommandAction::AttachTransient { .. }
         | CommandAction::QueryIssues { .. }
         | CommandAction::QueryIssueFetchByIds { .. }
         | CommandAction::QueryIssueOpenInBrowser { .. } => Err(PlannerRefusal::new("bug: daemon-level command reached per-repo executor")),
