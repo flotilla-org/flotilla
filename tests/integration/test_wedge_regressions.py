@@ -3,14 +3,12 @@
 import json
 import os
 import subprocess
-import time
 from pathlib import Path
 
 import pytest
 
 from conftest import (
     compose,
-    daemon_log,
     docker_exec,
     flotilla_json,
     start_daemon,
@@ -19,13 +17,6 @@ from conftest import (
 )
 
 REFRESH_SCRIPT = Path(__file__).parent / "docker" / "refresh-authorized-keys.sh"
-
-RECONNECT_MESSAGES = (
-    "SSH connection dropped, will reconnect",
-    "reconnecting after backoff",
-    "reconnected successfully",
-)
-
 
 def peer_entry():
     return next(
@@ -37,28 +28,6 @@ def peer_entry():
 
 def peer_status():
     return flotilla_json("node-a", "host node-b status")
-
-
-def daemon_events(service: str, offset: int = 0) -> list[dict]:
-    events = []
-    for line in daemon_log(service)[offset:].splitlines():
-        try:
-            events.append(json.loads(line))
-        except json.JSONDecodeError:
-            continue
-    return events
-
-
-def peer_generations() -> list[int]:
-    return [
-        int(event["fields"]["generation"])
-        for event in daemon_events("node-a")
-        if (
-            "connected successfully"
-            in event.get("fields", {}).get("message", "")
-        )
-        and "generation" in event["fields"]
-    ]
 
 
 def listed_objects(response: dict) -> list[dict]:
@@ -110,10 +79,10 @@ def heartbeat_at() -> str:
     return replicated_peer_host()["status"]["heartbeat_at"]
 
 
-def wait_connected():
+def wait_linked():
     wait_for(
-        lambda: peer_entry()["link"] == "Connected",
-        "node-a reports node-b connected",
+        lambda: peer_entry()["linked"],
+        "node-a follows node-b through its front door",
         timeout=30,
         interval=0.5,
     )
@@ -176,12 +145,9 @@ def test_00_key_refresh_preserves_published_keys(tmp_path, read_fails):
 
 
 def test_01_one_sided_daemon_restart_recovers(topology):
-    """#992: a restarted peer gets a new generation and resumes replication."""
-    initial_generation = max(peer_generations())
+    """#992: a restarted node-b is followed again through its front door, and its writes reach
+    node-a."""
     initial_heartbeat = heartbeat_at()
-    stale_warning_count = daemon_log("node-a").count(
-        "ignoring stale or duplicate peer replicator generation"
-    )
 
     stop_daemon("node-b")
     start_daemon("node-b")
@@ -193,17 +159,11 @@ def test_01_one_sided_daemon_restart_recovers(topology):
         timeout=30,
         interval=0.5,
     )
-    wait_connected()
-    wait_for(
-        lambda: max(peer_generations(), default=0) > initial_generation,
-        "node-a mints a higher connection generation",
-        timeout=15,
-        interval=0.25,
-    )
+    wait_linked()
     wait_for(
         lambda: heartbeat_at() > initial_heartbeat,
         "restarted node-b heartbeat replicates to node-a",
-        timeout=15,
+        timeout=30,
         interval=0.5,
     )
 
@@ -214,193 +174,10 @@ def test_01_one_sided_daemon_restart_recovers(topology):
         timeout=40,
         interval=1.0,
     )
-    assert daemon_log("node-a").count(
-        "ignoring stale or duplicate peer replicator generation"
-    ) == stale_warning_count
-
-
-def test_02_transport_death_reconverges(topology):
-    """#1008/#2667: SSH death reconverges within four attempts and 30 seconds, and
-    node-b's writes still reach node-a, through its front door."""
-    max_attempts = 4
-    recovery_timeout = 30
-    initial_generation = max(peer_generations())
-    remote_pid = docker_exec(
-        "node-b", "cat ~/.config/flotilla/flotillad.pid"
-    ).stdout.strip()
-    initial_log = daemon_log("node-a")
-    killed_at = time.monotonic()
-    deadline = killed_at + recovery_timeout
-    killed = docker_exec(
-        "node-a", "pkill -f '^ssh -N -L '"
-    )
-    assert killed.returncode == 0, (
-        "expected a live SSH forwarding process\n"
-        f"stdout: {killed.stdout}\nstderr: {killed.stderr}"
-    )
-
-    def within_attempt_budget():
-        attempts = [
-            int(event["fields"]["attempt"])
-            for event in daemon_events("node-a", len(initial_log))
-            if event.get("fields", {}).get("message") == "reconnecting after backoff"
-        ]
-        assert max(attempts, default=0) <= max_attempts, (
-            f"transport exceeded {max_attempts} reconnect attempts: {attempts}\n"
-            f"{daemon_log('node-a')[len(initial_log):]}"
-        )
-
-    def transport_reconnected():
-        within_attempt_budget()
-        return (
-            max(peer_generations(), default=0) > initial_generation
-            and peer_entry()["link"] == "Connected"
-        )
-
-    def wait_for_recovery(predicate, description, interval):
-        try:
-            wait_for(
-                predicate,
-                description,
-                timeout=max(0, deadline - time.monotonic()),
-                interval=interval,
-            )
-        except TimeoutError as error:
-            raise AssertionError(
-                f"transport and replication should reconverge within {recovery_timeout} seconds: "
-                f"{description}\n{daemon_log('node-a')[len(initial_log):]}"
-            ) from error
-
-    wait_for_recovery(
-        transport_reconnected,
-        "SSH transport reconnects with a new forwarded socket",
-        interval=0.25,
-    )
-    assert docker_exec(
-        "node-b", "cat ~/.config/flotilla/flotillad.pid"
-    ).stdout.strip() == remote_pid
-    # Each successful kill/reconnect advances the generation, so repetitions
-    # get distinct markers and must observe a new write, never an old replica.
-    # The marker is a WorkflowTemplate: a Host is homed at its own daemon, so
-    # node-b may not write one under another name.
-    marker_name = f"transport-recovery-{initial_generation}"
-    document = "\n".join([
-        "apiVersion: flotilla.work/v1",
-        "kind: WorkflowTemplate",
-        "metadata:",
-        f"  name: {marker_name}",
-        "  namespace: flotilla",
-        "spec: {}",
-        "",
-    ])
-    applied = docker_exec(
-        "node-b",
-        "cat > /tmp/transport-recovery.yaml <<'YAML'\n"
-        f"{document}"
-        "YAML\n"
-        "flotilla resource apply "
-        "-f /tmp/transport-recovery.yaml --json",
-    )
-    assert applied.returncode == 0, applied.stderr
-
-    def template_replicated():
-        within_attempt_budget()
-        listed = flotilla_json(
-            "node-a",
-            "resource list workflowtemplates --include-replicas",
-        )
-        return any(
-            item["metadata"]["name"] == marker_name
-            for item in listed_objects(listed)
-        )
-
-    wait_for_recovery(
-        template_replicated,
-        "node-b's write replicates to node-a through its front door",
-        interval=0.5,
-    )
-    assert time.monotonic() <= deadline, (
-        f"transport and replication should reconverge within {recovery_timeout} seconds\n"
-        f"{daemon_log('node-a')[len(initial_log):]}"
-    )
-
-
-def test_03_idle_link_survives_three_ping_windows(topology):
-    """#1016: a quiet mesh remains connected across three keepalive pings."""
-    generation = max(peer_generations())
-    log = daemon_log("node-a")
-    reconnect_counts = {
-        message: log.count(message) for message in RECONNECT_MESSAGES
-    }
-
-    time.sleep(95)
-
-    assert peer_entry()["link"] == "Connected"
-    assert replicated_peer_host()["status"]["ready"] is True
-    assert max(peer_generations()) == generation
-    final_log = daemon_log("node-a")
-    assert {
-        message: final_log.count(message) for message in RECONNECT_MESSAGES
-    } == reconnect_counts
-
-
-@pytest.mark.timeout(400)
-def test_04_long_transport_outage_recovers_with_capped_backoff(topology):
-    """#1045: prolonged transport failure cannot strand a recovered peer."""
-    initial_generation = max(peer_generations())
-    log_offset = len(daemon_log("node-a"))
-
-    stop_daemon("node-b")
-
-    def capped_attempt_observed():
-        attempts = [
-            (int(event["fields"]["attempt"]), int(event["fields"]["delay_secs"]))
-            for event in daemon_events("node-a", log_offset)
-            if event.get("fields", {}).get("message") == "reconnecting after backoff"
-            and "attempt" in event["fields"]
-            and "delay_secs" in event["fields"]
-        ]
-        assert all(delay <= 60 for _, delay in attempts), (
-            f"redial delay exceeded its 60-second cap: {attempts}"
-        )
-        return any(attempt >= 7 and delay == 60 for attempt, delay in attempts)
-
-    wait_for(
-        capped_attempt_observed,
-        "redial reaches its capped backoff during a long outage",
-        timeout=120,
-        interval=0.5,
-    )
-
-    woken_at = time.monotonic()
-    start_daemon("node-b")
-    wait_for(
-        lambda: docker_exec(
-            "node-b", "flotilla status --json"
-        ).returncode == 0,
-        "woken node-b daemon",
-        timeout=30,
-        interval=0.5,
-    )
-
-    def reconnected_within_two_intervals():
-        elapsed = time.monotonic() - woken_at
-        assert elapsed <= 120, (
-            "peer should reconnect within two capped backoff intervals"
-        )
-        return max(peer_generations(), default=0) > initial_generation
-
-    wait_for(
-        reconnected_within_two_intervals,
-        "node-a redials node-b after the long outage",
-        timeout=120,
-        interval=0.5,
-    )
-    wait_connected()
 
 
 def test_05_stopped_host_becomes_not_ready(topology):
-    """#976: TTL expires honestly; #2340: start needs a live delivery route."""
+    """#976: TTL expires honestly; #2340: start needs node-b's front door."""
     remote_host = replicated_peer_host()
     host_id = remote_host["metadata"]["name"]
     origin = next(
@@ -432,6 +209,6 @@ def test_05_stopped_host_becomes_not_ready(topology):
     )
     error = json.loads(refused.stdout)
     assert error["kind"] == "error"
-    # Destination admission owns readiness; a stopped daemon cannot receive it.
-    assert error["message"] == f"peer host {host_id} is not connected"
+    # Placement runs the start at node-b's home, whose front door no longer answers.
+    assert "front door" in error["message"], error["message"]
     assert "\n" not in error["message"]

@@ -203,7 +203,7 @@ def daemon_log(service: str, compose_file: str = COMPOSE_FILE) -> str:
 
 @pytest.fixture(scope="module")
 def topology():
-    """Spin up 2-node topology, wait for peering, yield, tear down."""
+    """Spin up the 2-node topology, wait until node-a follows node-b, yield, tear down."""
     result = compose("up", "-d", "--build", "--force-recreate", timeout=900)
     assert result.returncode == 0, (
         f"compose up failed:\nstdout: {result.stdout}\nstderr: {result.stderr}"
@@ -241,22 +241,6 @@ def topology():
             "https://github.com/flotilla-org/compose-replica-source.git",
         )
         assert result.returncode == 0, f"federated repo init failed on node-b: {result.stderr}"
-
-        # Write flotilla config: node-a is leader with node-b as peer
-        result = docker_exec(
-            "node-a",
-            "\n".join(
-                [
-                    "mkdir -p ~/.config/flotilla",
-                    "cat > ~/.config/flotilla/hosts.toml << 'TOML'",
-                    "[hosts.node-b]",
-                    'hostname = "node-b"',
-                    'expected_host_name = "node-b"',
-                    "TOML",
-                ]
-            ),
-        )
-        assert result.returncode == 0, f"hosts.toml write failed: {result.stderr}"
 
         # Write flotilla config: node-b is follower
         result = docker_exec(
@@ -307,15 +291,12 @@ def topology():
         result = docker_exec("node-b", "flotilla repo add /home/flotilla/federated-repo")
         assert result.returncode == 0, f"federated repo add failed on node-b: {result.stderr}"
 
-        # Wait for peering: node-a sees node-b as Connected
-        def peers_connected():
+        # node-a follows node-b through the Binding its Tender holds of node-b's front door.
+        def linked():
             result = flotilla_json("node-a", "host list")
-            return any(
-                h["host"] == "node-b" and h["link"] == "Connected"
-                for h in result.get("hosts", [])
-            )
+            return any(h["host"] == "node-b" and h["linked"] for h in result.get("hosts", []))
 
-        wait_for(peers_connected, "node-b connected to node-a", timeout=90)
+        wait_for(linked, "node-a linked to node-b", timeout=90)
 
         yield {"node-a": "node-a", "node-b": "node-b"}
 
