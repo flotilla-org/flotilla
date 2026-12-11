@@ -1280,7 +1280,7 @@ vessels follow a separate creation route.
 A **Host** with no flotillad of its own, declared `ssh_host = true` in its
 owning daemon's `hosts.toml`. The owning daemon reaches it over SSH, runs each
 vessel there through drydock's vessel agent, and is the only daemon that places
-on it. It stays outside the peer mesh (#3792, #3956).
+on it. It has no front door (#3792, #3956).
 
 **Local Image Cache**:
 The image inventory owned by one **Provider Instance** on one **Host**.

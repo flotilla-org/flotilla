@@ -27,7 +27,6 @@ async fn supervisor_turn_reconciliation_noop_contract() {
             Arc::new(ConfigStore::with_base(temp.path())),
             fake_discovery(false),
             HostName::new("noop-contract"),
-            std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
         )
         .await;
         let resources = daemon.resource_reads();
@@ -145,14 +144,8 @@ async fn assert_supervisor_turn_passes_are_idle(
 async fn standing_governor_on_another_host_receives_a_stalled_crew_turn() {
     let temp = tempfile::tempdir().expect("config dir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"home\"\n").expect("machine identity");
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(temp.path())),
-        fake_discovery(false),
-        HostName::local(),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon =
+        InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), fake_discovery(false), HostName::local()).await;
     let placement_config = tempfile::tempdir().expect("placement config dir");
     std::fs::write(placement_config.path().join("daemon.toml"), "machine_id = \"placement\"\n").expect("placement identity");
     let placement_daemon = InProcessDaemon::new(
@@ -160,7 +153,6 @@ async fn standing_governor_on_another_host_receives_a_stalled_crew_turn() {
         Arc::new(ConfigStore::with_base(placement_config.path())),
         fake_discovery(false),
         HostName::local(),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
     let home = daemon.resource_reads();

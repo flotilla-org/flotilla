@@ -245,15 +245,6 @@ impl Theme {
         let color = if ok { self.status_ok } else { self.status_error };
         Style::default().fg(color)
     }
-
-    pub fn peer_status_color(&self, state: &str) -> Color {
-        match state {
-            "Connected" => self.status_ok,
-            "Disconnected" | "Rejected" => self.error,
-            "Connecting" | "Reconnecting" => self.warning,
-            _ => self.muted,
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -511,42 +502,6 @@ mod tests {
     fn status_style_error() {
         let t = Theme::classic();
         assert_eq!(t.status_style(false).fg, Some(Color::Indexed(203)));
-    }
-
-    #[test]
-    fn peer_status_connected() {
-        let t = Theme::classic();
-        assert_eq!(t.peer_status_color("Connected"), Color::Green);
-    }
-
-    #[test]
-    fn peer_status_disconnected() {
-        let t = Theme::classic();
-        assert_eq!(t.peer_status_color("Disconnected"), Color::Red);
-    }
-
-    #[test]
-    fn peer_status_rejected() {
-        let t = Theme::classic();
-        assert_eq!(t.peer_status_color("Rejected"), Color::Red);
-    }
-
-    #[test]
-    fn peer_status_connecting() {
-        let t = Theme::classic();
-        assert_eq!(t.peer_status_color("Connecting"), Color::Yellow);
-    }
-
-    #[test]
-    fn peer_status_reconnecting() {
-        let t = Theme::classic();
-        assert_eq!(t.peer_status_color("Reconnecting"), Color::Yellow);
-    }
-
-    #[test]
-    fn peer_status_unknown() {
-        let t = Theme::classic();
-        assert_eq!(t.peer_status_color("SomeOther"), Color::DarkGray);
     }
 
     #[test]

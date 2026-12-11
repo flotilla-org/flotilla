@@ -1,7 +1,7 @@
 use color_eyre::Result;
 use flotilla_cli::cli::args::{
     attach_mode, AttachArgs, Cli, CompleteArgs, CompletionsArgs, DaemonArgs, DaemonSubCommand, DomainCommand, FleetSubCommand, HookArgs,
-    LogsArgs, LsArgs, SubCommand, TopologyArgs, ViewArgs, WaitArgs,
+    LogsArgs, LsArgs, SubCommand, ViewArgs, WaitArgs,
 };
 use flotilla_client::binary_version;
 use flotilla_protocol::{commands::CommandValue, output::OutputFormat, Command, CommandAction};
@@ -13,8 +13,8 @@ mod resource_validate;
 use cli::{
     dispatch, query_installer_health, run_artifact_command, run_attach, run_complete, run_completions, run_control_command, run_daemon,
     run_daemon_bridge, run_daemon_dev_mode, run_daemon_stop, run_ensure_command, run_fleet_health, run_fleet_list, run_hook,
-    run_hooks_command, run_image_command, run_logs, run_manifest_command, run_resource_command, run_status, run_table_command,
-    run_topology_command, run_tui, run_wait, run_watch, run_web_command,
+    run_hooks_command, run_image_command, run_logs, run_manifest_command, run_resource_command, run_status, run_table_command, run_tui,
+    run_wait, run_watch, run_web_command,
 };
 
 // Parsing and dispatch run in sequence rather than nested: clap's derived
@@ -63,16 +63,10 @@ async fn run_command(cli: Cli, command: Option<SubCommand>, format: OutputFormat
         Some(SubCommand::Wait(WaitArgs { leaves, namespace, fresher_than, timeout })) => {
             run_wait(&cli, leaves, namespace, fresher_than, timeout, format).await
         }
-        Some(SubCommand::Topology(TopologyArgs { dot })) => run_topology_command(&cli, format, dot).await,
         Some(SubCommand::Logs(LogsArgs { host, since, level, target })) => run_logs(&cli, host.as_deref(), since, level, target).await,
         Some(SubCommand::Fleet { command: None }) => run_fleet_health(&cli, format).await,
         Some(SubCommand::Fleet { command: Some(FleetSubCommand::Check) }) => {
-            let refused = flotilla_projections::fleet_health::check(query_installer_health(&cli).await)
-                .map_err(|error| color_eyre::eyre::eyre!(error))?;
-            for line in refused {
-                eprintln!("{line}");
-            }
-            Ok(())
+            flotilla_projections::fleet_health::check(query_installer_health(&cli).await).map_err(|error| color_eyre::eyre::eyre!(error))
         }
         Some(SubCommand::Fleet { command: Some(FleetSubCommand::Spread) }) => {
             let result = query_installer_health(&cli).await;

@@ -85,14 +85,7 @@ async fn tui_shows_convoys_from_daemon() {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let config = test_config(tmp.path().join("config"));
 
-    let daemon = InProcessDaemon::new(
-        vec![],
-        Arc::clone(&config),
-        fake_discovery(false),
-        HostName::new("local"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon = InProcessDaemon::new(vec![], Arc::clone(&config), fake_discovery(false), HostName::new("local")).await;
 
     // Subscribe before starting the runtime so we don't miss the first snapshot.
     let mut daemon_rx = daemon.subscribe();
@@ -138,14 +131,7 @@ async fn generated_table_action_completes_work() {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let config = test_config(tmp.path().join("config"));
 
-    let daemon = InProcessDaemon::new(
-        vec![],
-        Arc::clone(&config),
-        fake_discovery(false),
-        HostName::new("local"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon = InProcessDaemon::new(vec![], Arc::clone(&config), fake_discovery(false), HostName::new("local")).await;
 
     let mut daemon_rx = daemon.subscribe();
 

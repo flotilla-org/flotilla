@@ -16,7 +16,7 @@ use flotilla_daemon_api::daemon::DaemonHandle;
 use flotilla_protocol::versions::{Interface, VersionRange};
 use flotilla_protocol::{
     Command, ConnectionRole, DaemonEvent, LeafFire, LeafWaitFailure, Message, NodeId, QueryCursor, QueryId, ReplayCursor, RepoInfo,
-    Request, Response, ResponseResult, StatusResponse, StreamKey, SurfaceDeclaration, TopologyResponse,
+    Request, Response, ResponseResult, StatusResponse, StreamKey, SurfaceDeclaration,
 };
 #[cfg(unix)]
 use flotilla_transport::message::connect_unix_message_session;
@@ -270,10 +270,15 @@ impl SocketDaemon {
 
     /// Connect as a crew process whose identity variables are `crew_claims` rather than this
     /// process's own environment: the claims [`crew_claims_from`](flotilla_protocol::crew_claims_from)
-    /// takes from a crew's launch environment.
-    pub async fn connect_with_crew_claims(socket_path: &Path, crew_claims: BTreeMap<String, String>) -> Result<Arc<Self>, String> {
+    /// takes from a crew's launch environment. `interface` is the one the socket serves: a crew in a
+    /// vessel speaks [`Interface::Vessel`] on its environment socket, as the CLI pushed there does.
+    pub async fn connect_with_crew_claims(
+        socket_path: &Path,
+        interface: Interface,
+        crew_claims: BTreeMap<String, String>,
+    ) -> Result<Arc<Self>, String> {
         let session = connect_unix_message_session(socket_path).await?;
-        let hello = do_client_hello_with_surface(&session, socket_interface(socket_path), None, crew_claims);
+        let hello = do_client_hello_with_surface(&session, interface, None, crew_claims);
         let daemon_build_id = tokio::time::timeout(HELLO_HANDSHAKE_TIMEOUT, hello).await.map_err(|_| {
             format!(
                 "daemon at {} accepted the connection but did not complete the Hello handshake within {}s",
@@ -379,9 +384,6 @@ impl SocketDaemon {
                         }
                         Message::Hello { .. } => {
                             warn!("received unexpected hello from daemon");
-                        }
-                        Message::Peer(_) => {
-                            warn!("received unexpected peer envelope from daemon");
                         }
                     },
                     Ok(None) => {
@@ -1169,8 +1171,7 @@ fn handle_event(event: DaemonEvent, ctx: &EventContext) {
         | DaemonEvent::RepoRefreshCompleted { .. }
         | DaemonEvent::CommandStarted { .. }
         | DaemonEvent::CommandFinished { .. }
-        | DaemonEvent::CommandStepUpdate { .. }
-        | DaemonEvent::PeerStatusChanged { .. } => {
+        | DaemonEvent::CommandStepUpdate { .. } => {
             send_event(event_tx, event);
         }
         DaemonEvent::LeafFired(fire) => {
@@ -1312,7 +1313,6 @@ impl DaemonHandle for SocketDaemon {
                     | DaemonEvent::CommandStarted { .. }
                     | DaemonEvent::CommandFinished { .. }
                     | DaemonEvent::CommandStepUpdate { .. }
-                    | DaemonEvent::PeerStatusChanged { .. }
                     | DaemonEvent::ResultSet(_)
                     | DaemonEvent::ResultDelta(_)
                     | DaemonEvent::LeafFired(_)
@@ -1367,13 +1367,6 @@ impl DaemonHandle for SocketDaemon {
         match into_success_response(self.request(Request::GetStatus).await?)? {
             Response::GetStatus(status) => Ok(status),
             other => Err(format!("unexpected response for get_status: {other:?}")),
-        }
-    }
-
-    async fn get_topology(&self) -> Result<TopologyResponse, String> {
-        match into_success_response(self.request(Request::GetTopology).await?)? {
-            Response::GetTopology(topology) => Ok(topology),
-            other => Err(format!("unexpected response for get_topology: {other:?}")),
         }
     }
 }

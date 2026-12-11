@@ -1,5 +1,5 @@
 use flotilla_daemon_api::daemon::DaemonHandle;
-use flotilla_protocol::{Command, DaemonEvent, RepoInfo, StatusResponse, TopologyResponse};
+use flotilla_protocol::{Command, DaemonEvent, RepoInfo, StatusResponse};
 use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
 
@@ -38,8 +38,5 @@ impl DaemonHandle for StubDaemon {
     }
     async fn get_status(&self) -> Result<StatusResponse, String> {
         Ok(StatusResponse { repos: vec![] })
-    }
-    async fn get_topology(&self) -> Result<TopologyResponse, String> {
-        Err("unused".into())
     }
 }

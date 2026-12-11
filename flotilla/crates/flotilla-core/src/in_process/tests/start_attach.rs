@@ -14,14 +14,9 @@ use crate::testkits::discovery::fake_discovery;
 async fn fixture() -> (Arc<InProcessDaemon>, ResourceReads, tempfile::TempDir) {
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"start-attach-test\"\n").unwrap();
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(temp.path())),
-        fake_discovery(false),
-        HostName::new("local"),
-        Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon =
+        InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), fake_discovery(false), HostName::new("local"))
+            .await;
     let resources = daemon.resource_reads();
     (daemon, resources, temp)
 }

@@ -29,8 +29,8 @@ use flotilla_protocol::{
     ExplainedHold, ExplainedLeafFiring, ExplainedSettlement, ExplainedSubscription, ExplainedUnclaimedWork, ExplainedUnmetExpectation,
     FleetHealthResponse, FleetHostRow, FleetHostStaleness, FleetListResponse, FleetListRow, FleetReplicaStatus, FleetStaleness,
     FulfilmentHarness, FulfilmentListResponse, FulfilmentModel, FulfilmentRow, HostListResponse, HostName, HostProvidersResponse,
-    HostStatusResponse, HostSummary, NodeId, PeerConnectionState, ProjectListEntry, ProjectListRepository, ProjectListResponse,
-    ResourceRef, Subject, SubjectKind, ViewAddress,
+    HostStatusResponse, HostSummary, NodeId, ProjectListEntry, ProjectListRepository, ProjectListResponse, ResourceRef, Subject,
+    SubjectKind, ViewAddress,
 };
 use flotilla_provider_runtime::ObservationError;
 use flotilla_read_surface::ResourceReads;
@@ -621,36 +621,13 @@ impl ReadProjections<'_> {
         local_host_id: Option<String>,
         now: DateTime<Utc>,
     ) -> Result<FleetHealthResponse, String> {
-        let configured_hosts = self
-            .config
-            .load_hosts()
-            .map(|hosts| hosts.hosts.into_iter().filter(|(_, host)| !host.ssh_host).collect::<HashMap<_, _>>())
-            .unwrap_or_default();
-        let configured_names =
-            configured_hosts.values().map(|remote| HostName::new(remote.expected_host_name.clone())).collect::<HashSet<_>>();
-        let configured_by_node = configured_hosts
-            .values()
-            .filter_map(|remote| remote.expected_node_id.clone().map(|node_id| (node_id, HostName::new(remote.expected_host_name.clone()))))
-            .collect::<HashMap<_, _>>();
-
-        let mut host_rows = BTreeMap::<HostName, (bool, bool, PeerConnectionState)>::new();
+        let mut host_rows = BTreeMap::<HostName, (bool, bool)>::new();
         for entry in host_list.hosts {
-            let configured = entry.configured || configured_names.contains(&entry.host_name);
-            host_rows
-                .entry(entry.host_name)
-                .and_modify(|row| {
-                    row.0 |= entry.is_local;
-                    row.1 |= configured;
-                    if entry.connection_status == PeerConnectionState::Connected {
-                        row.2 = PeerConnectionState::Connected;
-                    }
-                })
-                .or_insert((entry.is_local, configured, entry.connection_status));
+            let row = host_rows.entry(entry.host_name).or_default();
+            row.0 |= entry.is_local;
+            row.1 |= entry.linked;
         }
-        for host in configured_names {
-            host_rows.entry(host).or_insert((false, true, PeerConnectionState::Disconnected));
-        }
-        host_rows.entry(self.host_name.clone()).or_insert((true, false, PeerConnectionState::Connected));
+        host_rows.entry(self.host_name.clone()).or_insert((true, true));
 
         let mut statuses = HashMap::<HostName, ResourceHostStatus>::new();
         let mut host_syncs = HashMap::<HostName, DateTime<Utc>>::new();
@@ -676,7 +653,7 @@ impl ReadProjections<'_> {
         }
         // All fleet views select the most recently followed self-report when multiple origins name one host.
         let streams = self.fleet.change_streams(now);
-        for (host, report) in replicated_host_reports(&resource_hosts, self.host_registry, &configured_by_node, &streams).await {
+        for (host, report) in replicated_host_reports(&resource_hosts, self.host_registry, &streams).await {
             host_refs.insert(report.host_id, host.clone());
             if let Some(followed_at) = report.followed_at {
                 host_syncs.insert(host.clone(), followed_at);
@@ -731,7 +708,7 @@ impl ReadProjections<'_> {
                     .or_insert(row.surface_state);
             }
             let mut rows = Vec::with_capacity(host_rows.len());
-            for (host, (is_local, configured, link)) in host_rows {
+            for (host, (is_local, linked)) in host_rows {
                 let status = statuses.get(&host);
                 let last_sync = host_syncs.get(&host).copied();
                 let heartbeat_at = status.and_then(|status| status.heartbeat_at);
@@ -748,7 +725,7 @@ impl ReadProjections<'_> {
                     FleetHostStaleness::Unknown
                 };
                 let observation_agreement =
-                    fleet_observation_agreement(&link, heartbeat_at, heartbeat_fresh, daemon_generation.as_deref(), is_local);
+                    fleet_observation_agreement(linked, heartbeat_at, heartbeat_fresh, daemon_generation.as_deref(), is_local);
                 let (crew_count, convoys) = counts.remove(&host).unwrap_or_default();
                 let surface_states = flotilla_protocol::FleetSurfaceCounts {
                     available: surface_by_convoy
@@ -785,8 +762,7 @@ impl ReadProjections<'_> {
                         .fulfilments(fulfilments_by_host.remove(&host).unwrap_or_default())
                         .host(host)
                         .is_local(is_local)
-                        .configured(configured)
-                        .link(link)
+                        .linked(linked)
                         .maybe_daemon_generation(daemon_generation)
                         .maybe_interface_versions(status.and_then(|status| status.interface_versions.clone()))
                         .maybe_heartbeat_at(heartbeat_at)
@@ -980,16 +956,11 @@ impl ReadProjections<'_> {
             .await
             .map_err(|error| error.to_string())?;
         let streams = self.fleet.change_streams(now);
-        let mut replicated_hosts = replicated_host_reports(&host_sources, self.host_registry, &HashMap::new(), &streams)
+        let replicated_hosts = replicated_host_reports(&host_sources, self.host_registry, &streams)
             .await
             .into_iter()
             .map(|(host, report)| (host, (report.followed_at, report.status.and_then(|status| status.daemon_generation))))
             .collect::<HashMap<_, _>>();
-        let configured_hosts = self
-            .config
-            .load_hosts()
-            .map(|hosts| hosts.hosts.into_iter().filter(|(_, host)| !host.ssh_host).collect::<HashMap<_, _>>())
-            .unwrap_or_default();
         let failures = self.fleet.replication_failures(now);
         let mut replication_failures_by_host = HashMap::<HostName, Vec<ResourceReplicationFailure>>::new();
         for (peer, peer_failures) in failures {
@@ -998,20 +969,6 @@ impl ReadProjections<'_> {
                 .entry(host)
                 .or_default()
                 .extend(peer_failures.into_iter().map(|(kind, message)| ResourceReplicationFailure { kind, message }));
-        }
-        for (label, remote) in configured_hosts {
-            let host = HostName::new(remote.expected_host_name);
-            let replication_failures = replication_failures_by_host.remove(&host).unwrap_or_default();
-            let replication_error = format_resource_replication_failures(&replication_failures);
-            let (last_sync, generation) = replicated_hosts.remove(&host).unwrap_or_default();
-            let (reachable, message) = match last_sync {
-                Some(last_sync) => (replica_sync_is_fresh(last_sync, now) && replication_error.is_none(), replication_error),
-                None => {
-                    let unsynced = format!("replica source '{label}' has not synced yet");
-                    (false, join_replica_errors(Some(&unsynced), replication_error.as_deref()))
-                }
-            };
-            replicas.push(FleetReplicaStatus { change_stream: None, host, reachable, last_sync, generation, message });
         }
         for (host, (last_sync, generation)) in replicated_hosts {
             let replication_error =

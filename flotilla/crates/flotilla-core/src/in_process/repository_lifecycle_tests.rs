@@ -84,14 +84,8 @@ fn observed_checkout_provider_lifetimes(tc: hegel::TestCase) {
         let mut discovery = fake_discovery(false);
         discovery.factories.vcs =
             vec![Box::new(CountingVcsFactory { inner: FakeVcsFactory::new(FakeVcsState::builder(path).build()), probes: probes.clone() })];
-        let daemon = InProcessDaemon::new(
-            Vec::new(),
-            Arc::new(ConfigStore::with_base(temp.path())),
-            discovery,
-            HostName::new("test"),
-            std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-        )
-        .await;
+        let daemon =
+            InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), discovery, HostName::new("test")).await;
         // The engine's readings, which a running daemon always has.
         super::tests::test_engine(&daemon);
         let repository = RepositorySpec::remote("https://github.com/example/lifetime").expect("repository");
@@ -158,14 +152,7 @@ async fn generic_checkout_executes_without_presentation_roots() {
     let state = FakeVcsState::builder(path).checkout("main").path(path).is_main(true).build().build();
     let mut discovery = fake_discovery(false);
     discovery.factories.vcs = vec![Box::new(FakeVcsFactory::new(state.clone()))];
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(temp.path())),
-        discovery,
-        HostName::new("test"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon = InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), discovery, HostName::new("test")).await;
     // The engine's readings, which a running daemon always has.
     super::tests::test_engine(&daemon);
     let spec = RepositorySpec::remote("https://github.com/acme/commands").expect("repository");
@@ -262,14 +249,7 @@ async fn project_issue_binding_keeps_conditional_lease_after_checkout_removal() 
         parse_first_dotted_version,
     )));
     discovery.factories.issue_trackers = vec![Box::new(GitHubIssueProviderFactory)];
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(temp.path())),
-        discovery,
-        HostName::new("test"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon = InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), discovery, HostName::new("test")).await;
     // The engine's readings, which a running daemon always has.
     super::tests::test_engine(&daemon);
     let spec = RepositorySpec::remote("https://github.com/acme/issues").expect("repository");
@@ -335,14 +315,7 @@ async fn checkout_provider_watch_follows_namespace_changes() {
     let path = Path::new("/checkouts/namespace");
     let mut discovery = fake_discovery(false);
     discovery.factories.vcs = vec![Box::new(FakeVcsFactory::new(FakeVcsState::builder(path).build()))];
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(temp.path())),
-        discovery,
-        HostName::new("test"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon = InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), discovery, HostName::new("test")).await;
     // The engine's readings, which a running daemon always has.
     super::tests::test_engine(&daemon);
     let spec = RepositorySpec::remote("https://github.com/example/namespace").expect("repository");
@@ -404,14 +377,7 @@ async fn project_issue_binding_uses_source_forge_instead_of_mirror_transport() {
     std::fs::write(temp.path().join("lab-forgejo-source-token"), "test-token\n").expect("credential");
     let mut discovery = fake_discovery(false);
     discovery.factories.issue_trackers = vec![Box::new(ForgejoIssueProviderFactory::default())];
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(config_dir)),
-        discovery,
-        HostName::new("test"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon = InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(config_dir)), discovery, HostName::new("test")).await;
     // The engine's readings, which a running daemon always has.
     super::tests::test_engine(&daemon);
     let forge = ForgeSpec::builder()
@@ -497,14 +463,8 @@ async fn github_observation_credential_failure_is_visible_and_recovers() {
         fake_discovery_with_provider_set(FakeDiscoveryProviders::default().with_issue_tracker(Arc::new(FakeIssueProvider::new())));
     discovery.runner = Arc::new(runner);
     discovery.observation_credentials = Default::default();
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(temp.path())),
-        discovery,
-        HostName::new("test-host"),
-        Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon =
+        InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), discovery, HostName::new("test-host")).await;
     // The engine's readings, which a running daemon always has.
     super::tests::test_engine(&daemon);
     let resources = daemon.resource_reads();

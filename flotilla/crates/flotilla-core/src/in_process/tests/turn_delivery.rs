@@ -92,7 +92,6 @@ async fn turn_delivery_reopens_work_and_stages_credentials_before_queuing_every_
             Arc::new(ConfigStore::with_base(temp.path())),
             fake_discovery(false),
             HostName::new("test-host"),
-            std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
         )
         .await;
         let resources = daemon.resource_reads();

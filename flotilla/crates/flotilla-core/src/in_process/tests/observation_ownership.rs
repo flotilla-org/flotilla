@@ -76,7 +76,6 @@ async fn three_host_forge_observation_has_one_owner_and_replicates_facts() {
                 FakeDiscoveryProviders::default().with_issue_tracker(provider.clone()).with_change_request(requests.clone()),
             ),
             HostName::new(name),
-            std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
         )
         .await;
         super::test_engine(&daemon);

@@ -30,7 +30,6 @@ async fn standing_backing_inspection_accepts_durable_pre_provisioning_failure() 
         Arc::clone(&config),
         fake_discovery_with_provider_set(FakeDiscoveryProviders::new()),
         HostName::new("dinghy"),
-        std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
     )
     .await;
     let convoy = launch_standing(
@@ -70,7 +69,6 @@ async fn standing_backing_inspection_accepts_local_absence_only_after_startup_ob
         Arc::clone(&config),
         fake_discovery_with_provider_set(FakeDiscoveryProviders::new()),
         HostName::new("dinghy"),
-        std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
     )
     .await;
     let convoy = launch_standing(
@@ -149,7 +147,6 @@ async fn standing_backing_inspection_trusts_live_docker_over_failed_resource_pha
         Arc::clone(&config),
         fake_discovery_with_provider_set(FakeDiscoveryProviders::new()),
         HostName::new("dinghy"),
-        std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
     )
     .await;
     // A standing convoy's environments are those its vessels hold.
@@ -236,7 +233,6 @@ async fn fresh_daemon_readopts_running_environment_from_shared_store_and_backing
             Arc::clone(&config),
             fake_discovery_with_provider_set(FakeDiscoveryProviders::new()),
             flotilla_protocol::HostName::new("udder"),
-            std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
         )
         .await;
         let env_id = EnvironmentId::new("env-governor-govern");
@@ -266,7 +262,6 @@ async fn fresh_daemon_readopts_running_environment_from_shared_store_and_backing
             Arc::clone(&config),
             fake_discovery_with_provider_set(FakeDiscoveryProviders::new()),
             flotilla_protocol::HostName::new("udder"),
-            std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
         )
         .await;
         assert!(restarted.environment_registry_for_environment(&env_id).is_none(), "fresh daemon starts without ephemeral registration");
@@ -359,7 +354,6 @@ async fn teardown_begun_while_the_pass_lists_containers_is_not_a_loss() {
         Arc::clone(&config),
         fake_discovery_with_provider_set(FakeDiscoveryProviders::new()),
         flotilla_protocol::HostName::new("udder"),
-        std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
     )
     .await;
     let host_ref = daemon.local_host_id().expect("local host identity").to_string();
@@ -422,7 +416,6 @@ async fn environment_readoption_marks_missing_container_lost() {
         Arc::clone(&config),
         fake_discovery_with_provider_set(FakeDiscoveryProviders::new()),
         flotilla_protocol::HostName::new("udder"),
-        std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
     )
     .await;
     let env_id = EnvironmentId::new("env-dead");
@@ -463,7 +456,6 @@ async fn a_failed_environment_names_the_engine_checkouts_made_in_it() {
         Arc::clone(&config),
         fake_discovery_with_provider_set(FakeDiscoveryProviders::new()),
         flotilla_protocol::HostName::new("udder"),
-        std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
     )
     .await;
     let env_id = EnvironmentId::new("env-failed");
@@ -513,7 +505,6 @@ async fn transient_environment_liveness_error_remains_ready_for_retry() {
         Arc::clone(&config),
         fake_discovery_with_provider_set(FakeDiscoveryProviders::new()),
         flotilla_protocol::HostName::new("udder"),
-        std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
     )
     .await;
     let env_id = EnvironmentId::new("env-transient");
@@ -551,7 +542,6 @@ async fn failed_environment_readoption_does_not_block_a_live_sibling() {
         Arc::clone(&config),
         fake_discovery_with_provider_set(FakeDiscoveryProviders::new()),
         flotilla_protocol::HostName::new("udder"),
-        std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
     )
     .await;
     let bad_id = EnvironmentId::new("env-bad");
@@ -618,7 +608,6 @@ async fn a_restored_agent_reconciles_its_environment_on_the_signal() {
         Arc::clone(&config),
         fake_discovery_with_provider_set(FakeDiscoveryProviders::new()),
         flotilla_protocol::HostName::new("udder"),
-        std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
     )
     .await;
     let env_id = EnvironmentId::new("env-restored");
@@ -699,7 +688,6 @@ async fn cloud_unknown_does_not_abort_gone_sibling() {
         config.clone(),
         fake_discovery_with_provider_set(FakeDiscoveryProviders::new()),
         HostName::new("controller"),
-        Arc::new(crate::peer::HostPeerOverlay::default()),
     )
     .await;
     let address: flotilla_address::Address = "account:cloud/provider:cloud".parse().unwrap();
@@ -766,7 +754,6 @@ async fn startup_adoption_reports_every_absent_backing_lost_at_once() {
         config.clone(),
         fake_discovery_with_provider_set(FakeDiscoveryProviders::new()),
         HostName::new("controller"),
-        Arc::new(crate::peer::HostPeerOverlay::default()),
     )
     .await;
     let address: flotilla_address::Address = "account:cloud/provider:cloud".parse().unwrap();
@@ -902,7 +889,6 @@ async fn docker_readoption_restores_the_daemon_forward() {
         Arc::clone(&config),
         fake_discovery_with_provider_set(FakeDiscoveryProviders::new()),
         flotilla_protocol::HostName::new("udder"),
-        std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
     )
     .await;
     let env_id = EnvironmentId::new("env-forwarded");
@@ -990,7 +976,6 @@ async fn undescribed_cloud_backing_is_discarded(spec: flotilla_resources::Enviro
         config.clone(),
         fake_discovery_with_provider_set(FakeDiscoveryProviders::new()),
         HostName::new("controller"),
-        Arc::new(crate::peer::HostPeerOverlay::default()),
     )
     .await;
     let destroyed = Arc::new(AtomicBool::new(false));
@@ -1134,7 +1119,6 @@ async fn a_vessel_captured_before_its_writable_base_exists_trusts_the_proxy() {
         config.clone(),
         fake_discovery_with_provider_set(FakeDiscoveryProviders::new()),
         HostName::new("controller"),
-        Arc::new(crate::peer::HostPeerOverlay::default()),
     )
     .await;
     let base = temp.path().join("vessel").join("flotilla-config");

@@ -454,7 +454,6 @@ pub async fn standing_ensure_admission_uses_default_branch_observed_only_on_non_
         Arc::new(ConfigStore::with_base(temp.path())),
         fake_discovery(false),
         HostName::new("root-b"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
     install_engine(&daemon);
@@ -670,7 +669,6 @@ pub async fn off_home_driver_admits_an_ensure_from_replicated_project_definition
         Arc::new(ConfigStore::with_base(driver_temp.path())),
         fake_discovery(false),
         HostName::new("driver"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
     install_engine(&driver);

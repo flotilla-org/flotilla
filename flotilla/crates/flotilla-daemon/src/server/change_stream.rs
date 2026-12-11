@@ -12,7 +12,7 @@ use std::{
 
 use bytes::Bytes;
 use flotilla_core::in_process::InProcessDaemon;
-use flotilla_protocol::versions::Interface;
+use flotilla_protocol::{versions::Interface, NodeId};
 use flotilla_schema::{Code, KindCode, Timestamp};
 use flotilla_schema_sqlite::{
     stream::{self, Follower, Frame, Service, FRAMING, HEADER_LEN},
@@ -246,25 +246,35 @@ impl Replication {
     }
 
     /// Follows `home` through the front door whose local endpoint is `door`, unless it is followed
-    /// there already.
-    pub fn follow(&self, home: &str, door: PathBuf) {
+    /// there already. The home is linked while it is followed.
+    pub async fn follow(&self, home: &str, door: PathBuf) {
         if home == self.daemon.node_id().as_str() {
             return;
         }
-        let mut followed = self.followed.lock().expect("followed homes");
-        if followed.get(home).is_some_and(|following| following.door == door) {
-            return;
+        {
+            let mut followed = self.followed.lock().expect("followed homes");
+            if followed.get(home).is_some_and(|following| following.door == door) {
+                return;
+            }
+            info!(%home, door = %door.display(), "following a home through its front door");
+            let task = tokio::spawn(follow(
+                Arc::clone(&self.daemon),
+                home.to_owned(),
+                door.clone(),
+                self.holds.clone(),
+                Arc::clone(&self.metrics),
+            ));
+            followed.insert(home.to_owned(), Following { door, _task: AbortOnDropHandle::new(task) });
         }
-        info!(%home, door = %door.display(), "following a home through its front door");
-        let task =
-            tokio::spawn(follow(Arc::clone(&self.daemon), home.to_owned(), door.clone(), self.holds.clone(), Arc::clone(&self.metrics)));
-        followed.insert(home.to_owned(), Following { door, _task: AbortOnDropHandle::new(task) });
+        self.daemon.set_home_linked(&NodeId::new(home), true).await;
     }
 
     /// Stops following `home`: its front door is withdrawn or unreachable.
-    pub fn unfollow(&self, home: &str) {
-        if self.followed.lock().expect("followed homes").remove(home).is_some() {
+    pub async fn unfollow(&self, home: &str) {
+        let removed = self.followed.lock().expect("followed homes").remove(home).is_some();
+        if removed {
             info!(%home, "stopped following a home: its front door is gone");
+            self.daemon.set_home_linked(&NodeId::new(home), false).await;
         }
     }
 
@@ -346,7 +356,7 @@ fn report(daemon: &InProcessDaemon, service: &Service, home: &str, result: &Resu
             message: format!("{}; asking its front door again in {}s", error.message, wait.as_secs()),
         },
     };
-    daemon.report_change_stream(&flotilla_protocol::NodeId::new(home), update);
+    daemon.report_change_stream(&NodeId::new(home), update);
 }
 
 /// The wait before asking a door again after `failures` failed rounds in a row, or as long as the
@@ -363,7 +373,7 @@ fn backoff(failures: u32, retry_after: Option<Duration>) -> Duration {
 async fn follow(daemon: Arc<InProcessDaemon>, home: String, door: PathBuf, holds: StreamHolds, metrics: Arc<ReplicationLoadMetrics>) {
     use flotilla_projections::fleet::ChangeStreamUpdate;
     let service = daemon.decided_store();
-    let node = flotilla_protocol::NodeId::new(&home);
+    let node = NodeId::new(&home);
     daemon.report_change_stream(&node, ChangeStreamUpdate::Progress(service.watermark(&home).expect("cached watermark").home_seq));
     let mut failures: u32 = 0;
     loop {

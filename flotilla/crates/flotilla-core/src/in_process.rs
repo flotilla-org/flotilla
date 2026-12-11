@@ -89,9 +89,9 @@ use flotilla_protocol::{
     AttachBinding, CanonicalHostId, CliListKind, CliListResponse, CliListRow, Command, CommandAction, CommandValue, ConvoyExplanation,
     CrewCommandContext, CrewListResponse, DaemonEvent, DispatchQueueResponse, EnvironmentId, FleetHealthResponse, FleetListResponse,
     FulfilmentListResponse, HostListResponse, HostName, HostProviderStatus, HostProvidersResponse, HostStatusResponse, HostSummary, NodeId,
-    NodeInfo, PeerConnectionState, PrincipalRef, ProjectListResponse, ProviderData, ProviderInfo, QueryCursor, RepoIdentity, RepoInfo,
-    RepoProvidersResponse, RepoSummary, ResolvedAttachPlan, ResourceRef, StatusResponse, StreamKey, SurfaceDeclaration, TopologyResponse,
-    TopologyRoute, AGENT_ADAPTER_PROVIDER_CATEGORY, TERMINAL_POOL_PROVIDER_CATEGORY,
+    NodeInfo, PrincipalRef, ProjectListResponse, ProviderData, ProviderInfo, QueryCursor, RepoIdentity, RepoInfo, RepoProvidersResponse,
+    RepoSummary, ResolvedAttachPlan, ResourceRef, StatusResponse, StreamKey, SurfaceDeclaration, AGENT_ADAPTER_PROVIDER_CATEGORY,
+    TERMINAL_POOL_PROVIDER_CATEGORY,
 };
 use flotilla_resources::{
     host_direct_environment_name, observed_change_request_subjects, ChangeRequest as ResourceChangeRequest,
@@ -148,15 +148,8 @@ use flotilla_discovery::DiscoveryRuntime;
 use flotilla_engine_convoys::{convoy_engine::ConvoyEngine, convoy_records::EngineConvoyRecords, convoys::Convoys};
 use flotilla_engine_messages::records::MessageRecords;
 use flotilla_environment::environment::EnvironmentHandle;
-use flotilla_executor::executor;
-use flotilla_executor::executor::checkout::CheckoutResolutionScope;
-use flotilla_executor::step::RemoteStepBatchRequest;
-use flotilla_executor::step::RemoteStepExecutor;
-use flotilla_executor::step::RemoteStepProgressSink;
-use flotilla_executor::step::StepOutcome;
-use flotilla_executor::step::StepResolver;
 use flotilla_issue_tracker::IssueProvider;
-use flotilla_paths::path_context::{canonical_or_original, DaemonHostPath, ExecutionEnvironmentPath};
+use flotilla_paths::path_context::{canonical_or_original, ExecutionEnvironmentPath};
 use flotilla_projections::aggregator_projection::AggregatorProjectionState;
 use flotilla_projections::fleet::FleetService;
 use flotilla_projections::host_registry::HostCounts;
@@ -846,8 +839,7 @@ pub struct InProcessDaemon {
     convoy_records: Arc<EngineConvoyRecords>,
     message_receivers: projection_ports::MessageReceivers,
     brief_artifact_writer: Arc<RwLock<Option<Arc<dyn BriefArtifactWriter>>>>,
-    /// Unique identity for this daemon instance, generated at startup.
-    /// Used in peer Hello handshake to detect remote daemon restarts.
+    /// Unique identity for this daemon instance, generated at startup, which its Hello states.
     session_id: uuid::Uuid,
     agent_state_store: flotilla_agent::SharedAgentStateStore,
     /// Socket path for the daemon server — set by the daemon after startup.
@@ -1042,13 +1034,10 @@ impl InProcessDaemon {
             port: self,
             resource_reads: &self.resource_reads,
             manifest_roots: &*self.manifest_roots,
-            config: &self.config,
             active_commands: &self.active_commands,
             observed_checkout_reconciliation: &self.observed_checkout_reconciliation,
             environment_lifecycle: Arc::clone(&self.environment_manager) as Arc<dyn EnvironmentLifecycle>,
             runner: &self.discovery.runner,
-            env: &self.discovery.env,
-            daemon_socket_path: &self.daemon_socket_path,
             host_name: &self.host_name,
             events: action_events::ActionEvents { node_id: &self.node_id, sink: &self.event_sink },
         }
@@ -1072,14 +1061,8 @@ impl InProcessDaemon {
     ///
     /// Returns `Arc<Self>` because daemon-owned background controllers retain
     /// weak references to the process state.
-    pub async fn new(
-        repo_paths: Vec<PathBuf>,
-        config: Arc<ConfigStore>,
-        discovery: DiscoveryRuntime,
-        host_name: HostName,
-        peer_overlay: Arc<dyn flotilla_projections::host_registry::PeerOverlay>,
-    ) -> Arc<Self> {
-        Self::new_with_resource_backend_and_clock(repo_paths, config, discovery, host_name, Arc::new(SystemClock), peer_overlay).await
+    pub async fn new(repo_paths: Vec<PathBuf>, config: Arc<ConfigStore>, discovery: DiscoveryRuntime, host_name: HostName) -> Arc<Self> {
+        Self::new_with_resource_backend_and_clock(repo_paths, config, discovery, host_name, Arc::new(SystemClock)).await
     }
 
     /// The same as [`Self::new`].
@@ -1088,22 +1071,19 @@ impl InProcessDaemon {
         config: Arc<ConfigStore>,
         discovery: DiscoveryRuntime,
         host_name: HostName,
-        peer_overlay: Arc<dyn flotilla_projections::host_registry::PeerOverlay>,
     ) -> Arc<Self> {
-        Self::new(repo_paths, config, discovery, host_name, peer_overlay).await
+        Self::new(repo_paths, config, discovery, host_name).await
     }
 
-    // Construction accepts host-owned peer state alongside its clock.
     pub async fn new_with_resource_backend_and_clock(
         repo_paths: Vec<PathBuf>,
         config: Arc<ConfigStore>,
         discovery: DiscoveryRuntime,
         host_name: HostName,
         clock: Arc<dyn Clock>,
-        peer_overlay: Arc<dyn flotilla_projections::host_registry::PeerOverlay>,
     ) -> Arc<Self> {
         let engine = decided::opener(config.state_dir().as_path());
-        Self::new_composed(repo_paths, config, discovery, host_name, clock, peer_overlay, engine)
+        Self::new_composed(repo_paths, config, discovery, host_name, clock, engine)
             .await
             .expect("compose the daemon with its decided store")
     }
@@ -1118,10 +1098,9 @@ impl InProcessDaemon {
         discovery: DiscoveryRuntime,
         host_name: HostName,
         clock: Arc<dyn Clock>,
-        peer_overlay: Arc<dyn flotilla_projections::host_registry::PeerOverlay>,
         engine: EngineOpener,
     ) -> Result<Arc<Self>, String> {
-        let composed = Self::compose(repo_paths, config, discovery, host_name, clock, peer_overlay, engine);
+        let composed = Self::compose(repo_paths, config, discovery, host_name, clock, engine);
         flotilla_store::load_metrics::inherit_or(DAEMON_STARTUP, composed).await
     }
 
@@ -1132,7 +1111,6 @@ impl InProcessDaemon {
         discovery: DiscoveryRuntime,
         host_name: HostName,
         clock: Arc<dyn Clock>,
-        peer_overlay: Arc<dyn flotilla_projections::host_registry::PeerOverlay>,
         engine: EngineOpener,
     ) -> Result<Arc<Self>, String> {
         use flotilla_discovery::DiscoveryResult;
@@ -1589,7 +1567,6 @@ impl InProcessDaemon {
             host_registry: flotilla_projections::host_registry::HostRegistry::new(
                 NodeInfo::new(local_node_id.clone(), host_name.to_string()),
                 local_host_summary,
-                peer_overlay,
             ),
             local_environment_id: local_environment_id.clone(),
             environment_manager: Arc::clone(&environment_manager),
@@ -1790,19 +1767,9 @@ impl InProcessDaemon {
 
     /// Returns the session ID for this daemon instance.
     ///
-    /// Generated once at startup via `Uuid::new_v4()`. Used in peer Hello
-    /// handshake so peers can detect daemon restarts.
+    /// Generated once at startup via `Uuid::new_v4()`; the daemon's Hello states it.
     pub fn session_id(&self) -> uuid::Uuid {
         self.session_id
-    }
-
-    /// Identity is available without collecting descriptive observations.
-    pub fn local_host_identity(&self) -> flotilla_protocol::HostIdentity {
-        flotilla_protocol::HostIdentity {
-            environment_id: EnvironmentId::host(self.environment_manager.local_host_id().clone()),
-            host_name: Some(self.host_name.clone()),
-            node: NodeInfo::new(self.node_id.clone(), self.host_name.to_string()),
-        }
     }
 
     pub async fn local_host_summary(&self) -> HostSummary {
@@ -2850,9 +2817,20 @@ impl InProcessDaemon {
         self.discovered_checkouts.clone()
     }
 
-    /// Returns the current connection status for a peer host.
-    pub async fn peer_connection_status(&self, node_id: &NodeId) -> PeerConnectionState {
-        self.host_registry.peer_connection_status(node_id).await
+    /// Whether this host follows `home`'s log now, through an available Binding of its front door.
+    pub fn follows_home(&self, home: &NodeId) -> bool {
+        self.message_primitives().followed_homes().contains(home.as_str())
+    }
+
+    /// The other homes whose logs this host follows now.
+    pub fn followed_homes(&self) -> Vec<NodeId> {
+        self.message_primitives().followed_homes().into_iter().map(NodeId::new).collect()
+    }
+
+    /// Tells this host's subscribers that `home` is linked, or no longer is: replication follows it
+    /// through an available Binding of its front door, or has stopped.
+    pub async fn set_home_linked(&self, home: &NodeId, linked: bool) {
+        self.host_registry.set_linked(home, linked, &|event| self.event_sink.emit(event)).await;
     }
 
     /// Removes every record this host holds of `home`, as the change stream's follower does before
@@ -2884,47 +2862,8 @@ impl InProcessDaemon {
         .map_err(|error| error.to_string())
     }
 
-    pub async fn connected_peer_node_ids(&self) -> Vec<NodeId> {
-        let mut peers =
-            self.host_registry.connected_peer_summaries().await.into_iter().map(|summary| summary.node.node_id).collect::<Vec<_>>();
-        peers.sort();
-        peers.dedup();
-        peers
-    }
-
-    pub async fn set_configured_peers(&self, peers: Vec<NodeInfo>) {
-        let remote_counts = HashMap::new();
-        self.host_registry
-            .set_configured_peers(peers, &remote_counts, &|e| {
-                self.event_sink.emit(e);
-            })
-            .await;
-    }
-
-    pub async fn set_peer_host_identities(&self, identities: HashMap<EnvironmentId, flotilla_protocol::HostIdentity>) {
-        let projection = self.host_registry.description_projection.lock().await;
-        self.host_registry
-            .sync_peer_identities(identities, &|event| {
-                self.event_sink.emit(event);
-            })
-            .await;
-        drop(projection);
-        if let Err(error) = self.refresh_resource_host_summaries().await {
-            warn!(%error, "refresh resource host descriptions failed");
-        }
-    }
-
-    pub async fn publish_peer_identity(&self, identity: flotilla_protocol::HostIdentity) {
-        let _projection = self.host_registry.description_projection.lock().await;
-        self.host_registry
-            .publish_peer_identity(identity, &|event| {
-                self.event_sink.emit(event);
-            })
-            .await;
-    }
-
     /// HostRegistry holds a presentation cache only: descriptions originate in
-    /// the resource store, connectivity and routes originate in the transport.
+    /// the resource store, and links in replication.
     pub async fn refresh_resource_host_summaries(&self) -> Result<(), String> {
         // Serialize list-and-project passes so a slower old read cannot replace a
         // newer description published by the watch or a concurrent query.
@@ -2938,7 +2877,7 @@ impl InProcessDaemon {
             .collect();
         // Embedded InProcessDaemon callers can query before runtime registers a
         // Host/heartbeat. Bootstrap only until resource-backed observations exist.
-        if !summaries.contains_key(&self.local_host_identity().environment_id) {
+        if !summaries.contains_key(&self.local_environment_id) {
             let local = self.refresh_local_host_summary().await;
             summaries.insert(local.environment_id.clone(), local);
         }
@@ -2950,36 +2889,8 @@ impl InProcessDaemon {
         Ok(())
     }
 
-    /// Legacy presentation fixtures; production descriptions come from Host status.
-    pub async fn set_peer_host_summaries(&self, summaries: HashMap<EnvironmentId, HostSummary>) {
-        let remote_counts = HashMap::new();
-        self.host_registry
-            .set_peer_host_summaries(summaries, &remote_counts, &|e| {
-                self.event_sink.emit(e);
-            })
-            .await;
-    }
-
-    pub async fn publish_peer_connection_status(&self, node: &NodeInfo, status: PeerConnectionState) {
-        let remote_counts = HashMap::new();
-        self.host_registry
-            .publish_peer_connection_status(node, status, &remote_counts, &|e| {
-                self.event_sink.emit(e);
-            })
-            .await;
-    }
-
     pub fn report_change_stream(&self, home: &NodeId, update: flotilla_projections::fleet::ChangeStreamUpdate) {
         self.fleet.report_change_stream(home, update);
-    }
-
-    /// Legacy presentation fixtures; production descriptions come from Host status.
-    pub async fn publish_peer_summary(&self, summary: HostSummary) {
-        self.host_registry
-            .publish_peer_summary(summary, &|e| {
-                self.event_sink.emit(e);
-            })
-            .await;
     }
 
     pub async fn remote_placement_host(
@@ -3094,16 +3005,16 @@ impl InProcessDaemon {
             }
         };
 
-        let last_seen_at =
+        // The record's home is the origin of the replica this host holds.
+        let replica =
             self.keyed::<ResourceConvoy>().get_read(&namespace, &record_name).await.ok().and_then(|source| match source.provenance {
-                flotilla_resources::ResourceProvenance::Replica { last_synced_at, .. } => Some(last_synced_at),
+                flotilla_resources::ResourceProvenance::Replica { origin_root, last_synced_at } => Some((origin_root, last_synced_at)),
                 flotilla_resources::ResourceProvenance::Local => None,
             });
-
-        let node_id = self.host_registry.node_id_for_host_name(&home).await?.ok_or_else(|| {
-            convoy_home_unreachable_message(&namespace, &record_name, &home, last_seen_at, "no routed node address found for host")
-        })?;
-        Ok(Some(ExistingConvoyTarget { home, node_id, namespace, record_name, last_seen_at }))
+        let Some((node_id, last_seen_at)) = replica else {
+            return Err(convoy_home_unreachable_message(&namespace, &record_name, &home, None, "this host holds no replica of it"));
+        };
+        Ok(Some(ExistingConvoyTarget { home, node_id, namespace, record_name, last_seen_at: Some(last_seen_at) }))
     }
 
     pub async fn has_authoritative_convoy(&self, namespace: &str, name: &str) -> Result<bool, String> {
@@ -3112,10 +3023,6 @@ impl InProcessDaemon {
             Err(ResourceError::NotFound { .. }) => Ok(false),
             Err(error) => Err(error.to_string()),
         }
-    }
-
-    pub async fn set_topology_routes(&self, routes: Vec<TopologyRoute>) {
-        self.host_registry.set_topology_routes(routes).await;
     }
 
     async fn local_host_counts(&self) -> HashMap<EnvironmentId, HostCounts> {
@@ -3155,8 +3062,7 @@ impl InProcessDaemon {
 
     /// Returns the paths of all locally tracked repos.
     ///
-    /// Only local repo paths, not remote/virtual ones. Used by the outbound
-    /// task to send local state to a newly connected peer.
+    /// Only local repo paths, not remote/virtual ones.
     pub async fn tracked_repo_paths(&self) -> Vec<PathBuf> {
         self.repos.read().await.values().flat_map(RepoState::local_paths).collect()
     }
@@ -3210,11 +3116,7 @@ impl InProcessDaemon {
         }
     }
 
-    async fn resolve_checkout_selector(
-        &self,
-        selector: &flotilla_protocol::CheckoutSelector,
-        scope: &CheckoutResolutionScope,
-    ) -> Result<(PathBuf, String), String> {
+    async fn resolve_checkout_selector(&self, selector: &flotilla_protocol::CheckoutSelector) -> Result<(PathBuf, String), String> {
         let namespace = self.provisioning_namespace().await;
         let checkouts = flotilla_admission::repository_addressing::local_checkouts_with_lifecycle_reads(
             &self.discovered_checkouts,
@@ -3238,12 +3140,6 @@ impl InProcessDaemon {
             if !matched {
                 continue;
             }
-            // These are local facts; remote targeting remains a router concern.
-            if matches!(scope, CheckoutResolutionScope::RemoteAny)
-                || matches!(scope, CheckoutResolutionScope::Host(host) if host != &self.host_name)
-            {
-                continue;
-            }
             let root = self
                 .local_checkout_for_repository(checkout.spec.repo_ref())
                 .await?
@@ -3260,19 +3156,13 @@ impl InProcessDaemon {
     async fn resolve_repo_for_command(&self, command: &Command) -> Result<PathBuf, String> {
         use flotilla_protocol::CommandAction;
 
-        let checkout_scope = match (&command.provisioning_target, command.node_id.as_ref()) {
-            (Some(flotilla_protocol::ProvisioningTarget::Host { host }), _) => CheckoutResolutionScope::Host(host.clone()),
-            (_, Some(node_id)) if *node_id != self.node_id => CheckoutResolutionScope::RemoteAny,
-            _ => CheckoutResolutionScope::Any,
-        };
-
         match &command.action {
             CommandAction::Checkout { repo, .. } => self.resolve_repo_selector(repo).await.map_err(String::from),
             CommandAction::RemoveCheckout { checkout, .. } => {
                 if let Some(selector) = command.context_repo.as_ref() {
                     self.resolve_repo_selector(selector).await.map_err(String::from)
                 } else {
-                    self.resolve_checkout_selector(checkout, &checkout_scope).await.map(|(repo, _)| repo)
+                    self.resolve_checkout_selector(checkout).await.map(|(repo, _)| repo)
                 }
             }
             CommandAction::Refresh { repo: Some(selector) } => self.resolve_repo_selector(selector).await.map_err(String::from),
@@ -3708,8 +3598,7 @@ impl InProcessDaemon {
 
         self.repos.write().await.get_mut(&identity).expect("inserted virtual presentation").repository_key = repository_key;
 
-        // Virtual repos are not persisted to config — they come and go
-        // with peer connections.
+        // Virtual repos are not persisted to config.
 
         info!(repo = %synthetic_path.display(), "added virtual repo");
         self.event_sink.emit(DaemonEvent::RepoTracked(Box::new(repo_info)));
@@ -3721,10 +3610,6 @@ impl InProcessDaemon {
     ///
     /// Mirrors host events into daemon-owned host state so replay/query paths
     /// can use a single authoritative source of truth.
-    ///
-    /// For peer status changes, prefer [`publish_peer_connection_status`](Self::publish_peer_connection_status)
-    /// which emits both a `PeerStatusChanged` and a `HostSnapshot` for live subscribers.
-    /// Calling `send_event(PeerStatusChanged)` directly only updates replay state.
     pub fn send_event(&self, event: DaemonEvent) {
         self.host_registry.apply_event(&event);
         self.event_sink.emit(event);
@@ -5261,6 +5146,43 @@ impl InProcessDaemon {
             .map(|host| host.object))
     }
 
+    /// The home of `host`'s daemon: where the Host record of that name, written by its daemon, is
+    /// homed. `None` when no such record is held here.
+    pub async fn home_of_host(&self, host: &flotilla_protocol::qualified_path::HostId) -> Result<Option<NodeId>, String> {
+        let namespace = self.provisioning_namespace().await;
+        let hosts =
+            self.resource_reads.listed::<flotilla_resources::Host>().sources(&namespace).await.map_err(|error| error.to_string())?;
+        Ok(hosts
+            .into_iter()
+            .filter(|source| matches!(source.object.spec.connection, flotilla_resources::HostConnection::Daemon))
+            .find(|source| source.object.metadata.name == host.as_str())
+            .map(|source| match source.provenance {
+                ResourceProvenance::Local => self.node_id.clone(),
+                ResourceProvenance::Replica { origin_root, .. } => NodeId::new(origin_root.as_str()),
+            }))
+    }
+
+    /// The range of the host-to-host interface `home`'s daemon declares in its Host record, when
+    /// that record is held here and states one.
+    pub async fn home_hosts_versions(&self, home: &str) -> Option<flotilla_protocol::versions::VersionRange> {
+        let host = self.home_host(home).await.ok()??;
+        flotilla_protocol::versions::Interface::Hosts.stated_in(host.status?.interface_versions.as_deref()?)
+    }
+
+    /// A command this daemon follows while it runs elsewhere: its id among this daemon's
+    /// commands, and the token [`Self::cancel_typed`] cancels it with.
+    pub async fn start_followed_command(&self) -> (u64, CancellationToken) {
+        let id = self.next_command_id.fetch_add(1, Ordering::Relaxed);
+        let token = CancellationToken::new();
+        self.active_commands.lock().await.insert(id, token.clone());
+        (id, token)
+    }
+
+    /// Ends following command `id`, once its outcome is known.
+    pub async fn end_followed_command(&self, id: u64) {
+        self.active_commands.lock().await.remove(&id);
+    }
+
     /// How `home` is named to a person: its daemon's host. With no Host of it held here, the name
     /// the way to it gives (Tender's trusted-member name), and the home itself when neither is known.
     pub async fn home_named(&self, home: &str) -> String {
@@ -5689,16 +5611,6 @@ impl InProcessDaemon {
         Ok((provider, source))
     }
 
-    pub async fn execute_with_remote_executor(
-        &self,
-        command: Command,
-        remote_executor: Arc<dyn RemoteStepExecutor>,
-    ) -> Result<u64, String> {
-        flotilla_store::load_metrics::inherit_or(COMMANDS, self.execute_impl(command, remote_executor, true, None))
-            .await
-            .map_err(String::from)
-    }
-
     pub async fn execute_for_principal(&self, command: Command, principal_ref: Option<PrincipalRef>) -> Result<u64, String> {
         let caller =
             principal_ref.map(|principal_ref| flotilla_protocol::CommandCaller { principal_ref, process: None, crew: None, host: None });
@@ -5728,7 +5640,7 @@ impl InProcessDaemon {
         command: Command,
         caller: Option<flotilla_protocol::CommandCaller>,
     ) -> Result<u64, flotilla_protocol::DispatcherError> {
-        let execution = self.execute_impl(command, Arc::new(flotilla_executor::step::UnsupportedRemoteStepExecutor), false, caller);
+        let execution = self.execute_impl(command, caller);
         flotilla_store::load_metrics::inherit_or(COMMANDS, execution).await
     }
 
@@ -5814,43 +5726,6 @@ impl InProcessDaemon {
         }
 
         providers
-    }
-
-    pub async fn execute_remote_step_batch(
-        &self,
-        request: RemoteStepBatchRequest,
-        progress_sink: Arc<dyn RemoteStepProgressSink>,
-        cancel: CancellationToken,
-    ) -> Result<Vec<StepOutcome>, String> {
-        let repository = self.repository_for_selector(&flotilla_protocol::RepoSelector::Identity(request.repo_identity.clone())).await?;
-        let local_repo_path = self
-            .local_checkout_for_repository(&repository.spec.key())
-            .await?
-            .ok_or_else(|| format!("Repository {} has no observed checkout on this host", repository.spec.key()))?;
-        let registry = self.execution_registry(&repository, &local_repo_path).await?;
-        let providers_data = Arc::new(self.executor_provider_data(&request.repo_identity, &local_repo_path, &registry).await);
-
-        let config_base = DaemonHostPath::new(self.config.base_path().as_path());
-        let daemon_socket_path = self.daemon_socket_path.read().await.clone().map(DaemonHostPath::new);
-        let resolver = executor::ExecutorStepResolver {
-            repo: executor::RepoExecutionContext {
-                identity: request.repo_identity.clone(),
-                root: ExecutionEnvironmentPath::new(&local_repo_path),
-            },
-            registry,
-            providers_data,
-            runner: Arc::clone(&self.discovery.runner),
-            env: Arc::clone(&self.discovery.env),
-            config_base,
-            daemon_socket_path,
-
-            local_host: self.host_name.clone(),
-            environment_lifecycle: Arc::clone(&self.environment_manager) as Arc<dyn EnvironmentLifecycle>,
-            vcs_resolver: self.self_weak.upgrade().ok_or("VCS resolver daemon unavailable")?
-                as Arc<dyn flotilla_vcs::vcs::CheckoutVcsResolver>,
-        };
-
-        execute_local_remote_step_batch(self.node_id.clone(), request, progress_sink, cancel, &resolver).await
     }
 
     /// Returns the admitted record, or the delivered message that suppresses it (ADR 0055). A
@@ -5976,17 +5851,15 @@ impl InProcessDaemon {
     async fn execute_impl(
         &self,
         command: Command,
-        remote_executor: Arc<dyn RemoteStepExecutor>,
-        allow_remote_host: bool,
         caller: Option<flotilla_protocol::CommandCaller>,
     ) -> Result<u64, flotilla_protocol::DispatcherError> {
         let dispatching_principal_ref = caller.as_ref().map(|caller| caller.principal_ref.clone());
         let command_node_id = command.node_id.clone().unwrap_or_else(|| self.node_id.clone());
         debug!(
-            %command_node_id, local_node = %self.node_id, %allow_remote_host,
+            %command_node_id, local_node = %self.node_id,
             desc = %command.description(), "execute_impl"
         );
-        if !allow_remote_host && command_node_id != self.node_id {
+        if command_node_id != self.node_id {
             return Err(format!("remote command routing not implemented yet for node {command_node_id}").into());
         }
 
@@ -6116,73 +5989,8 @@ impl InProcessDaemon {
             _ => {}
         }
 
-        self.executor_actions().execute_provider_action(id, command, command_node_id, remote_executor).await.map_err(Into::into)
+        self.executor_actions().execute_provider_action(id, command).await.map_err(Into::into)
     }
-}
-
-async fn execute_local_remote_step_batch(
-    local_host: NodeId,
-    request: RemoteStepBatchRequest,
-    progress_sink: Arc<dyn RemoteStepProgressSink>,
-    cancel: CancellationToken,
-    resolver: &dyn StepResolver,
-) -> Result<Vec<StepOutcome>, String> {
-    let mut outcomes = Vec::new();
-    let step_count = request.steps.len();
-
-    for (index, step) in request.steps.into_iter().enumerate() {
-        if step.host.node_id() != &local_host {
-            return Err(format!("remote step {} targets {:?}, expected remote node {}", index, step.host, local_host));
-        }
-        if cancel.is_cancelled() {
-            return Err("cancelled".into());
-        }
-
-        progress_sink
-            .emit(flotilla_executor::step::RemoteStepProgressUpdate {
-                batch_step_index: index,
-                batch_step_count: step_count,
-                description: step.description.clone(),
-                status: flotilla_protocol::StepStatus::Started,
-            })
-            .await;
-
-        let outcome = resolver.resolve(&step.description, &step.host, step.action, &outcomes).await;
-        if cancel.is_cancelled() {
-            return Err("cancelled".into());
-        }
-
-        match outcome {
-            Ok(step_outcome) => {
-                let status = match &step_outcome {
-                    StepOutcome::Skipped => flotilla_protocol::StepStatus::Skipped,
-                    _ => flotilla_protocol::StepStatus::Succeeded,
-                };
-                progress_sink
-                    .emit(flotilla_executor::step::RemoteStepProgressUpdate {
-                        batch_step_index: index,
-                        batch_step_count: step_count,
-                        description: step.description,
-                        status,
-                    })
-                    .await;
-                outcomes.push(step_outcome);
-            }
-            Err(message) => {
-                progress_sink
-                    .emit(flotilla_executor::step::RemoteStepProgressUpdate {
-                        batch_step_index: index,
-                        batch_step_count: step_count,
-                        description: step.description,
-                        status: flotilla_protocol::StepStatus::Failed { message: message.clone() },
-                    })
-                    .await;
-                return Err(message);
-            }
-        }
-    }
-
-    Ok(outcomes)
 }
 
 impl InProcessDaemon {
@@ -6422,10 +6230,6 @@ impl DaemonHandle for InProcessDaemon {
         }
         Ok(StatusResponse { repos: summaries })
     }
-
-    async fn get_topology(&self) -> Result<TopologyResponse, String> {
-        Ok(self.host_registry.get_topology().await)
-    }
 }
 
 impl InProcessDaemon {
@@ -6608,8 +6412,8 @@ impl executor_actions::ExecutorActionPort for InProcessDaemon {
             None => Err("operator reconciliation is unavailable before runtime startup".to_string()),
         }
     }
-    async fn peer_connection_status(&self, node_id: &NodeId) -> PeerConnectionState {
-        InProcessDaemon::peer_connection_status(self, node_id).await
+    async fn follows_home(&self, home: &NodeId) -> bool {
+        InProcessDaemon::follows_home(self, home)
     }
     async fn forget_home(&self, home: &NodeId) -> Result<(), String> {
         InProcessDaemon::forget_home(self, home).await

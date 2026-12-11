@@ -198,9 +198,10 @@ impl DaemonRuntime {
         let daemon_work: Arc<dyn ProcessComponent> = Arc::new(DaemonWork(Arc::downgrade(&daemon)));
         // Messages reach another home at its front door, through this account's Tender.
         let tender = options.tender_runtime.clone().unwrap_or_else(|| Err("this daemon runs without Tender".to_owned()));
-        daemon.install_owner_calls(Arc::new(front_door_call::FrontDoorCalls::new(Arc::new(front_door_call::TenderDoors::new(
-            &daemon, tender,
-        )))))?;
+        daemon.install_owner_calls(Arc::new(front_door_call::FrontDoorCalls::new(
+            &daemon,
+            Arc::new(front_door_call::TenderDoors::new(&daemon, tender)),
+        )))?;
         phase("set_provisioning_namespace", daemon.set_provisioning_namespace(options.namespace.clone())).await;
         let aggregator_projection_state = phase("aggregator_projection_state", daemon.aggregator_projection_state()).await;
         let daemon_config = config.load_daemon_config()?;

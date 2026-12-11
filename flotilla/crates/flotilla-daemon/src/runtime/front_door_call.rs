@@ -1,28 +1,33 @@
 //! Another home's flotillad front door, reached through the Binding this account's Tender holds of
-//! its publication: the way a message is admitted at, and an operator command run at, the home
-//! that owns it. This host's Tender says whether its Binding reaches it. The home sees the call as
-//! this host's, by the name its Trusted Group gives this host's instance.
+//! its publication: the way a command is run at, and a message admitted at, the home that owns it.
+//! This host's Tender says whether its Binding reaches it. The home sees the call as this host's,
+//! by the name its Trusted Group gives this host's instance, acting for the caller the call names.
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Weak},
-    time::Duration,
 };
 
 use async_trait::async_trait;
+use bytes::Bytes;
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_core::owner_calls::{Called, OwnerCalls};
-use flotilla_daemon_api::daemon::DaemonHandle;
-use flotilla_protocol::{result_set::front_door_home, Command, CommandAction, CommandValue};
+use flotilla_protocol::{
+    call::{CallEvent, CommandCall},
+    result_set::front_door_home,
+    versions::{Interface, HEADER},
+};
+use http_body_util::BodyExt;
+use rigging_http_wire::{Encoding, Items};
 use tender_types::{api::BindingEntry, BindingState, UnavailableReason};
 
 use super::tender_link::TenderControl;
 
-/// How another home's front door is opened.
+/// Where other homes' front doors are.
 #[async_trait]
 pub trait FrontDoors: Send + Sync {
-    /// A client of `home`'s front door, or why it is known unreachable.
-    async fn open(&self, home: &str) -> Result<Arc<dyn DaemonHandle>, String>;
+    /// The local endpoint of `home`'s front door, or why it is known unreachable.
+    async fn door(&self, home: &str) -> Result<PathBuf, String>;
 
     /// The name of the host behind `home`'s front door, if this host's way there knows one.
     async fn name_of(&self, _home: &str) -> Option<String> {
@@ -30,37 +35,94 @@ pub trait FrontDoors: Send + Sync {
     }
 }
 
-/// Calls other homes' front doors, as `doors` opens them.
+/// Calls other homes' front doors, as `doors` finds them.
 pub struct FrontDoorCalls {
+    daemon: Weak<InProcessDaemon>,
     doors: Arc<dyn FrontDoors>,
 }
 
 impl FrontDoorCalls {
-    pub fn new(doors: Arc<dyn FrontDoors>) -> Self {
-        Self { doors }
+    pub fn new(daemon: &Arc<InProcessDaemon>, doors: Arc<dyn FrontDoors>) -> Self {
+        Self { daemon: Arc::downgrade(daemon), doors }
     }
 }
 
 #[async_trait]
 impl OwnerCalls for FrontDoorCalls {
-    /// Runs `action` at `home`'s front door, waiting `deadline` for its answer.
-    async fn call(&self, home: &str, action: CommandAction, deadline: Duration) -> Called {
-        // Tender and the home behind it are other processes: the runtime waits on them as its own work.
-        let _busy = rigging_process::busy::busy();
-        let client = match self.doors.open(home).await {
-            Ok(client) => client,
+    async fn call(&self, home: &str, call: CommandCall, progress: &mut (dyn FnMut(CallEvent) + Send)) -> Called {
+        let Some(daemon) = self.daemon.upgrade() else { return Called::Unreachable("the daemon is shutting down".into()) };
+        let named = daemon.home_named(home).await;
+        if let Some(theirs) = daemon.home_hosts_versions(home).await {
+            if let Err(refusal) = Interface::Hosts.agree(theirs, "this host", &named) {
+                return Called::Incompatible(refusal.to_string());
+            }
+        }
+        let door = match self.doors.door(home).await {
+            Ok(door) => door,
             Err(reason) => return Called::Unreachable(reason),
         };
-        let command = Command::builder().action(action).build();
-        match tokio::time::timeout(deadline, flotilla_client::wait_for_command(&*client, command, |_| {})).await {
-            Ok(Ok(value)) => Called::Answered(Box::new(value)),
-            Ok(Err(error)) => Called::Answered(Box::new(CommandValue::Error { message: error })),
-            Err(_) => Called::Unanswered,
+        match run(&door, &call, progress).await {
+            Ok(called) => called,
+            Err(reason) => Called::Unreachable(format!("{}: {reason}", door_of(&named, home))),
         }
     }
 
     async fn name_of(&self, home: &str) -> Option<String> {
         self.doors.name_of(home).await
+    }
+}
+
+/// Makes `call` at the front door whose local endpoint is `door`, following its progress until
+/// its outcome. `Err` is a call that was never answered: the door could not be reached.
+async fn run(door: &Path, call: &CommandCall, progress: &mut (dyn FnMut(CallEvent) + Send)) -> Result<Called, String> {
+    let body = Encoding::Cbor.encode(call)?;
+    let stream = flotilla_transport::traffic::connect_unix(door).await.map_err(|error| error.to_string())?;
+    let (mut sender, connection) =
+        hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream)).await.map_err(|error| error.to_string())?;
+    // The connection ends with this call: dropping the call closes it, which cancels the command.
+    let _connection = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(connection));
+    let mut request = hyper::Request::post("/v1/commands");
+    // The caller's trace continues at the home.
+    for (name, value) in flotilla_tracing::inject() {
+        request = request.header(name, value);
+    }
+    let request = request
+        .header(hyper::header::HOST, "flotilla.local")
+        .header(hyper::header::ACCEPT, Encoding::Cbor.sequence_type())
+        .header(hyper::header::CONTENT_TYPE, Encoding::Cbor.content_type())
+        .header(HEADER, Interface::Hosts.range().to_string())
+        .body(http_body_util::Full::new(Bytes::from(body)))
+        .map_err(|error| error.to_string())?;
+    let response = sender.send_request(request).await.map_err(|error| error.to_string())?;
+    let status = response.status();
+    let mut body = response.into_body();
+    if !status.is_success() {
+        let refusal = body.collect().await.map(|body| body.to_bytes()).unwrap_or_default();
+        let message = flotilla_cbor::from_slice::<serde_json::Value>(&refusal, &rigging_http_wire::LIMITS)
+            .ok()
+            .or_else(|| serde_json::from_slice(&refusal).ok())
+            .and_then(|refusal| refusal.get("message").and_then(serde_json::Value::as_str).map(str::to_owned))
+            .unwrap_or_else(|| status.to_string());
+        return Ok(Called::Refused(message));
+    }
+    let mut items = Items::new(Encoding::Cbor);
+    loop {
+        match body.frame().await {
+            None => return Ok(Called::Lost("its front door ended the call before the command finished".into())),
+            Some(Err(error)) => return Ok(Called::Lost(format!("its front door's call broke: {error}"))),
+            Some(Ok(frame)) => {
+                let Ok(data) = frame.into_data() else { continue };
+                items.push(&data);
+            }
+        }
+        loop {
+            match items.take::<CallEvent>() {
+                Ok(None) => break,
+                Ok(Some(CallEvent::Finished { result })) => return Ok(Called::Answered(Box::new(result))),
+                Ok(Some(event)) => progress(event),
+                Err(error) => return Ok(Called::Lost(format!("its front door's call is unreadable: {error}"))),
+            }
+        }
     }
 }
 
@@ -88,10 +150,17 @@ impl TenderDoors {
         let members = control.trusted().await.ok()?;
         members.into_iter().find(|member| member.fingerprint == owner).map(|member| member.instance.name)
     }
+}
 
-    /// The local endpoint of the Binding that reaches `home`'s front door, or why none does.
-    async fn front_door(&self, named: &str, home: &str) -> Result<PathBuf, String> {
-        let door = door_of(named, home);
+#[async_trait]
+impl FrontDoors for TenderDoors {
+    async fn name_of(&self, home: &str) -> Option<String> {
+        self.member_name(home).await
+    }
+
+    async fn door(&self, home: &str) -> Result<PathBuf, String> {
+        let daemon = self.daemon.upgrade().ok_or("the daemon is shutting down")?;
+        let door = door_of(&daemon.home_named(home).await, home);
         let runtime = self.tender.as_ref().map_err(|reason| format!("this host reaches no Tender instance: {reason}"))?;
         let bindings = TenderControl::open(runtime)?
             .bindings()
@@ -115,22 +184,6 @@ impl TenderDoors {
             Some((BindingState::Revoked, _)) => Err(format!("{door}: its audience no longer admits this machine")),
             None => Err(format!("{door}: this host holds no Binding of it")),
         }
-    }
-}
-
-#[async_trait]
-impl FrontDoors for TenderDoors {
-    async fn name_of(&self, home: &str) -> Option<String> {
-        self.member_name(home).await
-    }
-
-    async fn open(&self, home: &str) -> Result<Arc<dyn DaemonHandle>, String> {
-        let daemon = self.daemon.upgrade().ok_or("the daemon is shutting down")?;
-        let named = daemon.home_named(home).await;
-        let socket = self.front_door(&named, home).await?;
-        let client =
-            flotilla_client::SocketDaemon::connect(&socket).await.map_err(|error| format!("{}: {error}", door_of(&named, home)))?;
-        Ok(client)
     }
 }
 

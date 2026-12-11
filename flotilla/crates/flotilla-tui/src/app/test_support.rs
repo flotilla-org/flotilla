@@ -12,7 +12,7 @@ use flotilla_config::ConfigStore;
 use flotilla_daemon_api::daemon::DaemonHandle;
 use flotilla_protocol::{
     qualified_path::HostId, Command, CommandValue, DaemonEvent, EnvironmentId, HostName, HostSummary, NodeId, NodeInfo, ProvisioningTarget,
-    RepoInfo, RepoLabels, StatusResponse, StreamKey, TopologyResponse,
+    RepoInfo, RepoLabels, StatusResponse, StreamKey,
 };
 use tokio::sync::{broadcast, Semaphore};
 use tui_input::Input;
@@ -63,7 +63,7 @@ fn insert_stub_local_host(model: &mut TuiModel) {
             environment_id: environment_id.clone(),
             host_name: host_name.clone(),
             is_local: true,
-            status: super::PeerStatus::Connected,
+            linked: true,
             summary: HostSummary {
                 environment_id,
                 host_name: Some(host_name.clone()),
@@ -134,10 +134,6 @@ impl DaemonHandle for StubDaemon {
 
     async fn get_status(&self) -> Result<StatusResponse, String> {
         Ok(StatusResponse { repos: vec![] })
-    }
-
-    async fn get_topology(&self) -> Result<TopologyResponse, String> {
-        Err("stub".into())
     }
 }
 

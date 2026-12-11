@@ -131,7 +131,6 @@ async fn bound_admission_prioritizes_typed_limit_over_misleading_diagnostic() {
         Arc::new(ConfigStore::with_base(temp.path())),
         fake_discovery_with_runner(false, runner.clone()),
         HostName::new("test-host"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
     let resources = daemon.resource_reads();
@@ -174,7 +173,6 @@ async fn live_bound_observation_batches_two_repositories_and_caches_rate_limit()
         Arc::new(ConfigStore::with_base(temp.path())),
         fake_discovery_with_runner(false, runner.clone()),
         HostName::new("test-host"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
     let resources = daemon.resource_reads();
@@ -341,7 +339,6 @@ async fn pr_submission_observation_case(rate_limited: bool, missing_artifact: bo
         Arc::new(ConfigStore::with_base(temp.path())),
         fake_discovery_with_runner(false, runner.clone()),
         HostName::new("test-host"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
     let resources = daemon.resource_reads();

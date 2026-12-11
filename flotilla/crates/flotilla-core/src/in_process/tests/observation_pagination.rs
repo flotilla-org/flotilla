@@ -85,7 +85,6 @@ async fn source_pagination_fairness_survives_provider_rediscovery() {
         Arc::new(ConfigStore::with_base(temp.path())),
         fake_discovery_with_runner(false, runner.clone()),
         HostName::new("test-host"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
     let resources = daemon.resource_reads();

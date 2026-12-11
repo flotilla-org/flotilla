@@ -1,10 +1,10 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::HashMap,
     os::unix::fs::MetadataExt,
     path::PathBuf,
     sync::{
-        atomic::{AtomicU64, AtomicUsize, Ordering},
-        Arc, Mutex as StdMutex,
+        atomic::{AtomicUsize, Ordering},
+        Arc,
     },
     time::Duration as StdDuration,
 };
@@ -19,136 +19,45 @@ use flotilla_discovery_testkit::git_process_discovery;
 use flotilla_discovery_testkit::init_git_repo_with_remote;
 use flotilla_environment::environment::EnvironmentProvisionError;
 use flotilla_protocol::{
-    commands::{CrewPromiseOperation, DaemonLogQuery},
-    qualified_path::QualifiedPath,
+    commands::CrewPromiseOperation,
     result_set::{QueryChanges, QueryId, ResultDelta},
     versions::{Interface, VersionRange},
-    AgentEventType, AgentHarness, AgentHookEvent, AgentStatus, AttachBinding, AttachableId, CheckoutTarget, Command, CommandAction,
-    CommandPeerEvent, CommandValue, ConfigLabel, ConvoyStartIntent, CrewCommandContext, DaemonEvent, EnvironmentId, HostName,
-    HostProviderStatus, HostSummary, Message, NodeId, NodeInfo, PeerConnectionState, PeerWireMessage, QueryCursor, RepoIdentity,
-    RepoSelector, Request, ResourceCursor, Response, ResponseResult, RoutedPeerMessage, StepAction, StepExecutionContext, StepOutcome,
-    StepStatus, StreamKey, AGENT_ADAPTER_PROVIDER_CATEGORY, TERMINAL_POOL_PROVIDER_CATEGORY,
+    AgentEventType, AgentHarness, AgentHookEvent, AgentStatus, AttachableId, Command, CommandAction, CommandValue, CrewCommandContext,
+    DaemonEvent, EnvironmentId, HostName, Message, NodeId, QueryCursor, RepoIdentity, Request, Response, ResponseResult,
 };
 use flotilla_resources::{
-    Convoy, ConvoySpec, FulfilmentFacts, FulfilmentKind, FulfilmentKindSpec, HarnessFacts, HostSpec, HostStatus, InputMeta,
-    ObservedCheckoutSpec as ResourceObservedCheckoutSpec, ResourceError, Selector, TerminalAttentionState, TerminalBrief,
+    Convoy, ConvoySpec, InputMeta, ObservedCheckoutSpec as ResourceObservedCheckoutSpec, Selector, TerminalAttentionState, TerminalBrief,
     TerminalCrewContext, TerminalSession, TerminalSessionSource, TerminalSessionSpec,
 };
 use flotilla_test_support::TestSocketDir;
 use flotilla_transport::message::{message_session_pair, MessageSession};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, BufWriter},
-    sync::{mpsc, oneshot, watch, Mutex, Notify},
+    sync::{mpsc, oneshot, watch, Notify},
     time::Duration,
 };
-use tokio_util::sync::CancellationToken;
 
 use super::client_connection::QuerySubscriptions;
 use super::handle_client;
 use super::handle_client_session;
 use super::http::serve_test_connection;
-use super::peer_connection::PEER_IDLE_TIMEOUT;
-use super::peer_runtime::forward_with_keepalive_for_test;
-use super::peer_runtime::retry_with_backoff_for_test;
-use super::peer_runtime::send_link_state;
-use super::peer_runtime::ForwardResult;
 use super::publish_socket_path;
-use super::remote_commands::ForwardedCommand;
-use super::remote_commands::ForwardedCommandMap;
-use super::remote_commands::ForwardedCommandState;
-use super::remote_commands::PendingRemoteCancelMap;
-use super::remote_commands::PendingRemoteCommand;
-use super::remote_commands::PendingRemoteCommandMap;
 use super::remote_commands::RemoteCommandRouter;
 use super::request_dispatch::RequestDispatcher;
-use super::shared::sync_peer_query_state;
-use super::shared::write_message;
 use super::AcceptErrorBackoff;
 use super::BoundSocketGuard;
 use super::DaemonServer;
-use super::PeerConnectionEvent;
 use super::ACCEPT_ERROR_INITIAL_BACKOFF;
 use super::ACCEPT_ERROR_MAX_BACKOFF;
 use super::CONNECTION_PREFACE_TIMEOUT;
 use super::HELLO_HANDSHAKE_TIMEOUT;
-use crate::peer::ConnectionDirection;
-use crate::peer::ConnectionMeta;
 use crate::startup::test_support::GatedCredentialPreflight;
 use crate::testkits::engine::engine;
 use crate::testkits::engine::request_session;
 use crate::testkits::engine::run_session;
 use crate::testkits::engine::runtime_terminals;
 use crate::testkits::engine::session_request;
-use crate::testkits::server::apply_convoy_replica_feed;
-use crate::testkits::server::seed_trusted_remote_convoy_project;
 use flotilla_engine_messages_testkit::agent_session_request;
-
-#[tokio::test(start_paused = true)]
-async fn aborting_peer_runtime_releases_connection_and_replication_owners() {
-    use super::{build_remote_command_router, peer_runtime::PeerRuntime};
-    use crate::peer::channel_transport::channel_transport_pair_with_nodes;
-    use crate::peer::PeerTransport;
-
-    // Runtime teardown must release both a live connection loop and the outbound
-    // change-stream task, even while its peer and notification sender live.
-    let (_tmp, daemon) = empty_daemon().await;
-    let manager = Arc::new(Mutex::new(crate::peer::PeerManager::new(daemon.node_id().clone())));
-    let weak_manager = Arc::downgrade(&manager);
-    let remote = NodeInfo::new(NodeId::new("remote"), "remote".to_string());
-    let (local_transport, mut remote_transport) =
-        channel_transport_pair_with_nodes(NodeInfo::new(daemon.node_id().clone(), daemon.host_name().to_string()), remote);
-    remote_transport.connect().await.expect("connect peer transport");
-    let _remote_messages = remote_transport.subscribe().await.expect("subscribe peer transport");
-    manager.lock().await.add_configured_target(ConfigLabel("remote".to_string()), HostName::new("remote"), None, Box::new(local_transport));
-    let router = build_remote_command_router(&daemon, &manager);
-    let (inbound_tx, inbound_rx) = mpsc::channel(256);
-    let (runtime, _connected_tx) =
-        PeerRuntime::new(Arc::clone(&daemon), Arc::clone(&manager), Some(inbound_rx), inbound_tx, router).spawn();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while !daemon.get_topology().await.expect("topology").routes.iter().any(|route| route.connected) {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("peer connected before teardown");
-    drop(manager);
-    runtime.abort();
-    assert!(runtime.await.expect_err("aborted runtime").is_cancelled());
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while weak_manager.upgrade().is_some() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("runtime left connection or replication owners alive");
-}
-
-#[tokio::test(start_paused = true)]
-async fn peer_reconnect_survives_sustained_failures_and_recovers() {
-    const OBSERVED_STALL_ATTEMPT: usize = 732;
-
-    let attempts = Arc::new(AtomicUsize::new(0));
-    let attempts_for_dial = Arc::clone(&attempts);
-    let recovered_attempt = retry_with_backoff_for_test(
-        |_, _| async {},
-        move || {
-            let attempts = Arc::clone(&attempts_for_dial);
-            async move {
-                let attempt = attempts.fetch_add(1, Ordering::SeqCst) + 1;
-                if attempt <= OBSERVED_STALL_ATTEMPT + 1 {
-                    Err("remote unavailable".to_string())
-                } else {
-                    Ok(attempt)
-                }
-            }
-        },
-        |_, _| async {},
-    )
-    .await;
-
-    assert_eq!(recovered_attempt, OBSERVED_STALL_ATTEMPT + 2);
-    assert_eq!(attempts.load(Ordering::SeqCst), OBSERVED_STALL_ATTEMPT + 2);
-}
 
 #[tokio::test]
 async fn socket_guard_does_not_unlink_replacement_listener() {
@@ -284,15 +193,6 @@ async fn resource_http_lists_and_watches_over_a_unix_socket() {
     std::fs::remove_file(&socket_path).expect("remove resource HTTP socket");
 }
 
-use crate::peer::InboundPeerEnvelope;
-use crate::peer::PeerConnectionStatus;
-use crate::peer::PeerManager;
-use crate::peer::PeerSender;
-use crate::peer::PeerTransport;
-use crate::testkits::peer::ensure_test_connection_generation;
-use crate::testkits::peer::BlockingPeerSender;
-use crate::testkits::peer::MockPeerSender;
-
 fn ok_response(msg: Message, expected_id: u64) -> Response {
     match msg {
         Message::Response { id, response } => {
@@ -311,9 +211,13 @@ async fn read_session_message(session: &MessageSession) -> Message {
 }
 
 fn current_client_hello() -> Message {
+    hello_speaking(Interface::ClientSocket)
+}
+
+fn hello_speaking(interface: Interface) -> Message {
     Message::Hello {
-        protocol_version: Interface::ClientSocket.range().current,
-        oldest_version: Some(Interface::ClientSocket.range().oldest),
+        protocol_version: interface.range().current,
+        oldest_version: Some(interface.range().oldest),
         node_id: NodeId::new("client"),
         display_name: flotilla_protocol::hello_display_name("client", "intentionally-different-client-build"),
         session_id: uuid::Uuid::nil(),
@@ -324,12 +228,18 @@ fn current_client_hello() -> Message {
 }
 
 async fn complete_client_hello(session: &MessageSession) {
-    session.write(current_client_hello()).await.expect("write client hello");
+    complete_hello_speaking(session, Interface::ClientSocket).await;
+}
+
+/// A Hello in `interface`, the one the socket serves: a vessel's environment socket serves
+/// [`Interface::Vessel`].
+async fn complete_hello_speaking(session: &MessageSession, interface: Interface) {
+    session.write(hello_speaking(interface)).await.expect("write client hello");
     // The daemon advertises the executable identity independently of version agreement.
     let Message::Hello { protocol_version, oldest_version, display_name, .. } = read_session_message(session).await else {
         panic!("expected daemon Hello");
     };
-    assert_eq!(VersionRange::from_hello(protocol_version, oldest_version), Interface::ClientSocket.range());
+    assert_eq!(VersionRange::from_hello(protocol_version, oldest_version), interface.range());
     assert_eq!(flotilla_protocol::hello_build_id(&display_name), Some(flotilla_daemon_api::build_info::build_id()));
 }
 
@@ -340,32 +250,25 @@ pub(super) async fn empty_daemon() -> (tempfile::TempDir, Arc<InProcessDaemon>) 
 async fn spawn_test_client_handler(
 ) -> (tempfile::TempDir, tokio::net::UnixStream, tokio::task::JoinHandle<()>, Arc<AtomicUsize>, mpsc::UnboundedReceiver<()>) {
     let (tmp, daemon) = empty_daemon().await;
-    let (peer_data_tx, _peer_data_rx) = mpsc::channel(16);
-    let peer_manager = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let (shutdown_request_tx, shutdown_request_rx) = mpsc::unbounded_channel();
     let client_count = Arc::new(AtomicUsize::new(0));
     let client_notify = Arc::new(Notify::new());
-    let (peer_connected_tx, _peer_connected_rx) = mpsc::unbounded_channel::<PeerConnectionEvent>();
     let (client_stream, server_stream) = tokio::net::UnixStream::pair().expect("pair");
 
     let daemon_for_task = Arc::clone(&daemon);
-    let pm = Arc::clone(&peer_manager);
     let count_ref = Arc::clone(&client_count);
     let handle = tokio::spawn(async move {
         let _shutdown_tx = shutdown_tx;
-        let remote_command_router = empty_remote_command_router(&daemon_for_task, &pm);
+        let remote_command_router = empty_remote_command_router(&daemon_for_task);
         handle_client(
             server_stream,
             daemon_for_task,
             shutdown_request_tx,
             shutdown_rx,
-            peer_data_tx,
-            pm,
             remote_command_router,
             count_ref,
             client_notify,
-            peer_connected_tx,
             flotilla_agent::shared_in_memory_agent_state_store(),
             None,
         )
@@ -382,31 +285,24 @@ async fn main_socket_serves_http_and_framed_connections_side_by_side() {
     let sockets = TestSocketDir::new();
     let socket_path = sockets.socket_path("main.sock");
     let listener = tokio::net::UnixListener::bind(&socket_path).expect("bind main socket");
-    let peer_manager = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let accept_daemon = Arc::clone(&daemon);
     let server = tokio::spawn(async move {
         loop {
             let (stream, _) = listener.accept().await.expect("accept");
             let daemon = Arc::clone(&accept_daemon);
-            let peer_manager = Arc::clone(&peer_manager);
             let shutdown_rx = shutdown_rx.clone();
             tokio::spawn(async move {
-                let (peer_data_tx, _peer_data_rx) = mpsc::channel(16);
                 let (shutdown_request_tx, _shutdown_request_rx) = mpsc::unbounded_channel();
-                let (peer_connected_tx, _peer_connected_rx) = mpsc::unbounded_channel::<PeerConnectionEvent>();
-                let remote_command_router = empty_remote_command_router(&daemon, &peer_manager);
+                let remote_command_router = empty_remote_command_router(&daemon);
                 handle_client(
                     stream,
                     daemon,
                     shutdown_request_tx,
                     shutdown_rx,
-                    peer_data_tx,
-                    peer_manager,
                     remote_command_router,
                     Arc::new(AtomicUsize::new(0)),
                     Arc::new(Notify::new()),
-                    peer_connected_tx,
                     flotilla_agent::shared_in_memory_agent_state_store(),
                     None,
                 )
@@ -449,14 +345,7 @@ async fn main_socket_serves_http_and_framed_connections_side_by_side() {
 async fn empty_daemon_named(host_name: &str) -> (tempfile::TempDir, Arc<InProcessDaemon>) {
     let tmp = tempfile::tempdir().expect("tempdir");
     let config = test_config_store(tmp.path().join("config"));
-    let daemon = InProcessDaemon::new(
-        vec![],
-        config,
-        fake_discovery(false),
-        HostName::new(host_name),
-        std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon = InProcessDaemon::new(vec![], config, fake_discovery(false), HostName::new(host_name)).await;
     // Composed with its engine, as the runtime composes a daemon.
     install_engine(&daemon);
     (tmp, daemon)
@@ -517,25 +406,11 @@ pub(super) async fn daemon_with_decided_store(
         fake_discovery(false),
         HostName::new(host_name),
         Arc::new(flotilla_store_testkit::PausedClock::start()),
-        std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
         engine,
     )
     .await
     .expect("compose the daemon with the test's decided store");
     (tmp, daemon)
-}
-
-/// A vessel planner's ports over `reads`, as the runtime hands them.
-fn vessel_planning_reads(reads: &flotilla_read_surface::ResourceReads) -> flotilla_crew::reconcilers::vessel::VesselPlanningReads {
-    flotilla_crew::reconcilers::vessel::VesselPlanningReads {
-        vessels: reads.keyed(),
-        convoys: reads.keyed(),
-        repositories: reads.keyed(),
-        kinds: reads.keyed(),
-        artifacts: reads.keyed(),
-        receivers: crate::kind_reads::receiver_catalog(reads),
-        cascade: crate::kind_reads::cascade_catalog(reads),
-    }
 }
 
 /// The decided store's kinds, to which a test adds its own.
@@ -549,129 +424,12 @@ fn test_config_store(config_dir: PathBuf) -> Arc<ConfigStore> {
     Arc::new(ConfigStore::with_base(config_dir))
 }
 
-type RoutingState = (
-    Arc<Mutex<PeerManager>>,
-    Arc<Mutex<HashMap<u64, PendingRemoteCommand>>>,
-    Arc<Mutex<HashMap<u64, ForwardedCommand>>>,
-    Arc<Mutex<HashMap<u64, oneshot::Sender<Result<(), String>>>>>,
-    Arc<AtomicU64>,
-);
-
-fn empty_routing_state() -> RoutingState {
-    (
-        Arc::new(Mutex::new(PeerManager::new(NodeId::new("local")))),
-        Arc::new(Mutex::new(HashMap::new())),
-        Arc::new(Mutex::new(HashMap::new())),
-        Arc::new(Mutex::new(HashMap::new())),
-        Arc::new(AtomicU64::new(1 << 62)),
-    )
+fn make_remote_command_router(daemon: &Arc<InProcessDaemon>) -> RemoteCommandRouter {
+    RemoteCommandRouter::new(Arc::clone(daemon))
 }
 
-fn make_remote_command_router(
-    daemon: &Arc<InProcessDaemon>,
-    peer_manager: &Arc<Mutex<PeerManager>>,
-    pending_remote_commands: &PendingRemoteCommandMap,
-    forwarded_commands: &ForwardedCommandMap,
-    pending_remote_cancels: &PendingRemoteCancelMap,
-    next_remote_command_id: &Arc<AtomicU64>,
-) -> RemoteCommandRouter {
-    RemoteCommandRouter::new(
-        Arc::clone(daemon),
-        Arc::clone(peer_manager),
-        Arc::clone(pending_remote_commands),
-        Arc::clone(forwarded_commands),
-        Arc::clone(pending_remote_cancels),
-        Arc::clone(next_remote_command_id),
-    )
-}
-
-struct FailingPeerSender;
-
-#[async_trait::async_trait]
-impl PeerSender for FailingPeerSender {
-    async fn send(&self, _msg: PeerWireMessage) -> Result<(), String> {
-        Err("outbound channel closed".to_string())
-    }
-
-    async fn retire(&self, _reason: flotilla_protocol::GoodbyeReason) -> Result<(), String> {
-        Ok(())
-    }
-}
-
-struct CapturePeerSender(Arc<StdMutex<Vec<PeerWireMessage>>>);
-
-#[async_trait::async_trait]
-impl PeerSender for CapturePeerSender {
-    async fn send(&self, message: PeerWireMessage) -> Result<(), String> {
-        self.0.lock().expect("capture sender lock").push(message);
-        Ok(())
-    }
-
-    async fn retire(&self, reason: flotilla_protocol::GoodbyeReason) -> Result<(), String> {
-        self.0.lock().expect("capture sender lock").push(PeerWireMessage::Goodbye { reason });
-        Ok(())
-    }
-}
-
-struct PongingPeerSender {
-    inbound_tx: mpsc::Sender<PeerWireMessage>,
-    ping_count: Arc<AtomicUsize>,
-}
-
-#[async_trait::async_trait]
-impl PeerSender for PongingPeerSender {
-    async fn send(&self, msg: PeerWireMessage) -> Result<(), String> {
-        if let PeerWireMessage::Ping { timestamp } = msg {
-            self.ping_count.fetch_add(1, Ordering::SeqCst);
-            self.inbound_tx.send(PeerWireMessage::Pong { timestamp }).await.map_err(|_| "inbound channel closed".to_string())?;
-        }
-        Ok(())
-    }
-
-    async fn retire(&self, _reason: flotilla_protocol::GoodbyeReason) -> Result<(), String> {
-        Ok(())
-    }
-}
-
-struct FailingPeerTransport;
-
-#[async_trait::async_trait]
-impl PeerTransport for FailingPeerTransport {
-    async fn connect(&mut self) -> Result<(), String> {
-        Ok(())
-    }
-
-    async fn disconnect(&mut self) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn status(&self) -> PeerConnectionStatus {
-        PeerConnectionStatus::Connected
-    }
-
-    fn connection_address(&self) -> String {
-        "ssh://feta.example".to_string()
-    }
-
-    async fn subscribe(&mut self) -> Result<mpsc::Receiver<PeerWireMessage>, String> {
-        let (_tx, rx) = mpsc::channel(1);
-        Ok(rx)
-    }
-
-    fn sender(&self) -> Option<Arc<dyn PeerSender>> {
-        Some(Arc::new(FailingPeerSender))
-    }
-}
-
-pub(super) fn empty_remote_command_router(daemon: &Arc<InProcessDaemon>, peer_manager: &Arc<Mutex<PeerManager>>) -> RemoteCommandRouter {
-    make_remote_command_router(
-        daemon,
-        peer_manager,
-        &Arc::new(Mutex::new(HashMap::new())),
-        &Arc::new(Mutex::new(HashMap::new())),
-        &Arc::new(Mutex::new(HashMap::new())),
-        &Arc::new(AtomicU64::new(1 << 62)),
-    )
+pub(super) fn empty_remote_command_router(daemon: &Arc<InProcessDaemon>) -> RemoteCommandRouter {
+    make_remote_command_router(daemon)
 }
 
 async fn dispatch_request_test(daemon: &Arc<InProcessDaemon>, id: u64, request: Request) -> Message {
@@ -684,15 +442,7 @@ pub(crate) async fn dispatch_request_with_state(
     id: u64,
     request: Request,
 ) -> Message {
-    let (peer_manager, pending_remote_commands, forwarded_commands, pending_remote_cancels, next_remote_command_id) = empty_routing_state();
-    let remote_command_router = make_remote_command_router(
-        daemon,
-        &peer_manager,
-        &pending_remote_commands,
-        &forwarded_commands,
-        &pending_remote_cancels,
-        &next_remote_command_id,
-    );
+    let remote_command_router = make_remote_command_router(daemon);
     let request_dispatcher =
         RequestDispatcher::new(daemon, &remote_command_router, agent_state_store, uuid::Uuid::nil(), QuerySubscriptions::default());
     request_dispatcher.dispatch(id, request).await
@@ -702,43 +452,11 @@ fn node(name: &str) -> NodeId {
     NodeId::new(name)
 }
 
-fn node_info(name: &str) -> NodeInfo {
-    NodeInfo::new(node(name), name)
-}
-
-#[tokio::test]
-async fn write_message_writes_json_line() {
-    let (a, b) = tokio::net::UnixStream::pair().expect("pair");
-    let (_read_half, write_half) = a.into_split();
-    let mut writer = BufWriter::new(write_half);
-
-    let msg = Message::ok_response(9, Response::Refresh);
-    write_message(&mut writer, &msg).await.expect("write_message");
-
-    let mut lines = BufReader::new(b).lines();
-    let line = lines.next_line().await.expect("read line").expect("line");
-    let parsed: Message = serde_json::from_str(&line).expect("parse line as message");
-    match parsed {
-        Message::Response { id, response } => {
-            assert_eq!(id, 9);
-            assert!(matches!(*response, ResponseResult::Ok { response } if matches!(*response, Response::Refresh)));
-        }
-        other => panic!("expected response, got {other:?}"),
-    }
-}
-
 #[tokio::test]
 async fn dispatch_add_list_remove_repo_round_trip() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let config = test_config_store(tmp.path().join("config"));
-    let daemon = InProcessDaemon::new(
-        vec![],
-        config,
-        git_process_discovery(false),
-        HostName::local(),
-        std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon = InProcessDaemon::new(vec![], config, git_process_discovery(false), HostName::local()).await;
     // The engine's readings, which a running daemon always has: discovery reads its clones.
     engine_environments(&daemon);
     let repo_path = tmp.path().join("repo-a");
@@ -779,7 +497,6 @@ fn dropped_daemon_releases_its_decided_store() {
             fake_discovery(false),
             HostName::local(),
             Arc::new(flotilla_store_testkit::PausedClock::start()),
-            Arc::new(crate::peer::HostPeerOverlay::default()),
             crate::runtime::engine_opener(&config),
         )
         .await
@@ -800,14 +517,7 @@ fn dropped_daemon_releases_the_engine_a_test_installed() {
     let config = test_config_store(tmp.path().join("config"));
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
     let decided = runtime.block_on(async {
-        let daemon = InProcessDaemon::new(
-            vec![],
-            config,
-            fake_discovery(false),
-            HostName::local(),
-            Arc::new(crate::peer::HostPeerOverlay::default()),
-        )
-        .await;
+        let daemon = InProcessDaemon::new(vec![], config, fake_discovery(false), HostName::local()).await;
         let engine = Arc::downgrade(&install_engine(&daemon));
         assert!(engine.upgrade().is_some(), "the daemon holds the engine installed in it");
         Arc::downgrade(&daemon.decided_store())
@@ -903,17 +613,6 @@ async fn daemon_server_discovered_checkouts_are_ephemeral_per_restart() {
 async fn dispatch_host_query_methods_round_trip() {
     let (_tmp, daemon) = empty_daemon().await;
     let local_environment_id = daemon.local_host_summary().await.environment_id;
-    daemon
-        .set_topology_routes(vec![flotilla_protocol::TopologyRoute {
-            target: node_info("remote"),
-            next_hop: node_info("relay"),
-            direct: false,
-            connected: true,
-            fallbacks: vec![],
-            last_attempt: None,
-            last_error: None,
-        }])
-        .await;
 
     // Host queries now go through execute() via CommandAction::Query* variants.
     // Test the internal methods directly to validate the data path.
@@ -925,16 +624,6 @@ async fn dispatch_host_query_methods_round_trip() {
 
     let providers = daemon.get_host_providers_internal(&local_environment_id).await.expect("host providers");
     assert_eq!(providers.summary.node.node_id, *daemon.node_id());
-
-    // Topology still has a dedicated Request variant.
-    let topology = dispatch_request_test(&daemon, 43, Request::GetTopology).await;
-    match ok_response(topology, 43) {
-        Response::GetTopology(parsed) => {
-            assert_eq!(parsed.routes.len(), 1);
-            assert_eq!(parsed.routes[0].next_hop.node_id, node("relay"));
-        }
-        other => panic!("expected topology response, got {:?}", other),
-    }
 }
 
 #[tokio::test]
@@ -1324,662 +1013,7 @@ async fn dispatch_agent_hook_no_change_event_is_ok_without_creating_entry() {
 }
 
 #[tokio::test]
-async fn sync_peer_query_state_mirrors_host_summaries_and_routes_into_daemon() {
-    let (_tmp, daemon) = empty_daemon().await;
-    let peer_manager = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
-
-    {
-        let mut pm = peer_manager.lock().await;
-        pm.store_host_identity(flotilla_protocol::HostSummary {
-            environment_id: EnvironmentId::host(flotilla_protocol::qualified_path::HostId::new("remote-host")),
-            host_name: Some(HostName::new("remote")),
-            node: node_info("remote"),
-            system: flotilla_protocol::SystemInfo {
-                home_dir: Some(PathBuf::from("/home/remote")),
-                os: Some("linux".into()),
-                arch: Some("aarch64".into()),
-                cpu_count: Some(4),
-                memory_total_mb: Some(8192),
-                environment: flotilla_protocol::HostEnvironment::Container,
-            },
-            inventory: flotilla_protocol::ToolInventory::default(),
-            providers: vec![],
-            environments: vec![],
-        });
-
-        ensure_test_connection_generation(&mut pm, &NodeId::new("remote"), MockPeerSender::discard);
-    }
-
-    sync_peer_query_state(&peer_manager, &daemon).await;
-
-    let hosts = daemon.list_hosts_internal().await.expect("list hosts after sync");
-    assert!(hosts
-        .hosts
-        .iter()
-        .any(|entry| entry.node.as_ref().is_some_and(|node_info| node_info.node_id == node("remote")) && entry.has_summary));
-
-    let topology = daemon.get_topology().await.expect("topology after sync");
-    assert!(topology.routes.iter().any(|route| route.target.node_id == node("remote") && route.next_hop.node_id == node("remote")));
-}
-
-#[tokio::test]
-async fn sync_peer_query_state_preserves_multiple_host_summaries_for_one_node() {
-    let (_tmp, daemon) = empty_daemon().await;
-    let peer_manager = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
-
-    {
-        let mut pm = peer_manager.lock().await;
-        pm.store_host_identity(flotilla_protocol::HostSummary {
-            environment_id: EnvironmentId::host(flotilla_protocol::qualified_path::HostId::new("remote-host-a")),
-            host_name: Some(HostName::new("remote-a")),
-            node: node_info("remote"),
-            system: flotilla_protocol::SystemInfo { home_dir: Some(PathBuf::from("/home/remote-a")), ..Default::default() },
-            inventory: flotilla_protocol::ToolInventory::default(),
-            providers: vec![],
-            environments: vec![],
-        });
-        pm.store_host_identity(flotilla_protocol::HostSummary {
-            environment_id: EnvironmentId::host(flotilla_protocol::qualified_path::HostId::new("remote-host-b")),
-            host_name: Some(HostName::new("remote-b")),
-            node: node_info("remote"),
-            system: flotilla_protocol::SystemInfo { home_dir: Some(PathBuf::from("/home/remote-b")), ..Default::default() },
-            inventory: flotilla_protocol::ToolInventory::default(),
-            providers: vec![],
-            environments: vec![],
-        });
-
-        ensure_test_connection_generation(&mut pm, &NodeId::new("remote"), MockPeerSender::discard);
-    }
-
-    sync_peer_query_state(&peer_manager, &daemon).await;
-
-    let hosts = daemon.list_hosts_internal().await.expect("list hosts after sync");
-    let remote_hosts: Vec<_> =
-        hosts.hosts.into_iter().filter(|entry| entry.node.as_ref().is_some_and(|node_info| node_info.node_id == node("remote"))).collect();
-    assert_eq!(remote_hosts.len(), 2, "both host environments for the same node should remain visible");
-}
-
-#[tokio::test]
-async fn dispatch_execute_remote_query_routes_through_peer_manager() {
-    // Test dispatch_execute directly on the RemoteCommandRouter level to
-    // verify the peer routing path for remote query commands.
-    let (_tmp, daemon) = empty_daemon().await;
-    let peer_manager = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
-    let pending_remote_commands = Arc::new(Mutex::new(HashMap::new()));
-    let forwarded_commands = Arc::new(Mutex::new(HashMap::new()));
-    let pending_remote_cancels = Arc::new(Mutex::new(HashMap::new()));
-    let next_remote_command_id = Arc::new(AtomicU64::new(1 << 62));
-    let sent = Arc::new(StdMutex::new(Vec::new()));
-    peer_manager.lock().await.register_sender(NodeId::new("feta"), Arc::new(MockPeerSender { sent: Arc::clone(&sent) }));
-    let remote_command_router = make_remote_command_router(
-        &daemon,
-        &peer_manager,
-        &pending_remote_commands,
-        &forwarded_commands,
-        &pending_remote_cancels,
-        &next_remote_command_id,
-    );
-
-    let command_id = remote_command_router
-        .dispatch_execute(
-            Command::builder()
-                .action(CommandAction::QueryHostStatus {
-                    target_environment_id: EnvironmentId::host(flotilla_protocol::qualified_path::HostId::new("feta-host")),
-                })
-                .node_id(node("feta"))
-                .build(),
-        )
-        .await
-        .expect("dispatch_execute should succeed");
-
-    assert!(command_id >= (1 << 62));
-    assert_eq!(pending_remote_commands.lock().await.len(), 1);
-
-    let sent = sent.lock().expect("lock");
-    assert_eq!(sent.len(), 1);
-    match &sent[0] {
-        PeerWireMessage::Routed(RoutedPeerMessage::CommandRequest { requester_node_id, target_node_id, command, .. }) => {
-            assert_eq!(requester_node_id, daemon.node_id());
-            assert_eq!(target_node_id, &node("feta"));
-            assert_eq!(
-                command.as_ref(),
-                &Command::builder()
-                    .action(CommandAction::QueryHostStatus {
-                        target_environment_id: EnvironmentId::host(flotilla_protocol::qualified_path::HostId::new("feta-host"))
-                    })
-                    .node_id(node("feta"))
-                    .build()
-            );
-        }
-        other => panic!("expected routed command request, got {other:?}"),
-    }
-}
-
-#[tokio::test]
-async fn dispatch_execute_remote_resource_watch_routes_through_peer_manager() {
-    let (_tmp, daemon) = empty_daemon().await;
-    let peer_manager = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
-    let pending_remote_commands = Arc::new(Mutex::new(HashMap::new()));
-    let forwarded_commands = Arc::new(Mutex::new(HashMap::new()));
-    let pending_remote_cancels = Arc::new(Mutex::new(HashMap::new()));
-    let next_remote_command_id = Arc::new(AtomicU64::new(1 << 62));
-    let sent = Arc::new(StdMutex::new(Vec::new()));
-    peer_manager.lock().await.register_sender(NodeId::new("feta"), Arc::new(MockPeerSender { sent: Arc::clone(&sent) }));
-    let remote_command_router = make_remote_command_router(
-        &daemon,
-        &peer_manager,
-        &pending_remote_commands,
-        &forwarded_commands,
-        &pending_remote_cancels,
-        &next_remote_command_id,
-    );
-    let cursor = ResourceCursor::from_position("42", Some("generation-a".to_string()));
-
-    let command_id = remote_command_router
-        .dispatch_execute(
-            Command::builder()
-                .action(CommandAction::ResourceWatch {
-                    namespace: "flotilla".into(),
-                    kind: "convoys".into(),
-                    name: Some("demo".into()),
-                    include_replicas: false,
-                    cursor: Some(cursor.clone()),
-                })
-                .node_id(node("feta"))
-                .build(),
-        )
-        .await
-        .expect("dispatch_execute should succeed");
-
-    assert!(command_id >= (1 << 62));
-    assert_eq!(pending_remote_commands.lock().await.len(), 1);
-
-    let sent = sent.lock().expect("lock");
-    assert_eq!(sent.len(), 1);
-    match &sent[0] {
-        PeerWireMessage::Routed(RoutedPeerMessage::CommandRequest { requester_node_id, target_node_id, command, .. }) => {
-            assert_eq!(requester_node_id, daemon.node_id());
-            assert_eq!(target_node_id, &node("feta"));
-            assert_eq!(
-                command.as_ref(),
-                &Command::builder()
-                    .action(CommandAction::ResourceWatch {
-                        namespace: "flotilla".into(),
-                        kind: "convoys".into(),
-                        name: Some("demo".into()),
-                        include_replicas: false,
-                        cursor: Some(cursor),
-                    })
-                    .node_id(node("feta"))
-                    .build()
-            );
-        }
-        other => panic!("expected routed command request, got {other:?}"),
-    }
-}
-
-#[tokio::test]
-async fn dispatch_execute_remote_convoy_failure_names_transport_target_and_cause() {
-    let (_tmp, daemon) = empty_daemon().await;
-    let home = HostName::new("feta");
-    // Feta's launch, last seen when it was admitted there.
-    let decided = daemon.decided_store();
-    let feta = flotilla_provisioning_testkit::other_home_for(&decided, "feta");
-    let feta_convoys = flotilla_engine_convoys_testkit::EngineConvoysHome::over(
-        feta.service(),
-        "flotilla",
-        &flotilla_read_surface::ResourceReads::new(),
-        Arc::new(flotilla_store_testkit::PausedClock::start()),
-        daemon.lifecycle_reads(),
-    );
-    let stranded = feta_convoys
-        .launch(flotilla_engine_convoys_testkit::convoy(
-            "flotilla",
-            "stranded",
-            ConvoySpec::builder().workflow_ref("scratch".to_string()).project_ref("flotilla".to_string()).build(),
-            flotilla_engine_convoys_testkit::single_agent("coder"),
-        ))
-        .await;
-    feta.replicate_to(&decided);
-    apply_convoy_replica_feed(&daemon, "flotilla", &stranded, home.clone()).await;
-    let replica = daemon.resource_reads().keyed::<Convoy>().get_read("flotilla", &stranded).await.expect("feta's launch");
-    let flotilla_resources::ResourceProvenance::Replica { last_synced_at: last_seen_at, .. } = replica.provenance else {
-        panic!("feta's launch is a replica here")
-    };
-    daemon
-        .publish_peer_summary(
-            HostSummary::builder()
-                .environment_id(EnvironmentId::host(flotilla_protocol::qualified_path::HostId::new("feta-host")))
-                .host_name(home.clone())
-                .node(node_info("feta"))
-                .system(flotilla_protocol::SystemInfo::default())
-                .providers(vec![])
-                .build(),
-        )
-        .await;
-
-    let peer_manager = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
-    {
-        let mut manager = peer_manager.lock().await;
-        manager.add_configured_target(ConfigLabel("feta".to_string()), home, Some(node("feta")), Box::new(FailingPeerTransport));
-        manager.register_sender(node("feta"), Arc::new(FailingPeerSender));
-    }
-    let remote_command_router = empty_remote_command_router(&daemon, &peer_manager);
-
-    let message = remote_command_router
-        .dispatch_execute(
-            Command::builder()
-                .action(CommandAction::ConvoyAbandon {
-                    namespace: Some("flotilla".to_string()),
-                    name: stranded.clone(),
-                    reason: "the operator ends it".into(),
-                })
-                .build(),
-        )
-        .await
-        .expect_err("failed peer send should reject dispatch");
-
-    // Last seen is when feta's launch reached here, whichever read of it the router made.
-    let (seen, rest) = message
-        .strip_prefix(&format!("convoy flotilla/{stranded} is homed at feta, last seen "))
-        .and_then(|rest| rest.split_once("; "))
-        .unwrap_or_else(|| panic!("{message}"));
-    let seen = chrono::DateTime::parse_from_rfc3339(seen).unwrap_or_else(|error| panic!("{message}: {error}"));
-    assert!((seen.with_timezone(&chrono::Utc) - last_seen_at).num_seconds().abs() < 5, "{message}");
-    assert_eq!(
-        rest,
-        format!(
-            "home is unreachable: connect to feta at ssh://feta.example: outbound channel closed. Break glass: flotilla resource \
-             delete convoys {stranded} --namespace flotilla --host feta"
-        )
-    );
-}
-
-#[tokio::test(start_paused = true)]
-async fn crew_completion_to_an_unreachable_home_fails_and_queues_nothing() {
-    let (_tmp, daemon) = empty_daemon().await;
-    let home = HostName::new("feta");
-    apply_convoy_replica_feed(&daemon, "flotilla", "stranded", home.clone()).await;
-    daemon
-        .publish_peer_summary(
-            HostSummary::builder()
-                .environment_id(EnvironmentId::host(flotilla_protocol::qualified_path::HostId::new("feta-host")))
-                .host_name(home.clone())
-                .node(node_info("feta"))
-                .system(flotilla_protocol::SystemInfo::default())
-                .providers(vec![])
-                .build(),
-        )
-        .await;
-
-    let vessel = install_engine(&daemon).vessels.request("stranded", "work", daemon.local_host_id().expect("local host").as_str());
-    let spec = TerminalSessionSpec {
-        env_ref: "local".into(),
-        role: "coder".into(),
-        source: TerminalSessionSource::Agent {
-            selector: Selector::for_capability("code"),
-            brief: TerminalBrief {
-                artifact_digest: None,
-                path: ".flotilla/briefs/coder.md".into(),
-                content: String::new(),
-                copies: vec![],
-            },
-            context: Box::new(TerminalCrewContext { namespace: "flotilla".into(), convoy: "stranded".into(), vessel_ref: vessel }),
-        },
-        cwd: "/repo".into(),
-        env: Default::default(),
-        pool: "cleat".into(),
-    };
-    let crew = run_session(&daemon, "terminal-stranded-work-coder", &spec, &codex_crew_facts());
-
-    let peer_manager = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
-    {
-        let mut manager = peer_manager.lock().await;
-        manager.add_configured_target(ConfigLabel("feta".to_string()), home, Some(node("feta")), Box::new(FailingPeerTransport));
-        manager.register_sender(node("feta"), Arc::new(FailingPeerSender));
-    }
-    let router = empty_remote_command_router(&daemon, &peer_manager);
-
-    let forced = || {
-        Command::builder()
-            .action(CommandAction::CrewComplete {
-                context: CrewCommandContext { crew_id: Some(crew.clone()), ..Default::default() },
-                message: Some("operator verdict".into()),
-                disposition: None,
-            })
-            .build()
-    };
-    // A forced completion to an unreachable convoy home fails, naming the home; nothing is
-    // queued, so nothing is sent once the route heals.
-    let error = router.dispatch_execute(forced()).await.expect_err("partitioned completion fails");
-    assert!(error.contains("convoy flotilla/stranded is homed at feta") && error.contains("home is unreachable"), "{error}");
-    assert!(error.contains("connect to feta at ssh://feta.example: outbound channel closed"), "{error}");
-
-    let delivered = Arc::new(StdMutex::new(Vec::new()));
-    peer_manager.lock().await.register_sender(node("feta"), Arc::new(CapturePeerSender(Arc::clone(&delivered))));
-    // Longer than the retired outbox's first retry (1 s).
-    tokio::time::sleep(Duration::from_millis(1200)).await;
-    assert!(delivered.lock().expect("delivered lock").is_empty(), "a failed completion is not retried");
-
-    router.dispatch_execute(forced()).await.expect("a reachable home receives the completion");
-    let request_id = match delivered.lock().expect("delivered lock").as_slice() {
-        [PeerWireMessage::Routed(RoutedPeerMessage::CommandRequest { request_id, command, .. })] => {
-            assert!(matches!(&command.action, CommandAction::CrewComplete { .. }));
-            *request_id
-        }
-        other => panic!("expected one routed crew completion, got {other:?}"),
-    };
-    router.complete_remote_command(request_id, node("feta"), CommandValue::Ok).await;
-
-    peer_manager.lock().await.register_sender(node("feta"), Arc::new(FailingPeerSender));
-    // Both live crew queries route to the authority and report partitions;
-    // contacts must not silently answer from a stale follower projection.
-    for action in [
-        CommandAction::QueryCrewList { context: CrewCommandContext { crew_id: Some(crew.clone()), ..Default::default() } },
-        CommandAction::QueryMessageContacts { context: CrewCommandContext { crew_id: Some(crew.clone()), ..Default::default() } },
-    ] {
-        let query_error = router
-            .dispatch_query(Command::builder().action(action).build(), uuid::Uuid::nil())
-            .await
-            .expect_err("partitioned follower query should name the authority");
-        assert_eq!(query_error, "authority unreachable for stranded at feta: outbound channel closed");
-    }
-}
-
-fn host_direct_kind(host_ref: &str) -> FulfilmentKindSpec {
-    FulfilmentKindSpec::builder()
-        .host_ref(host_ref.to_string())
-        .pool("cleat".to_string())
-        .grants(std::collections::BTreeSet::from([
-            flotilla_resources::FulfilmentGrant::platform("linux".to_string()),
-            flotilla_resources::FulfilmentGrant::host_account_reach(),
-            flotilla_resources::FulfilmentGrant::network("host".to_string()),
-        ]))
-        .realisation(flotilla_resources::FulfilmentRealisation::HostDirect)
-        .build()
-}
-
-async fn assert_remote_placement_admission_routes_to_the_actuator(caller: Option<flotilla_protocol::CommandCaller>) {
-    let (_tmp, daemon) = empty_daemon().await;
-    let (_remote_tmp, remote_daemon) = empty_daemon_named("feta").await;
-    // feta's Host and placement kind, written at its home and replicated to both daemons as its
-    // log arrives.
-    let target = daemon.decided_store();
-    let feta = flotilla_provisioning_testkit::other_home_for(&target, "feta");
-    let remote_host_id = "feta-host-id".to_string();
-    feta.host(
-        &remote_host_id,
-        &HostSpec::default(),
-        Some(&HostStatus {
-            capabilities: BTreeMap::from([
-                (
-                    flotilla_resources::ENVIRONMENT_PROVIDERS_CAPABILITY.into(),
-                    serde_json::json!(flotilla_discovery_testkit::environment::ready_placement_advertisements()),
-                ),
-                (flotilla_resources::AGENT_ADAPTERS_CAPABILITY.to_string(), serde_json::json!(["codex"])),
-            ]),
-            fulfilment_facts: BTreeMap::from([(
-                format!("host-direct-{remote_host_id}"),
-                FulfilmentFacts {
-                    harnesses: BTreeMap::from([("codex".into(), HarnessFacts { version: "0.160.0".into(), models: BTreeMap::new() })]),
-                    ..Default::default()
-                },
-            )]),
-            heartbeat_at: Some(flotilla_resources::clock::now()),
-            daemon_generation: Some("feta-test".to_string()),
-            ready: true,
-            disk_free_bytes: Some(100 * 1024 * 1024 * 1024),
-            admission_free_space_floor_bytes: Some(20 * 1024 * 1024 * 1024),
-            ..HostStatus::default()
-        }),
-    )
-    .await;
-    let remote_policy_name = format!("host-direct-{remote_host_id}");
-    feta.kind(&remote_policy_name, &host_direct_kind(&remote_host_id)).await;
-    feta.replicate_to(&target);
-    feta.replicate_to(&remote_daemon.decided_store());
-    let remote_summary = HostSummary::builder()
-        .environment_id(EnvironmentId::host(flotilla_protocol::qualified_path::HostId::new(&remote_host_id)))
-        .host_name(HostName::new("feta"))
-        .node(node_info("feta"))
-        .system(flotilla_protocol::SystemInfo::default())
-        .providers(vec![
-            HostProviderStatus::available(AGENT_ADAPTER_PROVIDER_CATEGORY, "codex"),
-            HostProviderStatus::available(TERMINAL_POOL_PROVIDER_CATEGORY, "cleat"),
-        ])
-        .build();
-    daemon.publish_peer_summary(remote_summary.clone()).await;
-    seed_trusted_remote_convoy_project(&daemon, "flotilla").await;
-    let peer_manager = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
-    let pending_remote_commands = Arc::new(Mutex::new(HashMap::new()));
-    let forwarded_commands = Arc::new(Mutex::new(HashMap::new()));
-    let pending_remote_cancels = Arc::new(Mutex::new(HashMap::new()));
-    let next_remote_command_id = Arc::new(AtomicU64::new(1 << 62));
-    let sent = Arc::new(StdMutex::new(Vec::new()));
-    let mut peer_manager_guard = peer_manager.lock().await;
-    peer_manager_guard.store_host_identity(remote_summary.clone());
-    peer_manager_guard.register_sender(NodeId::new("feta"), Arc::new(MockPeerSender { sent: Arc::clone(&sent) }));
-    drop(peer_manager_guard);
-    let remote_command_router = make_remote_command_router(
-        &daemon,
-        &peer_manager,
-        &pending_remote_commands,
-        &forwarded_commands,
-        &pending_remote_cancels,
-        &next_remote_command_id,
-    );
-    let command = Command::builder()
-        .action(CommandAction::ConvoyStart {
-            intent: Box::new(
-                ConvoyStartIntent::builder()
-                    .project_ref("flotilla/flotilla".to_string())
-                    .name("remote-work".to_string())
-                    .branch("feat/remote-work".to_string())
-                    .placement_policy(remote_policy_name.clone())
-                    .auto_attach(flotilla_protocol::ConvoyAutoAttach::Never)
-                    .build(),
-            ),
-        })
-        .build();
-
-    let expected_caller = caller.clone();
-    remote_command_router.dispatch_execute_for_caller(command, caller).await.expect("origin should route remote placement");
-    assert_eq!(pending_remote_commands.lock().await.len(), 1, "placement admission must wait on the routed command");
-    let routed_command = {
-        let sent = sent.lock().expect("sent messages");
-        assert_eq!(sent.len(), 1, "placement admission must be sent to the actuator");
-        let PeerWireMessage::Routed(RoutedPeerMessage::CommandRequest { target_node_id, command, caller, .. }) = &sent[0] else {
-            panic!("expected routed admission, got {:?}", sent[0]);
-        };
-        assert_eq!(target_node_id, &node("feta"));
-        assert_eq!(caller.as_deref(), expected_caller.as_ref(), "crew caller must reach placement admission");
-        assert!(matches!(command.action, CommandAction::ConvoyStart { .. }));
-        command.clone()
-    };
-    let origin_convoys = daemon.resource_reads().listed::<Convoy>().local("flotilla").await.expect("list origin convoys");
-    assert!(
-        origin_convoys
-            .iter()
-            .all(|convoy| convoy.metadata.labels.get(flotilla_resources::ROLE_LABEL).map(String::as_str) != Some("remote-work")),
-        "the origin must not half-admit a routed convoy"
-    );
-
-    seed_trusted_remote_convoy_project(&remote_daemon, "flotilla").await;
-    let mut placed_events = remote_daemon.subscribe();
-    let mut placed_command = *routed_command;
-    placed_command.node_id = None;
-    let placed_id = remote_daemon.execute(placed_command).await.expect("placement host accepts routed start");
-    let placed_result = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            if let DaemonEvent::CommandFinished { command_id, result, .. } = placed_events.recv().await.expect("placed event") {
-                if command_id == placed_id {
-                    break result;
-                }
-            }
-        }
-    })
-    .await
-    .expect("placement admission finishes");
-    assert!(matches!(placed_result, CommandValue::ConvoyStarted { .. }), "placement admission failed: {placed_result:?}");
-    let placed = remote_daemon.resource_reads();
-    let placed_convoys = placed.listed::<Convoy>().local("flotilla").await.expect("placed convoys");
-    assert_eq!(placed_convoys.len(), 1, "convoy is homed on the placement host");
-    let convoy = &placed_convoys[0];
-    let snapshot = &convoy.metadata.annotations[flotilla_resources::PLACEMENT_SNAPSHOT_ANNOTATION];
-    placed.keyed::<FulfilmentKind>().get("flotilla", snapshot).await.expect("actuator owns its frozen placement");
-    assert!(
-        daemon
-            .resource_reads()
-            .listed::<FulfilmentKind>()
-            .local("flotilla")
-            .await
-            .expect("origin placements")
-            .iter()
-            .all(|policy| !policy.metadata.name.starts_with("placement-snapshot-")),
-        "routing must not leave a dispatcher-owned snapshot with an in-flight remote reference"
-    );
-    // The convoy's controller readies the placed work; the actuation host then requests its
-    // launch, and the dispatcher requests none.
-    let remote_engine = install_engine(&remote_daemon);
-    let reconciler = flotilla_crew::convoy::ConvoyReconciler::new(
-        remote_daemon.lifecycle_reads(),
-        remote_daemon.host_records(),
-        remote_daemon.convoy_engine_path(),
-        remote_daemon.crew_message_path(),
-    )
-    .with_occupancy(crate::kind_reads::occupancy_reads(&placed), "flotilla");
-    let convoys = placed.listed::<Convoy>();
-    // Passes each placed convoy again and again, as the daemon's Convoy controller passes it on its changes.
-    let controller_task = tokio::spawn(async move {
-        loop {
-            for convoy in convoys.local("flotilla").await.unwrap_or_default() {
-                let _ = reconciler.pass(&convoy).await;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    });
-    let requests = flotilla_admission::reconcilers::vessel_requests::VesselRequests::new(
-        std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::EngineConvoyWorks::new(
-            remote_daemon.lifecycle_reads(),
-            "flotilla",
-        )),
-        remote_daemon.lifecycle_reads(),
-        flotilla_protocol::CanonicalHostId::resolved(remote_host_id.as_str()),
-        [],
-    );
-    let requested = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let requested = requests.sync_once(flotilla_resources::clock::now()).await.expect("placed vessel requests").requested;
-            if !requested.is_empty() {
-                break requested;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("placed vessel requested");
-    controller_task.abort();
-    assert_eq!(requested.len(), 1, "one vessel is launched at its actuation host");
-    let launch = flotilla_resources::vessel_records::VesselRecords::get(remote_engine.vessels.vessels.as_ref(), &requested[0], None)
-        .expect("read launch")
-        .expect("launch");
-    assert_eq!(launch.convoy, convoy.metadata.name);
-    assert!(flotilla_resources::vessel_records::VesselRecords::every(install_engine(&daemon).vessels.vessels.as_ref())
-        .expect("dispatcher launches")
-        .is_empty());
-
-    let environment_name = format!("host-direct-{remote_host_id}");
-    engine_environments(&remote_daemon).put_ready(
-        &environment_name,
-        &flotilla_resources::EnvironmentSpec {
-            host_direct: Some(flotilla_resources::HostDirectEnvironmentSpec {
-                host_ref: remote_host_id.clone(),
-                repo_default_dir: "/workspace".to_string(),
-            }),
-            ..Default::default()
-        },
-        None,
-        "/workspace",
-        Default::default(),
-    );
-    let vessels = flotilla_orchestration_testkit::run_vessels(
-        remote_daemon.account_records(),
-        "flotilla",
-        flotilla_crew::reconcilers::vessel::VesselPlanning::new(
-            vessel_planning_reads(&placed),
-            "flotilla",
-            remote_daemon.account_records(),
-            remote_daemon.repository_records(),
-        )
-        .with_lifecycle_reads(remote_daemon.lifecycle_reads()),
-        Arc::clone(&install_engine(&remote_daemon).vessels.lifecycles),
-        remote_daemon.lifecycle_reads(),
-        remote_daemon.decided_store(),
-    );
-    // Stands in for the placement's TerminalSession controller, whose own tests cover it: each
-    // session its vessel requested is realised.
-    let terminals = &install_engine(&remote_daemon).terminals;
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            use flotilla_resources::terminal_records::TerminalRecords as _;
-            for record in terminals.terminals.at(&terminals.home).expect("placement launches") {
-                if !record.ended() && !record.is_running() {
-                    terminals.ready(&record.name, &format!("session-{}", record.session_name()), &Default::default());
-                }
-            }
-            let sessions = placed.listed::<TerminalSession>().local("flotilla").await.expect("placement sessions");
-            if sessions.iter().any(|session| {
-                session.status.as_ref().is_some_and(|status| status.phase == flotilla_resources::TerminalSessionPhase::Running)
-            }) {
-                assert_eq!(sessions.len(), 1, "one running session is authored at the actuation host");
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("placement session reaches Running");
-    drop(vessels);
-    assert!(daemon.resource_reads().listed::<TerminalSession>().local("flotilla").await.expect("dispatcher sessions").is_empty());
-
-    let disconnected_peers = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
-    disconnected_peers.lock().await.store_host_identity(remote_summary);
-    let disconnected_router = make_remote_command_router(
-        &daemon,
-        &disconnected_peers,
-        &Arc::new(Mutex::new(HashMap::new())),
-        &Arc::new(Mutex::new(HashMap::new())),
-        &Arc::new(Mutex::new(HashMap::new())),
-        &Arc::new(AtomicU64::new(1 << 62)),
-    );
-    let error = disconnected_router
-        .dispatch_execute(
-            Command::builder()
-                .action(CommandAction::ConvoyStart {
-                    intent: Box::new(
-                        ConvoyStartIntent::builder()
-                            .project_ref("flotilla/flotilla".to_string())
-                            .name("unreachable-work".to_string())
-                            .branch("feat/unreachable-work".to_string())
-                            .placement_policy(remote_policy_name)
-                            .auto_attach(flotilla_protocol::ConvoyAutoAttach::Never)
-                            .build(),
-                    ),
-                })
-                .build(),
-        )
-        .await
-        .expect_err("an unreachable placement host must refuse admission");
-    assert_eq!(error, "peer host feta is not connected");
-    assert!(
-        matches!(daemon.resource_reads().keyed::<Convoy>().get("flotilla", "unreachable-work").await, Err(ResourceError::NotFound { .. })),
-        "unreachable placement must not leave a half-admitted record"
-    );
-}
-
-#[tokio::test]
-async fn command_target_resolver_keeps_reads_local_and_routes_explicit_delivery() {
-    use flotilla_core::command_target::RemoteDelivery;
+async fn command_target_resolver_keeps_reads_local_and_routes_explicit_hosts() {
     use flotilla_core::command_target::TargetError;
     use flotilla_core::command_target::TargetHost;
     use flotilla_core::command_target::TargetReason;
@@ -1996,7 +1030,6 @@ async fn command_target_resolver_keeps_reads_local_and_routes_explicit_delivery(
         .expect("resolve explicit remote mutation");
     assert_eq!(mutation.host, TargetHost::Node(remote.clone()));
     assert_eq!(mutation.reason, TargetReason::Explicit);
-    assert_eq!(mutation.delivery, RemoteDelivery::Steps);
 
     let legacy_session = daemon
         .resolve_command_target(&CommandAction::ArchiveSession { session_id: "external-session".into() }, Some(&remote))
@@ -2004,7 +1037,6 @@ async fn command_target_resolver_keeps_reads_local_and_routes_explicit_delivery(
         .expect("explicit archive target");
     assert_eq!(legacy_session.host, TargetHost::Node(remote.clone()));
     assert_eq!(legacy_session.reason, TargetReason::Explicit);
-    assert_eq!(legacy_session.delivery, RemoteDelivery::Steps);
 
     let admission = daemon
         .resolve_command_target(
@@ -2023,10 +1055,8 @@ async fn command_target_resolver_keeps_reads_local_and_routes_explicit_delivery(
         .expect("resolve admission with a local primary host");
     assert_eq!(admission.host, TargetHost::Local, "the caller cannot override admission placement");
     assert_eq!(admission.reason, TargetReason::Admission);
-    assert_eq!(admission.delivery, RemoteDelivery::Command);
 
-    let peer_manager = Arc::new(Mutex::new(PeerManager::new(daemon.node_id().clone())));
-    let router = empty_remote_command_router(&daemon, &peer_manager);
+    let router = empty_remote_command_router(&daemon);
     let unreachable = router
         .target_node_id(&TargetHost::Placement(flotilla_protocol::qualified_path::HostId::new("missing-host")))
         .await
@@ -2043,1410 +1073,9 @@ async fn command_target_resolver_keeps_reads_local_and_routes_explicit_delivery(
     assert!(matches!(unresolved, TargetError::RecordHome(_)));
 }
 
-#[tokio::test(start_paused = true)]
-// Behaviour (#2340): replicated readiness/status does not authorize a routing
-// refusal. A placement still needs a connected peer route for delivery.
-async fn dispatch_execute_requires_a_route_for_unready_or_statusless_placement() {
-    let (_tmp, daemon) = empty_daemon().await;
-    // The stopped daemon's records, written at its home and replicated here as its log arrives.
-    // Its Host is not ready: a blocking condition, as its daemon reports one.
-    let target = daemon.decided_store();
-    let stopped = flotilla_provisioning_testkit::other_home_for(&target, "stopped");
-    let host_name = "stopped-host-id";
-    stopped
-        .host(
-            host_name,
-            &HostSpec::default(),
-            Some(&HostStatus {
-                daemon_generation: Some("stopped-generation".to_string()),
-                heartbeat_at: Some(flotilla_resources::clock::now()),
-                ready: false,
-                conditions: vec![flotilla_resources::HostCondition::builder()
-                    .condition_type("Stopping")
-                    .value(flotilla_resources::ConditionValue::False)
-                    .reason("DaemonStopping")
-                    .message("the daemon is stopping")
-                    .observed_at(flotilla_resources::clock::now())
-                    .blocks_forge_observation(false)
-                    .build()],
-                ..HostStatus::default()
-            }),
-        )
-        .await;
-    let policy_name = "host-direct-stopped-host-id";
-    stopped.kind(policy_name, &host_direct_kind(host_name)).await;
-    stopped.replicate_to(&target);
-    let router = make_remote_command_router(
-        &daemon,
-        &Arc::new(Mutex::new(PeerManager::new(NodeId::new("local")))),
-        &Arc::new(Mutex::new(HashMap::new())),
-        &Arc::new(Mutex::new(HashMap::new())),
-        &Arc::new(Mutex::new(HashMap::new())),
-        &Arc::new(AtomicU64::new(1 << 62)),
-    );
-    let error = router
-        .dispatch_execute(
-            Command::builder()
-                .action(CommandAction::ConvoyStart {
-                    intent: Box::new(
-                        ConvoyStartIntent::builder()
-                            .project_ref("flotilla/flotilla".to_string())
-                            .name("stopped-work".to_string())
-                            .branch("feat/stopped-work".to_string())
-                            .placement_policy(policy_name.to_string())
-                            .auto_attach(flotilla_protocol::ConvoyAutoAttach::Never)
-                            .build(),
-                    ),
-                })
-                .build(),
-        )
-        .await
-        .expect_err("unreachable placement must be refused by peer routing");
-    assert_eq!(error, "peer host stopped-host-id is not connected");
-
-    let statusless = "statusless-host-id";
-    stopped.host(statusless, &HostSpec::default(), None).await;
-    let statusless_policy = "host-direct-statusless-host-id";
-    stopped.kind(statusless_policy, &host_direct_kind(statusless)).await;
-    stopped.replicate_to(&target);
-    let error = router
-        .dispatch_execute(
-            Command::builder()
-                .action(CommandAction::ConvoyStart {
-                    intent: Box::new(
-                        ConvoyStartIntent::builder()
-                            .project_ref("flotilla/flotilla".to_string())
-                            .name("statusless-work".to_string())
-                            .branch("feat/statusless-work".to_string())
-                            .placement_policy(statusless_policy.to_string())
-                            .auto_attach(flotilla_protocol::ConvoyAutoAttach::Never)
-                            .build(),
-                    ),
-                })
-                .build(),
-        )
-        .await
-        .expect_err("statusless placement still requires a connected route");
-    assert_eq!(error, "peer host statusless-host-id is not connected");
-}
-
-#[tokio::test(start_paused = true)]
-async fn dispatch_execute_routes_remote_placement_admission_to_the_actuator() {
-    assert_remote_placement_admission_routes_to_the_actuator(None).await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn crew_caller_dispatch_routes_admission_to_the_placement_host() {
-    let caller = flotilla_protocol::CommandCaller {
-        principal_ref: flotilla_protocol::PrincipalRef::implicit_for_namespace("flotilla"),
-        process: None,
-        crew: Some(
-            flotilla_protocol::CallerCrew::builder()
-                .namespace("flotilla".to_string())
-                .convoy("governor".to_string())
-                .vessel("governor".to_string())
-                .role("governor".to_string())
-                .crew_id("crew-governor".to_string())
-                .build(),
-        ),
-        host: None,
-    };
-    assert_remote_placement_admission_routes_to_the_actuator(Some(caller)).await;
-}
-
+// Hosts reach each other through their front doors: a framed Hello that is no client's is refused.
 #[tokio::test]
-async fn remote_convoy_started_event_routes_auto_attach_back_through_the_target_host() {
-    let (tmp, daemon) = empty_daemon().await;
-    std::fs::write(
-        tmp.path().join("config/hosts.toml"),
-        r#"[hosts.feta]
-hostname = "feta.example"
-expected_host_name = "feta"
-"#,
-    )
-    .expect("write peer config");
-    let peer_manager = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
-    let pending_remote_commands = Arc::new(Mutex::new(HashMap::from([(
-        7,
-        PendingRemoteCommand::builder().command_id(42).target_node_id(node("feta")).finished_via_event(false).build(),
-    )])));
-    let router = make_remote_command_router(
-        &daemon,
-        &peer_manager,
-        &pending_remote_commands,
-        &Arc::new(Mutex::new(HashMap::new())),
-        &Arc::new(Mutex::new(HashMap::new())),
-        &Arc::new(AtomicU64::new(1 << 62)),
-    );
-    let mut events = daemon.subscribe();
-
-    router
-        .emit_remote_command_event(
-            7,
-            node("feta"),
-            CommandPeerEvent::Finished {
-                repo_identity: RepoIdentity { authority: String::new(), path: String::new() },
-                repo: None,
-                result: CommandValue::ConvoyStarted {
-                    warnings: Vec::new(),
-                    naming: None,
-                    name: "remote-work".to_string(),
-                    attach_plan: Some(flotilla_protocol::ResolvedAttachPlan::shell_command("cleat attach remote-session")),
-                    binding: Some(
-                        AttachBinding::builder()
-                            .host(HostName::new("feta"))
-                            .namespace("flotilla".to_string())
-                            .session("remote-session".to_string())
-                            .build(),
-                    ),
-                },
-            },
-        )
-        .await;
-
-    let result = match events.recv().await.expect("command event") {
-        DaemonEvent::CommandFinished { command_id: 42, result, .. } => result,
-        event => panic!("expected command finished, got {event:?}"),
-    };
-    let CommandValue::ConvoyStarted { attach_plan: Some(plan), .. } = result else {
-        panic!("expected routed convoy attach result, got {result:?}");
-    };
-    let [flotilla_protocol::ResolvedAttachAction::Command(args)] = plan.0.as_slice() else {
-        panic!("remote attach must be one executable next-hop command, got {plan:?}");
-    };
-    let command = flotilla_protocol::arg::flatten(args, 0);
-    assert!(command.starts_with("ssh -t "), "remote attach should exec one SSH hop: {command}");
-    assert!(command.contains("flotilla attach"), "the SSH remote command should recurse through flotilla attach: {command}");
-    let rendered = format!("{plan:?}");
-    assert!(rendered.contains("feta.example"), "attach should route through configured peer: {rendered}");
-    assert!(rendered.contains("remote-session"), "attach should preserve the remote session reference: {rendered}");
-    assert!(!rendered.starts_with("cleat attach"), "origin must not execute the remote host's local attach command");
-}
-
-#[tokio::test]
-async fn query_commands_return_directed_response_instead_of_remote_dispatch() {
-    let (_tmp, daemon) = empty_daemon().await;
-    let peer_manager = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
-    let pending_remote_commands = Arc::new(Mutex::new(HashMap::new()));
-    let forwarded_commands = Arc::new(Mutex::new(HashMap::new()));
-    let pending_remote_cancels = Arc::new(Mutex::new(HashMap::new()));
-    let next_remote_command_id = Arc::new(AtomicU64::new(1 << 62));
-    let sent = Arc::new(StdMutex::new(Vec::new()));
-    peer_manager.lock().await.register_sender(NodeId::new("feta"), Arc::new(MockPeerSender { sent: Arc::clone(&sent) }));
-    let agent_state_store = flotilla_agent::shared_in_memory_agent_state_store();
-    let remote_command_router = make_remote_command_router(
-        &daemon,
-        &peer_manager,
-        &pending_remote_commands,
-        &forwarded_commands,
-        &pending_remote_cancels,
-        &next_remote_command_id,
-    );
-    let request_dispatcher =
-        RequestDispatcher::new(&daemon, &remote_command_router, &agent_state_store, uuid::Uuid::nil(), QuerySubscriptions::default());
-
-    // Local query commands (host=None) execute directly and return QueryResult.
-    let response = request_dispatcher
-        .dispatch(
-            401,
-            Request::Execute {
-                command: Command::builder().action(CommandAction::QueryHostList {}).build(),
-                request_key: None,
-                trace_context: Default::default(),
-            },
-        )
-        .await;
-
-    match ok_response(response, 401) {
-        Response::QueryResult { value, .. } => {
-            assert!(matches!(value, CommandValue::HostList(_)));
-        }
-        other => panic!("expected QueryResult response, got {:?}", other),
-    }
-
-    // Local queries should not touch the peer manager.
-    let sent_msgs = sent.lock().expect("lock");
-    assert!(sent_msgs.is_empty(), "local query commands should not be routed through peer manager");
-    drop(sent_msgs);
-}
-
-#[tokio::test(start_paused = true)]
-async fn request_dispatcher_forwards_daemon_log_query_through_peer_manager() {
-    let (_tmp, daemon) = empty_daemon().await;
-    let peer_manager = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
-    let pending_remote_commands = Arc::new(Mutex::new(HashMap::new()));
-    let forwarded_commands = Arc::new(Mutex::new(HashMap::new()));
-    let pending_remote_cancels = Arc::new(Mutex::new(HashMap::new()));
-    let next_remote_command_id = Arc::new(AtomicU64::new(1 << 62));
-    let sent = Arc::new(StdMutex::new(Vec::new()));
-    peer_manager.lock().await.register_sender(NodeId::new("feta"), Arc::new(MockPeerSender { sent: Arc::clone(&sent) }));
-    let agent_state_store = flotilla_agent::shared_in_memory_agent_state_store();
-    let remote_command_router = make_remote_command_router(
-        &daemon,
-        &peer_manager,
-        &pending_remote_commands,
-        &forwarded_commands,
-        &pending_remote_cancels,
-        &next_remote_command_id,
-    );
-    // Remote query commands (host targeting a different daemon) must be forwarded
-    // through the peer manager. The dispatcher calls dispatch_query, which sets
-    // up a oneshot and waits for complete_remote_command to resolve it.
-    let dispatch_handle = tokio::spawn({
-        let daemon = Arc::clone(&daemon);
-        let remote_command_router = remote_command_router.clone();
-        let agent_state_store = agent_state_store.clone();
-        async move {
-            let request_dispatcher = RequestDispatcher::new(
-                &daemon,
-                &remote_command_router,
-                &agent_state_store,
-                uuid::Uuid::nil(),
-                QuerySubscriptions::default(),
-            );
-            request_dispatcher
-                .dispatch(
-                    402,
-                    Request::Execute {
-                        request_key: None,
-                        command: Command::builder()
-                            .action(CommandAction::QueryDaemonLogs {
-                                query: DaemonLogQuery {
-                                    since_seconds: Some(7200),
-                                    level: Some("warn".into()),
-                                    target: Some("flotilla_daemon::peer".into()),
-                                },
-                            })
-                            .node_id(node("feta"))
-                            .build(),
-                        trace_context: Default::default(),
-                    },
-                )
-                .await
-        }
-    });
-
-    // Wait for the dispatched command to appear as a pending remote command,
-    // then extract its request_id and simulate the remote response via
-    // complete_remote_command (which resolves the oneshot).
-    let request_id = tokio::time::timeout(StdDuration::from_secs(5), async {
-        loop {
-            let pending = pending_remote_commands.lock().await;
-            if let Some((&req_id, _)) = pending.iter().next() {
-                return req_id;
-            }
-            drop(pending);
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("timed out waiting for pending remote command");
-
-    // Simulate the remote response arriving via complete_remote_command.
-    remote_command_router
-        .complete_remote_command(
-            request_id,
-            node("feta"),
-            CommandValue::DaemonLogs { lines: vec![r#"{"level":"WARN","target":"flotilla_daemon::peer"}"#.into()] },
-        )
-        .await;
-
-    let response = tokio::time::timeout(StdDuration::from_secs(5), dispatch_handle)
-        .await
-        .expect("dispatch timed out")
-        .expect("dispatch task panicked");
-
-    match ok_response(response, 402) {
-        Response::QueryResult { value, .. } => {
-            assert!(matches!(
-                value,
-                CommandValue::DaemonLogs { lines }
-                    if lines == vec![r#"{"level":"WARN","target":"flotilla_daemon::peer"}"#]
-            ));
-        }
-        other => panic!("expected QueryResult response, got {:?}", other),
-    }
-
-    // Verify the query WAS forwarded to the peer manager.
-    let sent_msgs = sent.lock().expect("lock");
-    assert!(sent_msgs.iter().any(|message| matches!(
-        message,
-        PeerWireMessage::Routed(RoutedPeerMessage::CommandRequest {
-            command,
-            ..
-        }) if matches!(
-            command.action,
-            CommandAction::QueryDaemonLogs {
-                query: DaemonLogQuery {
-                    since_seconds: Some(7200),
-                    ..
-                }
-            }
-        )
-    )));
-}
-
-#[tokio::test(start_paused = true)]
-async fn remote_command_remote_step_events_remap_to_client_command_id_and_global_indices() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let repo = tmp.path().join("repo");
-    let repo_identity = init_git_repo_with_remote(&repo, "git@github.com:owner/repo.git");
-    let config = test_config_store(tmp.path().join("config"));
-    let daemon = InProcessDaemon::new(
-        vec![repo.clone()],
-        config,
-        git_process_discovery(false),
-        HostName::new("local"),
-        std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
-    )
-    .await;
-    // Composed with its engine, as the runtime composes a daemon.
-    install_engine(&daemon);
-    daemon.add_repo(&repo).await.expect("adopt repo resources");
-
-    let peer_manager = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
-    let pending_remote_commands = Arc::new(Mutex::new(HashMap::new()));
-    let forwarded_commands = Arc::new(Mutex::new(HashMap::new()));
-    let pending_remote_cancels = Arc::new(Mutex::new(HashMap::new()));
-    let next_remote_command_id = Arc::new(AtomicU64::new(1 << 62));
-    let sent = Arc::new(StdMutex::new(Vec::new()));
-    peer_manager.lock().await.register_sender(NodeId::new("feta"), Arc::new(MockPeerSender { sent: Arc::clone(&sent) }));
-    let remote_command_router = make_remote_command_router(
-        &daemon,
-        &peer_manager,
-        &pending_remote_commands,
-        &forwarded_commands,
-        &pending_remote_cancels,
-        &next_remote_command_id,
-    );
-
-    let mut rx = daemon.subscribe();
-    let command_id = remote_command_router
-        .dispatch_execute(
-            Command::builder()
-                .action(CommandAction::Checkout {
-                    repo: RepoSelector::Identity(repo_identity.clone()),
-                    target: CheckoutTarget::FreshBranch("feat-remap".into()),
-                    issue_ids: vec![("github".into(), "321".into())],
-                })
-                .node_id(NodeId::new("feta"))
-                .build(),
-        )
-        .await
-        .expect("dispatch execute");
-
-    let request_id = tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            if let Some(request_id) = sent.lock().expect("lock").iter().find_map(|msg| match msg {
-                PeerWireMessage::Routed(RoutedPeerMessage::RemoteStepRequest { request_id, .. }) => Some(*request_id),
-                _ => None,
-            }) {
-                return request_id;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("timeout waiting for remote step request");
-
-    remote_command_router
-        .emit_remote_step_event(request_id, NodeId::new("feta"), 0, 2, "Create checkout for branch feat-remap".into(), StepStatus::Started)
-        .await;
-    remote_command_router
-        .emit_remote_step_event(
-            request_id,
-            NodeId::new("feta"),
-            0,
-            2,
-            "Create checkout for branch feat-remap".into(),
-            StepStatus::Succeeded,
-        )
-        .await;
-    remote_command_router
-        .emit_remote_step_event(request_id, NodeId::new("feta"), 1, 2, "Link issues to branch".into(), StepStatus::Started)
-        .await;
-    remote_command_router
-        .emit_remote_step_event(request_id, NodeId::new("feta"), 1, 2, "Link issues to branch".into(), StepStatus::Succeeded)
-        .await;
-    remote_command_router.complete_remote_step(request_id, NodeId::new("feta"), vec![]).await;
-
-    let observed: Vec<_> = tokio::time::timeout(Duration::from_secs(2), async {
-        let mut events = Vec::new();
-        while events.len() < 4 {
-            match rx.recv().await.expect("broadcast channel should stay open") {
-                DaemonEvent::CommandStepUpdate { command_id: id, node_id, step_index, step_count, description, status, .. }
-                    if id == command_id && node_id == NodeId::new("feta") =>
-                {
-                    events.push((step_index, step_count, description, status));
-                }
-                _ => {}
-            }
-        }
-        events
-    })
-    .await
-    .expect("timeout waiting for remapped step updates");
-
-    assert_eq!(
-        observed,
-        vec![
-            (0, 2, "Create checkout for branch feat-remap".into(), StepStatus::Started),
-            (0, 2, "Create checkout for branch feat-remap".into(), StepStatus::Succeeded),
-            (1, 2, "Link issues to branch".into(), StepStatus::Started),
-            (1, 2, "Link issues to branch".into(), StepStatus::Succeeded),
-        ]
-    );
-}
-
-#[tokio::test(start_paused = true)]
-async fn remote_checkout_failure_with_empty_response_still_stops_local_workspace_creation() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let repo = tmp.path().join("repo");
-    init_git_repo_with_remote(&repo, "git@github.com:owner/repo.git");
-    let config = test_config_store(tmp.path().join("config"));
-    let discovery = git_process_discovery(false);
-    let daemon = InProcessDaemon::new(
-        vec![repo.clone()],
-        config,
-        discovery,
-        HostName::new("local"),
-        std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
-    )
-    .await;
-    // Composed with its engine, as the runtime composes a daemon.
-    install_engine(&daemon);
-    daemon.add_repo(&repo).await.expect("adopt repo resources");
-
-    let peer_manager = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
-    let pending_remote_commands = Arc::new(Mutex::new(HashMap::new()));
-    let forwarded_commands = Arc::new(Mutex::new(HashMap::new()));
-    let pending_remote_cancels = Arc::new(Mutex::new(HashMap::new()));
-    let next_remote_command_id = Arc::new(AtomicU64::new(1 << 62));
-    let sent = Arc::new(StdMutex::new(Vec::new()));
-    peer_manager.lock().await.register_sender(NodeId::new("feta"), Arc::new(MockPeerSender { sent: Arc::clone(&sent) }));
-    let remote_command_router = make_remote_command_router(
-        &daemon,
-        &peer_manager,
-        &pending_remote_commands,
-        &forwarded_commands,
-        &pending_remote_cancels,
-        &next_remote_command_id,
-    );
-
-    let mut rx = daemon.subscribe();
-    let command_id = remote_command_router
-        .dispatch_execute(
-            Command::builder()
-                .action(CommandAction::Checkout {
-                    repo: RepoSelector::Path(repo.clone()),
-                    target: CheckoutTarget::FreshBranch("feat-workspace-failure".into()),
-                    issue_ids: vec![],
-                })
-                .node_id(NodeId::new("feta"))
-                .build(),
-        )
-        .await
-        .expect("dispatch execute");
-
-    let request_id = tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            if let Some(request_id) = sent.lock().expect("lock").iter().find_map(|msg| match msg {
-                PeerWireMessage::Routed(RoutedPeerMessage::RemoteStepRequest { request_id, .. }) => Some(*request_id),
-                _ => None,
-            }) {
-                return request_id;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("timeout waiting for remote step request");
-
-    remote_command_router
-        .emit_remote_step_event(
-            request_id,
-            NodeId::new("feta"),
-            0,
-            2,
-            "Create checkout for branch feat-workspace-failure".into(),
-            StepStatus::Started,
-        )
-        .await;
-    remote_command_router
-        .emit_remote_step_event(
-            request_id,
-            NodeId::new("feta"),
-            0,
-            2,
-            "Create checkout for branch feat-workspace-failure".into(),
-            StepStatus::Failed { message: "checkout failed".into() },
-        )
-        .await;
-    remote_command_router.complete_remote_step(request_id, NodeId::new("feta"), vec![]).await;
-
-    let (workspace_started, finished_result) = tokio::time::timeout(Duration::from_secs(2), async {
-        let mut workspace_started = false;
-        loop {
-            match rx.recv().await.expect("broadcast channel should stay open") {
-                DaemonEvent::CommandStepUpdate { command_id: id, description, status, .. }
-                    if id == command_id && description == "Attach workspace" && status == StepStatus::Started =>
-                {
-                    workspace_started = true;
-                }
-                DaemonEvent::CommandFinished { command_id: id, result, .. } if id == command_id => {
-                    return (workspace_started, result);
-                }
-                _ => {}
-            }
-        }
-    })
-    .await
-    .expect("timeout waiting for failed command");
-
-    assert!(!workspace_started, "local workspace step should not run after remote checkout failure");
-    assert_eq!(finished_result, CommandValue::Error { message: "checkout failed".into() });
-}
-
-#[tokio::test(start_paused = true)]
-async fn dispatch_execute_remote_does_not_hold_peer_manager_lock_across_send() {
-    // Test dispatch_execute directly (not through RequestDispatcher) since
-    // query commands are now routed via execute_query in request dispatch.
-    let (_tmp, daemon) = empty_daemon().await;
-    let peer_manager = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
-    let pending_remote_commands = Arc::new(Mutex::new(HashMap::new()));
-    let forwarded_commands = Arc::new(Mutex::new(HashMap::new()));
-    let pending_remote_cancels = Arc::new(Mutex::new(HashMap::new()));
-    let next_remote_command_id = Arc::new(AtomicU64::new(1 << 62));
-    let started = Arc::new(Notify::new());
-    let release = Arc::new(Notify::new());
-    let sent = Arc::new(StdMutex::new(Vec::new()));
-    let sender: Arc<dyn PeerSender> =
-        Arc::new(BlockingPeerSender { started: Arc::clone(&started), release: Arc::clone(&release), sent: Arc::clone(&sent) });
-    peer_manager.lock().await.register_sender(NodeId::new("feta"), sender);
-
-    let daemon_for_task = Arc::clone(&daemon);
-    let peer_manager_for_task = Arc::clone(&peer_manager);
-    let pending_remote_commands_for_task = Arc::clone(&pending_remote_commands);
-    let forwarded_commands_for_task = Arc::clone(&forwarded_commands);
-    let pending_remote_cancels_for_task = Arc::clone(&pending_remote_cancels);
-    let next_remote_command_id_for_task = Arc::clone(&next_remote_command_id);
-    let dispatch_task = tokio::spawn(async move {
-        let remote_command_router = make_remote_command_router(
-            &daemon_for_task,
-            &peer_manager_for_task,
-            &pending_remote_commands_for_task,
-            &forwarded_commands_for_task,
-            &pending_remote_cancels_for_task,
-            &next_remote_command_id_for_task,
-        );
-        remote_command_router
-            .dispatch_execute(
-                Command::builder()
-                    .action(CommandAction::QueryHostStatus {
-                        target_environment_id: EnvironmentId::host(flotilla_protocol::qualified_path::HostId::new("feta-host")),
-                    })
-                    .node_id(NodeId::new("feta"))
-                    .build(),
-            )
-            .await
-    });
-
-    started.notified().await;
-    let _guard = tokio::time::timeout(Duration::from_millis(100), peer_manager.lock())
-        .await
-        .expect("peer manager lock should remain available while remote command send is blocked");
-
-    release.notify_waiters();
-    let command_id = dispatch_task.await.expect("dispatch task").expect("dispatch_execute should succeed");
-    assert!(command_id >= (1 << 62));
-}
-
-#[tokio::test(start_paused = true)]
-async fn dispatch_request_cancel_remote_routes_cancel_and_waits_for_reply() {
-    let (_tmp, daemon) = empty_daemon().await;
-    let peer_manager = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
-    let pending_remote_commands = Arc::new(Mutex::new(HashMap::new()));
-    let forwarded_commands = Arc::new(Mutex::new(HashMap::new()));
-    let pending_remote_cancels = Arc::new(Mutex::new(HashMap::new()));
-    let next_remote_command_id = Arc::new(AtomicU64::new(1 << 62));
-    let sent = Arc::new(StdMutex::new(Vec::new()));
-    peer_manager.lock().await.register_sender(NodeId::new("feta"), Arc::new(MockPeerSender { sent: Arc::clone(&sent) }));
-
-    pending_remote_commands.lock().await.insert(
-        91,
-        PendingRemoteCommand::builder().command_id(1u64 << 62).target_node_id(NodeId::new("feta")).finished_via_event(false).build(),
-    );
-
-    let daemon_for_task = Arc::clone(&daemon);
-    let peer_manager_for_task = Arc::clone(&peer_manager);
-    let pending_remote_commands_for_task = Arc::clone(&pending_remote_commands);
-    let forwarded_commands_for_task = Arc::clone(&forwarded_commands);
-    let pending_remote_cancels_for_task = Arc::clone(&pending_remote_cancels);
-    let next_remote_command_id_for_task = Arc::clone(&next_remote_command_id);
-    let agent_state_store_for_task = flotilla_agent::shared_in_memory_agent_state_store();
-    let response = tokio::spawn(async move {
-        let remote_command_router = make_remote_command_router(
-            &daemon_for_task,
-            &peer_manager_for_task,
-            &pending_remote_commands_for_task,
-            &forwarded_commands_for_task,
-            &pending_remote_cancels_for_task,
-            &next_remote_command_id_for_task,
-        );
-        let request_dispatcher = RequestDispatcher::new(
-            &daemon_for_task,
-            &remote_command_router,
-            &agent_state_store_for_task,
-            uuid::Uuid::nil(),
-            QuerySubscriptions::default(),
-        );
-        request_dispatcher.dispatch(41, Request::Cancel { command_id: 1u64 << 62 }).await
-    });
-
-    let cancel_id = tokio::time::timeout(StdDuration::from_secs(2), async {
-        loop {
-            let cancel_id = {
-                let sent = sent.lock().expect("lock");
-                sent.iter().find_map(|msg| match msg {
-                    PeerWireMessage::Routed(RoutedPeerMessage::CommandCancelRequest {
-                        trace_context: _,
-                        cancel_id,
-                        requester_node_id,
-                        target_node_id,
-                        command_request_id,
-                        ..
-                    }) => {
-                        assert_eq!(requester_node_id, daemon.node_id());
-                        assert_eq!(target_node_id, &NodeId::new("feta"));
-                        assert_eq!(*command_request_id, 91);
-                        Some(*cancel_id)
-                    }
-                    _ => None,
-                })
-            };
-            if let Some(cancel_id) = cancel_id {
-                if pending_remote_cancels.lock().await.contains_key(&cancel_id) {
-                    return cancel_id;
-                }
-            }
-            tokio::time::sleep(StdDuration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("timeout waiting for routed cancel request");
-
-    let remote_command_router = make_remote_command_router(
-        &daemon,
-        &peer_manager,
-        &pending_remote_commands,
-        &forwarded_commands,
-        &pending_remote_cancels,
-        &next_remote_command_id,
-    );
-    remote_command_router.complete_remote_cancel(cancel_id, None).await;
-
-    assert!(matches!(ok_response(response.await.expect("cancel task"), 41), Response::Cancel));
-}
-
-#[tokio::test(start_paused = true)]
-async fn cancel_active_remote_segment_routes_remote_step_cancel_and_finishes_command_cancelled() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let repo = tmp.path().join("repo");
-    let repo_identity = init_git_repo_with_remote(&repo, "git@github.com:owner/repo.git");
-    let config = test_config_store(tmp.path().join("config"));
-    let daemon = InProcessDaemon::new(
-        vec![repo.clone()],
-        config,
-        git_process_discovery(false),
-        HostName::new("local"),
-        std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
-    )
-    .await;
-    // Composed with its engine, as the runtime composes a daemon.
-    install_engine(&daemon);
-    daemon.add_repo(&repo).await.expect("adopt repo resources");
-
-    let peer_manager = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
-    let pending_remote_commands = Arc::new(Mutex::new(HashMap::new()));
-    let forwarded_commands = Arc::new(Mutex::new(HashMap::new()));
-    let pending_remote_cancels = Arc::new(Mutex::new(HashMap::new()));
-    let next_remote_command_id = Arc::new(AtomicU64::new(1 << 62));
-    let sent = Arc::new(StdMutex::new(Vec::new()));
-    peer_manager.lock().await.register_sender(NodeId::new("feta"), Arc::new(MockPeerSender { sent: Arc::clone(&sent) }));
-    let remote_command_router = make_remote_command_router(
-        &daemon,
-        &peer_manager,
-        &pending_remote_commands,
-        &forwarded_commands,
-        &pending_remote_cancels,
-        &next_remote_command_id,
-    );
-
-    let mut rx = daemon.subscribe();
-    let command_id = remote_command_router
-        .dispatch_execute(
-            Command::builder()
-                .action(CommandAction::Checkout {
-                    repo: RepoSelector::Identity(repo_identity.clone()),
-                    target: CheckoutTarget::FreshBranch("feat-cancel-active-remote".into()),
-                    issue_ids: vec![("github".into(), "123".into())],
-                })
-                .node_id(NodeId::new("feta"))
-                .build(),
-        )
-        .await
-        .expect("dispatch execute");
-
-    let request_id = tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            if let Some(request_id) = sent.lock().expect("lock").iter().find_map(|msg| match msg {
-                PeerWireMessage::Routed(RoutedPeerMessage::RemoteStepRequest { request_id, .. }) => Some(*request_id),
-                _ => None,
-            }) {
-                return request_id;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("timeout waiting for remote step request");
-
-    let daemon_for_task = Arc::clone(&daemon);
-    let peer_manager_for_task = Arc::clone(&peer_manager);
-    let pending_remote_commands_for_task = Arc::clone(&pending_remote_commands);
-    let forwarded_commands_for_task = Arc::clone(&forwarded_commands);
-    let pending_remote_cancels_for_task = Arc::clone(&pending_remote_cancels);
-    let next_remote_command_id_for_task = Arc::clone(&next_remote_command_id);
-    let agent_state_store_for_task = flotilla_agent::shared_in_memory_agent_state_store();
-    let cancel_response = tokio::spawn(async move {
-        let remote_command_router = make_remote_command_router(
-            &daemon_for_task,
-            &peer_manager_for_task,
-            &pending_remote_commands_for_task,
-            &forwarded_commands_for_task,
-            &pending_remote_cancels_for_task,
-            &next_remote_command_id_for_task,
-        );
-        let request_dispatcher = RequestDispatcher::new(
-            &daemon_for_task,
-            &remote_command_router,
-            &agent_state_store_for_task,
-            uuid::Uuid::nil(),
-            QuerySubscriptions::default(),
-        );
-        request_dispatcher.dispatch(403, Request::Cancel { command_id }).await
-    });
-
-    let cancel_id = tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            if let Some(cancel_id) = sent.lock().expect("lock").iter().find_map(|msg| match msg {
-                PeerWireMessage::Routed(RoutedPeerMessage::RemoteStepCancelRequest { cancel_id, remote_step_request_id, .. })
-                    if *remote_step_request_id == request_id =>
-                {
-                    Some(*cancel_id)
-                }
-                PeerWireMessage::Routed(RoutedPeerMessage::CommandCancelRequest { .. }) => {
-                    panic!("whole-command cancel should not be routed for an active remote step batch");
-                }
-                _ => None,
-            }) {
-                return cancel_id;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("timeout waiting for remote step cancel request");
-
-    let (_remote_tmp, remote_daemon) = empty_daemon_named("feta").await;
-    let remote_peer_manager = Arc::new(Mutex::new(PeerManager::new(NodeId::new("feta"))));
-    let remote_pending_remote_commands = Arc::new(Mutex::new(HashMap::new()));
-    let remote_forwarded_commands = Arc::new(Mutex::new(HashMap::new()));
-    let remote_pending_remote_cancels = Arc::new(Mutex::new(HashMap::new()));
-    let remote_next_remote_command_id = Arc::new(AtomicU64::new(1 << 62));
-    let remote_sent = Arc::new(StdMutex::new(Vec::new()));
-    remote_peer_manager.lock().await.register_sender(NodeId::new("local"), Arc::new(MockPeerSender { sent: Arc::clone(&remote_sent) }));
-    let remote_router = make_remote_command_router(
-        &remote_daemon,
-        &remote_peer_manager,
-        &remote_pending_remote_commands,
-        &remote_forwarded_commands,
-        &remote_pending_remote_cancels,
-        &remote_next_remote_command_id,
-    );
-    let remote_cancel = CancellationToken::new();
-    remote_router.insert_running_forwarded_remote_step_batch_for_test(request_id, remote_cancel.clone()).await;
-    remote_router.cancel_forwarded_remote_step_batch_for_test(cancel_id, node("local"), node("local"), request_id).await;
-    assert!(remote_cancel.is_cancelled(), "target-host cancel path should cancel the active remote batch token");
-
-    let remote_cancel_error = {
-        let sent = remote_sent.lock().expect("lock");
-        sent.iter().find_map(|msg| match msg {
-            PeerWireMessage::Routed(RoutedPeerMessage::RemoteStepCancelResponse { cancel_id: response_cancel_id, error, .. })
-                if *response_cancel_id == cancel_id =>
-            {
-                Some(error.clone())
-            }
-            _ => None,
-        })
-    };
-    assert!(matches!(remote_cancel_error, Some(None)), "remote cancel response should report success");
-
-    remote_command_router.complete_remote_step_cancel(cancel_id, None).await;
-    assert!(matches!(ok_response(cancel_response.await.expect("cancel task"), 403), Response::Cancel));
-
-    remote_command_router.complete_remote_step(request_id, NodeId::new("feta"), vec![]).await;
-
-    let finished = tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            match rx.recv().await.expect("broadcast channel should stay open") {
-                DaemonEvent::CommandFinished { command_id: id, result, .. } if id == command_id => return result,
-                DaemonEvent::CommandStepUpdate { command_id: id, description, status, .. }
-                    if id == command_id && description == "Attach workspace" =>
-                {
-                    panic!("local workspace step should not run after cancellation, saw {status:?}");
-                }
-                _ => {}
-            }
-        }
-    })
-    .await
-    .expect("timeout waiting for cancelled command to finish");
-
-    assert_eq!(finished, CommandValue::Cancelled);
-}
-
-#[tokio::test(start_paused = true)]
-async fn cancel_disconnect_of_active_remote_segment_finishes_pending_command() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let repo = tmp.path().join("repo");
-    let repo_identity = init_git_repo_with_remote(&repo, "git@github.com:owner/repo.git");
-    let config = test_config_store(tmp.path().join("config"));
-    let daemon = InProcessDaemon::new(
-        vec![repo.clone()],
-        config,
-        git_process_discovery(false),
-        HostName::new("local"),
-        std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
-    )
-    .await;
-    // Composed with its engine, as the runtime composes a daemon.
-    install_engine(&daemon);
-    daemon.add_repo(&repo).await.expect("adopt repo resources");
-
-    let peer_manager = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
-    let pending_remote_commands = Arc::new(Mutex::new(HashMap::new()));
-    let forwarded_commands = Arc::new(Mutex::new(HashMap::new()));
-    let pending_remote_cancels = Arc::new(Mutex::new(HashMap::new()));
-    let next_remote_command_id = Arc::new(AtomicU64::new(1 << 62));
-    let sent = Arc::new(StdMutex::new(Vec::new()));
-    peer_manager.lock().await.register_sender(NodeId::new("feta"), Arc::new(MockPeerSender { sent: Arc::clone(&sent) }));
-    let remote_command_router = make_remote_command_router(
-        &daemon,
-        &peer_manager,
-        &pending_remote_commands,
-        &forwarded_commands,
-        &pending_remote_cancels,
-        &next_remote_command_id,
-    );
-
-    let mut rx = daemon.subscribe();
-    let command_id = remote_command_router
-        .dispatch_execute(
-            Command::builder()
-                .action(CommandAction::Checkout {
-                    repo: RepoSelector::Identity(repo_identity.clone()),
-                    target: CheckoutTarget::FreshBranch("feat-cancel-disconnect".into()),
-                    issue_ids: vec![],
-                })
-                .node_id(NodeId::new("feta"))
-                .build(),
-        )
-        .await
-        .expect("dispatch execute");
-
-    tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            if sent.lock().expect("lock").iter().any(|msg| {
-                matches!(msg, PeerWireMessage::Routed(RoutedPeerMessage::RemoteStepRequest { target_node_id, .. }) if *target_node_id == NodeId::new("feta"))
-            }) {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("timeout waiting for remote step request");
-
-    remote_command_router.fail_pending_remote_steps_for_host(&NodeId::new("feta")).await;
-
-    let finished = tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            match rx.recv().await.expect("broadcast channel should stay open") {
-                DaemonEvent::CommandFinished { command_id: id, result, .. } if id == command_id => return result,
-                _ => {}
-            }
-        }
-    })
-    .await
-    .expect("timeout waiting for disconnected command to finish");
-
-    match finished {
-        CommandValue::Error { message } => {
-            assert!(message.contains("disconnected"), "unexpected disconnect error: {message}");
-        }
-        other => panic!("expected disconnect error, got {other:?}"),
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn handle_inbound_command_request_does_not_hold_peer_manager_lock_across_send() {
-    let peer_manager = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
-    let started = Arc::new(Notify::new());
-    let release = Arc::new(Notify::new());
-    let sent = Arc::new(StdMutex::new(Vec::new()));
-    let sender: Arc<dyn PeerSender> =
-        Arc::new(BlockingPeerSender { started: Arc::clone(&started), release: Arc::clone(&release), sent: Arc::clone(&sent) });
-
-    {
-        let mut pm = peer_manager.lock().await;
-        pm.register_sender(NodeId::new("relay"), sender);
-    }
-
-    let handle_task = tokio::spawn({
-        let peer_manager = Arc::clone(&peer_manager);
-        async move {
-            let mut pm = peer_manager.lock().await;
-            let connection_peer = NodeId::new("desktop");
-            let generation = ensure_test_connection_generation(&mut pm, &connection_peer, MockPeerSender::discard);
-            let _ = pm
-                .handle_inbound(InboundPeerEnvelope {
-                    msg: PeerWireMessage::Routed(RoutedPeerMessage::CommandRequest {
-                        trace_context: Default::default(),
-                        request_id: 7,
-                        requester_node_id: NodeId::new("desktop"),
-                        target_node_id: NodeId::new("relay"),
-                        remaining_hops: PeerManager::DEFAULT_ROUTED_HOPS,
-                        command: Box::new(
-                            Command::builder().action(CommandAction::Refresh { repo: None }).node_id(NodeId::new("relay")).build(),
-                        ),
-                        caller: None,
-                        session_id: None,
-                    }),
-                    connection_generation: generation,
-                    connection_peer,
-                })
-                .await;
-            let pending_sends = pm.take_pending_sends();
-            drop(pm);
-            crate::peer::dispatch_pending_sends(pending_sends).await;
-        }
-    });
-
-    started.notified().await;
-    let _guard = tokio::time::timeout(Duration::from_millis(100), peer_manager.lock())
-        .await
-        .expect("peer manager lock should remain available while routed send is blocked");
-
-    release.notify_waiters();
-    handle_task.await.expect("handle task should finish");
-}
-
-#[tokio::test(start_paused = true)]
-async fn cancel_forwarded_command_waits_for_launching_registration() {
-    let (_tmp, daemon) = empty_daemon().await;
-    let peer_manager = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
-    let pending_remote_commands = Arc::new(Mutex::new(HashMap::new()));
-    let forwarded_commands = Arc::new(Mutex::new(HashMap::new()));
-    let pending_remote_cancels = Arc::new(Mutex::new(HashMap::new()));
-    let next_remote_command_id = Arc::new(AtomicU64::new(1 << 62));
-    let sent = Arc::new(StdMutex::new(Vec::new()));
-    peer_manager.lock().await.register_sender(NodeId::new("relay"), Arc::new(MockPeerSender { sent: Arc::clone(&sent) }));
-    let remote_command_router = make_remote_command_router(
-        &daemon,
-        &peer_manager,
-        &pending_remote_commands,
-        &forwarded_commands,
-        &pending_remote_cancels,
-        &next_remote_command_id,
-    );
-
-    let ready = Arc::new(Notify::new());
-    forwarded_commands.lock().await.insert(77, ForwardedCommand { state: ForwardedCommandState::Launching { ready: Arc::clone(&ready) } });
-
-    let router_for_task = remote_command_router.clone();
-    let handle = tokio::spawn(async move {
-        router_for_task.cancel_forwarded_command_for_test(11, NodeId::new("desktop"), NodeId::new("relay"), 77).await;
-    });
-
-    tokio::time::sleep(StdDuration::from_millis(50)).await;
-    assert!(sent.lock().expect("lock").is_empty(), "cancel should wait for launch registration");
-
-    if let Some(entry) = forwarded_commands.lock().await.get_mut(&77) {
-        entry.state = ForwardedCommandState::Running { command_id: 123 };
-    }
-    ready.notify_waiters();
-
-    handle.await.expect("cancel task");
-
-    let sent = sent.lock().expect("lock");
-    assert_eq!(sent.len(), 1);
-    match &sent[0] {
-        PeerWireMessage::Routed(RoutedPeerMessage::CommandCancelResponse {
-            cancel_id,
-            requester_node_id,
-            responder_node_id,
-            error,
-            ..
-        }) => {
-            assert_eq!(*cancel_id, 11);
-            assert_eq!(requester_node_id, &NodeId::new("desktop"));
-            assert_eq!(responder_node_id, daemon.node_id());
-            assert_eq!(error.as_deref(), Some("no matching active command"));
-        }
-        other => panic!("expected routed command cancel response, got {other:?}"),
-    }
-}
-
-#[tokio::test]
-async fn execute_forwarded_command_proxies_lifecycle_and_response() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let repo = tmp.path().join("repo");
-    init_git_repo_with_remote(&repo, "git@github.com:owner/repo.git");
-    let config = test_config_store(tmp.path().join("config"));
-    let daemon = InProcessDaemon::new(
-        vec![repo.clone()],
-        config,
-        git_process_discovery(false),
-        HostName::new("local"),
-        std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
-    )
-    .await;
-    // Composed with its engine, as the runtime composes a daemon.
-    install_engine(&daemon);
-    daemon.add_repo(&repo).await.expect("adopt repo resources");
-    // Refresh reports physical checkout paths (#2574); macOS tempdirs sit behind /var -> /private/var.
-    let physical_repo = std::fs::canonicalize(&repo).expect("canonical repo path");
-    let peer_manager = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
-    let pending_remote_commands = Arc::new(Mutex::new(HashMap::new()));
-    let forwarded_commands = Arc::new(Mutex::new(HashMap::new()));
-    let pending_remote_cancels = Arc::new(Mutex::new(HashMap::new()));
-    let next_remote_command_id = Arc::new(AtomicU64::new(1 << 62));
-    let sent = Arc::new(StdMutex::new(Vec::new()));
-    peer_manager.lock().await.register_sender(NodeId::new("relay"), Arc::new(MockPeerSender { sent: Arc::clone(&sent) }));
-    let remote_command_router = make_remote_command_router(
-        &daemon,
-        &peer_manager,
-        &pending_remote_commands,
-        &forwarded_commands,
-        &pending_remote_cancels,
-        &next_remote_command_id,
-    );
-
-    let ready = Arc::new(Notify::new());
-    forwarded_commands.lock().await.insert(7, ForwardedCommand { state: ForwardedCommandState::Launching { ready: Arc::clone(&ready) } });
-    remote_command_router
-        .execute_forwarded_command_for_test(
-            7,
-            NodeId::new("desktop"),
-            NodeId::new("relay"),
-            Command::builder().action(CommandAction::Refresh { repo: None }).node_id(daemon.node_id().clone()).build(),
-            ready,
-        )
-        .await;
-
-    {
-        let sent = sent.lock().expect("lock");
-        assert!(sent.len() >= 3, "expected started event, finished event, and response");
-
-        let mut saw_started = false;
-        let mut saw_finished = false;
-        let mut saw_response = false;
-
-        for msg in sent.iter() {
-            match msg {
-                PeerWireMessage::Routed(RoutedPeerMessage::CommandEvent {
-                    request_id,
-                    requester_node_id,
-                    responder_node_id,
-                    event,
-                    ..
-                }) => {
-                    assert_eq!(*request_id, 7);
-                    assert_eq!(requester_node_id, &NodeId::new("desktop"));
-                    assert_eq!(responder_node_id, daemon.node_id());
-                    match event.as_ref() {
-                        CommandPeerEvent::Started { repo: event_repo, description, .. } => {
-                            assert!(event_repo.is_none(), "refresh-all has no single checkout context");
-                            assert_eq!(description, "Refreshing...");
-                            saw_started = true;
-                        }
-                        CommandPeerEvent::Finished { repo: event_repo, result, .. } => {
-                            assert!(event_repo.is_none(), "refresh-all has no single checkout context");
-                            assert_eq!(
-                                result,
-                                &CommandValue::Refreshed {
-                                    repository_count: 1,
-                                    repos: vec![physical_repo.clone()],
-                                    identity_changes: Vec::new()
-                                }
-                            );
-                            saw_finished = true;
-                        }
-                        CommandPeerEvent::StepUpdate { .. } => {}
-                    }
-                }
-                PeerWireMessage::Routed(RoutedPeerMessage::CommandResponse {
-                    request_id,
-                    requester_node_id,
-                    responder_node_id,
-                    result,
-                    ..
-                }) => {
-                    assert_eq!(*request_id, 7);
-                    assert_eq!(requester_node_id, &NodeId::new("desktop"));
-                    assert_eq!(responder_node_id, daemon.node_id());
-                    assert_eq!(
-                        result.as_ref(),
-                        &CommandValue::Refreshed { repository_count: 1, repos: vec![physical_repo.clone()], identity_changes: Vec::new() }
-                    );
-                    saw_response = true;
-                }
-                other => panic!("unexpected proxied message: {other:?}"),
-            }
-        }
-
-        assert!(saw_started);
-        assert!(saw_finished);
-        assert!(saw_response);
-    }
-    assert!(forwarded_commands.lock().await.is_empty(), "forwarded command should be retired after completion");
-}
-
-#[tokio::test]
-async fn execute_forwarded_checkout_resolves_repo_identity_across_different_roots() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let remote_repo = tmp.path().join("remote-root").join("repo");
-    let requester_repo = tmp.path().join("requester-root").join("repo");
-    let repo_identity = init_git_repo_with_remote(&remote_repo, "git@github.com:owner/repo.git");
-    init_git_repo_with_remote(&requester_repo, "git@github.com:owner/repo.git");
-
-    let config = test_config_store(tmp.path().join("config"));
-    let daemon = InProcessDaemon::new(
-        vec![remote_repo.clone()],
-        config,
-        git_process_discovery(false),
-        HostName::new("local"),
-        std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
-    )
-    .await;
-    // Composed with its engine, as the runtime composes a daemon.
-    install_engine(&daemon);
-    daemon.add_repo(&remote_repo).await.expect("adopt repo resources");
-
-    let peer_manager = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
-    let pending_remote_commands = Arc::new(Mutex::new(HashMap::new()));
-    let forwarded_commands = Arc::new(Mutex::new(HashMap::new()));
-    let pending_remote_cancels = Arc::new(Mutex::new(HashMap::new()));
-    let next_remote_command_id = Arc::new(AtomicU64::new(1 << 62));
-    let sent = Arc::new(StdMutex::new(Vec::new()));
-    peer_manager.lock().await.register_sender(NodeId::new("relay"), Arc::new(MockPeerSender { sent: Arc::clone(&sent) }));
-    let remote_command_router = make_remote_command_router(
-        &daemon,
-        &peer_manager,
-        &pending_remote_commands,
-        &forwarded_commands,
-        &pending_remote_cancels,
-        &next_remote_command_id,
-    );
-
-    let ready = Arc::new(Notify::new());
-    forwarded_commands.lock().await.insert(9, ForwardedCommand { state: ForwardedCommandState::Launching { ready: Arc::clone(&ready) } });
-    remote_command_router
-        .execute_forwarded_command_for_test(
-            9,
-            NodeId::new("desktop"),
-            NodeId::new("relay"),
-            Command::builder()
-                .action(CommandAction::Checkout {
-                    repo: RepoSelector::Identity(repo_identity.clone()),
-                    target: CheckoutTarget::FreshBranch("feat-routed".into()),
-                    issue_ids: vec![],
-                })
-                .node_id(daemon.node_id().clone())
-                .build(),
-            ready,
-        )
-        .await;
-
-    let sent = sent.lock().expect("lock");
-    assert!(sent.iter().any(|msg| matches!(
-        msg,
-        PeerWireMessage::Routed(RoutedPeerMessage::CommandResponse { result, .. })
-            if matches!(result.as_ref(), CommandValue::CheckoutCreated { branch, .. } if branch == "feat-routed")
-    )));
-}
-
-#[tokio::test]
-async fn take_inbound_peer_rx_returns_some_once() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let config = test_config_store(tmp.path().join("config"));
-    let mut server = DaemonServer::new(vec![], config, fake_discovery(false), tmp.path().join("test.sock"), Duration::from_secs(60))
-        .await
-        .expect("create daemon server");
-
-    assert!(server.take_inbound_peer_rx().is_some(), "first call should return Some");
-    assert!(server.take_inbound_peer_rx().is_none(), "second call should return None");
-}
-
-#[tokio::test]
-async fn daemon_server_does_not_replay_configured_peers_without_host_environment_identity() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let base = tmp.path().join("config");
-    std::fs::create_dir_all(&base).expect("create config directory");
-    std::fs::write(base.join("daemon.toml"), "machine_id = \"test-machine\"\nhost_name = \"local\"\n").expect("write daemon config");
-    std::fs::write(base.join("hosts.toml"), "[hosts.udder]\nhostname = \"udder\"\n\n[hosts.feta]\nhostname = \"feta\"\n")
-        .expect("write hosts config");
-
-    let config = Arc::new(ConfigStore::with_base(&base));
-    let server = DaemonServer::new(vec![], config, fake_discovery(false), tmp.path().join("test.sock"), Duration::from_secs(60))
-        .await
-        .expect("create daemon server");
-
-    let events = server.daemon.replay_since(&HashMap::new()).await.expect("replay events");
-    let statuses: Vec<(NodeId, PeerConnectionState)> = events
-        .into_iter()
-        .filter_map(|event| match event {
-            DaemonEvent::HostSnapshot(snap) => Some((snap.node.node_id.clone(), snap.connection_status.clone())),
-            _ => None,
-        })
-        .collect();
-    assert!(
-        statuses.into_iter().all(|(node_id, _)| node_id == *server.daemon.node_id()),
-        "configured peers without host identities should not materialize as host snapshots"
-    );
-}
-
-fn test_peer_msg(host: &str) -> PeerWireMessage {
-    PeerWireMessage::RouteAdvertisement {
-        origin_node_id: NodeId::new(host),
-        origin_display_name: host.to_string(),
-        remaining_hops: 8,
-        visited: vec![NodeId::new(host)],
-    }
-}
-
-fn host_seq_for(events: &[DaemonEvent], host_name: &NodeId) -> Option<u64> {
-    events
-        .iter()
-        .filter_map(|event| match event {
-            DaemonEvent::HostSnapshot(snap) if snap.node.node_id == *host_name => Some(snap.seq),
-            _ => None,
-        })
-        .max()
-}
-
-#[tokio::test(start_paused = true)]
-async fn handle_client_forwards_peer_link_state_and_registers_peer() {
-    let (_tmp, daemon) = empty_daemon().await;
-    let expected_local_host = daemon.node_id().clone();
-    let (peer_data_tx, mut peer_data_rx) = mpsc::channel(16);
-    let peer_manager = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
-    let (_shutdown_tx, shutdown_rx) = watch::channel(false);
-    let (shutdown_request_tx, _shutdown_request_rx) = mpsc::unbounded_channel();
-    let client_count = Arc::new(AtomicUsize::new(0));
-    let client_notify = Arc::new(Notify::new());
-    let (peer_connected_tx, mut peer_connected_rx) = mpsc::unbounded_channel::<PeerConnectionEvent>();
-
-    let (client_stream, server_stream) = tokio::net::UnixStream::pair().expect("pair");
-
-    // Spawn handle_client on the server side
-    let pm = Arc::clone(&peer_manager);
-    let count_ref = Arc::clone(&client_count);
-    let notify_ref = Arc::clone(&client_notify);
-    let daemon_for_task = Arc::clone(&daemon);
-    let handle = tokio::spawn(async move {
-        let remote_command_router = empty_remote_command_router(&daemon_for_task, &pm);
-        handle_client(
-            server_stream,
-            daemon_for_task,
-            shutdown_request_tx,
-            shutdown_rx,
-            peer_data_tx,
-            pm,
-            remote_command_router,
-            count_ref,
-            notify_ref,
-            peer_connected_tx,
-            flotilla_agent::shared_in_memory_agent_state_store(),
-            None,
-        )
-        .await;
-    });
-
-    let (read_half, write_half) = client_stream.into_split();
-    let mut reader = BufReader::new(read_half).lines();
-    let mut writer = BufWriter::new(write_half);
-
-    let hello = Message::Hello {
-        protocol_version: Interface::Hosts.range().current,
-        oldest_version: None,
-        node_id: NodeId::new("remote-host"),
-        display_name: "remote-host".into(),
-        session_id: uuid::Uuid::nil(),
-        connection_role: None,
-        surface: None,
-        crew_claims: Default::default(),
-    };
-    flotilla_protocol::framing::write_message_line(&mut writer, &hello).await.expect("write hello");
-
-    let line = reader.next_line().await.expect("read hello response").expect("hello line");
-    let hello_back: Message = serde_json::from_str(&line).expect("parse hello");
-    match hello_back {
-        Message::Hello { protocol_version, oldest_version, node_id, .. } => {
-            assert_eq!(VersionRange::from_hello(protocol_version, oldest_version), Interface::Hosts.range());
-            assert_eq!(node_id, expected_local_host);
-        }
-        other => panic!("expected hello response, got {other:?}"),
-    }
-    let connected = peer_connected_rx.recv().await.expect("peer connected notice");
-    let PeerConnectionEvent::Connected(notice) = connected;
-    assert_eq!(notice.peer, NodeId::new("remote-host"));
-
-    // Send a peer message from the client side
-    let peer_msg = test_peer_msg("remote-host");
-    let wire_msg = Message::Peer(Box::new(peer_msg));
-    flotilla_protocol::framing::write_message_line(&mut writer, &wire_msg).await.expect("write peer message");
-
-    // The server should forward the peer envelope
-    let received = tokio::time::timeout(Duration::from_secs(2), peer_data_rx.recv())
-        .await
-        .expect("timeout waiting for peer message")
-        .expect("channel closed");
-    assert_eq!(received.connection_peer, NodeId::new("remote-host"));
-    assert_eq!(received.connection_generation, 1);
-    match received.msg {
-        PeerWireMessage::RouteAdvertisement { origin_node_id, .. } => assert_eq!(origin_node_id, NodeId::new("remote-host")),
-        other => panic!("expected route advertisement, got {other:?}"),
-    }
-
-    {
-        let pm = peer_manager.lock().await;
-        assert_eq!(pm.current_generation(&NodeId::new("remote-host")), Some(1));
-    }
-    assert_eq!(client_count.load(Ordering::SeqCst), 1, "active peer connection should suppress idle shutdown");
-
-    drop(writer);
-    let _ = tokio::time::timeout(Duration::from_secs(2), handle).await;
-
-    assert_eq!(client_count.load(Ordering::SeqCst), 0, "peer disconnect should release idle-shutdown accounting");
-
-    let pm = peer_manager.lock().await;
-    assert!(pm.current_generation(&NodeId::new("remote-host")).is_none(), "peer should be disconnected after socket close");
-}
-
-#[tokio::test]
-async fn silent_peer_session_is_reaped_at_idle_deadline() {
+async fn a_framed_hello_from_no_client_is_refused() {
     let (_tmp, client, handle, client_count, _shutdown_tx) = spawn_test_client_handler().await;
     let (read_half, write_half) = client.into_split();
     let mut reader = BufReader::new(read_half).lines();
@@ -3454,106 +1083,46 @@ async fn silent_peer_session_is_reaped_at_idle_deadline() {
     let hello = Message::Hello {
         protocol_version: Interface::Hosts.range().current,
         oldest_version: None,
-        node_id: NodeId::new("silent-peer"),
-        display_name: "silent-peer".into(),
+        node_id: NodeId::new("another-host"),
+        display_name: "another-host".into(),
         session_id: uuid::Uuid::nil(),
         connection_role: None,
         surface: None,
         crew_claims: Default::default(),
     };
-    flotilla_protocol::framing::write_message_line(&mut writer, &hello).await.expect("write peer hello");
-    assert!(matches!(
-        serde_json::from_str::<Message>(&reader.next_line().await.expect("read hello").expect("hello line")).expect("parse hello"),
-        Message::Hello { .. }
-    ));
-    assert_eq!(client_count.load(Ordering::SeqCst), 1);
-
-    tokio::time::pause();
-    tokio::time::advance(PEER_IDLE_TIMEOUT).await;
-    tokio::task::yield_now().await;
-
-    assert!(reader.next_line().await.expect("read peer EOF").is_none());
-    handle.await.expect("join idle peer handler");
+    flotilla_protocol::framing::write_message_line(&mut writer, &hello).await.expect("write hello");
+    let reply = serde_json::from_str::<Message>(&reader.next_line().await.expect("read refusal").expect("refusal line")).expect("parse");
+    assert!(
+        matches!(&reply, Message::Response { response, .. } if matches!(&**response, ResponseResult::Err { message, .. } if message.contains("only clients"))),
+        "{reply:?}"
+    );
+    assert!(reader.next_line().await.expect("read EOF").is_none());
+    handle.await.expect("join handler");
     assert_eq!(client_count.load(Ordering::SeqCst), 0);
-}
-
-#[tokio::test]
-async fn handle_client_does_not_advance_host_cursor_for_duplicate_host_summary() {
-    let (_tmp, daemon) = empty_daemon().await;
-    let peer_manager = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
-    let remote_host = NodeId::new("remote-host");
-
-    let summary = HostSummary {
-        environment_id: EnvironmentId::host(flotilla_protocol::qualified_path::HostId::new("remote-host")),
-        host_name: Some(HostName::new("remote-host")),
-        node: node_info("remote-host"),
-        system: Default::default(),
-        inventory: Default::default(),
-        providers: vec![],
-        environments: vec![],
-    };
-    let summary_environment_id = summary.environment_id.clone();
-
-    {
-        let mut pm = peer_manager.lock().await;
-        pm.store_host_identity(summary.clone());
-        ensure_test_connection_generation(&mut pm, &remote_host, MockPeerSender::discard);
-    }
-    sync_peer_query_state(&peer_manager, &daemon).await;
-
-    let initial_replay = daemon.replay_since(&HashMap::new()).await.expect("initial replay");
-    let host_seq = initial_replay
-        .iter()
-        .find_map(|event| match event {
-            DaemonEvent::HostSnapshot(snap) if snap.node.node_id == remote_host && snap.environment_id == summary_environment_id => {
-                Some(snap.seq)
-            }
-            _ => None,
-        })
-        .expect("host snapshot after first summary");
-
-    {
-        let mut pm = peer_manager.lock().await;
-        pm.store_host_identity(summary);
-    }
-    sync_peer_query_state(&peer_manager, &daemon).await;
-
-    let replay = daemon
-        .replay_since(&HashMap::from([(StreamKey::Host { environment_id: summary_environment_id }, host_seq)]))
-        .await
-        .expect("replay_since");
-    assert!(host_seq_for(&replay, &remote_host).is_none(), "duplicate host summary should not advance the host cursor");
 }
 
 #[tokio::test(start_paused = true)]
 async fn handle_client_streams_daemon_events_to_request_clients() {
     let (_tmp, daemon) = empty_daemon().await;
-    let (peer_data_tx, _peer_data_rx) = mpsc::channel(16);
-    let peer_manager = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
     let (_shutdown_tx, shutdown_rx) = watch::channel(false);
     let (shutdown_request_tx, _shutdown_request_rx) = mpsc::unbounded_channel();
     let client_count = Arc::new(AtomicUsize::new(0));
     let client_notify = Arc::new(Notify::new());
-    let (peer_connected_tx, _peer_connected_rx) = mpsc::unbounded_channel::<PeerConnectionEvent>();
 
     let (client_stream, server_stream) = tokio::net::UnixStream::pair().expect("pair");
     let daemon_for_task = Arc::clone(&daemon);
-    let pm = Arc::clone(&peer_manager);
     let count_ref = Arc::clone(&client_count);
     let notify_ref = Arc::clone(&client_notify);
     let handle = tokio::spawn(async move {
-        let remote_command_router = empty_remote_command_router(&daemon_for_task, &pm);
+        let remote_command_router = empty_remote_command_router(&daemon_for_task);
         handle_client(
             server_stream,
             daemon_for_task,
             shutdown_request_tx,
             shutdown_rx,
-            peer_data_tx,
-            pm,
             remote_command_router,
             count_ref,
             notify_ref,
-            peer_connected_tx,
             flotilla_agent::shared_in_memory_agent_state_store(),
             None,
         )
@@ -3618,24 +1187,18 @@ async fn handle_client_streams_daemon_events_to_request_clients() {
 #[tokio::test]
 async fn unavailable_main_peer_reports_named_error_before_hello() {
     let (_tmp, daemon) = empty_daemon().await;
-    let (peer_data_tx, _peer_data_rx) = mpsc::channel(16);
-    let pm = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
     let (_shutdown, shutdown_rx) = watch::channel(false);
     let (shutdown_request_tx, _shutdown_requests) = mpsc::unbounded_channel();
-    let (peer_connected_tx, _peer_connected) = mpsc::unbounded_channel();
     let (client, server) = message_session_pair();
-    let router = empty_remote_command_router(&daemon, &pm);
+    let router = empty_remote_command_router(&daemon);
     let task = tokio::spawn(super::handle_client_session_with_identity(
         server,
         daemon,
         shutdown_request_tx,
         shutdown_rx,
-        peer_data_tx,
-        pm,
         router,
         Arc::new(AtomicUsize::new(0)),
         Arc::new(Notify::new()),
-        peer_connected_tx,
         flotilla_agent::shared_in_memory_agent_state_store(),
         None,
         super::CallerIdentity::UnixPeer { peer: None, socket_path: None },
@@ -3649,32 +1212,25 @@ async fn unavailable_main_peer_reports_named_error_before_hello() {
 #[tokio::test(start_paused = true)]
 async fn handle_client_session_dispatches_request_messages() {
     let (_tmp, daemon) = empty_daemon().await;
-    let (peer_data_tx, _peer_data_rx) = mpsc::channel(16);
-    let peer_manager = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
     let (_shutdown_tx, shutdown_rx) = watch::channel(false);
     let (shutdown_request_tx, _shutdown_request_rx) = mpsc::unbounded_channel();
     let client_count = Arc::new(AtomicUsize::new(0));
     let client_notify = Arc::new(Notify::new());
-    let (peer_connected_tx, _peer_connected_rx) = mpsc::unbounded_channel::<PeerConnectionEvent>();
     let (client_session, server_session) = message_session_pair();
 
     let daemon_for_task = Arc::clone(&daemon);
-    let pm = Arc::clone(&peer_manager);
     let count_ref = Arc::clone(&client_count);
     let notify_ref = Arc::clone(&client_notify);
     let handle = tokio::spawn(async move {
-        let remote_command_router = empty_remote_command_router(&daemon_for_task, &pm);
+        let remote_command_router = empty_remote_command_router(&daemon_for_task);
         handle_client_session(
             server_session,
             daemon_for_task,
             shutdown_request_tx,
             shutdown_rx,
-            peer_data_tx,
-            pm,
             remote_command_router,
             count_ref,
             notify_ref,
-            peer_connected_tx,
             flotilla_agent::shared_in_memory_agent_state_store(),
             None,
         )
@@ -3696,32 +1252,25 @@ async fn handle_client_session_dispatches_request_messages() {
 #[tokio::test]
 async fn hello_and_shutdown_remain_responsive_under_scoped_convoy_load() {
     let (_tmp, daemon) = empty_daemon().await;
-    let (peer_data_tx, _peer_data_rx) = mpsc::channel(16);
-    let peer_manager = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
     let (_shutdown_tx, shutdown_rx) = watch::channel(false);
     let (shutdown_request_tx, mut shutdown_request_rx) = mpsc::unbounded_channel();
     let client_count = Arc::new(AtomicUsize::new(0));
     let client_notify = Arc::new(Notify::new());
-    let (peer_connected_tx, _peer_connected_rx) = mpsc::unbounded_channel::<PeerConnectionEvent>();
     let (client_session, server_session) = message_session_pair();
 
     let daemon_for_task = Arc::clone(&daemon);
-    let pm = Arc::clone(&peer_manager);
     let count_ref = Arc::clone(&client_count);
     let notify_ref = Arc::clone(&client_notify);
     let handle = tokio::spawn(async move {
-        let remote_command_router = empty_remote_command_router(&daemon_for_task, &pm);
+        let remote_command_router = empty_remote_command_router(&daemon_for_task);
         handle_client_session(
             server_session,
             daemon_for_task,
             shutdown_request_tx,
             shutdown_rx,
-            peer_data_tx,
-            pm,
             remote_command_router,
             count_ref,
             notify_ref,
-            peer_connected_tx,
             flotilla_agent::shared_in_memory_agent_state_store(),
             None,
         )
@@ -3817,32 +1366,25 @@ async fn shutdown_request_is_acknowledged_before_the_connection_closes() {
 #[tokio::test(start_paused = true)]
 async fn handle_client_session_streams_daemon_events_to_request_clients() {
     let (_tmp, daemon) = empty_daemon().await;
-    let (peer_data_tx, _peer_data_rx) = mpsc::channel(16);
-    let peer_manager = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
     let (_shutdown_tx, shutdown_rx) = watch::channel(false);
     let (shutdown_request_tx, _shutdown_request_rx) = mpsc::unbounded_channel();
     let client_count = Arc::new(AtomicUsize::new(0));
     let client_notify = Arc::new(Notify::new());
-    let (peer_connected_tx, _peer_connected_rx) = mpsc::unbounded_channel::<PeerConnectionEvent>();
     let (client_session, server_session) = message_session_pair();
 
     let daemon_for_task = Arc::clone(&daemon);
-    let pm = Arc::clone(&peer_manager);
     let count_ref = Arc::clone(&client_count);
     let notify_ref = Arc::clone(&client_notify);
     let handle = tokio::spawn(async move {
-        let remote_command_router = empty_remote_command_router(&daemon_for_task, &pm);
+        let remote_command_router = empty_remote_command_router(&daemon_for_task);
         handle_client_session(
             server_session,
             daemon_for_task,
             shutdown_request_tx,
             shutdown_rx,
-            peer_data_tx,
-            pm,
             remote_command_router,
             count_ref,
             notify_ref,
-            peer_connected_tx,
             flotilla_agent::shared_in_memory_agent_state_store(),
             None,
         )
@@ -3888,32 +1430,25 @@ async fn handle_client_session_streams_daemon_events_to_request_clients() {
 
 async fn assert_client_hello_rejected(versions: VersionRange) {
     let (_tmp, daemon) = empty_daemon().await;
-    let (peer_data_tx, _peer_data_rx) = mpsc::channel(16);
-    let peer_manager = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
     let (_shutdown_tx, shutdown_rx) = watch::channel(false);
     let (shutdown_request_tx, _shutdown_request_rx) = mpsc::unbounded_channel();
     let client_count = Arc::new(AtomicUsize::new(0));
     let client_notify = Arc::new(Notify::new());
-    let (peer_connected_tx, _peer_connected_rx) = mpsc::unbounded_channel::<PeerConnectionEvent>();
 
     let (client_stream, server_stream) = tokio::net::UnixStream::pair().expect("pair");
     let daemon_for_task = Arc::clone(&daemon);
-    let pm = Arc::clone(&peer_manager);
     let count_ref = Arc::clone(&client_count);
     let notify_ref = Arc::clone(&client_notify);
     let handle = tokio::spawn(async move {
-        let remote_command_router = empty_remote_command_router(&daemon_for_task, &pm);
+        let remote_command_router = empty_remote_command_router(&daemon_for_task);
         handle_client(
             server_stream,
             daemon_for_task,
             shutdown_request_tx,
             shutdown_rx,
-            peer_data_tx,
-            pm,
             remote_command_router,
             count_ref,
             notify_ref,
-            peer_connected_tx,
             flotilla_agent::shared_in_memory_agent_state_store(),
             None,
         )
@@ -4014,7 +1549,7 @@ async fn live_daemon_reaps_partial_peer_dial_churn() {
     let mut stalled_dials = Vec::new();
     for _ in 0..DIAL_COUNT {
         let mut stream = tokio::net::UnixStream::connect(&socket_path).await.expect("dial live daemon");
-        stream.write_all(b"{").await.expect("write partial peer hello");
+        stream.write_all(b"{").await.expect("write partial hello");
         stalled_dials.push(stream);
     }
     tokio::task::yield_now().await;
@@ -4030,42 +1565,6 @@ async fn live_daemon_reaps_partial_peer_dial_churn() {
     drop(stalled_dials);
     shutdown_tx.send(true).expect("request daemon shutdown");
     server_task.await.expect("join daemon server").expect("daemon server should stop cleanly");
-}
-
-#[tokio::test]
-async fn live_daemon_sends_goodbye_before_shutdown_completes() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let socket_dir = TestSocketDir::new();
-    let socket_path = socket_dir.socket_path("graceful-goodbye.sock");
-    let config = test_config_store(tmp.path().join("config"));
-    let server = DaemonServer::new(Vec::new(), config, fake_discovery(false), socket_path.clone(), StdDuration::from_secs(60))
-        .await
-        .expect("create daemon server");
-    let captured = Arc::new(StdMutex::new(Vec::new()));
-    server.peer_manager.lock().await.activate_connection(
-        NodeId::new("peer"),
-        Arc::new(CapturePeerSender(Arc::clone(&captured))),
-        ConnectionMeta {
-            direction: ConnectionDirection::Outbound,
-            config_label: None,
-            expected_peer: Some(NodeId::new("peer")),
-            config_backed: false,
-        },
-    );
-    let shutdown_tx = server.shutdown_tx.clone();
-    let server_task = tokio::spawn(server.run());
-    while !socket_path.exists() {
-        tokio::task::yield_now().await;
-    }
-
-    shutdown_tx.send(true).expect("request daemon shutdown");
-    server_task.await.expect("join daemon server").expect("daemon server should stop cleanly");
-
-    assert!(captured
-        .lock()
-        .expect("capture sender lock")
-        .iter()
-        .any(|message| { matches!(message, PeerWireMessage::Goodbye { reason: flotilla_protocol::GoodbyeReason::Shutdown }) }));
 }
 
 #[test]
@@ -4085,32 +1584,25 @@ fn accept_errors_back_off_exponentially_and_reset_after_success() {
 #[tokio::test(start_paused = true)]
 async fn handle_client_session_filters_query_events_until_subscribed() {
     let (_tmp, daemon) = empty_daemon().await;
-    let (peer_data_tx, _peer_data_rx) = mpsc::channel(16);
-    let peer_manager = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
     let (_shutdown_tx, shutdown_rx) = watch::channel(false);
     let (shutdown_request_tx, _shutdown_request_rx) = mpsc::unbounded_channel();
     let client_count = Arc::new(AtomicUsize::new(0));
     let client_notify = Arc::new(Notify::new());
-    let (peer_connected_tx, _peer_connected_rx) = mpsc::unbounded_channel::<PeerConnectionEvent>();
     let (client_session, server_session) = message_session_pair();
 
     let daemon_for_task = Arc::clone(&daemon);
-    let pm = Arc::clone(&peer_manager);
     let count_ref = Arc::clone(&client_count);
     let notify_ref = Arc::clone(&client_notify);
     let handle = tokio::spawn(async move {
-        let remote_command_router = empty_remote_command_router(&daemon_for_task, &pm);
+        let remote_command_router = empty_remote_command_router(&daemon_for_task);
         handle_client_session(
             server_session,
             daemon_for_task,
             shutdown_request_tx,
             shutdown_rx,
-            peer_data_tx,
-            pm,
             remote_command_router,
             count_ref,
             notify_ref,
-            peer_connected_tx,
             flotilla_agent::shared_in_memory_agent_state_store(),
             None,
         )
@@ -4231,148 +1723,6 @@ async fn handle_client_session_filters_query_events_until_subscribed() {
 }
 
 #[tokio::test]
-async fn send_link_state_sends_host_summary_and_route_advertisement() {
-    let (_tmp, daemon) = empty_daemon().await;
-    let peer = NodeId::new("remote-host");
-    let peer_manager = Arc::new(Mutex::new(PeerManager::new(daemon.node_id().clone())));
-    let sent = Arc::new(StdMutex::new(Vec::new()));
-    let sender: Arc<dyn PeerSender> = Arc::new(MockPeerSender { sent: Arc::clone(&sent) });
-    let generation = {
-        let mut pm = peer_manager.lock().await;
-        ensure_test_connection_generation(&mut pm, &peer, || Arc::clone(&sender))
-    };
-    let host_name = daemon.node_id().clone();
-
-    let sent_any = send_link_state(&daemon, &peer_manager, &peer, generation).await;
-
-    assert!(sent_any, "host summary should count as initial peer sync");
-    let sent = sent.lock().expect("lock");
-    assert!(matches!(&sent[0], PeerWireMessage::HostIdentity(summary) if summary.node.node_id == host_name));
-    assert!(matches!(&sent[1], PeerWireMessage::RouteAdvertisement { origin_node_id, .. } if origin_node_id == &host_name));
-}
-
-// A silent peer receives pings before its keepalive deadline expires.
-#[tokio::test(start_paused = true)]
-async fn forward_with_keepalive_times_out_after_silence() {
-    let (peer_data_tx, _peer_data_rx) = mpsc::channel(4);
-    let (inbound_tx, mut inbound_rx) = mpsc::channel(4);
-    let sent = Arc::new(StdMutex::new(Vec::new()));
-    let sender: Arc<dyn PeerSender> = Arc::new(MockPeerSender { sent: Arc::clone(&sent) });
-
-    let task = tokio::spawn(async move {
-        // Keep the inbound channel open: silence, rather than disconnection,
-        // must end the forwarding loop.
-        let _keep_open = inbound_tx;
-        forward_with_keepalive_for_test(
-            &peer_data_tx,
-            &mut inbound_rx,
-            &NodeId::new("remote-host"),
-            1,
-            sender,
-            Duration::from_millis(10),
-            Duration::from_millis(30),
-        )
-        .await
-    });
-    tokio::task::yield_now().await;
-    for expected_pings in 1..=3 {
-        tokio::time::advance(Duration::from_millis(10)).await;
-        tokio::task::yield_now().await;
-        assert!(!task.is_finished(), "silence at or before the deadline must not disconnect");
-        assert_eq!(sent.lock().expect("lock").iter().filter(|msg| matches!(msg, PeerWireMessage::Ping { .. })).count(), expected_pings);
-    }
-    tokio::time::advance(Duration::from_millis(10)).await;
-    let result = tokio::time::timeout(Duration::from_secs(1), task)
-        .await
-        .expect("keepalive task should finish before the outer timeout")
-        .expect("forward task");
-    assert!(matches!(result, ForwardResult::KeepaliveTimeout));
-}
-
-#[tokio::test(start_paused = true)]
-async fn forward_with_keepalive_stays_connected_when_pongs_arrive() {
-    let (peer_data_tx, _peer_data_rx) = mpsc::channel(4);
-    let (inbound_tx, mut inbound_rx) = mpsc::channel(4);
-    let ping_count = Arc::new(AtomicUsize::new(0));
-    let sender: Arc<dyn PeerSender> = Arc::new(PongingPeerSender { inbound_tx, ping_count: Arc::clone(&ping_count) });
-
-    let task = tokio::spawn(async move {
-        forward_with_keepalive_for_test(
-            &peer_data_tx,
-            &mut inbound_rx,
-            &NodeId::new("remote-host"),
-            1,
-            sender,
-            Duration::from_secs(30),
-            Duration::from_secs(90),
-        )
-        .await
-    });
-    tokio::task::yield_now().await;
-
-    for _ in 0..4 {
-        tokio::time::advance(Duration::from_secs(31)).await;
-        tokio::task::yield_now().await;
-    }
-
-    assert!(!task.is_finished(), "keepalive loop should stay connected while pongs arrive");
-    assert_eq!(ping_count.load(Ordering::SeqCst), 4);
-    task.abort();
-}
-
-#[tokio::test]
-async fn peer_manager_initialized_from_config() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let base = tmp.path().join("config");
-    std::fs::create_dir_all(&base).expect("create config directory");
-
-    // Write daemon config with a custom host name
-    std::fs::write(base.join("daemon.toml"), "machine_id = \"test-machine\"\nhost_name = \"test-host\"\n").expect("write daemon config");
-
-    // Write hosts config with one peer
-    std::fs::write(base.join("hosts.toml"), "[hosts.remote]\nhostname = \"10.0.0.5\"\nexpected_host_name = \"remote\"\n")
-        .expect("write hosts config");
-
-    let config = Arc::new(ConfigStore::with_base(&base));
-    let server = DaemonServer::new(vec![], config, fake_discovery(false), tmp.path().join("test.sock"), Duration::from_secs(60))
-        .await
-        .expect("create daemon server");
-
-    let pm = server.peer_manager.lock().await;
-    assert!(pm.configured_peers().is_empty());
-}
-
-#[tokio::test]
-async fn peer_manager_default_when_no_config() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let config = test_config_store(tmp.path().join("config"));
-    let server = DaemonServer::new(vec![], config, fake_discovery(false), tmp.path().join("test.sock"), Duration::from_secs(60))
-        .await
-        .expect("create daemon server");
-
-    let pm = server.peer_manager.lock().await;
-    assert!(pm.configured_peers().is_empty());
-}
-
-#[tokio::test]
-async fn daemon_server_new_returns_error_for_invalid_hosts_config() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let base = tmp.path().join("config");
-    std::fs::create_dir_all(&base).expect("create config directory");
-    std::fs::write(base.join("daemon.toml"), "machine_id = \"test-machine\"\n").expect("write daemon config");
-    std::fs::write(base.join("hosts.toml"), "[hosts.remote]\nhostname = \"10.0.0.5\"\nexpected_host_name = [\n")
-        .expect("write invalid hosts config");
-
-    let config = Arc::new(ConfigStore::with_base(&base));
-    let result = DaemonServer::new(vec![], config, fake_discovery(false), tmp.path().join("test.sock"), Duration::from_secs(60)).await;
-
-    match result {
-        Ok(_) => panic!("invalid hosts config should return startup error"),
-        Err(err) => assert!(err.contains("failed to parse")),
-    }
-}
-
-#[tokio::test]
 async fn daemon_server_new_returns_error_for_invalid_daemon_config() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let base = tmp.path().join("config");
@@ -4385,271 +1735,6 @@ async fn daemon_server_new_returns_error_for_invalid_daemon_config() {
     match result {
         Ok(_) => panic!("invalid daemon config should return startup error"),
         Err(err) => assert!(err.contains("failed to parse")),
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn handle_client_relays_outbound_peer_messages() {
-    let (_tmp, daemon) = empty_daemon().await;
-    let (peer_data_tx, _peer_data_rx) = mpsc::channel(16);
-    let peer_manager = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
-    let (_shutdown_tx, shutdown_rx) = watch::channel(false);
-    let (shutdown_request_tx, _shutdown_request_rx) = mpsc::unbounded_channel();
-    let client_count = Arc::new(AtomicUsize::new(0));
-    let client_notify = Arc::new(Notify::new());
-    let (peer_connected_tx, _peer_connected_rx) = mpsc::unbounded_channel::<PeerConnectionEvent>();
-
-    let (client_stream, server_stream) = tokio::net::UnixStream::pair().expect("pair");
-
-    // Spawn handle_client on the server side
-    let pm = Arc::clone(&peer_manager);
-    let count_ref = Arc::clone(&client_count);
-    let notify_ref = Arc::clone(&client_notify);
-    let handle = tokio::spawn(async move {
-        let remote_command_router = empty_remote_command_router(&daemon, &pm);
-        handle_client(
-            server_stream,
-            daemon,
-            shutdown_request_tx,
-            shutdown_rx,
-            peer_data_tx,
-            pm,
-            remote_command_router,
-            count_ref,
-            notify_ref,
-            peer_connected_tx,
-            flotilla_agent::shared_in_memory_agent_state_store(),
-            None,
-        )
-        .await;
-    });
-
-    let (read_half, write_half) = client_stream.into_split();
-    let mut reader = BufReader::new(read_half).lines();
-    let mut writer = BufWriter::new(write_half);
-
-    let hello = Message::Hello {
-        protocol_version: Interface::Hosts.range().current,
-        oldest_version: None,
-        node_id: NodeId::new("remote-host"),
-        display_name: "remote-host".into(),
-        session_id: uuid::Uuid::nil(),
-        connection_role: None,
-        surface: None,
-        crew_claims: Default::default(),
-    };
-    flotilla_protocol::framing::write_message_line(&mut writer, &hello).await.expect("write hello");
-    let _ = reader.next_line().await.expect("read hello").expect("line");
-
-    tokio::time::sleep(Duration::from_millis(100)).await;
-
-    {
-        let pm = peer_manager.lock().await;
-        pm.send_to(&NodeId::new("remote-host"), test_peer_msg("other-host")).await.expect("send relay");
-    }
-
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-    let mut found_relay = false;
-    while tokio::time::Instant::now() < deadline {
-        match tokio::time::timeout(Duration::from_secs(1), reader.next_line()).await {
-            Ok(Ok(Some(line))) => {
-                let msg: Message = serde_json::from_str(&line).expect("parse");
-                if let Message::Peer(peer_msg) = msg {
-                    if let PeerWireMessage::RouteAdvertisement { origin_node_id, .. } = *peer_msg {
-                        assert_eq!(origin_node_id, node("other-host"));
-                        found_relay = true;
-                        break;
-                    }
-                }
-            }
-            _ => break,
-        }
-    }
-    assert!(found_relay, "should have received relayed peer message");
-
-    // Clean up
-    drop(writer);
-    let _ = tokio::time::timeout(Duration::from_secs(2), handle).await;
-}
-
-#[tokio::test]
-async fn duplicate_inbound_peer_receives_goodbye_on_rejection() {
-    let (_tmp, daemon) = empty_daemon().await;
-    let (peer_data_tx, _peer_data_rx) = mpsc::channel(16);
-    let peer_manager = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
-    let (_shutdown_tx, shutdown_rx) = watch::channel(false);
-    let (shutdown_request_tx, _shutdown_request_rx) = mpsc::unbounded_channel();
-    let client_count = Arc::new(AtomicUsize::new(0));
-    let client_notify = Arc::new(Notify::new());
-    let (peer_connected_tx, _peer_connected_rx) = mpsc::unbounded_channel::<PeerConnectionEvent>();
-
-    let (client_stream_a, server_stream_a) = tokio::net::UnixStream::pair().expect("pair a");
-    let (client_stream_b, server_stream_b) = tokio::net::UnixStream::pair().expect("pair b");
-
-    let expected_server_host = daemon.node_id().clone();
-    let daemon_a = Arc::clone(&daemon);
-    let daemon_b = Arc::clone(&daemon);
-    let pm_a = Arc::clone(&peer_manager);
-    let pm_b = Arc::clone(&peer_manager);
-    let tx_a = peer_data_tx.clone();
-    let tx_b = peer_data_tx.clone();
-    let count_a = Arc::clone(&client_count);
-    let count_b = Arc::clone(&client_count);
-    let notify_a = Arc::clone(&client_notify);
-    let notify_b = Arc::clone(&client_notify);
-    let shutdown_rx_a = shutdown_rx.clone();
-    let shutdown_rx_b = shutdown_rx.clone();
-    let shutdown_request_tx_a = shutdown_request_tx.clone();
-    let shutdown_request_tx_b = shutdown_request_tx;
-    let peer_connected_tx_a = peer_connected_tx.clone();
-    let peer_connected_tx_b = peer_connected_tx.clone();
-
-    let handle_a = tokio::spawn(async move {
-        let remote_command_router = empty_remote_command_router(&daemon_a, &pm_a);
-        handle_client(
-            server_stream_a,
-            daemon_a,
-            shutdown_request_tx_a,
-            shutdown_rx_a,
-            tx_a,
-            pm_a,
-            remote_command_router,
-            count_a,
-            notify_a,
-            peer_connected_tx_a,
-            flotilla_agent::shared_in_memory_agent_state_store(),
-            None,
-        )
-        .await;
-    });
-    let handle_b = tokio::spawn(async move {
-        let remote_command_router = empty_remote_command_router(&daemon_b, &pm_b);
-        handle_client(
-            server_stream_b,
-            daemon_b,
-            shutdown_request_tx_b,
-            shutdown_rx_b,
-            tx_b,
-            pm_b,
-            remote_command_router,
-            count_b,
-            notify_b,
-            peer_connected_tx_b,
-            flotilla_agent::shared_in_memory_agent_state_store(),
-            None,
-        )
-        .await;
-    });
-
-    async fn send_peer_hello(
-        stream: tokio::net::UnixStream,
-        expected_server_host: &NodeId,
-    ) -> (tokio::io::Lines<tokio::io::BufReader<tokio::net::unix::OwnedReadHalf>>, tokio::io::BufWriter<tokio::net::unix::OwnedWriteHalf>)
-    {
-        let (read_half, write_half) = stream.into_split();
-        let mut reader = BufReader::new(read_half).lines();
-        let mut writer = BufWriter::new(write_half);
-        let hello = Message::Hello {
-            protocol_version: Interface::Hosts.range().current,
-            oldest_version: None,
-            node_id: NodeId::new("peer"),
-            display_name: "peer".into(),
-            session_id: uuid::Uuid::nil(),
-            connection_role: None,
-            surface: None,
-            crew_claims: Default::default(),
-        };
-        flotilla_protocol::framing::write_message_line(&mut writer, &hello).await.expect("write hello");
-
-        let line = reader.next_line().await.expect("read hello response").expect("hello response line");
-        let msg: Message = serde_json::from_str(&line).expect("parse hello response");
-        match msg {
-            Message::Hello { node_id, .. } => {
-                assert_eq!(node_id, expected_server_host.clone())
-            }
-            other => panic!("expected hello response, got {other:?}"),
-        }
-
-        (reader, writer)
-    }
-
-    let (_reader_a, writer_a) = send_peer_hello(client_stream_a, &expected_server_host).await;
-    let (mut reader_b, writer_b) = send_peer_hello(client_stream_b, &expected_server_host).await;
-
-    let goodbye = tokio::time::timeout(Duration::from_secs(2), reader_b.next_line())
-        .await
-        .expect("timeout waiting for goodbye")
-        .expect("read goodbye line")
-        .expect("goodbye line");
-    let goodbye_msg: Message = serde_json::from_str(&goodbye).expect("parse goodbye");
-    match goodbye_msg {
-        Message::Peer(inner) => match *inner {
-            PeerWireMessage::Goodbye { reason: flotilla_protocol::GoodbyeReason::Superseded } => {}
-            other => panic!("expected superseded goodbye, got {other:?}"),
-        },
-        other => panic!("expected peer goodbye, got {other:?}"),
-    }
-
-    drop(writer_a);
-    drop(writer_b);
-    let _ = tokio::time::timeout(Duration::from_secs(2), handle_a).await;
-    let _ = tokio::time::timeout(Duration::from_secs(2), handle_b).await;
-}
-
-/// Verifies the fix for the cancel race: when the `Launching` entry is
-/// pre-inserted (as the dispatch loop now does), a cancel that arrives
-/// before `execute_forwarded_command` transitions to `Running` will wait
-/// for the transition rather than failing with "remote command not found".
-#[tokio::test(start_paused = true)]
-async fn cancel_before_execute_registration_finds_entry() {
-    let (_tmp, daemon) = empty_daemon().await;
-    let peer_manager = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
-    let pending_remote_commands: PendingRemoteCommandMap = Arc::new(Mutex::new(HashMap::new()));
-    let forwarded_commands: ForwardedCommandMap = Arc::new(Mutex::new(HashMap::new()));
-    let pending_remote_cancels: PendingRemoteCancelMap = Arc::new(Mutex::new(HashMap::new()));
-    let next_remote_command_id = Arc::new(AtomicU64::new(1 << 62));
-    let remote_command_router = make_remote_command_router(
-        &daemon,
-        &peer_manager,
-        &pending_remote_commands,
-        &forwarded_commands,
-        &pending_remote_cancels,
-        &next_remote_command_id,
-    );
-    let sent = Arc::new(StdMutex::new(Vec::new()));
-    peer_manager.lock().await.register_sender(NodeId::new("relay"), Arc::new(MockPeerSender { sent: Arc::clone(&sent) }));
-
-    // Pre-insert the Launching entry, mirroring the dispatch-loop fix.
-    let ready = Arc::new(Notify::new());
-    forwarded_commands.lock().await.insert(99, ForwardedCommand { state: ForwardedCommandState::Launching { ready: Arc::clone(&ready) } });
-
-    // Spawn cancel — it should wait on the Launching state instead of
-    // returning "remote command not found".
-    let router_for_task = remote_command_router.clone();
-    let handle = tokio::spawn(async move {
-        router_for_task.cancel_forwarded_command_for_test(42, NodeId::new("desktop"), NodeId::new("relay"), 99).await;
-    });
-
-    tokio::time::sleep(StdDuration::from_millis(50)).await;
-
-    // Transition to Running and notify — cancel should now proceed.
-    if let Some(entry) = forwarded_commands.lock().await.get_mut(&99) {
-        entry.state = ForwardedCommandState::Running { command_id: 456 };
-    }
-    ready.notify_waiters();
-
-    handle.await.expect("cancel task");
-
-    let sent = sent.lock().expect("lock");
-    assert_eq!(sent.len(), 1);
-    match &sent[0] {
-        PeerWireMessage::Routed(RoutedPeerMessage::CommandCancelResponse { error, .. }) => {
-            assert!(
-                !error.as_deref().unwrap_or("").contains("remote command not found"),
-                "cancel should not fail with 'not found', got: {error:?}"
-            );
-        }
-        other => panic!("expected cancel response, got {other:?}"),
     }
 }
 
@@ -4876,213 +1961,6 @@ async fn slow_startup_reconciliation_does_not_delay_listening_or_fleet_health() 
     task.await.expect("server task").expect("server stops");
 }
 
-// #2918: a remote checkout routes code and issue links, with no personal workspace step.
-#[tokio::test(start_paused = true)]
-async fn remote_command_mutations_route_remote_step_requests() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let repo = tmp.path().join("repo");
-    let repo_identity = init_git_repo_with_remote(&repo, "git@github.com:owner/repo.git");
-    let config = test_config_store(tmp.path().join("config"));
-    let daemon = InProcessDaemon::new(
-        vec![repo.clone()],
-        config,
-        git_process_discovery(false),
-        HostName::new("local"),
-        std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
-    )
-    .await;
-    // Composed with its engine, as the runtime composes a daemon.
-    install_engine(&daemon);
-    daemon.add_repo(&repo).await.expect("adopt repo resources");
-
-    let peer_manager = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
-    let pending_remote_commands = Arc::new(Mutex::new(HashMap::new()));
-    let forwarded_commands = Arc::new(Mutex::new(HashMap::new()));
-    let pending_remote_cancels = Arc::new(Mutex::new(HashMap::new()));
-    let next_remote_command_id = Arc::new(AtomicU64::new(1 << 62));
-    let sent = Arc::new(StdMutex::new(Vec::new()));
-    peer_manager.lock().await.register_sender(NodeId::new("feta"), Arc::new(MockPeerSender { sent: Arc::clone(&sent) }));
-    let agent_state_store = flotilla_agent::shared_in_memory_agent_state_store();
-    let remote_command_router = make_remote_command_router(
-        &daemon,
-        &peer_manager,
-        &pending_remote_commands,
-        &forwarded_commands,
-        &pending_remote_cancels,
-        &next_remote_command_id,
-    );
-    let request_dispatcher =
-        RequestDispatcher::new(&daemon, &remote_command_router, &agent_state_store, uuid::Uuid::nil(), QuerySubscriptions::default());
-
-    let response = request_dispatcher
-        .dispatch(
-            402,
-            Request::Execute {
-                request_key: None,
-                command: Command::builder()
-                    .action(CommandAction::Checkout {
-                        repo: RepoSelector::Identity(repo_identity.clone()),
-                        target: CheckoutTarget::FreshBranch("feat-remote-step".into()),
-                        issue_ids: vec![("github".into(), "123".into())],
-                    })
-                    .node_id(NodeId::new("feta"))
-                    .build(),
-                trace_context: Default::default(),
-            },
-        )
-        .await;
-
-    let command_id = match ok_response(response, 402) {
-        Response::Execute { command_id } => command_id,
-        other => panic!("expected execute response, got {:?}", other),
-    };
-    assert!(command_id > 0);
-
-    let routed = tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            if let Some(msg) = sent.lock().expect("lock").iter().find_map(|msg| match msg {
-                PeerWireMessage::Routed(msg) => Some(msg.clone()),
-                _ => None,
-            }) {
-                return msg;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("timeout waiting for routed message");
-
-    match routed {
-        RoutedPeerMessage::RemoteStepRequest { requester_node_id, target_node_id, repo_identity: identity, step_offset, steps, .. } => {
-            assert_eq!(requester_node_id, *daemon.node_id());
-            assert_eq!(target_node_id, NodeId::new("feta"));
-            assert_eq!(identity, repo_identity);
-            assert_eq!(step_offset, 0);
-            assert_eq!(steps.len(), 2, "headless checkout batches checkout and issue links");
-            assert!(steps.iter().all(|step| step.host == StepExecutionContext::Host(NodeId::new("feta"))));
-            assert!(matches!(
-                steps[0].action,
-                StepAction::CreateCheckout {
-                    ref branch,
-                    create_branch: true,
-                    ..
-                } if branch == "feat-remote-step"
-            ));
-            assert!(matches!(steps[1].action, StepAction::LinkIssuesToBranch { .. }));
-        }
-        other => panic!("expected remote step request, got {other:?}"),
-    }
-}
-
-// #2918: the remote checkout result completes without materializing a local PM workspace.
-#[tokio::test(start_paused = true)]
-async fn remote_checkout_completion_is_headless() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let repo = tmp.path().join("repo");
-    init_git_repo_with_remote(&repo, "git@github.com:owner/repo.git");
-    let config = test_config_store(tmp.path().join("config"));
-    let discovery = git_process_discovery(false);
-    let daemon = InProcessDaemon::new(
-        vec![repo.clone()],
-        config,
-        discovery,
-        HostName::new("local"),
-        std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
-    )
-    .await;
-    // Composed with its engine, as the runtime composes a daemon.
-    install_engine(&daemon);
-    daemon.add_repo(&repo).await.expect("adopt repo resources");
-
-    let peer_manager = Arc::new(Mutex::new(PeerManager::new(NodeId::new("local"))));
-    let pending_remote_commands = Arc::new(Mutex::new(HashMap::new()));
-    let forwarded_commands = Arc::new(Mutex::new(HashMap::new()));
-    let pending_remote_cancels = Arc::new(Mutex::new(HashMap::new()));
-    let next_remote_command_id = Arc::new(AtomicU64::new(1 << 62));
-    let sent = Arc::new(StdMutex::new(Vec::new()));
-    peer_manager.lock().await.register_sender(NodeId::new("feta"), Arc::new(MockPeerSender { sent: Arc::clone(&sent) }));
-    let remote_command_router = make_remote_command_router(
-        &daemon,
-        &peer_manager,
-        &pending_remote_commands,
-        &forwarded_commands,
-        &pending_remote_cancels,
-        &next_remote_command_id,
-    );
-
-    let mut rx = daemon.subscribe();
-    let command_id = remote_command_router
-        .dispatch_execute(
-            Command::builder()
-                .action(CommandAction::Checkout {
-                    repo: RepoSelector::Path(repo.clone()),
-                    target: CheckoutTarget::FreshBranch("feat-workspace-local".into()),
-                    issue_ids: vec![],
-                })
-                .node_id(NodeId::new("feta"))
-                .build(),
-        )
-        .await
-        .expect("dispatch execute");
-
-    let request_id = tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            if let Some(request_id) = sent.lock().expect("lock").iter().find_map(|msg| match msg {
-                PeerWireMessage::Routed(RoutedPeerMessage::RemoteStepRequest {
-                    trace_context: _,
-                    request_id,
-                    step_offset,
-                    steps,
-                    target_node_id,
-                    ..
-                }) => {
-                    assert_eq!(*target_node_id, NodeId::new("feta"));
-                    assert_eq!(*step_offset, 0);
-                    assert_eq!(steps.len(), 1, "remote checkout has no local attach step");
-                    assert!(matches!(steps[0].action, StepAction::CreateCheckout { .. }));
-                    Some(*request_id)
-                }
-                _ => None,
-            }) {
-                return request_id;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("timeout waiting for remote step request");
-
-    remote_command_router
-        .complete_remote_step(
-            request_id,
-            NodeId::new("feta"),
-            vec![StepOutcome::CompletedWith(CommandValue::CheckoutCreated {
-                branch: "feat-workspace-local".into(),
-                path: QualifiedPath::from_host_name(&HostName::new("feta"), "/srv/feta/repo/wt-feat-workspace-local"),
-            })],
-        )
-        .await;
-
-    let finished = tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            match rx.recv().await.expect("event stream") {
-                DaemonEvent::CommandFinished { command_id: id, result, .. } if id == command_id => break result,
-                _ => {}
-            }
-        }
-    })
-    .await
-    .expect("headless command completion");
-
-    assert_eq!(
-        finished,
-        CommandValue::CheckoutCreated {
-            branch: "feat-workspace-local".into(),
-            path: QualifiedPath::from_host_name(&HostName::new("feta"), "/srv/feta/repo/wt-feat-workspace-local"),
-        }
-    );
-}
-
 // Finished connections must be reaped while accepting remains open; an in-flight
 // connection must remain owned until shutdown drains it (issue #3103).
 #[hegel::test]
@@ -5268,7 +2146,6 @@ async fn environment_transport_refuses_other_convoy_and_host_commands() {
     let (_tmp, daemon) = placed_crew_daemon("placed-environment").await;
     let convoys = daemon.resource_reads().keyed::<Convoy>();
     let own = current_launch(&daemon, "own");
-    let pm = Arc::new(Mutex::new(PeerManager::new(daemon.node_id().clone())));
     // CallerCrew.vessel is the resource reference used by artifact attribution,
     // not the within-convoy vessel display name.
     let crews = super::environment_connection::environment_crews(&daemon, &EnvironmentId::new("placed-environment"))
@@ -5336,12 +2213,12 @@ async fn environment_transport_refuses_other_convoy_and_host_commands() {
     let forged_task = tokio::spawn(super::environment_connection::serve(
         forged_server,
         daemon.clone(),
-        empty_remote_command_router(&daemon, &pm),
+        empty_remote_command_router(&daemon),
         EnvironmentId::new("placed-environment"),
         Some(forged),
         forged_rx,
     ));
-    complete_client_hello(&forged_client).await;
+    complete_hello_speaking(&forged_client, Interface::Vessel).await;
     forged_client.write(Message::Request { id: 44, request: Request::GetStatus }).await.unwrap();
     let Message::Response { id, response } = read_session_message(&forged_client).await else { panic!("expected refusal") };
     assert_eq!(id, 44);
@@ -5349,7 +2226,7 @@ async fn environment_transport_refuses_other_convoy_and_host_commands() {
     drop(forged_client);
     forged_task.await.unwrap();
 
-    let router = empty_remote_command_router(&daemon, &pm);
+    let router = empty_remote_command_router(&daemon);
     router.install_blob_store(Arc::new(crate::blobs::TieredBlobStore::new(_tmp.path(), Vec::new()))).unwrap();
     let (_shutdown, shutdown_rx) = watch::channel(false);
     let (client, server) = message_session_pair();
@@ -5361,7 +2238,7 @@ async fn environment_transport_refuses_other_convoy_and_host_commands() {
         Some(claims),
         shutdown_rx,
     ));
-    complete_client_hello(&client).await;
+    complete_hello_speaking(&client, Interface::Vessel).await;
     for (index, request) in [
         Request::Shutdown,
         Request::GetStatus,
@@ -6349,7 +3226,7 @@ async fn a_home_is_followed_through_its_front_door() {
     }
     let metrics = Arc::new(flotilla_store::load_metrics::ReplicationLoadMetrics::default());
     let replication = super::change_stream::Replication::new(Arc::clone(&local), Default::default(), Arc::clone(&metrics));
-    replication.follow("home", door.clone());
+    replication.follow("home", door.clone()).await;
     let failure = tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             if let Some(replica) = local
@@ -6399,7 +3276,7 @@ async fn a_home_is_followed_through_its_front_door() {
         .unwrap();
     let metrics = Arc::new(flotilla_store::load_metrics::ReplicationLoadMetrics::default());
     let replication = super::change_stream::Replication::new(Arc::clone(&local), Default::default(), Arc::clone(&metrics));
-    replication.follow("home", door.clone());
+    replication.follow("home", door.clone()).await;
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             if fresh.has_watermark("home")
