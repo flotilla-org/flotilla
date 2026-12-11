@@ -16,6 +16,11 @@ humantime = "2"
 bon = { workspace = true }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 flotilla-client = { path = "../flotilla-client" }
+# `frontend::attach`: facets read from the daemon's described tables, reached through Tender.
+binnacle-core = { workspace = true }
+binnacle-described = { workspace = true }
+binnacle-format = { workspace = true }
+tender-types = { workspace = true }
 flotilla-commands = { path = "../flotilla-commands" }
 flotilla-manifest = { path = "../flotilla-manifest" }
 flotilla-protocol = { path = "../flotilla-protocol" }
@@ -53,6 +58,7 @@ tempfile = { workspace = true }
 
 [target.'cfg(unix)'.dev-dependencies]
 flotilla-daemon-testkit = { path = "../flotilla-daemon-testkit" }
+flotilla-dummy-fleet = { path = "../flotilla-dummy-fleet" }
 
 [lints]
 workspace = true

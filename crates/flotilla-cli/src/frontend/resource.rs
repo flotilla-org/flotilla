@@ -6,7 +6,6 @@ use flotilla_protocol::{commands::CommandValue, output::OutputFormat, Command, C
 
 use crate::cli::args::{Cli, ResourceSubCommand, ResourceWatchArgs};
 
-use super::attach::{run_attach_plan, stamp_pane_identity};
 use super::connection::{connect_daemon, reset_sigpipe};
 use super::manifest::run_manifest_resolution;
 use super::targets::{
@@ -38,35 +37,27 @@ pub async fn run_control_command(cli: &Cli, mut command: Command, format: Output
     if let Some(code) = crate::cli::exit_status(&result) {
         std::process::exit(code);
     }
-    if let CommandValue::AttachCommandResolved { plan, binding } = result {
-        if format == OutputFormat::Human {
-            let reference = binding.as_ref().and_then(|binding| binding.session.as_deref()).unwrap_or("");
-            let plan = crate::terminal::client_attach_plan(
-                &cli.daemon_endpoint().map_err(color_eyre::eyre::Report::msg)?,
-                plan,
-                binding.as_ref(),
-                reference,
-                flotilla_protocol::commands::AttachMode::Shared,
-                || ConfigStore::with_base(&cli.client_paths()?.config_dir).load_hosts(),
-            )
-            .map_err(color_eyre::eyre::Report::msg)?;
-            return run_attach_plan(&plan);
-        }
-        return Ok(());
-    }
-    if let CommandValue::ConvoyStarted { name, attach_plan: Some(plan), binding, .. } = result {
-        if should_exec_convoy_attach(format, std::io::stdin().is_terminal(), convoy_auto_attach) {
-            stamp_pane_identity(&name, binding.as_ref()).await;
-            return run_attach_plan(&plan);
+    if let CommandValue::ConvoyStarted { name, .. } = result {
+        let configured = cli.client_paths().map(|paths| ConfigStore::with_base(&paths.config_dir).load_config().convoy.auto_attach);
+        let configured = configured.ok().flatten().unwrap_or(true);
+        if should_exec_convoy_attach(format, std::io::stdin().is_terminal(), convoy_auto_attach, configured) {
+            return super::attach::view_from_cli(cli, &name, flotilla_protocol::commands::AttachMode::Shared, true).await;
         }
     }
     Ok(())
 }
 
-fn should_exec_convoy_attach(format: OutputFormat, stdin_is_terminal: bool, auto_attach: flotilla_protocol::ConvoyAutoAttach) -> bool {
+/// Whether a convoy start goes on to view the convoy it started: asked to, or by default when
+/// run at a terminal and the configuration (`[convoy] auto_attach`) does not say otherwise.
+fn should_exec_convoy_attach(
+    format: OutputFormat,
+    stdin_is_terminal: bool,
+    auto_attach: flotilla_protocol::ConvoyAutoAttach,
+    configured: bool,
+) -> bool {
     matches!(format, OutputFormat::Human)
         && match auto_attach {
-            flotilla_protocol::ConvoyAutoAttach::Default => stdin_is_terminal,
+            flotilla_protocol::ConvoyAutoAttach::Default => stdin_is_terminal && configured,
             flotilla_protocol::ConvoyAutoAttach::Always => true,
             flotilla_protocol::ConvoyAutoAttach::Never => false,
         }
@@ -508,26 +499,21 @@ mod tests {
     use flotilla_protocol::{HostName, NodeId};
     #[test]
     fn default_convoy_start_does_not_auto_attach_non_interactively() {
-        assert!(!should_exec_convoy_attach(
-            flotilla_protocol::output::OutputFormat::Human,
-            false,
-            flotilla_protocol::ConvoyAutoAttach::Default,
-        ));
-        assert!(should_exec_convoy_attach(
-            flotilla_protocol::output::OutputFormat::Human,
-            true,
-            flotilla_protocol::ConvoyAutoAttach::Default,
-        ));
-        assert!(should_exec_convoy_attach(
-            flotilla_protocol::output::OutputFormat::Human,
-            false,
-            flotilla_protocol::ConvoyAutoAttach::Always,
-        ));
-        assert!(!should_exec_convoy_attach(
-            flotilla_protocol::output::OutputFormat::Json,
-            true,
-            flotilla_protocol::ConvoyAutoAttach::Always,
-        ));
+        use flotilla_protocol::{output::OutputFormat::*, ConvoyAutoAttach::*};
+        for (format, terminal, asked, configured, attach) in [
+            (Human, false, Default, true, false),
+            (Human, true, Default, true, true),
+            (Human, true, Default, false, false),
+            (Human, false, Always, false, true),
+            (Json, true, Always, true, false),
+            (Human, true, Never, true, false),
+        ] {
+            assert_eq!(
+                should_exec_convoy_attach(format, terminal, asked, configured),
+                attach,
+                "{format:?} {terminal} {asked:?} {configured}"
+            );
+        }
     }
 
     // Glue: resource explain projects applier-owned provenance from both

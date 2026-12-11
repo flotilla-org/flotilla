@@ -2193,6 +2193,9 @@ name = "flotilla-cli"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "binnacle-core",
+ "binnacle-described",
+ "binnacle-format",
  "bon",
  "chrono",
  "clap",
@@ -2218,6 +2221,7 @@ dependencies = [
  "flotilla-daemon-api",
  "flotilla-daemon-testkit",
  "flotilla-discovery-testkit",
+ "flotilla-dummy-fleet",
  "flotilla-manifest",
  "flotilla-paths",
  "flotilla-protocol",
@@ -2232,6 +2236,7 @@ dependencies = [
  "serde_json",
  "serde_yml",
  "tempfile",
+ "tender-types",
  "tokio",
  "toml_edit 0.22.27",
  "tracing",

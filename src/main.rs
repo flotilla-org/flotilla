@@ -1,7 +1,7 @@
 use color_eyre::Result;
 use flotilla_cli::cli::args::{
-    attach_mode, AttachArgs, Cli, CompleteArgs, CompletionsArgs, DaemonArgs, DaemonSubCommand, DomainCommand, FleetSubCommand, HookArgs,
-    LogsArgs, LsArgs, SubCommand, ViewArgs, WaitArgs,
+    Cli, CompleteArgs, CompletionsArgs, DaemonArgs, DaemonSubCommand, DomainCommand, FleetSubCommand, HookArgs, LogsArgs, LsArgs,
+    SubCommand, ViewArgs, WaitArgs,
 };
 use flotilla_client::binary_version;
 use flotilla_protocol::{commands::CommandValue, output::OutputFormat, Command, CommandAction};
@@ -126,9 +126,7 @@ async fn run_command(cli: Cli, command: Option<SubCommand>, format: OutputFormat
             .await
         }
         Some(SubCommand::Ls(LsArgs { project, all })) => run_fleet_list(&cli, format, project, all).await,
-        Some(SubCommand::Attach(AttachArgs { reference, watch, strict, take, transient, host })) => {
-            run_attach(&cli, &reference, attach_mode(watch, strict, take), transient, host.as_deref(), format).await
-        }
+        Some(SubCommand::Attach(args)) => run_attach(&cli, args, format).await,
         Some(SubCommand::Hook(HookArgs { harness, event_type, payload })) => {
             run_hook(&cli, &harness, &event_type, payload.as_deref()).await
         }

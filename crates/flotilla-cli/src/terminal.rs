@@ -1,100 +1,64 @@
-use flotilla_client::endpoint::DaemonEndpoint;
-use flotilla_protocol::{arg, arg::Arg, ResolvedAttachAction, ResolvedAttachPlan};
-use std::{convert::Infallible, process::Command};
+//! The terminal viewer's child: a client process that holds this terminal while it runs, killed
+//! when what it views ends. Termination requests sent to this process alone reach it.
 
-pub fn attach_argv(plan: &ResolvedAttachPlan) -> Result<(String, Vec<String>), String> {
-    let [ResolvedAttachAction::Command(args)] = plan.0.as_slice() else {
-        return Err("attach resolution must produce exactly one command".to_string());
-    };
-    let mut argv = args
-        .iter()
-        .map(|value| {
-            Ok(match value {
-                Arg::Literal(value) | Arg::Quoted(value) => value.clone(),
-                Arg::NestedCommand(inner) => arg::flatten(inner, 1),
-                Arg::EnvAssignment { key, value } => {
-                    arg::validate_env_key(key)?;
-                    format!("{key}={value}")
-                }
-            })
-        })
-        .collect::<Result<Vec<_>, String>>()?;
-    if argv.is_empty() {
-        return Err("attach resolution produced an empty command".to_string());
-    }
-    let program = argv.remove(0);
-    Ok((program, argv))
+use std::process::Stdio;
+
+/// A running viewer client.
+pub struct ChildSeat {
+    child: tokio::process::Child,
+    program: String,
+    #[cfg(unix)]
+    forward: signal_forward::Guard,
+    #[cfg(windows)]
+    _console: windows_console::Raw,
 }
 
-/// Resolve the viewer's first hop, rather than executing a daemon-local plan.
-/// The destination comes from the viewer's hosts.toml; native OpenSSH inherits
-/// the console handles and carries terminal resize through its allocated PTY.
-pub fn remote_attach_plan(
-    hosts: &flotilla_config::HostsConfig,
-    host: &flotilla_protocol::HostName,
-    reference: &str,
-    mode: flotilla_protocol::commands::AttachMode,
-) -> Result<ResolvedAttachPlan, String> {
-    use flotilla_config::ssh_destination;
-    use flotilla_protocol::commands::AttachMode;
-
-    let mut routes = hosts.hosts.values().filter(|route| route.expected_host_name == host.as_str());
-    let route = routes.next().ok_or_else(|| format!("host {host} has no configured SSH route from this viewer"))?;
-    if routes.next().is_some() {
-        return Err(format!("host {host} has ambiguous SSH routes from this viewer"));
-    }
-    // The foreground viewer prints phase and stamps its own PM pane. The
-    // recursive hop traverses transport only; transient also accepts durable
-    // session/convoy/role references without stamping a remote PM pane.
-    let mut command = vec![
-        Arg::Literal("flotilla".into()),
-        Arg::Literal("attach".into()),
-        Arg::Literal("--transient".into()),
-        Arg::Literal("--host".into()),
-        Arg::Quoted(host.to_string()),
-    ];
-    match mode {
-        AttachMode::Shared => {}
-        AttachMode::Watch => command.push(Arg::Literal("--watch".into())),
-        AttachMode::Strict => command.push(Arg::Literal("--strict".into())),
-        AttachMode::Take => command.push(Arg::Literal("--take".into())),
-    }
-    command.push(Arg::Literal("--".into()));
-    command.push(Arg::Quoted(reference.into()));
-    Ok(ResolvedAttachPlan::command(vec![
-        Arg::Literal("ssh".into()),
-        Arg::Literal("-t".into()),
-        Arg::Literal("-o".into()),
-        Arg::Literal("BatchMode=yes".into()),
-        Arg::Literal("--".into()),
-        Arg::Quoted(ssh_destination(&route.hostname, route.user.as_deref())),
-        Arg::NestedCommand(vec![
-            Arg::Literal("${SHELL:-/bin/sh}".into()),
-            Arg::Literal("-l".into()),
-            Arg::Literal("-c".into()),
-            Arg::NestedCommand(command),
-        ]),
-    ]))
-}
-
-/// Scope terminal state to the child lifetime, including spawn and wait errors.
-#[cfg(any(windows, test))]
-fn with_raw_terminal<T, S>(
-    enter: impl FnOnce() -> Result<S, String>,
-    restore: impl FnOnce(S),
-    run: impl FnOnce() -> Result<T, String>,
-) -> Result<T, String> {
-    struct Restore<F: FnOnce()>(Option<F>);
-    impl<F: FnOnce()> Drop for Restore<F> {
-        fn drop(&mut self) {
-            if let Some(restore) = self.0.take() {
-                restore();
-            }
+impl ChildSeat {
+    /// Starts `program` with `args`, the terminal its.
+    pub fn spawn(program: &str, args: &[String]) -> Result<Self, String> {
+        #[cfg(windows)]
+        let console = windows_console::Raw::enter()?;
+        // Installed before the spawn so no signal can take the default action in between; until
+        // the child exists the handler only records them, and they are honoured once it does.
+        #[cfg(unix)]
+        let forward = signal_forward::install();
+        let child = tokio::process::Command::new(program)
+            .args(args)
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|error| format!("could not start {program}: {error}"))?;
+        #[cfg(unix)]
+        if let Some(pid) = child.id() {
+            forward.child(pid);
         }
+        Ok(Self {
+            child,
+            program: program.to_owned(),
+            #[cfg(unix)]
+            forward,
+            #[cfg(windows)]
+            _console: console,
+        })
     }
-    let state = enter()?;
-    let _restore = Restore(Some(|| restore(state)));
-    run()
+
+    /// Its exit status once it ends; none when a termination request ended it, whatever status
+    /// it then chose.
+    pub async fn wait(&mut self) -> Result<Option<i32>, String> {
+        let status = self.child.wait().await.map_err(|error| format!("could not wait for {}: {error}", self.program))?;
+        #[cfg(unix)]
+        if self.forward.terminated() {
+            return Ok(None);
+        }
+        Ok(status.code())
+    }
+
+    /// Ends it and waits for it to go.
+    pub async fn kill(&mut self) {
+        let _ = self.child.kill().await;
+    }
 }
 
 // Windows ENABLE_PROCESSED_INPUT, ENABLE_LINE_INPUT and ENABLE_ECHO_INPUT
@@ -162,6 +126,23 @@ mod windows_console {
         }
     }
 
+    /// Raw console input for as long as it is held.
+    pub(super) struct Raw(Option<Modes>);
+
+    impl Raw {
+        pub(super) fn enter() -> Result<Self, String> {
+            enter().map(|modes| Self(Some(modes)))
+        }
+    }
+
+    impl Drop for Raw {
+        fn drop(&mut self) {
+            if let Some(modes) = self.0.take() {
+                restore(modes);
+            }
+        }
+    }
+
     pub(super) fn restore(modes: Modes) {
         // SAFETY: these are the borrowed standard handles captured by enter.
         unsafe {
@@ -173,60 +154,6 @@ mod windows_console {
             }
         }
     }
-}
-
-/// Replace this process with the single resolved attach command. The real TTY
-/// chain then carries bytes, resize signals, stderr, and exit status natively.
-#[cfg(unix)]
-pub fn exec_attach_plan(plan: &ResolvedAttachPlan) -> Result<Infallible, String> {
-    use std::os::unix::process::CommandExt;
-
-    let (program, args) = attach_argv(plan)?;
-    let error = Command::new(&program).args(args).exec();
-    Err(format!("could not exec {program} attach hop: {error}"))
-}
-
-/// Run the single resolved attach command on platforms without process
-/// replacement, then terminate with the command's exit status.
-#[cfg(windows)]
-pub fn exec_attach_plan(plan: &ResolvedAttachPlan) -> Result<Infallible, String> {
-    let (program, args) = attach_argv(plan)?;
-    let status = with_raw_terminal(windows_console::enter, windows_console::restore, || {
-        Command::new(&program).args(args).status().map_err(|error| format!("could not start {program} attach hop: {error}"))
-    })?;
-    std::process::exit(status.code().unwrap_or(1));
-}
-
-/// Preserve process-spawn attachment on platforms without Unix exec or a
-/// Windows console adapter.
-#[cfg(not(any(unix, windows)))]
-pub fn exec_attach_plan(plan: &ResolvedAttachPlan) -> Result<Infallible, String> {
-    let (program, args) = attach_argv(plan)?;
-    let status = Command::new(&program).args(args).status().map_err(|error| format!("could not start {program} attach hop: {error}"))?;
-    std::process::exit(status.code().unwrap_or(1));
-}
-
-/// Run the attach command as a child and report how it ended (`None` when a
-/// signal killed it), so the caller can tell a cleat reattach request from an
-/// ordinary end. The child keeps the terminal; its status is the only signal.
-/// Unlike exec, this process stays alive, so SIGTERM and SIGHUP sent to it
-/// alone are forwarded to the child rather than orphaning it.
-pub fn run_attach_plan_waiting(plan: &ResolvedAttachPlan) -> Result<Option<i32>, String> {
-    let (program, args) = attach_argv(plan)?;
-    // Installed before the spawn so no signal can take the default action in
-    // between; until the child exists the handler only records them, and they are honoured once it does.
-    #[cfg(unix)]
-    let forward = signal_forward::install();
-    let mut child = Command::new(&program).args(args).spawn().map_err(|error| format!("could not start {program} attach hop: {error}"))?;
-    #[cfg(unix)]
-    forward.child(child.id());
-    let status = child.wait().map_err(|error| format!("could not wait for {program} attach hop: {error}"))?;
-    // A termination request ends the attach, whatever status cleat then picks.
-    #[cfg(unix)]
-    if forward.terminated() {
-        return Ok(None);
-    }
-    Ok(status.code())
 }
 
 #[cfg(unix)]
@@ -291,32 +218,8 @@ mod signal_forward {
     }
 }
 
-/// Translate a daemon-relative plan exactly once at the client endpoint seam.
-pub fn client_attach_plan(
-    endpoint: &DaemonEndpoint,
-    plan: flotilla_protocol::ResolvedAttachPlan,
-    binding: Option<&flotilla_protocol::AttachBinding>,
-    reference: &str,
-    mode: flotilla_protocol::commands::AttachMode,
-    load_hosts: impl FnOnce() -> Result<flotilla_config::HostsConfig, String>,
-) -> Result<flotilla_protocol::ResolvedAttachPlan, String> {
-    match endpoint {
-        DaemonEndpoint::Local(_) => Ok(plan),
-        DaemonEndpoint::Ssh(_) => {
-            let binding = binding.ok_or("remote attach response has no host binding")?;
-            remote_attach_plan(&load_hosts()?, &binding.host, binding.session.as_deref().unwrap_or(reference), mode)
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use clap::Parser;
-    use flotilla_protocol::{arg::Arg, HostName, ResolvedAttachPlan};
-
-    use super::{attach_argv, client_attach_plan};
-    use crate::cli::args::Cli;
-
     // Raw input disables processing, line buffering and echo, while preserving
     // every unrelated flag (including window and VT input for native SSH).
     // Exhaust all ten documented input-mode bits and the u32 maximum boundary.
@@ -329,113 +232,21 @@ mod tests {
         }
     }
 
-    // Raw mode spans the child lifetime and is restored on success, spawn/wait
-    // failure, and unwinding. These fakes replace only the console/process seam.
-    #[test]
-    fn raw_terminal_restores_after_child_exit_and_failure() {
-        use std::cell::RefCell;
-        for outcome in [Ok(()), Err("spawn failed".to_string()), Err("wait failed".to_string())] {
-            let events = RefCell::new(Vec::new());
-            let result = super::with_raw_terminal(
-                || {
-                    events.borrow_mut().push("enter");
-                    Ok(())
-                },
-                |_| events.borrow_mut().push("restore"),
-                || {
-                    events.borrow_mut().push("child");
-                    outcome.clone()
-                },
-            );
-            assert_eq!(result, outcome);
-            assert_eq!(*events.borrow(), ["enter", "child", "restore"]);
-        }
-        let events = RefCell::new(Vec::new());
-        let result = super::with_raw_terminal(
-            || Err::<(), _>("no console".to_string()),
-            |_| events.borrow_mut().push("restore"),
-            || {
-                events.borrow_mut().push("child");
-                Ok(())
-            },
-        );
-        assert!(result.is_err());
-        assert!(events.borrow().is_empty());
-        let restored = std::cell::Cell::new(false);
-        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = super::with_raw_terminal(|| Ok(()), |_| restored.set(true), || -> Result<(), String> { panic!("child panic") });
-        }));
-        assert!(panic.is_err());
-        assert!(restored.get());
-    }
-
-    // The viewer must route to the binding host with its own SSH destination,
-    // preserving all seat modes and refusing missing or duplicate routes.
-    // Exhaustive finite cases cover every mode and route cardinality.
-    #[test]
-    fn remote_attach_uses_viewer_routes_and_preserves_seat_mode() {
-        use flotilla_config::HostsConfig;
-        use flotilla_protocol::{commands::AttachMode, HostName};
-        let hosts: HostsConfig = serde_json::from_value(serde_json::json!({"hosts": {"kiwi": {
-            "hostname": "kiwi-alias", "user": "crew", "expected_host_name": "kiwi"
-        }}}))
-        .expect("hosts");
-        for (mode, flag) in [
-            (AttachMode::Watch, Some("--watch")),
-            (AttachMode::Shared, None),
-            (AttachMode::Strict, Some("--strict")),
-            (AttachMode::Take, Some("--take")),
-        ] {
-            let plan = super::remote_attach_plan(&hosts, &HostName::new("kiwi"), "crew session", mode).expect("route");
-            let (program, args) = attach_argv(&plan).expect("argv");
-            assert_eq!(program, "ssh");
-            assert_eq!(&args[..5], ["-t", "-o", "BatchMode=yes", "--", "crew@kiwi-alias"]);
-            let [flotilla_protocol::ResolvedAttachAction::Command(argv)] = plan.0.as_slice() else { panic!("single command") };
-            let Arg::NestedCommand(shell) = argv.last().expect("remote command") else { panic!("login shell") };
-            assert_eq!(&shell[..3], [Arg::Literal("${SHELL:-/bin/sh}".into()), Arg::Literal("-l".into()), Arg::Literal("-c".into())]);
-            let Arg::NestedCommand(command) = shell.last().expect("attach command") else { panic!("attach argv") };
-            assert_eq!(
-                &command[..5],
-                [
-                    Arg::Literal("flotilla".into()),
-                    Arg::Literal("attach".into()),
-                    Arg::Literal("--transient".into()),
-                    Arg::Literal("--host".into()),
-                    Arg::Quoted("kiwi".into())
-                ]
-            );
-            assert_eq!(&command[command.len() - 2..], [Arg::Literal("--".into()), Arg::Quoted("crew session".into())]);
-            let seat_args = &command[5..command.len() - 2];
-            assert_eq!(seat_args, &flag.map(|flag| vec![Arg::Literal(flag.into())]).unwrap_or_default());
-        }
-        assert!(super::remote_attach_plan(&hosts, &HostName::new("missing"), "s", AttachMode::Shared).is_err());
-        let duplicate: HostsConfig = serde_json::from_value(serde_json::json!({"hosts": {
-            "first": {"hostname": "one", "expected_host_name": "kiwi"},
-            "second": {"hostname": "two", "expected_host_name": "kiwi"}
-        }}))
-        .expect("duplicate routes");
-        assert!(super::remote_attach_plan(&duplicate, &HostName::new("kiwi"), "s", AttachMode::Shared).is_err());
-    }
-
     #[cfg(unix)]
-    #[test]
-    fn termination_sent_to_the_parent_reaches_the_attach_child() {
+    #[tokio::test]
+    async fn termination_sent_to_the_parent_reaches_the_attach_child() {
         let dir = tempfile::tempdir().expect("tempdir");
         let marker = dir.path().join("terminated");
         let ready = dir.path().join("ready");
-        let plan = ResolvedAttachPlan(vec![flotilla_protocol::ResolvedAttachAction::Command(
-            [
-                "sh",
-                "-c",
-                "trap 'touch \"$1\"; exit 7' TERM; touch \"$2\"; while :; do sleep 0.05; done",
-                "sh",
-                marker.to_str().expect("marker path"),
-                ready.to_str().expect("ready path"),
-            ]
-            .into_iter()
-            .map(|part| Arg::Literal(part.into()))
-            .collect(),
-        )]);
+        let args: Vec<String> = [
+            "-c",
+            "trap 'touch \"$1\"; exit 7' TERM; touch \"$2\"; while :; do sleep 0.05; done",
+            "sh",
+            marker.to_str().expect("marker path"),
+            ready.to_str().expect("ready path"),
+        ]
+        .map(String::from)
+        .into();
         let waiting_for = ready.clone();
         // The child is a real subprocess; poll its marker file on a real thread.
         std::thread::spawn(move || {
@@ -447,160 +258,8 @@ mod tests {
             unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
         });
         // A termination request ends the attach even though the child chose a status.
-        assert_eq!(super::run_attach_plan_waiting(&plan).expect("attach child runs"), None);
+        let mut seat = super::ChildSeat::spawn("sh", &args).expect("the child starts");
+        assert_eq!(seat.wait().await.expect("the child is waited for"), None);
         assert!(marker.exists(), "the child received the forwarded SIGTERM");
-    }
-
-    // Glue: one mapping from the structured assignment to env's argv element.
-    // Direct argv rejects the same invalid identifiers as shell flattening,
-    // while reporting a recoverable error to the caller.
-    #[test]
-    fn env_assignment_rejects_invalid_argv_keys() {
-        for key in ["", "A=B", "FOO-BAR", "9KEY", "A;cmd"] {
-            let plan = ResolvedAttachPlan::command(vec![
-                Arg::Literal("env".into()),
-                Arg::EnvAssignment { key: key.into(), value: "value".into() },
-            ]);
-            assert!(attach_argv(&plan).is_err());
-        }
-    }
-
-    // Direct argv has no shell boundary: assignment values retain their bytes.
-    #[test]
-    fn env_assignment_becomes_unquoted_argv() {
-        let plan = ResolvedAttachPlan::command(vec![
-            Arg::Literal("env".into()),
-            Arg::EnvAssignment { key: "KEY".into(), value: "it's a $VALUE".into() },
-            Arg::Literal("bash".into()),
-        ]);
-        let (program, args) = attach_argv(&plan).expect("attach argv");
-        assert_eq!(program, "env");
-        assert_eq!(args, ["KEY=it's a $VALUE", "bash"]);
-    }
-
-    #[test]
-    fn attach_plan_becomes_direct_argv_without_a_shell_boundary() {
-        let plan = ResolvedAttachPlan::command(vec![
-            Arg::Literal("docker".into()),
-            Arg::Literal("exec".into()),
-            Arg::Literal("-it".into()),
-            Arg::Quoted("crew box".into()),
-            Arg::Literal("cleat".into()),
-            Arg::Literal("attach".into()),
-            Arg::Quoted("crew session".into()),
-        ]);
-
-        let (program, args) = attach_argv(&plan).expect("single attach command");
-
-        assert_eq!(program, "docker");
-        assert_eq!(args, ["exec", "-it", "crew box", "cleat", "attach", "crew session"]);
-    }
-
-    #[test]
-    fn nested_remote_command_is_one_ssh_argv_element() {
-        let plan = ResolvedAttachPlan::command(vec![
-            Arg::Literal("ssh".into()),
-            Arg::Literal("-t".into()),
-            Arg::Quoted("udder".into()),
-            Arg::NestedCommand(vec![Arg::Literal("flotilla".into()), Arg::Literal("attach".into()), Arg::Quoted("crew session".into())]),
-        ]);
-
-        let (program, args) = attach_argv(&plan).expect("single SSH command");
-
-        assert_eq!(program, "ssh");
-        assert_eq!(args, ["-t", "udder", "flotilla attach 'crew session'"]);
-    }
-
-    #[test]
-    fn remote_attach_cli_endpoint_selects_viewer_route() {
-        use flotilla_protocol::{arg::Arg, commands::AttachMode, AttachBinding, ResolvedAttachAction, ResolvedAttachPlan};
-        let daemon_plan = ResolvedAttachPlan::shell_command("daemon-only-terminal-pool");
-        let hosts = || {
-            serde_json::from_value(serde_json::json!({"hosts": {"kiwi": {
-                "hostname": "viewer-route", "expected_host_name": "kiwi"
-            }}}))
-            .map_err(|error| error.to_string())
-        };
-        let remote =
-            Cli::try_parse_from(["flotilla", "--daemon", "ssh://kiwi", "attach", "--host", "kiwi", "role-ref"]).expect("remote CLI");
-        let endpoint = remote.daemon_endpoint().expect("endpoint");
-        for session in [None, Some("resolved-session".to_string())] {
-            let binding = AttachBinding::builder().host(HostName::new("kiwi")).namespace("flotilla").maybe_session(session.clone()).build();
-            let plan = client_attach_plan(&endpoint, daemon_plan.clone(), Some(&binding), "role-ref", AttachMode::Take, hosts)
-                .expect("viewer plan");
-            assert_ne!(plan, daemon_plan);
-            let [ResolvedAttachAction::Command(args)] = plan.0.as_slice() else { panic!("one hop") };
-            assert_eq!(args.first(), Some(&Arg::Literal("ssh".into())));
-            assert!(args.contains(&Arg::Quoted("viewer-route".into())));
-            let Arg::NestedCommand(shell) = args.last().expect("shell") else { panic!("shell command") };
-            let Arg::NestedCommand(command) = shell.last().expect("command") else { panic!("attach command") };
-            assert_eq!(command.last(), Some(&Arg::Quoted(session.unwrap_or_else(|| "role-ref".into()))));
-        }
-        assert!(client_attach_plan(&endpoint, daemon_plan.clone(), None, "ref", AttachMode::Shared, hosts).is_err());
-        assert!(client_attach_plan(
-            &endpoint,
-            daemon_plan.clone(),
-            Some(&AttachBinding::builder().host(HostName::new("kiwi")).namespace("flotilla").build()),
-            "ref",
-            AttachMode::Shared,
-            || Err("config unavailable".into())
-        )
-        .is_err());
-        let local = Cli::try_parse_from(["flotilla", "--socket", "local.sock", "attach", "ref"]).expect("local CLI");
-        let result = client_attach_plan(
-            &local.daemon_endpoint().expect("local endpoint"),
-            daemon_plan.clone(),
-            None,
-            "ref",
-            AttachMode::Shared,
-            || panic!("local attach must not load viewer routes"),
-        )
-        .expect("local plan");
-        assert_eq!(result, daemon_plan);
-    }
-
-    // A checkout binding has no durable session. Remote clients must route
-    // to the selected checkout host and retain its path and requested seat.
-    // Glue cases cover all seat modes and paths requiring shell quoting.
-    #[test]
-    fn remote_attach_checkout_routes_host_only_binding() {
-        use flotilla_protocol::{arg::Arg, commands::AttachMode, AttachBinding, ResolvedAttachAction, ResolvedAttachPlan};
-        let cli = Cli::try_parse_from(["flotilla", "--daemon", "ssh://hub", "attach", "--transient", "--host", "kiwi", "/work/checkout"])
-            .expect("checkout CLI");
-        let binding = AttachBinding::builder().host(HostName::new("kiwi")).namespace("checkout-ns").build();
-        for path in ["/work/checkout", "/work/space and 'quote'", "-checkout"] {
-            for (mode, flag) in [
-                (AttachMode::Watch, Some("--watch")),
-                (AttachMode::Shared, None),
-                (AttachMode::Strict, Some("--strict")),
-                (AttachMode::Take, Some("--take")),
-            ] {
-                let plan = client_attach_plan(
-                    &cli.daemon_endpoint().expect("endpoint"),
-                    ResolvedAttachPlan::shell_command("daemon-only"),
-                    Some(&binding),
-                    path,
-                    mode,
-                    || {
-                        serde_json::from_value(serde_json::json!({"hosts": {"route": {
-                            "hostname": "viewer-kiwi", "expected_host_name": "kiwi"
-                        }}}))
-                        .map_err(|error| error.to_string())
-                    },
-                )
-                .expect("checkout viewer route");
-                let [ResolvedAttachAction::Command(args)] = plan.0.as_slice() else { panic!("one SSH hop") };
-                assert!(args.contains(&Arg::Quoted("viewer-kiwi".into())));
-                let Arg::NestedCommand(shell) = args.last().expect("shell") else { panic!("shell") };
-                let Arg::NestedCommand(command) = shell.last().expect("command") else { panic!("attach") };
-                assert!(command.windows(2).any(|pair| pair == [Arg::Literal("--host".into()), Arg::Quoted("kiwi".into())]));
-                assert!(command.contains(&Arg::Literal("--transient".into())));
-                assert_eq!(command.last(), Some(&Arg::Quoted(path.into())));
-                assert_eq!(command[command.len() - 2], Arg::Literal("--".into()));
-                for seat in ["--watch", "--strict", "--take"] {
-                    assert_eq!(command.contains(&Arg::Literal(seat.into())), flag == Some(seat));
-                }
-            }
-        }
     }
 }
