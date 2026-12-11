@@ -2015,6 +2015,24 @@ impl ControllerState {
             } else {
                 BTreeSet::new()
             };
+        // The active workspaces' lines show through collapsed parents
+        // (sidebar-rules.md, 6); the other open ones' lines don't.
+        let active = if open.is_empty() {
+            BTreeSet::new()
+        } else {
+            let selected = |id: &WorkspaceId| self.tabs.iter().any(|tab| tab.tab_id == *id && tab.active);
+            let pick = |map: &BTreeMap<WorkspaceId, EntityRef>| {
+                map.iter().filter(|(id, _)| selected(id)).map(|(id, entity)| (*id, entity.clone())).collect()
+            };
+            let identities = WorkspaceIdentities { subjects: pick(&identities.subjects), hosts: pick(&identities.hosts) };
+            let live = evaluation
+                .live
+                .iter()
+                .filter(|(_, state)| matches!(state, PresentationState::Live { selected: true, .. }))
+                .map(|(target, state)| (target.clone(), state.clone()))
+                .collect();
+            Self::open_entities(catalog, placement_index, &live, &identities)
+        };
         let surface_regions = self.evaluate_regions(catalog, placement_index, &open);
         drop(placements_phase);
         let variables_phase = profile::span("placement-variables");
@@ -2149,7 +2167,7 @@ impl ControllerState {
             stale: &stale,
             has_url: &has_url,
             close: &close,
-            open: &open,
+            active: &active,
         };
         let presentation = SurfaceSnapshot::resolve(&model, &surface_regions, cx, &mut self.kept.surface.borrow_mut());
         model.presentation = Some(presentation);

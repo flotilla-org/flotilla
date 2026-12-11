@@ -65,9 +65,11 @@ illustrative. They show the shape, not the final grammar.
    Saved state never changes. Every open workspace reveals its line, not
    only the current one. A subject with several parents reveals one line,
    through the first parent by address, as home does with no mark (7).
-   - **A collapsed parent on the line** (a group node included) draws
-     expanded, showing only the next row on the line. Toggling it by hand
-     behaves as it would without the reveal.
+   - **A collapsed parent on the active workspace's line** (a group node
+     included) draws expanded, showing only the next row on the line.
+     Other open workspaces' lines stay folded away under it: collapsing is
+     your choice to hide the level. Toggling it by hand behaves as it would
+     without the reveal.
    - **A parent hidden by a filter** shows dimmed, with no marker: the core
      flags the row as revealed, and C only draws it.
 7. **Flotilla marks which parent link is home.**

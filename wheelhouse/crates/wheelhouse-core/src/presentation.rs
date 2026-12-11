@@ -680,8 +680,9 @@ pub(crate) struct SurfaceContext<'a> {
     pub(crate) has_url: &'a dyn Fn(&EntityRef) -> bool,
     /// What a node presenting an entity in this state offers to close.
     pub(crate) close: &'a dyn Fn(&EntityRef, &PresentationState) -> Option<CloseKind>,
-    /// The entities open in workspaces.
-    pub(crate) open: &'a BTreeSet<EntityRef>,
+    /// The entities open in the active workspaces: their lines show through
+    /// collapsed parents.
+    pub(crate) active: &'a BTreeSet<EntityRef>,
 }
 
 /// A node's resolution, kept while what it was resolved from is the same.
@@ -740,7 +741,7 @@ impl Resolver<'_> {
         let subject_label = subject_label(entity, &self.prefixes);
         // A reference leads to its subject's home, which is on the line.
         let open_line =
-            !entity.annotation.reference && (self.cx.open.contains(&entity.entity) || children.iter().any(|child| child.open_line));
+            !entity.annotation.reference && (self.cx.active.contains(&entity.entity) || children.iter().any(|child| child.open_line));
         if let Some(memo) = self.prior.remove(&address) {
             let same = Rc::ptr_eq(&memo.placement, entity)
                 && match (&memo.variables, &variables) {

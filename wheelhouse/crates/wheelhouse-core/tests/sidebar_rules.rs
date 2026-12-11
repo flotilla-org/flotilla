@@ -282,7 +282,7 @@ fn local_workspaces_live_in_their_group_or_the_default_one() {
     assert!(default_node.children.iter().any(|node| node.entity == common::fallback(4)));
     let project = tree(&snapshot).nodes[0].clone();
     assert_eq!(segment(&child(&project, &with_project)), "default");
-    assert!(child(&project, &with_project).open_line && project.open_line, "a local workspace is on its open line");
+    assert!(!child(&project, &with_project).open_line && !project.open_line, "an open workspace not active has no line");
     assert_nothing_left_over(&snapshot);
 }
 
@@ -761,6 +761,38 @@ fn a_collapsed_parent_shows_only_the_open_line() {
     let closed = twin.step("its workspace closing", Step::Observe(vec![]));
     assert!(!homes(&closed, &c)[0].open_line);
     assert!(!child(&homes(&closed, &c)[0], &open_session).open_line);
+}
+
+/// Only the active workspaces' lines show through collapsed parents: with
+/// two open, the line follows the one selected.
+#[test]
+fn a_collapsed_parent_shows_only_the_active_line() {
+    let (p, c) = (entity("project", "p"), entity("convoy", "c"));
+    let (s, t) = (entity("session", "s"), entity("session", "t"));
+    let mut twin = Twin::new();
+    twin.feed(
+        "the fleet",
+        100,
+        [
+            project(),
+            convoy("c", p.clone()),
+            subject("session", "s", "coder", [c.clone()], "Live"),
+            subject("session", "t", "other", [c.clone()], "Live"),
+            bind(1, &s),
+            bind(2, &t),
+        ],
+    );
+    let selecting = |selected: u64| {
+        (1..=2).map(|tab| Workspace { position: tab as usize - 1, selected: tab == selected, ..workspace(tab, "w") }).collect()
+    };
+    let first = twin.step("both open, the first active", Step::Observe(selecting(1)));
+    let convoy_node = homes(&first, &c)[0].clone();
+    assert!(convoy_node.collapsed && convoy_node.open_line);
+    assert!(child(&convoy_node, &s).open_line);
+    assert!(!child(&convoy_node, &t).open_line, "an open workspace not active stays folded away");
+    let second = twin.step("the second active", Step::Observe(selecting(2)));
+    let convoy_node = homes(&second, &c)[0].clone();
+    assert!(!child(&convoy_node, &s).open_line && child(&convoy_node, &t).open_line, "the line follows the active one");
 }
 
 /// A child its parent's rule doesn't admit (an ended session) shows once
