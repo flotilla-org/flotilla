@@ -109,6 +109,8 @@ impl InProcessDaemon {
             | A::ResourceDelete { .. }
             | A::ProjectRefresh { .. }
             | A::RepositoryRemoteRemove { .. } => TargetReason::RecordHome,
+            // The verb route finds its subjects' home and calls that home with it.
+            A::InvokeVerb { .. } => TargetReason::LocalMutation,
             A::QueryCrewCapabilities { .. } => TargetReason::CrewSessionHome,
             A::ArchiveSession { .. } => TargetReason::CrewSessionHome,
             A::QueryHostList { .. }

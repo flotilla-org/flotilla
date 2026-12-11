@@ -592,35 +592,6 @@ async fn operator_turn_scenario(noted: bool) {
     assert_eq!(fleet.counts().turns_received, turns + 1, "the operator's turn reached the crew");
 }
 
-/// Invokes `verb` on `subject` through `POST /verbs/{verb}` on the main socket at `socket`, as
-/// `flotilla convoy abandon` and `convoy resume --prompt` do for an operator on this host, and
-/// returns the answer's status and JSON body.
-async fn invoke_verb(socket: &std::path::Path, verb: &str, subject: &str, params: serde_json::Value) -> (u16, serde_json::Value) {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let invocation = serde_json::json!({ "invocation": uuid::Uuid::new_v4().to_string(), "subjects": [subject], "params": params });
-    let body = serde_json::to_vec(&invocation).expect("an invocation is JSON");
-    let stream = tokio::net::UnixStream::connect(socket).await.expect("connect to the main socket");
-    let mut stream = flotilla_transport::traffic::Tracked::new(stream);
-    let head = format!(
-        "POST /verbs/{verb} HTTP/1.1\r\nHost: flotilla.local\r\nAccept: application/json\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    );
-    stream.write_all(head.as_bytes()).await.expect("send request head");
-    stream.write_all(&body).await.expect("send request body");
-    let mut response = Vec::new();
-    tokio::time::timeout(Duration::from_secs(60), stream.read_to_end(&mut response))
-        .await
-        .expect("an answer in time")
-        .expect("read the answer");
-    let split = response.windows(4).position(|window| window == b"\r\n\r\n").expect("response head");
-    let head = String::from_utf8_lossy(&response[..split]).to_ascii_lowercase();
-    assert!(!head.contains("transfer-encoding: chunked"), "a JSON answer has a length: {head}");
-    let status = head.split_whitespace().nth(1).and_then(|code| code.parse().ok()).expect("status code");
-    let body = &response[split + 4..];
-    let json = serde_json::from_slice(body).unwrap_or_else(|_| serde_json::Value::String(String::from_utf8_lossy(body).into_owned()));
-    (status, json)
-}
-
 // Behaviour (regression, #4749): an operator's `convoy resume --prompt` and `convoy abandon` are
 // the convoy verbs on the main socket, which flotillad builds before its runtime installs the
 // engine's Convoy reads. Invoked on `ROLE@project` as the CLI invokes them, resume delivers the
@@ -643,20 +614,26 @@ async fn an_operator_resumes_and_abandons_convoys_through_their_verbs() {
 
     let prompt = "Operator note: the API is stable now.";
     let params = serde_json::json!({ "prompt": prompt, "vessel": "nowhere", "role": null });
-    let (status, answer) = invoke_verb(&socket, "convoy.resume", &to_resume, params).await;
+    let (status, answer) = flotilla_daemon_testkit::front_door::invoke_verb(&socket, "convoy.resume", &to_resume, params).await;
     assert_eq!((status, &answer["outcomes"][0]["status"]), (200, &serde_json::json!("refused")), "convoy.resume: {answer}");
     assert!(answer["outcomes"][0]["reason"].as_str().is_some_and(|reason| reason.contains("nowhere")), "convoy.resume: {answer}");
     let vessels = fleet.list::<flotilla_resources::Vessel>().await;
     let vessel = vessels.iter().find(|vessel| vessel.spec.convoy_ref == resumed).expect("the resumed convoy's vessel");
     let params = serde_json::json!({ "prompt": prompt, "vessel": vessel.spec.vessel_name, "role": null });
-    let (status, answer) = invoke_verb(&socket, "convoy.resume", &to_resume, params).await;
+    let (status, answer) = flotilla_daemon_testkit::front_door::invoke_verb(&socket, "convoy.resume", &to_resume, params).await;
     assert_eq!((status, &answer["outcomes"][0]["status"]), (200, &serde_json::json!("done")), "convoy.resume: {answer}");
     let told = &answer["outcomes"][0]["result"]["kind"];
     assert!(told == "convoy_brief_delivered" || told == "convoy_brief_queued", "convoy.resume says what became of the prompt: {answer}");
     fleet.wait("Landed", in_phase(&resumed, ConvoyPhase::Landed)).await;
     assert_eq!(fleet.counts().turns_received, turns + 1, "the operator's turn reached the crew");
 
-    let (status, answer) = invoke_verb(&socket, "convoy.abandon", &to_abandon, serde_json::json!({ "reason": "done with it" })).await;
+    let (status, answer) = flotilla_daemon_testkit::front_door::invoke_verb(
+        &socket,
+        "convoy.abandon",
+        &to_abandon,
+        serde_json::json!({ "reason": "done with it" }),
+    )
+    .await;
     assert_eq!((status, &answer["outcomes"][0]["status"]), (200, &serde_json::json!("done")), "convoy.abandon: {answer}");
     fleet.wait("Abandoned", in_phase(&abandoned, ConvoyPhase::Abandoned)).await;
 }

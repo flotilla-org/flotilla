@@ -19,6 +19,7 @@ use serde_json::{json, Map, Value};
 
 use super::when::Condition;
 use crate::server::tables::filter;
+use crate::server::tables::Held;
 
 /// Where subjects' rows come from: the table holding a kind's rows, for the load check, and a
 /// subject's current row, for the route's re-check.
@@ -27,9 +28,9 @@ pub(crate) trait Subjects: Send + Sync {
     /// The table holding `kind`'s rows; none when no table serves the kind.
     fn table(&self, kind: Kind) -> Option<Table>;
 
-    /// The current row of the subject at `address` in `namespace`; none when there is no such
-    /// subject.
-    async fn row(&self, namespace: &str, address: &Address) -> Result<Option<Row>, String>;
+    /// Where the subject at `address` in `namespace` is held: its current row when it is this
+    /// host's own, or the home holding it.
+    async fn held(&self, namespace: &str, address: &Address) -> Result<Held, String>;
 }
 
 /// One listed verb.

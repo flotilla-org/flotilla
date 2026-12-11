@@ -1,6 +1,7 @@
 //! The command call on `/v1/commands`: a POST that accepts a sequence runs its command at this
 //! home and streams the command's start, steps and outcome. Closing the stream cancels the
-//! command. Another host's flotillad names whom it acts for; no other caller may.
+//! command. A verb's call runs the verb on the subjects this home holds and answers with their
+//! outcomes. Another host's flotillad names whom it acts for; no other caller may.
 
 use axum::{
     body::Body as ResponseBody,
@@ -11,12 +12,13 @@ use axum::{
 use flotilla_protocol::{
     call::{CallEvent, CommandCall},
     versions::{Interface, HEADER},
-    CommandCaller,
+    CommandAction, CommandCaller, CommandValue,
 };
 use rigging_http_wire::{Body, Encoding};
 use tracing::Instrument;
 
 use super::{auth::command_caller, commands::error_status, CallerAuth, HttpRouter};
+use crate::server::verbs::Arrival;
 
 const CALL_LIMIT: usize = 1024 * 1024;
 
@@ -66,9 +68,22 @@ pub(super) async fn handle(state: &HttpRouter, authenticated: CallerAuth, reques
         .into_iter()
         .filter_map(|name| Some((name.to_owned(), headers.get(name)?.to_str().ok()?.to_owned())))
         .collect();
-    let events = match commands.router().run_called(call.command, caller).instrument(flotilla_tracing::receive(&carried)).await {
-        Ok(events) => events,
-        Err(refused) => return refuse(error_status(refused.class), &refused.message),
+    let span = flotilla_tracing::receive(&carried);
+    let events = match call.command.action {
+        CommandAction::InvokeVerb { namespace, verb, invocation } => {
+            let Some(verbs) = state.verbs.as_ref() else { return refuse(StatusCode::SERVICE_UNAVAILABLE, "verb service is unavailable") };
+            let result = match verbs.invoke(Arrival::Call, &caller, &namespace, &verb, invocation).instrument(span).await {
+                Ok(invoked) => CommandValue::VerbInvoked { invoked },
+                Err(refusal) => CommandValue::Error { message: refusal.to_string() },
+            };
+            let (events, receiver) = tokio::sync::mpsc::channel(1);
+            let _ = events.try_send(CallEvent::Finished { result });
+            receiver
+        }
+        _ => match commands.router().run_called(call.command, caller).instrument(span).await {
+            Ok(events) => events,
+            Err(refused) => return refuse(error_status(refused.class), &refused.message),
+        },
     };
     let items = futures::stream::unfold(events, move |mut events| async move {
         let event: CallEvent = events.recv().await?;

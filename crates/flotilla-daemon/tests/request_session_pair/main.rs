@@ -1351,6 +1351,71 @@ async fn router_homing_scenario_table_runs_mutations_at_the_record_home() {
     }
 }
 
+#[tokio::test]
+async fn router_verb_scenario_table_runs_verbs_at_the_subject_home() {
+    // Each row is an operator's verb on the desk's main socket, about a convoy homed at the desk,
+    // at the placement host, or nowhere; a verb about the placement's convoy is called at its
+    // front door on an in-memory Binding.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Home {
+        Desk,
+        Placement,
+        Nowhere,
+    }
+    let scenarios = [
+        ("abandon-at-home", Home::Desk, "convoy.abandon", serde_json::json!({ "reason": "accepted loss" }), "done"),
+        ("abandon-from-desk", Home::Placement, "convoy.abandon", serde_json::json!({ "reason": "accepted loss" }), "done"),
+        // No crew session was seeded: the home refuses the resume, and its reason comes back.
+        ("resume-refused-at-home", Home::Placement, "convoy.resume", serde_json::json!({ "prompt": "continue" }), "refused"),
+        ("abandon-nowhere", Home::Nowhere, "convoy.abandon", serde_json::json!({ "reason": "accepted loss" }), "failed"),
+    ];
+    for (name, home, verb, params, status) in scenarios {
+        let leader = empty_daemon_named("desk").await;
+        let follower = empty_daemon_named("placement").await;
+        let topology = spawn_in_memory_request_topology_stateful(leader, follower).await.expect("connect scenario hosts");
+        let namespace = "flotilla";
+        let launch = match home {
+            Home::Desk => Some(admit(&topology.leader, name, name).await),
+            Home::Placement => {
+                let launch = admit(&topology.follower, name, name).await;
+                eventually(Duration::from_secs(5), Duration::from_millis(10), "the desk follows the placement's convoy", || async {
+                    topology.leader.resource_reads().keyed::<Convoy>().get_read(namespace, &launch).await.is_ok()
+                })
+                .await;
+                Some(launch)
+            }
+            Home::Nowhere => None,
+        };
+        let sockets = tempfile::Builder::new().prefix("vr-").tempdir_in("/tmp").expect("socket directory");
+        let socket = sockets.path().join("desk.sock");
+        let http = flotilla_daemon::server::MainHttp::for_daemon(
+            &topology.leader,
+            flotilla_daemon::server::HookEndpoint::default(),
+            socket.clone(),
+        );
+        let listener = tokio::net::UnixListener::bind(&socket).expect("bind the desk's socket");
+        let serving = tokio::spawn(flotilla_daemon_testkit::front_door::serve_http(listener, http));
+
+        let subject = format!("project:flotilla/convoy:{name}");
+        let (code, answer) = flotilla_daemon_testkit::front_door::invoke_verb(&socket, verb, &subject, params).await;
+        serving.abort();
+        assert_eq!((code, &answer["outcomes"][0]["status"]), (200, &serde_json::json!(status)), "{name}: {answer}");
+        match (home, status) {
+            (Home::Nowhere, _) => {
+                assert_eq!(answer["outcomes"][0]["error"], serde_json::json!(format!("no convoy at `{subject}`")), "{name}")
+            }
+            (_, "refused") => {
+                assert!(answer["outcomes"][0]["reason"].as_str().is_some_and(|reason| !reason.is_empty()), "{name}: {answer}")
+            }
+            _ => {
+                let at = if home == Home::Desk { &topology.leader } else { &topology.follower };
+                let launch = launch.as_deref().expect("a launch");
+                assert_eq!(convoy_phase(at, launch).await, Some(ResourceConvoyPhase::Abandoned), "{name}: ended at its home");
+            }
+        }
+    }
+}
+
 /// A routed command, built from the launch it targets.
 type LaunchAction = fn(&str) -> CommandAction;
 

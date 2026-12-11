@@ -220,9 +220,15 @@ impl HttpRouter {
                 assert!(self.daemon.is_none(), "subject tables the daemon cannot describe: {undescribed}");
                 tracing::info!(%undescribed, "subject tables these stores do not hold");
             }
-            Arc::new(verbs::serve(registry, Arc::new(subjects)))
+            let homes: Arc<dyn verbs::Homes> = match &self.daemon {
+                Some(daemon) => Arc::new(verbs::commands::HomeCalls { daemon: Arc::clone(daemon) }),
+                None => Arc::new(verbs::commands::NoHomes),
+            };
+            Arc::new(verbs::serve(registry, Arc::new(subjects), homes))
         });
         self.derived = vec![Arc::new(verbs.tables())];
+        // A call to this home may carry a verb for it to run.
+        self.verbs = Some(Arc::clone(&verbs));
         let router = Router::new()
             .route("/", get(root::handle))
             .route("/metrics", get(metrics::handle))

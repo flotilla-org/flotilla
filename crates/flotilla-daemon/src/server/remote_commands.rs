@@ -290,18 +290,7 @@ impl RemoteCommandRouter {
         mut command: Command,
         caller: CommandCaller,
     ) -> Result<mpsc::Receiver<CallEvent>, DispatcherError> {
-        let route = self.route(&mut command).await?;
-        if route.home != *self.daemon.node_id() {
-            let named = self.daemon.home_named(route.home.as_str()).await;
-            return Err(DispatcherError::new(
-                DispatcherErrorClass::Conflict,
-                format!(
-                    "{} runs at its home on {named} (home {}), not here: call that home's front door",
-                    command.description().trim_end_matches("..."),
-                    route.home
-                ),
-            ));
-        }
+        self.here(&mut command).await?;
         let (events, receiver) = mpsc::channel(64);
         if command.action.is_query() {
             let router = self.clone();
@@ -364,6 +353,41 @@ impl RemoteCommandRouter {
             .in_current_span(),
         );
         Ok(receiver)
+    }
+
+    /// Routes `command` here, or refuses it naming the home it runs at.
+    async fn here(&self, command: &mut Command) -> Result<(), DispatcherError> {
+        let route = self.route(command).await?;
+        if route.home == *self.daemon.node_id() {
+            return Ok(());
+        }
+        let named = self.daemon.home_named(route.home.as_str()).await;
+        Err(DispatcherError::new(
+            DispatcherErrorClass::Conflict,
+            format!(
+                "{} runs at its home on {named} (home {}), not here: call that home's front door",
+                command.description().trim_end_matches("..."),
+                route.home
+            ),
+        ))
+    }
+
+    /// Runs `command` here for `caller` and awaits its outcome. A command whose home is elsewhere
+    /// is refused, naming that home: it is not passed on. `Err` is why it came to no outcome.
+    pub(super) async fn run_here(&self, mut command: Command, caller: CommandCaller) -> Result<CommandValue, String> {
+        if let Err(refused) = self.here(&mut command).await {
+            return Ok(CommandValue::Error { message: refused.message });
+        }
+        // Captured before dispatch: the command may finish before its id is known.
+        let completion = self.daemon.capture_completion();
+        let id = match self.daemon.execute_for_caller_typed(command, Some(caller)).await {
+            Ok(id) => id,
+            Err(refused) => return Ok(CommandValue::Error { message: refused.message }),
+        };
+        match completion.finished(id).await {
+            Some(DaemonEvent::CommandFinished { result, .. }) => Ok(result),
+            _ => Err("the daemon stopped before the command finished".into()),
+        }
     }
 
     /// Cancels command `command_id`, here or, for one followed here, at its home.
