@@ -424,22 +424,7 @@ where
         n: u64,
         reads: &[InputRead],
     ) -> Result<Resource<M>, LogError> {
-        let change = self.change(writer, at, reads);
-        let mut store = lock_store(&self.store);
-        let mut write = store.write().map_err(refused)?;
-        let reserved = n > 0
-            && write.change(&self.home, n).map_err(refused)?.is_some()
-            && write.changes_since(&self.home, n - 1, 1).map_err(refused)?.first().is_none_or(|entry| entry.home_seq != n);
-        if !reserved {
-            return Err(LogError::new(format!("launch number {n} is not a reservation at {}", self.home)));
-        }
-        self.validate(&mut write, M::NAME, CREATE, reads)?;
-        let change = write.open_change(&change).map_err(refused)?;
-        let resource = resource.numbered(n);
-        let stamp = insert(&mut write, &self.home, &resource, change)?;
-        let stored = write.load::<Resource<M>>(stamp.id).map_err(refused)?.ok_or_else(|| LogError::new("created resource not found"))?;
-        write.commit().map_err(refused)?;
-        Ok(stored.value)
+        self.create_reserved_and(writer, at, resource, n, reads, |_| Ok(()))
     }
 
     fn edge(&self, writer: &str, previous: &StoredState<M>, next: &Resource<M>, event: &EdgeEventOf<M>) -> Result<Version, LogError> {
@@ -459,6 +444,45 @@ where
 }
 
 impl StoreLog {
+    /// [`Log::create_reserved`], with `check` reading the store in the create's own transaction
+    /// before the insert: what it reads cannot move before the create commits, and its refusal
+    /// commits nothing.
+    pub fn create_reserved_and<M>(
+        &self,
+        writer: &str,
+        at: Timestamp,
+        resource: Resource<M>,
+        n: u64,
+        reads: &[InputRead],
+        check: impl FnOnce(&mut Write<'_>) -> Result<(), LogError>,
+    ) -> Result<Resource<M>, LogError>
+    where
+        M: Machine,
+        M::Spec: KindSpec<State = M::State>,
+        M::State: StateData + Labelled<Label = Label<M>>,
+        M::Write: StoredWrite<Resource<M>>,
+        EdgePayload<M::Edge>: Cbor,
+        M::Edge: Cbor,
+    {
+        let change = self.change(writer, at, reads);
+        let mut store = lock_store(&self.store);
+        let mut write = store.write().map_err(refused)?;
+        let reserved = n > 0
+            && write.change(&self.home, n).map_err(refused)?.is_some()
+            && write.changes_since(&self.home, n - 1, 1).map_err(refused)?.first().is_none_or(|entry| entry.home_seq != n);
+        if !reserved {
+            return Err(LogError::new(format!("launch number {n} is not a reservation at {}", self.home)));
+        }
+        self.validate(&mut write, M::NAME, CREATE, reads)?;
+        check(&mut write)?;
+        let change = write.open_change(&change).map_err(refused)?;
+        let resource = resource.numbered(n);
+        let stamp = insert(&mut write, &self.home, &resource, change)?;
+        let stored = write.load::<Resource<M>>(stamp.id).map_err(refused)?.ok_or_else(|| LogError::new("created resource not found"))?;
+        write.commit().map_err(refused)?;
+        Ok(stored.value)
+    }
+
     /// [`Log::edge_with_writes`], with `also` writing other records in the edge's own
     /// transaction and change: they commit with the edge or not at all. A log for a kind whose
     /// edge creates a record beside it (an Environment's Realise and its launch's facts) is built

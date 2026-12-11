@@ -124,7 +124,9 @@ async fn composed_image_routing_row(issuer: usize, satisfiable: bool) {
         .create("flotilla", &InputMeta::builder().name("display-workflow".into()).build(), display_workflow)
         .await
         .expect("leg-need workflow");
-    for host in &hosts {
+    // The project is defined at the home alone, so the home admits its convoys.
+    {
+        let host = &home;
         seed_trusted_remote_convoy_project(host, "flotilla").await;
         let projects = host.resource_reads().keyed::<Project>();
         let mut project = projects.get("flotilla", "flotilla").await.unwrap();
@@ -137,6 +139,7 @@ async fn composed_image_routing_row(issuer: usize, satisfiable: bool) {
             .unwrap();
     }
     let mesh = spawn_in_memory_request_mesh(hosts).await.expect("mesh");
+    let issuing = Arc::clone(&mesh.hosts[issuer]);
     eventually(Duration::from_secs(5), Duration::from_millis(10), "image catalogue and placement replicate", || async {
         let issuer = mesh.hosts[issuer].resource_reads();
         let mut replicated = issuer.keyed::<Host>().get_read("flotilla", &host_id).await.is_ok()
@@ -144,7 +147,7 @@ async fn composed_image_routing_row(issuer: usize, satisfiable: bool) {
         for spec in &catalogue {
             replicated &= issuer.keyed::<ImageLayer>().get("flotilla", &spec.resource_name()).await.is_ok();
         }
-        replicated
+        replicated && project_copies(&issuing).await == 1
     })
     .await;
     let need = if satisfiable { "display:x11" } else { "display:missing" };
@@ -161,19 +164,26 @@ async fn composed_image_routing_row(issuer: usize, satisfiable: bool) {
         ),
     };
     let target = mesh.hosts[issuer].resolve_command_target(&start("composed-work"), None).await;
+    // Admission, and its placement, run at the project's home.
+    assert_eq!(
+        target.expect("route to the project's home").host,
+        if issuer == 0 { TargetHost::Local } else { TargetHost::Node(home.node_id().clone()) }
+    );
     if !satisfiable {
-        let error = target.expect_err("unresolvable need refuses routing").to_string();
-        assert!(error.contains("unresolvable image need `display:missing`"), "{error}");
+        let mut events = mesh.hosts[issuer].subscribe();
+        let command_id = mesh.clients[issuer]
+            .execute(Command::builder().action(start("composed-work")).build())
+            .await
+            .expect("dispatch composed admission");
+        let result = await_command_result(&mut events, command_id).await;
+        let CommandValue::Error { message } = result else { panic!("an unresolvable need refuses admission: {result:?}") };
+        assert!(message.contains("unresolvable image need `display:missing`"), "{message}");
         for (host, engine) in mesh.hosts.iter().zip(&engines) {
             assert!(host.resource_reads().listed::<Convoy>().local("flotilla").await.expect("convoys").is_empty());
             assert!(engine.image_builds.demands().is_empty());
         }
         return;
     }
-    assert_eq!(
-        target.expect("route composed image").host,
-        if issuer == 0 { TargetHost::Local } else { TargetHost::Placement(HostId::new(&host_id)) }
-    );
     let mut events = mesh.hosts[issuer].subscribe();
     let command_id =
         mesh.clients[issuer].execute(Command::builder().action(start("composed-work")).build()).await.expect("dispatch composed admission");

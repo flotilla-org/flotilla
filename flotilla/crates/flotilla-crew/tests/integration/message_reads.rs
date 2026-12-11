@@ -138,6 +138,12 @@ impl Home {
         self.home.convoys.launch(generation).await
     }
 
+    /// Ends `launch` failed, as a standing generation ends before its successor is admitted.
+    async fn end(&self, launch: &str) {
+        let convoy = self.home.reads().keyed::<Convoy>().get(NAMESPACE, launch).await.expect("the launch");
+        self.home.convoys.path().fail(&convoy, "operator", "failed").await.expect("end the launch");
+    }
+
     fn meters(&self) -> (u64, u64, u64, KeyedGets, flotilla_store::load_metrics::ReadCounts) {
         let mut gets = self.home.convoys.keyed_gets();
         gets.convoys += self.engine().vessels.vessels.convoys_read();
@@ -438,8 +444,7 @@ async fn an_attention_cause_and_its_seat_share_the_launchs_address() {
     }
 }
 
-// Behaviour: a standing role's inbox is held by its newest generation's running crew; an older
-// generation still running holds only its own seat.
+// Behaviour: a standing role's inbox is held by its newest generation's running crew.
 #[tokio::test(start_paused = true)]
 async fn a_standing_role_is_held_by_its_newest_generations_crew() {
     let mut home = Home::open(0, 0).await;
@@ -463,15 +468,17 @@ async fn a_standing_role_is_held_by_its_newest_generations_crew() {
         holders.iter().filter(|(_, inboxes)| inboxes.contains(&standing)).map(|(session, _)| session.clone()).collect::<Vec<_>>()
     };
 
-    let first = home.standing().await;
-    let first = home.crew_here(&first);
+    let first_launch = home.standing().await;
+    let first = home.crew_here(&first_launch);
     assert_eq!(holding(&home.holders().await), std::slice::from_ref(&first), "the first generation's coder holds the role");
     // The second generation's coder runs at another home: the role is held there, not here.
+    home.end(&first_launch).await;
     let second = home.standing().await;
     home.crew_at_third(&second);
     home._third.replicate_to(home.home.service());
     let holders = home.holders().await;
     assert_eq!(holding(&holders), Vec::<String>::new(), "the newer generation's coder elsewhere holds the role: {holders:?}");
+    home.end(&second).await;
     let third = home.standing().await;
     let third = home.crew_here(&third);
     let holders = home.holders().await;

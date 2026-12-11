@@ -114,31 +114,6 @@ pub async fn reconcile_now_waits_for_periodic_backing_inspection_and_keeps_one_g
     assert_eq!(role.hold, None);
 }
 
-pub async fn driver_reconcile_now_acknowledges_recordless_teardown_and_readmits_the_ensure(factory: &dyn EnsureScenarioController) {
-    let (driver, reads, clock, _temp) = standing_ensure_fixture_for(factory, "udder", true).await;
-    let driver_id = driver.local_host_id().expect("driver host identity").to_string();
-    set_ensure_driver(&reads, &driver_id).await;
-    // The public pass resolves the declared driver before exercising admission.
-    reads.listed::<ResourceHost>().create("flotilla", &test_meta(&driver_id), HostSpec::default()).await.expect("driver host");
-
-    driver.reconcile_convoy_ensures_once_with_backing_inspector("flotilla", &RecordlessBacking).await.expect("initial driver admission");
-    fail_latest_ensured_generation(&driver, &clock).await;
-
-    let refusal = driver
-        .reconcile_convoy_ensures_once_with_backing_inspector("flotilla", &RecordlessBacking)
-        .await
-        .expect_err("automatic driver reconcile must hold on missing backing evidence");
-    assert!(refusal.contains("no backing environment evidence is available"), "unexpected refusal: {refusal}");
-
-    let outcome = driver
-        .reconcile_convoy_ensure_now("flotilla", "quartermaster", &RecordlessBacking)
-        .await
-        .expect("operator acknowledges the driver generation record wipe");
-
-    assert_eq!(outcome, "started quartermaster@standing-project");
-    assert_eq!(reads.listed::<ResourceConvoy>().local("flotilla").await.expect("standing generations").len(), 2);
-}
-
 pub async fn standing_backing_inspection_holds_empty_evidence_after_provisioning_started(factory: &dyn EnsureScenarioController) {
     let (daemon, reads, _clock, _temp) = standing_ensure_fixture(factory).await;
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("initial ensure");
