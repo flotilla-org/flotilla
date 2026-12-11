@@ -1780,6 +1780,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "flotilla-agent-connector",
  "flotilla-build-features",
  "flotilla-build-features-async",
  "flotilla-build-features-base",
@@ -2947,6 +2948,7 @@ dependencies = [
  "bytes",
  "chrono",
  "flotilla-agent",
+ "flotilla-agent-connector",
  "flotilla-build-features",
  "flotilla-build-features-async",
  "flotilla-build-features-base",
@@ -3142,6 +3144,7 @@ dependencies = [
  "flotilla-build-features-logging",
  "flotilla-build-features-types",
  "flotilla-client",
+ "flotilla-connector-dummy",
  "flotilla-discovery-api",
  "flotilla-discovery-testkit",
  "flotilla-paths",

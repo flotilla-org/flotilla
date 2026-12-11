@@ -350,6 +350,15 @@ impl StoreLog {
         Ok(numbered.max_by_key(|(n, _)| *n).map(|(_, launch)| launch))
     }
 
+    /// The resources of `M` at this home whose names begin with `prefix`, in name order.
+    pub fn prefixed<M>(&self, prefix: &str) -> Result<Vec<Arc<Resource<M>>>, LogError>
+    where
+        M: Machine,
+        Resource<M>: Kind + Send + Sync,
+    {
+        Ok(self.viewed()?.prefixed::<Resource<M>>(prefix, &self.home).into_iter().map(|found| found.value).collect())
+    }
+
     /// Every resource of `M` at this home.
     pub fn resources<M>(&self) -> Result<Vec<Arc<Resource<M>>>, LogError>
     where
