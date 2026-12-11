@@ -283,6 +283,10 @@ pub struct FulfilmentKindSpec {
     #[builder(default)]
     #[serde(default)]
     pub grants: BTreeSet<FulfilmentGrant>,
+    /// How long a metered crew's vessel may idle between turns, waiting for a delivery, before
+    /// it is suspended. Absent: its vessels are never suspended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_suspend_grace_seconds: Option<u64>,
     #[serde(flatten)]
     pub realisation: FulfilmentRealisation,
 }

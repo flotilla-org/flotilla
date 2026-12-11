@@ -590,6 +590,7 @@ impl VesselRecord {
                 ready_at: ready.then_some(self.since),
                 requested_stance: stance,
                 effective_stance: stance,
+                power: None,
             }),
         }
     }

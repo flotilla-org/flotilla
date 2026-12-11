@@ -389,6 +389,7 @@ pub(super) async fn verify_cloud_image_needs(
         cost_class: Default::default(),
         grants: Default::default(),
         // The probe reads only which realisation this is.
+        idle_suspend_grace_seconds: None,
         realisation: flotilla_resources::FulfilmentRealisation::Drydock {
             drydock: flotilla_resources::PublicationId { scope: String::new(), name: String::new() },
             provider: String::new(),

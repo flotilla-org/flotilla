@@ -204,6 +204,7 @@ pub(super) async fn ensure_default_kinds(
             .into_iter()
             .chain(profile.fearnought.then(|| FulfilmentGrant(FEARNOUGHT_NEED.to_owned())))
             .collect(),
+            idle_suspend_grace_seconds: None,
             realisation: FulfilmentRealisation::HostDirect,
         };
         seed_kind(kinds, namespace, &profile.host_direct_policy_name(), host_direct).await?;
@@ -214,6 +215,7 @@ pub(super) async fn ensure_default_kinds(
             pool: profile.docker_pool.clone(),
             cost_class: Default::default(),
             grants: BTreeSet::from([FulfilmentGrant::platform(Platform::Linux.to_string()), FulfilmentGrant::network("scoped".to_owned())]),
+            idle_suspend_grace_seconds: None,
             realisation: FulfilmentRealisation::DockerPerVessel { image: Some(PlacementImageSource::Literal(DEFAULT_DOCKER_IMAGE.into())) },
         };
         seed_kind(kinds, namespace, &profile.docker_policy_name(), docker).await?;

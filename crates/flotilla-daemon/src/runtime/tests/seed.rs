@@ -135,6 +135,7 @@ fn host_direct_kind_spec(profile: &LocalProvisioningProfile, platform: &str) -> 
             FulfilmentGrant::host_account_reach(),
             FulfilmentGrant::network("host".to_string()),
         ]),
+        idle_suspend_grace_seconds: None,
         realisation: FulfilmentRealisation::HostDirect,
     }
 }
@@ -145,6 +146,7 @@ fn docker_kind_spec(profile: &LocalProvisioningProfile) -> FulfilmentKindSpec {
         pool: profile.docker_pool.clone(),
         cost_class: Default::default(),
         grants: BTreeSet::from([FulfilmentGrant::platform("linux".to_string()), FulfilmentGrant::network("scoped".to_string())]),
+        idle_suspend_grace_seconds: None,
         realisation: FulfilmentRealisation::DockerPerVessel { image: Some(PlacementImageSource::Literal("ubuntu:24.04".into())) },
     }
 }
@@ -195,6 +197,7 @@ async fn kind_seeding_keeps_operator_grants_and_corrects_owned_drift() {
                     pool: "operator-edited-pool".to_string(),
                     cost_class: flotilla_resources::FulfilmentCostClass::Metered,
                     grants: operator_grants,
+                    idle_suspend_grace_seconds: None,
                     realisation: FulfilmentRealisation::DockerPerVessel { image: None },
                 },
             )
