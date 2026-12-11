@@ -166,8 +166,8 @@ impl Endpoint {
     pub fn stop_task(&self, thread: &str, task: &str) -> Post {
         // A URL drops a `.` or `..` segment rather than encoding it.
         if let Some(id) = [thread, task].into_iter().find(|id| matches!(*id, "" | "." | "..")) {
-            let status = Arc::new(Mutex::new(PostStatus::Failed(format!("{id:?} can't name a thread or task in a path"))));
-            return Post { _endpoint: self.clone(), status };
+            let settled = Settled { status: PostStatus::Failed(format!("{id:?} can't name a thread or task in a path")), reply: None };
+            return Post { _endpoint: self.clone(), settled: Arc::new(Mutex::new(settled)) };
         }
         let mut url = base();
         url.path_segments_mut().expect("the base URL has a path").extend(["threads", thread, "tasks", task, "stop"]);
@@ -175,17 +175,17 @@ impl Endpoint {
     }
 
     fn post_to(&self, url: Url, body: Vec<u8>) -> Post {
-        let status = Arc::new(Mutex::new(PostStatus::Sending));
-        let settled = status.clone();
+        let settled = Arc::new(Mutex::new(Settled { status: PostStatus::Sending, reply: None }));
+        let settling = settled.clone();
         let link = self.0.link.clone();
         self.0.runtime.spawn(async move {
             let outcome = post(&link, url, body).await;
-            *settled.lock().unwrap() = match outcome {
-                Ok(()) => PostStatus::Accepted,
-                Err(why) => PostStatus::Failed(why),
+            *settling.lock().unwrap() = match outcome {
+                Ok(reply) => Settled { status: PostStatus::Accepted, reply: Some(reply) },
+                Err(why) => Settled { status: PostStatus::Failed(why), reply: None },
             };
         });
-        Post { _endpoint: self.clone(), status }
+        Post { _endpoint: self.clone(), settled }
     }
 }
 
@@ -200,12 +200,23 @@ pub enum PostStatus {
 /// A post in flight or settled; it keeps its endpoint open until dropped.
 pub struct Post {
     _endpoint: Endpoint,
-    status: Arc<Mutex<PostStatus>>,
+    settled: Arc<Mutex<Settled>>,
+}
+
+/// One lock, so an accepted status is never read without its reply.
+struct Settled {
+    status: PostStatus,
+    reply: Option<Vec<u8>>,
 }
 
 impl Post {
     pub fn status(&self) -> PostStatus {
-        self.status.lock().unwrap().clone()
+        self.settled.lock().unwrap().status.clone()
+    }
+
+    /// The body the producer answered an accepted post with, as it came.
+    pub fn reply(&self) -> Option<Vec<u8>> {
+        self.settled.lock().unwrap().reply.clone()
     }
 }
 
@@ -450,7 +461,7 @@ struct Body {
     bytes: Vec<u8>,
 }
 
-async fn post(link: &Link, url: Url, body: Vec<u8>) -> Result<(), String> {
+async fn post(link: &Link, url: Url, body: Vec<u8>) -> Result<Vec<u8>, String> {
     let mut request = Request::new(Method::POST, url);
     request.headers_mut().insert(CONTENT_TYPE, "application/json".parse().unwrap());
     *request.timeout_mut() = Some(REQUEST_TIMEOUT);
@@ -462,7 +473,7 @@ async fn post(link: &Link, url: Url, body: Vec<u8>) -> Result<(), String> {
         Err(error) => return Err(link.why(heard, error).await),
     };
     if response.status().is_success() {
-        Ok(())
+        Ok(response.into_body().to_vec())
     } else {
         Err(failure(response.status(), response.body()))
     }
