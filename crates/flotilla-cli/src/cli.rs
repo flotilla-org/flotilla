@@ -1977,6 +1977,20 @@ async fn run_watch_connection(daemon: std::sync::Arc<dyn DaemonHandle>, format: 
     }
 }
 
+/// The status a command exits with for the daemon's answer, or none when the answer is a success.
+/// An error, a refused route and a failed post-install exit 1; a command sent and not answered
+/// exits EX_TEMPFAIL, which a script can tell from a refusal.
+pub fn exit_status(result: &CommandValue) -> Option<i32> {
+    match result {
+        CommandValue::Error { .. }
+        | CommandValue::Unreached { .. }
+        | CommandValue::CrewEscalationRefused { .. }
+        | CommandValue::FleetPostInstall { failed: true, .. } => Some(1),
+        CommandValue::Unanswered { .. } => Some(75),
+        _ => None,
+    }
+}
+
 pub async fn run_command(daemon: &dyn DaemonHandle, command: Command, format: OutputFormat) -> Result<CommandValue, String> {
     if command.action.is_query() {
         return run_query_command(daemon, command, format).await;
