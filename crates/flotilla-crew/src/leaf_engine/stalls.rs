@@ -2549,15 +2549,7 @@ impl ReconcilerWake {
     }
 }
 
-/// The latest of `messages`: of one home's, the last it admitted; of several homes' last, whose
-/// admission orders say nothing of each other, the one created last, then by home.
+/// The latest of `messages`, as [`flotilla_messaging::latest_admitted`] picks it.
 fn latest_admitted<'a>(messages: impl Iterator<Item = &'a flotilla_messaging::SeatMessage>) -> Option<&'a flotilla_messaging::SeatMessage> {
-    let mut last: BTreeMap<&str, &flotilla_messaging::SeatMessage> = BTreeMap::new();
-    for message in messages {
-        let held = last.entry(message.home.as_str()).or_insert(message);
-        if message.accepted_sequence > held.accepted_sequence {
-            *held = message;
-        }
-    }
-    last.into_values().max_by_key(|message| (message.created, message.home.as_str()))
+    flotilla_messaging::latest_admitted(messages, |message| (message.home.clone(), message.accepted_sequence, message.created))
 }
