@@ -1048,6 +1048,7 @@ struct RD_State
   // One-shot native diagnostics requiring the live frame evaluation context.
   B32 (*frame_diagnostic)(RD_WindowState *ws);
   U32 frame_diagnostic_defer; // set by a diagnostic to run again that many frames on
+  B32 palette_at_launch;
   RD_FrameMetrics *frame_metrics;
   RD_FrameReplay frame_replay;
   B32 preview_render_budget;

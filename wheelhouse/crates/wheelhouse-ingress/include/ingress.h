@@ -108,8 +108,10 @@ extern void wheelhouse_ingress_automation_focused(WheelhouseIngressAutomationBui
 // coordinates, its WHEELHOUSE_PLACEMENT_* state, and its props (NULL: none,
 // its ID durable). settled is 0 while the window's camera is in a flight.
 // Empty text and a zero has_ field leave a value out; role is the Core's
-// WHEELHOUSE_ROLE_*. A record Rust can't read is left out, not the rest. Rust copies what it keeps: the records need last only for
-// the call.
+// WHEELHOUSE_ROLE_*. An overlay's items are its visible rows' keys
+// (command/<name>, file/<path> or expr/<expression>), which Rust puts under
+// the overlay's ID. A record Rust can't read is left out, not the rest.
+// Rust copies what it keeps: the records need last only for the call.
 extern uint32_t wheelhouse_ingress_automation_placement_wanted(const WheelhouseIngress *);
 // Whether a read of the trees waits for a frame; the UI builds one while it does.
 extern uint32_t wheelhouse_ingress_automation_read_pending(const WheelhouseIngress *);

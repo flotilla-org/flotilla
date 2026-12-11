@@ -2329,6 +2329,7 @@ WH_VIEW_UI_FUNCTION_DEF(watch)
           ui_set_next_pref_height(ui_px(row_height_px*row->visual_size, 1.f));
           ui_set_next_focus_hot(row_selected ? UI_FocusKind_On : UI_FocusKind_Off);
           UI_Box *row_box = ui_build_box_from_stringf(row_flags|((!row_node->next)*UI_BoxFlag_DrawSideBottom)|UI_BoxFlag_Clickable, "row_%I64x", row_hash);
+          uishell_placement_item(row->eval);
           
           UI_Parent(row_box)
           {
@@ -2449,10 +2450,15 @@ WH_VIEW_UI_FUNCTION_DEF(watch)
                   cell_ctx.settings.view = uishell_regs()->view;
                   cell_ctx.rect = cell_rect;
                   cell_ctx.legacy_eval = cell->eval;
+                  // Rows a cell's Renderer lists are its own, not this
+                  // list's overlay's items.
+                  WheelhouseIngressPlacementProps *overlay_items = uishell_placement_items;
+                  uishell_placement_items = 0;
                   UI_Parent(box) E_ParentKey(cell->eval.key)
                   {
                     renderer->ui(&cell_ctx);
                   }
+                  uishell_placement_items = overlay_items;
                   sig = ui_signal_from_box(box);
                 }
                 else

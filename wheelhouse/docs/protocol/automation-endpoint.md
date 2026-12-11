@@ -108,6 +108,7 @@ app runs.
 | Sidebar row | `window/<uuid>/section/<region-key>/row/<node-key>`, the Core's row key | yes, while the Core keys the row so |
 | Detached Card | `window/<uuid>/card/<card-key>`, the key of the row it came from | only when pinned |
 | Overlay | `window/<uuid>/overlay/<name>`; the query is named by its command | no |
+| Overlay item | `<overlay>/item/<item-key>`, under its overlay's ID. The key is what the row stands for, never what it shows: `command/<name>` for a command, which is that command's own ID; `file/<path>` for a file or folder; `expr/<expression>` for anything else | no |
 | Overview tile | `window/<uuid>/overview/tile/<workspace-uuid>` | no |
 
 The Placement Tree (below) carries every kind; the Semantic Tree carries
@@ -375,9 +376,19 @@ reads about to where it is on screen, and interpret a screenshot.
   subject, and `props.workspace` the workspace it opens. Rows scrolled out
   of a region aren't built, so aren't placed.
 - **Detached Cards** (`card`) are under the window, or the row or region
-  that holds them; one floated into a popup window of its own isn't placed
-  yet. An **overlay** (`overlay`, the query) has `props.query`,
-  what has been typed into it. Its visible items aren't placed yet.
+  that holds them. One floated into a popup window of its own is under its
+  window too, with bounds in that window's coordinates where the popup
+  shows it, so they may reach past the window's own bounds.
+- **An overlay** (`overlay`, the query) has `props.query`, what has been
+  typed into it, and `props.items`, the IDs of the rows its list shows, in
+  order. Rows scrolled out of it aren't built, so aren't listed. Two rows
+  that stand for the same thing have the same ID, so an item can repeat;
+  go by position, not by ID, to tell them apart. Items are IDs, not nodes:
+  they have no bounds. A command's item ends in that
+  command's ID, which `POST /v1/commands/invoke` takes. A file's item ends
+  in `file/` and its path, so an absolute one doubles the slash:
+  `<overlay>/item/file//home/me/notes.md`. A path that isn't UTF-8 keeps
+  its item, and its place, with U+FFFD for what isn't.
 - **The overview,** while it shows, is a `tile` per workspace, with
   `props.workspace` and its bounds after the camera, the current one
   `selected`; its workspaces' panels aren't placed.
@@ -464,6 +475,20 @@ reads about to where it is on screen, and interpret a screenshot.
               ]
             }
           ]
+        },
+        {
+          "id": "window/0193a0c4-6f1e-7b2a-9c3d-4e5f60718293/overlay/query",
+          "kind": "overlay",
+          "state": ["focused", "visible"],
+          "durable": false,
+          "bounds": {"x": 455, "y": 60, "width": 315, "height": 96},
+          "props": {
+            "query": "split",
+            "items": [
+              "window/0193a0c4-6f1e-7b2a-9c3d-4e5f60718293/overlay/query/item/command/split_panel",
+              "window/0193a0c4-6f1e-7b2a-9c3d-4e5f60718293/overlay/query/item/command/new_panel_right"
+            ]
+          }
         }
       ]
     }

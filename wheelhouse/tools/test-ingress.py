@@ -907,6 +907,30 @@ class IngressTests(unittest.TestCase):
         connection.close()
 
     @unittest.skipUnless(os.environ.get('WHEELHOUSE_TEST_BINARY'), 'native executable not selected')
+    def test_the_palettes_overlay_lists_the_commands_it_shows(self):
+        path, _, _ = self.start_automation('palette', '--palette')
+        deadline = time.monotonic() + 10
+        while True:
+            status, tree = self.get(path, '/v1/observed/placement')
+            self.assertEqual(status, 200)
+            overlays = [node for node in self.preorder(tree['nodes']) if node['kind'] == 'overlay']
+            if any(node['props'].get('items') for node in overlays) or time.monotonic() > deadline:
+                break
+            time.sleep(.1)
+        dump = json.dumps(tree, indent=1)
+        [window] = tree['nodes']
+        [overlay] = overlays
+        self.assertTrue(overlay['id'].startswith(window['id'] + '/overlay/'), dump)
+        prefix = overlay['id'] + '/item/'
+        items = overlay['props'].get('items', [])
+        self.assertTrue(items and all(item.startswith(prefix) for item in items), dump)
+        # A command's item ends in the ID the commands route lists it by.
+        listed = {command['id'] for command in self.get(path, '/v1/commands')[1]['commands']}
+        commands = [item[len(prefix):] for item in items if item.startswith(prefix + 'command/')]
+        self.assertTrue(commands, dump)
+        self.assertLessEqual(set(commands), listed, dump)
+
+    @unittest.skipUnless(os.environ.get('WHEELHOUSE_TEST_BINARY'), 'native executable not selected')
     @unittest.skipIf(os.environ.get('WHEELHOUSE_CLEAT_FEATURES') == 'none', 'terminals run no program without a VT engine')
     def test_a_terminals_screen_is_read_only_when_allowed_and_asked(self):
         def launch(name, user):

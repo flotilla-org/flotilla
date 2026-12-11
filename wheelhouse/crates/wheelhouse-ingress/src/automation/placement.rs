@@ -8,6 +8,8 @@
 //! Only when they, or the Semantic Tree, changed does [`Frames::decode`]
 //! build nodes and their Automation IDs. Every buffer here is cleared and
 //! refilled, so a frame with nothing new allocates nothing.
+use std::slice::from_raw_parts;
+
 use wheelhouse_core::{
     automation::{
         placement::{nest, strip_bounds, tab_strip_id, Placed},
@@ -253,16 +255,26 @@ unsafe fn put_props(p: &PlacementProps, out: &mut Vec<u8>) -> Option<()> {
     out.extend_from_slice(&p.workspace);
     out.push(u8::from(p.has_query != 0));
     put_str(out, str_of(&p.query)?)?;
-    let items = if p.item_count == 0 || p.items.is_null() { &[][..] } else { std::slice::from_raw_parts(p.items, p.item_count) };
+    let items = if p.item_count == 0 || p.items.is_null() { &[][..] } else { from_raw_parts(p.items, p.item_count) };
+    // Clients go by an item's position, so one that isn't text (a file's
+    // path needn't be UTF-8) keeps its place, with U+FFFD for what isn't.
     put_u32(out, u32::try_from(items.len()).ok()?);
     for item in items {
-        put_str(out, str_of(item)?)?;
+        put_lossy(out, bytes_of(item))?;
     }
     out.push(u8::from(p.has_screen != 0));
     for v in [p.screen_x, p.screen_y, p.scale] {
         out.extend_from_slice(&v.to_ne_bytes());
     }
     Some(())
+}
+
+unsafe fn bytes_of(t: &Text) -> &[u8] {
+    if t.len == 0 || t.data.is_null() {
+        &[]
+    } else {
+        from_raw_parts(t.data, t.len)
+    }
 }
 
 unsafe fn str_of(t: &Text) -> Option<&str> {
@@ -277,6 +289,22 @@ fn put_u32(out: &mut Vec<u8>, v: u32) {
 fn put_str(out: &mut Vec<u8>, s: &str) -> Option<()> {
     put_u32(out, u32::try_from(s.len()).ok()?);
     out.extend_from_slice(s.as_bytes());
+    Some(())
+}
+
+/// `bytes` as text after its length, each run that isn't UTF-8 written as
+/// U+FFFD, in place, as `String::from_utf8_lossy` would but without its copy.
+fn put_lossy(out: &mut Vec<u8>, bytes: &[u8]) -> Option<()> {
+    let at = out.len();
+    put_u32(out, 0);
+    for chunk in bytes.utf8_chunks() {
+        out.extend_from_slice(chunk.valid().as_bytes());
+        if !chunk.invalid().is_empty() {
+            out.extend_from_slice(char::REPLACEMENT_CHARACTER.encode_utf8(&mut [0; 4]).as_bytes());
+        }
+    }
+    let len = u32::try_from(out.len() - at - 4).ok()?;
+    out[at..at + 4].copy_from_slice(&len.to_ne_bytes());
     Some(())
 }
 
@@ -331,6 +359,11 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// The Automation ID of the item `key` of the overlay `overlay`.
+fn item_id(overlay: &str, key: &str) -> String {
+    format!("{overlay}/item/{key}")
+}
+
 fn some(s: &str) -> Option<String> {
     (!s.is_empty()).then(|| s.to_owned())
 }
@@ -366,7 +399,7 @@ fn records(bytes: &[u8]) -> Option<Vec<Placed>> {
             let (has_query, query) = (r.flag()?, r.str()?);
             node.props.query = has_query.then(|| query.to_owned());
             let items = r.u32()?;
-            node.props.items = (0..items).map(|_| r.str().map(str::to_owned)).collect::<Option<_>>()?;
+            node.props.items = (0..items).map(|_| r.str().map(|key| item_id(&node.id, key))).collect::<Option<_>>()?;
             let (has_screen, x, y, scale) = (r.flag()?, r.f32()?, r.f32()?, r.f32()?);
             if has_screen {
                 node.props.screen_origin = Some(Point { x: f64::from(x), y: f64::from(y) });

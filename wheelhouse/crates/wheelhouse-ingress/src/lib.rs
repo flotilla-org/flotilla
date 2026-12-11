@@ -101,8 +101,9 @@ pub struct Wait {
 /// What a placed node has beyond its ID, kind and name: whether its ID is
 /// durable, a row's role (the Core's index for it), depth and subject, the
 /// workspace of a row or tile, an overlay's query and visible items (their
-/// Automation IDs), and a window's place on its screen and scale. A `has_`
-/// field of 0 leaves its value out, as does empty text.
+/// keys, which Rust puts under the overlay's Automation ID), and a window's
+/// place on its screen and scale. A `has_` field of 0 leaves its value out,
+/// as does empty text.
 #[repr(C)]
 pub struct PlacementProps {
     pub durable: u32,

@@ -107,12 +107,13 @@
 #endif
 #include "uishell/uishell_terminal_glyph.c"
 #include "uishell/uishell_cleat_attachments.c"
+// Before the views: their lists name the items of the overlay they're in.
+#include "uishell/uishell_placement.c"
 #include "uishell/uishell_views.c"
 #include "uishell/uishell_table.c"
 #include "uishell/uishell_rich_text.c"
 #include "uishell/uishell_agent_documents.c"
 #include "uishell/uishell_jackstay.c"
-#include "uishell/uishell_placement.c"
 #include "shell/shell_inc.c"
 #include "uishell/uishell_automation.c"
 #include "uishell/uishell_jackstay_diagnostics.c"
@@ -550,6 +551,7 @@ entry_point(CmdLine *cmd_line)
                                     "Add a Flotilla subscription for this daemon (default: Flotilla's own) to the Dashboard unless it has one. "
                                     "Only Flotilla's own daemon's tables are read from here.\n\n"
                                     "--scroll_region_fixture\nOpen the two-axis scrollbar fixture.\n\n"
+                                    "--palette\nOpen the command palette on startup.\n\n"
                                     "--table[:<name>]\nOpen a table tab over a canned table (records, huge or live), or a described table by its link (http://host:port/tables/<table>?namespace=<ns>).\n\n"
                                     "--managed_content_diagnostics\nRun managed terminal reconciliation checks and exit (Unix).\n\n"
                                     "--shared_ui_diagnostics --shared_ui_fixture_dir:DIR\nRun config, file-picker and blur regressions using an empty temporary directory.\n\n"

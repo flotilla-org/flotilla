@@ -10,12 +10,12 @@ use std::{
 
 use super::commands::{Host, Invocation, Refusal, Running};
 use super::intents::{Applied, Intent};
-use super::placement::{PLACEMENT_PANEL, PLACEMENT_WINDOW};
+use super::placement::{PLACEMENT_OVERLAY, PLACEMENT_PANEL, PLACEMENT_WINDOW};
 use super::*;
 use crate::{
     wheelhouse_ingress_automation_placement, wheelhouse_ingress_automation_wait, wheelhouse_ingress_automation_workspaces,
-    AutomationIdParts, PlacementNode, Text, View, Wait, AUTOMATION_OWNER_WORKSPACE, PLACEMENT_ROOT, PLACEMENT_VISIBLE, SLOT_WAIT_NONE,
-    SLOT_WAIT_UNAVAILABLE,
+    AutomationIdParts, PlacementNode, PlacementProps, Text, View, Wait, AUTOMATION_OWNER_WORKSPACE, PLACEMENT_ROOT, PLACEMENT_VISIBLE,
+    SLOT_WAIT_NONE, SLOT_WAIT_UNAVAILABLE,
 };
 use wheelhouse_core::{automation::to_json, Sidebar};
 
@@ -70,14 +70,37 @@ fn text(s: &str) -> Text {
 }
 
 /// A UI's frame as the C side gives it: `windows` windows, each with
-/// `panels` panels of a workspace's, the first at `x`, its records on the
-/// stack as an arena would hold them, handed over by the FFI call.
+/// `panels` panels of a workspace's, the first at `x`, and an overlay
+/// listing a palette's 20 rows; its records on the stack as an arena would
+/// hold them, handed over by the FFI call.
 fn walk(out: &mut Build, windows: u8, panels: usize, x: f32) {
     let none = || text("");
     for w in 0..windows {
         // The records stand in for the UI's frame arena: not counted.
         let counting = COUNTING.with(|on| on.replace(false));
-        let mut records = Vec::with_capacity(panels + 1);
+        let keys: Vec<String> = (0..20).map(|i| format!("command/command_{i}")).collect();
+        let mut records = Vec::with_capacity(panels + 2);
+        let items: Vec<Text> = keys.iter().map(|k| text(k)).collect();
+        let overlay = PlacementProps {
+            durable: 0,
+            has_role: 0,
+            role: 0,
+            has_depth: 0,
+            depth: 0,
+            entity_provider: none(),
+            entity_kind: none(),
+            entity_id: none(),
+            has_workspace: 0,
+            workspace: [0; 16],
+            has_query: 1,
+            query: text("split"),
+            items: items.as_ptr(),
+            item_count: items.len(),
+            has_screen: 0,
+            screen_x: 0.0,
+            screen_y: 0.0,
+            scale: 0.0,
+        };
         let parts = |owner, number| AutomationIdParts {
             view: View { owner, id: [w + 1; 16], key: none(), previous: 0 },
             number,
@@ -100,10 +123,16 @@ fn walk(out: &mut Build, windows: u8, panels: usize, x: f32) {
         for p in 0..panels {
             records.push(record(PLACEMENT_PANEL, parts(AUTOMATION_OWNER_WORKSPACE, p as u64), 0, x + p as f32 * 10.0));
         }
+        let mut query =
+            record(PLACEMENT_OVERLAY, AutomationIdParts { view: View { key: text("query"), ..parts(0, 0).view }, ..parts(0, 0) }, 0, x);
+        query.props = &overlay;
+        records.push(query);
         COUNTING.with(|on| on.set(counting));
         unsafe { wheelhouse_ingress_automation_placement(out, records.as_ptr(), records.len(), 1) };
         COUNTING.with(|on| on.set(false));
         drop(records);
+        drop(items);
+        drop(keys);
         COUNTING.with(|on| on.set(counting));
     }
 }

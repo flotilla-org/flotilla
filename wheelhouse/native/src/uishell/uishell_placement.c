@@ -157,17 +157,50 @@ uishell_placement_annotate_card(UI_Box *box, RD_WindowState *ws, String8 key, B3
 }
 
 // A window's overlay, by name, with what has been typed into it. Its ID
-// lasts while it is open.
-internal void
+// lasts while it is open. Its props, which take its items while its
+// contents build (uishell_placement_items); 0 when not annotating.
+internal WheelhouseIngressPlacementProps *
 uishell_placement_annotate_overlay(UI_Box *box, RD_WindowState *ws, String8 name, String8 query)
 {
-  if(!uishell_placement_annotating) { return; }
+  if(!uishell_placement_annotating) { return 0; }
   WheelhouseIngressPlacementNode *node = uishell_placement_node(WHEELHOUSE_PLACEMENT_OVERLAY, 0, uishell_placement_window_id(ws));
   node->id.view.key = uishell_placement_copy(name);
   WheelhouseIngressPlacementProps *props = uishell_placement_props(node, 0);
   props->has_query = 1;
   props->query = uishell_placement_copy(query);
   uishell_placement_annotate(box, node, UI_AnnotationFlag_Focused);
+  return props;
+}
+
+// The overlay whose contents are building, set only meanwhile: each row a
+// list in it builds, and so shows, is one of its items.
+global WheelhouseIngressPlacementProps *uishell_placement_items;
+
+// The row `eval` as an item of the building overlay, by its key: the ID of
+// the command it runs, the file it opens, or else its expression, never
+// what it displays. Rust puts the key under the overlay's ID.
+internal void
+uishell_placement_item(E_Eval eval)
+{
+  WheelhouseIngressPlacementProps *props = uishell_placement_items;
+  if(props == 0) { return; }
+  Arena *arena = ui_build_arena();
+  // The array's capacity follows from its count: 16, doubling each time a
+  // power of two from 16 up fills it.
+  U64 count = props->item_count;
+  if(count == 0 || (count >= 16 && (count & (count-1)) == 0))
+  {
+    WheelhouseIngressText *grown = push_array_no_zero(arena, WheelhouseIngressText, Max(16, count*2));
+    if(count) { MemoryCopy(grown, props->items, sizeof(*grown)*count); }
+    props->items = grown;
+  }
+  String8 command = rd_cmd_name_from_eval(eval);
+  String8 key = {0};
+  if(command.size) { key = push_str8f(arena, "command/%S", command); }
+  else if(eval.space.kind == E_SpaceKind_File || eval.space.kind == E_SpaceKind_FileSystem)
+  { key = push_str8f(arena, "file/%S", rd_file_path_from_eval(arena, eval)); }
+  else { key = push_str8f(arena, "expr/%S", e_full_expr_string_from_key(arena, eval.key)); }
+  ((WheelhouseIngressText *)props->items)[props->item_count++] = uishell_placement_text(key);
 }
 
 // A workspace in a window's overview: not durable, as the overview isn't.
