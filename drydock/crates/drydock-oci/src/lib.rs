@@ -475,6 +475,19 @@ impl Registry {
         }
         Ok(manifest)
     }
+    /// The digest a tag names now: the hash of the manifest bytes the registry
+    /// serves for it, which a digest header it sends must agree with.
+    pub async fn tag_digest(&self, repository: &str, tag: &str) -> Result<String> {
+        let accept = [OCI_INDEX, OCI_MANIFEST, DOCKER_LIST, DOCKER_MANIFEST].join(", ");
+        let response =
+            self.get(&pull_scope(repository), self.url(repository, &["manifests", tag]), &[(header::ACCEPT, accept)], "manifest").await?;
+        self.check(&response, &[200], "manifest")?;
+        let digest = sha256(response.body());
+        match response.headers().get("docker-content-digest") {
+            Some(header) if header.to_str().ok() != Some(&digest) => Err(malformed("manifest digest header does not match its content")),
+            _ => Ok(digest),
+        }
+    }
     async fn manifest(&self, repository: &str, digest: &str) -> Result<Manifest> {
         let accept = [OCI_INDEX, OCI_MANIFEST, DOCKER_LIST, DOCKER_MANIFEST].join(", ");
         let response = self

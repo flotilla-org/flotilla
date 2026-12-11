@@ -6,7 +6,6 @@ use crate::{
 };
 use drydock_protocol::*;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -62,31 +61,19 @@ pub(crate) fn refused(reason: impl Into<String>) -> Error {
 pub trait ImageResolver: Send + Sync {
     async fn resolve(&self, image: &str) -> Result<String, Error>;
 }
-/// OCI Distribution manifest lookup. Tokens are held in memory and never logged.
+/// OCI Distribution manifest lookup through [`drydock_oci::Registry`], which
+/// maps Docker Hub's `docker.io` to its registry host and follows redirects.
+/// Tokens are held in memory and never logged.
 pub struct RegistryResolver {
     http: Arc<dyn rigging_http_client::HttpClient>,
-    client: reqwest::Client,
 }
 impl RegistryResolver {
     pub fn new() -> Result<Self, Error> {
-        let client = rigging_tls::client_builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .timeout(Duration::from_secs(30))
-            .build()
-            .map_err(|e| Error::transport(&e))?;
-        Ok(Self { http: Arc::new(rigging_http_client::ReqwestHttpClient::restricted(None, None).map_err(Error::Transport)?), client })
+        Ok(Self { http: Arc::new(rigging_http_client::ReqwestHttpClient::restricted(None, None).map_err(Error::Transport)?) })
     }
     pub fn with_http(mut self, http: Arc<dyn rigging_http_client::HttpClient>) -> Self {
         self.http = http;
         self
-    }
-    async fn send(&self, request: reqwest::RequestBuilder) -> Result<http::Response<bytes::Bytes>, Error> {
-        let request = request.build().map_err(|e| Error::InvalidRequest(drydock_client::chain(&e)))?;
-        self.http
-            .execute(request, &rigging_http_client::ChannelLabel::Extra("drydock".into(), "image".into()))
-            .await
-            .map_err(|e| Error::Transport(format!("image registry: {e}")))
     }
 }
 #[async_trait::async_trait]
@@ -96,54 +83,8 @@ impl ImageResolver for RegistryResolver {
         if let Some(digest) = &reference.digest {
             return Ok(format!("{}@{digest}", reference.name));
         }
-        let url = format!("https://{}/v2/{}/manifests/{}", reference.registry, reference.repository, reference.tag);
-        let accept = "application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json";
-        let request = || self.client.get(&url).header("accept", accept);
-        let mut response = self.send(request()).await?;
-        if response.status() == http::StatusCode::UNAUTHORIZED {
-            let challenge = response
-                .headers()
-                .get("www-authenticate")
-                .and_then(|s| s.to_str().ok())
-                .ok_or_else(|| refused("registry requires unsupported authentication"))?;
-            let challenge = challenge.strip_prefix("Bearer ").ok_or_else(|| refused("registry requires unsupported authentication"))?;
-            let fields: std::collections::BTreeMap<_, _> =
-                challenge.split(',').filter_map(|s| s.trim().split_once('=')).map(|(k, v)| (k, v.trim_matches('"'))).collect();
-            let invalid = |reason: &str| Error::InvalidResponse(format!("registry authentication challenge {reason}"));
-            let realm = reqwest::Url::parse(fields.get("realm").ok_or_else(|| invalid("has no realm"))?)
-                .map_err(|_| invalid("realm is not a URL"))?;
-            if realm.scheme() != "https" || !realm.username().is_empty() || realm.password().is_some() {
-                return Err(invalid("realm is not a plain https URL"));
-            }
-            let scope = format!("repository:{}:pull", reference.repository);
-            let token = self
-                .send(
-                    self.client
-                        .get(realm)
-                        .query(&[("service", fields.get("service").copied().unwrap_or(&reference.registry)), ("scope", &scope)]),
-                )
-                .await?;
-            if !token.status().is_success() {
-                return Err(refused("registry token request failed"));
-            }
-            let token: serde_json::Value =
-                serde_json::from_slice(token.body()).map_err(|e| Error::InvalidResponse(format!("registry token: {e}")))?;
-            let token = token
-                .get("token")
-                .or_else(|| token.get("access_token"))
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| Error::InvalidResponse("registry token response has no token".into()))?;
-            response = self.send(request().bearer_auth(token)).await?;
-        }
-        if !response.status().is_success() {
-            return Err(refused(format!("image manifest lookup returned HTTP {}", response.status().as_u16())));
-        }
-        let digest = format!("sha256:{:x}", Sha256::digest(response.body()));
-        if let Some(header) = response.headers().get("docker-content-digest")
-            && header.to_str().ok() != Some(&digest)
-        {
-            return Err(Error::InvalidResponse(format!("registry manifest digest header does not match {digest}")));
-        }
+        let registry = drydock_oci::Registry::new(self.http.clone(), &reference.registry, None, None)?;
+        let digest = registry.tag_digest(&reference.repository, &reference.tag).await?;
         Ok(format!("{}@{digest}", reference.name))
     }
 }
@@ -179,7 +120,7 @@ impl ImageReference {
             Some((first, rest)) if first.contains('.') || first.contains(':') || first == "localhost" => {
                 (first.to_owned(), rest.to_owned())
             }
-            _ => ("registry-1.docker.io".into(), if name.contains('/') { name.into() } else { format!("library/{name}") }),
+            _ => ("docker.io".into(), if name.contains('/') { name.into() } else { format!("library/{name}") }),
         };
         if repository.split('/').any(|s| s.is_empty() || s == "." || s == "..") || tag.is_empty() || name.is_empty() {
             return Err(refused("invalid image reference"));
@@ -340,12 +281,16 @@ mod tests {
     use super::*;
     use hegel::generators as gs;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    // OCI registry HTTP boundary stand-in. Enforces Distribution's manifest
-    // Accept header and the bearer token exchange before returning manifest bytes.
+    // Docker Hub's HTTP boundary, as a stand-in. `docker.io` itself is the
+    // website, which redirects every path away from the registry; the
+    // registry host demands Distribution's manifest Accept header and the
+    // bearer token exchange, then redirects the manifest to a blob host that
+    // must not see the token.
     struct Registry {
         calls: AtomicUsize,
         corrupt: bool,
     }
+    const MANIFEST: &[u8] = br#"{"schemaVersion":2,"manifests":[]}"#;
     #[async_trait::async_trait]
     impl rigging_http_client::HttpClient for Registry {
         async fn execute(
@@ -354,60 +299,71 @@ mod tests {
             _: &rigging_http_client::ChannelLabel,
         ) -> Result<http::Response<bytes::Bytes>, String> {
             assert_eq!(request.method(), reqwest::Method::GET);
-            let call = self.calls.fetch_add(1, Ordering::SeqCst);
-            let (status, header, body) = match call {
-                0 => {
-                    assert_eq!(request.url().as_str(), "https://registry-1.docker.io/v2/library/ubuntu/manifests/24.04");
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let url = request.url();
+            let authorization = request.headers().get("authorization").map(|v| v.to_str().unwrap().to_owned());
+            let response = http::Response::builder();
+            let response = match (url.host_str().unwrap(), url.path()) {
+                ("docker.io", _) => response.status(302).header("location", "https://www.docker.com/"),
+                ("registry-1.docker.io", "/v2/library/debian/manifests/bookworm-slim") => {
                     assert!(request.headers()["accept"].to_str().unwrap().contains("application/vnd.oci.image.index.v1+json"));
-                    (401,Some(("www-authenticate","Bearer realm=\"https://auth.docker.io/token\",service=\"registry.docker.io\",scope=\"repository:library/ubuntu:pull\"".to_owned())),b"".to_vec())
+                    match authorization.as_deref() {
+                        Some("Bearer short-lived-test-token") => {
+                            response.status(307).header("location", "https://blobs.docker.test/manifest?signature=x")
+                        }
+                        _ => response.status(401).header(
+                            "www-authenticate",
+                            "Bearer realm=\"https://auth.docker.io/token\",service=\"registry.docker.io\",scope=\"repository:library/debian:pull\"",
+                        ),
+                    }
                 }
-                1 => {
-                    assert_eq!(request.url().host_str(), Some("auth.docker.io"));
-                    let query: std::collections::BTreeMap<_, _> = request.url().query_pairs().into_owned().collect();
+                ("registry-1.docker.io", "/v2/library/debian/manifests/no-such-tag") => response.status(404),
+                ("auth.docker.io", "/token") => {
+                    let query: std::collections::BTreeMap<_, _> = url.query_pairs().into_owned().collect();
                     assert_eq!(query["service"], "registry.docker.io");
-                    assert_eq!(query["scope"], "repository:library/ubuntu:pull");
-                    (200, None, br#"{"token":"short-lived-test-token"}"#.to_vec())
+                    assert_eq!(query["scope"], "repository:library/debian:pull");
+                    return Ok(response.status(200).body(br#"{"token":"short-lived-test-token"}"#.as_slice().into()).unwrap());
                 }
-                2 => {
-                    assert_eq!(request.headers()["authorization"], "Bearer short-lived-test-token");
-                    let manifest = br#"{"schemaVersion":2,"manifests":[]}"#.to_vec();
-                    (
-                        200,
-                        Some((
-                            "docker-content-digest",
-                            if self.corrupt {
-                                format!("sha256:{}", "0".repeat(64))
-                            } else {
-                                format!("sha256:{:x}", Sha256::digest(&manifest))
-                            },
-                        )),
-                        manifest,
-                    )
+                ("blobs.docker.test", "/manifest") => {
+                    assert_eq!(authorization, None, "the token stays on the registry");
+                    let digest = if self.corrupt { format!("sha256:{}", "0".repeat(64)) } else { drydock_oci::sha256(MANIFEST) };
+                    return Ok(response.status(200).header("docker-content-digest", digest).body(MANIFEST.into()).unwrap());
                 }
-                _ => panic!("unexpected retry"),
+                (host, path) => panic!("unexpected request to {host}{path}"),
             };
-            let mut response = http::Response::builder().status(status);
-            if let Some((key, value)) = header {
-                response = response.header(key, value);
-            }
-            Ok(response.body(body.into()).unwrap())
+            Ok(response.body(bytes::Bytes::new()).unwrap())
         }
     }
-    // A tag is resolved once at launch to the hash of the manifest bytes. An
-    // inconsistent digest header must be refused instead of recording a false pin.
+    // A Docker Hub tag, however it is spelled, resolves once at launch to the
+    // hash of the manifest bytes, through Docker Hub's registry host and its
+    // redirect. An inconsistent digest header is refused instead of recording
+    // a false pin.
     #[tokio::test]
-    async fn registry_tag_resolution_and_digest_validation() {
-        for corrupt in [false, true] {
-            let registry = Arc::new(Registry { calls: AtomicUsize::new(0), corrupt });
-            let resolver = RegistryResolver::new().unwrap().with_http(registry.clone());
-            let result = resolver.resolve("ubuntu:24.04").await;
-            if corrupt {
-                assert!(matches!(result, Err(Error::InvalidResponse(_))));
-            } else {
-                assert_eq!(result.unwrap(), format!("ubuntu@sha256:{:x}", Sha256::digest(br#"{"schemaVersion":2,"manifests":[]}"#)));
+    async fn docker_hub_tags_resolve_to_their_manifest_digest() {
+        for image in ["docker.io/library/debian:bookworm-slim", "debian:bookworm-slim"] {
+            for corrupt in [false, true] {
+                let registry = Arc::new(Registry { calls: AtomicUsize::new(0), corrupt });
+                let resolver = RegistryResolver::new().unwrap().with_http(registry.clone());
+                let result = resolver.resolve(image).await;
+                if corrupt {
+                    assert!(matches!(result, Err(Error::Protocol(ProtocolError::Internal { .. }))), "{result:?}");
+                } else {
+                    let name = image.rsplit_once(':').unwrap().0;
+                    assert_eq!(result.unwrap(), format!("{name}@{}", drydock_oci::sha256(MANIFEST)));
+                }
+                // The manifest's 401 challenge, the token, the manifest's
+                // redirect and the blob host: no retry, and no other host.
+                assert_eq!(registry.calls.load(Ordering::SeqCst), 4, "{image}");
             }
-            assert_eq!(registry.calls.load(Ordering::SeqCst), 3);
         }
+    }
+    // A tag the registry does not hold is a typed not-found, not a refusal,
+    // so a caller can tell a typo from a registry that turned it away.
+    #[tokio::test]
+    async fn a_missing_tag_is_not_found() {
+        let resolver = RegistryResolver::new().unwrap().with_http(Arc::new(Registry { calls: AtomicUsize::new(0), corrupt: false }));
+        let result = resolver.resolve("docker.io/library/debian:no-such-tag").await;
+        assert!(matches!(result, Err(Error::Protocol(ProtocolError::NotFound { .. }))), "{result:?}");
     }
     // Pins need no registry call. Explicit generation spans every byte in a
     // SHA-256 digest and registry ports, nested repositories and optional tags.
