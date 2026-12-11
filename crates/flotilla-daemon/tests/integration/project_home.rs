@@ -1,0 +1,91 @@
+//! A project's convoys are admitted, numbered and homed at the project's home, whichever host a
+//! start is typed at.
+
+use std::time::Duration;
+
+use flotilla_daemon_testkit::daemon::TestDaemon;
+use flotilla_dummy_fleet::catalog::{self, CrewMix, DUMMY_FULFILMENT_KIND};
+use flotilla_protocol::{table::Row, CommandAction, CommandValue};
+
+/// `there`, the Fleet project's home since its copy of the project is the earliest, and `here`,
+/// trusting each other and each holding what the other has written.
+async fn here_and_there() -> (TestDaemon, TestDaemon) {
+    let there = TestDaemon::builder().settings("host_name = \"there\"\n").tender(true).start().await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let here = TestDaemon::builder().settings("host_name = \"here\"\n").tender(true).start().await;
+    TestDaemon::trust(&here, &there).await;
+    here.at_least(&there.written()).await;
+    there.at_least(&here.written()).await;
+    (here, there)
+}
+
+fn start(name: &str) -> CommandAction {
+    catalog::dispatch(name, CrewMix::Coder.workflow_name(), DUMMY_FULFILMENT_KIND)
+}
+
+fn started(value: &CommandValue) -> &str {
+    match value {
+        CommandValue::ConvoyStarted { name, .. } => name,
+        other => panic!("start: {other:?}"),
+    }
+}
+
+async fn abandon(home: &TestDaemon, name: &str) {
+    let abandoned = home.execute(CommandAction::ConvoyAbandon { namespace: None, name: name.into(), reason: "next".into() }).await;
+    assert!(!matches!(abandoned, CommandValue::Error { .. }), "abandon {name}: {abandoned:?}");
+}
+
+/// The convoy rows `daemon` holds of role `role`, of every home.
+async fn convoys(daemon: &TestDaemon, role: &str) -> Vec<Row> {
+    daemon.rows("convoy", "").await.into_iter().filter(|row| row["role"] == role).collect()
+}
+
+fn home_of(row: &Row) -> &str {
+    row["resource.home"].as_str().expect("a convoy row names its home")
+}
+
+#[tokio::test(start_paused = true)]
+async fn starts_of_one_role_at_two_homes_at_once_leave_one_open_convoy_at_the_projects_home() {
+    let (here, there) = here_and_there().await;
+    let (at_here, at_there) = tokio::join!(here.execute(start("shared")), there.execute(start("shared")));
+    for outcome in [&at_here, &at_there] {
+        assert!(matches!(outcome, CommandValue::ConvoyStarted { .. } | CommandValue::Error { .. }), "{outcome:?}");
+    }
+    let open: Vec<_> = convoys(&there, "shared").await.into_iter().filter(|row| row["state"] == "Open").collect();
+    assert_eq!(open.len(), 1, "one open convoy of the role: {open:#?}");
+    assert_eq!(home_of(&open[0]), there.home(), "homed at the project's home");
+}
+
+#[tokio::test(start_paused = true)]
+async fn launches_of_one_name_from_two_homes_take_distinct_increasing_numbers() {
+    let (here, there) = here_and_there().await;
+    let mut numbers = Vec::new();
+    for daemon in [&here, &there, &here, &there] {
+        let name = started(&daemon.execute(start("relay")).await).to_owned();
+        let open: Vec<_> = convoys(&there, "relay").await.into_iter().filter(|row| row["state"] == "Open").collect();
+        let [launch] = open.as_slice() else { panic!("one open launch of {name} at the project's home: {open:#?}") };
+        numbers.push(launch["launch"].as_u64().expect("a launch number"));
+        abandon(&there, &name).await;
+    }
+    assert!(numbers.windows(2).all(|pair| pair[0] < pair[1]), "launch numbers increase in launch order: {numbers:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_start_waits_while_the_projects_home_is_down_and_is_admitted_there_once_it_is_back() {
+    let (here, there) = here_and_there().await;
+    let there_home = there.home();
+    let stopped = there.stop().await;
+    let here = std::sync::Arc::new(here);
+    let pending = tokio::spawn({
+        let here = std::sync::Arc::clone(&here);
+        async move { here.execute(start("patient")).await }
+    });
+    tokio::time::sleep(Duration::from_secs(300)).await;
+    assert!(!pending.is_finished(), "the start neither fails nor is decided elsewhere while the home is down");
+    assert!(convoys(&here, "patient").await.is_empty(), "no convoy is opened here in the home's place");
+    let there = stopped.start().await;
+    started(&pending.await.expect("the start"));
+    let open: Vec<_> = convoys(&there, "patient").await.into_iter().filter(|row| row["state"] == "Open").collect();
+    let [convoy] = open.as_slice() else { panic!("one open convoy at the project's home: {open:#?}") };
+    assert_eq!(home_of(convoy), there_home, "admitted at the project's home once it is back");
+}
