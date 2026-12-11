@@ -20,7 +20,7 @@
 //! the vessel port a pinned vessel's lease granted, realised and lost (Q6).
 //!
 //! Per-query reads, on a read connection, each statement's VM steps and full-scan steps counted by
-//! SQLite: a convoy's vessels (`vessel.by_launch`, by its convoy), a host's live vessels (`vessel.live_by_host`,
+//! SQLite: a convoy's vessels (`vessel.by_launch`, by its convoy), a host's live vessels (`vessel.live_by_host_realisation`,
 //! the ledger's view), a vessel's sessions (`terminal_session.by_holder`), and a convoy's sessions
 //! (its vessels by convoy, then their sessions by holder).
 

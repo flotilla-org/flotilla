@@ -20,6 +20,7 @@ mod log;
 mod observers;
 mod ownership;
 mod plans;
+mod previous_generation;
 mod queries;
 mod registry;
 mod renames;

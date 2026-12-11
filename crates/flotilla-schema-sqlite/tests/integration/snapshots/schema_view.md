@@ -33,7 +33,7 @@ Kind tables only; the shared tables are in `fixtures.sql`.
 | `terminal_session` | root | 23 | 6: `source` 4, `ending` 2 | `terminal_session_env` (child), `terminal_session_labels` (child) | `by_vessel` (vessel, ordinal), `live_by_pool` (pool) |
 | `terminal_session_env` | child | 3 | – | – | – |
 | `terminal_session_labels` | child | 2 | – | – | – |
-| `vessel` | root | 21 | 2: `ending` 2 | `vessel_shape` (child) | `live_by_host` (host), `live_by_host_realisation` (host, realisation), `live` (state_since), `by_launch` (convoy, launch_of, launch) |
+| `vessel` | root | 21 | 2: `ending` 2 | `vessel_shape` (child) | `live_by_host_realisation` (host, realisation), `live` (state_since), `by_launch` (convoy, launch_of, launch) |
 | `vessel_shape` | child | 3 | – | – | – |
 
 Tables wider than 30 columns:
