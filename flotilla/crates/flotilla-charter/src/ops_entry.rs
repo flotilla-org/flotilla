@@ -46,6 +46,7 @@ pub enum OperationalEntryDefinition {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnsureEntry {
+    /// Shim `convoy-ensure-driver`: carried into the ensure for older builds, acted on by none here.
     pub driver: Option<String>,
     pub workflow: String,
     pub placement: Option<String>,
