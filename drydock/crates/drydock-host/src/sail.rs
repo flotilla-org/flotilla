@@ -247,6 +247,7 @@ impl Module for SailModule {
             api,
             apps,
             builder,
+            refusals: Refusals::default(),
             dialer: self.dialer.clone(),
         }))
     }
@@ -262,6 +263,7 @@ pub struct Sail {
     apps: Api,
     /// Sail's image builder, connected on first use.
     builder: tonic::transport::Channel,
+    refusals: Refusals,
     dialer: Arc<dyn WebSocketDialer>,
 }
 
@@ -412,9 +414,10 @@ impl Sail {
     }
     /// Sail's build of an image block, as its SDKs make it before a create
     /// (`Image.build`): submit, then poll the build until it is ready, every
-    /// second while it runs and every ten while it is queued. Sail answers at
+    /// second, queued or running (see [`wait_to_check`]). Sail answers at
     /// once for an image it has built: builds are cached by content for the
-    /// organization. A retryable failure is submitted again; a wait that runs
+    /// organization. A spec Sail has refused is not submitted again (see
+    /// [`Refusals`]). A retryable failure is submitted again; a wait that runs
     /// out withdraws the submission, which cancels a build no one else awaits.
     /// An error while polling withdraws the submission too, and ends the
     /// prepare as that error; preparing again joins a build still running or
@@ -425,6 +428,7 @@ impl Sail {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(self.settings.build_seconds);
         let spec =
             builder::ImageSpec { oci: Some(builder::OciImage { r#ref: reference }), architecture: builder::architecture(architecture) };
+        self.refusals.check(&spec)?;
         // Sail's last word on the build.
         let late = |last: String| ProtocolError::Unavailable {
             reason: format!(
@@ -454,13 +458,9 @@ impl Sail {
                     builder::READY => return Ok(()),
                     // An ended build has nothing to withdraw; submit it again.
                     builder::FAILED if build.retryable => break,
-                    builder::FAILED => {
-                        let message = if build.error_message.is_empty() { "the build failed" } else { &build.error_message };
-                        return Err(refused(format!("{SAIL} could not build the image: {}", cut(message, EXPLANATION_CHARS))));
-                    }
+                    builder::FAILED => return Err(self.refusals.keep(&spec, &build.error_message)),
                     _ => {}
                 }
-                let nap = Duration::from_secs(if build.status == builder::QUEUED { 10 } else { 1 });
                 // Leaving the wait withdraws the submission, as Sail's SDKs do;
                 // sent once, since a repeat would count as a second one leaving.
                 let withdraw = || async {
@@ -468,11 +468,10 @@ impl Sail {
                     let sent = builder::call::<_, builder::Withdrawn>(&self.builder, "WithdrawImageBuild", key, request);
                     let _ = tokio::time::timeout(Duration::from_secs(5), sent).await;
                 };
-                if tokio::time::Instant::now() + nap >= deadline {
+                if !wait_to_check(deadline).await {
                     withdraw().await;
                     return Err(late(builder::status(build.status)));
                 }
-                tokio::time::sleep(nap).await;
                 let status = builder::StatusRequest { image_id: build.image_id.clone(), build_id: submitted.build_id.clone() };
                 build = match builder::call(&self.builder, "GetImageBuildStatus", key, status).await {
                     Ok(build) => build,
@@ -842,6 +841,63 @@ impl GuestFiles for Sail {
     }
 }
 
+/// How often prepare asks Sail about a build: queued or running, since Sail
+/// can take a build off its queue and refuse it within a second or two. Sail's
+/// builder offers no call that waits on a build or streams its progress.
+const CHECK: Duration = Duration::from_secs(1);
+
+/// Pauses for [`CHECK`] before prepare asks about a build again, and answers
+/// true; answers false at once when the pause would reach the deadline.
+async fn wait_to_check(deadline: tokio::time::Instant) -> bool {
+    if tokio::time::Instant::now() + CHECK >= deadline {
+        return false;
+    }
+    tokio::time::sleep(CHECK).await;
+    true
+}
+
+/// How long a kept refusal stands: after it, a prepare of the spec submits it
+/// again, so a spec Sail has since learnt to build is not refused until
+/// drydockd restarts. Each spec costs at most one failed build an hour.
+const REFUSAL_LIFETIME: Duration = Duration::from_secs(3600);
+
+/// The image specs Sail has refused to build, with its reasons, each for
+/// [`REFUSAL_LIFETIME`]. Each submission of a spec Sail refuses leaves one
+/// more failed build on the account, which Sail cannot delete, and Sail has no
+/// call that finds a spec's build without submitting it; so a later prepare of
+/// a refused spec gets the kept refusal and submits nothing. A retryable
+/// failure is not a refusal. Configuring the instance again starts with none.
+/// Two prepares of a spec at once both submit it, as neither has Sail's answer
+/// yet: Sail joins a submission to a build in flight, so they mostly leave one
+/// failed build, and at worst two.
+#[derive(Default)]
+struct Refusals(std::sync::Mutex<BTreeMap<(String, i32), (String, tokio::time::Instant)>>);
+impl Refusals {
+    fn key(spec: &builder::ImageSpec) -> (String, i32) {
+        (spec.oci.as_ref().map(|o| o.r#ref.clone()).unwrap_or_default(), spec.architecture)
+    }
+    fn refusal(message: &str) -> ProtocolError {
+        refused(format!("{SAIL} could not build the image: {message}"))
+    }
+    /// The kept refusal of the spec, if Sail has refused it.
+    fn check(&self, spec: &builder::ImageSpec) -> Result<()> {
+        match self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&Self::key(spec)) {
+            Some((message, kept)) if kept.elapsed() < REFUSAL_LIFETIME => Err(Self::refusal(message)),
+            _ => Ok(()),
+        }
+    }
+    /// Keeps Sail's refusal of the spec, drops refusals that no longer
+    /// stand, and answers it.
+    fn keep(&self, spec: &builder::ImageSpec, message: &str) -> ProtocolError {
+        let message = if message.is_empty() { "the build failed".to_owned() } else { cut(message, EXPLANATION_CHARS) };
+        let refusal = Self::refusal(&message);
+        let mut kept = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        kept.retain(|_, (_, at)| at.elapsed() < REFUSAL_LIFETIME);
+        kept.insert(Self::key(spec), (message, tokio::time::Instant::now()));
+        refusal
+    }
+}
+
 /// Sail's image builder, which its SDKs and CLI call: gRPC on its own host,
 /// under the same key. Sail's HTTP API has no build call. The messages are
 /// the parts of Sail's published proto the module sends and reads, with
@@ -1079,6 +1135,44 @@ mod tests {
         assert_eq!(gone(Some("lifetime_expired"), Some("system")), Observation::Gone { cause: Some(GoneCause::LifetimeCapReached) });
         assert_eq!(gone(None, Some("user")), Observation::Gone { cause: Some(GoneCause::DestroyedByRequest) });
         assert_eq!(gone(None, Some("system")), Observation::Gone { cause: Some(GoneCause::DestroyedAtProvider) });
+    }
+
+    // A queued build is checked as often as a running one: every second, up
+    // to the deadline.
+    #[tokio::test(start_paused = true)]
+    async fn builds_are_checked_every_second() {
+        let start = tokio::time::Instant::now();
+        let deadline = start + Duration::from_millis(2500);
+        assert!(wait_to_check(deadline).await);
+        assert_eq!(start.elapsed(), Duration::from_secs(1));
+        assert!(wait_to_check(deadline).await);
+        assert_eq!(start.elapsed(), Duration::from_secs(2));
+        assert!(!wait_to_check(deadline).await);
+        assert_eq!(start.elapsed(), Duration::from_secs(2));
+    }
+
+    // A spec Sail refused is refused again from the kept answer, so prepare
+    // submits nothing, for an hour; the same reference for another
+    // architecture is not.
+    #[tokio::test(start_paused = true)]
+    async fn refusals_are_kept_per_spec() {
+        let spec = |architecture| builder::ImageSpec {
+            oci: Some(builder::OciImage { r#ref: "docker.io/library/busybox@sha256:00".into() }),
+            architecture: builder::architecture(architecture),
+        };
+        let amd64 = spec("IMAGE_ARCHITECTURE_AMD64");
+        let refusals = Refusals::default();
+        assert!(refusals.check(&amd64).is_ok());
+        let first = refusals.keep(&amd64, "unsupported base image: missing /etc/os-release");
+        let again = refusals.check(&amd64).unwrap_err();
+        assert!(matches!(&again, ProtocolError::Refused { .. }));
+        assert_eq!(again.to_string(), first.to_string());
+        assert!(again.to_string().contains("missing /etc/os-release"));
+        assert!(refusals.check(&spec("IMAGE_ARCHITECTURE_ARM64")).is_ok());
+        tokio::time::advance(REFUSAL_LIFETIME - Duration::from_secs(1)).await;
+        assert!(refusals.check(&amd64).is_err());
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(refusals.check(&amd64).is_ok());
     }
 
     // A label Sail's external_id cannot hold is refused, never cut.
