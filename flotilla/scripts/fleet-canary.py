@@ -239,27 +239,42 @@ def live_registry_spec(log):
     return None
 
 
+PROJECT_LABEL = 'flotilla.work/project'
+CREW_PROJECT = 'flotilla'
+
+
+def vessel_image(status):
+    """The image a vessel runs, as a reference the canary can run: pinned in its registry, else local."""
+    registry = status.get('registry_digest')
+    if isinstance(registry, str) and re.fullmatch(r'[^\s@]+@sha256:[0-9a-f]{64}', registry):
+        return registry
+    return status.get('local_image_id')
+
+
 def live_canary_image(log):
-    """Reuse the newest ready local environment's concrete image, without tags."""
+    """The image this host last gave a flotilla crew, never another project's."""
     override = os.environ.get('FLEET_CANARY_IMAGE')
     if override is not None:
         canary_image(override)
         return override
     commands = Commands({**os.environ, 'FLOTILLA_CONTAINED_HOST_DAEMON': '1'}, log)
     try:
-        records = objects(json.loads(commands.run([
-            'flotilla', '--json', 'resource', 'list', 'environments', '--local-only'])))
-        ready = [item for item in records if (item.get('spec') or {}).get('docker')
-                 and (item.get('status') or {}).get('phase') == 'Ready']
-        if not ready:
-            raise CanaryFailure('canary image: no ready local Docker environment; set FLEET_CANARY_IMAGE to a built digest')
+        def listed(kind):
+            return objects(json.loads(commands.run(['flotilla', '--json', 'resource', 'list', kind, '--local-only'])))
+        convoys = {item['metadata']['name'] for item in listed('convoys')
+                   if (item['metadata'].get('labels') or {}).get(PROJECT_LABEL) == CREW_PROJECT}
+        imaged = [item for item in listed('vessels')
+                  if item['spec']['convoy_ref'] in convoys and vessel_image(item.get('status') or {})]
+        if not imaged:
+            raise CanaryFailure(f'canary image: no {CREW_PROJECT} crew image on this host: no vessel of project '
+                                f'{CREW_PROJECT} shows one; set FLEET_CANARY_IMAGE to a built digest')
         # Records carry their creation time as creationTimestamp, on the old store and the engine alike.
-        selected = max(ready, key=lambda item: (item['metadata'].get('creationTimestamp', ''), item['metadata']['name']))
-        image = selected['status'].get('local_image_id')
+        selected = max(imaged, key=lambda item: (item['metadata'].get('creationTimestamp', ''), item['metadata']['name']))
+        image = vessel_image(selected['status'])
         canary_image(image)
         return image
     except (AttributeError, KeyError, TypeError, ValueError) as error:
-        raise CanaryFailure(f'canary image: invalid host environment declarations: {error}') from error
+        raise CanaryFailure(f'canary image: invalid host {CREW_PROJECT} crew records: {error}') from error
 
 
 def docker_vessels(host_home, probe_config):
@@ -492,13 +507,30 @@ class Canary:
         return False
 
     def stop(self):
+        """Stop the probe's daemon, then remove every container it started, whether the probe passed or not."""
+        environments = set()
         if self.daemon is not None and self.daemon.poll() is None:
+            # Read while the daemon still answers: Docker labels each container with its environment's name.
+            try:
+                rows = self.rows('environment')
+            except CanaryFailure:
+                rows = []
+            environments = {row['resource.name'] for row in rows}
             os.killpg(self.daemon.pid, signal.SIGTERM)
             try:
                 self.daemon.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 os.killpg(self.daemon.pid, signal.SIGKILL)
                 self.daemon.wait()
+        started = set()
+        for environment in sorted(environments):
+            started.update(self.commands.run(
+                ['docker', 'ps', '-aq', '--no-trunc', '--filter', f'label=flotilla.environment={environment}']).split())
+        if self.containers - started:
+            # The daemon could not say; the containers the probe saw are still its own.
+            started.update(self.containers & set(self.commands.run(['docker', 'ps', '-aq', '--no-trunc']).split()))
+        if started:
+            self.commands.run(['docker', 'rm', '--force', *sorted(started)])
 
 
 def isolated_environment(release, root):
@@ -542,6 +574,9 @@ def main(argv=None):
         finally:
             try:
                 canary.stop()
+            except (CanaryFailure, OSError, subprocess.SubprocessError) as error:
+                success = False
+                print(f'fleet-install: canary cleanup failed: {error}; logs: {root}', file=sys.stderr)
             finally:
                 try:
                     commands.reap_host_cleat(root, args.release / 'bin/cleat')
