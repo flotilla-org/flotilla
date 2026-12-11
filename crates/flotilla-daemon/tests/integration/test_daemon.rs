@@ -301,7 +301,7 @@ async fn a_crew_members_row_shows_its_agent_session_at_another_home() {
     };
     let idle = |set: &ResultSet| reading(set).is_some_and(|reading| reading.activity == Some(AgentActivity::Idle));
     let at_home = reading(&a.wait_query(QueryId::Convoys { scope: None }, idle).await).expect("reading at its home");
-    let _peering = TestDaemon::peer(&a, &b).await;
+    let _peering = TestDaemon::link(&a, &b).await;
     let elsewhere = b.wait_query(QueryId::Convoys { scope: None }, |set| reading(set).is_some_and(|reading| reading == at_home)).await;
     assert_eq!(reading(&elsewhere), Some(at_home));
 }
@@ -319,7 +319,7 @@ async fn another_homes_convoy_and_session_are_rows_here_and_its_changes_reach_a_
     TestDaemon::trust(&a, &b).await;
     // Read before the peering, while a holds only its own Host.
     let a_home = home(&a).await;
-    let _peering = TestDaemon::peer(&a, &b).await;
+    let _peering = TestDaemon::link(&a, &b).await;
     let mut convoys = b.watch_table("convoys").await;
     let convoy = a.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
     let session = b
@@ -376,7 +376,7 @@ async fn a_crew_members_row_goes_stale_at_its_deadline_once_its_home_is_unheard(
     };
     let idle = |set: &ResultSet| reading(set).is_some_and(|reading| reading.activity == Some(AgentActivity::Idle));
     let at_home = reading(&a.wait_query(QueryId::Convoys { scope: None }, idle).await).expect("reading at its home");
-    let peering = TestDaemon::peer(&a, &b).await;
+    let peering = TestDaemon::link(&a, &b).await;
     b.wait_query(QueryId::Convoys { scope: None }, |set| reading(set).is_some_and(|reading| reading == at_home)).await;
 
     drop(peering);
@@ -491,7 +491,7 @@ async fn a_host_that_stops_observing_a_change_request_deletes_its_copy() {
 /// drawn until its home sorts after `b`'s, so its own copy is the one read. The draw comes before
 /// either convoy, as it can take many tries and the merge's minutes run from `b`'s convoy. Returns
 /// `a`, `b`, `a`'s convoy and the peering.
-async fn observed_elsewhere() -> (TestDaemon, TestDaemon, String, flotilla_daemon_testkit::daemon::Peering) {
+async fn observed_elsewhere() -> (TestDaemon, TestDaemon, String, flotilla_daemon_testkit::daemon::Linked) {
     let b = TestDaemon::builder().change_request("merge_after_ms = 300000").settings("host_name = \"observer\"\n").start().await;
     let a = loop {
         let a = TestDaemon::builder()
@@ -512,7 +512,7 @@ async fn observed_elsewhere() -> (TestDaemon, TestDaemon, String, flotilla_daemo
         found.status.as_ref().is_some_and(|status| status.state.value == Some(ObservedChangeRequestState::Open))
     })
     .await;
-    let peering = TestDaemon::peer(&a, &b).await;
+    let peering = TestDaemon::link(&a, &b).await;
     (a, b, convoy, peering)
 }
 

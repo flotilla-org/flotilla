@@ -798,7 +798,7 @@ mod tests {
                 environment_id: EnvironmentId::host(HostId::new("feta-env")),
                 host_name: HostName::new("feta"),
                 is_local: false,
-                status: crate::app::PeerStatus::Connected,
+                linked: true,
                 summary: stub_host_summary("feta"),
             },
         );
@@ -808,7 +808,7 @@ mod tests {
                 environment_id: EnvironmentId::host(HostId::new("brie-env")),
                 host_name: HostName::new("brie"),
                 is_local: false,
-                status: crate::app::PeerStatus::Connected,
+                linked: true,
                 summary: stub_host_summary("brie"),
             },
         );
@@ -818,7 +818,7 @@ mod tests {
                 environment_id: EnvironmentId::host(HostId::new("status-env")),
                 host_name: HostName::new("status"),
                 is_local: false,
-                status: crate::app::PeerStatus::Connected,
+                linked: true,
                 summary: stub_host_summary("status"),
             },
         );
@@ -1016,7 +1016,7 @@ mod tests {
                 environment_id: EnvironmentId::host(HostId::new("feta-env")),
                 host_name: HostName::new("feta"),
                 is_local: false,
-                status: crate::app::PeerStatus::Connected,
+                linked: true,
                 summary: feta_summary,
             },
         );
@@ -1028,7 +1028,7 @@ mod tests {
                 environment_id: EnvironmentId::host(HostId::new("brie-env")),
                 host_name: HostName::new("brie"),
                 is_local: false,
-                status: crate::app::PeerStatus::Connected,
+                linked: true,
                 summary: stub_host_summary("brie"),
             },
         );

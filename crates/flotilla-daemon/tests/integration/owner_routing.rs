@@ -26,7 +26,7 @@ use crate::logged;
 /// Two hosts whose daemons follow each other's records, each with its own Tender instance: the
 /// second's convoy, and its name. Trusted, each follows the other through the other's front door;
 /// untrusted, neither holds a Binding of the other's door, and a peering carries the records.
-async fn convoy_homed_at_the_other(trusted: bool) -> (TestDaemon, TestDaemon, Option<flotilla_daemon_testkit::daemon::Peering>, String) {
+async fn convoy_homed_at_the_other(trusted: bool) -> (TestDaemon, TestDaemon, Option<flotilla_daemon_testkit::daemon::Linked>, String) {
     let (here, there) = tokio::join!(
         TestDaemon::builder().settings("host_name = \"here\"\n").tender(true).start(),
         TestDaemon::builder().settings("host_name = \"there\"\n").tender(true).start()
@@ -35,7 +35,7 @@ async fn convoy_homed_at_the_other(trusted: bool) -> (TestDaemon, TestDaemon, Op
         TestDaemon::trust(&here, &there).await;
         None
     } else {
-        Some(TestDaemon::peer(&here, &there).await)
+        Some(TestDaemon::link(&here, &there).await)
     };
     let convoy = there.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
     here.wait("the other host's convoy replicated", |record: &ResourceObject<Convoy>| record.metadata.name == convoy).await;

@@ -21,7 +21,7 @@ use flotilla_paths::path_context::DaemonHostPath;
 use flotilla_protocol::HostName;
 use tokio::{net::UnixListener, task::JoinHandle};
 
-use crate::{peer::HostPeerOverlay, server::serve_local_http};
+use crate::server::serve_local_http;
 
 /// A copy of a stopped host's engine store, opened by a daemon that serves its resource API on
 /// [`StoppedStore::socket`] until this is dropped.
@@ -77,7 +77,6 @@ impl StoppedStore {
             discovery,
             host_name,
             Arc::new(flotilla_resources::SystemClock),
-            Arc::new(HostPeerOverlay::default()),
             decided::opener(&copied_state),
         )
         .await

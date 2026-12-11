@@ -21,14 +21,9 @@ use flotilla_admission::convoy_admission::{resolve_workflow_credentials, validat
 async fn docker_placement_refuses_instance_readiness_before_selection() {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"test-machine\"\n").expect("daemon config");
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(temp.path())),
-        fake_discovery(false),
-        HostName::new("local"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon =
+        InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), fake_discovery(false), HostName::new("local"))
+            .await;
     create_docker_placement(&daemon, "docker-kiwi", "kiwi", BTreeSet::new()).await;
     let workflow = WorkflowTemplateSpec::builder()
         .vessels(vec![VesselRequirement::builder().name("work".to_string()).crew(Vec::new()).build()])

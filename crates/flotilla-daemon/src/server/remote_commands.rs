@@ -16,10 +16,10 @@ use flotilla_protocol::{
     RepoSelector,
 };
 use flotilla_store::off_frame;
-use tokio::sync::{broadcast::error::RecvError, mpsc, Mutex};
+use tokio::sync::{broadcast::error::RecvError, mpsc};
 use tracing::{info, Instrument};
 
-use crate::{blobs::TieredBlobStore, peer::PeerManager};
+use crate::blobs::TieredBlobStore;
 
 fn command_action_name(command: &Command) -> &'static str {
     match &command.action {
@@ -83,7 +83,6 @@ pub struct RemoteCommandRouter {
 
 pub struct RemoteCommandRouterInner {
     daemon: Arc<InProcessDaemon>,
-    peer_manager: Arc<Mutex<PeerManager>>,
     blob_store: Arc<OnceLock<Arc<TieredBlobStore>>>,
 }
 
@@ -102,8 +101,8 @@ struct Route {
 }
 
 impl RemoteCommandRouter {
-    pub(super) fn new(daemon: Arc<InProcessDaemon>, peer_manager: Arc<Mutex<PeerManager>>) -> Self {
-        Self { inner: Arc::new(RemoteCommandRouterInner { daemon, peer_manager, blob_store: Arc::new(OnceLock::new()) }) }
+    pub(super) fn new(daemon: Arc<InProcessDaemon>) -> Self {
+        Self { inner: Arc::new(RemoteCommandRouterInner { daemon, blob_store: Arc::new(OnceLock::new()) }) }
     }
 
     pub fn install_blob_store(&self, store: Arc<TieredBlobStore>) -> Result<(), String> {
@@ -268,7 +267,7 @@ impl RemoteCommandRouter {
     /// Answers a query here, or awaits this daemon's acknowledgement of a mutation.
     async fn answer_here(&self, command: Command, session_id: uuid::Uuid) -> Result<CommandValue, String> {
         if command.action.is_query() {
-            return self.execute_projected_query(command, session_id).await;
+            return self.daemon.execute_query(command, session_id).await;
         }
         let finished = self.daemon.capture_completion();
         let command_id = self.daemon.execute_for_caller(command, None).await?;
@@ -276,14 +275,6 @@ impl RemoteCommandRouter {
             Some(DaemonEvent::CommandFinished { result, .. }) => Ok(result),
             _ => Err("the daemon stopped before the command finished".into()),
         }
-    }
-
-    async fn execute_projected_query(&self, command: Command, session_id: uuid::Uuid) -> Result<CommandValue, String> {
-        let mut value = self.daemon.execute_query(command, session_id).await?;
-        if let CommandValue::HostList(response) = &mut value {
-            self.peer_manager.lock().await.project_host_list(response);
-        }
-        Ok(value)
     }
 
     /// Runs `command` here for a call, streaming its progress until its outcome. A command whose
@@ -312,7 +303,8 @@ impl RemoteCommandRouter {
             tokio::spawn(
                 async move {
                     let result = router
-                        .execute_projected_query(command, uuid::Uuid::nil())
+                        .daemon
+                        .execute_query(command, uuid::Uuid::nil())
                         .await
                         .unwrap_or_else(|message| CommandValue::Error { message });
                     let _ = events.send(CallEvent::Finished { result }).await;

@@ -147,7 +147,6 @@ pub(super) async fn rest_admission_fixture(outcomes: [RestAdmissionReply; 2], lo
         Arc::new(ConfigStore::with_base(config.path())),
         fake_discovery(false),
         HostName::new("test-host"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
     let resources = daemon.resource_reads();

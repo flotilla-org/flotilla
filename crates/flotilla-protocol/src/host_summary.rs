@@ -22,34 +22,6 @@ impl NodeInfo {
     }
 }
 
-/// Transport identity only. Descriptive observations replicate through Host status.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HostIdentity {
-    pub environment_id: EnvironmentId,
-    pub host_name: Option<HostName>,
-    pub node: NodeInfo,
-}
-
-impl From<HostSummary> for HostIdentity {
-    fn from(summary: HostSummary) -> Self {
-        Self { environment_id: summary.environment_id, host_name: summary.host_name, node: summary.node }
-    }
-}
-
-impl From<HostIdentity> for HostSummary {
-    fn from(identity: HostIdentity) -> Self {
-        Self {
-            environment_id: identity.environment_id,
-            host_name: identity.host_name,
-            node: identity.node,
-            system: SystemInfo::default(),
-            inventory: ToolInventory::default(),
-            providers: Vec::new(),
-            environments: Vec::new(),
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
 pub struct HostSummary {
     pub environment_id: EnvironmentId,
@@ -152,7 +124,8 @@ pub struct HostSnapshot {
     pub environment_id: EnvironmentId,
     pub node: NodeInfo,
     pub is_local: bool,
-    pub connection_status: crate::PeerConnectionState,
+    /// Whether this host's Tender holds an available Binding of the host's front door.
+    pub linked: bool,
     pub summary: HostSummary,
 }
 
@@ -213,7 +186,7 @@ mod tests {
             environment_id: EnvironmentId::host(HostId::new("desktop-host")),
             node: NodeInfo::new(NodeId::new("node-desktop"), "Desktop"),
             is_local: true,
-            connection_status: crate::PeerConnectionState::Connected,
+            linked: true,
             summary: HostSummary {
                 environment_id: EnvironmentId::host(HostId::new("desktop-host")),
                 host_name: Some(HostName::new("desktop")),

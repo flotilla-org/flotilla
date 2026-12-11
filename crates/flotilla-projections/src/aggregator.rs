@@ -4207,15 +4207,20 @@ mod tests {
 
     /// The Host record `host`'s daemon writes about itself, running as node `node`.
     fn named_host(node: &str, host: &str) -> ResourceObject<flotilla_resources::Host> {
-        let identity = flotilla_protocol::HostIdentity {
+        let node = flotilla_protocol::NodeInfo::new(flotilla_protocol::NodeId::new(node), host);
+        let description = flotilla_protocol::HostSummary {
             environment_id: flotilla_protocol::EnvironmentId::host(flotilla_protocol::qualified_path::HostId::new(host)),
             host_name: Some(HostName::new(host)),
-            node: flotilla_protocol::NodeInfo::new(flotilla_protocol::NodeId::new(node), host),
+            node,
+            system: Default::default(),
+            inventory: Default::default(),
+            providers: Vec::new(),
+            environments: Vec::new(),
         };
         flotilla_provisioning_testkit::object::<flotilla_resources::Host>(
             host,
             flotilla_resources::HostSpec { display_name: host.into(), ..Default::default() },
-            flotilla_resources::HostStatus { description: Some(identity.into()), ..Default::default() },
+            flotilla_resources::HostStatus { description: Some(description), ..Default::default() },
         )
     }
 

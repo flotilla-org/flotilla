@@ -30,14 +30,9 @@ fn snapshot(requirement: VesselRequirement) -> flotilla_resources::WorkflowSnaps
 async fn contained_codex_to_claude_handoff_stages_credentials_for_the_latent_reviewer() {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"two-crew-contained-test\"\n").expect("daemon config");
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(temp.path())),
-        fake_discovery(false),
-        HostName::new("test-host"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon =
+        InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), fake_discovery(false), HostName::new("test-host"))
+            .await;
     let resources = daemon.resource_reads();
     let _messages = install_engine_messages(&daemon);
     designate_fleet(&resources).await;
@@ -216,7 +211,6 @@ async fn a_handoff_delivers_to_a_target_session_created_concurrently() {
             Arc::new(ConfigStore::with_base(temp.path())),
             fake_discovery(false),
             HostName::new("test-host"),
-            std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
         )
         .await;
         let resources = daemon.resource_reads();

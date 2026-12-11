@@ -277,7 +277,7 @@ mod tests {
     use crate::cli::args::{DomainCommand, SubCommand};
 
     use clap::Parser;
-    use flotilla_protocol::{qualified_path::HostId, EnvironmentId, HostListEntry, HostName, NodeId, NodeInfo, PeerConnectionState};
+    use flotilla_protocol::{qualified_path::HostId, EnvironmentId, HostListEntry, HostName, NodeId, NodeInfo};
     #[test]
     fn issue_list_without_repo_infers_cwd_without_adopting_it() {
         let cli = Cli::try_parse_from(["flotilla", "issue"]).expect("issue list");
@@ -319,7 +319,6 @@ mod tests {
             config.clone(),
             fake_discovery_with_provider_set(FakeDiscoveryProviders::new().with_issue_tracker(issues.clone())),
             HostName::new("test"),
-            std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
         )
         .await;
         // Path lookups read the engine's checkouts, as a composed daemon's do.
@@ -467,9 +466,7 @@ mod tests {
             host_name: HostName::new("desktop"),
             node: Some(NodeInfo::new(NodeId::new("node-a"), "Builder")),
             is_local: false,
-            configured: true,
-            connection_status: PeerConnectionState::Connected,
-            reconnect: None,
+            linked: true,
             has_summary: true,
             repo_count: 0,
         }];
@@ -487,9 +484,7 @@ mod tests {
                 host_name: HostName::new("desktop"),
                 node: Some(NodeInfo::new(NodeId::new("node-a"), "Desktop")),
                 is_local: false,
-                configured: true,
-                connection_status: PeerConnectionState::Connected,
-                reconnect: None,
+                linked: true,
                 has_summary: true,
                 repo_count: 0,
             },
@@ -498,9 +493,7 @@ mod tests {
                 host_name: HostName::new("desktop"),
                 node: Some(NodeInfo::new(NodeId::new("node-b"), "Desktop")),
                 is_local: false,
-                configured: true,
-                connection_status: PeerConnectionState::Connected,
-                reconnect: None,
+                linked: true,
                 has_summary: true,
                 repo_count: 0,
             },

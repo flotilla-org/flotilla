@@ -44,10 +44,6 @@ pub async fn run_control_command(cli: &Cli, mut command: Command, format: Output
     ) {
         std::process::exit(1);
     }
-    // EX_TEMPFAIL: sent and not answered, which a script can tell from a refusal.
-    if matches!(result, CommandValue::Unanswered { .. }) {
-        std::process::exit(75);
-    }
     if let CommandValue::AttachCommandResolved { plan, binding } = result {
         if format == OutputFormat::Human {
             let reference = binding.as_ref().and_then(|binding| binding.session.as_deref()).unwrap_or("");
@@ -647,7 +643,6 @@ mod tests {
             Arc::new(ConfigStore::with_base(leader_temp.path())),
             fake_discovery(false),
             HostName::new(if target == 2 { "kiwi" } else { "feta" }),
-            std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
         )
         .await;
         let follower = InProcessDaemon::new(
@@ -655,7 +650,6 @@ mod tests {
             Arc::new(ConfigStore::with_base(follower_temp.path())),
             fake_discovery(false),
             HostName::new("feta"),
-            std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
         )
         .await;
         let topology = spawn_in_memory_request_topology_stateful(leader, follower).await.expect("router");

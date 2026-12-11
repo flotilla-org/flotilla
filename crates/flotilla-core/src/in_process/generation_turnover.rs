@@ -141,14 +141,9 @@ mod tests {
     async fn inventory_includes_contained_and_named_crew_roots_but_excludes_remote_hosts() {
         let directory = tempfile::tempdir().expect("config");
         std::fs::write(directory.path().join("daemon.toml"), "machine_id = \"cleat-roll-test\"\n").expect("daemon identity");
-        let daemon = InProcessDaemon::new(
-            vec![],
-            Arc::new(ConfigStore::with_base(directory.path())),
-            fake_discovery(false),
-            HostName::new("host"),
-            std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-        )
-        .await;
+        let daemon =
+            InProcessDaemon::new(vec![], Arc::new(ConfigStore::with_base(directory.path())), fake_discovery(false), HostName::new("host"))
+                .await;
         let local_bag = EnvironmentBag::new()
             .with(EnvironmentAssertion::env_var("HOME", "/host-home"))
             .with(EnvironmentAssertion::env_var("CLEAT_DAEMON", "local-named@2"));
@@ -233,14 +228,9 @@ mod tests {
     async fn daemon_with_unadopted_vessel() -> (Arc<InProcessDaemon>, tempfile::TempDir) {
         let directory = tempfile::tempdir().expect("config");
         std::fs::write(directory.path().join("daemon.toml"), "machine_id = \"cleat-roll-test\"\n").expect("daemon identity");
-        let daemon = InProcessDaemon::new(
-            vec![],
-            Arc::new(ConfigStore::with_base(directory.path())),
-            fake_discovery(false),
-            HostName::new("host"),
-            std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-        )
-        .await;
+        let daemon =
+            InProcessDaemon::new(vec![], Arc::new(ConfigStore::with_base(directory.path())), fake_discovery(false), HostName::new("host"))
+                .await;
         let spec = serde_json::from_value(serde_json::json!({"docker": {
             "host_ref": daemon.environment_manager.local_host_id().as_str(), "image": "pinned-image"
         }}))
@@ -417,7 +407,6 @@ mod tests {
             Arc::new(ConfigStore::with_base(directory.path())),
             fake_discovery_with_runner(false, runner),
             HostName::new("host"),
-            std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
         )
         .await;
         // The engine's readings, which a running daemon always has: no launches run here.

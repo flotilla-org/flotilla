@@ -1,4 +1,5 @@
 use super::*;
+use crate::server::change_stream::Replication;
 use crate::testkits::engine::{admit_convoy, engine, runtime_terminals};
 use flotilla_crew::crew_capabilities::CardScope;
 use flotilla_engine_messages::view::record_name;
@@ -448,20 +449,9 @@ async fn daemon_forgejo_credential_mapping_waits_for_forge_replication() {
     credential_mapping_config(temp.path(), Some("lab"));
     let daemon = in_memory_daemon(Vec::new(), Arc::new(ConfigStore::with_base(temp.path()))).await;
     let peer_id = NodeId::new("forge-authority");
-    let peer = NodeInfo::new(peer_id.clone(), "authority");
-    daemon.set_configured_peers(vec![peer.clone()]).await;
-    daemon
-        .publish_peer_summary(
-            HostSummary::builder()
-                .environment_id(EnvironmentId::host(flotilla_protocol::qualified_path::HostId::new("authority-host")))
-                .host_name(flotilla_protocol::HostName::new("authority"))
-                .node(peer.clone())
-                .system(flotilla_protocol::SystemInfo::default())
-                .providers(Vec::new())
-                .build(),
-        )
-        .await;
-    daemon.publish_peer_connection_status(&peer, PeerConnectionState::Connected).await;
+    // Following the authority's log through a front door that has not answered yet.
+    let replication = Replication::new(Arc::clone(&daemon), Default::default(), Arc::default());
+    replication.follow(peer_id.as_str(), temp.path().join("authority-door.sock")).await;
     assert!(resolve_daemon_forgejo_credential_condition(&daemon, NAMESPACE).await.expect("pending Forge replication").is_none());
     // The authority's decided log arrives, holding no Forge: its absence is settled.
     let target = daemon.decided_store();
@@ -704,14 +694,7 @@ async fn codex_adapter_delivers_the_central_credential_in_a_writable_codex_home(
     fs::set_permissions(&central, fs::Permissions::from_mode(0o600)).expect("protect central auth");
     let config = Arc::new(ConfigStore::with_base(config_base));
     let discovery = fake_discovery_with_provider_set(FakeDiscoveryProviders::new());
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::clone(&config),
-        discovery,
-        flotilla_protocol::HostName::new("dinghy"),
-        std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon = InProcessDaemon::new(Vec::new(), Arc::clone(&config), discovery, flotilla_protocol::HostName::new("dinghy")).await;
     let provider = Arc::new(CapturingFailingEnvironmentProvider { create_opts: Mutex::new(None), prepared_auth: Mutex::new(None) });
     let mut local_registry = ProviderRegistry::new();
     local_registry.environment_providers.insert(
@@ -841,14 +824,7 @@ async fn codex_credential_and_agent_material_conflict_before_container_creation(
     fs::set_permissions(&central, fs::Permissions::from_mode(0o600)).expect("protect central auth");
     let config = Arc::new(ConfigStore::with_base(config_base));
     let discovery = fake_discovery_with_provider_set(FakeDiscoveryProviders::new());
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::clone(&config),
-        discovery,
-        flotilla_protocol::HostName::new("dinghy"),
-        std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon = InProcessDaemon::new(Vec::new(), Arc::clone(&config), discovery, flotilla_protocol::HostName::new("dinghy")).await;
     daemon
         .resource_reads()
         .keyed::<CredentialSpec>()
@@ -932,14 +908,7 @@ async fn an_unprovisioned_central_codex_credential_fails_before_registry_preflig
     let skill_sources = write_test_skill_sources(temp.path());
     let config = Arc::new(ConfigStore::with_base(config_base));
     let discovery = fake_discovery_with_provider_set(FakeDiscoveryProviders::new());
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::clone(&config),
-        discovery,
-        flotilla_protocol::HostName::new("dinghy"),
-        std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon = InProcessDaemon::new(Vec::new(), Arc::clone(&config), discovery, flotilla_protocol::HostName::new("dinghy")).await;
     daemon
         .resource_reads()
         .keyed::<CredentialSpec>()

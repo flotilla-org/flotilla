@@ -12,14 +12,8 @@ use flotilla_resources::{CapabilityNeed, CrewSource, CrewSpec, ProjectSpec, Vess
 async fn retired_project_workflow_admits_current_turn_rules() {
     let temp = tempfile::tempdir().expect("config");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"retired-workflow-test\"\n").expect("machine identity");
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(temp.path())),
-        fake_discovery(false),
-        HostName::local(),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon =
+        InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), fake_discovery(false), HostName::local()).await;
     let templates = daemon.resource_reads().listed::<WorkflowTemplate>();
     let current = flotilla_resources::single_agent_workflow_spec();
     for retired in ["single-agent-contained", "single-agent-trusted"] {
@@ -69,14 +63,8 @@ async fn admission_freezes_role_selections_and_refuses_missing_imports() {
     std::fs::write(temp.path().join(".flotilla-sources.json"), serde_json::json!({"schema_version":5,"sources":[{"name":"source", "repository":"https://github.com/owner/repo.git", "revision":"1".repeat(40)}]}).to_string()).expect("source manifest");
     let mut discovery = fake_discovery(false);
     discovery.env = Arc::new(TestEnvVars::new([("FLOTILLA_SKILLS_DIR", temp.path().display().to_string())]));
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(temp.path())),
-        discovery,
-        HostName::new("test-host"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon =
+        InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), discovery, HostName::new("test-host")).await;
     let resources = daemon.resource_reads();
     let defaults = CrewDefaultsSpec {
         project_ref: None,
@@ -147,14 +135,9 @@ async fn admission_cascade_precedence_and_dispatch_are_frozen() {
     use flotilla_resources::{FleetDesignation, FleetDesignationSpec, RoleDefinition};
     let temp = tempfile::tempdir().expect("config");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"cascade-test\"\n").expect("machine identity");
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(temp.path())),
-        fake_discovery(false),
-        HostName::new("cascade"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon =
+        InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), fake_discovery(false), HostName::new("cascade"))
+            .await;
     let resources = daemon.resource_reads();
     let projects = resources.listed::<Project>();
     let shape = |model: &str| {
@@ -235,14 +218,9 @@ async fn admission_cascade_precedence_and_dispatch_are_frozen() {
 async fn need_composition_unites_project_role_and_dispatch_needs() {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"admission-needs-test\"\n").expect("daemon config");
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(temp.path())),
-        fake_discovery(false),
-        HostName::new("test-host"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon =
+        InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), fake_discovery(false), HostName::new("test-host"))
+            .await;
     let mut project = ProjectSpec::builder().display_name("Example".to_string()).default_workflow_ref("work".to_string()).build();
     project.role_needs.insert("coder".to_string(), BTreeSet::from([CapabilityNeed::Platform("linux".to_string())]));
     let mut workflow = WorkflowTemplateSpec::builder()
@@ -263,14 +241,9 @@ async fn need_composition_unites_project_role_and_dispatch_needs() {
 async fn codex_adapter_floor_is_composed_without_a_model() {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"codex-floor-test\"\n").expect("daemon config");
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(temp.path())),
-        fake_discovery(false),
-        HostName::new("test-host"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon =
+        InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), fake_discovery(false), HostName::new("test-host"))
+            .await;
     let project = ProjectSpec::builder().display_name("Example".into()).default_workflow_ref("work".into()).build();
     let mut workflow = WorkflowTemplateSpec::builder()
         .vessels(vec![VesselRequirement::builder()

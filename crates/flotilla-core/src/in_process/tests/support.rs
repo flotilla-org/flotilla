@@ -122,7 +122,6 @@ pub(super) async fn resume_staging_fixture_shaped(
         fake_discovery(false),
         HostName::new("test-host"),
         clock,
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
     let engine = test_engine(&daemon);
@@ -729,7 +728,6 @@ pub(super) async fn stall_test_daemon_with_clock(clock: Arc<dyn flotilla_resourc
         fake_discovery(false),
         HostName::new("test-host"),
         clock,
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
     let engine = test_engine(&daemon);

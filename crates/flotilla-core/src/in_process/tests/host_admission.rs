@@ -17,14 +17,9 @@ use crate::testkits::discovery::fake_discovery;
 async fn capability_admission_resolves_display_name_kind_and_policy_host_refs() {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"canonical-admission-test\"\n").expect("daemon config");
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(temp.path())),
-        fake_discovery(false),
-        HostName::new("udder"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon =
+        InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), fake_discovery(false), HostName::new("udder"))
+            .await;
     let resources = daemon.resource_reads();
     let host_id = daemon.local_host_id().expect("host id").to_string();
     let hosts = resources.listed::<ResourceHost>();
@@ -112,14 +107,9 @@ async fn capability_admission_resolves_display_name_kind_and_policy_host_refs() 
 async fn fulfilment_list_joins_host_facts_and_fleet_health_shows_local_kinds() {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"fulfilment-join\"\n").expect("daemon config");
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(temp.path())),
-        fake_discovery(false),
-        HostName::new("local-host"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon =
+        InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), fake_discovery(false), HostName::new("local-host"))
+            .await;
     let resources = daemon.resource_reads();
     super::test_engine(&daemon);
     let host_id = daemon.local_host_id().expect("local host ID").to_string();
@@ -197,14 +187,9 @@ async fn fulfilment_list_joins_host_facts_and_fleet_health_shows_local_kinds() {
 async fn self_targeted_admission_uses_live_local_host() {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"local-host\"\n").expect("daemon config");
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(temp.path())),
-        fake_discovery(false),
-        HostName::new("local-host"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon =
+        InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), fake_discovery(false), HostName::new("local-host"))
+            .await;
     let resources = daemon.resource_reads();
     let host_id = daemon.local_host_id().expect("local host identity").to_string();
 
@@ -266,14 +251,9 @@ async fn self_targeted_admission_uses_live_local_host() {
 async fn resource_host_routing_refuses_unresolved_host_ref() {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"local-host\"\n").expect("daemon config");
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(temp.path())),
-        fake_discovery(false),
-        HostName::new("local-host"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon =
+        InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), fake_discovery(false), HostName::new("local-host"))
+            .await;
 
     let error = daemon
         .target_host_for_resource_ref("flotilla", "unregistered-host-id")
@@ -287,14 +267,9 @@ async fn resource_host_routing_refuses_unresolved_host_ref() {
 async fn self_targeted_admission_resolves_display_name_policy_to_live_local_host() {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"local-host\"\n").expect("daemon config");
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(temp.path())),
-        fake_discovery(false),
-        HostName::new("local-host"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon =
+        InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), fake_discovery(false), HostName::new("local-host"))
+            .await;
     let resources = daemon.resource_reads();
     let host_id = daemon.local_host_id().expect("local host identity").to_string();
     let hosts = resources.listed::<ResourceHost>();
@@ -357,14 +332,9 @@ async fn self_targeted_admission_resolves_display_name_policy_to_live_local_host
 async fn capability_admission_places_on_ssh_hosts_only_when_pinned() {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"ssh-host-owner\"\n").expect("daemon config");
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(temp.path())),
-        fake_discovery(false),
-        HostName::new("udder"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon =
+        InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), fake_discovery(false), HostName::new("udder"))
+            .await;
     let resources = daemon.resource_reads();
     put_host(
         &daemon,
@@ -457,14 +427,7 @@ async fn admitting_host_floor_gates_only_work_that_lands_on_it() {
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"nearly-full-admitter\"\n").expect("daemon config");
     let mut discovery = fake_discovery(false);
     discovery.available_space_probe = Arc::new(NearlyFullDisk);
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(temp.path())),
-        discovery,
-        HostName::new("udder"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon = InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), discovery, HostName::new("udder")).await;
     let local = daemon.local_host_id().expect("host id").to_string();
     let decision = |host: &str| PlacementDecision {
         provider_instance: None,
@@ -495,14 +458,9 @@ async fn fleet_health_does_not_materialize_convoy_inventory() {
     use flotilla_store::load_metrics::measure;
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"health-cost\"\n").unwrap();
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(temp.path())),
-        fake_discovery(false),
-        HostName::new("local-host"),
-        Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon =
+        InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), fake_discovery(false), HostName::new("local-host"))
+            .await;
     super::test_engine(&daemon);
     let remote = flotilla_engine_convoys_testkit::EngineHome::open("remote");
     for index in 0..320 {
@@ -568,7 +526,6 @@ async fn parallel_daemons_have_independent_free_space_probe_capacity() {
                 Arc::new(ConfigStore::with_base(temp.path())),
                 discovery,
                 HostName::new(format!("host-{index}")),
-                Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
             )
             .await,
         ));
@@ -659,14 +616,9 @@ async fn ssh_host(daemon: &InProcessDaemon, name: &str, max_vessels: Option<u32>
 
 async fn ssh_host_owner(temp: &tempfile::TempDir) -> Arc<InProcessDaemon> {
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"ssh-host-owner\"\n").expect("daemon config");
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(temp.path())),
-        fake_discovery(false),
-        HostName::new("udder"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon =
+        InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), fake_discovery(false), HostName::new("udder"))
+            .await;
     super::test_engine(&daemon);
     daemon
 }

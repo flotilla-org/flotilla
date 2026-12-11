@@ -1427,7 +1427,6 @@ mod tests {
             Arc::new(ConfigStore::with_base(config.path())),
             fake_discovery_with_provider_set(FakeDiscoveryProviders::new()),
             HostName::new("laptop"),
-            std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
         )
         .await;
         // Composed with its engine, as the runtime composes a daemon.
@@ -1793,7 +1792,6 @@ mod tests {
             Arc::new(ConfigStore::with_base(config_dir)),
             fake_discovery_with_provider_set(FakeDiscoveryProviders::new()),
             HostName::local(),
-            std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
         )
         .await;
         let backend = daemon.resource_reads();
@@ -2607,7 +2605,6 @@ mod registered_charter_tests {
             Arc::new(ConfigStore::with_base(directory.path().join("fleet-config"))),
             fake_discovery(false),
             HostName::new("fleet-home"),
-            std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
         )
         .await;
         let host = InProcessDaemon::new(
@@ -2615,7 +2612,6 @@ mod registered_charter_tests {
             Arc::new(ConfigStore::with_base(directory.path().join("host-config"))),
             fake_discovery(false),
             HostName::new("target-host"),
-            std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
         )
         .await;
         let (fleet_reads, host_reads) = (fleet.resource_reads(), host.resource_reads());

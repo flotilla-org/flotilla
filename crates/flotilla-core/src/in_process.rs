@@ -89,9 +89,9 @@ use flotilla_protocol::{
     AttachBinding, CanonicalHostId, CliListKind, CliListResponse, CliListRow, Command, CommandAction, CommandValue, ConvoyExplanation,
     CrewCommandContext, CrewListResponse, DaemonEvent, DispatchQueueResponse, EnvironmentId, FleetHealthResponse, FleetListResponse,
     FulfilmentListResponse, HostListResponse, HostName, HostProviderStatus, HostProvidersResponse, HostStatusResponse, HostSummary, NodeId,
-    NodeInfo, PeerConnectionState, PrincipalRef, ProjectListResponse, ProviderData, ProviderInfo, QueryCursor, RepoIdentity, RepoInfo,
-    RepoProvidersResponse, RepoSummary, ResolvedAttachPlan, ResourceRef, StatusResponse, StreamKey, SurfaceDeclaration, TopologyResponse,
-    TopologyRoute, AGENT_ADAPTER_PROVIDER_CATEGORY, TERMINAL_POOL_PROVIDER_CATEGORY,
+    NodeInfo, PrincipalRef, ProjectListResponse, ProviderData, ProviderInfo, QueryCursor, RepoIdentity, RepoInfo, RepoProvidersResponse,
+    RepoSummary, ResolvedAttachPlan, ResourceRef, StatusResponse, StreamKey, SurfaceDeclaration, AGENT_ADAPTER_PROVIDER_CATEGORY,
+    TERMINAL_POOL_PROVIDER_CATEGORY,
 };
 use flotilla_resources::{
     host_direct_environment_name, observed_change_request_subjects, ChangeRequest as ResourceChangeRequest,
@@ -839,8 +839,7 @@ pub struct InProcessDaemon {
     convoy_records: Arc<EngineConvoyRecords>,
     message_receivers: projection_ports::MessageReceivers,
     brief_artifact_writer: Arc<RwLock<Option<Arc<dyn BriefArtifactWriter>>>>,
-    /// Unique identity for this daemon instance, generated at startup.
-    /// Used in peer Hello handshake to detect remote daemon restarts.
+    /// Unique identity for this daemon instance, generated at startup, which its Hello states.
     session_id: uuid::Uuid,
     agent_state_store: flotilla_agent::SharedAgentStateStore,
     /// Socket path for the daemon server — set by the daemon after startup.
@@ -1062,14 +1061,8 @@ impl InProcessDaemon {
     ///
     /// Returns `Arc<Self>` because daemon-owned background controllers retain
     /// weak references to the process state.
-    pub async fn new(
-        repo_paths: Vec<PathBuf>,
-        config: Arc<ConfigStore>,
-        discovery: DiscoveryRuntime,
-        host_name: HostName,
-        peer_overlay: Arc<dyn flotilla_projections::host_registry::PeerOverlay>,
-    ) -> Arc<Self> {
-        Self::new_with_resource_backend_and_clock(repo_paths, config, discovery, host_name, Arc::new(SystemClock), peer_overlay).await
+    pub async fn new(repo_paths: Vec<PathBuf>, config: Arc<ConfigStore>, discovery: DiscoveryRuntime, host_name: HostName) -> Arc<Self> {
+        Self::new_with_resource_backend_and_clock(repo_paths, config, discovery, host_name, Arc::new(SystemClock)).await
     }
 
     /// The same as [`Self::new`].
@@ -1078,22 +1071,19 @@ impl InProcessDaemon {
         config: Arc<ConfigStore>,
         discovery: DiscoveryRuntime,
         host_name: HostName,
-        peer_overlay: Arc<dyn flotilla_projections::host_registry::PeerOverlay>,
     ) -> Arc<Self> {
-        Self::new(repo_paths, config, discovery, host_name, peer_overlay).await
+        Self::new(repo_paths, config, discovery, host_name).await
     }
 
-    // Construction accepts host-owned peer state alongside its clock.
     pub async fn new_with_resource_backend_and_clock(
         repo_paths: Vec<PathBuf>,
         config: Arc<ConfigStore>,
         discovery: DiscoveryRuntime,
         host_name: HostName,
         clock: Arc<dyn Clock>,
-        peer_overlay: Arc<dyn flotilla_projections::host_registry::PeerOverlay>,
     ) -> Arc<Self> {
         let engine = decided::opener(config.state_dir().as_path());
-        Self::new_composed(repo_paths, config, discovery, host_name, clock, peer_overlay, engine)
+        Self::new_composed(repo_paths, config, discovery, host_name, clock, engine)
             .await
             .expect("compose the daemon with its decided store")
     }
@@ -1108,10 +1098,9 @@ impl InProcessDaemon {
         discovery: DiscoveryRuntime,
         host_name: HostName,
         clock: Arc<dyn Clock>,
-        peer_overlay: Arc<dyn flotilla_projections::host_registry::PeerOverlay>,
         engine: EngineOpener,
     ) -> Result<Arc<Self>, String> {
-        let composed = Self::compose(repo_paths, config, discovery, host_name, clock, peer_overlay, engine);
+        let composed = Self::compose(repo_paths, config, discovery, host_name, clock, engine);
         flotilla_store::load_metrics::inherit_or(DAEMON_STARTUP, composed).await
     }
 
@@ -1122,7 +1111,6 @@ impl InProcessDaemon {
         discovery: DiscoveryRuntime,
         host_name: HostName,
         clock: Arc<dyn Clock>,
-        peer_overlay: Arc<dyn flotilla_projections::host_registry::PeerOverlay>,
         engine: EngineOpener,
     ) -> Result<Arc<Self>, String> {
         use flotilla_discovery::DiscoveryResult;
@@ -1579,7 +1567,6 @@ impl InProcessDaemon {
             host_registry: flotilla_projections::host_registry::HostRegistry::new(
                 NodeInfo::new(local_node_id.clone(), host_name.to_string()),
                 local_host_summary,
-                peer_overlay,
             ),
             local_environment_id: local_environment_id.clone(),
             environment_manager: Arc::clone(&environment_manager),
@@ -1780,19 +1767,9 @@ impl InProcessDaemon {
 
     /// Returns the session ID for this daemon instance.
     ///
-    /// Generated once at startup via `Uuid::new_v4()`. Used in peer Hello
-    /// handshake so peers can detect daemon restarts.
+    /// Generated once at startup via `Uuid::new_v4()`; the daemon's Hello states it.
     pub fn session_id(&self) -> uuid::Uuid {
         self.session_id
-    }
-
-    /// Identity is available without collecting descriptive observations.
-    pub fn local_host_identity(&self) -> flotilla_protocol::HostIdentity {
-        flotilla_protocol::HostIdentity {
-            environment_id: EnvironmentId::host(self.environment_manager.local_host_id().clone()),
-            host_name: Some(self.host_name.clone()),
-            node: NodeInfo::new(self.node_id.clone(), self.host_name.to_string()),
-        }
     }
 
     pub async fn local_host_summary(&self) -> HostSummary {
@@ -2840,9 +2817,20 @@ impl InProcessDaemon {
         self.discovered_checkouts.clone()
     }
 
-    /// Returns the current connection status for a peer host.
-    pub async fn peer_connection_status(&self, node_id: &NodeId) -> PeerConnectionState {
-        self.host_registry.peer_connection_status(node_id).await
+    /// Whether this host follows `home`'s log now, through an available Binding of its front door.
+    pub fn follows_home(&self, home: &NodeId) -> bool {
+        self.message_primitives().followed_homes().contains(home.as_str())
+    }
+
+    /// The other homes whose logs this host follows now.
+    pub fn followed_homes(&self) -> Vec<NodeId> {
+        self.message_primitives().followed_homes().into_iter().map(NodeId::new).collect()
+    }
+
+    /// Tells this host's subscribers that `home` is linked, or no longer is: replication follows it
+    /// through an available Binding of its front door, or has stopped.
+    pub async fn set_home_linked(&self, home: &NodeId, linked: bool) {
+        self.host_registry.set_linked(home, linked, &|event| self.event_sink.emit(event)).await;
     }
 
     /// Removes every record this host holds of `home`, as the change stream's follower does before
@@ -2874,47 +2862,8 @@ impl InProcessDaemon {
         .map_err(|error| error.to_string())
     }
 
-    pub async fn connected_peer_node_ids(&self) -> Vec<NodeId> {
-        let mut peers =
-            self.host_registry.connected_peer_summaries().await.into_iter().map(|summary| summary.node.node_id).collect::<Vec<_>>();
-        peers.sort();
-        peers.dedup();
-        peers
-    }
-
-    pub async fn set_configured_peers(&self, peers: Vec<NodeInfo>) {
-        let remote_counts = HashMap::new();
-        self.host_registry
-            .set_configured_peers(peers, &remote_counts, &|e| {
-                self.event_sink.emit(e);
-            })
-            .await;
-    }
-
-    pub async fn set_peer_host_identities(&self, identities: HashMap<EnvironmentId, flotilla_protocol::HostIdentity>) {
-        let projection = self.host_registry.description_projection.lock().await;
-        self.host_registry
-            .sync_peer_identities(identities, &|event| {
-                self.event_sink.emit(event);
-            })
-            .await;
-        drop(projection);
-        if let Err(error) = self.refresh_resource_host_summaries().await {
-            warn!(%error, "refresh resource host descriptions failed");
-        }
-    }
-
-    pub async fn publish_peer_identity(&self, identity: flotilla_protocol::HostIdentity) {
-        let _projection = self.host_registry.description_projection.lock().await;
-        self.host_registry
-            .publish_peer_identity(identity, &|event| {
-                self.event_sink.emit(event);
-            })
-            .await;
-    }
-
     /// HostRegistry holds a presentation cache only: descriptions originate in
-    /// the resource store, connectivity and routes originate in the transport.
+    /// the resource store, and links in replication.
     pub async fn refresh_resource_host_summaries(&self) -> Result<(), String> {
         // Serialize list-and-project passes so a slower old read cannot replace a
         // newer description published by the watch or a concurrent query.
@@ -2928,7 +2877,7 @@ impl InProcessDaemon {
             .collect();
         // Embedded InProcessDaemon callers can query before runtime registers a
         // Host/heartbeat. Bootstrap only until resource-backed observations exist.
-        if !summaries.contains_key(&self.local_host_identity().environment_id) {
+        if !summaries.contains_key(&self.local_environment_id) {
             let local = self.refresh_local_host_summary().await;
             summaries.insert(local.environment_id.clone(), local);
         }
@@ -2940,36 +2889,8 @@ impl InProcessDaemon {
         Ok(())
     }
 
-    /// Legacy presentation fixtures; production descriptions come from Host status.
-    pub async fn set_peer_host_summaries(&self, summaries: HashMap<EnvironmentId, HostSummary>) {
-        let remote_counts = HashMap::new();
-        self.host_registry
-            .set_peer_host_summaries(summaries, &remote_counts, &|e| {
-                self.event_sink.emit(e);
-            })
-            .await;
-    }
-
-    pub async fn publish_peer_connection_status(&self, node: &NodeInfo, status: PeerConnectionState) {
-        let remote_counts = HashMap::new();
-        self.host_registry
-            .publish_peer_connection_status(node, status, &remote_counts, &|e| {
-                self.event_sink.emit(e);
-            })
-            .await;
-    }
-
     pub fn report_change_stream(&self, home: &NodeId, update: flotilla_projections::fleet::ChangeStreamUpdate) {
         self.fleet.report_change_stream(home, update);
-    }
-
-    /// Legacy presentation fixtures; production descriptions come from Host status.
-    pub async fn publish_peer_summary(&self, summary: HostSummary) {
-        self.host_registry
-            .publish_peer_summary(summary, &|e| {
-                self.event_sink.emit(e);
-            })
-            .await;
     }
 
     pub async fn remote_placement_host(
@@ -3084,16 +3005,16 @@ impl InProcessDaemon {
             }
         };
 
-        let last_seen_at =
+        // The record's home is the origin of the replica this host holds.
+        let replica =
             self.keyed::<ResourceConvoy>().get_read(&namespace, &record_name).await.ok().and_then(|source| match source.provenance {
-                flotilla_resources::ResourceProvenance::Replica { last_synced_at, .. } => Some(last_synced_at),
+                flotilla_resources::ResourceProvenance::Replica { origin_root, last_synced_at } => Some((origin_root, last_synced_at)),
                 flotilla_resources::ResourceProvenance::Local => None,
             });
-
-        let node_id = self.host_registry.node_id_for_host_name(&home).await?.ok_or_else(|| {
-            convoy_home_unreachable_message(&namespace, &record_name, &home, last_seen_at, "no routed node address found for host")
-        })?;
-        Ok(Some(ExistingConvoyTarget { home, node_id, namespace, record_name, last_seen_at }))
+        let Some((node_id, last_seen_at)) = replica else {
+            return Err(convoy_home_unreachable_message(&namespace, &record_name, &home, None, "this host holds no replica of it"));
+        };
+        Ok(Some(ExistingConvoyTarget { home, node_id, namespace, record_name, last_seen_at: Some(last_seen_at) }))
     }
 
     pub async fn has_authoritative_convoy(&self, namespace: &str, name: &str) -> Result<bool, String> {
@@ -3102,10 +3023,6 @@ impl InProcessDaemon {
             Err(ResourceError::NotFound { .. }) => Ok(false),
             Err(error) => Err(error.to_string()),
         }
-    }
-
-    pub async fn set_topology_routes(&self, routes: Vec<TopologyRoute>) {
-        self.host_registry.set_topology_routes(routes).await;
     }
 
     async fn local_host_counts(&self) -> HashMap<EnvironmentId, HostCounts> {
@@ -3145,8 +3062,7 @@ impl InProcessDaemon {
 
     /// Returns the paths of all locally tracked repos.
     ///
-    /// Only local repo paths, not remote/virtual ones. Used by the outbound
-    /// task to send local state to a newly connected peer.
+    /// Only local repo paths, not remote/virtual ones.
     pub async fn tracked_repo_paths(&self) -> Vec<PathBuf> {
         self.repos.read().await.values().flat_map(RepoState::local_paths).collect()
     }
@@ -3682,8 +3598,7 @@ impl InProcessDaemon {
 
         self.repos.write().await.get_mut(&identity).expect("inserted virtual presentation").repository_key = repository_key;
 
-        // Virtual repos are not persisted to config — they come and go
-        // with peer connections.
+        // Virtual repos are not persisted to config.
 
         info!(repo = %synthetic_path.display(), "added virtual repo");
         self.event_sink.emit(DaemonEvent::RepoTracked(Box::new(repo_info)));
@@ -3695,10 +3610,6 @@ impl InProcessDaemon {
     ///
     /// Mirrors host events into daemon-owned host state so replay/query paths
     /// can use a single authoritative source of truth.
-    ///
-    /// For peer status changes, prefer [`publish_peer_connection_status`](Self::publish_peer_connection_status)
-    /// which emits both a `PeerStatusChanged` and a `HostSnapshot` for live subscribers.
-    /// Calling `send_event(PeerStatusChanged)` directly only updates replay state.
     pub fn send_event(&self, event: DaemonEvent) {
         self.host_registry.apply_event(&event);
         self.event_sink.emit(event);
@@ -6319,10 +6230,6 @@ impl DaemonHandle for InProcessDaemon {
         }
         Ok(StatusResponse { repos: summaries })
     }
-
-    async fn get_topology(&self) -> Result<TopologyResponse, String> {
-        Ok(self.host_registry.get_topology().await)
-    }
 }
 
 impl InProcessDaemon {
@@ -6505,8 +6412,8 @@ impl executor_actions::ExecutorActionPort for InProcessDaemon {
             None => Err("operator reconciliation is unavailable before runtime startup".to_string()),
         }
     }
-    async fn peer_connection_status(&self, node_id: &NodeId) -> PeerConnectionState {
-        InProcessDaemon::peer_connection_status(self, node_id).await
+    async fn follows_home(&self, home: &NodeId) -> bool {
+        InProcessDaemon::follows_home(self, home)
     }
     async fn forget_home(&self, home: &NodeId) -> Result<(), String> {
         InProcessDaemon::forget_home(self, home).await
