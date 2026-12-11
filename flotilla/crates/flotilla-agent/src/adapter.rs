@@ -736,6 +736,36 @@ pub trait AgentAdapter: Send + Sync {
 
 const CLAUDE_PROJECT_DIR_NAME_ENV: &str = "CLAUDE_CODE_PROJECT_DIR_NAME";
 
+/// The longest project directory name Claude Code takes from `CLAUDE_CODE_PROJECT_DIR_NAME`; it
+/// ignores a value longer than this, or with any character outside `[A-Za-z0-9_-]`.
+const CLAUDE_PROJECT_DIR_NAME_MAX: usize = 64;
+
+/// Crew `crew_id`'s Claude Code project directory name: the id itself where Claude Code takes it,
+/// otherwise its permitted characters (others as `-`) cut short, then a hash of the whole id, so
+/// two crews never share one and the same crew always gets the same.
+fn claude_project_dir_name(crew_id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let permitted = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    if !crew_id.is_empty() && crew_id.len() <= CLAUDE_PROJECT_DIR_NAME_MAX && crew_id.chars().all(permitted) {
+        return crew_id.to_owned();
+    }
+    let hash = format!("{:x}", Sha256::digest(crew_id.as_bytes()));
+    let hash = &hash[..16];
+    let readable: String =
+        crew_id.chars().map(|c| if permitted(c) { c } else { '-' }).take(CLAUDE_PROJECT_DIR_NAME_MAX - hash.len() - 1).collect();
+    format!("{readable}-{hash}")
+}
+
+/// Shell that names the project directory a resumed thread's transcript is in: that of the
+/// launch that started it, where that launch wrote it. Builds before #4742 named the directory
+/// with a value Claude Code ignored, so their threads are in its default directory, which the
+/// variable left unset keeps.
+fn resumed_project_dir(home: &str, resumed: &ResumedThread) -> String {
+    let directory = claude_project_dir_name(&resumed.started_by);
+    let transcript = format!("{home}/projects/{directory}/{}.jsonl", resumed.thread.as_str());
+    format!("if [ -e {} ]; then export {CLAUDE_PROJECT_DIR_NAME_ENV}={}; fi", shell_quote(&transcript), shell_quote(&directory))
+}
+
 /// Claude Code deletes transcripts older than this at startup; its 30-day default
 /// would sweep a long-lived crew's transcript before anything can restore it.
 const CLAUDE_TRANSCRIPT_RETENTION_DAYS: u32 = 3650;
@@ -983,23 +1013,26 @@ impl AgentAdapter for CliAgentAdapter {
             env.push(("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION".to_string(), "false".to_string()));
             // The default transcript directory encodes the cwd, which differs between
             // vessels; the crew id is the same wherever the crew's transcript is restored. A
-            // resumed thread stays in the directory of the launch that started it, where Claude
-            // Code finds its transcript.
+            // new thread is written under its launch's crew id; a resumed one is read where the
+            // launch that started it wrote it (see `resumed_project_dir`).
             env.retain(|(name, _)| name != CLAUDE_PROJECT_DIR_NAME_ENV);
             let crew_id = env.iter().find(|(name, _)| name == "FLOTILLA_CREW_ID").map(|(_, id)| id.clone());
-            if let Some(directory) = request.resume.as_ref().map(|resumed| resumed.started_by.clone()).or(crew_id) {
-                env.push((CLAUDE_PROJECT_DIR_NAME_ENV.to_string(), directory));
+            if let (None, Some(crew_id)) = (&request.resume, crew_id) {
+                env.push((CLAUDE_PROJECT_DIR_NAME_ENV.to_string(), claude_project_dir_name(&crew_id)));
             }
         }
         let mut command = self.command(request)?;
         if claude {
             // #3907: the harness home is always the requester's bound home, and
             // the plan's token file is its only token source.
-            let token_file = bound_claude_home(&env)?.1.to_string();
+            let (home, token_file) = bound_claude_home(&env).map(|(home, token)| (home.to_owned(), token.to_owned()))?;
             // Other token sources would compete with the plan's own (#3882 "Unknown precedence
             // stays unknown"), so a bound launch clears the family's declared secrets.
             env.retain(|(name, _)| !CLAUDE_CODE_ACCOUNT_STATE.secrets.contains(&name.as_str()));
             command = format!("{} {command}", crate::account_access::claude_token_prefix(&token_file));
+            if let Some(resumed) = &request.resume {
+                command = format!("{}\n{command}", resumed_project_dir(&home, resumed));
+            }
         }
         Ok(AgentLaunchPlan { command, env, stance: TRUSTED_IMPLICIT_STANCE.into() })
     }
@@ -2551,8 +2584,69 @@ mod tests {
             plan.command
         );
         assert!(!plan.command.contains("--session-id"), "{}", plan.command);
-        // Claude Code finds the transcript where the launch that started the thread wrote it.
-        assert!(plan.env.contains(&("CLAUDE_CODE_PROJECT_DIR_NAME".into(), "terminal-work-coder#1".into())), "{:?}", plan.env);
+    }
+
+    // Behaviour (#4742): Claude Code takes a project directory name of at most 64 of
+    // `[A-Za-z0-9_-]`. A crew's first launch writes its thread under a name it takes, and a
+    // relaunch reads the thread there; a thread an earlier build wrote, in Claude Code's default
+    // directory, is still read there.
+    #[cfg(unix)]
+    #[test]
+    fn a_relaunched_claude_thread_is_read_where_its_first_launch_wrote_it() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let home = dir.path().join("claude");
+        std::fs::create_dir_all(&home).expect("home");
+        std::fs::write(home.join(".flotilla-oauth-token"), "token").expect("token");
+        // The stand-in says which project directory Claude Code was given, if any.
+        let claude = dir.path().join("claude-bin");
+        std::fs::write(&claude, "#!/bin/sh\nprintf '%s' \"${CLAUDE_CODE_PROJECT_DIR_NAME-default}\"\n").expect("stand-in");
+        std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("executable");
+        let registry = AgentAdapterRegistry::discover(
+            &EnvironmentBag::new().with(EnvironmentAssertion::binary("claude", claude.display().to_string())),
+            Arc::new(MockRunner::new(Vec::new())),
+        );
+        let crew = "terminal-convoy-c911970144c846ce83773874fc1ad3ee-work#66038-coder";
+        let thread = "0b9f5d0e-8f5c-4b8e-9a43-2a1c1c7b6f10";
+        let launch = |n: u32, resume: Option<super::ResumedThread>| {
+            let environment =
+                bound_claude(&home.display().to_string()).into_iter().chain([("FLOTILLA_CREW_ID".into(), format!("{crew}#{n}"))]);
+            let brief = flotilla_resources::TerminalBrief {
+                artifact_digest: None,
+                path: ".flotilla/briefs/coder.md".into(),
+                content: "Implement the issue.".into(),
+                copies: Vec::new(),
+            };
+            let request = AgentLaunchRequest {
+                fulfilment_grants: None,
+                role: "coder".into(),
+                model: None,
+                brief,
+                environment: environment.collect(),
+                resume,
+            };
+            registry.get("claude-code").expect("adapter").launch(&request).expect("launch plan")
+        };
+        let run = |plan: &super::AgentLaunchPlan| {
+            let out = std::process::Command::new("sh")
+                .args(["-c", &plan.command])
+                .env_clear()
+                .envs(plan.env.iter().cloned())
+                .output()
+                .expect("the command runs");
+            String::from_utf8(out.stdout).expect("utf-8")
+        };
+        let resumed =
+            || Some(super::ResumedThread { thread: super::ThreadId::new(thread).expect("a thread id"), started_by: format!("{crew}#1") });
+
+        let written = run(&launch(1, None));
+        assert!(written.len() <= 64 && written.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'), "{written}");
+        let transcript = home.join("projects").join(&written);
+        std::fs::create_dir_all(&transcript).expect("project directory");
+        std::fs::write(transcript.join(format!("{thread}.jsonl")), "{}").expect("transcript");
+        assert_eq!(run(&launch(2, resumed())), written, "the relaunch reads the thread where its first launch wrote it");
+
+        std::fs::remove_dir_all(&transcript).expect("an earlier build's thread");
+        assert_eq!(run(&launch(2, resumed())), "default", "an earlier build's thread is read in Claude Code's default directory");
     }
 
     #[test]
