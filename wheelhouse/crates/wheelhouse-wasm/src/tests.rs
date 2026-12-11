@@ -328,3 +328,55 @@ fn lifecycle_intents_through_the_binding_are_the_cores() {
     let bad = page(serde_json::json!({"intent": "close-workspace", "workspaceId": "not-an-id", "keep": false}));
     assert!(bad.read().is_err());
 }
+
+/// rename-workspace and set-workspace-mood as a page sends them are the
+/// core's, and change the workspace's overlay as the core's do; a cleared
+/// name on a workspace without a subject is refused.
+#[test]
+fn name_and_mood_intents_through_the_binding_are_the_cores() {
+    use wheelhouse_core::sidebar::Intent as CoreIntent;
+    let mut sidebar = Sidebar::new(CONFIG).unwrap();
+    let mut twin = Sidebar::new(CONFIG).unwrap();
+    let id = wheelhouse_core::tab_workspace_id(1);
+    for core in [&mut sidebar, &mut twin] {
+        core.register_workspace(id);
+    }
+    let page = |json: serde_json::Value| -> Intent { serde_json::from_value(json).unwrap() };
+    let steps = [
+        (
+            serde_json::json!({"intent": "rename-workspace", "workspaceId": id.to_string(), "name": "Build"}),
+            CoreIntent::RenameWorkspace { workspace: id, name: Some("Build".into()) },
+        ),
+        (
+            serde_json::json!({"intent": "set-workspace-mood", "workspaceId": id.to_string(), "mood": "grove"}),
+            CoreIntent::SetWorkspaceMood { workspace: id, mood: Some("grove".into()) },
+        ),
+        (
+            serde_json::json!({"intent": "set-workspace-mood", "workspaceId": id.to_string(), "mood": null}),
+            CoreIntent::SetWorkspaceMood { workspace: id, mood: None },
+        ),
+        (
+            serde_json::json!({"intent": "rename-workspace", "workspaceId": id.to_string()}),
+            CoreIntent::RenameWorkspace { workspace: id, name: None },
+        ),
+    ];
+    let mut overlays = vec![];
+    for (json, core) in steps {
+        let intent = page(json);
+        assert_eq!(intent.read().unwrap(), core);
+        let receipt = Receipt::from(sidebar.apply_intent(intent.read().unwrap()));
+        assert_eq!(receipt, Receipt::from(twin.apply_intent(core)));
+        let overlay = sidebar.overlay(id).unwrap();
+        assert_eq!(overlay, twin.overlay(id).unwrap());
+        overlays.push((overlay.name, overlay.mood, matches!(receipt, Receipt::Accepted { .. })));
+    }
+    assert_eq!(
+        overlays,
+        [
+            (Some("Build".into()), None, true),
+            (Some("Build".into()), Some("grove".into()), true),
+            (Some("Build".into()), None, true),
+            (Some("Build".into()), None, false),
+        ]
+    );
+}

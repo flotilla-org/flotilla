@@ -677,6 +677,14 @@ pub unsafe extern "C" fn wheelhouse_workspace_overlay_revision(h: *mut Wheelhous
     run(h, error_out, |h| Ok(h.sidebar.overlay_revision())).unwrap_or(0)
 }
 
+/// The generation of every registered workspace's name and mood, as
+/// wheelhouse_overlay_get reads them: read overlays again only when it
+/// moves. It allocates nothing, so it is cheap to read every frame.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_workspace_name_generation(h: *mut WheelhouseCore, error_out: *mut *mut c_char) -> u64 {
+    run(h, error_out, |h| Ok(h.sidebar.name_generation())).unwrap_or(0)
+}
+
 /// The Semantic Tree of the core's registered workspaces, as a JSON array
 /// of workspace nodes (docs/protocol/automation-endpoint.md): each its panel
 /// tree as shown and the current Views of its Slots. The host adds what

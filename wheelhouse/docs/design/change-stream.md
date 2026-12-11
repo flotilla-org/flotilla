@@ -46,6 +46,8 @@ Step 1 of #441 (#516) adds the arrangement intents (`arrangement::Intent`): `sel
 
 Step 2a of #441 (#631) adds the lifecycle intents: `new-workspace`, `close-workspace` and `set-workspace-home`. Unlike the arrangement intents they change the core's own state (a workspace's record, its [Life](../../crates/wheelhouse-core/src/lifecycle.rs): kept or open, and its Workspace Home), so they go through `apply_intent` on the core, not a pure call. Their effects (`open-workspace`, `close-workspace`, `show-workspace`) come with the receipt, and the host carries them out on its own windows. A row's close role (`close` in its node content: detach, destroy or remove a pin) comes from the same rule, so the stream changes a row's close when its subject ends. An ended row no open workspace stands for, kept by the workspaces on its path, has the close role remove; its `remove-ended` intent destroys those workspaces (a convoy's include its vessels'), with their `close-workspace` effects, so nothing keeps the row.
 
+Step 2b of #441 (#676) adds `rename-workspace` and `set-workspace-mood`: the user's name and mood in a workspace's Workspace Overlay, each cleared with none (a workspace without a subject keeps a name). They have no effects; the host copies a workspace's name and mood back, as its label and theme, when `name_generation` moves.
+
 ## Bindings
 
 Rust types are the source.

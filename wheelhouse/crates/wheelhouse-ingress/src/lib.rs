@@ -1489,6 +1489,12 @@ fn intent_record(ticket: u64, source: &intents::Intent) -> Intent {
                         HomeEdit::Project(project) => record.project = some(project),
                     }
                 }
+                Lifecycle::RenameWorkspace { workspace, name: value } | Lifecycle::SetWorkspaceMood { workspace, mood: value } => {
+                    record.workspace = workspace.to_bytes();
+                    if let Some(value) = value {
+                        (record.has_value, record.value) = (1, borrow(value));
+                    }
+                }
                 Lifecycle::RemoveEnded { entity } => {
                     (record.entity_provider, record.entity_kind, record.entity_id) =
                         (borrow(&entity.provider), borrow(&entity.kind), borrow(&entity.id));

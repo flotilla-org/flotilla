@@ -582,22 +582,17 @@ uishell_workspace_lifecycle_diagnostics(CFG_Node *window)
 
   //- A detached workspace keeps its name reserved: it reopens under it.
   {
-    CFG_Node *label = cfg_node_child_from_string(subject, str8_lit("label"));
-    LifecycleCheck(label != &cfg_nil_node, "subject workspace has a label");
-    String8 saved = push_str8_copy(scratch.arena, rd_label_from_cfg(subject));
+    LifecycleCheck(cfg_node_child_from_string(subject, str8_lit("label")) != &cfg_nil_node, "subject workspace has a label");
     // The name is the core's: the label is native's copy of it.
-    WheelhouseWorkspaceId subject_workspace = uishell_sidebar_workspace(uishell_workspace_id_from_cfg(subject));
-    LifecycleCheck(wheelhouse_workspace_set_name(state->core, subject_workspace, 1, uishell_sidebar_text(str8_lit("Workspace 1")), 0),
-                   "name the subject workspace");
-    cfg_node_equip_string(rd_state->cfg, label->first, str8_lit("Workspace 1"));
+    LifecycleCheck(uishell_store_send_name(state, subject, str8_lit("label"), str8_lit("Workspace 1"), 0, 0, 0) &&
+                   str8_match(rd_label_from_cfg(subject), str8_lit("Workspace 1"), 0), "name the subject workspace");
     UIShell_RegsScope(.window = window->id, .cfg = subject_id) { uishell_dispatch_window_command(str8_lit("detach_workspace")); }
     CFG_Node *fresh = uishell_new_workspace(window);
     LifecycleCheck(str8_match(subject->string, str8_lit("detached_workspace"), 0) &&
                    !str8_match(rd_label_from_cfg(fresh), str8_lit("Workspace 1"), 0),
                    "a new default name skips a detached workspace's name");
     UIShell_RegsScope(.window = window->id, .cfg = fresh->id) { uishell_dispatch_window_command(str8_lit("close_workspace")); }
-    wheelhouse_workspace_set_name(state->core, subject_workspace, saved.size != 0, uishell_sidebar_text(saved), 0);
-    cfg_node_equip_string(rd_state->cfg, label->first, saved);
+    uishell_store_send_name(state, subject, str8_lit("label"), str8_zero(), 0, 0, 0);
     split = uishell_root_controlled_split_from_window(scratch.arena, window);
     uishell_sidebar_observe(state, &split);
     uishell_sidebar_refresh(state);

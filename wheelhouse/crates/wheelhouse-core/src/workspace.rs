@@ -302,12 +302,14 @@ impl WorkspaceRecord {
     }
 
     /// Set the user's name over the provider's, or drop it with `None`.
-    /// Returns whether it changed.
+    /// Returns whether it changed. A change moves the slots' generation,
+    /// which `Sidebar::name_generation` hosts copy names by.
     pub fn set_name(&mut self, clock: &mut Clock, name: Option<String>) -> bool {
         self.slots.follow(clock, |slots| slots.name = name)
     }
 
     /// Set the user's mood over the provider's, or drop it with `None`.
+    /// Like the name, a change moves the slots' generation.
     pub fn set_mood(&mut self, clock: &mut Clock, mood: Option<String>) -> bool {
         self.slots.follow(clock, |slots| slots.mood = mood)
     }

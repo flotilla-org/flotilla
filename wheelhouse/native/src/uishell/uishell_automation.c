@@ -525,6 +525,8 @@ read_only global UIShell_AutomationIntentName uishell_automation_lifecycle_inten
   {str8_lit_comp("new-workspace"), WHEELHOUSE_INTENT_NEW_WORKSPACE},
   {str8_lit_comp("close-workspace"), WHEELHOUSE_INTENT_CLOSE_WORKSPACE},
   {str8_lit_comp("set-workspace-home"), WHEELHOUSE_INTENT_SET_WORKSPACE_HOME},
+  {str8_lit_comp("rename-workspace"), WHEELHOUSE_INTENT_RENAME_WORKSPACE},
+  {str8_lit_comp("set-workspace-mood"), WHEELHOUSE_INTENT_SET_WORKSPACE_MOOD},
   {str8_lit_comp("remove-ended"), WHEELHOUSE_INTENT_REMOVE_ENDED},
 };
 
@@ -541,10 +543,15 @@ uishell_automation_apply_lifecycle(Arena *arena, CFG_Node *window, const Wheelho
   UIShell_WorkspaceId id = {0};
   MemoryCopy(id.v, in->workspace, sizeof(id.v));
   CFG_Node *workspace = uishell_workspace_node_from_id(window, id);
-  B32 named = kind == WHEELHOUSE_INTENT_CLOSE_WORKSPACE || kind == WHEELHOUSE_INTENT_SET_WORKSPACE_HOME;
+  B32 named = kind == WHEELHOUSE_INTENT_CLOSE_WORKSPACE || kind == WHEELHOUSE_INTENT_SET_WORKSPACE_HOME ||
+              kind == WHEELHOUSE_INTENT_RENAME_WORKSPACE || kind == WHEELHOUSE_INTENT_SET_WORKSPACE_MOOD;
   if(kind == max_U32) { *why = push_str8f(arena, "no lifecycle intent %S", name); return 422; }
   if(rd_window_state_from_cfg__existing(window) == &rd_nil_window_state) { *why = str8_lit("no window shows the owner"); return 422; }
   if(named && workspace == &cfg_nil_node) { *why = str8_lit("no workspace of that window has that ID"); return 422; }
+  String8 value = uishell_automation_string(in->value);
+  // A mood is a theme's code name, never the name settings show for it.
+  if(kind == WHEELHOUSE_INTENT_SET_WORKSPACE_MOOD && in->has_value && !str8_match(uishell_theme_code_from_name(arena, value), value, 0))
+  { *why = push_str8f(arena, "no theme has the code name %S", value); return 422; }
   B32 accepted = 0;
   String8 group = uishell_automation_string(in->group), project = uishell_automation_string(in->project);
   switch(kind)
@@ -562,6 +569,21 @@ uishell_automation_apply_lifecycle(Arena *arena, CFG_Node *window, const Wheelho
     }break;
     case WHEELHOUSE_INTENT_CLOSE_WORKSPACE: { accepted = uishell_workspace_close(window, id, in->keep != 0); }break;
     case WHEELHOUSE_INTENT_SET_WORKSPACE_HOME: { accepted = uishell_workspace_set_home(window, workspace, in->has_group != 0, group, project); }break;
+    case WHEELHOUSE_INTENT_RENAME_WORKSPACE:
+    case WHEELHOUSE_INTENT_SET_WORKSPACE_MOOD:
+    {
+      // As Workspace Settings does: one the core never registered is named
+      // as one without a subject. The receipt is its own, not a lifecycle
+      // intent's.
+      UIShell_SidebarState *state = uishell_sidebar_window_state(window);
+      if(!state || !state->core) { *why = str8_lit("no window with a sidebar has that workspace"); return 422; }
+      uishell_store_register(state, workspace);
+      String8 setting = kind == WHEELHOUSE_INTENT_RENAME_WORKSPACE ? str8_lit("label") : str8_lit("theme");
+      String8 refusal = {0};
+      if(!uishell_store_send_name(state, workspace, setting, in->has_value ? value : str8_zero(), arena, &applied->request, &refusal))
+      { *why = refusal; return 422; }
+      return 0;
+    }
     case WHEELHOUSE_INTENT_REMOVE_ENDED:
     {
       WheelhouseEntity entity = {{in->entity_provider.data, in->entity_provider.len}, {in->entity_kind.data, in->entity_kind.len},

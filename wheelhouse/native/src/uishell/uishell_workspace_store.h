@@ -167,4 +167,10 @@ internal UIShell_StripEntries uishell_store_strip_entries(Arena *arena, CFG_Node
 // The subject of workspace `owner`, copied into `arena`; zero for none.
 internal WheelhouseEntity uishell_store_subject(Arena *arena, CFG_Node *owner);
 
+// A workspace's label and theme are the core's name and mood: Workspace
+// Settings' edits of them become intents.
+internal B32 uishell_store_setting_write(CFG_Node *owner, String8 key, String8 value, B32 has_value);
+internal B32 uishell_store_register(UIShell_SidebarState *state, CFG_Node *owner);
+#define UISHELL_APP_SETTING_WRITE(cfg, key, value, set) uishell_store_setting_write((cfg), (key), (value), (set))
+
 #endif // UISHELL_WORKSPACE_STORE_H

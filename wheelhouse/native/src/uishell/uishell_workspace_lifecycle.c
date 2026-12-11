@@ -103,9 +103,9 @@ uishell_workspace_close(CFG_Node *window, UIShell_WorkspaceId id, B32 keep)
   UIShell_SidebarState *state = ws != &rd_nil_window_state ? uishell_sidebar_init(ws) : 0;
   WheelhouseWorkspaceId workspace = uishell_sidebar_workspace(id);
   // A workspace the core never registered (a subject's opened while its
-  // records weren't kept) closes as one without a subject.
-  if(state && state->core && !wheelhouse_workspace_registered(state->core, workspace, 0))
-  { wheelhouse_workspace_register(state->core, workspace, 0); }
+  // records weren't kept) closes as one without a subject, kept by its name.
+  CFG_Node *owner = uishell_workspace_node_from_id(window, id);
+  if(state && state->core && owner != &cfg_nil_node) { uishell_store_register(state, owner); }
   WheelhouseIntent intent = {.kind = WHEELHOUSE_INTENT_CLOSE_WORKSPACE, .workspace_id = workspace, .keep = keep != 0};
   uishell_workspace_shown = 0;
   B32 closed = uishell_workspace_lifecycle_apply(window, &intent);

@@ -971,6 +971,10 @@ typedef struct BinnacleGrid BinnacleGrid;
 
 #define WHEELHOUSE_INTENT_REMOVE_ENDED 9
 
+#define WHEELHOUSE_INTENT_RENAME_WORKSPACE 10
+
+#define WHEELHOUSE_INTENT_SET_WORKSPACE_MOOD 11
+
 // What a node's close control offers: nothing; close its workspace and
 // keep it (CLOSE_WORKSPACE with keep); close and destroy it (without
 // keep); for a pin, remove the pin; or, for an ended row no open
@@ -2463,7 +2467,9 @@ typedef struct {
 // `project` (its home; empty: none); CLOSE_WORKSPACE `workspace_id` and
 // `keep`; SET_WORKSPACE_HOME `workspace_id` and either `group` when
 // `has_group` (it lives there, with no project) or `project` (empty: none,
-// leaving its group).
+// leaving its group). RENAME_WORKSPACE and SET_WORKSPACE_MOOD read
+// `workspace_id`, and `value`, the name or the mood's theme code name,
+// when `has_value` (none drops the user's).
 typedef struct {
   uint32_t kind;
   WheelhouseText key;
@@ -3482,6 +3488,11 @@ uint64_t wheelhouse_workspace_content_revision(WheelhouseCore *h, char **error_o
 // again; facts no overlay reads don't move it.
 uint64_t wheelhouse_workspace_overlay_revision(WheelhouseCore *h, char **error_out);
 
+// The generation of every registered workspace's name and mood, as
+// wheelhouse_overlay_get reads them: read overlays again only when it
+// moves. It allocates nothing, so it is cheap to read every frame.
+uint64_t wheelhouse_workspace_name_generation(WheelhouseCore *h, char **error_out);
+
 // The Semantic Tree of the core's registered workspaces, as a JSON array
 // of workspace nodes (docs/protocol/automation-endpoint.md): each its panel
 // tree as shown and the current Views of its Slots. The host adds what
@@ -4185,22 +4196,6 @@ uint32_t wheelhouse_slot_resolution_clear(WheelhouseCore *h,
                                           uint64_t expected_generation,
                                           uint64_t *generation_out,
                                           char **error_out);
-
-// Set the user's name for a workspace over the provider's (has_name 0
-// drops it).
-uint32_t wheelhouse_workspace_set_name(WheelhouseCore *h,
-                                       WheelhouseWorkspaceId workspace,
-                                       uint32_t has_name,
-                                       WheelhouseText name,
-                                       char **error_out);
-
-// Set the user's mood for a workspace over the provider's (has_mood 0
-// drops it).
-uint32_t wheelhouse_workspace_set_mood(WheelhouseCore *h,
-                                       WheelhouseWorkspaceId workspace,
-                                       uint32_t has_mood,
-                                       WheelhouseText mood,
-                                       char **error_out);
 
 // A workspace's overlay. Free it with wheelhouse_overlay_free.
 WheelhouseOverlay *wheelhouse_overlay_get(WheelhouseCore *h,

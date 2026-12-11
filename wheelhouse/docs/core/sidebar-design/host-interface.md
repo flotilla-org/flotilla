@@ -1,4 +1,4 @@
-# The host interface (ABI 22)
+# The host interface (ABI 23)
 
 What a host such as Wheelhouse uses to drive the core through its C ABI.
 `crates/wheelhouse-ffi/include/wheelhouse.h` is generated from the FFI crate
@@ -8,7 +8,7 @@ behind it is in [Slots and arrangements](slots-and-arrangements.md),
 [The sidebar arrangement](sidebar-arrangement.md) and the
 [Workspace Overlay](workspace-overlay.md).
 
-`wheelhouse_abi_version()` returns 22. Each call has one form: there is no
+`wheelhouse_abi_version()` returns 23. Each call has one form: there is no
 compatibility with earlier versions, and a host requires exactly the version
 it was built against.
 
@@ -117,7 +117,6 @@ ABI 4 is not imported.
 | `wheelhouse_slot_plan(h, ws, key, applied)` / `_plan_free` | `WheelhouseSlotContent`: state, token, resolution identity, target, recipe, rebind, previous instance and the saved resolution. |
 | `wheelhouse_slot_valid` / `_complete` / `_retry` / `_release_previous` | The plan protocol. |
 | `wheelhouse_slot_resolution_set` / `_clear` | Compare-and-set of a slot's saved portable resolution, at the slot's generation (0 for none). |
-| `wheelhouse_workspace_set_name` / `_set_mood` | The user's name and mood over the provider's. |
 | `wheelhouse_overlay_get` / `_free` | `WheelhouseOverlay`: baseline version, the user's name and mood, the subject's name (its display label now), `owned`, and TOMBSTONED and DEPARTED notes. A workspace is named by the user's name if it has one, else the subject's. |
 | `wheelhouse_workspace_content_revision` | Poll to learn when to read slots, plans and arrangements again. |
 | `wheelhouse_layouts_get` / `_free` | `WheelhouseLayoutList`: a workspace's [Workspace Layouts](workspace-layouts.md) in the template's order, each `WheelhouseLayout` with `WHEELHOUSE_LAYOUT_DEFAULT` and `_CURRENT` flags. Empty when its subject's kind has no template. |
@@ -216,6 +215,14 @@ Address).
   `wheelhouse_dock_restore` repairs a window's documents and returns them
   with dirty marks and the sidebar sections it moved
   (`wheelhouse_dock_restore_free`).
+
+## From ABI 22
+
+ABI 23 names a workspace and gives it a mood by intent (wheelhouse#676):
+`WHEELHOUSE_INTENT_RENAME_WORKSPACE` and `_SET_WORKSPACE_MOOD` read
+`workspace_id`, and `value` when `has_value` (none drops the user's), and
+`wheelhouse_workspace_set_name` and `_set_mood` are gone. A workspace's name
+and mood are read back with `wheelhouse_overlay_get`.
 
 ## From ABI 21
 

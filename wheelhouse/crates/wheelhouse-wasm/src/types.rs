@@ -589,6 +589,20 @@ pub enum Intent {
         workspace_id: String,
         edit: HomeEdit,
     },
+    /// Name a workspace over its subject's; null clears the user's name.
+    RenameWorkspace {
+        #[serde(rename = "workspaceId")]
+        workspace_id: String,
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// Give a workspace a mood, a theme's code name; null clears it.
+    SetWorkspaceMood {
+        #[serde(rename = "workspaceId")]
+        workspace_id: String,
+        #[serde(default)]
+        mood: Option<String>,
+    },
     /// Remove an ended row: destroy the workspaces that keep it.
     RemoveEnded {
         entity: Entity,
@@ -612,6 +626,12 @@ impl Intent {
             Self::CloseWorkspace { workspace_id, keep } => CoreIntent::CloseWorkspace { workspace: workspace(workspace_id)?, keep: *keep },
             Self::SetWorkspaceHome { workspace_id, edit } => {
                 CoreIntent::SetWorkspaceHome { workspace: workspace(workspace_id)?, edit: edit.clone().into() }
+            }
+            Self::RenameWorkspace { workspace_id, name } => {
+                CoreIntent::RenameWorkspace { workspace: workspace(workspace_id)?, name: name.clone() }
+            }
+            Self::SetWorkspaceMood { workspace_id, mood } => {
+                CoreIntent::SetWorkspaceMood { workspace: workspace(workspace_id)?, mood: mood.clone() }
             }
             Self::RemoveEnded { entity } => CoreIntent::RemoveEnded { entity: entity.into() },
         })

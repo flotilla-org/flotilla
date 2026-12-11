@@ -99,6 +99,24 @@ pub enum Intent {
         workspace: WorkspaceId,
         edit: HomeEdit,
     },
+    /// Name a workspace: the user's name over its subject's. None (or an
+    /// empty name) drops the user's, so its subject's shows again; refused
+    /// for a workspace without a subject, which would have no name. Only its
+    /// record changes; the host reads the name back from
+    /// [`overlay`](Sidebar::overlay).
+    RenameWorkspace {
+        workspace: WorkspaceId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+    /// Give a workspace a mood, a theme's code name, over its provider's.
+    /// None (or an empty mood) drops the user's. The host resolves it to
+    /// colours, reading it back as for a rename.
+    SetWorkspaceMood {
+        workspace: WorkspaceId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mood: Option<String>,
+    },
     /// Remove an ended row (lifecycle::CloseKind::Remove): destroy every
     /// workspace on its path, open or kept, so nothing keeps it. Refused
     /// for a subject that hasn't ended, or one no workspace keeps.
@@ -123,6 +141,8 @@ impl Intent {
             Self::NewWorkspace { .. } => "new-workspace",
             Self::CloseWorkspace { .. } => "close-workspace",
             Self::SetWorkspaceHome { .. } => "set-workspace-home",
+            Self::RenameWorkspace { .. } => "rename-workspace",
+            Self::SetWorkspaceMood { .. } => "set-workspace-mood",
             Self::RemoveEnded { .. } => "remove-ended",
         }
     }
@@ -844,6 +864,19 @@ impl Sidebar {
         Ok(vec![])
     }
 
+    fn rename_workspace(&mut self, id: WorkspaceId, name: Option<String>) -> Result<Vec<HostEffect>, String> {
+        if name.is_none() && self.workspace(id)?.subject().is_none() {
+            return Err(format!("workspace {id} has no subject to name it"));
+        }
+        self.with_workspace(id, |record, clock, _, _| Ok::<_, String>(record.set_name(clock, name)))?;
+        Ok(vec![])
+    }
+
+    fn set_workspace_mood(&mut self, id: WorkspaceId, mood: Option<String>) -> Result<Vec<HostEffect>, String> {
+        self.with_workspace(id, |record, clock, _, _| Ok::<_, String>(record.set_mood(clock, mood)))?;
+        Ok(vec![])
+    }
+
     /// The subject's Kept Workspace, if it has one.
     fn kept_workspace(&self, subject: &EntityRef) -> Option<WorkspaceId> {
         self.workspaces
@@ -1219,6 +1252,17 @@ impl Sidebar {
         self.workspaces.values().map(|entry| entry.record.subject.generation()).fold(self.names_changed.max(self.lives_changed), u64::max)
     }
 
+    /// Moves whenever any registered workspace's name or mood may read
+    /// differently: the user's (with its other overlay edits), its subject's
+    /// label, or which workspaces are registered. Cheap, and allocation-free,
+    /// to read every frame; a host copying names reads overlays only when it
+    /// moves. Registering a workspace restamps its record and forgetting one
+    /// ticks `lives_changed`, both in `overlay_revision`, so the fold still
+    /// moves when the record that held the maximum goes.
+    pub fn name_generation(&self) -> u64 {
+        self.workspaces.values().map(|entry| entry.record.slots.generation()).fold(self.overlay_revision(), u64::max)
+    }
+
     fn workspace(&self, id: WorkspaceId) -> Result<&WorkspaceRecord, String> {
         self.workspaces.get(&id).map(|entry| &entry.record).ok_or_else(|| format!("workspace {id} is not registered"))
     }
@@ -1278,7 +1322,7 @@ impl Sidebar {
     }
 
     /// Every registered workspace's Semantic Tree (automation.rs): its name,
-    /// Workspace Subject or Workspace Home, panel tree as shown, and the
+    /// mood, Workspace Subject or Workspace Home, panel tree as shown, and the
     /// current Views of its Slots.
     pub fn semantic_workspaces(&self) -> Vec<Node> {
         let groups = Groups::of(&self.local);
@@ -1288,9 +1332,11 @@ impl Sidebar {
                 let record = &entry.record;
                 let overlay = self.overlay(id).expect("a registered workspace");
                 let arrangement = record.arrangement_view(&planner(&self.state, record));
+                let mood = overlay.mood;
                 let name = overlay.name.or(overlay.subject_name);
                 let mut node = workspace_node(id, name, record.subject(), &arrangement.doc, &record.slots.get().slots());
                 node.props.home = lifecycle::effective_home(record, &groups);
+                node.props.mood = mood;
                 node
             })
             .collect()
@@ -1417,18 +1463,6 @@ impl Sidebar {
     /// provider again.
     pub fn reattach_slot(&mut self, workspace: WorkspaceId, key: &str) -> Result<bool, String> {
         self.with_workspace(workspace, |record, clock, _, planner| Ok(record.reattach_slot(clock, key, planner)))
-    }
-
-    /// Set the user's name for a workspace over the provider's, or drop it
-    /// with `None`. Returns whether it changed.
-    pub fn set_workspace_name(&mut self, workspace: WorkspaceId, name: Option<String>) -> Result<bool, String> {
-        self.with_workspace(workspace, |record, clock, _, _| Ok(record.set_name(clock, name)))
-    }
-
-    /// Set the user's mood for a workspace over the provider's, or drop it
-    /// with `None`. Returns whether it changed.
-    pub fn set_workspace_mood(&mut self, workspace: WorkspaceId, mood: Option<String>) -> Result<bool, String> {
-        self.with_workspace(workspace, |record, clock, _, _| Ok(record.set_mood(clock, mood)))
     }
 
     /// The host has dealt with the live instance a rebind replaced: a
@@ -1942,6 +1976,8 @@ impl Sidebar {
             Intent::NewWorkspace { workspace, name, home } => self.new_workspace(workspace, name, home),
             Intent::CloseWorkspace { workspace, keep } => self.close_workspace(workspace, keep),
             Intent::SetWorkspaceHome { workspace, edit } => self.set_workspace_home(workspace, edit),
+            Intent::RenameWorkspace { workspace, name } => self.rename_workspace(workspace, name.filter(|name| !name.is_empty())),
+            Intent::SetWorkspaceMood { workspace, mood } => self.set_workspace_mood(workspace, mood.filter(|mood| !mood.is_empty())),
             Intent::RemoveEnded { entity } => self.remove_ended(&entity),
         }
     }

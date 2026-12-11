@@ -65,4 +65,10 @@
 # define UISHELL_APP_AUTOMATION_RAN(ticket, errors) ((void)(ticket), (void)(errors))
 #endif
 
+// A settings view writes a cfg node's setting `key`, `set` 0 removing it:
+// 1 when the app took the write, and the shell writes nothing.
+#if !defined(UISHELL_APP_SETTING_WRITE)
+# define UISHELL_APP_SETTING_WRITE(cfg, key, value, set) ((void)(cfg), (void)(key), (void)(value), (void)(set), 0)
+#endif
+
 #endif // SHELL_APP_HOOKS_H

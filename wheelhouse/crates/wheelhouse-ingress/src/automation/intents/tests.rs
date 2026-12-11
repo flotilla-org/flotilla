@@ -48,7 +48,8 @@ fn draw_edit(tc: &TestCase) -> HomeEdit {
 }
 
 fn draw_lifecycle(tc: &TestCase) -> Lifecycle {
-    match tc.draw(gs::integers::<u8>().max_value(3)) {
+    let value = |tc: &TestCase, values: Vec<&str>| tc.draw(gs::booleans()).then(|| tc.draw(gs::sampled_from(values)).to_owned());
+    match tc.draw(gs::integers::<u8>().max_value(5)) {
         0 => {
             let home = match tc.draw(gs::integers::<u8>().max_value(2)) {
                 0 => lifecycle::Home { group: Some(draw_id(tc)), project: None },
@@ -60,6 +61,8 @@ fn draw_lifecycle(tc: &TestCase) -> Lifecycle {
         }
         1 => Lifecycle::CloseWorkspace { workspace: draw_workspace(tc), keep: tc.draw(gs::booleans()) },
         2 => Lifecycle::SetWorkspaceHome { workspace: draw_workspace(tc), edit: draw_edit(tc) },
+        3 => Lifecycle::RenameWorkspace { workspace: draw_workspace(tc), name: value(tc, vec!["", "Mine", "Build"]) },
+        4 => Lifecycle::SetWorkspaceMood { workspace: draw_workspace(tc), mood: value(tc, vec!["", "grove", "solarized_dark"]) },
         _ => Lifecycle::RemoveEnded { entity: draw_entity(tc) },
     }
 }
@@ -149,6 +152,8 @@ fn lifecycle_intents_are_the_cores(tc: TestCase) {
         Lifecycle::NewWorkspace { name, home } => sidebar::Intent::NewWorkspace { workspace: made, name, home },
         Lifecycle::CloseWorkspace { workspace, keep } => sidebar::Intent::CloseWorkspace { workspace, keep },
         Lifecycle::SetWorkspaceHome { workspace, edit } => sidebar::Intent::SetWorkspaceHome { workspace, edit },
+        Lifecycle::RenameWorkspace { workspace, name } => sidebar::Intent::RenameWorkspace { workspace, name },
+        Lifecycle::SetWorkspaceMood { workspace, mood } => sidebar::Intent::SetWorkspaceMood { workspace, mood },
         Lifecycle::RemoveEnded { entity } => sidebar::Intent::RemoveEnded { entity },
     };
     assert_eq!(core.name(), ours.name());
@@ -159,6 +164,8 @@ fn lifecycle_intents_are_the_cores(tc: TestCase) {
         }
         sidebar::Intent::CloseWorkspace { workspace, keep } => Lifecycle::CloseWorkspace { workspace, keep },
         sidebar::Intent::SetWorkspaceHome { workspace, edit } => Lifecycle::SetWorkspaceHome { workspace, edit },
+        sidebar::Intent::RenameWorkspace { workspace, name } => Lifecycle::RenameWorkspace { workspace, name },
+        sidebar::Intent::SetWorkspaceMood { workspace, mood } => Lifecycle::SetWorkspaceMood { workspace, mood },
         sidebar::Intent::RemoveEnded { entity } => Lifecycle::RemoveEnded { entity },
         other => panic!("{other:?} is no lifecycle intent"),
     };
@@ -225,12 +232,16 @@ fn the_names_are_the_cores() {
         sidebar::Intent::NewWorkspace { workspace: id, name: None, home: lifecycle::Home::default() },
         sidebar::Intent::CloseWorkspace { workspace: id, keep: false },
         sidebar::Intent::SetWorkspaceHome { workspace: id, edit: HomeEdit::Project(None) },
+        sidebar::Intent::RenameWorkspace { workspace: id, name: None },
+        sidebar::Intent::SetWorkspaceMood { workspace: id, mood: None },
         sidebar::Intent::RemoveEnded { entity: entity.clone() },
     ];
     let ours = [
         Lifecycle::NewWorkspace { name: None, home: lifecycle::Home::default() },
         Lifecycle::CloseWorkspace { workspace: id, keep: false },
         Lifecycle::SetWorkspaceHome { workspace: id, edit: HomeEdit::Project(None) },
+        Lifecycle::RenameWorkspace { workspace: id, name: None },
+        Lifecycle::SetWorkspaceMood { workspace: id, mood: None },
         Lifecycle::RemoveEnded { entity },
     ];
     assert_eq!(ours.iter().map(Lifecycle::name).collect::<Vec<_>>(), core.iter().map(sidebar::Intent::name).collect::<Vec<_>>());
@@ -279,6 +290,20 @@ fn a_lifecycle_intents_workspace_and_home_must_be_well_formed() {
     assert!(!ok(json!({"intent": "set-workspace-home", "owner": w, "workspace": w, "home": {"home": "group", "id": ""}})));
     assert!(!ok(json!({"intent": "new-workspace", "owner": w, "home": {"home": "project", "id": ""}})));
     assert!(body(json!({"intent": "set-workspace-home", "owner": w, "workspace": w})).is_err());
+    // A name or mood absent or null clears it.
+    for (value, name) in [(json!("Build"), Some("Build".to_owned())), (json!(null), None)] {
+        let rename = named(json!({"intent": "rename-workspace", "owner": w, "workspace": w, "name": value})).unwrap();
+        let intent = Lifecycle::RenameWorkspace { workspace: id, name: name.clone() };
+        assert_eq!(rename, Intent::Lifecycle { owner: ViewOwner::Workspace(id), intent });
+        let mood = named(json!({"intent": "set-workspace-mood", "owner": w, "workspace": w, "mood": value})).unwrap();
+        let intent = Lifecycle::SetWorkspaceMood { workspace: id, mood: name };
+        assert_eq!(mood, Intent::Lifecycle { owner: ViewOwner::Workspace(id), intent });
+    }
+    let cleared = Intent::Lifecycle { owner: ViewOwner::Workspace(id), intent: Lifecycle::RenameWorkspace { workspace: id, name: None } };
+    assert_eq!(named(json!({"intent": "rename-workspace", "owner": w, "workspace": w})).unwrap(), cleared);
+    assert!(!ok(json!({"intent": "set-workspace-mood", "owner": w, "workspace": format!("window/{W}"), "mood": "grove"})));
+    assert!(body(json!({"intent": "rename-workspace", "owner": w, "name": "Build"})).is_err());
+    assert!(body(json!({"intent": "set-workspace-mood", "owner": w, "workspace": w, "theme": "grove"})).is_err());
     // Fields a lifecycle intent doesn't take: the host makes a new one's ID.
     assert!(body(json!({"intent": "new-workspace", "owner": w, "workspace": w})).is_err());
     assert!(body(json!({"intent": "close-workspace", "owner": w, "workspace": w, "kept": true})).is_err());

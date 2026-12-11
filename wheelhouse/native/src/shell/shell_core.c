@@ -1161,7 +1161,7 @@ rd_eval_space_write(E_Space space, void *in, Rng1U64 range)
       }
       
       // rjf: child key -> look up & edit child
-      else
+      else if(!UISHELL_APP_SETTING_WRITE(root_cfg, child_key, write_string, range.min != range.max))
       {
         // rjf: modifying a label? -> poison this identifier in the macro map
         if(str8_match(child_key, str8_lit("label"), 0))

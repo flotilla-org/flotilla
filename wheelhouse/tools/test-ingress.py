@@ -163,7 +163,7 @@ core.wheelhouse_snapshot_release.argtypes = [C.c_void_p]
 PROVIDER_NAME = b'wheelhouse'
 PROVIDER = Text(C.cast(C.c_char_p(PROVIDER_NAME), C.c_void_p), len(PROVIDER_NAME))
 core.wheelhouse_abi_version.restype = C.c_uint32
-assert core.wheelhouse_abi_version() == 22
+assert core.wheelhouse_abi_version() == 23
 
 lib.wheelhouse_ingress_start_recorded.argtypes = [C.c_char_p, C.c_size_t, WAKE,
     C.c_char_p, C.c_size_t, C.c_uint64, C.c_size_t, C.c_void_p, C.c_size_t]
@@ -1173,6 +1173,47 @@ class IngressTests(unittest.TestCase):
                                              'entity': {'provider': 'p', 'kind': 'vessel', 'id': 'v'}})
         self.assertEqual((status, receipt['accepted']), (422, False))
         self.assertIn('has not ended', receipt['reason'])
+
+    @unittest.skipUnless(os.environ.get('WHEELHOUSE_TEST_BINARY'), 'native executable not selected')
+    def test_a_workspace_is_renamed_and_given_a_mood_by_intent(self):
+        path, workspace, _ = self.start_automation('names', sidebar=ROOT / 'data/sidebar/fixture.kdl')
+        w = 'workspace/' + workspace
+
+        def shown(cursor):
+            [node] = [node for node in self.tree_at(path, cursor)['nodes'] if node['id'] == w]
+            return node['name'], node.get('props', {}).get('mood')
+        status, receipt = self.intend(path, {'intent': 'rename-workspace', 'owner': w, 'workspace': w, 'name': 'Renamed'})
+        self.assertEqual(status, 200, receipt)
+        self.assertTrue(receipt['accepted'])
+        self.assertEqual(shown(receipt['cursor']), ('Renamed', None))
+        # A mood is a theme's code name.
+        status, receipt = self.intend(path, {'intent': 'set-workspace-mood', 'owner': w, 'workspace': w, 'mood': 'solarized_dark'})
+        self.assertEqual(status, 200, receipt)
+        self.assertEqual(shown(receipt['cursor']), ('Renamed', 'solarized_dark'))
+        # Never the name settings show for it, nor one that is no theme.
+        for mood in ('Solarized (Dark)', 'no_such_theme'):
+            status, receipt = self.intend(path, {'intent': 'set-workspace-mood', 'owner': w, 'workspace': w, 'mood': mood})
+            self.assertEqual((status, receipt['accepted']), (422, False), mood)
+            self.assertIn('theme', receipt['reason'])
+        # Cleared: absent or null.
+        status, receipt = self.intend(path, {'intent': 'set-workspace-mood', 'owner': w, 'workspace': w, 'mood': None})
+        self.assertEqual(status, 200, receipt)
+        self.assertEqual(shown(receipt['cursor']), ('Renamed', None))
+        # A workspace without a subject keeps a name: clearing it is refused.
+        status, receipt = self.intend(path, {'intent': 'rename-workspace', 'owner': w, 'workspace': w})
+        self.assertEqual((status, receipt['accepted']), (422, False))
+        self.assertIn('no subject', receipt['reason'])
+        status, receipt = self.intend(path, {'intent': 'rename-workspace', 'owner': w, 'workspace': w, 'name': 'Automated'})
+        self.assertEqual(status, 200, receipt)
+        self.assertEqual(shown(receipt['cursor']), ('Automated', None))
+        # A workspace the window doesn't have.
+        unknown = 'workspace/01920a6b-7c3d-7e4f-8a1b-2c3d4e5f6a7e'
+        for body in ({'intent': 'rename-workspace', 'owner': w, 'workspace': unknown, 'name': 'X'},
+                     {'intent': 'set-workspace-mood', 'owner': w, 'workspace': unknown, 'mood': 'grove'}):
+            status, receipt = self.intend(path, body)
+            self.assertEqual((status, receipt['accepted']), (422, False), body)
+        nodes = self.get(path, '/v1/observed/semantic')[1]['nodes']
+        self.assertEqual([(node['name'], node.get('props', {}).get('mood')) for node in nodes], [('Automated', None)])
 
     @unittest.skipUnless(os.environ.get('WHEELHOUSE_TEST_BINARY'), 'native executable not selected')
     def test_observe_refuses_commands_with_why(self):

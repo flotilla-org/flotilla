@@ -71,7 +71,7 @@ static int same(WheelhouseWorkspaceId a, WheelhouseWorkspaceId b) {
 
 /* Facts, topology, the snapshot, dispatch, effects and completion. */
 static void check_sidebar(const char *config_path, const char *patches_path) {
-    assert(wheelhouse_abi_version() == 22);
+    assert(wheelhouse_abi_version() == 23);
     char *config = read_file(config_path);
     WheelhouseCore *h = create(config);
     ok(wheelhouse_configure(h, text(config), &error));
@@ -332,8 +332,13 @@ static void check_workspace(const char *config_path) {
     assert(!wheelhouse_slot_release_previous(h, ws, T("u:1"), &error) && !error);
 
     /* The overlay and the user's name and mood. */
-    ok(wheelhouse_workspace_set_name(h, ws, 1, T("Build"), &error));
-    ok(wheelhouse_workspace_set_mood(h, ws, 0, T(""), &error));
+    WheelhouseIntent rename = {.kind = WHEELHOUSE_INTENT_RENAME_WORKSPACE, .key = T(""), .entity = {T(""), T(""), T("")}, .name = T(""),
+                               .has_value = 1, .value = T("Build"), .workspace_id = ws, .group = T(""), .project = T("")};
+    assert(wheelhouse_apply_intent(h, &rename, NULL, &error) == WHEELHOUSE_INTENT_ACCEPTED && !error);
+    WheelhouseIntent mood = rename;
+    mood.kind = WHEELHOUSE_INTENT_SET_WORKSPACE_MOOD;
+    mood.has_value = 0;
+    assert(wheelhouse_apply_intent(h, &mood, NULL, &error) == WHEELHOUSE_INTENT_ACCEPTED && !error);
     ok(wheelhouse_slot_remove(h, ws, T("u:2"), &error));
     ok(wheelhouse_slot_reattach(h, ws, T("u:1"), &error));
     WheelhouseOverlay *overlay = wheelhouse_overlay_get(h, ws, &error);

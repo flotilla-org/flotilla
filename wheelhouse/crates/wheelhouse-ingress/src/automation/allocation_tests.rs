@@ -8,6 +8,8 @@ use std::{
     cell::Cell,
 };
 
+use super::commands::{Host, Invocation, Refusal, Running};
+use super::intents::{Applied, Intent};
 use super::placement::{PLACEMENT_PANEL, PLACEMENT_WINDOW};
 use super::*;
 use crate::{
@@ -129,6 +131,34 @@ fn a_frame_nobody_asked_for_allocates_nothing() {
         }
     });
     assert!(!built, "built with nobody asking");
+    assert_eq!(n, 0);
+}
+
+/// A UI no client asked anything of.
+struct Idle;
+
+impl Host for Idle {
+    fn invoke(&mut self, _: u64, _: &Invocation) -> Result<(), Refusal> {
+        unreachable!("nothing was queued")
+    }
+    fn settle(&mut self, _: u64) -> Result<(), Refusal> {
+        unreachable!("nothing ran")
+    }
+    fn apply(&mut self, _: u64, _: &Intent) -> Result<Applied, Refusal> {
+        unreachable!("nothing was queued")
+    }
+}
+
+// Nor does the commands' and intents' side, with nothing queued (#676).
+#[test]
+fn a_frame_with_nothing_queued_allocates_nothing() {
+    let automation = automation(0, 0);
+    let mut running = Running::default();
+    // The first frame may allocate once: on macOS, std's Mutex makes its
+    // pthread mutex on first lock.
+    running.frame_end(&automation, AUTOMATION_FULL, 0, &mut Idle);
+    let n = allocations(|| (0..1000).for_each(|_| running.frame_end(&automation, AUTOMATION_FULL, 0, &mut Idle)));
+    eprintln!("allocations over 1000 frames with nothing queued: {n}");
     assert_eq!(n, 0);
 }
 

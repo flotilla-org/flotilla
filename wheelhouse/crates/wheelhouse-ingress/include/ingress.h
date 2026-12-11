@@ -201,12 +201,14 @@ typedef struct {
 // WHEELHOUSE_INGRESS_DIR_*. family SIDEBAR is for the sidebar of the owner
 // window, or of the window that shows the owner workspace: a row's node key
 // as key, an entity by its parts, a variable's name and its value when
-// has_value. family LIFECYCLE opens, closes, re-homes and removes the
-// owner window's workspaces, as SIDEBAR names that window: a workspace by
-// its Workspace ID, keep, a new one's workspace_name, and a home's group
-// and project, each empty for none (set-workspace-home onto group when
-// has_group); remove-ended's entity by its parts. Its texts last only the
-// call.
+// has_value. family LIFECYCLE opens, closes, re-homes, names, gives a mood
+// to and removes the owner window's workspaces, as SIDEBAR names that
+// window: a workspace by its Workspace ID, keep, a new one's
+// workspace_name, and a home's group and project, each empty for none
+// (set-workspace-home onto group when has_group); rename-workspace's name
+// and set-workspace-mood's mood (a theme's code name) as value when
+// has_value, none clearing it; remove-ended's entity by its parts. Its texts
+// last only the call.
 #define WHEELHOUSE_INGRESS_INTENT_ARRANGEMENT 1u
 #define WHEELHOUSE_INGRESS_INTENT_SIDEBAR 2u
 #define WHEELHOUSE_INGRESS_INTENT_LIFECYCLE 3u

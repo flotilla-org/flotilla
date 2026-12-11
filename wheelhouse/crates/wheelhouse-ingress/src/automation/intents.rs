@@ -188,6 +188,20 @@ pub enum Body {
         workspace: String,
         home: Home,
     },
+    /// Absent or null `name` clears the user's.
+    RenameWorkspace {
+        owner: String,
+        workspace: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+    /// `mood` is a theme's code name; absent or null clears it.
+    SetWorkspaceMood {
+        owner: String,
+        workspace: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mood: Option<String>,
+    },
     RemoveEnded {
         owner: String,
         entity: EntityRef,
@@ -245,13 +259,16 @@ pub enum Sidebar {
     ToggleDisplayVariable { name: String },
 }
 
-/// A workspace lifecycle intent (`sidebar::Intent`'s, #631), its workspace
-/// by Workspace ID. A new workspace's ID is the host's to make.
+/// A workspace lifecycle intent (`sidebar::Intent`'s, #631), or one that
+/// names a workspace or gives it a mood (#676), its workspace by Workspace
+/// ID. A new workspace's ID is the host's to make.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Lifecycle {
     NewWorkspace { name: Option<String>, home: lifecycle::Home },
     CloseWorkspace { workspace: WorkspaceId, keep: bool },
     SetWorkspaceHome { workspace: WorkspaceId, edit: HomeEdit },
+    RenameWorkspace { workspace: WorkspaceId, name: Option<String> },
+    SetWorkspaceMood { workspace: WorkspaceId, mood: Option<String> },
     RemoveEnded { entity: EntityRef },
 }
 
@@ -302,6 +319,8 @@ impl Lifecycle {
             Lifecycle::NewWorkspace { .. } => "new-workspace",
             Lifecycle::CloseWorkspace { .. } => "close-workspace",
             Lifecycle::SetWorkspaceHome { .. } => "set-workspace-home",
+            Lifecycle::RenameWorkspace { .. } => "rename-workspace",
+            Lifecycle::SetWorkspaceMood { .. } => "set-workspace-mood",
             Lifecycle::RemoveEnded { .. } => "remove-ended",
         }
     }
@@ -435,6 +454,12 @@ impl Intent {
             Body::SetWorkspaceHome { owner, workspace: w, home: h } => {
                 lived(owner, Lifecycle::SetWorkspaceHome { workspace: workspace(w)?, edit: home(h)?.into() })
             }
+            Body::RenameWorkspace { owner, workspace: w, name } => {
+                lived(owner, Lifecycle::RenameWorkspace { workspace: workspace(w)?, name: name.clone() })
+            }
+            Body::SetWorkspaceMood { owner, workspace: w, mood } => {
+                lived(owner, Lifecycle::SetWorkspaceMood { workspace: workspace(w)?, mood: mood.clone() })
+            }
             Body::RemoveEnded { owner, entity } => lived(owner, Lifecycle::RemoveEnded { entity: entity.clone() }),
         }
     }
@@ -490,6 +515,12 @@ impl Intent {
                     }
                     Lifecycle::SetWorkspaceHome { workspace: w, edit } => {
                         Body::SetWorkspaceHome { owner, workspace: workspace(w), home: edit.clone().into() }
+                    }
+                    Lifecycle::RenameWorkspace { workspace: w, name } => {
+                        Body::RenameWorkspace { owner, workspace: workspace(w), name: name.clone() }
+                    }
+                    Lifecycle::SetWorkspaceMood { workspace: w, mood } => {
+                        Body::SetWorkspaceMood { owner, workspace: workspace(w), mood: mood.clone() }
                     }
                     Lifecycle::RemoveEnded { entity } => Body::RemoveEnded { owner, entity: entity.clone() },
                 }

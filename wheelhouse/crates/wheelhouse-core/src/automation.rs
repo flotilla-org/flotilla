@@ -123,6 +123,9 @@ pub struct Props {
     /// A local workspace's Workspace Home, as the sidebar places it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home: Option<EffectiveHome>,
+    /// A workspace's mood, a theme's code name, when the user gave it one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mood: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub split: Option<Split>,
     /// A split's children's, in order.

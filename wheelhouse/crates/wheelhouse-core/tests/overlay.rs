@@ -485,8 +485,8 @@ fn the_overlay_survives_a_restart_through_the_record() {
     sidebar.remove_slot(worker(), "c").unwrap();
     sidebar.set_slot(worker(), "b", shell("make"), RebindPolicy::Ask).unwrap();
     sidebar.set_slot(worker(), "u:1", shell("lazygit"), RebindPolicy::Replace).unwrap();
-    sidebar.set_workspace_name(worker(), Some("Build".into())).unwrap();
-    sidebar.set_workspace_mood(worker(), Some("calm".into())).unwrap();
+    sidebar.dispatch(Action::RenameWorkspace { workspace: worker(), name: Some("Build".into()) }).unwrap();
+    sidebar.dispatch(Action::SetWorkspaceMood { workspace: worker(), mood: Some("calm".into()) }).unwrap();
     let view = sidebar.arrangement(worker()).unwrap();
     let mut doc = view.doc.clone();
     panel_mut(&mut doc, "left").weight = 0.4;
@@ -588,7 +588,7 @@ fn a_workspace_is_named_by_its_subject_until_the_user_names_it() {
     sidebar.feed(200, [patch(subject(), vec![("display.label".into(), text("Vee 2"))])]);
     assert_eq!(sidebar.overlay(worker()).unwrap().subject_name.as_deref(), Some("Vee 2"));
     // The user's name is kept beside it, not in place of it.
-    sidebar.set_workspace_name(worker(), Some("Mine".into())).unwrap();
+    sidebar.dispatch(Action::RenameWorkspace { workspace: worker(), name: Some("Mine".into()) }).unwrap();
     let overlay = sidebar.overlay(worker()).unwrap();
     assert_eq!((overlay.name.as_deref(), overlay.subject_name.as_deref()), (Some("Mine"), Some("Vee 2")));
     // The provider goes away while the workspace is open: the record keeps

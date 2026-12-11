@@ -255,6 +255,35 @@ uishell_eval_theme_names_from_filter(Arena *arena, String8 filter)
   return result;
 }
 
+// A theme's code name, which a workspace's mood holds: a preset's code
+// (`solarized_dark`) for its display or code name, or a theme file's name.
+// Empty for a name that is no theme.
+internal String8
+uishell_theme_code_from_name(Arena *arena, String8 name)
+{
+  for EachEnumVal(RD_ThemePreset, p)
+  {
+    if(str8_match(name, rd_theme_preset_display_string_table[p], 0) || str8_match(name, rd_theme_preset_code_string_table[p], 0))
+    { return rd_theme_preset_code_string_table[p]; }
+  }
+  String8 code = {0};
+  Temp scratch = scratch_begin(&arena, 1);
+  String8Array names = uishell_eval_theme_names_from_filter(scratch.arena, str8_zero());
+  for(U64 i = 0; i < names.count && !code.size; i++) { if(str8_match(names.v[i], name, 0)) { code = push_str8_copy(arena, name); } }
+  scratch_end(scratch);
+  return code;
+}
+
+// The name settings and the picker show for a theme's code name: a
+// preset's display name, else the code itself (a theme file's name).
+internal String8
+uishell_theme_name_from_code(String8 code)
+{
+  for EachEnumVal(RD_ThemePreset, p)
+  { if(str8_match(code, rd_theme_preset_code_string_table[p], 0)) { return rd_theme_preset_display_string_table[p]; } }
+  return code;
+}
+
 internal UIShell_EvalSchemaChildren
 uishell_eval_schema_children_from_cfg_and_schemas(Arena *arena, CFG_Node *cfg, MD_NodePtrList schemas, E_Key parent_key, String8 filter)
 {

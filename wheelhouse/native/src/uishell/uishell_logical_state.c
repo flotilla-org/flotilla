@@ -222,10 +222,17 @@ uishell_logical_workspace(UIShell_LogicalText *t, U64 depth, CFG_Node *window, C
   // provider changed one the user owns, soft overrides (sizes, tabs) apply,
   // or one names a panel that went.
   String8List extra = {0};
-  String8 mood = cfg_node_child_from_string(owner, str8_lit("theme"))->first->string;
-  if(mood.size) { str8_list_pushf(arena, &extra, " mood=%S", uishell_logical_quote(arena, mood)); }
   RD_WindowState *ws = rd_window_state_from_cfg__existing(window);
   UIShell_SidebarState *state = ws != &rd_nil_window_state ? ws->sidebar : 0;
+  // A workspace's mood is the core's; the window's own panels', which the
+  // core keeps no name or mood for, is its theme setting. Both by code name.
+  B32 own = str8_match(owner->string, str8_lit("window"), 0);
+  WheelhouseOverlay *overlay = !own && state && state->core ?
+    wheelhouse_overlay_get(state->core, uishell_sidebar_workspace(uishell_workspace_id_from_cfg(owner)), 0) : 0;
+  String8 mood = overlay && overlay->has_mood ? push_str8_copy(arena, uishell_sidebar_string(overlay->mood)) :
+                 own ? uishell_theme_code_from_name(arena, cfg_node_child_from_string(owner, str8_lit("theme"))->first->string) : str8_zero();
+  if(mood.size) { str8_list_pushf(arena, &extra, " mood=%S", uishell_logical_quote(arena, mood)); }
+  wheelhouse_overlay_free(overlay);
   U32 flags = state ? uishell_store_arrangement_flags(state, owner) : 0;
   if(flags & WHEELHOUSE_ARRANGEMENT_FLAG_PROVIDER_CHANGED) { str8_list_push(arena, &extra, str8_lit(" provider-changed")); }
   if(flags & WHEELHOUSE_ARRANGEMENT_FLAG_SOFT) { str8_list_push(arena, &extra, str8_lit(" soft")); }

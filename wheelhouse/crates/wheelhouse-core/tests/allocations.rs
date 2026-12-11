@@ -1,0 +1,125 @@
+//! What a host's frame costs in allocations (#676): a counting global
+//! allocator, per thread, around the calls native makes each frame. An idle
+//! frame allocates nothing; a frame that renames a workspace allocates the
+//! same however many frames came before it.
+mod common;
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+use std::hint::black_box;
+
+use common::{entity, patch, text, worker, Feed, CONFIG};
+use wheelhouse_core::sidebar::{Action, HostEffect, Workspace};
+use wheelhouse_core::{Sidebar, WorkspaceId};
+
+struct Counting;
+
+thread_local! {
+    static COUNTING: Cell<bool> = const { Cell::new(false) };
+    static ALLOCATIONS: Cell<u64> = const { Cell::new(0) };
+}
+
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if COUNTING.with(Cell::get) {
+            ALLOCATIONS.with(|n| n.set(n.get() + 1));
+        }
+        System.alloc(layout)
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        if COUNTING.with(Cell::get) {
+            ALLOCATIONS.with(|n| n.set(n.get() + 1));
+        }
+        System.realloc(ptr, layout, size)
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        System.dealloc(ptr, layout)
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+/// The allocations `f` makes on this thread.
+fn allocations(f: impl FnOnce()) -> u64 {
+    ALLOCATIONS.with(|n| n.set(0));
+    COUNTING.with(|c| c.set(true));
+    f();
+    COUNTING.with(|c| c.set(false));
+    ALLOCATIONS.with(Cell::get)
+}
+
+fn local() -> WorkspaceId {
+    "01920a6b-7c3d-7e4f-8a1b-2c3d4e5f6a7d".parse().unwrap()
+}
+
+/// A subject workspace and a local one, open.
+fn session() -> Sidebar {
+    let mut sidebar = Sidebar::new(CONFIG).unwrap();
+    let subject = entity("vessel", "v");
+    sidebar.feed(100, [patch(subject.clone(), &[("action.primary.recipe", text("true")), ("display.label", text("Vee"))])]);
+    let effects = sidebar.dispatch(Action::Activate { entity: subject }).unwrap();
+    let [HostEffect::Materialize { request_id, .. }] = effects[..] else {
+        panic!("expected materialize: {effects:?}");
+    };
+    sidebar.complete(request_id, Ok(Some(worker())));
+    sidebar.dispatch(Action::NewWorkspace { workspace: local(), name: Some("Local".into()), home: Default::default() }).unwrap();
+    sidebar.observe(
+        vec![
+            Workspace { id: worker(), position: 0, name: "Vee".into(), selected: true },
+            Workspace { id: local(), position: 1, name: "Local".into(), selected: false },
+        ],
+        vec![],
+    );
+    sidebar
+}
+
+/// What native's frame asks the core whatever happened (the workspace
+/// store's gate), and when the name generation moved, the overlays it
+/// copies labels and themes from. Returns the generation it saw.
+fn frame(sidebar: &Sidebar, copied: u64) -> u64 {
+    let gate = [sidebar.revision(), sidebar.content_revision(), sidebar.overlay_revision(), sidebar.life_generation()];
+    black_box(gate);
+    let names = sidebar.name_generation();
+    if names != copied {
+        for id in [worker(), local()] {
+            black_box(sidebar.overlay(id).unwrap());
+        }
+    }
+    names
+}
+
+#[test]
+fn an_idle_frame_allocates_nothing() {
+    let sidebar = session();
+    let copied = frame(&sidebar, 0);
+    let idle = allocations(|| {
+        for _ in 0..1000 {
+            assert_eq!(frame(&sidebar, copied), copied);
+        }
+    });
+    eprintln!("1000 idle frames: {idle} allocations");
+    assert_eq!(idle, 0);
+}
+
+#[test]
+fn a_renaming_frame_allocates_the_same_however_many_came_before() {
+    let mut sidebar = session();
+    let mut copied = frame(&sidebar, 0);
+    let mut per_frame = vec![];
+    for n in 0..300u32 {
+        let name = if n % 2 == 0 { "Build" } else { "Notes" };
+        let mood = if n % 3 == 0 { None } else { Some("grove".to_owned()) };
+        per_frame.push(allocations(|| {
+            sidebar.dispatch(Action::RenameWorkspace { workspace: local(), name: Some(name.into()) }).unwrap();
+            sidebar.dispatch(Action::SetWorkspaceMood { workspace: worker(), mood }).unwrap();
+            copied = frame(&sidebar, copied);
+        }));
+    }
+    let (min, max) = (per_frame.iter().min().unwrap(), per_frame.iter().max().unwrap());
+    eprintln!("a renaming frame: {min} to {max} allocations over {} frames", per_frame.len());
+    // The first frames may grow buffers once; after that, no growth.
+    let settled = &per_frame[10..];
+    assert_eq!(settled[..settled.len() / 2].iter().max(), settled[settled.len() / 2..].iter().max(), "{per_frame:?}");
+}

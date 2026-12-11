@@ -230,6 +230,7 @@ Empty fields are left out, and the Semantic Tree has no `bounds`.
   every clip above it, and `active` a window with the keyboard or a
   workspace's focused panel.
 - **workspace:** `name` is the user's name for it, else its subject's.
+  `props.mood` is the theme code name the user gave it, when there is one.
   `props.subject` is its Workspace Subject, `{provider, kind, id}`; a
   workspace without one has `props.home`, its Workspace Home as the sidebar
   places it: `{"home": "group", "id": …}` or `{"home": "project", "id": …}`. Its child
@@ -595,6 +596,8 @@ Automation ID; a field the intent doesn't take is refused.
 | `new-workspace` | `name` (none: the lowest free "Workspace N"), `home` (none: the default group) |
 | `close-workspace` | `workspace`, `keep` (default `false`) |
 | `set-workspace-home` | `workspace`, `home` |
+| `rename-workspace` | `workspace`, `name` (absent or null clears the user's name) |
+| `set-workspace-mood` | `workspace`, `mood`: a theme's code name, such as `solarized_dark`, never its display name (absent or null clears it) |
 | `remove-ended` | `entity`: `{provider, kind, id}` |
 
 `dir` is `left`, `up`, `right` or `down`. A `home` is
@@ -615,8 +618,8 @@ intent's, which is the Core's.
   effects (opening or focusing a workspace, copying a URL) are carried out
   as for a click. The Dashboard part of the Semantic Tree, which will give
   rows their IDs, comes later.
-- **Lifecycle intents** (the last four, #631) open, close, re-home and
-  remove the workspaces of a window, named as for a sidebar intent; the
+- **Lifecycle intents** (the last six, #631 and #676) open, close,
+  re-home, name, give a mood to and remove the workspaces of a window, named as for a sidebar intent; the
   `workspace` they name must be one of that window's, by its
   `workspace/<uuid>`. Wheelhouse applies them as the palette, the + entry
   and a row's close and drop do, carrying out what they open, focus, close
@@ -624,8 +627,10 @@ intent's, which is the Core's.
   workspace's ID: an accepted `new-workspace` answers with it as
   `"workspace": "workspace/<uuid>"`, and the tree at its cursor has it.
   Closing the last open workspace opens a fresh one, as a click does. The
-  Core refuses closing a workspace it hasn't seen open, or a kept one, and
-  removing a subject that hasn't ended.
+  Core refuses closing a workspace it hasn't seen open, or a kept one,
+  clearing the name of a workspace without a subject (it would have none),
+  and removing a subject that hasn't ended; Wheelhouse refuses a mood that
+  names no theme it has.
 
 The UI applies an intent at a frame's end; the request waits for the next
 frame's end, by when what it changed is committed, and then:

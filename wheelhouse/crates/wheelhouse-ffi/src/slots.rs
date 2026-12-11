@@ -875,47 +875,6 @@ pub unsafe extern "C" fn wheelhouse_slot_resolution_clear(
     .unwrap_or(WHEELHOUSE_INVALID)
 }
 
-/// An optional text argument: `has` says whether it is set.
-unsafe fn optional_text(has: u32, text: Text) -> Result<Option<String>, String> {
-    Ok(if has != 0 { Some(text.read()?) } else { None })
-}
-
-/// Set the user's name for a workspace over the provider's (has_name 0
-/// drops it).
-#[no_mangle]
-pub unsafe extern "C" fn wheelhouse_workspace_set_name(
-    h: *mut WheelhouseCore,
-    workspace: WorkspaceIdView,
-    has_name: u32,
-    name: Text,
-    error_out: *mut *mut c_char,
-) -> u32 {
-    run(h, error_out, |h| {
-        let name = optional_text(has_name, name)?;
-        h.sidebar.set_workspace_name(workspace.into(), name)?;
-        Ok(())
-    })
-    .is_some() as u32
-}
-
-/// Set the user's mood for a workspace over the provider's (has_mood 0
-/// drops it).
-#[no_mangle]
-pub unsafe extern "C" fn wheelhouse_workspace_set_mood(
-    h: *mut WheelhouseCore,
-    workspace: WorkspaceIdView,
-    has_mood: u32,
-    mood: Text,
-    error_out: *mut *mut c_char,
-) -> u32 {
-    run(h, error_out, |h| {
-        let mood = optional_text(has_mood, mood)?;
-        h.sidebar.set_workspace_mood(workspace.into(), mood)?;
-        Ok(())
-    })
-    .is_some() as u32
-}
-
 /// A baseline slot the user removed, hidden while the provider's content is
 /// what it was removed against; reattach it to show it again.
 pub const WHEELHOUSE_OVERLAY_TOMBSTONED: u32 = 0;

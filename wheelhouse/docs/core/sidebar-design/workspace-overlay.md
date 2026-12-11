@@ -11,8 +11,10 @@ arrangements](slots-and-arrangements.md). The vocabulary is Wheelhouse's
 `CONTEXT.md`.
 
 The Rust interface is `Sidebar::overlay`, `set_slot`, `remove_slot`,
-`reattach_slot`, `set_workspace_name`, `set_workspace_mood`,
-`set_arrangement`, `resolve_arrangement` and `release_slot_previous`. The C
+`reattach_slot`, `set_arrangement`, `resolve_arrangement` and
+`release_slot_previous`; a workspace's name and mood change by intent,
+`rename-workspace` and `set-workspace-mood` (#676), and `name_generation`
+says when to read them again. The C
 calls are listed in [The host interface](host-interface.md#workspaces); the
 flags are `WheelhouseSlot.flags` and `WheelhouseWorkspaceArrangement.flags`.
 
@@ -158,8 +160,10 @@ workspace:
 
 ## Limits
 
-- The user's name and mood are stored and recorded but not yet shown in
-  the snapshot; the baseline's still come from display facts.
+- The user's name and mood are stored and recorded, and are the
+  workspace's label and theme in Wheelhouse, but not yet shown in the
+  snapshot; the baseline's still come from display facts. A mood is a
+  theme's code name; resolving it to colours is the host's.
 - Nothing exports the edits for a provider yet (Overlay Sync).
 - Flags are not acknowledged separately: the host settles one by editing
   again, reattaching, releasing or resolving.

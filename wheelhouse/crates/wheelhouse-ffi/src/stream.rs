@@ -51,6 +51,8 @@ pub const WHEELHOUSE_INTENT_NEW_WORKSPACE: u32 = 6;
 pub const WHEELHOUSE_INTENT_CLOSE_WORKSPACE: u32 = 7;
 pub const WHEELHOUSE_INTENT_SET_WORKSPACE_HOME: u32 = 8;
 pub const WHEELHOUSE_INTENT_REMOVE_ENDED: u32 = 9;
+pub const WHEELHOUSE_INTENT_RENAME_WORKSPACE: u32 = 10;
+pub const WHEELHOUSE_INTENT_SET_WORKSPACE_MOOD: u32 = 11;
 
 /// What a node's close control offers: nothing; close its workspace and
 /// keep it (CLOSE_WORKSPACE with keep); close and destroy it (without
@@ -655,7 +657,9 @@ pub unsafe extern "C" fn wheelhouse_delta_release(d: *mut WheelhouseDelta) {
 /// `project` (its home; empty: none); CLOSE_WORKSPACE `workspace_id` and
 /// `keep`; SET_WORKSPACE_HOME `workspace_id` and either `group` when
 /// `has_group` (it lives there, with no project) or `project` (empty: none,
-/// leaving its group).
+/// leaving its group). RENAME_WORKSPACE and SET_WORKSPACE_MOOD read
+/// `workspace_id`, and `value`, the name or the mood's theme code name,
+/// when `has_value` (none drops the user's).
 #[repr(C)]
 pub struct IntentView {
     pub kind: u32,
@@ -671,17 +675,19 @@ pub struct IntentView {
     pub project: Text,
 }
 impl IntentView {
+    unsafe fn optional_value(&self) -> Result<Option<String>, String> {
+        Ok(if self.has_value != 0 { Some(self.value.read()?) } else { None })
+    }
+
     unsafe fn read(&self) -> Result<Intent, String> {
         Ok(match self.kind {
             WHEELHOUSE_INTENT_COPY_SUBJECT_URL => Intent::CopySubjectUrl { entity: self.entity.read()? },
             WHEELHOUSE_INTENT_ACTIVATE_PLACEMENT => Intent::ActivatePlacement { key: decode_key(&self.key.read()?)? },
             WHEELHOUSE_INTENT_ACTIVATE => Intent::Activate { entity: self.entity.read()? },
             WHEELHOUSE_INTENT_TOGGLE_PLACEMENT => Intent::TogglePlacement { key: decode_key(&self.key.read()?)? },
-            WHEELHOUSE_INTENT_SET_VARIABLE => Intent::SetVariable {
-                key: decode_key(&self.key.read()?)?,
-                name: self.name.read()?,
-                value: if self.has_value != 0 { Some(self.value.read()?) } else { None },
-            },
+            WHEELHOUSE_INTENT_SET_VARIABLE => {
+                Intent::SetVariable { key: decode_key(&self.key.read()?)?, name: self.name.read()?, value: self.optional_value()? }
+            }
             WHEELHOUSE_INTENT_TOGGLE_DISPLAY_VARIABLE => Intent::ToggleDisplayVariable { name: self.name.read()? },
             WHEELHOUSE_INTENT_NEW_WORKSPACE => Intent::NewWorkspace {
                 workspace: self.workspace_id.into(),
@@ -697,6 +703,12 @@ impl IntentView {
                 },
             },
             WHEELHOUSE_INTENT_REMOVE_ENDED => Intent::RemoveEnded { entity: self.entity.read()? },
+            WHEELHOUSE_INTENT_RENAME_WORKSPACE => {
+                Intent::RenameWorkspace { workspace: self.workspace_id.into(), name: self.optional_value()? }
+            }
+            WHEELHOUSE_INTENT_SET_WORKSPACE_MOOD => {
+                Intent::SetWorkspaceMood { workspace: self.workspace_id.into(), mood: self.optional_value()? }
+            }
             other => return Err(format!("unknown intent kind {other}")),
         })
     }
