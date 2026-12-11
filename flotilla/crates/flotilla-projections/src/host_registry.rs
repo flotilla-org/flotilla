@@ -68,13 +68,6 @@ impl HostRegistry {
         *node == self.local_node.node_id || self.linked.read().await.contains(node)
     }
 
-    /// The other homes linked now.
-    pub async fn linked_homes(&self) -> Vec<NodeId> {
-        let mut homes: Vec<_> = self.linked.read().await.iter().cloned().collect();
-        homes.sort();
-        homes
-    }
-
     /// Records whether `home` is linked, telling subscribers of each of its hosts when that changes.
     pub async fn set_linked(&self, home: &NodeId, linked: bool, emit: &impl Fn(DaemonEvent)) {
         let changed = {

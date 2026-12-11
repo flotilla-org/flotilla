@@ -94,6 +94,22 @@ impl std::ops::Deref for RemoteCommandRouter {
     }
 }
 
+/// Why a call to a command's home did not run it there.
+enum NotRun {
+    /// The home answered, refusing the call.
+    Refused(String),
+    /// The home gave no answer.
+    Unreached(String),
+}
+
+impl From<NotRun> for String {
+    fn from(not_run: NotRun) -> Self {
+        match not_run {
+            NotRun::Refused(reason) | NotRun::Unreached(reason) => reason,
+        }
+    }
+}
+
 /// Where a command runs, and why: its target names the home when it cannot be reached.
 struct Route {
     home: NodeId,
@@ -205,7 +221,8 @@ impl RemoteCommandRouter {
                 let (node_id, result, ran_at) = match called {
                     None => (local, CommandValue::Cancelled, None),
                     Some(Ok(value)) => (home, value, Some(RanAt { host, home_of: about.map(|about| about.record()) })),
-                    Some(Err(reason)) => match about {
+                    Some(Err(NotRun::Refused(message))) => (local, CommandValue::Error { message }, None),
+                    Some(Err(NotRun::Unreached(reason))) => match about {
                         Some(about) => (local, CommandValue::Unreached { record: about.record(), host, reason }, None),
                         None => (local, CommandValue::Error { message: reason }, None),
                     },
@@ -225,16 +242,17 @@ impl RemoteCommandRouter {
         command: Command,
         caller: Option<CommandCaller>,
         progress: &mut (dyn FnMut(CallEvent) + Send),
-    ) -> Result<CommandValue, String> {
-        let calls = self.daemon.owner_calls()?;
+    ) -> Result<CommandValue, NotRun> {
+        let calls = self.daemon.owner_calls().map_err(NotRun::Unreached)?;
         // A command about a record is refused as unreached by the record's host, which names it.
         let about_record = command.about_record().is_some();
         let call = CommandCall { command, on_behalf_of: caller };
         match calls.call(route.home.as_str(), call, progress).await {
             Called::Answered(value) => Ok(self.route_remote_result(*value).await),
-            Called::Incompatible(reason) | Called::Lost(reason) => Err(reason),
-            Called::Unreachable(reason) if about_record => Err(reason),
-            Called::Unreachable(reason) => Err(match &route.target.host {
+            Called::Refused(message) => Err(NotRun::Refused(message)),
+            Called::Incompatible(reason) | Called::Lost(reason) => Err(NotRun::Unreached(reason)),
+            Called::Unreachable(reason) if about_record => Err(NotRun::Unreached(reason)),
+            Called::Unreachable(reason) => Err(NotRun::Unreached(match &route.target.host {
                 TargetHost::ConvoyHome(home) => home.unreachable_message(&reason),
                 TargetHost::Node(origin) if route.target.reason == TargetReason::RecordHome => {
                     format!("resource origin {origin} is unreachable: {reason}")
@@ -243,38 +261,25 @@ impl RemoteCommandRouter {
                     format!("session origin {origin} is unreachable: {reason}")
                 }
                 _ => reason,
-            }),
+            })),
         }
     }
 
-    /// The answer to a query, or the acknowledgement of a mutation, from where it runs.
+    /// The answer to a query, from where it runs.
     pub(super) async fn dispatch_query(&self, command: Command, session_id: uuid::Uuid) -> Result<CommandValue, String> {
         off_frame(|| self.answer(command, session_id)).await
     }
 
-    /// Runs a query or acknowledged mutation where it runs and awaits its answer. Each step is its
+    /// Runs a query where it runs and awaits its answer. Each step is its
     /// own function run off this frame: a debug build's poll frame holds every local of its
     /// function, and resource intents route deep from crew turn delivery.
     #[tracing::instrument(skip_all)]
     async fn answer(&self, mut command: Command, session_id: uuid::Uuid) -> Result<CommandValue, String> {
         let route = off_frame(|| self.route(&mut command)).await?;
         if route.home == *self.daemon.node_id() {
-            return off_frame(|| self.answer_here(command, session_id)).await;
+            return off_frame(|| self.daemon.execute_query(command, session_id)).await;
         }
-        off_frame(|| async { self.call(&route, command, None, &mut |_| {}).await }).await
-    }
-
-    /// Answers a query here, or awaits this daemon's acknowledgement of a mutation.
-    async fn answer_here(&self, command: Command, session_id: uuid::Uuid) -> Result<CommandValue, String> {
-        if command.action.is_query() {
-            return self.daemon.execute_query(command, session_id).await;
-        }
-        let finished = self.daemon.capture_completion();
-        let command_id = self.daemon.execute_for_caller(command, None).await?;
-        match finished.finished(command_id).await {
-            Some(DaemonEvent::CommandFinished { result, .. }) => Ok(result),
-            _ => Err("the daemon stopped before the command finished".into()),
-        }
+        off_frame(|| async { self.call(&route, command, None, &mut |_| {}).await.map_err(String::from) }).await
     }
 
     /// Runs `command` here for a call, streaming its progress until its outcome. A command whose

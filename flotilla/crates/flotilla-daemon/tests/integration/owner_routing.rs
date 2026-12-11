@@ -373,8 +373,7 @@ async fn a_call_about_a_record_homed_elsewhere_is_refused_naming_its_home() {
     let (here, there, _peering, convoy) = convoy_homed_at_the_other(true).await;
     let call = CommandCall { command: Command::builder().action(reconcile_now(&convoy)).build(), on_behalf_of: None };
     let (called, _) = there.call_home(&here.home(), call).await;
-    let Called::Answered(answer) = &called else { panic!("answered by the home asked: {called:?}") };
-    let CommandValue::Error { message } = &**answer else { panic!("refused: {answer:?}") };
+    let Called::Refused(message) = &called else { panic!("refused by the home asked: {called:?}") };
     assert!(message.contains("runs at its home on there") && message.contains(&there.home()), "{message}");
 }
 
