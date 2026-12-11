@@ -1310,6 +1310,13 @@ pub enum CommandAction {
         kind: String,
         name: String,
     },
+    /// A native verb, run at the home holding its subjects, as one home's call: the verb route
+    /// sends it there and answers with what came of it.
+    InvokeVerb {
+        namespace: String,
+        verb: String,
+        invocation: crate::verbs::Invocation,
+    },
     /// The person consumer's pending messages across its role inboxes (#3938).
     PersonInbox {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1492,6 +1499,7 @@ impl Command {
             },
             CommandAction::ConvoyEnsureRoll { .. } => "roll changed ensure configuration",
             CommandAction::ResourceReconcileNow { .. } => "reconcile resource now",
+            CommandAction::InvokeVerb { .. } => "invoke verb",
             CommandAction::PersonInbox { .. } => "list the person's inbox",
             CommandAction::PersonAcknowledge { .. } => "acknowledge a message",
             CommandAction::PersonAnswer { .. } => "answer a message",
@@ -1566,6 +1574,10 @@ pub enum CommandValue {
         resource_kind: String,
         name: String,
         message: String,
+    },
+    /// What a verb invoked at its subjects' home came to.
+    VerbInvoked {
+        invoked: crate::verbs::Invoked,
     },
     ConvoyBriefDelivered {
         #[serde(default, skip_serializing_if = "Option::is_none")]

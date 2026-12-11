@@ -14,11 +14,14 @@ use flotilla_protocol::{
     call::{CallEvent, CommandCall},
     commands::CommandValue,
     result_set::front_door_publication_name,
+    verbs::{Invocation, Status},
     versions::{self, Interface},
     Command, CommandAction, CommandCaller, PrincipalRef, RepoSelector,
 };
 use flotilla_provider_runtime::{ChannelLabel, CommandOutput, CommandRunner, HttpClient};
-use flotilla_resources::{Convoy, Forge, ForgeKind, ForgeSpec, Host, Repository, RepositorySpec, ResourceObject, WorkflowTemplate};
+use flotilla_resources::{
+    Convoy, ConvoyPhase, Forge, ForgeKind, ForgeSpec, Host, Repository, RepositorySpec, ResourceObject, WorkflowTemplate,
+};
 use tender_types::{api::PublicationEntry, Availability};
 
 use crate::logged;
@@ -375,6 +378,63 @@ async fn a_call_about_a_record_homed_elsewhere_is_refused_naming_its_home() {
     let (called, _) = there.call_home(&here.home(), call).await;
     let Called::Refused(message) = &called else { panic!("refused by the home asked: {called:?}") };
     assert!(message.contains("runs at its home on there") && message.contains(&there.home()), "{message}");
+}
+
+/// The address `convoy` is invoked on, as `daemon` holds it.
+async fn subject(daemon: &TestDaemon, convoy: &str) -> String {
+    let record = daemon.get::<Convoy>(convoy).await.expect("the convoy");
+    format!("project:{}/convoy:{}", record.spec.project_ref, record.spec.role)
+}
+
+// A verb invoked by an operator on one host, about a convoy homed on another, runs at the
+// convoy's home for that operator, and answers with the home's outcome.
+#[tokio::test(start_paused = true)]
+async fn a_verb_about_a_record_runs_at_its_home_wherever_it_is_invoked() {
+    let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::INFO);
+    let _logs = tracing::dispatcher::set_default(&dispatch);
+    let (here, there, _peering, convoy) = convoy_homed_at_the_other(true).await;
+    let subject = subject(&here, &convoy).await;
+    let sockets = tempfile::Builder::new().prefix("vh-").tempdir_in("/tmp").expect("socket directory");
+    let socket = sockets.path().join("main.sock");
+    let _serving = here.serve_socket(&socket);
+
+    let (status, answer) = flotilla_daemon_testkit::front_door::invoke_verb(
+        &socket,
+        "convoy.abandon",
+        &subject,
+        serde_json::json!({ "reason": "done with it" }),
+    )
+    .await;
+    assert_eq!((status, &answer["outcomes"]), (200, &serde_json::json!([{ "subject": subject, "status": "done" }])), "{answer}");
+    there
+        .wait("abandoned at its home", |record: &ResourceObject<Convoy>| {
+            record.metadata.name == convoy && record.status.as_ref().is_some_and(|status| status.phase == ConvoyPhase::Abandoned)
+        })
+        .await;
+    // The home ran it for the operator, through the host that called.
+    logged(&logs, &[r#"verb.caller="host:here""#, r#"verb.name="convoy.abandon""#, r#"verb invoked outcomes=[{"subject""#]).await;
+}
+
+// A host called to run a verb about a subject it does not hold, which it sees homed at another
+// host, refuses it naming that home: a call is not passed on.
+#[tokio::test(start_paused = true)]
+async fn a_verb_called_where_its_subject_is_not_homed_is_refused_naming_its_home() {
+    let (here, there, _peering, convoy) = convoy_homed_at_the_other(true).await;
+    let subject = subject(&here, &convoy).await;
+    let invocation = Invocation {
+        invocation: "abandon-once".into(),
+        subjects: vec![subject.clone()],
+        params: serde_json::json!({ "reason": "done with it" }).as_object().cloned().expect("params"),
+    };
+    let action = CommandAction::InvokeVerb { namespace: NAMESPACE.into(), verb: "convoy.abandon".into(), invocation };
+    let call = CommandCall { command: Command::builder().action(action).build(), on_behalf_of: None };
+    let (called, _) = there.call_home(&here.home(), call).await;
+    let Called::Answered(answer) = &called else { panic!("answered by the host called: {called:?}") };
+    let CommandValue::VerbInvoked { invoked } = &**answer else { panic!("the verb's outcomes: {answer:?}") };
+    let [outcome] = invoked.outcomes.as_slice() else { panic!("one outcome: {invoked:?}") };
+    assert_eq!((outcome.subject.as_str(), outcome.status), (subject.as_str(), Status::Refused));
+    let reason = outcome.reason.as_deref().unwrap_or_default();
+    assert!(reason.contains("at its home on there") && reason.contains(&there.home()), "{reason}");
 }
 
 /// Whether `listed` has `home`'s front door available.
