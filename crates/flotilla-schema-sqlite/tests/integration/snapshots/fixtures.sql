@@ -1463,7 +1463,6 @@ CREATE TABLE "vessel_shape" (
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX "vessel_by_launch" ON "vessel" ("convoy", "launch_of", "launch");
 CREATE INDEX "vessel_live" ON "vessel" ("state_since") WHERE "state" IN ('rq', 'rl', 'rg');
-CREATE INDEX "vessel_live_by_host" ON "vessel" ("host") WHERE "state" IN ('rq', 'rl', 'rg');
 CREATE INDEX "vessel_live_by_host_realisation" ON "vessel" ("host", "realisation") WHERE "state" IN ('rq', 'rl', 'rg');
 INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('ve', 'realisation', 'dd', 'Drydock'),

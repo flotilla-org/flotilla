@@ -29,6 +29,7 @@ An optional field that an older record omits is not a shim: absent stays absent.
 | `convoy-phase-anchored-cancelled-alias` | `crates/flotilla-resources/src/convoy.rs`, `ConvoyPhase` | Phases `Anchored` and `Cancelled` | No stored convoy holds them |
 | `convoy-request-role-default` | `crates/flotilla-state-machines/src/machines/convoy.rs`, `ConvoyRequest::role` | A convoy request stored in a Message without its role | No stored Message holds such a request |
 | `convoy-spec-issues-change-request` | `crates/flotilla-resources/src/convoy.rs`, `ConvoySpecRecord` | The pre-subject `issues` and `change_request` fields | No stored convoy spec holds them |
+| `convoy-unstored-branches` | `crates/flotilla-state-machines/src/machines/convoy.rs`, `ConvoySpec::branches` | A launch admitted before its held branches were stored | No open convoy lacks its branches |
 | `convoy-unstored-role` | `crates/flotilla-state-machines/src/machines/convoy.rs`, `ConvoySpec::role`; `crates/flotilla-engine-convoys/src/convoy_records.rs` | A launch admitted before its role was stored | No open convoy lacks a role |
 | `crew-completion-conditions-decoder` | `crates/flotilla-resources/src/workflow_template.rs`, `CrewSpecRecord` | `completion_conditions` and `completion_expectations` | No stored template or frozen convoy snapshot holds them |
 | `crew-home-key-label` | `crates/flotilla-resources/src/workflow_template.rs`, `RETIRED_CREW_HOME_KEY_LABEL` | The interim caller-home label on frozen crews | No stored frozen crew carries it |
@@ -68,6 +69,7 @@ An optional field that an older record omits is not a shim: absent stays absent.
 | `vanish-cause-bare-lost` | `crates/flotilla-state-machines/src/machines/lifecycle.rs`, `VanishCauseRecord` | A bare `Lost` vanish cause | No log holds one |
 | `vessel-policy-ref-aliases` | `crates/flotilla-resources/src/vessel.rs`, `VesselSpec`, `VesselStatus` | `placement_policy_ref`, `observed_policy_ref`, `observed_policy_version` | No stored vessel holds them |
 | `vessel-tearing-down-as-interrupted` | `crates/flotilla-resources/src/vessel.rs`, `VesselPhase` | The retired, unwritten `TearingDown` phase, read as Interrupted | No stored vessel holds it |
+| `vessel-unstored-realisation` | `crates/flotilla-state-machines/src/machines/vessel.rs`, `VesselSpec::realisation` | A lease placed before its realisation was stored | No live lease lacks a realisation |
 | `whole-log-topic-default` | `crates/flotilla-schema/src/event.rs`, `whole_log_topic` | Log entries stored before topics | No stored log entry lacks a topic |
 
 ## Ops entries and project-map manifests

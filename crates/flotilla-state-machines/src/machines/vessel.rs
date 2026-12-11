@@ -80,8 +80,8 @@ pub type Vessel = Lifecycle<VesselKind>;
     kind = "Vessel",
     code = "ve",
     state = LifecycleState,
-    index(name = "live_by_host", eq(host), when(state in [Requested, Realised, Releasing])),
-    // A host's live leases of one realisation: the lease-placing write counts them against its cap.
+    // A host's live leases, of one realisation or (its host prefix) of every one: the lease-placing
+    // write counts them against the host's cap.
     index(name = "live_by_host_realisation", eq(host, realisation), when(state in [Requested, Realised, Releasing])),
     // Live launches, oldest state first: a home's live set.
     index(name = "live", order(state_since), when(state in [Requested, Realised, Releasing])),
