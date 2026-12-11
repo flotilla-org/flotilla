@@ -421,6 +421,7 @@ impl VesselRecords for EngineVessels {
             shape: BTreeMap::new(),
             priority: Priority(0),
             host: Host::new(request.host.clone()),
+            realisation: None,
         };
         self.lifecycles
             .request(&launch_of, spec, Self::now())

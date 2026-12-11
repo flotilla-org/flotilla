@@ -71,6 +71,7 @@ fn every_table_is_strict_and_foreign_keys_hold() {
             "change_items",
             "codes",
             "convoy",
+            "convoy_branches",
             "convoy_duties",
             "convoy_duties_scope_promises",
             "convoy_promises",

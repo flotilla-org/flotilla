@@ -7,9 +7,9 @@ use flotilla_schema::{Edge, Frozen, Records, State, Text, Timestamp};
 use flotilla_state_machines::{
     machines::convoy::{
         Abandon, AbandonCause, AddSeat, AdmissionBytes, Authority, Convoy, ConvoySpec, ConvoyState, ConvoyWorld, Declare, Deliver, Duty,
-        DutyId, DutyScope, FailSeat, Keep, Link, LinkSource, MemoryConvoyWorld, Priority, Progress, Promise, PromiseId, PromiseKind,
-        PromiseKinds, PromiseSource, Reassign, Reject, ReplaceSeat, Resupervise, Retire, RetireDuty, RetireSeat, Retract, Seat, SeatName,
-        SubjectLink, Submission, Submit, Terms, Unlink,
+        DutyId, DutyScope, FailSeat, HeldBranch, Keep, Link, LinkSource, MemoryConvoyWorld, Priority, Progress, Promise, PromiseId,
+        PromiseKind, PromiseKinds, PromiseSource, Reassign, Reject, ReplaceSeat, Resupervise, Retire, RetireDuty, RetireSeat, Retract,
+        Seat, SeatName, SubjectLink, Submission, Submit, Terms, Unlink,
     },
     Ref, Resource,
 };
@@ -62,6 +62,10 @@ fn subject(tc: &TestCase, pick: Pick) -> SubjectLink {
         source: code_enum(tc, pick, &[Claim, Operator, Relay, Branch]),
         unlinked: pick.some(tc, SHAPES / 2),
     }
+}
+
+fn held_branch(tc: &TestCase) -> HeldBranch {
+    HeldBranch { repository: name(tc).into(), branch: name(tc).into() }
 }
 
 fn submission(tc: &TestCase) -> Submission {
@@ -125,6 +129,7 @@ pub fn spec(tc: &TestCase, pick: Pick) -> ConvoySpec {
         priority: Priority(tc.draw(gs::integers::<u32>())),
         kinds: Frozen::new(kinds).expect("freeze"),
         subjects: records(tc, pick.nth(6), 2, |pick| subject(tc, pick)),
+        branches: records(tc, pick.nth(7), 2, |_| held_branch(tc)),
         duties: map(tc, pick.nth(4), 2, |pick, n| (DutyId(small(tc, pick, n)), duty(tc, pick))),
         seats: records(tc, pick.nth(5), 2, |pick| seat(tc, pick)),
         promises,
@@ -203,6 +208,7 @@ pub fn linking(subjects: impl IntoIterator<Item = flotilla_schema::Address>) -> 
         priority: Priority(1),
         kinds: Frozen::new(PromiseKinds::default()).expect("freeze"),
         subjects: links,
+        branches: Records::new(),
         duties: BTreeMap::new(),
         seats,
         promises,
@@ -322,6 +328,7 @@ impl Fixture for Resource<Convoy> {
         let drawn = spec(tc, pick);
         let spec = ConvoySpec {
             subjects: self.spec().subjects.clone(),
+            branches: self.spec().branches.clone(),
             seats: self.spec().seats.clone(),
             promises: self.spec().promises.clone(),
             ..drawn
@@ -333,17 +340,18 @@ impl Fixture for Resource<Convoy> {
         edge(tc, pick, self)
     }
 
-    /// Subject links, seats, promises and each promise's submissions that `before` lacks are
+    /// Subject links, branches, seats, promises and each promise's submissions that `before` lacks are
     /// stamped `version`.
     fn stamped(&self, before: Option<&Resource<Convoy>>, version: u64) -> Resource<Convoy> {
         let spec = self.spec();
         let before_spec = before.map(Resource::spec);
         let subjects = stamp_flat(&spec.subjects, before_spec.map(|before| &before.subjects), version);
+        let branches = stamp_flat(&spec.branches, before_spec.map(|before| &before.branches), version);
         let seats = stamp_flat(&spec.seats, before_spec.map(|before| &before.seats), version);
         let promises = stamp(&spec.promises, before_spec.map(|before| &before.promises), version, |promise, before| Promise {
             submissions: stamp_flat(&promise.submissions, before.map(|before| &before.submissions), version),
             ..promise.clone()
         });
-        self.clone().with_spec(ConvoySpec { subjects, seats, promises, ..spec.clone() })
+        self.clone().with_spec(ConvoySpec { subjects, branches, seats, promises, ..spec.clone() })
     }
 }
