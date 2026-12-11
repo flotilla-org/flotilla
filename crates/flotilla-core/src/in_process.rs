@@ -39,8 +39,6 @@ pub use projection_ports::DecidedAgentSessions;
 
 use flotilla_daemon_api::action_events;
 use flotilla_daemon_api::action_namespace;
-#[path = "attach.rs"]
-mod attach;
 mod checkout_providers;
 mod composed_attentions;
 pub mod decided;
@@ -72,7 +70,6 @@ use std::{
 };
 
 use async_trait::async_trait;
-use attach::AttachResolver;
 #[cfg(test)]
 use flotilla_admission::convoy_admission::PlacementResolution;
 use flotilla_admission::convoy_admission::PreparedConvoyAdmission;
@@ -81,17 +78,15 @@ use flotilla_resources::convoy_address::RoleAddress;
 mod merge_check;
 mod repository_discovery;
 use flotilla_change_request::ChangeRequestTracker;
-use flotilla_projections::ports::ResolvedAttach;
 use flotilla_protocol::{
-    commands::{AttachMode, RepositoryIdentityChange},
+    commands::RepositoryIdentityChange,
     qualified_path::QualifiedPath,
     result_set::{ConvoyChangeRequest, Rows},
-    AttachBinding, CanonicalHostId, CliListKind, CliListResponse, CliListRow, Command, CommandAction, CommandValue, ConvoyExplanation,
-    CrewCommandContext, CrewListResponse, DaemonEvent, DispatchQueueResponse, EnvironmentId, FleetHealthResponse, FleetListResponse,
-    FulfilmentListResponse, HostListResponse, HostName, HostProviderStatus, HostProvidersResponse, HostStatusResponse, HostSummary, NodeId,
-    NodeInfo, PrincipalRef, ProjectListResponse, ProviderData, ProviderInfo, QueryCursor, RepoIdentity, RepoInfo, RepoProvidersResponse,
-    RepoSummary, ResolvedAttachPlan, ResourceRef, StatusResponse, StreamKey, SurfaceDeclaration, AGENT_ADAPTER_PROVIDER_CATEGORY,
-    TERMINAL_POOL_PROVIDER_CATEGORY,
+    CanonicalHostId, CliListKind, CliListResponse, CliListRow, Command, CommandAction, CommandValue, ConvoyExplanation, CrewCommandContext,
+    CrewListResponse, DaemonEvent, DispatchQueueResponse, EnvironmentId, FleetHealthResponse, FleetListResponse, FulfilmentListResponse,
+    HostListResponse, HostName, HostProviderStatus, HostProvidersResponse, HostStatusResponse, HostSummary, NodeId, NodeInfo, PrincipalRef,
+    ProjectListResponse, ProviderData, ProviderInfo, QueryCursor, RepoIdentity, RepoInfo, RepoProvidersResponse, RepoSummary, ResourceRef,
+    StatusResponse, StreamKey, SurfaceDeclaration, AGENT_ADAPTER_PROVIDER_CATEGORY, TERMINAL_POOL_PROVIDER_CATEGORY,
 };
 use flotilla_resources::{
     host_direct_environment_name, observed_change_request_subjects, ChangeRequest as ResourceChangeRequest,
@@ -99,8 +94,7 @@ use flotilla_resources::{
     ConvoyStatusPatch, CredentialConsumer, CredentialGrant, CredentialSource, CredentialSpec, Forge, ForgeKind, FulfilmentKind,
     Host as ResourceHost, InputMeta, IssueSourceResolution, IssueSourceUnavailable, LandingCredentialScope, ObservedChangeRequestState,
     Project, ReadWatchEvent, Repository, RepositoryIdentity, RepositoryKey, RepositorySpec, ResourceError, ResourceObject,
-    ResourceProvenance, SystemClock, TerminalSessionTarget, TurnDeliveryRung, WorkPhase as ResourceWorkPhase, WorkflowTemplate,
-    WorkflowTemplateSpec, CONVOY_LABEL,
+    ResourceProvenance, SystemClock, TerminalSessionTarget, TurnDeliveryRung, WorkflowTemplate, WorkflowTemplateSpec,
 };
 #[cfg(test)]
 use flotilla_resources::{ConditionValue, TerminalSessionIdentity};
@@ -679,31 +673,6 @@ const COMMANDS: &str = "commands";
 /// The caller the daemon's composition and its runtime's start read as.
 pub const DAEMON_STARTUP: &str = "daemon startup";
 
-const CONVOY_ATTACH_WAIT: Duration = Duration::from_secs(60);
-
-fn convoy_start_failure(convoy: &ResourceObject<ResourceConvoy>) -> Option<String> {
-    let role = if convoy.spec.role.is_empty() { &convoy.metadata.name } else { &convoy.spec.role };
-    let identity = format!("{role}@{}", convoy.spec.project_ref);
-    let status = convoy.status.as_ref()?;
-    if let Some((work, state)) = status.work.iter().find(|(_, state)| state.phase == ResourceWorkPhase::Failed) {
-        let detail = state.message.as_deref().filter(|message| !message.trim().is_empty()).unwrap_or("work failed without a message");
-        return Some(format!("convoy {identity} failed while starting work {work}: {detail}"));
-    }
-    match status.phase {
-        flotilla_resources::ConvoyPhase::Failed => Some(match status.message.as_deref().filter(|message| !message.trim().is_empty()) {
-            Some(message) => format!("convoy {identity} failed while starting: {message}"),
-            None => format!("convoy {identity} failed while starting"),
-        }),
-        flotilla_resources::ConvoyPhase::Pending
-        | flotilla_resources::ConvoyPhase::Active
-        | flotilla_resources::ConvoyPhase::Interrupted
-        | flotilla_resources::ConvoyPhase::Landing
-        | flotilla_resources::ConvoyPhase::Landed
-        | flotilla_resources::ConvoyPhase::Abandoned
-        | flotilla_resources::ConvoyPhase::Ended => None,
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExistingConvoyTarget {
     pub home: HostName,
@@ -962,20 +931,12 @@ pub trait OperatorReconciler: Send + Sync {
 }
 
 /// #3792: a session on an SSH host runs in its vessel's drydock agent,
-/// which the daemon runtime owns. Its files and its attach go through that
-/// agent; each method answers `None` for a session elsewhere.
+/// which the daemon runtime owns. Its files go through that agent; each
+/// method answers `None` for a session elsewhere.
 #[async_trait]
 pub trait SshHostVesselAccess: Send + Sync {
     /// The runner for commands and files in the session's vessel.
     async fn runner(&self, spec: TerminalSessionTarget<'_>) -> Option<Result<Arc<dyn CommandRunner>, String>>;
-    /// Attach to the session's cleat through its vessel's agent: a local
-    /// socket forwarded to the vessel's cleat, and the session's name there.
-    async fn attach(
-        &self,
-        spec: TerminalSessionTarget<'_>,
-        session_id: &str,
-        seat: AttachMode,
-    ) -> Option<Result<(std::path::PathBuf, String), String>>;
 }
 
 #[async_trait]
@@ -2799,14 +2760,6 @@ impl InProcessDaemon {
         self.surfaces.principal(surface_id)
     }
 
-    fn should_auto_attach(&self, requested: flotilla_protocol::ConvoyAutoAttach) -> bool {
-        match requested {
-            flotilla_protocol::ConvoyAutoAttach::Always => true,
-            flotilla_protocol::ConvoyAutoAttach::Never => false,
-            flotilla_protocol::ConvoyAutoAttach::Default => self.config.load_config().convoy.auto_attach.unwrap_or(true),
-        }
-    }
-
     pub async fn disconnect_surface(&self, surface_id: uuid::Uuid) -> Result<(), String> {
         self.surfaces.disconnect(surface_id);
         Ok(())
@@ -3831,25 +3784,9 @@ impl InProcessDaemon {
                 message: format!("namespace `{requested_namespace}` is not served by this daemon (configured namespace: `{namespace}`)"),
             };
         }
-        let auto_attach = self.should_auto_attach(intent.auto_attach);
         match self.admit_convoy_start(&namespace, &intent, &dispatching_principal_ref).await {
-            Ok((record_name, address, naming, mut warnings)) if auto_attach => {
-                match self.wait_for_convoy_attach(&namespace, &record_name, &address).await {
-                    Ok((resolved, notice)) => {
-                        warnings.extend(notice);
-                        flotilla_protocol::CommandValue::ConvoyStarted {
-                            name: address,
-                            warnings,
-                            naming,
-                            binding: resolved.as_ref().and_then(|resolved| resolved.binding.clone()),
-                            attach_plan: resolved.map(|resolved| resolved.plan),
-                        }
-                    }
-                    Err(message) => flotilla_protocol::CommandValue::Error { message },
-                }
-            }
             Ok((_record_name, address, naming, warnings)) => {
-                flotilla_protocol::CommandValue::ConvoyStarted { name: address, naming, warnings, attach_plan: None, binding: None }
+                flotilla_protocol::CommandValue::ConvoyStarted { name: address, naming, warnings }
             }
             Err(message) => flotilla_protocol::CommandValue::Error { message },
         }
@@ -3870,160 +3807,6 @@ impl InProcessDaemon {
         }
         self.admission.clear_pending(&key).await;
         self.finish_context_free_command(command_id, empty_repo_identity(), result);
-    }
-
-    async fn wait_for_convoy_attach(
-        &self,
-        namespace: &str,
-        name: &str,
-        address: &str,
-    ) -> Result<(Option<ResolvedAttach>, Option<String>), String> {
-        let convoys = self.listed::<ResourceConvoy>();
-        // Watch before reading: an engine-served kind's watch cannot resume from a listing, so a
-        // failure written between a read and a later watch would reach neither. A crew's session
-        // becomes attachable by its own write, which the sessions' watch hears.
-        let mut watch =
-            convoys.watch(namespace).await.map_err(|error| format!("watch convoy {address} while waiting to attach: {error}"))?;
-        let mut sessions = self
-            .listed::<flotilla_resources::TerminalSession>()
-            .watch(namespace)
-            .await
-            .map_err(|error| format!("watch crew sessions of convoy {address} while waiting to attach: {error}"))?;
-        // Read by name: a launch that ended and retired has left the listing.
-        let held = match convoys.get(namespace, name).await {
-            Ok(convoy) => Some(convoy),
-            Err(ResourceError::NotFound { .. }) => None,
-            Err(error) => return Err(format!("watch convoy {address} while waiting to attach: {error}")),
-        };
-        if let Some(message) = held.as_ref().and_then(convoy_start_failure) {
-            return Err(message);
-        }
-        let deadline = tokio::time::Instant::now() + CONVOY_ATTACH_WAIT;
-        // A try's refusal says only what blocks it now: the deadline's try reports its own.
-        if let Ok(resolved) = self.resolve_attach_command_internal(name).await {
-            return Ok((Some(resolved), None));
-        }
-
-        loop {
-            tokio::select! {
-                event = sessions.next() => {
-                    match event {
-                        Some(Ok(
-                            flotilla_resources::ReadWatchEvent::Added(session)
-                            | flotilla_resources::ReadWatchEvent::Modified(session)
-                            | flotilla_resources::ReadWatchEvent::Deleted(session),
-                        )) if session.object.metadata.labels.get(CONVOY_LABEL).is_some_and(|convoy| convoy == name) => {}
-                        Some(Ok(_)) => continue,
-                        Some(Err(error)) => {
-                            return Ok((None, Some(format!(
-                                "convoy {address} started, but its crew sessions could not be followed ({error}); attach later with `flotilla attach {address}`"
-                            ))));
-                        }
-                        None => {
-                            return Ok((None, Some(format!(
-                                "convoy {address} started, but its crew sessions' watch ended; attach later with `flotilla attach {address}`"
-                            ))));
-                        }
-                    }
-                }
-                event = watch.next() => {
-                    match event {
-                        // This home's own record, as the convoy is read by name.
-                        Some(Ok(flotilla_resources::ReadWatchEvent::Added(convoy) | flotilla_resources::ReadWatchEvent::Modified(convoy)))
-                            if convoy.object.metadata.name == name && matches!(convoy.provenance, ResourceProvenance::Local) =>
-                        {
-                            if let Some(message) = convoy_start_failure(&convoy.object) {
-                                return Err(message);
-                            }
-                        }
-                        Some(Ok(flotilla_resources::ReadWatchEvent::Deleted(convoy)))
-                            if convoy.object.metadata.name == name && matches!(convoy.provenance, ResourceProvenance::Local) =>
-                        {
-                            return Err(format!("convoy {address} was deleted while waiting for a crew session"));
-                        }
-                        Some(Ok(_)) => continue,
-                        Some(Err(error)) => return Err(format!("watch convoy {address} while waiting to attach: {error}")),
-                        None => return Err(format!("convoy {address} status watch ended while waiting to attach")),
-                    }
-                }
-                _ = tokio::time::sleep_until(deadline) => {
-                    // Read current state: a queued watch event must not hide a failure
-                    // or deletion when the attach deadline fires at the same instant.
-                    let convoy = convoys.get(namespace, name).await.map_err(|error| match error {
-                        ResourceError::NotFound { .. } => format!("convoy {address} was deleted while waiting for a crew session"),
-                        error => format!("read convoy {address} while waiting to attach: {error}"),
-                    })?;
-                    if let Some(message) = convoy_start_failure(&convoy) {
-                        return Err(message);
-                    }
-                    let unattached = match self.resolve_attach_command_internal(name).await {
-                        Ok(resolved) => return Ok((Some(resolved), None)),
-                        Err(error) => error,
-                    };
-                    let stage = self.convoy_start_stage(namespace, &convoy).await?;
-                    return Ok((None, Some(format!(
-                        "convoy {address} is still starting: {stage}; it cannot be attached yet: {unattached}; attach later with `flotilla attach {address}`"
-                    ))));
-                }
-            }
-            if let Ok(resolved) = self.resolve_attach_command_internal(name).await {
-                return Ok((Some(resolved), None));
-            }
-        }
-    }
-
-    async fn convoy_start_stage(&self, namespace: &str, convoy: &ResourceObject<ResourceConvoy>) -> Result<String, String> {
-        let labelled = flotilla_store::StoreQuery {
-            labels: BTreeMap::from([(CONVOY_LABEL.to_string(), convoy.metadata.name.clone())]),
-            ..Default::default()
-        };
-        let vessels = self
-            .listed::<flotilla_resources::Vessel>()
-            .query(namespace, &labelled)
-            .await
-            .map_err(|error| format!("read convoy vessels while waiting to attach: {error}"))?;
-        let mut stages = Vec::new();
-        // Labels select the candidates; the spec confirms ownership before a
-        // vessel's status can describe (or fail) this convoy's start.
-        for vessel in vessels.iter().map(|vessel| &vessel.object).filter(|vessel| vessel.spec.convoy_ref == convoy.metadata.name) {
-            let stage = match vessel.status.as_ref() {
-                Some(status) => {
-                    if status.phase == flotilla_resources::VesselPhase::Failed {
-                        return Err(format!(
-                            "convoy vessel {} failed while starting: {}",
-                            vessel.spec.vessel_name,
-                            status.message.as_deref().unwrap_or("vessel failed without a message")
-                        ));
-                    }
-                    status.message.clone().unwrap_or_else(|| match status.phase {
-                        flotilla_resources::VesselPhase::Ready => "waiting for its terminal session".into(),
-                        flotilla_resources::VesselPhase::Pending => "waiting for placement and its environment".into(),
-                        flotilla_resources::VesselPhase::Provisioning => "provisioning its environment and checkouts".into(),
-                        flotilla_resources::VesselPhase::Interrupted => "interrupted; waiting for recovery".into(),
-                        flotilla_resources::VesselPhase::Lost => "lost; waiting for recovery".into(),
-                        flotilla_resources::VesselPhase::Released => "released".into(),
-                        flotilla_resources::VesselPhase::Failed => unreachable!("failed vessels return above"),
-                    })
-                }
-                None => "waiting for its environment".into(),
-            };
-            stages.push(format!("vessel {}: {stage}", vessel.spec.vessel_name));
-        }
-        let phase = match convoy.status.as_ref().map(|status| status.phase).unwrap_or_default() {
-            flotilla_resources::ConvoyPhase::Pending => "pending",
-            flotilla_resources::ConvoyPhase::Active => "active",
-            flotilla_resources::ConvoyPhase::Interrupted => "interrupted",
-            flotilla_resources::ConvoyPhase::Landing => "landing",
-            flotilla_resources::ConvoyPhase::Landed => "landed",
-            flotilla_resources::ConvoyPhase::Failed => "failed",
-            flotilla_resources::ConvoyPhase::Abandoned => "abandoned",
-            flotilla_resources::ConvoyPhase::Ended => "ended",
-        };
-        let detail = convoy.status.as_ref().and_then(|status| status.message.as_deref());
-        if stages.is_empty() {
-            stages.push("waiting for its vessel and environment".into());
-        }
-        Ok(format!("{phase}{}; {}", detail.map(|detail| format!(": {detail}")).unwrap_or_default(), stages.join("; ")))
     }
 
     fn project_service(&self) -> ProjectService<'_> {
@@ -5225,54 +5008,6 @@ impl InProcessDaemon {
         self.crew.reconcile_pending_supervisor_turns_once(namespace).await
     }
 
-    fn attach_resolver(&self) -> AttachResolver<'_> {
-        AttachResolver {
-            resource_reads: &self.resource_reads,
-            discovered_checkouts: &self.discovered_checkouts,
-            aggregator_projection_state: &self.aggregator_projection_state,
-            config: &self.config,
-            host_registry: &self.host_registry,
-            environment_manager: &self.environment_manager,
-            discovery: &self.discovery,
-            local_environment_id: &self.local_environment_id,
-            host_name: &self.host_name,
-            namespace: &self.provisioning_namespace,
-            lifecycle_reads: self.lifecycle_reads.as_ref(),
-            ssh_host_vessels: self.ssh_host_vessels.read().expect("SSH host vessels lock poisoned").clone(),
-        }
-    }
-
-    pub async fn resolve_attach_command_internal(&self, reference: &str) -> Result<ResolvedAttach, String> {
-        self.attach_resolver().resolve_attach(reference, None, false, AttachMode::Shared, None).await
-    }
-
-    pub async fn resolve_attach_command_on_host_internal(
-        &self,
-        reference: &str,
-        host: Option<&HostName>,
-    ) -> Result<ResolvedAttach, String> {
-        self.attach_resolver().resolve_attach(reference, host, false, AttachMode::Shared, None).await
-    }
-
-    async fn resolve_attach_with_context(
-        &self,
-        reference: &str,
-        host: Option<&HostName>,
-        transient: bool,
-        mode: AttachMode,
-        project_context: Option<&str>,
-    ) -> Result<ResolvedAttach, String> {
-        self.attach_resolver().resolve_attach(reference, host, transient, mode, project_context).await
-    }
-
-    pub async fn resolve_transient_attach_command_internal(
-        &self,
-        reference: &str,
-        host: Option<&HostName>,
-    ) -> Result<ResolvedAttach, String> {
-        self.attach_resolver().resolve_transient(reference, host).await
-    }
-
     /// The home root of an existing resource addressed by a mutation. New
     /// resources have no origin yet and are authored by the selected host.
     pub async fn resource_mutation_origin(&self, action: &flotilla_protocol::CommandAction) -> Result<Option<NodeId>, String> {
@@ -5551,15 +5286,6 @@ impl InProcessDaemon {
             ResourceProvenance::Local => self.node_id.clone(),
             ResourceProvenance::Replica { origin_root, .. } => origin_root.clone(),
         }))
-    }
-
-    pub async fn route_remote_attach_binding(&self, binding: &AttachBinding) -> Result<ResolvedAttachPlan, String> {
-        self.attach_resolver().route_remote_attach_binding(binding).await
-    }
-
-    #[cfg(test)]
-    async fn target_host_for_resource_ref(&self, namespace: &str, host_ref: &str) -> Result<HostName, String> {
-        self.attach_resolver().target_host_for_resource_ref(namespace, host_ref).await
     }
 
     pub async fn canonical_host_id_internal(&self, namespace: &str, host_ref: &str) -> Result<CanonicalHostId, String> {
@@ -6289,9 +6015,6 @@ impl projections_actions::ProjectionsActionPort for InProcessDaemon {
     async fn provisioning_namespace(&self) -> String {
         InProcessDaemon::provisioning_namespace(self).await
     }
-    async fn attach_project_context(&self, selector: Option<&flotilla_protocol::RepoSelector>) -> Result<Option<String>, String> {
-        self.attach_resolver().attach_project_context(selector).await
-    }
     async fn scoped_fleet_list(
         &self,
         project: Option<&str>,
@@ -6302,16 +6025,6 @@ impl projections_actions::ProjectionsActionPort for InProcessDaemon {
     }
     async fn resolve_repository_selector(&self, selector: &flotilla_protocol::RepoSelector) -> Result<Option<RepositoryKey>, String> {
         self.resolve_repository_selector(selector).await
-    }
-    async fn resolve_attach_with_context(
-        &self,
-        reference: &str,
-        host: Option<&HostName>,
-        transient: bool,
-        mode: AttachMode,
-        project_context: Option<&str>,
-    ) -> Result<ResolvedAttach, String> {
-        self.resolve_attach_with_context(reference, host, transient, mode, project_context).await
     }
     async fn list_projects_internal(&self) -> Result<ProjectListResponse, String> {
         self.list_projects_internal().await

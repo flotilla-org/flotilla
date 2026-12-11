@@ -600,8 +600,6 @@ fn convoy_explanation_shows_reserved_platform_fallback_without_escalation() {
         name: "triage-label@flotilla".into(),
         naming: None,
         warnings: explanation.warnings.clone(),
-        attach_plan: None,
-        binding: None,
     });
     assert!(started.contains(&format!("\nWarning: {}", explanation.warnings[0])));
 
@@ -1078,13 +1076,8 @@ fn dispatch_score_formats_fallback_and_positive_share() {
 #[test]
 fn slow_convoy_start_prints_attach_later_hint() {
     let notice = "convoy coder@flotilla is still starting: pending; vessel work: provisioning its environment and checkouts; attach later with `flotilla attach coder@flotilla`";
-    let output = format_command_result(&CommandValue::ConvoyStarted {
-        name: "coder@flotilla".into(),
-        naming: None,
-        warnings: vec![notice.into()],
-        attach_plan: None,
-        binding: None,
-    });
+    let output =
+        format_command_result(&CommandValue::ConvoyStarted { name: "coder@flotilla".into(), naming: None, warnings: vec![notice.into()] });
     assert_eq!(output, format!("convoy started: coder@flotilla\nWarning: {notice}"));
 }
 

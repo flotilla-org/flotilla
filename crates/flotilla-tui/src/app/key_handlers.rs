@@ -145,14 +145,6 @@ impl App {
 
     pub(super) fn execute_table_intent(&mut self, intent: TableIntent) {
         let (mut command, host) = match intent {
-            TableIntent::AttachPane { reference, host } => {
-                self.proto_commands.push(self.command(CommandAction::AttachTransient {
-                    reference,
-                    host: Some(host),
-                    mode: flotilla_protocol::commands::AttachMode::Shared,
-                }));
-                return;
-            }
             TableIntent::OpenChangeRequest { id, repository_key, host } => {
                 let Some(repo_identity) = self
                     .model

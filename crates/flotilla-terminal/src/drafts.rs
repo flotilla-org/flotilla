@@ -96,7 +96,6 @@ mod tests {
 
     use async_trait::async_trait;
     use flotilla_paths::path_context::ExecutionEnvironmentPath;
-    use flotilla_protocol::arg::Arg;
 
     use super::*;
     use crate::{TerminalEnvVars, TerminalSession, TerminalSessionTag};
@@ -150,9 +149,6 @@ mod tests {
             _: &[TerminalSessionTag],
         ) -> Result<(), String> {
             Ok(())
-        }
-        fn attach_args(&self, _: &str, _: &ExecutionEnvironmentPath, _: &TerminalEnvVars) -> Result<Vec<Arg>, String> {
-            Ok(Vec::new())
         }
         async fn kill_session(&self, _: &str) -> Result<(), String> {
             Ok(())

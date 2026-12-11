@@ -248,7 +248,7 @@ impl RemoteCommandRouter {
         let about_record = command.about_record().is_some();
         let call = CommandCall { command, on_behalf_of: caller };
         match calls.call(route.home.as_str(), call, progress).await {
-            Called::Answered(value) => Ok(self.route_remote_result(*value).await),
+            Called::Answered(value) => Ok(*value),
             Called::Refused(message) => Err(NotRun::Refused(message)),
             Called::Incompatible(reason) | Called::Lost(reason) => Err(NotRun::Unreached(reason)),
             Called::Unreachable(reason) if about_record => Err(NotRun::Unreached(reason)),
@@ -370,22 +370,6 @@ impl RemoteCommandRouter {
     #[tracing::instrument(skip_all)]
     pub(super) async fn dispatch_cancel_typed(&self, command_id: u64) -> Result<(), DispatcherError> {
         self.daemon.cancel_typed(command_id).await
-    }
-
-    async fn route_remote_result(&self, result: CommandValue) -> CommandValue {
-        let CommandValue::ConvoyStarted { name, naming, warnings, attach_plan, binding } = result else {
-            return result;
-        };
-        let Some(binding) = binding else {
-            return CommandValue::ConvoyStarted { name, naming, warnings, attach_plan, binding: None };
-        };
-        if attach_plan.is_none() || binding.host == *self.daemon.host_name() {
-            return CommandValue::ConvoyStarted { name, naming, warnings, attach_plan, binding: Some(binding) };
-        }
-        match self.daemon.route_remote_attach_binding(&binding).await {
-            Ok(plan) => CommandValue::ConvoyStarted { name, naming, warnings, attach_plan: Some(plan), binding: Some(binding) },
-            Err(message) => CommandValue::Error { message: format!("convoy {name} started, but remote attach routing failed: {message}") },
-        }
     }
 
     /// Resolves a crew command's context to its routing context, so the command reaches the

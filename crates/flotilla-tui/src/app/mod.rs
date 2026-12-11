@@ -391,13 +391,14 @@ pub(crate) struct RecentCommandFinish {
 }
 
 /// Command lifecycle events are broadcast to every TUI. Only the TUI that
-/// dispatched a command may run its local terminal attach effect. The finish
-/// event can arrive before the execute acknowledgement supplies its ID.
+/// dispatched a convoy start, asking to attach to it, views the convoy it
+/// started. The finish event can arrive before the execute acknowledgement
+/// supplies its ID.
 #[derive(Default)]
 pub(crate) struct LocalAttachEffects {
     pending_acks: usize,
     acknowledged: HashSet<u64>,
-    finished_before_ack: HashMap<u64, Option<flotilla_protocol::ResolvedAttachPlan>>,
+    finished_before_ack: HashMap<u64, Option<String>>,
 }
 
 impl LocalAttachEffects {
@@ -405,16 +406,19 @@ impl LocalAttachEffects {
         self.pending_acks += 1;
     }
 
-    pub(crate) fn acknowledge(&mut self, result: &Result<u64, String>) -> Option<flotilla_protocol::ResolvedAttachPlan> {
+    /// The convoy to view once `result` acknowledges a dispatch that asked to `attach`.
+    pub(crate) fn acknowledge(&mut self, result: &Result<u64, String>, attach: bool) -> Option<String> {
         if self.pending_acks == 0 {
             return None;
         }
         self.pending_acks -= 1;
-        let plan = match result {
+        let convoy = match result {
             Ok(command_id) => match self.finished_before_ack.remove(command_id) {
-                Some(plan) => plan,
+                Some(convoy) => convoy.filter(|_| attach),
                 None => {
-                    self.acknowledged.insert(*command_id);
+                    if attach {
+                        self.acknowledged.insert(*command_id);
+                    }
                     None
                 }
             },
@@ -423,19 +427,16 @@ impl LocalAttachEffects {
         if self.pending_acks == 0 {
             self.finished_before_ack.clear();
         }
-        plan
+        convoy
     }
 
-    pub(crate) fn finish(
-        &mut self,
-        command_id: u64,
-        plan: Option<flotilla_protocol::ResolvedAttachPlan>,
-    ) -> Option<flotilla_protocol::ResolvedAttachPlan> {
+    /// The convoy to view once `command_id` finishes, having started `started`.
+    pub(crate) fn finish(&mut self, command_id: u64, started: Option<String>) -> Option<String> {
         if self.acknowledged.remove(&command_id) {
-            return plan;
+            return started;
         }
         if self.pending_acks > 0 {
-            self.finished_before_ack.insert(command_id, plan);
+            self.finished_before_ack.insert(command_id, started);
         }
         None
     }
@@ -493,9 +494,12 @@ pub struct App {
     /// Set when the open-view set changed and the daemon subscription no
     /// longer matches it. The event loop re-subscribes and clears this.
     pub subscriptions_dirty: bool,
-    /// A resolved pane attach waiting for the event loop to leave raw mode,
-    /// run it as a child process, and then restore the TUI.
-    pub pending_attach_plan: Option<flotilla_protocol::ResolvedAttachPlan>,
+    /// A convoy this TUI started, waiting for the event loop to leave raw
+    /// mode, view it with `flotilla attach --follow`, and then restore the TUI.
+    pub pending_attach: Option<String>,
+    /// The `flotilla` options that reach this TUI's daemon, passed to the viewer it runs; none
+    /// when the daemon is another host's, whose sessions this host's viewer does not reach.
+    pub viewer_args: Option<Vec<std::ffi::OsString>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -595,7 +599,8 @@ impl App {
             pending_repo_opens: Vec::new(),
             query_seqs: HashMap::new(),
             subscriptions_dirty: true,
-            pending_attach_plan: None,
+            pending_attach: None,
+            viewer_args: None,
             local_attach_effects: LocalAttachEffects::default(),
         }
     }
@@ -1093,12 +1098,12 @@ impl App {
                         _ => None,
                     };
                     let project_issue_start = self.command_project_issue_starts.remove(&command_id);
-                    let attach_plan = match &result {
-                        CommandValue::ConvoyStarted { attach_plan, .. } => attach_plan.clone(),
+                    let started = match &result {
+                        CommandValue::ConvoyStarted { name, .. } => Some(name.clone()),
                         _ => None,
                     };
-                    if let Some(plan) = self.local_attach_effects.finish(command_id, attach_plan) {
-                        self.pending_attach_plan = Some(plan);
+                    if let Some(convoy) = self.local_attach_effects.finish(command_id, started) {
+                        self.pending_attach = Some(convoy);
                     }
                     executor::handle_result(result.clone(), self);
                     if let Some(ctx) = project_issue_start {
@@ -1434,13 +1439,7 @@ mod command_effect_tests {
             node_id: NodeId::new("node-local-test"),
             repo_identity,
             repo: None,
-            result: CommandValue::ConvoyStarted {
-                warnings: Vec::new(),
-                naming: None,
-                name: "codex-auth-fail-loud".into(),
-                attach_plan: Some(flotilla_protocol::ResolvedAttachPlan::shell_command("cleat attach vessel")),
-                binding: None,
-            },
+            result: CommandValue::ConvoyStarted { warnings: Vec::new(), naming: None, name: "codex-auth-fail-loud".into() },
             ran_at: None,
         });
     }
@@ -1450,18 +1449,18 @@ mod command_effect_tests {
         let mut observer = stub_app();
         observer.local_attach_effects.begin();
         broadcast_convoy_start(&mut observer);
-        assert!(observer.pending_attach_plan.is_none());
-        executor::handle_dispatch_completion(observer.session_id, Ok(43), None, &mut observer);
-        assert!(observer.pending_attach_plan.is_none());
+        assert!(observer.pending_attach.is_none());
+        executor::handle_dispatch_completion(observer.session_id, Ok(43), None, true, &mut observer);
+        assert!(observer.pending_attach.is_none());
     }
 
     #[test]
     fn initiating_tui_attaches_when_acknowledgement_arrives_first() {
         let mut initiator = stub_app();
         initiator.local_attach_effects.begin();
-        executor::handle_dispatch_completion(initiator.session_id, Ok(42), None, &mut initiator);
+        executor::handle_dispatch_completion(initiator.session_id, Ok(42), None, true, &mut initiator);
         broadcast_convoy_start(&mut initiator);
-        assert!(initiator.pending_attach_plan.is_some());
+        assert!(initiator.pending_attach.is_some());
     }
 
     #[test]
@@ -1469,8 +1468,8 @@ mod command_effect_tests {
         let mut initiator = stub_app();
         initiator.local_attach_effects.begin();
         broadcast_convoy_start(&mut initiator);
-        assert!(initiator.pending_attach_plan.is_none());
-        executor::handle_dispatch_completion(initiator.session_id, Ok(42), None, &mut initiator);
-        assert!(initiator.pending_attach_plan.is_some());
+        assert!(initiator.pending_attach.is_none());
+        executor::handle_dispatch_completion(initiator.session_id, Ok(42), None, true, &mut initiator);
+        assert!(initiator.pending_attach.is_some());
     }
 }

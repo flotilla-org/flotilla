@@ -7,7 +7,7 @@ use std::{
 
 use async_trait::async_trait;
 use flotilla_discovery_api::EnvironmentBag;
-use flotilla_protocol::{arg::Arg, commands::AttachMode, result_set::CleatEndpoint};
+use flotilla_protocol::result_set::CleatEndpoint;
 use serde::Deserialize;
 
 use super::{
@@ -235,19 +235,6 @@ impl CleatTerminalPool {
         serde_json::from_str(json).map_err(|err| format!("parse session list: {err}"))
     }
 
-    fn build_attach_args(&self, session_name: &str, mode: AttachMode) -> Vec<Arg> {
-        let verb = if mode == AttachMode::Watch { "watch" } else { "attach" };
-        let mut args = vec![Arg::Literal(self.binary.clone()), Arg::Literal(verb.into()), Arg::Literal("--no-create".into())];
-        match mode {
-            AttachMode::Shared | AttachMode::Watch => {}
-            AttachMode::Strict => args.push(Arg::Literal("--strict".into())),
-            AttachMode::Take => args.push(Arg::Literal("--take".into())),
-        }
-        // A session name is any text (`work#52`, `project:p/role:r`): quote it for the shell.
-        args.push(Arg::Quoted(session_name.to_string()));
-        args
-    }
-
     async fn ensure_session_at_size(
         &self,
         session_name: &str,
@@ -423,25 +410,6 @@ impl TerminalPool for CleatTerminalPool {
         initial_size: Option<TerminalSize>,
     ) -> Result<(), String> {
         self.ensure_session_at_size(session_name, SessionProgram::Declared(script), cwd, env_vars, tags, initial_size).await
-    }
-
-    fn attach_args(&self, session_name: &str, _cwd: &ExecutionEnvironmentPath, _env_vars: &TerminalEnvVars) -> Result<Vec<Arg>, String> {
-        Ok(self.build_attach_args(session_name, AttachMode::Shared))
-    }
-
-    async fn preflight_attach(&self, _mode: AttachMode) -> Result<(), String> {
-        // Cleat takes every seat option; one that does not reports its argument error on attach.
-        Ok(())
-    }
-
-    fn attach_args_for_mode(
-        &self,
-        session_name: &str,
-        _cwd: &ExecutionEnvironmentPath,
-        _env_vars: &TerminalEnvVars,
-        mode: AttachMode,
-    ) -> Result<Vec<Arg>, String> {
-        Ok(self.build_attach_args(session_name, mode))
     }
 
     async fn kill_session(&self, session_name: &str) -> Result<(), String> {
@@ -984,16 +952,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn attach_wraps_command() {
-        let pool = test_pool(Arc::new(MockRunner::new(vec![])), "cleat");
-
-        let cmd = pool.attach_command("my-session", &ExecutionEnvironmentPath::new("/repo"), &vec![]).await.expect("attach command");
-
-        assert_eq!(cmd, "cleat attach --no-create 'my-session'");
-        assert!(!cmd.contains("--cmd"), "should NOT have --cmd");
-    }
-
-    #[tokio::test]
     async fn kill_calls_cli() {
         let runner = Arc::new(MockRunner::new(vec![Ok(String::new())]));
         let pool = test_pool(Arc::clone(&runner) as Arc<dyn CommandRunner>, "cleat");
@@ -1262,42 +1220,6 @@ mod tests {
         }
         let runner = Arc::new(MockRunner::with_outputs(vec![Err(known.into())]));
         assert_eq!(test_pool(runner, "cleat").guarded_deliver("agent", "turn", "turn-k").await, Err(known.into()));
-    }
-
-    // ── attach_args tests ──────────────────────────────────────────
-
-    #[test]
-    fn attach_args_attach_to_the_named_session() {
-        let pool = test_pool(Arc::new(MockRunner::new(vec![])), "cleat");
-        let args = pool.attach_args("my-session", &ExecutionEnvironmentPath::new("/repo"), &vec![]).expect("attach_args");
-
-        assert_eq!(
-            args,
-            vec![
-                Arg::Literal("cleat".into()),
-                Arg::Literal("attach".into()),
-                Arg::Literal("--no-create".into()),
-                Arg::Quoted("my-session".into()),
-            ]
-        );
-        assert_eq!(flotilla_protocol::arg::flatten(&args, 0), "cleat attach --no-create 'my-session'");
-    }
-
-    #[test]
-    fn attach_args_leave_env_vars_to_launch_time() {
-        let pool = test_pool(Arc::new(MockRunner::new(vec![])), "cleat");
-        let env = vec![("FOO".to_string(), "bar".to_string()), ("BAZ".to_string(), "qu'x".to_string())];
-        let args = pool.attach_args("sess", &ExecutionEnvironmentPath::new("/wd"), &env).expect("attach_args");
-
-        assert_eq!(
-            args,
-            vec![
-                Arg::Literal("cleat".into()),
-                Arg::Literal("attach".into()),
-                Arg::Literal("--no-create".into()),
-                Arg::Quoted("sess".into()),
-            ]
-        );
     }
 
     #[tokio::test]

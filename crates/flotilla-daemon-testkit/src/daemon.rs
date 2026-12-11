@@ -409,6 +409,12 @@ impl TestDaemon {
         self.composition.tender.as_ref().expect("a TestDaemon started with Tender").publications().await
     }
 
+    /// The runtime directory of the account's Tender, as a command run on this host finds it; the
+    /// daemon must have been started with one.
+    pub fn tender_runtime(&self) -> std::path::PathBuf {
+        self.composition.tender.as_ref().expect("a TestDaemon started with Tender").runtime.clone()
+    }
+
     /// Make `a`'s and `b`'s Tender instances each a Trusted Group member of the other's, with a
     /// route there, as an operator joins two hosts, and wait until each holds an available Binding
     /// of the other's front door.

@@ -939,11 +939,12 @@ impl CleatEndpoint {
         }
     }
 
-    /// The publication name of this daemon for sessions in no vessel on `host`. They are
-    /// published under that host's Tender instance scope (`tender/<fingerprint>`), which a viewer
-    /// learns from its Binding of this name, so the name carries the host.
-    pub fn host_publication_name(&self, host: &str) -> String {
-        format!("cleat/{host}/{}", self.logical_daemon())
+    /// The publication name of this daemon for sessions in no vessel at `home`, the node id of
+    /// the daemon that runs them. They are published under that host's Tender instance scope
+    /// (`tender/<fingerprint>`), which a viewer learns from its Binding of this name, so the name
+    /// carries the home a session's record names.
+    pub fn home_publication_name(&self, home: &str) -> String {
+        format!("cleat/{home}/{}", self.logical_daemon())
     }
 }
 
@@ -1546,7 +1547,7 @@ mod tests {
             assert_eq!(publication.label, "cleat");
         }
         assert_eq!(endpoint("default@12").socket(), Path::new("/run/cleat/default@12/socket"));
-        assert_eq!(endpoint("default@12").host_publication_name("kiwi"), "cleat/kiwi/default");
+        assert_eq!(endpoint("default@12").home_publication_name("kiwi"), "cleat/kiwi/default");
     }
 
     #[test]

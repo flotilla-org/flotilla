@@ -241,14 +241,13 @@ pub struct AttachArgs {
     /// Take control and demote every other driver to watcher
     #[arg(long, conflicts_with_all = ["watch", "strict"])]
     pub take: bool,
-    /// Convoy, vessel, role, terminal session, unique prefix, or a convoy or session address
+    /// When the session ends, select again by the reference and view what it selects, waiting
+    /// while it selects nothing
+    #[arg(long)]
+    pub follow: bool,
+    /// A session, role, convoy, vessel or project address; a terminal or agent session name; or
+    /// a convoy name, convoy/role, convoy/vessel/role, role@project or role
     pub reference: String,
-    /// Internal attach mode used by temporary TUI excursions.
-    #[arg(long, hide = true)]
-    pub transient: bool,
-    /// Restrict internal attach resolution to the daemon owning this row.
-    #[arg(long, hide = true)]
-    pub host: Option<String>,
 }
 
 #[derive(clap::Args)]
@@ -1260,7 +1259,7 @@ mod tests {
         let cli = Cli::try_parse_from(["flotilla", "attach", "convoy-a/implement/coder"]).expect("attach cli should parse");
         assert!(matches!(
             cli.command,
-            Some(SubCommand::Attach(AttachArgs { reference, watch: false, strict: false, take: false, transient: false, host: None }))
+            Some(SubCommand::Attach(AttachArgs { reference, watch: false, strict: false, take: false, follow: false }))
                 if reference == "convoy-a/implement/coder"
         ));
         assert_eq!(attach_mode(false, false, false), flotilla_protocol::commands::AttachMode::Shared);
@@ -1272,20 +1271,20 @@ mod tests {
             Cli::try_parse_from(["flotilla", "attach", "--strict", "convoy-a/implement/coder"]).expect("strict attach cli should parse");
         assert!(matches!(
             strict.command,
-            Some(SubCommand::Attach(AttachArgs { reference, watch: false, strict: true, take: false, transient: false, host: None }))
+            Some(SubCommand::Attach(AttachArgs { reference, watch: false, strict: true, take: false, follow: false }))
                 if reference == "convoy-a/implement/coder"
         ));
         let take = Cli::try_parse_from(["flotilla", "attach", "--take", "convoy-a/implement/coder"]).expect("take attach cli should parse");
         assert!(matches!(
             take.command,
-            Some(SubCommand::Attach(AttachArgs { reference, watch: false, strict: false, take: true, transient: false, host: None }))
+            Some(SubCommand::Attach(AttachArgs { reference, watch: false, strict: false, take: true, follow: false }))
                 if reference == "convoy-a/implement/coder"
         ));
         let watch =
             Cli::try_parse_from(["flotilla", "attach", "--watch", "convoy-a/implement/coder"]).expect("watch attach cli should parse");
         assert!(matches!(
             watch.command,
-            Some(SubCommand::Attach(AttachArgs { reference, watch: true, strict: false, take: false, transient: false, host: None }))
+            Some(SubCommand::Attach(AttachArgs { reference, watch: true, strict: false, take: false, follow: false }))
                 if reference == "convoy-a/implement/coder"
         ));
         assert_eq!(attach_mode(true, false, false), flotilla_protocol::commands::AttachMode::Watch);
@@ -1444,28 +1443,6 @@ mod tests {
             "status",
         ])
         .is_err());
-    }
-
-    #[test]
-    fn cli_parses_internal_transient_attach_target() {
-        let cli = Cli::try_parse_from(["flotilla", "attach", "--transient", "--host", "feta", "terminal-scratch"])
-            .expect("transient attach cli should parse");
-        assert!(matches!(
-            cli.command,
-            Some(SubCommand::Attach(AttachArgs { reference, watch: false, strict: false, take: false, transient: true, host: Some(host) }))
-                if reference == "terminal-scratch" && host == "feta"
-        ));
-    }
-
-    #[test]
-    fn cli_parses_host_qualified_materialize_recipe() {
-        let cli = Cli::try_parse_from(["flotilla", "attach", "--host", "feta", "terminal-scratch"])
-            .expect("host-qualified attach cli should parse");
-        assert!(matches!(
-            cli.command,
-            Some(SubCommand::Attach(AttachArgs { reference, watch: false, strict: false, take: false, transient: false, host: Some(host) }))
-                if reference == "terminal-scratch" && host == "feta"
-        ));
     }
 
     #[test]

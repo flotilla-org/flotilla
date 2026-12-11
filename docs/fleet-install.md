@@ -187,7 +187,7 @@ flotillad publishes each vessel's Cleat daemon through the Tender instance of th
 runs as (#4401), which may be a service account rather than the person's own: identity
 `vessel/<Vessel resource name>` plus `cleat/<daemon>`, label `cleat`. The daemon of a host's
 sessions in no vessel is published under that instance's own scope, `tender/<fingerprint>`
-plus `cleat/<host>/<daemon>`. A session's facts name the identity only once the viewer's own
+plus `cleat/<home>/<daemon>`, where the home is the node id of the daemon running them. A session's facts name the identity only once the viewer's own
 instance holds a reachable Binding of it (`tender bindings`); until then they give the reason,
 such as an unpaired instance. A viewer reaches the daemon at that Binding's path
 (`tender path <scope> <name>`). Only Trusted Group members are admitted, so pair the

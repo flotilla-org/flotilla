@@ -36,7 +36,7 @@ use flotilla_resources::{
     InputMeta, ObservedCheckoutSpec, Project, ProjectRepositorySpec, ProjectSpec, Repository, RepositorySpec, TerminalSessionSource,
     TerminalSessionSpec, VesselRequirement, WorkPhase as ResourceWorkPhase, WorkState, WorkflowSnapshot,
 };
-use flotilla_terminal::{TerminalSession as PoolTerminalSession, TerminalSessionLiveness};
+use flotilla_terminal::TerminalSession as PoolTerminalSession;
 
 fn test_config(dir: std::path::PathBuf) -> Arc<ConfigStore> {
     std::fs::create_dir_all(&dir).expect("create config dir");
@@ -871,7 +871,6 @@ async fn running_convoyless_session_emits_attachable_independent_row() {
     assert_eq!(row.phase, flotilla_protocol::SessionPhase::Running);
     let unresolvable = rows.iter().find(|row| row.name == "terminal-unresolvable").expect("unresolvable session row");
     assert_eq!(unresolvable.attach, None);
-    assert!(daemon.resolve_attach_command_internal("terminal-yeoman").await.is_ok());
 
     let replay = daemon
         .subscribe_queries(uuid::Uuid::nil(), &[QueryCursor { query: QueryId::Independents { scope: None }, since: None }])
@@ -918,18 +917,6 @@ async fn running_convoyless_session_emits_attachable_independent_row() {
         })
         .expect("project independents replay result set");
     assert!(scoped_rows.is_empty(), "{scoped_rows:?}");
-
-    pool.remove_session("cleat-yeoman").await;
-    let error = daemon.resolve_attach_command_internal("terminal-yeoman").await.expect_err("missing endpoint");
-    assert_eq!(error, "session terminal-yeoman no longer exists on local");
-
-    pool.set_liveness_override(Ok(TerminalSessionLiveness::Lost("socket gone".to_string()))).await;
-    let error = daemon.resolve_attach_command_internal("terminal-yeoman").await.expect_err("lost endpoint");
-    assert_eq!(error, "session terminal-yeoman is unreachable on local: socket gone");
-
-    pool.set_liveness_override(Err("cleat unavailable".to_string())).await;
-    let error = daemon.resolve_attach_command_internal("terminal-yeoman").await.expect_err("unreachable pool");
-    assert_eq!(error, "local unreachable: cleat unavailable");
 }
 
 /// Verifies the causal chain:

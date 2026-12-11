@@ -6,7 +6,6 @@ use std::{
 
 use async_trait::async_trait;
 use flotilla_discovery_api::EnvironmentBag;
-use flotilla_protocol::commands::AttachMode;
 
 use super::CleatTerminalPool;
 use crate::{TerminalPool, TerminalSessionLiveness};
@@ -123,13 +122,6 @@ async fn a_launch_named_session_goes_through_every_operation_under_its_own_name(
     pool.type_without_submit(LAUNCH_SESSION, "draft").await.expect("paste");
     pool.guarded_deliver(LAUNCH_SESSION, "turn", "key-1").await.expect("guarded send");
     assert_eq!(pool.capture_screen(LAUNCH_SESSION).await.expect("capture").as_deref(), Some("screen"));
-
-    let attach = pool
-        .attach_args_for_mode(LAUNCH_SESSION, &ExecutionEnvironmentPath::new("/repo"), &Vec::new(), AttachMode::Take)
-        .expect("attach args");
-    let flat = flotilla_protocol::arg::flatten(&attach, 0);
-    // The shell must see the whole name: unquoted, `#` would start a comment.
-    assert!(flat.ends_with(&format!(" '{LAUNCH_SESSION}'")), "attach names the session, quoted: {flat}");
 
     pool.kill_session(LAUNCH_SESSION).await.expect("kill");
     assert!(matches!(pool.session_liveness(LAUNCH_SESSION).await.expect("liveness"), TerminalSessionLiveness::Absent));

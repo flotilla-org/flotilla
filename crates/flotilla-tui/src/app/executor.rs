@@ -1,4 +1,4 @@
-use flotilla_protocol::{Command, CommandAction, CommandValue};
+use flotilla_protocol::{Command, CommandAction, CommandValue, ConvoyAutoAttach};
 use tokio::sync::mpsc;
 use tracing::info;
 
@@ -31,19 +31,6 @@ pub fn dispatch(cmd: Command, app: &mut App, pending_ctx: Option<PendingActionCo
         return;
     }
 
-    // Pane attach is a query that resolves a command for the TUI process to
-    // run temporarily outside raw mode. It must not go through the ordinary
-    // command lifecycle (`execute` rejects query commands).
-    if matches!(&cmd.action, CommandAction::Attach { .. } | CommandAction::AttachTransient { .. }) {
-        let daemon = app.daemon.clone();
-        let session_id = app.session_id;
-        tokio::spawn(async move {
-            let result = daemon.execute_query(cmd, session_id).await;
-            let _ = event_tx.send(Event::AttachDispatchCompleted { session_id, result });
-        });
-        return;
-    }
-
     if let Some(ctx) = &pending_ctx {
         match &ctx.target {
             PendingActionTarget::ProjectIssueStart(project_ctx) => {
@@ -59,25 +46,35 @@ pub fn dispatch(cmd: Command, app: &mut App, pending_ctx: Option<PendingActionCo
         app.pending_dispatch_acks += 1;
     }
 
+    let attach = match &cmd.action {
+        CommandAction::ConvoyStart { .. } if app.viewer_args.is_none() => false,
+        CommandAction::ConvoyStart { intent } => match intent.auto_attach {
+            ConvoyAutoAttach::Always => true,
+            ConvoyAutoAttach::Never => false,
+            ConvoyAutoAttach::Default => app.config.load_config().convoy.auto_attach.unwrap_or(true),
+        },
+        _ => false,
+    };
     app.local_attach_effects.begin();
     let daemon = app.daemon.clone();
     let session_id = app.session_id;
     tokio::spawn(async move {
         let result = daemon.execute(cmd).await;
-        let _ = event_tx.send(Event::CommandDispatchCompleted { session_id, result, pending_ctx });
+        let _ = event_tx.send(Event::CommandDispatchCompleted { session_id, result, pending_ctx, attach });
     });
 }
 pub fn handle_dispatch_completion(
     session_id: uuid::Uuid,
     result: Result<u64, String>,
     pending_ctx: Option<PendingActionContext>,
+    attach: bool,
     app: &mut App,
 ) {
     if session_id != app.session_id {
         return;
     }
-    if let Some(plan) = app.local_attach_effects.acknowledge(&result) {
-        app.pending_attach_plan = Some(plan);
+    if let Some(convoy) = app.local_attach_effects.acknowledge(&result, attach) {
+        app.pending_attach = Some(convoy);
     }
     if pending_ctx.is_some() {
         debug_assert!(app.pending_dispatch_acks > 0, "pending-action acknowledgement without a tracked dispatch");
@@ -133,23 +130,6 @@ pub fn handle_dispatch_completion(
     }
 }
 
-pub fn handle_attach_dispatch_completion(session_id: uuid::Uuid, result: Result<CommandValue, String>, app: &mut App) {
-    if session_id != app.session_id {
-        return;
-    }
-    match result {
-        Ok(CommandValue::AttachCommandResolved { plan, .. }) => {
-            app.pending_attach_plan = Some(plan);
-        }
-        Ok(CommandValue::Error { message }) | Err(message) => {
-            app.set_error_message(message);
-        }
-        Ok(other) => {
-            app.set_error_message(format!("unexpected attach response: {other:?}"));
-        }
-    }
-}
-
 /// Interpret a CommandValue into UI state changes.
 ///
 /// Called when a `CommandFinished` event arrives from the daemon.
@@ -195,7 +175,7 @@ pub fn handle_result(result: CommandValue, app: &mut App) {
         CommandValue::Cancelled => {
             app.set_status_message(Some("Command cancelled".into()));
         }
-        CommandValue::AttachCommandResolved { .. } | CommandValue::CheckoutStatus(_) => {
+        CommandValue::CheckoutStatus(_) => {
             tracing::warn!("unexpected internal step result reached UI handler");
         }
         CommandValue::RepositoryResolved { .. }
@@ -275,13 +255,13 @@ pub fn handle_result(result: CommandValue, app: &mut App) {
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use flotilla_protocol::{commands::AttachMode, IssueRef, IssueSource, QueryId, RepoSelector, ViewAddress};
+    use flotilla_protocol::{IssueRef, IssueSource, QueryId, RepoSelector, ViewAddress};
     use tokio::sync::Semaphore;
 
     use super::*;
     use crate::{
         app::{
-            test_support::{stub_app_with_daemon, ExecuteCalls, QueryCalls, StubDaemon},
+            test_support::{stub_app_with_daemon, ExecuteCalls, StubDaemon},
             ui_state::ProjectIssueStartContext,
         },
         table_view::{PendingRowContext, RowId, RowState},
@@ -328,62 +308,9 @@ mod tests {
 
         let event = event_rx.recv().await.expect("dispatch completion event");
         assert!(
-            matches!(event, Event::CommandDispatchCompleted { session_id, result: Ok(42), pending_ctx: None } if session_id == app.session_id)
+            matches!(event, Event::CommandDispatchCompleted { session_id, result: Ok(42), pending_ctx: None, .. } if session_id == app.session_id)
         );
         assert_eq!(*execute_calls.lock().expect("execute calls lock"), vec![command]);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn dispatch_routes_attach_queries_without_executing_a_command() {
-        let execute_calls: ExecuteCalls = Arc::new(Mutex::new(Vec::new()));
-        let query_calls: QueryCalls = Arc::new(Mutex::new(Vec::new()));
-        let daemon = Arc::new(
-            StubDaemon::builder()
-                .query_result(Ok(CommandValue::Ok))
-                .execute_calls(execute_calls.clone())
-                .query_calls(query_calls.clone())
-                .build(),
-        );
-        let mut app = stub_app_with_daemon(daemon, vec![]);
-        let command = app.command(CommandAction::Attach { reference: "session".into(), host: None, mode: AttachMode::default() });
-        let session_id = app.session_id;
-        let (event_tx, mut event_rx) = dispatch_channels();
-
-        dispatch(command.clone(), &mut app, None, event_tx);
-
-        let event = event_rx.recv().await.expect("attach dispatch completion event");
-        assert!(matches!(event, Event::AttachDispatchCompleted { session_id: id, result: Ok(CommandValue::Ok) } if id == session_id));
-        assert!(execute_calls.lock().expect("execute calls lock").is_empty());
-        assert_eq!(*query_calls.lock().expect("query calls lock"), vec![(command, session_id)]);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn reconnect_ignores_old_attach_query_completion() {
-        let gate = Arc::new(Semaphore::new(0));
-        let old_plan = flotilla_protocol::ResolvedAttachPlan::shell_command("old daemon attach");
-        let old_daemon = Arc::new(
-            StubDaemon::builder()
-                .query_gate(gate.clone())
-                .query_result(Ok(CommandValue::AttachCommandResolved { plan: old_plan, binding: None }))
-                .build(),
-        );
-        let mut app = stub_app_with_daemon(old_daemon, vec![]);
-        let old_session = app.session_id;
-        let command = app.command(CommandAction::Attach { reference: "session".into(), host: None, mode: AttachMode::default() });
-        let (event_tx, mut event_rx) = dispatch_channels();
-        dispatch(command, &mut app, None, event_tx);
-        app.reconnect_daemon(Arc::new(StubDaemon::new()), vec![]);
-
-        gate.add_permits(1);
-        let Event::AttachDispatchCompleted { session_id, result } = event_rx.recv().await.expect("old attach completion") else {
-            panic!("expected attach completion");
-        };
-        assert_eq!(session_id, old_session);
-        handle_attach_dispatch_completion(session_id, result, &mut app);
-        assert!(app.pending_attach_plan.is_none());
-
-        handle_attach_dispatch_completion(old_session, Err("old daemon failed".into()), &mut app);
-        assert_eq!(app.model.status_message.as_deref(), Some("Reconnected to daemon"));
     }
 
     #[tokio::test(start_paused = true)]
@@ -405,11 +332,12 @@ mod tests {
         dispatch(command, &mut app, Some(pending_ctx), event_tx);
         assert_eq!(app.pending_dispatch_acks, 1);
 
-        let Event::CommandDispatchCompleted { session_id, result, pending_ctx } = event_rx.recv().await.expect("dispatch completion event")
+        let Event::CommandDispatchCompleted { session_id, result, pending_ctx, attach } =
+            event_rx.recv().await.expect("dispatch completion event")
         else {
             panic!("expected command dispatch completion");
         };
-        handle_dispatch_completion(session_id, result, pending_ctx, &mut app);
+        handle_dispatch_completion(session_id, result, pending_ctx, attach, &mut app);
 
         assert_eq!(app.pending_dispatch_acks, 0);
         assert!(app.acknowledged_dispatches.contains(&73));
@@ -424,11 +352,12 @@ mod tests {
         let (event_tx, mut event_rx) = dispatch_channels();
 
         dispatch(command, &mut app, None, event_tx);
-        let Event::CommandDispatchCompleted { session_id, result, pending_ctx } = event_rx.recv().await.expect("dispatch completion event")
+        let Event::CommandDispatchCompleted { session_id, result, pending_ctx, attach } =
+            event_rx.recv().await.expect("dispatch completion event")
         else {
             panic!("expected command dispatch completion");
         };
-        handle_dispatch_completion(session_id, result, pending_ctx, &mut app);
+        handle_dispatch_completion(session_id, result, pending_ctx, attach, &mut app);
 
         assert_eq!(app.model.status_message.as_deref(), Some("dispatch failed"));
     }
@@ -460,21 +389,22 @@ mod tests {
         assert_eq!(app.pending_dispatch_acks, 1);
 
         old_gate.add_permits(1);
-        let Event::CommandDispatchCompleted { session_id, result, pending_ctx } = event_rx.recv().await.expect("old completion") else {
+        let Event::CommandDispatchCompleted { session_id, result, pending_ctx, attach } = event_rx.recv().await.expect("old completion")
+        else {
             panic!("expected old completion");
         };
-        handle_dispatch_completion(session_id, result, pending_ctx, &mut app);
+        handle_dispatch_completion(session_id, result, pending_ctx, attach, &mut app);
         assert_eq!(app.pending_dispatch_acks, 1, "old completion must not acknowledge new dispatch");
         assert!(matches!(app.views.active_table_state().row_state(&new_row.row_id), Some(RowState::Submitting { .. })));
 
         new_gate.add_permits(1);
-        let Event::CommandDispatchCompleted { session_id, result, pending_ctx } = event_rx.recv().await.expect("new completion") else {
+        let Event::CommandDispatchCompleted { session_id, result, pending_ctx, attach } = event_rx.recv().await.expect("new completion")
+        else {
             panic!("expected new completion");
         };
-        handle_dispatch_completion(session_id, result, pending_ctx, &mut app);
+        handle_dispatch_completion(session_id, result, pending_ctx, attach, &mut app);
         assert_eq!(app.pending_dispatch_acks, 0);
         assert!(matches!(app.views.active_table_state().row_state(&new_row.row_id), Some(RowState::Pending { command_id: 42, .. })));
-        let plan = flotilla_protocol::ResolvedAttachPlan::shell_command("cleat attach new vessel");
-        assert_eq!(app.local_attach_effects.finish(42, Some(plan.clone())), Some(plan));
+        assert_eq!(app.local_attach_effects.finish(42, Some("new@project".into())), None, "a refresh asked for no attach");
     }
 }
