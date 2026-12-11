@@ -3927,12 +3927,12 @@ pub fn resolve_project_ref(default_namespace: &str, value: &str) -> Result<(Stri
 pub fn normalize_convoy_start_intent(
     default_namespace: &str,
     intent: &flotilla_protocol::ConvoyStartIntent,
-) -> Result<(String, flotilla_protocol::ConvoyStartIntent), String> {
+) -> Result<flotilla_protocol::ConvoyStartIntent, String> {
     let (namespace, project_ref) = resolve_project_ref(default_namespace, &intent.project_ref)?;
     let mut intent = intent.clone();
-    intent.namespace = Some(namespace.clone());
+    intent.namespace = Some(namespace);
     intent.project_ref = project_ref;
-    Ok((namespace, intent))
+    Ok(intent)
 }
 
 pub fn project_not_ready_error(namespace: &str, project_ref: &str, error: ResourceError) -> String {
