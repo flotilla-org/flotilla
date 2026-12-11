@@ -1172,7 +1172,8 @@ impl HeaderMenu {
 /// entry under it, Esc closes it, and a character runs the entry with that
 /// key; in the form Up, Down and Tab move between fields, characters and
 /// Backspace edit the field, Left and Right step a boolean or enum field
-/// through its choices, Enter submits and Esc closes it; in the prompt `y`
+/// through its choices, Alt+Down asks for the Subject Picker on a subject
+/// field that offers one, Enter submits and Esc closes it; in the prompt `y`
 /// confirms, `n` and Esc cancel, and Enter cancels a destructive action and
 /// confirms any other. It takes every key while any is open, so check it
 /// before the [`crate::Controls`] and the [`crate::Keymap`]; returns
@@ -1188,7 +1189,7 @@ pub fn row_menu_key(grid: &mut Grid, event: &KeyEvent) -> bool {
                 ParamType::Enum(options) => options.clone(),
                 _ => Vec::new(),
             };
-            Some((i, text.clone(), choices))
+            Some((i, text.clone(), choices, form.offers_picker(i)))
         });
         let open = snapshot.row_menu().is_some() || snapshot.row_confirm().is_some();
         (open || form.is_some(), edit)
@@ -1202,7 +1203,7 @@ pub fn row_menu_key(grid: &mut Grid, event: &KeyEvent) -> bool {
         forward,
         extend: false,
     };
-    if let Some((i, mut text, choices)) = edit {
+    if let Some((i, mut text, choices, picker)) = edit {
         let choose = |by: isize| {
             let n = choices.len() as isize;
             let next = match choices.iter().position(|c| *c == text) {
@@ -1221,6 +1222,12 @@ pub fn row_menu_key(grid: &mut Grid, event: &KeyEvent) -> bool {
             KeyCode::Backspace => {
                 text.pop();
                 Some(text)
+            }
+            KeyCode::Down if event.modifiers.contains(KeyModifiers::ALT) => {
+                if picker {
+                    grid.pick_subject(i);
+                }
+                return true;
             }
             KeyCode::Right if !choices.is_empty() => Some(choose(1)),
             KeyCode::Left if !choices.is_empty() => Some(choose(-1)),
@@ -1428,8 +1435,9 @@ pub fn render_row_confirm(
 
 /// Draws the Grid's parameter form ([`Snapshot::row_form`]) inline across
 /// the foot of `area`: the action's label, then each parameter's label and
-/// field, the field under the cursor marked, with why a field holds no
-/// value yet, then the keys.
+/// field, the field under the cursor marked, with a hint on a subject
+/// field that offers the Subject Picker and why a field holds no value
+/// yet, then the keys.
 pub fn render_row_form(snapshot: &Snapshot, theme: &Theme, area: Rect, buf: &mut Buffer) {
     let area = area.intersection(buf.area);
     let Some(form) = snapshot.row_form().filter(|_| area.height >= 3) else {
@@ -1463,6 +1471,10 @@ pub fn render_row_form(snapshot: &Snapshot, theme: &Theme, area: Rect, buf: &mut
             false => theme.body,
         };
         put_text(buf, &mut x, y, area.right(), &format!("{text} "), style);
+        if form.offers_picker(i) {
+            let dim = theme.body.patch(theme.row_number);
+            put_text(buf, &mut x, y, area.right(), " Alt+↓ pick", dim);
+        }
         if let Some(problem) = form.problem(i) {
             put_text(
                 buf,

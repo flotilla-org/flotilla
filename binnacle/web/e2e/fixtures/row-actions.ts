@@ -1,12 +1,22 @@
 // Row Actions: 20 rows with string IDs over two columns, editable. The
 // Table Source gives "Restart" (the default where available), "Open logs"
 // and "Abandon" (on each pick, with a form, asking first), greyed on even rows; the host
-// adds "Copy link". "row-3" takes none of the source's. With `?none` there
+// adds "Copy link". "row-3" takes none of the source's; "row-11" takes
+// "Assign" too, whose vessel field the Subject Picker fills from four
+// vessels. With `?none` there
 // are no Row Actions at all. `window.fixture` reaches the widget and records
 // every action run, activation, commit and Action Mark dismissed, which it
 // clears.
 
-import { GridWidget, type Availability, type RowActionProvider, type TableSource } from "../../src";
+import {
+  fromRows,
+  GridWidget,
+  openSubjectPicker,
+  type Availability,
+  type RowActionProvider,
+  type SubjectPick,
+  type TableSource,
+} from "../../src";
 
 const ROWS = Array.from({ length: 20 }, (_, i) => `row-${i}`);
 const COLS = ["state", "since"];
@@ -17,6 +27,7 @@ const fixture = {
   activated: [] as string[],
   committed: [] as string[],
   dismissed: [] as string[],
+  picks: [] as SubjectPick[],
   /** The last frame's focused cell and edit, by IDs. */
   frame: null as { focusIds: unknown; editing: unknown } | null,
 };
@@ -54,6 +65,13 @@ const sourceActions: RowActionProvider<string> = {
         { name: "after", label: "After (hours)", type: "number" },
       ],
     },
+    {
+      id: "assign",
+      kind: "invoke",
+      label: "Assign",
+      key: "g",
+      params: [{ name: "vessel", label: "Vessel", type: "subject", kind: "vessel", where: "state == 'open'" }],
+    },
   ],
   rowActions: (rowId) => {
     if (rowId === "row-3") return {};
@@ -64,6 +82,7 @@ const sourceActions: RowActionProvider<string> = {
       restart: even ? greyed : { type: "available" },
       logs: { type: "available" },
       abandon: even ? greyed : { type: "available" },
+      ...(rowId === "row-11" ? { assign: { type: "available" } as Availability } : {}),
     });
   },
 };
@@ -80,6 +99,16 @@ fixture.widget = await GridWidget.create(host, {
   columnWidth: 100,
   ...(none ? {} : { actions: hostActions }),
   onAction: (invoked) => void fixture.actions.push(invoked),
+  onPickSubject: (pick) => {
+    fixture.picks.push(pick);
+    const vessels = ["work", "aft", "keel", "bow"].map((name) => ({ name }));
+    return openSubjectPicker(fixture.widget.element, fromRows(vessels, [{ key: "name" }]), {
+      title: `Pick a ${pick.kind}`,
+      subject: (i) => `vessel:${vessels[i]!.name}`,
+      rowHeight: 24,
+      columnWidth: 120,
+    });
+  },
   onActivate: ({ rowId }) => void fixture.activated.push(rowId),
   onCommit: (rowId, colId, value) => void fixture.committed.push(`${rowId}.${colId}=${String(value)}`),
   onMarkDismissed: (rowId) => {

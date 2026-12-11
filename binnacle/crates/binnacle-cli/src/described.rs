@@ -56,6 +56,10 @@ impl CliTable for DescribedSource {
             .map_or_else(String::new, |c| c.field_type().name().to_owned())
     }
 
+    fn subject(&self, row: Key) -> Option<String> {
+        self.row_subject(row).map(String::from)
+    }
+
     fn partial(&self) -> Option<u64> {
         self.status().partial.then(|| self.row_count() as u64)
     }

@@ -738,16 +738,48 @@ fn a_form_with_no_prompt_runs_on_the_targets_still_picked_once_submitted() {
 }
 
 #[test]
-fn a_subject_parameter_greys_the_action_with_needs_a_picker() {
+fn a_row_subject_clause_with_several_targets_offers_no_picker_but_takes_typed_text() {
+    let vessel = ParamType::Subject {
+        kind: "vessel".into(),
+        view: None,
+        where_: Some("convoy == row.subject".into()),
+    };
     let catalogue = vec![
-        RowAction::invoke("assign", "Assign").param(ActionParam::new(
-            "to",
-            "To",
-            ParamType::Subject,
-        )),
+        RowAction::invoke("resume", "Resume")
+            .picks(Picks::Each)
+            .param(ActionParam::new("vessel", "Vessel", vessel)),
     ];
-    let mut s = table(catalogue, Rc::new(|_| available(&["assign"])));
-    s.input(|g| g.action(Action::OpenRowMenu));
+    let mut s = table(catalogue, Rc::new(|_| available(&["resume"])));
+    s.input(|g| {
+        for k in [1, 3] {
+            g.pick(Axis::Rows, Key(k));
+        }
+        g.action(Action::OpenRowMenu);
+        for k in [1, 3] {
+            g.row_subject_answered(Key(k), format!("convoy:c{k}"));
+        }
+    });
     s.frame(V);
-    assert_eq!(menu_labels(&mut s), ["Assign (needs a picker)"]);
+    s.input(|g| g.choose_row_action(0));
+    let snapshot = s.grid.snapshot();
+    let form = snapshot.row_form().expect("the form opens");
+    assert!(!form.offers_picker(0));
+    s.input(|g| {
+        g.pick_subject(0);
+        g.fill_param(0, "work");
+        g.submit_params();
+    });
+    let effects = s.effects();
+    assert!(!effects.iter().any(|e| matches!(e, Effect::PickSubject(_))));
+    let values = (effects.iter()).find_map(|e| match e {
+        Effect::ActionInvoked { rows, values, .. } => Some((rows.clone(), values.clone())),
+        _ => None,
+    });
+    assert_eq!(
+        values,
+        Some((
+            vec![Key(1), Key(3)],
+            vec![("vessel".into(), ParamValue::Text("work".into()))]
+        ))
+    );
 }

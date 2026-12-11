@@ -20,7 +20,8 @@ use binnacle_layout::{JsonId, Layout};
 use ratatui::backend::Backend;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{
-    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers,
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers,
 };
 use ratatui::crossterm::terminal::{EnterAlternateScreen, LeaveAlternateScreen};
 use ratatui::crossterm::{execute, queue};
@@ -246,28 +247,7 @@ fn run<T: CliTable, B: Backend>(
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
         Timestamp::from_unix_nanos(now.map_or(0, |d| d.as_nanos() as i128))
     });
-    let mut grid = headless(source, layout);
-    focus_first(&mut grid, source);
-    let mut menu = HeaderMenu::new();
-    menu.set_fields(source.columns());
-    let mut session = Session {
-        grid,
-        menu,
-        chooser: Chooser::new(),
-        popup: ColumnFilter::new(),
-        quick: QuickFilter::new(),
-        find: FindBar::new(),
-        bars: crate::Layout::default(),
-        reveal: false,
-        shown: Vec::new(),
-        // A Layout that sets the bands keeps its thickness, until an auto-size.
-        fit_rows: layout.bands.is_none(),
-        theme: options.theme.clone(),
-        origin,
-        start: Instant::now(),
-    };
-    let keymap = Keymap::preset(Preset::Chords);
-    let controls = Controls::preset(Preset::Chords);
+    let mut session = Session::new(source, layout, options.theme.clone(), origin);
     let mut mouse = Mouse::default();
     let mut presentation = Presentation::Inline;
     let mut full = FullScreen::default();
@@ -289,7 +269,7 @@ fn run<T: CliTable, B: Backend>(
         session.find.tick(&mut session.grid, now);
         let status = Status {
             note: note.as_deref(),
-            presentation,
+            keys: session_keys(presentation),
         };
         match presentation {
             Presentation::Inline => {
@@ -310,17 +290,6 @@ fn run<T: CliTable, B: Backend>(
         let Some(event) = input else {
             continue;
         };
-        let Session {
-            grid,
-            menu,
-            chooser,
-            popup,
-            quick,
-            find,
-            bars,
-            reveal,
-            ..
-        } = &mut session;
         match event {
             Event::Key(key)
                 if key.kind == KeyEventKind::Press
@@ -330,86 +299,29 @@ fn run<T: CliTable, B: Backend>(
                 break Exit::Interrupted { signal: SIGINT };
             }
             Event::Key(key) if key.kind == KeyEventKind::Press => {
-                if popup.key(&key, grid) || chooser.key(&key, grid) {
-                    continue;
-                }
-                if menu.key(&key, grid, |axis, range| source.window(axis, range).keys) {
-                    if let Some(key) = menu.take_slicer() {
-                        popup.open_slicer(&grid.snapshot(), key);
-                    }
-                    if let Some(axis) = menu.take_chooser() {
-                        chooser.open(&grid.snapshot(), axis);
-                    }
-                    continue;
-                }
-                if find.key(&key, grid) || quick.key(&key, grid) {
-                    continue;
-                }
-                let snapshot = grid.snapshot();
-                let took = match controls.control(&key) {
-                    Some(Control::QuickFilter) => quick.focus(&snapshot),
-                    Some(Control::ColumnFilter) => popup.open(&snapshot),
-                    Some(Control::RowFilter) => popup.open_row(&snapshot),
-                    Some(Control::Find) => {
-                        if find.open(&snapshot) {
-                            find.apply(grid);
-                        }
-                        true
-                    }
-                    Some(Control::FindNext) => find.repeat(false, grid),
-                    Some(Control::FindPrevious) => find.repeat(true, grid),
-                    Some(Control::Close) if find.is_open() => {
-                        find.close(grid);
-                        true
-                    }
-                    Some(Control::Menu { axis }) => menu.open(&snapshot, axis),
-                    Some(Control::Chooser { axis }) => chooser.open(&snapshot, axis),
-                    _ => false,
-                };
-                if took {
+                if session.widget_key(&key, source) {
                     continue;
                 }
                 let plain = key.modifiers.difference(KeyModifiers::SHIFT).is_empty();
                 match key.code {
-                    KeyCode::Enter if plain => match chosen(grid, source) {
+                    KeyCode::Enter if plain => match chosen(&mut session.grid, source) {
                         Some(selection) => break Exit::Chosen(selection),
                         None => break Exit::Left,
                     },
                     KeyCode::Esc => break Exit::Left,
                     KeyCode::Char('q') if plain => break Exit::Left,
-                    KeyCode::Char('s') if key.modifiers.is_empty() => {
-                        let focused = grid.snapshot().focus(Axis::Cols).and_then(|f| f.key);
-                        if let Some(col) = focused {
-                            grid.cycle_sort(Axis::Rows, col, false);
-                        }
-                    }
                     KeyCode::Char('f') if key.modifiers.is_empty() => {
                         presentation = switch(terminal, &mut full, presentation, &mut screen)?;
-                        *reveal = presentation == Presentation::Inline;
+                        session.reveal = presentation == Presentation::Inline;
                     }
-                    KeyCode::Char(' ') if plain => {
-                        let snapshot = grid.snapshot();
-                        if let Some(row) = snapshot.focus(Axis::Rows).and_then(|f| f.key) {
-                            match snapshot.picked(Axis::Rows).contains(&row) {
-                                true => grid.unpick(Axis::Rows, row),
-                                false => grid.pick(Axis::Rows, row),
-                            }
-                        }
-                    }
-                    KeyCode::Char('m') if plain => {
-                        menu.open(&grid.snapshot(), Axis::Cols);
-                    }
-                    _ => {
-                        if let Some(action) = keymap.action(&key) {
-                            grid.action(action);
-                        }
-                    }
+                    _ => session.table_key(&key),
                 }
             }
             Event::Mouse(m) => {
+                let grid = &mut session.grid;
                 if let Some(action) = wheel(&m) {
                     grid.action(action);
-                } else if let Some(pointer) = mouse.event(&m, bars.grid, Instant::now()) {
+                } else if let Some(pointer) = mouse.event(&m, session.bars.grid, Instant::now()) {
                     grid.pointer(pointer);
                 }
             }
@@ -424,7 +336,7 @@ fn run<T: CliTable, B: Backend>(
         let area = terminal.get_frame().area();
         let status = Status {
             note: None,
-            presentation: Presentation::Inline,
+            keys: session_keys(Presentation::Inline),
         };
         session.draw(source, &status, area, &mut Buffer::empty(area));
     }
@@ -867,9 +779,9 @@ impl RenderTo for Line<'_> {
 }
 
 /// The live table session: the Grid and the widgets over it, drawn in
-/// either presentation.
-struct Session {
-    grid: Grid,
+/// either presentation, or in the Subject Picker.
+pub(super) struct Session {
+    pub(super) grid: Grid,
     menu: HeaderMenu,
     chooser: Chooser,
     popup: ColumnFilter,
@@ -884,20 +796,155 @@ struct Session {
     /// Whether the row Header Band fits the labels the rows show: until the
     /// user sets its thickness, and again on an auto-size.
     fit_rows: bool,
-    theme: Theme,
+    pub(super) theme: Theme,
     origin: Timestamp,
     start: Instant,
+    keymap: Keymap,
+    controls: Controls,
 }
 
-/// What the status line says besides the table's own state.
-struct Status<'a> {
-    note: Option<&'a str>,
-    presentation: Presentation,
+/// What the status line says besides the table's own state: the host's
+/// note, and the keys after the row count.
+pub(super) struct Status<'a> {
+    pub(super) note: Option<&'a str>,
+    pub(super) keys: String,
+}
+
+/// The inline session's keys in `presentation`.
+fn session_keys(presentation: Presentation) -> String {
+    let switch = match presentation {
+        Presentation::Inline => "f full screen",
+        Presentation::FullScreen => "f inline",
+    };
+    format!("Enter choose  Space pick  s sort  m menu  ^F find  ^L filter  {switch}  Esc quit")
 }
 
 impl Session {
+    /// A session over `source` presented as `layout`, focused on the first
+    /// row.
+    pub(super) fn new<T: CliTable>(
+        source: &mut T,
+        layout: &Layout<JsonId, JsonId>,
+        theme: Theme,
+        origin: Timestamp,
+    ) -> Session {
+        let mut grid = headless(source, layout);
+        focus_first(&mut grid, source);
+        let mut menu = HeaderMenu::new();
+        menu.set_fields(source.columns());
+        Session {
+            grid,
+            menu,
+            chooser: Chooser::new(),
+            popup: ColumnFilter::new(),
+            quick: QuickFilter::new(),
+            find: FindBar::new(),
+            bars: crate::Layout::default(),
+            reveal: false,
+            shown: Vec::new(),
+            // A Layout that sets the bands keeps its thickness, until an
+            // auto-size.
+            fit_rows: layout.bands.is_none(),
+            theme,
+            origin,
+            start: Instant::now(),
+            keymap: Keymap::preset(Preset::Chords),
+            controls: Controls::preset(Preset::Chords),
+        }
+    }
+
+    /// Offers `key` to the popups and bars over the table and to their
+    /// controls; returns whether one took it.
+    pub(super) fn widget_key<T: CliTable>(&mut self, key: &KeyEvent, source: &mut T) -> bool {
+        let Session {
+            grid,
+            menu,
+            chooser,
+            popup,
+            quick,
+            find,
+            controls,
+            ..
+        } = self;
+        if popup.key(key, grid) || chooser.key(key, grid) {
+            return true;
+        }
+        if menu.key(key, grid, |axis, range| source.window(axis, range).keys) {
+            if let Some(key) = menu.take_slicer() {
+                popup.open_slicer(&grid.snapshot(), key);
+            }
+            if let Some(axis) = menu.take_chooser() {
+                chooser.open(&grid.snapshot(), axis);
+            }
+            return true;
+        }
+        if find.key(key, grid) || quick.key(key, grid) {
+            return true;
+        }
+        let snapshot = grid.snapshot();
+        match controls.control(key) {
+            Some(Control::QuickFilter) => quick.focus(&snapshot),
+            Some(Control::ColumnFilter) => popup.open(&snapshot),
+            Some(Control::RowFilter) => popup.open_row(&snapshot),
+            Some(Control::Find) => {
+                if find.open(&snapshot) {
+                    find.apply(grid);
+                }
+                true
+            }
+            Some(Control::FindNext) => find.repeat(false, grid),
+            Some(Control::FindPrevious) => find.repeat(true, grid),
+            Some(Control::Close) if find.is_open() => {
+                find.close(grid);
+                true
+            }
+            Some(Control::Menu { axis }) => menu.open(&snapshot, axis),
+            Some(Control::Chooser { axis }) => chooser.open(&snapshot, axis),
+            _ => false,
+        }
+    }
+
+    /// The table's own keys: `s` cycles the sort by the focused column,
+    /// Space picks the focused row, `m` opens the column menu, and the rest
+    /// go through the keymap.
+    pub(super) fn table_key(&mut self, key: &KeyEvent) {
+        let grid = &mut self.grid;
+        let plain = key.modifiers.difference(KeyModifiers::SHIFT).is_empty();
+        match key.code {
+            KeyCode::Char('s') if key.modifiers.is_empty() => {
+                let focused = grid.snapshot().focus(Axis::Cols).and_then(|f| f.key);
+                if let Some(col) = focused {
+                    grid.cycle_sort(Axis::Rows, col, false);
+                }
+            }
+            KeyCode::Char(' ') if plain => {
+                let snapshot = grid.snapshot();
+                if let Some(row) = snapshot.focus(Axis::Rows).and_then(|f| f.key) {
+                    match snapshot.picked(Axis::Rows).contains(&row) {
+                        true => grid.unpick(Axis::Rows, row),
+                        false => grid.pick(Axis::Rows, row),
+                    }
+                }
+            }
+            KeyCode::Char('m') if plain => {
+                self.menu.open(&grid.snapshot(), Axis::Cols);
+            }
+            _ => {
+                if let Some(action) = self.keymap.action(key) {
+                    grid.action(action);
+                }
+            }
+        }
+    }
+
     /// Draws the table, its bars and popups and the status line in `full`.
-    fn draw<T: CliTable>(&mut self, source: &mut T, status: &Status, full: Rect, buf: &mut Buffer) {
+    pub(super) fn draw<T: CliTable>(
+        &mut self,
+        source: &mut T,
+        status: &Status,
+        full: Rect,
+        buf: &mut Buffer,
+    ) {
         let theme = &self.theme;
         let (find, quick) = (&mut self.find, &mut self.quick);
         let lines = 1 + u16::from(find.is_open()) + u16::from(quick.focused());
@@ -969,13 +1016,7 @@ impl Session {
                     Some(came) => partial_status(shown, came),
                     None => format!("{} rows", thousands(shown)),
                 };
-                let switch = match status.presentation {
-                    Presentation::Inline => "f full screen",
-                    Presentation::FullScreen => "f inline",
-                };
-                format!(
-                    "{rows} | Enter choose  Space pick  s sort  m menu  ^F find  ^L filter  {switch}  Esc quit"
-                )
+                format!("{rows} | {}", status.keys)
             }
             false => text,
         };

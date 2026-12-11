@@ -10,6 +10,8 @@
 //! ratatui in its tree, and is re-exported here.
 
 mod inline;
+mod picker;
 
 pub use binnacle_cli::*;
 pub use inline::{InlineOptions, Live, Presentation, inline_height, run_inline, run_inline_with};
+pub use picker::SubjectPicker;

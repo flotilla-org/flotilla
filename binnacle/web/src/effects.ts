@@ -3,6 +3,7 @@
 // `crates/binnacle-wasm/src/effect.rs`; the agreement tests keep them in step.
 
 import type { AxisName, PinEdge } from "./codes";
+import type { SubjectPick } from "./picker";
 import type { AggregateValue, GroupedAxis } from "./source";
 import type { FindMatch, KeyedCondition, KeyedFindQuery, KeyedTextQuery, KeyedViewSpec, SortColumn } from "./snapshot";
 
@@ -93,6 +94,8 @@ export type Effect = Stamped<
   | { type: "FacetOpened"; subject: FacetSubject | null; presentation: string | null; opening: FacetOpening }
   /** A verb's run named the subject at address `subject` to open. */
   | { type: "Opened"; subject: string }
+  /** Fill parameter `param` of `action` from the Subject Picker, then end the pick with `fill_param` or `pick_cancelled`. */
+  | ({ type: "PickSubject" } & SubjectPick)
   /** What the run `invocation` of verb `action` gave for `subject`: `result`, the JSON the server sent. */
   | { type: "ActionResult"; action: string; invocation: string; subject: string; result: string }
 >;
@@ -153,6 +156,14 @@ const FIELDS: { [T in EffectType]: Record<string, Field> } = {
   ActionMarkDismissed: { row: "key" },
   FacetOpened: { subject: "subject?", presentation: "string?", opening: "opening" },
   Opened: { subject: "string" },
+  PickSubject: {
+    action: "string",
+    param: "string",
+    kind: "string",
+    view: "string?",
+    where: "string?",
+    subject: "string?",
+  },
   ActionResult: { action: "string", invocation: "string", subject: "string", result: "string" },
 };
 

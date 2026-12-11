@@ -222,7 +222,7 @@ fn param_tag(ty: &ParamType) -> u32 {
         ParamType::Number => BINNACLE_PARAM_NUMBER,
         ParamType::Boolean => BINNACLE_PARAM_BOOLEAN,
         ParamType::Enum(_) => BINNACLE_PARAM_ENUM,
-        ParamType::Subject => BINNACLE_PARAM_SUBJECT,
+        ParamType::Subject { .. } => BINNACLE_PARAM_SUBJECT,
     }
 }
 
@@ -260,7 +260,12 @@ impl BinnacleActionParam {
             BINNACLE_PARAM_ENUM => {
                 ParamType::Enum(unsafe { texts_in(self.options, self.options_len) }?)
             }
-            BINNACLE_PARAM_SUBJECT => ParamType::Subject,
+            // The C surface names no kind, table or clause yet.
+            BINNACLE_PARAM_SUBJECT => ParamType::Subject {
+                kind: String::new(),
+                view: None,
+                where_: None,
+            },
             _ => return None,
         };
         let mut param = ActionParam::new(name, label, ty).required(flag_in(self.required)?);

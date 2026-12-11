@@ -38,8 +38,11 @@ export interface RowAction {
 /**
  * A parameter an action's form asks for, named `name` in `onAction`'s
  * `values`: text, a number, `true` or `false`, one of `options`, or a
- * subject, which greys the action ("needs a picker") until there is a
- * picker. `default` fills its field when the form opens.
+ * subject of address kind `kind`. A subject's field takes any text, an
+ * address or a name the server resolves, sent as typed; with
+ * `GridOptions.onPickSubject` it offers the Subject Picker over table
+ * `view` (else the kind's root table) narrowed by the `where` clause.
+ * `default` fills its field when the form opens.
  */
 export interface ActionParam {
   name: string;
@@ -48,6 +51,9 @@ export interface ActionParam {
   options?: string[];
   required?: boolean;
   default?: string | null;
+  kind?: string;
+  view?: string | null;
+  where?: string | null;
 }
 
 /** Whether a row can take an action now. */
@@ -140,13 +146,16 @@ export interface RowForm {
   field: number;
   /** Why each field holds no value yet ("required", "not a number", …), `null` where it does. */
   problems: (string | null)[];
+  /** Whether each field offers the Subject Picker. */
+  pickers: boolean[];
 }
 
 /** Whether `v` is a parameter form as `WebGrid.row_form` gives it. */
 export function isRowForm(v: unknown): v is RowForm {
   if (typeof v !== "object" || v === null) return false;
   const f = v as Record<string, unknown>;
-  return typeof f.label === "string" && Array.isArray(f.params) && Array.isArray(f.fields) && Array.isArray(f.problems);
+  const lists = Array.isArray(f.params) && Array.isArray(f.fields) && Array.isArray(f.problems) && Array.isArray(f.pickers);
+  return typeof f.label === "string" && lists;
 }
 
 /** An origin's code for `WebGrid.set_row_actions` and `row_actions_answered`. */
@@ -398,18 +407,21 @@ export interface FormDialog {
   destroy(): void;
 }
 
-/** What the form dialog's input does: fill field `index`, submit, or cancel. */
+/** What the form dialog's input does: fill field `index`, submit, cancel, or ask for the Subject Picker for field `index`, where the host has one. */
 export interface FormAnswers {
   fill(index: number, text: string): void;
   submit(): void;
   cancel(): void;
+  pick?(index: number): void;
 }
 
 /**
- * The parameter form's dialog in `parent`: a text field for each text or
- * number parameter and a list for each boolean or enum one, each with why
- * it holds no value yet. It takes its own keys: Enter submits and Esc
- * cancels. It is built once for a form and then only updated, so a field
+ * The parameter form's dialog in `parent`: a text field for each text,
+ * number or subject parameter and a list for each boolean or enum one, each
+ * with why it holds no value yet. A subject field that offers the Subject
+ * Picker, where `answers.pick` is given, has a "Pick…" button and a hint,
+ * and Alt+ArrowDown in it asks for the picker too. It takes its own keys:
+ * Enter submits and Esc cancels. It is built once for a form and then only updated, so a field
  * keeps focus while it is typed in; closing it hands focus to `back`.
  */
 export function createFormDialog(parent: HTMLElement, answers: FormAnswers, back: () => void): FormDialog {
@@ -417,6 +429,8 @@ export function createFormDialog(parent: HTMLElement, answers: FormAnswers, back
   let built = "";
   let controls: (HTMLInputElement | HTMLSelectElement)[] = [];
   let notes: HTMLElement[] = [];
+  /** Each field's text as the Grid last had it from this dialog or gave it, so a focused field takes a fill from elsewhere (a pick) but never undoes typing. */
+  let known: string[] = [];
   let submit: HTMLButtonElement | null = null;
   const close = () => {
     if (element?.contains(document.activeElement)) back();
@@ -454,7 +468,17 @@ export function createFormDialog(parent: HTMLElement, answers: FormAnswers, back
     title.textContent = form.label;
     el.append(title);
     const field = { background: colors.background, color: colors.color, border: `1px solid ${colors.border}` };
+    const button = (text: string, run: () => void) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = text;
+      b.style.cssText = BUTTON_STYLE;
+      Object.assign(b.style, { background: colors.background, border: `1px solid ${colors.border}` });
+      b.addEventListener("click", run);
+      return b;
+    };
     controls = [];
+    known = [...form.fields];
     notes = [];
     form.params.forEach((param, i) => {
       const row = document.createElement("label");
@@ -466,14 +490,28 @@ export function createFormDialog(parent: HTMLElement, answers: FormAnswers, back
       if (choices) {
         const select = document.createElement("select");
         for (const choice of ["", ...choices]) select.append(new Option(choice, choice));
-        select.addEventListener("change", () => answers.fill(i, select.value));
+        select.addEventListener("change", () => answers.fill(i, (known[i] = select.value)));
         control = select;
       } else {
         const input = document.createElement("input");
         input.type = "text";
         if (param.type === "number") input.inputMode = "decimal";
-        input.addEventListener("input", () => answers.fill(i, input.value));
+        input.addEventListener("input", () => answers.fill(i, (known[i] = input.value)));
         control = input;
+      }
+      const pick = answers.pick && form.pickers[i] ? answers.pick : null;
+      let picker: HTMLButtonElement | null = null;
+      if (pick && control instanceof HTMLInputElement) {
+        control.placeholder = "Alt+↓ to pick";
+        control.addEventListener("keydown", (e) => {
+          if (e.key !== "ArrowDown" || !e.altKey) return;
+          e.preventDefault();
+          e.stopPropagation();
+          pick(i);
+        });
+        picker = button("Pick…", () => pick(i));
+        picker.className = "binnacle-row-form-pick";
+        picker.setAttribute("aria-label", `Pick ${param.label}`);
       }
       control.className = "binnacle-row-form-field";
       control.name = param.name;
@@ -483,22 +521,17 @@ export function createFormDialog(parent: HTMLElement, answers: FormAnswers, back
       const note = document.createElement("span");
       note.className = "binnacle-row-form-problem";
       note.style.cssText = "grid-column: 2; font-size: 0.85em; opacity: 0.8;";
-      row.append(name, control, note);
+      const cell = document.createElement("span");
+      cell.style.cssText = "display: flex; gap: 6px;";
+      control.style.flex = "1";
+      cell.append(control, ...(picker ? [picker] : []));
+      row.append(name, cell, note);
       el.append(row);
       controls.push(control);
       notes.push(note);
     });
     const buttons = document.createElement("div");
     buttons.style.cssText = "display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px;";
-    const button = (text: string, run: () => void) => {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.textContent = text;
-      b.style.cssText = BUTTON_STYLE;
-      Object.assign(b.style, { background: colors.background, border: `1px solid ${colors.border}` });
-      b.addEventListener("click", run);
-      return b;
-    };
     submit = button(form.label, () => answers.submit());
     submit.dataset.answer = "submit";
     buttons.append(button("Cancel", () => answers.cancel()), submit);
@@ -513,15 +546,18 @@ export function createFormDialog(parent: HTMLElement, answers: FormAnswers, back
     },
     draw(form, colors) {
       if (!form) return close();
-      const key = JSON.stringify([form.label, form.params, colors]);
+      const key = JSON.stringify([form.label, form.params, form.pickers, colors]);
       if (key !== built) {
         built = key;
         build(form, colors);
       }
       form.problems.forEach((problem, i) => {
         const control = controls[i];
-        if (control && control !== document.activeElement && control.value !== form.fields[i]) {
-          control.value = form.fields[i] ?? "";
+        const text = form.fields[i] ?? "";
+        const away = control !== document.activeElement && control?.value !== text;
+        if (control && (text !== known[i] || away)) {
+          control.value = text;
+          known[i] = text;
         }
         if (notes[i]) notes[i].textContent = problem ?? "";
       });

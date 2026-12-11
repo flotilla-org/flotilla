@@ -236,3 +236,40 @@ test("without Row Actions, x types into the cell as any letter", async ({ page }
   await page.keyboard.press("Enter");
   await expect.poll(() => run(page, "return f.committed")).toEqual(["row-5.state=x"]);
 });
+
+test("a subject field's Pick button and Alt+ArrowDown open the Subject Picker, which fills it or leaves it", async ({ page }) => {
+  const assign = page.getByRole("dialog", { name: "Assign" });
+  const picker = page.getByRole("dialog", { name: "Pick a vessel" });
+  const vessel = assign.getByRole("textbox", { name: "Vessel" });
+  await focusRow(page, "row-11");
+  await page.keyboard.press("x");
+  await page.keyboard.press("g");
+  await expect(vessel).toBeFocused();
+  await expect(vessel).toHaveAttribute("placeholder", "Alt+↓ to pick");
+  // Moving focus to the field opened nothing.
+  await expect(picker).toHaveCount(0);
+  await assign.getByRole("button", { name: "Pick Vessel" }).click();
+  await expect(picker.locator("textarea")).toBeFocused();
+  expect(await run(page, "return f.picks")).toEqual([
+    { action: "assign", param: "vessel", kind: "vessel", view: null, where: "state == 'open'", subject: null },
+  ]);
+  // Space picks keel, which Enter ignores: Enter takes bow, the focused row.
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press(" ");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(picker).toHaveCount(0);
+  await expect(vessel).toHaveValue("vessel:bow");
+
+  await vessel.focus();
+  await page.keyboard.press("Alt+ArrowDown");
+  await expect(picker.locator("textarea")).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Escape");
+  await expect(picker).toHaveCount(0);
+  await expect(vessel).toHaveValue("vessel:bow");
+  await expect(assign).toBeVisible();
+  await assign.getByRole("button", { name: "Assign" }).click();
+  await expect.poll(() => actions(page)).toEqual([{ action: "assign", rowIds: ["row-11"], values: { vessel: "vessel:bow" } }]);
+});

@@ -36,8 +36,9 @@ pub struct WireRowAction {
 }
 
 /// A parameter as JS gives it: `{ name, label, type, options?, required?,
-/// default? }`, `type` one of "text", "number", "boolean", "enum" (with
-/// `options`) or "subject".
+/// default?, kind?, view?, where? }`, `type` one of "text", "number",
+/// "boolean", "enum" (with `options`) or "subject" (with its address
+/// `kind`, and the Subject Picker's `view` and `where` clause).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WireActionParam {
     pub name: String,
@@ -50,6 +51,12 @@ pub struct WireActionParam {
     pub required: bool,
     #[serde(default)]
     pub default: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<String>,
+    #[serde(default, rename = "where", skip_serializing_if = "Option::is_none")]
+    pub where_: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,7 +76,13 @@ impl From<&ActionParam> for WireActionParam {
             ParamType::Number => (WireParamType::Number, Vec::new()),
             ParamType::Boolean => (WireParamType::Boolean, Vec::new()),
             ParamType::Enum(options) => (WireParamType::Enum, options.clone()),
-            ParamType::Subject => (WireParamType::Subject, Vec::new()),
+            ParamType::Subject { .. } => (WireParamType::Subject, Vec::new()),
+        };
+        let (kind, view, where_) = match &p.ty {
+            ParamType::Subject { kind, view, where_ } => {
+                (Some(kind.clone()), view.clone(), where_.clone())
+            }
+            _ => (None, None, None),
         };
         WireActionParam {
             name: p.name.clone(),
@@ -78,6 +91,9 @@ impl From<&ActionParam> for WireActionParam {
             options,
             required: p.required,
             default: p.default.clone(),
+            kind,
+            view,
+            where_,
         }
     }
 }
@@ -89,7 +105,11 @@ impl From<WireActionParam> for ActionParam {
             WireParamType::Number => ParamType::Number,
             WireParamType::Boolean => ParamType::Boolean,
             WireParamType::Enum => ParamType::Enum(w.options),
-            WireParamType::Subject => ParamType::Subject,
+            WireParamType::Subject => ParamType::Subject {
+                kind: w.kind.unwrap_or_default(),
+                view: w.view,
+                where_: w.where_,
+            },
         };
         let param = ActionParam::new(w.name, w.label, ty).required(w.required);
         match w.default {
@@ -328,8 +348,9 @@ impl WireRowConfirm {
     }
 }
 
-/// The parameter form: `{ label, params, fields, field, problems }`, each
-/// field's text and why it holds no value yet (`null` where it does).
+/// The parameter form: `{ label, params, fields, field, problems, pickers
+/// }`, each field's text, why it holds no value yet (`null` where it
+/// does), and whether it offers the Subject Picker.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct WireRowForm {
     pub label: String,
@@ -337,6 +358,7 @@ pub struct WireRowForm {
     pub fields: Vec<String>,
     pub field: f64,
     pub problems: Vec<Option<String>>,
+    pub pickers: Vec<bool>,
 }
 
 impl From<&RowForm<'_>> for WireRowForm {
@@ -349,6 +371,7 @@ impl From<&RowForm<'_>> for WireRowForm {
             problems: (0..f.fields.len())
                 .map(|i| f.problem(i).map(String::from))
                 .collect(),
+            pickers: (0..f.fields.len()).map(|i| f.offers_picker(i)).collect(),
         }
     }
 }

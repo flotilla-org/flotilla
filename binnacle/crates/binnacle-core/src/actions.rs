@@ -151,14 +151,21 @@ impl RowAction {
 
 /// What a parameter takes: any text (spaces count as text), a number
 /// (surrounding spaces ignored), exactly `true` or `false`, exactly one of
-/// `options`, or a subject, which no form can ask for yet.
+/// `options`, or a subject of address kind `kind`: any text, an address or
+/// a name the server resolves, which a host may offer to fill with the
+/// Subject Picker over table `view` (else the kind's root table) narrowed
+/// by the `where` clause `where_`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ParamType {
     Text,
     Number,
     Boolean,
     Enum(Vec<String>),
-    Subject,
+    Subject {
+        kind: String,
+        view: Option<String>,
+        where_: Option<String>,
+    },
 }
 
 /// A parameter a Row Action's form asks for, named `name` in
@@ -205,7 +212,7 @@ impl ActionParam {
             };
         }
         match &self.ty {
-            ParamType::Text => Ok(ParamValue::Text(text.into())),
+            ParamType::Text | ParamType::Subject { .. } => Ok(ParamValue::Text(text.into())),
             ParamType::Number => (text.trim().parse::<f64>().ok())
                 .filter(|n| n.is_finite())
                 .map(ParamValue::Number)
@@ -219,10 +226,36 @@ impl ActionParam {
                 true => Ok(ParamValue::Text(text.into())),
                 false => Err("not an option"),
             },
-            ParamType::Subject => Err(NEEDS_PICKER),
         }
         .map(Some)
     }
+}
+
+/// Whether `clause` names the variable `row.subject`, standing alone and
+/// not as part of a longer name. The clause is not parsed beyond that, so a
+/// quoted `'row.subject'` counts too, which only withholds a picker.
+fn uses_row_subject(clause: &str) -> bool {
+    let name = |c: char| c.is_alphanumeric() || c == '_' || c == '.';
+    clause.match_indices(ROW_SUBJECT).any(|(at, _)| {
+        let before = clause[..at].chars().next_back();
+        let after = clause[at + ROW_SUBJECT.len()..].chars().next();
+        !before.is_some_and(name) && !after.is_some_and(name)
+    })
+}
+
+/// A request for the host to run the Subject Picker for parameter `param`
+/// of Row Action `action`, as [`Effect::PickSubject`] carries it: rows of
+/// address kind `kind` from table `view` (else the kind's root table),
+/// narrowed by the `where` clause `where_` with `row.subject` bound to
+/// `subject`, the invoking row's address when the form has one target.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PickSubject {
+    pub action: String,
+    pub param: String,
+    pub kind: String,
+    pub view: Option<String>,
+    pub where_: Option<String>,
+    pub subject: Option<String>,
 }
 
 /// A parameter's value as `ActionInvoked` carries it; an enum's option is
@@ -251,8 +284,8 @@ impl Availability {
 
 /// What a `one` action says while two or more rows are its targets.
 const ONE_ROW: &str = "acts on one row";
-/// What an action with a subject-typed parameter says.
-const NEEDS_PICKER: &str = "needs a picker";
+/// The variable a `where` clause names the invoking row's subject by.
+const ROW_SUBJECT: &str = "row.subject";
 /// How many targets' lines a confirm prompt shows.
 const CONFIRM_LINES: usize = 5;
 
@@ -352,9 +385,22 @@ pub struct RowForm<'a> {
     pub action: &'a RowAction,
     pub fields: &'a [String],
     pub field: usize,
+    subject: Option<&'a str>,
 }
 
 impl RowForm<'_> {
+    /// Whether field `index` offers the Subject Picker: its parameter is a
+    /// subject whose `where` clause names no `row.subject`, or names it and
+    /// the form has one target with a subject.
+    pub fn offers_picker(&self, index: usize) -> bool {
+        match self.action.params.get(index).map(|p| &p.ty) {
+            Some(ParamType::Subject { where_, .. }) => {
+                self.subject.is_some() || !where_.as_deref().is_some_and(uses_row_subject)
+            }
+            _ => false,
+        }
+    }
+
     /// Why field `index` holds no value for its parameter, if it doesn't:
     /// "required", "not a number", "not true or false" or "not an option".
     pub fn problem(&self, index: usize) -> Option<&'static str> {
@@ -433,17 +479,20 @@ struct Asked {
     targets: Vec<Key>,
     answers: Vec<[Answer; 2]>,
     routes: Vec<Vec<(String, FacetRoute)>>,
+    subjects: Vec<Option<String>>,
 }
 
 impl Asked {
     fn new(row: Option<Key>, targets: Vec<Key>) -> Self {
         let answers = vec![Default::default(); targets.len()];
         let routes = vec![Vec::new(); targets.len()];
+        let subjects = vec![None; targets.len()];
         Asked {
             row,
             targets,
             answers,
             routes,
+            subjects,
         }
     }
 
@@ -471,7 +520,9 @@ struct Confirming {
     confirmed: bool,
 }
 
-/// An action whose form is open: its targets, and each parameter's field.
+/// An action whose form is open: its targets, each parameter's field, the
+/// address of its one target's subject, and the field a pick is pending
+/// for.
 #[derive(Clone, Debug)]
 struct Filling {
     origin: ActionOrigin,
@@ -479,6 +530,8 @@ struct Filling {
     targets: Vec<Key>,
     fields: Vec<String>,
     field: usize,
+    subject: Option<String>,
+    picking: Option<usize>,
 }
 
 /// The Grid's Row Action state.
@@ -549,11 +602,6 @@ impl ActionState {
                     Some(reason) => Availability::Broken {
                         reason: reason.clone(),
                     },
-                    None if action.params.iter().any(|p| p.ty == ParamType::Subject) => {
-                        Availability::Inapplicable {
-                            condition: NEEDS_PICKER.into(),
-                        }
-                    }
                     None if action.picks == Picks::One && targets > 1 => {
                         Availability::Inapplicable {
                             condition: ONE_ROW.into(),
@@ -739,6 +787,20 @@ impl Grid {
         }
     }
 
+    /// Gives the address of `row`'s subject, ahead of its availability
+    /// through [`Grid::row_actions_answered`]: a form opened on that row
+    /// alone carries it in [`Effect::PickSubject`] as the invoking row's
+    /// subject. Ignored for a row not asked about; a new answer replaces
+    /// the last.
+    pub fn row_subject_answered(&mut self, row: Key, subject: impl Into<String>) {
+        self.follow_row_menu();
+        if let Some(asked) = self.actions.asked.as_mut()
+            && let Some(t) = asked.targets.iter().position(|&k| k == row)
+        {
+            asked.subjects[t] = Some(subject.into());
+        }
+    }
+
     /// Gives the routes of `row`'s Open actions, by action id, ahead of
     /// their availability through [`Grid::row_actions_answered`]: choosing
     /// one on that row alone emits `FacetOpened` with its route in place of
@@ -888,12 +950,19 @@ impl Grid {
             let fields = (action.params.iter())
                 .map(|p| p.default.clone().unwrap_or_default())
                 .collect();
+            let subject = match (self.actions.asked.as_ref(), targets.as_slice()) {
+                (Some(asked), [row]) => (asked.targets.iter().position(|k| k == row))
+                    .and_then(|t| asked.subjects[t].clone()),
+                _ => None,
+            };
             self.actions.form = Some(Filling {
                 origin,
                 id,
                 targets,
                 fields,
                 field: 0,
+                subject,
+                picking: None,
             });
         } else if action.confirm.is_some() {
             self.actions.confirming = Some(Confirming {
@@ -910,11 +979,67 @@ impl Grid {
     }
 
     /// Sets the text of the open form's field `index`. Adapters hold the
-    /// text being typed, as with a cell edit, and give it here.
+    /// text being typed, as with a cell edit, and give it here. While a
+    /// pick is pending only its field takes text, which ends the pick.
     pub fn fill_param(&mut self, index: usize, text: impl Into<String>) {
-        if let Some(field) = (self.actions.form.as_mut()).and_then(|f| f.fields.get_mut(index)) {
+        let Some(form) = self.actions.form.as_mut() else {
+            return;
+        };
+        if form.picking.is_some_and(|p| p != index) {
+            return;
+        }
+        if let Some(field) = form.fields.get_mut(index) {
             *field = text.into();
+            form.picking = None;
             self.pending_damage.selection = true;
+        }
+    }
+
+    /// Asks the host to run the Subject Picker for the open form's field
+    /// `index` (Alt+Down on it, or its Pick button): if its parameter is a
+    /// subject that offers one ([`RowForm::offers_picker`]), moves the
+    /// form's cursor there, emits [`Effect::PickSubject`] and holds the
+    /// pick pending, the form taking no other input, until the host ends
+    /// it with [`Grid::fill_param`] or [`Grid::pick_cancelled`]. Nothing
+    /// happens otherwise, or while a pick is pending.
+    pub fn pick_subject(&mut self, index: usize) {
+        if self
+            .actions
+            .form
+            .as_ref()
+            .is_none_or(|f| f.picking.is_some())
+        {
+            return;
+        }
+        let Some(form) = self.row_form().filter(|f| f.offers_picker(index)) else {
+            return;
+        };
+        let action = form.action;
+        let param = &action.params[index];
+        let ParamType::Subject { kind, view, where_ } = &param.ty else {
+            return;
+        };
+        let pick = PickSubject {
+            action: action.id.clone(),
+            param: param.name.clone(),
+            kind: kind.clone(),
+            view: view.clone(),
+            where_: where_.clone(),
+            subject: form.subject.map(str::to_owned),
+        };
+        if let Some(form) = self.actions.form.as_mut() {
+            form.field = index;
+            form.picking = Some(index);
+        }
+        self.pending_damage.selection = true;
+        self.push(Effect::PickSubject(pick));
+    }
+
+    /// Ends a pending pick with its field unchanged: the user closed the
+    /// Subject Picker without picking.
+    pub fn pick_cancelled(&mut self) {
+        if let Some(form) = self.actions.form.as_mut() {
+            form.picking = None;
         }
     }
 
@@ -924,7 +1049,7 @@ impl Grid {
     /// its targets still available and still picks the view shows, with
     /// the values, the same for every target. Nothing happens otherwise.
     pub fn submit_params(&mut self) {
-        let Some(form) = &self.actions.form else {
+        let Some(form) = self.actions.form.as_ref().filter(|f| f.picking.is_none()) else {
             return;
         };
         let Some(action) = self.actions.find(form.origin, &form.id) else {
@@ -1030,6 +1155,9 @@ impl Grid {
             return true;
         }
         if let Some(form) = self.actions.form.as_mut() {
+            if form.picking.is_some() {
+                return true;
+            }
             match action {
                 Action::Cancel => self.close_row_menu(),
                 Action::Activate => self.submit_params(),
@@ -1168,6 +1296,7 @@ impl Grid {
             action: self.actions.find(form.origin, &form.id)?,
             fields: &form.fields,
             field: form.field,
+            subject: form.subject.as_deref(),
         })
     }
 

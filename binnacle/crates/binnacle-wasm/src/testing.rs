@@ -7,9 +7,9 @@ use binnacle_core::{
     Condition, ConditionState, Cursor, Depth, DrillDown, DropTarget, Edge, Effect, FacetOpening,
     FacetSubject, FilterSpec, FindDirection, FindMatch, FindQuery, FocusStep, Form, Grid, GroupOf,
     Grouping, HeaderPlacement, Key, Level, Mode, Modifiers, MoveRefusal, OpenState, Outline,
-    ParamValue, Placement, Placements, PointerEvent, Rect, Scalar, Searched, Snapshot, SortColumn,
-    SortSpec, Stamped, Support, TextQuery, TextSupport, Totals, Value, ViewEdit, ViewSpec,
-    Viewport,
+    ParamValue, PickSubject, Placement, Placements, PointerEvent, Rect, Scalar, Searched, Snapshot,
+    SortColumn, SortSpec, Stamped, Support, TextQuery, TextSupport, Totals, Value, ViewEdit,
+    ViewSpec, Viewport,
 };
 use serde::Serialize;
 
@@ -864,6 +864,14 @@ pub fn every_effect() -> Vec<WireStamped> {
         Effect::Opened {
             subject: "convoy:a2".into(),
         },
+        Effect::PickSubject(PickSubject {
+            action: "convoy.resume".into(),
+            param: "vessel".into(),
+            kind: "vessel".into(),
+            view: None,
+            where_: Some("convoy == row.subject".into()),
+            subject: Some("convoy:a".into()),
+        }),
         Effect::ActionResult {
             action: "convoy.look".into(),
             invocation: "i1".into(),
@@ -1855,11 +1863,12 @@ mod tests {
                 crate::effect::WireEffect::ActionMarkDismissed { .. } => "ActionMarkDismissed",
                 crate::effect::WireEffect::FacetOpened { .. } => "FacetOpened",
                 crate::effect::WireEffect::Opened { .. } => "Opened",
+                crate::effect::WireEffect::PickSubject { .. } => "PickSubject",
                 crate::effect::WireEffect::ActionResult { .. } => "ActionResult",
             })
             .collect();
         let mut unique = seen.clone();
         unique.dedup();
-        assert_eq!(unique.len(), 23, "{seen:?}");
+        assert_eq!(unique.len(), 24, "{seen:?}");
     }
 }

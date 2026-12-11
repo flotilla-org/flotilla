@@ -28,6 +28,8 @@ export type {
   RowActionProvider,
   RowMenuItem,
 } from "./rowitems";
+export type { SubjectPick } from "./picker";
+export { openSubjectPicker, type SubjectPickerOptions } from "./pickerdialog";
 export { createChooser, type Chooser } from "./chooser";
 export { capHint, type HideOutcome } from "./choose";
 export { createFindBar, type FindBar, type FindBarOptions } from "./findbar";

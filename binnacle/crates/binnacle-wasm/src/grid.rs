@@ -753,6 +753,18 @@ impl WebGrid {
         self.grid.fill_param(index, text);
     }
 
+    /// Asks to fill the form's field `index` from the Subject Picker: emits
+    /// `PickSubject` if it offers one, and holds the pick pending until
+    /// `fill_param` or `pick_cancelled`.
+    pub fn pick_subject(&mut self, index: usize) {
+        self.grid.pick_subject(index);
+    }
+
+    /// Ends a pending pick with its field unchanged.
+    pub fn pick_cancelled(&mut self) {
+        self.grid.pick_cancelled();
+    }
+
     /// Submits the form once every field holds a value of its type.
     pub fn submit_params(&mut self) {
         self.grid.submit_params();

@@ -327,6 +327,10 @@ _Avoid_: Command, operation, Row Menu Item (the hook it replaces), verb (for a h
 A row's state while a Row Action acts on it, set by the source: pending (drawn after about 150 ms, until the subject's outcome comes, a 202's included) or failed with the reason (until the row next changes, the user dismisses it, or it is invoked again). A verb's `done` clears it; work that goes on after shows in the subject's own state.
 _Avoid_: Busy flag, spinner, error row
 
+**Subject Picker**:
+A modal second Grid a host shows over the table to fill a Row Action's subject parameter: rows of the parameter's address kind from its `pick_view` table (else the kind's root table), narrowed by its `pick_where` clause, in which `row.subject` is the invoking row's address. A subject field is a text field, sent as typed, and the picker only fills it: Enter fills it with the focused row's subject address, Esc leaves it as it was, and picks made with Space do nothing. Alt+Down (Alt+ArrowDown or a "Pick…" button on the web) emits `PickSubject`, never a move into the field; the form then takes no other input until the host ends the pick with `fill_param` or `pick_cancelled`. A clause naming `row.subject` offers no picker with several targets. `PickSubject` in `binnacle-core`, `SubjectPicker` in `binnacle-ratatui`, `openSubjectPicker` on the web. Ruled in the #289 addendum.
+_Avoid_: Chooser (the hidden-items list), lookup, autocomplete
+
 **Refused Drop**:
 A drop target the source turns down as the user drags, with why: between groups (a Leaf moves only within its own group) or a Summary Item (Group Items and totals never move). The adapters draw the drop line in the error colour with a caption, and nothing moves on release. Editing a Summary Item's figures is refused the same way, the edit cancelled.
 _Avoid_: Invalid drop, blocked move

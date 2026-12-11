@@ -722,6 +722,15 @@ pub enum WireEffect {
     Opened {
         subject: String,
     },
+    PickSubject {
+        action: String,
+        param: String,
+        kind: String,
+        view: Option<String>,
+        #[serde(rename = "where")]
+        where_: Option<String>,
+        subject: Option<String>,
+    },
     ActionResult {
         action: String,
         invocation: String,
@@ -885,6 +894,14 @@ impl From<Effect> for WireEffect {
             },
             Effect::ActionMarkDismissed { row } => WireEffect::ActionMarkDismissed { row: k(row) },
             Effect::Opened { subject } => WireEffect::Opened { subject },
+            Effect::PickSubject(pick) => WireEffect::PickSubject {
+                action: pick.action,
+                param: pick.param,
+                kind: pick.kind,
+                view: pick.view,
+                where_: pick.where_,
+                subject: pick.subject,
+            },
             Effect::ActionResult {
                 action,
                 invocation,

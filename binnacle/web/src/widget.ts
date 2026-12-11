@@ -16,6 +16,7 @@ import { spanMarkRect } from "./canvas/spans";
 import { createFeed, windowIds, type ColumnSupport, type CrossId, type Feed, type FindState, type ItemId } from "./feed";
 import { drainEffects, runFrame, type FrameParts } from "./frame";
 import { createInput, type Input } from "./input";
+import { endPick, type SubjectPick } from "./picker";
 import { createKeymap, type KeyBindings, type Platform } from "./keymap";
 import { createScrollMapping, type ScrollMapping, type ScrollPort } from "./scroller";
 import { cellText, plainText, type RendererChoice } from "./renderer";
@@ -172,6 +173,15 @@ export interface GridOptions<RowId, ColId, V = unknown> {
   actions?: RowActionProvider<NoInfer<RowId>>;
   /** Called when the user runs a Row Action, the Table Source's or the host's, with the row it runs on. */
   onAction?(invoked: ActionInvoked<NoInfer<RowId>>): void;
+  /**
+   * Runs the Subject Picker for a subject field of the parameter form (its
+   * "Pick…" button, or Alt+ArrowDown in it): resolves with the picked row's
+   * address, which fills the field, or `null` to leave it as it was.
+   * `openSubjectPicker` shows one over a Table Source the host builds for
+   * `pick`. The form takes no other input until it settles. Without it,
+   * subject fields are plain text.
+   */
+  onPickSubject?(pick: SubjectPick): Promise<string | null>;
   /**
    * Called when the user dismisses a row's Failed Action Mark (Esc on the
    * row): clear it with `setActionMark(rowId, null)`.
@@ -444,6 +454,8 @@ export class GridWidget<RowId = unknown, ColId = unknown, V = unknown> {
   private readonly rowActionMenu: RowActionMenu;
   private readonly confirmDialog: ConfirmDialog;
   private readonly formDialog: FormDialog;
+  /** Whether the host's Subject Picker is open, holding focus away from the form. */
+  private picking = false;
   /** The text of each cell the Confirming prompt names, by row Key and column, `null` where the source gave none. */
   private readonly confirmCells = new Map<string, string | null>();
   /** The cells the prompt has asked the source for. */
@@ -559,8 +571,9 @@ export class GridWidget<RowId = unknown, ColId = unknown, V = unknown> {
       catchUp: () => this.catchUp(),
       focusChanged: () => {
         this.painter.focused = this.input.focused;
-        // Focus leaving the widget closes the row menu, as a press elsewhere in it does.
-        if (!this.input.focused) this.grid.close_row_menu();
+        // Focus leaving the widget closes the row menu, as a press elsewhere in it does,
+        // unless it went to the Subject Picker.
+        if (!this.input.focused && !this.picking) this.grid.close_row_menu();
         this.invalidate();
       },
       snapshot: () => this.last,
@@ -696,6 +709,7 @@ export class GridWidget<RowId = unknown, ColId = unknown, V = unknown> {
         fill: (index, text) => answered(() => this.grid.fill_param(index, text))(),
         submit: answered(() => this.grid.submit_params()),
         cancel: answered(() => this.grid.close_row_menu()),
+        ...(options.onPickSubject ? { pick: (index: number) => answered(() => this.grid.pick_subject(index))() } : {}),
       },
       () => this.layer.querySelector<HTMLElement>(".binnacle-input")?.focus({ preventScroll: true }),
     );
@@ -2078,6 +2092,7 @@ export class GridWidget<RowId = unknown, ColId = unknown, V = unknown> {
     if (effect.type === "RowActionsRequested") return this.answerRowActions(effect.rows);
     if (effect.type === "ActionInvoked") return this.invoked(effect.action, effect.rows, effect.values);
     if (effect.type === "ActionMarkDismissed") return this.markDismissed(effect.row);
+    if (effect.type === "PickSubject") return this.pickSubject(effect);
     if (effect.type === "Locate") this.aria.locate(effect.axis, effect.key);
     if (effect.type === "CopyRequested") return this.copy(effect.rows, effect.cols, effect.rowLabels);
     if (effect.type === "Activated" && this.activated(effect.row, effect.col, effect.drillDown)) return;
@@ -2144,6 +2159,25 @@ export class GridWidget<RowId = unknown, ColId = unknown, V = unknown> {
       return id === undefined ? [] : [id];
     });
     this.options.onAction?.({ action, rowIds, values });
+  }
+
+  /** Runs the host's Subject Picker for `pick`, then ends the pending pick with what it gave. */
+  private pickSubject(pick: SubjectPick): void {
+    this.picking = true;
+    const end = (address: string | null) => {
+      this.picking = false;
+      if (this.destroyed) return;
+      endPick(this.grid, address);
+      drainEffects(this.parts);
+      this.schedule();
+    };
+    const run = this.options.onPickSubject;
+    if (!run) return end(null);
+    const { action, param, kind, view, where, subject } = pick;
+    run({ action, param, kind, view, where, subject }).then(end, (error: unknown) => {
+      console.warn(error);
+      end(null);
+    });
   }
 
   private markDismissed(row: bigint): void {

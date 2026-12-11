@@ -6,7 +6,10 @@
 //! and filter, the menu acts on the picks the view shows, else the focused
 //! row, and runs an action only on the targets it applies to. Over any
 //! parameters and any text typed, the form opens with the defaults and
-//! submits only values of each parameter's type.
+//! submits only values of each parameter's type, a subject's text as
+//! typed. Only a subject field offering the Subject Picker asks for a
+//! pick, carrying the invoking row's subject when there is one target, and
+//! a pending pick holds the form until it is filled or cancelled.
 
 use binnacle_core::{
     Action, ActionKind, ActionOrigin, ActionParam, Availability, Axis, AxisConfig, ChangeNotice,
@@ -383,6 +386,11 @@ fn param(tc: &TestCase) -> (ActionParam, Option<String>) {
         ParamType::Number,
         ParamType::Boolean,
         ParamType::Enum(vec!["low".into(), "high".into()]),
+        ParamType::Subject {
+            kind: "vessel".into(),
+            view: None,
+            where_: Some("convoy == row.subject".into()),
+        },
     ]));
     let text = || gs::sampled_from(TEXTS.iter().map(|t| t.to_string()).collect::<Vec<_>>());
     let mut param = ActionParam::new("", "Field", ty).required(tc.draw(gs::booleans()));
@@ -399,7 +407,7 @@ fn value(param: &ActionParam, text: &str) -> Result<Option<ParamValue>, ()> {
         return if param.required { Err(()) } else { Ok(None) };
     }
     let value = match &param.ty {
-        ParamType::Text => ParamValue::Text(text.into()),
+        ParamType::Text | ParamType::Subject { .. } => ParamValue::Text(text.into()),
         ParamType::Number => match text.trim().parse::<f64>() {
             Ok(n) if n.is_finite() => ParamValue::Number(n),
             _ => return Err(()),
@@ -473,4 +481,224 @@ fn the_form_opens_with_the_defaults_and_submits_only_values_of_each_type(tc: Tes
             assert!(grid.snapshot().row_form().is_some(), "the form stays open");
         }
     }
+}
+
+/// `where` clauses a subject parameter may give: none, ones that name
+/// `row.subject`, and ones that only look like they might.
+const CLAUSES: [Option<&str>; 5] = [
+    None,
+    Some("convoy == row.subject"),
+    Some("row.subject == convoy && state == 'open'"),
+    Some("state == 'open'"),
+    Some("narrow.subjects == 1"),
+];
+
+/// Whether a naive reading finds `row.subject` in `clause`.
+fn names_row_subject(clause: Option<&str>) -> bool {
+    clause.is_some_and(|c| c.starts_with("row.subject") || c.ends_with(" row.subject"))
+}
+
+/// A drawn parameter: text, or a subject with one of the clauses.
+#[hegel::composite]
+fn picked_param(tc: &TestCase) -> ActionParam {
+    let ty = match tc.draw(gs::sampled_from(vec![
+        None,
+        Some(0),
+        Some(1),
+        Some(2),
+        Some(3),
+        Some(4),
+    ])) {
+        None => ParamType::Text,
+        Some(i) => ParamType::Subject {
+            kind: "vessel".into(),
+            view: tc.draw(gs::optional(gs::just("vessels".to_string()))),
+            where_: CLAUSES[i].map(String::from),
+        },
+    };
+    ActionParam::new("", "Field", ty)
+}
+
+/// The Grid with `action` from the source, its form opened on the picks
+/// `picked` (else the focused row), each target given a subject if
+/// `addressed`; returns the targets.
+fn form(action: &RowAction, picked: &[u64], addressed: bool) -> (Grid, Vec<Key>) {
+    let entries = [Drawn {
+        origin: ActionOrigin::Source,
+        action: action.clone(),
+        answer: Some(Availability::Available),
+    }];
+    let mut grid = grid(&entries);
+    for &k in picked {
+        grid.pick(Axis::Rows, Key(k));
+    }
+    grid.action(Action::OpenRowMenu);
+    let targets: Vec<Key> = match picked.is_empty() {
+        true => vec![ROW],
+        false => picked.iter().copied().map(Key).collect(),
+    };
+    for &row in &targets {
+        if addressed {
+            grid.row_subject_answered(row, format!("convoy:c{}", row.0));
+        }
+        let answers = vec![(action.id.clone(), Availability::Available)];
+        grid.row_actions_answered(ActionOrigin::Source, row, answers);
+    }
+    grid.choose_row_action(0);
+    assert!(grid.snapshot().row_form().is_some(), "the form opens");
+    while grid.poll_effect().is_some() {}
+    (grid, targets)
+}
+
+#[hegel::test(test_cases = 500)]
+fn a_pick_comes_only_from_a_subject_field_offering_a_picker(tc: TestCase) {
+    let params: Vec<ActionParam> = tc.draw(gs::vecs(picked_param()).min_size(1).max_size(4));
+    let mut action = RowAction::invoke("act", "Act").picks(Picks::Each);
+    for (i, param) in params.iter().enumerate() {
+        let mut param = param.clone();
+        param.name = format!("p{i}");
+        action = action.param(param);
+    }
+    let picked: Vec<u64> = tc.draw(gs::vecs(gs::integers::<u64>().max_value(2)).unique(true));
+    let addressed = tc.draw(gs::booleans());
+    let (mut grid, targets) = form(&action, &picked, addressed);
+    let subject = (targets.len() == 1 && addressed).then(|| format!("convoy:c{}", targets[0].0));
+
+    let offered = |i: usize| match &action.params[i].ty {
+        ParamType::Subject { where_, .. } => {
+            subject.is_some() || !names_row_subject(where_.as_deref())
+        }
+        _ => false,
+    };
+    let snapshot = grid.snapshot();
+    let form = snapshot.row_form().unwrap();
+    for i in 0..params.len() + 1 {
+        let want = i < params.len() && offered(i);
+        assert_eq!(form.offers_picker(i), want, "field {i}");
+    }
+
+    let steps: Vec<(bool, usize)> = tc.draw(gs::vecs(gs::tuples!(
+        gs::booleans(),
+        gs::integers::<usize>().max_value(params.len())
+    )));
+    for (pick, i) in steps {
+        let step = |forward| Action::MoveFocus {
+            axis: Axis::Rows,
+            by: binnacle_core::FocusStep::Item,
+            forward,
+            extend: false,
+        };
+        match pick {
+            true => grid.pick_subject(i),
+            false => grid.action(step(i % 2 == 0)),
+        }
+        let picks: Vec<_> = std::iter::from_fn(|| grid.poll_effect())
+            .filter_map(|s| match s.effect {
+                Effect::PickSubject(pick) => Some(pick),
+                _ => None,
+            })
+            .collect();
+        if !(pick && i < params.len() && offered(i)) {
+            assert_eq!(picks, [], "step {pick} {i}");
+            continue;
+        }
+        let ParamType::Subject { kind, view, where_ } = action.params[i].ty.clone() else {
+            unreachable!()
+        };
+        let want = binnacle_core::PickSubject {
+            action: "act".into(),
+            param: format!("p{i}"),
+            kind,
+            view,
+            where_,
+            subject: subject.clone(),
+        };
+        assert_eq!(picks, [want]);
+        assert_eq!(grid.snapshot().row_form().unwrap().field, i);
+        grid.pick_cancelled();
+    }
+}
+
+/// An input a form may get while a pick is pending.
+#[derive(Clone, Debug)]
+enum Input {
+    Act(Action),
+    Fill(usize),
+    Submit,
+    Pick(usize),
+}
+
+#[hegel::composite]
+fn input(tc: &TestCase) -> Input {
+    let actions = vec![
+        Action::Activate,
+        Action::Cancel,
+        Action::OpenRowMenu,
+        Action::TypeText("y".into()),
+        Action::MoveFocus {
+            axis: Axis::Rows,
+            by: binnacle_core::FocusStep::Item,
+            forward: true,
+            extend: false,
+        },
+    ];
+    match tc.draw(gs::integers::<u8>().max_value(3)) {
+        0 => Input::Act(tc.draw(gs::sampled_from(actions))),
+        1 => Input::Fill(tc.draw(gs::integers::<usize>().min_value(1).max_value(2))),
+        2 => Input::Submit,
+        _ => Input::Pick(tc.draw(gs::integers::<usize>().max_value(2))),
+    }
+}
+
+#[hegel::test(test_cases = 300)]
+fn a_pending_pick_holds_the_form_until_filled_or_cancelled(tc: TestCase) {
+    let subject = ParamType::Subject {
+        kind: "vessel".into(),
+        view: None,
+        where_: None,
+    };
+    let action = RowAction::invoke("act", "Act")
+        .param(ActionParam::new("to", "To", subject.clone()).default_text("vessel:v0"))
+        .param(ActionParam::new("note", "Note", ParamType::Text))
+        .param(ActionParam::new("also", "Also", subject));
+    let (mut grid, _) = form(&action, &[], true);
+    grid.pick_subject(0);
+    while grid.poll_effect().is_some() {}
+    let held = |grid: &mut Grid| {
+        let snapshot = grid.snapshot();
+        let form = snapshot.row_form().map(|f| (f.fields.to_vec(), f.field));
+        form.expect("the form stays open")
+    };
+    let before = held(&mut grid);
+    for input in tc.draw(gs::vecs(input()).max_size(8)) {
+        match &input {
+            Input::Act(action) => grid.action(action.clone()),
+            &Input::Fill(i) => grid.fill_param(i, "typed"),
+            Input::Submit => grid.submit_params(),
+            &Input::Pick(i) => grid.pick_subject(i),
+        }
+        assert_eq!(held(&mut grid), before, "after {input:?}");
+        let effects: Vec<Effect> = std::iter::from_fn(|| grid.poll_effect())
+            .map(|s| s.effect)
+            .collect();
+        assert_eq!(effects, [], "after {input:?}");
+    }
+    match tc.draw(gs::booleans()) {
+        true => {
+            grid.fill_param(0, "vessel:v1");
+            assert_eq!(held(&mut grid).0[0], "vessel:v1");
+        }
+        false => {
+            grid.pick_cancelled();
+            assert_eq!(held(&mut grid), before);
+        }
+    }
+    // The form takes input again.
+    grid.fill_param(1, "typed");
+    assert_eq!(held(&mut grid).0[1], "typed");
+    grid.pick_subject(2);
+    let picks = std::iter::from_fn(|| grid.poll_effect())
+        .filter(|s| matches!(s.effect, Effect::PickSubject(_)))
+        .count();
+    assert_eq!(picks, 1);
 }

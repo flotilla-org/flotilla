@@ -37,8 +37,8 @@ mod view;
 
 pub use actions::{
     ActionKind, ActionMark, ActionOrigin, ActionParam, Availability, FacetOpening, FacetRoute,
-    FacetSubject, ParamType, ParamValue, Picks, RowAction, RowConfirm, RowForm, RowMenu,
-    RowMenuEntry,
+    FacetSubject, ParamType, ParamValue, PickSubject, Picks, RowAction, RowConfirm, RowForm,
+    RowMenu, RowMenuEntry,
 };
 pub use corner::{CornerGrid, CornerLevel, CornerTier};
 pub use distinct::{Blanks, Distinct, DistinctQuery, DistinctValue};

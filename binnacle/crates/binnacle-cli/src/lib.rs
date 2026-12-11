@@ -99,6 +99,12 @@ pub trait CliTable: PumpSource + IdMap<JsonId, JsonId> {
         None
     }
 
+    /// The address of row `row`'s subject, which the Subject Picker fills
+    /// a field with. `None`, the default, when it has none.
+    fn subject(&self, _row: Key) -> Option<String> {
+        None
+    }
+
     /// The View Spec the source applies now and the totals, once, if a
     /// change in its data changed it (a column that left, say), for the
     /// Grid to hold. None unless overridden.

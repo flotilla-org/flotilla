@@ -145,6 +145,12 @@ pub enum Effect {
         subject: String,
         result: String,
     },
+    /// The user asked to fill a subject field of the open form from the
+    /// Subject Picker ([`crate::Grid::pick_subject`]): the host shows it
+    /// over the table and rows the request names, then ends the pending
+    /// pick with [`crate::Grid::fill_param`] (the picked row's address) or
+    /// [`crate::Grid::pick_cancelled`].
+    PickSubject(crate::actions::PickSubject),
     /// The user chose an Open action (a Facet) whose route the row gave
     /// through [`crate::Grid::facet_routes_answered`], from the row menu or
     /// by Activate: the host opens `presentation` of `subject` by running

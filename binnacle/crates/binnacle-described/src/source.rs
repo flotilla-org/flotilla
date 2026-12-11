@@ -2036,7 +2036,11 @@ fn verb_action(catalogue: &rigging_verbs::Catalogue, verb: &rigging_verbs::Verb)
             "integer" | "number" => ParamType::Number,
             "bool" => ParamType::Boolean,
             "enum" => ParamType::Enum(param.options.clone().unwrap_or_default()),
-            _ => ParamType::Subject,
+            kind => ParamType::Subject {
+                kind: kind.into(),
+                view: None,
+                where_: None,
+            },
         };
         let mut field = ActionParam::new(&param.name, &param.label, ty).required(param.required);
         if let Some(default) = &param.default {

@@ -161,6 +161,7 @@ test("the form crosses with its parameters, and its typed values come back with 
     fields: ["", "false", ""],
     field: 0,
     problems: ["required", null, null],
+    pickers: [false, false, false],
   });
 
   h.grid.fill_param(0, "two");
