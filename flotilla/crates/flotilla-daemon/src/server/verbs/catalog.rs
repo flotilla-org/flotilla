@@ -18,6 +18,7 @@ use flotilla_verbs::{
 use serde_json::{json, Map, Value};
 
 use super::when::Condition;
+use crate::server::tables::filter;
 
 /// Where subjects' rows come from: the table holding a kind's rows, for the load check, and a
 /// subject's current row, for the route's re-check.
@@ -108,6 +109,25 @@ impl Catalog {
                     }
                 }
                 None => problems.push(format!("no table serves `{}` subjects", declaration.subject)),
+            }
+            for (name, pick) in &presentation.params {
+                let Some(param) = declaration.params.iter().find(|param| param.name == name) else {
+                    problems.push(format!("presentation names parameter `{name}`, which the verb does not declare"));
+                    continue;
+                };
+                let ParamType::Subject(kind) = param.ty else {
+                    problems.push(format!("parameter `{name}` is not a subject, so it has no picker"));
+                    continue;
+                };
+                let Some(text) = &pick.pick_where else { continue };
+                match subjects.table(kind) {
+                    Some(table) => {
+                        if let Err(error) = filter::check_pick(text, &table) {
+                            problems.push(format!("parameter `{name}`: pick_where `{text}`: {error}"));
+                        }
+                    }
+                    None => problems.push(format!("parameter `{name}`: no table serves `{kind}` subjects")),
+                }
             }
             if declaration.effect == VerbEffect::Destructive && presentation.confirm.is_none() {
                 problems.push("a destructive verb needs a confirm".into());
@@ -221,6 +241,7 @@ impl Catalog {
             ]));
             for param in &entry.declaration.params {
                 let options = (param.ty == ParamType::Enum).then_some(&param.options);
+                let pick = presentation.params.get(param.name);
                 params.push(Row::from([
                     ("verb".into(), json!(name)),
                     ("name".into(), json!(param.name)),
@@ -229,10 +250,10 @@ impl Catalog {
                     ("required".into(), json!(param.required)),
                     ("default".into(), json!(param.default)),
                     ("options".into(), json!(options)),
-                    // A subject parameter picks from its kind's table until presentation names a
-                    // view and a filter.
-                    ("pick_view".into(), Value::Null),
-                    ("pick_where".into(), Value::Null),
+                    // A subject parameter picks from its kind's root table unless presentation
+                    // names a view, narrowed by its filter.
+                    ("pick_view".into(), json!(pick.and_then(|pick| pick.pick_view.as_ref()))),
+                    ("pick_where".into(), json!(pick.and_then(|pick| pick.pick_where.as_ref()))),
                 ]));
             }
         }

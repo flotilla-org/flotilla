@@ -137,7 +137,7 @@ pub(super) async fn call(router: &Router, path: &str, cbor: bool) -> axum::respo
     request.extensions_mut().insert(CallerAuth::Bearer);
     router.clone().oneshot(request).await.unwrap()
 }
-fn decode(bytes: &[u8], cbor: bool) -> Vec<Message> {
+pub(super) fn decode(bytes: &[u8], cbor: bool) -> Vec<Message> {
     if !cbor {
         return bytes
             .split(|byte| *byte == b'\n')

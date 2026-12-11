@@ -15,3 +15,6 @@
   help: Send the crew a prompt
   key: r
   picks: one
+  params:
+    vessel:
+      pick_where: convoy == row.subject

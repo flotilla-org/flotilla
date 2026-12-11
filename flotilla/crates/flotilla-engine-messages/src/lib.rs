@@ -407,6 +407,7 @@ pub fn register_subjects(registry: &mut VerbRegistry) -> Result<(), Duplicate> {
             session_address(text("convoy.home")?, text("convoy")?, text("role")?, text("resource.name")?)
         },
         described: &[],
+        parent: None,
     })
 }
 

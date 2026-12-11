@@ -6,6 +6,27 @@
     "$ref": "#/$defs/Presentation"
   },
   "$defs": {
+    "ParamPresentation": {
+      "description": "How a subject parameter's picker offers rows (binnacle#289 ruling 8 addendum).",
+      "type": "object",
+      "properties": {
+        "pick_view": {
+          "description": "The described table the picker shows; the subject kind's root table when absent.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pick_where": {
+          "description": "A clause in the table `where` language narrowing the picked kind's rows. It may read\n`row.subject`, the address of the row the verb was invoked on.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
     "Picks": {
       "description": "How a verb takes the rows it is offered.",
       "oneOf": [
@@ -61,6 +82,13 @@
             "string",
             "null"
           ]
+        },
+        "params": {
+          "description": "How subject parameters are picked, by parameter name.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/ParamPresentation"
+          }
         },
         "picks": {
           "description": "How the verb takes the rows it is offered.",

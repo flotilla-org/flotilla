@@ -19,4 +19,9 @@ pub struct SubjectTable {
     /// column a mark names is read from the resource document at its dotted path. An engine
     /// table's machine declares its own marks, so its registration names none.
     pub described: &'static [Described],
+    /// The address column holding the address of the subject's parent, the subject's address
+    /// without its last segment, so a `where` can select one parent's subjects
+    /// (`convoy == row.subject`); none when the table names no parent column. Resource tables
+    /// serve it; no engine table declares one yet.
+    pub parent: Option<&'static str>,
 }
