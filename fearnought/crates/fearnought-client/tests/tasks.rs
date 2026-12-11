@@ -115,15 +115,20 @@ fn no_wake() -> fearnought_client::Wake {
     Arc::new(|| {})
 }
 
-// Stopping a task posts to its own route, and the producer's refusal of a
-// task it doesn't have comes back as the post's failure.
+// Stopping a task posts to its own route, its reply kept, and the
+// producer's refusal of a task it doesn't have comes back as the post's
+// failure.
 #[test]
 fn a_task_stops_through_its_producer() {
     let producer = Arc::new(Producer::default());
     let endpoint = Endpoint::open(&Route::Local(serve("stop", producer.clone()))).unwrap();
-    assert_eq!(settled(&endpoint.stop_task("t/1", "k1")), PostStatus::Accepted);
+    let stopped = endpoint.stop_task("t/1", "k1");
+    assert_eq!(settled(&stopped), PostStatus::Accepted);
+    assert_eq!(stopped.reply().as_deref(), Some(br#"{"stopped":true}"#.as_slice()), "the producer's reply is kept");
     assert_eq!(*producer.stopped.lock().unwrap(), [("t/1".to_owned(), "k1".to_owned())], "the ids travel whole");
-    assert_eq!(settled(&endpoint.stop_task("t/1", "k2")), PostStatus::Failed("no task".into()));
+    let refused = endpoint.stop_task("t/1", "k2");
+    assert_eq!(settled(&refused), PostStatus::Failed("no task".into()));
+    assert_eq!(refused.reply(), None);
     // A URL would drop these segments and stop something else.
     for id in ["..", ".", ""] {
         assert!(matches!(settled(&endpoint.stop_task("t1", id)), PostStatus::Failed(_)), "{id:?}");

@@ -3,12 +3,12 @@
 mod common;
 
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::{is_text, prompt, settle, test_feeder, test_feeder_path, waker, Served, Watcher, WITHIN};
 use conversation_events::{Capabilities, FileKind, Hello, Root, TaskOutput};
 use fearnought_client::{Connection, Output, PostStatus, Update};
-use serde_json::{from_value, json, Value};
+use serde_json::{from_slice, from_value, json, Value};
 
 fn hello_of(watcher: &Watcher) -> Hello {
     watcher.seen.iter().find_map(|u| if let Update::Hello(h) = u { Some(h.clone()) } else { None }).expect("a hello")
@@ -294,6 +294,35 @@ fn a_watch_only_feeder_is_served_but_takes_no_input() {
     assert_eq!(prompt(&endpoint, "log", "hello"), PostStatus::Failed(json!({"error": "thread log takes no input"}).to_string()));
     assert_eq!(served.post("/threads/log/stop", json!({})).0, 409);
     assert_eq!(served.get("/threads/log/files?q=x").0, 409);
+}
+
+#[test]
+fn a_queued_prompt_is_withdrawn_through_its_feeder() {
+    let served = Served::start(&[test_feeder("--thread t1"), test_feeder("--thread t2 --no-withdraw")], &[]);
+    served.until("/threads", "both threads", |v| v.as_array().is_some_and(|t| t.len() == 2));
+    let endpoint = served.endpoint();
+    let mut watcher = Watcher::open(&endpoint, "t1");
+    watcher.until("a hello", |seen| seen.iter().any(|u| matches!(u, Update::Hello(_))));
+    assert!(hello_of(&watcher).capabilities.unwrap().withdraw);
+    assert_eq!(prompt(&endpoint, "t1", "hang"), PostStatus::Accepted);
+    let queued = json!({"mode": "queue", "messages": [{"id": "q1", "role": "user", "content": "later"}]});
+    assert_eq!(served.post("/threads/t1/run", queued).0, 202);
+    let withdraw = |thread: &str, message: &str| served.post(&format!("/threads/{thread}/withdraw"), json!({"messageId": message}));
+    // Through the client, as Wheelhouse reads it.
+    let withdrawn = endpoint.post("/threads/t1/withdraw", json!({"messageId": "q1"}).to_string().into_bytes());
+    let deadline = Instant::now() + WITHIN;
+    while withdrawn.status() == PostStatus::Sending && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(withdrawn.status(), PostStatus::Accepted);
+    assert_eq!(from_slice::<Value>(&withdrawn.reply().unwrap()).unwrap(), json!({"withdrawn": true}));
+    assert_eq!(withdraw("t1", "q1"), (200, json!({"withdrawn": false})));
+    assert_eq!(withdraw("t1", "nowhere"), (200, json!({"withdrawn": false})));
+    assert_eq!(withdraw("t2", "q1"), (409, json!({"error": "thread t2 can't withdraw a queued prompt"})));
+    assert_eq!(withdraw("t3", "q1").0, 404);
+    assert_eq!(served.post("/threads/t1/stop", json!({})), (200, json!({"stopped": true})));
+    assert_eq!(prompt(&endpoint, "t1", "after"), PostStatus::Accepted);
+    watcher.until_event("a run after the stop", is_text("echo: after"));
 }
 
 #[test]

@@ -2,15 +2,17 @@
 //! interface (docs/feeders.md). Synthetic content only: the repo is public.
 //!
 //! fearnought-test-feeder [--thread ID]... [--history TURNS] [--watch-only]
-//!   [--title-env VAR] [--ignore-term] [--start-after MS]
+//!   [--title-env VAR] [--ignore-term] [--start-after MS] [--no-withdraw]
 //!
 //! A prompt is echoed back, except `ask`, which waits on an approval;
-//! `task`, which starts task `k1`; `hang`, which leaves its run open;
+//! `task`, which starts task `k1`; `hang`, which leaves its run open until
+//! it is stopped, so a prompt queued behind it waits, never to start, until
+//! it is withdrawn or the stop drops it;
 //! `spawn`, which declares a subagent's thread; `flood`, which writes
 //! thousands of events; and `exit`, which exits mid-run. An answer of `slow`
 //! is refused after a second, and task `cut`'s output fails after its first
 //! part.
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::env::{args, var};
 use std::io::{stdin, stdout, BufRead, Write};
 use std::process::exit;
@@ -27,6 +29,10 @@ struct Feeder {
     runs: u64,
     /// Interrupts waiting for an answer, as (thread, id).
     waiting: HashSet<(String, String)>,
+    /// Each thread's run left open, by run id.
+    hanging: HashMap<String, String>,
+    /// Prompts queued behind a hanging run, as (thread, message id).
+    queued: Vec<(String, String)>,
 }
 
 fn write(line: &impl Serialize) {
@@ -63,6 +69,12 @@ impl Feeder {
         match control.kind {
             ControlKind::Run { thread_id, input } => self.run(id, &thread_id, &input),
             ControlKind::Stop { thread_id } => {
+                if let Some(run) = self.hanging.remove(&thread_id) {
+                    self.queued.retain(|(t, _)| *t != thread_id);
+                    emit(&thread_id, "RunFinished", json!({"runId": run, "outcome": {"type": "cancelled"}}));
+                    status(&thread_id, "idle");
+                    return Reply::ok(id, json!({"stopped": true}));
+                }
                 let waiting: Vec<_> = self.waiting.iter().filter(|(t, _)| *t == thread_id).cloned().collect();
                 if waiting.is_empty() {
                     return Reply::ok(id, json!({"stopped": false}));
@@ -76,6 +88,10 @@ impl Feeder {
                 emit(&thread_id, "RunFinished", json!({"runId": run, "outcome": {"type": "cancelled"}}));
                 status(&thread_id, "idle");
                 Reply::ok(id, json!({"stopped": true}))
+            }
+            ControlKind::Withdraw { thread_id, message_id } => {
+                let at = self.queued.iter().position(|(t, m)| *t == thread_id && *m == message_id);
+                Reply::ok(id, json!({"withdrawn": at.map(|at| self.queued.remove(at)).is_some()}))
             }
             ControlKind::StopTask { task_id, .. } if task_id == "k1" => Reply::ok(id, json!({"stopped": true})),
             ControlKind::ReadOutput { task_id, .. } if task_id == "k1" => {
@@ -125,6 +141,10 @@ impl Feeder {
         let messages = input["messages"].as_array().cloned().unwrap_or_default();
         let Some(prompt) = messages.iter().rev().find(|m| m["role"] == "user") else { return Reply::ok(id, json!({})) };
         let text = prompt["content"].as_str().unwrap_or_default();
+        if input["mode"] == "queue" && self.hanging.contains_key(thread) {
+            self.queued.push((thread.to_owned(), prompt["id"].as_str().unwrap_or_default().to_owned()));
+            return Reply::ok(id, json!({}));
+        }
         let run = self.run_id();
         emit(thread, "RunStarted", json!({"runId": run}));
         status(thread, "running");
@@ -150,7 +170,9 @@ impl Feeder {
                 write(&Reply::ok(id, json!({})));
                 exit(3);
             }
-            "hang" => {}
+            "hang" => {
+                self.hanging.insert(thread.to_owned(), run.clone());
+            }
             "spawn" => {
                 let child = format!("{thread}-sub");
                 emit(
@@ -191,7 +213,7 @@ fn title(thread: &str, env: Option<&str>) -> String {
 
 fn main() {
     let (mut threads, mut history, mut watch_only, mut title_env, mut ignore_term) = (vec![], 0, false, None, false);
-    let mut start_after = 0;
+    let (mut start_after, mut withdraw) = (0, true);
     let mut args = args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -201,6 +223,7 @@ fn main() {
             // Titles the threads with this variable's value, to show what the feeder inherited.
             "--title-env" => title_env = args.next(),
             "--ignore-term" => ignore_term = true,
+            "--no-withdraw" => withdraw = false,
             // Writes nothing for this long, as a feeder loading its harness's SDK.
             "--start-after" => match args.next().and_then(|ms| ms.parse().ok()) {
                 Some(ms) => start_after = ms,
@@ -233,7 +256,7 @@ fn main() {
     } else {
         let roots = json!([{"path": "/w", "local": true, "search": true}]);
         write(
-            &json!({"type": "Hello", "contract": 2, "capabilities": {"input": true, "modes": ["steer", "queue"], "commands": true, "roots": roots}}),
+            &json!({"type": "Hello", "contract": 2, "capabilities": {"input": true, "modes": ["steer", "queue"], "withdraw": withdraw, "commands": true, "roots": roots}}),
         );
     }
     for thread in &threads {
@@ -246,7 +269,7 @@ fn main() {
         }
         status(thread, "idle");
     }
-    let mut feeder = Feeder { runs: 0, waiting: HashSet::new() };
+    let mut feeder = Feeder { runs: 0, waiting: HashSet::new(), hanging: HashMap::new(), queued: vec![] };
     for line in stdin().lock().lines() {
         let Ok(line) = line else { break };
         if watch_only {

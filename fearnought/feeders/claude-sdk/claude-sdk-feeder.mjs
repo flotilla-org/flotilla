@@ -58,7 +58,7 @@ const setStatus = (value) => {
 
 // The thread's declaration: what its watchers may do, and what lists it.
 const declare = (title) => write({ type: 'Hello', contract: 2, threadId, cwd,
-  capabilities: { input: true, modes: ['steer', 'queue'], commands: true, roots: [{ path: cwd, local: true }] },
+  capabilities: { input: true, modes: ['steer', 'queue'], withdraw: true, commands: true, roots: [{ path: cwd, local: true }] },
   ...(title ? { title } : {}) });
 
 // ---- history: the session log through the replay translator, so live and
@@ -397,6 +397,14 @@ function startQueued() {
   send(next.text, next.clientId);
 }
 
+// The SDK never sees a queued prompt before it starts, so withdrawing one
+// only takes it out of the queue; one already started is past withdrawing.
+function withdraw(messageId) {
+  const at = messageId == null ? -1 : queued.findIndex((q) => q.clientId === messageId);
+  if (at >= 0) queued.splice(at, 1);
+  return at >= 0;
+}
+
 // A prompt sent while a turn runs joins it (steer); `queue` holds it for the
 // turn's end, which the SDK leaves to its host.
 function send(text, clientId = randomUUID(), mode) {
@@ -465,6 +473,7 @@ async function control(c) {
       return [code === 202 ? { result: body } : refused(KINDS_OF[code] ?? 'internal', body.error)];
     }
     case 'stop': return [{ result: { stopped: await stop() } }];
+    case 'withdraw': return [{ result: { withdrawn: withdraw(c.messageId) } }];
     case 'stop-task':
       if (!tasks.has(c.taskId)) return [refused('not_found', `no task ${c.taskId}`)];
       await session.stopTask(c.taskId);
