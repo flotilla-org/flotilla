@@ -768,7 +768,7 @@ fn a_collapsed_parent_shows_only_the_open_line() {
 #[test]
 fn a_collapsed_parent_shows_only_the_active_line() {
     let (p, c) = (entity("project", "p"), entity("convoy", "c"));
-    let (s, t) = (entity("session", "s"), entity("session", "t"));
+    let (s, t, ended) = (entity("session", "s"), entity("session", "t"), entity("session", "e"));
     let mut twin = Twin::new();
     twin.feed(
         "the fleet",
@@ -778,18 +778,24 @@ fn a_collapsed_parent_shows_only_the_active_line() {
             convoy("c", p.clone()),
             subject("session", "s", "coder", [c.clone()], "Live"),
             subject("session", "t", "other", [c.clone()], "Live"),
+            subject("session", "e", "ended", [c.clone()], "Ended"),
             bind(1, &s),
             bind(2, &t),
+            bind(3, &ended),
         ],
     );
     let selecting = |selected: u64| {
-        (1..=2).map(|tab| Workspace { position: tab as usize - 1, selected: tab == selected, ..workspace(tab, "w") }).collect()
+        (1..=3).map(|tab| Workspace { position: tab as usize - 1, selected: tab == selected, ..workspace(tab, "w") }).collect()
     };
     let first = twin.step("both open, the first active", Step::Observe(selecting(1)));
     let convoy_node = homes(&first, &c)[0].clone();
     assert!(convoy_node.collapsed && convoy_node.open_line);
     assert!(child(&convoy_node, &s).open_line);
     assert!(!child(&convoy_node, &t).open_line, "an open workspace not active stays folded away");
+    // Past a filter, an open workspace not active still reveals its line:
+    // its ended session, which the convoy's rule hides, is there (`child`
+    // finds it), but not on the line through the collapsed convoy.
+    assert!(!child(&convoy_node, &ended).open_line, "an ended session open in a workspace not active is revealed, off the line");
     let second = twin.step("the second active", Step::Observe(selecting(2)));
     let convoy_node = homes(&second, &c)[0].clone();
     assert!(!child(&convoy_node, &s).open_line && child(&convoy_node, &t).open_line, "the line follows the active one");

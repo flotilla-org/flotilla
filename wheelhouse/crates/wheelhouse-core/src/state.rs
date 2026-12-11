@@ -2020,11 +2020,13 @@ impl ControllerState {
         let active = if open.is_empty() {
             BTreeSet::new()
         } else {
-            let selected = |id: &WorkspaceId| self.tabs.iter().any(|tab| tab.tab_id == *id && tab.active);
+            let selected: BTreeSet<WorkspaceId> = self.tabs.iter().filter(|tab| tab.active).map(|tab| tab.tab_id).collect();
             let pick = |map: &BTreeMap<WorkspaceId, EntityRef>| {
-                map.iter().filter(|(id, _)| selected(id)).map(|(id, entity)| (*id, entity.clone())).collect()
+                map.iter().filter(|(id, _)| selected.contains(id)).map(|(id, entity)| (*id, entity.clone())).collect()
             };
             let identities = WorkspaceIdentities { subjects: pick(&identities.subjects), hosts: pick(&identities.hosts) };
+            // A live target's `selected` is its workspace's `active`, for
+            // workspace and action targets alike.
             let live = evaluation
                 .live
                 .iter()

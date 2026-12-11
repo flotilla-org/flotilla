@@ -62,8 +62,9 @@ illustrative. They show the shape, not the final grammar.
 6. **An opened subject that is hidden is revealed in place.** Only the
    subject and the line of parents up to it show, not their other hidden
    children. When the workspace closes, the tree goes back to the rules.
-   Saved state never changes. Every open workspace reveals its line, not
-   only the current one. A subject with several parents reveals one line,
+   Saved state never changes. Past filters, every open workspace reveals
+   its line, not only the current one; through collapsed parents only the
+   active one does (below). A subject with several parents reveals one line,
    through the first parent by address, as home does with no mark (7).
    - **A collapsed parent on the active workspace's line** (a group node
      included) draws expanded, showing only the next row on the line.
