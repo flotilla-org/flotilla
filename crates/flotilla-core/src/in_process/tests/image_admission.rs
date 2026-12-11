@@ -62,14 +62,9 @@ struct Fixture {
 async fn fixture(layers: Vec<ImageLayerSpec>, image: Option<ImageSelection>) -> Fixture {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"image-admission\"\n").expect("daemon config");
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(temp.path())),
-        fake_discovery(false),
-        HostName::new("local"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon =
+        InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), fake_discovery(false), HostName::new("local"))
+            .await;
     let resources = daemon.resource_reads();
     let engine = test_engine(&daemon);
     create_docker_placement(&daemon, "crew-policy", "host-a", BTreeSet::new()).await;

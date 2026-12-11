@@ -15,7 +15,6 @@ mod event_relay;
 mod fulfilment_probe;
 mod image_build;
 mod kind_reads;
-pub mod peer;
 mod resource_limits;
 pub mod resource_manifest;
 mod restart_history;

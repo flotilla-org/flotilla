@@ -198,8 +198,8 @@ async fn non_crew_requests_refused(fixture: &Fixture, socket: &Path) -> Result<(
     let session = fixture.connect(socket, &[]).await;
     for (id, request) in [(1, Request::GetStatus), (2, Request::Shutdown)] {
         session.write(Message::Request { id, request }).await.expect("request");
-        match read_session_message(&session).await {
-            Message::Response { response, .. } if matches!(response.as_ref(), ResponseResult::Err { .. }) => {}
+        match session.read().await.expect("read session message") {
+            Some(Message::Response { response, .. }) if matches!(response.as_ref(), ResponseResult::Err { .. }) => {}
             other => return Err(format!("request {id} was not refused: {other:?}")),
         }
     }
@@ -284,11 +284,12 @@ async fn two_crews_on_one_host_are_distinguished_by_in_band_claims() {
 }
 
 // #3618 mutation check: routing the forward to the main socket instead of the
-// vessel's environment socket makes the "not crew-scoped is refused" scenario fail.
+// vessel's environment socket makes the "not crew-scoped is refused" scenario fail: the main
+// socket answers no request a vessel's client sends there.
 #[tokio::test]
 async fn forward_to_the_main_socket_fails_the_refusal_scenario() {
     let fixture = Fixture::new(|main| Relay::MainSocket(main.to_path_buf()), &[OWN]).await;
-    let error = non_crew_requests_refused(&fixture, &fixture.guest).await.expect_err("main socket admits GetStatus");
+    let error = non_crew_requests_refused(&fixture, &fixture.guest).await.expect_err("the main socket refuses no request");
     assert!(error.contains("request 1 was not refused"), "{error}");
     fixture.stop().await;
 }

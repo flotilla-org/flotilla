@@ -22,14 +22,8 @@ async fn checkout_vcs_discovery_is_cached_per_checkout() {
         Box::new(FakeVcsFactory::new(FakeVcsState::builder(&first_path).build())),
         Box::new(FakeVcsFactory::new(FakeVcsState::builder(&second_path).build())),
     ];
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(temp.path())),
-        discovery,
-        HostName::new("local-host"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon =
+        InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), discovery, HostName::new("local-host")).await;
     // The engine's readings, which a running daemon always has.
     super::test_engine(&daemon);
 
@@ -101,14 +95,8 @@ async fn checkout_vcs_discovery_names_the_repository_a_clone_is_for() {
         .into_iter()
         .map(|path| Box::new(RemoteClaiming(FakeVcsFactory::new(FakeVcsState::builder(path).build()))) as Box<_>)
         .collect();
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(temp.path())),
-        discovery,
-        HostName::new("local-host"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon =
+        InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), discovery, HostName::new("local-host")).await;
     let repository = RepositorySpec::remote("https://forge.example/team/repo").expect("repository");
     let fixture = super::test_engine(&daemon);
     let clones = &fixture.clones;
@@ -130,14 +118,9 @@ async fn checkout_vcs_discovery_names_the_repository_a_clone_is_for() {
 async fn repository_watch_evicts_deleted_providers_and_preserves_live_providers() {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"provider-watch-test\"\n").expect("daemon config");
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(temp.path())),
-        fake_discovery(false),
-        HostName::new("test-host"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon =
+        InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), fake_discovery(false), HostName::new("test-host"))
+            .await;
     let resources = daemon.resource_reads();
     // The engine's readings, which a running daemon always has.
     super::test_engine(&daemon);

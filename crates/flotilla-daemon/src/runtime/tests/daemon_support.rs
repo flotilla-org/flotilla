@@ -171,14 +171,8 @@ pub(super) async fn daemon_with_runner_and_change_requests(
     if let Some(requests) = requests {
         discovery.factories.change_requests = vec![Box::new(FakeChangeRequestFactory(requests))];
     }
-    let daemon = InProcessDaemon::new_with_resource_backend(
-        tracked_repos,
-        config,
-        discovery,
-        flotilla_protocol::HostName::new("test-host"),
-        std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon =
+        InProcessDaemon::new_with_resource_backend(tracked_repos, config, discovery, flotilla_protocol::HostName::new("test-host")).await;
     daemon
         .replace_local_environment_bag_for_test(
             EnvironmentBag::new()
@@ -206,14 +200,8 @@ pub(super) async fn crew_daemon(config: Arc<ConfigStore>) -> (Arc<InProcessDaemo
         FakeDiscoveryProviders::new().with_terminal_pool(Arc::clone(&pool) as Arc<dyn flotilla_terminal::TerminalPool>),
     );
     discovery.factories.vcs.push(Box::new(flotilla_vcs::factory::GitVcsFactory));
-    let daemon = InProcessDaemon::new_with_resource_backend(
-        Vec::new(),
-        config,
-        discovery,
-        flotilla_protocol::HostName::new("dinghy"),
-        std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon =
+        InProcessDaemon::new_with_resource_backend(Vec::new(), config, discovery, flotilla_protocol::HostName::new("dinghy")).await;
     daemon
         .replace_local_environment_bag_for_test(
             EnvironmentBag::new()
@@ -234,14 +222,7 @@ pub(super) async fn crew_daemon_with_process_runner(config: Arc<ConfigStore>) ->
     );
     discovery.factories.vcs.push(Box::new(flotilla_vcs::factory::GitVcsFactory));
     discovery.runner = Arc::new(ProcessCommandRunner);
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        config,
-        discovery,
-        flotilla_protocol::HostName::new("dinghy"),
-        std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon = InProcessDaemon::new(Vec::new(), config, discovery, flotilla_protocol::HostName::new("dinghy")).await;
     daemon
         .replace_local_environment_bag_for_test(
             EnvironmentBag::new()

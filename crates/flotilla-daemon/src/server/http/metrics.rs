@@ -266,7 +266,6 @@ mod tests {
             config.clone(),
             discovery,
             flotilla_protocol::HostName::new("metrics-host"),
-            Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
         )
         .await;
         fleet.resume();
@@ -472,7 +471,6 @@ mod tests {
             config,
             flotilla_discovery_testkit::fake_discovery(false),
             flotilla_protocol::HostName::new("metrics-policy"),
-            Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
         )
         .await;
         let logins = Arc::new(super::super::LoginStore::new(daemon.clock_for_scenarios()));
@@ -536,7 +534,6 @@ mod tests {
             config,
             flotilla_discovery_testkit::fake_discovery(false),
             flotilla_protocol::HostName::new("metrics-local"),
-            Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
         )
         .await;
         let blobs =

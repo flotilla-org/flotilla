@@ -19,7 +19,6 @@ use flotilla_protocol::HostName;
 use flotilla_protocol::IssueRef;
 use flotilla_protocol::IssueSource;
 use flotilla_protocol::NodeId;
-use flotilla_protocol::PeerConnectionState;
 use flotilla_protocol::ProviderData;
 use flotilla_protocol::RepoIdentity;
 use flotilla_protocol::RepoSelector;
@@ -65,7 +64,8 @@ pub trait ExecutorActionPort: Send + Sync {
     async fn detect_repo_identity(&self, repo_path: &Path) -> RepoIdentity;
     async fn local_checkout_for_repository(&self, key: &RepositoryKey) -> Result<Option<PathBuf>, String>;
     async fn reconcile_now(&self, namespace: &str, kind: &str, name: &str) -> Result<String, String>;
-    async fn peer_connection_status(&self, node_id: &NodeId) -> PeerConnectionState;
+    /// Whether this host follows `home` now, through an available Binding of its front door.
+    async fn follows_home(&self, home: &NodeId) -> bool;
     /// Removes every record this host holds of `home`, which must be neither this host's own home
     /// nor one it still follows.
     async fn forget_home(&self, home: &NodeId) -> Result<(), String>;
@@ -202,9 +202,9 @@ impl ExecutorActions<'_> {
         if let CommandAction::ResourceDelete { namespace, kind, name, replica_origin } = &command.action {
             let empty_identity = self.events.start(id, command.description().to_string());
             let result = if let Some(origin_root) = replica_origin {
-                let deleted = if self.port.peer_connection_status(origin_root).await == PeerConnectionState::Connected {
+                let deleted = if self.port.follows_home(origin_root).await {
                     Err(ResourceError::invalid(format!(
-                        "replica origin {origin_root} is connected; delete the authoritative resource instead"
+                        "replica origin {origin_root} is linked; delete the authoritative resource instead"
                     )))
                 } else {
                     self.resource_reads.collect_replica(namespace, kind, name, origin_root).await

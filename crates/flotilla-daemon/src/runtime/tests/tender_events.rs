@@ -60,7 +60,6 @@ async fn a_binding_of_another_homes_front_door_tells_that_home() {
         Arc::new(ConfigStore::with_base(dir.path().join("config"))),
         fake_discovery_with_provider_set(FakeDiscoveryProviders::new()),
         HostName::new("here"),
-        Arc::new(crate::peer::HostPeerOverlay::default()),
     )
     .await;
     let replication = Arc::new(Replication::new(daemon, Default::default(), Arc::default()));

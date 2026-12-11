@@ -1403,14 +1403,7 @@ async fn stand_in_built(
     let git = git_process_discovery(false);
     discovery.factories.vcs = git.factories.vcs;
     discovery.repo_detectors = git.repo_detectors;
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::clone(&config),
-        discovery,
-        flotilla_protocol::HostName::new("controller"),
-        Arc::new(crate::peer::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon = InProcessDaemon::new(Vec::new(), Arc::clone(&config), discovery, flotilla_protocol::HostName::new("controller")).await;
     let surface = daemon.resource_reads();
     surface
         .keyed::<CredentialSpec>()

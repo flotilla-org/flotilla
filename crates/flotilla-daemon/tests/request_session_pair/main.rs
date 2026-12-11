@@ -7,7 +7,6 @@ use std::{
 };
 
 use async_trait::async_trait;
-use chrono::Utc;
 use flotilla_admission::reconcilers::convoy_ensure::EnsureReconciler;
 use flotilla_config::ConfigStore;
 use flotilla_core::command_target::TargetHost;
@@ -56,8 +55,6 @@ use flotilla_protocol::Issue;
 use flotilla_protocol::IssueChangeset;
 use flotilla_protocol::IssueRef;
 use flotilla_protocol::IssueSource;
-use flotilla_protocol::NodeInfo;
-use flotilla_protocol::PeerConnectionState;
 use flotilla_protocol::PrincipalRef;
 use flotilla_protocol::RepoSelector;
 use flotilla_protocol::SurfaceDeclaration;
@@ -195,14 +192,7 @@ async fn runtime_daemon_named(host_name: &str) -> HomedDaemon {
 async fn daemon_named_without_engine(host_name: &str, free_space_floor_gib: Option<u64>) -> HomedDaemon {
     let home = tempfile::tempdir().expect("tempdir");
     let config = test_config_store_with_floor(home.path().to_path_buf(), free_space_floor_gib);
-    let daemon = InProcessDaemon::new(
-        vec![],
-        config,
-        fake_discovery(false),
-        HostName::new(host_name),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon = InProcessDaemon::new(vec![], config, fake_discovery(false), HostName::new(host_name)).await;
     daemon
         .install_convoy_ensure_reconciler(Arc::new(
             EnsureReconciler::builder()
@@ -660,15 +650,18 @@ fn paired_world_trace_in_own_runtime(home: usize, issuer: usize) -> Vec<String> 
 }
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn three_host_request_mesh_connects_every_client_and_peer() {
+async fn three_host_request_mesh_connects_every_client_and_follows_every_home() {
     let hosts = vec![empty_daemon_named("desk").await, empty_daemon_named("placement").await, empty_daemon_named("other").await];
     let mesh = spawn_in_memory_request_mesh(hosts).await.expect("connect three-host mesh");
-    assert_eq!(mesh.hosts.len(), 3);
     assert_eq!(mesh.clients.len(), 3);
     for (index, host) in mesh.hosts.iter().enumerate() {
-        let routes = host.get_topology().await.expect("host topology").routes;
-        assert_eq!(routes.iter().filter(|route| route.connected).count(), 2, "host {index} has a full mesh");
-        assert_eq!(mesh.clients[index].get_topology().await.expect("client topology").routes.len(), 2);
+        let others: Vec<_> =
+            mesh.hosts.iter().filter(|other| other.node_id() != host.node_id()).map(|other| other.node_id().clone()).collect();
+        let mut followed = host.followed_homes();
+        followed.sort();
+        let mut expected = others;
+        expected.sort();
+        assert_eq!(followed, expected, "host {index} follows every other home");
     }
 }
 
@@ -676,7 +669,7 @@ async fn three_host_request_mesh_connects_every_client_and_peer() {
 fn partition_heal_and_request_runtime_restart_keep_deleted_resource_absent() {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("paused runtime");
     runtime.block_on(async {
-        // Dropping the mesh cuts peer sessions; rebuilding sub-meshes models a
+        // Dropping the mesh closes the front doors; rebuilding sub-meshes models a
         // stable network partition and a fresh request runtime, not packet loss.
         // Held to the end: the hosts outlive each mesh made over them.
         let homed = [empty_daemon_named("home").await, empty_daemon_named("peer-b").await, empty_daemon_named("peer-c").await];
@@ -727,7 +720,7 @@ async fn spawn_tombstone_mesh(hosts: Vec<Arc<InProcessDaemon>>) -> Result<InMemo
 #[hegel::test]
 fn generated_partition_heal_restart_preserves_tombstones(tc: hegel::TestCase) {
     // Each drawn step authors and deletes a new record across either a cut
-    // peer session or a full-mesh runtime restart.
+    // front door or a full-mesh runtime restart.
     let home_index = tc.draw(gs::integers::<usize>().min_value(0).max_value(2));
     let restart_before_delete = tc.draw(gs::booleans());
     let step_count = tc.draw(gs::integers::<usize>().min_value(1).max_value(2));
@@ -1299,7 +1292,7 @@ async fn router_duplicate_create_scenarios_admit_one_generation_at_the_requested
 
 #[tokio::test]
 async fn router_homing_scenario_table_runs_mutations_at_the_record_home() {
-    // Each row traverses the request dispatcher, an in-memory peer session
+    // Each row traverses the request dispatcher, a front door on an in-memory Binding
     // when needed, and the actual remote command router.
     #[derive(Clone, Copy)]
     enum Home {
@@ -2701,7 +2694,7 @@ async fn hostless_convoy_work_complete_routes_to_remote_home() {
 }
 
 #[tokio::test]
-async fn hostless_convoy_command_explains_missing_home_route() {
+async fn a_convoy_command_whose_home_no_door_reaches_finishes_unreached() {
     let leader = empty_daemon_named("leader").await;
     let follower = empty_daemon_named("follower").await;
     let topology = spawn_in_memory_request_topology_stateful(leader, follower).await.expect("spawn stateful topology");
@@ -2728,12 +2721,8 @@ async fn hostless_convoy_command_explains_missing_home_route() {
     feta.replicate_to(&decided);
     let convoy_name = stranded.as_str();
     apply_convoy_replica_feed(&topology.leader, namespace, convoy_name, HostName::new("feta")).await;
-    let replica = topology.leader.resource_reads().keyed::<Convoy>().get_read(namespace, convoy_name).await.expect("feta's launch");
-    let ResourceProvenance::Replica { last_synced_at: last_seen_at, .. } = replica.provenance else {
-        panic!("feta's launch is a replica here")
-    };
-
-    let message = topology
+    let mut events = topology.leader.subscribe();
+    let id = topology
         .client
         .execute(
             Command::builder()
@@ -2745,62 +2734,15 @@ async fn hostless_convoy_command_explains_missing_home_route() {
                 .build(),
         )
         .await
-        .expect_err("unreachable convoy home should reject dispatch");
-
-    // Last seen is when feta's launch reached here: the replica's sync time, set by the store.
-    let (seen, rest) = message
-        .strip_prefix(&format!("convoy flotilla/{convoy_name} is homed at feta, last seen "))
-        .and_then(|rest| rest.split_once("; "))
-        .unwrap_or_else(|| panic!("{message}"));
-    let seen = chrono::DateTime::parse_from_rfc3339(seen).unwrap_or_else(|error| panic!("{message}: {error}"));
-    assert!((seen.with_timezone(&Utc) - last_seen_at).num_seconds().abs() < 5, "{message}");
-    assert_eq!(
-        rest,
-        format!(
-            "home is unreachable: no routed node address found for host. Break glass: flotilla resource delete convoys \
-             {convoy_name} --namespace flotilla --host feta"
-        )
-    );
-}
-
-#[tokio::test]
-async fn hostless_convoy_abandon_uses_live_peer_route_when_connection_status_is_stale() {
-    let leader = empty_daemon_named("leader").await;
-    let follower = empty_daemon_named("follower").await;
-    let topology = spawn_in_memory_request_topology_stateful(leader, follower).await.expect("spawn stateful topology");
-    let namespace = "flotilla";
-    let launch = admit(&topology.follower, "offline-home", "offline-home").await;
-    let convoy_name = launch.as_str();
-
-    apply_convoy_replica_feed(&topology.leader, namespace, convoy_name, topology.follower_host.clone()).await;
-    topology
-        .leader
-        .publish_peer_connection_status(
-            &NodeInfo::new(topology.follower.node_id().clone(), topology.follower_host.to_string()),
-            PeerConnectionState::Disconnected,
-        )
-        .await;
-
-    let mut rx = topology.leader.subscribe();
-    let command_id = topology
-        .client
-        .execute(
-            Command::builder()
-                .action(CommandAction::ConvoyAbandon {
-                    namespace: Some(namespace.to_string()),
-                    name: convoy_name.to_string(),
-                    reason: "operator abandons".into(),
-                })
-                .build(),
-        )
-        .await
-        .expect("live peer route should take precedence over stale connection status");
-
-    assert!(matches!(await_command_result(&mut rx, command_id).await, CommandValue::ConvoyAbandoned { .. }));
-    assert_eq!(
-        convoy_phase(&topology.follower, convoy_name).await,
-        Some(ResourceConvoyPhase::Abandoned),
-        "remote-homed convoy should be ended through the live peer route"
+        .expect("dispatch the abandon");
+    // It finishes naming the home, when its replica was last heard from, and the break glass.
+    let (_, result) = await_command_finished(&mut events, id).await;
+    let CommandValue::Error { message } = &result else { panic!("an unreachable home refuses the abandon: {result:?}") };
+    assert!(message.starts_with(&format!("convoy flotilla/{convoy_name} is homed at feta, last seen 2")), "{message}");
+    assert!(message.contains("home is unreachable: feta-root's front door"), "{message}");
+    assert!(
+        message.ends_with(&format!("Break glass: flotilla resource delete convoys {convoy_name} --namespace flotilla --host feta")),
+        "{message}"
     );
 }
 
@@ -2822,7 +2764,7 @@ async fn assert_convoy_start_routes_through_peer_session(caller: Option<CommandC
         }
         None => spawn_in_memory_request_topology_stateful(leader, follower).await,
     }
-    .expect("connect two in-process daemons over peer sessions");
+    .expect("link two in-process daemons through their front doors");
     let namespace = "flotilla";
     let remote_host_id = topology.follower.local_host_id().expect("feta host identity").to_string();
     let placement_policy = format!("host-direct-{remote_host_id}");
@@ -2871,7 +2813,7 @@ async fn assert_convoy_start_routes_through_peer_session(caller: Option<CommandC
     let convoys = placement.listed::<Convoy>().local(namespace).await.expect("feta Convoys");
     assert_eq!(convoys.len(), 1, "one Convoy is homed on feta");
     let convoy = &convoys[0];
-    assert_eq!(convoy.spec.dispatching_principal_ref, expected_principal, "crew caller reaches admission across the peer session");
+    assert_eq!(convoy.spec.dispatching_principal_ref, expected_principal, "crew caller reaches admission across the front door");
 
     // The daemon's lifecycle reads, which serve its convoys, as the composition root wires them.
     let reads = topology.follower.lifecycle_reads();
@@ -2937,86 +2879,6 @@ async fn governor_crew_caller_routes_admission_to_placement_over_peer_session() 
         host: None,
     };
     assert_convoy_start_routes_through_peer_session(Some(caller)).await;
-}
-
-#[tokio::test]
-async fn convoy_start_routes_to_placement_when_presentation_membership_is_stale() {
-    let leader = empty_daemon_named("leader").await;
-    let follower = empty_daemon_named("follower").await;
-    seed_host_capacity(&follower, 100 * 1024 * 1024 * 1024, 20 * 1024 * 1024 * 1024).await;
-    follower.set_local_placement_capabilities(&BTreeSet::from(["codex".to_string()]), &["cleat".to_string()]).await;
-    let topology = spawn_in_memory_request_topology_stateful(leader, follower).await.expect("spawn stateful topology");
-    let namespace = "flotilla";
-    let remote_host_id = topology.follower.local_host_id().expect("follower host identity").to_string();
-    let placement_policy = format!("host-direct-{remote_host_id}");
-
-    seed_target_fulfilment_kind(&topology, namespace, &placement_policy).await;
-    await_host_capacity(&topology.leader, &remote_host_id).await;
-
-    seed_trusted_remote_convoy_project(&topology.leader, namespace).await;
-    await_placement_workflow(&topology, "remote-workflow", None).await;
-
-    apply_convoy_replica_feed(&topology.leader, namespace, "fresh-feed", topology.follower_host.clone()).await;
-    topology
-        .leader
-        .publish_peer_connection_status(
-            &NodeInfo::new(topology.follower.node_id().clone(), topology.follower_host.to_string()),
-            PeerConnectionState::Disconnected,
-        )
-        .await;
-    topology.leader.set_peer_host_summaries(HashMap::new()).await;
-    assert_eq!(topology.leader.peer_connection_status(topology.follower.node_id()).await, PeerConnectionState::Disconnected);
-    assert!(
-        topology
-            .leader
-            .get_topology()
-            .await
-            .expect("leader topology")
-            .routes
-            .iter()
-            .any(|route| route.target.node_id == *topology.follower.node_id() && route.connected),
-        "peer manager route should remain live"
-    );
-
-    let mut events = topology.leader.subscribe();
-    let command_id = topology
-        .client
-        .execute(
-            Command::builder()
-                .action(CommandAction::ConvoyStart {
-                    intent: Box::new(
-                        ConvoyStartIntent::builder()
-                            .project_ref("flotilla".to_string())
-                            .name("remote-work".to_string())
-                            .branch("fix/remote-work".to_string())
-                            .workflow_ref("remote-workflow".to_string())
-                            .placement_policy(placement_policy)
-                            .escalation_reason("remote host requested".to_string())
-                            .auto_attach(flotilla_protocol::ConvoyAutoAttach::Never)
-                            .build(),
-                    ),
-                })
-                .build(),
-        )
-        .await
-        .expect("placement host should admit despite stale presentation membership");
-
-    assert_eq!(
-        await_command_result(&mut events, command_id).await,
-        CommandValue::ConvoyStarted {
-            warnings: Vec::new(),
-            naming: Some(flotilla_protocol::ConvoyNaming::Explicit),
-            name: "remote-work@flotilla".to_string(),
-            attach_plan: None,
-            binding: None
-        }
-    );
-    let origin_convoys = topology.leader.resource_reads().listed::<Convoy>().local(namespace).await.expect("list origin convoys");
-    assert!(
-        !origin_convoys.iter().any(|convoy| convoy.metadata.labels.get(ROLE_LABEL).is_some_and(|role| role == "remote-work")),
-        "the dispatcher must not author the convoy"
-    );
-    assert_eq!(topology.follower.resource_reads().listed::<Convoy>().local(namespace).await.expect("placement host Convoys").len(), 1);
 }
 
 // Behaviour (#2340): explicit and automatic starts route using placement identity,
@@ -3525,14 +3387,7 @@ async fn remote_issue_query_returns_results() {
     let follower_discovery = fake_discovery_with_provider_set(
         FakeDiscoveryProviders::new().with_issue_tracker(Arc::clone(&mock_service) as Arc<dyn IssueProvider>),
     );
-    let follower = InProcessDaemon::new(
-        vec![],
-        follower_config,
-        follower_discovery,
-        HostName::new("follower"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let follower = InProcessDaemon::new(vec![], follower_config, follower_discovery, HostName::new("follower")).await;
     let repository = RepositorySpec::remote("https://github.com/owner/repo").expect("repository");
     let key = repository.key();
     follower
@@ -3987,7 +3842,7 @@ async fn message_resource_apply_rejects_invalid_intent() {
 }
 
 // Resume admission accepts exited unfinished crew at the convoy authority,
-// through the same router whether the caller is local or across a peer session.
+// through the same router whether the caller is local or through another host's front door.
 async fn exited_crew_resume_scenario(remote_home: bool, interrupted: bool) {
     let topology = spawn_in_memory_request_topology_stateful(empty_daemon_named("desk").await, empty_daemon_named("placement").await)
         .await
@@ -4118,7 +3973,6 @@ async fn repository_identity_operations_scenario(alias: bool, observed: bool) {
             test_config_store_with_floor(tmp.path().to_path_buf(), None),
             discovery,
             HostName::new("leader"),
-            std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
         )
         .await;
         flotilla_daemon_testkit::engine::engine(&daemon);

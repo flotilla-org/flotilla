@@ -367,7 +367,6 @@ mod lifecycle_contract {
             Arc::new(ConfigStore::with_base(temp.path())),
             fake_discovery(false),
             flotilla_protocol::HostName::new("local"),
-            Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
         )
         .await;
         let engine = CheckoutFixture::default();
@@ -407,7 +406,6 @@ mod lifecycle_contract {
             Arc::new(ConfigStore::with_base(temp.path())),
             fake_discovery(false),
             flotilla_protocol::HostName::new("local"),
-            Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
         )
         .await;
         let observed = |path: &str| {

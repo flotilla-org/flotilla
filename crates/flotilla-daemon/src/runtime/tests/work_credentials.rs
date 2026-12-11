@@ -19,7 +19,6 @@ async fn convoy_work_state_reconciles_credentials_after_resume_and_review_delive
         Arc::clone(&config),
         fake_discovery_with_provider_set(FakeDiscoveryProviders::new()),
         HostName::new("test-host"),
-        std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
     )
     .await;
     let surface = daemon.resource_reads();
@@ -277,7 +276,6 @@ async fn a_missing_credential_declaration_is_delivered_once_it_arrives() {
         Arc::clone(&config),
         fake_discovery_with_provider_set(FakeDiscoveryProviders::new()),
         HostName::new("test-host"),
-        std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
     )
     .await;
     let surface = daemon.resource_reads();
@@ -439,7 +437,6 @@ impl KeyedDelivery {
             Arc::clone(&config),
             fake_discovery_with_provider_set(FakeDiscoveryProviders::new()),
             HostName::new("test-host"),
-            std::sync::Arc::new(crate::peer::HostPeerOverlay::default()),
         )
         .await;
         let surface = daemon.resource_reads();

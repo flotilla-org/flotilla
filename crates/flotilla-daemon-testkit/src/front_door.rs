@@ -8,11 +8,9 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc};
 use async_trait::async_trait;
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_daemon::{
-    peer::PeerManager,
     runtime::front_door_call::{FrontDoorCalls, FrontDoors},
     server::{
         build_remote_command_router, connection_preface, main_socket_caller, refuse_main_socket, speaks_http, MainHttp, MainSocketCaller,
-        PeerConnectionEvent,
     },
 };
 use flotilla_protocol::{CommandCaller, PrincipalRef};
@@ -27,12 +25,9 @@ pub async fn serve_session(session: MessageSession, daemon: Arc<InProcessDaemon>
 /// Serves one client session of `daemon`'s main socket until it ends, the caller acting as the user
 /// or, with `host`, as that host's flotillad.
 async fn serve_session_as(session: MessageSession, daemon: Arc<InProcessDaemon>, host: Option<flotilla_protocol::CallerHost>) {
-    let peer_manager = Arc::new(tokio::sync::Mutex::new(PeerManager::new(daemon.node_id().clone())));
-    let router = build_remote_command_router(&daemon, &peer_manager);
+    let router = build_remote_command_router(&daemon);
     let (_shutdown, shutdown_rx) = watch::channel(false);
     let (shutdown_request_tx, _shutdown_requests) = mpsc::unbounded_channel();
-    let (inbound_peer_tx, _inbound_peers) = mpsc::channel(16);
-    let (peer_connected_tx, _peer_connections) = mpsc::unbounded_channel::<PeerConnectionEvent>();
     let namespace = daemon.provisioning_namespace().await;
     let caller = CommandCaller { principal_ref: PrincipalRef::implicit_for_namespace(&namespace), process: None, crew: None, host };
     flotilla_daemon::server::handle_client_session_with_caller(
@@ -40,12 +35,9 @@ async fn serve_session_as(session: MessageSession, daemon: Arc<InProcessDaemon>,
         daemon,
         shutdown_request_tx,
         shutdown_rx,
-        inbound_peer_tx,
-        peer_manager,
         router,
         Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         Arc::new(Notify::new()),
-        peer_connected_tx,
         flotilla_agent::shared_in_memory_agent_state_store(),
         None,
         Some(caller),

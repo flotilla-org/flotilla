@@ -611,7 +611,6 @@ impl Daemon {
             Arc::clone(&config),
             flotilla_discovery_testkit::fake_discovery(false),
             HostName::new("surface-test"),
-            Arc::new(crate::peer::HostPeerOverlay::default()),
         )
         .await;
         let options = crate::runtime::RuntimeOptions {
@@ -622,8 +621,7 @@ impl Daemon {
             ..crate::runtime::RuntimeOptions::default()
         };
         let runtime = crate::runtime::DaemonRuntime::start_with_options(Arc::clone(&daemon), config, None, options).await.expect("runtime");
-        let manager = Arc::new(tokio::sync::Mutex::new(crate::peer::PeerManager::new(daemon.node_id().clone())));
-        let remote = crate::server::build_remote_command_router(&daemon, &manager);
+        let remote = crate::server::build_remote_command_router(&daemon);
         let (shutdown, _) = tokio::sync::mpsc::unbounded_channel();
         let router =
             HttpRouter::for_daemon(Arc::clone(&daemon), Arc::new(LoginStore::new(daemon.clock_for_scenarios())), ListenerOrigin::default())
@@ -656,8 +654,7 @@ impl Daemon {
 
     /// The framed protocol's result set for `query`, as `SubscribeQueries` replays it.
     async fn framed(&self, query: &QueryId) -> flotilla_protocol::ResultSet {
-        let manager = Arc::new(tokio::sync::Mutex::new(crate::peer::PeerManager::new(self.daemon.node_id().clone())));
-        let remote = crate::server::build_remote_command_router(&self.daemon, &manager);
+        let remote = crate::server::build_remote_command_router(&self.daemon);
         let dispatcher = crate::server::request_dispatch::RequestDispatcher::new(
             &self.daemon,
             &remote,

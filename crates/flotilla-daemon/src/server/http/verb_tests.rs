@@ -692,8 +692,7 @@ async fn an_engine_kinds_row_address_acts_on_that_rows_record() {
 
 /// The daemon's own route, with its command routing, as the main socket serves it.
 fn routed(daemon: &Arc<InProcessDaemon>, dir: &std::path::Path) -> Router {
-    let manager = Arc::new(tokio::sync::Mutex::new(crate::peer::PeerManager::new(daemon.node_id().clone())));
-    let remote = crate::server::build_remote_command_router(daemon, &manager);
+    let remote = crate::server::build_remote_command_router(daemon);
     let (shutdown, _) = tokio::sync::mpsc::unbounded_channel();
     HttpRouter::for_daemon(Arc::clone(daemon), Arc::new(LoginStore::new(daemon.clock_for_scenarios())), ListenerOrigin::default())
         .with_commands(remote, shutdown, dir.join("daemon.sock"))
