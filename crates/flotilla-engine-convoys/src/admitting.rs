@@ -161,7 +161,7 @@ fn branch_held(rule: &Uniqueness, branch: &HeldBranch, open: &ConvoySpec) -> Log
     } else {
         let role = open.role.as_deref().unwrap_or_default();
         let project = open.project.get(flotilla_address::Kind::Project).unwrap_or_default();
-        format!("branch `{}` is already held by live convoy {role}@{project}; pass --branch to choose another", branch.branch)
+        format!("branch `{}` is already held by live convoy {role}@{project}; pass --ref to choose another", branch.branch)
     }))
 }
 
