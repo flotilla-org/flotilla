@@ -54,8 +54,14 @@ fn works(name: &str, convoy_home: &str, convoy: &ResourceObject<Convoy>) -> Vec<
         .iter()
         .filter(|requirement| status.work.get(&requirement.name).is_some_and(|work| needs_vessel(work.phase)))
         .filter_map(|requirement| {
-            let host = placed_host(convoy, &requirement.name)?;
-            Some(WorkNeedingVessel { convoy: name.to_owned(), convoy_home: convoy_home.to_owned(), work: requirement.name.clone(), host })
+            let (host, kind) = placed_host(convoy, &requirement.name)?;
+            Some(WorkNeedingVessel {
+                convoy: name.to_owned(),
+                convoy_home: convoy_home.to_owned(),
+                work: requirement.name.clone(),
+                host,
+                kind: Some(kind),
+            })
         })
         .collect()
 }
@@ -65,17 +71,17 @@ fn needs_vessel(phase: WorkPhase) -> bool {
     matches!(phase, WorkPhase::Ready | WorkPhase::Launching | WorkPhase::Running | WorkPhase::Stalled | WorkPhase::Interrupted)
 }
 
-/// Where `work` of `convoy` is placed: `Some(Some(host))` on its vessel's pin, else on its
-/// convoy's placement; `Some(None)` not yet placed; `None` when no fulfilment kind is pinned, so
-/// it runs on no vessel.
-fn placed_host(convoy: &ResourceObject<Convoy>, work: &str) -> Option<Option<CanonicalHostId>> {
+/// Where `work` of `convoy` is placed, with the fulfilment kind it is realised from: on its
+/// vessel's pin, else on its convoy's placement; a host of `None` is not yet placed. `None` when
+/// no fulfilment kind is pinned, so it runs on no vessel.
+fn placed_host(convoy: &ResourceObject<Convoy>, work: &str) -> Option<(Option<CanonicalHostId>, String)> {
     if let Some(pin) = flotilla_resources::vessel_placement_pin(convoy, work) {
-        return Some(Some(pin.decision.target_host.reference));
+        return Some((Some(pin.decision.target_host.reference), pin.kind_ref));
     }
-    flotilla_resources::pinned_placement_ref(convoy)?;
-    Some(
-        convoy.status.as_ref().and_then(|status| status.placement_decision.as_ref()).map(|decision| decision.target_host.reference.clone()),
-    )
+    let kind = flotilla_resources::pinned_placement_ref(convoy)?.to_owned();
+    let host =
+        convoy.status.as_ref().and_then(|status| status.placement_decision.as_ref()).map(|decision| decision.target_host.reference.clone());
+    Some((host, kind))
 }
 
 #[async_trait::async_trait]

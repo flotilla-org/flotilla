@@ -1,6 +1,7 @@
 //! Convoy on the engine (#3108): the Convoy home, the old-shape path crew and admission write
 //! through and the records its readers read.
 
+pub mod admitting;
 pub mod convoy_engine;
 pub mod convoy_map;
 pub mod convoy_records;

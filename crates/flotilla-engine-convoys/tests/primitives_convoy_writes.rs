@@ -712,7 +712,15 @@ async fn a_partial_edit_reports_what_applied() {
     let request = convoy_map::request(&convoy_of("c", bootstrapped(vec![("work", vec![crew("coder", true)])]))).expect("request");
     fixture.convoys.world(|world| world.projects.put(&Ref::new(request.project.as_str()), ()));
     let launch = fixture.convoys.reserve("c", flotilla_schema::Timestamp(1)).expect("reserved");
-    fixture.convoys.create_reserved(&launch, request, flotilla_schema::Timestamp(1)).expect("admitted");
+    fixture
+        .convoys
+        .create_reserved(
+            &launch,
+            request.clone(),
+            flotilla_engine_convoys::admitting::Uniqueness::of(&request),
+            flotilla_schema::Timestamp(1),
+        )
+        .expect("admitted");
     let owner = SeatName::new("coder", "");
     let target: flotilla_schema::Address = "project:fleet/convoy:c".parse().expect("target");
     let error = fixture
@@ -746,7 +754,15 @@ async fn an_edit_raced_by_another_write_plans_again() {
     let request = convoy_map::request(&convoy_of("c", bootstrapped(vec![("work", vec![crew("coder", true)])]))).expect("request");
     fixture.convoys.world(|world| world.projects.put(&flotilla_state_machines::Ref::new(request.project.as_str()), ()));
     let launch = fixture.convoys.reserve("c", flotilla_schema::Timestamp(1)).expect("reserved");
-    fixture.convoys.create_reserved(&launch, request, flotilla_schema::Timestamp(1)).expect("admitted");
+    fixture
+        .convoys
+        .create_reserved(
+            &launch,
+            request.clone(),
+            flotilla_engine_convoys::admitting::Uniqueness::of(&request),
+            flotilla_schema::Timestamp(1),
+        )
+        .expect("admitted");
     let owner = SeatName::new("coder", "");
     let target: flotilla_schema::Address = "project:fleet/convoy:c".parse().expect("target");
     let declare = |promise: u32, label: &str| Declare {

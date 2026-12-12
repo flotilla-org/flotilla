@@ -7,8 +7,7 @@ use flotilla_admission::admission_actions::AdmissionActions;
 use flotilla_admission::project_ops::{ProjectOperations, ProjectService, RepositoryIndex};
 use flotilla_admission::repository_inspection::inspect_project_ops_entries as inspect_operational_entries;
 use flotilla_admission::support::{
-    authoritative_placement_host, canonical_placement_host_ref, ensure_repository_and_default_project_workflow,
-    placement_actuator_host_ref, placement_target_host, unready_placement_refusal,
+    canonical_placement_host_ref, ensure_repository_and_default_project_workflow, placement_actuator_host_ref,
 };
 use flotilla_agent::brief_artifact::BriefArtifactWriter;
 use flotilla_observation::sources::{
@@ -96,11 +95,10 @@ use flotilla_protocol::{
 use flotilla_resources::{
     host_direct_environment_name, observed_change_request_subjects, ChangeRequest as ResourceChangeRequest,
     CheckoutSpec as ResourceCheckoutSpec, Clock, Convoy as ResourceConvoy, ConvoyEnsure, ConvoyRepositorySpec, ConvoySpec,
-    ConvoyStatusPatch, CredentialConsumer, CredentialGrant, CredentialSource, CredentialSpec, Forge, ForgeKind, FulfilmentKind,
-    Host as ResourceHost, InputMeta, IssueSourceResolution, IssueSourceUnavailable, LandingCredentialScope, ObservedChangeRequestState,
-    Project, ReadWatchEvent, Repository, RepositoryIdentity, RepositoryKey, RepositorySpec, ResourceError, ResourceObject,
-    ResourceProvenance, SystemClock, TerminalSessionTarget, TurnDeliveryRung, WorkPhase as ResourceWorkPhase, WorkflowTemplate,
-    WorkflowTemplateSpec, CONVOY_LABEL,
+    ConvoyStatusPatch, CredentialConsumer, CredentialGrant, CredentialSource, CredentialSpec, Forge, ForgeKind, Host as ResourceHost,
+    InputMeta, IssueSourceResolution, IssueSourceUnavailable, LandingCredentialScope, ObservedChangeRequestState, Project, ReadWatchEvent,
+    Repository, RepositoryIdentity, RepositoryKey, RepositorySpec, ResourceError, ResourceObject, ResourceProvenance, SystemClock,
+    TerminalSessionTarget, TurnDeliveryRung, WorkPhase as ResourceWorkPhase, WorkflowTemplate, WorkflowTemplateSpec, CONVOY_LABEL,
 };
 #[cfg(test)]
 use flotilla_resources::{ConditionValue, TerminalSessionIdentity};
@@ -799,6 +797,8 @@ pub struct InProcessDaemon {
     #[cfg(test)]
     change_request_observation_source: Arc<ProviderChangeRequestObservationSource>,
     host_registry: flotilla_projections::host_registry::HostRegistry,
+    /// The other homes linked now, for whatever waits on a home's route.
+    linked_homes: tokio::sync::watch::Sender<std::collections::BTreeSet<NodeId>>,
     local_environment_id: EnvironmentId,
     environment_manager: Arc<EnvironmentManager>,
     turnover_report: Mutex<Option<flotilla_terminal::generation::RollReport>>,
@@ -1568,6 +1568,7 @@ impl InProcessDaemon {
                 NodeInfo::new(local_node_id.clone(), host_name.to_string()),
                 local_host_summary,
             ),
+            linked_homes: tokio::sync::watch::Sender::new(Default::default()),
             local_environment_id: local_environment_id.clone(),
             environment_manager: Arc::clone(&environment_manager),
             turnover_report: Mutex::new(None),
@@ -2830,7 +2831,13 @@ impl InProcessDaemon {
     /// Tells this host's subscribers that `home` is linked, or no longer is: replication follows it
     /// through an available Binding of its front door, or has stopped.
     pub async fn set_home_linked(&self, home: &NodeId, linked: bool) {
+        self.linked_homes.send_if_modified(|homes| if linked { homes.insert(home.clone()) } else { homes.remove(home) });
         self.host_registry.set_linked(home, linked, &|event| self.event_sink.emit(event)).await;
+    }
+
+    /// The linked homes, from now: each link or unlink of a home is a change.
+    pub fn linked_homes(&self) -> tokio::sync::watch::Receiver<std::collections::BTreeSet<NodeId>> {
+        self.linked_homes.subscribe()
     }
 
     /// Removes every record this host holds of `home`, as the change stream's follower does before
@@ -2893,40 +2900,17 @@ impl InProcessDaemon {
         self.fleet.report_change_stream(home, update);
     }
 
-    pub async fn remote_placement_host(
-        &self,
-        namespace: &str,
-        policy_name: Option<&str>,
-    ) -> Result<Option<flotilla_protocol::qualified_path::HostId>, String> {
-        let Some(policy_name) = policy_name else {
-            return Ok(None);
-        };
-        let policy = self
-            .keyed::<FulfilmentKind>()
-            .get_read(namespace, policy_name)
-            .await
-            .map(|source| source.object)
-            .map_err(|error| format!("fulfilment kind {policy_name}: {error}"))?;
-        let target_host = placement_target_host(&*self.listed::<ResourceHost>(), namespace, &policy).await?;
-        let actuator = placement_actuator_host_ref(&*self.keyed::<ResourceHost>(), namespace, &target_host).await?;
-        if self.canonical_local_host_id().as_ref() == Some(&actuator) {
-            return Ok(None);
-        }
-        let host = authoritative_placement_host(&*self.keyed::<ResourceHost>(), namespace, &target_host, &policy.metadata.name).await?;
-        if let Some(reason) =
-            unready_placement_refusal(&policy.metadata.name, &target_host.display_name, host.status.as_ref(), self.clock.now())
-        {
-            return Err(reason);
-        }
-        Ok(Some(flotilla_protocol::qualified_path::HostId::new(actuator.as_str())))
-    }
-
-    pub async fn convoy_start_placement_host(
-        &self,
-        namespace: &str,
-        intent: &flotilla_protocol::ConvoyStartIntent,
-    ) -> Result<Option<flotilla_protocol::qualified_path::HostId>, String> {
-        self.admission.start_placement_host(namespace, intent).await
+    /// Where a convoy of `project` is admitted: at the project's home. A project held at no home
+    /// this daemon follows is admitted here, which refuses it as unknown; one whose home is not
+    /// known here yet is refused, since no other home decides in its place.
+    pub async fn project_home_target(&self, namespace: &str, project: &str) -> Result<crate::command_target::TargetHost, String> {
+        use flotilla_admission::homes::{project_home, DefinitionHome};
+        let projects = self.listed::<flotilla_resources::Project>();
+        Ok(match project_home(&*projects, &*self.manifest_roots, namespace, project, &self.node_id).await? {
+            DefinitionHome::At(home) if home != self.node_id => crate::command_target::TargetHost::Node(home),
+            DefinitionHome::At(_) | DefinitionHome::Unheld => crate::command_target::TargetHost::Local,
+            DefinitionHome::Undecided(why) => return Err(format!("project {project}'s home is not known here: {why}")),
+        })
     }
 
     pub async fn resolve_existing_convoy_target(
@@ -3856,7 +3840,7 @@ impl InProcessDaemon {
     }
 
     async fn supervise_convoy_start(&self, task: ConvoyStartTask) {
-        let ConvoyStartTask { command_id, intent, key, dispatching_principal_ref } = task;
+        let ConvoyStartTask { command_id, intent, dispatching_principal_ref } = task;
         let result = match AssertUnwindSafe(self.run_convoy_start(intent, dispatching_principal_ref)).catch_unwind().await {
             Ok(result) => result,
             Err(_) => {
@@ -3868,7 +3852,6 @@ impl InProcessDaemon {
         if let flotilla_protocol::CommandValue::Error { message } = &result {
             warn!(command_id, %message, "convoy admission refused");
         }
-        self.admission.clear_pending(&key).await;
         self.finish_context_free_command(command_id, empty_repo_identity(), result);
     }
 

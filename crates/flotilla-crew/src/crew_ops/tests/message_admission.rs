@@ -125,11 +125,13 @@ async fn read_by_follow_ups(count: usize) -> (u64, u64) {
     use flotilla_messaging::Intent;
     use flotilla_resources::MessageRelation;
     let (crew, _reads, _probe, held) = fixture(CrewWorkPhase::Working).await;
+    // A role holds one live convoy, so each follow-up's convoy is of a role of its own.
+    let spec = |index: usize| flotilla_resources::ConvoySpec { role: format!("other-{index}"), ..super::crew_spec() };
     let primitives = held.messages().primitives();
     let mut followed = Vec::new();
     for index in 0..count {
         let launch =
-            held.engine.admit(&format!("other-{index}"), super::crew_spec(), flotilla_engine_convoys_testkit::single_agent("coder")).await;
+            held.engine.admit(&format!("other-{index}"), spec(index), flotilla_engine_convoys_testkit::single_agent("coder")).await;
         let receiver = flotilla_resources::crew_role_address("flotilla", &launch, "work", "coder");
         let name = format!("follow-up-{index}");
         // The operator sends as the operator role of the crew's project.

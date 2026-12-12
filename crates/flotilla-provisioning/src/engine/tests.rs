@@ -279,6 +279,7 @@ fn lease(launch_of: &str, host: &str) -> flotilla_state_machines::machines::vess
         shape: BTreeMap::new(),
         priority: Priority(0),
         host: Host::new(host),
+        realisation: None,
     }
 }
 

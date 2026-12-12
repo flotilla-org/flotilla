@@ -25,10 +25,13 @@ An optional field that an older record omits is not a shim: absent stays absent.
 | `checkout-preparing-terminating-alias` | `crates/flotilla-resources/src/checkout.rs`, `CheckoutPhase` | Phases `Preparing` and `Terminating` | No stored checkout holds them |
 | `clone-discovered-stored-default` | `crates/flotilla-provisioning/src/stored/clone.rs`, `CloneKind::STORED_DEFAULTS` | A clone row without `discovered`, read as not discovered | Every stored clone holds the column |
 | `cloud-sandbox-env-lift` | `crates/flotilla-resources/src/environment.rs`, `CloudSandboxEnvironmentSpec::deserialize` | Controls carried in `env`, lifted into typed fields | No stored cloud sandbox spec carries them |
+| `convoy-ensure-driver` | `crates/flotilla-resources/src/convoy_ensure.rs`, `ConvoyEnsureSpec::driver_ref`; `crates/flotilla-charter/src/ops_entry.rs`, `EnsureEntry::driver` | An ensure's or ops entry's `driver`, written for builds that admitted a standing role at its driver; nothing acts on it | No host runs a build that admits at the driver, and no stored ensure or ops entry names one |
 | `convoy-ensure-status-import` | `crates/flotilla-resources/src/convoy_ensure.rs`, `ConvoyEnsureStatus` | The old stored ConvoyEnsure status, read by the first-start import | No store awaiting the import holds one |
 | `convoy-phase-anchored-cancelled-alias` | `crates/flotilla-resources/src/convoy.rs`, `ConvoyPhase` | Phases `Anchored` and `Cancelled` | No stored convoy holds them |
 | `convoy-request-role-default` | `crates/flotilla-state-machines/src/machines/convoy.rs`, `ConvoyRequest::role` | A convoy request stored in a Message without its role | No stored Message holds such a request |
+| `convoy-request-branches-default` | `crates/flotilla-state-machines/src/machines/convoy.rs`, `ConvoyRequest::branches` | A convoy request stored in a Message without its branches | No stored Message holds such a request |
 | `convoy-spec-issues-change-request` | `crates/flotilla-resources/src/convoy.rs`, `ConvoySpecRecord` | The pre-subject `issues` and `change_request` fields | No stored convoy spec holds them |
+| `convoy-unstored-branches` | `crates/flotilla-state-machines/src/machines/convoy.rs`, `ConvoySpec::branches` | A launch admitted before its held branches were stored | No open convoy lacks its branches |
 | `convoy-unstored-role` | `crates/flotilla-state-machines/src/machines/convoy.rs`, `ConvoySpec::role`; `crates/flotilla-engine-convoys/src/convoy_records.rs` | A launch admitted before its role was stored | No open convoy lacks a role |
 | `crew-completion-conditions-decoder` | `crates/flotilla-resources/src/workflow_template.rs`, `CrewSpecRecord` | `completion_conditions` and `completion_expectations` | No stored template or frozen convoy snapshot holds them |
 | `crew-home-key-label` | `crates/flotilla-resources/src/workflow_template.rs`, `RETIRED_CREW_HOME_KEY_LABEL` | The interim caller-home label on frozen crews | No stored frozen crew carries it |
@@ -68,6 +71,7 @@ An optional field that an older record omits is not a shim: absent stays absent.
 | `vanish-cause-bare-lost` | `crates/flotilla-state-machines/src/machines/lifecycle.rs`, `VanishCauseRecord` | A bare `Lost` vanish cause | No log holds one |
 | `vessel-policy-ref-aliases` | `crates/flotilla-resources/src/vessel.rs`, `VesselSpec`, `VesselStatus` | `placement_policy_ref`, `observed_policy_ref`, `observed_policy_version` | No stored vessel holds them |
 | `vessel-tearing-down-as-interrupted` | `crates/flotilla-resources/src/vessel.rs`, `VesselPhase` | The retired, unwritten `TearingDown` phase, read as Interrupted | No stored vessel holds it |
+| `vessel-unstored-realisation` | `crates/flotilla-state-machines/src/machines/vessel.rs`, `VesselSpec::realisation` | A lease placed before its realisation was stored | No live lease lacks a realisation |
 | `whole-log-topic-default` | `crates/flotilla-schema/src/event.rs`, `whole_log_topic` | Log entries stored before topics | No stored log entry lacks a topic |
 
 ## Ops entries and project-map manifests

@@ -198,7 +198,7 @@ async fn a_lost_environment_ends_its_realised_vessel() {
     let world = World::start();
     let held = world.environment("env-l", true);
     world.environments.ready("env-l", "/repos", LaunchFacts::default());
-    let launch = world.vessels.vessels.request(&request()).expect("requested");
+    let launch = world.vessels.vessels.request(&request()).expect("requested").expect("uncapped");
     world.planner.set(&launch, VesselPlan::Ready { environment: "env-l".into(), held: vec![held] });
     world.rechecks.as_ref().expect("running").send(launch.clone()).await.expect("recheck");
     world.until("realised", |world| matches!(world.reading(&launch), LifecycleReading::Ready { .. })).await;
@@ -227,7 +227,14 @@ async fn a_vessel_adopted_at_start_follows_its_holdings() {
 }
 
 fn request() -> VesselLaunchRequest {
-    VesselLaunchRequest { convoy: "convoy".into(), convoy_home: HOME.into(), work: "work".into(), host: HOME.into() }
+    VesselLaunchRequest {
+        convoy: "convoy".into(),
+        convoy_home: HOME.into(),
+        work: "work".into(),
+        host: HOME.into(),
+        realisation: None,
+        cap: None,
+    }
 }
 
 // Behaviour (#3108): a home's vessel launches reach a peer by following its log, read there at

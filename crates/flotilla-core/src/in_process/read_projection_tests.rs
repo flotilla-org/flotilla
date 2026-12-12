@@ -91,12 +91,13 @@ mod tests {
                 )
                 .await
                 .expect("project");
-            let mut stalled_launches = BTreeSet::new();
+            let mut stalled_launches = BTreeMap::new();
             for index in 0..count {
                 for terminal in [false, true] {
                     let name = format!("{}-{index}", if terminal { "terminal" } else { "stalled" });
+                    // A role holds one live convoy, so each launch is of a role of its own.
                     let spec =
-                        ConvoySpec::builder().workflow_ref("scratch".into()).role("implement".into()).project_ref("project".into()).build();
+                        ConvoySpec::builder().workflow_ref("scratch".into()).role(name.clone()).project_ref("project".into()).build();
                     let launch = home.admit(&name, spec, flotilla_engine_convoys_testkit::single_agent("coder")).await;
                     let leaves: Vec<_> = (0..roles)
                         .flat_map(|role| {
@@ -154,7 +155,7 @@ mod tests {
                     if terminal {
                         flotilla_engine_convoys_testkit::land(&path, &home.convoy(&launch).await).await;
                     } else {
-                        stalled_launches.insert(launch);
+                        stalled_launches.insert(launch, name);
                     }
                 }
             }
@@ -169,11 +170,11 @@ mod tests {
                 let encoded = serde_json::to_value(&response).expect("JSON");
                 assert_eq!(encoded["rows"].as_array().expect("rows").len(), count * obligations_per_convoy);
                 for row in response.rows {
-                    assert!(stalled_launches.contains(&row.convoy), "{} is a stalled launch", row.convoy);
+                    let role = stalled_launches.get(&row.convoy).unwrap_or_else(|| panic!("{} is a stalled launch", row.convoy));
                     assert_eq!(row.project_display_name.as_deref(), Some("Project display"));
                     // A launch is shown by its role and launch number.
                     let (_, number) = flotilla_resources::convoy::engine::split_launch(&row.convoy).expect("a launch");
-                    assert_eq!(row.convoy_display_name, format!("implement #{number}"));
+                    assert_eq!(row.convoy_display_name, format!("{role} #{number}"));
                     assert_eq!(row.age_seconds, Some(if future { 0 } else { 300 }));
                     assert_eq!(row.vessel.is_none(), unrecognized);
                     assert_eq!(row.role.is_empty(), unrecognized);

@@ -27,6 +27,8 @@ define_resource!(
 pub struct ConvoyEnsureSpec {
     pub project_ref: String,
     pub role: String,
+    /// Shim `convoy-ensure-driver`: the host an older build admitted this role's generations at.
+    /// Still written for those builds; nothing here acts on it, as the project's home admits them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub driver_ref: Option<String>,
     /// Empty means resolve the standing role workflow through its parent chain.
@@ -73,9 +75,6 @@ pub fn config_changes(declared: &ConvoyEnsureSpec, admitted: Option<&ConvoyEnsur
     }
     if old.agent_overrides != declared.agent_overrides {
         changes.push(format!("agents: {:?} -> {:?}", old.agent_overrides, declared.agent_overrides));
-    }
-    if old.driver_ref != declared.driver_ref {
-        changes.push(format!("driver: {:?} -> {:?}", old.driver_ref, declared.driver_ref));
     }
     if old.presents_as != declared.presents_as {
         changes.push(format!("presentation: {:?} -> {:?}", old.presents_as, declared.presents_as));

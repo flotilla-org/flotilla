@@ -623,6 +623,8 @@ async fn attach_routes_by_session_host_when_convoy_is_homed_elsewhere() {
         convoy_home: kiwi.node_id().as_str().to_string(),
         work: "work".to_string(),
         host: feta_host_id.clone(),
+        realisation: None,
+        cap: None,
     });
     let terminals = &crate::engine(&feta).terminals;
     let launch = terminals.request(&TerminalLaunchRequest {

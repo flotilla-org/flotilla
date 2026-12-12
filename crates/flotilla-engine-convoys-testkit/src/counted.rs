@@ -212,7 +212,7 @@ impl VesselRecords for CountedVessels {
         self.port().of_convoy(convoy)
     }
 
-    fn request(&self, request: &VesselLaunchRequest) -> Result<String, String> {
+    fn request(&self, request: &VesselLaunchRequest) -> Result<Option<String>, String> {
         self.port().request(request)
     }
 

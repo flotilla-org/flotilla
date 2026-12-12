@@ -143,7 +143,7 @@ fn the_enumeration_covers_every_kind_and_index() {
         "index message_by_supersedes after",
         "index referral_by_session first",
         "vessel scan",
-        "index vessel_live_by_host first",
+        "index vessel_live_by_host_realisation first",
         "index vessel_by_launch after",
         "ticket set state state",
         "ticket set reason",
@@ -158,11 +158,13 @@ fn the_enumeration_covers_every_kind_and_index() {
         assert!(labels.contains(&expected), "missing {expected}");
     }
     // Four pages for each root index, two integer-key reads for five, four pages for each of the
-    // five leading-column prefixes (convoy_by_launch two, convoy_open_by_role one,
-    // vessel_by_launch two), and four owner pages for the one unordered nested index.
+    // six leading-column prefixes (convoy_by_launch two, convoy_open_by_role one,
+    // vessel_by_launch two, vessel_live_by_host_realisation one), and four owner pages for each of
+    // the two unordered nested indexes.
     assert!(labels.contains(&"index convoy_by_launch prefix 1 first"));
     assert!(labels.contains(&"index convoy_subjects_by_subject first"));
-    assert_eq!(labels.iter().filter(|label| label.starts_with("index ")).count(), 4 * 24 + 2 * 5 + 4 * 5 + 4);
+    assert!(labels.contains(&"index convoy_branches_by_branch first"));
+    assert_eq!(labels.iter().filter(|label| label.starts_with("index ")).count(), 4 * 24 + 2 * 5 + 4 * 6 + 4 * 2);
     assert_eq!(labels.iter().filter(|label| label.ends_with(" scan")).count(), 11);
     assert!(!labels.iter().any(|label| label.contains("_edges")), "no kind has an edge-log table");
     assert!(

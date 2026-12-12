@@ -1490,7 +1490,8 @@ mod tests {
         };
         let mut launches = Vec::new();
         for (name, number) in [("abandoned", 42), ("landed", 43)] {
-            let launch = home.admit(name, convoy_spec(), single_agent("coder")).await;
+            let spec = ConvoySpec { role: name.into(), ..convoy_spec() };
+            let launch = home.admit(name, spec, single_agent("coder")).await;
             let submit = PromiseOperation::Submit {
                 id: "pr".into(),
                 kind: PromiseKind::Pr,
@@ -1767,7 +1768,7 @@ mod tests {
             let spec = ConvoySpec::builder()
                 .workflow_ref("dev".into())
                 .project_ref("flotilla".into())
-                .role("coder".into())
+                .role(name.into())
                 .r#ref("feature/work".into())
                 .repositories(vec![repository])
                 .build();

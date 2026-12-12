@@ -20,7 +20,7 @@
 //! the vessel port a pinned vessel's lease granted, realised and lost (Q6).
 //!
 //! Per-query reads, on a read connection, each statement's VM steps and full-scan steps counted by
-//! SQLite: a convoy's vessels (`vessel.by_launch`, by its convoy), a host's live vessels (`vessel.live_by_host`,
+//! SQLite: a convoy's vessels (`vessel.by_launch`, by its convoy), a host's live vessels (`vessel.live_by_host_realisation`,
 //! the ledger's view), a vessel's sessions (`terminal_session.by_holder`), and a convoy's sessions
 //! (its vessels by convoy, then their sessions by holder).
 
@@ -194,6 +194,8 @@ fn pinned(n: usize) -> VesselLaunchRequest {
         convoy_home: "local".into(),
         work: "implement".into(),
         host: format!("host-{}", (n as u32) % HOSTS),
+        realisation: None,
+        cap: None,
     }
 }
 
@@ -395,7 +397,7 @@ fn crew_load() {
     let records = EngineVessels::new(pinned_vessels, local.clone(), || vec!["local".to_owned()]);
     let started = Instant::now();
     for n in &locals {
-        let launch = records.request(&pinned(*n)).expect("requested");
+        let launch = records.request(&pinned(*n)).expect("requested").expect("uncapped");
         records.step(&launch, &VesselStep::Realised { environment: format!("env-{n}") }).expect("realised");
         records.step(&launch, &VesselStep::Lost { reason: "environment disappeared".into() }).expect("lost");
     }

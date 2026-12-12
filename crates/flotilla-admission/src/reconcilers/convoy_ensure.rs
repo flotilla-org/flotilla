@@ -9,9 +9,9 @@ use crate::convoy_admission::PreparedConvoyAdmission;
 use crate::convoy_ensure::ConvoyEnsureAdmission;
 use crate::convoy_ensure::ConvoyEnsureReconciler;
 use crate::convoy_ensure::StandingConvoyBackingInspector;
+use crate::homes::DefinitionHome;
 use crate::ports::ConvoyTeardown;
 use crate::standing::{self, Decision, Ending, GenerationEnd, HoldAttention, StandingHold, StandingReading, StandingRole};
-use crate::support::canonical_placement_host_ref;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use flotilla_charter::ops_entry::{
@@ -21,7 +21,6 @@ use flotilla_charter::ops_entry::{
 use flotilla_protocol::{NodeId, PrincipalRef};
 use flotilla_resources::attentions::{Attention, Attentions, Fact, OpenAttention, Sender, Subject};
 use flotilla_resources::convoy::engine::{launch_of, standing_name};
-use flotilla_resources::definition_provenance::{MANIFEST_RECONCILER_ROOT_ANNOTATION, MANIFEST_SOURCE_ANNOTATION};
 use flotilla_resources::standing_roles::{RunningValues, StandingRoles};
 use flotilla_resources::{
     config_changes, Clock, ControllerRetry, ControllerRetryDisposition, Convoy as ResourceConvoy, ConvoyEnsure, ConvoyEnsureSpec,
@@ -138,16 +137,16 @@ fn ensure_config_hash(spec: &ConvoyEnsureSpec) -> Result<String, String> {
 /// declared ensures whole only through the view a full pass follows them by.
 #[derive(Clone)]
 pub struct EnsureReads {
-    /// The declared ensures by name; a driverless ensure's home is judged from every home's copy
-    /// of it.
+    /// The declared ensures by name.
     pub ensures: Arc<dyn KindQueried<ConvoyEnsure>>,
     /// The declared ensures a full pass visits.
     pub declared: Followed<ConvoyEnsure>,
-    pub projects: Arc<dyn KindKeyed<Project>>,
+    /// The projects; a project's home is judged from every home's copy of it.
+    pub projects: Arc<dyn KindQueried<Project>>,
     pub repositories: Arc<dyn KindKeyed<Repository>>,
     pub workflows: Arc<dyn KindKeyed<WorkflowTemplate>>,
     pub fulfilment_kinds: Arc<dyn KindKeyed<FulfilmentKind>>,
-    /// A driver's or placement's host reference resolves by a Host's name, else its display name.
+    /// A placement's host reference resolves by a Host's name, else its display name.
     pub hosts: Arc<dyn KindQueried<ResourceHost>>,
     /// A role's generations, selected through the launch index.
     pub convoys: Arc<dyn KindQueried<ResourceConvoy>>,
@@ -182,7 +181,7 @@ impl EnsureSelection {
 pub struct EnsureReconciler {
     reads: EnsureReads,
     attentions: Arc<dyn Attentions>,
-    /// This home, against which a driverless ensure's copies are judged.
+    /// This home, which admits the standing roles of the projects homed here.
     home: NodeId,
     teardown: Arc<dyn ConvoyTeardown>,
     clock: Arc<dyn Clock>,
@@ -409,54 +408,14 @@ impl EnsurePass<'_> {
         view.definitions().await.map_err(|e| e.to_string())
     }
 
-    /// Definitions reads merge every host's copy, so local presence does not
-    /// establish home. ManifestRoots are home-bound; undeclared definitions
-    /// belong to their earliest creation, before later local reapplications.
-    /// A declaration owns the name: while any live copy carries a manifest
-    /// stamp, its root's home decides and undeclared copies confer nothing.
-    async fn driverless_ensure_is_home(&self, namespace: &str, ensure: &ResourceObject<ConvoyEnsure>) -> Result<bool, ResourceError> {
-        if ensure.metadata.annotations.contains_key(MANIFEST_RECONCILER_ROOT_ANNOTATION) {
-            return self.declaring_root_is_local(namespace, &ensure.metadata.annotations).await;
-        }
-        let local_root = self.home;
-        // Read raw sources: a definition read by name reports a merged object as local,
-        // including when all its sources are replicas.
-        let sources = self.reads.ensures.query(namespace, &StoreQuery::names([ensure.metadata.name.clone()], true)).await?;
-        let live = sources.into_iter().filter(|source| source.object.metadata.deletion_timestamp.is_none()).collect::<Vec<_>>();
-        // Reads prefer this home's copy, so another home's declared copy shows only here.
-        if let Some(declared) =
-            live.iter().find(|source| source.object.metadata.annotations.contains_key(MANIFEST_RECONCILER_ROOT_ANNOTATION))
-        {
-            return self.declaring_root_is_local(namespace, &declared.object.metadata.annotations).await;
-        }
-        // Replication preserves each origin's creation_timestamp; it never
-        // substitutes the replica's arrival time. Reapplications create later sources.
-        let first = live.into_iter().min_by_key(|source| {
-            let origin = match &source.provenance {
-                ResourceProvenance::Local => local_root,
-                ResourceProvenance::Replica { origin_root, .. } => origin_root,
-            };
-            (source.object.metadata.creation_timestamp, origin.clone())
-        });
-        Ok(first.is_some_and(|source| matches!(source.provenance, ResourceProvenance::Local)))
-    }
-
-    /// Whether the ManifestRoot a declared copy's `annotations` name is held here.
-    async fn declaring_root_is_local(&self, namespace: &str, annotations: &BTreeMap<String, String>) -> Result<bool, ResourceError> {
-        let Some(root) = annotations.get(MANIFEST_RECONCILER_ROOT_ANNOTATION) else { return Ok(false) };
-        if let Some(root) = self.manifest_roots.root(namespace, root).await.map_err(ResourceError::other)? {
-            return Ok(root.local);
-        }
-        // Shim `manifest-provenance-legacy-root`: older provenance named the host, not the
-        // ManifestRoot. Match its source too, as manifest resolution does.
-        let Some(source) = annotations.get(MANIFEST_SOURCE_ANNOTATION) else {
-            // The declaration may not have replicated yet. Never adopt its ensure.
-            return Ok(false);
-        };
-        let roots = self.manifest_roots.roots(namespace).await.map_err(ResourceError::other)?;
-        let mut matching = roots.into_iter().filter(|candidate| candidate.spec.host == *root && candidate.spec.source == *source);
-        let first = matching.next();
-        Ok(matching.next().is_none() && first.is_some_and(|root| root.local))
+    /// Whether this home is project `project`'s home, which alone admits its convoys.
+    async fn is_project_home(&self, namespace: &str, project: &str) -> Result<bool, String> {
+        Ok(match crate::homes::project_home(&*self.reads.projects, &*self.manifest_roots, namespace, project, self.home).await? {
+            // With no copy of the project here, the parent check reports the orphan.
+            DefinitionHome::Unheld => true,
+            DefinitionHome::Undecided(_) => false,
+            DefinitionHome::At(home) => home == *self.home,
+        })
     }
 
     pub async fn reconcile_convoy_ensures(
@@ -500,66 +459,30 @@ impl EnsurePass<'_> {
         let mut changes = Vec::new();
         let mut errors = Vec::new();
         for ensure in ensures {
-            if let Some(driver_ref) = &ensure.spec.driver_ref {
-                if let Some(convoy) = self
-                    .active_ensured_convoys(namespace, &ensure.metadata.name, EnsureConvoyScope::IncludingReplicas)
-                    .await?
-                    .into_iter()
-                    .map(|source| source.object)
-                    .max_by_key(|convoy| convoy.spec.generation)
-                {
-                    self.observe_ensure_config_drift(namespace, &ensure, &convoy).await?;
-                }
-                // Only the driver admits. Whether it is known and reachable is read from its Host
-                // records by whoever asks; the ensure keeps no condition of it.
-                let target = match canonical_placement_host_ref(&*self.reads.hosts, namespace, driver_ref).await {
-                    Ok(Some(target)) => target,
-                    Ok(None) => {
-                        debug!(ensure = %ensure.metadata.name, %driver_ref, "standing convoy driver host is unknown");
-                        continue;
-                    }
-                    Err(error) => {
-                        errors.push(format!(
-                            "ConvoyEnsure/{}: driver host `{driver_ref}` could not be resolved: {error}",
-                            ensure.metadata.name
-                        ));
-                        continue;
-                    }
-                };
-                if self.admission.local_host_id().as_ref() != Some(&target.reference) {
+            // The project's home admits every convoy of its project, its standing roles' included.
+            match self.is_project_home(namespace, &ensure.spec.project_ref).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    debug!(ensure = %ensure.metadata.name, "skipping standing convoy ensure away from its project's home");
                     continue;
                 }
-                match self.reconcile_driver_convoy_ensure(namespace, &ensure, backing_inspector, false).await {
-                    Ok(Some(change)) => changes.push(change),
-                    Ok(None) => {}
-                    Err(error) => errors.push(format!("ConvoyEnsure/{}: {error}", ensure.metadata.name)),
+                Err(error) => {
+                    errors.push(format!("ConvoyEnsure/{}: could not resolve its project's home: {error}", ensure.metadata.name));
+                    continue;
                 }
-                continue;
-            } else {
-                match self.driverless_ensure_is_home(namespace, &ensure).await {
-                    Ok(true) => {}
-                    Ok(false) => {
-                        debug!(ensure = %ensure.metadata.name, "skipping standing convoy ensure away from its definition home");
-                        continue;
-                    }
-                    Err(error) => {
-                        errors.push(format!("ConvoyEnsure/{}: could not resolve definition home: {error}", ensure.metadata.name));
-                        continue;
-                    }
+            }
+            match self.reads.projects.get(namespace, &ensure.spec.project_ref).await {
+                Ok(project) if project.metadata.deletion_timestamp.is_none() => {}
+                Ok(_) | Err(ResourceError::NotFound { .. }) => {
+                    errors.push(format!("ConvoyEnsure/{}: parent Project/{} is absent", ensure.metadata.name, ensure.spec.project_ref));
+                    continue;
                 }
-                match self.reads.projects.get(namespace, &ensure.spec.project_ref).await {
-                    Ok(project) if project.metadata.deletion_timestamp.is_none() => {}
-                    Ok(_) | Err(ResourceError::NotFound { .. }) => {
-                        errors.push(format!("ConvoyEnsure/{}: parent Project/{} is absent", ensure.metadata.name, ensure.spec.project_ref));
-                        continue;
-                    }
-                    Err(error) => {
-                        errors.push(format!(
-                            "ConvoyEnsure/{}: could not resolve Project/{}: {error}",
-                            ensure.metadata.name, ensure.spec.project_ref
-                        ));
-                        continue;
-                    }
+                Err(error) => {
+                    errors.push(format!(
+                        "ConvoyEnsure/{}: could not resolve Project/{}: {error}",
+                        ensure.metadata.name, ensure.spec.project_ref
+                    ));
+                    continue;
                 }
             }
             match self.reconcile_convoy_ensure(namespace, &ensure, backing_inspector, false).await {
@@ -588,12 +511,6 @@ impl EnsurePass<'_> {
         let _reconciliation = self.ensure_reconciliation.lock().await;
         self.reads.reached.at_least(&self.written.tokens()).await;
         let ensure = self.reads.ensures.get(namespace, name).await.map_err(|error| error.to_string())?;
-        if ensure.spec.driver_ref.is_some() {
-            return self
-                .reconcile_driver_convoy_ensure(namespace, &ensure, backing_inspector, true)
-                .await
-                .map(|change| change.unwrap_or_else(|| format!("ConvoyEnsure/{name} is already reconciled")));
-        }
         self.reconcile_convoy_ensure(namespace, &ensure, backing_inspector, true)
             .await
             .map(|change| change.unwrap_or_else(|| format!("ConvoyEnsure/{name} is already reconciled")))
@@ -644,14 +561,6 @@ impl EnsurePass<'_> {
         if convoy.status.as_ref().and_then(|status| status.ensure_admission.as_ref()) == Some(&ensure.spec) {
             return Ok(format!("ConvoyEnsure/{name} has no configuration drift"));
         }
-        let driver_target = match &ensure.spec.driver_ref {
-            Some(driver) => Some(
-                canonical_placement_host_ref(&*self.reads.hosts, namespace, driver)
-                    .await?
-                    .ok_or_else(|| format!("unknown driver `{driver}`"))?,
-            ),
-            None => None,
-        };
         self.teardown
             .abandon(
                 namespace,
@@ -663,13 +572,8 @@ impl EnsurePass<'_> {
         // Retirement and admission are separate durable operations, not an
         // atomic transaction. A crash or write failure below leaves a gap: the
         // ordinary ensure reconciliation loop retries admission (with backing
-        // verification/backoff). A driver move is recovered by the new driver.
+        // verification/backoff).
         self.ensure_admission_retries.lock().await.remove(&(namespace.to_string(), name.to_string()));
-        if let Some(target) = driver_target {
-            if self.admission.local_host_id().as_ref() != Some(&target.reference) {
-                return Ok(format!("ConvoyEnsure/{name} retired its old generation; admission awaits driver {}", target.reference));
-            }
-        }
         let replacement = self.commit_ensured_convoy(namespace, &ensure, admission).await?;
         Ok(format!("ConvoyEnsure/{name} rolled to {replacement}"))
     }
@@ -760,78 +664,6 @@ impl EnsurePass<'_> {
         }
         let encoded = serde_json::to_vec(&versions).map_err(|error| format!("serialize ensure admission dependencies: {error}"))?;
         Ok(format!("{:x}", Sha256::digest(encoded)))
-    }
-
-    /// Admit a declared-driver ensure from the generation history homed here.
-    ///
-    /// Driver admission keeps admission retry state on the driver because the
-    /// ensure definition may be homed on another root. Failed generations
-    /// remain the runtime strike budget; read-only admission refusals retry
-    /// indefinitely on their own short, dependency-invalidated backoff.
-    async fn reconcile_driver_convoy_ensure(
-        &self,
-        namespace: &str,
-        ensure: &ResourceObject<ConvoyEnsure>,
-        backing_inspector: &dyn StandingConvoyBackingInspector,
-        force_now: bool,
-    ) -> Result<Option<String>, String> {
-        let active = self
-            .active_ensured_convoys(namespace, &ensure.metadata.name, EnsureConvoyScope::IncludingReplicas)
-            .await?
-            .into_iter()
-            .map(|source| source.object)
-            .max_by_key(|convoy| convoy.spec.generation);
-        if let Some(convoy) = active {
-            self.observe_ensure_config_drift(namespace, ensure, &convoy).await?;
-            return Ok(None);
-        }
-
-        let latest = self.newest_generation(namespace, ensure).await?;
-        let now = self.clock.now();
-        let (reading, attention, values) = self.standing_reading(namespace, ensure, latest.as_ref(), now, force_now).await?;
-        let retry_key = (namespace.to_string(), ensure.metadata.name.clone());
-        let config_hash = ensure_config_hash(&ensure.spec)?;
-        let dependency_hash = self.ensure_admission_dependency_hash(namespace, ensure).await?;
-        match reading.decision {
-            Decision::Running => return Ok(None),
-            Decision::Held { raise } => {
-                if raise {
-                    let failure = restart_limit_reason(reading.strikes);
-                    // Raised from the held generation's admission while its record stays, else from its end.
-                    let began_at = latest.as_ref().map(|latest| latest.metadata.creation_timestamp).or(values.backoff_from).unwrap_or(now);
-                    self.raise_ensure_attention(ensure, &held_on(ensure, &values)?, &failure, began_at).await?;
-                    return Ok(Some(format!("ConvoyEnsure/{} exhausted restart budget", ensure.metadata.name)));
-                }
-                return Ok(None);
-            }
-            Decision::BackOff { until } => {
-                // Automatic passes require positive death evidence before admitting a successor; a
-                // retired generation holds nothing.
-                if let Some(latest) = &latest {
-                    backing_inspector.verify_backing_dead(latest).await?;
-                }
-                self.due_at(namespace, ensure, until);
-                return Ok(None);
-            }
-            Decision::Admit => {}
-        }
-        // `reconcile-now` is the operator's explicit acknowledgement that any missing backing
-        // records were deliberately wiped; a released hold admits at once.
-        let released = force_now || attention.acknowledged;
-        if attention.open {
-            self.clear_ensure_attention(namespace, ensure).await?;
-        }
-        if let Some(latest) = latest.as_ref().filter(|_| !released && reading.strikes > 0) {
-            backing_inspector.verify_backing_dead(latest).await?;
-        }
-        if self.admission_waits(namespace, ensure, &retry_key, &config_hash, &dependency_hash, released, force_now).await? {
-            return Ok(None);
-        }
-
-        match self.start_ensured_convoy(namespace, ensure).await {
-            Ok(_) => self.admitted(namespace, ensure, &retry_key).await,
-            Err(error) => self.admission_refused(namespace, ensure, retry_key, config_hash, dependency_hash, now, error).await,
-        }
     }
 
     async fn reconcile_convoy_ensure(
@@ -1413,20 +1245,22 @@ mod tests {
         fn convoys_read(reads: &ReadCounts) -> u64 {
             reads.get("Convoy port").map_or(0, |counts| counts.rows)
         }
-        /// Admits the same 312 generations at `home`: three of ensure `wanted` (one ended), the
-        /// rest of `other`, ended but ten. A standing generation never lands: it ends failed.
+        /// Admits the same 312 generations at `home`: three of ensure `wanted` (the last live), the
+        /// rest of `other`, ended but ten. A standing generation never lands: it ends failed. A
+        /// role holds one live convoy, so each live one of `other` is of a role of its own.
         async fn admit_generations(home: &EngineHome) {
             for index in 0..312 {
                 let ensure = if index == 0 || index >= 310 { "wanted" } else { "other" };
+                let role = if ensure == "other" && index >= 300 { format!("other-{index}") } else { ensure.to_string() };
                 // Named as admission names a standing role's generations.
                 let mut convoy = flotilla_engine_convoys_testkit::convoy(
                     "test",
                     &standing_name("test", ensure).expect("standing name"),
-                    ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("test".into()).role(ensure.into()).build(),
+                    ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("test".into()).role(role).build(),
                     flotilla_engine_convoys_testkit::single_agent(ensure),
                 );
                 convoy.metadata.annotations = BTreeMap::from([(ENSURED_FROM_ANNOTATION.into(), ensure.into())]);
-                if index < 300 {
+                if index < 300 || index == 310 {
                     convoy.status.as_mut().expect("status").phase = ConvoyPhase::Failed;
                 }
                 home.convoys.launch(convoy).await;
@@ -1459,8 +1293,8 @@ mod tests {
         let controller = new_controller(&admission, &clock);
         for scope in [EnsureConvoyScope::Local, EnsureConvoyScope::IncludingReplicas] {
             let (rows, reads) = measure(controller.pass(&admission).active_ensured_convoys("test", "wanted", scope)).await;
-            // The role's three generations at each home are read; the two live of them at each answer.
-            let (expected, read) = if matches!(scope, EnsureConvoyScope::Local) { (2, 3) } else { (4, 6) };
+            // The role's three generations at each home are read; the live one at each answers.
+            let (expected, read) = if matches!(scope, EnsureConvoyScope::Local) { (1, 3) } else { (2, 6) };
             assert_eq!(rows.expect("query").len(), expected);
             assert_eq!(convoys_read(&reads), read);
         }
@@ -1526,7 +1360,7 @@ mod tests {
             .reads(EnsureReads {
                 ensures: reads.queried(),
                 declared: Followed::new(reads.listed()),
-                projects: reads.keyed(),
+                projects: reads.queried(),
                 repositories: reads.keyed(),
                 workflows: reads.keyed(),
                 fulfilment_kinds: reads.keyed(),
@@ -1622,33 +1456,6 @@ mod tests {
         restarted.reconcile_convoy_ensures(&admission, "test", EnsureSelection::Every, &Backing::Dead).await.expect("back off");
         assert_eq!(admission.commits.load(Ordering::SeqCst), 1, "the retired generation's strike still backs the role off");
         assert_eq!(standing(&restarted).await.strikes, 1);
-    }
-
-    // #2875: a long-lived driver's generation must back off from its failure,
-    // not its old creation time; reconstructing the controller retains the deadline.
-    #[tokio::test(start_paused = true)]
-    async fn driver_readmission_backs_off_from_failure_time() {
-        let (controller, admission, clock) = fixture().await;
-        controller.reconcile_convoy_ensures(&admission, "test", EnsureSelection::Every, &Backing::Dead).await.expect("admit");
-        let ensures = admission.ensures();
-        // The generation fails a day after it was admitted.
-        let admitted = admission.home().convoy(&current(&admission)).await;
-        clock.advance(admitted.metadata.creation_timestamp + ChronoDuration::hours(24) - clock.now());
-        fail_current(&admission).await;
-        for _ in 0..3 {
-            let controller = new_controller(&admission, &clock);
-            let ensure = ensures.get("test", "standing").await.expect("ensure");
-            controller.pass(&admission).reconcile_driver_convoy_ensure("test", &ensure, &Backing::Dead, false).await.expect("backoff");
-            assert_eq!(admission.commits.load(Ordering::SeqCst), 1);
-            clock.advance(ChronoDuration::seconds(10));
-        }
-        let ensure = ensures.get("test", "standing").await.expect("ensure");
-        controller
-            .pass(&admission)
-            .reconcile_driver_convoy_ensure("test", &ensure, &Backing::Dead, false)
-            .await
-            .expect("readmit after delay");
-        assert_eq!(admission.commits.load(Ordering::SeqCst), 2);
     }
 
     // #2220: read-only admission refusals obey their deadline and retry without consuming the

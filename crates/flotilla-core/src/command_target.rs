@@ -7,7 +7,7 @@ use crate::in_process::{ExistingConvoyTarget, InProcessDaemon};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TargetReason {
-    /// A new Convoy is admitted by the selected primary placement host.
+    /// A new Convoy is admitted, and homed, at its project's home.
     Admission,
     /// An existing Convoy or resource is changed at its authoritative home.
     RecordHome,
@@ -161,17 +161,19 @@ impl InProcessDaemon {
         let host = match action {
             A::ConvoyStart { intent } => {
                 let namespace = intent.namespace.clone().unwrap_or(self.provisioning_namespace().await);
-                off_frame(|| self.convoy_start_placement_host(&namespace, intent))
-                    .await
-                    .map_err(TargetError::Admission)?
-                    .map_or(TargetHost::Local, TargetHost::Placement)
+                off_frame(|| self.project_home_target(&namespace, &intent.project_ref)).await.map_err(TargetError::Admission)?
             }
-            A::ConvoyCreate { placement_policy, .. } => {
+            A::ConvoyCreate { project_ref, adopted_checkout, .. } => {
                 let namespace = self.provisioning_namespace().await;
-                off_frame(|| self.remote_placement_host(&namespace, placement_policy.as_deref()))
-                    .await
-                    .map_err(TargetError::Admission)?
-                    .map_or(TargetHost::Local, TargetHost::Placement)
+                let home = off_frame(|| self.project_home_target(&namespace, project_ref)).await.map_err(TargetError::Admission)?;
+                // The checkout is inspected where the create runs, so it must be at the project's home.
+                if let (Some(path), TargetHost::Node(home)) = (adopted_checkout, &home) {
+                    return Err(TargetError::Admission(format!(
+                        "project {project_ref} admits at its home {home}, which cannot adopt checkout {}: create the convoy on that host",
+                        path.display()
+                    )));
+                }
+                home
             }
             A::QueryCrewCapabilities { context } => {
                 let routing = off_frame(|| self.resolve_crew_routing_context(context)).await.map_err(TargetError::CrewSessionHome)?;

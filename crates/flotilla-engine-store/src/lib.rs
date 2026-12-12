@@ -7,6 +7,7 @@
 //! transaction. Receipts are served as a [`ReceiptLog`] from `Read::about`.
 
 pub mod archive;
+pub mod deciding;
 pub mod follow;
 pub mod plain;
 pub mod views;
@@ -294,7 +295,48 @@ impl StoreLog {
         self.insert_created(&change, resource, reads)
     }
 
+    /// [`Log::create_resource`], with `check` reading the store in the create's own transaction
+    /// before the insert: what it reads cannot move before the create commits, and its refusal
+    /// commits nothing.
+    pub fn create_resource_and<M>(
+        &self,
+        writer: &str,
+        at: Timestamp,
+        resource: Resource<M>,
+        reads: &[InputRead],
+        check: impl FnOnce(&mut Write<'_>) -> Result<(), LogError>,
+    ) -> Result<Resource<M>, LogError>
+    where
+        M: Machine,
+        M::Spec: KindSpec<State = M::State>,
+        M::State: StateData + Labelled<Label = Label<M>>,
+        M::Write: StoredWrite<Resource<M>>,
+        EdgePayload<M::Edge>: Cbor,
+        M::Edge: Cbor,
+    {
+        let change = self.change(writer, at, reads);
+        self.insert_created_and(&change, resource, reads, check)
+    }
+
     fn insert_created<M>(&self, change: &NewChange, resource: Resource<M>, reads: &[InputRead]) -> Result<Resource<M>, LogError>
+    where
+        M: Machine,
+        M::Spec: KindSpec<State = M::State>,
+        M::State: StateData + Labelled<Label = Label<M>>,
+        M::Write: StoredWrite<Resource<M>>,
+        EdgePayload<M::Edge>: Cbor,
+        M::Edge: Cbor,
+    {
+        self.insert_created_and(change, resource, reads, |_| Ok(()))
+    }
+
+    fn insert_created_and<M>(
+        &self,
+        change: &NewChange,
+        resource: Resource<M>,
+        reads: &[InputRead],
+        check: impl FnOnce(&mut Write<'_>) -> Result<(), LogError>,
+    ) -> Result<Resource<M>, LogError>
     where
         M: Machine,
         M::Spec: KindSpec<State = M::State>,
@@ -306,6 +348,7 @@ impl StoreLog {
         let mut store = lock_store(&self.store);
         let mut write = store.write().map_err(refused)?;
         self.validate(&mut write, M::NAME, CREATE, reads)?;
+        check(&mut write)?;
         let change = write.open_change(change).map_err(refused)?;
         // The insert below takes the next home sequence: the launch's number and its version.
         let next = write.last_sequence(&self.home).map_err(refused)? + 1;
@@ -424,22 +467,7 @@ where
         n: u64,
         reads: &[InputRead],
     ) -> Result<Resource<M>, LogError> {
-        let change = self.change(writer, at, reads);
-        let mut store = lock_store(&self.store);
-        let mut write = store.write().map_err(refused)?;
-        let reserved = n > 0
-            && write.change(&self.home, n).map_err(refused)?.is_some()
-            && write.changes_since(&self.home, n - 1, 1).map_err(refused)?.first().is_none_or(|entry| entry.home_seq != n);
-        if !reserved {
-            return Err(LogError::new(format!("launch number {n} is not a reservation at {}", self.home)));
-        }
-        self.validate(&mut write, M::NAME, CREATE, reads)?;
-        let change = write.open_change(&change).map_err(refused)?;
-        let resource = resource.numbered(n);
-        let stamp = insert(&mut write, &self.home, &resource, change)?;
-        let stored = write.load::<Resource<M>>(stamp.id).map_err(refused)?.ok_or_else(|| LogError::new("created resource not found"))?;
-        write.commit().map_err(refused)?;
-        Ok(stored.value)
+        self.create_reserved_and(writer, at, resource, n, reads, |_| Ok(()))
     }
 
     fn edge(&self, writer: &str, previous: &StoredState<M>, next: &Resource<M>, event: &EdgeEventOf<M>) -> Result<Version, LogError> {
@@ -459,6 +487,45 @@ where
 }
 
 impl StoreLog {
+    /// [`Log::create_reserved`], with `check` reading the store in the create's own transaction
+    /// before the insert: what it reads cannot move before the create commits, and its refusal
+    /// commits nothing.
+    pub fn create_reserved_and<M>(
+        &self,
+        writer: &str,
+        at: Timestamp,
+        resource: Resource<M>,
+        n: u64,
+        reads: &[InputRead],
+        check: impl FnOnce(&mut Write<'_>) -> Result<(), LogError>,
+    ) -> Result<Resource<M>, LogError>
+    where
+        M: Machine,
+        M::Spec: KindSpec<State = M::State>,
+        M::State: StateData + Labelled<Label = Label<M>>,
+        M::Write: StoredWrite<Resource<M>>,
+        EdgePayload<M::Edge>: Cbor,
+        M::Edge: Cbor,
+    {
+        let change = self.change(writer, at, reads);
+        let mut store = lock_store(&self.store);
+        let mut write = store.write().map_err(refused)?;
+        let reserved = n > 0
+            && write.change(&self.home, n).map_err(refused)?.is_some()
+            && write.changes_since(&self.home, n - 1, 1).map_err(refused)?.first().is_none_or(|entry| entry.home_seq != n);
+        if !reserved {
+            return Err(LogError::new(format!("launch number {n} is not a reservation at {}", self.home)));
+        }
+        self.validate(&mut write, M::NAME, CREATE, reads)?;
+        check(&mut write)?;
+        let change = write.open_change(&change).map_err(refused)?;
+        let resource = resource.numbered(n);
+        let stamp = insert(&mut write, &self.home, &resource, change)?;
+        let stored = write.load::<Resource<M>>(stamp.id).map_err(refused)?.ok_or_else(|| LogError::new("created resource not found"))?;
+        write.commit().map_err(refused)?;
+        Ok(stored.value)
+    }
+
     /// [`Log::edge_with_writes`], with `also` writing other records in the edge's own
     /// transaction and change: they commit with the edge or not at all. A log for a kind whose
     /// edge creates a record beside it (an Environment's Realise and its launch's facts) is built
@@ -537,8 +604,8 @@ pub enum SubjectRule {
     /// A delivered message from its sender about its subject revision awaiting an answer
     /// suppresses it ([`Suppressed`]); otherwise it supersedes an undelivered one admitted here.
     Revision,
-    /// It supersedes the newest open message from its sender about its subject, at any revision:
-    /// a notice that a later revision replaces.
+    /// It supersedes the newest open message from its sender about its subject admitted here, at
+    /// any revision: a notice that a later revision replaces.
     Succession,
 }
 
@@ -628,7 +695,7 @@ impl Log<Message> for MessageLog {
         if let Some(rule) = subject.by_subject.take().filter(|_| spec.supersedes.is_none()) {
             spec.supersedes = match rule {
                 SubjectRule::Revision => same_subject(&mut write, &spec, &self.inner.home)?,
-                SubjectRule::Succession => newest_about(&mut write, &spec)?,
+                SubjectRule::Succession => newest_about(&mut write, &spec, &self.inner.home)?,
             };
             subject.decided = spec.supersedes.clone();
         }
@@ -690,9 +757,10 @@ fn same_subject(write: &mut Write<'_>, spec: &MessageSpec, home: &str) -> Result
     Ok(replaced)
 }
 
-/// The newest open message in `spec`'s inbox from its sender about its subject at any revision,
-/// read in the write's transaction.
-fn newest_about(write: &mut Write<'_>, spec: &MessageSpec) -> Result<Option<MessageRef>, LogError> {
+/// The newest open message in `spec`'s inbox from its sender about its subject at any revision
+/// admitted here, read in the write's transaction. Only a home's own admission order says which
+/// is newest, and only a message admitted here is superseded here.
+fn newest_about(write: &mut Write<'_>, spec: &MessageSpec, home: &str) -> Result<Option<MessageRef>, LogError> {
     let Some(subject) = spec.subject() else { return Ok(None) };
     let mut newest: Option<(u64, MessageRef)> = None;
     for label in [MessageLabel::Pending, MessageLabel::Awaiting] {
@@ -703,7 +771,8 @@ fn newest_about(write: &mut Write<'_>, spec: &MessageSpec) -> Result<Option<Mess
             for id in page.ids {
                 let Some(message) = write.load::<Resource<Message>>(id).map_err(refused)? else { continue };
                 let older = message.value.spec();
-                if older.sender == spec.sender
+                if message.home == home
+                    && older.sender == spec.sender
                     && older.subject().is_some_and(|about| about.address == subject.address)
                     && newest.as_ref().is_none_or(|(admitted, _)| older.admitted_seq > *admitted)
                 {

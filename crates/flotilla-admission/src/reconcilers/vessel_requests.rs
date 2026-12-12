@@ -26,15 +26,17 @@ use chrono::{DateTime, Utc};
 use flotilla_protocol::{CanonicalHostId, LifecycleReading};
 use flotilla_resources::{
     lifecycle_reads::LifecycleReads,
-    vessel_records::{VesselLaunchRequest, VesselRecord, VesselRecords, VesselStep},
+    vessel_records::{HostCap, LeaseRealisation, VesselLaunchRequest, VesselRecord, VesselRecords, VesselStep},
     ResourceError, PROVISIONING_RETRY_BACKOFF,
 };
 use flotilla_store::load_metrics::carry;
 use tracing::{debug, info, warn};
 
 mod engine_convoys;
+mod lease_terms;
 
 pub use engine_convoys::EngineConvoyWorks;
+pub use lease_terms::RecordLeaseTerms;
 
 /// How many launches of a work may be lost in a row before no more are requested: a work whose
 /// every launch is lost is not chased for ever.
@@ -52,6 +54,15 @@ pub struct WorkNeedingVessel {
     /// The host it is placed on; none for a work not yet placed, which runs on its convoy's home's
     /// own host.
     pub host: Option<CanonicalHostId>,
+    /// The fulfilment kind snapshot it is realised from, when its placement froze one.
+    pub kind: Option<String>,
+}
+
+/// What a lease on a host here is held to: how its vessel is realised there, and the host's cap.
+#[async_trait::async_trait]
+pub trait LeaseTerms: Send + Sync {
+    /// The terms of a lease on `host` for a work realised from fulfilment kind `kind`.
+    async fn terms(&self, kind: Option<&str>, host: &str) -> Result<(Option<LeaseRealisation>, Option<HostCap>), String>;
 }
 
 /// Where a convoy stands, for the launches made for it.
@@ -102,12 +113,16 @@ pub struct VesselRequestPass {
     /// The ended convoys whose launches wait for the checkouts held for them to go: passed again
     /// as those checkouts change.
     pub waiting: BTreeSet<ConvoyKey>,
+    /// The convoys whose launch the host's cap holds: passed again as a launch here changes, since
+    /// one ending frees a slot.
+    pub held: BTreeSet<ConvoyKey>,
 }
 
 /// A work that needs a vessel launch here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Wanted {
     request: VesselLaunchRequest,
+    kind: Option<String>,
 }
 
 /// Requests and releases the vessel launches placed on this home's hosts.
@@ -117,6 +132,7 @@ pub struct VesselRequests {
     reads: Arc<dyn LifecycleReads>,
     hosts: BTreeSet<CanonicalHostId>,
     local_host_ref: CanonicalHostId,
+    terms: Option<Arc<dyn LeaseTerms>>,
 }
 
 impl VesselRequests {
@@ -130,7 +146,13 @@ impl VesselRequests {
     ) -> Self {
         let mut hosts: BTreeSet<_> = additional_host_refs.into_iter().collect();
         hosts.insert(local_host_ref.clone());
-        Self { works, reads, hosts, local_host_ref }
+        Self { works, reads, hosts, local_host_ref, terms: None }
+    }
+
+    /// Each lease held to the terms `terms` reads; without them a lease is uncapped.
+    pub fn with_terms(mut self, terms: Arc<dyn LeaseTerms>) -> Self {
+        self.terms = Some(terms);
+        self
     }
 
     /// Every live convoy, and the convoy of each live launch here: what a pass at the start, or
@@ -196,15 +218,25 @@ impl VesselRequests {
         held: impl FnOnce(&dyn VesselRecords, &str) -> Result<Vec<VesselRecord>, String> + Send + 'static,
         now: DateTime<Utc>,
     ) -> Result<VesselRequestPass, ResourceError> {
-        let (hosts, local_host_ref) = (self.hosts.clone(), self.local_host_ref.clone());
+        let here = self.reads.vessels().map_err(ResourceError::other)?.home().to_owned();
+        let mut wanted = wanted(works, &here, &self.hosts, &self.local_host_ref);
+        if let Some(terms) = &self.terms {
+            for Wanted { request, kind } in wanted.values_mut() {
+                (request.realisation, request.cap) = terms.terms(kind.as_deref(), &request.host).await.map_err(ResourceError::other)?;
+            }
+        }
         let (mut pass, unwanted) = self
             .blocking(move |vessels| {
-                let here = vessels.home().to_owned();
-                let wanted = wanted(works, &here, &hosts, &local_host_ref);
                 let plan = plan(&wanted, held(vessels, &here)?, now);
                 let mut pass = VesselRequestPass { next: plan.next, due: plan.due, ..Default::default() };
                 for request in plan.request {
-                    pass.requested.push(vessels.request(&request)?);
+                    match vessels.request(&request)? {
+                        Some(launch) => pass.requested.push(launch),
+                        None => {
+                            debug!(launch_of = %request.launch_of(), host = %request.host, "the host's cap holds the launch");
+                            pass.held.insert((request.convoy, request.convoy_home));
+                        }
+                    }
                 }
                 Ok((pass, plan.unwanted))
             })
@@ -290,9 +322,15 @@ fn wanted(
         if !hosts.contains(&host) {
             continue;
         }
-        let request =
-            VesselLaunchRequest { convoy: work.convoy, convoy_home: work.convoy_home, work: work.work, host: host.as_str().to_owned() };
-        wanted.insert((request.convoy.clone(), request.convoy_home.clone(), request.launch_of()), Wanted { request });
+        let request = VesselLaunchRequest {
+            convoy: work.convoy,
+            convoy_home: work.convoy_home,
+            work: work.work,
+            host: host.as_str().to_owned(),
+            realisation: None,
+            cap: None,
+        };
+        wanted.insert((request.convoy.clone(), request.convoy_home.clone(), request.launch_of()), Wanted { request, kind: work.kind });
     }
     wanted
 }
@@ -363,7 +401,14 @@ mod tests {
     }
 
     fn request(work: &str) -> VesselLaunchRequest {
-        VesselLaunchRequest { convoy: "c".into(), convoy_home: "kiwi".into(), work: work.into(), host: "feta-host".into() }
+        VesselLaunchRequest {
+            convoy: "c".into(),
+            convoy_home: "kiwi".into(),
+            work: work.into(),
+            host: "feta-host".into(),
+            realisation: None,
+            cap: None,
+        }
     }
 
     fn wanted(works: &[&str]) -> BTreeMap<(String, String, String), Wanted> {
@@ -371,7 +416,7 @@ mod tests {
             .iter()
             .map(|work| {
                 let request = request(work);
-                (("c".into(), "kiwi".into(), request.launch_of()), Wanted { request })
+                (("c".into(), "kiwi".into(), request.launch_of()), Wanted { request, kind: None })
             })
             .collect()
     }

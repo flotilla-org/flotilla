@@ -56,7 +56,7 @@ use flotilla_store::{
     resolve_project_issue_sources, PlacementImageSourceStoreExt, RequestSnapshot, StoreQuery, ViewSnapshot,
 };
 use sha2::{Digest, Sha256};
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::RwLock;
 use tracing::warn;
 
 use crate::account_access::AccountAccessReads;
@@ -64,9 +64,8 @@ use crate::kinds::{selected_definitions, AdmissionKinds};
 use crate::project_ops;
 use crate::support::{
     authoritative_placement_host, check_placement_capacity, ensure_prepared_placement_snapshot, ensure_prepared_workflow_snapshot,
-    home_copy_wins_by_name, host_generation, is_ssh_host, named_placement_host, placement_actuator_host_ref,
-    placement_host_not_ready_reason, placement_target_host, prepared_snapshot_name, resolve_placement_provider, unready_placement_refusal,
-    SSH_HOST_PIN_ONLY,
+    home_copy_wins_by_name, host_generation, is_ssh_host, named_placement_host, placement_host_not_ready_reason, placement_target_host,
+    prepared_snapshot_name, resolve_placement_provider, unready_placement_refusal, SSH_HOST_PIN_ONLY,
 };
 use flotilla_store::occupancy::{host_occupancies, host_occupancy};
 
@@ -146,11 +145,6 @@ pub struct ConvoyAdmission {
     fulfilment_decider: Arc<dyn FulfilmentDecider>,
     /// The engine's convoys, which admission reserves and creates launches on.
     convoys: EngineConvoyPath,
-    /// Serializes the identity selector check with Convoy creation on the owner host.
-    #[builder(default)]
-    guard: Mutex<()>,
-    #[builder(default)]
-    pending_starts: Mutex<HashSet<ConvoyStartKey>>,
 }
 
 /// Decisions use one explicit inventory per participating kind. Runtime
@@ -257,18 +251,6 @@ impl ConvoyAdmission {
     fn canonical_local_host_id(&self) -> Option<CanonicalHostId> {
         self.environments.host_id_for_environment(&self.local_environment_id).map(|host_id| CanonicalHostId::resolved(host_id.as_str()))
     }
-
-    pub async fn lock(&self) -> tokio::sync::MutexGuard<'_, ()> {
-        self.guard.lock().await
-    }
-
-    pub async fn mark_pending(&self, key: ConvoyStartKey) -> bool {
-        self.pending_starts.lock().await.insert(key)
-    }
-
-    pub async fn clear_pending(&self, key: &ConvoyStartKey) {
-        self.pending_starts.lock().await.remove(key);
-    }
 }
 
 impl ConvoyAdmission {
@@ -281,29 +263,6 @@ impl ConvoyAdmission {
         continuation: &flotilla_protocol::ConvoyContinuation,
     ) -> Result<(RepositoryKey, String, Option<ResolvedConvoyChangeRequestAdmission>), String> {
         self.reads(self.kinds.clone()).resolve_continuation(repositories, continuation).await
-    }
-
-    fn refuse_live_continuation_holder(spec: &ConvoySpec, inventory: &[ReadResourceObject<ResourceConvoy>]) -> Result<(), String> {
-        let Some(repository) = &spec.continuation else { return Ok(()) };
-        let requested_subjects = spec
-            .declared_subjects()?
-            .into_iter()
-            .filter(|entry| entry.relationship == flotilla_protocol::Relationship::Produces)
-            .map(|entry| entry.subject)
-            .collect::<BTreeSet<_>>();
-        for source in inventory {
-            let other = &source.object;
-            if other.metadata.deletion_timestamp.is_some() || other.status.as_ref().is_some_and(|status| status.phase.is_terminal()) {
-                continue;
-            }
-            let same_branch = other.spec.r#ref == spec.r#ref && other.spec.repositories.iter().any(|repo| &repo.repo_ref == repository);
-            let same_pr =
-                flotilla_resources::active_change_request_subjects(other)?.iter().any(|subject| requested_subjects.contains(subject));
-            if same_branch || same_pr {
-                return Err(format!("continuation is held by live convoy {}; release it before continuing", other.metadata.name));
-            }
-        }
-        Ok(())
     }
 
     #[doc(hidden)]
@@ -576,24 +535,6 @@ fn protocol_status(state: ObservedChangeRequestState) -> flotilla_protocol::Chan
 }
 
 impl ConvoyAdmission {
-    pub async fn start_placement_host(
-        &self,
-        namespace: &str,
-        intent: &flotilla_protocol::ConvoyStartIntent,
-    ) -> Result<Option<flotilla_protocol::qualified_path::HostId>, String> {
-        let (namespace, intent) = normalize_convoy_start_intent(namespace, intent)?;
-        let reads = if intent.placement_policy.is_some() {
-            let mut snapshot = RequestSnapshot::new(self.home.clone(), &namespace);
-            // Every candidate participates in routing, including pin refusals.
-            snapshot.copy(&*self.kinds.fulfilment_kinds).await?;
-            snapshot.copy(&*self.kinds.hosts).await?;
-            self.reads(AdmissionKinds::of_snapshot(&snapshot.finish()))
-        } else {
-            AdmissionReadContext::load(self, &namespace, &intent).await?
-        };
-        reads.start_placement_host(&namespace, &intent).await
-    }
-
     pub async fn prepare_convoy_admission(
         &self,
         namespace: &str,
@@ -698,7 +639,6 @@ impl ConvoyAdmission {
     ) -> Result<(String, String, Option<ConvoyNaming>, Vec<String>), String> {
         let mut admission = self.prepare_convoy_admission(namespace, intent, dispatching_principal_ref).await?;
         self.check_prepared_placement_floors(namespace, &admission).await?;
-        let _admission_guard = self.lock().await;
         let inventory = convoy_admission_inventory(
             &*self.kinds.convoys,
             namespace,
@@ -707,9 +647,6 @@ impl ConvoyAdmission {
             self.prepared_brief_query(namespace, &admission).await?,
         )
         .await?;
-        Self::refuse_live_continuation_holder(&admission.spec, &inventory)?;
-        refuse_live_convoy(&inventory, &admission.spec.project_ref, &admission.spec.role)?;
-        refuse_held_branch(&inventory, &admission.spec)?;
         admission.name = self.reserve_launch(&convoy_record_name()).await?;
         let bindings = self
             .choose_account_bindings(
@@ -1341,7 +1278,6 @@ impl ConvoyAdmission {
         mut admission: PreparedConvoyAdmission,
         annotations: BTreeMap<String, String>,
     ) -> Result<String, String> {
-        let _admission_guard = self.lock().await;
         let inventory = convoy_admission_inventory(
             &*self.kinds.convoys,
             namespace,
@@ -1350,24 +1286,15 @@ impl ConvoyAdmission {
             self.prepared_brief_query(namespace, &admission).await?,
         )
         .await?;
-        let existing = inventory
+        if let Some(existing) = inventory
             .iter()
             .filter(|source| matches!(source.provenance, ResourceProvenance::Local))
             .map(|source| &source.object)
             .filter(|convoy| convoy.status.as_ref().is_none_or(|status| !status.phase.is_terminal()))
-            .collect::<Vec<_>>();
-        if let Some(existing) = existing
-            .iter()
             .filter(|convoy| convoy.metadata.annotations.get(ENSURED_FROM_ANNOTATION) == Some(&ensure.metadata.name))
             .max_by_key(|convoy| convoy.spec.generation)
         {
             return Ok(existing.metadata.name.clone());
-        }
-        if existing.iter().any(|convoy| convoy.spec.project_ref == ensure.spec.project_ref && convoy.spec.role == ensure.spec.role) {
-            return Err(format!(
-                "live convoy {} already exists outside this ensure",
-                convoy_address(&ensure.spec.role, &ensure.spec.project_ref)
-            ));
         }
         let launch_of = standing_name(&ensure.spec.project_ref, &ensure.spec.role)?;
         admission.name = self.reserve_launch(&launch_of).await?;
@@ -1410,11 +1337,7 @@ impl ConvoyAdmission {
 impl ConvoyAdmission {
     /// The caller holds this guard from the identity check through any adopted
     /// checkout writes, and transfers it here through the final Convoy commit.
-    pub async fn admit_created_convoy(
-        &self,
-        request: ConvoyCreateAdmission<'_>,
-        _admission_guard: tokio::sync::MutexGuard<'_, ()>,
-    ) -> CommandValue {
+    pub async fn admit_created_convoy(&self, request: ConvoyCreateAdmission<'_>) -> CommandValue {
         let ConvoyCreateAdmission {
             namespace,
             name,
@@ -1471,9 +1394,6 @@ impl ConvoyAdmission {
             Ok(inventory) => inventory,
             Err(message) => return CommandValue::Error { message },
         };
-        if let Err(message) = refuse_live_convoy(&inventory, &spec.project_ref, role) {
-            return CommandValue::Error { message };
-        }
         let bindings = match self
             .choose_account_bindings(
                 namespace,
@@ -1579,9 +1499,8 @@ impl ConvoyAdmission {
             crate::account_access::reconcile_convoy_bindings(&self.kinds.account_access(), &*self.accounts, namespace, &convoy, now)
                 .await?;
         if !unbound.is_empty() {
-            let _admission_guard = self.lock().await;
-            // Re-read under the lock: the convoy may have ended since. A requester another path
-            // (admission, a rebind) bound meanwhile keeps that binding: `open` keeps an open one.
+            // Re-read: the convoy may have ended since. A requester another path (admission, a
+            // rebind) bound meanwhile keeps that binding: `open` keeps an open one.
             let convoy = match self.kinds.convoys.get(namespace, &convoy.metadata.name).await {
                 Ok(convoy) if !convoy.status.as_ref().is_some_and(|status| status.phase.is_terminal()) => convoy,
                 Ok(_) | Err(ResourceError::NotFound { .. }) => return Ok(changes),
@@ -1602,7 +1521,6 @@ impl ConvoyAdmission {
         role: &str,
         pin: Option<&str>,
     ) -> Result<flotilla_resources::AccountBindingSpec, String> {
-        let _admission_guard = self.lock().await;
         let now = flotilla_schema::Timestamp::from_datetime(&self.clock.now());
         crate::account_access::rebind(
             &self.kinds.account_access(),
@@ -1835,76 +1753,6 @@ impl AdmissionReadContext<'_> {
             matching_sources.iter().filter_map(|source| source.object.status.as_ref()).find(knows)
         };
         check_placement_capacity(target_host, status)
-    }
-
-    async fn start_placement_host(
-        &self,
-        namespace: &str,
-        intent: &flotilla_protocol::ConvoyStartIntent,
-    ) -> Result<Option<flotilla_protocol::qualified_path::HostId>, String> {
-        let (namespace, intent) = normalize_convoy_start_intent(namespace, intent)?;
-        let project_ref = &intent.project_ref;
-        let placement = if intent.placement_policy.is_some() {
-            self.decide_capability_placement(
-                &PlacementContext {
-                    namespace: &namespace,
-                    project_ref,
-                    repositories: &[],
-                    intent: &intent,
-                    purpose: PlacementPurpose::Routing,
-                },
-                &WorkflowTemplateSpec::builder().build(),
-                &BTreeSet::new(),
-            )
-            .await?
-            .0
-        } else {
-            let project = self
-                .kinds
-                .projects
-                .get_read(&namespace, project_ref)
-                .await
-                .map_err(|error| project_not_ready_error(&namespace, project_ref, error))?
-                .object;
-            let repositories = project_ops::snapshot_named_project_repositories(
-                &*self.kinds.projects,
-                &*self.kinds.repositories,
-                &*self.kinds.forges,
-                &namespace,
-                project_ref,
-                None,
-            )
-            .await?;
-            let (_, mut workflow) = self
-                .load_placement_workflow(&namespace, project_ref, &project.spec, &repositories, &intent, PlacementPurpose::Routing)
-                .await?;
-            let mut roles = expand_allocation_roles(&mut workflow, &project.spec)?;
-            let mut issues = Vec::new();
-            for selector in &intent.issues {
-                issues.push(self.resolve_convoy_issue(&namespace, &project, selector).await?);
-            }
-            self.compose_placement_needs(&namespace, &project.spec, &issues, &intent, &mut workflow, PlacementPurpose::Routing).await?;
-            refresh_allocation_role_crews(&workflow, &mut roles)?;
-            allocate_roles(&mut workflow, &roles)?;
-            self.decide_vessel_placements(
-                &PlacementContext {
-                    namespace: &namespace,
-                    project_ref,
-                    repositories: &repositories,
-                    intent: &intent,
-                    purpose: PlacementPurpose::Routing,
-                },
-                &mut workflow,
-            )
-            .await?
-            .0
-        };
-        let Some(policy) = placement.selected else {
-            return Ok(None);
-        };
-        let target = placement_target_host(&*self.kinds.hosts, &namespace, &policy).await?;
-        let actuator = placement_actuator_host_ref(&*self.kinds.hosts, &namespace, &target).await?;
-        Ok((self.runtime.local_host.as_ref() != Some(&actuator)).then(|| flotilla_protocol::qualified_path::HostId::new(actuator.as_str())))
     }
 
     async fn load<'a>(
@@ -3289,7 +3137,6 @@ impl AdmissionReadContext<'_> {
 pub struct ConvoyStartTask {
     pub command_id: u64,
     pub intent: flotilla_protocol::ConvoyStartIntent,
-    pub key: ConvoyStartKey,
     pub dispatching_principal_ref: PrincipalRef,
 }
 
@@ -3780,39 +3627,6 @@ async fn convoy_admission_inventory(
             ..Default::default()
         });
     }
-    if let Some(reference) = &spec.r#ref {
-        for repository in &spec.repositories {
-            selections.push(StoreQuery {
-                fields: BTreeMap::from([
-                    ("spec.repositories.*.repo_ref".into(), repository.repo_ref.to_string()),
-                    ("spec.ref".into(), reference.clone()),
-                ]),
-                ..Default::default()
-            });
-        }
-    }
-    if let Some(repository) = &spec.continuation {
-        // With a branch, the repositories' selection above already covers the continuation.
-        if spec.r#ref.is_none() {
-            selections.push(StoreQuery {
-                fields: BTreeMap::from([("spec.repositories.*.repo_ref".into(), repository.to_string())]),
-                missing_fields: BTreeSet::from(["spec.ref".into()]),
-                ..Default::default()
-            });
-        }
-        let subjects = spec
-            .declared_subjects()?
-            .into_iter()
-            .filter(|entry| entry.relationship == flotilla_protocol::Relationship::Produces)
-            .map(|entry| serde_json::to_value(entry.subject).map(|value| value.to_string()).map_err(|error| error.to_string()))
-            .collect::<Result<BTreeSet<_>, _>>()?;
-        for path in ["spec.subjects.*.subject", "status.subjects.*.subject"] {
-            selections.push(StoreQuery {
-                field_values: BTreeMap::from([(path.into(), subjects.clone().into_iter().collect())]),
-                ..Default::default()
-            });
-        }
-    }
     convoys
         .query(
             namespace,
@@ -3820,57 +3634,6 @@ async fn convoy_admission_inventory(
         )
         .await
         .map_err(|error| error.to_string())
-}
-
-/// Refuses a convoy of `role` in `project` while one is live, at any home.
-pub async fn refuse_live_convoy_in(
-    convoys: &dyn KindListed<ResourceConvoy>,
-    namespace: &str,
-    project: &str,
-    role: &str,
-) -> Result<(), String> {
-    let generations = convoys.query(namespace, &convoy_identity_query(project, role)).await.map_err(|error| error.to_string())?;
-    refuse_live_convoy(&generations, project, role)
-}
-
-/// Refuses a branch that a live convoy holds in any repository the new convoy uses.
-fn refuse_held_branch(inventory: &[ReadResourceObject<ResourceConvoy>], spec: &ConvoySpec) -> Result<(), String> {
-    let Some(branch) = &spec.r#ref else { return Ok(()) };
-    for source in inventory {
-        let other = &source.object;
-        let live = other.metadata.deletion_timestamp.is_none() && other.status.as_ref().is_none_or(|status| !status.phase.is_terminal());
-        let shares_repository =
-            other.spec.repositories.iter().any(|held| spec.repositories.iter().any(|new| new.repo_ref == held.repo_ref));
-        if live && shares_repository && other.spec.r#ref.as_ref() == Some(branch) {
-            return Err(format!(
-                "branch `{branch}` is already held by live convoy {}; pass --branch to choose another",
-                convoy_address(&other.spec.role, &other.spec.project_ref)
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// The identity guard and continuation guard share a single selected inventory
-/// taken under the admission lock. Neither performs reads in a candidate loop.
-fn refuse_live_convoy(generations: &[ReadResourceObject<ResourceConvoy>], project: &str, role: &str) -> Result<(), String> {
-    for source in generations.iter().filter(|source| source.object.spec.project_ref == project && source.object.spec.role == role) {
-        let convoy = &source.object;
-        if convoy.status.as_ref().is_none_or(|status| !status.phase.is_terminal()) {
-            let provenance = match &source.provenance {
-                ResourceProvenance::Local => String::new(),
-                ResourceProvenance::Replica { origin_root, last_synced_at } => {
-                    format!(" (as of root {origin_root}, last synced {last_synced_at})")
-                }
-            };
-            return Err(format!(
-                "live convoy {} generation {} already exists{provenance}",
-                convoy_address(role, project),
-                convoy.spec.generation
-            ));
-        }
-    }
-    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -3915,52 +3678,6 @@ pub fn issue_snapshot_is_fresh(issue: &flotilla_protocol::Issue) -> bool {
     let Some(observed_at) = issue.observed_at else { return false };
     let age = flotilla_resources::clock::now().signed_duration_since(observed_at);
     (ChronoDuration::zero()..=ISSUE_SNAPSHOT_FRESHNESS).contains(&age)
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct ConvoyStartKey {
-    namespace: String,
-    project_ref: String,
-    subject: ConvoyStartSubject,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-enum ConvoyStartSubject {
-    Continuation(flotilla_protocol::ConvoyContinuation),
-    ChangeRequest(String),
-    Issues(Vec<flotilla_protocol::IssueSelector>),
-    Name(String),
-    Anonymous {
-        branch: Option<String>,
-        workflow_ref: Option<String>,
-        inputs: Vec<(String, String)>,
-        instruction: Option<String>,
-        placement_policy: Option<String>,
-    },
-}
-
-impl ConvoyStartKey {
-    pub fn new(namespace: String, intent: &flotilla_protocol::ConvoyStartIntent) -> Self {
-        let subject = if let Some(continuation) = &intent.continuation {
-            ConvoyStartSubject::Continuation(continuation.clone())
-        } else if let Some(change_request) = &intent.change_request {
-            ConvoyStartSubject::ChangeRequest(change_request.clone())
-        } else if intent.issues.is_empty() {
-            match &intent.name {
-                Some(name) => ConvoyStartSubject::Name(name.clone()),
-                None => ConvoyStartSubject::Anonymous {
-                    branch: intent.branch.clone(),
-                    workflow_ref: intent.workflow_ref.clone(),
-                    inputs: intent.inputs.clone(),
-                    instruction: intent.instruction.clone(),
-                    placement_policy: intent.placement_policy.clone(),
-                },
-            }
-        } else {
-            ConvoyStartSubject::Issues(intent.issues.clone())
-        };
-        Self { namespace, project_ref: intent.project_ref.clone(), subject }
-    }
 }
 
 pub struct ResolvedConvoyChangeRequestAdmission {
@@ -4134,12 +3851,12 @@ pub fn resolve_project_ref(default_namespace: &str, value: &str) -> Result<(Stri
 pub fn normalize_convoy_start_intent(
     default_namespace: &str,
     intent: &flotilla_protocol::ConvoyStartIntent,
-) -> Result<(String, flotilla_protocol::ConvoyStartIntent), String> {
+) -> Result<flotilla_protocol::ConvoyStartIntent, String> {
     let (namespace, project_ref) = resolve_project_ref(default_namespace, &intent.project_ref)?;
     let mut intent = intent.clone();
-    intent.namespace = Some(namespace.clone());
+    intent.namespace = Some(namespace);
     intent.project_ref = project_ref;
-    Ok((namespace, intent))
+    Ok(intent)
 }
 
 pub fn project_not_ready_error(namespace: &str, project_ref: &str, error: ResourceError) -> String {

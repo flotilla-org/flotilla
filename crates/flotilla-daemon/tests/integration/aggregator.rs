@@ -546,7 +546,8 @@ async fn an_undecodable_launch_is_listed_and_the_daemon_serves_the_others() {
     request.admission = Frozen::new(AdmissionBytes::new(vec![0xff, 0x00])).expect("freeze");
     let now = Timestamp::from_datetime(&flotilla_resources::clock::now());
     let broken = convoys.reserve("broken", now).expect("reserve");
-    convoys.create_reserved(&broken, request, now).expect("admit an undecodable document");
+    let rule = flotilla_engine_convoys::admitting::Uniqueness::of(&request);
+    convoys.create_reserved(&broken, request, rule, now).expect("admit an undecodable document");
 
     let mut rx = daemon.subscribe();
     let options = RuntimeOptions {
@@ -1119,6 +1120,8 @@ async fn assert_adopted_checkout_cleanup(admission_conflict: bool) {
                         .crew(vec![CrewSpec::builder()
                             .role("coder".to_string())
                             .source(CrewSource::Tool { command: "true".to_string() })
+                            // An obligation makes the convoy admissible, so only the rival refuses it.
+                            .promises(vec![flotilla_resources::TemplatePromise::decision_ledger("coder")])
                             .build()])
                         .build()])
                     .build(),

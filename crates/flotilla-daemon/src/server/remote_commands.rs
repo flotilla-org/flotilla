@@ -100,12 +100,14 @@ enum NotRun {
     Refused(String),
     /// The home gave no answer.
     Unreached(String),
+    /// The home was not reached: nothing was sent to it.
+    Unsent(String),
 }
 
 impl From<NotRun> for String {
     fn from(not_run: NotRun) -> Self {
         match not_run {
-            NotRun::Refused(reason) | NotRun::Unreached(reason) => reason,
+            NotRun::Refused(reason) | NotRun::Unreached(reason) | NotRun::Unsent(reason) => reason,
         }
     }
 }
@@ -213,7 +215,7 @@ impl RemoteCommandRouter {
                 };
                 let about = command.about_record();
                 let called = tokio::select! {
-                    called = router.call(&route, command, caller, &mut progress) => Some(called),
+                    called = router.call_until_reached(&route, command, caller, &mut progress) => Some(called),
                     () = cancelled.cancelled() => None,
                 };
                 daemon.end_followed_command(command_id).await;
@@ -222,7 +224,7 @@ impl RemoteCommandRouter {
                     None => (local, CommandValue::Cancelled, None),
                     Some(Ok(value)) => (home, value, Some(RanAt { host, home_of: about.map(|about| about.record()) })),
                     Some(Err(NotRun::Refused(message))) => (local, CommandValue::Error { message }, None),
-                    Some(Err(NotRun::Unreached(reason))) => match about {
+                    Some(Err(NotRun::Unreached(reason) | NotRun::Unsent(reason))) => match about {
                         Some(about) => (local, CommandValue::Unreached { record: about.record(), host, reason }, None),
                         None => (local, CommandValue::Error { message: reason }, None),
                     },
@@ -232,6 +234,43 @@ impl RemoteCommandRouter {
             .in_current_span(),
         );
         command_id
+    }
+
+    /// [`Self::call`], except that an admission its project's home does not reach waits for that
+    /// home to be linked again and calls it then: no other home decides in its place, and the
+    /// admission is not failed for the home being down. Only a link of the home wakes the wait.
+    async fn call_until_reached(
+        &self,
+        route: &Route,
+        command: Command,
+        caller: Option<CommandCaller>,
+        progress: &mut (dyn FnMut(CallEvent) + Send),
+    ) -> Result<CommandValue, NotRun> {
+        if route.target.reason != TargetReason::Admission {
+            return self.call(route, command, caller, progress).await;
+        }
+        loop {
+            // Watched before the call, so a link landing while the call fails is not missed.
+            let mut linked = self.daemon.linked_homes();
+            linked.mark_unchanged();
+            match self.call(route, command.clone(), caller.clone(), progress).await {
+                Err(NotRun::Unsent(reason)) => {
+                    info!(home = %route.home, %reason, "admission waits for its project's home");
+                    let relinked = async {
+                        loop {
+                            linked.changed().await.ok()?;
+                            if linked.borrow_and_update().contains(&route.home) {
+                                return Some(());
+                            }
+                        }
+                    };
+                    if relinked.await.is_none() {
+                        return Err(NotRun::Unsent(reason));
+                    }
+                }
+                outcome => return outcome,
+            }
+        }
     }
 
     /// Calls `route`'s home to run `command` for `caller`: its outcome, or why the home gave none,
@@ -251,8 +290,8 @@ impl RemoteCommandRouter {
             Called::Answered(value) => Ok(self.route_remote_result(*value).await),
             Called::Refused(message) => Err(NotRun::Refused(message)),
             Called::Incompatible(reason) | Called::Lost(reason) => Err(NotRun::Unreached(reason)),
-            Called::Unreachable(reason) if about_record => Err(NotRun::Unreached(reason)),
-            Called::Unreachable(reason) => Err(NotRun::Unreached(match &route.target.host {
+            Called::Unreachable(reason) if about_record => Err(NotRun::Unsent(reason)),
+            Called::Unreachable(reason) => Err(NotRun::Unsent(match &route.target.host {
                 TargetHost::ConvoyHome(home) => home.unreachable_message(&reason),
                 TargetHost::Node(origin) if route.target.reason == TargetReason::RecordHome => {
                     format!("resource origin {origin} is unreachable: {reason}")

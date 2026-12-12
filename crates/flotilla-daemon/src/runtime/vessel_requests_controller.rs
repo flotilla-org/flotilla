@@ -9,6 +9,7 @@
 //! - a convoy, at a commit of its record, its own home's or replicated;
 //! - a launch's convoy, at a commit of a launch here;
 //! - an ended convoy whose launches wait for its checkouts to go, at a commit of a checkout it holds;
+//! - a convoy whose launch a host's cap holds, at a commit of any launch here or of any host's spec;
 //! - a convoy at the time its waiting replacement falls due, and after a failed pass at a backoff
 //!   that doubles from a second to a minute.
 //!
@@ -31,9 +32,14 @@ pub(super) struct VesselRequestsPolicy {
     here: String,
     vessels: Vec<KindCode>,
     checkouts: Vec<KindCode>,
+    /// A host's spec, which holds its cap.
+    hosts: KindCode,
     /// The ended convoys whose launches wait for their checkouts to go: passed again as those
     /// checkouts change.
     waiting: BTreeSet<ConvoyKey>,
+    /// The convoys whose launch a host's cap holds: passed again as a launch here changes, since
+    /// one ending frees a slot.
+    held: BTreeSet<ConvoyKey>,
     /// Failed passes in a row.
     failures: u32,
 }
@@ -44,12 +50,23 @@ impl VesselRequestsPolicy {
         let vessels = reads.vessels()?;
         let (here, vessel_codes) = (vessels.home().to_owned(), vessels.codes());
         let checkouts = reads.checkouts()?.codes();
-        Ok(Self { requests, reads, here, vessels: vessel_codes, checkouts, waiting: BTreeSet::new(), failures: 0 })
+        let hosts = <flotilla_provisioning::stored::host::HostRecord as flotilla_schema::Kind>::CODE;
+        Ok(Self {
+            requests,
+            reads,
+            here,
+            vessels: vessel_codes,
+            checkouts,
+            hosts,
+            waiting: BTreeSet::new(),
+            held: BTreeSet::new(),
+            failures: 0,
+        })
     }
 
     /// The kinds the runner follows beside the convoys.
     pub(super) fn followed(&self) -> Vec<KindCode> {
-        self.vessels.iter().chain(&self.checkouts).copied().collect()
+        self.vessels.iter().chain(&self.checkouts).chain([&self.hosts]).copied().collect()
     }
 
     pub(super) fn home(&self) -> &str {
@@ -106,15 +123,15 @@ impl Policy for VesselRequestsPolicy {
     fn touches(&self, followed: &Followed) -> Vec<ConvoyKey> {
         match followed {
             Followed::Changed(identity) if self.vessels.contains(&identity.kind) && identity.home == self.here => {
+                let mut convoys: Vec<ConvoyKey> = self.held.iter().cloned().collect();
                 match self.launch_convoy(&identity.name) {
-                    Ok(convoy) => convoy.into_iter().collect(),
-                    Err(error) => {
-                        warn!(launch = %identity.name, %error, "a changed launch could not be read");
-                        Vec::new()
-                    }
+                    Ok(convoy) => convoys.extend(convoy),
+                    Err(error) => warn!(launch = %identity.name, %error, "a changed launch could not be read"),
                 }
+                convoys
             }
             Followed::Changed(identity) if self.checkouts.contains(&identity.kind) && !self.waiting.is_empty() => self.holding(identity),
+            Followed::Changed(identity) if identity.kind == self.hosts => self.held.iter().cloned().collect(),
             Followed::Changed(_) => Vec::new(),
             // Another home's convoys moved unseen; this home's rescan reads what is live already.
             Followed::Rescan(home) if *home != self.here => self.live().unwrap_or_else(|error| {
@@ -136,6 +153,8 @@ impl Policy for VesselRequestsPolicy {
                 self.failures = 0;
                 self.waiting.retain(|convoy| !convoys.contains(convoy));
                 self.waiting.extend(pass.waiting);
+                self.held.retain(|convoy| !convoys.contains(convoy));
+                self.held.extend(pass.held);
                 for (convoy, due) in pass.due {
                     runner.retry_at(&convoy, Timestamp::from_datetime(&due));
                 }

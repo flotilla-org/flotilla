@@ -83,12 +83,14 @@ impl VesselsFixture {
             convoy_home: self.home.clone(),
             work: work.to_owned(),
             host: host.to_owned(),
+            realisation: None,
+            cap: None,
         })
     }
 
     /// The launch that serves `request`.
     pub fn request_for(&self, request: &VesselLaunchRequest) -> String {
-        self.vessels.request(request).expect("vessel requested")
+        self.vessels.request(request).expect("vessel requested").expect("an uncapped request is launched")
     }
 
     /// Realises launch `launch` in environment `environment`.

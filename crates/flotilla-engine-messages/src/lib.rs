@@ -1160,10 +1160,7 @@ impl MessagePrimitives {
         for inbox in self.person_inboxes(namespace).await? {
             waiting.extend(self.pending_in(&inbox)?);
         }
-        // Each home's messages in its admission order, as one listing.
-        let homes = self.service.homes();
-        let place = |home: &str| homes.iter().position(|followed| followed == home);
-        waiting.sort_by_key(|(home, message)| (place(home), message.spec().admitted_seq));
+        self.in_admission_order(&mut waiting, |message| message.spec().admitted_seq);
         Ok(waiting)
     }
 
@@ -1321,8 +1318,8 @@ impl MessagePrimitives {
     }
 
     /// [`Self::admit`] of a notice that a later revision of its subject replaces: an intent naming
-    /// nothing it supersedes supersedes the newest open message from its sender about its subject,
-    /// as its admission's own write finds it.
+    /// nothing it supersedes supersedes the newest open message from its sender about its subject
+    /// admitted here, as its admission's own write finds it.
     pub async fn admit_succeeding(&self, name: &str, intent: &flotilla_messaging::Intent) -> Result<(), ResourceError> {
         self.admit_by(name, intent, SubjectRule::Succession).await.map(drop)
     }
@@ -1662,23 +1659,41 @@ impl MessagePrimitives {
         Ok(found.map(|(home, version)| (id, home, version)))
     }
 
-    /// The messages of `inbox` in `label`, in admission order, at every followed home, with
-    /// their homes: read through the inbox's index, loading only those rows.
+    /// The messages of `inbox` in `label`, at every followed home, with their homes, in
+    /// [`Self::in_admission_order`]: read through the inbox's index, loading only those rows.
     pub fn in_inbox(&self, inbox: &Address, label: MessageLabel) -> Result<Vec<(String, Resource<Message>)>, String> {
         let mut out = Vec::new();
         self.walk(&MessageSpec::by_inbox(inbox, &label), false, |home, message| {
             out.push((home, message));
             true
         })?;
+        self.in_admission_order(&mut out, |message| message.spec().admitted_seq);
         Ok(out)
     }
 
-    /// The pending messages in `inbox`, in admission order, with their homes.
+    /// `rows` of several homes a home at a time, in the order this replica follows the homes, and
+    /// each home's in its admission order: one home's admission order says nothing of another's.
+    fn in_admission_order<T>(&self, rows: &mut [(String, T)], admitted: impl Fn(&T) -> u64) {
+        let homes = self.service.homes();
+        let place = |home: &str| homes.iter().position(|followed| followed == home);
+        rows.sort_by_cached_key(|(home, row)| (place(home), admitted(row)));
+    }
+
+    /// The latest of `rows`, as [`flotilla_messaging::latest_admitted`] picks it.
+    fn latest_admitted(&self, rows: Vec<(String, Resource<Message>)>) -> Result<Option<(String, Resource<Message>)>, ResourceError> {
+        let created = self.created_of(&rows)?;
+        let latest = flotilla_messaging::latest_admitted(rows.into_iter().zip(created), |((home, message), created)| {
+            (home.clone(), message.spec().admitted_seq, *created)
+        });
+        Ok(latest.map(|(row, _)| row))
+    }
+
+    /// The pending messages in `inbox`, with their homes, in [`Self::in_admission_order`].
     pub fn pending_in(&self, inbox: &Address) -> Result<Vec<(String, Resource<Message>)>, String> {
         self.in_inbox(inbox, MessageLabel::Pending)
     }
 
-    /// Every message in `inbox` in each state, a state at a time, each in admission order.
+    /// Every message in `inbox` in each state, a state at a time, each in [`Self::in_admission_order`].
     pub fn inbox_messages(&self, inbox: &Address) -> Result<Vec<(String, Resource<Message>)>, String> {
         let mut all = Vec::new();
         for label in [MessageLabel::Pending, MessageLabel::Awaiting, MessageLabel::Settled, MessageLabel::Dropped] {
@@ -1687,21 +1702,26 @@ impl MessagePrimitives {
         Ok(all)
     }
 
-    /// The open messages in `inbox`, Pending then Awaiting, each in admission order.
+    /// The open messages in `inbox`, Pending then Awaiting, each in [`Self::in_admission_order`].
     pub fn open_in(&self, inbox: &Address) -> Result<Vec<(String, Resource<Message>)>, String> {
         let mut open = self.in_inbox(inbox, MessageLabel::Pending)?;
         open.extend(self.in_inbox(inbox, MessageLabel::Awaiting)?);
         Ok(open)
     }
 
-    /// The last message of `inbox` admitted among those in `label`, read from the top of its
-    /// index.
-    pub fn newest_in(&self, inbox: &Address, label: MessageLabel) -> Result<Option<(String, Resource<Message>)>, String> {
-        let mut newest = None;
-        self.walk(&MessageSpec::by_inbox(inbox, &label), true, |home, message| {
-            newest = Some((home, message));
-            false
-        })?;
+    /// Each followed home's last message of `inbox` admitted among those in `label`, read from
+    /// the top of its index at that home: no one of them is last across homes.
+    pub fn newest_in(&self, inbox: &Address, label: MessageLabel) -> Result<Vec<(String, Resource<Message>)>, String> {
+        let query = MessageSpec::by_inbox(inbox, &label);
+        let read = self.read().map_err(|error| error.to_string())?;
+        let mut newest = Vec::new();
+        for home in read.homes() {
+            read.walk_at::<_, Resource<Message>>(&query, home, true, |message| {
+                newest.push((message.home.to_string(), Resource::clone(&message.value)));
+                false
+            })
+            .map_err(|error| error.to_string())?;
+        }
         Ok(newest)
     }
 
@@ -1987,7 +2007,7 @@ impl MessagePrimitives {
         Ok(rows
             .into_iter()
             .zip(created)
-            .filter_map(|((_, resource), created)| standing(seats.get(&resource.spec().inbox)?.clone(), &resource, created))
+            .filter_map(|((home, resource), created)| standing(seats.get(&resource.spec().inbox)?.clone(), &home, &resource, created))
             .collect())
     }
 
@@ -2003,42 +2023,45 @@ impl MessagePrimitives {
         let mut sent = Vec::new();
         for (inbox, receiver, record) in named_inboxes(&roles, named) {
             let Some((id, home)) = self.locate_in(&inbox, record).map_err(ResourceError::other)? else { continue };
-            let Some((_, created, resource)) = self.load_at(id, home)? else { continue };
-            sent.extend(sent_message(receiver.to_owned(), &resource, created));
+            let Some((home, created, resource)) = self.load_at(id, home)? else { continue };
+            sent.extend(sent_message(receiver.to_owned(), &home, &resource, created));
         }
         Ok(sent)
     }
 
-    /// The last message admitted to `intent`'s inbox from its sender that is still waiting for
-    /// delivery: read through the inbox's pending index.
+    /// The latest message admitted to `intent`'s inbox from its sender that is still waiting for
+    /// delivery, as [`Self::latest_admitted`] picks it: read through the inbox's pending index.
     pub fn undelivered_from(&self, intent: &flotilla_messaging::Intent) -> Result<Option<flotilla_messaging::SentMessage>, ResourceError> {
-        let Some(row) = self
+        let from: Vec<_> = self
             .pending_in(&intent.inbox)
             .map_err(ResourceError::other)?
             .into_iter()
-            .rfind(|(_, message)| message.spec().sender == intent.sender)
-        else {
-            return Ok(None);
-        };
+            .filter(|(_, message)| message.spec().sender == intent.sender)
+            .collect();
+        let Some(row) = self.latest_admitted(from)? else { return Ok(None) };
         let created = self.created_of(std::slice::from_ref(&row))?;
-        Ok(created.into_iter().next().and_then(|created| sent_message(intent.inbox.to_string(), &row.1, created)))
+        Ok(created.into_iter().next().and_then(|created| sent_message(intent.inbox.to_string(), &row.0, &row.1, created)))
     }
 
-    /// The last open message admitted to `inbox` from `sender` that expects a reply and refers to
-    /// one of `about`, at any revision: its record name. Read through the inbox's open indexes.
+    /// The latest open message admitted to `inbox` from `sender` that expects a reply and refers
+    /// to one of `about`, at any revision, as [`Self::latest_admitted`] picks it: its record name.
+    /// Read through the inbox's open indexes.
     pub fn awaited_reply_from(&self, sender: &Address, inbox: &Address, about: &[Address]) -> Result<Option<String>, ResourceError> {
-        let found = self.open_in(inbox).map_err(ResourceError::other)?.into_iter().filter_map(|(_, message)| {
-            let spec = message.spec();
-            let refers = spec.references.iter().any(|reference| about.contains(&reference.address));
-            let awaited = spec.sender == *sender && spec.expectation == Expectation::Reply && refers;
-            let admitted = spec.admitted_seq;
-            awaited.then_some((admitted, message))
-        });
-        Ok(found.max_by_key(|(admitted, _)| *admitted).and_then(|(_, message)| record_name(message.name())))
+        let awaited: Vec<_> = self
+            .open_in(inbox)
+            .map_err(ResourceError::other)?
+            .into_iter()
+            .filter(|(_, message)| {
+                let spec = message.spec();
+                let refers = spec.references.iter().any(|reference| about.contains(&reference.address));
+                spec.sender == *sender && spec.expectation == Expectation::Reply && refers
+            })
+            .collect();
+        Ok(self.latest_admitted(awaited)?.and_then(|(_, message)| record_name(message.name())))
     }
 
     /// The messages to `seats` (old crew addresses) still waiting for delivery that a supervisor
-    /// sent and no fleet role did: each seat's pending index, in admission order.
+    /// sent and no fleet role did: each seat's pending index, in [`Self::in_admission_order`].
     pub async fn queued_briefs(&self, namespace: &str, seats: &[String]) -> Result<Vec<flotilla_messaging::SentMessage>, ResourceError> {
         let roles = self.roles(namespace).await.map_err(ResourceError::invalid)?;
         let mut briefs = Vec::new();
@@ -2060,10 +2083,14 @@ impl MessagePrimitives {
                 })
                 .collect();
             let created = self.created_of(&rows)?;
-            briefs.extend(rows.iter().zip(created).filter_map(|((_, message), created)| sent_message(seat.clone(), message, created)));
+            briefs.extend(
+                rows.iter()
+                    .zip(created)
+                    .filter_map(|((home, message), created)| Some((home.clone(), sent_message(seat.clone(), home, message, created)?))),
+            );
         }
-        briefs.sort_by_key(|brief| brief.standing.accepted_sequence);
-        Ok(briefs)
+        self.in_admission_order(&mut briefs, |brief| brief.standing.accepted_sequence);
+        Ok(briefs.into_iter().map(|(_, brief)| brief).collect())
     }
 
     /// The newest message delivered to `seat` (an old crew address) that a supervisor sent and no
@@ -2099,10 +2126,10 @@ impl MessagePrimitives {
         .map_err(ResourceError::other)?;
         let Some(row) = found else { return Ok(None) };
         let created = self.created_of(std::slice::from_ref(&row))?;
-        Ok(created.into_iter().next().and_then(|created| standing(seat.to_owned(), &row.1, created)))
+        Ok(created.into_iter().next().and_then(|created| standing(seat.to_owned(), &row.0, &row.1, created)))
     }
 
-    /// Each of `inboxes`' open messages, the last one admitted among those settled and the one
+    /// Each of `inboxes`' open messages, each home's last admitted among those settled and the one
     /// delivered last and not dropped since; then each `named` message by its exact identity,
     /// each held with its home.
     fn seat_rows(
@@ -2355,7 +2382,7 @@ fn inbox_change(followed: Vec<flotilla_engine_store::follow::Followed>) -> Optio
 }
 
 /// Where a message created at `created` stands, read as in `seat`'s inbox.
-fn standing(seat: String, resource: &Resource<Message>, created: CreatedAt) -> Option<flotilla_messaging::SeatMessage> {
+fn standing(seat: String, home: &str, resource: &Resource<Message>, created: CreatedAt) -> Option<flotilla_messaging::SeatMessage> {
     let Some(name) = record_name(resource.name()) else {
         tracing::debug!(message = resource.name(), "an engine message with no record name is not read at a seat");
         return None;
@@ -2365,6 +2392,7 @@ fn standing(seat: String, resource: &Resource<Message>, created: CreatedAt) -> O
         name,
         phase: view::old_phase(resource),
         reason: view::old_reason(resource),
+        home: home.to_owned(),
         accepted_sequence: resource.spec().admitted_seq,
         created: created.to_datetime(),
         since: view::since(resource),
@@ -2373,8 +2401,8 @@ fn standing(seat: String, resource: &Resource<Message>, created: CreatedAt) -> O
 }
 
 /// A message read as in `seat`: where it stands, with its body and the message it supersedes.
-fn sent_message(seat: String, resource: &Resource<Message>, created: CreatedAt) -> Option<flotilla_messaging::SentMessage> {
-    let standing = standing(seat, resource, created)?;
+fn sent_message(seat: String, home: &str, resource: &Resource<Message>, created: CreatedAt) -> Option<flotilla_messaging::SentMessage> {
+    let standing = standing(seat, home, resource, created)?;
     let spec = resource.spec();
     Some(flotilla_messaging::SentMessage {
         standing,
