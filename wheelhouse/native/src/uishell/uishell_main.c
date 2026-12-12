@@ -57,6 +57,9 @@
 #include "uishell/uishell_eval.h"
 #include "uishell/uishell_dashboard.h"
 #include "ingress.h"
+#if defined(WHEELHOUSE_ACCESSKIT)
+# include "accesskit.h"
+#endif
 #include "uishell/uishell_subscriptions.h"
 #include "uishell/uishell_workspace_store.h"
 #include "uishell/uishell_dispatch.h"
@@ -117,6 +120,7 @@
 #include "shell/shell_inc.c"
 #include "uishell/uishell_capture.c"
 #include "uishell/uishell_automation.c"
+#include "uishell/uishell_accesskit.c"
 #include "uishell/uishell_jackstay_diagnostics.c"
 #include "uishell/uishell_presentation_diagnostics.c"
 #include "uishell/uishell_popup_diagnostics.c"
@@ -188,8 +192,13 @@ frame(void)
     uishell_jackstay_tick(1,0);
     uishell_overview_benchmark_begin();
     uishell_terminal_retire_gestures(0);
-    // Boxes are annotated for the Placement Tree only while a client wants it.
-    uishell_placement_annotating = (uishell_ingress != 0 && wheelhouse_ingress_automation_placement_wanted(uishell_ingress));
+    // Boxes are annotated for the Placement Tree only while a client, or an
+    // assistive tool, wants it.
+    B32 accessible = uishell_accesskit_frame_begin();
+    uishell_placement_annotating = (accessible || (uishell_ingress != 0 && wheelhouse_ingress_automation_placement_wanted(uishell_ingress)));
+    // Forgotten at frame end too; here as well, so no path that skipped
+    // that end leaves walks into an arena since cleared.
+    uishell_placement_walks = 0;
     // A read is answered by a built frame, and a bare wake builds none.
     if(uishell_ingress != 0 && wheelhouse_ingress_automation_read_pending(uishell_ingress)) { rd_request_frame(); }
     uishell_capture_frame_begin();
@@ -197,6 +206,9 @@ frame(void)
     uishell_terminal_retire_gestures(1);
     uishell_cleat_attachments_end_frame();
     uishell_automation_frame_end();
+    uishell_accesskit_frame_end(uishell_placement_annotating);
+    // The walks point into this frame's arena: none outlives the frame.
+    uishell_placement_walks = 0;
     uishell_overview_benchmark_end();
   }
   uishell_jackstay_tick(0,rd_state->quit);

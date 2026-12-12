@@ -121,12 +121,12 @@ uishell_automation_wait(Arena *arena, WheelhouseIngressAutomationBuild *out, RD_
 // While the overview's camera is in a flight, Rust keeps the window as it
 // was before it.
 internal void
-uishell_automation_placement(Arena *arena, RD_WindowState *ws, WheelhouseIngressAutomationBuild *out)
+uishell_automation_placement(RD_WindowState *ws, WheelhouseIngressAutomationBuild *out)
 {
-  UI_AnnotatedNodeArray walked = ui_annotated_nodes_from_root(arena, ui_root_from_state(ws->ui));
-  WheelhouseIngressPlacementNode *nodes = uishell_placement_records(arena, walked, wm_layout_scale_from_window(ws->os));
+  U64 count = 0;
+  WheelhouseIngressPlacementNode *nodes = uishell_placement_walk(ws, &count);
   B32 flying = ws->sidebar != 0 && ws->sidebar->overview_flying;
-  wheelhouse_ingress_automation_placement(out, nodes, walked.count, !flying);
+  wheelhouse_ingress_automation_placement(out, nodes, count, !flying);
 }
 
 // Whether this frame's build can give a client wanting the Placement Tree
@@ -210,7 +210,7 @@ uishell_automation_observe(void *unused, WheelhouseIngressAutomationBuild *out, 
   }
   for(RD_WindowState *ws = rd_state->first_window_state; ws != &rd_nil_window_state; ws = ws->order_next)
   {
-    if(placement) { uishell_automation_placement(scratch.arena, ws, out); }
+    if(placement) { uishell_automation_placement(ws, out); }
     if(!semantic) { continue; }
     UIShell_SidebarState *state = uishell_sidebar_init(ws);
     if(state->core == 0) { continue; }

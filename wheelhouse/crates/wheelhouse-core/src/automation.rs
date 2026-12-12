@@ -45,6 +45,8 @@ pub enum Kind {
     Window,
     /// A panel's strip of tabs.
     TabStrip,
+    /// A tab in a tab strip, standing for its View.
+    Tab,
     /// A sidebar region, or the block of roots that holds its rows.
     Section,
     Row,

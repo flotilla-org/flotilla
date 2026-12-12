@@ -104,6 +104,7 @@ app runs.
 | Window | `window/<uuid>`, its Window ID | yes |
 | A window's sidebar panel | `window/<uuid>/panel/<panel-id>` | yes |
 | Tab strip | `<panel>/tabs`, under its panel's ID | yes |
+| Tab | `<view>/tab`, under the ID of the View it stands for | as its View's |
 | Sidebar region | `window/<uuid>/section/<region-key>`, under the window that draws it | yes |
 | Sidebar row | `window/<uuid>/section/<region-key>/row/<node-key>`, the Core's row key | yes, while the Core keys the row so |
 | Detached Card | `window/<uuid>/card/<card-key>`, the key of the row it came from | only when pinned |
@@ -241,7 +242,8 @@ Nested nodes, each `{id, kind, name, state, durable, bounds, props, children}`.
 Empty fields are left out, and the Semantic Tree has no `bounds`.
 
 - **kind:** `workspace`, `panel` or `view`; in the Placement Tree also
-  `window`, `tab_strip`, `section`, `row`, `card`, `overlay` and `tile`.
+  `window`, `tab_strip`, `tab`, `section`, `row`, `card`, `overlay` and
+  `tile`.
 - **state:** flags. `selected` is a window's shown workspace, or the View a
   panel shows. `collapsed` is a panel shown without space. `focused` is the
   View keys go to in its window: the Selected View of the focused panel of
@@ -385,8 +387,10 @@ reads about to where it is on screen, and interpret a screenshot.
   window's coordinates, each edge rounded to the nearest pixel.
 - **The shown workspace** holds its panels, nested under their splits as in
   the Semantic Tree, each split bounded by what it holds. Each panel has
-  its bounds, its tab strip (`tab_strip`) and its Selected View, `@previous`
-  included. Workspaces built only for their previews aren't placed.
+  its bounds, its tab strip (`tab_strip`) holding a `tab` per View, named
+  by its title, the shown one `selected`, and its Selected View,
+  `@previous` included. A window is named by its title, a workspace by its
+  label. Workspaces built only for their previews aren't placed.
 - **The sidebar** is its window's panels, each holding its regions
   (`section`), each holding its rows (`row`): `props.role` is how the Core
   draws the row (`row`, `card`, `chip`, `section`, `container`,

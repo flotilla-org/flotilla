@@ -1,0 +1,223 @@
+//- AccessKit (#948; docs/accessibility.md): each window's adapter, its
+// tree from the Placement Tree's walk while an assistive tool wants it,
+// and the actions tools ask for, routed by Automation ID to the Automation
+// Endpoint's intents and commands.
+
+#if defined(WHEELHOUSE_ACCESSKIT)
+global WheelhouseAccessKit *uishell_accesskit = 0;
+
+// The `accessibility` user setting: on (the default when missing) or off.
+// Any other value is off, as `automation` reads its own. Read again only
+// when the config changed, so an idle frame doesn't look it up.
+internal B32
+uishell_accessibility_enabled(void)
+{
+  local_persist U64 read_gen = 0;
+  local_persist B32 enabled = 1;
+  U64 gen = cfg_change_gen();
+  if(gen != read_gen)
+  {
+    read_gen = gen;
+    CFG_Node *user = cfg_node_child_from_string(cfg_node_root(), str8_lit("user"));
+    String8 value = cfg_node_child_from_string(user, str8_lit("accessibility"))->first->string;
+    enabled = value.size == 0 || str8_match(value, str8_lit("on"), StringMatchFlag_CaseInsensitive);
+  }
+  return enabled;
+}
+
+// From the adapters' threads: it may only wake the loop.
+internal void
+uishell_accesskit_wake(void)
+{
+  wm_send_wakeup_event();
+}
+
+internal String8
+uishell_accesskit_string(WheelhouseIngressText text)
+{
+  return str8((U8 *)text.data, text.len);
+}
+
+// A panel's ID as the Semantic Tree gives it: its key, else its number.
+internal String8
+uishell_accesskit_panel_key(Arena *arena, const WheelhouseIngressAutomationId *panel)
+{
+  String8 key = uishell_accesskit_string(panel->view.key);
+  return key.size ? key : push_str8f(arena, "%I64u", panel->number);
+}
+
+internal void
+uishell_accesskit_apply(WheelhouseIngressIntent *intent)
+{
+  WheelhouseIngressIntentApplied applied = {0};
+  WheelhouseIngressText reason = {0};
+  U32 status = uishell_automation_apply(0, intent, &applied, &reason);
+  if(status != 0)
+  {
+    fprintf(stderr, "Accessibility: %.*s refused: %.*s\n", (int)intent->name.len, (char *)intent->name.data, (int)reason.len, (char *)reason.data);
+  }
+}
+
+// Focuses the panel, as a press on it does.
+internal void
+uishell_accesskit_focus_panel(Arena *arena, const WheelhouseIngressAutomationId *panel)
+{
+  UIShell_WorkspaceId id = {0};
+  MemoryCopy(id.v, panel->view.id, sizeof(id.v));
+  B32 window_owned = panel->view.owner == WHEELHOUSE_AUTOMATION_OWNER_WINDOW;
+  RD_PanelOwner owner = {window_owned ? RD_PanelOwnerKind_Sidebar : RD_PanelOwnerKind_Workspace, id};
+  RD_ArrangementPanel *p = uishell_automation_panel(arena, owner, uishell_accesskit_panel_key(arena, panel));
+  if(p == &rd_nil_arrangement_panel) { return; }
+  CFG_Node *host = window_owned ? uishell_window_from_id(id) : cfg_node_from_id(uishell_workspace_cfg_id_from_id(id));
+  CFG_Node *window = window_owned ? host : rd_window_from_cfg(host);
+  uishell_cmd("focus_panel", .window = window->id, .panel = rd_panel_address(owner, p->id));
+}
+
+// An overlay's item, as choosing it in the palette runs it: a command, by
+// its name, or a file, by its path. A command's own query (a lister for its
+// argument) takes it as that argument.
+internal void
+uishell_accesskit_run_item(const WheelhouseIngressAutomationId *overlay, String8 item)
+{
+  UIShell_WorkspaceId id = {0};
+  MemoryCopy(id.v, overlay->view.id, sizeof(id.v));
+  CFG_Node *window = uishell_window_from_id(id);
+  RD_WindowState *ws = rd_window_state_from_cfg__existing(window);
+  if(ws == &rd_nil_window_state || !ws->query_is_active) { return; }
+  B32 asked = !str8_match(uishell_accesskit_string(overlay->view.key), str8_lit("query"), 0);
+  String8 command = str8_lit("command/"), file = str8_lit("file/");
+  if(str8_match(str8_prefix(item, command.size), command, 0))
+  {
+    UIShell_RegsScope(.window = window->id, .cmd_name = str8_skip(item, command.size))
+    {
+      if(!asked) { uishell_cmd("run_command"); }
+      uishell_cmd("complete_query");
+    }
+  }
+  else if(str8_match(str8_prefix(item, file.size), file, 0))
+  {
+    UIShell_RegsScope(.window = window->id, .file_path = str8_skip(item, file.size))
+    {
+      if(!asked) { uishell_cmd("open"); }
+      uishell_cmd("complete_query");
+    }
+  }
+}
+
+// A tile's workspace, as a click on the tile opens it.
+internal void
+uishell_accesskit_open_workspace(const WheelhouseIngressAutomationId *tile)
+{
+  UIShell_WorkspaceId id = {0};
+  MemoryCopy(id.v, tile->view.id, sizeof(id.v));
+  CFG_Node *window = uishell_window_from_id(id);
+  RD_WindowState *ws = rd_window_state_from_cfg__existing(window);
+  if(ws == &rd_nil_window_state) { return; }
+  WheelhouseWorkspaceId workspace = {0};
+  MemoryCopy(workspace.bytes, tile->other, sizeof(workspace.bytes));
+  UIShell_SidebarState *state = uishell_sidebar_init(ws);
+  if(state->core != 0) { wheelhouse_overview_pick(state->core, workspace, uishell_overview_clock_ms(state), 0); }
+  uishell_cmd("select_workspace", .window = window->id, .cfg = uishell_workspace_cfg_id_from_id(uishell_workspace_id_from_core(workspace)));
+  rd_request_frame();
+}
+
+// Runs with the window's tree locked (wheelhouse_accesskit_drain): nothing
+// here may call wheelhouse_accesskit_* for that window, or it deadlocks.
+// What it does is only asked for, by commands and intents, for a later frame.
+internal void
+uishell_accesskit_route(void *unused, const WheelhouseAccessKitAction *a)
+{
+  Temp scratch = scratch_begin(0, 0);
+  if(uishell_automation_arena == 0) { uishell_automation_arena = arena_alloc(); }
+  if(uishell_automation_runs == 0) { arena_clear(uishell_automation_arena); }
+  WheelhouseIngressIntent intent = {0};
+  switch(a->route)
+  {
+    case WHEELHOUSE_ACCESSKIT_SELECT_TAB:
+    {
+      intent.family = WHEELHOUSE_INGRESS_INTENT_ARRANGEMENT;
+      intent.name = uishell_ingress_text(str8_lit("select-tab"));
+      intent.owner = a->panel.view.owner;
+      MemoryCopy(intent.owner_id, a->panel.view.id, sizeof(intent.owner_id));
+      intent.panel = uishell_ingress_text(uishell_accesskit_panel_key(scratch.arena, &a->panel));
+      intent.has_tab = 1;
+      intent.tab = a->node.view;
+      uishell_accesskit_apply(&intent);
+      if(a->focus) { uishell_accesskit_focus_panel(scratch.arena, &a->panel); }
+    }break;
+    case WHEELHOUSE_ACCESSKIT_FOCUS_PANEL: { uishell_accesskit_focus_panel(scratch.arena, &a->node); }break;
+    case WHEELHOUSE_ACCESSKIT_ACTIVATE_ROW:
+    {
+      intent.family = WHEELHOUSE_INGRESS_INTENT_SIDEBAR;
+      intent.name = uishell_ingress_text(str8_lit("activate-placement"));
+      intent.owner = WHEELHOUSE_AUTOMATION_OWNER_WINDOW;
+      MemoryCopy(intent.owner_id, a->node.view.id, sizeof(intent.owner_id));
+      intent.key = a->node.row;
+      uishell_accesskit_apply(&intent);
+    }break;
+    case WHEELHOUSE_ACCESSKIT_RUN_ITEM: { uishell_accesskit_run_item(&a->node, uishell_accesskit_string(a->item)); }break;
+    case WHEELHOUSE_ACCESSKIT_OPEN_WORKSPACE: { uishell_accesskit_open_workspace(&a->node); }break;
+  }
+  rd_request_frame();
+  scratch_end(scratch);
+}
+
+// At a frame's start: actions waiting are routed, and a frame runs while a
+// tool waits. Whether this frame's build annotates for a tool.
+internal B32
+uishell_accesskit_frame_begin(void)
+{
+  if(uishell_accesskit == 0) { return 0; }
+  if(wheelhouse_accesskit_pending(uishell_accesskit)) { rd_request_frame(); }
+  wheelhouse_accesskit_drain(uishell_accesskit, uishell_accesskit_route, 0);
+  return wheelhouse_accesskit_active(uishell_accesskit) != 0;
+}
+
+// At a frame's end: an adapter for each window while the setting is on,
+// none once it is off; where each window is; and, when this frame's build
+// annotated, its tree.
+internal void
+uishell_accesskit_frame_end(B32 annotated)
+{
+  if(!uishell_accessibility_enabled())
+  {
+    if(uishell_accesskit != 0)
+    {
+      wheelhouse_accesskit_free(uishell_accesskit);
+      uishell_accesskit = 0;
+    }
+    return;
+  }
+  if(uishell_accesskit == 0) { uishell_accesskit = wheelhouse_accesskit_new(uishell_accesskit_wake); }
+  Temp scratch = scratch_begin(0, 0);
+  U64 count = 0;
+  for(RD_WindowState *ws = rd_state->first_window_state; ws != &rd_nil_window_state; ws = ws->order_next) { count += 1; }
+  U64 *keys = push_array(scratch.arena, U64, count);
+  B32 active = wheelhouse_accesskit_active(uishell_accesskit) != 0;
+  U64 i = 0;
+  for(RD_WindowState *ws = rd_state->first_window_state; ws != &rd_nil_window_state; ws = ws->order_next, i += 1)
+  {
+    keys[i] = ws->cfg_id;
+    // Linux's adapter needs no handle: it speaks AT-SPI over D-Bus.
+    WheelhouseAccessKitWindow spec = {.key = ws->cfg_id};
+    UIShell_WindowId id = uishell_placement_window_id(ws);
+    MemoryCopy(spec.id, id.v, sizeof(spec.id));
+    wheelhouse_accesskit_open(uishell_accesskit, &spec);
+    // Placed even with no tool, so one that comes finds the window where it
+    // is; only a change reaches the adapter.
+    // Under Wayland the rect is at the origin: no window knows its place.
+    Rng2F32 rect = wm_rect_from_window(ws->os);
+    WheelhouseAccessKitPlace place = {{rect.x0, rect.y0, rect.x1, rect.y1}, {rect.x0, rect.y0, rect.x1, rect.y1}, wm_window_is_focused(ws->os)};
+    wheelhouse_accesskit_place(uishell_accesskit, ws->cfg_id, &place);
+    if(!active || !annotated) { continue; }
+    U64 walked = 0;
+    WheelhouseIngressPlacementNode *nodes = uishell_placement_walk(ws, &walked);
+    wheelhouse_accesskit_update(uishell_accesskit, ws->cfg_id, nodes, walked);
+  }
+  wheelhouse_accesskit_keep(uishell_accesskit, keys, count);
+  scratch_end(scratch);
+}
+#else
+internal B32 uishell_accesskit_frame_begin(void) { return 0; }
+internal void uishell_accesskit_frame_end(B32 annotated) {}
+#endif

@@ -29,7 +29,8 @@ fn draw_key(tc: &TestCase) -> String {
 // the endpoint's commands and intents use, as the thing its parts named: a
 // window and a workspace by ID, a panel by owner and key (its number when it
 // has no key), a View with its instance, a row by region and node key, as
-// a sidebar intent takes it; a tab strip is its panel's ID with `/tabs`;
+// a sidebar intent takes it; a tab strip is its panel's ID with `/tabs`,
+// and a tab its View's with `/tab`;
 // sections, rows, cards, overlays and tiles sit under their window. Parts
 // that name nothing (no key where one is needed, no owner) make no ID, and
 // the walk leaves them out. The kinds (one past each
@@ -44,7 +45,7 @@ fn automation_ids_read_back_as_what_their_parts_name(tc: TestCase) {
     let row = draw_key(&tc);
     let number = tc.draw(gs::integers::<u64>());
     let previous = tc.draw(gs::booleans());
-    let kind = tc.draw(gs::integers::<u32>().max_value(PLACEMENT_TILE + 1));
+    let kind = tc.draw(gs::integers::<u32>().max_value(PLACEMENT_TAB + 1));
     let parts = IdParts { owner: owner_code, id: id.to_bytes(), key: &key, previous, number, row: &row, other: other.to_bytes() };
     let formatted = parts.automation_id(kind);
     assert_eq!(formatted.is_some(), parts.names(kind));
@@ -61,6 +62,8 @@ fn automation_ids_read_back_as_what_their_parts_name(tc: TestCase) {
         PLACEMENT_TAB_STRIP => panel.as_ref().map(|panel| format!("{}/tabs", panel.automation_id())),
         PLACEMENT_VIEW if keyless => None,
         PLACEMENT_VIEW => owner.map(|owner| ViewAddress { owner, key: key.clone(), previous }.automation_id()),
+        PLACEMENT_TAB if keyless => None,
+        PLACEMENT_TAB => owner.map(|owner| format!("{}/tab", ViewAddress { owner, key: key.clone(), previous }.automation_id())),
         PLACEMENT_SECTION | PLACEMENT_ROW | PLACEMENT_CARD | PLACEMENT_OVERLAY if keyless => None,
         PLACEMENT_SECTION => Some(format!("window/{id}/section/{key}")),
         PLACEMENT_ROW => Some(format!("window/{id}/section/{key}/row/{row}")),
@@ -108,6 +111,10 @@ fn props() -> PlacementProps {
         scale: 0.0,
         placeholder: borrow(""),
         placeholder_color: 0,
+        has_expanded: 0,
+        expanded: 0,
+        item_names: std::ptr::null(),
+        item_highlighted: 0,
     }
 }
 
@@ -213,7 +220,7 @@ fn a_record_that_cant_be_read_is_left_out_and_the_rest_placed() {
     let records = [
         record(PLACEMENT_WINDOW, parts("", ""), PLACEMENT_ROOT, std::ptr::null()),
         record(PLACEMENT_ROW, parts("r", "k"), 0, &unknown_role),
-        record(PLACEMENT_TILE + 1, parts("", ""), 0, std::ptr::null()),
+        record(PLACEMENT_TAB + 1, parts("", ""), 0, std::ptr::null()),
         record(PLACEMENT_CARD, parts("under-no-kind", ""), 2, std::ptr::null()),
         record(PLACEMENT_SECTION, parts("", ""), 0, std::ptr::null()),
         record(PLACEMENT_SECTION, not_utf8, 0, std::ptr::null()),

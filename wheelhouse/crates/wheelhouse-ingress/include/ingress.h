@@ -148,6 +148,7 @@ extern uint64_t wheelhouse_ingress_automation_stamp(const WheelhouseIngressAutom
 #define WHEELHOUSE_PLACEMENT_CARD 8u
 #define WHEELHOUSE_PLACEMENT_OVERLAY 9u
 #define WHEELHOUSE_PLACEMENT_TILE 10u
+#define WHEELHOUSE_PLACEMENT_TAB 11u
 #define WHEELHOUSE_PLACEMENT_ROOT SIZE_MAX
 #define WHEELHOUSE_PLACEMENT_VISIBLE 1u
 #define WHEELHOUSE_PLACEMENT_ACTIVE 2u
@@ -161,7 +162,8 @@ extern uint64_t wheelhouse_ingress_automation_stamp(const WheelhouseIngressAutom
 // number when that is empty; a View as view; a section's region key in
 // view.key, and a row's node key in row, beside their window's ID in
 // view.id; a card's key or an overlay's name in view.key beside its window's
-// ID in view.id; a tile's window in view.id and its workspace in other.
+// ID in view.id; a tile's window in view.id and its workspace in other; a
+// tab's View as a View's.
 typedef struct {
   WheelhouseIngressView view;
   uint64_t number;
@@ -185,6 +187,13 @@ typedef struct {
   // 0xRRGGBBAA, the theme's panel background.
   WheelhouseIngressText placeholder;
   uint32_t placeholder_color;
+  // What only AccessKit reads (wheelhouse-accesskit): a sidebar row's
+  // disclosure, when has_expanded, open or not; an overlay's items' display
+  // names beside items (NULL: none), and the highlighted one's index plus
+  // one (0: none).
+  uint32_t has_expanded, expanded;
+  const WheelhouseIngressText *item_names;
+  size_t item_highlighted;
 } WheelhouseIngressPlacementProps;
 typedef struct {
   uint32_t kind;

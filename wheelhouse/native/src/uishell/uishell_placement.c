@@ -79,6 +79,9 @@ uishell_placement_annotate_window(UI_Box *box, RD_WindowState *ws)
   props->screen_x = screen.x0/layout;
   props->screen_y = screen.y0/layout;
   props->scale = layout*wm_backing_scale_from_window(ws->os);
+  // Made afresh, not rd_state->last_window_title: that is on a frame arena
+  // a nested frame (Windows paints inside its message pump) may have cleared.
+  node->name = uishell_placement_text(rd_push_window_title(ui_build_arena()));
   uishell_placement_annotate(box, node, wm_window_is_focused(ws->os) ? UI_AnnotationFlag_Active : 0);
 }
 
@@ -89,7 +92,9 @@ internal void
 uishell_placement_annotate_workspace(UI_Box *box, CFG_Node *workspace, UI_AnnotationFlags flags)
 {
   if(!uishell_placement_annotating || workspace == &cfg_nil_node) { return; }
-  uishell_placement_annotate(box, uishell_placement_node(WHEELHOUSE_PLACEMENT_WORKSPACE, 0, uishell_workspace_id_from_cfg(workspace)), flags);
+  WheelhouseIngressPlacementNode *node = uishell_placement_node(WHEELHOUSE_PLACEMENT_WORKSPACE, 0, uishell_workspace_id_from_cfg(workspace));
+  node->name = uishell_placement_copy(cfg_node_child_from_string(workspace, str8_lit("label"))->first->string);
+  uishell_placement_annotate(box, node, flags);
 }
 
 // A panel, or its tab strip, by its owner as an Automation ID names it: a
@@ -205,6 +210,24 @@ uishell_placement_annotate_view(UI_Box *box, RD_ViewAddress view, UI_AnnotationF
   uishell_placement_annotate(box, node, flags);
 }
 
+// A tab in a panel's tab strip, standing for its View: its ID is the View's
+// with `/tab`, so a View one can't name has none.
+internal void
+uishell_placement_annotate_tab(UI_Box *box, RD_ViewAddress view, String8 label, B32 selected)
+{
+  if(!uishell_placement_annotating) { return; }
+  U32 owner = (view.owner == RD_ViewOwnerKind_Workspace ? WHEELHOUSE_AUTOMATION_OWNER_WORKSPACE :
+               view.owner == RD_ViewOwnerKind_Window ? WHEELHOUSE_AUTOMATION_OWNER_WINDOW : WHEELHOUSE_AUTOMATION_OWNER_NONE);
+  CFG_Node *cfg = rd_cfg_from_view(view);
+  if(owner == WHEELHOUSE_AUTOMATION_OWNER_NONE || cfg == &cfg_nil_node) { return; }
+  WheelhouseIngressPlacementNode *node = uishell_placement_node(WHEELHOUSE_PLACEMENT_TAB, owner, view.id);
+  node->id.view.key = uishell_placement_copy(rd_view_key_from_cfg(cfg, 0));
+  node->id.view.previous = (view.instance == RD_ViewInstance_Previous);
+  node->name = uishell_placement_copy(label);
+  uishell_placement_props(node, !uishell_workspace_id_is_zero(view.id));
+  uishell_placement_annotate(box, node, selected ? UI_AnnotationFlag_Selected : 0);
+}
+
 // A Detached Card, by the key of the row it came from; its ID lasts while
 // it does, and across a relaunch when it is pinned.
 internal void
@@ -239,9 +262,10 @@ global WheelhouseIngressPlacementProps *uishell_placement_items;
 
 // The row `eval` as an item of the building overlay, by its key: the ID of
 // the command it runs, the file it opens, or else its expression, never
-// what it displays. Rust puts the key under the overlay's ID.
+// what it displays. Rust puts the key under the overlay's ID. What it
+// displays is its name, which only AccessKit reads.
 internal void
-uishell_placement_item(E_Eval eval)
+uishell_placement_item(E_Eval eval, B32 highlighted)
 {
   WheelhouseIngressPlacementProps *props = uishell_placement_items;
   if(props == 0) { return; }
@@ -252,15 +276,30 @@ uishell_placement_item(E_Eval eval)
   if(count == 0 || (count >= 16 && (count & (count-1)) == 0))
   {
     WheelhouseIngressText *grown = push_array_no_zero(arena, WheelhouseIngressText, Max(16, count*2));
+    WheelhouseIngressText *grown_names = push_array_no_zero(arena, WheelhouseIngressText, Max(16, count*2));
     if(count) { MemoryCopy(grown, props->items, sizeof(*grown)*count); }
+    if(count) { MemoryCopy(grown_names, props->item_names, sizeof(*grown_names)*count); }
     props->items = grown;
+    props->item_names = grown_names;
   }
   String8 command = rd_cmd_name_from_eval(eval);
-  String8 key = {0};
-  if(command.size) { key = push_str8f(arena, "command/%S", command); }
+  String8 key = {0}, name = {0};
+  if(command.size)
+  {
+    key = push_str8f(arena, "command/%S", command);
+    name = push_str8_copy(arena, uishell_app_cmd_info_from_string(command).display_name);
+  }
   else if(eval.space.kind == E_SpaceKind_File || eval.space.kind == E_SpaceKind_FileSystem)
-  { key = push_str8f(arena, "file/%S", rd_file_path_from_eval(arena, eval)); }
+  {
+    String8 path = rd_file_path_from_eval(arena, eval);
+    key = push_str8f(arena, "file/%S", path);
+    name = str8_skip_last_slash(path);
+  }
   else { key = push_str8f(arena, "expr/%S", e_full_expr_string_from_key(arena, eval.key)); }
+  // Else what the key stands for: for `expr/…`, the expression as typed.
+  if(name.size == 0) { name = str8_skip(key, str8_find_needle(key, 0, str8_lit("/"), 0) + 1); }
+  if(highlighted) { props->item_highlighted = props->item_count + 1; }
+  ((WheelhouseIngressText *)props->item_names)[props->item_count] = uishell_placement_text(name);
   ((WheelhouseIngressText *)props->items)[props->item_count++] = uishell_placement_text(key);
 }
 
@@ -315,4 +354,35 @@ uishell_placement_records(Arena *arena, UI_AnnotatedNodeArray walked, F32 layout
                    (a->flags & UI_AnnotationFlag_Sensitive ? WHEELHOUSE_PLACEMENT_SENSITIVE : 0));
   }
   return nodes;
+}
+
+// This frame's walk of each window, made once for whoever reads it: the
+// Placement Tree's clients and AccessKit (#948). On the frame arena, and
+// forgotten when the next frame begins.
+typedef struct UIShell_PlacementWalk UIShell_PlacementWalk;
+struct UIShell_PlacementWalk
+{
+  UIShell_PlacementWalk *next;
+  RD_WindowState *ws;
+  WheelhouseIngressPlacementNode *nodes;
+  U64 count;
+};
+global UIShell_PlacementWalk *uishell_placement_walks = 0;
+
+internal WheelhouseIngressPlacementNode *
+uishell_placement_walk(RD_WindowState *ws, U64 *count)
+{
+  for(UIShell_PlacementWalk *w = uishell_placement_walks; w != 0; w = w->next)
+  {
+    if(w->ws == ws) { *count = w->count; return w->nodes; }
+  }
+  Arena *arena = rd_frame_arena();
+  UI_AnnotatedNodeArray walked = ui_annotated_nodes_from_root(arena, ui_root_from_state(ws->ui));
+  UIShell_PlacementWalk *w = push_array(arena, UIShell_PlacementWalk, 1);
+  w->ws = ws;
+  w->nodes = uishell_placement_records(arena, walked, wm_layout_scale_from_window(ws->os));
+  w->count = walked.count;
+  SLLStackPush(uishell_placement_walks, w);
+  *count = w->count;
+  return w->nodes;
 }

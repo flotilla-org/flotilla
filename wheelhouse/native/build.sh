@@ -72,12 +72,19 @@ if [ -n "${wheelhouse+x}" ]; then
   # WHEELHOUSE_ANDAMENTO_TARGET_DIR stays a while as an alias for CARGO_TARGET_DIR.
   core_target_dir="${WHEELHOUSE_ANDAMENTO_TARGET_DIR:-${CARGO_TARGET_DIR:-$repo_root/target}}"
   # DAILY_DRIVER_WATCHER: daily-driver.py relies on this build including the native git watcher.
-  cargo build --manifest-path "$repo_root/Cargo.toml" -p wheelhouse-ffi -p wheelhouse-ingress -p wheelhouse-git-watcher --locked --target "$core_target" --target-dir "$core_target_dir" $cargo_profile_flags
+  # AccessKit (#948) is on unless WHEELHOUSE_ACCESSKIT=0.
+  accesskit_package=''
+  if [ "${WHEELHOUSE_ACCESSKIT:-1}" != "0" ]; then accesskit_package='-p wheelhouse-accesskit'; fi
+  cargo build --manifest-path "$repo_root/Cargo.toml" -p wheelhouse-ffi -p wheelhouse-ingress $accesskit_package -p wheelhouse-git-watcher --locked --target "$core_target" --target-dir "$core_target_dir" $cargo_profile_flags
   core_lib_dir="$core_target_dir/$core_target/$cargo_profile"
   # binnacle.h comes with the binnacle-ffi the core links (#506).
   binnacle_include=$(python3 "$repo_root/tools/binnacle-include.py")
   auto_compile_flags="$auto_compile_flags -I$repo_root/crates/wheelhouse-ffi/include -I$repo_root/crates/wheelhouse-ingress/include -I$binnacle_include"
   core_link="-L$core_lib_dir -lwheelhouse_ffi -lwheelhouse_ingress -Wl,-rpath,$core_lib_dir"
+  if [ -n "$accesskit_package" ]; then
+    auto_compile_flags="$auto_compile_flags -DWHEELHOUSE_ACCESSKIT=1 -I$repo_root/crates/wheelhouse-accesskit/include"
+    core_link="$core_link -lwheelhouse_accesskit"
+  fi
   python3 tools/embed-sidebar-fixture.py
 fi
 

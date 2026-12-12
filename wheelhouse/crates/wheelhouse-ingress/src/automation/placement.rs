@@ -12,7 +12,7 @@ use std::slice::from_raw_parts;
 
 use wheelhouse_core::{
     automation::{
-        placement::{nest, strip_bounds, tab_strip_id, Placed},
+        placement::{nest, strip_bounds, tab_id, tab_strip_id, Placed},
         Bounds, Kind, Node, PanelAddress, Point, State, ViewAddress, ViewOwner,
     },
     presentation::Role,
@@ -34,6 +34,7 @@ pub const PLACEMENT_ROW: u32 = 7;
 pub const PLACEMENT_CARD: u32 = 8;
 pub const PLACEMENT_OVERLAY: u32 = 9;
 pub const PLACEMENT_TILE: u32 = 10;
+pub const PLACEMENT_TAB: u32 = 11;
 
 const STATES: [(u32, State); 5] = [
     (PLACEMENT_VISIBLE, State::Visible),
@@ -56,6 +57,7 @@ pub fn kind(code: u32) -> Option<Kind> {
         PLACEMENT_CARD => Kind::Card,
         PLACEMENT_OVERLAY => Kind::Overlay,
         PLACEMENT_TILE => Kind::Tile,
+        PLACEMENT_TAB => Kind::Tab,
         _ => return None,
     })
 }
@@ -65,7 +67,7 @@ pub fn kind(code: u32) -> Option<Kind> {
 /// (or, when that is empty, `number`); a View's owner, key and instance; a
 /// section's region key in `key`, and a row's node key in `row`, beside
 /// their window's ID; a card's key or an overlay's name in `key`, beside its
-/// window's ID; a tile's workspace in `other`.
+/// window's ID; a tile's workspace in `other`; a tab's View as a View's.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct IdParts<'a> {
     pub owner: u32,
@@ -92,7 +94,7 @@ impl IdParts<'_> {
         match code {
             PLACEMENT_WINDOW | PLACEMENT_WORKSPACE | PLACEMENT_TILE => true,
             PLACEMENT_PANEL | PLACEMENT_TAB_STRIP => self.owner().is_some(),
-            PLACEMENT_VIEW => self.owner().is_some() && !self.key.is_empty(),
+            PLACEMENT_VIEW | PLACEMENT_TAB => self.owner().is_some() && !self.key.is_empty(),
             PLACEMENT_ROW => !self.key.is_empty() && !self.row.is_empty(),
             PLACEMENT_SECTION | PLACEMENT_CARD | PLACEMENT_OVERLAY => !self.key.is_empty(),
             _ => false,
@@ -116,6 +118,7 @@ impl IdParts<'_> {
             PLACEMENT_PANEL => panel(),
             PLACEMENT_TAB_STRIP => tab_strip_id(&panel()),
             PLACEMENT_VIEW => ViewAddress { owner: self.owner()?, key: key.to_owned(), previous: self.previous }.automation_id(),
+            PLACEMENT_TAB => tab_id(&ViewAddress { owner: self.owner()?, key: key.to_owned(), previous: self.previous }.automation_id()),
             PLACEMENT_SECTION => format!("window/{id}/section/{key}"),
             PLACEMENT_ROW => format!("window/{id}/section/{key}/row/{}", self.row),
             PLACEMENT_CARD => format!("window/{id}/card/{key}"),

@@ -2346,7 +2346,7 @@ WH_VIEW_UI_FUNCTION_DEF(watch)
           ui_set_next_pref_height(ui_px(row_height_px*row->visual_size, 1.f));
           ui_set_next_focus_hot(row_selected ? UI_FocusKind_On : UI_FocusKind_Off);
           UI_Box *row_box = ui_build_box_from_stringf(row_flags|((!row_node->next)*UI_BoxFlag_DrawSideBottom)|UI_BoxFlag_Clickable, "row_%I64x", row_hash);
-          uishell_placement_item(row->eval);
+          uishell_placement_item(row->eval, row_selected);
           
           UI_Parent(row_box)
           {

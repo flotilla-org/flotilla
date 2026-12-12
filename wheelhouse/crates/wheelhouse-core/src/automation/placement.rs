@@ -81,6 +81,11 @@ pub fn tab_strip_id(panel: &str) -> String {
     format!("{panel}/tabs")
 }
 
+/// The tab standing for the View `view` in its tab strip: `<view>/tab`.
+pub fn tab_id(view: &str) -> String {
+    format!("{view}/tab")
+}
+
 /// `workspace`'s placed panels under the splits of `semantic`, its Semantic
 /// Tree node. A split is bounded by what it holds of them, and visible when
 /// any of them is; one holding none of them is left out. Each tab strip goes

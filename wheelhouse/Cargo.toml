@@ -11,6 +11,7 @@ members = [
     "crates/wheelhouse-terminal",
     "crates/wheelhouse-tui",
     "crates/wheelhouse-ingress",
+    "crates/wheelhouse-accesskit",
     "crates/wheelhouse-tables",
     "crates/wheelhouse-wasm",
     "crates/wheelhouse-text",

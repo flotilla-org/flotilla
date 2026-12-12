@@ -133,6 +133,11 @@ pub struct PlacementProps {
     pub scale: f32,
     pub placeholder: Text,
     pub placeholder_color: u32,
+    /// What only AccessKit reads (wheelhouse-accesskit), never this crate.
+    pub has_expanded: u32,
+    pub expanded: u32,
+    pub item_names: *const Text,
+    pub item_highlighted: usize,
 }
 /// One annotated box of a window's walk, parents first: its kind
 /// (`PLACEMENT_*` of automation::placement), the parts of its Automation ID

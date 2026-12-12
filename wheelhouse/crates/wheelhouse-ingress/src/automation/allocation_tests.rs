@@ -111,6 +111,10 @@ fn walk(out: &mut Build, windows: u8, panels: usize, x: f32) {
             scale: 0.0,
             placeholder: none(),
             placeholder_color: 0,
+            has_expanded: 0,
+            expanded: 0,
+            item_names: std::ptr::null(),
+            item_highlighted: 0,
         };
         let parts = |owner, number| AutomationIdParts {
             view: View { owner, id: [w + 1; 16], key: none(), previous: 0 },
