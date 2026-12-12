@@ -46,7 +46,7 @@ pub async fn run_attach(cli: &Cli, args: AttachArgs, format: OutputFormat) -> Re
 }
 
 /// Views what `reference` selects at this terminal, then exits with how viewing ended. With
-/// `wait`, the first selection waits while the session has yet to appear or start, as after
+/// `wait`, selection waits while the session has yet to appear or start, as after
 /// creating it.
 pub async fn view_from_cli(cli: &Cli, reference: &str, mode: AttachMode, follow: bool, wait: bool) -> Result<()> {
     let reach = started(cli).await?;
