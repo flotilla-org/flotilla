@@ -131,13 +131,12 @@ impl PageState {
     pub fn frame_published(&self) {
         let mut state = self.0.lock().unwrap();
         state.frame_published = true;
-        if state.navigation_finished {
-            if let Some(Snapshot::Window(mut window)) =
+        if state.navigation_finished
+            && let Some(Snapshot::Window(mut window)) =
                 state.snapshots.get(&Domain::Window).cloned()
-            {
-                window.ready = true;
-                insert(&mut state, Snapshot::Window(window));
-            }
+        {
+            window.ready = true;
+            insert(&mut state, Snapshot::Window(window));
         }
     }
 

@@ -11,12 +11,16 @@ for dependency in python3 otool; do
     fi
 done
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-destination=${1:-"$repo/target/debug"}
-mkdir -p "$destination"
 # Resolve Cargo's locked dependency, rather than an independently selected
 # Jackstay checkout. Its headers and dylib must match the Rust core's revision.
 temporary=$(mktemp -d)
 trap 'rm -rf "$temporary"' EXIT
+destination=${1:-}
+if [ -z "$destination" ]; then
+    target_directory=$("$repo/scripts/pinned-jackstay.sh" target)
+    destination="$target_directory/debug"
+fi
+mkdir -p "$destination"
 jackstay_manifest=$("$repo/scripts/pinned-jackstay.sh" manifest)
 jackstay_include=$(dirname "$jackstay_manifest")/include
 "$repo/scripts/pinned-jackstay.sh" dylib "$temporary"

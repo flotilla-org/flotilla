@@ -106,10 +106,10 @@ impl Read for Reader {
             match self.0.read(bytes) {
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                     let mut fds = [PollFd::new(&self.0, PollFlags::IN)];
-                    if let Err(error) = poll(&mut fds, None) {
-                        if error != rustix::io::Errno::INTR {
-                            return Err(error.into());
-                        }
+                    if let Err(error) = poll(&mut fds, None)
+                        && error != rustix::io::Errno::INTR
+                    {
+                        return Err(error.into());
                     }
                 }
                 result => return result,
@@ -181,10 +181,10 @@ fn write_command(
                     .min(Duration::from_secs(1));
                 let timeout = Timespec::try_from(remaining).expect("at most one second");
                 let mut fds = [PollFd::new(&*socket, PollFlags::OUT)];
-                if let Err(error) = poll(&mut fds, Some(&timeout)) {
-                    if error != rustix::io::Errno::INTR {
-                        return Err(error.into());
-                    }
+                if let Err(error) = poll(&mut fds, Some(&timeout))
+                    && error != rustix::io::Errno::INTR
+                {
+                    return Err(error.into());
                 }
             }
             Err(error) => return Err(error),

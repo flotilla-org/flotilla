@@ -30,11 +30,11 @@ fn snapshot(host: &Host, mut check: impl FnMut(&Snapshot) -> bool) -> Snapshot {
     let mut found = None;
     wait(|| {
         while let Some(event) = host.poll() {
-            if let Event::Snapshot(value) = event {
-                if check(&value) {
-                    found = Some(value);
-                    return true;
-                }
+            if let Event::Snapshot(value) = event
+                && check(&value)
+            {
+                found = Some(value);
+                return true;
             }
         }
         assert!(!host.finished(), "affordances unexpectedly closed");

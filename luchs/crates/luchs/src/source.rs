@@ -325,11 +325,9 @@ impl Source {
             return Err("renderer died during draw".into());
         }
         let reservation = draw.reservation.complete();
-        if !visible {
-            if let Some(report) = ack.capture.as_mut() {
-                report.published = false;
-                report.publish_ns = 0;
-            }
+        if !visible && let Some(report) = ack.capture.as_mut() {
+            report.published = false;
+            report.publish_ns = 0;
         }
         if ack.capture.as_ref().is_some_and(|r| r.published) {
             self.sequence += 1;
@@ -529,12 +527,13 @@ pub fn run(cli: Cli, stop: Arc<AtomicBool>) -> Result<()> {
         {
             pending_verb = None;
         }
-        if pending_verb.is_none() && !command_socket_closed && !helper.ended() {
-            if let Some(command) = source.page.command() {
-                pending_verb =
-                    Some(helper.send_json_command(command, crate::helper::COMMAND_TIMEOUT)?);
-                policy.wake(Instant::now());
-            }
+        if pending_verb.is_none()
+            && !command_socket_closed
+            && !helper.ended()
+            && let Some(command) = source.page.command()
+        {
+            pending_verb = Some(helper.send_json_command(command, crate::helper::COMMAND_TIMEOUT)?);
+            policy.wake(Instant::now());
         }
         if let Some(draw) = pending_capture.as_ref() {
             if let Some(ack) = draw.poll() {

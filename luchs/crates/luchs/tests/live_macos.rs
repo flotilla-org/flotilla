@@ -340,10 +340,10 @@ fn native_ping_reload_and_watch() {
         }
         let deadline = Instant::now() + TIMEOUT;
         loop {
-            if let AcquireOutcome::Frame(frame) = consumer.acquire_latest(0).unwrap() {
-                if frame.bytes()[..4] == color {
-                    break;
-                }
+            if let AcquireOutcome::Frame(frame) = consumer.acquire_latest(0).unwrap()
+                && frame.bytes()[..4] == color
+            {
+                break;
             }
             assert!(Instant::now() < deadline, "watch did not publish {color:?}");
             std::thread::sleep(Duration::from_millis(10));
