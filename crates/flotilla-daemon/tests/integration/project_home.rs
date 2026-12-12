@@ -6,6 +6,7 @@ use std::time::Duration;
 use flotilla_daemon_testkit::daemon::TestDaemon;
 use flotilla_dummy_fleet::catalog::{self, CrewMix, DUMMY_FULFILMENT_KIND};
 use flotilla_protocol::{table::Row, CommandAction, CommandValue};
+use flotilla_resources::{Convoy, ConvoyPhase, ResourceObject};
 
 /// `there`, the Fleet project's home since its copy of the project is the earliest, and `here`,
 /// trusting each other and each holding what the other has written.
@@ -88,4 +89,47 @@ async fn a_start_waits_while_the_projects_home_is_down_and_is_admitted_there_onc
     let open: Vec<_> = convoys(&there, "patient").await.into_iter().filter(|row| row["state"] == "Open").collect();
     let [convoy] = open.as_slice() else { panic!("one open convoy at the project's home: {open:#?}") };
     assert_eq!(home_of(convoy), there_home, "admitted at the project's home once it is back");
+}
+
+/// `there`, the project's home once the two link, and `here`, which opened `role`'s convoy while it
+/// held only its own copy of the project: an open convoy homed away from the project's home, as
+/// one admitted before every convoy met at the project's home is.
+async fn open_away_from_the_home(role: &str) -> (TestDaemon, TestDaemon, String) {
+    let there = TestDaemon::builder().settings("host_name = \"there\"\n").tender(true).start().await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let here = TestDaemon::builder().settings("host_name = \"here\"\n").tender(true).start().await;
+    let name = started(&here.execute(start(role)).await).to_owned();
+    TestDaemon::trust(&here, &there).await;
+    here.at_least(&there.written()).await;
+    there.at_least(&here.written()).await;
+    let open: Vec<_> = convoys(&there, role).await.into_iter().filter(|row| row["state"] == "Open").collect();
+    let [convoy] = open.as_slice() else { panic!("the convoy here is held at the project's home: {open:#?}") };
+    assert_eq!(home_of(convoy), here.home(), "homed where it was opened");
+    (here, there, name)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_role_held_by_an_open_convoy_homed_away_from_the_projects_home_is_refused_there() {
+    let (_here, there, _) = open_away_from_the_home("elder").await;
+    let refused = there.execute(start("elder")).await;
+    let CommandValue::Error { message } = &refused else { panic!("a second open convoy of the role: {refused:?}") };
+    assert!(message.contains("already exists"), "{message}");
+    let open: Vec<_> = convoys(&there, "elder").await.into_iter().filter(|row| row["state"] == "Open").collect();
+    assert_eq!(open.len(), 1, "one open convoy of the role: {open:#?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_role_address_verb_reaches_a_convoy_homed_away_from_the_projects_home() {
+    let (here, there, _) = open_away_from_the_home("elder").await;
+    let sockets = tempfile::Builder::new().prefix("vh-").tempdir_in("/tmp").expect("socket directory");
+    let socket = sockets.path().join("main.sock");
+    let _serving = there.serve_socket(&socket);
+    let subject = "project:fleet/convoy:elder";
+    let (status, answer) =
+        flotilla_daemon_testkit::front_door::invoke_verb(&socket, "convoy.abandon", subject, serde_json::json!({ "reason": "done" })).await;
+    assert_eq!((status, &answer["outcomes"]), (200, &serde_json::json!([{ "subject": subject, "status": "done" }])), "{answer}");
+    here.wait("abandoned at its home", |record: &ResourceObject<Convoy>| {
+        record.spec.role == "elder" && record.status.as_ref().is_some_and(|status| status.phase == ConvoyPhase::Abandoned)
+    })
+    .await;
 }
