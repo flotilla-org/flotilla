@@ -3843,6 +3843,24 @@ impl InProcessDaemon {
         }
     }
 
+    /// Resolves once `home` is heard from after this call, a keepalive included; pending for ever
+    /// when this home cannot hear. What it waits for is taken now, not when it is first polled.
+    pub fn heard_from(&self, home: &NodeId) -> impl std::future::Future<Output = ()> + Send + 'static {
+        let store = self.decided_store();
+        let home = home.as_str().to_owned();
+        let through =
+            move |store: &flotilla_schema_sqlite::stream::Service| store.watermark(&home).ok().map(|watermark| watermark.applied_through);
+        let before = through(&store);
+        let watch = flotilla_engine_store::watch::EngineWatch::start_hearing(Arc::clone(&store), []).ok();
+        async move {
+            let Some(mut watch) = watch else { return std::future::pending().await };
+            while through(&store) == before {
+                watch.woken().await;
+                drop(watch.take());
+            }
+        }
+    }
+
     /// The homes among `linked` not heard from within a heartbeat's freshness.
     fn unheard(&self, linked: &std::collections::BTreeSet<NodeId>) -> Vec<NodeId> {
         let now = flotilla_resources::clock::now();
@@ -5050,8 +5068,6 @@ impl InProcessDaemon {
         home.to_owned()
     }
 
-    /// Installs the way to other homes: operator commands about their records run there, and
-    /// messages to their inboxes are admitted there.
     /// Installs the blobs this host holds; the first install stands.
     pub fn install_held_blobs(&self, blobs: Arc<dyn HeldBlobs>) {
         let _ = self.held_blobs.set(blobs);
@@ -5062,6 +5078,8 @@ impl InProcessDaemon {
         self.held_blobs.get().ok_or("the blob store is not running")?.held(digest).await
     }
 
+    /// Installs the way to other homes: operator commands about their records run there, and
+    /// messages to their inboxes are admitted there.
     pub fn install_owner_calls(&self, calls: Arc<dyn crate::owner_calls::OwnerCalls>) -> Result<(), String> {
         self.owner_calls.set(Arc::clone(&calls)).map_err(|_| "the way to other homes is already installed".to_owned())?;
         self.message_primitives().install_delivery(Arc::new(crate::owner_calls::CallDelivery(calls)))

@@ -743,11 +743,7 @@ async fn subject_record(reads: &ResourceReads, namespace: &str, address: &Addres
     }
     let convoys = reads.of::<flotilla_resources::Convoy>().map_err(|error| error.to_string())?;
     let name = ConvoyName::of(address);
-    let found = match name.lookup_address(&convoys, namespace).await? {
-        Some(found) => Some(found),
-        None => name.newest_launch(&convoys, namespace).await?,
-    };
-    Ok(found.map_or(Subject::Nowhere, |found| Subject::Copy(Box::new(found))))
+    Ok(name.lookup(&convoys, namespace).await?.map_or(Subject::Nowhere, |found| Subject::Copy(Box::new(found))))
 }
 
 /// A watch's resume point: the `incarnation` and `sequence` of the last message a client applied.
