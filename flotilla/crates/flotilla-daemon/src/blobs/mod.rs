@@ -398,10 +398,10 @@ impl TieredBlobStore {
         }
     }
 
-    /// The hosts a blob none of this host's tiers holds is read from, installed once.
+    /// The hosts a blob none of this host's tiers holds is read from; the first install stands,
+    /// as each of a daemon's routers installs the same store.
     pub fn install_peers(&self, peers: Arc<dyn BlobPeers>) {
-        let installed = self.peers.set(peers).is_ok();
-        debug_assert!(installed, "blob peers already installed");
+        let _ = self.peers.set(peers);
     }
 
     /// Whether `digest`, put here, is held by every fleet target: none is left to upload it to.
