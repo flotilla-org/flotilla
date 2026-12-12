@@ -62,8 +62,8 @@ const STATES: StateTable = &[
     ("creating", kit::starting()),
     ("running", Observation::Running),
     ("pausing", kit::stopping()),
-    ("paused", Observation::Stopped { cause: None }),
-    ("sleeping", Observation::Stopped { cause: None }),
+    ("paused", Observation::Stopped { cause: None, kept: None }),
+    ("sleeping", Observation::Stopped { cause: None, kept: None }),
     ("resuming", kit::starting()),
     ("terminating", Observation::Transitioning { phase: TransitionPhase::Destroying }),
     ("terminated", Observation::Gone { cause: None }),
@@ -526,7 +526,7 @@ impl Sail {
 /// on its own (automatic sleep, a pause when credits run out, maintenance).
 fn cause(state: &mut Observation, reason: Option<&str>, initiated_by: Option<&str>) {
     match state {
-        Observation::Stopped { cause } => {
+        Observation::Stopped { cause, .. } => {
             *cause = match initiated_by {
                 Some("user") => Some(StopCause::SuspendedByRequest),
                 Some("system") => Some(StopCause::PausedByProvider),
@@ -1125,8 +1125,8 @@ mod tests {
             cause(&mut state, None, by);
             state
         };
-        assert_eq!(stopped(Some("user")), Observation::Stopped { cause: Some(StopCause::SuspendedByRequest) });
-        assert_eq!(stopped(Some("system")), Observation::Stopped { cause: Some(StopCause::PausedByProvider) });
+        assert_eq!(stopped(Some("user")), Observation::Stopped { cause: Some(StopCause::SuspendedByRequest), kept: None });
+        assert_eq!(stopped(Some("system")), Observation::Stopped { cause: Some(StopCause::PausedByProvider), kept: None });
         let gone = |reason, by| {
             let mut state = kit::observe(STATES, "terminated");
             cause(&mut state, reason, by);

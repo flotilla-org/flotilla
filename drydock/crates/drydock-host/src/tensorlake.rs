@@ -50,7 +50,7 @@ const STATES: StateTable = &[
     ("running", Observation::Running),
     ("snapshotting", Observation::Transitioning { phase: TransitionPhase::Reconfiguring }),
     ("suspending", kit::stopping()),
-    ("suspended", Observation::Stopped { cause: None }),
+    ("suspended", Observation::Stopped { cause: None, kept: None }),
     ("terminated", Observation::Gone { cause: None }),
 ];
 

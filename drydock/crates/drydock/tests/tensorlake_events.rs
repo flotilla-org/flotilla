@@ -87,7 +87,7 @@ async fn a_lifecycle_arrives_as_events_with_tensorlake_status() {
         [
             (starting.clone(), "pending", id(0)),
             (EventKind::Running { granted_size: None }, "running", id(1)),
-            (EventKind::Stopped { cause: None }, "suspended", id(2)),
+            (EventKind::Stopped { cause: None, kept: None }, "suspended", id(2)),
             (starting, "pending", id(3)),
             (EventKind::Resumed, "running", id(4)),
             (EventKind::Running { granted_size: None }, "running", id(4)),
@@ -121,7 +121,7 @@ async fn a_late_delivery_does_not_overtake_a_newer_one() {
     assert_eq!(delivery(stopped.last().unwrap()), frames[0]["delivery_id"].as_str());
     taken(dir.path(), "tensorlake", Some(&frames[1])).await;
     let row = held(&daemon, &recorded_id()).await.unwrap();
-    assert_eq!((row.state, row.vendor.unwrap().state), (Observation::Stopped { cause: None }, "suspended".to_owned()));
+    assert_eq!((row.state, row.vendor.unwrap().state), (Observation::Stopped { cause: None, kept: None }, "suspended".to_owned()));
     assert_eq!(row.timestamp, Some(occurred(&frames[0])));
 }
 
@@ -217,7 +217,7 @@ async fn a_resume_is_reported_with_every_option_off() {
             (EventKind::Created, id(0)),
             (starting.clone(), id(0)),
             (EventKind::Running { granted_size: None }, id(1)),
-            (EventKind::Stopped { cause: None }, id(2)),
+            (EventKind::Stopped { cause: None, kept: None }, id(2)),
             (starting, id(3)),
             (EventKind::Resumed, id(4)),
             (EventKind::Running { granted_size: None }, id(4)),
@@ -245,7 +245,7 @@ async fn a_resume_is_reported_of_a_sandbox_no_list_has_shown() {
         kinds,
         [
             (EventKind::Created, id(0)),
-            (EventKind::Stopped { cause: None }, id(0)),
+            (EventKind::Stopped { cause: None, kept: None }, id(0)),
             (EventKind::Transitioning { phase: TransitionPhase::Starting }, id(1)),
             (EventKind::Resumed, id(2)),
             (EventKind::Running { granted_size: None }, id(2)),

@@ -373,7 +373,7 @@ impl VendorEvents for Daytona {
             (v.state, None, v.created_at)
         } else {
             let state = v.new_state.as_deref().map(|s| match observe(s, false) {
-                Observation::Stopped { .. } => Observation::Stopped { cause: None },
+                Observation::Stopped { .. } => Observation::Stopped { cause: None, kept: None },
                 Observation::Gone { .. } => Observation::Gone { cause: None },
                 state => state,
             });

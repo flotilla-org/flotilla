@@ -3510,6 +3510,13 @@
             "$ref": "#/components/schemas/Semantics",
             "description": "What the module's operations guarantee by themselves."
           },
+          "stop_keeps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Kept"
+            },
+            "description": "What a stopped environment can have kept, one entry for each\nalternative the module's observations report as\n[`Observation::Stopped`]'s `kept`. More than one entry: a stop does\nnot always keep the same, whoever stopped the environment, and each\nobservation says which it kept. Empty: observations do not say."
+          },
           "storage": {
             "type": "array",
             "items": {
@@ -4219,6 +4226,7 @@
           },
           {
             "type": "object",
+            "description": "`kept` is what the stop kept, as [`Observation::Stopped`] states it.",
             "required": [
               "kind"
             ],
@@ -4230,6 +4238,16 @@
                   },
                   {
                     "$ref": "#/components/schemas/StopCause"
+                  }
+                ]
+              },
+              "kept": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/Kept"
                   }
                 ]
               },
@@ -5027,6 +5045,14 @@
         ],
         "description": "Where an inward exposure's connections go, in the vessel."
       },
+      "Kept": {
+        "type": "string",
+        "description": "What a stopped environment kept, as the vendor states it.",
+        "enum": [
+          "memory",
+          "disk"
+        ]
+      },
       "Left": {
         "oneOf": [
           {
@@ -5259,7 +5285,7 @@
           },
           {
             "type": "object",
-            "description": "`cause` is absent when the vendor does not say why.",
+            "description": "`cause` is absent when the vendor does not say why, and `kept` when it\ndoes not say what the stop kept.",
             "required": [
               "state"
             ],
@@ -5271,6 +5297,16 @@
                   },
                   {
                     "$ref": "#/components/schemas/StopCause"
+                  }
+                ]
+              },
+              "kept": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/Kept"
                   }
                 ]
               },

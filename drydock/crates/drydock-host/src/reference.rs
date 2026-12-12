@@ -257,6 +257,7 @@ impl Provider for Reference {
             workspace_root: self.settings.workspace_root.clone(),
             suspend_resume: true,
             suspend_preserves_memory: Some(true),
+            stop_keeps: vec![],
             pause: self.settings.pause,
             export: true,
             // A fixture with no guest network: it accepts deny-all and open, and enforces neither.
@@ -489,7 +490,7 @@ impl Exec for Reference {
                 "pause" => {
                     state.stop_billing(target);
                     state.environments.get_mut(target).ok_or_else(|| refused("unknown fixture target"))?.state =
-                        Observation::Stopped { cause: Some(StopCause::PausedByProvider) };
+                        Observation::Stopped { cause: Some(StopCause::PausedByProvider), kept: None };
                     serde_json::Value::Null
                 }
                 _ => return Err(refused("unknown fixture action")),
@@ -591,7 +592,7 @@ impl Reference {
             return state.tokens.get(id).cloned().ok_or_else(|| refused("missing resume token"));
         }
         state.stop_billing(id);
-        let stopped = Observation::Stopped { cause: Some(cause) };
+        let stopped = Observation::Stopped { cause: Some(cause), kept: None };
         state.begin_switch(id, self.settings.switch_ms, TransitionPhase::Stopping, stopped);
         let token = ResumeToken { token: Secret::new(format!("{}:{id}", self.name)) };
         state.tokens.insert(id.into(), token.clone());

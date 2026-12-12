@@ -176,7 +176,7 @@ pub const fn stopping() -> Observation {
     Observation::Transitioning { phase: TransitionPhase::Stopping }
 }
 pub const fn stopped(cause: StopCause) -> Observation {
-    Observation::Stopped { cause: Some(cause) }
+    Observation::Stopped { cause: Some(cause), kept: None }
 }
 
 /// `argv` as one POSIX shell command line.

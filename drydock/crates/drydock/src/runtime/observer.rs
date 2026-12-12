@@ -445,14 +445,14 @@ fn transitions(
                 kinds.push(EventKind::SizeChanged { granted_size: size.clone() });
             }
         }
-        Observation::Stopped { cause } if changed => {
+        Observation::Stopped { cause, kept } if changed => {
             let cause = match cause {
                 None if suspended => &Some(StopCause::SuspendedByRequest),
                 cause => cause,
             };
             kinds.push(match cause {
                 Some(cause @ (StopCause::PausedByProvider | StopCause::PausedByRequest)) => EventKind::Paused { cause: cause.clone() },
-                cause => EventKind::Stopped { cause: cause.clone() },
+                cause => EventKind::Stopped { cause: cause.clone(), kept: *kept },
             });
         }
         Observation::Gone { cause } if changed => {

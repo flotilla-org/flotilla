@@ -1285,6 +1285,7 @@ fn conservative_capabilities() -> Capabilities {
         workspace_root: String::new(),
         suspend_resume: false,
         suspend_preserves_memory: None,
+        stop_keeps: vec![],
         pause: false,
         export: false,
         egress: EgressCapability { routes: vec![], model: EgressModel { shapes: vec![], ..EgressModel::unfiltered() } },

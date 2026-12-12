@@ -958,7 +958,7 @@ impl Target<'_> {
                     .await?;
                     require(
                         running.as_ref().is_none_or(|event| stopped.cursor != event.cursor)
-                            && matches!(stopped.event, EventKind::Stopped { cause: Some(StopCause::SuspendedByRequest) }),
+                            && matches!(stopped.event, EventKind::Stopped { cause: Some(StopCause::SuspendedByRequest), .. }),
                         "stopped event has wrong cursor or cause",
                     )
                 }
@@ -971,7 +971,7 @@ impl Target<'_> {
                         matches!(
                             client.inspect(provider, &environment.id).await.map_err(SafeError::category)?.state,
                             // A vendor may give no cause; a stated one must be the request.
-                            Observation::Stopped { cause: None | Some(StopCause::SuspendedByRequest) }
+                            Observation::Stopped { cause: None | Some(StopCause::SuspendedByRequest), .. }
                         ),
                         "suspended environment has wrong state or cause",
                     )

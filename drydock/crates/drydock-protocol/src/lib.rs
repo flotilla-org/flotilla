@@ -411,6 +411,13 @@ pub struct Capabilities {
     /// Whether suspend retains running processes/memory, when supported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suspend_preserves_memory: Option<bool>,
+    /// What a stopped environment can have kept, one entry for each
+    /// alternative the module's observations report as
+    /// [`Observation::Stopped`]'s `kept`. More than one entry: a stop does
+    /// not always keep the same, whoever stopped the environment, and each
+    /// observation says which it kept. Empty: observations do not say.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stop_keeps: Vec<Kept>,
     /// A second way to stop an environment, beside suspend: pause stops its
     /// CPUs and keeps it, memory and all, resident where it runs, holding
     /// what it holds while running; resume continues it at once. Suspend
@@ -501,6 +508,7 @@ impl Default for Capabilities {
             workspace_root: String::new(),
             suspend_resume: false,
             suspend_preserves_memory: None,
+            stop_keeps: vec![],
             pause: false,
             export: false,
             egress: EgressCapability { routes: vec![EgressRoute::Open], model: EgressModel::unfiltered() },
@@ -1189,10 +1197,13 @@ impl Reach {
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Observation {
     Running,
-    /// `cause` is absent when the vendor does not say why.
+    /// `cause` is absent when the vendor does not say why, and `kept` when it
+    /// does not say what the stop kept.
     Stopped {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cause: Option<StopCause>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kept: Option<Kept>,
     },
     /// `cause` is absent when the vendor does not say why.
     Gone {
@@ -1218,6 +1229,17 @@ pub enum TransitionPhase {
     Destroying,
 }
 
+/// What a stopped environment kept, as the vendor states it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Kept {
+    /// Its memory and its disk: resume continues its processes where they
+    /// stopped.
+    Memory,
+    /// Its disk only: resume boots it again from its disk, and its processes
+    /// and what they held in memory are gone.
+    Disk,
+}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum StopCause {
@@ -1319,9 +1341,12 @@ pub enum EventKind {
     SizeChanged {
         granted_size: Size,
     },
+    /// `kept` is what the stop kept, as [`Observation::Stopped`] states it.
     Stopped {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cause: Option<StopCause>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kept: Option<Kept>,
     },
     /// Explicit pause transition, distinct from the more general stopped observation.
     Paused {

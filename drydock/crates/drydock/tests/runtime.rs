@@ -986,7 +986,7 @@ async fn progress_retains_billing_baseline_and_inventory() {
         id: "progress".into(),
         provider: "a".into(),
         label: None,
-        state: Observation::Stopped { cause: Some(StopCause::SuspendedByRequest) },
+        state: Observation::Stopped { cause: Some(StopCause::SuspendedByRequest), kept: None },
         granted_size: Some(Size { cpus: 1., memory_bytes: 0, disk_bytes: None }),
         egress: Enforcement::Advisory,
         egress_measured: false,
@@ -1092,8 +1092,8 @@ async fn a_size_a_list_omits_is_kept() {
         // drydockd has committed it.
         control.wait_lists(control.list_calls.load(SeqCst) + 2).await;
     }
-    control.vendor.lock().unwrap().row.as_mut().unwrap().state = Observation::Stopped { cause: None };
-    assert_eq!(next().await, EventKind::Stopped { cause: None });
+    control.vendor.lock().unwrap().row.as_mut().unwrap().state = Observation::Stopped { cause: None, kept: None };
+    assert_eq!(next().await, EventKind::Stopped { cause: None, kept: None });
 }
 
 /// A provider whose vendor lists one running row of `granted_size`, and a
@@ -1166,7 +1166,8 @@ async fn cheap_inventory_carries_measured_egress() {
     control.vendor.lock().unwrap().row.as_mut().unwrap().egress = Enforcement::Enforced;
     h.ok(Method::GET, "/providers/a/environments/measured", Value::Null, 200).await;
     control.vendor.lock().unwrap().row.as_mut().unwrap().egress = Enforcement::Advisory;
-    control.vendor.lock().unwrap().row.as_mut().unwrap().state = Observation::Stopped { cause: Some(StopCause::SuspendedByRequest) };
+    control.vendor.lock().unwrap().row.as_mut().unwrap().state =
+        Observation::Stopped { cause: Some(StopCause::SuspendedByRequest), kept: None };
     let rows: Vec<Environment> = h.ok(Method::GET, "/providers/a/environments", Value::Null, 200).await.json().await.unwrap();
     assert_eq!(rows[0].egress, Enforcement::Advisory);
 }

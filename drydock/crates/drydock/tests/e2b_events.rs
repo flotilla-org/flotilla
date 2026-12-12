@@ -95,7 +95,7 @@ async fn each_lifecycle_type_arrives_as_an_event_with_the_vendor_state() {
         [
             (EventKind::Created, "sandbox.lifecycle.created", body_id(&frames[0])),
             (EventKind::Running { granted_size: None }, "sandbox.lifecycle.created", body_id(&frames[0])),
-            (EventKind::Stopped { cause: None }, "sandbox.lifecycle.paused", body_id(&frames[1])),
+            (EventKind::Stopped { cause: None, kept: None }, "sandbox.lifecycle.paused", body_id(&frames[1])),
             (EventKind::Resumed, "sandbox.lifecycle.resumed", body_id(&frames[2])),
             (EventKind::Running { granted_size: None }, "sandbox.lifecycle.resumed", body_id(&frames[2])),
             (EventKind::Gone { cause: None }, "sandbox.lifecycle.killed", body_id(&frames[3])),
@@ -147,7 +147,7 @@ async fn a_delivery_without_metadata_keeps_the_held_tags() {
     relay.publish(2);
     events(&mut stream, |e| matches!(e.event, EventKind::Stopped { .. })).await;
     let row = held(&daemon, SANDBOX).await.unwrap();
-    assert_eq!(row.state, Observation::Stopped { cause: None });
+    assert_eq!(row.state, Observation::Stopped { cause: None, kept: None });
     assert_eq!(row.timestamp, Some(paused["body"]["timestamp"].as_str().unwrap().parse().unwrap()));
     let vendor = row.vendor.unwrap();
     assert_eq!((vendor.state.as_str(), vendor.tags), ("sandbox.lifecycle.paused", Some(stated)));

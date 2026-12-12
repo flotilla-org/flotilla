@@ -441,7 +441,7 @@ mod operation_tests {
         carry_egress(i, std::slice::from_mut(&mut cheap), generation);
         assert_eq!(cheap.egress, Enforcement::Advisory);
         cache_observation(i, &row, generation);
-        cheap.state = Observation::Stopped { cause: Some(StopCause::SuspendedByRequest) };
+        cheap.state = Observation::Stopped { cause: Some(StopCause::SuspendedByRequest), kept: None };
         carry_egress(i, std::slice::from_mut(&mut cheap), generation);
         cheap.state = Observation::Running;
         carry_egress(i, std::slice::from_mut(&mut cheap), generation);
@@ -672,6 +672,8 @@ mod semantics_layer {
         rows: Mutex<Vec<Environment>>,
         failing: std::sync::atomic::AtomicBool,
         refuse_suspend: std::sync::atomic::AtomicBool,
+        /// Declares the resume token to be the id, as E2B does.
+        token_is_id: bool,
         calls: Mutex<Vec<&'static str>>,
     }
     impl Vendor {
@@ -704,7 +706,7 @@ mod semantics_layer {
         }
         fn capabilities(&self) -> Capabilities {
             let mut c = self.0.capabilities();
-            c.semantics = Semantics::default();
+            c.semantics = Semantics { token_is_id: self.1.token_is_id, ..Semantics::default() };
             c.fallback_runner = true;
             c.suspend_resume = true;
             c.export = true;
@@ -749,7 +751,7 @@ mod semantics_layer {
             if self.1.refuse_suspend.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err(module::refused("vendor refused the suspend"));
             }
-            self.1.set(id, Observation::Stopped { cause: None });
+            self.1.set(id, Observation::Stopped { cause: None, kept: None });
             Ok(ResumeToken { token: Secret::new(id) })
         }
         async fn resume(&self, id: &str, _: ResumeToken, _: &Credentials) -> Result<()> {
@@ -900,6 +902,21 @@ mod semantics_layer {
         assert_eq!(calls(&vendor), ["suspend"]);
     }
 
+    // An idempotent suspend of an environment the observer holds stopped,
+    // from a module whose token is the id, answers without a vendor call when
+    // the stop kept memory; when it kept the disk only, which is less than a
+    // suspend keeps, the vendor is asked.
+    #[tokio::test]
+    async fn idempotent_suspend_asks_vendor_when_the_stop_kept_only_the_disk() {
+        for (kept, asked) in [("memory", vec![]), ("disk", vec!["suspend"])] {
+            let stopped = environment("a", serde_json::json!({"state": "stopped", "kept": kept}));
+            let vendor = Arc::new(Vendor { rows: Mutex::new(vec![stopped]), token_is_id: true, ..Default::default() });
+            let host = serve(&vendor, serde_json::json!({"semantics": {"settle": false}})).await;
+            ProviderApi::suspend(&host, "a", "e").await.unwrap();
+            assert_eq!(calls(&vendor), asked, "{kept}");
+        }
+    }
+
     // A settling wait whose observer polls keep failing answers unavailable
     // at its deadline, naming the poll's error.
     #[tokio::test]
@@ -956,15 +973,31 @@ mod semantics_layer {
         let mut records = ProviderApi::observe(&host, None).await.unwrap();
         ProviderApi::suspend(&host, "a", "e").await.unwrap();
         ProviderApi::resume(&host, "a", "e", &ResumeToken { token: Secret::new("e") }).await.unwrap();
-        vendor.set("e", Observation::Stopped { cause: None });
+        vendor.set("e", Observation::Stopped { cause: None, kept: None });
         let mut stops = vec![];
         while stops.len() < 2 {
             let record = tokio::time::timeout(std::time::Duration::from_secs(10), records.next()).await.unwrap().unwrap().unwrap();
-            if let ObserveRecord::Event { event: Event { event: EventKind::Stopped { cause }, .. } } = record {
+            if let ObserveRecord::Event { event: Event { event: EventKind::Stopped { cause, .. }, .. } } = record {
                 stops.push(cause);
             }
         }
         assert_eq!(stops, [Some(StopCause::SuspendedByRequest), None]);
+    }
+
+    // What a stop kept, as the vendor states it, is in its event.
+    #[tokio::test]
+    async fn a_stop_event_says_what_the_stop_kept() {
+        let vendor = Arc::new(Vendor { rows: Mutex::new(vec![tagged("a")]), ..Default::default() });
+        let host = serve(&vendor, serde_json::json!({})).await;
+        let mut records = ProviderApi::observe(&host, None).await.unwrap();
+        vendor.set("e", Observation::Stopped { cause: None, kept: Some(Kept::Disk) });
+        loop {
+            let record = tokio::time::timeout(std::time::Duration::from_secs(10), records.next()).await.unwrap().unwrap().unwrap();
+            if let ObserveRecord::Event { event: Event { event: EventKind::Stopped { cause, kept }, .. } } = record {
+                assert_eq!((cause, kept), (None, Some(Kept::Disk)));
+                break;
+            }
+        }
     }
 
     // A suspend the vendor refused is not this instance's: a stop that
@@ -976,10 +1009,10 @@ mod semantics_layer {
         let host = serve(&vendor, serde_json::json!({})).await;
         let mut records = ProviderApi::observe(&host, None).await.unwrap();
         assert!(ProviderApi::suspend(&host, "a", "e").await.is_err());
-        vendor.set("e", Observation::Stopped { cause: None });
+        vendor.set("e", Observation::Stopped { cause: None, kept: None });
         loop {
             let record = tokio::time::timeout(std::time::Duration::from_secs(10), records.next()).await.unwrap().unwrap().unwrap();
-            if let ObserveRecord::Event { event: Event { event: EventKind::Stopped { cause }, .. } } = record {
+            if let ObserveRecord::Event { event: Event { event: EventKind::Stopped { cause, .. }, .. } } = record {
                 assert_eq!(cause, None);
                 break;
             }
@@ -1017,7 +1050,7 @@ mod semantics_layer {
         let token = ProviderApi::suspend(&host, "a", &id).await.unwrap();
         let took = started.elapsed();
         assert!(took >= switch && took < 2 * switch, "suspend settled after {took:?}");
-        next(|e| matches!(e, EventKind::Stopped { cause: Some(StopCause::SuspendedByRequest) })).await;
+        next(|e| matches!(e, EventKind::Stopped { cause: Some(StopCause::SuspendedByRequest), .. })).await;
         let started = tokio::time::Instant::now();
         ProviderApi::resume(&host, "a", &id, &token).await.unwrap();
         let took = started.elapsed();

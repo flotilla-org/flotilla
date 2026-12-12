@@ -283,7 +283,7 @@ pub async fn optional_contract(
     require(
         matches!(
             client.inspect(provider, &row.id).await.map_err(SafeError::category)?.state,
-            Observation::Stopped { cause: Some(StopCause::SuspendedByRequest) }
+            Observation::Stopped { cause: Some(StopCause::SuspendedByRequest), kept: None }
         ),
         "suspend observation cause changed",
     )?;
@@ -344,7 +344,7 @@ async fn poll_cases(client: &Client, provider: &str, options: &Options, main: &E
                 &[
                     "state".into(),
                     row.id.clone(),
-                    serde_json::to_string(&Observation::Stopped { cause: Some(StopCause::PausedByProvider) })
+                    serde_json::to_string(&Observation::Stopped { cause: Some(StopCause::PausedByProvider), kept: None })
                         .map_err(SafeError::category)?,
                 ],
             )
@@ -417,7 +417,7 @@ async fn poll_cases(client: &Client, provider: &str, options: &Options, main: &E
                     &[
                         "state".into(),
                         row.id.clone(),
-                        serde_json::to_string(&Observation::Stopped { cause: Some(cause.clone()) }).map_err(SafeError::category)?,
+                        serde_json::to_string(&Observation::Stopped { cause: Some(cause.clone()), kept: None }).map_err(SafeError::category)?,
                     ],
                 )
                 .await?;
@@ -430,11 +430,11 @@ async fn poll_cases(client: &Client, provider: &str, options: &Options, main: &E
                 )
                 .await?;
                 require(
-                    matches!(&event.event, EventKind::Stopped { cause: Some(actual) } | EventKind::Paused { cause: actual } if *actual == cause),
+                    matches!(&event.event, EventKind::Stopped { cause: Some(actual), .. } | EventKind::Paused { cause: actual } if *actual == cause),
                     "provider stop cause changed",
                 )?;
                 require(
-                    client.inspect(provider, &row.id).await.map_err(SafeError::category)?.state == Observation::Stopped { cause: Some(cause) },
+                    client.inspect(provider, &row.id).await.map_err(SafeError::category)?.state == Observation::Stopped { cause: Some(cause), kept: None },
                     "stopped inventory disagrees",
                 )?;
                 billing_window(

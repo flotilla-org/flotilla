@@ -459,9 +459,12 @@ impl SuspendResume for Added {
     async fn suspend(&self, id: &str, c: &Credentials) -> Result<ResumeToken> {
         let port = self.inner.operations().suspend_resume.ok_or_else(|| refused("suspend is not supported"))?;
         self.guard(id)?;
+        // A stop that kept the disk only is not what a suspend keeps: the
+        // vendor is asked, and says what it makes of it.
         let skip = self.token_is_id
             && self.already(id, |s| {
                 matches!(s, Observation::Stopped { .. } | Observation::Transitioning { phase: TransitionPhase::Stopping })
+                    && !matches!(s, Observation::Stopped { kept: Some(Kept::Disk), .. })
             });
         let token = if skip {
             ResumeToken { token: Secret::new(id) }

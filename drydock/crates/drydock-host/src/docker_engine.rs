@@ -44,12 +44,12 @@ const EXIT_POLLS: usize = 10;
 /// The engine says nothing of who stopped a container, nor whether a paused
 /// one will be unpaused; a created one will not start by itself.
 const STATES: StateTable = &[
-    ("created", Observation::Stopped { cause: None }),
+    ("created", Observation::Stopped { cause: None, kept: None }),
     ("running", Observation::Running),
-    ("paused", Observation::Stopped { cause: None }),
+    ("paused", Observation::Stopped { cause: None, kept: None }),
     ("restarting", kit::starting()),
     ("removing", Observation::Transitioning { phase: TransitionPhase::Destroying }),
-    ("exited", Observation::Stopped { cause: None }),
+    ("exited", Observation::Stopped { cause: None, kept: None }),
     ("dead", Observation::Unknown { reason: UnknownReason::ProviderStateUnknown }),
 ];
 

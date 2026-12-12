@@ -157,7 +157,10 @@ egress, so its routes lack `None`.
 
 - **Lifecycle.** `suspend_resume` when the vendor can stop and start a
   sandbox; `suspend_preserves_memory` when its stop keeps memory. Docker's
-  stop hibernates, and resumed with memory in a trial.
+  stop hibernates, and resumed with memory in a trial. Where a stop does not
+  always keep the same (E2B's own timeout pause can keep the disk only),
+  `stop_keeps` lists each alternative, and each stopped row's `kept` says
+  which it kept.
 - **Bootstrap and reach.** `bootstrap: Upload` needs the exec and files
   ports. `agent_tcp_port` asks drydockd to start the agent listening on
   loopback for a dial reach (E2B, Runtime). Without one, reach is a relay:

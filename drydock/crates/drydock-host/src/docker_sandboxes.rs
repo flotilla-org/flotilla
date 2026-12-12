@@ -44,7 +44,7 @@ const STATES: StateTable = &[
     ("starting", kit::starting()),
     ("running", Observation::Running),
     ("stopping", kit::stopping()),
-    ("stopped", Observation::Stopped { cause: None }),
+    ("stopped", Observation::Stopped { cause: None, kept: None }),
     ("deleting", Observation::Transitioning { phase: TransitionPhase::Destroying }),
     ("failed", Observation::Unknown { reason: UnknownReason::ProviderApiError }),
     ("degraded", Observation::Unknown { reason: UnknownReason::ProviderStateUnknown }),

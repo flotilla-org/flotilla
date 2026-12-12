@@ -50,8 +50,8 @@ const STATES: StateTable = &[
     ("running", Observation::Running),
     ("pausing", kit::stopping()),
     ("stopping", kit::stopping()),
-    ("paused", Observation::Stopped { cause: None }),
-    ("stopped", Observation::Stopped { cause: None }),
+    ("paused", Observation::Stopped { cause: None, kept: None }),
+    ("stopped", Observation::Stopped { cause: None, kept: None }),
 ];
 
 // Runtime's wire types (see the API contract above), only the fields read.
@@ -776,7 +776,13 @@ mod tests {
         let listed = shared.list(&key()).await.unwrap();
         assert_eq!(script.asked(), ["GET /v1/sandboxes?includeStopped=true&limit=100&label=drydock.provider%3Art"]);
         let seen: Vec<_> = listed.iter().map(|e| (e.label.as_deref(), e.state.clone(), e.timestamp.is_some())).collect();
-        assert_eq!(seen, [(Some("l"), Observation::Stopped { cause: None }, false), (None, Observation::Stopped { cause: None }, true)]);
+        assert_eq!(
+            seen,
+            [
+                (Some("l"), Observation::Stopped { cause: None, kept: None }, false),
+                (None, Observation::Stopped { cause: None, kept: None }, true)
+            ]
+        );
         let vendor = listed[0].vendor.as_ref().unwrap();
         assert_eq!(
             (vendor.state.as_str(), vendor.reason.as_deref(), vendor.tags.as_ref().unwrap()[OWNER_TAG].as_str()),

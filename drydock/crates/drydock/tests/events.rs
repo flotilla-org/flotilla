@@ -146,7 +146,7 @@ async fn transitions_arrive_as_events_with_the_vendor_state() {
             (EventKind::Created, "started", id(0)),
             (EventKind::Running { granted_size: None }, "started", id(0)),
             (EventKind::Transitioning { phase: TransitionPhase::Stopping }, "stopping", id(1)),
-            (EventKind::Stopped { cause: None }, "stopped", id(2)),
+            (EventKind::Stopped { cause: None, kept: None }, "stopped", id(2)),
             (EventKind::Transitioning { phase: TransitionPhase::Destroying }, "destroying", id(3)),
             (EventKind::Gone { cause: None }, "destroyed", id(4)),
         ]
@@ -203,7 +203,8 @@ async fn restart_resumes_from_the_stored_cursor() {
     events(&mut stream, |e| delivery(e) == frames[2]["delivery_id"].as_str()).await;
     drop((stream, daemon));
     // While drydockd is down Daytona destroys the sandbox; until then it lists it stopped.
-    *vendor.rows.lock().unwrap() = vec![sandbox("daytona", Observation::Stopped { cause: Some(StopCause::SuspendedByRequest) }, "stopped")];
+    *vendor.rows.lock().unwrap() =
+        vec![sandbox("daytona", Observation::Stopped { cause: Some(StopCause::SuspendedByRequest), kept: None }, "stopped")];
     relay.publish(5);
 
     relay.hold.send_replace(true);
@@ -236,7 +237,7 @@ async fn a_redelivered_event_changes_nothing() {
     // The cursors after the first delivery were never stored; the vendor
     // lists the sandbox stopped, as of the stopped delivery.
     std::fs::write(dir.path().join("run/events/daytona.cursor"), cursor(&frames[0]).to_string()).unwrap();
-    let mut stopped = sandbox("daytona", Observation::Stopped { cause: Some(StopCause::SuspendedByRequest) }, "stopped");
+    let mut stopped = sandbox("daytona", Observation::Stopped { cause: Some(StopCause::SuspendedByRequest), kept: None }, "stopped");
     stopped.timestamp = Some(frames[2]["body"]["updatedAt"].as_str().unwrap().parse().unwrap());
     *vendor.rows.lock().unwrap() = vec![stopped];
     relay.publish(4);
@@ -272,7 +273,8 @@ async fn a_gap_yields_a_marked_reconstruction() {
     // retention before drydockd reconnects. The vendor now lists the sandbox stopped.
     *relay.horizon.lock().unwrap() = cursor(&frames[2]);
     relay.kick.send_modify(|n| *n += 1);
-    *vendor.rows.lock().unwrap() = vec![sandbox("daytona", Observation::Stopped { cause: Some(StopCause::SuspendedByRequest) }, "stopped")];
+    *vendor.rows.lock().unwrap() =
+        vec![sandbox("daytona", Observation::Stopped { cause: Some(StopCause::SuspendedByRequest), kept: None }, "stopped")];
     relay.publish(3);
     let events = events(&mut stream, |e| matches!(e.event, EventKind::Stopped { .. })).await;
     let stopped = events.last().unwrap();

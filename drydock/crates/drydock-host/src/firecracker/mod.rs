@@ -900,7 +900,7 @@ impl SuspendResume for Firecracker {
             return Ok(self.token(id));
         }
         let was_running = matches!(environment.state, Observation::Running);
-        if !was_running && !matches!(environment.state, Observation::Stopped { cause: Some(StopCause::PausedByRequest) }) {
+        if !was_running && !matches!(environment.state, Observation::Stopped { cause: Some(StopCause::PausedByRequest), .. }) {
             return Err(refused(format!("{id} is not running, so there is nothing to snapshot")));
         }
         let dir = self.dir(id);
@@ -937,7 +937,7 @@ impl SuspendResume for Firecracker {
         let _changing = self.hold(id).await;
         let environment = self.find(id).await?;
         match environment.state {
-            Observation::Stopped { cause: Some(StopCause::PausedByRequest) } => {
+            Observation::Stopped { cause: Some(StopCause::PausedByRequest), .. } => {
                 // A snapshot left by a suspend that could not stop the unit
                 // goes stale as soon as the VM runs again.
                 tokio::fs::remove_dir_all(self.dir(id).join(SNAPSHOT))
@@ -946,7 +946,7 @@ impl SuspendResume for Firecracker {
                     .map_err(io_failure("removing a stale snapshot"))?;
                 self.vm_call(id, Method::PATCH, &["vm"], Body::json(&json!({"state": "Resumed"}))?, None).await
             }
-            Observation::Stopped { cause: Some(StopCause::SuspendedByRequest) } => {
+            Observation::Stopped { cause: Some(StopCause::SuspendedByRequest), .. } => {
                 let record = self.record(id).await?;
                 let dir = self.dir(id);
                 // A unit left from a failed resume holds the name.

@@ -211,10 +211,10 @@ impl<M: Machine> Vessels<M> {
         let state = if found.running {
             Observation::Running
         } else if found.suspended {
-            Observation::Stopped { cause: Some(StopCause::SuspendedByRequest) }
+            Observation::Stopped { cause: Some(StopCause::SuspendedByRequest), kept: None }
         } else {
             // The agent is gone and nobody asked: reported, not restarted.
-            Observation::Stopped { cause: Some(StopCause::GuestHalted) }
+            Observation::Stopped { cause: Some(StopCause::GuestHalted), kept: None }
         };
         Environment {
             id: found.id,
