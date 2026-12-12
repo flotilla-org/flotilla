@@ -7,6 +7,7 @@
 //! transaction. Receipts are served as a [`ReceiptLog`] from `Read::about`.
 
 pub mod archive;
+pub mod deciding;
 pub mod follow;
 pub mod plain;
 pub mod views;

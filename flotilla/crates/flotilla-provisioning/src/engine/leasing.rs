@@ -4,30 +4,18 @@
 //! home's vessels through `live_by_host_realisation` in the create's transaction: no other lease
 //! can be placed in between, and a lease ending frees its slot. There is no counter.
 
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex, PoisonError},
-};
+use std::{ops::ControlFlow, sync::Arc};
 
-use flotilla_engine_store::StoreLog;
-use flotilla_schema::Timestamp;
-use flotilla_schema_sqlite::{StoreError, Write};
+use flotilla_engine_store::deciding::{walk, Decide, DecidingLog, Rules};
+use flotilla_resources::vessel_records::{HostCap, LeaseRealisation};
+use flotilla_schema_sqlite::Write;
 use flotilla_state_machines::{
     machines::{
         lifecycle::Lifecycle,
         vessel::{Realisation, Vessel, VesselKind, VesselSpec},
     },
-    placement::Host,
-    EdgeEventOf, InputRead, Log, LogError, Resource, StoredState, Version,
+    LogError, Resource,
 };
-
-/// A host's cap: at most `limit` live leases on it, of realisation `of` alone, or of every
-/// realisation when `of` is none.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Cap {
-    pub limit: u32,
-    pub of: Option<Realisation>,
-}
 
 /// A lease refused because the host's live leases fill its cap.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,147 +37,56 @@ pub fn at_cap(error: &LogError) -> bool {
     error.source().is::<AtCap>()
 }
 
-/// The store's log of vessels, with each armed lease's [`Cap`] decided in its create.
-pub struct LeasingLog {
-    log: StoreLog,
-    caps: Arc<Mutex<BTreeMap<String, Cap>>>,
-}
+/// A host's cap on a lease, decided in the lease's create.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Leasing(pub HostCap);
 
-/// Arms the cap of a lease of a launch name for its create; disarmed once the create returns.
-#[derive(Clone)]
-pub struct Caps(Arc<Mutex<BTreeMap<String, Cap>>>);
+/// The store's log of vessels, each armed lease's host cap decided in its create.
+pub type LeasingLog = DecidingLog<Vessel, Leasing>;
 
-impl Caps {
-    pub fn arm(&self, launch_of: &str, cap: Cap) -> Armed<'_> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).insert(launch_of.to_owned(), cap);
-        Armed { caps: self, launch_of: launch_of.to_owned() }
-    }
-}
+/// Arms a lease's host cap for its create, under the lease's launch name.
+pub type Caps = Rules<Vessel, Leasing>;
 
-/// A cap armed for one create.
-pub struct Armed<'a> {
-    caps: &'a Caps,
-    launch_of: String,
-}
+impl Decide<Vessel> for Leasing {
+    type Key = String;
 
-impl Drop for Armed<'_> {
-    fn drop(&mut self) {
-        self.caps.0.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.launch_of);
-    }
-}
-
-impl LeasingLog {
-    pub fn new(log: StoreLog) -> (Self, Caps) {
-        let caps = Arc::default();
-        (Self { log, caps: Arc::clone(&caps) }, Caps(caps))
+    fn key(resource: &Resource<Vessel>, _: Option<u64>) -> Option<String> {
+        Some(resource.spec().launch_of.to_string())
     }
 
-    fn cap(&self, launch_of: &str) -> Option<Cap> {
-        self.caps.lock().unwrap_or_else(PoisonError::into_inner).get(launch_of).copied()
-    }
-}
-
-impl Log<Vessel> for LeasingLog {
-    fn get(&self, name: &str) -> Result<Option<Arc<Resource<Vessel>>>, LogError> {
-        Log::<Vessel>::get(&self.log, name)
-    }
-
-    fn newest_launch(&self, of: &str, before: Option<u64>) -> Result<Option<Arc<Resource<Vessel>>>, LogError> {
-        Log::<Vessel>::newest_launch(&self.log, of, before)
-    }
-
-    fn resources(&self) -> Result<Vec<Arc<Resource<Vessel>>>, LogError> {
-        Log::<Vessel>::resources(&self.log)
-    }
-
-    fn create(&self, writer: &str, at: Timestamp, resource: &Resource<Vessel>, reads: &[InputRead]) -> Result<Version, LogError> {
-        Log::<Vessel>::create(&self.log, writer, at, resource, reads)
-    }
-
-    fn create_resource(
-        &self,
-        writer: &str,
-        at: Timestamp,
-        resource: Resource<Vessel>,
-        reads: &[InputRead],
-    ) -> Result<Resource<Vessel>, LogError> {
-        let Some(cap) = self.cap(&resource.spec().launch_of) else {
-            return Log::<Vessel>::create_resource(&self.log, writer, at, resource, reads);
-        };
-        let (home, host) = (self.log.home().to_owned(), resource.spec().host.clone());
-        self.log.create_resource_and(writer, at, resource, reads, |write| decide(write, &home, &host, cap))
-    }
-
-    fn reserve(&self, writer: &str, at: Timestamp) -> Result<u64, LogError> {
-        Log::<Vessel>::reserve(&self.log, writer, at)
-    }
-
-    fn create_reserved(
-        &self,
-        writer: &str,
-        at: Timestamp,
-        resource: Resource<Vessel>,
-        n: u64,
-        reads: &[InputRead],
-    ) -> Result<Resource<Vessel>, LogError> {
-        Log::<Vessel>::create_reserved(&self.log, writer, at, resource, n, reads)
-    }
-
-    fn edge(
-        &self,
-        writer: &str,
-        previous: &StoredState<Vessel>,
-        next: &Resource<Vessel>,
-        event: &EdgeEventOf<Vessel>,
-    ) -> Result<Version, LogError> {
-        Log::<Vessel>::edge(&self.log, writer, previous, next, event)
-    }
-
-    fn edge_with_writes(
-        &self,
-        writer: &str,
-        previous: &StoredState<Vessel>,
-        next: &Resource<Vessel>,
-        event: &EdgeEventOf<Vessel>,
-        writes: &[<Vessel as flotilla_state_machines::Machine>::Write],
-    ) -> Result<Version, LogError> {
-        Log::<Vessel>::edge_with_writes(&self.log, writer, previous, next, event, writes)
+    /// Refuses a lease on its host when `home`'s live leases there that the cap counts fill it.
+    fn decide(&self, write: &mut Write<'_>, home: &str, resource: &Resource<Vessel>) -> Result<(), LogError> {
+        let Leasing(cap) = *self;
+        let host = &resource.spec().host;
+        let query = VesselSpec::live_on(host, cap.of.map(realisation));
+        let mut live = 0;
+        walk(write, home, &query, |vessel: Resource<Vessel>| {
+            live += u32::from(vessel.state().live());
+            if live >= cap.limit {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .map_err(LogError::new)?;
+        if live >= cap.limit {
+            return Err(LogError::new(AtCap { host: host.0.to_string(), limit: cap.limit }));
+        }
+        Ok(())
     }
 }
 
 impl super::LiveLog<VesselKind> for LeasingLog {
     fn live(&self) -> Result<Vec<Arc<Resource<Lifecycle<VesselKind>>>>, LogError> {
-        super::LiveLog::<VesselKind>::live(&self.log)
+        super::LiveLog::<VesselKind>::live(self.log())
     }
 }
 
-/// Refuses a lease on `host` when `home`'s live leases there that `cap` counts fill it.
-fn decide(write: &mut Write<'_>, home: &str, host: &Host, cap: Cap) -> Result<(), LogError> {
-    let live = live_leases(write, home, host, cap).map_err(LogError::new)?;
-    if live >= cap.limit {
-        return Err(LogError::new(AtCap { host: host.0.to_string(), limit: cap.limit }));
-    }
-    Ok(())
-}
-
-/// How many of `home`'s live leases on `host` `cap` counts, up to its limit.
-fn live_leases(write: &mut Write<'_>, home: &str, host: &Host, cap: Cap) -> Result<u32, StoreError> {
-    let query = VesselSpec::live_on(host, cap.of);
-    let (mut after, mut live) = (None, 0);
-    loop {
-        let page = write.page(&query, after.as_ref(), 64)?;
-        for id in page.ids {
-            let Some(vessel) = write.load::<Resource<Vessel>>(id)? else { continue };
-            if vessel.home == home && vessel.value.state().live() {
-                live += 1;
-                if live >= cap.limit {
-                    return Ok(live);
-                }
-            }
-        }
-        match page.next {
-            Some(next) => after = Some(next),
-            None => return Ok(live),
-        }
+/// The engine's realisation of a lease realised as `of`.
+pub fn realisation(of: LeaseRealisation) -> Realisation {
+    match of {
+        LeaseRealisation::HostDirect => Realisation::HostDirect,
+        LeaseRealisation::DockerPerVessel => Realisation::DockerPerVessel,
+        LeaseRealisation::Drydock => Realisation::Drydock,
     }
 }
