@@ -13,7 +13,7 @@
 //! | charter document | `manifest-reconciler` | the above; the Project delegated to; the charter Repository at its commit when the charter is a repository's |
 //! | project operations entry | `project-operations` | the Repository at the commit; the Project |
 //! | project image layer | `project-image` | the Project at the commit |
-//! | project declaration | `project-declaration` | the Repository at the commit |
+//! | project declaration | `project-declaration` | the Repository at the commit; the declaration's directory is the Project's own column |
 //! | whole-repository Project | `whole-repository-project` | none |
 //! | admission snapshot | `admission` | none |
 //! | operator apply | `operator` | none |
@@ -115,7 +115,7 @@ pub(crate) fn change_of(origin: &DefinitionOrigin, home: &str, at: Timestamp) ->
             (PROJECT_OPERATIONS, vec![item(REPOSITORY, repository, home, Some(commit)), item(PROJECT, project, home, None)])
         }
         DefinitionOrigin::ProjectImage { project, commit } => (PROJECT_IMAGE, vec![item(PROJECT, project, home, Some(commit))]),
-        DefinitionOrigin::ProjectDeclaration { repository, commit } => {
+        DefinitionOrigin::ProjectDeclaration { repository, commit, .. } => {
             (PROJECT_DECLARATION, vec![item(REPOSITORY, repository, home, Some(commit))])
         }
         DefinitionOrigin::WholeRepository => (WHOLE_REPOSITORY, Vec::new()),
@@ -276,7 +276,12 @@ pub(crate) fn origin_of(
         },
         PROJECT_DECLARATION => match named(REPOSITORY) {
             Some(repository) => {
-                DefinitionOrigin::ProjectDeclaration { repository: repository.record.name.clone(), commit: revision(repository) }
+                // The declaration's directory is the Project's own column, which its reader adds.
+                DefinitionOrigin::ProjectDeclaration {
+                    repository: repository.record.name.clone(),
+                    commit: revision(repository),
+                    directory: None,
+                }
             }
             None => DefinitionOrigin::Operator,
         },
