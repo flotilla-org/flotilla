@@ -1155,6 +1155,10 @@ pub enum CommandAction {
     ImageBuildRetry {
         name: String,
     },
+    /// Start an ad-hoc shell in an environment, at its home (`flotilla environment <env> shell`).
+    EnvironmentShell {
+        environment: String,
+    },
 
     TrackRepoPath {
         path: PathBuf,
@@ -1449,6 +1453,7 @@ impl Command {
             CommandAction::QueryImageBuild { .. } => "query image build",
             CommandAction::ImageCheck { .. } => "Checking composed image...",
             CommandAction::ImageBuildRetry { .. } => "Retrying image build...",
+            CommandAction::EnvironmentShell { .. } => "Starting environment shell...",
             CommandAction::QueryFleetList { .. } => "query fleet list",
             CommandAction::QueryCrewStalls { .. } => "query crew stalls",
             CommandAction::QueryCrewCapabilities { .. } => "query crew capabilities",
@@ -1575,6 +1580,10 @@ pub enum CommandValue {
     /// The launch an image build retry made.
     ImageBuildRetried {
         launch: String,
+    },
+    /// The terminal session a command started, by its address (`host:<home>/terminal:<launch>`).
+    TerminalStarted {
+        address: String,
     },
     FleetList(Box<FleetListResponse>),
     CrewStalls(Box<CrewStallsResponse>),

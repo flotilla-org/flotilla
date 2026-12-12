@@ -49,6 +49,7 @@ use flotilla_projections::projections_actions;
 
 mod change_stream;
 pub use change_stream::HOLD as CHANGE_STREAM_HOLD;
+mod environment_shell;
 mod generation_turnover;
 use flotilla_crew::crew_actions;
 use flotilla_crew::crew_ops::{ConvoyResumeOutcome, CrewRoutingContext, CrewService, CrewTurnDeliveryActuator, MessageAttribution};
@@ -5702,6 +5703,7 @@ impl InProcessDaemon {
             CommandAction::ProjectRefresh { .. } => return boxed_action!(admission.execute_action_project_refresh(id, &command)),
             CommandAction::ImageCheck { .. } => return boxed_action!(admission.execute_action_image_check(id, &command)),
             CommandAction::ImageBuildRetry { .. } => return boxed_action!(admission.execute_action_image_build_retry(id, &command)),
+            CommandAction::EnvironmentShell { .. } => return boxed_action!(self.execute_action_environment_shell(id, &command)),
             CommandAction::TrackRepoPath { .. } => return boxed_action!(executor.execute_action_track_repo_path(id, &command)),
             CommandAction::UntrackRepo { .. } => return boxed_action!(typed executor.execute_action_untrack_repo(id, &command)),
             CommandAction::OpenChangeRequest { .. }

@@ -1394,6 +1394,7 @@ pub(crate) fn format_command_result(result: &flotilla_protocol::commands::Comman
         }
         CommandValue::ImageBuild(build) => format!("image build {}: {} (attempt {})\n", build.name, build.phase.as_str(), build.attempt),
         CommandValue::ImageBuildRetried { launch } => format!("launched {launch}"),
+        CommandValue::TerminalStarted { address } => format!("started terminal {address}"),
         CommandValue::FleetList(fleet) => format_fleet_list_human(fleet),
         CommandValue::CrewStalls(stalls) => {
             if stalls.rows.is_empty() {
