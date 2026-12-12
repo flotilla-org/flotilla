@@ -139,7 +139,9 @@ mod tests {
     use super::*;
 
     /// Writes a byte on one end of a socket pair while a timer is due in a second, and returns how
-    /// far the paused clock had moved when a reader of the other end had it.
+    /// far the paused clock had moved when a reader of the other end had it. (Tokio 1.54 no longer
+    /// jumps the clock when I/O wakes a task, tokio-rs/tokio#8595, so only tracked traffic is
+    /// tested; tracking still holds on the older tokio a consumer may lock.)
     async fn read_after(tracked: bool) -> Duration {
         let started = Instant::now();
         let (mut writer, reader) = UnixStream::pair().expect("socket pair");
@@ -162,14 +164,6 @@ mod tests {
             writer.write_all(b"x").await.expect("write");
         }
         reading.await.expect("reader")
-    }
-
-    // Untracked, the park that wakes the reader moves the paused clock toward the next timer
-    // first: the byte arrives most of a second after it was sent. This is what tracking is for.
-    #[tokio::test(start_paused = true)]
-    async fn untracked_traffic_lets_the_paused_clock_jump_past_it() {
-        let after = read_after(false).await;
-        assert!(after > Duration::from_millis(500), "read {after:?} after it was sent");
     }
 
     // Tracked, the runtime reads it before its clock may move.
