@@ -153,7 +153,8 @@ impl InProcessDaemon {
             | A::ProjectRegister { .. }
             | A::TrackRepoPath { .. }
             | A::UntrackRepo { .. }
-            | A::Refresh { .. } => TargetReason::LocalMutation,
+            | A::Refresh { .. }
+            | A::EnvironmentShell { .. } => TargetReason::LocalMutation,
         };
 
         let host = match action {

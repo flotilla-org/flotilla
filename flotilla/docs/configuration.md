@@ -954,6 +954,11 @@ matches. `--json` prints the session selected without viewing it.
 
 Attach reads this host's daemon and Tender, so it refuses a remote `--daemon` endpoint.
 
+`flotilla environment ENV shell` starts a login shell in a live environment, at the
+environment's home, as a terminal session in no vessel (in its `cleat` pool), then views it
+as `flotilla attach` does. An unknown or not-live environment is refused, naming why. `--json`
+prints the new session's address without viewing it.
+
 ## Message adoption gate
 
 Before rolling a generation that retires Message adoption shims, run the candidate

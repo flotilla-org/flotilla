@@ -210,6 +210,10 @@ pub fn handle_result(result: CommandValue, app: &mut App) {
             tracing::warn!("query result reached TUI handler — should be handled by CLI");
         }
         CommandValue::IssuePage(_) | CommandValue::IssuesByIds { .. } => {}
+        CommandValue::TerminalStarted { address } => {
+            info!(%address, "terminal started");
+            app.set_status_message(Some(format!("Terminal started: {address}")));
+        }
         CommandValue::ConvoyCreated { name } => {
             info!(%name, "convoy created");
             app.set_status_message(Some(format!("Convoy created: {name}")));

@@ -22,6 +22,8 @@ pub struct EnvironmentNoun {
 
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum EnvironmentVerb {
+    /// Start an ad-hoc shell in the environment and attach to it
+    Shell,
     /// Refresh environment data
     Refresh { repo: Option<String> },
     /// Route a command to an environment (captures remaining args)
@@ -33,6 +35,19 @@ impl EnvironmentNoun {
     pub fn resolve(self) -> Result<Resolved, String> {
         let subject = self.subjects.resolve()?.map(|subject| subject.value);
         match (subject, self.verb) {
+            (Some(subject), Some(EnvironmentVerb::Shell)) => {
+                let environment_id = EnvironmentId::parse(&subject)?;
+                Ok(Resolved::NeedsContext {
+                    command: Command {
+                        node_id: None,
+                        provisioning_target: None,
+                        context_repo: None,
+                        action: CommandAction::EnvironmentShell { environment: environment_id.canonical_string() },
+                    },
+                    repo: RepoContext::None,
+                    host: HostResolution::ExplicitEnvironment(environment_id),
+                })
+            }
             (Some(subject), Some(EnvironmentVerb::Refresh { repo })) => {
                 let environment_id = EnvironmentId::parse(&subject)?;
                 Ok(Resolved::NeedsContext {
@@ -63,7 +78,7 @@ impl EnvironmentNoun {
                 resolved.set_explicit_environment(environment_id);
                 Ok(resolved)
             }
-            (None, Some(EnvironmentVerb::Refresh { .. } | EnvironmentVerb::Route(_))) => {
+            (None, Some(EnvironmentVerb::Shell | EnvironmentVerb::Refresh { .. } | EnvironmentVerb::Route(_))) => {
                 Err("environment command requires an environment id subject".into())
             }
             (_, None) => Err("missing environment command".into()),
@@ -77,6 +92,7 @@ impl fmt::Display for EnvironmentNoun {
         self.subjects.write(f)?;
         if let Some(verb) = &self.verb {
             match verb {
+                EnvironmentVerb::Shell => write!(f, " shell")?,
                 EnvironmentVerb::Refresh { repo } => {
                     write!(f, " refresh")?;
                     if let Some(repo) = repo {
@@ -107,6 +123,19 @@ mod tests {
 
     fn parse(args: &[&str]) -> EnvironmentNoun {
         EnvironmentNoun::try_parse_from(args).expect("should parse")
+    }
+
+    // A shell is started at the environment's home; a missing subject fails before any daemon.
+    #[test]
+    fn shell_resolves_to_a_shell_started_at_the_environments_home() {
+        let resolved = parse(&["environment", "prov:crew-one", "shell"]).resolve().expect("resolve");
+        crate::test_utils::assert_needs_context(
+            resolved,
+            CommandAction::EnvironmentShell { environment: "prov:crew-one".into() },
+            RepoContext::None,
+            HostResolution::ExplicitEnvironment(EnvironmentId::new("crew-one")),
+        );
+        assert!(parse(&["environment", "shell"]).resolve().is_err());
     }
 
     #[test]
