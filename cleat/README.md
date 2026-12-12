@@ -124,21 +124,18 @@ for ownership, resource limits and the provider ABI / packet protocol rollout.
 
 ## Development
 
-Development builds use Ghostty by default. The explicit `--no-default-features` build is available for work on the Rust-only placeholder path.
+Default builds use the Rust-only placeholder engine for development and testing. The plain workspace test suite exercises the placeholder engine. Prepare Ghostty and repeat the workspace tests with `--features ghostty-vt` to exercise the functional terminal paths.
 
 ```bash
-./tools/prepare-ghostty-vt.sh   # once per checkout (fetches + builds the pinned Ghostty VT)
 cargo build --locked
-cargo +nightly-2026-03-12 fmt --check
+cargo fmt --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-The `ghostty-vt` feature is a **default feature**: a plain `cargo build` produces a functional binary, and fails with an actionable message if the prepared Ghostty install is missing. Build the VT-less variant (placeholder engine, testing only) with `--no-default-features`.
-
 ## Functional Ghostty Build
 
-Use the repo-local helper to fetch the pinned Ghostty ref and build a local install prefix under `.tools/`; `ghostty-vt` is enabled by default, so a normal build picks it up.
+Use the repo-local helper to fetch the pinned Ghostty ref and build a local install prefix under `.tools/`. The Unix release installer, `tools/install.sh`, enables `ghostty-vt` and uses `jq` to locate the Cargo build output.
 
 ```bash
 ./tools/prepare-ghostty-vt.sh
@@ -146,16 +143,16 @@ Use the repo-local helper to fetch the pinned Ghostty ref and build a local inst
 
 On **Linux** and **macOS**:
 ```bash
-cargo build -p cleat --locked
-cargo test -p cleat --locked
+cargo build -p cleat --locked --features ghostty-vt
+cargo test -p cleat --locked --features ghostty-vt
 ```
 
 On **Windows**:
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\prepare-ghostty-vt.ps1
 $env:CLEAT_GHOSTTY_PREFIX = (Resolve-Path .tools\ghostty-install).Path
-cargo build -p cleat --locked
-cargo test -p cleat --locked
+cargo build -p cleat --locked --features ghostty-vt
+cargo test -p cleat --locked --features ghostty-vt
 ```
 
 The helpers read pinned inputs from [`tools/ghostty-toolchain.toml`](tools/ghostty-toolchain.toml), verify or install Zig `0.16.0`, clone or refresh Ghostty into `.tools/ghostty-src`, and install the Ghostty VT headers and libraries into `.tools/ghostty-install`.

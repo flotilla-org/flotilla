@@ -182,16 +182,19 @@ fn run_exited_session_scenario(backend: u32) {
             ..Default::default()
         });
         assert!(!provider.is_null());
-        let session = cleat_session_create(provider, &CleatSessionDesc {
-            cols: 109,
-            rows: 25,
-            vt_engine: CLEAT_PROVIDER_VT_GHOSTTY,
-            id: b"exited".as_ptr(),
-            id_len: 6,
-            command: command.as_ptr(),
-            command_len: command.len(),
-            ..Default::default()
-        });
+        let session = cleat_session_create(
+            provider,
+            &CleatSessionDesc {
+                cols: 109,
+                rows: 25,
+                vt_engine: CLEAT_PROVIDER_VT_GHOSTTY,
+                id: b"exited".as_ptr(),
+                id_len: 6,
+                command: command.as_ptr(),
+                command_len: command.len(),
+                ..Default::default()
+            },
+        );
         assert!(!session.is_null());
         let mut client = Client { session, frame: Frame::default(), generation: 0 };
         if backend == CLEAT_PROVIDER_BACKEND_DAEMON {

@@ -840,11 +840,11 @@ fn write_redirect(stream: &mut SessionStream, redirect: &SessionRedirect, stale_
     } else {
         format!("session {} moved to {} (hosting epoch {})", redirect.session_id, redirect.address, redirect.hosting_epoch)
     };
-    http_uds::write_json(stream, StatusCode::MISDIRECTED_REQUEST, &http_uds::RedirectResponse {
-        error,
-        redirect: redirect.clone(),
-        stale_holder,
-    })
+    http_uds::write_json(
+        stream,
+        StatusCode::MISDIRECTED_REQUEST,
+        &http_uds::RedirectResponse { error, redirect: redirect.clone(), stale_holder },
+    )
 }
 
 pub(super) fn write_stale_holder(stream: &mut SessionStream, id: &str, current: u64, held: u64) -> std::io::Result<()> {

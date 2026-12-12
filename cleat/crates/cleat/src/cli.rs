@@ -1005,12 +1005,14 @@ fn execute_local(cli: Cli, service: &SessionService) -> ExecResult {
                 Ok(handlers) => handlers,
                 Err(e) => return ExecResult::Err(e),
             };
-            let (_attached, guard) = match service.attach(id, vt, cwd, cmd, no_create, AttachOptions {
-                record: record.enabled(),
-                identity: attachment.resolve(),
-                strict,
-                take,
-            }) {
+            let (_attached, guard) = match service.attach(
+                id,
+                vt,
+                cwd,
+                cmd,
+                no_create,
+                AttachOptions { record: record.enabled(), identity: attachment.resolve(), strict, take },
+            ) {
                 Ok(v) => v,
                 Err(e) => return ExecResult::Err(e),
             };
@@ -1465,17 +1467,20 @@ fn execute_local(cli: Cli, service: &SessionService) -> ExecResult {
                 None => None,
             };
             let guarded = selector.is_some();
-            match service.send_transaction(&id, &http_uds::InputRequest::Send {
-                text,
-                submit,
-                no_enter: no_enter || paste,
-                paste,
-                controller_idle_ms,
-                selector,
-                marker_name: mark_before,
-                acknowledge: ack,
-                key,
-            }) {
+            match service.send_transaction(
+                &id,
+                &http_uds::InputRequest::Send {
+                    text,
+                    submit,
+                    no_enter: no_enter || paste,
+                    paste,
+                    controller_idle_ms,
+                    selector,
+                    marker_name: mark_before,
+                    acknowledge: ack,
+                    key,
+                },
+            ) {
                 Ok(outcome) => match outcome.already_submitted_at {
                     Some(at) => ExecResult::Ok(Some(format!("already {at}"))),
                     None => ExecResult::Ok(outcome.marker_offset.map(|offset| offset.to_string())),
@@ -1491,11 +1496,9 @@ fn execute_local(cli: Cli, service: &SessionService) -> ExecResult {
                 Ok(ms) => ms,
                 Err(error) => return ExecResult::Err(error),
             };
-            match service.send_transaction(&id, &http_uds::InputRequest::GuardedClear {
-                draft,
-                controller_idle_ms,
-                marker_name: mark_before,
-            }) {
+            match service
+                .send_transaction(&id, &http_uds::InputRequest::GuardedClear { draft, controller_idle_ms, marker_name: mark_before })
+            {
                 Ok(outcome) => ExecResult::Ok(outcome.marker_offset.map(|offset| offset.to_string())),
                 Err(error) => {
                     ExecResult::Exit { code: if error.status == 409 { 1 } else { 2 }, message: Some(error.to_string()), output: None }

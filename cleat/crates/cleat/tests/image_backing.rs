@@ -59,15 +59,18 @@ impl Fixture {
         };
         assert!(!provider.is_null());
         let session = unsafe {
-            cleat_session_create(provider, &CleatSessionDesc {
-                cols: 80,
-                rows: 24,
-                id: b"image".as_ptr(),
-                id_len: 5,
-                command: b"cat".as_ptr(),
-                command_len: 3,
-                ..Default::default()
-            })
+            cleat_session_create(
+                provider,
+                &CleatSessionDesc {
+                    cols: 80,
+                    rows: 24,
+                    id: b"image".as_ptr(),
+                    id_len: 5,
+                    command: b"cat".as_ptr(),
+                    command_len: 3,
+                    ..Default::default()
+                },
+            )
         };
         assert!(!session.is_null());
         wait(|| unsafe { cleat_session_role(session) == CLEAT_ROLE_CONTROLLER });

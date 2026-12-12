@@ -164,13 +164,11 @@ fn output_admission_rejects_old_clients_and_one_row_self_feedback_before_side_ef
     PacketFrame::read(&mut packet).unwrap();
     PacketFrame::read(&mut packet).unwrap();
     for role in [ChannelRole::Controller, ChannelRole::Watcher] {
-        PacketFrame::new(CHANNEL_CONTROL, MSG_CONTROL_OPEN_CHANNEL, &OpenChannel {
-            channel: 1,
-            session_id: "same".into(),
-            role,
-            take: true,
-            identity: AttachmentIdentity::default(),
-        })
+        PacketFrame::new(
+            CHANNEL_CONTROL,
+            MSG_CONTROL_OPEN_CHANNEL,
+            &OpenChannel { channel: 1, session_id: "same".into(), role, take: true, identity: AttachmentIdentity::default() },
+        )
         .unwrap()
         .write(&mut packet)
         .unwrap();
@@ -339,13 +337,17 @@ fn output_admission_packet_watcher_blocks_reverse_stream_until_channel_close() {
     assert!(head.starts_with("HTTP/1.1 101"), "{head}");
     PacketFrame::read(&mut packet).unwrap();
     PacketFrame::read(&mut packet).unwrap();
-    PacketFrame::new(CHANNEL_CONTROL, MSG_CONTROL_OPEN_CHANNEL, &OpenChannel {
-        channel: 1,
-        session_id: "same".into(),
-        role: ChannelRole::Watcher,
-        take: false,
-        identity: AttachmentIdentity::default(),
-    })
+    PacketFrame::new(
+        CHANNEL_CONTROL,
+        MSG_CONTROL_OPEN_CHANNEL,
+        &OpenChannel {
+            channel: 1,
+            session_id: "same".into(),
+            role: ChannelRole::Watcher,
+            take: false,
+            identity: AttachmentIdentity::default(),
+        },
+    )
     .unwrap()
     .write(&mut packet)
     .unwrap();
@@ -375,13 +377,17 @@ fn output_admission_failed_packet_open_does_not_leave_a_lease() {
     assert!(head.starts_with("HTTP/1.1 101"), "{head}");
     PacketFrame::read(&mut packet).unwrap();
     PacketFrame::read(&mut packet).unwrap();
-    PacketFrame::new(CHANNEL_CONTROL, MSG_CONTROL_OPEN_CHANNEL, &OpenChannel {
-        channel: 1,
-        session_id: "same".into(),
-        role: ChannelRole::Watcher,
-        take: false,
-        identity: AttachmentIdentity::default(),
-    })
+    PacketFrame::new(
+        CHANNEL_CONTROL,
+        MSG_CONTROL_OPEN_CHANNEL,
+        &OpenChannel {
+            channel: 1,
+            session_id: "same".into(),
+            role: ChannelRole::Watcher,
+            take: false,
+            identity: AttachmentIdentity::default(),
+        },
+    )
     .unwrap()
     .write(&mut packet)
     .unwrap();

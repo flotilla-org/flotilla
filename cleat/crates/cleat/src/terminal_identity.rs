@@ -105,11 +105,10 @@ mod tests {
             assert_eq!(identity.program, Some("ghostty"));
             assert_eq!(identity.color, Some("truecolor"));
         }
-        assert_eq!(select(VtEngineKind::Passthrough, |_| panic!("no probe for placeholder")), TerminalIdentity {
-            term: "dumb",
-            program: None,
-            color: None
-        });
+        assert_eq!(
+            select(VtEngineKind::Passthrough, |_| panic!("no probe for placeholder")),
+            TerminalIdentity { term: "dumb", program: None, color: None }
+        );
     }
     #[test]
     fn explicit_overrides_win_and_skip_terminfo_lookup() {

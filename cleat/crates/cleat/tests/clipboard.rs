@@ -65,17 +65,20 @@ impl Fixture {
     }
     fn create(&mut self, id: &[u8], command: &[u8]) -> *mut CleatSession {
         let session = unsafe {
-            cleat_session_create(self.provider, &CleatSessionDesc {
-                cols: 80,
-                rows: 24,
-                vt_engine: CLEAT_PROVIDER_VT_GHOSTTY,
-                id: id.as_ptr(),
-                id_len: id.len(),
-                command: command.as_ptr(),
-                command_len: command.len(),
-                record: true,
-                ..Default::default()
-            })
+            cleat_session_create(
+                self.provider,
+                &CleatSessionDesc {
+                    cols: 80,
+                    rows: 24,
+                    vt_engine: CLEAT_PROVIDER_VT_GHOSTTY,
+                    id: id.as_ptr(),
+                    id_len: id.len(),
+                    command: command.as_ptr(),
+                    command_len: command.len(),
+                    record: true,
+                    ..Default::default()
+                },
+            )
         };
         assert!(!session.is_null());
         self.sessions.push(session);
@@ -83,14 +86,10 @@ impl Fixture {
     }
     fn attach(&mut self, id: &[u8], role: u32) -> *mut CleatSession {
         let session = unsafe {
-            cleat_session_attach(self.provider, &CleatSessionDesc {
-                cols: 80,
-                rows: 24,
-                id: id.as_ptr(),
-                id_len: id.len(),
-                role,
-                ..Default::default()
-            })
+            cleat_session_attach(
+                self.provider,
+                &CleatSessionDesc { cols: 80, rows: 24, id: id.as_ptr(), id_len: id.len(), role, ..Default::default() },
+            )
         };
         assert!(!session.is_null());
         self.sessions.push(session);

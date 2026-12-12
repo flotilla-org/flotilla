@@ -2,9 +2,10 @@
 
 ## Test Command Defaults
 
-- CI parity (format): `cargo +nightly-2026-03-12 fmt --check`
+- CI parity (format): `cargo fmt --check` with the pinned stable toolchain. Maintain import grouping during review because stable rustfmt does not enforce groups.
 - CI parity (clippy): `cargo clippy --workspace --all-targets --locked -- -D warnings`
 - CI parity (test): `cargo test --workspace --locked`
+- CI parity (Linux Ghostty VT): after preparing Ghostty, repeat Clippy and tests with `--features ghostty-vt`.
 - CI parity (Windows clippy): `cargo clippy --workspace --all-targets --locked --no-default-features -- -D warnings` and, after preparing Ghostty, `cargo clippy --workspace --all-targets --locked --features cleat/ghostty-vt -- -D warnings`. Linux Clippy never compiles `#[cfg(windows)]` code.
 - CI parity (Windows Ghostty VT): `powershell -NoProfile -ExecutionPolicy Bypass -File tools\prepare-ghostty-vt.ps1`, then `cargo build -p cleat --locked --features ghostty-vt` and `cargo test --workspace --locked --features cleat/ghostty-vt`
 

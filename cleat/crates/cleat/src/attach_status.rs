@@ -196,11 +196,14 @@ fn encode(record: &ProgramStatusRecord) -> Option<Vec<u8>> {
         out.push_str(&format!(":app={}", record.app));
     }
     if let Some(kind) = record.kind {
-        out.push_str(&format!(":kind={}", match kind {
-            crate::program_status::ProgramKind::Permission => "permission",
-            crate::program_status::ProgramKind::Question => "question",
-            crate::program_status::ProgramKind::Auth => "auth",
-        }));
+        out.push_str(&format!(
+            ":kind={}",
+            match kind {
+                crate::program_status::ProgramKind::Permission => "permission",
+                crate::program_status::ProgramKind::Question => "question",
+                crate::program_status::ProgramKind::Auth => "auth",
+            }
+        ));
     }
     if let Some(progress) = record.progress {
         out.push_str(&format!(":progress={progress}"));

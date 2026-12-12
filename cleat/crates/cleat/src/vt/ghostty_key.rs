@@ -77,11 +77,14 @@ impl KeyEncoder {
             // by text production. Encode the remaining Alt as a terminal modifier.
             let option_as_alt: u32 = 1;
             ghostty_key_encoder_setopt(self.encoder, 6, (&option_as_alt as *const u32).cast());
-            ghostty_key_event_set_action(self.event, match input.action {
-                TerminalKeyAction::Release => 0,
-                TerminalKeyAction::Press => 1,
-                TerminalKeyAction::Repeat => 2,
-            });
+            ghostty_key_event_set_action(
+                self.event,
+                match input.action {
+                    TerminalKeyAction::Release => 0,
+                    TerminalKeyAction::Press => 1,
+                    TerminalKeyAction::Repeat => 2,
+                },
+            );
             ghostty_key_event_set_key(self.event, key);
             ghostty_key_event_set_mods(self.event, input.modifiers.bits());
             ghostty_key_event_set_consumed_mods(self.event, input.consumed_modifiers.bits());

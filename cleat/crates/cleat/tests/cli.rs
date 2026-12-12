@@ -64,36 +64,39 @@ fn daemon_target_resolution_prefers_source_session_over_ambient() {
 fn help_lists_expected_subcommands() {
     let command = Cli::command();
     let subcommands: Vec<_> = command.get_subcommands().filter(|sub| !sub.is_hide_set()).map(|sub| sub.get_name().to_string()).collect();
-    assert_eq!(subcommands, vec![
-        "attach",
-        "watch",
-        "packets",
-        "proxy",
-        "launch",
-        "list",
-        "server",
-        "version",
-        "daemons",
-        "tag",
-        "recognizer",
-        "capture",
-        "transcript",
-        "replay",
-        "detach",
-        "kill",
-        "send-keys",
-        "inspect",
-        "signal",
-        "record",
-        "mark",
-        "send",
-        "clear-composer",
-        "interrupt",
-        "escape",
-        "wait",
-        "expect",
-        "transfer"
-    ]);
+    assert_eq!(
+        subcommands,
+        vec![
+            "attach",
+            "watch",
+            "packets",
+            "proxy",
+            "launch",
+            "list",
+            "server",
+            "version",
+            "daemons",
+            "tag",
+            "recognizer",
+            "capture",
+            "transcript",
+            "replay",
+            "detach",
+            "kill",
+            "send-keys",
+            "inspect",
+            "signal",
+            "record",
+            "mark",
+            "send",
+            "clear-composer",
+            "interrupt",
+            "escape",
+            "wait",
+            "expect",
+            "transfer"
+        ]
+    );
     assert!(!subcommands.contains(&"create".to_string()), "create should not be visible in help");
 }
 
@@ -124,63 +127,75 @@ fn help_surfaces_vt_support_policy() {
 #[test]
 fn attach_command_parses() {
     let cli = Cli::try_parse_from(["cleat", "attach", "demo"]).expect("attach positional parses");
-    assert_eq!(cli.command, Command::Attach {
-        program_status: cleat::attach_status::ProgramStatusMode::Auto,
-        id: Some("demo".into()),
-        connection: ConnectionOptions::default(),
-        vt: None,
-        cwd: None,
-        cmd: None,
-        strict: false,
-        take: false,
-        attachment: AttachmentFlags::default(),
-        record: RecordFlags::default()
-    });
+    assert_eq!(
+        cli.command,
+        Command::Attach {
+            program_status: cleat::attach_status::ProgramStatusMode::Auto,
+            id: Some("demo".into()),
+            connection: ConnectionOptions::default(),
+            vt: None,
+            cwd: None,
+            cmd: None,
+            strict: false,
+            take: false,
+            attachment: AttachmentFlags::default(),
+            record: RecordFlags::default()
+        }
+    );
 }
 
 #[test]
 fn attach_command_parses_no_create() {
     let cli = Cli::try_parse_from(["cleat", "attach", "--no-create", "demo"]).expect("attach --no-create parses");
-    assert_eq!(cli.command, Command::Attach {
-        program_status: cleat::attach_status::ProgramStatusMode::Auto,
-        id: Some("demo".into()),
-        connection: ConnectionOptions { socket: None, no_create: true },
-        vt: None,
-        cwd: None,
-        cmd: None,
-        strict: false,
-        take: false,
-        attachment: AttachmentFlags::default(),
-        record: RecordFlags::default()
-    });
+    assert_eq!(
+        cli.command,
+        Command::Attach {
+            program_status: cleat::attach_status::ProgramStatusMode::Auto,
+            id: Some("demo".into()),
+            connection: ConnectionOptions { socket: None, no_create: true },
+            vt: None,
+            cwd: None,
+            cmd: None,
+            strict: false,
+            take: false,
+            attachment: AttachmentFlags::default(),
+            record: RecordFlags::default()
+        }
+    );
 }
 
 #[test]
 fn attach_command_parses_vt() {
     let cli = Cli::try_parse_from(["cleat", "attach", "--vt", "passthrough", "demo"]).expect("attach --vt parses");
-    assert_eq!(cli.command, Command::Attach {
-        program_status: cleat::attach_status::ProgramStatusMode::Auto,
-        id: Some("demo".into()),
-        connection: ConnectionOptions::default(),
-        vt: Some(VtEngineKind::Passthrough),
-        cwd: None,
-        cmd: None,
-        strict: false,
-        take: false,
-        attachment: AttachmentFlags::default(),
-        record: RecordFlags::default()
-    });
+    assert_eq!(
+        cli.command,
+        Command::Attach {
+            program_status: cleat::attach_status::ProgramStatusMode::Auto,
+            id: Some("demo".into()),
+            connection: ConnectionOptions::default(),
+            vt: Some(VtEngineKind::Passthrough),
+            cwd: None,
+            cmd: None,
+            strict: false,
+            take: false,
+            attachment: AttachmentFlags::default(),
+            record: RecordFlags::default()
+        }
+    );
 }
 
 #[test]
 fn watch_command_parses() {
     let cli = Cli::try_parse_from(["cleat", "watch", "demo"]).expect("watch parses");
-    assert_eq!(cli.command, Command::Watch {
-        program_status: cleat::attach_status::ProgramStatusMode::Auto,
-        id: "demo".into(),
-        connection: ConnectionOptions::default(),
-        attachment: AttachmentFlags::default()
-    });
+    assert_eq!(
+        cli.command,
+        Command::Watch {
+            program_status: cleat::attach_status::ProgramStatusMode::Auto,
+            id: "demo".into(),
+            connection: ConnectionOptions::default(),
+            attachment: AttachmentFlags::default()
+        }
+    );
 }
 
 #[test]
@@ -210,21 +225,24 @@ fn attach_command_rejects_strict_with_take() {
 #[test]
 fn launch_command_parses() {
     let cli = Cli::try_parse_from(["cleat", "launch", "--cmd", "bash"]).expect("launch parses");
-    assert_eq!(cli.command, Command::Launch {
-        recognizer: None,
-        id: None,
-        from: None,
-        json: false,
-        size: None,
-        vt: None,
-        cwd: None,
-        cmd: Some("bash".into()),
-        tags: Vec::new(),
-        env_clear: false,
-        environment: Vec::new(),
-        record: RecordFlags::default(),
-        argv: Vec::new()
-    });
+    assert_eq!(
+        cli.command,
+        Command::Launch {
+            recognizer: None,
+            id: None,
+            from: None,
+            json: false,
+            size: None,
+            vt: None,
+            cwd: None,
+            cmd: Some("bash".into()),
+            tags: Vec::new(),
+            env_clear: false,
+            environment: Vec::new(),
+            record: RecordFlags::default(),
+            argv: Vec::new()
+        }
+    );
 }
 
 // `launch` takes its argv only after `--`, verbatim (hyphenated words
@@ -287,21 +305,24 @@ fn launch_command_rejects_invalid_size() {
 #[test]
 fn launch_command_parses_positional_name() {
     let cli = Cli::try_parse_from(["cleat", "launch", "demo", "--cmd", "bash"]).expect("launch positional parses");
-    assert_eq!(cli.command, Command::Launch {
-        recognizer: None,
-        id: Some("demo".into()),
-        from: None,
-        json: false,
-        size: None,
-        vt: None,
-        cwd: None,
-        cmd: Some("bash".into()),
-        tags: Vec::new(),
-        env_clear: false,
-        environment: Vec::new(),
-        record: RecordFlags::default(),
-        argv: Vec::new()
-    });
+    assert_eq!(
+        cli.command,
+        Command::Launch {
+            recognizer: None,
+            id: Some("demo".into()),
+            from: None,
+            json: false,
+            size: None,
+            vt: None,
+            cwd: None,
+            cmd: Some("bash".into()),
+            tags: Vec::new(),
+            env_clear: false,
+            environment: Vec::new(),
+            record: RecordFlags::default(),
+            argv: Vec::new()
+        }
+    );
 }
 
 #[test]
@@ -341,61 +362,70 @@ fn launch_command_rejects_reserved_environment_entry() {
 #[test]
 fn launch_command_parses_json() {
     let cli = Cli::try_parse_from(["cleat", "launch", "--json", "demo"]).expect("launch --json parses");
-    assert_eq!(cli.command, Command::Launch {
-        recognizer: None,
-        id: Some("demo".into()),
-        from: None,
-        json: true,
-        size: None,
-        vt: None,
-        cwd: None,
-        cmd: None,
-        tags: Vec::new(),
-        env_clear: false,
-        environment: Vec::new(),
-        record: RecordFlags::default(),
-        argv: Vec::new()
-    });
+    assert_eq!(
+        cli.command,
+        Command::Launch {
+            recognizer: None,
+            id: Some("demo".into()),
+            from: None,
+            json: true,
+            size: None,
+            vt: None,
+            cwd: None,
+            cmd: None,
+            tags: Vec::new(),
+            env_clear: false,
+            environment: Vec::new(),
+            record: RecordFlags::default(),
+            argv: Vec::new()
+        }
+    );
 }
 
 #[test]
 fn launch_command_parses_vt() {
     let cli = Cli::try_parse_from(["cleat", "launch", "--vt", "ghostty", "demo"]).expect("launch --vt parses");
-    assert_eq!(cli.command, Command::Launch {
-        recognizer: None,
-        id: Some("demo".into()),
-        from: None,
-        json: false,
-        size: None,
-        vt: Some(VtEngineKind::Ghostty),
-        cwd: None,
-        cmd: None,
-        tags: Vec::new(),
-        env_clear: false,
-        environment: Vec::new(),
-        record: RecordFlags::default(),
-        argv: Vec::new()
-    });
+    assert_eq!(
+        cli.command,
+        Command::Launch {
+            recognizer: None,
+            id: Some("demo".into()),
+            from: None,
+            json: false,
+            size: None,
+            vt: Some(VtEngineKind::Ghostty),
+            cwd: None,
+            cmd: None,
+            tags: Vec::new(),
+            env_clear: false,
+            environment: Vec::new(),
+            record: RecordFlags::default(),
+            argv: Vec::new()
+        }
+    );
 }
 
 #[test]
 fn create_alias_still_parses_as_launch() {
     let cli = Cli::try_parse_from(["cleat", "create", "--cmd", "bash"]).expect("create alias parses");
-    assert_eq!(cli.command, Command::Launch {
-        recognizer: None,
-        id: None,
-        from: None,
-        json: false,
-        size: None,
-        vt: None,
-        cwd: None,
-        cmd: Some("bash".into()),
-        tags: Vec::new(),
-        env_clear: false,
-        environment: Vec::new(),
-        record: RecordFlags::default(),
-        argv: Vec::new()
-    });
+    assert_eq!(
+        cli.command,
+        Command::Launch {
+            recognizer: None,
+            id: None,
+            from: None,
+            json: false,
+            size: None,
+            vt: None,
+            cwd: None,
+            cmd: Some("bash".into()),
+            tags: Vec::new(),
+            env_clear: false,
+            environment: Vec::new(),
+            record: RecordFlags::default(),
+            argv: Vec::new()
+        }
+    );
 }
 
 #[test]
@@ -414,12 +444,10 @@ fn list_command_parses_json() {
 fn list_command_parses_watch_and_selectors() {
     let cli =
         Cli::try_parse_from(["cleat", "list", "--watch", "--selector", "role=impl", "--selector", "task=99"]).expect("list watch parses");
-    assert_eq!(cli.command, Command::List {
-        json: false,
-        watch: true,
-        all: false,
-        selectors: vec!["role=impl".to_string(), "task=99".to_string()]
-    });
+    assert_eq!(
+        cli.command,
+        Command::List { json: false, watch: true, all: false, selectors: vec!["role=impl".to_string(), "task=99".to_string()] }
+    );
 }
 
 #[test]
@@ -467,53 +495,51 @@ fn kill_purge_command_parses() {
 #[test]
 fn send_keys_command_parses() {
     let cli = Cli::try_parse_from(["cleat", "send-keys", "demo", "Enter"]).expect("send-keys parses");
-    assert_eq!(cli.command, Command::SendKeys {
-        id: "demo".into(),
-        literal: false,
-        hex: false,
-        repeat: 1,
-        keys: vec!["Enter".into()],
-        mark_before: None
-    });
+    assert_eq!(
+        cli.command,
+        Command::SendKeys { id: "demo".into(), literal: false, hex: false, repeat: 1, keys: vec!["Enter".into()], mark_before: None }
+    );
 }
 
 #[test]
 fn send_keys_command_parses_literal_mode() {
     let cli = Cli::try_parse_from(["cleat", "send-keys", "-l", "demo", "hello", "world"]).expect("send-keys -l parses");
-    assert_eq!(cli.command, Command::SendKeys {
-        id: "demo".into(),
-        literal: true,
-        hex: false,
-        repeat: 1,
-        keys: vec!["hello".into(), "world".into()],
-        mark_before: None,
-    });
+    assert_eq!(
+        cli.command,
+        Command::SendKeys {
+            id: "demo".into(),
+            literal: true,
+            hex: false,
+            repeat: 1,
+            keys: vec!["hello".into(), "world".into()],
+            mark_before: None,
+        }
+    );
 }
 
 #[test]
 fn send_keys_command_parses_hex_mode() {
     let cli = Cli::try_parse_from(["cleat", "send-keys", "-H", "demo", "41", "0a"]).expect("send-keys -H parses");
-    assert_eq!(cli.command, Command::SendKeys {
-        id: "demo".into(),
-        literal: false,
-        hex: true,
-        repeat: 1,
-        keys: vec!["41".into(), "0a".into()],
-        mark_before: None,
-    });
+    assert_eq!(
+        cli.command,
+        Command::SendKeys {
+            id: "demo".into(),
+            literal: false,
+            hex: true,
+            repeat: 1,
+            keys: vec!["41".into(), "0a".into()],
+            mark_before: None,
+        }
+    );
 }
 
 #[test]
 fn send_keys_command_parses_repeat() {
     let cli = Cli::try_parse_from(["cleat", "send-keys", "-N", "3", "demo", "C-l"]).expect("send-keys -N parses");
-    assert_eq!(cli.command, Command::SendKeys {
-        id: "demo".into(),
-        literal: false,
-        hex: false,
-        repeat: 3,
-        keys: vec!["C-l".into()],
-        mark_before: None
-    });
+    assert_eq!(
+        cli.command,
+        Command::SendKeys { id: "demo".into(), literal: false, hex: false, repeat: 3, keys: vec!["C-l".into()], mark_before: None }
+    );
 }
 
 #[test]
@@ -647,46 +673,55 @@ fn mark_without_name_still_works() {
 #[test]
 fn transcript_with_since_marker_parses() {
     let cli = Cli::try_parse_from(["cleat", "transcript", "sess", "--since-marker", "m1"]).expect("parse");
-    assert_eq!(cli.command, Command::Transcript {
-        id: "sess".into(),
-        since: None,
-        since_marker: Some("m1".into()),
-        until: None,
-        until_marker: None,
-        until_next_marker: false,
-        until_idle: None,
-        raw: false,
-    });
+    assert_eq!(
+        cli.command,
+        Command::Transcript {
+            id: "sess".into(),
+            since: None,
+            since_marker: Some("m1".into()),
+            until: None,
+            until_marker: None,
+            until_next_marker: false,
+            until_idle: None,
+            raw: false,
+        }
+    );
 }
 
 #[test]
 fn transcript_with_since_offset_parses() {
     let cli = Cli::try_parse_from(["cleat", "transcript", "sess", "--since", "500"]).expect("parse");
-    assert_eq!(cli.command, Command::Transcript {
-        id: "sess".into(),
-        since: Some(500),
-        since_marker: None,
-        until: None,
-        until_marker: None,
-        until_next_marker: false,
-        until_idle: None,
-        raw: false,
-    });
+    assert_eq!(
+        cli.command,
+        Command::Transcript {
+            id: "sess".into(),
+            since: Some(500),
+            since_marker: None,
+            until: None,
+            until_marker: None,
+            until_next_marker: false,
+            until_idle: None,
+            raw: false,
+        }
+    );
 }
 
 #[test]
 fn transcript_with_raw_parses() {
     let cli = Cli::try_parse_from(["cleat", "transcript", "sess", "--since-marker", "m1", "--raw"]).expect("parse");
-    assert_eq!(cli.command, Command::Transcript {
-        id: "sess".into(),
-        since: None,
-        since_marker: Some("m1".into()),
-        until: None,
-        until_marker: None,
-        until_next_marker: false,
-        until_idle: None,
-        raw: true,
-    });
+    assert_eq!(
+        cli.command,
+        Command::Transcript {
+            id: "sess".into(),
+            since: None,
+            since_marker: Some("m1".into()),
+            until: None,
+            until_marker: None,
+            until_next_marker: false,
+            until_idle: None,
+            raw: true,
+        }
+    );
 }
 
 #[test]
@@ -711,61 +746,73 @@ fn transcript_since_and_since_marker_are_mutually_exclusive() {
 #[test]
 fn transcript_with_until_offset_parses() {
     let cli = Cli::try_parse_from(["cleat", "transcript", "sess", "--since", "0", "--until", "1000"]).expect("parse");
-    assert_eq!(cli.command, Command::Transcript {
-        id: "sess".into(),
-        since: Some(0),
-        since_marker: None,
-        until: Some(1000),
-        until_marker: None,
-        until_next_marker: false,
-        until_idle: None,
-        raw: false,
-    });
+    assert_eq!(
+        cli.command,
+        Command::Transcript {
+            id: "sess".into(),
+            since: Some(0),
+            since_marker: None,
+            until: Some(1000),
+            until_marker: None,
+            until_next_marker: false,
+            until_idle: None,
+            raw: false,
+        }
+    );
 }
 
 #[test]
 fn transcript_with_until_marker_parses() {
     let cli = Cli::try_parse_from(["cleat", "transcript", "sess", "--since-marker", "a", "--until-marker", "b"]).expect("parse");
-    assert_eq!(cli.command, Command::Transcript {
-        id: "sess".into(),
-        since: None,
-        since_marker: Some("a".into()),
-        until: None,
-        until_marker: Some("b".into()),
-        until_next_marker: false,
-        until_idle: None,
-        raw: false,
-    });
+    assert_eq!(
+        cli.command,
+        Command::Transcript {
+            id: "sess".into(),
+            since: None,
+            since_marker: Some("a".into()),
+            until: None,
+            until_marker: Some("b".into()),
+            until_next_marker: false,
+            until_idle: None,
+            raw: false,
+        }
+    );
 }
 
 #[test]
 fn transcript_with_until_next_marker_parses() {
     let cli = Cli::try_parse_from(["cleat", "transcript", "sess", "--since-marker", "a", "--until-next-marker"]).expect("parse");
-    assert_eq!(cli.command, Command::Transcript {
-        id: "sess".into(),
-        since: None,
-        since_marker: Some("a".into()),
-        until: None,
-        until_marker: None,
-        until_next_marker: true,
-        until_idle: None,
-        raw: false,
-    });
+    assert_eq!(
+        cli.command,
+        Command::Transcript {
+            id: "sess".into(),
+            since: None,
+            since_marker: Some("a".into()),
+            until: None,
+            until_marker: None,
+            until_next_marker: true,
+            until_idle: None,
+            raw: false,
+        }
+    );
 }
 
 #[test]
 fn transcript_with_until_idle_parses_humantime() {
     let cli = Cli::try_parse_from(["cleat", "transcript", "sess", "--since", "0", "--until-idle", "500ms"]).expect("parse");
-    assert_eq!(cli.command, Command::Transcript {
-        id: "sess".into(),
-        since: Some(0),
-        since_marker: None,
-        until: None,
-        until_marker: None,
-        until_next_marker: false,
-        until_idle: Some(std::time::Duration::from_millis(500)),
-        raw: false,
-    });
+    assert_eq!(
+        cli.command,
+        Command::Transcript {
+            id: "sess".into(),
+            since: Some(0),
+            since_marker: None,
+            until: None,
+            until_marker: None,
+            until_next_marker: false,
+            until_idle: Some(std::time::Duration::from_millis(500)),
+            raw: false,
+        }
+    );
 }
 
 #[test]
@@ -784,52 +831,61 @@ fn transcript_end_bounds_are_mutually_exclusive() {
 #[test]
 fn send_command_parses() {
     let cli = Cli::try_parse_from(["cleat", "send", "demo", "echo hello"]).expect("send parses");
-    assert_eq!(cli.command, Command::Send {
-        ack: false,
-        key: None,
-        id: "demo".into(),
-        text: "echo hello".into(),
-        no_enter: false,
-        submit: false,
-        paste: false,
-        controller_idle: None,
-        selector: None,
-        mark_before: None
-    });
+    assert_eq!(
+        cli.command,
+        Command::Send {
+            ack: false,
+            key: None,
+            id: "demo".into(),
+            text: "echo hello".into(),
+            no_enter: false,
+            submit: false,
+            paste: false,
+            controller_idle: None,
+            selector: None,
+            mark_before: None
+        }
+    );
 }
 
 #[test]
 fn send_command_parses_no_enter() {
     let cli = Cli::try_parse_from(["cleat", "send", "--no-enter", "demo", "partial"]).expect("send --no-enter parses");
-    assert_eq!(cli.command, Command::Send {
-        ack: false,
-        key: None,
-        id: "demo".into(),
-        text: "partial".into(),
-        no_enter: true,
-        submit: false,
-        paste: false,
-        controller_idle: None,
-        selector: None,
-        mark_before: None
-    });
+    assert_eq!(
+        cli.command,
+        Command::Send {
+            ack: false,
+            key: None,
+            id: "demo".into(),
+            text: "partial".into(),
+            no_enter: true,
+            submit: false,
+            paste: false,
+            controller_idle: None,
+            selector: None,
+            mark_before: None
+        }
+    );
 }
 
 #[test]
 fn send_command_parses_submit() {
     let cli = Cli::try_parse_from(["cleat", "send", "--submit", "demo", "prompt"]).expect("send --submit parses");
-    assert_eq!(cli.command, Command::Send {
-        ack: false,
-        key: None,
-        id: "demo".into(),
-        text: "prompt".into(),
-        no_enter: false,
-        submit: true,
-        paste: false,
-        controller_idle: None,
-        selector: None,
-        mark_before: None
-    });
+    assert_eq!(
+        cli.command,
+        Command::Send {
+            ack: false,
+            key: None,
+            id: "demo".into(),
+            text: "prompt".into(),
+            no_enter: false,
+            submit: true,
+            paste: false,
+            controller_idle: None,
+            selector: None,
+            mark_before: None
+        }
+    );
 }
 
 #[test]
@@ -1017,27 +1073,26 @@ fn wait_idle_time_accepts_humantime_and_seconds() {
 #[test]
 fn expect_with_since_marker_parses() {
     let cli = Cli::try_parse_from(["cleat", "expect", "sess", "--text", "PASS", "--since-marker", "m1", "--timeout", "10"]).expect("parse");
-    assert_eq!(cli.command, Command::Expect {
-        id: "sess".into(),
-        text: "PASS".into(),
-        since: None,
-        since_marker: Some("m1".into()),
-        timeout: 10.0,
-        json: false,
-    });
+    assert_eq!(
+        cli.command,
+        Command::Expect {
+            id: "sess".into(),
+            text: "PASS".into(),
+            since: None,
+            since_marker: Some("m1".into()),
+            timeout: 10.0,
+            json: false,
+        }
+    );
 }
 
 #[test]
 fn expect_with_since_offset_parses() {
     let cli = Cli::try_parse_from(["cleat", "expect", "sess", "--text", "DONE", "--since", "100"]).expect("parse");
-    assert_eq!(cli.command, Command::Expect {
-        id: "sess".into(),
-        text: "DONE".into(),
-        since: Some(100),
-        since_marker: None,
-        timeout: 30.0,
-        json: false
-    });
+    assert_eq!(
+        cli.command,
+        Command::Expect { id: "sess".into(), text: "DONE".into(), since: Some(100), since_marker: None, timeout: 30.0, json: false }
+    );
 }
 
 #[test]
@@ -1063,31 +1118,37 @@ fn expect_json_flag_parses() {
 #[test]
 fn send_mark_before_parses() {
     let cli = Cli::try_parse_from(["cleat", "send", "--mark-before", "m1", "sess", "echo hi"]).expect("parse");
-    assert_eq!(cli.command, Command::Send {
-        ack: false,
-        key: None,
-        id: "sess".into(),
-        text: "echo hi".into(),
-        no_enter: false,
-        submit: false,
-        paste: false,
-        controller_idle: None,
-        selector: None,
-        mark_before: Some("m1".into())
-    });
+    assert_eq!(
+        cli.command,
+        Command::Send {
+            ack: false,
+            key: None,
+            id: "sess".into(),
+            text: "echo hi".into(),
+            no_enter: false,
+            submit: false,
+            paste: false,
+            controller_idle: None,
+            selector: None,
+            mark_before: Some("m1".into())
+        }
+    );
 }
 
 #[test]
 fn send_keys_mark_before_parses() {
     let cli = Cli::try_parse_from(["cleat", "send-keys", "--mark-before", "m1", "sess", "Enter"]).expect("parse");
-    assert_eq!(cli.command, Command::SendKeys {
-        id: "sess".into(),
-        literal: false,
-        hex: false,
-        repeat: 1,
-        keys: vec!["Enter".into()],
-        mark_before: Some("m1".into()),
-    });
+    assert_eq!(
+        cli.command,
+        Command::SendKeys {
+            id: "sess".into(),
+            literal: false,
+            hex: false,
+            repeat: 1,
+            keys: vec!["Enter".into()],
+            mark_before: Some("m1".into()),
+        }
+    );
 }
 
 #[test]

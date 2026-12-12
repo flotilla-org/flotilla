@@ -1122,9 +1122,11 @@ mod tests {
             ("POST", "/sessions", Route::SessionCreate),
             ("GET", "/sessions/alpha", Route::SessionInspect { id: "alpha".to_string() }),
             ("GET", "/sessions/work%2312%2Fcoder", Route::SessionInspect { id: "work#12/coder".to_string() }),
-            ("POST", "/sessions/project%3Ak%2Fconvoy%3Agovernor/attach", Route::SessionAttach {
-                id: "project:k/convoy:governor".to_string(),
-            }),
+            (
+                "POST",
+                "/sessions/project%3Ak%2Fconvoy%3Agovernor/attach",
+                Route::SessionAttach { id: "project:k/convoy:governor".to_string() },
+            ),
             ("DELETE", "/sessions/alpha", Route::SessionDelete { id: "alpha".to_string() }),
             ("POST", "/sessions/alpha/attach", Route::SessionAttach { id: "alpha".to_string() }),
             ("POST", "/sessions/alpha/watch", Route::SessionWatch { id: "alpha".to_string() }),

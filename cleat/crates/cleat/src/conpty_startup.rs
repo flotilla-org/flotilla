@@ -63,9 +63,10 @@ mod tests {
     #[test]
     fn consumes_the_bundled_greeting_and_keeps_following_output() {
         let mut startup = ConptyStartup::new();
-        assert_eq!(startup.push(b"\x1b[1t\x1b[c\x1b[?1004h\x1b[?9001hhello"), StartupStep::Answered {
-            rest: b"\x1b[?1004h\x1b[?9001hhello".to_vec()
-        });
+        assert_eq!(
+            startup.push(b"\x1b[1t\x1b[c\x1b[?1004h\x1b[?9001hhello"),
+            StartupStep::Answered { rest: b"\x1b[?1004h\x1b[?9001hhello".to_vec() }
+        );
     }
 
     #[test]

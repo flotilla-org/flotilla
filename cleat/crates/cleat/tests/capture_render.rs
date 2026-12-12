@@ -26,11 +26,10 @@ fn capture_slice_text_returns_concatenated_output() {
     let temp = tempfile::tempdir().unwrap();
     let service = SessionService::new(RuntimeLayout::new(temp.path().to_path_buf()));
 
-    let events = vec![Event { time: Duration::from_millis(100), code: EventCode::Output, data: "hello ".into() }, Event {
-        time: Duration::from_millis(200),
-        code: EventCode::Output,
-        data: "world".into(),
-    }];
+    let events = vec![
+        Event { time: Duration::from_millis(100), code: EventCode::Output, data: "hello ".into() },
+        Event { time: Duration::from_millis(200), code: EventCode::Output, data: "world".into() },
+    ];
     setup_session_with_cast(temp.path(), "sess", &events);
 
     let (result, _outcome) = service.capture_slice_text("sess", StartBound::Offset(0), EndBound::EndOfRecording).unwrap();
@@ -86,11 +85,10 @@ fn capture_slice_errors_when_no_recording() {
 #[test]
 fn capture_slice_text_returns_bytes_through_eof_with_start_at_zero() {
     let temp = tempfile::tempdir().unwrap();
-    let events = vec![Event { time: Duration::from_millis(100), code: EventCode::Output, data: "hello ".into() }, Event {
-        time: Duration::from_millis(200),
-        code: EventCode::Output,
-        data: "world".into(),
-    }];
+    let events = vec![
+        Event { time: Duration::from_millis(100), code: EventCode::Output, data: "hello ".into() },
+        Event { time: Duration::from_millis(200), code: EventCode::Output, data: "world".into() },
+    ];
     setup_session_with_cast(temp.path(), "sess", &events);
     let service = SessionService::new(RuntimeLayout::new(temp.path().to_path_buf()));
 
@@ -106,11 +104,10 @@ fn capture_slice_text_returns_bytes_through_eof_with_start_at_zero() {
 #[test]
 fn capture_slice_text_idle_fallback_to_eof_populates_fallback_reason() {
     let temp = tempfile::tempdir().unwrap();
-    let events = vec![Event { time: Duration::from_millis(100), code: EventCode::Output, data: "a".into() }, Event {
-        time: Duration::from_millis(200),
-        code: EventCode::Output,
-        data: "b".into(),
-    }];
+    let events = vec![
+        Event { time: Duration::from_millis(100), code: EventCode::Output, data: "a".into() },
+        Event { time: Duration::from_millis(200), code: EventCode::Output, data: "b".into() },
+    ];
     setup_session_with_cast(temp.path(), "sess", &events);
     let service = SessionService::new(RuntimeLayout::new(temp.path().to_path_buf()));
 

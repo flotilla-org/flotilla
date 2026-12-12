@@ -46,16 +46,19 @@ impl Fixture {
             // The readiness marker proves the TERM trap is installed before ending.
             let command: &[u8] =
                 if backend == CLEAT_PROVIDER_BACKEND_DAEMON { b"sh -c 'trap \"\" TERM; echo ready; sleep 600'" } else { b"cat" };
-            let controller = cleat_session_create(provider, &CleatSessionDesc {
-                cols: 80,
-                rows: 24,
-                id: b"ending".as_ptr(),
-                id_len: 6,
-                command: command.as_ptr(),
-                command_len: command.len(),
-                record: true,
-                ..Default::default()
-            });
+            let controller = cleat_session_create(
+                provider,
+                &CleatSessionDesc {
+                    cols: 80,
+                    rows: 24,
+                    id: b"ending".as_ptr(),
+                    id_len: 6,
+                    command: command.as_ptr(),
+                    command_len: command.len(),
+                    record: true,
+                    ..Default::default()
+                },
+            );
             assert!(!controller.is_null());
             Self { temp, daemon, provider, controller, watcher: std::ptr::null_mut() }
         }
@@ -111,14 +114,10 @@ fn controller_ends_term_resistant_session_watcher_cannot() {
     wait(|| cast.exists());
     unsafe {
         wait(|| cleat_session_role(fixture.controller) == CLEAT_ROLE_CONTROLLER);
-        fixture.watcher = cleat_session_attach(fixture.provider, &CleatSessionDesc {
-            cols: 80,
-            rows: 24,
-            id: b"ending".as_ptr(),
-            id_len: 6,
-            role: CLEAT_ROLE_WATCHER,
-            ..Default::default()
-        });
+        fixture.watcher = cleat_session_attach(
+            fixture.provider,
+            &CleatSessionDesc { cols: 80, rows: 24, id: b"ending".as_ptr(), id_len: 6, role: CLEAT_ROLE_WATCHER, ..Default::default() },
+        );
         assert!(!fixture.watcher.is_null());
         wait(|| cleat_session_role(fixture.watcher) == CLEAT_ROLE_WATCHER);
         assert!(!cleat_session_end(fixture.watcher));

@@ -1008,13 +1008,11 @@ impl DaemonConnection {
             (slot.session_id.clone(), slot.identity.clone(), default, others)
         };
         let opened = match default {
-            Some((_, role)) => self.send_frame_result(PacketFrame::new(CHANNEL_CONTROL, MSG_CONTROL_OPEN_CHANNEL, &OpenChannel {
-                channel,
-                session_id,
-                role,
-                take: false,
-                identity,
-            })),
+            Some((_, role)) => self.send_frame_result(PacketFrame::new(
+                CHANNEL_CONTROL,
+                MSG_CONTROL_OPEN_CHANNEL,
+                &OpenChannel { channel, session_id, role, take: false, identity },
+            )),
             None if views => self.send_frame_result(PacketFrame::new(
                 CHANNEL_CONTROL,
                 crate::packet::MSG_CONTROL_OPEN_ATTACHMENT,
@@ -1045,11 +1043,11 @@ impl DaemonConnection {
     }
 
     fn send_open_view(&self, channel: u32, view: u32, geometry: TerminalResizeEvent, role: ChannelRole) -> Result<(), String> {
-        self.send_frame_result(PacketFrame::new(channel, crate::packet::MSG_SESSION_OPEN_VIEW, &crate::packet::OpenView {
-            view,
-            role,
-            take: false,
-        }))?;
+        self.send_frame_result(PacketFrame::new(
+            channel,
+            crate::packet::MSG_SESSION_OPEN_VIEW,
+            &crate::packet::OpenView { view, role, take: false },
+        ))?;
         self.send_view_frame(
             view,
             PacketFrame::new(channel, MSG_SESSION_INPUT, &crate::packet::Input { event: TerminalInputEvent::Resize(geometry) }),
@@ -1235,10 +1233,11 @@ impl DaemonConnection {
             slot.closed = Some(message.clone());
             slot.reset_for_reopen();
         }
-        let _ = self.send_frame_result(PacketFrame::new(CHANNEL_CONTROL, MSG_CONTROL_CLOSE_CHANNEL, &crate::packet::CloseChannel {
-            channel,
-            reason: Some(message),
-        }));
+        let _ = self.send_frame_result(PacketFrame::new(
+            CHANNEL_CONTROL,
+            MSG_CONTROL_CLOSE_CHANNEL,
+            &crate::packet::CloseChannel { channel, reason: Some(message) },
+        ));
         (self.wake)();
     }
 
@@ -1747,13 +1746,16 @@ mod tests {
             connection.open_session_channel("alpha".to_string(), geometry(100, 40), ChannelRole::Controller, AttachmentIdentity::default());
         let open = PacketFrame::read(&mut server).expect("open frame");
         assert_eq!((open.channel, open.msg_type), (CHANNEL_CONTROL, MSG_CONTROL_OPEN_CHANNEL));
-        assert_eq!(open.decode::<OpenChannel>().expect("open payload"), OpenChannel {
-            channel,
-            session_id: "alpha".to_string(),
-            role: ChannelRole::Controller,
-            take: false,
-            identity: AttachmentIdentity::default(),
-        });
+        assert_eq!(
+            open.decode::<OpenChannel>().expect("open payload"),
+            OpenChannel {
+                channel,
+                session_id: "alpha".to_string(),
+                role: ChannelRole::Controller,
+                take: false,
+                identity: AttachmentIdentity::default(),
+            }
+        );
         let resize = PacketFrame::read(&mut server).expect("resize frame");
         assert_eq!((resize.channel, resize.msg_type), (channel, MSG_SESSION_INPUT));
         assert_eq!(resize.decode::<Input>().expect("resize payload").event, TerminalInputEvent::Resize(geometry(100, 40)));
@@ -1776,9 +1778,10 @@ mod tests {
         connection.send_viewport(channel, 0, crate::provider::ViewportCommand::DeltaRows(-12)).expect("viewport");
         let viewport = PacketFrame::read(&mut server).expect("viewport frame");
         assert_eq!((viewport.channel, viewport.msg_type), (channel, crate::packet::MSG_SESSION_VIEWPORT));
-        assert_eq!(viewport.decode::<crate::packet::Viewport>().expect("viewport payload"), crate::packet::Viewport {
-            command: crate::provider::ViewportCommand::DeltaRows(-12)
-        });
+        assert_eq!(
+            viewport.decode::<crate::packet::Viewport>().expect("viewport payload"),
+            crate::packet::Viewport { command: crate::provider::ViewportCommand::DeltaRows(-12) }
+        );
 
         connection.shutdown();
     }
@@ -1838,12 +1841,11 @@ mod tests {
                 connection.open_session_channel("alpha".into(), geometry(80, 24), ChannelRole::Watcher, AttachmentIdentity::default());
             let _ = PacketFrame::read(&mut server).unwrap();
             let _ = PacketFrame::read(&mut server).unwrap();
-            PacketFrame::new(channel, MSG_SESSION_IMAGE_FILE, &ImageFile {
-                image_id: 7,
-                generation: 1,
-                len: 3,
-                path: "/missing-cleat-image".into(),
-            })
+            PacketFrame::new(
+                channel,
+                MSG_SESSION_IMAGE_FILE,
+                &ImageFile { image_id: 7, generation: 1, len: 3, path: "/missing-cleat-image".into() },
+            )
             .unwrap()
             .write(&mut server)
             .unwrap();
@@ -1851,13 +1853,11 @@ mod tests {
             assert_eq!(response.msg_type, MSG_SESSION_IMAGE_FILE_RESULT);
             let response = response.decode::<ImageFileResult>().unwrap();
             assert_eq!((response.image_id, response.generation, response.acquired), (7, 1, false));
-            PacketFrame::new(channel, MSG_SESSION_IMAGE, &ImageChunk {
-                image_id: 7,
-                generation: 1,
-                total_len: 3,
-                offset: 0,
-                bytes: vec![1, 2, 3],
-            })
+            PacketFrame::new(
+                channel,
+                MSG_SESSION_IMAGE,
+                &ImageChunk { image_id: 7, generation: 1, total_len: 3, offset: 0, bytes: vec![1, 2, 3] },
+            )
             .unwrap()
             .write(&mut server)
             .unwrap();
@@ -1886,12 +1886,11 @@ mod tests {
             assert!(recover_lock(&sibling).closed.is_none());
             connection.close_session_channel(channel);
             let _ = PacketFrame::read(&mut server).unwrap();
-            PacketFrame::new(channel, MSG_SESSION_IMAGE_FILE, &ImageFile {
-                image_id: 7,
-                generation: 2,
-                len: 3,
-                path: "/missing-cleat-image".into(),
-            })
+            PacketFrame::new(
+                channel,
+                MSG_SESSION_IMAGE_FILE,
+                &ImageFile { image_id: 7, generation: 2, len: 3, path: "/missing-cleat-image".into() },
+            )
             .unwrap()
             .write(&mut server)
             .unwrap();
@@ -1935,13 +1934,16 @@ mod tests {
         let mut server = daemon.accept(vec![directory_entry("alpha")]);
         wait_until(|| connection.is_connected());
         let open = PacketFrame::read(&mut server).expect("reopen frame");
-        assert_eq!(open.decode::<OpenChannel>().expect("reopen payload"), OpenChannel {
-            channel,
-            session_id: "alpha".to_string(),
-            role: ChannelRole::Controller,
-            take: false,
-            identity: AttachmentIdentity::default(),
-        });
+        assert_eq!(
+            open.decode::<OpenChannel>().expect("reopen payload"),
+            OpenChannel {
+                channel,
+                session_id: "alpha".to_string(),
+                role: ChannelRole::Controller,
+                take: false,
+                identity: AttachmentIdentity::default(),
+            }
+        );
         {
             let mut slot = recover_lock(&slot);
             assert!(slot.view_mut(0).unwrap().pending.is_none());
@@ -1953,15 +1955,19 @@ mod tests {
             resize.decode::<Input>().expect("resize payload").event,
             TerminalInputEvent::Resize(TerminalResizeEvent { cell_width_px: 12.0, cell_height_px: 24.0, ..geometry(120, 50) })
         );
-        PacketFrame::new(channel, MSG_SESSION_ROLE, &crate::packet::RoleState {
-            clipboard_writes: false,
-            role: ChannelRole::Controller,
-            controller: None,
-            denial_reason: None,
-            participants: Vec::new(),
-            exclusive: None,
-            fixed_size: None,
-        })
+        PacketFrame::new(
+            channel,
+            MSG_SESSION_ROLE,
+            &crate::packet::RoleState {
+                clipboard_writes: false,
+                role: ChannelRole::Controller,
+                controller: None,
+                denial_reason: None,
+                participants: Vec::new(),
+                exclusive: None,
+                fixed_size: None,
+            },
+        )
         .unwrap()
         .write(&mut server)
         .unwrap();
@@ -2085,10 +2091,11 @@ mod tests {
         }
 
         // The daemon reports alpha's channel dead (e.g. the session exited).
-        PacketFrame::new(CHANNEL_CONTROL, MSG_CONTROL_ERROR, &crate::packet::ControlError {
-            channel: closed_channel,
-            message: "session alpha exited".to_string(),
-        })
+        PacketFrame::new(
+            CHANNEL_CONTROL,
+            MSG_CONTROL_ERROR,
+            &crate::packet::ControlError { channel: closed_channel, message: "session alpha exited".to_string() },
+        )
         .expect("control error frame")
         .write(&mut server)
         .expect("write control error");
@@ -2102,13 +2109,16 @@ mod tests {
         let mut server = daemon.accept(vec![directory_entry("beta")]);
         wait_until(|| connection.is_connected());
         let open = PacketFrame::read(&mut server).expect("reopen frame");
-        assert_eq!(open.decode::<OpenChannel>().expect("reopen payload"), OpenChannel {
-            channel: live_channel,
-            session_id: "beta".to_string(),
-            role: ChannelRole::Controller,
-            take: false,
-            identity: AttachmentIdentity::default(),
-        });
+        assert_eq!(
+            open.decode::<OpenChannel>().expect("reopen payload"),
+            OpenChannel {
+                channel: live_channel,
+                session_id: "beta".to_string(),
+                role: ChannelRole::Controller,
+                take: false,
+                identity: AttachmentIdentity::default(),
+            }
+        );
         let resize = PacketFrame::read(&mut server).expect("resize frame");
         assert_eq!((resize.channel, resize.msg_type), (live_channel, MSG_SESSION_INPUT));
         server.set_read_timeout(Some(std::time::Duration::from_millis(100))).expect("set read timeout");
@@ -2129,11 +2139,11 @@ mod tests {
 
         let mut retagged = directory_entry("alpha");
         retagged.tags = vec!["project=uishell".to_string(), "purpose=test".to_string()];
-        PacketFrame::new(CHANNEL_CONTROL, MSG_CONTROL_DIRECTORY_DELTA, &DirectoryDelta {
-            daemon: None,
-            upserted: vec![retagged, directory_entry("beta")],
-            removed_session_ids: Vec::new(),
-        })
+        PacketFrame::new(
+            CHANNEL_CONTROL,
+            MSG_CONTROL_DIRECTORY_DELTA,
+            &DirectoryDelta { daemon: None, upserted: vec![retagged, directory_entry("beta")], removed_session_ids: Vec::new() },
+        )
         .expect("delta frame")
         .write(&mut server)
         .expect("write delta");
@@ -2144,11 +2154,11 @@ mod tests {
             assert_eq!(directory.entries["alpha"].tags.len(), 2);
         });
 
-        PacketFrame::new(CHANNEL_CONTROL, MSG_CONTROL_DIRECTORY_DELTA, &DirectoryDelta {
-            daemon: None,
-            upserted: Vec::new(),
-            removed_session_ids: vec!["alpha".to_string()],
-        })
+        PacketFrame::new(
+            CHANNEL_CONTROL,
+            MSG_CONTROL_DIRECTORY_DELTA,
+            &DirectoryDelta { daemon: None, upserted: Vec::new(), removed_session_ids: vec!["alpha".to_string()] },
+        )
         .expect("remove delta")
         .write(&mut server)
         .expect("write remove delta");

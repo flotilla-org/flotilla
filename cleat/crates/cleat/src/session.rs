@@ -528,11 +528,11 @@ fn relay_packet_stdio(
                     let acquired = !connect_only && images.file(&file);
                     write_packet_reader_frame(
                         &write_stream,
-                        PacketFrame::new(channel, crate::packet::MSG_SESSION_IMAGE_FILE_RESULT, &crate::packet::ImageFileResult {
-                            image_id: file.image_id,
-                            generation: file.generation,
-                            acquired,
-                        }),
+                        PacketFrame::new(
+                            channel,
+                            crate::packet::MSG_SESSION_IMAGE_FILE_RESULT,
+                            &crate::packet::ImageFileResult { image_id: file.image_id, generation: file.generation, acquired },
+                        ),
                     )?;
                 }
                 (id, crate::packet::MSG_SESSION_IMAGE) if id == channel => {
@@ -679,9 +679,11 @@ fn relay_packet_stdio(
                 write_packet_relay_frame(
                     &detach_resize,
                     &resize_stream,
-                    PacketFrame::new(channel, MSG_SESSION_VIEWPORT, &crate::packet::Viewport {
-                        command: crate::provider::ViewportCommand::DeltaRows(0),
-                    }),
+                    PacketFrame::new(
+                        channel,
+                        MSG_SESSION_VIEWPORT,
+                        &crate::packet::Viewport { command: crate::provider::ViewportCommand::DeltaRows(0) },
+                    ),
                 )?;
                 last = Some(next);
             }
@@ -725,9 +727,11 @@ fn relay_packet_stdio(
         if expired {
             write_packet_frame(
                 &packet.stream,
-                PacketFrame::new(channel, MSG_SESSION_VIEWPORT, &crate::packet::Viewport {
-                    command: crate::provider::ViewportCommand::DeltaRows(0),
-                }),
+                PacketFrame::new(
+                    channel,
+                    MSG_SESSION_VIEWPORT,
+                    &crate::packet::Viewport { command: crate::provider::ViewportCommand::DeltaRows(0) },
+                ),
             )?;
         }
         {
@@ -898,9 +902,11 @@ fn relay_packet_stdio(
                 if restore {
                     write_packet_frame(
                         &packet.stream,
-                        PacketFrame::new(channel, MSG_SESSION_VIEWPORT, &crate::packet::Viewport {
-                            command: crate::provider::ViewportCommand::DeltaRows(0),
-                        }),
+                        PacketFrame::new(
+                            channel,
+                            MSG_SESSION_VIEWPORT,
+                            &crate::packet::Viewport { command: crate::provider::ViewportCommand::DeltaRows(0) },
+                        ),
                     )?;
                 }
             }
@@ -1645,13 +1651,17 @@ const FOREGROUND_CHANNEL: u32 = 1;
 /// Open the foreground channel and wait for its role grant and first render.
 fn open_foreground_channel(stream: &mut SessionStream, id: &str, options: &PacketAttachOptions) -> Result<ForegroundChannel, String> {
     let (cols, rows) = current_terminal_size();
-    PacketFrame::new(CHANNEL_CONTROL, MSG_CONTROL_OPEN_CHANNEL, &OpenChannel {
-        channel: FOREGROUND_CHANNEL,
-        session_id: id.to_string(),
-        role: options.role,
-        take: options.take,
-        identity: options.identity.clone(),
-    })
+    PacketFrame::new(
+        CHANNEL_CONTROL,
+        MSG_CONTROL_OPEN_CHANNEL,
+        &OpenChannel {
+            channel: FOREGROUND_CHANNEL,
+            session_id: id.to_string(),
+            role: options.role,
+            take: options.take,
+            identity: options.identity.clone(),
+        },
+    )
     .map_err(|err| format!("encode foreground packet channel: {err}"))?
     .write(stream)
     .map_err(|err| format!("open foreground packet channel: {err}"))?;
@@ -1672,11 +1682,11 @@ fn open_foreground_channel(stream: &mut SessionStream, id: &str, options: &Packe
             (FOREGROUND_CHANNEL, crate::packet::MSG_SESSION_IMAGE_FILE) => {
                 let file = frame.decode::<crate::packet::ImageFile>().map_err(|e| e.to_string())?;
                 let acquired = !options.connect_only && images.file(&file);
-                PacketFrame::new(FOREGROUND_CHANNEL, crate::packet::MSG_SESSION_IMAGE_FILE_RESULT, &crate::packet::ImageFileResult {
-                    image_id: file.image_id,
-                    generation: file.generation,
-                    acquired,
-                })
+                PacketFrame::new(
+                    FOREGROUND_CHANNEL,
+                    crate::packet::MSG_SESSION_IMAGE_FILE_RESULT,
+                    &crate::packet::ImageFileResult { image_id: file.image_id, generation: file.generation, acquired },
+                )
                 .map_err(|e| e.to_string())?
                 .write(stream)
                 .map_err(|e| e.to_string())?;
@@ -1712,13 +1722,11 @@ fn follow_foreground_redirect(
     let layout = RuntimeLayout::new(PathBuf::from(&redirect.runtime_root)).with_daemon(redirect.daemon.clone())?;
     let (mut stream, _) = crate::provider_daemon::connect_packet_stream(&layout, &[])
         .map_err(|err| format!("session {} moved to {}, but reconnecting failed: {err}", redirect.session_id, redirect.address))?;
-    let opened = open_foreground_channel(&mut stream, &redirect.session_id, &PacketAttachOptions {
-        identity,
-        role,
-        strict: false,
-        take: false,
-        connect_only: false,
-    })?;
+    let opened = open_foreground_channel(
+        &mut stream,
+        &redirect.session_id,
+        &PacketAttachOptions { identity, role, strict: false, take: false, connect_only: false },
+    )?;
     Ok((stream, opened))
 }
 
@@ -2141,19 +2149,23 @@ impl HostedSession {
 }
 
 fn write_http_wait_ready(stream: &mut SessionStream, condition: &crate::protocol::WaitCondition, elapsed_ms: u64) -> std::io::Result<()> {
-    http_uds::write_json(stream, StatusCode::OK, &http_uds::WaitResultResponse {
-        condition: Some(crate::server::wait_condition_to_http(condition.clone())),
-        status: http_uds::WaitStatusResponse::Ready,
-        elapsed_ms,
-    })
+    http_uds::write_json(
+        stream,
+        StatusCode::OK,
+        &http_uds::WaitResultResponse {
+            condition: Some(crate::server::wait_condition_to_http(condition.clone())),
+            status: http_uds::WaitStatusResponse::Ready,
+            elapsed_ms,
+        },
+    )
 }
 
 fn write_http_wait_result(stream: &mut SessionStream, status: crate::protocol::WaitStatus, elapsed_ms: u64) -> std::io::Result<()> {
-    http_uds::write_json(stream, StatusCode::OK, &http_uds::WaitResultResponse {
-        condition: None,
-        status: wait_status_to_http(status),
-        elapsed_ms,
-    })
+    http_uds::write_json(
+        stream,
+        StatusCode::OK,
+        &http_uds::WaitResultResponse { condition: None, status: wait_status_to_http(status), elapsed_ms },
+    )
 }
 
 fn enqueue_output_chunk(
@@ -2865,15 +2877,20 @@ fn announce_seat_state_except(
                 (exclusive.is_some() && role == ChannelRole::Watcher && packet_view.requested_role == ChannelRole::Controller)
                     .then_some(RoleDenialReason { held_by: holder_kind });
             packet_view.denial_reason = denial_reason;
-            let frame = session_channel.view_frame(channel, view, MSG_SESSION_ROLE, &RoleState {
-                clipboard_writes: hosted.actor.clipboard_supported()?,
-                role,
-                controller: controller.clone(),
-                denial_reason,
-                participants: participants.clone(),
-                exclusive: exclusive.clone(),
-                fixed_size: hosted.fixed_size.map(|(cols, rows)| Resize { cols, rows }),
-            })?;
+            let frame = session_channel.view_frame(
+                channel,
+                view,
+                MSG_SESSION_ROLE,
+                &RoleState {
+                    clipboard_writes: hosted.actor.clipboard_supported()?,
+                    role,
+                    controller: controller.clone(),
+                    denial_reason,
+                    participants: participants.clone(),
+                    exclusive: exclusive.clone(),
+                    fixed_size: hosted.fixed_size.map(|(cols, rows)| Resize { cols, rows }),
+                },
+            )?;
             client.enqueue_frame(&frame)?;
         }
     }
@@ -3003,11 +3020,11 @@ fn service_activity_subscriptions(
                 {
                     session.status_generation = Some(generation);
                     status_frames.push(
-                        PacketFrame::new(*channel, crate::packet::MSG_SESSION_PROGRAM_STATUS, &crate::attach_status::StatusSnapshot {
-                            available,
-                            records,
-                            program_reported,
-                        })
+                        PacketFrame::new(
+                            *channel,
+                            crate::packet::MSG_SESSION_PROGRAM_STATUS,
+                            &crate::attach_status::StatusSnapshot { available, records, program_reported },
+                        )
                         .map_err(|e| e.to_string())?,
                     );
                 }
@@ -3043,40 +3060,46 @@ fn service_activity_subscriptions(
                 client.known_program_status_generation.insert(selected.session_id.clone(), generation);
                 if client.recognizer_roles && (attribution_changed || client.known_roles.get(&selected.session_id) != Some(&roles)) {
                     client.known_roles.insert(selected.session_id.clone(), roles.clone());
-                    client.enqueue_control(MSG_CONTROL_ACTIVITY_EVENT, &ActivityEvent::RolesChanged {
-                        session_id: selected.session_id.clone(),
-                        tags: selected.tags.clone(),
-                        roles,
-                        changed_at_unix_ms: unix_time_ms(),
-                    })?;
+                    client.enqueue_control(
+                        MSG_CONTROL_ACTIVITY_EVENT,
+                        &ActivityEvent::RolesChanged {
+                            session_id: selected.session_id.clone(),
+                            tags: selected.tags.clone(),
+                            roles,
+                            changed_at_unix_ms: unix_time_ms(),
+                        },
+                    )?;
                 }
                 let session =
                     crate::packet::ProgramStatusSession { session_id: selected.session_id, tags: selected.tags, available, records };
                 if client.known_program_status.get(&session.session_id) != Some(&session) {
                     client.known_program_status.insert(session.session_id.clone(), session.clone());
-                    client.enqueue_control(MSG_CONTROL_ACTIVITY_EVENT, &ActivityEvent::ProgramStatusChanged {
-                        session,
-                        changed_at_unix_ms: unix_time_ms(),
-                    })?;
+                    client.enqueue_control(
+                        MSG_CONTROL_ACTIVITY_EVENT,
+                        &ActivityEvent::ProgramStatusChanged { session, changed_at_unix_ms: unix_time_ms() },
+                    )?;
                 }
             }
             let removed = client.known_program_status.keys().filter(|id| !current_ids.contains(*id)).cloned().collect::<Vec<_>>();
             for id in removed {
                 client.known_program_status_generation.remove(&id);
                 if client.recognizer_roles && client.known_roles.remove(&id).is_some() {
-                    client.enqueue_control(MSG_CONTROL_ACTIVITY_EVENT, &ActivityEvent::RolesChanged {
-                        session_id: id.clone(),
-                        tags: client.known_program_status.get(&id).map(|known| known.tags.clone()).unwrap_or_default(),
-                        roles: Vec::new(),
-                        changed_at_unix_ms: unix_time_ms(),
-                    })?;
+                    client.enqueue_control(
+                        MSG_CONTROL_ACTIVITY_EVENT,
+                        &ActivityEvent::RolesChanged {
+                            session_id: id.clone(),
+                            tags: client.known_program_status.get(&id).map(|known| known.tags.clone()).unwrap_or_default(),
+                            roles: Vec::new(),
+                            changed_at_unix_ms: unix_time_ms(),
+                        },
+                    )?;
                 }
                 if let Some(mut session) = client.known_program_status.remove(&id) {
                     session.records.clear();
-                    client.enqueue_control(MSG_CONTROL_ACTIVITY_EVENT, &ActivityEvent::ProgramStatusChanged {
-                        session,
-                        changed_at_unix_ms: unix_time_ms(),
-                    })?;
+                    client.enqueue_control(
+                        MSG_CONTROL_ACTIVITY_EVENT,
+                        &ActivityEvent::ProgramStatusChanged { session, changed_at_unix_ms: unix_time_ms() },
+                    )?;
                 }
             }
         }
@@ -3102,10 +3125,10 @@ fn service_activity_subscriptions(
             let changed = prior.is_some_and(|known| known.activity != session.activity);
             client.known_activity_sessions.insert(session.session_id.clone(), session.clone());
             if added {
-                client.enqueue_control(MSG_CONTROL_ACTIVITY_EVENT, &ActivityEvent::MembershipAdded {
-                    session,
-                    changed_at_unix_ms: unix_time_ms(),
-                })?;
+                client.enqueue_control(
+                    MSG_CONTROL_ACTIVITY_EVENT,
+                    &ActivityEvent::MembershipAdded { session, changed_at_unix_ms: unix_time_ms() },
+                )?;
             } else if changed {
                 let changed_at_unix_ms = match session.activity {
                     ScreenActivity::Active => session.last_output_at_unix_ms.unwrap_or(session.stable_since_unix_ms),
@@ -3122,11 +3145,10 @@ fn service_activity_subscriptions(
             let Some(removed) = client.known_activity_sessions.remove(&session_id) else {
                 continue;
             };
-            client.enqueue_control(MSG_CONTROL_ACTIVITY_EVENT, &ActivityEvent::MembershipRemoved {
-                session_id,
-                tags: removed.tags,
-                changed_at_unix_ms: unix_time_ms(),
-            })?;
+            client.enqueue_control(
+                MSG_CONTROL_ACTIVITY_EVENT,
+                &ActivityEvent::MembershipRemoved { session_id, tags: removed.tags, changed_at_unix_ms: unix_time_ms() },
+            )?;
         }
     }
     Ok(())
@@ -3140,17 +3162,15 @@ fn broadcast_directory_upsert(entry: DirectoryEntry, packet_clients: &mut Vec<Pa
     for client in packet_clients {
         if directory_entry_matches_selectors(&entry, &client.selectors) {
             client.known_directory_sessions.insert(entry.session_id.clone());
-            client.enqueue_control(MSG_CONTROL_DIRECTORY_DELTA, &DirectoryDelta {
-                daemon: None,
-                upserted: vec![entry.clone()],
-                removed_session_ids: Vec::new(),
-            })?;
+            client.enqueue_control(
+                MSG_CONTROL_DIRECTORY_DELTA,
+                &DirectoryDelta { daemon: None, upserted: vec![entry.clone()], removed_session_ids: Vec::new() },
+            )?;
         } else if client.known_directory_sessions.remove(&entry.session_id) {
-            client.enqueue_control(MSG_CONTROL_DIRECTORY_DELTA, &DirectoryDelta {
-                daemon: None,
-                upserted: Vec::new(),
-                removed_session_ids: vec![entry.session_id.clone()],
-            })?;
+            client.enqueue_control(
+                MSG_CONTROL_DIRECTORY_DELTA,
+                &DirectoryDelta { daemon: None, upserted: Vec::new(), removed_session_ids: vec![entry.session_id.clone()] },
+            )?;
         }
     }
     Ok(())
@@ -3159,11 +3179,10 @@ fn broadcast_directory_upsert(entry: DirectoryEntry, packet_clients: &mut Vec<Pa
 fn broadcast_directory_remove(session_id: &str, packet_clients: &mut Vec<PacketClient>) -> Result<(), String> {
     for client in packet_clients {
         if client.known_directory_sessions.remove(session_id) {
-            client.enqueue_control(MSG_CONTROL_DIRECTORY_DELTA, &DirectoryDelta {
-                daemon: None,
-                upserted: Vec::new(),
-                removed_session_ids: vec![session_id.to_string()],
-            })?;
+            client.enqueue_control(
+                MSG_CONTROL_DIRECTORY_DELTA,
+                &DirectoryDelta { daemon: None, upserted: Vec::new(), removed_session_ids: vec![session_id.to_string()] },
+            )?;
         }
     }
     Ok(())
@@ -3743,11 +3762,10 @@ fn handle_http_request(
             let metadata = directory_daemon(state.layout, true);
             for client in state.packet_clients.iter_mut() {
                 // A failed subscriber must not prevent draining or affect other clients.
-                let _ = client.enqueue_control(MSG_CONTROL_DIRECTORY_DELTA, &DirectoryDelta {
-                    daemon: Some(metadata.clone()),
-                    upserted: Vec::new(),
-                    removed_session_ids: Vec::new(),
-                });
+                let _ = client.enqueue_control(
+                    MSG_CONTROL_DIRECTORY_DELTA,
+                    &DirectoryDelta { daemon: Some(metadata.clone()), upserted: Vec::new(), removed_session_ids: Vec::new() },
+                );
             }
             http_uds::write_json(
                 stream,
@@ -4194,11 +4212,11 @@ fn handle_http_request(
                 if let Ok(events) = crate::cast_reader::read_output_since(&cast_path, body.since_offset) {
                     let output: String = events.iter().map(|event| event.data.as_str()).collect();
                     if output.contains(&body.text) {
-                        http_uds::write_json(stream, StatusCode::OK, &http_uds::WaitResultResponse {
-                            condition: None,
-                            status: http_uds::WaitStatusResponse::Ready,
-                            elapsed_ms: 0,
-                        })
+                        http_uds::write_json(
+                            stream,
+                            StatusCode::OK,
+                            &http_uds::WaitResultResponse { condition: None, status: http_uds::WaitStatusResponse::Ready, elapsed_ms: 0 },
+                        )
                         .map_err(|err| format!("write HTTP expect response: {err}"))?;
                         break 'expect Ok(());
                     }
@@ -4549,22 +4567,26 @@ fn handle_http_request(
                         break 'wait Ok(());
                     }
                     if hosted.actor.program_status_matches(states) {
-                        http_uds::write_json(stream, StatusCode::OK, &http_uds::WaitResultResponse {
-                            condition: Some(crate::server::wait_condition_to_http(condition.clone())),
-                            status: http_uds::WaitStatusResponse::Ready,
-                            elapsed_ms: 0,
-                        })
+                        http_uds::write_json(
+                            stream,
+                            StatusCode::OK,
+                            &http_uds::WaitResultResponse {
+                                condition: Some(crate::server::wait_condition_to_http(condition.clone())),
+                                status: http_uds::WaitStatusResponse::Ready,
+                                elapsed_ms: 0,
+                            },
+                        )
                         .map_err(|err| format!("write HTTP wait response: {err}"))?;
                         break 'wait Ok(());
                     }
                 }
             }
             if hosted.exit_finalized {
-                http_uds::write_json(stream, StatusCode::OK, &http_uds::WaitResultResponse {
-                    condition: None,
-                    status: http_uds::WaitStatusResponse::SessionGone,
-                    elapsed_ms: 0,
-                })
+                http_uds::write_json(
+                    stream,
+                    StatusCode::OK,
+                    &http_uds::WaitResultResponse { condition: None, status: http_uds::WaitStatusResponse::SessionGone, elapsed_ms: 0 },
+                )
                 .map_err(|err| format!("write HTTP wait response: {err}"))?;
                 break 'wait Ok(());
             }
@@ -4622,11 +4644,15 @@ fn handle_http_request(
                 for condition in &conditions {
                     if let crate::protocol::WaitCondition::TextMatch { text } = condition {
                         if hosted.actor.screen_contains(text.clone())? {
-                            http_uds::write_json(stream, StatusCode::OK, &http_uds::WaitResultResponse {
-                                condition: Some(crate::server::wait_condition_to_http(condition.clone())),
-                                status: http_uds::WaitStatusResponse::Ready,
-                                elapsed_ms: 0,
-                            })
+                            http_uds::write_json(
+                                stream,
+                                StatusCode::OK,
+                                &http_uds::WaitResultResponse {
+                                    condition: Some(crate::server::wait_condition_to_http(condition.clone())),
+                                    status: http_uds::WaitStatusResponse::Ready,
+                                    elapsed_ms: 0,
+                                },
+                            )
                             .map_err(|err| format!("write HTTP wait response: {err}"))?;
                             break 'wait Ok(());
                         }
@@ -5248,10 +5274,13 @@ fn handle_packet_frame(
         (CHANNEL_CONTROL, crate::packet::MSG_CONTROL_OPEN_ATTACHMENT) => {
             let open = frame.decode::<crate::packet::OpenAttachment>().map_err(|err| format!("decode open-attachment packet: {err}"))?;
             if !packet_clients[index].views {
-                packet_clients[index].enqueue_control(MSG_CONTROL_ERROR, &ControlError {
-                    channel: open.channel,
-                    message: "an attachment without a default view needs the views protocol".to_string(),
-                })?;
+                packet_clients[index].enqueue_control(
+                    MSG_CONTROL_ERROR,
+                    &ControlError {
+                        channel: open.channel,
+                        message: "an attachment without a default view needs the views protocol".to_string(),
+                    },
+                )?;
                 return Ok(updates);
             }
             let open = OpenChannel {
@@ -5495,10 +5524,12 @@ fn move_packet_view(
             }
         }
         Err(err) => {
-            let frame = session.view_frame(key.channel, key.view, crate::packet::MSG_SESSION_VIEW_STATE, &crate::provider::ViewState {
-                status: crate::provider::ViewStatus::Stale,
-                notice: Some(err),
-            })?;
+            let frame = session.view_frame(
+                key.channel,
+                key.view,
+                crate::packet::MSG_SESSION_VIEW_STATE,
+                &crate::provider::ViewState { status: crate::provider::ViewStatus::Stale, notice: Some(err) },
+            )?;
             client.enqueue_frame(&frame)?;
         }
     }
@@ -5535,15 +5566,20 @@ fn apply_packet_role_request(
     }
     let (participants, exclusive) = packet_presence(hosted, packet_clients);
     let session = &packet_clients[index].channels[&requester.channel];
-    let frame = session.view_frame(requester.channel, requester.view, MSG_SESSION_ROLE, &RoleState {
-        clipboard_writes: hosted.actor.clipboard_supported()?,
-        role: granted,
-        controller,
-        denial_reason,
-        participants,
-        exclusive,
-        fixed_size: hosted.fixed_size.map(|(cols, rows)| Resize { cols, rows }),
-    })?;
+    let frame = session.view_frame(
+        requester.channel,
+        requester.view,
+        MSG_SESSION_ROLE,
+        &RoleState {
+            clipboard_writes: hosted.actor.clipboard_supported()?,
+            role: granted,
+            controller,
+            denial_reason,
+            participants,
+            exclusive,
+            fixed_size: hosted.fixed_size.map(|(cols, rows)| Resize { cols, rows }),
+        },
+    )?;
     packet_clients[index].enqueue_frame(&frame)?;
     sync_packet_geometry(hosted)?;
     sync_packet_controller_presence(layout, hosted, previously_had_controller)?;
@@ -5566,10 +5602,10 @@ fn open_packet_channel(
     updates: &mut Vec<DirectoryEntry>,
 ) -> Result<(), String> {
     if open.channel == CHANNEL_CONTROL {
-        packet_clients[index].enqueue_control(MSG_CONTROL_ERROR, &ControlError {
-            channel: open.channel,
-            message: "session channel must be non-zero".to_string(),
-        })?;
+        packet_clients[index].enqueue_control(
+            MSG_CONTROL_ERROR,
+            &ControlError { channel: open.channel, message: "session channel must be non-zero".to_string() },
+        )?;
         return Ok(());
     }
     if packet_clients[index].channels.contains_key(&open.channel) {
@@ -5578,20 +5614,20 @@ fn open_packet_channel(
     let mut open = open;
     open.identity = normalize_attachment_identity(open.identity);
     let Some(hosted) = sessions.get_mut(&open.session_id) else {
-        packet_clients[index].enqueue_control(MSG_CONTROL_ERROR, &ControlError {
-            channel: open.channel,
-            message: format!("unknown session {}", open.session_id),
-        })?;
+        packet_clients[index].enqueue_control(
+            MSG_CONTROL_ERROR,
+            &ControlError { channel: open.channel, message: format!("unknown session {}", open.session_id) },
+        )?;
         return Ok(());
     };
     if hosted.exit_finalized {
         if let Some(exit) = hosted.actor.observation().exit() {
             packet_clients[index].enqueue_control(MSG_CONTROL_EXIT, &ChannelExit { channel: open.channel, exit_code: exit.code() })?;
         }
-        packet_clients[index].enqueue_control(MSG_CONTROL_ERROR, &ControlError {
-            channel: open.channel,
-            message: format!("session {} has exited", open.session_id),
-        })?;
+        packet_clients[index].enqueue_control(
+            MSG_CONTROL_ERROR,
+            &ControlError { channel: open.channel, message: format!("session {} has exited", open.session_id) },
+        )?;
         return Ok(());
     }
     if hosted.transferring || hosted.hosted_elsewhere {
@@ -5625,10 +5661,10 @@ fn open_packet_channel(
     let (update, fresh) = match rendered {
         Ok(rendered) => rendered,
         Err(err) => {
-            packet_clients[index].enqueue_control(MSG_CONTROL_ERROR, &ControlError {
-                channel: open.channel,
-                message: format!("open channel for session {}: {err}", open.session_id),
-            })?;
+            packet_clients[index].enqueue_control(
+                MSG_CONTROL_ERROR,
+                &ControlError { channel: open.channel, message: format!("open channel for session {}: {err}", open.session_id) },
+            )?;
             return Ok(());
         }
     };
@@ -5638,21 +5674,24 @@ fn open_packet_channel(
         if fresh {
             hosted.packet_render_cache.store(update.clone());
         }
-        packet_clients[index].channels.insert(open.channel, PacketSessionChannel {
-            program_status: false,
-            status_generation: None,
-            _output_lease: output_lease,
-            session_id: open.session_id,
-            identity: open.identity,
-            views_protocol: true,
-            views: BTreeMap::new(),
-            live: RenderCredit::new(None, 0),
-            last_sent_generation: update.packet.update.render_generation,
-            clipboard_loss: 0,
-            local_images: true,
-            image_resident: HashSet::new(),
-            image_transfers: VecDeque::new(),
-        });
+        packet_clients[index].channels.insert(
+            open.channel,
+            PacketSessionChannel {
+                program_status: false,
+                status_generation: None,
+                _output_lease: output_lease,
+                session_id: open.session_id,
+                identity: open.identity,
+                views_protocol: true,
+                views: BTreeMap::new(),
+                live: RenderCredit::new(None, 0),
+                last_sent_generation: update.packet.update.render_generation,
+                clipboard_loss: 0,
+                local_images: true,
+                image_resident: HashSet::new(),
+                image_transfers: VecDeque::new(),
+            },
+        );
         return Ok(());
     }
     let previously_had_controller = hosted.active_client.is_some() || hosted.packet_control.has_controllers();
@@ -5674,33 +5713,41 @@ fn open_packet_channel(
     } else {
         (RenderCredit::new(None, generation), RenderCredit::new(Some(generation), generation))
     };
-    packet_clients[index].channels.insert(open.channel, PacketSessionChannel {
-        program_status: false,
-        status_generation: None,
-        _output_lease: output_lease,
-        session_id: session_id.clone(),
-        identity: open.identity,
-        views_protocol,
-        views: BTreeMap::from([(crate::packet::DEFAULT_VIEW, PacketView::new(granted, open.role, denial_reason, view_credit))]),
-        live,
-        last_sent_generation: generation,
-        clipboard_loss: 0,
-        local_images: true,
-        image_resident: HashSet::new(),
-        image_transfers: VecDeque::new(),
-    });
+    packet_clients[index].channels.insert(
+        open.channel,
+        PacketSessionChannel {
+            program_status: false,
+            status_generation: None,
+            _output_lease: output_lease,
+            session_id: session_id.clone(),
+            identity: open.identity,
+            views_protocol,
+            views: BTreeMap::from([(crate::packet::DEFAULT_VIEW, PacketView::new(granted, open.role, denial_reason, view_credit))]),
+            live,
+            last_sent_generation: generation,
+            clipboard_loss: 0,
+            local_images: true,
+            image_resident: HashSet::new(),
+            image_transfers: VecDeque::new(),
+        },
+    );
     let (participants, exclusive) = packet_presence(hosted, packet_clients);
     let client = &mut packet_clients[index];
     let channel = client.channels.get_mut(&open.channel).expect("opened channel");
-    let frame = channel.view_frame(open.channel, crate::packet::DEFAULT_VIEW, MSG_SESSION_ROLE, &RoleState {
-        clipboard_writes: hosted.actor.clipboard_supported()?,
-        role: granted,
-        controller,
-        denial_reason,
-        participants,
-        exclusive,
-        fixed_size: hosted.fixed_size.map(|(cols, rows)| Resize { cols, rows }),
-    })?;
+    let frame = channel.view_frame(
+        open.channel,
+        crate::packet::DEFAULT_VIEW,
+        MSG_SESSION_ROLE,
+        &RoleState {
+            clipboard_writes: hosted.actor.clipboard_supported()?,
+            role: granted,
+            controller,
+            denial_reason,
+            participants,
+            exclusive,
+            fixed_size: hosted.fixed_size.map(|(cols, rows)| Resize { cols, rows }),
+        },
+    )?;
     let transfer = ImageTransfer::negotiated(open.channel, update, &mut channel.image_resident, client.virtual_placements)?;
     channel.image_transfers.push_back(transfer);
     client.enqueue_frame(&frame)?;
@@ -5760,15 +5807,20 @@ fn open_packet_view(
     session.views.insert(open.view, PacketView::new(granted, open.role, denial_reason, RenderCredit::new(None, last_sent_generation)));
     let controller = controller_identity(hosted, packet_clients);
     let (participants, exclusive) = packet_presence(hosted, packet_clients);
-    let frame = packet_clients[index].channels[&channel].view_frame(channel, open.view, MSG_SESSION_ROLE, &RoleState {
-        clipboard_writes: hosted.actor.clipboard_supported()?,
-        role: granted,
-        controller,
-        denial_reason,
-        participants,
-        exclusive,
-        fixed_size: hosted.fixed_size.map(|(cols, rows)| Resize { cols, rows }),
-    })?;
+    let frame = packet_clients[index].channels[&channel].view_frame(
+        channel,
+        open.view,
+        MSG_SESSION_ROLE,
+        &RoleState {
+            clipboard_writes: hosted.actor.clipboard_supported()?,
+            role: granted,
+            controller,
+            denial_reason,
+            participants,
+            exclusive,
+            fixed_size: hosted.fixed_size.map(|(cols, rows)| Resize { cols, rows }),
+        },
+    )?;
     packet_clients[index].enqueue_frame(&frame)?;
     sync_packet_geometry(hosted)?;
     sync_packet_controller_presence(layout, hosted, previously_had_controller)?;
@@ -6111,14 +6163,17 @@ fn route_packet_mouse_event(actor: &SessionActor, source: u128, event: crate::pr
         TerminalMouseEventKind::Move => vt::MouseAction::Motion,
         TerminalMouseEventKind::Wheel => unreachable!("wheel handled above"),
     };
-    actor.mouse(source, SessionMouseEvent {
-        action,
-        button: event.button.and_then(packet_mouse_button),
-        any_button_pressed: !event.buttons.is_empty(),
-        modifiers,
-        x_px: event.x_px,
-        y_px: event.y_px,
-    })?;
+    actor.mouse(
+        source,
+        SessionMouseEvent {
+            action,
+            button: event.button.and_then(packet_mouse_button),
+            any_button_pressed: !event.buttons.is_empty(),
+            modifiers,
+            x_px: event.x_px,
+            y_px: event.y_px,
+        },
+    )?;
     Ok(())
 }
 
@@ -8029,10 +8084,10 @@ mod tests {
             panic!("connected tap should produce a complete install plan");
         };
         assert_eq!(existing_chunks, vec![Arc::from(&b"line2\n"[..]), Arc::from(&b"line3\n"[..])]);
-        assert_eq!(new_client_frames, vec![
-            crate::protocol::Frame::Output(b"line2\n".to_vec()),
-            crate::protocol::Frame::Output(b"line3\n".to_vec())
-        ]);
+        assert_eq!(
+            new_client_frames,
+            vec![crate::protocol::Frame::Output(b"line2\n".to_vec()), crate::protocol::Frame::Output(b"line3\n".to_vec())]
+        );
     }
 
     #[test]
@@ -8093,17 +8148,20 @@ mod tests {
             seen_capabilities: RefCell::new(Vec::new()),
             payloads: vec![Some(b"fresh snapshot with OVERFLOW_END".to_vec())],
         };
-        let recovery = super::plan_raw_output_recovery(&source, &[super::RawOutputRecoveryRequest {
-            capabilities,
-            replay_mode: super::ReplayMode::ResetTerminal,
-        }])
+        let recovery = super::plan_raw_output_recovery(
+            &source,
+            &[super::RawOutputRecoveryRequest { capabilities, replay_mode: super::ReplayMode::ResetTerminal }],
+        )
         .expect("plan recovery");
 
         assert_eq!(*source.seen_capabilities.borrow(), vec![capabilities]);
-        assert_eq!(recovery.recipient_frames, vec![vec![
-            crate::protocol::Frame::Output(super::REATTACH_CLEAR_SEQUENCE.to_vec()),
-            crate::protocol::Frame::Output(b"fresh snapshot with OVERFLOW_END".to_vec())
-        ]]);
+        assert_eq!(
+            recovery.recipient_frames,
+            vec![vec![
+                crate::protocol::Frame::Output(super::REATTACH_CLEAR_SEQUENCE.to_vec()),
+                crate::protocol::Frame::Output(b"fresh snapshot with OVERFLOW_END".to_vec())
+            ]]
+        );
     }
 
     #[cfg(not(feature = "ghostty-vt"))]
@@ -8150,12 +8208,15 @@ mod packet_keyboard_tests {
         for alternate in [true, false, true, false, true] {
             bytes.clear();
             renderer
-                .apply_and_render(&mut bytes, &TerminalRenderUpdate {
-                    cols: 80,
-                    rows: 24,
-                    terminal_modes: vt::TerminalModeState { active_alternate_screen: alternate, ..Default::default() },
-                    ..Default::default()
-                })
+                .apply_and_render(
+                    &mut bytes,
+                    &TerminalRenderUpdate {
+                        cols: 80,
+                        rows: 24,
+                        terminal_modes: vt::TerminalModeState { active_alternate_screen: alternate, ..Default::default() },
+                        ..Default::default()
+                    },
+                )
                 .unwrap();
             outer.feed(&bytes).unwrap();
             assert_eq!(outer.drain_replies(), b"\x1b[?31u");

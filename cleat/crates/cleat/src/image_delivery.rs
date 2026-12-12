@@ -176,24 +176,32 @@ impl ImageTransfer {
                 self.offered = true;
                 if let Some(path) = image.backing.path().and_then(|p| p.to_str()) {
                     self.waiting = true;
-                    return PacketFrame::new(channel, crate::packet::MSG_SESSION_IMAGE_FILE, &crate::packet::ImageFile {
-                        image_id: image.image_id,
-                        generation: image.generation,
-                        len: image.bytes().len() as u64,
-                        path: path.to_string(),
-                    })
+                    return PacketFrame::new(
+                        channel,
+                        crate::packet::MSG_SESSION_IMAGE_FILE,
+                        &crate::packet::ImageFile {
+                            image_id: image.image_id,
+                            generation: image.generation,
+                            len: image.bytes().len() as u64,
+                            path: path.to_string(),
+                        },
+                    )
                     .map(Some)
                     .map_err(|e| e.to_string());
                 }
             }
             let end = (self.offset + IMAGE_CHUNK_BYTES).min(image.bytes().len());
-            let frame = PacketFrame::new(channel, MSG_SESSION_IMAGE, &ImageChunk {
-                image_id: image.image_id,
-                generation: image.generation,
-                total_len: image.bytes().len() as u64,
-                offset: self.offset as u64,
-                bytes: image.bytes()[self.offset..end].to_vec(),
-            })
+            let frame = PacketFrame::new(
+                channel,
+                MSG_SESSION_IMAGE,
+                &ImageChunk {
+                    image_id: image.image_id,
+                    generation: image.generation,
+                    total_len: image.bytes().len() as u64,
+                    offset: self.offset as u64,
+                    bytes: image.bytes()[self.offset..end].to_vec(),
+                },
+            )
             .map_err(|e| e.to_string())?;
             self.offset = end;
             if end == image.bytes().len() {

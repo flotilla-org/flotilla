@@ -128,11 +128,10 @@ fn wide_combining_graphemes_and_soft_wraps() {
         Cell::default(),
         Cell::default(),
     ];
-    let metadata = vec![RowMetadata { soft_wrap: true, semantic_prompt: SemanticPrompt::Prompt, ..RowMetadata::default() }, RowMetadata {
-        wrap_continuation: true,
-        semantic_prompt: SemanticPrompt::Continuation,
-        ..RowMetadata::default()
-    }];
+    let metadata = vec![
+        RowMetadata { soft_wrap: true, semantic_prompt: SemanticPrompt::Prompt, ..RowMetadata::default() },
+        RowMetadata { wrap_continuation: true, semantic_prompt: SemanticPrompt::Continuation, ..RowMetadata::default() },
+    ];
     let g = ScreenGrid::new(4, 2, cells, metadata, Cursor::default(), 1).unwrap();
     let t = analyze(&g);
     assert_eq!(t.select("row[soft-wrap] span").unwrap().iter().map(|n| n.text.as_str()).collect::<String>(), "e\u{301}界");

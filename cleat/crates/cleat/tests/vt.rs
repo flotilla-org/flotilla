@@ -656,11 +656,15 @@ fn vt_ghostty_snapshot_and_render_update_resolve_background_only_cells() {
 fn vt_ghostty_screen_grid_uses_configured_default_colors() {
     use cleat::vt::{Rgb, TerminalColors};
 
-    let mut engine = cleat::vt::ghostty::GhosttyVtEngine::new_with_colors(4, 2, TerminalColors {
-        default_foreground: Some(Rgb { r: 0x12, g: 0x34, b: 0x56 }),
-        default_background: Some(Rgb { r: 0xAB, g: 0xCD, b: 0xEF }),
-        default_cursor: Some(Rgb { r: 0xFE, g: 0xDC, b: 0xBA }),
-    });
+    let mut engine = cleat::vt::ghostty::GhosttyVtEngine::new_with_colors(
+        4,
+        2,
+        TerminalColors {
+            default_foreground: Some(Rgb { r: 0x12, g: 0x34, b: 0x56 }),
+            default_background: Some(Rgb { r: 0xAB, g: 0xCD, b: 0xEF }),
+            default_cursor: Some(Rgb { r: 0xFE, g: 0xDC, b: 0xBA }),
+        },
+    );
 
     let grid = engine.screen_grid().expect("screen grid");
     let untouched_cell = grid.cell(3, 1).unwrap();

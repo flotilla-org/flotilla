@@ -777,10 +777,10 @@ fn handover_reports_a_nack_without_rolling_back_other_sessions() {
     for id in ["one", "kept", "three"] {
         root.launch_shell(id);
     }
-    let output = root.run_with(&["server", "handover", "--json"], &[
-        ("CLEAT_TEST_TRANSFER_REFUSE_ADOPTION", "not today"),
-        ("CLEAT_TEST_TRANSFER_REFUSE_ID", "kept"),
-    ]);
+    let output = root.run_with(
+        &["server", "handover", "--json"],
+        &[("CLEAT_TEST_TRANSFER_REFUSE_ADOPTION", "not today"), ("CLEAT_TEST_TRANSFER_REFUSE_ID", "kept")],
+    );
     assert_eq!(output.status.code(), Some(1));
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["moved"].as_array().unwrap().len(), 2);
@@ -802,12 +802,12 @@ fn handover_refuses_legacy_stream_clients_until_drop_is_requested() {
     let root = Root::new();
     root.start_source(&[("CLEAT_TEST_DAEMON_BUILD_SHA", "previous-build")]);
     root.launch_shell("legacy");
-    let _watcher =
-        cleat::session::watch_foreground(&RuntimeLayout::new(root.path().into()), "legacy", cleat::protocol::AttachmentIdentity {
-            name: "legacy-watcher".into(),
-            ..Default::default()
-        })
-        .unwrap();
+    let _watcher = cleat::session::watch_foreground(
+        &RuntimeLayout::new(root.path().into()),
+        "legacy",
+        cleat::protocol::AttachmentIdentity { name: "legacy-watcher".into(), ..Default::default() },
+    )
+    .unwrap();
     let error = root.err_with(&["server", "handover"], &[]);
     assert!(error.contains("legacy-watcher"), "{error}");
     assert_eq!(RuntimeLayout::new(root.path().into()).generation(), Some(1));

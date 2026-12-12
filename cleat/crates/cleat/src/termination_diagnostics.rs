@@ -82,10 +82,11 @@ mod tests {
     #[test]
     fn shutdown_drains_and_reopen_appends_success_empty_and_failure_reports() {
         let dir = tempfile::tempdir().unwrap();
-        for delivery in [SignalDelivery { delivered: vec![123], errors: vec![] }, SignalDelivery::default(), SignalDelivery {
-            delivered: vec![456],
-            errors: vec!["kill 789: EPERM".into()],
-        }] {
+        for delivery in [
+            SignalDelivery { delivered: vec![123], errors: vec![] },
+            SignalDelivery::default(),
+            SignalDelivery { delivered: vec![456], errors: vec!["kill 789: EPERM".into()] },
+        ] {
             let diagnostics = TerminationDiagnostics::open(dir.path()).unwrap();
             diagnostics.record("retired-session", delivery);
         }

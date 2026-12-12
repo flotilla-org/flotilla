@@ -38,15 +38,18 @@ impl Fixture {
                 runtime_root_len: root.len(),
                 ..Default::default()
             });
-            let session = cleat_session_create(provider, &CleatSessionDesc {
-                cols: 80,
-                rows: 24,
-                id: b"moving".as_ptr(),
-                id_len: 6,
-                command: b"cat".as_ptr(),
-                command_len: 3,
-                ..Default::default()
-            });
+            let session = cleat_session_create(
+                provider,
+                &CleatSessionDesc {
+                    cols: 80,
+                    rows: 24,
+                    id: b"moving".as_ptr(),
+                    id_len: 6,
+                    command: b"cat".as_ptr(),
+                    command_len: 3,
+                    ..Default::default()
+                },
+            );
             assert!(!session.is_null());
             (provider, session)
         };
@@ -204,13 +207,10 @@ fn embedded_holder_child() {
             runtime_root_len: root.len(),
             ..Default::default()
         });
-        let session = cleat_session_attach(provider, &CleatSessionDesc {
-            cols: 80,
-            rows: 24,
-            id: b"moving".as_ptr(),
-            id_len: 6,
-            ..Default::default()
-        });
+        let session = cleat_session_attach(
+            provider,
+            &CleatSessionDesc { cols: 80, rows: 24, id: b"moving".as_ptr(), id_len: 6, ..Default::default() },
+        );
         assert!(!session.is_null());
         assert!(cleat_session_adopt(session));
         std::fs::write(std::path::Path::new(&root).join("holder-ready"), "ready").unwrap();

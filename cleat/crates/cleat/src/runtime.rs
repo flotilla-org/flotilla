@@ -636,12 +636,15 @@ mod tests {
 
         assert!(coordinates.runtime_root().is_absolute());
         assert!(coordinates.runtime_root().ends_with("relative/private-state"));
-        assert_eq!(coordinates.child_environment().map(|(name, value)| (name, value.to_string_lossy().into_owned())), [
-            (RUNTIME_DIR_ENV, coordinates.runtime_root().display().to_string()),
-            (AMBIENT_DAEMON_ENV, "agent-loop".to_string()),
-            (AMBIENT_SESSION_ENV, "worker".to_string()),
-            (OUTPUT_DAEMON_ENV, "agent-loop@legacy".to_string()),
-        ]);
+        assert_eq!(
+            coordinates.child_environment().map(|(name, value)| (name, value.to_string_lossy().into_owned())),
+            [
+                (RUNTIME_DIR_ENV, coordinates.runtime_root().display().to_string()),
+                (AMBIENT_DAEMON_ENV, "agent-loop".to_string()),
+                (AMBIENT_SESSION_ENV, "worker".to_string()),
+                (OUTPUT_DAEMON_ENV, "agent-loop@legacy".to_string()),
+            ]
+        );
     }
 
     #[test]

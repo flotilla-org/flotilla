@@ -175,14 +175,14 @@ impl Rules {
                 return Err(fail("kind requires blocked state".into()));
             }
             if let Some(Value::Template(value)) = &declaration.value {
-                template(value, &BTreeMap::new(), false).map_err(&fail)?;
+                template(value, &BTreeMap::new(), false).map_err(fail)?;
             }
             let selector = Selector::parse(&declaration.select).map_err(|e| fail(e.to_string()))?;
             if let Some(value) = &declaration.value {
                 let names = selector.capture_names().into_iter().map(|name| (name, String::new())).collect();
                 match value {
                     Value::Template(value) => {
-                        template(value, &names, true).map_err(&fail)?;
+                        template(value, &names, true).map_err(fail)?;
                     }
                     Value::Capture(value) if !names.contains_key(&value.capture) => {
                         return Err(fail(format!("capture {} is absent", value.capture)))

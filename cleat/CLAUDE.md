@@ -3,24 +3,19 @@
 ## Core commands
 
 ```bash
-./tools/prepare-ghostty-vt.sh   # once per checkout; fetches + builds the pinned Ghostty VT
-# Windows: tools\prepare-ghostty-vt.ps1 (also fetches the pinned bundled ConPTY, ADR 0006)
 cargo build --locked
-cargo +nightly-2026-03-12 fmt --check
+cargo fmt --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
 ## Rust toolchain
 
-`rust-toolchain.toml` pins the compiler and Clippy to Rust 1.98.1, the version
-used by the successful CI run preceding this pin. Run Cargo through rustup from
-this checkout; it installs the pinned toolchain and Clippy automatically. GitHub
+`rust-toolchain.toml` pins Rust 1.99.0 with Clippy and rustfmt. Run Cargo through rustup from
+this checkout to install the pinned toolchain and components automatically. GitHub
 and Forgejo CI use the same file. When updating it, run the commands above and
 require the platform CI jobs to pass. Rust build cache keys include the pin.
 
-Formatting intentionally keeps its separate `nightly-2026-03-12` pin because
-`rustfmt.toml` uses nightly options; use the explicit format command above.
 If Clippy differs between a crew image and CI, check `rustup show active-toolchain`
 and `cargo clippy --version` first. An explicit `+toolchain`, `RUSTUP_TOOLCHAIN`,
 or a rustup directory override can take precedence over the file.
@@ -85,8 +80,7 @@ orphan reaping when validating process teardown itself.
 
 ## Notes
 
-- `ghostty-vt` is a **default feature**: a plain `cargo build` produces a functional binary, and fails with an actionable message if the prepared Ghostty install is missing (run the prepare script above).
-- The VT-less placeholder variant (testing only) is an explicit opt-out: `cargo build -p cleat --locked --no-default-features`. CI's `no-vt` job keeps it building.
+- Default builds use the Rust-only placeholder engine for testing. Prepare Ghostty with `./tools/prepare-ghostty-vt.sh` (or `tools\prepare-ghostty-vt.ps1` on Windows), then build and test with `--features ghostty-vt`.
 
 ## Roadmap and issue triage
 

@@ -208,13 +208,12 @@ fn packet_open_channel(stream: &mut UnixStream, channel: u32, session_id: &str) 
 
 #[cfg(feature = "ghostty-vt")]
 fn packet_open_channel_role(stream: &mut UnixStream, channel: u32, session_id: &str, role: ChannelRole, take: bool) {
-    packet_write(stream, CHANNEL_CONTROL, MSG_CONTROL_OPEN_CHANNEL, &OpenChannel {
-        channel,
-        session_id: session_id.to_string(),
-        role,
-        take,
-        identity: AttachmentIdentity::default(),
-    });
+    packet_write(
+        stream,
+        CHANNEL_CONTROL,
+        MSG_CONTROL_OPEN_CHANNEL,
+        &OpenChannel { channel, session_id: session_id.to_string(), role, take, identity: AttachmentIdentity::default() },
+    );
 }
 
 /// Frame reader with a persistent buffer. The free-standing read helpers each
@@ -675,9 +674,10 @@ fn launch_from_creates_a_sibling_in_the_source_daemon() {
         .list()
         .expect("list ambient daemon")
         .is_empty());
-    assert_eq!(source_daemon.list().expect("list source daemon").iter().map(|session| session.id.as_str()).collect::<Vec<_>>(), vec![
-        "sibling", "source"
-    ]);
+    assert_eq!(
+        source_daemon.list().expect("list source daemon").iter().map(|session| session.id.as_str()).collect::<Vec<_>>(),
+        vec!["sibling", "source"]
+    );
 
     source_daemon.kill("sibling").expect("kill sibling");
     source_daemon.kill("source").expect("kill source");
@@ -752,9 +752,10 @@ fn create_in_running_daemon_rejects_a_replacement_daemon() {
         .expect_err("replacement daemon must reject sibling launch");
 
     assert!(err.contains("source daemon instance changed"), "{err}");
-    assert_eq!(source_daemon.list().expect("list replacement daemon").iter().map(|session| session.id.as_str()).collect::<Vec<_>>(), vec![
-        "replacement"
-    ]);
+    assert_eq!(
+        source_daemon.list().expect("list replacement daemon").iter().map(|session| session.id.as_str()).collect::<Vec<_>>(),
+        vec!["replacement"]
+    );
     source_daemon.kill("replacement").expect("kill replacement");
 }
 
@@ -1000,14 +1001,17 @@ fn list_reports_existing_sessions() {
     let output = cli::execute(cli, &service).expect("execute list").expect("list output");
     let lines: Vec<_> = output.lines().collect();
 
-    assert_eq!(lines, vec![
-        format!(
-            "alpha\tdetached\t{} ({})\t/repo",
-            vt::default_vt_engine_kind().as_str(),
-            vt::vt_engine_status(vt::default_vt_engine_kind())
-        ),
-        format!("beta\tdetached\tpassthrough ({})\tsleep 30", vt::vt_engine_status(VtEngineKind::Passthrough)),
-    ]);
+    assert_eq!(
+        lines,
+        vec![
+            format!(
+                "alpha\tdetached\t{} ({})\t/repo",
+                vt::default_vt_engine_kind().as_str(),
+                vt::vt_engine_status(vt::default_vt_engine_kind())
+            ),
+            format!("beta\tdetached\tpassthrough ({})\tsleep 30", vt::vt_engine_status(VtEngineKind::Passthrough)),
+        ]
+    );
 }
 
 #[test]
@@ -1353,15 +1357,21 @@ fn activity_subscription_snapshot_covers_all_matching_sessions() {
         ("gamma", vec!["role=review".to_string()]),
     ] {
         service
-            .create_with_options(Some(id.into()), Some(VtEngineKind::Passthrough), None, Some("sleep 30".into()), SessionStartOptions {
-                record: false,
-                initial_size: TerminalSize::default(),
-                colors: cleat::vt::TerminalColors::default(),
-                tags,
-                environment_policy: cleat::runtime::ChildEnvironmentPolicy::Inherit,
-                environment: Vec::new(),
-                argv: None,
-            })
+            .create_with_options(
+                Some(id.into()),
+                Some(VtEngineKind::Passthrough),
+                None,
+                Some("sleep 30".into()),
+                SessionStartOptions {
+                    record: false,
+                    initial_size: TerminalSize::default(),
+                    colors: cleat::vt::TerminalColors::default(),
+                    tags,
+                    environment_policy: cleat::runtime::ChildEnvironmentPolicy::Inherit,
+                    environment: Vec::new(),
+                    argv: None,
+                },
+            )
             .expect("create session");
     }
 
@@ -1456,15 +1466,21 @@ fn activity_subscription_emits_membership_deltas_and_reconnects_with_a_fresh_sna
     let selector = "vessel=work".to_string();
     for (id, tags) in [("alpha", vec![selector.clone()]), ("beta", Vec::new())] {
         service
-            .create_with_options(Some(id.into()), Some(VtEngineKind::Passthrough), None, Some("sleep 30".into()), SessionStartOptions {
-                record: false,
-                initial_size: TerminalSize::default(),
-                colors: cleat::vt::TerminalColors::default(),
-                tags,
-                environment_policy: cleat::runtime::ChildEnvironmentPolicy::Inherit,
-                environment: Vec::new(),
-                argv: None,
-            })
+            .create_with_options(
+                Some(id.into()),
+                Some(VtEngineKind::Passthrough),
+                None,
+                Some("sleep 30".into()),
+                SessionStartOptions {
+                    record: false,
+                    initial_size: TerminalSize::default(),
+                    colors: cleat::vt::TerminalColors::default(),
+                    tags,
+                    environment_policy: cleat::runtime::ChildEnvironmentPolicy::Inherit,
+                    environment: Vec::new(),
+                    argv: None,
+                },
+            )
             .expect("create session");
     }
 
@@ -1477,15 +1493,21 @@ fn activity_subscription_emits_membership_deltas_and_reconnects_with_a_fresh_sna
     assert_eq!(initial.sessions.iter().map(|session| session.session_id.as_str()).collect::<Vec<_>>(), vec!["alpha"]);
 
     service
-        .create_with_options(Some("gamma".into()), Some(VtEngineKind::Passthrough), None, Some("sleep 30".into()), SessionStartOptions {
-            record: false,
-            initial_size: TerminalSize::default(),
-            colors: cleat::vt::TerminalColors::default(),
-            tags: vec![selector.clone()],
-            environment_policy: cleat::runtime::ChildEnvironmentPolicy::Inherit,
-            environment: Vec::new(),
-            argv: None,
-        })
+        .create_with_options(
+            Some("gamma".into()),
+            Some(VtEngineKind::Passthrough),
+            None,
+            Some("sleep 30".into()),
+            SessionStartOptions {
+                record: false,
+                initial_size: TerminalSize::default(),
+                colors: cleat::vt::TerminalColors::default(),
+                tags: vec![selector.clone()],
+                environment_policy: cleat::runtime::ChildEnvironmentPolicy::Inherit,
+                environment: Vec::new(),
+                argv: None,
+            },
+        )
         .expect("create gamma");
     let ActivityEvent::MembershipAdded { session: added, .. } = read_activity_event(&mut stream, Duration::from_secs(2)) else {
         panic!("expected membership add");
@@ -1703,14 +1725,17 @@ fn daemon_provider_keeps_session_alive_after_provider_close() {
         });
         assert!(!provider.is_null());
 
-        let session = cleat_session_create(provider, &CleatSessionDesc {
-            cols: 80,
-            rows: 24,
-            vt_engine: CLEAT_PROVIDER_VT_PASSTHROUGH,
-            command: command.as_ptr(),
-            command_len: command.len(),
-            ..CleatSessionDesc::default()
-        });
+        let session = cleat_session_create(
+            provider,
+            &CleatSessionDesc {
+                cols: 80,
+                rows: 24,
+                vt_engine: CLEAT_PROVIDER_VT_PASSTHROUGH,
+                command: command.as_ptr(),
+                command_len: command.len(),
+                ..CleatSessionDesc::default()
+            },
+        );
         assert!(!session.is_null());
         // Passthrough cannot grant a render channel, so ungranted input is rejected.
         assert!(!cleat_session_write_bytes(session, b"ignored\n".as_ptr(), b"ignored\n".len()));
@@ -1744,16 +1769,19 @@ fn daemon_provider_uses_client_supplied_id() {
         });
         assert!(!provider.is_null());
 
-        let session = cleat_session_create(provider, &CleatSessionDesc {
-            cols: 80,
-            rows: 24,
-            vt_engine: CLEAT_PROVIDER_VT_PASSTHROUGH,
-            command: command.as_ptr(),
-            command_len: command.len(),
-            id: id.as_ptr(),
-            id_len: id.len(),
-            ..CleatSessionDesc::default()
-        });
+        let session = cleat_session_create(
+            provider,
+            &CleatSessionDesc {
+                cols: 80,
+                rows: 24,
+                vt_engine: CLEAT_PROVIDER_VT_PASSTHROUGH,
+                command: command.as_ptr(),
+                command_len: command.len(),
+                id: id.as_ptr(),
+                id_len: id.len(),
+                ..CleatSessionDesc::default()
+            },
+        );
         assert!(!session.is_null());
 
         cleat_session_destroy(session);
@@ -1856,11 +1884,14 @@ os.read(0, 1)
                     session = cleat_session_attach(provider, &desc);
                     assert!(!session.is_null());
                 } else if n == 1 || n == 2 {
-                    assert!(cleat_session_update_geometry(session, &CleatTerminalGeometry {
-                        cell_width_px: width as f32,
-                        cell_height_px: height as f32,
-                        ..CleatTerminalGeometry::default()
-                    }));
+                    assert!(cleat_session_update_geometry(
+                        session,
+                        &CleatTerminalGeometry {
+                            cell_width_px: width as f32,
+                            cell_height_px: height as f32,
+                            ..CleatTerminalGeometry::default()
+                        }
+                    ));
                 } else if n == 3 {
                     assert!(cleat_session_resize(session, 90, 30));
                 }
@@ -1919,16 +1950,19 @@ fn daemon_provider_ffi_attach_roles_directory_and_close() {
         });
         assert!(!provider.is_null());
 
-        let controller = cleat_session_create(provider, &CleatSessionDesc {
-            cols: 80,
-            rows: 24,
-            vt_engine: CLEAT_PROVIDER_VT_GHOSTTY,
-            command: command.as_ptr(),
-            command_len: command.len(),
-            id: id.as_ptr(),
-            id_len: id.len(),
-            ..CleatSessionDesc::default()
-        });
+        let controller = cleat_session_create(
+            provider,
+            &CleatSessionDesc {
+                cols: 80,
+                rows: 24,
+                vt_engine: CLEAT_PROVIDER_VT_GHOSTTY,
+                command: command.as_ptr(),
+                command_len: command.len(),
+                id: id.as_ptr(),
+                id_len: id.len(),
+                ..CleatSessionDesc::default()
+            },
+        );
         assert!(!controller.is_null());
 
         let mut id_out = CleatStr::default();
@@ -1951,14 +1985,17 @@ fn daemon_provider_ffi_attach_roles_directory_and_close() {
             found
         });
 
-        let watcher = cleat_session_attach(provider, &CleatSessionDesc {
-            cols: 80,
-            rows: 24,
-            id: id.as_ptr(),
-            id_len: id.len(),
-            role: CLEAT_ROLE_WATCHER,
-            ..CleatSessionDesc::default()
-        });
+        let watcher = cleat_session_attach(
+            provider,
+            &CleatSessionDesc {
+                cols: 80,
+                rows: 24,
+                id: id.as_ptr(),
+                id_len: id.len(),
+                role: CLEAT_ROLE_WATCHER,
+                ..CleatSessionDesc::default()
+            },
+        );
         assert!(!watcher.is_null());
         wait_until("watcher role grant", || cleat_session_role(watcher) == CLEAT_ROLE_WATCHER);
 
@@ -2042,16 +2079,19 @@ fn daemon_provider_passthrough_channel_failure_is_contained() {
         });
         assert!(!provider.is_null());
 
-        let session = cleat_session_create(provider, &CleatSessionDesc {
-            cols: 80,
-            rows: 24,
-            vt_engine: CLEAT_PROVIDER_VT_PASSTHROUGH,
-            command: command.as_ptr(),
-            command_len: command.len(),
-            id: id.as_ptr(),
-            id_len: id.len(),
-            ..CleatSessionDesc::default()
-        });
+        let session = cleat_session_create(
+            provider,
+            &CleatSessionDesc {
+                cols: 80,
+                rows: 24,
+                vt_engine: CLEAT_PROVIDER_VT_PASSTHROUGH,
+                command: command.as_ptr(),
+                command_len: command.len(),
+                id: id.as_ptr(),
+                id_len: id.len(),
+                ..CleatSessionDesc::default()
+            },
+        );
         assert!(!session.is_null());
 
         let mut id_out = CleatStr::default();
@@ -2145,30 +2185,33 @@ fn packet_connect_emits_hello_and_directory_snapshot() {
     assert_eq!(hello_frame.decode::<ControlHello>().expect("decode hello").version, MIN_SUPPORTED_PROTOCOL_VERSION);
     assert_eq!(directory_frame.channel, CHANNEL_CONTROL);
     assert_eq!(directory_frame.msg_type, MSG_CONTROL_DIRECTORY_SNAPSHOT);
-    assert_eq!(directory_frame.decode::<DirectorySnapshot>().expect("decode directory").sessions, vec![
-        cleat::packet::DirectoryEntry {
-            session_id: "alpha".to_string(),
-            tags: Vec::new(),
-            state: "running".to_string(),
-            controller_count: 0,
-            watcher_count: 0,
-            controller: None,
-            recreatable: false,
-            cols: 80,
-            rows: 24,
-        },
-        cleat::packet::DirectoryEntry {
-            session_id: "beta".to_string(),
-            tags: Vec::new(),
-            state: "running".to_string(),
-            controller_count: 0,
-            watcher_count: 0,
-            controller: None,
-            recreatable: false,
-            cols: 80,
-            rows: 24,
-        },
-    ]);
+    assert_eq!(
+        directory_frame.decode::<DirectorySnapshot>().expect("decode directory").sessions,
+        vec![
+            cleat::packet::DirectoryEntry {
+                session_id: "alpha".to_string(),
+                tags: Vec::new(),
+                state: "running".to_string(),
+                controller_count: 0,
+                watcher_count: 0,
+                controller: None,
+                recreatable: false,
+                cols: 80,
+                rows: 24,
+            },
+            cleat::packet::DirectoryEntry {
+                session_id: "beta".to_string(),
+                tags: Vec::new(),
+                state: "running".to_string(),
+                controller_count: 0,
+                watcher_count: 0,
+                controller: None,
+                recreatable: false,
+                cols: 80,
+                rows: 24,
+            },
+        ]
+    );
 }
 
 // #317: the JSON capability selects a new atomic render envelope. A peer
@@ -2208,11 +2251,12 @@ fn packet_declaration_capability_preserves_legacy_output() {
             match frame.msg_type {
                 MSG_SESSION_IMAGE_FILE => {
                     let offer = frame.decode::<ImageFile>().unwrap();
-                    packet_write(&mut stream, 1, MSG_SESSION_IMAGE_FILE_RESULT, &ImageFileResult {
-                        image_id: offer.image_id,
-                        generation: offer.generation,
-                        acquired: false,
-                    });
+                    packet_write(
+                        &mut stream,
+                        1,
+                        MSG_SESSION_IMAGE_FILE_RESULT,
+                        &ImageFileResult { image_id: offer.image_id, generation: offer.generation, acquired: false },
+                    );
                 }
                 MSG_SESSION_IMAGE => images += 1,
                 MSG_SESSION_RENDER | MSG_SESSION_RENDER_VIRTUAL => {
@@ -2348,9 +2392,12 @@ fn packet_history_is_independent_and_typing_returns_only_its_driver_live() {
     packet_ack(watcher.stream, 1, initial.render_generation);
     driver.settle_renders(1, Duration::from_millis(100), Duration::from_secs(2));
     watcher.settle_renders(1, Duration::from_millis(100), Duration::from_secs(2));
-    packet_write(watcher.stream, 1, cleat::packet::MSG_SESSION_VIEWPORT, &cleat::packet::Viewport {
-        command: cleat::provider::ViewportCommand::Top,
-    });
+    packet_write(
+        watcher.stream,
+        1,
+        cleat::packet::MSG_SESSION_VIEWPORT,
+        &cleat::packet::Viewport { command: cleat::provider::ViewportCommand::Top },
+    );
     let history = watcher.render(1, Duration::from_secs(2));
     assert_eq!(history.viewport_kind, cleat::provider::TerminalViewportKind::NormalScrollback);
     assert_eq!(history.scrollbar.viewport_top_row, 0);
@@ -2358,9 +2405,12 @@ fn packet_history_is_independent_and_typing_returns_only_its_driver_live() {
     let watcher_history_generation = history.render_generation;
     packet_ack(watcher.stream, 1, history.render_generation);
     driver.expect_no_render(1, Duration::from_millis(200));
-    packet_write(driver.stream, 1, cleat::packet::MSG_SESSION_VIEWPORT, &cleat::packet::Viewport {
-        command: cleat::provider::ViewportCommand::Top,
-    });
+    packet_write(
+        driver.stream,
+        1,
+        cleat::packet::MSG_SESSION_VIEWPORT,
+        &cleat::packet::Viewport { command: cleat::provider::ViewportCommand::Top },
+    );
     let history = driver.render(1, Duration::from_secs(2));
     assert_eq!(history.viewport_kind, cleat::provider::TerminalViewportKind::NormalScrollback);
     packet_ack(driver.stream, 1, history.render_generation);
@@ -2400,9 +2450,12 @@ fn packet_history_budget_failure_keeps_channel_usable() {
     let initial = reader.render(1, Duration::from_secs(5));
     packet_ack(reader.stream, 1, initial.render_generation);
     reader.settle_renders(1, Duration::from_millis(100), Duration::from_secs(2));
-    packet_write(reader.stream, 1, cleat::packet::MSG_SESSION_VIEWPORT, &cleat::packet::Viewport {
-        command: cleat::provider::ViewportCommand::Top,
-    });
+    packet_write(
+        reader.stream,
+        1,
+        cleat::packet::MSG_SESSION_VIEWPORT,
+        &cleat::packet::Viewport { command: cleat::provider::ViewportCommand::Top },
+    );
     let state = reader
         .next_matching(
             Duration::from_secs(5),
@@ -2413,9 +2466,12 @@ fn packet_history_budget_failure_keeps_channel_usable() {
         .unwrap();
     assert_eq!(state.status, cleat::provider::ViewStatus::Stale);
     assert!(state.notice.unwrap().contains("cell budget"));
-    packet_write(reader.stream, 1, cleat::packet::MSG_SESSION_VIEWPORT, &cleat::packet::Viewport {
-        command: cleat::provider::ViewportCommand::Bottom,
-    });
+    packet_write(
+        reader.stream,
+        1,
+        cleat::packet::MSG_SESSION_VIEWPORT,
+        &cleat::packet::Viewport { command: cleat::provider::ViewportCommand::Bottom },
+    );
     let recovered = reader.render(1, Duration::from_secs(5));
     assert_eq!(recovered.viewport_kind, cleat::provider::TerminalViewportKind::LiveNormal);
     packet_ack(reader.stream, 1, recovered.render_generation);
@@ -2530,9 +2586,12 @@ fn packet_roles_gate_input_and_take_control_demotes() {
     watcher.settle_renders(1, Duration::from_millis(300), Duration::from_secs(2));
 
     // watcher input is dropped: the raw-mode cat would echo it back as output
-    packet_write(watcher.stream, 1, MSG_SESSION_INPUT, &Input {
-        event: TerminalInputEvent::Paste(TerminalPasteEvent { text: "blocked".to_string() }),
-    });
+    packet_write(
+        watcher.stream,
+        1,
+        MSG_SESSION_INPUT,
+        &Input { event: TerminalInputEvent::Paste(TerminalPasteEvent { text: "blocked".to_string() }) },
+    );
     watcher.expect_no_render(1, Duration::from_millis(700));
 
     // a fresh subscriber sees both attachments in the directory counts
@@ -2552,9 +2611,12 @@ fn packet_roles_gate_input_and_take_control_demotes() {
     assert_eq!(controller.role(1, Duration::from_secs(2)), ChannelRole::Watcher);
 
     // input from the new controller flows
-    packet_write(watcher.stream, 1, MSG_SESSION_INPUT, &Input {
-        event: TerminalInputEvent::Paste(TerminalPasteEvent { text: "allowed".to_string() }),
-    });
+    packet_write(
+        watcher.stream,
+        1,
+        MSG_SESSION_INPUT,
+        &Input { event: TerminalInputEvent::Paste(TerminalPasteEvent { text: "allowed".to_string() }) },
+    );
     let update = watcher.render(1, Duration::from_secs(2));
     assert!(update.render_generation > watcher_initial.render_generation);
 
@@ -2563,9 +2625,12 @@ fn packet_roles_gate_input_and_take_control_demotes() {
     // the no-render window.
     packet_write(watcher.stream, 1, MSG_SESSION_ACK, &Ack { generation: update.render_generation });
     watcher.settle_renders(1, Duration::from_millis(300), Duration::from_secs(2));
-    packet_write(controller.stream, 1, MSG_SESSION_INPUT, &Input {
-        event: TerminalInputEvent::Paste(TerminalPasteEvent { text: "stale".to_string() }),
-    });
+    packet_write(
+        controller.stream,
+        1,
+        MSG_SESSION_INPUT,
+        &Input { event: TerminalInputEvent::Paste(TerminalPasteEvent { text: "stale".to_string() }) },
+    );
     watcher.expect_no_render(1, Duration::from_millis(700));
 }
 
@@ -2610,20 +2675,24 @@ fn interactive_packet_attach_is_demoted_by_take_without_losing_recording_state()
     let first_identity = AttachmentIdentity { kind: AttachmentKind::Principal, name: "first attach".to_string() };
     let taker_identity = AttachmentIdentity { kind: AttachmentKind::Supervisor, name: "governor".to_string() };
     let (_session, _first) = service
-        .attach(Some("alpha".into()), None, None, None, false, AttachOptions {
-            record: false,
-            identity: first_identity.clone(),
-            strict: false,
-            take: false,
-        })
+        .attach(
+            Some("alpha".into()),
+            None,
+            None,
+            None,
+            false,
+            AttachOptions { record: false, identity: first_identity.clone(), strict: false, take: false },
+        )
         .expect("first interactive packet attach");
     let (_session, _taker) = service
-        .attach(Some("alpha".into()), None, None, None, false, AttachOptions {
-            record: false,
-            identity: taker_identity.clone(),
-            strict: false,
-            take: true,
-        })
+        .attach(
+            Some("alpha".into()),
+            None,
+            None,
+            None,
+            false,
+            AttachOptions { record: false, identity: taker_identity.clone(), strict: false, take: true },
+        )
         .expect("take interactive packet controller");
 
     let inspected = service.inspect("alpha").expect("inspect after interactive transfer");
@@ -3081,35 +3150,39 @@ fn attach_falls_back_strictly_refuses_and_take_demotes_without_losing_session_st
 
     let (mut watcher, fallback_response) = http_attach_with_seat_options(temp.path(), "alpha", bob.clone(), false, false);
     assert!(fallback_response.starts_with("HTTP/1.1 101 Switching Protocols\r\n"), "{fallback_response}");
-    assert_eq!(read_until_seat_state(&mut watcher, Duration::from_secs(2)), SeatState {
-        role: "watcher".to_string(),
-        controller: Some(alice.clone())
-    });
+    assert_eq!(
+        read_until_seat_state(&mut watcher, Duration::from_secs(2)),
+        SeatState { role: "watcher".to_string(), controller: Some(alice.clone()) }
+    );
 
     let before = service.inspect("alpha").expect("inspect before take");
     assert!(before.recording.active);
-    assert_eq!(before.attachments, vec![
-        cleat::protocol::AttachmentInspect { role: "controller".to_string(), identity: alice, denial_reason: None },
-        cleat::protocol::AttachmentInspect {
-            role: "watcher".to_string(),
-            identity: bob,
-            denial_reason: Some(cleat::packet::RoleDenialReason { held_by: cleat::packet::ControllerHolder::Stream }),
-        },
-    ]);
+    assert_eq!(
+        before.attachments,
+        vec![
+            cleat::protocol::AttachmentInspect { role: "controller".to_string(), identity: alice, denial_reason: None },
+            cleat::protocol::AttachmentInspect {
+                role: "watcher".to_string(),
+                identity: bob,
+                denial_reason: Some(cleat::packet::RoleDenialReason { held_by: cleat::packet::ControllerHolder::Stream }),
+            },
+        ]
+    );
 
     let (_new_controller, take_response) = http_attach_with_seat_options(temp.path(), "alpha", carol.clone(), false, true);
     assert!(take_response.starts_with("HTTP/1.1 101 Switching Protocols\r\n"), "{take_response}");
-    assert_eq!(read_until_seat_state(&mut controller, Duration::from_secs(2)), SeatState {
-        role: "watcher".to_string(),
-        controller: Some(carol.clone())
-    });
+    assert_eq!(
+        read_until_seat_state(&mut controller, Duration::from_secs(2)),
+        SeatState { role: "watcher".to_string(), controller: Some(carol.clone()) }
+    );
 
     let after = service.inspect("alpha").expect("inspect after take");
     assert_eq!(after.session.state, "running");
     assert!(after.recording.active);
-    assert_eq!(after.attachments.iter().filter(|attachment| attachment.role == "controller").collect::<Vec<_>>(), vec![
-        &cleat::protocol::AttachmentInspect { role: "controller".to_string(), identity: carol.clone(), denial_reason: None }
-    ]);
+    assert_eq!(
+        after.attachments.iter().filter(|attachment| attachment.role == "controller").collect::<Vec<_>>(),
+        vec![&cleat::protocol::AttachmentInspect { role: "controller".to_string(), identity: carol.clone(), denial_reason: None }]
+    );
     assert_eq!(service.list().expect("list sessions")[0].controller, Some(carol));
 }
 
@@ -3121,20 +3194,34 @@ fn attach_strict_rejects_second_driver_while_exclusive_holder_is_active() {
     let service = service_for(temp.path());
 
     let (_session, _attach) = service
-        .attach(Some("alpha".into()), None, None, Some("sleep 5".into()), false, AttachOptions {
-            record: false,
-            identity: AttachmentIdentity { kind: AttachmentKind::Principal, name: "first".to_string() },
-            strict: false,
-            take: true,
-        })
+        .attach(
+            Some("alpha".into()),
+            None,
+            None,
+            Some("sleep 5".into()),
+            false,
+            AttachOptions {
+                record: false,
+                identity: AttachmentIdentity { kind: AttachmentKind::Principal, name: "first".to_string() },
+                strict: false,
+                take: true,
+            },
+        )
         .expect("first attach");
     let err = service
-        .attach(Some("alpha".into()), None, None, None, false, AttachOptions {
-            record: false,
-            identity: AttachmentIdentity { kind: AttachmentKind::Principal, name: "second".to_string() },
-            strict: true,
-            take: false,
-        })
+        .attach(
+            Some("alpha".into()),
+            None,
+            None,
+            None,
+            false,
+            AttachOptions {
+                record: false,
+                identity: AttachmentIdentity { kind: AttachmentKind::Principal, name: "second".to_string() },
+                strict: true,
+                take: false,
+            },
+        )
         .expect_err("second strict attach should fail");
 
     assert!(err.contains("first (principal)"));
@@ -3152,12 +3239,14 @@ fn lifecycle_attach_init_with_capabilities_is_accepted_with_strict_seat_policy()
     let _stream = http_attach_stream(temp.path(), "alpha", 100, 30, ClientCapabilities::new(ColorLevel::Ansi256, true));
 
     let err = service
-        .attach(Some("alpha".into()), None, None, None, false, AttachOptions {
-            record: false,
-            identity: AttachmentIdentity::default(),
-            strict: true,
-            take: false,
-        })
+        .attach(
+            Some("alpha".into()),
+            None,
+            None,
+            None,
+            false,
+            AttachOptions { record: false, identity: AttachmentIdentity::default(), strict: true, take: false },
+        )
         .expect_err("second attach should fail");
     assert!(err.contains("controller seat is held by unknown (principal)"));
 }
@@ -3846,10 +3935,14 @@ fn attach_recording_policy_is_applied_before_the_attach_event() {
             service.create(Some("alpha".into()), None, None, Some("sleep 30".into()), was_recording).unwrap();
         }
         let (_info, attach) = service
-            .attach(Some("alpha".into()), None, None, Some("sleep 30".into()), existing, AttachOptions {
-                record: enable_recording,
-                ..Default::default()
-            })
+            .attach(
+                Some("alpha".into()),
+                None,
+                None,
+                Some("sleep 30".into()),
+                existing,
+                AttachOptions { record: enable_recording, ..Default::default() },
+            )
             .expect("attach");
         let recording = service.inspect("alpha").unwrap().recording.active;
         assert_eq!(recording, was_recording || enable_recording);
@@ -4054,10 +4147,14 @@ fn create_with_size_sets_initial_terminal_geometry() {
     let temp = tempfile::tempdir().expect("tempdir");
     let service = service_for(temp.path());
     let info = service
-        .create_with_size(Some("sized".into()), Some(VtEngineKind::Passthrough), None, Some("sleep 30".into()), false, TerminalSize {
-            cols: 120,
-            rows: 40,
-        })
+        .create_with_size(
+            Some("sized".into()),
+            Some(VtEngineKind::Passthrough),
+            None,
+            Some("sleep 30".into()),
+            false,
+            TerminalSize { cols: 120, rows: 40 },
+        )
         .expect("create session");
 
     let socket_path = session_socket_path(temp.path(), &info.id);
@@ -4824,9 +4921,12 @@ fn packet_shared_input_releases_on_driver_loss_and_history() {
         assert!(!service.capture("alpha").unwrap().contains("1b 5b"), "a peer still holds the input");
         match cleanup {
             "disconnect" => drop(streams.pop()),
-            "history" => packet_write(&mut streams[1], 1, cleat::packet::MSG_SESSION_VIEWPORT, &cleat::packet::Viewport {
-                command: cleat::provider::ViewportCommand::Top,
-            }),
+            "history" => packet_write(
+                &mut streams[1],
+                1,
+                cleat::packet::MSG_SESSION_VIEWPORT,
+                &cleat::packet::Viewport { command: cleat::provider::ViewportCommand::Top },
+            ),
             "takeover" => packet_write(&mut streams[0], 1, MSG_SESSION_ROLE, &RoleRequest { role: ChannelRole::Controller, take: true }),
             _ => unreachable!(),
         }

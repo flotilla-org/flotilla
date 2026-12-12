@@ -33,11 +33,10 @@ fn replay_path_to_bytes(cast_path: &std::path::Path, start: StartBound, end: End
 #[test]
 fn replay_emits_concatenated_output_bytes() {
     let temp = tempfile::tempdir().unwrap();
-    let events = vec![Event { time: Duration::from_millis(100), code: EventCode::Output, data: "hello ".into() }, Event {
-        time: Duration::from_millis(200),
-        code: EventCode::Output,
-        data: "world".into(),
-    }];
+    let events = vec![
+        Event { time: Duration::from_millis(100), code: EventCode::Output, data: "hello ".into() },
+        Event { time: Duration::from_millis(200), code: EventCode::Output, data: "world".into() },
+    ];
     let cast = write_fixture_cast(temp.path(), &events);
     let bytes = replay_path_to_bytes(&cast, StartBound::Offset(0), EndBound::EndOfRecording);
     assert_eq!(bytes, b"hello world");
@@ -46,11 +45,10 @@ fn replay_emits_concatenated_output_bytes() {
 #[test]
 fn replay_respects_until_offset_end_bound() {
     let temp = tempfile::tempdir().unwrap();
-    let events = vec![Event { time: Duration::from_millis(100), code: EventCode::Output, data: "keep".into() }, Event {
-        time: Duration::from_millis(200),
-        code: EventCode::Output,
-        data: "drop".into(),
-    }];
+    let events = vec![
+        Event { time: Duration::from_millis(100), code: EventCode::Output, data: "keep".into() },
+        Event { time: Duration::from_millis(200), code: EventCode::Output, data: "drop".into() },
+    ];
     let cast = write_fixture_cast(temp.path(), &events);
 
     // Compute the offset that's just after the first event line.
@@ -65,11 +63,10 @@ fn replay_respects_until_offset_end_bound() {
 #[test]
 fn replay_idle_gap_fallback_reports_no_idle_found() {
     let temp = tempfile::tempdir().unwrap();
-    let events = vec![Event { time: Duration::from_millis(10), code: EventCode::Output, data: "a".into() }, Event {
-        time: Duration::from_millis(20),
-        code: EventCode::Output,
-        data: "b".into(),
-    }];
+    let events = vec![
+        Event { time: Duration::from_millis(10), code: EventCode::Output, data: "a".into() },
+        Event { time: Duration::from_millis(20), code: EventCode::Output, data: "b".into() },
+    ];
     let cast = write_fixture_cast(temp.path(), &events);
 
     let (_so, eo, status) =

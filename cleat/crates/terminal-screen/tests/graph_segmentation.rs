@@ -421,11 +421,14 @@ fn declared_producer_uses_common_tree() {
                 parent,
                 children,
             };
-            RegionTree::new(grid, vec![
-                make(RegionKind::Screen, None, vec![1], grid.bounds(), 2),
-                make(RegionKind::Block, Some(0), vec![2], grid.bounds(), 2),
-                make(RegionKind::RowSlice, Some(1), vec![], grid.bounds(), 2),
-            ])
+            RegionTree::new(
+                grid,
+                vec![
+                    make(RegionKind::Screen, None, vec![1], grid.bounds(), 2),
+                    make(RegionKind::Block, Some(0), vec![2], grid.bounds(), 2),
+                    make(RegionKind::RowSlice, Some(1), vec![], grid.bounds(), 2),
+                ],
+            )
             .unwrap()
         }
     }
@@ -437,12 +440,11 @@ fn declared_producer_uses_common_tree() {
     invalid[0].children.push(duplicate);
     assert!(RegionTree::new(&g, invalid).is_err());
     use terminal_screen::segment::GraphParams;
-    for params in
-        [GraphParams { block_tau: 1.0, ..GraphParams::default() }, GraphParams { w_bg: f32::NAN, ..GraphParams::default() }, GraphParams {
-            gutter_min: 0,
-            ..GraphParams::default()
-        }]
-    {
+    for params in [
+        GraphParams { block_tau: 1.0, ..GraphParams::default() },
+        GraphParams { w_bg: f32::NAN, ..GraphParams::default() },
+        GraphParams { gutter_min: 0, ..GraphParams::default() },
+    ] {
         assert!(GraphSegmenter::new(params).is_err());
     }
     assert!(GraphSegmenter::new(GraphParams::default()).is_ok());

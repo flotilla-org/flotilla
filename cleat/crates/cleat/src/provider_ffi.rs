@@ -2860,13 +2860,10 @@ pub unsafe extern "C" fn cleat_session_viewport_snapshot(
 fn session_scrollback_extent(session: &mut CleatSession) -> TerminalScrollbackExtent {
     match &mut session.backend {
         SessionBackend::Mock(mock) => TerminalScrollbackExtent { normal_scrollback_rows: 0, live_rows: mock.rows, alternate_screen: false },
-        SessionBackend::InProcess(in_process) => {
-            in_process.actor.request(|reply| SessionCommand::ScrollbackExtent { reply }, TerminalScrollbackExtent {
-                normal_scrollback_rows: 0,
-                live_rows: 0,
-                alternate_screen: false,
-            })
-        }
+        SessionBackend::InProcess(in_process) => in_process.actor.request(
+            |reply| SessionCommand::ScrollbackExtent { reply },
+            TerminalScrollbackExtent { normal_scrollback_rows: 0, live_rows: 0, alternate_screen: false },
+        ),
         SessionBackend::Daemon(daemon) => daemon.view.scrollback_extent(),
     }
 }
@@ -3007,15 +3004,22 @@ fn create_daemon_session(provider: &CleatProvider, desc: CleatSessionDesc) -> Re
     let rows = desc.rows.max(1);
     let tags = read_selector_strings(desc.tags, desc.tag_count).map_err(|err| format!("tag is not valid UTF-8: {err}"))?;
     let argv = read_desc_argv(desc)?;
-    let metadata = ensure_session_started(connection.layout(), id, Some(vt_engine), cwd, cmd, SessionStartOptions {
-        record: desc.record,
-        initial_size: TerminalSize { cols, rows },
-        colors,
-        tags,
-        environment_policy: crate::runtime::ChildEnvironmentPolicy::Inherit,
-        environment: Vec::new(),
-        argv,
-    })?;
+    let metadata = ensure_session_started(
+        connection.layout(),
+        id,
+        Some(vt_engine),
+        cwd,
+        cmd,
+        SessionStartOptions {
+            record: desc.record,
+            initial_size: TerminalSize { cols, rows },
+            colors,
+            tags,
+            environment_policy: crate::runtime::ChildEnvironmentPolicy::Inherit,
+            environment: Vec::new(),
+            argv,
+        },
+    )?;
     let (channel, slot) = open_daemon_channel(connection, metadata.id.clone(), desc)?;
     Ok(DaemonSession {
         dedicated_connection: false,
@@ -3671,13 +3675,10 @@ mod tests {
                 ..CleatProviderDesc::default()
             });
             assert!(!provider.is_null());
-            let session = cleat_session_create(provider, &CleatSessionDesc {
-                cols: 8,
-                rows: 3,
-                cell_width_px: 10.0,
-                cell_height_px: 20.0,
-                ..CleatSessionDesc::default()
-            });
+            let session = cleat_session_create(
+                provider,
+                &CleatSessionDesc { cols: 8, rows: 3, cell_width_px: 10.0, cell_height_px: 20.0, ..CleatSessionDesc::default() },
+            );
             assert!(!session.is_null());
 
             let mut snapshot = CleatSnapshot::default();
@@ -3735,13 +3736,16 @@ mod tests {
             assert_eq!(snapshot.rows, 5);
             assert_eq!(snapshot.viewport_kind, CLEAT_VIEWPORT_LIVE_NORMAL);
             assert_eq!(snapshot.scrollback_offset_rows, 0);
-            assert_eq!(snapshot.scrollbar, CleatTerminalScrollbarState {
-                viewport_kind: CLEAT_VIEWPORT_LIVE_NORMAL,
-                total_rows: 5,
-                viewport_rows: 5,
-                viewport_top_row: 0,
-                at_bottom: true,
-            });
+            assert_eq!(
+                snapshot.scrollbar,
+                CleatTerminalScrollbarState {
+                    viewport_kind: CLEAT_VIEWPORT_LIVE_NORMAL,
+                    total_rows: 5,
+                    viewport_rows: 5,
+                    viewport_top_row: 0,
+                    at_bottom: true,
+                }
+            );
             cleat_session_release_snapshot(session, &mut snapshot);
 
             let request = CleatViewportRequest { kind: CLEAT_VIEWPORT_NORMAL_SCROLLBACK, scrollback_offset_rows: 1 };
@@ -3760,13 +3764,16 @@ mod tests {
 
             let mut scrollbar = CleatTerminalScrollbarState::default();
             assert!(cleat_session_scrollbar_state(session, &mut scrollbar));
-            assert_eq!(scrollbar, CleatTerminalScrollbarState {
-                viewport_kind: CLEAT_VIEWPORT_LIVE_NORMAL,
-                total_rows: 5,
-                viewport_rows: 5,
-                viewport_top_row: 0,
-                at_bottom: true,
-            });
+            assert_eq!(
+                scrollbar,
+                CleatTerminalScrollbarState {
+                    viewport_kind: CLEAT_VIEWPORT_LIVE_NORMAL,
+                    total_rows: 5,
+                    viewport_rows: 5,
+                    viewport_top_row: 0,
+                    at_bottom: true,
+                }
+            );
 
             let mut before = CleatSnapshot::default();
             assert!(cleat_session_snapshot(session, &mut before));
@@ -4181,13 +4188,10 @@ mod tests {
             let wake_count = AtomicUsize::new(0);
             let provider = cleat_provider_open(ptr::null());
             cleat_provider_set_wake_callback(provider, Some(count_wake), &wake_count as *const AtomicUsize as *mut c_void);
-            let session = cleat_session_create(provider, &CleatSessionDesc {
-                cols: 8,
-                rows: 3,
-                cell_width_px: 10.0,
-                cell_height_px: 20.0,
-                ..CleatSessionDesc::default()
-            });
+            let session = cleat_session_create(
+                provider,
+                &CleatSessionDesc { cols: 8, rows: 3, cell_width_px: 10.0, cell_height_px: 20.0, ..CleatSessionDesc::default() },
+            );
 
             let mut initial = CleatSnapshot::default();
             assert!(cleat_session_snapshot(session, &mut initial));
@@ -4534,10 +4538,10 @@ mod tests {
     fn alternate_scroll_wheel_encoding_uses_cursor_key_mode() {
         let event =
             CleatInputEvent { kind: CLEAT_INPUT_MOUSE, mouse_kind: CLEAT_MOUSE_WHEEL, wheel_delta_y: -2.0, ..CleatInputEvent::default() };
-        let bytes = alternate_scroll_cursor_bytes(&event, vt::TerminalModeState {
-            application_cursor_keys: true,
-            ..vt::TerminalModeState::default()
-        });
+        let bytes = alternate_scroll_cursor_bytes(
+            &event,
+            vt::TerminalModeState { application_cursor_keys: true, ..vt::TerminalModeState::default() },
+        );
         assert_eq!(bytes, b"\x1bOB\x1bOB");
     }
 
@@ -4561,14 +4565,17 @@ mod tests {
             assert!(!provider.is_null());
             cleat_provider_set_wake_callback(provider, Some(count_wake), &wake_count as *const AtomicUsize as *mut c_void);
 
-            let session = cleat_session_create(provider, &CleatSessionDesc {
-                cols: 20,
-                rows: 3,
-                vt_engine: CLEAT_PROVIDER_VT_GHOSTTY,
-                command: command.as_ptr(),
-                command_len: command.len(),
-                ..CleatSessionDesc::default()
-            });
+            let session = cleat_session_create(
+                provider,
+                &CleatSessionDesc {
+                    cols: 20,
+                    rows: 3,
+                    vt_engine: CLEAT_PROVIDER_VT_GHOSTTY,
+                    command: command.as_ptr(),
+                    command_len: command.len(),
+                    ..CleatSessionDesc::default()
+                },
+            );
             assert!(!session.is_null());
 
             let mut initial = CleatSnapshot::default();
@@ -4658,14 +4665,17 @@ mod tests {
             });
             assert!(!provider.is_null());
 
-            let session = cleat_session_create(provider, &CleatSessionDesc {
-                cols: 80,
-                rows: 24,
-                vt_engine: CLEAT_PROVIDER_VT_PASSTHROUGH,
-                command: command.as_ptr(),
-                command_len: command.len(),
-                ..CleatSessionDesc::default()
-            });
+            let session = cleat_session_create(
+                provider,
+                &CleatSessionDesc {
+                    cols: 80,
+                    rows: 24,
+                    vt_engine: CLEAT_PROVIDER_VT_PASSTHROUGH,
+                    command: command.as_ptr(),
+                    command_len: command.len(),
+                    ..CleatSessionDesc::default()
+                },
+            );
             assert!(!session.is_null());
             assert!(cleat_session_mark_observed(session, 1));
             assert_eq!(cleat_session_dirty(session), CleatDirtyState::Clean);

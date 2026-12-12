@@ -675,15 +675,21 @@ impl SessionService {
         record: bool,
         initial_size: TerminalSize,
     ) -> Result<SessionInfo, String> {
-        self.create_with_options(name, vt_engine, cwd, cmd, SessionStartOptions {
-            record,
-            initial_size,
-            colors: crate::vt::TerminalColors::default(),
-            tags: Vec::new(),
-            environment_policy: crate::runtime::ChildEnvironmentPolicy::Inherit,
-            environment: Vec::new(),
-            argv: None,
-        })
+        self.create_with_options(
+            name,
+            vt_engine,
+            cwd,
+            cmd,
+            SessionStartOptions {
+                record,
+                initial_size,
+                colors: crate::vt::TerminalColors::default(),
+                tags: Vec::new(),
+                environment_policy: crate::runtime::ChildEnvironmentPolicy::Inherit,
+                environment: Vec::new(),
+                argv: None,
+            },
+        )
     }
 
     pub fn create_with_options(
@@ -1180,10 +1186,14 @@ impl SessionService {
             let result = self.http_json(&id, Method::GET, &format!("/sessions/{}", crate::session_name::path_segment(&id)), &())?;
             session_info_from_inspect(result, SessionStatus::Attached)
         } else {
-            let session = ensure_session_started(&self.layout, name, vt_engine, cwd, cmd, SessionStartOptions {
-                record: options.record,
-                ..Default::default()
-            })?;
+            let session = ensure_session_started(
+                &self.layout,
+                name,
+                vt_engine,
+                cwd,
+                cmd,
+                SessionStartOptions { record: options.record, ..Default::default() },
+            )?;
             // Get real config before taking the foreground slot.
             if let Ok(result) = self.inspect(&session.id) {
                 session_info_from_inspect(result, SessionStatus::Attached)

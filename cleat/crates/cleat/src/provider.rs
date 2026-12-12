@@ -887,20 +887,26 @@ mod tests {
 
     #[test]
     fn scrollbar_state_clamps_to_valid_range() {
-        assert_eq!(TerminalScrollbarState::new(TerminalViewportKind::LiveNormal, 10, 3, 99), TerminalScrollbarState {
-            viewport_kind: TerminalViewportKind::LiveNormal,
-            total_rows: 10,
-            viewport_rows: 3,
-            viewport_top_row: 7,
-            at_bottom: true,
-        });
-        assert_eq!(TerminalScrollbarState::new(TerminalViewportKind::LiveNormal, 2, 5, 3), TerminalScrollbarState {
-            viewport_kind: TerminalViewportKind::LiveNormal,
-            total_rows: 2,
-            viewport_rows: 5,
-            viewport_top_row: 0,
-            at_bottom: true,
-        });
+        assert_eq!(
+            TerminalScrollbarState::new(TerminalViewportKind::LiveNormal, 10, 3, 99),
+            TerminalScrollbarState {
+                viewport_kind: TerminalViewportKind::LiveNormal,
+                total_rows: 10,
+                viewport_rows: 3,
+                viewport_top_row: 7,
+                at_bottom: true,
+            }
+        );
+        assert_eq!(
+            TerminalScrollbarState::new(TerminalViewportKind::LiveNormal, 2, 5, 3),
+            TerminalScrollbarState {
+                viewport_kind: TerminalViewportKind::LiveNormal,
+                total_rows: 2,
+                viewport_rows: 5,
+                viewport_top_row: 0,
+                at_bottom: true,
+            }
+        );
     }
 
     #[test]

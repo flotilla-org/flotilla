@@ -127,13 +127,10 @@ impl Provider {
 
     fn attach(&self, id: &str) -> Session {
         let session = unsafe {
-            cleat_session_attach(self.0, &CleatSessionDesc {
-                cols: 80,
-                rows: 24,
-                id: id.as_ptr(),
-                id_len: id.len(),
-                ..CleatSessionDesc::default()
-            })
+            cleat_session_attach(
+                self.0,
+                &CleatSessionDesc { cols: 80, rows: 24, id: id.as_ptr(), id_len: id.len(), ..CleatSessionDesc::default() },
+            )
         };
         assert!(!session.is_null());
         Session(session)
@@ -225,13 +222,10 @@ fn attaches_and_round_trips(daemon: &Daemon, provider: &Provider) {
     assert!(!daemon.service.capture("remote").unwrap().contains("cycle protection"), "warning leaked into content");
 
     let created = unsafe {
-        cleat_session_create(provider.0, &CleatSessionDesc {
-            cols: 80,
-            rows: 24,
-            id: b"made-remotely".as_ptr(),
-            id_len: 13,
-            ..CleatSessionDesc::default()
-        })
+        cleat_session_create(
+            provider.0,
+            &CleatSessionDesc { cols: 80, rows: 24, id: b"made-remotely".as_ptr(), id_len: 13, ..CleatSessionDesc::default() },
+        )
     };
     assert!(created.is_null(), "a remote transport must not create sessions");
     assert!(!unsafe { cleat_session_end(session.0) }, "a remote transport must not end sessions");

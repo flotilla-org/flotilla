@@ -15,11 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: nightly-2026-03-12
-          components: rustfmt
-      - run: cargo +nightly-2026-03-12 fmt --check
+      - run: cargo fmt --check
 
   clippy:
     name: Clippy
@@ -51,7 +47,7 @@ jobs:
       - run: ./tools/prepare-ghostty-vt.sh
       - name: Check compiled Ghostty terminfo and deterministic emission
         run: ./tools/check-ghostty-terminfo.sh
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo clippy --workspace --all-targets --locked --features cleat/ghostty-vt -- -D warnings
 
   test:
     name: Test
@@ -85,7 +81,7 @@ jobs:
       - run: ./tools/prepare-ghostty-vt.sh
       - name: Check compiled Ghostty terminfo and deterministic emission
         run: ./tools/check-ghostty-terminfo.sh
-      - run: cargo test --workspace --locked
+      - run: cargo test --workspace --locked --features cleat/ghostty-vt
 
   no-vt:
     name: No-VT variant
@@ -110,8 +106,8 @@ jobs:
           key: ${{ runner.os }}-cargo-no-vt-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-no-vt-
-      - run: cargo build -p cleat --locked --no-default-features
-      - run: cargo test -p cleat --locked --no-default-features
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
 
   macos-transfer:
     name: macOS transfer primitives

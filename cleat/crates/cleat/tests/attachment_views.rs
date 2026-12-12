@@ -159,13 +159,11 @@ impl Peer {
     }
 
     fn open_channel(&mut self, channel: u32, session_id: &str, role: ChannelRole) {
-        self.send(CHANNEL_CONTROL, MSG_CONTROL_OPEN_CHANNEL, &OpenChannel {
-            channel,
-            session_id: session_id.into(),
-            role,
-            take: false,
-            identity: AttachmentIdentity::default(),
-        });
+        self.send(
+            CHANNEL_CONTROL,
+            MSG_CONTROL_OPEN_CHANNEL,
+            &OpenChannel { channel, session_id: session_id.into(), role, take: false, identity: AttachmentIdentity::default() },
+        );
     }
 
     fn open_view(&mut self, channel: u32, view: u32, role: ChannelRole) {
@@ -177,9 +175,12 @@ impl Peer {
     }
 
     fn paste(&mut self, channel: u32, view: u32, text: &str) {
-        self.send_view(channel, view, MSG_SESSION_INPUT, &Input {
-            event: TerminalInputEvent::Paste(TerminalPasteEvent { text: text.into() }),
-        });
+        self.send_view(
+            channel,
+            view,
+            MSG_SESSION_INPUT,
+            &Input { event: TerminalInputEvent::Paste(TerminalPasteEvent { text: text.into() }) },
+        );
     }
 
     fn resize(&mut self, channel: u32, view: u32, cols: u16, rows: u16) {
@@ -714,17 +715,20 @@ mod c_api {
             });
             assert!(!provider.is_null());
             let (id, command) = (b"alpha", SEEDED_HISTORY.as_bytes());
-            let session = cleat_session_create(provider, &CleatSessionDesc {
-                cols: 80,
-                rows: 24,
-                vt_engine: CLEAT_PROVIDER_VT_GHOSTTY,
-                id: id.as_ptr(),
-                id_len: id.len(),
-                command: command.as_ptr(),
-                command_len: command.len(),
-                role: CLEAT_ROLE_WATCHER,
-                ..Default::default()
-            });
+            let session = cleat_session_create(
+                provider,
+                &CleatSessionDesc {
+                    cols: 80,
+                    rows: 24,
+                    vt_engine: CLEAT_PROVIDER_VT_GHOSTTY,
+                    id: id.as_ptr(),
+                    id_len: id.len(),
+                    command: command.as_ptr(),
+                    command_len: command.len(),
+                    role: CLEAT_ROLE_WATCHER,
+                    ..Default::default()
+                },
+            );
             assert!(!session.is_null());
             fixture.sessions.push("alpha".into());
             wait_until("history seeded", || fixture.capture("alpha").contains("line-59"));
@@ -768,14 +772,10 @@ mod c_api {
 
             // A second handle attaches with no default view: it shows nothing
             // and counts for nothing until its first view opens.
-            let attached = cleat_session_attach(provider, &CleatSessionDesc {
-                cols: 80,
-                rows: 24,
-                id: id.as_ptr(),
-                id_len: id.len(),
-                role: CLEAT_ROLE_NO_VIEW,
-                ..Default::default()
-            });
+            let attached = cleat_session_attach(
+                provider,
+                &CleatSessionDesc { cols: 80, rows: 24, id: id.as_ptr(), id_len: id.len(), role: CLEAT_ROLE_NO_VIEW, ..Default::default() },
+            );
             assert!(!attached.is_null());
             std::thread::sleep(Duration::from_millis(300));
             assert_eq!(cleat_session_role(attached), CLEAT_ROLE_UNKNOWN);

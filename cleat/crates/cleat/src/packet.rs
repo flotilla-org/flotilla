@@ -436,10 +436,11 @@ pub struct VirtualRenderPacket {
 impl RenderPacket {
     pub fn frame(&self, channel: u32, virtual_placements: bool) -> std::io::Result<PacketFrame> {
         if virtual_placements {
-            PacketFrame::new(channel, MSG_SESSION_RENDER_VIRTUAL, &VirtualRenderPacket {
-                render: self.clone(),
-                virtual_placements: self.update.virtual_placements.clone(),
-            })
+            PacketFrame::new(
+                channel,
+                MSG_SESSION_RENDER_VIRTUAL,
+                &VirtualRenderPacket { render: self.clone(), virtual_placements: self.update.virtual_placements.clone() },
+            )
         } else {
             let mut legacy = self.clone();
             // Declarations without visible fragments must not introduce image
@@ -574,22 +575,20 @@ impl<S: Read + Write> PacketClient<S> {
     }
 
     pub fn open_channel(&mut self, channel: u32, session_id: &str, role: ChannelRole) -> std::io::Result<()> {
-        self.write(CHANNEL_CONTROL, MSG_CONTROL_OPEN_CHANNEL, &OpenChannel {
-            channel,
-            session_id: session_id.to_string(),
-            role,
-            take: false,
-            identity: AttachmentIdentity::default(),
-        })
+        self.write(
+            CHANNEL_CONTROL,
+            MSG_CONTROL_OPEN_CHANNEL,
+            &OpenChannel { channel, session_id: session_id.to_string(), role, take: false, identity: AttachmentIdentity::default() },
+        )
     }
 
     /// Views protocol: open an attachment with no views.
     pub fn open_attachment(&mut self, channel: u32, session_id: &str) -> std::io::Result<()> {
-        self.write(CHANNEL_CONTROL, MSG_CONTROL_OPEN_ATTACHMENT, &OpenAttachment {
-            channel,
-            session_id: session_id.to_string(),
-            identity: AttachmentIdentity::default(),
-        })
+        self.write(
+            CHANNEL_CONTROL,
+            MSG_CONTROL_OPEN_ATTACHMENT,
+            &OpenAttachment { channel, session_id: session_id.to_string(), identity: AttachmentIdentity::default() },
+        )
     }
 
     pub fn close_channel(&mut self, channel: u32, reason: Option<String>) -> std::io::Result<()> {
@@ -873,11 +872,11 @@ mod tests {
             changed_at_unix_ms: 1_000,
         };
         let mut bytes = Vec::new();
-        PacketFrame::new(CHANNEL_CONTROL, MSG_CONTROL_DIRECTORY_DELTA, &DirectoryDelta {
-            daemon: None,
-            upserted: Vec::new(),
-            removed_session_ids: Vec::new(),
-        })
+        PacketFrame::new(
+            CHANNEL_CONTROL,
+            MSG_CONTROL_DIRECTORY_DELTA,
+            &DirectoryDelta { daemon: None, upserted: Vec::new(), removed_session_ids: Vec::new() },
+        )
         .expect("encode unrelated delta")
         .write(&mut bytes)
         .expect("write unrelated delta");

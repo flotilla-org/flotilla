@@ -157,11 +157,10 @@ fn benchmark_image_fallback() {
             for frame in frames {
                 assert_eq!(frame.msg_type, MSG_SESSION_INPUT);
                 client
-                    .enqueue_control(MSG_CONTROL_DIRECTORY_DELTA, &DirectoryDelta {
-                        daemon: None,
-                        upserted: vec![],
-                        removed_session_ids: vec![],
-                    })
+                    .enqueue_control(
+                        MSG_CONTROL_DIRECTORY_DELTA,
+                        &DirectoryDelta { daemon: None, upserted: vec![], removed_session_ids: vec![] },
+                    )
                     .unwrap();
             }
         }
@@ -266,16 +265,16 @@ fn ready_assets_remain_writable_work_but_file_ack_waits_do_not() {
 #[test]
 fn program_status_hello_capability_matrix() {
     for (virtual_placements, program_status, version) in [(false, false, 12), (true, false, 13), (false, true, 14), (true, true, 14)] {
-        assert_eq!(hello_for_subscription(virtual_placements, program_status, false, false), ControlHello {
-            version,
-            min_supported_version: 12
-        });
+        assert_eq!(
+            hello_for_subscription(virtual_placements, program_status, false, false),
+            ControlHello { version, min_supported_version: 12 }
+        );
     }
     for (virtual_placements, program_status) in [(false, false), (true, false), (false, true), (true, true)] {
-        assert_eq!(hello_for_subscription(virtual_placements, program_status, true, false), ControlHello {
-            version: 15,
-            min_supported_version: 12
-        });
+        assert_eq!(
+            hello_for_subscription(virtual_placements, program_status, true, false),
+            ControlHello { version: 15, min_supported_version: 12 }
+        );
     }
     // Only a views opt-in sees protocol 16; every other hello is unchanged.
     for (virtual_placements, program_status, recognizer_roles) in [(false, false, false), (true, true, true)] {
