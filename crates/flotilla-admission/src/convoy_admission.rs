@@ -1311,6 +1311,7 @@ impl ConvoyAdmission {
             change_request: None,
             instruction: None,
             promises: Vec::new(),
+            features: Default::default(),
         };
         let read_snapshot = match self.load_brief_definitions(namespace, &spec, workflow).await {
             Ok(reads) => reads,
@@ -3014,6 +3015,7 @@ impl AdmissionReadContext<'_> {
             change_request: change_request.map(|change_request| change_request.binding),
             instruction: intent.instruction.clone(),
             promises,
+            features: Default::default(),
         };
         Ok(PreparedConvoyAdmission::builder()
             .evidence(self.kinds.clone())

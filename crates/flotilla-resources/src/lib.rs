@@ -56,7 +56,9 @@ pub mod delivery_hold;
 #[doc(hidden)]
 pub mod digest;
 pub mod dispatch_weights;
-pub use dispatch_weights::{DispatchSurface, DispatchWeightsSpec, HarnessWeights, Weight};
+pub use dispatch_weights::{
+    convoy_features, ConvoyFeature, DispatchSurface, DispatchWeights, DispatchWeightsSpec, FeatureSource, HarnessWeights, Weight,
+};
 pub mod discovered_checkouts;
 pub use digest::{digest_bucket, DIGEST_FANOUT};
 pub mod clone_records;

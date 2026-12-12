@@ -2276,6 +2276,7 @@ mod tests {
                 }),
                 instruction: None,
                 promises: Vec::new(),
+                features: Default::default(),
             },
             status: None,
         };

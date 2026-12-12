@@ -594,6 +594,10 @@ pub struct ConvoyRequest {
     /// request.
     #[serde(default)]
     pub branches: Vec<HeldBranch>,
+    /// The features admission fixed, by name (#4783). Additive: empty in a request an older build
+    /// stored in a Message.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub features: BTreeMap<String, FeatureSource>,
 }
 
 /// The authority class a caller works out from seat relations, as the spec's
@@ -1340,7 +1344,7 @@ impl Machine for Convoy {
             duties: request.duties,
             seats: Records::new(),
             promises: Records::new(),
-            features: BTreeMap::new(),
+            features: request.features.into_iter().map(|(name, source)| (name.into(), source)).collect(),
         };
         for branch in request.branches {
             spec.branches.append(0, branch).expect("a request holds fewer than 2^32 branches");

@@ -1195,6 +1195,7 @@ mod tests {
                     change_request: None,
                     instruction: None,
                     promises: Vec::new(),
+                    features: Default::default(),
                 },
                 single_agent("coder"),
             )
@@ -1262,6 +1263,7 @@ mod tests {
                     change_request: None,
                     instruction: None,
                     promises: Vec::new(),
+                    features: Default::default(),
                 },
                 single_agent("coder"),
             )
