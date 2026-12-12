@@ -6,11 +6,6 @@ pub const SOURCE_ATTACH: &str = "flotilla-attach";
 /// Producer provenance exposed as a fact for presentation surfaces.
 pub const SOURCE_FLOTILLA: &str = "flotilla";
 
-// Pane-stamp keys (`flotilla attach`, Pane target, no TTL).
-
-/// The address of the facet `flotilla attach` views in the pane.
-pub const KEY_FACET: &str = "flotilla.facet";
-
 // Cross-producer vocabulary.
 
 /// Canonical presentation entity kind. Its value belongs to the
