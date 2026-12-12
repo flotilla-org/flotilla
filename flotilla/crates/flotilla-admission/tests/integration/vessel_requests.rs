@@ -189,6 +189,7 @@ fn placed(convoy: &str) -> WorkNeedingVessel {
         convoy_home: "kiwi".into(),
         work: "work".into(),
         host: Some(CanonicalHostId::resolved("home-host")),
+        kind: None,
     }
 }
 
@@ -203,6 +204,7 @@ async fn the_requester_follows_its_convoys_through_the_port() {
         convoy_home: "kiwi".into(),
         work: "work".into(),
         host: Some(CanonicalHostId::resolved("home-host")),
+        kind: None,
     };
     *held.works.lock().expect("works") = vec![work("c#3"), work("gone#1")];
     held.standing.lock().expect("standing").insert(("c#3".into(), "kiwi".into()), ConvoyStanding::Live);

@@ -196,6 +196,8 @@ async fn standing_governor_on_another_host_receives_a_stalled_crew_turn() {
         convoy_home: daemon.node_id().to_string(),
         work: "govern".to_string(),
         host: "placement".to_string(),
+        realisation: None,
+        cap: None,
     });
     let governor_session = placement_engine.terminals.request(&TerminalLaunchRequest {
         session: "governor-terminal".to_string(),
