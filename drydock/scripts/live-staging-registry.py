@@ -16,7 +16,8 @@ read:packages; it defaults to the push token. PACKAGE is a private container
 package the operator created once. --image is the image to stage, pinned by
 digest, typically from the lab registry; --source-credential is a file holding
 `username:token` for that registry, if it needs one. DIR holds drydockd and
-drydock-host built from this branch (default: target/release, from
+drydock-host built from this branch (default: the workspace's release
+directory, read from `cargo metadata`, after
 `cargo build --release -p drydock -p drydock-host`).
 
 It starts drydockd from DIR with a throwaway configuration: one staging
@@ -171,6 +172,13 @@ def read_secret(path):
         return handle.read().strip()
 
 
+def cargo_release_dir():
+    """The workspace's release directory, from `cargo metadata`, wherever the workspace root is."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    out = subprocess.run(["cargo", "metadata", "--format-version", "1", "--no-deps"], cwd=here, capture_output=True, text=True, check=True)
+    return os.path.join(json.loads(out.stdout)["target_directory"], "release")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("push_token_file")
@@ -180,7 +188,7 @@ def main():
     parser.add_argument("--image", required=True, help="REGISTRY/NAME@sha256:...")
     parser.add_argument("--source-credential", help="file holding username:token for the image's registry")
     parser.add_argument("--platform", default="linux/amd64")
-    parser.add_argument("--bin", default="target/release")
+    parser.add_argument("--bin")
     args = parser.parse_args()
 
     push_file = os.path.abspath(os.path.expanduser(args.push_token_file))
@@ -193,7 +201,7 @@ def main():
     if args.source_credential:
         username, _, secret = read_secret(args.source_credential).partition(":")
         image_pull = {"username": username, "secret": secret}
-    binaries = os.path.abspath(args.bin)
+    binaries = os.path.abspath(args.bin or cargo_release_dir())
     for name in ("drydockd", "drydock-host"):
         check(os.access(os.path.join(binaries, name), os.X_OK), f"{name} is in {binaries}")
 

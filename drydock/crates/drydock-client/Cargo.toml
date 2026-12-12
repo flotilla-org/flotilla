@@ -32,7 +32,7 @@ utoipa-axum = "0.2"
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt", "net"] }
 tempfile = "3"
-hegeltest = "=0.48.1"
+hegeltest = "0.49.2"
 regex = "1"
 chrono = "0.4"
 jsonschema = { version = "0.60.2", default-features = false }

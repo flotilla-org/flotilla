@@ -8,8 +8,9 @@
     scripts/live-tcp-listener.py KEY_FILE [--agent PATH] [--image IMAGE] [--tunnel-check PATH]
 
 KEY_FILE holds a Tensorlake API key. PATH is a drydock-agent executable for
-linux/amd64, built from this branch (default: target/release/drydock-agent,
-from `cargo build --release -p drydock-agent`).
+linux/amd64, built from this branch (default: drydock-agent in the workspace's
+release directory, read from `cargo metadata`, after
+`cargo build --release -p drydock-agent`).
 
 It creates a sandbox, installs the agent as root, writes a fresh token to
 /run/drydock/tcp.token (mode 0600, root's, never on any argv), and starts
@@ -229,13 +230,21 @@ done
 """
 
 
+def cargo_release_dir():
+    """The workspace's release directory, from `cargo metadata`, wherever the workspace root is."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    out = subprocess.run(["cargo", "metadata", "--format-version", "1", "--no-deps"], cwd=here, capture_output=True, text=True, check=True)
+    return os.path.join(json.loads(out.stdout)["target_directory"], "release")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("key_file")
-    parser.add_argument("--agent", default="target/release/drydock-agent")
+    parser.add_argument("--agent")
     parser.add_argument("--image", default="tensorlake/ubuntu-minimal")
     parser.add_argument("--tunnel-check", metavar="PATH", help="drydock-agent's tunnel_check example, built for this machine")
     options = parser.parse_args()
+    options.agent = options.agent or os.path.join(cargo_release_dir(), "drydock-agent")
     key = open(options.key_file).read().strip()
     agent = open(options.agent, "rb").read()
     if agent[:4] != b"\x7fELF" or agent[18] != 62:
