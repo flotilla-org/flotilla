@@ -12,27 +12,15 @@
 //!   spells it as.
 //! - `surface_default`: which session shapes a draw keeps when no `--surface` pins one.
 
-use std::{
-    collections::BTreeMap,
-    fmt,
-    hash::{Hash, Hasher},
-};
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-/// A non-negative weight, multiplier or probability. Compared and hashed by its bits, so a
-/// document holding one is `Eq`.
-#[derive(Clone, Copy, Debug, Default, PartialOrd, Serialize, Deserialize)]
+/// A non-negative weight, multiplier or probability. Compared by its bits, so a document holding
+/// one is `Eq`.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Weight(pub f64);
-
-impl Weight {
-    pub const ONE: Weight = Weight(1.0);
-
-    pub fn value(self) -> f64 {
-        self.0
-    }
-}
 
 impl PartialEq for Weight {
     fn eq(&self, other: &Self) -> bool {
@@ -41,18 +29,6 @@ impl PartialEq for Weight {
 }
 
 impl Eq for Weight {}
-
-impl Hash for Weight {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.0.to_bits().hash(state);
-    }
-}
-
-impl fmt::Display for Weight {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
-    }
-}
 
 /// Which session shapes a draw keeps when no `--surface` pins one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
