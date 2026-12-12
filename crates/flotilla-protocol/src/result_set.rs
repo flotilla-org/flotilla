@@ -865,6 +865,10 @@ pub struct IndependentRow {
     /// with an observed endpoint. Attaching says why when it cannot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attach: Option<String>,
+    /// The session's facet address, `host:<home>/terminal:<launch>`, as `flotilla attach`
+    /// selects it, while its launch is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facet: Option<String>,
     /// Physical Cleat daemon endpoint for a live session, when observed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cleat_endpoint: Option<CleatEndpoint>,

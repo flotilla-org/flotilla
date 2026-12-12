@@ -70,6 +70,8 @@ tempfile = { workspace = true }
 flotilla-daemon = { path = "../flotilla-daemon" }
 flotilla-daemon-testkit = { path = "../flotilla-daemon-testkit" }
 flotilla-engine-convoys-testkit = { path = "../flotilla-engine-convoys-testkit" }
+flotilla-dummy-fleet = { path = "../flotilla-dummy-fleet" }
+rigging-process = { workspace = true }
 
 [lints]
 workspace = true

@@ -50,24 +50,28 @@ impl InProcessDaemon {
         }
         let resolved = self.resolve_environment_ref(&name).ok_or_else(|| format!("environment {name} is not registered on this host"))?;
         let managed = self.environment_manager.managed_environments().into_iter().find(|(id, _)| *id == resolved.id).map(|(_, kind)| kind);
-        let (cwd, registry) = match managed {
+        let (cwd, pools) = match managed {
             Some(ManagedEnvironmentKind::Provisioned(state)) => {
-                (state.handle.capabilities().workspace_root.display().to_string(), state.registry)
+                let pools = state
+                    .registry
+                    .map(|registry| registry.terminal_pools.iter().map(|(descriptor, _)| descriptor.implementation.clone()).collect())
+                    .unwrap_or_default();
+                (state.handle.capabilities().workspace_root.display().to_string(), pools)
             }
             Some(ManagedEnvironmentKind::Direct(state)) => {
                 let root = record.spec.host_direct.as_ref().map(|direct| direct.repo_default_dir.clone());
                 let home = state.env_bag.find_env_var("HOME").map(str::to_owned);
-                (root.or(home).unwrap_or_else(|| "/".into()), state.registry)
+                (root.or(home).unwrap_or_else(|| "/".into()), self.local_terminal_pools().await)
             }
             None => return Err(format!("environment {name} has no live handle on this host")),
         };
-        // Cleat where the environment offers it; otherwise the pool it prefers.
-        let pool = registry
-            .as_ref()
-            .filter(|registry| !registry.terminal_pools.contains_key(SHELL_POOL))
-            .and_then(|registry| registry.terminal_pools.preferred_name())
-            .unwrap_or(SHELL_POOL)
-            .to_owned();
+        // Cleat where the environment offers it; otherwise the first pool it offers (a host-direct
+        // environment offers the host's own).
+        let pool = if pools.iter().any(|pool| pool == SHELL_POOL) {
+            SHELL_POOL.to_owned()
+        } else {
+            pools.into_iter().next().unwrap_or_else(|| SHELL_POOL.to_owned())
+        };
         let request = TerminalLaunchRequest {
             session: format!("flotilla-shell-{}", uuid::Uuid::new_v4()),
             environment: name,
@@ -88,5 +92,15 @@ impl InProcessDaemon {
         let address =
             Address::root(Kind::Host, &home).and_then(|host| host.child(Kind::Terminal, &launch)).map_err(|error| error.to_string())?;
         Ok(address.to_string())
+    }
+
+    /// The terminal pools this host offers its own crews.
+    async fn local_terminal_pools(&self) -> Vec<String> {
+        let statuses = self.local_placement_provider_statuses.read().await;
+        statuses
+            .iter()
+            .filter(|status| status.category == flotilla_protocol::TERMINAL_POOL_PROVIDER_CATEGORY)
+            .map(|status| status.implementation.clone())
+            .collect()
     }
 }
