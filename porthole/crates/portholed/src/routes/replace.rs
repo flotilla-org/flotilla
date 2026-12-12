@@ -39,15 +39,15 @@ pub async fn post_replace(
     let out = state.replace.replace(&old_id, &spec, placement).await?;
     complete_route_execution(&state, execution, "/surfaces/{id}/replace").await?;
 
-    if let Some(ms) = req.auto_dismiss_after_ms {
-        if ms > 0 {
-            porthole_core::launch::schedule_auto_dismiss(
-                state.adapter.clone(),
-                state.handles.clone(),
-                out.new.outcome.surface.id.clone(),
-                Duration::from_millis(ms),
-            );
-        }
+    if let Some(ms) = req.auto_dismiss_after_ms
+        && ms > 0
+    {
+        porthole_core::launch::schedule_auto_dismiss(
+            state.adapter.clone(),
+            state.handles.clone(),
+            out.new.outcome.surface.id.clone(),
+            Duration::from_millis(ms),
+        );
     }
 
     let launch_id = format!("launch_{}", uuid::Uuid::new_v4().simple());

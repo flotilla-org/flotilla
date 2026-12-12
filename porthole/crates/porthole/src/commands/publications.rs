@@ -369,18 +369,17 @@ struct RemoteState {
 
 impl RemoteState {
     async fn close(&self, remote: &DaemonClient) {
-        if let (Some(session), Some(export)) = (&self.session_id, &self.export_id) {
-            if let Err(e) = remote
+        if let (Some(session), Some(export)) = (&self.session_id, &self.export_id)
+            && let Err(e) = remote
                 .delete_json::<ExportResponse>(&format!("/publications/{session}/exports/{export}"))
                 .await
-            {
-                eprintln!("could not close remote export {export}: {e}");
-            }
+        {
+            eprintln!("could not close remote export {export}: {e}");
         }
-        if let Some(session) = &self.session_id {
-            if let Err(e) = remote.delete_empty(&format!("/capture-sessions/{session}")).await {
-                eprintln!("could not close remote capture session {session}: {e}");
-            }
+        if let Some(session) = &self.session_id
+            && let Err(e) = remote.delete_empty(&format!("/capture-sessions/{session}")).await
+        {
+            eprintln!("could not close remote capture session {session}: {e}");
         }
     }
 }

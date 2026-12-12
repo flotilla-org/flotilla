@@ -49,10 +49,10 @@ pub async fn search(adapter: &MacOsAdapter, query: &SearchQuery) -> Result<Vec<C
 }
 
 fn matches_query(w: &WindowRecord, q: &SearchQuery, title_re: Option<&Regex>) -> bool {
-    if let Some(name) = &q.app_name {
-        if w.app_name.as_deref() != Some(name) {
-            return false;
-        }
+    if let Some(name) = &q.app_name
+        && w.app_name.as_deref() != Some(name)
+    {
+        return false;
     }
     if let Some(re) = title_re {
         let title = w.title.as_deref().unwrap_or("");

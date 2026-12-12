@@ -22,6 +22,9 @@ pub use jackstay_net::input_relay;
 pub use jackstay_net::wire;
 pub use jackstay_net::{clock, host_now_ns};
 
+#[cfg(any(all(target_os = "macos", feature = "backend-macos"), all(unix, test)))]
+mod bridge_hello;
+
 #[cfg(target_os = "macos")]
 pub mod launchd;
 #[cfg(all(target_os = "macos", feature = "backend-macos"))]

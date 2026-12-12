@@ -73,21 +73,9 @@ async fn attach_containing_pid_self_finds_scripted_candidate() {
     }
     assert!(socket.exists(), "socket did not appear");
 
-    // CARGO_BIN_EXE_porthole is set by Cargo for integration tests of the
-    // crate that owns the binary, but not for external crates. We fall back
-    // to resolving the path from CARGO_MANIFEST_DIR / the target directory.
-    let cli = std::env::var("CARGO_BIN_EXE_porthole").map(PathBuf::from).unwrap_or_else(|_| {
-        // In a workspace, CARGO_MANIFEST_DIR points to this crate.
-        // Walk up to the workspace root and then into target/debug.
-        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        // CARGO_MANIFEST_DIR = .../porthole/crates/porthole-adapter-macos
-        // parent() × 2 = .../porthole  (the workspace root)
-        let workspace_root = manifest_dir
-            .parent() // .../porthole/crates
-            .and_then(|p| p.parent()) // .../porthole
-            .expect("workspace root");
-        workspace_root.join("target").join("debug").join("porthole")
-    });
+    // The workspace builds the CLI alongside portholed in the active profile.
+    // Cargo supplies the daemon binary path to this integration test.
+    let cli = PathBuf::from(env!("CARGO_BIN_EXE_portholed")).with_file_name("porthole");
     let runtime_dir = tmp.path().to_path_buf();
     let output = tokio::task::spawn_blocking(move || {
         std::process::Command::new(cli)

@@ -106,10 +106,18 @@ fn check(operation: &'static str, error: *mut c_char) -> Result<(), VtError> {
     Err(VtError { operation, message })
 }
 
-fn codec_code(codec: Codec) -> i32 {
+fn unsupported_codec() -> VtError {
+    VtError {
+        operation: "select codec",
+        message: "the VideoToolbox bridge does not support VP9".to_owned(),
+    }
+}
+
+fn codec_code(codec: Codec) -> Result<i32, VtError> {
     match codec {
-        Codec::Hevc => 1,
-        Codec::H264 => 2,
+        Codec::Hevc => Ok(1),
+        Codec::H264 => Ok(2),
+        Codec::Vp9 => Err(unsupported_codec()),
     }
 }
 
@@ -134,14 +142,14 @@ pub fn matched_output_format(chroma: Chroma, full_range: bool) -> u32 {
     }
 }
 
-#[must_use]
-pub fn profile_string(codec: Codec, chroma: Chroma) -> &'static str {
-    match (codec, chroma) {
+pub(crate) fn profile_string(codec: Codec, chroma: Chroma) -> Result<&'static str, VtError> {
+    Ok(match (codec, chroma) {
         (Codec::Hevc, Chroma::Full) => "HEVC_Main444_AutoLevel",
         (Codec::Hevc, Chroma::Subsampled) => "HEVC_Main_AutoLevel",
         (Codec::H264, Chroma::Full) => "H264_High444Predictive_AutoLevel",
         (Codec::H264, Chroma::Subsampled) => "H264_High_AutoLevel",
-    }
+        (Codec::Vp9, _) => return Err(unsupported_codec()),
+    })
 }
 
 /// Runs the encode-and-decode probe for every codec and chroma pair with
@@ -156,6 +164,7 @@ pub fn probe_capabilities() -> CodecCapabilities {
         hevc_420_hardware: caps.hevc_420 == 1,
         h264_444_hardware: caps.h264_444 == 1,
         h264_420_hardware: caps.h264_420 == 1,
+        ..CodecCapabilities::default()
     }
 }
 
@@ -256,15 +265,16 @@ impl Encoder {
     /// Creates a hardware-required session. `sink` runs on VideoToolbox's output
     /// thread for every frame, error and drop; keep it short.
     pub fn new(config: EncoderConfig, sink: EncoderSink) -> Result<Self, VtError> {
+        let codec = codec_code(config.codec)?;
+        let profile = std::ffi::CString::new(profile_string(config.codec, config.chroma)?).expect("static profile");
         let state = Box::into_raw(Box::new(EncoderState { sink: Mutex::new(sink) }));
-        let profile = std::ffi::CString::new(profile_string(config.codec, config.chroma)).expect("static profile");
         let mut raw: *mut c_void = std::ptr::null_mut();
         // SAFETY: all pointers are valid for the call; the state outlives the session.
         let result = check("encoder create", unsafe {
             ffi::jsb_encoder_create(
                 config.width,
                 config.height,
-                codec_code(config.codec),
+                codec,
                 profile.as_ptr(),
                 i32::from(config.low_latency),
                 config.bitrate_bps,
@@ -455,10 +465,11 @@ impl std::fmt::Debug for Decoder {
 
 impl Decoder {
     pub fn new(codec: Codec, sink: DecoderSink) -> Result<Self, VtError> {
+        let code = codec_code(codec)?;
         let state = Box::into_raw(Box::new(DecoderState { sink: Mutex::new(sink) }));
         let mut raw: *mut c_void = std::ptr::null_mut();
         let result = check("decoder create", unsafe {
-            ffi::jsb_decoder_create(codec_code(codec), decoder_trampoline, state.cast(), &mut raw)
+            ffi::jsb_decoder_create(code, decoder_trampoline, state.cast(), &mut raw)
         });
         if let Err(e) = result {
             drop(unsafe { Box::from_raw(state) });

@@ -641,10 +641,10 @@ mod macos {
                 AcquireOutcome::HoldingLimit => interest = WaitInterest::CAPACITY,
                 AcquireOutcome::Empty | AcquireOutcome::Miss { .. } | AcquireOutcome::Gap { .. } => {}
             }
-            if let WaitOutcome::Changed(e) = consumer.wait(before, interest, &cancellation, Some(Duration::from_millis(100)))? {
-                if e.closed {
-                    break;
-                }
+            if let WaitOutcome::Changed(e) = consumer.wait(before, interest, &cancellation, Some(Duration::from_millis(100)))?
+                && e.closed
+            {
+                break;
             }
         }
         drop(consumer);

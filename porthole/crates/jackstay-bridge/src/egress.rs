@@ -33,6 +33,7 @@ use jackstay::{
 use jackstay_graph::{Chroma, ChromaPolicy, CodecCapabilities, CodecDecision, Target, decide};
 
 use crate::{
+    bridge_hello::BridgeHello,
     input_relay::InputRelay,
     vt::{self, EncodedFrame, Encoder, EncoderConfig},
     wire::{self, CodecConfig, FrameBody, Hello, Kind, Message, Op, Rect, Role, flags},
@@ -387,11 +388,14 @@ pub fn run(
     wire::json_message(
         Kind::Hello,
         0,
-        &Hello {
-            role: Role::Egress,
-            protocol_version: wire::VERSION,
-            capabilities: mine,
-            chroma_policy: config.chroma_policy,
+        &BridgeHello {
+            link: Hello {
+                role: Role::Egress,
+                protocol_version: wire::VERSION,
+                capabilities: mine,
+                chroma_policy: config.chroma_policy,
+                input: config.input_socket.is_some(),
+            },
             token: config.token.clone(),
         },
     )?
@@ -401,11 +405,12 @@ pub fn run(
     if peer.header.kind != Kind::Hello {
         return Err(EgressError::BadHello(peer.header.kind));
     }
-    let peer: Hello = wire::json_body(&peer)?;
+    let peer: BridgeHello = wire::json_body(&peer)?;
     if peer.token != config.token {
         return Err(EgressError::Token);
     }
-    let decision = decide(config.chroma_policy, mine, peer.capabilities)?;
+    let decision = decide(config.chroma_policy, mine, peer.link.capabilities)?;
+    let profile = vt::profile_string(decision.codec, decision.chroma)?;
     report.decision = Some(decision.clone());
     on_ready(&decision);
 
@@ -465,7 +470,7 @@ pub fn run(
         seq: AtomicU64::new(0),
         stream_id: 1,
         decision: decision.clone(),
-        profile: vt::profile_string(decision.codec, decision.chroma),
+        profile,
     });
     let encoder_slot: Arc<Mutex<Option<Arc<Encoder>>>> = Arc::new(Mutex::new(None));
     let mut encoder_dims = (0u32, 0u32);
@@ -491,12 +496,12 @@ pub fn run(
                         let mut s = control_state.lock().expect("control poisoned");
                         (s.max_fps, std::mem::take(&mut s.keyframe_requested))
                     };
-                    if let Some(fps) = max_fps.filter(|f| *f > 0) {
-                        if last_encode.elapsed() < Duration::from_micros(1_000_000 / u64::from(fps)) {
-                            report.frames_skipped_for_rate += 1;
-                            drop(lease);
-                            continue;
-                        }
+                    if let Some(fps) = max_fps.filter(|f| *f > 0)
+                        && last_encode.elapsed() < Duration::from_micros(1_000_000 / u64::from(fps))
+                    {
+                        report.frames_skipped_for_rate += 1;
+                        drop(lease);
+                        continue;
                     }
                     force_keyframe |= key_req;
                     let dims = (descriptor.width, descriptor.height);

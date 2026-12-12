@@ -272,16 +272,15 @@ impl State {
     fn observe(&mut self, status: CaptureStatus, publication: Option<(u64, Publication)>) {
         if let Some((epoch, publication)) = publication
             && self.publication.as_ref().map(|(current, _)| *current) != Some(epoch)
+            && let Some((old, previous)) = self.publication.replace((epoch, publication))
         {
-            if let Some((old, previous)) = self.publication.replace((epoch, publication)) {
-                // Device loss: the old publication is stopped. Close its
-                // setup connections so those consumers see the producer go
-                // and attach again, and so their owners drop.
-                for entry in self.connections.values().filter(|entry| entry.epoch == old) {
-                    entry.shutdown.shutdown();
-                }
-                self.retired.push(previous);
+            // Device loss: the old publication is stopped. Close its
+            // setup connections so those consumers see the producer go
+            // and attach again, and so their owners drop.
+            for entry in self.connections.values().filter(|entry| entry.epoch == old) {
+                entry.shutdown.shutdown();
             }
+            self.retired.push(previous);
         }
         match &status.state {
             CaptureState::Closed if self.closing.is_none() => {

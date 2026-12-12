@@ -258,10 +258,10 @@ fn window_matches_query(
             return false;
         }
     }
-    if let Some(regex) = title_regex {
-        if !window.caption.as_deref().is_some_and(|title| regex.is_match(title)) {
-            return false;
-        }
+    if let Some(regex) = title_regex
+        && !window.caption.as_deref().is_some_and(|title| regex.is_match(title))
+    {
+        return false;
     }
     if !query.pids.is_empty() && !query.pids.contains(&window.pid) {
         return false;

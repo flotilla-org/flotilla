@@ -147,7 +147,7 @@ mod consumer {
     fn uniform(pixels: &[u8]) -> Option<&'static str> {
         FIXTURE_COLOURS
             .into_iter()
-            .find(|(_, bgra)| pixels.chunks_exact(4).all(|pixel| pixel == bgra))
+            .find(|(_, bgra)| pixels.as_chunks::<4>().0.iter().all(|pixel| pixel == bgra))
             .map(|(name, _)| name)
     }
 
@@ -193,15 +193,16 @@ mod consumer {
         let (width, height) = (width as usize, height as usize);
         let total = (width * height).max(1);
         let mut histogram: HashMap<[u8; 4], usize> = HashMap::new();
-        for pixel in pixels.chunks_exact(4) {
-            *histogram.entry(pixel.try_into().expect("4 bytes")).or_default() += 1;
+        let (packed_pixels, _) = pixels.as_chunks::<4>();
+        for &pixel in packed_pixels {
+            *histogram.entry(pixel).or_default() += 1;
         }
         let mut colours: Vec<([u8; 4], usize)> = histogram.into_iter().collect();
         colours.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         let dominant = colours.first().map_or([0; 4], |(colour, _)| *colour);
         let fixture_only = colours.iter().all(|(colour, _)| is_fixture(*colour));
         let (mut left, mut top, mut right, mut bottom, mut others) = (usize::MAX, usize::MAX, 0, 0, 0usize);
-        for (index, pixel) in pixels.chunks_exact(4).enumerate() {
+        for (index, &pixel) in packed_pixels.iter().enumerate() {
             if pixel != dominant {
                 let (x, y) = (index % width, index / width);
                 left = left.min(x);
@@ -212,7 +213,7 @@ mod consumer {
             }
         }
         let row = |y: usize| &pixels[y * width * 4..(y + 1) * width * 4];
-        let row_runs = line_runs((0..height).map(|y| uniform_line(row(y).chunks_exact(4))));
+        let row_runs = line_runs((0..height).map(|y| uniform_line(row(y).as_chunks::<4>().0.iter().map(|pixel| pixel.as_slice()))));
         let column_runs = line_runs((0..width).map(|x| uniform_line((0..height).map(|y| &row(y)[x * 4..x * 4 + 4]))));
         let two_runs = |runs: &Option<Runs>| runs.as_ref().is_some_and(|runs| runs.len() == 2);
         let (box_width, box_height) = (right.saturating_sub(left), bottom.saturating_sub(top));
@@ -260,7 +261,9 @@ mod consumer {
 
     fn save_png(path: &Path, pixels: &[u8], width: u32, height: u32) -> Result<(), String> {
         let rgba: Vec<u8> = pixels
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .flat_map(|pixel| [pixel[2], pixel[1], pixel[0], pixel[3]])
             .collect();
         image::save_buffer(path, &rgba, width, height, image::ExtendedColorType::Rgba8).map_err(|error| error.to_string())

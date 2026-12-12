@@ -25,13 +25,13 @@ impl AttachPipeline {
     }
 
     pub async fn search(&self, query: &SearchQuery) -> Result<Vec<Candidate>, PortholeError> {
-        if let Some(p) = &query.title_pattern {
-            if let Err(e) = regex::Regex::new(p) {
-                return Err(PortholeError::new(
-                    ErrorCode::InvalidArgument,
-                    format!("invalid title_pattern regex: {e}"),
-                ));
-            }
+        if let Some(p) = &query.title_pattern
+            && let Err(e) = regex::Regex::new(p)
+        {
+            return Err(PortholeError::new(
+                ErrorCode::InvalidArgument,
+                format!("invalid title_pattern regex: {e}"),
+            ));
         }
         self.adapter.search(query).await
     }

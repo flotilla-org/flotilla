@@ -44,12 +44,33 @@ pub enum BundleError {
     CommandIo { command: String, source: io::Error },
     #[error("`{command}` failed with status {status}")]
     CommandFailed { command: String, status: String },
+    #[error("failed to parse Cargo metadata: {0}")]
+    CargoMetadata(serde_json::Error),
     #[error("{context}: {source}")]
     Io { context: String, source: io::Error },
 }
 
-pub fn app_path(profile: &str) -> PathBuf {
-    Path::new("target").join(profile).join("Porthole.app")
+fn cargo_target_dir() -> Result<PathBuf, BundleError> {
+    #[derive(serde::Deserialize)]
+    struct Metadata {
+        target_directory: PathBuf,
+    }
+
+    let args = ["metadata", "--format-version", "1", "--no-deps"];
+    let command = format_command("cargo", &args);
+    let output = Command::new("cargo").args(args).output().map_err(|source| BundleError::CommandIo {
+        command: command.clone(),
+        source,
+    })?;
+    if !output.status.success() {
+        eprint!("{}", String::from_utf8_lossy(&output.stderr));
+        return Err(BundleError::CommandFailed {
+            command,
+            status: output.status.to_string(),
+        });
+    }
+    let metadata: Metadata = serde_json::from_slice(&output.stdout).map_err(BundleError::CargoMetadata)?;
+    Ok(metadata.target_directory)
 }
 
 pub fn profile_name(release: bool) -> &'static str {
@@ -88,15 +109,11 @@ pub fn validate_sign_identity(sign: Option<&str>) -> Result<Option<String>, Bund
 
 /// The bridge is a required workspace binary. Portholed finds it as a sibling
 /// in the signed bundle; JACKSTAY_BRIDGE_BIN is a development override.
-pub fn bridge_binary(profile: &str) -> PathBuf {
-    bridge_binary_from(std::env::var_os("JACKSTAY_BRIDGE_BIN"), profile)
-}
-
-fn bridge_binary_from(env: Option<std::ffi::OsString>, profile: &str) -> PathBuf {
+fn bridge_binary_from(env: Option<std::ffi::OsString>, profile_dir: &Path) -> PathBuf {
     if let Some(path) = env.filter(|p| !p.is_empty()) {
         return PathBuf::from(path);
     }
-    Path::new("target").join(profile).join("jackstay-bridge")
+    profile_dir.join("jackstay-bridge")
 }
 
 pub fn run(options: BundleOptions) -> Result<(), BundleError> {
@@ -112,21 +129,23 @@ pub fn run(options: BundleOptions) -> Result<(), BundleError> {
         Some(choose_sign_identity(options.sign.as_deref())?)
     };
 
+    let target_dir = cargo_target_dir()?;
+    let profile_dir = target_dir.join(profile);
     if !options.refresh {
         run_status("cargo", &build_command_args(options.release))?;
-        run_status_owned("swift", &macos_helper::swift_build_args(options.release))?;
+        run_status_owned("swift", &macos_helper::swift_build_args(&target_dir, options.release))?;
     }
 
-    let daemon_bin = Path::new("target").join(profile).join("portholed");
-    let cli_bin = Path::new("target").join(profile).join("porthole");
-    let helper_bin = macos_helper::built_helper_path(options.release);
-    let bridge_bin = bridge_binary(profile);
+    let daemon_bin = profile_dir.join("portholed");
+    let cli_bin = profile_dir.join("porthole");
+    let helper_bin = macos_helper::built_helper_path(&target_dir, options.release);
+    let bridge_bin = bridge_binary_from(std::env::var_os("JACKSTAY_BRIDGE_BIN"), &profile_dir);
     ensure_file(&daemon_bin)?;
     ensure_file(&cli_bin)?;
     ensure_file(&helper_bin)?;
     ensure_file(&bridge_bin)?;
 
-    let app = app_path(profile);
+    let app = profile_dir.join("Porthole.app");
     if app.exists() {
         fs::remove_dir_all(&app).map_err(|source| BundleError::Io {
             context: format!("failed to remove {}", app.display()),
@@ -287,15 +306,16 @@ mod tests {
 
     #[test]
     fn bridge_binary_prefers_the_environment_and_ignores_an_empty_value() {
+        let profile_dir = Path::new("build-output").join("debug");
         assert_eq!(
-            bridge_binary_from(Some("/opt/jackstay-bridge".into()), "debug"),
+            bridge_binary_from(Some("/opt/jackstay-bridge".into()), &profile_dir),
             PathBuf::from("/opt/jackstay-bridge")
         );
         // Missing builds must still resolve to a required path, not silently
         // turn into a bundle without a bridge.
-        let missing = Path::new("target").join("no-such-profile").join("jackstay-bridge");
-        assert_eq!(bridge_binary_from(Some("".into()), "no-such-profile"), missing);
-        assert_eq!(bridge_binary_from(None, "no-such-profile"), missing);
+        let missing = profile_dir.join("jackstay-bridge");
+        assert_eq!(bridge_binary_from(Some("".into()), &profile_dir), missing);
+        assert_eq!(bridge_binary_from(None, &profile_dir), missing);
     }
 
     /// Drift guard: the bundled daemon plist declares the attach MachService by

@@ -171,10 +171,10 @@ pub fn schedule_auto_dismiss(
     tokio::spawn(async move {
         tokio::time::sleep(delay).await;
         // Best-effort close. Errors are expected if the surface already died.
-        if let Ok(info) = handles.require_alive(&surface_id).await {
-            if adapter.close(&info).await.is_ok() {
-                let _ = handles.mark_dead(&surface_id).await;
-            }
+        if let Ok(info) = handles.require_alive(&surface_id).await
+            && adapter.close(&info).await.is_ok()
+        {
+            let _ = handles.mark_dead(&surface_id).await;
         }
     })
 }

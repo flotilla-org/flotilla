@@ -150,19 +150,15 @@ def main():
         parser.error("candidate worker must have no signing identities")
     if args.output.exists():
         parser.error("output directory already exists")
-    # xtask's bundle paths are relative to target/. Refuse overrides rather
-    # than accidentally packaging stale binaries from a different directory.
+    # Build a native candidate with the workspace bridge and standard Rust flags.
     env = os.environ.copy()
-    for name in ("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "JACKSTAY_BRIDGE_BIN"):
+    for name in ("CARGO_BUILD_TARGET", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "JACKSTAY_BRIDGE_BIN"):
         env.pop(name, None)
     env["CARGO_INCREMENTAL"] = "0"
     metadata = json.loads(output("cargo", "metadata", "--format-version", "1", "--locked", env=env))
-    if Path(metadata["target_directory"]).resolve() != (ROOT / "target").resolve():
-        parser.error("cargo configuration must use the local target directory")
+    target_dir = Path(json.loads(output("cargo", "metadata", "--format-version", "1", "--no-deps", env=env))["target_directory"])
     revision, jackstay = resolved_jackstay(metadata)
     versions = compatibility(jackstay, ROOT)
-    # jackstay-bridge is a workspace member; xtask's workspace build produces
-    # target/release/jackstay-bridge and the bundle step requires it.
     # A fresh module cache prevents serialized Swift/Clang modules referring
     # to a previous VM's checkout. Only Cargo outputs are shared between runs.
     with tempfile.TemporaryDirectory(prefix="porthole-swift-") as cache:
@@ -171,8 +167,8 @@ def main():
         env["PORTHOLE_SWIFT_SCRATCH_PATH"] = str(Path(cache) / "build")
         run("cargo", "run", "--locked", "-p", "xtask", "--", "bundle", "--platform", "macos",
             "--release", "--unsigned", env=env)
-    app = ROOT / "target/release/Porthole.app"
-    # Normalize the assembled candidate in place, including target/release's
+    app = target_dir / "release/Porthole.app"
+    # Normalize the assembled candidate in place, including the build directory's
     # copy. This is not an installable app; central signing is still required.
     remove_swift_toolchain_rpaths(app)
     files = inventory(app)

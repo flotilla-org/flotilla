@@ -104,15 +104,15 @@ pub async fn launch_artifact(adapter: &MacOsAdapter, spec: &ArtifactLaunchSpec) 
             .iter()
             .find(|w| w.app_name.as_deref() == Some(app.as_str()))
             .map(|w| w.cg_window_id);
-        if current_frontmost != before_frontmost {
-            if let Some(w) = after.into_iter().find(|w| Some(w.cg_window_id) == current_frontmost) {
-                return Ok(LaunchOutcome {
-                    surface: make_surface(&w),
-                    confidence: Confidence::Plausible,
-                    correlation: Correlation::FrontmostChanged,
-                    surface_was_preexisting: before_ids.contains(&w.cg_window_id),
-                });
-            }
+        if current_frontmost != before_frontmost
+            && let Some(w) = after.into_iter().find(|w| Some(w.cg_window_id) == current_frontmost)
+        {
+            return Ok(LaunchOutcome {
+                surface: make_surface(&w),
+                confidence: Confidence::Plausible,
+                correlation: Correlation::FrontmostChanged,
+                surface_was_preexisting: before_ids.contains(&w.cg_window_id),
+            });
         }
     }
 

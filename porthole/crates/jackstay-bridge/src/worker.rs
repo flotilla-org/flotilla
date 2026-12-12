@@ -249,10 +249,10 @@ impl HalfHandle {
             let status = status.clone();
             std::thread::Builder::new().name("jackstay-graph-half".into()).spawn(move || {
                 for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                    if let Some(event) = parse_event(&line) {
-                        if let Ok(mut s) = status.lock() {
-                            s.apply(&event);
-                        }
+                    if let Some(event) = parse_event(&line)
+                        && let Ok(mut s) = status.lock()
+                    {
+                        s.apply(&event);
                     }
                 }
             })?;

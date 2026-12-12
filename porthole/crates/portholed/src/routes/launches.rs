@@ -56,15 +56,15 @@ pub async fn post_launches(
     complete_route_execution(&state, execution, "/launches").await?;
 
     // Schedule auto-dismiss if requested.
-    if let Some(ms) = req.auto_dismiss_after_ms {
-        if ms > 0 {
-            porthole_core::launch::schedule_auto_dismiss(
-                state.adapter.clone(),
-                state.handles.clone(),
-                result.outcome.surface.id.clone(),
-                Duration::from_millis(ms),
-            );
-        }
+    if let Some(ms) = req.auto_dismiss_after_ms
+        && ms > 0
+    {
+        porthole_core::launch::schedule_auto_dismiss(
+            state.adapter.clone(),
+            state.handles.clone(),
+            result.outcome.surface.id.clone(),
+            Duration::from_millis(ms),
+        );
     }
 
     let launch_id = format!("launch_{}", Uuid::new_v4().simple());
