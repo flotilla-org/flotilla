@@ -1275,6 +1275,10 @@ pub struct HideFilter {
     pub predicates: Vec<PlacementPredicate>,
     #[serde(default)]
     pub shown: bool,
+    /// How its summary names one of what it hides ("1 issue"), when the name
+    /// reads only as a plural; the name otherwise.
+    #[serde(default)]
+    pub one: Option<String>,
 }
 
 /// A sort a level's view menu offers: a fact key, and its label there.
@@ -1510,7 +1514,12 @@ fn parse_kdl_entries(children: &KdlDocument, owner: &str) -> Result<(Vec<ChildEn
                         }
                         matches.push(parse_kdl_placement_predicate(test, &name, &BTreeSet::new())?);
                     }
-                    hides.push(HideFilter { name: hide, predicates: matches, shown: flag(child, "shown")? });
+                    hides.push(HideFilter {
+                        name: hide,
+                        predicates: matches,
+                        shown: flag(child, "shown")?,
+                        one: kdl_optional_string(child, "one")?,
+                    });
                 }
                 other => return Err(invalid(format!("{owner} entry {name} has unsupported child {other}"))),
             }

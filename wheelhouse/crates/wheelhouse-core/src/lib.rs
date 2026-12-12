@@ -569,6 +569,10 @@ pub enum PlacementKey {
     /// A row a template loop places (the Git region): its path through the
     /// loops, outermost first. The empty path is the top of a region.
     Path(Vec<PlacementSegment>),
+    /// The summary ending `parent`'s level for its Show filter `name`: what
+    /// the filter hides, or, turned on by you, a row to hide it again
+    /// (sidebar-rules.md, decision 12).
+    Summary { parent: EntityRef, name: String },
 }
 
 impl Default for PlacementKey {
@@ -624,6 +628,7 @@ fn entity_from(parts: &[String]) -> EntityRef {
 const KEY_SUBJECT: &str = "s";
 const KEY_REFERENCE: &str = "r";
 const KEY_PATH: &str = "p";
+const KEY_SUMMARY: &str = "h";
 
 impl PlacementKey {
     /// The top of a region: the parent of its outermost rows.
@@ -645,6 +650,9 @@ impl PlacementKey {
                 std::iter::once(&tag(KEY_PATH))
                     .chain(segments.iter().flat_map(|s| std::iter::once(&s.loop_name).chain(entity_parts(&s.entity)))),
             ),
+            Self::Summary { parent, name } => {
+                frame(std::iter::once(&tag(KEY_SUMMARY)).chain(entity_parts(parent)).chain(std::iter::once(name)))
+            }
         }
     }
 
@@ -658,15 +666,17 @@ impl PlacementKey {
             (KEY_PATH, n) if n % 4 == 0 => Some(Self::Path(
                 rest.chunks(4).map(|c| PlacementSegment { loop_name: c[0].clone(), entity: entity_from(&c[1..]) }).collect(),
             )),
+            (KEY_SUMMARY, 4) => Some(Self::Summary { parent: entity_from(&rest[..3]), name: rest[3].clone() }),
             _ => None,
         }
     }
 
-    /// The subject the row shows, or none for the top.
+    /// The subject the row shows, or none for the top and a summary.
     pub fn subject(&self) -> Option<&EntityRef> {
         match self {
             Self::Subject(subject) | Self::Reference { subject, .. } => Some(subject),
             Self::Path(segments) => segments.last().map(|segment| &segment.entity),
+            Self::Summary { .. } => None,
         }
     }
 

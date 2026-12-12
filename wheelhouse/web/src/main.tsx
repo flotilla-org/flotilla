@@ -113,7 +113,7 @@ function NodeRow(props: { section: SectionModel; nodeKey: string }) {
     (props.section.children[props.nodeKey] ?? []).filter((key) => !node().collapsed || props.section.nodes[key].openLine);
   const state = () => node().state;
   return (
-    <li classList={{ stale: node().stale, revealed: node().revealed, attention: node().content.presented.attention }} data-key={props.nodeKey} data-role={node().role}>
+    <li classList={{ stale: node().stale, revealed: node().revealed, attention: node().content.presented.attention }} data-key={props.nodeKey} data-role={node().role} data-layout={node().layout ?? undefined}>
       <div class="row">
         <Show when={node().discloses} fallback={<span class="caret" />}>
           <button class="caret" aria-label="toggle" onClick={() => intend({ intent: "toggle-placement", key: props.nodeKey })}>

@@ -3145,6 +3145,14 @@ uishell_sidebar_entry_signal(UIShell_SidebarState *state, RD_WindowState *ws,
   B32 ended = str8_match(uishell_sidebar_node_status(state, node), str8_lit("ended"), StringMatchFlag_CaseInsensitive);
   UIShell_SidebarCloseKind close_kind = uishell_sidebar_close_kind(node);
   B32 can_activate = !node.is_section && (node.openable || node.state == WHEELHOUSE_LIVE || copy_url.some);
+  // A summary shows or hides again what its level's filter matches
+  // (sidebar-rules.md, decision 12). It is no subject: nothing to drag,
+  // pin, open a menu on or show a card for.
+  if(str8_match(kind, str8_lit(".summary"), 0))
+  {
+    if(ui_clicked(sig)) { action = uishell_sidebar_activate_intent(node); }
+    return action;
+  }
   Temp scratch = scratch_begin(0, 0);
   sig.box->flags |= UI_BoxFlag_DisableTruncatedHover;
   // A row drag ends in a release; it must not also activate the row.
@@ -6363,6 +6371,25 @@ uishell_sidebar_lost_subscription_diagnostics(UIShell_SidebarState *state)
   return ok;
 }
 
+// The index (+1) of the summary of filter `name` (sidebar-rules.md, decision
+// 12) showing what it hides or, with `hide`, hiding it again; 0 if none.
+internal U64
+uishell_sidebar_diag_summary(UIShell_SidebarState *state, String8 name, B32 hide, UIShell_SidebarNode *out)
+{
+  for(U64 i = 0; i < uishell_sidebar_node_count(state); i++)
+  {
+    UIShell_SidebarNode node = {0}; uishell_sidebar_node(state, i, &node);
+    String8 label = uishell_sidebar_string(node.label);
+    if(!str8_match(uishell_sidebar_string(node.entity.kind), str8_lit(".summary"), 0) ||
+       !str8_match(str8_skip(label, label.size - Min(label.size, name.size)), name, 0) ||
+       str8_match(str8_prefix(label, 5), str8_lit("Hide "), 0) != hide)
+    { continue; }
+    if(out) { *out = node; }
+    return i+1;
+  }
+  return 0;
+}
+
 internal B32
 uishell_sidebar_diagnostics(CFG_Node *window)
 {
@@ -6702,6 +6729,33 @@ uishell_sidebar_diagnostics(CFG_Node *window)
     }
     if(!menu_ok) { fprintf(stderr, "FAIL level menu: the project's view menu\n"); }
     ok = menu_ok && ok;
+    // A level that hides things ends with a summary (decision 12): activated,
+    // what it hid shows dimmed where it was, before a row to hide it again,
+    // which puts the level back.
+    UIShell_SidebarNode summary = {0};
+    B32 summary_ok = uishell_sidebar_diag_summary(state, str8_lit("finished"), 0, &summary) &&
+      uishell_sidebar_intend(state, uishell_sidebar_activate_intent(summary), 0);
+    uishell_sidebar_refresh(state);
+    UIShell_SidebarNode hide = {0};
+    U64 at = uishell_sidebar_diag_summary(state, str8_lit("finished"), 1, &hide);
+    U64 dimmed = 0;
+    for(U64 i = at ? at-1 : 0; summary_ok && i-- > 0;)
+    {
+      UIShell_SidebarNode node = {0}; uishell_sidebar_node(state, i, &node);
+      if(node.depth < hide.depth) { break; }
+      if(node.depth == hide.depth)
+      {
+        if(!node.revealed) { break; }
+        dimmed++;
+      }
+    }
+    summary_ok = summary_ok && at && dimmed > 0 && !uishell_sidebar_diag_summary(state, str8_lit("finished"), 0, 0) &&
+      uishell_sidebar_intend(state, uishell_sidebar_activate_intent(hide), 0);
+    uishell_sidebar_refresh(state);
+    summary_ok = summary_ok && uishell_sidebar_diag_summary(state, str8_lit("finished"), 0, 0) &&
+      !uishell_sidebar_diag_summary(state, str8_lit("finished"), 1, 0);
+    if(!summary_ok) { fprintf(stderr, "FAIL summary rows: %llu dimmed before Hide\n", (unsigned long long)dimmed); }
+    ok = summary_ok && ok;
   }
   ok = markers_ok && ok;
   ok = ok && selection_ok && reorder_ok && coverage_ok && disclosure_ok;

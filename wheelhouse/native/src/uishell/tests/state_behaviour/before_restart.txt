@@ -66,6 +66,8 @@ window 1
             row cr/forge:fixture/repo:flotilla-org%2Fwheelhouse/cr:2508 "flotilla-org/wheelhouse!2508" layout=inline
             row cr/forge:fixture/repo:flotilla-org%2Fwheelhouse/cr:281 "flotilla-org/wheelhouse!281" layout=inline
             row session/host:h/convoy:build/role:reviewer/session:s2 "reviewer" live status="ended"
+            row .summary "+1 issue" layout=summary openable
+          row .summary "2 finished" layout=summary openable
       region "Git"
       region "Local"
         section "Workspaces"

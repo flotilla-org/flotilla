@@ -132,8 +132,14 @@ illustrative. They show the shape, not the final grammar.
       offers counts as no sort.
     - The count is of what is still hidden: a revealed row isn't counted.
     - Expanding it turns on that level's Show filter, the same personal
-      setting as the menu's, kept per parent. The expanded level ends with
-      a row such as "Hide 3 finished".
+      setting as the menu's, kept per parent. What the filter then shows
+      opens where the summary was: last in the level, dimmed like a
+      revealed row, followed by a row such as "Hide 3 finished". A filter
+      shown by default has no Hide row.
+    - The count goes to the first filter, in declaration order, that hides
+      the row. A level's chips end with a muted chip instead, such as
+      "+1 issue"; a `hide` block's `one` names a count of one. A rule's
+      `hidden=true` children and a collapsed level get no summary.
 13. **A workspace whose subject has gone stays where it was** (#752).
     - The row stays at its last home, marked ended, until the workspace
       closes.
@@ -181,7 +187,7 @@ rule "convoy" kind="convoy" {
   role "row"
   children {
     kind "cr"      role="chip" inline=true
-    kind "issue"   role="chip" inline=true { hide "issues" shown=true; }
+    kind "issue"   role="chip" inline=true { hide "issues" shown=true one="issue"; }
     kind "session" hidden=true      // revealed when opened
     kind "convoy"  collapsed=true   // sub-convoys
   }

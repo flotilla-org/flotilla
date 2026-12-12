@@ -74,6 +74,7 @@ window 1
             row cr/forge:fixture/repo:flotilla-org%2Fwheelhouse/cr:2508 "flotilla-org/wheelhouse!2508" layout=inline
             row cr/forge:fixture/repo:flotilla-org%2Fwheelhouse/cr:281 "flotilla-org/wheelhouse!281" layout=inline
             row issue/forge:fixture/repo:flotilla-org%2Fwheelhouse/issue:137 "flotilla-org/wheelhouse#137" layout=inline
+          row .summary "3 finished" layout=summary openable
         row vessel/chip-v "Subject workspace" live
         row vessel/multi "Example workspace" live status="ended"
       region "Git"

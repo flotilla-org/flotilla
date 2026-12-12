@@ -361,6 +361,7 @@ enum Step {
     Order(wheelhouse_core::PlacementLoopKey, Vec<EntityRef>),
     Reset(EntityRef),
     Toggle(PlacementKey),
+    Activate(PlacementKey),
 }
 
 /// A sidebar kept across steps, and what was done to it: after each step,
@@ -386,6 +387,9 @@ impl Twin {
             }
             Step::Order(loop_key, order) => {
                 sidebar.set_sibling_order(loop_key.clone(), order.clone()).unwrap();
+            }
+            Step::Activate(key) => {
+                sidebar.dispatch(Action::ActivatePlacement { key: key.clone() }).unwrap();
             }
             Step::Reset(parent) => {
                 sidebar.dispatch(Action::ResetLevel { key: PlacementKey::Subject(parent.clone()) }).unwrap();
@@ -657,8 +661,9 @@ fn a_reference_matches_on_its_own_facts_only() {
 
 /// An open subject whose parent is hidden (a landed convoy with Show
 /// finished off) reveals it in place (decision 6): the convoy shows under
-/// its project, marked revealed, with only the open session under it. Once
-/// Show finished shows it, it is no longer marked; closed, both are hidden.
+/// its project, marked revealed, with only the open session under it. Show
+/// finished shows it, still marked as the filter's (decision 12); closed,
+/// both are hidden.
 #[test]
 fn an_open_subject_under_a_hidden_parent_reveals_it() {
     let (p, done, session, other) = (entity("project", "p"), entity("convoy", "done"), entity("session", "s"), entity("convoy", "other"));
@@ -688,7 +693,7 @@ fn an_open_subject_under_a_hidden_parent_reveals_it() {
     let finished = twin.step("Show finished on", Step::Show(p.clone(), "finished", true));
     let shown = homes(&finished, &done);
     assert_eq!(shown.len(), 1);
-    assert!(!shown[0].revealed, "shown by the filter, it isn't marked");
+    assert!(shown[0].revealed, "shown by the filter, it is marked as the filter's");
     assert_eq!(appearances(&finished, &other).len(), 1);
     let hidden = twin.step("Show finished off", Step::Show(p.clone(), "finished", false));
     assert!(homes(&hidden, &done)[0].revealed);
@@ -884,6 +889,65 @@ fn each_level_shows_what_its_own_view_turns_on() {
     assert_eq!(homes(&reset, &done).len(), 1, "p's view is untouched");
 }
 
+/// The summaries ending a node's level: label and role.
+fn summaries(node: &PlacementNode) -> Vec<(String, Role)> {
+    node.children.iter().filter(|child| child.layout.as_deref() == Some("summary")).map(|child| (child.label.clone(), child.role)).collect()
+}
+
+/// A level that hides things ends with a summary of each filter's: a row,
+/// or for what would be chips a chip in the parent's row. Activating one
+/// shows what it hides, and the level then ends with a row to hide them
+/// again, but a filter shown by default has none. What an open workspace
+/// reveals isn't counted, nor what a rule hides outright (decision 12).
+#[test]
+fn a_level_ends_with_a_summary_of_what_it_hides() {
+    let (p, a) = (entity("project", "p"), entity("convoy", "a"));
+    let mut twin = Twin::new();
+    let fleet = twin.feed(
+        "a project with two landed convoys and one running, whose issue and session",
+        100,
+        [
+            project(),
+            convoy("a", p.clone()),
+            landed("done", p.clone()),
+            landed("gone", p.clone()),
+            subject("issue", "i", "I", [a.clone()], "Open"),
+            subject("session", "s", "coder", [a.clone()], "Live"),
+        ],
+    );
+    let project_node = homes(&fleet, &p)[0].clone();
+    assert_eq!(summaries(&project_node), [("2 finished".to_owned(), Role::Row)]);
+    assert!(summaries(&child(&project_node, &a)).is_empty(), "issues show by default, and sessions are hidden outright");
+    let summary = project_node.children.iter().find(|child| child.layout.as_deref() == Some("summary")).unwrap().key.clone();
+    let shown = twin.step("the summary activated", Step::Activate(summary.clone()));
+    let project_node = homes(&shown, &p)[0].clone();
+    assert_eq!(homes(&shown, &entity("convoy", "done")).len(), 1);
+    assert_eq!(summaries(&project_node), [("Hide 2 finished".to_owned(), Role::Row)]);
+    let rows = project_node.children.iter().map(|node| (node.entity.id.clone(), node.revealed)).collect::<Vec<_>>();
+    assert_eq!(
+        rows[..3],
+        [("a".to_owned(), false), ("done".to_owned(), true), ("gone".to_owned(), true)],
+        "what it shows comes last, where its summary was, drawn as revealed"
+    );
+    let hidden = twin.step("hidden again", Step::Activate(summary));
+    assert_eq!(summaries(&homes(&hidden, &p)[0]), [("2 finished".to_owned(), Role::Row)]);
+    let quiet = twin.step("Show issues off for a", Step::Show(a.clone(), "issues", false));
+    assert_eq!(summaries(&child(&homes(&quiet, &p)[0], &a)), [("+1 issue".to_owned(), Role::Chip)], "one issue, as the template words it");
+    // A child's own facts move it between shown and hidden with nothing
+    // else at its level changing.
+    let three = twin.feed("a lands", 150, [landed("a", p.clone())]);
+    assert_eq!(summaries(&homes(&three, &p)[0]), [("3 finished".to_owned(), Role::Row)]);
+    let more = twin.feed("another lands", 160, [landed("late", p.clone())]);
+    assert_eq!(summaries(&homes(&more, &p)[0]), [("4 finished".to_owned(), Role::Row)]);
+    let mut gone = patch(entity("convoy", "late"), &[]);
+    gone.unset = vec!["entity.kind".into(), "entity.id".into(), "display.label".into(), "subject.parent".into(), "subject.state".into()];
+    let back = twin.feed("a runs again, and late is gone", 170, [convoy("a", p.clone()), gone]);
+    assert_eq!(summaries(&homes(&back, &p)[0]), [("2 finished".to_owned(), Role::Row)]);
+    twin.feed("a landed convoy's workspace", 200, [bind(1, &entity("convoy", "done"))]);
+    let opened = twin.step("open", Step::Observe(vec![Workspace { selected: true, ..workspace(1, "w") }]));
+    assert_eq!(summaries(&homes(&opened, &p)[0]), [("1 finished".to_owned(), Role::Row)], "the open one shows, and isn't counted");
+}
+
 /// A level sorts by a sort its rule offers, within each entry's run; a hand
 /// order applies only with no sort chosen, and ordering a sorted level by
 /// hand returns it to its default order (decisions 5 and 10).
@@ -1012,6 +1076,7 @@ fn a_levels_view_is_kept_in_the_dashboard_record() {
 fn a_show_filter_is_declared_once() {
     let roots = daily_driver().replace(r#"kind "project" order="display.label""#, r#"kind "project" order="display.label" { hide "x"; }"#);
     assert!(Sidebar::new(&roots).is_err());
-    let mixed = daily_driver().replace(r#"hide "issues" shown=true"#, r#"hide "issues" shown=true; hide "finished" shown=true"#);
+    let mixed = daily_driver()
+        .replace(r#"hide "issues" shown=true one="issue""#, r#"hide "issues" shown=true one="issue"; hide "finished" shown=true"#);
     assert!(Sidebar::new(&mixed).is_err());
 }

@@ -13,7 +13,7 @@ use crate::census::Census;
 use crate::lifecycle::CloseKind;
 #[cfg(test)]
 use crate::state::variables_census;
-use crate::state::{ControllerTab, EvaluatedPlacement, EvaluatedSection, NodeVariables};
+use crate::state::{ControllerTab, EvaluatedPlacement, EvaluatedSection, LevelSummary, NodeVariables};
 use crate::template_config::{
     AbbreviationTier, ChromeSpec, Presents, SurfaceRegionDefinition, TemplateConfigFieldClass, TemplateConfigMatchContext,
     TemplateConfigNodeKind, TemplateConfigRenderReady, TemplateConfigRenderedField, TemplateConfigSlot, TemplateControlSpec,
@@ -333,6 +333,64 @@ pub struct PlacementNode {
     /// Retained even when collapsed, for inspection and native input handling.
     pub children: Vec<Rc<PlacementNode>>,
 }
+
+/// The node for a summary ending `parent`'s level (sidebar-rules.md,
+/// decision 12): a muted row, or a chip in its row, that activates to show
+/// or hide again what its filter matches.
+fn summary_node(
+    parent: &EvaluatedPlacement,
+    parent_key: &PlacementKey,
+    region: &SurfaceRegionDefinition,
+    summary: &LevelSummary,
+    seat: Seat,
+) -> Rc<PlacementNode> {
+    // Named by its parent's kind and id, not its provider, which a recording
+    // and its replay don't share.
+    let entity = EntityRef::local(SUMMARY_KIND, format!("{}:{}/{}", parent.entity.kind, parent.entity.id, summary.name));
+    let mut node = PlacementNode {
+        key: PlacementKey::Summary { parent: parent.entity.clone(), name: summary.name.clone() },
+        loop_key: PlacementLoopKey { region: region.name.clone(), parent: parent_key.clone(), binding: SUMMARY_KIND.into() },
+        entity,
+        label: summary.label.clone(),
+        layout: Some(SUMMARY_LAYOUT.into()),
+        form: DISPLAY_FORM_COMPACT.into(),
+        state: PresentationState::Latent { openable: true },
+        content: Content {
+            fields: vec![TemplateConfigRenderedField {
+                class: TemplateConfigFieldClass::Required,
+                priority: None,
+                value: summary.label.clone(),
+                source: None,
+            }],
+            ..Content::default()
+        },
+        detail: Content::default(),
+        facts: Default::default(),
+        variables: None,
+        collapsed: false,
+        stale: false,
+        has_url: false,
+        close: None,
+        role: Role::Row,
+        depth: 0,
+        indent: 0,
+        discloses: false,
+        in_card: false,
+        reference: false,
+        revealed: false,
+        open_line: false,
+        children: vec![],
+    };
+    seat.place(&mut node, Role::Row, false);
+    if summary.inline {
+        node.role = Role::Chip;
+    }
+    Rc::new(node)
+}
+
+/// A summary node's entity kind, and its layout, which frontends draw muted.
+pub const SUMMARY_KIND: &str = ".summary";
+pub const SUMMARY_LAYOUT: &str = "summary";
 
 fn is_zero(n: &u32) -> bool {
     *n == 0
@@ -766,7 +824,8 @@ impl Resolver<'_> {
                 && memo.close == close
                 && memo.subject_label == subject_label
                 && memo.open_line == open_line
-                && memo.node.children.len() == children.len()
+                // Its summaries are its placement's, so the same with it.
+                && memo.node.children.len() == children.len() + entity.annotation.summaries.len()
                 && memo.node.children.iter().zip(&children).all(|(before, now)| Rc::ptr_eq(before, now));
             if same {
                 let node = memo.node.clone();
@@ -787,6 +846,7 @@ impl Resolver<'_> {
             open_line,
             children,
         )?;
+        node.children.extend(entity.annotation.summaries.iter().map(|summary| summary_node(entity, key, region, summary, below)));
         seat.place(&mut node, role, declared == Some(Role::Chip));
         let node = Rc::new(node);
         self.next.insert(

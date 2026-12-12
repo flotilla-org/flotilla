@@ -1,6 +1,7 @@
 //! A level's view menu, asked every frame while it is open (AGENTS.md,
 //! "Allocation"): with nothing changed it allocates nothing, and a frame that
-//! chooses one of its items allocates the same however many came before.
+//! chooses one of its items, or activates a level's summary, allocates the
+//! same however many came before.
 //! Counted by this test binary's global allocator, on the measuring thread.
 use std::{
     alloc::{GlobalAlloc, Layout, System},
@@ -124,6 +125,38 @@ fn a_choosing_frame_allocates_the_same_however_many_came_before() {
         }
         let (min, max) = (per_frame.iter().min().unwrap(), per_frame.iter().max().unwrap());
         eprintln!("a choosing frame: {min} to {max} allocations over {} frames", per_frame.len());
+        let settled = &per_frame[10..];
+        assert_eq!(settled[..settled.len() / 2].iter().max(), settled[settled.len() / 2..].iter().max(), "{per_frame:?}");
+        wheelhouse_destroy(h);
+    }
+}
+
+/// A frame activating the project's "finished" summary (sidebar-rules.md,
+/// decision 12), then reading the sidebar again as C does.
+unsafe fn activate_summary(h: *mut WheelhouseCore, key: &str) {
+    let mut intent: IntentView = std::mem::zeroed();
+    intent.kind = WHEELHOUSE_INTENT_ACTIVATE_PLACEMENT;
+    intent.key = text(key);
+    let mut error = ptr::null_mut();
+    assert_eq!(wheelhouse_apply_intent(h, &intent, ptr::null_mut(), &mut error), WHEELHOUSE_INTENT_ACCEPTED);
+    let snapshot = wheelhouse_snapshot_acquire(h, &mut error);
+    assert!(error.is_null() && !snapshot.is_null());
+    std::hint::black_box(wheelhouse_snapshot_node_count(snapshot));
+    wheelhouse_snapshot_release(snapshot);
+}
+
+#[test]
+fn a_summarys_frame_allocates_the_same_however_many_came_before() {
+    unsafe {
+        let h = sidebar();
+        let key = PlacementKey::Summary { parent: EntityRef::new("fixture", "project", "project:p"), name: "finished".into() }.encode();
+        let mut per_frame = vec![];
+        for _ in 0..200 {
+            // Shown, then hidden again: its key is the same both ways.
+            per_frame.push(allocations(|| activate_summary(h, &key)));
+        }
+        let (min, max) = (per_frame.iter().min().unwrap(), per_frame.iter().max().unwrap());
+        eprintln!("a summary's frame: {min} to {max} allocations over {} frames", per_frame.len());
         let settled = &per_frame[10..];
         assert_eq!(settled[..settled.len() / 2].iter().max(), settled[settled.len() / 2..].iter().max(), "{per_frame:?}");
         wheelhouse_destroy(h);

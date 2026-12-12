@@ -33,9 +33,123 @@ pub(crate) struct PlacementAnnotation {
     /// Streamed to every client, which don't draw it differently yet: that
     /// is #835, part 2.
     pub reference: bool,
-    /// Shown past a filter only because something inside it is open: on
-    /// the line to an open subject (sidebar-rules.md, decision 6).
+    /// Shown past a filter: on the line to an open subject (sidebar-rules.md,
+    /// decision 6), or by a Show filter you turned on (decision 12).
     pub revealed: bool,
+    /// What ends its level: a summary per Show filter hiding something
+    /// there, and one to hide again each you turned on (decision 12).
+    pub summaries: Vec<LevelSummary>,
+}
+
+/// A summary ending a level (sidebar-rules.md, decision 12): what its Show
+/// filter `name` hides there ("3 finished"), or, where you turned the filter
+/// on, a row to hide them again ("Hide 3 finished").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LevelSummary {
+    pub name: String,
+    pub label: String,
+    /// A chip in its parent's row, for what would be chips there.
+    pub inline: bool,
+    /// It hides again what you showed, rather than showing what is hidden.
+    pub hide: bool,
+}
+
+/// A level's Show filters, as its children are admitted: how many each
+/// hides, and, where you turned one on, how many it shows.
+struct Summaries<'a> {
+    entries: &'a [ChildEntry],
+    view: Option<&'a LevelView>,
+    /// By filter, in the order the level declares them.
+    counts: Vec<FilterCount<'a>>,
+}
+
+/// What one Show filter does at a level.
+struct FilterCount<'a> {
+    hide: &'a HideFilter,
+    /// The entry declaring it first draws chips.
+    inline: bool,
+    hidden: usize,
+    shown: usize,
+}
+
+impl<'a> Summaries<'a> {
+    fn new(entries: &'a [ChildEntry], view: Option<&'a LevelView>) -> Self {
+        let mut counts: Vec<FilterCount> = vec![];
+        for entry in entries {
+            let inline = entry.inline || entry.role == Some(RuleRole::Chip);
+            for hide in &entry.hides {
+                if !counts.iter().any(|count| count.hide.name == hide.name) {
+                    counts.push(FilterCount { hide, inline, hidden: 0, shown: 0 });
+                }
+            }
+        }
+        Self { entries, view, counts }
+    }
+
+    /// Whether the level shows what filter `hide` matches.
+    fn shows(&self, hide: &HideFilter) -> bool {
+        self.view.and_then(|view| view.show.get(&hide.name)).copied().unwrap_or(hide.shown)
+    }
+
+    /// A child the level doesn't show: counted by the first filter hiding
+    /// it, under the entry that would place it. One its entry hides
+    /// outright (`hidden`) has no filter to show it.
+    fn hidden(&mut self, child: &CatalogEntity) {
+        if self.counts.is_empty() {
+            return;
+        }
+        let Some(entry) = self
+            .entries
+            .iter()
+            .find(|entry| entry.kind.as_ref().is_none_or(|kind| *kind == child.entity.kind) && entity_meets(child, &entry.predicates))
+        else {
+            return;
+        };
+        if entry.hidden {
+            return;
+        }
+        if let Some(hide) = entry.hides.iter().find(|hide| !self.shows(hide) && entity_meets(child, &hide.predicates)) {
+            self.count(hide, true);
+        }
+    }
+
+    /// A child entry `at` shows: counted by the first filter you turned on
+    /// that matches it. Whether one did.
+    fn shown(&mut self, at: usize, child: &CatalogEntity) -> bool {
+        let entry = &self.entries[at];
+        let Some(hide) = entry.hides.iter().find(|hide| self.shows(hide) && !hide.shown && entity_meets(child, &hide.predicates)) else {
+            return false;
+        };
+        self.count(hide, false);
+        true
+    }
+
+    fn count(&mut self, hide: &HideFilter, hidden: bool) {
+        if let Some(count) = self.counts.iter_mut().find(|count| count.hide.name == hide.name) {
+            *if hidden { &mut count.hidden } else { &mut count.shown } += 1;
+        }
+    }
+
+    /// The summaries ending the level, in the order its filters are declared.
+    fn finish(self) -> Vec<LevelSummary> {
+        let noun = |hide: &HideFilter, n: usize| match (&hide.one, n) {
+            (Some(one), 1) => one.clone(),
+            _ => hide.name.clone(),
+        };
+        let mut summaries = vec![];
+        for FilterCount { hide, inline, hidden, shown } in self.counts {
+            if hidden > 0 {
+                // A chip adds to the chips before it.
+                let label = format!("{}{hidden} {}", if inline { "+" } else { "" }, noun(hide, hidden));
+                summaries.push(LevelSummary { name: hide.name.clone(), label, inline, hide: false });
+            }
+            if shown > 0 {
+                let label = format!("Hide {shown} {}", noun(hide, shown));
+                summaries.push(LevelSummary { name: hide.name.clone(), label, inline, hide: true });
+            }
+        }
+        summaries
+    }
 }
 use crate::lifecycle::{close_kind, LiveWorkspace};
 use crate::{FactMap, FastHashMap, FastHashSet};
@@ -58,10 +172,10 @@ use crate::profile;
 #[cfg(test)]
 use crate::template_config::PlacementDefinition;
 use crate::template_config::{
-    placement_index_text, AbbreviationTier, NodeVariableDefinition, PlacementOrder, PlacementOrderAbsent, PlacementOrderDirection,
-    PlacementVisibility, PlacementVisibilityRule, ResolutionKey, SortChoice, SurfaceRegionDefinition, TemplateAddress,
-    TemplateConfigCatalog, TemplateConfigLayerKind, TemplateConfigMatchContext, TemplateConfigNodeKind, TemplateConfigOrigin,
-    TemplateConfigRenderReady, TemplateConfigRenderedField, TemplateConfigSlot,
+    placement_index_text, AbbreviationTier, HideFilter, NodeVariableDefinition, PlacementOrder, PlacementOrderAbsent,
+    PlacementOrderDirection, PlacementVisibility, PlacementVisibilityRule, ResolutionKey, SortChoice, SurfaceRegionDefinition,
+    TemplateAddress, TemplateConfigCatalog, TemplateConfigLayerKind, TemplateConfigMatchContext, TemplateConfigNodeKind,
+    TemplateConfigOrigin, TemplateConfigRenderReady, TemplateConfigRenderedField, TemplateConfigSlot,
 };
 use crate::WorkspaceId;
 use crate::{
@@ -2851,6 +2965,7 @@ impl ControllerState {
             let key = node.placement.placement.clone().expect("a reusable node has a key");
             ancestors.push(entity.entity.clone());
             let children = std::mem::take(&mut node.children);
+            let mut summaries = None;
             if node.reads.iter().all(|read| cx.index.unchanged(read)) {
                 // Which children are home here can change without a fact of
                 // theirs changing (a parent that sorts first being shown or
@@ -2864,14 +2979,20 @@ impl ControllerState {
                     })
                     .collect();
             } else {
-                (node.children, node.reads) = self.tree_children(cx, entity, rule, &key, ancestors, children);
+                let (children, reads, now) = self.tree_children(cx, entity, rule, &key, ancestors, children);
+                (node.children, node.reads) = (children, reads);
+                summaries = Some(now).filter(|now| *now != node.placement.annotation.summaries);
             }
             ancestors.pop();
-            let same = node.children.len() == node.placement.children.len()
+            let same = summaries.is_none()
+                && node.children.len() == node.placement.children.len()
                 && node.children.iter().zip(&node.placement.children).all(|(child, before)| Rc::ptr_eq(&child.placement, before));
             if !same {
                 let mut placement = (*node.placement).clone();
                 placement.children = node.children.iter().map(|child| child.placement.clone()).collect();
+                if let Some(summaries) = summaries {
+                    placement.annotation.summaries = summaries;
+                }
                 node.placement = Rc::new(placement);
             }
             return (node, !same);
@@ -2914,6 +3035,7 @@ impl ControllerState {
             }),
             reference: placed_by.reference,
             revealed: placed_by.revealed,
+            summaries: vec![],
         };
         display.placement = Some(key.clone());
         if let Some(name) = rule.and_then(|rule| rule.apply_template.as_deref()) {
@@ -2923,8 +3045,8 @@ impl ControllerState {
         }
         let earlier = prior.map(|node| node.children).unwrap_or_default();
         // A reference leads to its subject's home, where its children are.
-        let (children, reads) = if placed_by.reference || ancestors.len() >= MAX_TREE_DEPTH {
-            (vec![], vec![])
+        let (children, reads, summaries) = if placed_by.reference || ancestors.len() >= MAX_TREE_DEPTH {
+            (vec![], vec![], vec![])
         } else {
             ancestors.push(entity.entity.clone());
             let children = self.tree_children(cx, entity, rule, &key, ancestors, earlier);
@@ -2932,6 +3054,7 @@ impl ControllerState {
             children
         };
         display.children = children.iter().map(|child| child.placement.clone()).collect();
+        display.annotation.summaries = summaries;
         let node = TreeMemo {
             position,
             facts: entity.facts.clone(),
@@ -2951,7 +3074,8 @@ impl ControllerState {
     /// else, when no entry lists it, by the default rule. Each is home here
     /// if this is its first parent by address, else a reference. In entry
     /// order, each entry's ordered by its `order`, then those no entry
-    /// lists. Returns them, with the postings they were found in.
+    /// lists. Returns them, with the postings they were found in and the
+    /// summaries ending the level.
     fn tree_children(
         &self,
         cx: &TreeContext,
@@ -2960,7 +3084,7 @@ impl ControllerState {
         key: &PlacementKey,
         ancestors: &mut Vec<EntityRef>,
         earlier: Vec<TreeMemo>,
-    ) -> (Vec<TreeMemo>, Vec<PostingRead>) {
+    ) -> (Vec<TreeMemo>, Vec<PostingRead>, Vec<LevelSummary>) {
         let mut reads = vec![];
         let mut candidates = vec![];
         for link in [KEY_SUBJECT_PARENT, system::SECTION, system::GROUP] {
@@ -2977,22 +3101,31 @@ impl ControllerState {
         candidates.sort_unstable();
         candidates.dedup();
         let entries = rule.map_or(&[][..], |rule| &rule.children);
-        // One run per entry, then the unlisted.
-        let mut runs: Vec<Vec<(usize, PlacedBy)>> = vec![vec![]; entries.len() + 1];
+        // One run per entry, then the unlisted, then per entry what a Show
+        // filter you turned on shows: last, where its summary was, and drawn
+        // as revealed (decision 12).
+        let mut runs: Vec<Vec<(usize, PlacedBy)>> = vec![vec![]; 2 * entries.len() + 1];
+        let mut summaries = Summaries::new(entries, cx.view(&entity.entity));
         for position in candidates {
             let child = &cx.catalog.entities[position];
             if child.entity == entity.entity || ancestors.contains(&child.entity) {
                 continue;
             }
             let Some((admission, revealed)) = self.admission(cx, entity, position) else {
+                summaries.hidden(child);
                 continue;
+            };
+            let shown = match admission {
+                Admission::Entry(at) if !revealed && !cx.open.contains(&child.entity) => summaries.shown(at, child),
+                _ => false,
             };
             let reference = self.home(cx, position) != Home::Under(entity.entity.clone());
             let (at, mut placed_by) = match admission {
+                Admission::Entry(at) if shown => (entries.len() + 1 + at, PlacedBy::entry(&entries[at], reference)),
                 Admission::Entry(at) => (at, PlacedBy::entry(&entries[at], reference)),
                 Admission::Default => (entries.len(), PlacedBy::default(cx.tree, TREE_DEFAULT_SEGMENT, reference)),
             };
-            placed_by.revealed = revealed;
+            placed_by.revealed = revealed || shown;
             runs[at].push((position, placed_by));
         }
         let mut earlier: FastHashMap<EntityRef, TreeMemo> = earlier.into_iter().map(|node| (node.placement.entity.clone(), node)).collect();
@@ -3008,14 +3141,15 @@ impl ControllerState {
                 vec![PlacementOrder { key: sort.clone(), natural: true, direction: Default::default(), absent: Default::default() }]
             });
         for (at, mut run) in runs.into_iter().enumerate() {
-            let order = sorted.as_deref().unwrap_or_else(|| entries.get(at).map_or(default_order, |entry| &entry.order));
+            let entry = if at > entries.len() { entries.get(at - entries.len() - 1) } else { entries.get(at) };
+            let order = sorted.as_deref().unwrap_or_else(|| entry.map_or(default_order, |entry| &entry.order));
             run.sort_by(|(left, _), (right, _)| placement_entity_order(&cx.catalog.entities[*left], &cx.catalog.entities[*right], order));
             for (position, placed_by) in run {
                 let prior = earlier.remove(&cx.catalog.entities[position].entity);
                 children.push(self.evaluate_tree_node(cx, position, placed_by, key, ancestors, prior).0);
             }
         }
-        (children, reads)
+        (children, reads, summaries.finish())
     }
 
     /// How `parent`'s rule admits the child at `position`: by the first

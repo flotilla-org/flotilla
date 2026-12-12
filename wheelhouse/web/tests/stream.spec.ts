@@ -56,7 +56,7 @@ test("clicks change the core by intent, and the page follows", async ({ page }) 
     await expect(page.locator("li[data-key]")).toHaveCount(shown(view));
   }
   // A level's view menu: hiding a convoy's issues takes their rows away,
-  // and Reset brings them back.
+  // leaving a summary of them, and Reset brings them back.
   const rows = async () => shown(await compare(page));
   const convoy = page.locator('li[data-key]:has(> .row button.label:text-is("Ship sidebar subjects"))').first();
   if ((await convoy.locator("> .row button.caret").textContent()) === "▸") await convoy.locator("> .row button.caret").click();
@@ -64,13 +64,25 @@ test("clicks change the core by intent, and the page follows", async ({ page }) 
   await convoy.locator("> .row .more").click();
   await convoy.locator('> .row menu button:has-text("Show issues")').click();
   const filtered = await rows();
-  expect(filtered).toBeLessThan(unfiltered);
+  const issues = await convoy.locator('> ul > li[data-layout="summary"] button.label').textContent();
+  const hiddenIssues = Number(/^\+(\d+) issues?$/.exec(issues ?? "")?.[1]);
+  expect(filtered).toBe(unfiltered - hiddenIssues + 1);
   await expect(page.locator("li[data-key]")).toHaveCount(filtered);
   await convoy.locator("> .row .more").click();
   await convoy.locator('> .row menu button:has-text("Reset view")').click();
   expect(await rows()).toBe(unfiltered);
+  // A level's summary shows what its filter hides, and then hides it again.
+  const summaries = page.locator('li[data-layout="summary"] > .row button.label');
+  const summary = summaries.filter({ hasText: /^\d+ finished$/ }).first();
+  const hidden = await rows();
+  await summary.click();
+  const showing = await rows();
+  expect(showing).toBeGreaterThan(hidden);
+  await expect(page.locator("li[data-key]")).toHaveCount(showing);
+  await summaries.filter({ hasText: /^Hide \d+ finished$/ }).first().click();
+  expect(await rows()).toBe(hidden);
   // Opening a latent node fails in the browser, and the error shows.
-  const latent = page.locator('button.label[data-state="latent"]').first();
+  const latent = page.locator('li:not([data-layout="summary"]) > .row button.label[data-state="latent"]').first();
   await latent.click();
   const view = await compare(page);
   expect(view.errors.length).toBeGreaterThan(0);

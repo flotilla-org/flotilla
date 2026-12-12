@@ -129,7 +129,7 @@ rule "convoy" kind="convoy" {
   children {
     kind "cr" role="chip" inline=true tier="medium" order="display.label"
     kind "issue" role="chip" inline=true tier="medium" order="display.label" {
-      hide "issues" shown=true
+      hide "issues" shown=true one="issue"
     }
     // Running sessions only: the tables keep ended ones.
     kind "session" order="display.label" {

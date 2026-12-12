@@ -97,10 +97,14 @@ fn finished_convoys_show_only_with_show_finished() {
     let mut fleet = Fleet::new();
     fleet.rows("projects", vec![project("wheelhouse", "Wheelhouse")]);
     fleet.rows("convoys", vec![convoy("c1", "wheelhouse", "coder", "Active"), convoy("c2", "wheelhouse", "landed", "Landed")]);
-    assert_eq!(fleet.tree(), convoy_tree());
+    // The level ends with a summary of what it hides (sidebar-rules.md, decision 12).
+    assert_eq!(fleet.tree(), tree(&[(0, "project", "Wheelhouse"), (1, "convoy", "coder"), (1, ".summary", "1 finished")]));
     let key = PlacementKey::Subject(fleet.entity("project", "project:wheelhouse"));
     fleet.sidebar.dispatch(Action::SetLevelShow { key, name: "finished".into(), show: true }).unwrap();
-    assert_eq!(fleet.tree(), tree(&[(0, "project", "Wheelhouse"), (1, "convoy", "coder"), (1, "convoy", "landed")]));
+    assert_eq!(
+        fleet.tree(),
+        tree(&[(0, "project", "Wheelhouse"), (1, "convoy", "coder"), (1, "convoy", "landed"), (1, ".summary", "Hide 1 finished")])
+    );
 }
 
 /// A convoy's chip is coloured by the state its row has.

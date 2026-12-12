@@ -1683,7 +1683,7 @@ impl Sidebar {
         // resolving.
         let key_resolves = |key: &PlacementKey| match key {
             PlacementKey::Path(segments) => segments.iter().all(|s| loop_resolves(&s.loop_name)),
-            PlacementKey::Subject(_) | PlacementKey::Reference { .. } => true,
+            PlacementKey::Subject(_) | PlacementKey::Reference { .. } | PlacementKey::Summary { .. } => true,
         };
         let key_text = |key: &PlacementKey| match key {
             PlacementKey::Path(segments) => {
@@ -1691,6 +1691,7 @@ impl Sidebar {
             }
             PlacementKey::Subject(subject) => subject.action_target(),
             PlacementKey::Reference { parent, subject } => format!("{}>{}", parent.action_target(), subject.action_target()),
+            PlacementKey::Summary { parent, name } => format!("{}>{name}", parent.action_target()),
         };
         let mut unresolved = Vec::new();
         for name in self.state.recorded_display_variables().keys() {
@@ -1981,6 +1982,24 @@ impl Sidebar {
             Intent::CopySubjectUrl { entity } => {
                 let url = self.state.subject_url(&entity).ok_or("subject URL unavailable")?;
                 Ok(vec![HostEffect::CopyUrl { url }])
+            }
+            // A summary shows what its filter hides, or hides it again
+            // (sidebar-rules.md, decision 12).
+            Intent::ActivatePlacement { key: PlacementKey::Summary { parent, name } } => {
+                self.snapshot_shared()
+                    .surface
+                    .node(&PlacementKey::Summary { parent: parent.clone(), name: name.clone() })
+                    .ok_or("unknown placement")?;
+                let key = PlacementKey::Subject(parent);
+                let offers = self.state.level_offers(&key).ok_or("not a level")?;
+                let shown = offers
+                    .hides
+                    .iter()
+                    .find(|(hide, _)| *hide == name)
+                    .map(|(_, shown)| *shown)
+                    .ok_or("the level has no such Show filter")?;
+                let show = !self.state.level_views().get(&key).and_then(|view| view.show.get(&name)).copied().unwrap_or(shown);
+                self.perform(Intent::SetLevelShow { key, name, show })
             }
             Intent::ActivatePlacement { key } => {
                 let node = self.snapshot_shared().surface.node(&key).ok_or("unknown placement")?;

@@ -209,7 +209,7 @@ static const char uishell_sidebar_daily_config[] =
 "  children {\n"
 "    kind \"cr\" role=\"chip\" inline=true tier=\"medium\" order=\"display.label\"\n"
 "    kind \"issue\" role=\"chip\" inline=true tier=\"medium\" order=\"display.label\" {\n"
-"      hide \"issues\" shown=true\n"
+"      hide \"issues\" shown=true one=\"issue\"\n"
 "    }\n"
 "    // Running sessions only: the tables keep ended ones.\n"
 "    kind \"session\" order=\"display.label\" {\n"
