@@ -5,10 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use flotilla_protocol::provider::ProviderAdvertisement;
 use flotilla_resources::{
-    image_architecture::canonical_image_architecture, CredentialExpiry, HostConnection, HostSpec, HostStatus, LocalImageInventories,
-    AGENT_ADAPTERS_CAPABILITY, CODEX_CENTRAL_LOGIN_CAPABILITY, CREDENTIAL_EXPIRY_CAPABILITY, ENVIRONMENT_PROVIDERS_CAPABILITY,
-    HELD_CREDENTIALS_CAPABILITY, IMAGE_DIGESTS_CAPABILITY, OWNING_DAEMON_CAPABILITY, PLACEMENT_CAPABILITY, SSH_HOST_CAPABILITY,
-    TERMINAL_POOLS_CAPABILITY, TRANSPORT_CAPABILITY,
+    image_architecture::canonical_image_architecture, CredentialExpiry, FreeSpace, HostConnection, HostSpec, HostStatus,
+    LocalImageInventories, AGENT_ADAPTERS_CAPABILITY, CODEX_CENTRAL_LOGIN_CAPABILITY, CREDENTIAL_EXPIRY_CAPABILITY,
+    ENVIRONMENT_PROVIDERS_CAPABILITY, HELD_CREDENTIALS_CAPABILITY, IMAGE_DIGESTS_CAPABILITY, OWNING_DAEMON_CAPABILITY,
+    PLACEMENT_CAPABILITY, SSH_HOST_CAPABILITY, TERMINAL_POOLS_CAPABILITY, TRANSPORT_CAPABILITY,
 };
 use flotilla_schema::{Text, Timestamp};
 
@@ -92,12 +92,10 @@ pub fn observation(spec: &HostSpec, status: &HostStatus) -> Result<HostObservati
         interface_versions: status.interface_versions.as_deref().map(Text::from),
         architecture: description.and_then(|summary| summary.system.arch.as_deref()).map(|arch| canonical_image_architecture(arch).into()),
         below_free_space_floor: match (status.disk_free_bytes, status.admission_free_space_floor_bytes) {
-            (Some(free), Some(floor)) => Some(free < floor),
             // No figures at all: a status read back from the engine and written again carries
             // the judgement it read, which stands.
             (None, None) => status.below_free_space_floor,
-            // Either figure unknown: unknown.
-            _ => None,
+            (free_bytes, floor_bytes) => FreeSpace { free_bytes, floor_bytes }.below_floor(),
         },
         codex_central_login,
         conditions,

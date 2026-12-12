@@ -218,9 +218,9 @@ pub struct HostStatus {
     pub disk_free_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admission_free_space_floor_bytes: Option<u64>,
-    /// Whether free disk is below the admission floor, as the engine holds it: the judgement a
-    /// Host reads back with, in place of figures it does not keep. Writers report the figures;
-    /// none is unknown. ADR 0047: added with a default; earlier records omit it.
+    /// Whether free disk is below the admission floor, as the Host's observation judged it: the
+    /// judgement a Host reads back with, in place of figures it does not keep. Writers report the
+    /// figures; none is unknown. ADR 0047: added with a default; earlier records omit it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub below_free_space_floor: Option<bool>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -686,9 +686,9 @@ pub enum HostStatusPatch {
         ready: bool,
         daemon_generation: Option<String>,
         interface_versions: Option<String>,
-        /// Whether the free disk is below the admission floor, as the observer judged it: the
-        /// figures themselves change with every reading and are the daemon's metrics.
-        below_free_space_floor: Option<bool>,
+        /// The free disk and the admission floor as the observer read them; the Host's
+        /// observation judges them.
+        free_space: FreeSpace,
         agent_adapter_baseline: Option<BTreeSet<String>>,
         conditions: Vec<HostCondition>,
     },
@@ -714,9 +714,35 @@ pub enum HostStatusPatch {
         vessel_slots: Option<SshVesselSlots>,
         heartbeat_at: Option<DateTime<Utc>>,
         ready: bool,
-        below_free_space_floor: Option<bool>,
+        free_space: FreeSpace,
         conditions: Vec<HostCondition>,
     },
+}
+
+/// A host's free disk and the admission floor, as its observer read them: either unknown when
+/// unread. Only the Host's observation judges them, once.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FreeSpace {
+    pub free_bytes: Option<u64>,
+    pub floor_bytes: Option<u64>,
+}
+
+impl FreeSpace {
+    /// Whether the free disk is below the floor: a floor of zero admits whatever is free, and an
+    /// unread figure is unknown.
+    pub fn below_floor(&self) -> Option<bool> {
+        match (self.free_bytes, self.floor_bytes) {
+            (_, Some(0)) => Some(false),
+            (Some(free), Some(floor)) => Some(free < floor),
+            _ => None,
+        }
+    }
+
+    fn write_into(&self, status: &mut HostStatus) {
+        status.disk_free_bytes = self.free_bytes;
+        status.admission_free_space_floor_bytes = self.floor_bytes;
+        status.below_free_space_floor = None;
+    }
 }
 
 /// The vessel slots free on an SSH host under its cap: each fulfilment kind has `free`, but a kind
@@ -748,7 +774,7 @@ impl StatusPatch<HostStatus> for HostStatusPatch {
                 ready,
                 daemon_generation,
                 interface_versions,
-                below_free_space_floor,
+                free_space,
                 agent_adapter_baseline,
                 conditions,
             } => {
@@ -781,9 +807,7 @@ impl StatusPatch<HostStatus> for HostStatusPatch {
                 status.ready = *ready && !status.readiness_blocked();
                 status.daemon_generation.clone_from(daemon_generation);
                 status.interface_versions.clone_from(interface_versions);
-                status.below_free_space_floor = *below_free_space_floor;
-                status.disk_free_bytes = None;
-                status.admission_free_space_floor_bytes = None;
+                free_space.write_into(status);
                 status.agent_adapter_baseline.clone_from(agent_adapter_baseline);
             }
             Self::SleepInhibition { health, observed_at } => {
@@ -833,7 +857,7 @@ impl StatusPatch<HostStatus> for HostStatusPatch {
                     Err(error) => tracing::warn!(%error, "image inventory does not encode; left as it was"),
                 }
             }
-            Self::SshHost { capabilities, probed_facts, vessel_slots, heartbeat_at, ready, below_free_space_floor, conditions } => {
+            Self::SshHost { capabilities, probed_facts, vessel_slots, heartbeat_at, ready, free_space, conditions } => {
                 // The probe writes the facts; the ones held are its latest. A pass the host did not
                 // answer clears them, and the probe's last restores them.
                 let mut fulfilment_facts = match probed_facts {
@@ -857,10 +881,10 @@ impl StatusPatch<HostStatus> for HostStatusPatch {
                     heartbeat_at: *heartbeat_at,
                     ready: *ready,
                     sleeping_until: status.sleeping_until,
-                    below_free_space_floor: *below_free_space_floor,
                     conditions: conditions.clone(),
                     ..HostStatus::default()
                 };
+                free_space.write_into(status);
             }
         }
     }
@@ -1017,7 +1041,7 @@ mod tests {
             vessel_slots: Some(SshVesselSlots { free: 2, pool_missing: BTreeSet::new() }),
             heartbeat_at: Some(at(0)),
             ready: true,
-            below_free_space_floor: None,
+            free_space: FreeSpace::default(),
             conditions: Vec::new(),
         };
         let mut status = HostStatus { fulfilment_facts: facts(20), ..HostStatus::default() };
