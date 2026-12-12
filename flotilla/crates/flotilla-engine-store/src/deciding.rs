@@ -164,12 +164,26 @@ where
     M: Machine,
     Resource<M>: Kind,
 {
+    walk_every(write, query, |held: &str, resource| if held == home { visit(resource) } else { ControlFlow::Continue(()) })
+}
+
+/// Visits every home's records in `query`'s rows, each with its home, in index order, until
+/// `visit` breaks.
+pub fn walk_every<S, M>(
+    write: &mut Write<'_>,
+    query: &IndexQuery<S>,
+    mut visit: impl FnMut(&str, Resource<M>) -> ControlFlow<()>,
+) -> Result<(), StoreError>
+where
+    M: Machine,
+    Resource<M>: Kind,
+{
     let mut after = None;
     loop {
         let page = write.page(query, after.as_ref(), 64)?;
         for id in page.ids {
             let Some(loaded) = write.load::<Resource<M>>(id)? else { continue };
-            if loaded.home == home && visit(loaded.value).is_break() {
+            if visit(&loaded.home, loaded.value).is_break() {
                 return Ok(());
             }
         }

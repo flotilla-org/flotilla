@@ -4,13 +4,15 @@
 use std::sync::Arc;
 
 use flotilla_engine_convoys::convoys::Convoys;
+use flotilla_protocol::{PrincipalRef, RepositoryKey};
+use flotilla_resources::convoy::{admission::AdmissionDocument, ConvoyRepositorySpec, WorkflowSnapshot};
 use flotilla_schema::{Address, Timestamp};
 use flotilla_schema_sqlite::stream::Service;
 use flotilla_state_machines::{
     kinds::{stock, Catalog},
     machines::convoy::{
-        AdmittedPromise, Convoy, ConvoyRefusal, ConvoyRequest, Declare, Priority, Progress, PromiseId, PromiseSource, Seat, SeatName,
-        Submit,
+        AdmissionBytes, AdmittedPromise, Convoy, ConvoyRefusal, ConvoyRequest, Declare, HeldBranch, Priority, Progress, PromiseId,
+        PromiseSource, Seat, SeatName, Submit,
     },
     Ref, Version, WriteError,
 };
@@ -219,4 +221,74 @@ fn each_standing_generation_is_its_own_launch(tc: hegel::TestCase) {
         assert_eq!((retained.version(), retained.state()), (ended.version(), ended.state()));
         convoys.world(|world| world.projects.put(&Ref::new(address("fleet").as_str()), ()));
     }
+}
+
+/// The admission document of a convoy of `role` working on `branch` of `repository`, as the
+/// previous generation froze it beside a record that stored neither.
+fn admitted_before_roles_and_branches_were_stored(role: &str, repository: &str, branch: &str) -> AdmissionBytes {
+    let bytes = AdmissionDocument {
+        workflow_snapshot: WorkflowSnapshot {
+            cascade: None,
+            exit: None,
+            turn_delivery: Default::default(),
+            stall_nudges: Default::default(),
+            supervision: None,
+            vessels: Vec::new(),
+        },
+        placement_decision: None,
+        placement_policy: None,
+        role: role.into(),
+        ensure_admission: None,
+        naming: None,
+        dispatching_principal_ref: PrincipalRef { namespace: "flotilla".into(), name: "operator".into() },
+        continuation: None,
+        inputs: Default::default(),
+        repositories: vec![ConvoyRepositorySpec {
+            url: String::new(),
+            repo_ref: RepositoryKey(repository.into()),
+            source_ref: String::new(),
+            target_ref: String::new(),
+            workspace_slug: String::new(),
+            subpaths: Vec::new(),
+        }],
+        r#ref: Some(branch.into()),
+        adopted_checkout_refs: Default::default(),
+        subjects: Vec::new(),
+        instruction: None,
+        workflow_template: None,
+        placement_snapshot: None,
+        vessel_placements: Default::default(),
+        brief_artifacts: false,
+        adopted_checkout: None,
+        provenance: Default::default(),
+    }
+    .encode()
+    .expect("encode admission");
+    AdmissionBytes::new(bytes)
+}
+
+// Behaviour: an open convoy the previous generation admitted, whose record stores neither its role
+// nor its branches, still holds both: a launch of its role, or onto its branch, is refused.
+#[tokio::test]
+async fn an_open_convoy_admitted_before_roles_and_branches_were_stored_holds_both() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let convoys = Convoys::open("home-a", &service(&dir)).expect("convoys");
+    convoys.world(|world| world.projects.put(&Ref::new(address("fleet").as_str()), ()));
+    let at = Timestamp(1);
+    let elder = ConvoyRequest {
+        launch_of: "elder".into(),
+        admission: flotilla_schema::Frozen::new(admitted_before_roles_and_branches_were_stored("shared", "repo", "feature/x"))
+            .expect("freeze"),
+        ..request()
+    };
+    admit(&convoys, elder, at).expect("the previous generation's convoy");
+    let held = HeldBranch { repository: "repo".into(), branch: "feature/x".into() };
+    let of_role = ConvoyRequest { launch_of: "shared".into(), role: "shared".into(), ..request() };
+    let on_branch = ConvoyRequest { launch_of: "other".into(), role: "other".into(), branches: vec![held], ..request() };
+    for launch in [of_role, on_branch] {
+        let refused = admit(&convoys, launch.clone(), at).expect_err("held by the previous generation's convoy");
+        assert!(matches!(refused, WriteError::Log(_)), "{} refused by the rule: {refused:?}", launch.launch_of);
+    }
+    let free = ConvoyRequest { launch_of: "free".into(), role: "free".into(), ..request() };
+    admit(&convoys, free, at).expect("a launch needing nothing it holds is admitted");
 }
