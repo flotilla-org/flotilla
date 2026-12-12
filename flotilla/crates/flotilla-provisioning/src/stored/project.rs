@@ -5,7 +5,10 @@
 //! one frozen document, like WorkflowTemplate. Its columns are the ones a read does select by: the
 //! parent the hierarchy walks, whether it declares a charter, and its repositories by key with
 //! the host of each one's charter store. Like the other definition kinds, its row holds only its
-//! own fields: why it was written is its change's (#4024).
+//! own fields: why it was written is its change's (#4024). The one exception is the directory of
+//! the declaration a Project was read from (#4792), which a change cannot hold: a change names the
+//! declaring Repository at its commit, not a path in it. Like a WorkflowTemplate's `project`, it
+//! is a column the origin is rebuilt with.
 //!
 //! The old Project status has two writers. Project operations' two conditions, the declaration
 //! refusal and the operational entries' readiness, become [`ProjectOpsRecord`], one per project
@@ -37,12 +40,17 @@ pub struct ProjectDefinition {
     /// The authored project, read whole.
     #[store(frozen)]
     pub definition: Frozen<ProjectSpec>,
+    /// The directory of its declaring repository whose `project.yaml` it was read from, relative to
+    /// the repository's root; none for the root's own, and for a Project no declaration declares.
+    /// A record written before #4792 holds none: every declaration was the root's.
+    pub declaration_directory: Option<Text>,
 }
 
 impl ProjectDefinition {
-    /// The record of `spec`. A spec naming one repository twice is refused: its members are
-    /// keyed by repository.
-    pub fn new(spec: &ProjectSpec) -> Result<Self, String> {
+    /// The record of `spec`, declared in `declaration_directory` of its repository when a
+    /// declaration in a directory declares it. A spec naming one repository twice is refused: its
+    /// members are keyed by repository.
+    pub fn new(spec: &ProjectSpec, declaration_directory: Option<&str>) -> Result<Self, String> {
         let mut repositories = BTreeMap::new();
         for member in &spec.repositories {
             let held = ProjectMember { charter_host: member.charter_store.as_ref().map(|store| store.host.as_str().into()) };
@@ -55,6 +63,7 @@ impl ProjectDefinition {
             chartered: spec.charter.is_some(),
             repositories,
             definition: Frozen::new(spec.clone()).map_err(|error| format!("freeze the project: {error}"))?,
+            declaration_directory: declaration_directory.map(Text::from),
         })
     }
 

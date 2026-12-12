@@ -16,7 +16,8 @@ use flotilla_vcs::vcs::RepositoryRead;
 use flotilla_vcs::vcs::Vcs;
 
 use flotilla_admission::repository_inspection::{
-    LocalCheckoutInspection, ProjectDeclarationInspection, RepositoryContinuity, RepositoryInspection, RepositoryInspector,
+    declaration_directory_in, LocalCheckoutInspection, ProjectDeclarationInspection, RepositoryContinuity, RepositoryInspection,
+    RepositoryInspector,
 };
 pub struct GitRepositoryInspector {
     runner: Arc<dyn CommandRunner>,
@@ -260,17 +261,21 @@ impl RepositoryInspector for GitRepositoryInspector {
         })
     }
 
+    /// The `project.yaml` in directory `path` of a checkout (its root, or a directory inside it,
+    /// #4792) as the checkout's `HEAD` commits it.
     async fn inspect_project_declaration(&self, path: &Path) -> Result<ProjectDeclarationInspection, String> {
         let repository = self.inspect_path(path, None).await?;
+        // `inspect_path` reads the checkout's root as a physical path; so is the target's.
+        let target = self.probe.canonicalize(path).await?;
+        let directory = declaration_directory_in(&repository.checkout.path, &target)?;
+        let file = flotilla_charter::project_declaration::declaration_file(directory.as_deref());
         let commit = self.read(&repository.checkout.path, RepositoryRead::HeadRevision).await?;
-        let declaration_ref = format!("{commit}:{}", flotilla_charter::project_declaration::DECLARATION_FILE);
-        let yaml = self.read(&repository.checkout.path, RepositoryRead::FileAtRevision(&declaration_ref)).await.map_err(|error| {
-            format!(
-                "read {} from bootstrap commit {commit}: {error}",
-                repository.checkout.path.join(flotilla_charter::project_declaration::DECLARATION_FILE).display()
-            )
-        })?;
-        Ok(ProjectDeclarationInspection { repository, yaml, commit })
+        let declaration_ref = format!("{commit}:{file}");
+        let yaml = self
+            .read(&repository.checkout.path, RepositoryRead::FileAtRevision(&declaration_ref))
+            .await
+            .map_err(|error| format!("read {} from bootstrap commit {commit}: {error}", repository.checkout.path.join(&file).display()))?;
+        Ok(ProjectDeclarationInspection { repository, yaml, commit, directory })
     }
 
     async fn operational_entry_files_at(&self, checkout: &Path) -> Result<(String, Vec<OperationalEntryFile>), String> {

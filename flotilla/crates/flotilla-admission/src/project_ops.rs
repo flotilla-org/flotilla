@@ -16,7 +16,7 @@ use flotilla_charter::{
         VERIFICATION_PROVENANCE_ANNOTATION,
     },
     project_declaration::{
-        parse_project_declaration, ProjectDeclaration, BOOTSTRAP_COMMIT_ANNOTATION, BOOTSTRAP_PATH_ANNOTATION,
+        declaration_directory, parse_project_declaration, ProjectDeclaration, BOOTSTRAP_COMMIT_ANNOTATION, BOOTSTRAP_PATH_ANNOTATION,
         BOOTSTRAP_REPOSITORY_ANNOTATION, DECLARATION_FILE, DECLARATION_FILE_ANNOTATION,
     },
 };
@@ -43,7 +43,8 @@ use tracing::debug;
 
 use crate::kinds::{own_definition, selected_definitions, AdmissionKinds};
 use crate::repository_inspection::{
-    LocalCheckoutInspection, OperationalEntriesInspection, ProjectDeclarationInspection, RepositoryInspection, RepositoryInspector,
+    in_declaration_directory, LocalCheckoutInspection, OperationalEntriesInspection, ProjectDeclarationInspection, RepositoryInspection,
+    RepositoryInspector,
 };
 use crate::support::{ensure_repository_and_default_project_workflow, repository_matches_target};
 
@@ -191,6 +192,24 @@ async fn reconcile_whole_repository_project_definition(
 pub fn is_declaration_backed_project(project: &ResourceObject<Project>) -> bool {
     project.metadata.annotations.contains_key(BOOTSTRAP_REPOSITORY_ANNOTATION)
         || declares(&project.metadata.labels, &project.metadata.annotations)
+}
+
+/// The directory of its bootstrap repository whose `project.yaml` declares the Project stamped
+/// with `annotations`, relative to the repository's root: none for the root's (#4792), as for a
+/// stamp written before declarations could sit in a directory.
+fn declared_directory(annotations: &BTreeMap<String, String>) -> Result<Option<String>, String> {
+    annotations.get(DECLARATION_FILE_ANNOTATION).map(|file| declaration_directory(file)).transpose().map(Option::flatten)
+}
+
+/// The directory an unbound ops member `repository` of `project` holds its charter in: the
+/// declaration's, when the member is the declaration's own repository and the declaration sits in
+/// a directory (#4792); none reads the whole repository, as before.
+pub fn charter_directory(project: &ResourceObject<Project>, repository: &RepositoryKey) -> Result<Option<String>, String> {
+    let annotations = &project.metadata.annotations;
+    if annotations.get(BOOTSTRAP_REPOSITORY_ANNOTATION) != Some(&repository.0) {
+        return Ok(None);
+    }
+    declared_directory(annotations)
 }
 
 fn is_whole_repository_project(spec: &ProjectSpec, repository_key: &RepositoryKey) -> bool {
@@ -433,12 +452,20 @@ impl ProjectService<'_> {
                 "project {name} bootstrap repository {bootstrap_key} has multiple local checkouts with no unique main checkout"
             )),
         };
-        let inspection = self.operations.repository_inspector().await?.inspect_project_declaration(&bootstrap_path).await?;
+        // The declaration in the directory it was registered from (#4792); a Project stamped
+        // before then names none and reads the root's.
+        let directory = declared_directory(&project.metadata.annotations)?;
+        let inspection = self
+            .operations
+            .repository_inspector()
+            .await?
+            .inspect_project_declaration(&bootstrap_path.join(directory.as_deref().unwrap_or_default()))
+            .await?;
         let declaration = parse_project_declaration(&inspection.yaml)?;
         if declaration.name != name {
             return Err(format!(
                 "{} now declares project `{}` instead of `{name}`",
-                bootstrap_path.join(DECLARATION_FILE).display(),
+                inspection.repository.checkout.path.join(inspection.file()).display(),
                 declaration.name
             ));
         }
@@ -476,6 +503,22 @@ impl ProjectService<'_> {
             debug!(project = %declaration.name, "skipping project materialization away from its home");
             return Ok((Vec::new(), Vec::new()));
         }
+        let bootstrap_key = inspection.repository.key();
+        // One declaration backs one Project (#4792): several Projects may share a repository, each
+        // from its own directory, but never one file.
+        let file = inspection.file();
+        let holders = projects.definitions(&namespace).await.map_err(|error| error.to_string())?;
+        for holder in holders.iter().filter(|holder| holder.metadata.name != declaration.name) {
+            let annotations = &holder.metadata.annotations;
+            if annotations.get(BOOTSTRAP_REPOSITORY_ANNOTATION) == Some(&bootstrap_key.to_string())
+                && declared_directory(annotations).is_ok_and(|directory| directory == inspection.directory)
+            {
+                return Err(format!(
+                    "{file} of repository {bootstrap_key} already backs project `{}`; it cannot also declare project `{}`",
+                    holder.metadata.name, declaration.name
+                ));
+            }
+        }
         let aliases = existing_project
             .as_ref()
             .into_iter()
@@ -486,7 +529,6 @@ impl ProjectService<'_> {
         // explicitly registered bootstrap remains discoverable after a later
         // member/ops refusal so the operator can repair it and retry.
         self.operations.remember_bootstrap_checkout(&inspection.repository)?;
-        let bootstrap_key = inspection.repository.key();
         ensure_repository(&**repositories, &namespace, &bootstrap_key, &inspection.repository.spec)
             .await
             .map_err(|error| error.to_string())?;
@@ -496,7 +538,7 @@ impl ProjectService<'_> {
         let provenance = BTreeMap::from([
             (BOOTSTRAP_REPOSITORY_ANNOTATION.to_string(), bootstrap_key.to_string()),
             (BOOTSTRAP_COMMIT_ANNOTATION.to_string(), inspection.commit.clone()),
-            (DECLARATION_FILE_ANNOTATION.to_string(), DECLARATION_FILE.to_string()),
+            (DECLARATION_FILE_ANNOTATION.to_string(), file),
         ]);
         let mut converged = false;
         let mut members = Vec::with_capacity(declaration.members.len());
@@ -561,8 +603,23 @@ impl ProjectService<'_> {
                 .spec
                 .verify_key(&key)
                 .map_err(|error| format!("project member alias `{}` resolved to invalid repository {key}: {error}", member.alias))?;
+            // The declaration's own repository, as an ops member, holds its charter beside the
+            // declaration (#4792): a binding naming no path of that repository reads the
+            // declaration's directory. One unbound reads it from the checkout, by the same rule.
+            let mut charter_store = member.charter_store;
+            if let (Some(directory), true) = (&inspection.directory, key == bootstrap_key) {
+                if let Some(flotilla_resources::CharterStoreBinding {
+                    source: flotilla_resources::CharterSource::Repository { path, .. },
+                    ..
+                }) = &mut charter_store
+                {
+                    if path.trim().is_empty() {
+                        *path = directory.as_str().into();
+                    }
+                }
+            }
             members.push(ProjectRepositorySpec {
-                charter_store: member.charter_store,
+                charter_store,
                 repo: key,
                 alias: Some(member.alias),
                 roles: member.roles,
@@ -841,8 +898,11 @@ impl ProjectService<'_> {
                 let spec = self.kinds.repositories.get(&namespace, &member.repo.to_string()).await.map_err(|error| error.to_string())?.spec;
                 RepositoryInspection { spec, checkout, transport_url: None, replaces_prior_repository: false }
             };
-            let (mut commit, files) =
+            let (mut commit, mut files) =
                 flotilla_charter::charter_store::source_read(inspector.operational_entry_files_at(&repository.checkout.path)).await?;
+            if let Some(directory) = charter_directory(&project, &member.repo)? {
+                files.retain(|file| in_declaration_directory(Some(&directory), &file.path));
+            }
             if let Some(bootstrap) = bootstrap.filter(|bootstrap| member.repo == bootstrap.repository.key()) {
                 commit.clone_from(&bootstrap.commit);
             }
@@ -1908,6 +1968,7 @@ mod tests {
                     },
                     yaml: format!("name: app\nmembers:\n  - alias: app\n    url: {remote}\n    roles: [code]\n"),
                     commit: "abc123".into(),
+                    directory: None,
                 },
             })),
             ..Default::default()
