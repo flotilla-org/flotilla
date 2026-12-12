@@ -792,6 +792,15 @@ pub struct ConvoyStartIntent {
     #[builder(default)]
     #[serde(default)]
     pub auto_attach: ConvoyAutoAttach,
+    /// Feature names the dispatcher adds (`--feature`, #4783): each multiplies the draw's model
+    /// weights by its row in the dispatch weights, beside the issue's labels.
+    #[builder(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
+    /// The surface pin (`--surface cli|agent-view|any`, #4783): which session shapes the draw
+    /// keeps; none takes the dispatch weights' default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<String>,
 }
 
 /// One dispatch-time agent choice: which harness, and optionally which of the segments its

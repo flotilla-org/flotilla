@@ -7,9 +7,9 @@ use flotilla_schema::{Edge, Frozen, Records, State, Text, Timestamp};
 use flotilla_state_machines::{
     machines::convoy::{
         Abandon, AbandonCause, AddSeat, AdmissionBytes, Authority, Convoy, ConvoySpec, ConvoyState, ConvoyWorld, Declare, Deliver, Duty,
-        DutyId, DutyScope, FailSeat, FeatureSource, HeldBranch, Keep, Link, LinkSource, MemoryConvoyWorld, Priority, Progress, Promise, PromiseId,
-        PromiseKind, PromiseKinds, PromiseSource, Reassign, Reject, ReplaceSeat, Resupervise, Retire, RetireDuty, RetireSeat, Retract,
-        Seat, SeatName, SubjectLink, Submission, Submit, Terms, Unlink,
+        DutyId, DutyScope, FailSeat, FeatureSource, HeldBranch, Keep, Link, LinkSource, MemoryConvoyWorld, Priority, Progress, Promise,
+        PromiseId, PromiseKind, PromiseKinds, PromiseSource, Reassign, Reject, ReplaceSeat, Resupervise, Retire, RetireDuty, RetireSeat,
+        Retract, Seat, SeatName, SubjectLink, Submission, Submit, Terms, Unlink,
     },
     Ref, Resource,
 };

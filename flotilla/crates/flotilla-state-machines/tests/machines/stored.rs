@@ -98,6 +98,7 @@ fn convoy_request() -> ConvoyRequest {
         }],
         priority: Priority(4),
         kinds: Frozen::new(PromiseKinds::default()).expect("freeze"),
+        features: Default::default(),
     }
 }
 

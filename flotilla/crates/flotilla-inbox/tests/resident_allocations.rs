@@ -181,6 +181,7 @@ fn calibrate() {
                     }],
                     priority: Priority(1),
                     kinds: flotilla_schema::Frozen::new(PromiseKinds::default()).unwrap(),
+                    features: Default::default(),
                 }))))
                 .unwrap()
             } else {

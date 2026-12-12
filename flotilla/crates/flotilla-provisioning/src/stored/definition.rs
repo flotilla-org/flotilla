@@ -375,8 +375,8 @@ impl DispatchWeightsDefinition {
         Self { weights: spec.clone() }
     }
 
-    pub fn spec(&self) -> &DispatchWeightsSpec {
-        &self.weights
+    pub fn spec(&self) -> DispatchWeightsSpec {
+        self.weights.clone()
     }
 }
 

@@ -159,6 +159,7 @@ fn request(n: usize) -> ConvoyRequest {
         ],
         priority: Priority(1),
         kinds: frozen_kinds(),
+        features: Default::default(),
     }
 }
 

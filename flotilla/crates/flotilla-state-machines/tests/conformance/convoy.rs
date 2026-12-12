@@ -236,6 +236,7 @@ fn request_of(request: &Value) -> ConvoyRequest {
         seats,
         priority: Priority(id(&request["priority"])),
         kinds: kinds(),
+        features: Default::default(),
     }
 }
 

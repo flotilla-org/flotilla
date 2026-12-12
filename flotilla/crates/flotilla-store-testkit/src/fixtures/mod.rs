@@ -264,6 +264,7 @@ pub fn valid_convoy_spec() -> RealConvoySpec {
         change_request: None,
         instruction: None,
         promises: Vec::new(),
+        features: Default::default(),
     }
 }
 
