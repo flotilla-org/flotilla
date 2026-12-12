@@ -1436,11 +1436,9 @@ async fn a_described_client_finds_subjects_parents_and_facets() {
     assert_eq!(opened(agent), host_paths.clone().into_iter().chain(published.map(|(f, v)| (f.to_owned(), Wire::Text(v)))).collect());
     assert!(cleat(agent).reachable);
     let unpublished = opened(key(&launches, &standalone));
-    assert_eq!(
-        unpublished.keys().collect::<Vec<_>>(),
-        ["daemon", "host", "runtime_root", "session"],
-        "a session in no vessel has only host paths"
-    );
+    let home_publication = terminals.record(&standalone).cleat_endpoint().expect("a cleat endpoint").home_publication_name("home");
+    assert_eq!(unpublished.get("name"), Some(&text(&home_publication)), "a session in no vessel is its home's publication");
+    assert_eq!(unpublished.get("scope"), None, "under its home's own instance scope, which no record holds");
     let tool = launches.row_parent(key(&launches, &held)).expect("a held tool's launch has a parent");
     assert_eq!((tool.resource(), tool.values.clone()), (Some("convoys"), vec![&text(&launched)]), "its vessel's convoy");
     assert!(launches.row_parent(key(&launches, &standalone)).is_none(), "a session in no vessel has no convoy");

@@ -201,6 +201,12 @@ pub enum Part {
     Present(&'static str),
     /// Nothing, but absent while `field` is present.
     Absent(&'static str),
+    /// While `field` is absent, the text `parts` make, absent as theirs is; nothing while it is
+    /// present.
+    Unless {
+        field: &'static str,
+        parts: &'static [Part],
+    },
     /// `field`'s text, else, while `field` is absent, the text `parts` make, absent as theirs is.
     Otherwise {
         field: &'static str,
