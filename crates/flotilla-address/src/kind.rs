@@ -53,10 +53,13 @@ pub enum Kind {
     /// A checkout on its host, by the checkout's name: the subject a host's
     /// checkout inspector is asked about (ADR 0066 amendment).
     Checkout,
+    /// A terminal session on its host, by the session's record name: the facet a viewer opens
+    /// when no agent session holds the terminal.
+    Terminal,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 20] = [
+    pub const ALL: [Kind; 21] = [
         Kind::Host,
         Kind::Provider,
         Kind::Project,
@@ -77,6 +80,7 @@ impl Kind {
         Kind::Usage,
         Kind::Account,
         Kind::Checkout,
+        Kind::Terminal,
     ];
 
     /// The segment token, as printed before `:`.
@@ -102,6 +106,7 @@ impl Kind {
             Kind::Usage => "usage",
             Kind::Account => "account",
             Kind::Checkout => "checkout",
+            Kind::Terminal => "terminal",
         }
     }
 
@@ -125,7 +130,7 @@ impl Kind {
             Kind::ChangeRequest | Kind::Issue | Kind::Comment | Kind::Commit | Kind::Ref => parent == Some(Kind::Repo),
             Kind::Account => matches!(parent, None | Some(Kind::Usage)),
             Kind::Provider => matches!(parent, Some(Kind::Host | Kind::Account)),
-            Kind::Checkout => parent == Some(Kind::Host),
+            Kind::Checkout | Kind::Terminal => parent == Some(Kind::Host),
         }
     }
 }
