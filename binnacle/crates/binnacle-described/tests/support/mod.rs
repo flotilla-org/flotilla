@@ -6,7 +6,6 @@
 use std::fmt::Write;
 use std::ops::Range;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
 
 use binnacle_core::{
     Availability, Axis, AxisConfig, ChangeNotice, Distinct, DistinctQuery, FacetRoute,
@@ -16,15 +15,18 @@ use binnacle_core::{
 use binnacle_described::{
     Decoder, DescribedSource, Encoding, HostRequest, Message, Received, Scope,
 };
-use binnacle_described_http::{Blocking, Event};
 use binnacle_format::{FixedOffset, FormatContext, FormatOptions, Timestamp, Value, format_stable};
 use binnacle_memory::{FindStep, Moved, PumpSource, Viewed};
 use binnacle_testkit::{Scenario, ScenarioSource};
 
+fn fixture_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../binnacle-described/tests")
+}
+
 /// A fixture's path: the recorded ones in `tests/data`, the made ones in
 /// `tests/fixtures`.
 pub fn path(name: &str) -> PathBuf {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let root = fixture_root();
     let made = root.join("fixtures").join(name);
     match made.exists() {
         true => made,
@@ -34,7 +36,7 @@ pub fn path(name: &str) -> PathBuf {
 
 /// The recorded fixture names with `prefix` and one of `extensions`.
 pub fn fixtures(prefix: &str, extensions: &[&str]) -> Vec<String> {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    let dir = fixture_root().join("data");
     let mut names: Vec<String> = std::fs::read_dir(dir)
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
@@ -294,29 +296,4 @@ pub fn column_down(scenario: &mut Scenario<Table>, name: &str) -> Vec<String> {
         .filter(|&k| source.cell(k, col).is_some())
         .map(|k| text(source, k, col))
         .collect()
-}
-
-/// Feeds the scenario's source what `transport` brings, opening each watch
-/// it asks for, until it is synced.
-pub fn until_synced(s: &mut Scenario<Table>, transport: &Blocking) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        if let Some(request) = s.source.0.poll_request() {
-            transport.open(request);
-        }
-        let left = deadline.saturating_duration_since(Instant::now());
-        match transport.recv_timeout(left).expect("an event in time") {
-            Event::Message(message) => {
-                feed(s, message);
-            }
-            Event::Ended => {
-                let received = s.source.0.ended();
-                apply(s, received);
-            }
-            other => panic!("{other:?}"),
-        }
-        if s.source.0.status().synced && !s.source.0.has_request() {
-            return;
-        }
-    }
 }

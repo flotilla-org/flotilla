@@ -1,0 +1,24 @@
+[package]
+name = "binnacle-integration-tests"
+description = "Cross-crate tests and the described tables example"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dev-dependencies]
+binnacle-core.workspace = true
+binnacle-described.workspace = true
+binnacle-described-http.workspace = true
+binnacle-format.workspace = true
+binnacle-layout.workspace = true
+binnacle-memory.workspace = true
+binnacle-ratatui = { path = "../binnacle-ratatui", features = ["described", "clap"] }
+binnacle-testkit = { workspace = true, features = ["fake-tables"] }
+hegeltest.workspace = true
+insta.workspace = true
+ratatui.workspace = true
+rigging-verbs.workspace = true
+serde_json.workspace = true
+unicode-width.workspace = true

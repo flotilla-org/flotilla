@@ -171,7 +171,6 @@ dependencies = [
 name = "binnacle-core"
 version = "0.1.0"
 dependencies = [
- "binnacle-memory",
  "binnacle-testkit",
  "hegeltest",
  "insta",
@@ -182,22 +181,18 @@ name = "binnacle-described"
 version = "0.1.0"
 dependencies = [
  "binnacle-core",
- "binnacle-described-http",
  "binnacle-format",
  "binnacle-group",
  "binnacle-layout",
  "binnacle-memory",
- "binnacle-ratatui",
  "binnacle-testkit",
  "ciborium",
  "hegeltest",
  "insta",
- "ratatui",
  "rigging-condition",
  "rigging-verbs",
  "serde",
  "serde_json",
- "unicode-width",
 ]
 
 [[package]]
@@ -249,6 +244,26 @@ dependencies = [
  "binnacle-testkit",
  "hegeltest",
  "insta",
+]
+
+[[package]]
+name = "binnacle-integration-tests"
+version = "0.1.0"
+dependencies = [
+ "binnacle-core",
+ "binnacle-described",
+ "binnacle-described-http",
+ "binnacle-format",
+ "binnacle-layout",
+ "binnacle-memory",
+ "binnacle-ratatui",
+ "binnacle-testkit",
+ "hegeltest",
+ "insta",
+ "ratatui",
+ "rigging-verbs",
+ "serde_json",
+ "unicode-width",
 ]
 
 [[package]]
