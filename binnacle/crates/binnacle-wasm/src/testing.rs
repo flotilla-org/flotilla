@@ -1387,6 +1387,7 @@ pub fn scenario(name: &str) -> Grid {
             wanted.row_levels = vec![Level::Field {
                 field: key(1),
                 subtotal: Placement::Before,
+                bucket: None,
             }];
             wanted.values = vec![
                 AggregateValue::of(key(3), "sum"),

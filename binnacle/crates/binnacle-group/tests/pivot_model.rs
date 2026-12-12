@@ -77,6 +77,7 @@ fn pivot(tc: &TestCase) -> Grouping {
         let level = Level::Field {
             field: FIELDS[f],
             subtotal: tc.draw(placement()),
+            bucket: None,
         };
         match tc.draw(gs::integers::<u8>().max_value(2)) {
             0 => grouping.row_levels.push(level),

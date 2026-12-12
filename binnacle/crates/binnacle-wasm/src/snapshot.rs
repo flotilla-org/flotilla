@@ -299,14 +299,27 @@ impl Writer<'_> {
         });
     }
 
-    /// A level: 0 and its field and Subtotal placement, 1 for the values
-    /// pseudo-level, 2 for one this bridge does not carry.
+    /// A level: 0 and its field, Subtotal placement and flagged bucket (its
+    /// name and parameters), 1 for the values pseudo-level, 2 for one this
+    /// bridge does not carry.
     fn level(&mut self, level: &Level) {
         match level {
-            Level::Field { field, subtotal } => {
+            Level::Field {
+                field,
+                subtotal,
+                bucket,
+            } => {
                 self.num(0);
                 self.key(*field);
                 self.placement(*subtotal);
+                self.flag(bucket.is_some());
+                if let Some(bucket) = bucket {
+                    self.text(&bucket.name);
+                    self.len(bucket.params.len());
+                    for p in &bucket.params {
+                        self.text(p);
+                    }
+                }
             }
             Level::Values => self.num(1),
             _ => self.num(2),

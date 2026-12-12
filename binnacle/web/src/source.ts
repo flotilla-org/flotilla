@@ -107,9 +107,23 @@ export type Placement = "before" | "after" | "off";
 /**
  * One level of an axis's grouping, outermost first: the values of a base
  * field, each group with a Subtotal placed as `subtotal` says, or the values
- * pseudo-level (one item per value, where several are shown).
+ * pseudo-level (one item per value, where several are shown). With a
+ * `bucket`, the field's values group by the bucket they fall in, each group
+ * named by its bucket's start.
  */
-export type Level<FieldId> = { field: FieldId; subtotal: Placement } | { values: true };
+export type Level<FieldId> = { field: FieldId; subtotal: Placement; bucket?: Bucket } | { values: true };
+
+/**
+ * A bucket a level groups by: its name and parameters. The standard ones
+ * are `interval` over datetimes (an ISO 8601 duration, such as `PT1H` or
+ * the calendar units `P1D`, `P1W` and `P1M`, and a time zone, such as `UTC`,
+ * `+01:00` or one the source resolves) and `width` over numbers (a width and
+ * an optional origin).
+ */
+export interface Bucket {
+  name: string;
+  params: string[];
+}
 
 /**
  * One value a grouped table shows: an aggregate (an open name such as
@@ -380,6 +394,18 @@ export interface Support {
    * count of items needs no field and is always offered.
    */
   aggregates?: Aggregate[];
+  /**
+   * The buckets a level on the item may group by, each with the names of
+   * the parameters it takes; none by default. A level asking for another
+   * is not applied.
+   */
+  buckets?: BucketKind[];
+}
+
+/** A bucket a Table Source offers a level over a field: its name, and the names of the parameters it takes. */
+export interface BucketKind {
+  name: string;
+  params?: string[];
 }
 
 /** An aggregate a Table Source offers over a field: its name, and the names of the parameters it takes. */

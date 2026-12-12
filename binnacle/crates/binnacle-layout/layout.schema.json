@@ -80,6 +80,25 @@
       ],
       "type": "object"
     },
+    "Bucket": {
+      "additionalProperties": false,
+      "description": "How a level buckets its field's values: `interval` (a duration and a zone) or `width` (a width and an optional origin), or a name the Table Source declares, with its parameters.",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "params": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
     "Comparison": {
       "description": "A comparison with a scalar, or between two, both included.",
       "oneOf": [
@@ -493,6 +512,16 @@
         {
           "additionalProperties": false,
           "properties": {
+            "bucket": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Bucket"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "field": {
               "$ref": "#/$defs/Id"
             },
@@ -519,7 +548,7 @@
           "type": "object"
         }
       ],
-      "description": "One level of an axis's grouping: a field with its Subtotal's place, or `{ \"values\": true }` for the values pseudo-level."
+      "description": "One level of an axis's grouping: a field with its Subtotal's place and the bucket its values fall in, if any, or `{ \"values\": true }` for the values pseudo-level."
     },
     "Order": {
       "additionalProperties": false,

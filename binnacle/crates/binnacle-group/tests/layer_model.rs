@@ -98,6 +98,7 @@ fn opening(levels: usize, shape: &Shape, expand: Expand) -> ViewSpec {
         .map(|d| Level::Field {
             field: FIELDS[d],
             subtotal: shape.subtotals[d],
+            bucket: None,
         })
         .collect();
     grouping.values = values();

@@ -6,7 +6,7 @@ use std::hash::{Hash, Hasher};
 use crate::effect::Effect;
 use crate::grid::Grid;
 use crate::grouping::{
-    Aggregate, AggregateValue, Depth, Form, GRAND_TOTAL, Grouping, Level, Placement,
+    Aggregate, AggregateValue, BucketKind, Depth, Form, GRAND_TOTAL, Grouping, Level, Placement,
 };
 use crate::pointer::Modifiers;
 use crate::sort::{HeaderSort, SortColumn, SortSpec};
@@ -741,6 +741,9 @@ pub(crate) struct ViewState {
     /// Per axis viewed, the aggregates the Table Source offers over each
     /// item of the other axis that has any (sparse, set by the host).
     aggregates: [BTreeMap<Key, Vec<Aggregate>>; 2],
+    /// Per axis viewed, the buckets the Table Source offers over each
+    /// field it may group by.
+    buckets: [BTreeMap<Key, Vec<BucketKind>>; 2],
     /// Per axis, its quick filter's support, if it has one.
     pub quick_filter: [Option<TextSupport>; 2],
     /// Per axis, whether the Table Source hides its items.
@@ -882,6 +885,12 @@ impl ViewState {
 
     pub fn aggregates(&self, axis: Axis, key: Key) -> &[Aggregate] {
         self.aggregates[axis.index()]
+            .get(&key)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub fn buckets(&self, axis: Axis, key: Key) -> &[BucketKind] {
+        self.buckets[axis.index()]
             .get(&key)
             .map_or(&[], Vec::as_slice)
     }
@@ -1027,6 +1036,17 @@ impl Grid {
             declared.remove(&key);
         } else {
             declared.insert(key, aggregates);
+        }
+    }
+
+    /// The buckets the Table Source offers when grouping `axis` by `key`, a
+    /// base field (an item of the other axis): none until set.
+    pub fn set_buckets(&mut self, axis: Axis, key: Key, buckets: Vec<BucketKind>) {
+        let declared = &mut self.view.buckets[axis.index()];
+        if buckets.is_empty() {
+            declared.remove(&key);
+        } else {
+            declared.insert(key, buckets);
         }
     }
 

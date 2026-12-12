@@ -4,9 +4,9 @@
 #![allow(dead_code)]
 
 use binnacle_layout::view::{
-    AggregateValue, All, AxisView, Comparison, Condition, ConditionKind, Depth, Direction, Expand,
-    FilterSpec, Form, GroupedAxis, Grouping, Level, Placement, Scalar, Searched, Shown, SortColumn,
-    TextMatch, TextQuery, True, ViewSpec,
+    AggregateValue, All, AxisView, Bucket, Comparison, Condition, ConditionKind, Depth, Direction,
+    Expand, FilterSpec, Form, GroupedAxis, Grouping, Level, Placement, Scalar, Searched, Shown,
+    SortColumn, TextMatch, TextQuery, True, ViewSpec,
 };
 use binnacle_layout::{Bands, EdgePins, Layout, Order, Pins, Sizes, Version};
 use hegel::TestCase;
@@ -127,8 +127,29 @@ fn level(tc: &TestCase) -> Level<String> {
         true => Level::Field {
             field: id(tc),
             subtotal: placement(tc),
+            bucket: tc.draw(gs::booleans()).then(|| bucket(tc)),
         },
         false => Level::Values { values: True },
+    }
+}
+
+/// A bucket, named and with parameters as any host might write them.
+fn bucket(tc: &TestCase) -> Bucket {
+    let text = || {
+        hegel::one_of!(
+            gs::sampled_from(vec![
+                "interval".to_string(),
+                "width".to_string(),
+                "PT1H".to_string(),
+                "Europe/Paris".to_string(),
+                "2.5".to_string(),
+            ]),
+            gs::text().max_size(6)
+        )
+    };
+    Bucket {
+        name: tc.draw(text()),
+        params: tc.draw(gs::vecs(text()).max_size(3)),
     }
 }
 

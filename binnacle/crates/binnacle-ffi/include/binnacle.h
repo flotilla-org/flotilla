@@ -33,7 +33,7 @@ extern "C" {
  * a struct's fields or layout, a constant's value, a function's signature,
  * or a declaration added or removed. binnacle-ffi's tests/abi.rs fails until
  * the version is bumped and the new header pinned. */
-#define BINNACLE_ABI_VERSION 29u
+#define BINNACLE_ABI_VERSION 30u
 
 /* The BINNACLE_ABI_VERSION of the header the library was built with. */
 uint32_t binnacle_abi_version(void);
@@ -665,6 +665,16 @@ typedef struct {
   size_t params_len;
 } BinnacleAggregate;
 
+/* A bucket a FIELD level groups by: its name ("interval" over datetimes,
+ * with an ISO 8601 duration and a time zone; "width" over numbers, with a
+ * width and an optional origin) and its params_len parameters. As the Table
+ * Source offers one (binnacle_grid_set_buckets), params names them. */
+typedef struct {
+  BinnacleText name;
+  const BinnacleText *params;
+  size_t params_len;
+} BinnacleBucket;
+
 /* The header of one visible item, in its band; unclipped like the strip. */
 typedef struct {
   uint64_t position;
@@ -681,6 +691,10 @@ typedef struct {
    * when grouping the other axis. */
   const BinnacleAggregate *aggregates;
   size_t aggregates_len;
+  /* The buckets the Table Source offers when grouping the other axis by
+   * this item, a base field. */
+  const BinnacleBucket *buckets;
+  size_t buckets_len;
 } BinnacleHeader;
 
 /* The item at the viewport's leading edge and how far into it the view is. */
@@ -1038,11 +1052,13 @@ typedef struct {
 
 /* One level of an axis's grouping: BINNACLE_LEVEL_*. A FIELD level groups by
  * field, a base field of the Table Source, each group with a Subtotal placed
- * as subtotal (BINNACLE_PLACEMENT_*) says; VALUES ignores both. */
+ * as subtotal (BINNACLE_PLACEMENT_*) says, and by the bucket of its values
+ * that bucket names (NULL: by value); VALUES ignores all three. */
 typedef struct {
   uint32_t kind;
   uint64_t field;
   uint32_t subtotal;
+  const BinnacleBucket *bucket;
 } BinnacleLevel;
 
 /* One value a grouped table shows: an aggregate, an open name such as "sum",
@@ -1112,9 +1128,9 @@ typedef struct {
  * keys is set for HIDE and SHOW, key for GROUP (the field) and for EXPAND,
  * COLLAPSE and EXPAND_ALL (the Group Item), expand_all and expand_depth for
  * EXPAND_TO, form (BINNACLE_FORM_*) for SET_FORM, level for REMOVE_LEVEL and
- * MOVE_LEVEL (a FIELD level's field, or VALUES; its subtotal unused), and
- * value for ADD_VALUE and REMOVE_VALUE (its texts valid as the View Spec's
- * are). */
+ * MOVE_LEVEL (a FIELD level's field, or VALUES; its subtotal unused, its
+ * bucket NULL), and value for ADD_VALUE and REMOVE_VALUE (its texts valid as
+ * the View Spec's are). */
 typedef struct {
   uint32_t kind;
   uint32_t axis;
@@ -1476,6 +1492,12 @@ int binnacle_grid_set_support(BinnacleGrid *grid, uint32_t axis, uint64_t key,
  * no declaring. 0 for text that is not UTF-8. */
 int binnacle_grid_set_aggregates(BinnacleGrid *grid, uint32_t axis, uint64_t key,
                                  const BinnacleAggregate *aggregates, size_t len);
+
+/* The buckets the Table Source offers when grouping axis by key, a base
+ * field (an item of the other axis): len of them, the whole declaration
+ * (none until set). 0 for text that is not UTF-8. */
+int binnacle_grid_set_buckets(BinnacleGrid *grid, uint32_t axis, uint64_t key,
+                              const BinnacleBucket *buckets, size_t len);
 
 /* The outlines of the len items at Positions start... of a grouped axis
  * (outlines has len entries), sent after binnacle_grid_set_window, which
@@ -1872,13 +1894,16 @@ typedef struct {
 } BinnacleGroupRequest;
 
 /* What every query of a batch shares: the level fields (outermost first),
- * the values to aggregate and the slicers, as in BinnacleGrouping, and the
- * grouped axis's sort, filter and hidden Leaf Keys. The backend filters the
- * Leaves by the slicers, the filter and the hidden Keys before it groups
- * and aggregates them, and orders siblings by the sort. */
+ * each level's bucket (buckets has levels_len entries, each NULL for a level
+ * grouping by value), the values to aggregate and the slicers, as in
+ * BinnacleGrouping, and the grouped axis's sort, filter and hidden Leaf
+ * Keys. The backend filters the Leaves by the slicers, the filter and the
+ * hidden Keys before it groups and aggregates them, and orders siblings by
+ * the sort. */
 typedef struct {
   const uint64_t *levels;
   size_t levels_len;
+  const BinnacleBucket *const *buckets;
   const BinnacleAggregateValue *values;
   size_t values_len;
   const BinnacleCondition *slicers;
@@ -2590,6 +2615,27 @@ int binnacle_described_source_set_now(BinnacleDescribedSource *src, int64_t unix
  * Zone instead, with BinnacleDescribedSource::set_zone. */
 int binnacle_described_source_set_utc_offset(BinnacleDescribedSource *src, BinnacleGrid *grid,
                                              int32_t seconds_east);
+
+/* Resolves the time zone an interval bucket names, beside the built-in "UTC"
+ * and fixed offsets ("+01:00"): returns 1 and sets *zone to a handle the
+ * source passes back to the offset callback, or 0 for a name it does not
+ * know. name is valid only during the call. */
+typedef int (*BinnacleZoneResolve)(void *ctx, BinnacleText name, uint64_t *zone);
+
+/* The offset from UTC, in seconds east, of the zone a resolver handed out,
+ * at unix_secs. */
+typedef int32_t (*BinnacleZoneOffset)(void *ctx, uint64_t zone, int64_t unix_secs);
+
+/* Resolves the zones interval buckets name with resolve and offset, each
+ * called with ctx while the rows group: a level whose bucket names a zone
+ * neither the built-ins nor resolve know is not applied. A NULL resolve
+ * leaves only the built-in zones; with a non-NULL resolve, a NULL offset is
+ * refused. Takes effect the next time the rows group. ctx, resolve and
+ * offset must stay valid while src lives or until the next call; neither
+ * callback may call back into src or the Grid it drives, and each must
+ * return normally: no longjmp or exception through it. */
+int binnacle_described_source_set_zones(BinnacleDescribedSource *src, BinnacleZoneResolve resolve,
+                                        BinnacleZoneOffset offset, void *ctx);
 
 /* The cell where the row with Key row meets the column with Key col, into
  * out. 1 for a cell that is not there too, with kind BINNACLE_TYPED_NONE.

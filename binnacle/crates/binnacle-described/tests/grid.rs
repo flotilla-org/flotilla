@@ -5,8 +5,9 @@
 mod support;
 
 use binnacle_core::{
-    Action, AggregateValue, Axis, Blanks, DistinctQuery, DistinctValue, FilterSpec, FindDirection,
-    FindQuery, Grouping, Key, SortColumn, SortSpec, TextQuery, ViewSpec,
+    Action, AggregateValue, Axis, Blanks, Bucket, BucketKind, DistinctQuery, DistinctValue,
+    FilterSpec, FindDirection, FindQuery, Grouping, Key, Level, Placement, SortColumn, SortSpec,
+    TextQuery, ViewSpec,
 };
 use binnacle_memory::PumpSource;
 use binnacle_testkit::Scenario;
@@ -186,6 +187,35 @@ fn aggregates_take_numbers_from_integers_and_numbers_and_skip_invalid_values() {
         AggregateValue::of(load, "sum"),
     ];
     s.input(|g| g.request_view(ViewSpec::default().with_grouping(Some(grouping))));
+    insta::assert_snapshot!(picture(&mut s));
+}
+
+#[test]
+fn the_rows_group_by_the_hour_they_started_with_a_subtotal_after_each() {
+    let mut s = crews();
+    let (started, load) = (key(&s, "started"), key(&s, "load"));
+    assert_eq!(
+        s.source.0.buckets(started),
+        [BucketKind::interval()],
+        "a date-time column declares the interval bucket"
+    );
+    let mut grouping = Grouping::rows_by(started);
+    grouping.row_levels = vec![Level::Field {
+        field: started,
+        subtotal: Placement::After,
+        bucket: Some(Bucket::interval("PT1H", "+01:00")),
+    }];
+    grouping.values = vec![
+        AggregateValue::count(),
+        AggregateValue::of(load, "sum"),
+        AggregateValue::of(load, "last"),
+    ];
+    let spec = ViewSpec::default().with_grouping(Some(grouping.clone()));
+    s.input(|g| g.request_view(spec));
+    let applied = s.frame(support::VIEWPORT).applied_view().clone();
+    assert_eq!(applied.grouping, Some(grouping), "applied whole");
+    // Each group is named by its hour in +01:00. Alpha and echo share
+    // 11:00, and `last` by Started takes alpha's load, a nanosecond later.
     insta::assert_snapshot!(picture(&mut s));
 }
 

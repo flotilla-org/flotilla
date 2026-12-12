@@ -207,10 +207,12 @@ fn by_region_and_port(total: Placement) -> ViewSpec {
         Level::Field {
             field: REGION,
             subtotal: Placement::After,
+            bucket: None,
         },
         Level::Field {
             field: PORT,
             subtotal: Placement::After,
+            bucket: None,
         },
     ];
     grouping.rows.grand_total = total;

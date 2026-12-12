@@ -136,7 +136,8 @@ fn rust_layouts() -> Vec<Layout> {
         BinnacleOutline { kind, depth, open, ancestors, ancestors_len, has_group, field, value, span, path, path_len, has_set, set_index, set_size }
         BinnacleStripItem { position, has_key, key, offset, size, has_outline, outline, toggle_pending }
         BinnacleAggregate { name, params, params_len }
-        BinnacleHeader { position, has_key, key, rect, flags, sort_place, support, aggregates, aggregates_len }
+        BinnacleBucket { name, params, params_len }
+        BinnacleHeader { position, has_key, key, rect, flags, sort_place, support, aggregates, aggregates_len, buckets, buckets_len }
         BinnacleScrollAnchor { position, offset }
         BinnacleThumb { fraction, size }
         BinnacleFocusEnd { position, has_key, key }
@@ -153,7 +154,7 @@ fn rust_layouts() -> Vec<Layout> {
         BinnacleListedSort { state, column }
         BinnacleListedCondition { state, condition }
         BinnacleAxisView { sort, sort_len, has_quick, quick, conditions, conditions_len, hidden, hidden_len }
-        BinnacleLevel { kind, field, subtotal }
+        BinnacleLevel { kind, field, subtotal, bucket }
         BinnacleAggregateValue { has_field, field, aggregate, params, params_len }
         BinnacleListedLevel { state, level }
         BinnacleListedValue { state, value }
@@ -178,7 +179,7 @@ fn rust_layouts() -> Vec<Layout> {
         BinnacleFigure { kind, number, text }
         BinnacleGroupStep { field, value }
         BinnacleGroupRequest { id, path, path_len, want, key, start, end }
-        BinnacleGroupScope { levels, levels_len, values, values_len, slicers, slicers_len, rows }
+        BinnacleGroupScope { levels, levels_len, buckets, values, values_len, slicers, slicers_len, rows }
         BinnacleGroupBatch { stamp, scope, requests, requests_len }
         BinnacleGroupRow { value, children, figures, figures_len }
         BinnacleGroupAnswer { stamp, has_id, id, path, path_len, start, body, total, groups, groups_len, keys, keys_len, key, found, figures, figures_len }

@@ -4,8 +4,10 @@
 //! answers handed back. Every array a call fills points into buffers the
 //! [`BinnacleGroupLayer`] handle owns, one set per call.
 
+use std::slice;
+
 use binnacle_core::{
-    Axis, AxisView, ChangeNotice, ItemKind, Key, Level, Located, Outline, Totals, Value,
+    Axis, AxisView, Bucket, ChangeNotice, ItemKind, Key, Level, Located, Outline, Totals, Value,
 };
 use binnacle_group::{Answer, Batch, Body, GroupRow, GroupingLayer, Path, RequestId, Stamp, Want};
 
@@ -15,9 +17,9 @@ use crate::{
     BINNACLE_NOTICE_COLLAPSED, BINNACLE_NOTICE_CONTENT_CHANGED, BINNACLE_NOTICE_EXPANDED,
     BINNACLE_NOTICE_INSERTED, BINNACLE_NOTICE_REFILTERED, BINNACLE_NOTICE_REMOVED,
     BINNACLE_NOTICE_REORDERED, BINNACLE_NOTICE_RESET, BinnacleAggregateValue, BinnacleAxisView,
-    BinnacleCondition, BinnacleGroupOf, BinnacleOutline, BinnacleText, BinnacleTotal,
-    BinnacleTotals, BinnacleValue, BinnacleViewSpec, CView, axis, axis_tag, borrowed, flag,
-    outline_to_c, value_to_c, view_spec, write_out,
+    BinnacleBucket, BinnacleCondition, BinnacleGroupOf, BinnacleOutline, BinnacleText,
+    BinnacleTotal, BinnacleTotals, BinnacleValue, BinnacleViewSpec, CNamed, CView, axis, axis_tag,
+    borrowed, flag, outline_to_c, value_to_c, view_spec, write_out,
 };
 
 pub const BINNACLE_WANT_GROUPS: u32 = 0;
@@ -45,9 +47,12 @@ pub enum Figure {
 /// batches, notices, Windows and Summary Items point into.
 pub struct BinnacleGroupLayer {
     layer: GroupingLayer<Option<Figure>>,
-    /// The last polled batch: its scope, and its requests' paths.
+    /// The last polled batch: its scope, its levels' buckets, and its
+    /// requests' paths.
     scope: CView,
     levels: Vec<u64>,
+    buckets: CNamed<BinnacleBucket>,
+    level_buckets: Vec<*const BinnacleBucket>,
     batch_paths: CPaths,
     requests: Vec<BinnacleGroupRequest>,
     /// The last polled applied spec and its notices.
@@ -204,6 +209,7 @@ pub struct BinnacleGroupRequest {
 pub struct BinnacleGroupScope {
     pub levels: *const u64,
     pub levels_len: usize,
+    pub buckets: *const *const BinnacleBucket,
     pub values: *const BinnacleAggregateValue,
     pub values_len: usize,
     pub slicers: *const BinnacleCondition,
@@ -216,6 +222,7 @@ impl Default for BinnacleGroupScope {
         BinnacleGroupScope {
             levels: std::ptr::null(),
             levels_len: 0,
+            buckets: std::ptr::null(),
             values: std::ptr::null(),
             values_len: 0,
             slicers: std::ptr::null(),
@@ -473,6 +480,19 @@ impl BinnacleGroupLayer {
         let scope = &batch.scope;
         self.levels.clear();
         self.levels.extend(scope.levels.iter().map(|k| k.0));
+        let buckets: Vec<&[Bucket]> = (0..scope.levels.len())
+            .map(|i| match scope.buckets.get(i) {
+                Some(Some(b)) => slice::from_ref(b),
+                _ => &[],
+            })
+            .collect();
+        let spans = self.buckets.fill(&buckets);
+        self.level_buckets.clear();
+        self.level_buckets
+            .extend(spans.into_iter().map(|(at, len)| match len {
+                0 => std::ptr::null(),
+                _ => self.buckets.at(at),
+            }));
         let rows = AxisView {
             filter: scope.filter.clone(),
             sort: scope.sort.clone(),
@@ -511,6 +531,7 @@ impl BinnacleGroupLayer {
             scope: BinnacleGroupScope {
                 levels: self.levels.as_ptr(),
                 levels_len: self.levels.len(),
+                buckets: self.level_buckets.as_ptr(),
                 values,
                 values_len,
                 slicers: self.scope.slicers.items.as_ptr(),
@@ -607,6 +628,8 @@ pub extern "C" fn binnacle_group_layer_new(has_cache: u32, cache: u64) -> *mut B
         layer,
         scope: CView::default(),
         levels: Vec::new(),
+        buckets: CNamed::default(),
+        level_buckets: Vec::new(),
         batch_paths: CPaths::default(),
         requests: Vec::new(),
         applied: CView::default(),

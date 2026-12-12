@@ -338,10 +338,12 @@ fn nested(subtotals: [Placement; 2]) -> Scenario<GroupedTable> {
         Level::Field {
             field: REGION,
             subtotal: subtotals[0],
+            bucket: None,
         },
         Level::Field {
             field: PORT,
             subtotal: subtotals[1],
+            bucket: None,
         },
     ];
     grouping.values = vec![AggregateValue::of(Key(2), "sum"), AggregateValue::count()];

@@ -30,6 +30,7 @@ import { NOTICE_CODE } from "./codes";
 import type {
   AggregateValue,
   AppliedView,
+  Bucket,
   AxisSink,
   ChangeNotice,
   Condition,
@@ -57,13 +58,16 @@ export type GroupPath<ColId> = { field: ColId; value: ListedValue }[];
 
 /**
  * What every query of a batch shares: the level fields (outermost first),
- * the values to aggregate, the slicers, and the rows' filter, hidden Leaves
+ * each level's bucket (`null` for one grouping by value, else its groups
+ * are named by their bucket's start and only buckets with rows are
+ * answered), the values to aggregate, the slicers, and the rows' filter, hidden Leaves
  * and sort. The backend filters the Leaves by the slicers, the filter and
  * `hidden` before it groups and aggregates them, and orders siblings by
  * `sort`.
  */
 export interface AggregateScope<ColId> {
   levels: ColId[];
+  buckets: (Bucket | null)[];
   values: AggregateValue<ColId>[];
   slicers: Condition<ColId>[];
   filter: FilterSpec<ColId>;
@@ -186,6 +190,7 @@ interface WireBatch {
   stamp: number;
   scope: {
     levels: bigint[];
+    buckets: ({ name: string; params?: string[] } | null | undefined)[];
     values: AggregateValue<bigint>[];
     slicers: KeyedCondition[];
     filter: { quick: KeyedTextQuery | null; conditions: KeyedCondition[] };
@@ -345,6 +350,7 @@ export function groupedSource<ColId extends Primitive, V>(options: GroupedOption
       stamp: wire.stamp,
       scope: {
         levels: s.levels.map((k) => colId(k)!),
+        buckets: s.buckets.map((b) => (b ? { name: b.name, params: b.params ?? [] } : null)),
         values: s.values.map((v) => ({ ...v, field: v.field === null ? null : colId(v.field)! })),
         slicers: s.slicers.map(conditionIds).filter(known),
         filter: {
@@ -397,7 +403,7 @@ export function groupedSource<ColId extends Primitive, V>(options: GroupedOption
       hidden: (p.hidden as Id[]).map(ids),
     });
     const keyed: KeyedGrouping | null = g && {
-      rowLevels: g.rowLevels.map((l) => ("field" in l ? { field: colKey(l.field), subtotal: l.subtotal } : l)),
+      rowLevels: g.rowLevels.map((l) => ("field" in l ? { ...l, field: colKey(l.field) } : l)),
       colLevels: [],
       values: g.values.map((v) => ({ ...v, field: v.field === null ? null : colKey(v.field) })),
       slicers: g.slicers.map(conditionKeys),

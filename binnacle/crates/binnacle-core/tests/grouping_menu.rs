@@ -53,6 +53,7 @@ fn grouped() -> Grouping {
         .map(|field| Level::Field {
             field,
             subtotal: Placement::After,
+            bucket: None,
         })
         .to_vec();
     g.values = vec![sum(), AggregateValue::count()];
@@ -182,7 +183,8 @@ fn moving_a_row_level_to_the_columns_makes_a_pivot_with_the_values_level_and_bac
         g.col_levels[0],
         Level::Field {
             field: PORT,
-            subtotal: Placement::After
+            subtotal: Placement::After,
+            bucket: None
         },
         "the level keeps its Subtotal"
     );

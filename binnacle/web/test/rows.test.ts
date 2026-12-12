@@ -543,7 +543,12 @@ describe("fromRows", () => {
       group: true,
       pivot: false,
       subtotals: { before: true, after: true },
-      aggregates: ["count", "distinct count", "sum", "average", "minimum", "maximum"].map((name) => ({ name })),
+      aggregates: [
+        ...["count", "distinct count", "sum", "average", "minimum", "maximum", "median"].map((name) => ({ name })),
+        { name: "percentile", params: ["p"] },
+      ],
+      // A column that takes no conditions still groups, and buckets by width.
+      buckets: [{ name: "width", params: ["width", "origin"] }],
     });
     expect(source.rows.support?.("s")?.aggregates).toEqual([{ name: "count" }, { name: "distinct count" }]);
     const text = (text: string): TextMatch => ({ text, caseSensitive: false, regex: false });
@@ -1544,11 +1549,85 @@ describe("fromRows's grouping", () => {
       const values = [
         { field: "b" as const, aggregate: "sum" },
         { field: "s" as const, aggregate: "sum" },
-        { field: "b" as const, aggregate: "median" },
+        { field: "b" as const, aggregate: "mode" },
         { field: "s" as const, aggregate: "distinct count" },
+        { field: "b" as const, aggregate: "percentile", params: ["101"] },
+        { field: "b" as const, aggregate: "percentile", params: ["90"] },
       ];
       const answer = source.view!({ ...rowsSorted<keyof Rec>([]), grouping: { ...rowsBy<keyof Rec>("n"), values } }, signal) as AppliedView<number, keyof Rec>;
-      expect(answer.grouping?.values).toEqual([values[0], values[3]]);
+      expect(answer.grouping?.values).toEqual([values[0], values[3], values[5]]);
+    } finally {
+      source.destroy();
+    }
+  });
+
+  test("a level with an hourly interval groups the rows by the hour they fall in, in its zone, with Subtotals, a median and only the hours with rows", () => {
+    type Timed = { t: Date | null; b: number | null };
+    const at = (iso: string, b: number | null): Timed => ({ t: new Date(iso), b });
+    const rows: Timed[] = [
+      at("2026-10-29T10:59:00Z", 1),
+      at("2026-10-29T09:15:00Z", 4),
+      at("2026-10-29T10:01:00Z", 3),
+      { t: null, b: 7 },
+      at("2026-10-29T13:30:00Z", 2),
+    ];
+    const source = fromRows(rows, [{ key: "t" }, { key: "b" }] as const);
+    try {
+      expect(source.rows.support!("t").buckets).toEqual([{ name: "interval", params: ["duration", "zone"] }]);
+      expect(source.rows.support!("b").buckets).toEqual([{ name: "width", params: ["width", "origin"] }]);
+      const level = { field: "t" as const, subtotal: "after" as const, bucket: { name: "interval", params: ["PT1H", "+01:00"] } };
+      const grouping = {
+        ...rowsBy<keyof Timed>("t"),
+        rowLevels: [level],
+        values: [
+          { field: null, aggregate: "count" },
+          { field: "b" as const, aggregate: "median" },
+        ],
+        rowAxis: { ...rowsBy("t").rowAxis, grandTotal: "after" as const },
+      };
+      const answer = source.view!({ ...rowsSorted<keyof Timed>([]), grouping }, signal) as AppliedView<number, keyof Timed>;
+      expect(answer.grouping?.rowLevels).toEqual([level]);
+      const n = source.rows.count() as number;
+      const window = source.rows.window(0, n, signal) as OutlinedWindow<number, keyof Timed>;
+      const shown = window.ids.map((id) => {
+        if (id >= 0) return id;
+        const group = source.group(id)!;
+        return `${group.kind} ${group.value} ${group.aggregates.join(" ")}`;
+      });
+      // 11:00 and 11:59 in +01:00 share an hour; 12:00 to 14:00 has no rows, so no group.
+      expect(shown).toEqual([
+        "group null 1 7",
+        3,
+        "subtotal null 1 7",
+        "group 2026-10-29 10:00 1 4",
+        1,
+        "subtotal 2026-10-29 10:00 1 4",
+        "group 2026-10-29 11:00 2 2",
+        2,
+        0,
+        "subtotal 2026-10-29 11:00 2 2",
+        "group 2026-10-29 14:00 1 2",
+        4,
+        "subtotal 2026-10-29 14:00 1 2",
+        "grandTotal null 5 3",
+      ]);
+      // A bucket the column does not take, or a zone nothing resolves, leaves the level out.
+      for (const bucket of [
+        { name: "width", params: ["10"] },
+        { name: "interval", params: ["PT1H", "Nowhere/Atlantis"] },
+        { name: "interval", params: ["hourly", "UTC"] },
+      ]) {
+        const asked = { ...grouping, rowLevels: [{ ...level, bucket }] };
+        const out = source.view!({ ...rowsSorted<keyof Timed>([]), grouping: asked }, signal) as AppliedView<number, keyof Timed>;
+        expect(out.grouping, bucket.params.join(" ")).toBeNull();
+      }
+      // An IANA zone resolves through Intl, each day starting at its local midnight.
+      const paris = { ...grouping, rowLevels: [{ ...level, bucket: { name: "interval", params: ["P1D", "Europe/Paris"] } }] };
+      source.view!({ ...rowsSorted<keyof Timed>([]), grouping: paris }, signal);
+      const days = (source.rows.window(0, source.rows.count() as number, signal) as OutlinedWindow<number, keyof Timed>).ids
+        .filter((id) => id < 0 && source.group(id)!.kind === "group")
+        .map((id) => source.group(id)!.value);
+      expect(days).toEqual([null, "2026-10-29 00:00"]);
     } finally {
       source.destroy();
     }

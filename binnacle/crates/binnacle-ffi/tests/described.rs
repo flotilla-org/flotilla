@@ -4,6 +4,7 @@
 //! styles and alignments are read with the header's numbers, the
 //! independent source here.
 
+use std::ffi::c_void;
 use std::path::PathBuf;
 
 use binnacle_core::{
@@ -674,6 +675,9 @@ fn every_call_refuses_null() {
             binnacle_described_source_set_now(null_src, NOW),
             binnacle_described_source_set_utc_offset(null_src, grid, 0),
             binnacle_described_source_set_utc_offset(src, null_grid, 0),
+            binnacle_described_source_set_zones(null_src, None, None, std::ptr::null_mut()),
+            // A resolver needs its offsets.
+            binnacle_described_source_set_zones(src, Some(resolve), None, std::ptr::null_mut()),
             binnacle_described_cell(null_src, row, col, &mut cell),
             binnacle_described_cell(src, row, col, std::ptr::null_mut()),
             binnacle_described_cells(null_src, keys.as_ptr(), 1, cols.as_ptr(), 1, &mut cell, 1),
@@ -696,7 +700,7 @@ fn every_call_refuses_null() {
             binnacle_described_distinct(src, null_grid, col, text(""), 10, &mut distinct),
             binnacle_described_distinct(src, grid, col, text(""), 10, std::ptr::null_mut()),
         ];
-        assert_eq!(refused, [0; 32]);
+        assert_eq!(refused, [0; 34]);
         // Each succeeds given every pointer.
         let done = [
             binnacle_described_source_receive(src, grid, 1, line.as_ptr(), line.len()),
@@ -707,13 +711,14 @@ fn every_call_refuses_null() {
             binnacle_described_source_status(src, &mut status),
             binnacle_described_source_set_now(src, NOW),
             binnacle_described_source_set_utc_offset(src, grid, 0),
+            binnacle_described_source_set_zones(src, None, None, std::ptr::null_mut()),
             binnacle_described_cell(src, row, col, &mut cell),
             binnacle_described_cells(src, keys.as_ptr(), 1, cols.as_ptr(), 1, &mut cell, 1),
             binnacle_described_column(src, col, &mut info),
             binnacle_described_property(src, col, text("type"), &mut json),
             binnacle_described_distinct(src, grid, col, text(""), 10, &mut distinct),
         ];
-        assert_eq!(done, [1; 13]);
+        assert_eq!(done, [1; 14]);
         // A Window ending before it starts, or an unknown flag, is refused.
         let mut bad = requests;
         bad.axes[0] = BinnacleWindowRequest {
@@ -1387,5 +1392,153 @@ fn a_source_refuses_a_grid_it_does_not_drive() {
         binnacle_described_source_free(src);
         binnacle_grid_free(grid);
         binnacle_grid_free(other);
+    }
+}
+
+/// The handle the test resolver hands out for `Test/Plus2`.
+const PLUS2: u64 = 42;
+
+/// Knows one zone beyond the built-ins, `Test/Plus2`, and counts each name
+/// it was asked in `ctx`.
+unsafe extern "C" fn resolve(ctx: *mut c_void, name: BinnacleText, zone: *mut u64) -> i32 {
+    // SAFETY: `ctx` is the test's live counter; `name` is valid now.
+    unsafe { *ctx.cast::<u32>() += 1 };
+    if unsafe { read_text(name) } != "Test/Plus2" {
+        return 0;
+    }
+    // SAFETY: the source passes a writable handle.
+    unsafe { *zone = PLUS2 };
+    1
+}
+
+/// Two hours east for `Test/Plus2`'s handle; any other is a bug, which an
+/// offset no zone has shows.
+unsafe extern "C" fn offset(_: *mut c_void, zone: u64, _: i64) -> i32 {
+    if zone == PLUS2 { 7200 } else { 99 }
+}
+
+/// The crews grouped by hour, read back through C.
+struct ByHour {
+    /// The level as the snapshot lists it: its state, and its bucket.
+    state: u32,
+    bucket: Option<(String, Vec<String>)>,
+    /// The labels of the groups shown.
+    labels: Vec<String>,
+    /// How many names the resolver was asked.
+    asked: u32,
+}
+
+/// The crews grouped by the hour they started in `zone`, through C, with
+/// the test resolver set or with only the built-in zones.
+fn by_hour_in(zone: &str, resolver: bool) -> ByHour {
+    let (src, grid) = fed("crews.ndjson");
+    let mut asked = 0u32;
+    let ctx = (&raw mut asked).cast::<c_void>();
+    let started = unsafe { (*src).source().column_key("started").unwrap() };
+    let params = [text("PT1H"), text(zone)];
+    let bucket = BinnacleBucket {
+        name: text("interval"),
+        params: params.as_ptr(),
+        params_len: params.len(),
+    };
+    let level = BinnacleLevel {
+        kind: BINNACLE_LEVEL_FIELD,
+        field: started.0,
+        subtotal: BINNACLE_PLACEMENT_OFF,
+        bucket: &bucket,
+    };
+    let mut spec = BinnacleViewSpec {
+        has_grouping: 1,
+        ..BinnacleViewSpec::default()
+    };
+    spec.grouping.axes[BINNACLE_ROWS as usize].levels = &level;
+    spec.grouping.axes[BINNACLE_ROWS as usize].levels_len = 1;
+    // SAFETY: the handles are live; `ctx` outlives the source; each
+    // snapshot is read before the next call.
+    unsafe {
+        let set = match resolver {
+            true => binnacle_described_source_set_zones(src, Some(resolve), Some(offset), ctx),
+            false => binnacle_described_source_set_zones(src, None, None, std::ptr::null_mut()),
+        };
+        assert_eq!(set, 1);
+        assert_eq!(binnacle_grid_request_view(grid, &spec), 1);
+        frame(src, grid);
+        frame(src, grid);
+        let mut snap = std::mem::zeroed::<BinnacleSnapshot>();
+        assert_eq!(binnacle_grid_snapshot(grid, &mut snap), 1);
+        let rows = &snap.axes[BINNACLE_ROWS as usize];
+        assert_eq!(rows.levels_len, 1);
+        let listed = *rows.levels;
+        assert_eq!(listed.level.field, started.0);
+        let bucket = listed.level.bucket.as_ref().map(|b| {
+            let params = std::slice::from_raw_parts(b.params, b.params_len);
+            (
+                read_text(b.name),
+                params.iter().map(|&p| read_text(p)).collect(),
+            )
+        });
+        let strip = std::slice::from_raw_parts(rows.strip, rows.strip_len);
+        let labels = (strip.iter())
+            .filter(|i| i.has_outline == 1 && i.outline.has_group == 1)
+            .map(|i| read_text(i.outline.value.text))
+            .collect();
+        binnacle_described_source_free(src);
+        binnacle_grid_free(grid);
+        ByHour {
+            state: listed.state,
+            bucket,
+            labels,
+            asked,
+        }
+    }
+}
+
+// An interval bucket in a zone only the host knows groups by the hour in
+// that zone once the host's resolver is set, as the built-in offset it
+// stands for does; with only the built-in zones it is not applied. The
+// level reads back with its bucket either way.
+#[test]
+fn an_interval_bucket_groups_in_a_zone_the_hosts_resolver_names() {
+    let interval = |zone: &str| {
+        Some((
+            "interval".to_owned(),
+            vec!["PT1H".to_owned(), zone.to_owned()],
+        ))
+    };
+    let plus2 = by_hour_in("Test/Plus2", true);
+    assert_eq!(plus2.state, BINNACLE_CONDITION_APPLIED);
+    assert_eq!(plus2.bucket, interval("Test/Plus2"));
+    assert!(plus2.asked > 0, "the resolver was asked");
+    assert!(!plus2.labels.is_empty());
+    let fixed = by_hour_in("+02:00", true);
+    assert_eq!(plus2.labels, fixed.labels, "grouped as in +02:00");
+    let utc = by_hour_in("UTC", true);
+    assert_ne!(plus2.labels, utc.labels, "the offset moves the hours");
+
+    let unknown = by_hour_in("Test/Plus2", false);
+    assert_eq!(unknown.state, BINNACLE_CONDITION_NOT_APPLIED);
+    assert_eq!(unknown.bucket, interval("Test/Plus2"));
+    assert_eq!(unknown.asked, 0);
+}
+
+// A level grouping by value reads back with no bucket.
+#[test]
+fn a_level_without_a_bucket_reads_back_without_one() {
+    let (src, grid) = fed("crews.ndjson");
+    let phase = unsafe { (*src).source().column_key("phase").unwrap() };
+    // SAFETY: the handles are live; the snapshot is read before the next
+    // call.
+    unsafe {
+        assert_eq!(binnacle_grid_group_by(grid, BINNACLE_ROWS, phase.0), 1);
+        frame(src, grid);
+        let mut snap = std::mem::zeroed::<BinnacleSnapshot>();
+        assert_eq!(binnacle_grid_snapshot(grid, &mut snap), 1);
+        let rows = &snap.axes[BINNACLE_ROWS as usize];
+        let listed = std::slice::from_raw_parts(rows.levels, rows.levels_len);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].state, BINNACLE_CONDITION_APPLIED);
+        assert!(listed[0].level.bucket.is_null());
+        binnacle_described_source_free(src);
+        binnacle_grid_free(grid);
     }
 }

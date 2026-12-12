@@ -15,6 +15,6 @@ expression: t.draw()
 |  ▾ Q2        │     average(weight)                  │     █|
 |      10      │     minimum(weight)                  │     █|
 |              │     maximum(weight)                  │     █|
+|              │     median(weight)                   │     █|
 |              │ g Ungroup rows                       │     █|
 |              │ s Slice by this column               │     █|
-|              │ ↑↓ Enter  Esc close                  │     █|

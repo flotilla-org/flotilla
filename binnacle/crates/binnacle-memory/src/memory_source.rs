@@ -504,6 +504,13 @@ impl<R> MemorySource<R> {
         }
     }
 
+    /// Column `column`'s number or date in `row`, as comparison conditions
+    /// compare it: `None` for a blank, a byte string or a column with no
+    /// closure. A grouping's buckets bucket these.
+    pub fn scalar(&self, column: Key, row: &R) -> Option<Scalar> {
+        self.columns.get(&column)?.scalar(row)
+    }
+
     /// Column `column`'s text form of `row`, if it has one and `row` is not
     /// blank there: what filters and find match.
     pub fn text<'r>(&self, column: Key, row: &'r R) -> Option<Cow<'r, str>> {

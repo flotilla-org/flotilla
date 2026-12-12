@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ops::Range;
 
 use binnacle_core::{
-    Axis, ChangeNotice, ConditionTree, Expand, Form, GRAND_TOTAL, GroupOf, Grouping, ItemKind, Key,
-    Level, Located, OpenState, Outline, Placement, Position, SetPosition, SortSpec, Totals,
-    VALUES_FIELD, Value, ViewSpec,
+    Axis, Bucket, ChangeNotice, ConditionTree, Expand, Form, GRAND_TOTAL, GroupOf, Grouping,
+    ItemKind, Key, Level, Located, OpenState, Outline, Placement, Position, SetPosition, SortSpec,
+    Totals, VALUES_FIELD, Value, ViewSpec,
 };
 use binnacle_memory::{KeyInterner, Viewed};
 
@@ -1014,6 +1014,12 @@ fn scope_of(spec: &ViewSpec, keys: &KeyInterner<SummaryId>) -> Option<Scope> {
             .filter_map(Level::field_key)
             .collect()
     };
+    let buckets = |axis| -> Vec<Option<Bucket>> {
+        (grouping.levels(axis).iter())
+            .filter(|l| l.field_key().is_some())
+            .map(|l| l.bucket().cloned())
+            .collect()
+    };
     let levels = fields(Axis::Rows);
     let pivot = grouping.pivot();
     if levels.is_empty() && !pivot {
@@ -1022,6 +1028,7 @@ fn scope_of(spec: &ViewSpec, keys: &KeyInterner<SummaryId>) -> Option<Scope> {
     let rows = &spec.rows;
     Some(Scope {
         levels,
+        buckets: buckets(Axis::Rows),
         values: grouping.values.clone(),
         slicers: grouping.slicers.clone(),
         filter: rows.filter.clone(),
@@ -1031,6 +1038,7 @@ fn scope_of(spec: &ViewSpec, keys: &KeyInterner<SummaryId>) -> Option<Scope> {
             .collect(),
         sort: rows.sort.clone(),
         columns: fields(Axis::Cols),
+        column_buckets: buckets(Axis::Cols),
         col_sort: match pivot {
             true => spec.cols.sort.clone(),
             false => Default::default(),

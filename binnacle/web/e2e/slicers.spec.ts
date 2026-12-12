@@ -100,13 +100,13 @@ test("a layout asking for what the source can't do restores, the parts left out 
     const key = "binnacle-demo-layout:shipments";
     const layout = JSON.parse(localStorage.getItem(key)!);
     const grouping = layout.view.grouping;
-    grouping.values.push({ field: "weight", aggregate: "median" });
+    grouping.values.push({ field: "weight", aggregate: "mode" });
     grouping.slicers = [{ id: "port", kind: { type: "Native", text: "port LIKE 'A%'" }, not: false }];
     localStorage.setItem(key, JSON.stringify(layout));
   });
   await page.reload();
   await expect(status(page)).toContainText(`of ${en(closed(shipments))}`);
-  await expect(slicers(page)).toHaveText(["port: ‹port LIKE 'A%'›×", "median(weight): not applied"]);
+  await expect(slicers(page)).toHaveText(["port: ‹port LIKE 'A%'›×", "mode(weight): not applied"]);
   await expect(slicers(page).first()).toHaveAttribute("title", /^Not applied/);
 });
 

@@ -7,17 +7,17 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use binnacle_core::{
-    ActionMark, ActionOrigin, ActionParam, Aggregate, Availability, Axis, Blanks, ChangeNotice,
-    Compared, Condition, ConditionTree, Distinct, DistinctQuery, DistinctValue, FacetOpening,
-    FacetRoute, FacetSubject, FindDirection, FindMatch, FindQuery, Grid, Key, Located, ParamType,
-    ParamValue, PickSubject, Picks, Position, ROW_SUBJECT, RowAction, SortColumn, SortSpec,
-    Support, TextQuery, TextSupport, Totals, ViewSpec,
+    ActionMark, ActionOrigin, ActionParam, Aggregate, Availability, Axis, Blanks, BucketKind,
+    ChangeNotice, Compared, Condition, ConditionTree, Distinct, DistinctQuery, DistinctValue,
+    FacetOpening, FacetRoute, FacetSubject, FindDirection, FindMatch, FindQuery, Grid, Key,
+    Located, ParamType, ParamValue, PickSubject, Picks, Position, ROW_SUBJECT, RowAction,
+    SortColumn, SortSpec, Support, TextQuery, TextSupport, Totals, ViewSpec,
 };
 use binnacle_format::{
     FixedOffset, FormatContext, FormatOptions, Role, Timestamp, Value, ValueType, Zone,
     format_stable,
 };
-use binnacle_group::{GroupedMemory, Summary, Window};
+use binnacle_group::{GroupedMemory, Summary, Window, Zones};
 use binnacle_memory::{
     FindCount, FindStep, MemorySource, Moved, PumpSource, TextMatcher, TypedKey, Viewed,
 };
@@ -334,6 +334,8 @@ pub struct DescribedSource {
     /// The next ordinal a row of a table with no primary key is keyed by.
     ordinal: u64,
     grouped: GroupedMemory<Values>,
+    /// The zones an `interval` bucket may name, beside the built-in ones.
+    zones: Zones,
     /// The View Spec last asked for, applied again when the rows change.
     spec: ViewSpec,
     /// The View Spec last applied.
@@ -397,6 +399,7 @@ impl DescribedSource {
             column_ids: StableKeys::default(),
             ordinal: 0,
             grouped: GroupedMemory::new(MemorySource::new(0, 0)),
+            zones: Zones::default(),
             spec: ViewSpec::default(),
             applied: ViewSpec::default(),
             viewed: None,
@@ -425,6 +428,14 @@ impl DescribedSource {
     /// does; [`DescribedSource::declare`] offers them.
     pub fn set_verbs(&mut self, verbs: Verbs) {
         self.verbs = Some(verbs);
+    }
+
+    /// Resolves the zones an `interval` bucket names, beside `UTC` and
+    /// fixed offsets, with `zones`: a bucket in a zone they cannot resolve
+    /// is not applied. Takes effect when the rows group again.
+    pub fn set_zones(&mut self, zones: Zones) {
+        self.grouped.set_zones(zones.clone());
+        self.zones = zones;
     }
 
     /// This source drawing each invocation id's random bytes from `random`,
@@ -1160,6 +1171,11 @@ impl DescribedSource {
         }
     }
 
+    /// The buckets a level over column `col` may take while grouped.
+    pub fn buckets(&self, col: Key) -> Vec<BucketKind> {
+        self.grouped.buckets(Axis::Rows, col)
+    }
+
     /// The aggregates a value over column `col` may take while grouped.
     pub fn aggregates(&self, col: Key) -> Vec<Aggregate> {
         self.grouped.aggregates(Axis::Rows, col)
@@ -1194,6 +1210,7 @@ impl DescribedSource {
             let key = self.columns[c].key;
             grid.set_support(Axis::Rows, key, self.support(Axis::Rows, key));
             grid.set_aggregates(Axis::Rows, key, self.aggregates(key));
+            grid.set_buckets(Axis::Rows, key, self.grouped.buckets(Axis::Rows, key));
         }
         for axis in Axis::ALL {
             grid.set_hide_support(axis, self.hide_support(axis));
@@ -1734,6 +1751,12 @@ impl DescribedSource {
             });
         }
         self.grouped = GroupedMemory::new(source);
+        self.grouped.set_zones(self.zones.clone());
+        // `first` and `last` order by the first date-time column of role
+        // `time` where a value names no order.
+        let time = (self.columns.iter())
+            .find(|c| c.role == Role::Time && c.expected == ValueType::DateTime && !c.nested());
+        self.grouped.set_time_field(time.map(|c| c.key));
         if self.spec != ViewSpec::default() {
             let (spec, _) = self.inner(&self.spec);
             self.grouped.view(&self.rows, &spec);

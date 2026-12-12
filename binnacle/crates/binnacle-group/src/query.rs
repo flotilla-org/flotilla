@@ -3,7 +3,9 @@
 
 use std::ops::Range;
 
-use binnacle_core::{AggregateValue, Condition, ConditionKind, FilterSpec, Key, SortSpec, Value};
+use binnacle_core::{
+    AggregateValue, Bucket, Condition, ConditionKind, FilterSpec, Key, SortSpec, Value,
+};
 
 /// A group's place in the tree: its level's field and its value there, for
 /// each level from the outermost. The empty path is the whole axis.
@@ -39,12 +41,17 @@ pub struct RequestId(pub u64);
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Scope {
     pub levels: Vec<Key>,
+    /// The bucket each row level groups its field's values by, by index
+    /// into `levels`; one left out buckets nothing.
+    pub buckets: Vec<Option<Bucket>>,
     pub values: Vec<AggregateValue>,
     pub slicers: Vec<Condition>,
     pub filter: FilterSpec,
     pub hidden: Vec<Key>,
     pub sort: SortSpec,
     pub columns: Vec<Key>,
+    /// The bucket each column level groups by, as `buckets` for the rows.
+    pub column_buckets: Vec<Option<Bucket>>,
     /// The column axis's Sort Spec: a sort column on a column level's field
     /// orders its groups by their value, one on a path Key (the rows' Grand
     /// Total, `GRAND_TOTAL`, say) by their figure in that row. Unsorted, or

@@ -193,6 +193,31 @@ fn converting_to_keys_skips_unknown_ids_and_the_document_keeps_them(tc: TestCase
 }
 
 #[test]
+fn a_bucketed_level_carries_its_bucket_through_json_and_keys() {
+    use binnacle_core::{Bucket, Grouping, Level};
+    let mut grouping = Grouping::rows_by(Key(10));
+    grouping.row_levels = vec![
+        Level::bucketed(Key(10), Bucket::interval("PT1H", "Europe/Paris")),
+        Level::field(Key(11)),
+    ];
+    let spec = binnacle_core::ViewSpec::default().with_grouping(Some(grouping));
+    let layout = Layout::<String, String> {
+        view: Some(ViewSpec::from_keys(&spec, &known())),
+        ..Layout::default()
+    };
+    let json = String::from_utf8(layout.to_json()).unwrap();
+    let written = r#""bucket":{"name":"interval","params":["PT1H","Europe/Paris"]}"#;
+    assert_eq!(json.matches(written).count(), 1, "{json}");
+    assert_eq!(
+        json.matches("bucket").count(),
+        1,
+        "an unbucketed level writes none"
+    );
+    let read = Layout::<String, String>::from_json(json.as_bytes()).unwrap();
+    assert_eq!(read.view.unwrap().keys(&known()), spec);
+}
+
+#[test]
 fn a_field_the_document_does_not_define_is_an_error_at_any_depth() {
     let typos: [&[u8]; 5] = [
         br#"{"version":2,"oder":{"cols":["a"]}}"#,

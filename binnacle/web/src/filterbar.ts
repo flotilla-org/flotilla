@@ -287,11 +287,12 @@ export function createFilterBar<RowId, ColId, V>(
   /** A sort term's text: "Sorted by Q2 descending". */
   const sortText = (sort: FrameInfo<RowId, ColId>["sorts"][number]["sort"]) =>
     `Sorted by ${widget.columnLabel(sort.id) || "a column"} ${sort.direction}`;
-  /** A level's text: "Grouped by port", with its Subtotal's place if it has one. */
+  /** A level's text: "Grouped by port", or "Grouped by started per interval PT1H UTC", with its Subtotal's place if it has one. */
   const levelText = (level: Level<ColId>) => {
     if ("values" in level) return "Values level";
     const subtotal = level.subtotal === "off" ? "" : ` (Subtotal ${level.subtotal})`;
-    return `Grouped by ${widget.columnLabel(level.field)}${subtotal}`;
+    const bucket = level.bucket ? ` per ${[level.bucket.name, ...level.bucket.params].join(" ")}` : "";
+    return `Grouped by ${widget.columnLabel(level.field)}${bucket}${subtotal}`;
   };
   const valueText = (value: AggregateValue<ColId>) =>
     valueName(value, (id) => widget.columnLabel(id));

@@ -154,6 +154,7 @@ fn grouping() -> Grouping {
         .map(|field| Level::Field {
             field,
             subtotal: Placement::After,
+            bucket: None,
         })
         .to_vec();
     grouping.values = vec![AggregateValue::of(WEIGHT, "sum"), AggregateValue::count()];

@@ -148,6 +148,21 @@ impl Zone for JsZone {
     }
 }
 
+/// The zones `resolver` resolves beside `UTC` and fixed offsets: a function
+/// from a zone's name to a zone as [`JsZone`] takes it, or `undefined` for a
+/// name it does not know. Without one only the built-in zones resolve.
+pub(crate) fn js_zones(resolver: Option<js_sys::Function>) -> binnacle_group::Zones {
+    use wasm_bindgen::JsCast;
+    let Some(resolver) = resolver else {
+        return binnacle_group::Zones::default();
+    };
+    binnacle_group::Zones::new(move |name| {
+        let zone = (resolver.call1(&JsValue::NULL, &JsValue::from_str(name))).ok()?;
+        let zone = zone.dyn_into::<js_sys::Function>().ok()?;
+        Some(std::rc::Rc::new(JsZone(Some(zone))) as std::rc::Rc<dyn Zone>)
+    })
+}
+
 /// The fewest decimals, at most 3, that show every finite number in
 /// `numbers`: a column's `decimals`.
 #[wasm_bindgen]

@@ -130,6 +130,7 @@ impl Asked {
             .map(|&(c, subtotal)| Level::Field {
                 field: Key(c as u64),
                 subtotal,
+                bucket: None,
             })
             .collect();
         grouping.values = self.values();
@@ -504,6 +505,10 @@ fn the_columns_pivot_by_what_the_rows_group_by_and_values_take_the_standard_aggr
         "average",
         "minimum",
         "maximum",
+        "median",
+        "percentile",
+        "first",
+        "last",
     ];
     assert_eq!(names(0), numbers);
     assert_eq!(names(2), ["count", "distinct count"]);
@@ -601,7 +606,12 @@ fn the_source_declares_what_it_groups_and_aggregates_per_column() {
     assert!(support.group && support.pivot && !support.native);
     assert_eq!(support.subtotals, Placements::BOTH);
     assert!(!source.support(Axis::Rows, Key(1)).group);
-    assert_eq!(source.aggregates(Axis::Rows, Key(0)), Aggregate::numbers());
+    let mut numbers = Aggregate::numbers();
+    numbers.push(Aggregate::new("median"));
+    numbers.push(Aggregate::new("percentile").with_params(vec!["p".into()]));
+    numbers.push(Aggregate::new("first").with_params(vec!["order".into()]));
+    numbers.push(Aggregate::new("last").with_params(vec!["order".into()]));
+    assert_eq!(source.aggregates(Axis::Rows, Key(0)), numbers);
     assert_eq!(source.aggregates(Axis::Rows, Key(1)), vec![]);
     assert_eq!(source.aggregates(Axis::Cols, Key(0)), vec![]);
     let texts = GroupedMemory::new(
@@ -625,6 +635,7 @@ fn a_grouping_beyond_support_is_applied_as_far_as_it_can_be() {
         Level::Field {
             field: Key(0),
             subtotal: Placement::Before,
+            bucket: None,
         },
     ];
     asked.col_levels = vec![Level::field(Key(1))];
@@ -633,7 +644,7 @@ fn a_grouping_beyond_support_is_applied_as_far_as_it_can_be() {
         AggregateValue::count(),
         sum(1),
         sum(2),
-        AggregateValue::of(Key(2), "median"),
+        AggregateValue::of(Key(2), "mode"),
     ];
     let sliced = Condition::compare(Key(2), Comparison::AtLeast(Scalar::Number(1.0)));
     asked.slicers = vec![
@@ -647,6 +658,7 @@ fn a_grouping_beyond_support_is_applied_as_far_as_it_can_be() {
     want.row_levels = vec![Level::Field {
         field: Key(0),
         subtotal: Placement::Before,
+        bucket: None,
     }];
     want.values = vec![AggregateValue::count(), sum(2)];
     want.slicers = vec![sliced];
@@ -1418,6 +1430,7 @@ fn closing_a_pivot_column_group_shows_its_total_columns_with_collapsed() {
         Level::Field {
             field: Key(1),
             subtotal: Placement::After,
+            bucket: None,
         },
         Level::Values,
     ];

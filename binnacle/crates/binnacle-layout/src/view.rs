@@ -203,14 +203,33 @@ pub struct Grouping<FieldId, RowId, ColId> {
     pub col_axis: GroupedAxis<ColId>,
 }
 
-/// One level of an axis's grouping: a field with its Subtotal's place, or
-/// `{ "values": true }` for the values pseudo-level.
+/// One level of an axis's grouping: a field with its Subtotal's place and
+/// the bucket its values fall in, if any, or `{ "values": true }` for the
+/// values pseudo-level.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[serde(untagged)]
 pub enum Level<FieldId> {
-    Field { field: FieldId, subtotal: Placement },
-    Values { values: True },
+    Field {
+        field: FieldId,
+        subtotal: Placement,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bucket: Option<Bucket>,
+    },
+    Values {
+        values: True,
+    },
+}
+
+/// How a level buckets its field's values: `interval` (a duration and a
+/// zone) or `width` (a width and an optional origin), or a name the Table
+/// Source declares, with its parameters.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Bucket {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub params: Vec<String>,
 }
 
 /// The value `true`.
@@ -314,9 +333,15 @@ impl<RowId: Clone, ColId: Clone> ViewSpec<RowId, ColId> {
             let levels = |levels: &[Level<ColId>]| {
                 (levels.iter())
                     .filter_map(|l| match l {
-                        Level::Field { field, subtotal } => Some(core::Level::Field {
+                        Level::Field {
+                            field,
+                            subtotal,
+                            bucket,
+                        } => Some(core::Level::Field {
                             field: col(field)?,
                             subtotal: (*subtotal).into(),
+                            bucket: (bucket.as_ref())
+                                .map(|b| core::Bucket::new(b.name.clone(), b.params.clone())),
                         }),
                         Level::Values { .. } => Some(core::Level::Values),
                     })
@@ -357,9 +382,17 @@ impl<RowId: Clone, ColId: Clone> ViewSpec<RowId, ColId> {
                 let levels = |levels: &[core::Level]| {
                     (levels.iter())
                         .filter_map(|l| match l {
-                            core::Level::Field { field, subtotal } => Some(Level::Field {
+                            core::Level::Field {
+                                field,
+                                subtotal,
+                                bucket,
+                            } => Some(Level::Field {
                                 field: col(*field)?,
                                 subtotal: (*subtotal).into(),
+                                bucket: bucket.as_ref().map(|b| Bucket {
+                                    name: b.name.clone(),
+                                    params: b.params.clone(),
+                                }),
                             }),
                             core::Level::Values => Some(Level::Values { values: True }),
                             _ => None,

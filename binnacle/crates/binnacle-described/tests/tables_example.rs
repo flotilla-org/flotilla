@@ -130,3 +130,33 @@ fn a_summary_row_draws_blank_where_it_has_no_figure() {
     assert!(groups.iter().all(|l| !l.contains('∅')), "{text}");
     insta::assert_snapshot!(text);
 }
+
+#[test]
+fn rows_grouped_by_the_hour_they_started_draw_each_hour_with_its_subtotal() {
+    let (mut tables, mut grid) = load("crews.ndjson");
+    // A band wide enough for the labels; the bucketed Started column stays.
+    grid.set_header(Axis::Cols, 34.0);
+    draw(&mut tables, &mut grid);
+    let (started, load) = (
+        tables.source.column_key("started").unwrap(),
+        tables.source.column_key("load").unwrap(),
+    );
+    let mut grouping = binnacle_core::Grouping::rows_by(started);
+    grouping.row_levels = vec![binnacle_core::Level::Field {
+        field: started,
+        subtotal: binnacle_core::Placement::After,
+        bucket: Some(binnacle_core::Bucket::interval("PT1H", "UTC")),
+    }];
+    grouping.values = vec![binnacle_core::AggregateValue::of(load, "sum")];
+    let hidden = (grid.snapshot().applied_view().axis(Axis::Cols).hidden).clone();
+    let spec = binnacle_core::ViewSpec::default()
+        .with_hidden(Axis::Cols, hidden)
+        .with_grouping(Some(grouping));
+    grid.request_view(spec);
+    draw(&mut tables, &mut grid);
+    // The scroll kept the row that was on top in view; back to the first.
+    grid.scroll_to_item(Axis::Rows, 0);
+    let text = lines(&draw(&mut tables, &mut grid));
+    assert!(text.contains("2026-10-28 09:00 total"), "{text}");
+    insta::assert_snapshot!(text);
+}

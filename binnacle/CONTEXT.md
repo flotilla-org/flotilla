@@ -43,7 +43,7 @@ A cell's value with its kind (null, bool, integer, number, text, bytes, date, ca
 _Avoid_: Cell value (as a term), datum, variant
 
 **Zone**:
-The local time zone a host hands the formatter, as a lookup from an instant to its offset from UTC, so each date draws in the offset in force at that date, across daylight-saving changes. It supersedes the single `utc_offset` the #296 brief gave `FormatContext`. `Zone` and `FixedOffset` in `binnacle-format`; a function from ms to seconds east in TypeScript.
+The local time zone a host hands the formatter, as a lookup from an instant to its offset from UTC, so each date draws in the offset in force at that date, across daylight-saving changes. It supersedes the single `utc_offset` the #296 brief gave `FormatContext`. `Zone` and `FixedOffset` in `binnacle-format`; a function from ms to seconds east in TypeScript. An `interval` Bucket names its zone instead, and the source resolves the name through a resolver the host sets (`Zones` in `binnacle-group`, from a name to a Zone): `UTC` and fixed offsets (`+01:00`) are built in, the web resolves the rest through `Intl`, and a C host passes a callback (`binnacle_described_source_set_zones`). A Bucket naming a zone the source cannot resolve is not applied.
 _Avoid_: UTC offset (for the zone as a whole), timezone offset
 
 **Stable Text**:
@@ -328,8 +328,12 @@ _Avoid_: Measure label, value header
 A Condition in the grouping part of a View Spec on a base field, applied before aggregating (`WHERE`), even on a field not shown, hidden or grouped by. Slicers outlive the levels: a grouping with Slicers and no levels is a plain table, sliced. Adding, replacing and removing one are View Edits. The rows' own Conditions differ: a comparison there on a field a value aggregates acts on the groups by that value's figure (`HAVING`), leaving out a group whose figure fails it and everything under it while the figures above stay; any other Condition acts on the Leaves. A group whose child groups all fail drops out too, Group Item and Subtotal alike: an empty group has nothing to total.
 _Avoid_: Pre-filter, where clause
 
+**Bucket**:
+What a level on a field may group by instead of its values: a name with parameters, the field's values falling into ranges, each group named by its range's start and only the ranges with rows answered. The standard ones are `interval` over datetimes (an ISO 8601 duration and a Zone's name; the calendar units `P1D`, `P1W` and `P1M` start in local time in that zone, a week on Monday, and a range's start is the first instant whose local time falls in it, which settles a midnight daylight saving skips or repeats) and `width` over numbers (a width and an optional origin). The level's field stays among the columns, its values differing within a group.
+_Avoid_: Bin, histogram bucket, time bucket
+
 **Grouping Support**:
-What a Table Source declares per field for grouping: whether the rows group by it, whether the columns pivot by it, where its Subtotals may go (before, after, both or neither; off is always allowed), whether it takes Native Conditions, and separately the aggregates it offers over it, each named with its parameters. A count of items needs no field and is always offered. A source declaring no field that groups shows no grouping or Slicer controls. A level, value or Slicer beyond what it supports is left out of the applied View Spec and listed as not applied, so restoring a layout asking for one never fails.
+What a Table Source declares per field for grouping: whether the rows group by it, whether the columns pivot by it, where its Subtotals may go (before, after, both or neither; off is always allowed), whether it takes Native Conditions, and separately the aggregates it offers over it, each named with its parameters, and the Buckets a level on it may group by, each named with its parameters' names. A count of items needs no field and is always offered. A source declaring no field that groups shows no grouping or Slicer controls. A level, value or Slicer beyond what it supports is left out of the applied View Spec and listed as not applied, so restoring a layout asking for one never fails.
 _Avoid_: Pivot capabilities, aggregation support
 
 **Corner Grid**:

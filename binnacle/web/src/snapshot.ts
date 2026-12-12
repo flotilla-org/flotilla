@@ -548,8 +548,13 @@ class Reader {
 
   level(): Level<bigint> {
     switch (this.num()) {
-      case 0:
-        return { field: this.key(), subtotal: PLACEMENTS[this.num()]! };
+      case 0: {
+        const field = this.key();
+        const subtotal = PLACEMENTS[this.num()]!;
+        if (!this.flag()) return { field, subtotal };
+        const name = this.text();
+        return { field, subtotal, bucket: { name, params: this.list(() => this.text()) } };
+      }
       case 1:
         return { values: true };
       default:

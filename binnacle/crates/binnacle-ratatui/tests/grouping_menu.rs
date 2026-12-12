@@ -382,6 +382,7 @@ fn by_region_with_totals() -> Grouping {
     grouping.row_levels = vec![Level::Field {
         field: REGION,
         subtotal: Placement::After,
+        bucket: None,
     }];
     grouping.rows.grand_total = Placement::After;
     grouping

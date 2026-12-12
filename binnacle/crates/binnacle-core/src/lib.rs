@@ -49,9 +49,9 @@ pub use focus::FocusEnd;
 pub use gesture::Mode;
 pub use grid::{Align, AxisConfig, DEFAULT_DRAG_THRESHOLD, Grid, WindowRequests};
 pub use grouping::{
-    Aggregate, AggregateValue, Depth, DrillDown, EXCEPT_CAP, ExceptCapped, Expand, Form,
-    GRAND_TOTAL, GroupOf, GroupedAxis, Grouping, ItemKind, Level, OpenState, Outline, Placement,
-    SetPosition, VALUES_FIELD,
+    Aggregate, AggregateValue, Bucket, BucketKind, Depth, DrillDown, EXCEPT_CAP, ExceptCapped,
+    Expand, Form, GRAND_TOTAL, GroupOf, GroupedAxis, Grouping, ItemKind, Level, OpenState, Outline,
+    Placement, SetPosition, VALUES_FIELD,
 };
 pub use measure::{AxisMeasure, ItemAt, WindowChange};
 pub use notice::ChangeNotice;

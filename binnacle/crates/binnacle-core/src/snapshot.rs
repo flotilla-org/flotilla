@@ -636,6 +636,12 @@ impl<'a> Snapshot<'a> {
         self.grid.view.aggregates(axis, key)
     }
 
+    /// The buckets the Table Source offers when grouping `axis` by `key`, a
+    /// base field.
+    pub fn buckets(&self, axis: Axis, key: Key) -> &'a [crate::grouping::BucketKind] {
+        self.grid.view.buckets(axis, key)
+    }
+
     /// How the header of column `key` shows the rows' conditions on it.
     pub fn header_filter(&self, key: Key) -> HeaderFilter {
         self.grid.view.header_filter(Axis::Cols, key)

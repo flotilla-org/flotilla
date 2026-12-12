@@ -7,13 +7,13 @@ use binnacle_layout::JsonId;
 use std::slice;
 
 use binnacle_core::{
-    Action, Aggregate, AggregateValue, Align, Axis, AxisConfig, Button, ChangeNotice, Compared,
-    Comparison, Condition, ConditionKind, ConditionState, Cursor, Depth, DropTarget, Edge, EditEnd,
-    Effect, FilterSpec, FindDirection, FindMatch, FindQuery, FocusStep, Form, Grid, GroupOf,
-    Grouping, HeaderClick, ItemKind, Key, Level, Located, Mode, Modifiers, MoveRefusal, OpenState,
-    Outline, PinZone, Placement, Placements, PointerEvent, PointerKind, Scalar, Searched,
-    SelectionUnit, SetPosition, Snapshot, SortColumn, SortDirection, SortSpec, Support, TextQuery,
-    TextSupport, Totals, VALUES_FIELD, Value, ViewEdit, ViewSpec, Viewport,
+    Action, Aggregate, AggregateValue, Align, Axis, AxisConfig, Bucket, BucketKind, Button,
+    ChangeNotice, Compared, Comparison, Condition, ConditionKind, ConditionState, Cursor, Depth,
+    DropTarget, Edge, EditEnd, Effect, FilterSpec, FindDirection, FindMatch, FindQuery, FocusStep,
+    Form, Grid, GroupOf, Grouping, HeaderClick, ItemKind, Key, Level, Located, Mode, Modifiers,
+    MoveRefusal, OpenState, Outline, PinZone, Placement, Placements, PointerEvent, PointerKind,
+    Scalar, Searched, SelectionUnit, SetPosition, Snapshot, SortColumn, SortDirection, SortSpec,
+    Support, TextQuery, TextSupport, Totals, VALUES_FIELD, Value, ViewEdit, ViewSpec, Viewport,
 };
 use binnacle_ffi::*;
 use hegel::Generator;
@@ -111,6 +111,7 @@ enum Op {
     RemoveSlicer(Condition),
     ReplaceSlicer(Condition, Condition),
     SetAggregates(Axis, Key, Vec<Aggregate>),
+    SetBuckets(Axis, Key, Vec<BucketKind>),
     HideSupport(Axis, bool),
     Hide(Axis, Vec<Key>),
     HideCap(Axis, usize),
@@ -419,8 +420,17 @@ fn placement(tc: &TestCase) -> Placement {
     ]))
 }
 
-/// A level grouping by a column Key, or now and then the values
-/// pseudo-level.
+/// A bucket a level might group by: a standard one, or any name and
+/// parameters (the Grid passes them on as they are).
+#[hegel::composite]
+fn bucket(tc: &TestCase) -> Bucket {
+    let name = tc.draw(gs::sampled_from(vec!["interval", "width", "Ø", ""]));
+    let params = tc.draw(gs::vecs(gs::text().max_size(6)).max_size(2));
+    Bucket::new(name, params)
+}
+
+/// A level grouping by a column Key, now and then by a bucket of its
+/// values, or now and then the values pseudo-level.
 #[hegel::composite]
 fn level(tc: &TestCase) -> Level {
     match tc.draw(gs::weighted_booleans(0.2)) {
@@ -428,6 +438,7 @@ fn level(tc: &TestCase) -> Level {
         false => Level::Field {
             field: tc.draw(field()),
             subtotal: tc.draw(placement()),
+            bucket: tc.draw(gs::optional(bucket())),
         },
     }
 }
@@ -592,11 +603,14 @@ fn answer(tc: &TestCase) -> Op {
                 gs::vecs(gs::text().max_size(4)).max_size(2)
             )
             .map(|(name, params)| Aggregate::new(name).with_params(params));
-            Op::SetAggregates(
-                axis,
-                tc.draw(key(axis.other())),
-                tc.draw(gs::vecs(aggregate).max_size(3)),
-            )
+            let key = tc.draw(key(axis.other()));
+            match tc.draw(gs::booleans()) {
+                true => Op::SetAggregates(axis, key, tc.draw(gs::vecs(aggregate).max_size(3))),
+                false => {
+                    let buckets = gs::vecs(bucket().map(|b| BucketKind::new(b.name, b.params)));
+                    Op::SetBuckets(axis, key, tc.draw(buckets.max_size(3)))
+                }
+            }
         }
         // Mostly small, so some hides pass it; past HIDE_CAP it clamps.
         19 => Op::HideCap(
@@ -935,7 +949,7 @@ fn op(tc: &TestCase) -> Op {
             tc.draw(axes()),
             tc.draw(gs::sampled_from(vec![Form::Outline, Form::Header])),
         ),
-        _ => Op::BadTag(tc.draw(gs::integers::<u32>().max_value(112))),
+        _ => Op::BadTag(tc.draw(gs::integers::<u32>().max_value(115))),
     }
 }
 
@@ -1326,6 +1340,7 @@ unsafe fn send_bad_tag(h: *mut BinnacleGrid, which: u32) -> i32 {
                     } else {
                         BINNACLE_PLACEMENT_OFF
                     },
+                    bucket: std::ptr::null(),
                 }];
                 let bad = [b'a', 0xff];
                 let param = BinnacleText {
@@ -1457,6 +1472,41 @@ unsafe fn send_bad_tag(h: *mut BinnacleGrid, which: u32) -> i32 {
                 let mut size = 0.0;
                 binnacle_grid_default_size(h, 2, &mut size)
             }
+            112..=114 => {
+                let bad = [b'a', 0xff];
+                let param = BinnacleText {
+                    data: bad.as_ptr(),
+                    len: bad.len(),
+                };
+                let ok = BinnacleText {
+                    data: bad.as_ptr(),
+                    len: 1,
+                };
+                let bucket = BinnacleBucket {
+                    name: if which == 112 { param } else { ok },
+                    params: &param,
+                    params_len: usize::from(which != 114),
+                };
+                if which == 114 {
+                    // Fine but for the axis.
+                    return binnacle_grid_set_buckets(h, 2, 0, &bucket, 1);
+                }
+                let level = BinnacleLevel {
+                    kind: BINNACLE_LEVEL_FIELD,
+                    field: 5000,
+                    subtotal: BINNACLE_PLACEMENT_OFF,
+                    bucket: &bucket,
+                };
+                let mut spec = BinnacleViewSpec {
+                    has_grouping: 1,
+                    ..BinnacleViewSpec::default()
+                };
+                spec.grouping.axes[ROWS as usize].levels = &level;
+                spec.grouping.axes[ROWS as usize].levels_len = 1;
+                let level_refused = binnacle_grid_request_view(h, &spec);
+                let offer_refused = binnacle_grid_set_buckets(h, ROWS, 0, &bucket, 1);
+                level_refused | offer_refused
+            }
             _ => binnacle_grid_set_quick_filter(h, 2, std::ptr::null()),
         }
     }
@@ -1559,6 +1609,12 @@ unsafe fn check_snapshot(c: &BinnacleSnapshot, rust: &Snapshot<'_>) {
                 unsafe { aggregates_from_c(got) },
                 offered,
                 "{want:?} aggregates"
+            );
+            let buckets = want.key.map_or(&[][..], |k| rust.buckets(axis.other(), k));
+            assert_eq!(
+                unsafe { bucket_kinds_from_c(got) },
+                buckets,
+                "{want:?} buckets"
             );
         }
         assert_eq!(c.has_focus != 0, rust.focus(axis).is_some());
@@ -2394,6 +2450,7 @@ fn level_to_c(field: Option<Key>) -> BinnacleLevel {
         },
         field: field.map_or(0, |k| k.0),
         subtotal: BINNACLE_PLACEMENT_OFF,
+        bucket: std::ptr::null(),
     }
 }
 
@@ -2459,12 +2516,33 @@ fn state_from_c(state: u32) -> ConditionState {
     }
 }
 
+/// A bucket read back from C, as a host would.
+unsafe fn bucket_from_c(b: &BinnacleBucket) -> Bucket {
+    let params = unsafe { c_slice(b.params, b.params_len) }
+        .iter()
+        .map(|&p| unsafe { text_from_c(p) })
+        .collect();
+    Bucket::new(unsafe { text_from_c(b.name) }, params)
+}
+
+/// The buckets a header offers, read back from C, as a host would.
+unsafe fn bucket_kinds_from_c(h: &BinnacleHeader) -> Vec<BucketKind> {
+    unsafe { c_slice(h.buckets, h.buckets_len) }
+        .iter()
+        .map(|b| {
+            let b = unsafe { bucket_from_c(b) };
+            BucketKind::new(b.name, b.params)
+        })
+        .collect()
+}
+
 /// A level read back from C, as a host would.
 fn level_from_c(l: &BinnacleLevel) -> Level {
     match l.kind {
         BINNACLE_LEVEL_FIELD => Level::Field {
             field: Key(l.field),
             subtotal: placement_from_c(l.subtotal),
+            bucket: unsafe { l.bucket.as_ref() }.map(|b| unsafe { bucket_from_c(b) }),
         },
         BINNACLE_LEVEL_VALUES => Level::Values,
         k => panic!("level kind {k}"),
@@ -2729,19 +2807,52 @@ fn with_c_view<T>(spec: &ViewSpec, f: impl FnOnce(&BinnacleViewSpec) -> T) -> T 
             .collect::<Vec<u64>>()
     });
     let grouping = spec.grouping.as_ref();
-    // A VALUES level's field and subtotal are ignored: send junk in them.
+    let level_list = |axis| grouping.map_or(&[][..], |g| g.levels(axis));
+    let bucket_params = Axis::ALL.map(|axis| {
+        (level_list(axis).iter())
+            .map(|l| {
+                l.bucket().map_or_else(Vec::new, |b| {
+                    b.params.iter().map(|p| text_to_c(p)).collect()
+                })
+            })
+            .collect::<Vec<Vec<BinnacleText>>>()
+    });
+    let buckets = Axis::ALL.map(|axis| {
+        (level_list(axis).iter().zip(&bucket_params[axis.index()]))
+            .map(|(l, params)| {
+                l.bucket().map(|b| BinnacleBucket {
+                    name: text_to_c(&b.name),
+                    params: params.as_ptr(),
+                    params_len: params.len(),
+                })
+            })
+            .collect::<Vec<_>>()
+    });
+    // A VALUES level's field, subtotal and bucket are ignored: send junk in
+    // them.
+    let junk = BinnacleBucket {
+        name: BinnacleText {
+            data: [0xff].as_ptr(),
+            len: 1,
+        },
+        ..BinnacleBucket::default()
+    };
     let levels = Axis::ALL.map(|axis| {
-        (grouping.map_or(&[][..], |g| g.levels(axis)).iter())
-            .map(|l| match l {
-                Level::Field { field, subtotal } => BinnacleLevel {
+        (level_list(axis).iter().zip(&buckets[axis.index()]))
+            .map(|(l, bucket)| match l {
+                Level::Field {
+                    field, subtotal, ..
+                } => BinnacleLevel {
                     kind: BINNACLE_LEVEL_FIELD,
                     field: field.0,
                     subtotal: placement_to_c(*subtotal),
+                    bucket: bucket.as_ref().map_or(std::ptr::null(), |b| b),
                 },
                 Level::Values => BinnacleLevel {
                     kind: BINNACLE_LEVEL_VALUES,
                     field: 1,
                     subtotal: 99,
+                    bucket: &junk,
                 },
                 _ => unreachable!("only Field and Values levels are drawn"),
             })
@@ -3335,6 +3446,20 @@ fn the_c_api_mirrors_the_grid(tc: TestCase) {
                         .collect();
                     grid.set_aggregates(axis, key, aggregates);
                     binnacle_grid_set_aggregates(h, tag(axis), key.0, c.as_ptr(), c.len())
+                }
+                Op::SetBuckets(axis, key, buckets) => {
+                    let params: Vec<Vec<BinnacleText>> = (buckets.iter())
+                        .map(|b| b.params.iter().map(|p| text_to_c(p)).collect())
+                        .collect();
+                    let c: Vec<BinnacleBucket> = (buckets.iter().zip(&params))
+                        .map(|(b, ps)| BinnacleBucket {
+                            name: text_to_c(&b.name),
+                            params: ps.as_ptr(),
+                            params_len: ps.len(),
+                        })
+                        .collect();
+                    grid.set_buckets(axis, key, buckets);
+                    binnacle_grid_set_buckets(h, tag(axis), key.0, c.as_ptr(), c.len())
                 }
                 Op::SetFind(query) => {
                     let keys = query
@@ -4042,6 +4167,7 @@ fn find_steps_within_groups_through_the_c_api_mirror_the_grid(tc: TestCase) {
         grouping.row_levels.push(Level::Field {
             field: Key(101),
             subtotal: Placement::Off,
+            bucket: None,
         });
         grouping.rows.expand =
             binnacle_core::Expand::to(Depth::Levels(tc.draw(gs::integers::<u32>().max_value(2))));
@@ -4213,8 +4339,13 @@ unsafe fn batch_from_c(b: &BinnacleGroupBatch) -> binnacle_group::Batch {
         filter,
         hidden,
         sort,
+        buckets: unsafe { c_slice(s.buckets, s.levels_len) }
+            .iter()
+            .map(|b| unsafe { b.as_ref() }.map(|b| unsafe { bucket_from_c(b) }))
+            .collect(),
         // No pivot over C: nothing crosses.
         columns: Vec::new(),
+        column_buckets: Vec::new(),
         col_sort: SortSpec::default(),
         col_filter: FilterSpec::default(),
         path_keys: Vec::new(),
@@ -4490,6 +4621,7 @@ fn layer_spec(tc: &TestCase) -> ViewSpec {
         .map(|f| Level::Field {
             field: Key(5000 + f),
             subtotal: tc.draw(placement()),
+            bucket: tc.draw(gs::optional(bucket())),
         })
         .collect();
     if tc.draw(gs::weighted_booleans(0.8)) {
@@ -4870,6 +5002,53 @@ fn header_form_through_the_c_api_mirrors_the_grid() {
     );
     unsafe { check_effects(h, &mut grid) };
     unsafe { binnacle_grid_free(h) };
+}
+
+// The buckets a Table Source offers over a column show on its header, as
+// it offers them, and only on its.
+#[test]
+fn offered_buckets_show_on_their_columns_header() {
+    let config = AxisConfig::new(3, 5.0).header(5.0);
+    let c_config = BinnacleAxisConfig {
+        count: config.count,
+        default_size: config.default_size,
+        header: config.header,
+        gap: config.gap,
+    };
+    let h = binnacle_grid_new(c_config, c_config);
+    let mut grid = Grid::new(config, config);
+    let offered = vec![BucketKind::interval(), BucketKind::width()];
+    let params: Vec<Vec<BinnacleText>> = (offered.iter())
+        .map(|b| b.params.iter().map(|p| text_to_c(p)).collect())
+        .collect();
+    let c: Vec<BinnacleBucket> = (offered.iter().zip(&params))
+        .map(|(b, ps)| BinnacleBucket {
+            name: text_to_c(&b.name),
+            params: ps.as_ptr(),
+            params_len: ps.len(),
+        })
+        .collect();
+    unsafe {
+        assert_eq!(
+            binnacle_grid_set_buckets(h, ROWS, 1, c.as_ptr(), c.len()),
+            1
+        );
+        grid.set_buckets(Axis::Rows, Key(1), offered.clone());
+        mirrored_frame(h, &mut grid);
+        let mut snap = std::mem::zeroed::<BinnacleSnapshot>();
+        assert_eq!(binnacle_grid_snapshot(h, &mut snap), 1);
+        let cols = &snap.axes[COLS as usize];
+        let headers = c_slice(cols.headers, cols.headers_len);
+        let shown: Vec<(u64, Vec<BucketKind>)> = (headers.iter())
+            .map(|h| (h.key, bucket_kinds_from_c(h)))
+            .collect();
+        assert_eq!(
+            shown,
+            [(0, vec![]), (1, offered), (2, vec![])],
+            "each column's buckets"
+        );
+        binnacle_grid_free(h);
+    }
 }
 
 #[test]

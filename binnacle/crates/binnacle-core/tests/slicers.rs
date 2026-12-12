@@ -184,6 +184,7 @@ fn a_grouping_applied_in_part_lists_the_rest_not_applied() {
     wanted.row_levels[1] = Level::Field {
         field: PORT,
         subtotal: Placement::Before,
+        bucket: None,
     };
     wanted.values = vec![
         AggregateValue::of(WEIGHT, "sum"),

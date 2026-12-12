@@ -231,6 +231,7 @@ fn the_conditions_line_lists_slicers_and_the_parts_of_a_grouping_left_out() {
         Level::Field {
             field: PORT,
             subtotal: Placement::Before,
+            bucket: None,
         },
     ];
     wanted.values = vec![

@@ -5,7 +5,9 @@
 //! pointer a call fills points into buffers the [`BinnacleDescribedSource`]
 //! handle owns, valid until the next call on it.
 
+use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
 
 use binnacle_core::{Axis, Blanks, Condition, DistinctQuery, Effect, FilterSpec, Key};
 use binnacle_described::{
@@ -16,6 +18,7 @@ use binnacle_format::{
     Align, FixedOffset, FormatContext, FormatOptions, Style, Timestamp, Value, ValueType, Zone,
     format,
 };
+use binnacle_group::Zones;
 use binnacle_memory::{PumpSource, pump};
 
 use crate::actions::{pick_from_json, values_from_json};
@@ -949,6 +952,72 @@ pub unsafe extern "C" fn binnacle_described_source_set_utc_offset(
     unsafe {
         with_both(src, grid, |h, g| {
             h.set_zone(g, FixedOffset(seconds_east)).then_some(())
+        })
+    }
+}
+
+/// Resolves the time zone an `interval` bucket names: returns 1 and sets
+/// `*zone` to a handle for it, or 0 for a name it does not know.
+pub type BinnacleZoneResolve =
+    Option<unsafe extern "C" fn(ctx: *mut c_void, name: BinnacleText, zone: *mut u64) -> i32>;
+
+/// The offset from UTC, in seconds east, of the zone a resolver handed out,
+/// at `unix_secs`.
+pub type BinnacleZoneOffset =
+    Option<unsafe extern "C" fn(ctx: *mut c_void, zone: u64, unix_secs: i64) -> i32>;
+
+/// A zone a host's resolver handed out, its offsets asked of the host.
+struct HostZone {
+    ctx: *mut c_void,
+    zone: u64,
+    offset: unsafe extern "C" fn(*mut c_void, u64, i64) -> i32,
+}
+
+impl Zone for HostZone {
+    fn offset_at(&self, at: Timestamp) -> i32 {
+        // SAFETY: `binnacle_described_source_set_zones`'s contract.
+        unsafe { (self.offset)(self.ctx, self.zone, at.unix_secs()) }
+    }
+}
+
+/// The zones `resolve` and `offset` name with `ctx`, beside the built-in
+/// ones; only those for a NULL `resolve`, `None` if `offset` is NULL then.
+fn host_zones(
+    resolve: BinnacleZoneResolve,
+    offset: BinnacleZoneOffset,
+    ctx: *mut c_void,
+) -> Option<Zones> {
+    let Some(resolve) = resolve else {
+        return Some(Zones::default());
+    };
+    let offset = offset?;
+    Some(Zones::new(move |name| {
+        let mut zone = 0;
+        let text = BinnacleText {
+            data: name.as_ptr(),
+            len: name.len(),
+        };
+        // SAFETY: `binnacle_described_source_set_zones`'s contract.
+        let known = unsafe { resolve(ctx, text, &mut zone) } == 1;
+        known.then(|| Rc::new(HostZone { ctx, zone, offset }) as Rc<dyn Zone>)
+    }))
+}
+
+/// # Safety
+/// `src` is NULL or a live handle; `resolve` and `offset` are NULL or
+/// valid to call with `ctx` while `src` lives or until the next call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn binnacle_described_source_set_zones(
+    src: *mut BinnacleDescribedSource,
+    resolve: BinnacleZoneResolve,
+    offset: BinnacleZoneOffset,
+    ctx: *mut c_void,
+) -> i32 {
+    // SAFETY: the caller's contract.
+    unsafe {
+        with_source(src, |h| {
+            h.source.set_zones(host_zones(resolve, offset, ctx)?);
+            Some(())
         })
     }
 }

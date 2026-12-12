@@ -7,8 +7,8 @@
 #![allow(clippy::single_range_in_vec_init)]
 
 use binnacle_core::{
-    Action, Axis, AxisConfig, CellRange, Comparison, Condition, DrillDown, Edge, Effect, Expand,
-    Grid, Grouping, Key, Level, Modifiers, PointerEvent, Scalar, Value, ViewSpec, Viewport,
+    Action, Axis, AxisConfig, Bucket, CellRange, Comparison, Condition, DrillDown, Edge, Effect,
+    Expand, Grid, Grouping, Key, Level, Modifiers, PointerEvent, Scalar, Value, ViewSpec, Viewport,
 };
 use binnacle_testkit::{Group, Scenario, TreeTable};
 
@@ -343,6 +343,34 @@ fn activating_a_group_items_cell_carries_its_path_after_the_slicers() {
         }],
         "a double-click on South"
     );
+}
+
+#[test]
+fn a_group_under_a_bucketed_level_carries_no_drill_down_and_one_above_it_does() {
+    let mut bucketed = grouping(Expand::default());
+    bucketed.row_levels[1] = Level::bucketed(PORT, Bucket::width(10.0, None));
+    let mut s = grouped_by(bucketed);
+    let mut activate = |row| {
+        s.input(|g| {
+            g.set_focus(row, Key(2));
+            g.action(Action::Activate);
+        });
+        activations(&mut s)
+    };
+    assert!(matches!(
+        activate(BERGEN).as_slice(),
+        [Effect::Activated {
+            drill_down: None,
+            ..
+        }]
+    ));
+    assert!(matches!(
+        activate(SOUTH).as_slice(),
+        [Effect::Activated {
+            drill_down: Some(_),
+            ..
+        }]
+    ));
 }
 
 #[test]

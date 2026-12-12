@@ -3,8 +3,8 @@
 //! names with IDs: Keys as `u64` (a `bigint` in JS), names as strings.
 
 use binnacle_core::{
-    Aggregate, AggregateValue, Depth, Expand, Form, GroupOf, GroupedAxis, Grouping, ItemKind, Key,
-    Level, OpenState, Outline, Placement, SetPosition, Value,
+    Aggregate, AggregateValue, Bucket, BucketKind, Depth, Expand, Form, GroupOf, GroupedAxis,
+    Grouping, ItemKind, Key, Level, OpenState, Outline, Placement, SetPosition, Value,
 };
 use serde::{Deserialize, Serialize};
 
@@ -38,8 +38,9 @@ impl From<WirePlacement> for Placement {
     }
 }
 
-/// A level: a field with its Subtotal's placement, or `{ values: true }`
-/// for the values pseudo-level. `Other` is a level this bridge does not
+/// A level: a field with its Subtotal's placement and the bucket its values
+/// fall in (none if omitted), or `{ values: true }` for the values
+/// pseudo-level. `Other` is a level this bridge does not
 /// carry yet; it never comes back.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -47,6 +48,8 @@ pub enum WireLevel {
     Field {
         field: u64,
         subtotal: WirePlacement,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bucket: Option<WireBucket>,
     },
     Values {
         values: bool,
@@ -58,9 +61,17 @@ pub enum WireLevel {
 impl From<&Level> for WireLevel {
     fn from(level: &Level) -> Self {
         match level {
-            Level::Field { field, subtotal } => WireLevel::Field {
+            Level::Field {
+                field,
+                subtotal,
+                bucket,
+            } => WireLevel::Field {
                 field: field.0,
                 subtotal: (*subtotal).into(),
+                bucket: bucket.as_ref().map(|b| WireBucket {
+                    name: b.name.clone(),
+                    params: b.params.clone(),
+                }),
             },
             Level::Values => WireLevel::Values { values: true },
             _ => WireLevel::Other {},
@@ -71,13 +82,42 @@ impl From<&Level> for WireLevel {
 impl WireLevel {
     fn into_core(self) -> Option<Level> {
         match self {
-            WireLevel::Field { field, subtotal } => Some(Level::Field {
+            WireLevel::Field {
+                field,
+                subtotal,
+                bucket,
+            } => Some(Level::Field {
                 field: Key(field),
                 subtotal: subtotal.into(),
+                bucket: bucket.map(|b| Bucket::new(b.name, b.params)),
             }),
             WireLevel::Values { .. } => Some(Level::Values),
             WireLevel::Other {} => None,
         }
+    }
+}
+
+/// A bucket a level groups by, or one the Table Source offers over a
+/// field: its name and its parameters, or their names (none if omitted).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WireBucket {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub params: Vec<String>,
+}
+
+impl From<&BucketKind> for WireBucket {
+    fn from(b: &BucketKind) -> Self {
+        WireBucket {
+            name: b.name.clone(),
+            params: b.params.clone(),
+        }
+    }
+}
+
+impl From<WireBucket> for BucketKind {
+    fn from(b: WireBucket) -> Self {
+        BucketKind::new(b.name, b.params)
     }
 }
 
@@ -408,6 +448,7 @@ mod tests {
         g.row_levels.push(Level::Field {
             field: Key(3),
             subtotal: Placement::After,
+            bucket: Some(Bucket::interval("PT1H", "+01:00")),
         });
         g.col_levels.push(Level::Values);
         g.values.push(AggregateValue::new(Some(Key(4)), "sum"));

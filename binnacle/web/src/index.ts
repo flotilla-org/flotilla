@@ -49,6 +49,8 @@ export type {
   AxisView,
   Aggregate,
   AggregateValue,
+  Bucket,
+  BucketKind,
   ChangeNotice,
   Condition,
   Distinct,

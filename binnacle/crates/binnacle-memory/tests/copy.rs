@@ -121,7 +121,11 @@ fn grouping(placed: bool) -> Grouping {
     };
     let mut grouping = Grouping::rows_by(REGION);
     grouping.row_levels = [REGION, PORT]
-        .map(|field| Level::Field { field, subtotal })
+        .map(|field| Level::Field {
+            field,
+            subtotal,
+            bucket: None,
+        })
         .to_vec();
     grouping
 }

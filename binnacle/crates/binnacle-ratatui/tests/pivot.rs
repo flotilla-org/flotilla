@@ -265,6 +265,7 @@ fn in_header_form_a_closed_region_names_each_value_under_its_span() {
     let region = Level::Field {
         field: REGION,
         subtotal: Placement::After,
+        bucket: None,
     };
     grouping.row_levels = vec![region, Level::Values];
     grouping.col_levels = vec![Level::field(QUARTER)];

@@ -1,0 +1,16 @@
+---
+source: crates/binnacle-described/tests/grid.rs
+expression: picture(&mut s)
+---
+rows 14 (of None), columns 8, synced true, partial false, count None, mismatches 3
+Name | Phase | Started | CPUs | Load | note | Host | Spec
+▸ 2026-10-27 01:00 (1 items, [Count(1), Blank, Blank])
+foxtrot | Running | 2026-10-27 00:00 | 8 | high | ∅ | feta | {"image":"zig"}
+▸ 2026-10-27 01:00 (1 items, [Count(1), Blank, Blank])
+▸ 2026-10-28 10:00 (1 items, [Count(1), Number(3.5), Number(3.5)])
+delta | Running | 2026-10-28 09:00 | ∅ | 3.5% |  | brie | {}
+▸ 2026-10-28 10:00 (1 items, [Count(1), Number(3.5), Number(3.5)])
+▸ 2026-10-29 11:00 (2 items, [Count(2), Number(2.5), Number(0.5)])
+echo | Done | 2026-10-29 10:00 | 18446744073709551615 | 2% | late | ∅ | {}
+alpha | Running | 2026-10-29 10:00 | 4 | 0.5% |  | feta | {"image":"rust"}
+▸ 2026-10-29 11:00 (2 items, [Count(2), Number(2.5), Number(0.5)])

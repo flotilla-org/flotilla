@@ -19,8 +19,14 @@ pub enum Placement {
 #[non_exhaustive]
 pub enum Level {
     /// Groups the axis by the values of `field`, a base field of the Table
-    /// Source, each group with a Subtotal placed as `subtotal` says.
-    Field { field: Key, subtotal: Placement },
+    /// Source, each group with a Subtotal placed as `subtotal` says. With a
+    /// `bucket`, by the bucket each value falls in, a group named by its
+    /// bucket's start.
+    Field {
+        field: Key,
+        subtotal: Placement,
+        bucket: Option<Bucket>,
+    },
     /// The values pseudo-level: one item per value, where several values
     /// are shown.
     Values,
@@ -32,6 +38,25 @@ impl Level {
         Level::Field {
             field,
             subtotal: Placement::Off,
+            bucket: None,
+        }
+    }
+
+    /// Groups by the bucket each value of `field` falls in, with no
+    /// Subtotal.
+    pub fn bucketed(field: Key, bucket: Bucket) -> Self {
+        Level::Field {
+            field,
+            subtotal: Placement::Off,
+            bucket: Some(bucket),
+        }
+    }
+
+    /// The bucket this level groups by, if it buckets.
+    pub fn bucket(&self) -> Option<&Bucket> {
+        match self {
+            Level::Field { bucket, .. } => bucket.as_ref(),
+            Level::Values => None,
         }
     }
 
@@ -41,6 +66,70 @@ impl Level {
             Level::Field { field, .. } => Some(*field),
             Level::Values => None,
         }
+    }
+}
+
+/// How a level buckets its field's values: an open name, such as
+/// `interval` or `width` or one the Table Source declares, with the
+/// parameters it takes, passed to the backend as they are. A group is named
+/// by its bucket's start value.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct Bucket {
+    pub name: String,
+    pub params: Vec<String>,
+}
+
+impl Bucket {
+    pub fn new(name: impl Into<String>, params: Vec<String>) -> Self {
+        Bucket {
+            name: name.into(),
+            params,
+        }
+    }
+
+    /// Datetimes by an ISO 8601 duration (`PT1H`, or the calendar units
+    /// `P1D`, `P1W`, `P1M`), in local time in the zone named `zone`
+    /// (`UTC`, `+01:00`, or a name the Table Source resolves).
+    pub fn interval(duration: impl Into<String>, zone: impl Into<String>) -> Self {
+        Bucket::new("interval", vec![duration.into(), zone.into()])
+    }
+
+    /// Numbers by `width`, from 0 or from `origin`.
+    pub fn width(width: f64, origin: Option<f64>) -> Self {
+        let mut params = vec![width.to_string()];
+        params.extend(origin.map(|o| o.to_string()));
+        Bucket::new("width", params)
+    }
+}
+
+/// A bucket a Table Source offers over a base field, as it declares with
+/// [`crate::Grid::set_buckets`]: its name, and the names of the parameters
+/// it takes, in order. A trailing parameter may be left out where the
+/// bucket says so (`width`'s origin).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct BucketKind {
+    pub name: String,
+    pub params: Vec<String>,
+}
+
+impl BucketKind {
+    pub fn new(name: impl Into<String>, params: Vec<String>) -> Self {
+        BucketKind {
+            name: name.into(),
+            params,
+        }
+    }
+
+    /// `interval`, over datetimes: a duration and a zone.
+    pub fn interval() -> Self {
+        BucketKind::new("interval", vec!["duration".into(), "zone".into()])
+    }
+
+    /// `width`, over numbers: a width and an optional origin.
+    pub fn width() -> Self {
+        BucketKind::new("width", vec!["width".into(), "origin".into()])
     }
 }
 

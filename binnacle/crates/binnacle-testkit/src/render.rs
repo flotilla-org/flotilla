@@ -425,10 +425,20 @@ fn grouping_text(grouping: &Grouping) -> String {
         let names: Vec<String> = levels
             .iter()
             .map(|l| match l {
-                Level::Field { field, subtotal } => match subtotal {
-                    Placement::Off => field.0.to_string(),
-                    p => format!("{}/{}", field.0, placement(*p)),
-                },
+                Level::Field {
+                    field,
+                    subtotal,
+                    bucket,
+                } => {
+                    let mut name = match subtotal {
+                        Placement::Off => field.0.to_string(),
+                        p => format!("{}/{}", field.0, placement(*p)),
+                    };
+                    if let Some(b) = bucket {
+                        name = format!("{name}~{}({})", b.name, b.params.join(";"));
+                    }
+                    name
+                }
                 _ => "values".to_string(),
             })
             .collect();

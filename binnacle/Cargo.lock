@@ -244,6 +244,7 @@ name = "binnacle-group"
 version = "0.1.0"
 dependencies = [
  "binnacle-core",
+ "binnacle-format",
  "binnacle-memory",
  "binnacle-testkit",
  "hegeltest",

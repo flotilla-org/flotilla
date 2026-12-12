@@ -1,2 +1,5 @@
 target/
 .hegel/
+
+# insta pending snapshots
+*.snap.new

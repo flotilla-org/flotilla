@@ -249,9 +249,16 @@ function isKeys(v: unknown): v is bigint[] {
 
 const PLACEMENT = ["before", "after", "off"];
 
+function isBucket(v: unknown): boolean {
+  // wasm leaves out an empty `params`.
+  if (!isRecord(v) || typeof v.name !== "string") return false;
+  return v.params === undefined || (Array.isArray(v.params) && v.params.every((p) => typeof p === "string"));
+}
+
 function isLevel(v: unknown): boolean {
   if (!isRecord(v)) return false;
-  return v.values === true || (typeof v.field === "bigint" && PLACEMENT.includes(v.subtotal as string));
+  if (v.values === true) return true;
+  return typeof v.field === "bigint" && PLACEMENT.includes(v.subtotal as string) && (v.bucket === undefined || isBucket(v.bucket));
 }
 
 function isGroupedAxis(v: unknown): boolean {

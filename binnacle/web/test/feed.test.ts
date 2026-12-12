@@ -1242,7 +1242,7 @@ describe("distinct values", () => {
       try {
         h.frame();
         expect(h.frame().rows.headers.map((x) => x.support)).toEqual(Array(3).fill(want));
-        expect(h.feed.rowSupport("r1")).toEqual({ ...(want as object), aggregates: [] });
+        expect(h.feed.rowSupport("r1")).toEqual({ ...(want as object), aggregates: [], buckets: [] });
         expect(h.feed.distinct("r1", "", 10, () => {}, "cols") !== null).toBe((want as { oneOf: boolean }).oneOf);
       } finally {
         h.destroy();

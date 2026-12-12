@@ -13,7 +13,7 @@ use wasm_bindgen::prelude::*;
 use crate::codes::{encode_notice, position};
 use crate::effect::{WireCondition, WireFilter, WireSortColumn, WireTextQuery, sort_columns};
 use crate::grid::to_js;
-use crate::grouping::{WireAggregateValue, WireOutline};
+use crate::grouping::{WireAggregateValue, WireBucket, WireOutline};
 
 /// A figure as a backend gives it: a number, text, or `null` for a blank.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -58,6 +58,8 @@ fn text(value: &Value) -> Option<String> {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WireScope {
     pub levels: Vec<u64>,
+    /// Each level's bucket, or `null` for one that groups by value.
+    pub buckets: Vec<Option<WireBucket>>,
     pub values: Vec<WireAggregateValue>,
     pub slicers: Vec<WireCondition>,
     pub filter: WireFilter,
@@ -116,6 +118,14 @@ impl From<&Batch> for WireBatch {
             stamp: batch.stamp.0 as f64,
             scope: WireScope {
                 levels: scope.levels.iter().map(|k| k.0).collect(),
+                buckets: (scope.buckets.iter())
+                    .map(|b| {
+                        b.as_ref().map(|b| WireBucket {
+                            name: b.name.clone(),
+                            params: b.params.clone(),
+                        })
+                    })
+                    .collect(),
                 values: (scope.values.iter())
                     .map(|v| WireAggregateValue {
                         field: v.field.map(|k| k.0),

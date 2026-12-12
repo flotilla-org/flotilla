@@ -2,8 +2,8 @@
 //! Action or setting is a few lines here plus its call in `web/src`.
 
 use binnacle_core::{
-    Action, Aggregate, AggregateValue, AxisConfig, Depth, Form, Grid, Key, Outline, PointerEvent,
-    TextQuery, Totals, Viewport,
+    Action, Aggregate, AggregateValue, AxisConfig, BucketKind, Depth, Form, Grid, Key, Outline,
+    PointerEvent, TextQuery, Totals, Viewport,
 };
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
@@ -18,7 +18,7 @@ use crate::codes::{self, axis, focus_step, position};
 use crate::effect::{
     WireCondition, WireFindMatch, WireFindQuery, WireStamped, WireTextQuery, WireViewSpec,
 };
-use crate::grouping::{WireAggregate, WireAggregateValue, WireOutline};
+use crate::grouping::{WireAggregate, WireAggregateValue, WireBucket, WireOutline};
 use crate::snapshot::{Encoded, encode};
 use crate::testing;
 
@@ -475,6 +475,17 @@ impl WebGrid {
             .map(|a| Aggregate::new(a.name).with_params(a.params))
             .collect();
         self.grid.set_aggregates(axis(a), Key(key), aggregates);
+        Ok(())
+    }
+
+    /// The buckets the Table Source offers a level over `key` (an item of
+    /// the other axis) when grouping axis `a`: `{ name, params? }` objects,
+    /// `params` naming the parameters each takes.
+    pub fn set_buckets(&mut self, a: u8, key: u64, buckets: JsValue) -> Result<(), JsError> {
+        let buckets: Vec<WireBucket> = serde_wasm_bindgen::from_value(buckets)
+            .map_err(|e| JsError::new(&format!("binnacle: not a list of buckets: {e}")))?;
+        let buckets = buckets.into_iter().map(BucketKind::from).collect();
+        self.grid.set_buckets(axis(a), Key(key), buckets);
         Ok(())
     }
 

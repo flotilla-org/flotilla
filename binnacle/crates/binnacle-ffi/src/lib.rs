@@ -19,19 +19,19 @@ pub use layer::*;
 use binnacle_layout::{IdTable, JsonId, Layout};
 
 use binnacle_core::{
-    Action, Aggregate, AggregateValue, Align, Axis, AxisConfig, AxisView, Button, ChangeNotice,
-    Compared, Comparison, Condition, ConditionKind, ConditionState, Cursor, Depth, DropTarget,
-    Edge, EditEnd, Effect, ExceptCapped, Expand, FilterSpec, FindDirection, FindMatch, FindQuery,
-    FocusEnd, FocusStep, Form, Grid, GroupOf, Grouping, HeaderClick, HeaderPlacement, ItemKind,
-    Key, Level, Located, Mode, Modifiers, MoveRefusal, OpenState, Outline, Placement, Placements,
-    PointerEvent, PointerKind, Rect, Scalar, Searched, SelectionUnit, SetPosition, SortColumn,
-    SortDirection, SortSpec, Stamped, StripItem, Support, TextQuery, TextSupport, Totals, Value,
-    ViewEdit, ViewSpec, Viewport,
+    Action, Aggregate, AggregateValue, Align, Axis, AxisConfig, AxisView, Bucket, BucketKind,
+    Button, ChangeNotice, Compared, Comparison, Condition, ConditionKind, ConditionState, Cursor,
+    Depth, DropTarget, Edge, EditEnd, Effect, ExceptCapped, Expand, FilterSpec, FindDirection,
+    FindMatch, FindQuery, FocusEnd, FocusStep, Form, Grid, GroupOf, Grouping, HeaderClick,
+    HeaderPlacement, ItemKind, Key, Level, Located, Mode, Modifiers, MoveRefusal, OpenState,
+    Outline, Placement, Placements, PointerEvent, PointerKind, Rect, Scalar, Searched,
+    SelectionUnit, SetPosition, SortColumn, SortDirection, SortSpec, Stamped, StripItem, Support,
+    TextQuery, TextSupport, Totals, Value, ViewEdit, ViewSpec, Viewport,
 };
 
 /// The version of the ABI `binnacle.h` describes; see the header for when it
 /// changes.
-pub const BINNACLE_ABI_VERSION: u32 = 29;
+pub const BINNACLE_ABI_VERSION: u32 = 30;
 
 pub const BINNACLE_EDGE_LEADING: u32 = 0;
 pub const BINNACLE_EDGE_TRAILING: u32 = 1;
@@ -317,9 +317,10 @@ pub struct BinnacleGrid {
     /// The last Snapshot's slicers, levels per axis and values, with their
     /// states, and the aggregates each header's item offers.
     listed_slicers: (CConditions, Vec<BinnacleListedCondition>),
-    listed_levels: [Vec<BinnacleListedLevel>; 2],
+    listed_levels: [(CLevels, Vec<BinnacleListedLevel>); 2],
     listed_values: (CValues, Vec<BinnacleListedValue>),
-    offered: [CAggregates; 2],
+    offered: [CNamed<BinnacleAggregate>; 2],
+    offered_buckets: [CNamed<BinnacleBucket>; 2],
     /// The last polled Effect's Find Query text and Keys, and the last
     /// Snapshot's.
     find_effect: (String, Vec<u64>),
@@ -400,25 +401,79 @@ impl CValues {
     }
 }
 
-/// Offered aggregates in C form, one list per header, with the names they
-/// point into.
-#[derive(Default)]
-struct CAggregates {
-    texts: String,
-    params: Vec<BinnacleText>,
-    items: Vec<BinnacleAggregate>,
+/// A name with its parameters, as an aggregate or a bucket has.
+trait Named {
+    fn name(&self) -> &str;
+    fn params(&self) -> &[String];
 }
 
-impl CAggregates {
-    /// Replaces the contents with `lists`, one per header, and returns
-    /// where each list starts in `items` and how long it is.
-    fn fill(&mut self, lists: &[&[Aggregate]]) -> Vec<(usize, usize)> {
+macro_rules! named {
+    ($($ty:ty),*) => {$(
+        impl Named for $ty {
+            fn name(&self) -> &str {
+                &self.name
+            }
+            fn params(&self) -> &[String] {
+                &self.params
+            }
+        }
+    )*};
+}
+named!(Aggregate, Bucket, BucketKind);
+
+/// The C form of a [`Named`]: its name, and its parameters' texts.
+trait NamedC {
+    fn named(name: BinnacleText, params: *const BinnacleText, params_len: usize) -> Self;
+}
+
+impl NamedC for BinnacleAggregate {
+    fn named(name: BinnacleText, params: *const BinnacleText, params_len: usize) -> Self {
+        BinnacleAggregate {
+            name,
+            params,
+            params_len,
+        }
+    }
+}
+
+impl NamedC for BinnacleBucket {
+    fn named(name: BinnacleText, params: *const BinnacleText, params_len: usize) -> Self {
+        BinnacleBucket {
+            name,
+            params,
+            params_len,
+        }
+    }
+}
+
+/// Offered aggregates or buckets in C form, in lists, with the names and
+/// parameters they point into.
+pub(crate) struct CNamed<T> {
+    texts: String,
+    params: Vec<BinnacleText>,
+    items: Vec<T>,
+}
+
+impl<T> Default for CNamed<T> {
+    fn default() -> Self {
+        CNamed {
+            texts: String::new(),
+            params: Vec::new(),
+            items: Vec::new(),
+        }
+    }
+}
+
+impl<T: NamedC> CNamed<T> {
+    /// Replaces the contents with `lists` and returns where each list
+    /// starts in `items` and how long it is.
+    fn fill<N: Named>(&mut self, lists: &[&[N]]) -> Vec<(usize, usize)> {
         self.texts.clear();
         self.params.clear();
         self.items.clear();
         for a in lists.iter().flat_map(|l| l.iter()) {
-            self.texts.push_str(&a.name);
-            a.params.iter().for_each(|p| self.texts.push_str(p));
+            self.texts.push_str(a.name());
+            a.params().iter().for_each(|p| self.texts.push_str(p));
         }
         let mut at = 0;
         let texts = &self.texts;
@@ -429,20 +484,16 @@ impl CAggregates {
         };
         let mut names = Vec::new();
         for a in lists.iter().flat_map(|l| l.iter()) {
-            names.push(text(&a.name));
-            self.params.extend(a.params.iter().map(|p| text(p)));
+            names.push(text(a.name()));
+            self.params.extend(a.params().iter().map(|p| text(p)));
         }
         let mut first = 0;
         let params = &self.params;
         let all = lists.iter().flat_map(|l| l.iter());
         self.items.extend(all.zip(names).map(|(a, name)| {
             let ps = params.as_ptr().wrapping_add(first);
-            first += a.params.len();
-            BinnacleAggregate {
-                name,
-                params: ps,
-                params_len: a.params.len(),
-            }
+            first += a.params().len();
+            T::named(name, ps, a.params().len())
         }));
         let mut start = 0;
         (lists.iter())
@@ -451,6 +502,42 @@ impl CAggregates {
                 (start - l.len(), l.len())
             })
             .collect()
+    }
+
+    /// Item `at`, where [`CNamed::fill`] put it.
+    fn at(&self, at: usize) -> *const T {
+        self.items.as_ptr().wrapping_add(at)
+    }
+}
+
+/// Levels in C form, with the buckets they point to.
+#[derive(Default)]
+struct CLevels {
+    buckets: CNamed<BinnacleBucket>,
+    items: Vec<BinnacleLevel>,
+}
+
+impl CLevels {
+    /// Replaces the contents with `levels`.
+    fn fill<'a>(&mut self, levels: impl IntoIterator<Item = &'a Level>) {
+        let levels: Vec<&Level> = levels.into_iter().collect();
+        let buckets: Vec<&[Bucket]> = (levels.iter())
+            .map(|l| l.bucket().map_or(&[][..], slice::from_ref))
+            .collect();
+        let spans = self.buckets.fill(&buckets);
+        self.items.clear();
+        self.items
+            .extend(levels.into_iter().zip(spans).map(|(l, (at, len))| {
+                let bucket = if len == 0 {
+                    std::ptr::null()
+                } else {
+                    self.buckets.at(at)
+                };
+                BinnacleLevel {
+                    bucket,
+                    ..BinnacleLevel::from(l)
+                }
+            }));
     }
 }
 
@@ -580,9 +667,9 @@ struct CView {
     quick_keys: [Vec<u64>; 2],
     conditions: [CConditions; 2],
     hidden: [Vec<u64>; 2],
-    /// The grouping: each axis's levels and except Keys, the values with
-    /// their aggregates' texts, and the slicers.
-    levels: [Vec<BinnacleLevel>; 2],
+    /// The grouping: each axis's levels with their buckets and except
+    /// Keys, the values with their aggregates' texts, and the slicers.
+    levels: [CLevels; 2],
     excepts: [Vec<u64>; 2],
     aggregates: CValues,
     slicers: CConditions,
@@ -650,16 +737,15 @@ impl CView {
         let mut c = BinnacleGrouping::default();
         for axis in Axis::ALL {
             let levels = &mut self.levels[axis.index()];
-            levels.clear();
-            levels.extend(grouping.levels(axis).iter().map(BinnacleLevel::from));
+            levels.fill(grouping.levels(axis));
             let g = grouping.axis(axis);
             let except = &mut self.excepts[axis.index()];
             except.clear();
             except.extend(g.expand.except.iter().map(|k| k.0));
             let (expand_all, expand_depth) = depth_to_c(g.expand.depth);
             c.axes[axis.index()] = BinnacleGroupedAxis {
-                levels: levels.as_ptr(),
-                levels_len: levels.len(),
+                levels: levels.items.as_ptr(),
+                levels_len: levels.items.len(),
                 grand_total: placement_tag(g.grand_total),
                 form: form_tag(g.form),
                 expand_all,
@@ -848,6 +934,8 @@ pub struct BinnacleHeader {
     pub support: u32,
     pub aggregates: *const BinnacleAggregate,
     pub aggregates_len: usize,
+    pub buckets: *const BinnacleBucket,
+    pub buckets_len: usize,
 }
 
 impl Default for BinnacleHeader {
@@ -862,6 +950,8 @@ impl Default for BinnacleHeader {
             support: 0,
             aggregates: std::ptr::null(),
             aggregates_len: 0,
+            buckets: std::ptr::null(),
+            buckets_len: 0,
         }
     }
 }
@@ -879,6 +969,26 @@ pub struct BinnacleAggregate {
 impl Default for BinnacleAggregate {
     fn default() -> Self {
         BinnacleAggregate {
+            name: BinnacleText::default(),
+            params: std::ptr::null(),
+            params_len: 0,
+        }
+    }
+}
+
+/// A bucket a level groups by, or one the Table Source offers, with its
+/// parameters or their names.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BinnacleBucket {
+    pub name: BinnacleText,
+    pub params: *const BinnacleText,
+    pub params_len: usize,
+}
+
+impl Default for BinnacleBucket {
+    fn default() -> Self {
+        BinnacleBucket {
             name: BinnacleText::default(),
             params: std::ptr::null(),
             params_len: 0,
@@ -1217,11 +1327,23 @@ pub struct BinnacleTotals {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BinnacleLevel {
     pub kind: u32,
     pub field: u64,
     pub subtotal: u32,
+    pub bucket: *const BinnacleBucket,
+}
+
+impl Default for BinnacleLevel {
+    fn default() -> Self {
+        BinnacleLevel {
+            kind: 0,
+            field: 0,
+            subtotal: 0,
+            bucket: std::ptr::null(),
+        }
+    }
 }
 
 #[repr(C)]
@@ -2098,12 +2220,13 @@ fn placement_tag(placement: Placement) -> u32 {
 }
 
 impl From<&Level> for BinnacleLevel {
+    /// The level with its bucket NULL: [`CLevels`] points it at one.
     fn from(level: &Level) -> Self {
         #[allow(unreachable_patterns)] // Levels added to the Grid later are OTHER.
         let (kind, field, subtotal) = match level {
-            Level::Field { field, subtotal } => {
-                (BINNACLE_LEVEL_FIELD, field.0, placement_tag(*subtotal))
-            }
+            Level::Field {
+                field, subtotal, ..
+            } => (BINNACLE_LEVEL_FIELD, field.0, placement_tag(*subtotal)),
             Level::Values => (BINNACLE_LEVEL_VALUES, 0, BINNACLE_PLACEMENT_OFF),
             _ => (BINNACLE_LEVEL_OTHER, 0, BINNACLE_PLACEMENT_OFF),
         };
@@ -2111,23 +2234,55 @@ impl From<&Level> for BinnacleLevel {
             kind,
             field,
             subtotal,
+            bucket: std::ptr::null(),
         }
     }
 }
 
 impl BinnacleLevel {
-    /// The level, or `None` if its kind or placement is unknown; a VALUES
-    /// level ignores both of its other fields.
-    fn to_core(self) -> Option<Level> {
+    /// The level, or `None` if its kind or placement is unknown or its
+    /// bucket's text is not UTF-8; a VALUES level ignores its other fields.
+    ///
+    /// # Safety
+    /// A non-NULL `bucket` is valid for a read, and as [`bucket_in`]
+    /// requires.
+    unsafe fn to_core(self) -> Option<Level> {
         match self.kind {
             BINNACLE_LEVEL_FIELD => Some(Level::Field {
                 field: Key(self.field),
                 subtotal: placement(self.subtotal)?,
+                // SAFETY: the caller's contract.
+                bucket: match unsafe { self.bucket.as_ref() } {
+                    // SAFETY: the caller's contract.
+                    Some(b) => Some(unsafe { bucket_in(b) }?),
+                    None => None,
+                },
             }),
             BINNACLE_LEVEL_VALUES => Some(Level::Values),
             _ => None,
         }
     }
+}
+
+/// A bucket from C, or `None` if its name or a parameter is not UTF-8.
+///
+/// # Safety
+/// A non-NULL `name.data` is valid for `name.len` reads, a non-NULL
+/// `params` for `params_len`, and each parameter's `data` as `name.data`
+/// is.
+unsafe fn bucket_in(bucket: &BinnacleBucket) -> Option<Bucket> {
+    let text = |t: BinnacleText| {
+        // SAFETY: the caller's contract.
+        let bytes = unsafe { borrowed(t.data, t.len) };
+        std::str::from_utf8(bytes).ok().map(str::to_owned)
+    };
+    // SAFETY: the caller's contract.
+    let params = unsafe { borrowed(bucket.params, bucket.params_len) };
+    let params = params
+        .iter()
+        .map(|&p| text(p))
+        .collect::<Option<Vec<_>>>()?;
+    Some(Bucket::new(text(bucket.name)?, params))
 }
 
 impl BinnacleAggregateValue {
@@ -2164,7 +2319,8 @@ impl BinnacleGrouping {
     /// UTF-8.
     ///
     /// # Safety
-    /// Each non-NULL `levels` is valid for `levels_len` reads, `except` for
+    /// Each non-NULL `levels` is valid for `levels_len` reads (each as
+    /// [`BinnacleLevel::to_core`] requires), `except` for
     /// `except_len`, `values` for `values_len` (each aggregate as
     /// [`BinnacleAggregateValue::to_core`] requires) and `slicers` for
     /// `slicers_len` (each as [`BinnacleCondition::to_core`] requires).
@@ -2175,7 +2331,8 @@ impl BinnacleGrouping {
             // SAFETY: the caller's contract.
             *grouping.levels_mut(axis) = unsafe { borrowed(a.levels, a.levels_len) }
                 .iter()
-                .map(|l| l.to_core())
+                // SAFETY: the caller's contract.
+                .map(|l| unsafe { l.to_core() })
                 .collect::<Option<Vec<_>>>()?;
             let depth = match a.expand_all {
                 0 => Depth::Levels(a.expand_depth),
@@ -2381,6 +2538,7 @@ impl BinnacleGrid {
             listed_levels: Default::default(),
             listed_values: Default::default(),
             offered: Default::default(),
+            offered_buckets: Default::default(),
             find_effect: Default::default(),
             find_snapshot: Default::default(),
             move_keys: Vec::new(),
@@ -3152,16 +3310,24 @@ impl BinnacleGrid {
             let offered: Vec<&[Aggregate]> = (placed.iter())
                 .map(|h| h.key.map_or(&[][..], |k| snap.aggregates(axis.other(), k)))
                 .collect();
+            let bucketed: Vec<&[BucketKind]> = (placed.iter())
+                .map(|h| h.key.map_or(&[][..], |k| snap.buckets(axis.other(), k)))
+                .collect();
             let c = &mut self.offered[axis.index()];
             let spans = c.fill(&offered);
-            headers.extend(placed.into_iter().zip(spans).map(|(h, (at, len))| {
+            let b = &mut self.offered_buckets[axis.index()];
+            let bucket_spans = b.fill(&bucketed);
+            let all = placed.into_iter().zip(spans).zip(bucket_spans);
+            headers.extend(all.map(|((h, (at, len)), (b_at, b_len))| {
                 let support = h
                     .key
                     .map_or(0, |k| support_bits(snap.support(axis.other(), k)));
                 BinnacleHeader {
                     support,
-                    aggregates: c.items.as_ptr().wrapping_add(at),
+                    aggregates: c.at(at),
                     aggregates_len: len,
+                    buckets: b.at(b_at),
+                    buckets_len: b_len,
                     ..BinnacleHeader::from(h)
                 }
             }));
@@ -3189,16 +3355,16 @@ impl BinnacleGrid {
                     condition,
                 }
             }));
-            let levels = &mut self.listed_levels[axis.index()];
+            let listed = snap.levels(axis);
+            let (c, levels) = &mut self.listed_levels[axis.index()];
+            c.fill(listed.iter().map(|(l, _)| l));
             levels.clear();
-            levels.extend(
-                snap.levels(axis)
-                    .iter()
-                    .map(|(l, state)| BinnacleListedLevel {
-                        state: state_tag(*state),
-                        level: BinnacleLevel::from(l),
-                    }),
-            );
+            levels.extend(listed.iter().zip(&c.items).map(|((_, state), &level)| {
+                BinnacleListedLevel {
+                    state: state_tag(*state),
+                    level,
+                }
+            }));
         }
         let slicers = snap.slicers();
         let (c, states) = &mut self.listed_slicers;
@@ -3320,7 +3486,7 @@ impl BinnacleGrid {
             let strip = &self.strips[axis.index()];
             let headers = &self.headers[axis.index()];
             let listed = &self.listed_states[axis.index()];
-            let levels = &self.listed_levels[axis.index()];
+            let levels = &self.listed_levels[axis.index()].1;
             let picked = &self.picked[axis.index()];
             let hidden = &self.hidden_listed[axis.index()];
             let runs = &self.runs[axis.index()];
@@ -4500,6 +4666,33 @@ pub unsafe extern "C" fn binnacle_grid_set_aggregates(
     unsafe {
         with_handle(grid, |h| {
             h.grid.set_aggregates(axis(axis_tag)?, Key(key), list?);
+            Some(())
+        })
+    }
+}
+
+/// # Safety
+/// `grid` is NULL or a live handle; a non-NULL `buckets` is valid for `len`
+/// reads, each name and parameter for its `len` and each `params` for its
+/// `params_len`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn binnacle_grid_set_buckets(
+    grid: *mut BinnacleGrid,
+    axis_tag: u32,
+    key: u64,
+    buckets: *const BinnacleBucket,
+    len: usize,
+) -> i32 {
+    // SAFETY: the caller's contract.
+    let list: Option<Vec<BucketKind>> = unsafe { borrowed(buckets, len) }
+        .iter()
+        // SAFETY: the caller's contract.
+        .map(|b| unsafe { bucket_in(b) }.map(|b| BucketKind::new(b.name, b.params)))
+        .collect();
+    // SAFETY: the caller's contract.
+    unsafe {
+        with_handle(grid, |h| {
+            h.grid.set_buckets(axis(axis_tag)?, Key(key), list?);
             Some(())
         })
     }

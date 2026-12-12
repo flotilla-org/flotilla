@@ -25,6 +25,7 @@ import type {
 } from "./snapshot";
 import type {
   Aggregate,
+  BucketKind,
   AppliedAxisView,
   AppliedView,
   AxisMethods,
@@ -172,6 +173,8 @@ export interface ColumnSupport {
   native: boolean;
   /** The aggregates offered over the item while grouping, the count aside. */
   aggregates: Aggregate[];
+  /** The buckets a level on the item may group by. */
+  buckets: BucketKind[];
 }
 
 export interface FeedHooks<RowId = unknown, ColId = unknown> {
@@ -256,6 +259,7 @@ const NO_SUPPORT: ColumnSupport = {
   subtotals: { before: false, after: false },
   native: false,
   aggregates: [],
+  buckets: [],
 };
 
 const GONE: Located = { type: "Gone", suggest: null };
@@ -494,6 +498,7 @@ export function createFeed<RowId, ColId, V>(
       subtotals: { before: support.subtotals?.before ?? false, after: support.subtotals?.after ?? false },
       native: support.native ?? false,
       aggregates: support.aggregates ?? [],
+      buckets: support.buckets ?? [],
     };
   };
   const columnSupport = (id: ColId) => supportOf("rows", id);
@@ -517,6 +522,7 @@ export function createFeed<RowId, ColId, V>(
         (support.native ? SUPPORT.native : 0);
       grid?.set_support(AXIS_CODE[axis], key, flags | text | oneOf | compare);
       grid?.set_aggregates(AXIS_CODE[axis], key, support.aggregates);
+      grid?.set_buckets(AXIS_CODE[axis], key, support.buckets);
     }
   };
 
@@ -794,7 +800,7 @@ export function createFeed<RowId, ColId, V>(
   const levelIds = (level: Level<bigint>): Level<ColId> | undefined => {
     if ("values" in level) return level;
     const field = cols.interner.id(level.field);
-    return field === undefined ? undefined : { field, subtotal: level.subtotal };
+    return field === undefined ? undefined : { ...level, field };
   };
 
   const groupedAxisIds = <Id>(own: Axis<Id>, a: GroupedAxis<bigint>): GroupedAxis<Id> => ({
@@ -829,7 +835,7 @@ export function createFeed<RowId, ColId, V>(
 
   const groupingKeys = (g: Grouping<ColId, RowId, ColId>): KeyedGrouping => {
     const level = (l: Level<ColId>): Level<bigint> =>
-      "values" in l ? l : { field: cols.interner.key(l.field), subtotal: l.subtotal };
+      "values" in l ? l : { ...l, field: cols.interner.key(l.field) };
     const axis = <Id>(own: Axis<Id>, a: GroupedAxis<Id>): GroupedAxis<bigint> => ({
       grandTotal: a.grandTotal,
       form: a.form,

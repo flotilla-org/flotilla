@@ -38,8 +38,14 @@
 // each level column's cell text, nested outermost first, with Subtotals and
 // a Grand Total where the grouping places them. Values are the standard
 // aggregates: `count`, `distinct count` (of cell texts), and `sum`,
-// `average`, `minimum` and `maximum` of numbers (dates count as their
-// milliseconds); others are blank. Groups order by the one sort rule:
+// `average`, `minimum`, `maximum`, `median` and `percentile` (`p` from 0 to
+// 100, interpolating) of numbers (dates count as their milliseconds);
+// others are blank. A level with a bucket groups by the bucket each value
+// falls in, named by its start: `interval` over a column of dates (an ISO
+// 8601 duration, the calendar units starting in local time in its zone,
+// which `UTC`, a fixed offset or `Intl` resolves) and `width` over one of
+// numbers. A level with a bucket the column does not take is left out,
+// listed as not applied. Groups order by the one sort rule:
 // sorted by a column a value aggregates, by that value; by a level column,
 // by their text; else ascending. A Summary Item's row ID is a negative
 // number, stable for the source's life (the Grand Total's is -1, its
@@ -55,7 +61,8 @@
 // once, and a Leaf whose level value changed unmatched until the next View
 // Spec groups the rows again. Each column offers the aggregates it can take
 // (`count` and `distinct count` of any, the rest of numeric ones); a value
-// asking for another is left out, listed as not applied.
+// asking for another, or a `percentile` with no valid `p`, is left out,
+// listed as not applied.
 //
 // Slicers filter the rows before they group, on any column, shown or not,
 // grouped or not; with slicers and no levels the table is plain, sliced.
@@ -78,6 +85,8 @@ import { textRenderer } from "./renderers/text";
 import type {
   Aggregate,
   AggregateValue,
+  Bucket,
+  BucketKind,
   AppliedView,
   ChangeNotice,
   Condition,
@@ -101,6 +110,7 @@ import type {
 import { valueLabel as named } from "./labels";
 import { summaryLabel, valueName } from "./source";
 import { bridge } from "./wasm";
+import { intlZone } from "./zones";
 
 type WebMemory = InstanceType<ReturnType<typeof bridge>["WebMemory"]>;
 
@@ -313,7 +323,21 @@ const DIRECTION = { ascending: 0, descending: 1 } as const;
 
 /** The aggregates any column takes, and those a column of numbers (or dates) takes too. */
 const COUNTS: readonly Aggregate[] = [{ name: "count" }, { name: "distinct count" }];
-const NUMBERS: readonly Aggregate[] = [...COUNTS, ...["sum", "average", "minimum", "maximum"].map((name) => ({ name }))];
+const NUMBERS: readonly Aggregate[] = [
+  ...COUNTS,
+  ...["sum", "average", "minimum", "maximum", "median"].map((name) => ({ name })),
+  { name: "percentile", params: ["p"] },
+];
+/** The buckets a level over a column of dates, or of numbers, groups by. */
+const INTERVAL: BucketKind = { name: "interval", params: ["duration", "zone"] };
+const WIDTH: BucketKind = { name: "width", params: ["width", "origin"] };
+
+/** Whether a value's parameters suit its aggregate: `percentile`'s `p` a number from 0 to 100. */
+function validParams(v: AggregateValue<unknown>): boolean {
+  if (v.aggregate !== "percentile") return true;
+  const p = v.params?.[0] ?? "";
+  return /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(p) && Number(p) >= 0 && Number(p) <= 100;
+}
 
 /** Why `RegExp` rejects `query`'s pattern, without its preamble; `undefined` if it takes it. */
 function invalid(query: TextMatch): string | undefined {
@@ -544,6 +568,17 @@ export function fromRows<R extends object>(
     if (!index.has(id)) return [];
     return rows.every((r) => r[id] == null || numeric(r[id]) !== undefined) ? NUMBERS : COUNTS;
   };
+  /** What a column's values compare as, filterable or not: `null` if they are neither all numbers nor all dates. */
+  const kindOf = (id: ColId): Compared | null => comparedOf(rows.map((r) => r[id]));
+  /** The buckets a level over column `id` may group by. */
+  const bucketsOf = (id: ColId): BucketKind[] => {
+    if (!groupable(id)) return [];
+    const kind = kindOf(id);
+    return kind === "dates" ? [INTERVAL] : kind === "numbers" ? [WIDTH] : [];
+  };
+  /** Whether a level over column `id` groups by `bucket`: one the column offers, its parameters valid and its zone known. */
+  const takesBucket = (id: ColId, bucket: Bucket) =>
+    bucketsOf(id).some((b) => b.name === bucket.name) && memory().takes_bucket(bucket, kindOf(id) === "dates");
   /** Whether a condition of the rows acts on the groups, after aggregating: a comparison on a column a value aggregates, while grouped. */
   const later = (c: Condition<Col>) =>
     levels.length > 0 && c.kind.type === "Compare" && (grouping?.values.some((v) => v.field === c.id) ?? false);
@@ -560,6 +595,7 @@ export function fromRows<R extends object>(
     if (wasm) return wasm;
     wasm = new (bridge().WebMemory)(rows.length, columns.length);
     wasm.refuse_sorted_moves(options.sortedMoves === "refuse");
+    wasm.set_zones(intlZone);
     return wasm;
   };
   const tell = (notice: ChangeNotice, axis: "rows" | "cols" = "rows") => {
@@ -867,6 +903,7 @@ export function fromRows<R extends object>(
         Float64Array.from(numbers, (n) => n ?? 0),
         Uint8Array.from(numbers, (n) => (n === undefined ? 1 : 0)),
       );
+      if (kindOf(id) === "dates") m.stage_dates(index.get(id)!);
     }
   };
 
@@ -1115,8 +1152,10 @@ export function fromRows<R extends object>(
     return asked.flatMap((l): Level<ColId>[] => {
       if ("values" in l) return [l];
       if (!isBase(l.field) || !groupable(l.field) || seen.has(l.field)) return [];
+      if (l.bucket && !takesBucket(l.field, l.bucket)) return [];
       seen.add(l.field);
-      return [{ field: l.field, subtotal: l.subtotal }];
+      const level = { field: l.field, subtotal: l.subtotal };
+      return [l.bucket ? { ...level, bucket: { name: l.bucket.name, params: [...l.bucket.params] } } : level];
     });
   };
 
@@ -1148,6 +1187,7 @@ export function fromRows<R extends object>(
           pivot: group && options.pivots === true,
           subtotals: { before: true, after: true },
           aggregates: isBase(by) ? [...aggregatesOf(by)] : [],
+          buckets: isBase(by) ? bucketsOf(by) : [],
         };
       },
       distinct: (by, { search, limit, narrow }) =>
@@ -1261,7 +1301,7 @@ export function fromRows<R extends object>(
       const offered = (v: AggregateValue<Col>): v is AggregateValue<ColId> =>
         v.field === null
           ? v.aggregate === "count"
-          : isBase(v.field) && aggregatesOf(v.field).some((a) => a.name === v.aggregate);
+          : isBase(v.field) && aggregatesOf(v.field).some((a) => a.name === v.aggregate) && validParams(v);
       grouping =
         !grouped() && slicers.length === 0
           ? null

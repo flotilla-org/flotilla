@@ -7,12 +7,14 @@
 //! for what the items shown need, a batch per frame. Memory grows with the
 //! groups open, never with the rows.
 
+mod bucket;
 mod layer;
 mod memory;
 mod query;
 
+pub use bucket::{Zones, buckets_by};
 pub use layer::{CACHE, GroupingLayer, SUMMARY_KEY_BIT, Summary, SummaryId, settle};
-pub use memory::{Figure, GroupedMemory, Item, MemoryAggregates, Window};
+pub use memory::{Figure, GroupedMemory, Item, MemoryAggregates, Reading, Window};
 pub use query::{
     AggregateBackend, Answer, Batch, Body, GroupRow, Path, PathKey, Request, RequestId, Scope,
     Stamp, Want, having,

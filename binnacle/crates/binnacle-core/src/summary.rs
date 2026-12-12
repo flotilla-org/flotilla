@@ -30,15 +30,30 @@ impl Grid {
     }
 
     /// The drill-down for the cell with `row` and `col`, if either is a
-    /// Summary Item whose outline the Grid holds.
+    /// Summary Item whose outline the Grid holds. A group of a bucketed
+    /// level names a range its value cannot say, so a path through one has
+    /// none.
     pub(crate) fn drill_down(&self, row: Key, col: Key) -> Option<DrillDown> {
         let grouping = self.view.applied.grouping.as_ref()?;
         let outlines = [(Axis::Rows, row), (Axis::Cols, col)]
-            .map(|(axis, key)| self.outline_by_key(axis, key));
-        if !outlines.iter().flatten().any(|o| o.kind.is_summary()) {
+            .map(|(axis, key)| (axis, self.outline_by_key(axis, key)));
+        if !outlines
+            .iter()
+            .any(|(_, o)| o.is_some_and(|o| o.kind.is_summary()))
+        {
             return None;
         }
-        let paths = (outlines.into_iter().flatten()).flat_map(Outline::groups);
+        let bucketed = |axis: Axis, field: Key| {
+            (grouping.levels(axis).iter())
+                .any(|l| l.field_key() == Some(field) && l.bucket().is_some())
+        };
+        let through = |(axis, o): &(Axis, Option<&Outline>)| {
+            o.is_some_and(|o| o.groups().any(|g| bucketed(*axis, g.field)))
+        };
+        if outlines.iter().any(through) {
+            return None;
+        }
+        let paths = (outlines.into_iter().filter_map(|(_, o)| o)).flat_map(Outline::groups);
         let conditions = (grouping.slicers.iter().cloned())
             .chain(paths.map(|g| Condition::one_of(g.field, vec![g.value.clone()])))
             .collect();

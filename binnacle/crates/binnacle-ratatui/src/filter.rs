@@ -2093,19 +2093,35 @@ fn sort_text(content: &impl Content, axis: Axis, column: &SortColumn) -> String 
 /// A level of `axis`'s grouping for its chip: `Grouped by port` on the
 /// rows, `Pivoted by port` on the columns, with where its Subtotal goes.
 fn level_text(content: &impl Content, axis: Axis, level: &Level) -> String {
-    let Level::Field { field, subtotal } = level else {
+    let Level::Field {
+        field,
+        subtotal,
+        bucket,
+    } = level
+    else {
         return "Values level".into();
     };
     let by = match axis {
         Axis::Rows => "Grouped by",
         Axis::Cols => "Pivoted by",
     };
-    let name = label(content, Axis::Rows, *field);
+    let mut name = label(content, Axis::Rows, *field);
+    if let Some(bucket) = bucket {
+        name = format!("{name} per {}", bucket_text(bucket));
+    }
     match subtotal {
         Placement::Before => format!("{by} {name} (Subtotal before)"),
         Placement::After => format!("{by} {name} (Subtotal after)"),
         _ => format!("{by} {name}"),
     }
+}
+
+/// A bucket as a chip names it: `interval PT1H UTC`, `width 10`.
+pub(crate) fn bucket_text(bucket: &binnacle_core::Bucket) -> String {
+    std::iter::once(bucket.name.as_str())
+        .chain(bucket.params.iter().map(String::as_str))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Puts a chip for each of `axis`'s `listed` conditions.

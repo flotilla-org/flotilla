@@ -7,17 +7,18 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use binnacle_core::{
-    Aggregate, AggregateValue, Axis, AxisView, ChangeNotice, Compared, Comparison, Condition,
-    ConditionKind, ConditionTree, Distinct, DistinctQuery, FilterSpec, FindDirection, FindMatch,
-    FindQuery, GRAND_TOTAL, Grouping, ItemKind, Key, Level, Located, MoveRefusal, Outline,
-    Placement, Placements, Position, Scalar, SortColumn, SortDirection, SortSpec, Support,
-    TextSupport, Totals, Value, ViewSpec,
+    Aggregate, AggregateValue, Axis, AxisView, Bucket, BucketKind, ChangeNotice, Compared,
+    Comparison, Condition, ConditionKind, ConditionTree, Distinct, DistinctQuery, FilterSpec,
+    FindDirection, FindMatch, FindQuery, GRAND_TOTAL, Grouping, ItemKind, Key, Level, Located,
+    MoveRefusal, Outline, Placement, Placements, Position, Scalar, SortColumn, SortDirection,
+    SortSpec, Support, TextSupport, Totals, Value, ViewSpec,
 };
 use binnacle_memory::{
     FindCount, FindStep, MemorySource, MovePolicy, Moved, PumpSource, TextMatcher, Viewed,
     compare_f64,
 };
 
+use crate::bucket::{Bucketing, Zones};
 use crate::layer::{GroupingLayer, SUMMARY_KEY_BIT, Summary, SummaryId, settle};
 use crate::query::{
     AggregateBackend, Answer, Batch, Body, GroupRow, Path, PathKey, Scope, Stamp, Want, having,
@@ -45,14 +46,14 @@ impl Figure {
 
 /// One group of rows, and the groups of the next level within it.
 #[derive(Default)]
-struct Bucket {
+struct Group {
     value: Option<Value>,
     /// The rows in the group, as indices into the rows in view.
     rows: Vec<usize>,
     /// The first of them.
     first: usize,
     leaves: Vec<Key>,
-    kids: Vec<Bucket>,
+    kids: Vec<Group>,
     index: HashMap<Value, usize>,
     figures: Vec<Figure>,
     /// On a pivot, the rows of a row group under each column group, by its
@@ -61,17 +62,17 @@ struct Bucket {
     cells: Vec<(Path, Vec<Figure>)>,
 }
 
-impl Bucket {
+impl Group {
     /// The group of `value` among this one's kids, made if new.
-    fn kid(&mut self, value: Value, row: usize) -> &mut Bucket {
+    fn kid(&mut self, value: Value, row: usize) -> &mut Group {
         let at = match self.index.get(&value) {
             Some(&at) => at,
             None => {
                 self.index.insert(value.clone(), self.kids.len());
-                self.kids.push(Bucket {
+                self.kids.push(Group {
                     value: Some(value),
                     first: row,
-                    ..Bucket::default()
+                    ..Group::default()
                 });
                 self.kids.len() - 1
             }
@@ -80,25 +81,112 @@ impl Bucket {
     }
 }
 
-/// The standard aggregate `value` of the rows `rows`: `value(field, i)` is
-/// row `i`'s value in a field and `number(field, i)` its number there.
-fn figure(
-    aggregate: &AggregateValue,
-    rows: &[usize],
-    value: &impl Fn(Key, usize) -> Value,
-    number: &impl Fn(Key, usize) -> Option<f64>,
-) -> Figure {
+/// What a grouped source reads its rows by, beyond their values: the zones
+/// its `interval` buckets name, and the field `first` and `last` order by
+/// where a value names none (the `time`-role field, say).
+#[derive(Clone, Debug, Default)]
+pub struct Reading {
+    pub zones: Zones,
+    pub time: Option<Key>,
+}
+
+/// How the rows are read while grouping: `value(field, i)` is row `i`'s
+/// value in a field, which counts count and an unbucketed level groups by,
+/// and `scalar(field, i)` its number or date there, which sums take and a
+/// bucket buckets; each row and column level's bucket, parsed.
+struct Read<'a> {
+    value: &'a dyn Fn(Key, usize) -> Value,
+    scalar: &'a dyn Fn(Key, usize) -> Option<Scalar>,
+    levels: &'a [Option<Bucketing>],
+    columns: &'a [Option<Bucketing>],
+    time: Option<Key>,
+}
+
+impl Read<'_> {
+    fn number(&self, field: Key, i: usize) -> Option<f64> {
+        match (self.scalar)(field, i)? {
+            Scalar::Number(n) => Some(n),
+            Scalar::Date(_) => None,
+        }
+    }
+
+    /// The group row `i` is in at a level on `field` that `bucket` buckets.
+    fn group(&self, bucket: Option<&Option<Bucketing>>, field: Key, i: usize) -> Value {
+        match bucket {
+            Some(Some(b)) => b.group((self.scalar)(field, i)),
+            _ => (self.value)(field, i),
+        }
+    }
+}
+
+/// Each level's bucket parsed, `None` for an unbucketed one or one this
+/// source can't bucket by (which [`GroupedMemory`] leaves out).
+fn bucketings(buckets: &[Option<Bucket>], len: usize, zones: &Zones) -> Vec<Option<Bucketing>> {
+    (0..len)
+        .map(|i| (buckets.get(i)?.as_ref()).and_then(|b| Bucketing::parse(b, zones)))
+        .collect()
+}
+
+/// The percentile `p` (0 to 100) of `numbers`, interpolating between the
+/// closest ranks.
+fn percentile(mut numbers: Vec<f64>, p: f64) -> Figure {
+    numbers.retain(|x| !x.is_nan());
+    if numbers.is_empty() {
+        return Figure::Blank;
+    }
+    numbers.sort_by(|a, b| compare_f64(*a, *b));
+    let rank = p / 100.0 * (numbers.len() - 1) as f64;
+    let (lo, hi) = (rank.floor() as usize, rank.ceil() as usize);
+    let (a, b) = (numbers[lo], numbers[hi]);
+    Figure::Number(a + (b - a) * (rank - lo as f64))
+}
+
+/// `p` of a `percentile` value: a number from 0 to 100.
+fn percent(params: &[String]) -> Option<f64> {
+    let p: f64 = params.first()?.parse().ok()?;
+    (0.0..=100.0).contains(&p).then_some(p)
+}
+
+/// The field a `first` or `last` value orders by: its parameter, a field's
+/// Key, else `time`.
+fn ordering(params: &[String], time: Option<Key>) -> Option<Key> {
+    match params {
+        [] => time,
+        [key] => key.parse().ok().map(Key),
+        _ => None,
+    }
+}
+
+/// The aggregate `value` of the rows `rows`, read by `read`.
+fn figure(aggregate: &AggregateValue, rows: &[usize], read: &Read<'_>) -> Figure {
     let Some(field) = aggregate.field else {
         return match aggregate.aggregate.as_str() {
             "count" => Figure::Count(rows.len() as u64),
             _ => Figure::Blank,
         };
     };
-    let numbers = || rows.iter().filter_map(|&i| number(field, i));
+    let numbers = || rows.iter().filter_map(|&i| read.number(field, i));
     let present = || {
         rows.iter()
-            .map(|&i| value(field, i))
+            .map(|&i| (read.value)(field, i))
             .filter(|v| *v != Value::Blank)
+    };
+    // The first or last of the numbers, by the order field's values and
+    // then the rows' order; rows with no number or no order value skip.
+    let by_order = |last: bool| {
+        let Some(order) = ordering(&aggregate.params, read.time) else {
+            return Figure::Blank;
+        };
+        let ordered =
+            (rows.iter()).filter_map(|&i| Some(((read.scalar)(order, i)?, read.number(field, i)?)));
+        let pick = ordered.reduce(|a, b| {
+            let later = b.0.order(&a.0).unwrap_or(Ordering::Equal);
+            match (last, later) {
+                (false, Ordering::Less) | (true, Ordering::Greater | Ordering::Equal) => b,
+                _ => a,
+            }
+        });
+        pick.map_or(Figure::Blank, |(_, n)| Figure::Number(n))
     };
     let fold = |f: fn(f64, f64) -> f64| numbers().reduce(f).map_or(Figure::Blank, Figure::Number);
     match aggregate.aggregate.as_str() {
@@ -114,6 +202,13 @@ fn figure(
                 n => Figure::Number(sum / n as f64),
             }
         }
+        "first" => by_order(false),
+        "last" => by_order(true),
+        "median" => percentile(numbers().collect(), 50.0),
+        "percentile" => match percent(&aggregate.params) {
+            Some(p) => percentile(numbers().collect(), p),
+            None => Figure::Blank,
+        },
         _ => Figure::Blank,
     }
 }
@@ -147,21 +242,25 @@ pub struct MemoryAggregates {
     stamp: Stamp,
     scope: Scope,
     levels: usize,
-    root: Bucket,
+    root: Group,
     /// On a pivot, the column groups, by the column levels.
-    cols: Bucket,
+    cols: Group,
     /// Where each Leaf is: its group's path and its index there.
     places: HashMap<Key, (Path, u64)>,
     /// The rows grouped, the Leaves of groups left out included: the only
     /// rows an edit refigures over.
     grouped: HashSet<Key>,
+    /// Each row and column level's bucket, parsed.
+    buckets: [Vec<Option<Bucketing>>; 2],
+    time: Option<Key>,
 }
 
 impl MemoryAggregates {
     /// The groups of `rows`, the Leaf Keys in view order, for `batch`'s
     /// scope: `value(field, i)` is row `i`'s value in `field`, which groups
-    /// it and which counts count, and `number(field, i)` its number there,
-    /// which sums and averages take. The slicers, the scope's filter but its
+    /// it and which counts count, and `scalar(field, i)` its number or date
+    /// there, which sums and averages take and a bucket buckets, in the
+    /// zones `reading` resolves. The slicers, the scope's filter but its
     /// comparisons read after aggregating ([`having`]), the hidden Keys and
     /// the sort are the caller's to have applied to `rows`; those
     /// comparisons leave out the groups whose figures fail them here.
@@ -169,22 +268,36 @@ impl MemoryAggregates {
         batch: &Batch,
         rows: &[Key],
         value: impl Fn(Key, usize) -> Value,
-        number: impl Fn(Key, usize) -> Option<f64>,
+        scalar: impl Fn(Key, usize) -> Option<Scalar>,
+        reading: &Reading,
     ) -> Self {
         let scope = &batch.scope;
         let levels = scope.levels.len();
-        let (mut root, mut cols) = bucket(rows, scope, &value);
+        let buckets = [
+            bucketings(&scope.buckets, levels, &reading.zones),
+            bucketings(&scope.column_buckets, scope.columns.len(), &reading.zones),
+        ];
+        let read = Read {
+            value: &value,
+            scalar: &scalar,
+            levels: &buckets[0],
+            columns: &buckets[1],
+            time: reading.time,
+        };
+        let (mut root, mut cols) = bucket(rows, scope, &read);
+        finish(&mut root, 0, scope, &read);
+        finish_columns(&mut cols, &mut Vec::new(), &root, scope, &read);
         let mut aggregates = MemoryAggregates {
             stamp: batch.stamp,
             scope: scope.clone(),
             levels,
-            root: Bucket::default(),
-            cols: Bucket::default(),
+            root: Group::default(),
+            cols: Group::default(),
             places: HashMap::new(),
             grouped: rows.iter().copied().collect(),
+            buckets: buckets.clone(),
+            time: reading.time,
         };
-        finish(&mut root, 0, scope, &value, &number);
-        finish_columns(&mut cols, &mut Vec::new(), &root, scope, &value, &number);
         aggregates.root = root;
         aggregates.cols = cols;
         let mut path = Vec::new();
@@ -209,26 +322,33 @@ impl MemoryAggregates {
         &mut self,
         rows: &[Key],
         value: impl Fn(Key, usize) -> Value,
-        number: impl Fn(Key, usize) -> Option<f64>,
+        scalar: impl Fn(Key, usize) -> Option<Scalar>,
     ) {
         let kept: Vec<usize> = (0..rows.len())
             .filter(|&i| self.grouped.contains(&rows[i]))
             .collect();
         let keys: Vec<Key> = kept.iter().map(|&i| rows[i]).collect();
         let value = |field, j: usize| value(field, kept[j]);
-        let number = |field, j: usize| number(field, kept[j]);
+        let scalar = |field, j: usize| scalar(field, kept[j]);
+        let read = Read {
+            value: &value,
+            scalar: &scalar,
+            levels: &self.buckets[0],
+            columns: &self.buckets[1],
+            time: self.time,
+        };
         // Every group shown keeps its place, so no figure leaves one out now.
         let scope = Scope {
             filter: FilterSpec::default(),
             col_filter: FilterSpec::default(),
             ..self.scope.clone()
         };
-        let (mut fresh, mut cols) = bucket(&keys, &scope, &value);
-        finish(&mut fresh, 0, &scope, &value, &number);
-        finish_columns(&mut cols, &mut Vec::new(), &fresh, &scope, &value, &number);
+        let (mut fresh, mut cols) = bucket(&keys, &scope, &read);
+        finish(&mut fresh, 0, &scope, &read);
+        finish_columns(&mut cols, &mut Vec::new(), &fresh, &scope, &read);
         let empty = self.empty();
         // A group's figures and its cells, of no rows where none are left.
-        fn copy(old: &mut Bucket, new: Option<&Bucket>, empty: &[Figure]) {
+        fn copy(old: &mut Group, new: Option<&Group>, empty: &[Figure]) {
             old.figures = new.map_or_else(|| empty.to_vec(), |b| b.figures.clone());
             old.cells = new.map_or_else(Vec::new, |b| b.cells.clone());
             for kid in &mut old.kids {
@@ -245,7 +365,7 @@ impl MemoryAggregates {
     /// every column level: the Grand Total's cells.
     fn column_cells(&self) -> Vec<(Path, Vec<Figure>)> {
         fn walk(
-            bucket: &Bucket,
+            bucket: &Group,
             path: &mut Path,
             fields: &[Key],
             out: &mut Vec<(Path, Vec<Figure>)>,
@@ -276,9 +396,24 @@ impl MemoryAggregates {
     }
 
     /// Whether the Leaf `key` no longer belongs in the group holding it:
-    /// `value` gives its value now in each level's field.
-    pub fn regrouped(&self, key: Key, value: impl Fn(Key) -> Value) -> bool {
-        (self.path_of(key)).is_some_and(|path| path.iter().any(|(f, v)| value(*f) != *v))
+    /// `value` gives its value now in each level's field, and `scalar` its
+    /// number or date there, which a bucketed level buckets.
+    pub fn regrouped(
+        &self,
+        key: Key,
+        value: impl Fn(Key) -> Value,
+        scalar: impl Fn(Key) -> Option<Scalar>,
+    ) -> bool {
+        let Some(path) = self.path_of(key) else {
+            return false;
+        };
+        (path.iter().enumerate()).any(|(depth, (f, v))| {
+            let now = match self.buckets[0].get(depth) {
+                Some(Some(b)) => b.group(scalar(*f)),
+                _ => value(*f),
+            };
+            now != *v
+        })
     }
 
     /// The Group Item Keys above the item with `key`, outermost first, open
@@ -339,10 +474,15 @@ impl MemoryAggregates {
 
     /// The aggregates of no rows.
     fn empty(&self) -> Vec<Figure> {
-        let none = |_: Key, _: usize| Value::Blank;
-        let rows: &[usize] = &[];
+        let read = Read {
+            value: &|_, _| Value::Blank,
+            scalar: &|_, _| None,
+            levels: &[],
+            columns: &[],
+            time: None,
+        };
         (self.scope.values.iter())
-            .map(|v| figure(v, rows, &none, &|_, _| None))
+            .map(|v| figure(v, &[], &read))
             .collect()
     }
 
@@ -351,11 +491,11 @@ impl MemoryAggregates {
         self.stamp
     }
 
-    fn bucket(&self, path: &Path) -> Option<&Bucket> {
+    fn bucket(&self, path: &Path) -> Option<&Group> {
         walk(&self.root, path)
     }
 
-    fn row(&self, bucket: &Bucket, depth: usize) -> GroupRow<Figure> {
+    fn row(&self, bucket: &Group, depth: usize) -> GroupRow<Figure> {
         GroupRow {
             value: bucket.value.clone().unwrap_or(Value::Blank),
             children: match depth < self.levels {
@@ -372,16 +512,16 @@ impl MemoryAggregates {
 /// rows' indices and Leaf Keys in order, and on a pivot the column groups
 /// by the column levels, each row group holding the rows it shares with
 /// each column group.
-fn bucket(rows: &[Key], scope: &Scope, value: &impl Fn(Key, usize) -> Value) -> (Bucket, Bucket) {
-    let mut root = Bucket::default();
-    let mut cols = Bucket::default();
+fn bucket(rows: &[Key], scope: &Scope, read: &Read<'_>) -> (Group, Group) {
+    let mut root = Group::default();
+    let mut cols = Group::default();
     for (i, &row) in rows.iter().enumerate() {
         // On a pivot: each column group the row is in, outermost first.
         let mut across: Vec<Path> = Vec::new();
         let mut col = &mut cols;
         col.rows.push(i);
-        for &field in &scope.columns {
-            let v = value(field, i);
+        for (c, &field) in scope.columns.iter().enumerate() {
+            let v = read.group(read.columns.get(c), field, i);
             let mut path = across.last().cloned().unwrap_or_default();
             path.push((field, v.clone()));
             across.push(path);
@@ -390,8 +530,8 @@ fn bucket(rows: &[Key], scope: &Scope, value: &impl Fn(Key, usize) -> Value) -> 
         }
         let mut bucket = &mut root;
         bucket.rows.push(i);
-        for &field in &scope.levels {
-            bucket = bucket.kid(value(field, i), i);
+        for (depth, &field) in scope.levels.iter().enumerate() {
+            bucket = bucket.kid(read.group(read.levels.get(depth), field, i), i);
             bucket.rows.push(i);
             for path in &across {
                 bucket.crossed.entry(path.clone()).or_default().push(i);
@@ -402,7 +542,7 @@ fn bucket(rows: &[Key], scope: &Scope, value: &impl Fn(Key, usize) -> Value) -> 
     (root, cols)
 }
 
-fn walk<'b>(root: &'b Bucket, path: &Path) -> Option<&'b Bucket> {
+fn walk<'b>(root: &'b Group, path: &Path) -> Option<&'b Group> {
     path.iter()
         .try_fold(root, |b, (_, v)| b.index.get(v).map(|&i| &b.kids[i]))
 }
@@ -410,14 +550,9 @@ fn walk<'b>(root: &'b Bucket, path: &Path) -> Option<&'b Bucket> {
 /// Orders two groups' values as ascending typed values do: by the number
 /// `number` gives their first rows where both have one, else by text, with
 /// blanks first.
-fn by_value(
-    field: Key,
-    a: &Bucket,
-    b: &Bucket,
-    number: &impl Fn(Key, usize) -> Option<f64>,
-) -> Ordering {
-    match (number(field, a.first), number(field, b.first)) {
-        (Some(x), Some(y)) => compare_f64(x, y),
+fn by_value(field: Key, a: &Group, b: &Group, read: &Read<'_>) -> Ordering {
+    match ((read.scalar)(field, a.first), (read.scalar)(field, b.first)) {
+        (Some(x), Some(y)) if x.order(&y).is_some() => x.order(&y).unwrap(),
         _ => match (&a.value, &b.value) {
             (Some(Value::Blank), Some(Value::Blank)) => Ordering::Equal,
             (Some(Value::Blank), _) => Ordering::Less,
@@ -430,7 +565,7 @@ fn by_value(
 /// The figure of a row group `bucket` where it crosses the pivot column
 /// `across` names: its own figure under an All column, else its cell there
 /// (blank where none of its rows are under that column).
-fn crossing(bucket: &Bucket, across: &PathKey) -> Figure {
+fn crossing(bucket: &Group, across: &PathKey) -> Figure {
     let figures = match across.path.is_empty() {
         true => Some(&bucket.figures),
         false => (bucket.cells.iter())
@@ -443,7 +578,7 @@ fn crossing(bucket: &Bucket, across: &PathKey) -> Figure {
 /// The figure of a column group `col`, at the column path `path`, in the
 /// row `row` names: its own figure over all the rows for the Grand Total,
 /// else the row group's cell there (blank where they share no rows).
-fn crossing_column(root: &Bucket, col: &Bucket, path: &Path, row: &PathKey) -> Figure {
+fn crossing_column(root: &Group, col: &Group, path: &Path, row: &PathKey) -> Figure {
     if row.path.is_empty() {
         return (col.figures.get(row.value).copied()).unwrap_or(Figure::Blank);
     }
@@ -476,15 +611,14 @@ fn across(scope: &Scope, key: Key) -> Option<PathKey> {
 /// say) by their figure in that row; unsorted, or on a tie, by ascending
 /// value. `root` holds the row groups, worked out.
 fn finish_columns(
-    bucket: &mut Bucket,
+    bucket: &mut Group,
     path: &mut Path,
-    root: &Bucket,
+    root: &Group,
     scope: &Scope,
-    value: &impl Fn(Key, usize) -> Value,
-    number: &impl Fn(Key, usize) -> Option<f64>,
+    read: &Read<'_>,
 ) {
     bucket.figures = (scope.values.iter())
-        .map(|v| figure(v, &bucket.rows, value, number))
+        .map(|v| figure(v, &bucket.rows, read))
         .collect();
     bucket.rows = Vec::new();
     let Some(&field) = scope.columns.get(path.len()) else {
@@ -492,10 +626,10 @@ fn finish_columns(
     };
     for kid in &mut bucket.kids {
         path.push((field, kid.value.clone().unwrap_or(Value::Blank)));
-        finish_columns(kid, path, root, scope, value, number);
+        finish_columns(kid, path, root, scope, read);
         path.pop();
     }
-    let in_row = |kid: &Bucket, row: &PathKey| {
+    let in_row = |kid: &Group, row: &PathKey| {
         let mut at = path.clone();
         at.push((field, kid.value.clone().unwrap_or(Value::Blank)));
         crossing_column(root, kid, &at, row)
@@ -517,7 +651,7 @@ fn finish_columns(
         })
         .collect();
     // Each kid's figure in each row sorted by, worked out once.
-    let mut keyed: Vec<(Vec<Figure>, Bucket)> = (std::mem::take(&mut bucket.kids).into_iter())
+    let mut keyed: Vec<(Vec<Figure>, Group)> = (std::mem::take(&mut bucket.kids).into_iter())
         .map(|k| {
             let rows = sorts.iter().filter_map(|(row, _)| row.as_ref());
             (rows.map(|row| in_row(&k, row)).collect(), k)
@@ -531,12 +665,12 @@ fn finish_columns(
                 by_figure(*x, *y, *direction)
             }
             None => match direction {
-                SortDirection::Ascending => by_value(field, a, b, number),
-                SortDirection::Descending => by_value(field, a, b, number).reverse(),
+                SortDirection::Ascending => by_value(field, a, b, read),
+                SortDirection::Descending => by_value(field, a, b, read).reverse(),
             },
         });
         (sorted.collect::<Vec<_>>().into_iter())
-            .chain([by_value(field, a, b, number)])
+            .chain([by_value(field, a, b, read)])
             .find(|o| o.is_ne())
             .unwrap_or(Ordering::Equal)
     });
@@ -546,32 +680,26 @@ fn finish_columns(
 
 /// Works out the aggregates of `bucket` (at `depth`) and all under it, and
 /// orders its groups by the scope's sort.
-fn finish(
-    bucket: &mut Bucket,
-    depth: usize,
-    scope: &Scope,
-    value: &impl Fn(Key, usize) -> Value,
-    number: &impl Fn(Key, usize) -> Option<f64>,
-) {
+fn finish(bucket: &mut Group, depth: usize, scope: &Scope, read: &Read<'_>) {
     bucket.figures = (scope.values.iter())
-        .map(|v| figure(v, &bucket.rows, value, number))
+        .map(|v| figure(v, &bucket.rows, read))
         .collect();
     bucket.rows = Vec::new();
     bucket.cells = (std::mem::take(&mut bucket.crossed).into_iter())
         .map(|(path, rows)| {
-            let figures = (scope.values.iter()).map(|v| figure(v, &rows, value, number));
+            let figures = (scope.values.iter()).map(|v| figure(v, &rows, read));
             (path, figures.collect())
         })
         .collect();
     for kid in &mut bucket.kids {
-        finish(kid, depth + 1, scope, value, number);
+        finish(kid, depth + 1, scope, read);
     }
     let Some(&field) = scope.levels.get(depth) else {
         return;
     };
     // What a group's figure is read as: one of its own, by the value's
     // index, or its cell under a pivot column.
-    let read = |by: &By, k: &Bucket| match by {
+    let read = |by: &By, k: &Group| match by {
         By::Value(i) => k.figures[*i],
         By::Column(column) => crossing(k, column),
     };
@@ -630,7 +758,7 @@ enum By {
 }
 
 /// Finds each group of `bucket` by its value again, after they moved.
-fn reindex(bucket: &mut Bucket) {
+fn reindex(bucket: &mut Group) {
     bucket.index = (bucket.kids.iter().enumerate())
         .map(|(i, k)| (k.value.clone().unwrap_or(Value::Blank), i))
         .collect();
@@ -658,7 +786,7 @@ fn passes(condition: &Condition, figure: Figure) -> bool {
 }
 
 /// Records where each Leaf under `bucket` (at `path`) is.
-fn place(bucket: &Bucket, levels: &[Key], path: &mut Path, places: &mut HashMap<Key, (Path, u64)>) {
+fn place(bucket: &Group, levels: &[Key], path: &mut Path, places: &mut HashMap<Key, (Path, u64)>) {
     for (i, &key) in bucket.leaves.iter().enumerate() {
         places.insert(key, (path.clone(), i as u64));
     }
@@ -745,7 +873,7 @@ struct Walk<'w, 'a> {
 }
 
 impl<'a> Walk<'_, 'a> {
-    fn bucket(&mut self, bucket: &'a Bucket, hidden: bool) {
+    fn bucket(&mut self, bucket: &'a Group, hidden: bool) {
         let depth = self.path.len();
         let Some(&field) = self.levels.get(depth) else {
             self.out.extend(bucket.leaves.iter().map(|&key| Item {
@@ -934,6 +1062,7 @@ pub struct GroupedMemory<R> {
     /// the next View Spec groups them again.
     edited: bool,
     figure_text: Option<FigureText>,
+    reading: Reading,
 }
 
 impl<R> GroupedMemory<R> {
@@ -946,7 +1075,20 @@ impl<R> GroupedMemory<R> {
             spec: ViewSpec::default(),
             edited: false,
             figure_text: None,
+            reading: Reading::default(),
         }
+    }
+
+    /// Resolves the zones an `interval` bucket names with `zones` from now
+    /// on, beside the built-in ones. Takes effect at the next View Spec.
+    pub fn set_zones(&mut self, zones: Zones) {
+        self.reading.zones = zones;
+    }
+
+    /// Orders `first` and `last` by `field` where a value names no field to
+    /// order by: the `time`-role field, say. Without one they need it named.
+    pub fn set_time_field(&mut self, field: Option<Key>) {
+        self.reading.time = field;
     }
 
     /// Lets find match a Summary Item's figures, as `text` writes the
@@ -994,14 +1136,60 @@ impl<R> GroupedMemory<R> {
 
     /// The aggregates a value over column `key` may take while the rows are
     /// grouped: count and distinct count over a column with a text form,
-    /// and the rest of the standard ones over a column of numbers.
+    /// and over a column of numbers the rest of the standard ones, `median`,
+    /// `percentile` (of `p`, 0 to 100), and `first` and `last` by a field
+    /// named by its Key (`order`), or with none named by the time field
+    /// ([`GroupedMemory::set_time_field`]) if there is one.
     pub fn aggregates(&self, axis: Axis, key: Key) -> Vec<Aggregate> {
         let support = self.source.support(axis, key);
         match (axis, support.compare) {
-            (Axis::Rows, Some(Compared::Numbers)) => Aggregate::numbers(),
+            (Axis::Rows, Some(Compared::Numbers)) => {
+                let mut all = Aggregate::numbers();
+                all.push(Aggregate::new("median"));
+                all.push(Aggregate::new("percentile").with_params(vec!["p".into()]));
+                for name in ["first", "last"] {
+                    if self.reading.time.is_some() {
+                        all.push(Aggregate::new(name));
+                    }
+                    all.push(Aggregate::new(name).with_params(vec!["order".into()]));
+                }
+                all
+            }
             (Axis::Rows, _) if support.text.is_some() => Aggregate::counts(),
             _ => Vec::new(),
         }
+    }
+
+    /// The buckets a level on column `key` may group by: `interval` over a
+    /// column of dates, `width` over one of numbers, where the rows may
+    /// group by it. An `interval`'s zone is `UTC`, a fixed offset or one
+    /// the zones set resolve ([`GroupedMemory::set_zones`]).
+    pub fn buckets(&self, axis: Axis, key: Key) -> Vec<BucketKind> {
+        if axis != Axis::Rows || !self.support(axis, key).group {
+            return Vec::new();
+        }
+        match self.source.support(axis, key).compare {
+            Some(Compared::Dates) => vec![BucketKind::interval()],
+            Some(Compared::Numbers) => vec![BucketKind::width()],
+            None => Vec::new(),
+        }
+    }
+
+    /// Whether this source applies `value`: an aggregate it offers over its
+    /// field with parameters that make sense.
+    fn offers(&self, value: &AggregateValue) -> bool {
+        let Some(field) = value.field else {
+            return value.aggregate == "count" && value.params.is_empty();
+        };
+        let declared = (self.aggregates(Axis::Rows, field).iter())
+            .any(|a| a.name == value.aggregate && a.params.len() == value.params.len());
+        declared
+            && match value.aggregate.as_str() {
+                "percentile" => percent(&value.params).is_some(),
+                "first" | "last" => ordering(&value.params, self.reading.time)
+                    .is_some_and(|k| self.source.support(Axis::Rows, k).compare.is_some()),
+                _ => true,
+            }
     }
 
     /// The parts of `grouping` this source applies: the levels on the rows
@@ -1012,23 +1200,28 @@ impl<R> GroupedMemory<R> {
         let mut applied = grouping.clone();
         for axis in Axis::ALL {
             applied.levels_mut(axis).retain(|l| match l {
-                Level::Field { field, subtotal } => {
+                Level::Field {
+                    field,
+                    subtotal,
+                    bucket,
+                } => {
                     let support = self.support(Axis::Rows, *field);
                     let may = match axis {
                         Axis::Rows => support.group,
                         Axis::Cols => support.pivot,
                     };
-                    may && support.subtotals.allows(*subtotal)
+                    let bucketed = bucket.as_ref().is_none_or(|b| {
+                        let declared = self.buckets(Axis::Rows, *field);
+                        declared.iter().any(|d| d.name == b.name)
+                            && Bucketing::parse(b, &self.reading.zones).is_some()
+                    });
+                    may && support.subtotals.allows(*subtotal) && bucketed
                 }
                 Level::Values => true,
                 _ => false,
             });
         }
-        applied.values.retain(|v| match v.field {
-            None => v.aggregate == "count" && v.params.is_empty(),
-            Some(field) => (self.aggregates(Axis::Rows, field).iter())
-                .any(|a| a.name == v.aggregate && a.params.len() == v.params.len()),
-        });
+        applied.values.retain(|v| self.offers(v));
         applied
     }
 
@@ -1073,8 +1266,14 @@ impl<R> GroupedMemory<R> {
         if pivot {
             base.cols = AxisView::default();
         }
+        // A bucketed level's field varies within its groups, so it stays.
+        let bucketed: Vec<Key> = (grouping.iter())
+            .flat_map(|g| g.row_levels.iter())
+            .filter(|l| l.bucket().is_some())
+            .filter_map(Level::field_key)
+            .collect();
         self.lifted = (levels.iter())
-            .filter(|f| !spec.cols.hidden.contains(f) && !pivot)
+            .filter(|f| !spec.cols.hidden.contains(f) && !pivot && !bucketed.contains(f))
             .copied()
             .collect();
         base.cols.hidden.extend(&self.lifted);
@@ -1202,6 +1401,7 @@ impl<R> GroupedMemory<R> {
     fn settle(&mut self, rows: &[R]) {
         let mut backend = Backend {
             source: &self.source,
+            reading: &self.reading,
             rows,
             aggregates: &mut self.aggregates,
         };
@@ -1295,7 +1495,7 @@ impl<R> GroupedMemory<R> {
             aggregates.refigure(
                 &keys,
                 |field, i| source.value(field, row(i)),
-                |field, i| source.number(field, row(i)),
+                |field, i| source.scalar(field, row(i)),
             );
         }
         self.layer.refigure();
@@ -1331,7 +1531,12 @@ impl<R> GroupedMemory<R> {
             let Some(aggregates) = self.aggregates.as_ref() else {
                 continue;
             };
-            *flag |= aggregates.regrouped(key, |field| self.source.value(field, &rows[row]));
+            let row = &rows[row];
+            *flag |= aggregates.regrouped(
+                key,
+                |field| self.source.value(field, row),
+                |field| self.source.scalar(field, row),
+            );
         }
         flags
     }
@@ -1650,6 +1855,7 @@ impl<R> GroupedMemory<R> {
 /// stamp.
 struct Backend<'a, R> {
     source: &'a MemorySource<R>,
+    reading: &'a Reading,
     rows: &'a [R],
     aggregates: &'a mut Option<MemoryAggregates>,
 }
@@ -1665,7 +1871,8 @@ impl<R> AggregateBackend<Figure> for Backend<'_, R> {
                 batch,
                 &keys,
                 |field, i| self.source.value(field, row(i)),
-                |field, i| self.source.number(field, row(i)),
+                |field, i| self.source.scalar(field, row(i)),
+                self.reading,
             ));
         }
         self.aggregates
