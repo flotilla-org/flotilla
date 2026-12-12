@@ -33,6 +33,7 @@ mod tests {
         // The grant travels with the link hello at the top level so both halves can validate it.
         let payload: serde_json::Value = wire::json_body(&message).unwrap();
         assert_eq!(payload["token"], "test grant");
+        assert_eq!(wire::json_body::<Hello>(&message).unwrap(), hello.link);
         let decoded: BridgeHello = wire::json_body(&message).unwrap();
         assert_eq!(decoded.token, hello.token);
         assert_eq!(decoded.link, hello.link);
