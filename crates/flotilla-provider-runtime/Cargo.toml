@@ -29,7 +29,7 @@ sysinfo = "0.38.4"
 flotilla-build-features-http-server = { path = "../flotilla-build-features-http-server" }
 flotilla-build-features-logging = { path = "../flotilla-build-features-logging" }
 rigging-replay-testkit = { workspace = true }
-hegeltest = "=0.48.1"
+hegeltest = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 

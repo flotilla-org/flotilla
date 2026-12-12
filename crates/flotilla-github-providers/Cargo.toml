@@ -26,7 +26,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 bytes.workspace = true
 flotilla-build-features-logging = { path = "../flotilla-build-features-logging" }
 flotilla-replay-testkit = { path = "../flotilla-replay-testkit" }
-hegeltest = "=0.48.1"
+hegeltest = { workspace = true }
 http.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
