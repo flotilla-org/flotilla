@@ -123,7 +123,7 @@ async fn a_host_only_dialled_into_opens_a_session_published_on_another() {
     let (reach, _socket) = reached(&viewer, sockets.path(), true);
 
     let client = stand_in_client(sockets.path(), false);
-    let attach = Attach { reference: convoy, mode: AttachMode::Take, follow: false };
+    let attach = Attach { reference: convoy, mode: AttachMode::Take, follow: false, wait: false };
     let ended = view(&attach, &reach, &[&client], &mut |_| {}).await;
 
     assert_eq!(ended, Ok(Ended::Exited(Some(0))));
@@ -195,6 +195,31 @@ async fn a_convoy_selects_the_session_it_enters_at() {
     assert!(selected.endpoint.contains_key("session") && selected.endpoint.contains_key("name"), "{:?}", selected.endpoint);
 }
 
+// Viewing what was just created waits for its session to start, then opens it, as `environment
+// shell` and a convoy start's attach do.
+#[tokio::test(start_paused = true)]
+async fn viewing_what_was_just_created_waits_for_its_session_to_start() {
+    let cleat = socket_dir();
+    let daemon = TestDaemon::builder()
+        .host_direct(true)
+        .tender(true)
+        .terminal(&format!("runtime_root = \"{}\"", cleat.path().display()))
+        .start()
+        .await;
+    let _daemon = stand_in_daemon(cleat.path());
+    let sockets = socket_dir();
+    let (reach, _socket) = reached(&daemon, sockets.path(), true);
+    let convoy = daemon.dispatch(CrewMix::Coder, &host_direct_kind(&daemon).await).await;
+
+    let client = stand_in_client(sockets.path(), false);
+    let attach = Attach { reference: convoy, mode: AttachMode::Shared, follow: false, wait: true };
+    let ended = view(&attach, &reach, &[&client], &mut |_| {}).await;
+
+    assert_eq!(ended, Ok(Ended::Exited(Some(0))));
+    let session = text(&running_sessions(&daemon, 1).await[0], "identity");
+    assert_eq!(recorded_argv(sockets.path()).expect("the client ran").last(), Some(&session));
+}
+
 // The facet ending stops the viewer, which names what ended it.
 #[tokio::test(start_paused = true)]
 async fn a_facet_ending_stops_the_viewer_and_names_why() {
@@ -212,7 +237,7 @@ async fn a_facet_ending_stops_the_viewer_and_names_why() {
     let (reach, _socket) = reached(&daemon, sockets.path(), true);
 
     let client = stand_in_client(sockets.path(), true);
-    let attach = Attach { reference: convoy.clone(), mode: AttachMode::Shared, follow: false };
+    let attach = Attach { reference: convoy.clone(), mode: AttachMode::Shared, follow: false, wait: false };
     let clients: [&dyn flotilla_cli::frontend::attach::TerminalClient; 1] = [&client];
     let mut quiet = |_: flotilla_cli::frontend::attach::Note<'_>| {};
     let viewing = view(&attach, &reach, &clients, &mut quiet);
@@ -241,7 +266,7 @@ async fn following_a_convoy_that_fails_stops_and_names_its_failure() {
     let sockets = socket_dir();
     let (reach, _socket) = reached(&daemon, sockets.path(), false);
 
-    let attach = Attach { reference: convoy.clone(), mode: AttachMode::Shared, follow: true };
+    let attach = Attach { reference: convoy.clone(), mode: AttachMode::Shared, follow: true, wait: true };
     let cleat = Cleat::default();
     let clients: [&dyn flotilla_cli::frontend::attach::TerminalClient; 1] = [&cleat];
     let mut quiet = |_: flotilla_cli::frontend::attach::Note<'_>| {};

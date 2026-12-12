@@ -50,6 +50,8 @@ pub struct Match {
 pub enum Refusal {
     /// Nothing matches it.
     Unmatched { reference: String },
+    /// No match runs yet, and at least one is starting.
+    Starting { reference: String, matches: Vec<Match> },
     /// Every match has ended.
     Ended { reference: String, matches: Vec<Match> },
     /// Several live matches, none the one its convoy enters at.
@@ -63,7 +65,12 @@ pub enum Refusal {
 impl Refusal {
     /// Whether a later change to the tables could make the reference select one facet.
     pub fn may_resolve(&self) -> bool {
-        matches!(self, Refusal::Unmatched { .. } | Refusal::Ended { .. })
+        matches!(self, Refusal::Unmatched { .. } | Refusal::Starting { .. } | Refusal::Ended { .. })
+    }
+
+    /// Whether the reference's session has yet to appear or start, rather than having ended.
+    pub fn is_starting(&self) -> bool {
+        matches!(self, Refusal::Unmatched { .. } | Refusal::Starting { .. })
     }
 }
 
@@ -71,6 +78,10 @@ impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Refusal::Unmatched { reference } => write!(f, "no terminal session matches {reference}"),
+            Refusal::Starting { reference, matches } => {
+                write!(f, "no terminal session matching {reference} runs yet:")?;
+                matches.iter().try_for_each(|found| write!(f, "\n  {}: {}", found.address, found.reason.as_deref().unwrap_or_default()))
+            }
             Refusal::Ended { reference, matches } => {
                 write!(f, "every terminal session matching {reference} has ended:")?;
                 matches.iter().try_for_each(|found| write!(f, "\n  {}: {}", found.address, found.reason.as_deref().unwrap_or_default()))
@@ -158,6 +169,8 @@ struct Candidate {
     facet: Facet,
     reachable: bool,
     reason: Option<String>,
+    /// Whether it is not reachable yet: requested, or realised before its endpoint is observed.
+    starting: bool,
     /// The names of its session: its record's, the launch it is of, its agent session's.
     names: Vec<String>,
     role: String,
@@ -207,6 +220,7 @@ impl Candidate {
             candidates.push(Candidate {
                 facet: Facet { address, recipe: offered.facet.recipe.clone(), endpoint },
                 reachable: offered.reachable,
+                starting: !offered.reachable && matches!(text(terminals, row, "state").as_deref(), Some("Requested" | "Realised")),
                 reason: offered.reason.map(str::to_owned),
                 names,
                 role: text(terminals, row, "role").unwrap_or_default(),
@@ -314,7 +328,11 @@ impl Selection {
         if matched.is_empty() {
             return Err(Refusal::Unmatched { reference });
         }
-        Err(Refusal::Ended { reference, matches: matched.iter().map(|candidate| candidate.listed()).collect() })
+        let matches = matched.iter().map(|candidate| candidate.listed()).collect();
+        if matched.iter().any(|candidate| candidate.starting) {
+            return Err(Refusal::Starting { reference, matches });
+        }
+        Err(Refusal::Ended { reference, matches })
     }
 
     /// Whether the reference names `convoy`: it, or a place in it, or a facet in it it matched.
