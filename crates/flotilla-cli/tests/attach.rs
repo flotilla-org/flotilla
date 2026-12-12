@@ -176,7 +176,8 @@ async fn role_at_project_names_the_projects_convoy_of_that_role() {
 }
 
 // A convoy with a live session in each of its vessels selects the one it enters at, its first
-// vessel's first crew member, whatever order they started in.
+// vessel's first crew member, whatever order they started in; `convoy/vessel/role` names the
+// vessel by the work its workflow names.
 #[tokio::test(start_paused = true)]
 async fn a_convoy_selects_the_session_it_enters_at() {
     let daemon = TestDaemon::builder().host_direct(true).start().await;
@@ -186,8 +187,10 @@ async fn a_convoy_selects_the_session_it_enters_at() {
     let (reach, _socket) = reached(&daemon, sockets.path(), false);
 
     let selected = select_once(&reach, &convoy).await.expect("the tables are read").expect("one facet");
+    let vessel = select_once(&reach, &format!("{convoy}/coder/coder")).await.expect("the tables are read").expect("one facet");
 
     assert!(selected.address.contains("/role:governor/session:"), "{}", selected.address);
+    assert!(vessel.address.contains("/role:coder/session:"), "a vessel is named by its work: {}", vessel.address);
     assert_eq!(selected.recipe, "cleat-session");
     assert!(selected.endpoint.contains_key("session") && selected.endpoint.contains_key("name"), "{:?}", selected.endpoint);
 }
