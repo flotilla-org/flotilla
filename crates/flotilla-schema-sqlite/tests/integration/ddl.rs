@@ -73,6 +73,7 @@ fn every_table_is_strict_and_foreign_keys_hold() {
             "convoy",
             "convoy_duties",
             "convoy_duties_scope_promises",
+            "convoy_features",
             "convoy_promises",
             "convoy_promises_submissions",
             "convoy_retired_duties",

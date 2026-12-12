@@ -6,13 +6,14 @@ Kind tables only; the shared tables are in `fixtures.sql`.
 |---|---|--:|---|---|---|
 | `awaiting_reply` | root | 15 | – | – | `open_by_sender` (sender), `open_by_subject` (subject), `by_message` (message), `deadline` (deadline) |
 | `agent_session` | root | 14 | – | – | `by_convoy` (convoy), `by_vessel` (vessel) |
-| `convoy` | root | 15 | – | `convoy_subjects` (records), `convoy_duties` (child), `convoy_seats` (records), `convoy_promises` (records), `convoy_retired_duties` (state data) | `unretired` (state_since), `open_by_project` (project), `open_by_role` (project, role), `by_launch` (project, launch_of, launch) |
+| `convoy` | root | 15 | – | `convoy_subjects` (records), `convoy_duties` (child), `convoy_seats` (records), `convoy_promises` (records), `convoy_features` (child), `convoy_retired_duties` (state data) | `unretired` (state_since), `open_by_project` (project), `open_by_role` (project, role), `by_launch` (project, launch_of, launch) |
 | `convoy_subjects` | records | 6 | – | – | `by_subject` (subject) |
 | `convoy_duties` | child | 6 | 1: `scope` 1 | `convoy_duties_scope_promises` (child) | – |
 | `convoy_duties_scope_promises` | child | 3 | – | – | – |
 | `convoy_seats` | records | 11 | – | – | – |
 | `convoy_promises` | records | 12 | – | `convoy_promises_submissions` (records) | `by_label` (unique convoy, label) |
 | `convoy_promises_submissions` | records | 8 | – | – | `by_address` (address) |
+| `convoy_features` | child | 3 | – | – | – |
 | `convoy_retired_duties` | state data | 2 | – | – | – |
 | `dossier` | root | 7 | – | `dossier_inputs` (child), `dossier_deliverables` (records) | – |
 | `dossier_inputs` | child | 5 | 3: `tag` 3 | `dossier_inputs_items` (child) | – |

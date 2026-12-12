@@ -13,9 +13,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use flotilla_protocol::{AgentOverride, RepositoryKey};
 use flotilla_resources::{
     ConvoyEnsureSpec, CredentialConsumer, CredentialGrantSelector, CredentialGrantSpec, CredentialLifecycle,
-    CredentialPlacementRequirements, CredentialSource, CredentialSpecSpec, CrewDefaultsSpec, FleetDesignationSpec, ForgeKind, ForgeSpec,
-    HostActionSelector, HostImageAction, ImageCacheBinding, ImageLayerSource, ImageLayerSpec, ImageLayerTier, ImageSelection,
-    LandingCredentialScope, RepositoryTrust, RoleDefinition, WorkflowTemplateSpec,
+    CredentialPlacementRequirements, CredentialSource, CredentialSpecSpec, CrewDefaultsSpec, DispatchWeightsSpec, FleetDesignationSpec,
+    ForgeKind, ForgeSpec, HostActionSelector, HostImageAction, ImageCacheBinding, ImageLayerSource, ImageLayerSpec, ImageLayerTier,
+    ImageSelection, LandingCredentialScope, RepositoryTrust, RoleDefinition, WorkflowTemplateSpec,
 };
 use flotilla_schema::{Frozen, KindRegistry, RegistryError, Stored, Text};
 
@@ -359,9 +359,31 @@ impl ConvoyEnsureDefinition {
     }
 }
 
+/// The weights admission draws each role's model and harness by (#4783), as the engine stores
+/// them: kind code `dw`. The whole document is one inline CBOR column, so reshaping it needs no
+/// schema change. The fleet's is one record; the record's name leaves room for project or
+/// principal layers above it later.
+#[derive(Clone, Debug, PartialEq, Eq, Stored)]
+#[store(kind = "DispatchWeights", code = "dw")]
+pub struct DispatchWeightsDefinition {
+    #[store(cbor)]
+    pub weights: DispatchWeightsSpec,
+}
+
+impl DispatchWeightsDefinition {
+    pub fn new(spec: &DispatchWeightsSpec) -> Self {
+        Self { weights: spec.clone() }
+    }
+
+    pub fn spec(&self) -> &DispatchWeightsSpec {
+        &self.weights
+    }
+}
+
 /// Registers the definition kinds into `registry` under their codes: Forge `fo`,
 /// FleetDesignation `fl`, CredentialSpec `cp`, CredentialGrant `gt`, CrewDefaults `dc`,
-/// ImageLayer `il`, WorkflowTemplate `wt` and ConvoyEnsure `ce`. All are plain kinds.
+/// ImageLayer `il`, WorkflowTemplate `wt`, ConvoyEnsure `ce` and DispatchWeights `dw`. All are
+/// plain kinds.
 pub fn register(registry: &mut KindRegistry) -> Result<(), RegistryError> {
     registry.register::<ForgeDefinition>()?;
     registry.register::<FleetDesignationDefinition>()?;
@@ -371,6 +393,7 @@ pub fn register(registry: &mut KindRegistry) -> Result<(), RegistryError> {
     registry.register::<ImageLayerDefinition>()?;
     registry.register::<WorkflowTemplateDefinition>()?;
     registry.register::<ConvoyEnsureDefinition>()?;
+    registry.register::<DispatchWeightsDefinition>()?;
     Ok(())
 }
 

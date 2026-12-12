@@ -7,9 +7,9 @@ use flotilla_schema::{Edge, Frozen, Records, State, Text, Timestamp};
 use flotilla_state_machines::{
     machines::convoy::{
         Abandon, AbandonCause, AddSeat, AdmissionBytes, Authority, Convoy, ConvoySpec, ConvoyState, ConvoyWorld, Declare, Deliver, Duty,
-        DutyId, DutyScope, FailSeat, Keep, Link, LinkSource, MemoryConvoyWorld, Priority, Progress, Promise, PromiseId, PromiseKind,
-        PromiseKinds, PromiseSource, Reassign, Reject, ReplaceSeat, Resupervise, Retire, RetireDuty, RetireSeat, Retract, Seat, SeatName,
-        SubjectLink, Submission, Submit, Terms, Unlink,
+        DutyId, DutyScope, FailSeat, FeatureSource, Keep, Link, LinkSource, MemoryConvoyWorld, Priority, Progress, Promise, PromiseId,
+        PromiseKind, PromiseKinds, PromiseSource, Reassign, Reject, ReplaceSeat, Resupervise, Retire, RetireDuty, RetireSeat, Retract,
+        Seat, SeatName, SubjectLink, Submission, Submit, Terms, Unlink,
     },
     Ref, Resource,
 };
@@ -128,6 +128,9 @@ pub fn spec(tc: &TestCase, pick: Pick) -> ConvoySpec {
         duties: map(tc, pick.nth(4), 2, |pick, n| (DutyId(small(tc, pick, n)), duty(tc, pick))),
         seats: records(tc, pick.nth(5), 2, |pick| seat(tc, pick)),
         promises,
+        features: map(tc, pick.nth(7), 2, |pick, n| {
+            (Text::from(format!("{}{n}", name(tc))), code_enum(tc, pick, &[FeatureSource::Label, FeatureSource::Dispatcher]))
+        }),
     }
 }
 
@@ -206,6 +209,7 @@ pub fn linking(subjects: impl IntoIterator<Item = flotilla_schema::Address>) -> 
         duties: BTreeMap::new(),
         seats,
         promises,
+        features: BTreeMap::new(),
     };
     let open = ConvoyState::Open { retired_duties: BTreeSet::new() };
     resource(spec, State::new(open, Timestamp(0)))

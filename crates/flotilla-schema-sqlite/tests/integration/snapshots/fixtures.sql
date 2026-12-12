@@ -307,6 +307,13 @@ CREATE TABLE "convoy_promises_submissions" (
   PRIMARY KEY ("convoy", "promises_pos", "pos"),
   FOREIGN KEY ("convoy", "promises_pos") REFERENCES "convoy_promises" ("convoy", "pos") ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID;
+CREATE TABLE "convoy_features" (
+  "convoy" INTEGER NOT NULL,
+  "key" TEXT NOT NULL,
+  "value" TEXT NOT NULL,
+  PRIMARY KEY ("convoy", "key"),
+  FOREIGN KEY ("convoy") REFERENCES "convoy" ("id") ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
 CREATE TABLE "convoy_retired_duties" (
   "convoy" INTEGER NOT NULL,
   "value" INTEGER NOT NULL,
@@ -340,6 +347,8 @@ INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('cv', 'promises.progress', 'pe', 'Pending'),
   ('cv', 'promises.progress', 'rt', 'Retracted'),
   ('cv', 'promises.progress', 'su', 'Submitted'),
+  ('cv', 'features.value', 'dp', 'Dispatcher'),
+  ('cv', 'features.value', 'lb', 'Label'),
   ('cv', 'log:edge', 'ab', 'Abandon'),
   ('cv', 'log:edge', 'as', 'AddSeat'),
   ('cv', 'log:edge', 'dc', 'Declare'),
@@ -436,6 +445,11 @@ CREATE VIEW "convoy_promises_submissions_view" AS SELECT
   (SELECT "s" FROM "strings" WHERE "id" = "convoy_promises_submissions"."by_role") AS "by_role",
   (SELECT "s" FROM "strings" WHERE "id" = "convoy_promises_submissions"."by_seat") AS "by_seat"
 FROM "convoy_promises_submissions";
+CREATE VIEW "convoy_features_view" AS SELECT
+  "convoy_features"."convoy",
+  "convoy_features"."key",
+  (SELECT "name" FROM "codes" WHERE "kind" = 'cv' AND "field" = 'features.value' AND "code" = "convoy_features"."value") AS "value"
+FROM "convoy_features";
 CREATE VIEW "convoy_retired_duties_view" AS SELECT
   "convoy_retired_duties"."convoy",
   "convoy_retired_duties"."value"

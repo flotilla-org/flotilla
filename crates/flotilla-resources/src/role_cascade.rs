@@ -82,6 +82,20 @@ pub fn validate_role_definitions(roles: &BTreeMap<String, RoleDefinition>) -> Re
 pub struct ResolvedSetting {
     pub value: String,
     pub layer: String,
+    /// The probability the value was drawn with, when its layer is `sampled` (#4783).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probability: Option<crate::Weight>,
+    /// The version of the weights document a `sampled` value was drawn from (#4783): the stored
+    /// DispatchWeights record's name and revision, as `<name>@<revision>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weights_version: Option<String>,
+}
+
+impl ResolvedSetting {
+    /// A value set by `layer`, not drawn.
+    pub fn new(value: &str, layer: &str) -> Self {
+        Self { value: value.to_string(), layer: layer.to_string(), probability: None, weights_version: None }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,7 +119,7 @@ impl Default for ResolvedCascade {
     fn default() -> Self {
         Self {
             project_chain: Vec::new(),
-            settings: BTreeMap::from([("workflow".into(), ResolvedSetting { value: "single-agent".into(), layer: "builtin".into() })]),
+            settings: BTreeMap::from([("workflow".into(), ResolvedSetting::new("single-agent", "builtin"))]),
             roles: BTreeMap::new(),
             skill_layers: Vec::new(),
             charter: BTreeMap::new(),
@@ -141,10 +155,7 @@ impl ResolvedCascade {
                 ] {
                     if let Some(value) = value {
                         *target = Some(value.clone());
-                        resolved.settings.insert(
-                            format!("roles.{role}.{field}"),
-                            ResolvedSetting { value: value.to_string(), layer: layer.name.clone() },
-                        );
+                        resolved.settings.insert(format!("roles.{role}.{field}"), ResolvedSetting::new(value.as_str(), &layer.name));
                     }
                 }
                 if let Some(subscriptions) = &definition.subscriptions {
@@ -167,7 +178,7 @@ impl ResolvedCascade {
     }
 
     pub fn set(&mut self, field: &str, value: &str, layer: &str) {
-        self.settings.insert(field.to_string(), ResolvedSetting { value: value.to_string(), layer: layer.to_string() });
+        self.settings.insert(field.to_string(), ResolvedSetting::new(value, layer));
     }
 
     pub fn workflow(&self, standing_role: Option<&str>) -> &ResolvedSetting {
