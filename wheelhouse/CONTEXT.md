@@ -251,12 +251,44 @@ _Avoid_: Sidebar split, panel split
 The key/value facts attached to a **Workspace Inventory** entry (e.g. repo, branch, project, agent status), supplied by enrichers and orchestrators, that drive grouping and presentation.
 _Avoid_: Config, layout, tags (the theme-matching mechanism)
 
-**Grouping Projection**:
-The prioritised rules that project **Entry Metadata** into the hierarchy a **Control Surface** displays. Shared across complementary frontends (text and GUI multiplexers) so they group the same things the same way; the serialization and delivery mechanism are not part of the concept.
-_Avoid_: Render template, sidebar config
+**Presentation**:
+Plain data describing how to show a set of items: an **Item Source**, a **Structure**, a **Layout** and the **Item Views** to use. A Presentation can be nested inside another one's **Item View**. Flotilla can serve one, Wheelhouse can store one, and an agent can share one. The sidebar, each overview surface and each table are Presentations (#954, #957).
+_Avoid_: View Spec (a **View**'s definition), Presentation State (per-device state around it)
+
+**Item Source**:
+Where a **Presentation**'s items come from, such as workspace subjects, a Flotilla described table, or an agent's endpoint. Items have stable IDs and arrive as a snapshot followed by deltas. A source also supplies the **Relations** between items.
+_Avoid_: Provider (that is a **Content Provider**), feed
+
+**Relation**:
+A link between items that an **Item Source** supplies, such as a parent reference, a foreign key or a reference column. A **Structure** may nest items by a Relation.
+_Avoid_: Hierarchy (a Structure's choice, not a fact of the source)
+
+**Structure**:
+The stage that applies filter, grouping and sort to an **Item Source**'s items and produces a tree of **Groups** and items. Hierarchy is one grouping choice made over **Relations** ("nest by parent", like "by status"). A Structure is shared across complementary frontends (text and GUI) so that they group the same things the same way. The serialization and delivery mechanism are not part of the concept. It was called the Grouping Projection, and the overview's "logical layout".
+_Avoid_: Grouping Projection, logical layout, render template, sidebar config
+
+**Group**:
+A node a **Structure** makes for a grouping, such as a project, a convoy or a status. A Group is itself an item: it has a heading, summaries of its hidden items, and actions of its own.
+_Avoid_: Section (a sidebar arrangement)
+
+**Layout**:
+The stage that places a **Structure**'s tree in space, given the viewport. The sidebar tree, overview rows, grid and globe, tables and scatter plots are all Layouts. Transitions and the camera are not part of it. It was the overview's "scene layout".
+_Avoid_: Scene layout, view mode; layout for a **Workspace**'s panel tree (see Flagged Ambiguities)
+
+**Item View**:
+How one item is drawn at a given size. Item Views are registered per item kind, for example `chip`, `row`, `card`, `tile` and `live-preview`, and each declares a minimum and a preferred size. A **Layout** gives each item a size, and the richest view that fits is drawn, falling back to smaller ones. A **Presentation** may pin or rank the views for a kind. A nested **Presentation** is itself an Item View: its source is the item's children, and it is built only once the item is big enough on screen.
+_Avoid_: Tier, profile (for the choice of view), render template
+
+**Item Action**:
+An action on an item. It comes from the item's kind (open, close, detach) or from its **Item Source**'s verbs, and has a role: primary (click or Enter), secondary (`⋯` or right-click) or inline (pills and buttons). An **Item View** chooses where to show them; it never defines its own.
+_Avoid_: Row action, intent (for the concept)
+
+**Presentation Action**:
+An edit to a **Presentation**'s data: switching **Layout**, grouping, sort, filter or search. The overview's pill bar, the palette, key bindings and agents all make the same edits.
+_Avoid_: View mode toggle
 
 **Entry Content**:
-What a projected inventory node resolves to for display — text, badges, images, previews. Each frontend chooses its own best presentation of the same content.
+What a projected inventory node resolves to for display — text, badges, images, previews. Each frontend chooses its own best presentation of the same content, through the **Item Views** it registers.
 _Avoid_: Render template (a per-frontend mechanism), theme
 
 **View Surface**:
@@ -272,7 +304,7 @@ The quality cap for floating surfaces (menus, hover cards, a **View**'s bars): `
 _Avoid_: Background blur, opaque backgrounds (the settings it replaced)
 
 **Metaphor View**:
-A **View** that presents the shared model — sessions, **Entry Metadata**, the **Grouping Projection** — through an alternative representation (map, RTS, dashboard, aquarium). Supplied by a **Content Provider**, typically an external process (e.g. Godot or a small custom engine), and able to embed live **View Surfaces** such as terminals inside itself.
+A **Presentation** whose **Layout** comes from a **Content Provider**, showing the shared model (sessions, **Entry Metadata**, the **Structure**) through an alternative representation such as a map, an RTS, a dashboard or an aquarium. The provider is typically an external process, for example Godot or a small custom engine. It can embed live **View Surfaces**, such as terminals, inside itself.
 _Avoid_: Theme, skin, easter egg
 
 **Chrome Host**:
@@ -305,11 +337,11 @@ A Tender **Binding** gives a service on another machine a Local Endpoint here (F
 _Avoid_: Socket path (one platform's rendering), pipe name, marker file
 
 **Dashboard**:
-A user's choice of which **Content Providers** to subscribe to, together with the **Grouping Projection**, section, order and display choices that turn their entries into a **Workspace Inventory**. Likely to be called a *flotilla dashboard*, even while the **Core** defines it. It can be shared across devices and frontends, for example through cloud storage. Each Wheelhouse process opens one, as a directory of the core's records (`--dashboard`) and its list of provider subscriptions, each with a subscription ID that is the provider of every entity it publishes. Wheelhouse reads a Flotilla subscription through a **Content Provider** over a flotillad's described tables: its own on this machine, or another host's through the Tender Binding of its publication, whose state the subscription shows while it isn't following.
+A user's choice of which **Content Providers** to subscribe to, together with the **Structure**, section, order and display choices that turn their entries into a **Workspace Inventory**. Likely to be called a *flotilla dashboard*, even while the **Core** defines it. It can be shared across devices and frontends, for example through cloud storage. Each Wheelhouse process opens one, as a directory of the core's records (`--dashboard`) and its list of provider subscriptions, each with a subscription ID that is the provider of every entity it publishes. Wheelhouse reads a Flotilla subscription through a **Content Provider** over a flotillad's described tables: its own on this machine, or another host's through the Tender Binding of its publication, whose state the subscription shows while it isn't following.
 _Avoid_: Project, RAD project, sidebar config
 
 **Presentation State**:
-State that belongs to one frontend on one device: absolute geometry (window size and position, pixel sizes), **Detached Cards**, the **Visible Workspace** and **Workspace Focus** of each window, section collapse, fonts, keybindings and chrome. It is keyed by stable IDs from the **Dashboard** and **Workspaces**, and is never shared between frontends. A workspace's panel tree, including relative split weights, is not Presentation State: it is part of the **Workspace**, and each frontend adapts it to its own space.
+State that belongs to one frontend on one device: absolute geometry (window size and position, pixel sizes), **Detached Cards**, the **Visible Workspace** and **Workspace Focus** of each window, section collapse, fonts, keybindings and chrome. It also holds a **Presentation**'s view state: selection, focus and the camera. It is keyed by stable IDs from the **Dashboard** and **Workspaces**, and is never shared between frontends. A workspace's panel tree, including relative split weights, is not Presentation State: it is part of the **Workspace**, and each frontend adapts it to its own space.
 _Avoid_: Workspace, layout (ambiguous), project
 
 **View Spec**:
@@ -556,8 +588,8 @@ _Avoid_: Self, current view, environment view ID
 - Terminal and web content should remain usable as tab children. Resolved: make them **Views**, not a separate pane container category.
 - Workspace identity should not depend on layout position. Resolved: use stable **Workspace IDs** and treat **Workspace Addresses** as locators.
 - Cross-workspace movement should not be a first-cut tab feature. Resolved: defer arbitrary tab moves between workspaces; preserve room for **Workspace Extraction** and **Workspace Adoption**.
-- Sidebar organisation should not depend on an orchestrator being present. Resolved: the **Grouping Projection** evaluates locally over **Entry Metadata**; orchestrators (e.g. flotilla) are enrichers/providers, not a dependency. Whether an orchestrator eventually owns the projection is an open experiment.
-- "Text vs GUI" frontends are not different data models. Resolved: complementary frontends share **Entry Metadata** and the **Grouping Projection**; presentation of **Entry Content** is per-frontend.
+- Sidebar organisation should not depend on an orchestrator being present. Resolved: the **Structure** evaluates locally over **Entry Metadata**; orchestrators (e.g. flotilla) are enrichers/providers, not a dependency. Whether an orchestrator eventually owns the projection is an open experiment.
+- "Text vs GUI" frontends are not different data models. Resolved: complementary frontends share **Entry Metadata** and the **Structure**; presentation of **Entry Content** is per-frontend.
 - "Very customizable look" mixes parameters with representations. Resolved: a **Theme** is declarative shell parameters; radical representations are **Metaphor Views** — content from providers, not theme files.
 - Offscreen panel rendering and external content import are not two pipelines. Resolved: both produce **View Surfaces**; compositing, effects, previews, and zoom operate on surfaces without knowing the source.
 - "Optional status bar" and similar knobs are not one-off toggles. Resolved: they are **Shell Chrome** properties carried by the existing config system.
@@ -568,3 +600,10 @@ _Avoid_: Self, current view, environment view ID
 - The project selector is not assumed useful in uishell. Resolved: a uishell user overwhelmingly has one context bringing all threads together; the project/owner selector is not a fixed title-bar fixture — it is a **Chrome Element** like any other, present only if placed.
 - "Project" means two different things. The RAD project file holds all app state, while a flotilla project is a domain entity that the core picks up. Resolved for new work: the user-level aggregation is the **Dashboard**; per-device layout is **Presentation State**; "project" on its own refers only to the flotilla/domain entity.
 - A **Workspace ID** was scoped to its owning **Controlled Split**. Resolved: it is unique across Dashboards and devices, and a **Workspace Address** remains only a locator. Entities from several **Content Providers** are told apart by the provider, not by the ID string.
+- "Presentation" named five things in code (#955). Resolved (#957): **Presentation** means the plain data above. The others are renamed when their code is next touched:
+  - the core's `presentation` module (the sidebar's placement tree) becomes `placement`;
+  - `PresentationState` (whether a subject has a live workspace) becomes `Liveness`;
+  - binnacle's `presentation()` (the layered Layout) becomes `effective_layout()`;
+  - `Facet.presentation` (what a facet opens) becomes `opens`.
+
+  **Presentation State** keeps its name, for per-device state.
