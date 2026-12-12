@@ -5,6 +5,8 @@
 //! Hegel properties alike. See `decisions.md` in the build notes for usage.
 
 #[cfg(feature = "fake-tables")]
+pub mod chart;
+#[cfg(feature = "fake-tables")]
 pub mod fake_tables;
 mod pivot;
 mod render;

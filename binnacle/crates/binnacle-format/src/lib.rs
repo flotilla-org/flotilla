@@ -9,6 +9,7 @@
 pub mod fixture;
 mod format;
 mod json;
+pub mod palette;
 mod time;
 mod units;
 

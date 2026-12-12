@@ -50,6 +50,28 @@ _Avoid_: UTC offset (for the zone as a whole), timezone offset
 A Typed Value's text as search, filters, copy and assistive tech read it: the formatted text with every date absolute, so it never goes stale as time passes. `format_stable` in `binnacle-format`.
 _Avoid_: Plain text, display text
 
+### Charts
+
+**Chart**:
+The core's view controller for one chart, beside the Grid in `binnacle-chart`: geometry, scales and marks, holding values only for the Window of bands it shows. Like the Grid it is sans-IO: it compiles its Chart Spec to a Grouping and asks for it as a requested View Spec Effect, and the Table Source fills the Chart's Windows with Keys and each mark's values (as Typed Values). It never aggregates.
+_Avoid_: Plot, graph, chart widget
+
+**Chart Spec**:
+What a chart shows: its type and channels, each naming a base field by Key (for `bar`, a category `x`, the aggregates `y` and an optional `series`). It compiles to a pivot Grouping, the category channel on the rows and the series and values on the columns.
+_Avoid_: Chart config, chart options
+
+**Chart Snapshot**:
+The Chart's per-frame, read-only description of what to draw: the plot area, the Marks, the tick and legend texts with their measured widths, stamped with a generation and `layout`, `marks` and `overlay` damage.
+_Avoid_: Chart frame, render list
+
+**Mark**:
+One drawn datum in a Chart Snapshot, such as a bar: a rect in host units at the host's resolution, with the Key of the Summary Item it shows, the value it plots, its Paint and flags (hovered, picked, focused, pending).
+_Avoid_: Shape, glyph, element
+
+**Paint**:
+A Mark's semantic colour: a series or category index the host's theme maps to a colour, never a colour itself. Each series keeps its Paint by Key while the chart is open. The default colours are `binnacle_format::palette`.
+_Avoid_: Colour (for what a Mark carries), fill, style
+
 ### Described tables
 
 **Described Table**:

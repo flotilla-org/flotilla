@@ -1,0 +1,20 @@
+[package]
+name = "binnacle-chart"
+description = "The binnacle Chart: a toolkit-agnostic chart view controller over Table Sources"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+binnacle-core.workspace = true
+binnacle-format.workspace = true
+unicode-width.workspace = true
+
+[dev-dependencies]
+binnacle-described.workspace = true
+binnacle-described-http.workspace = true
+binnacle-group.workspace = true
+binnacle-memory.workspace = true
+binnacle-testkit = { workspace = true, features = ["fake-tables"] }
+hegeltest.workspace = true

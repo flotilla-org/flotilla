@@ -1073,6 +1073,18 @@ impl DescribedSource {
         self.grouped.summary(key)
     }
 
+    /// The path of the group the Summary Item `key` heads or totals, while
+    /// the rows are grouped, as [`GroupedMemory::path`] gives it.
+    pub fn path(&self, key: Key) -> Option<&binnacle_group::Path> {
+        self.grouped.path(key)
+    }
+
+    /// The figure of a pivot's cell at the row `row` and the column `col`;
+    /// `None` where no rows meet or the table is not a pivot.
+    pub fn pivot_cell(&self, row: Key, col: Key) -> Option<binnacle_group::Figure> {
+        self.grouped.cell(row, col)
+    }
+
     /// Each axis's count before any filter: the rows' is the `total` the
     /// last `count` message gave, if it gave one, else the rows held; never
     /// fewer than the rows held, should a `count` lag an upsert.

@@ -8,12 +8,23 @@ repository.workspace = true
 publish = false
 
 [features]
-# The fake described-table server, as a library module and a binary.
-fake-tables = ["dep:binnacle-described", "dep:rigging-condition", "dep:serde_json"]
+# The fake described-table server, as a library module and a binary, and
+# the pump that feeds a Chart from grouped sources.
+fake-tables = [
+    "dep:binnacle-chart",
+    "dep:binnacle-described",
+    "dep:binnacle-format",
+    "dep:binnacle-group",
+    "dep:rigging-condition",
+    "dep:serde_json",
+]
 
 [dependencies]
+binnacle-chart = { workspace = true, optional = true }
 binnacle-core.workspace = true
 binnacle-described = { workspace = true, optional = true }
+binnacle-format = { workspace = true, optional = true }
+binnacle-group = { workspace = true, optional = true }
 binnacle-memory.workspace = true
 rigging-condition = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }

@@ -9,6 +9,7 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/flotilla-org/binnacle"
 
 [workspace.dependencies]
+binnacle-chart = { path = "crates/binnacle-chart" }
 binnacle-core = { path = "crates/binnacle-core" }
 binnacle-cli = { path = "crates/binnacle-cli" }
 binnacle-described = { path = "crates/binnacle-described" }

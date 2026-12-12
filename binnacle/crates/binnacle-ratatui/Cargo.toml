@@ -13,6 +13,7 @@ described = ["binnacle-cli/described"]
 clap = ["binnacle-cli/clap"]
 
 [dependencies]
+binnacle-chart.workspace = true
 binnacle-cli.workspace = true
 binnacle-core.workspace = true
 binnacle-format.workspace = true
@@ -28,7 +29,13 @@ unicode-segmentation.workspace = true
 signal-hook = "0.3"
 
 [dev-dependencies]
-binnacle-testkit.workspace = true
+binnacle-described.workspace = true
+binnacle-described-http.workspace = true
+binnacle-testkit = { workspace = true, features = ["fake-tables"] }
 hegeltest.workspace = true
 insta.workspace = true
 unicode-width.workspace = true
+
+[[example]]
+name = "bar-chart"
+path = "examples/bar_chart.rs"
