@@ -250,9 +250,9 @@ impl RemoteCommandRouter {
     }
 
     /// [`Self::call`], except that an admission its project's home does not reach waits for that
-    /// home to be linked again and calls it then: no other home decides in its place, and the
-    /// admission is not failed for the home being down. Only a link of the home wakes the wait,
-    /// and a home not linked within [`START_HOME_WAIT`] refuses it, saying nothing was started.
+    /// home to be linked again, or heard from through the link it kept, and calls it then: no other
+    /// home decides in its place, and the admission is not failed for the home being down. A home
+    /// not reached within [`START_HOME_WAIT`] refuses it, saying nothing was started.
     async fn call_until_reached(
         &self,
         route: &Route,
@@ -265,9 +265,11 @@ impl RemoteCommandRouter {
         }
         let deadline = tokio::time::Instant::now() + START_HOME_WAIT;
         loop {
-            // Watched before the call, so a link landing while the call fails is not missed.
+            // Watched before the call, so a link or a hearing landing while the call fails is not
+            // missed.
             let mut linked = self.daemon.linked_homes();
             linked.mark_unchanged();
+            let heard = self.daemon.heard_from(&route.home);
             match self.call(route, command.clone(), caller.clone(), progress).await {
                 Err(NotRun::Unsent(reason)) => {
                     info!(home = %route.home, %reason, "admission waits for its project's home");
@@ -277,6 +279,12 @@ impl RemoteCommandRouter {
                             if linked.borrow_and_update().contains(&route.home) {
                                 return Some(());
                             }
+                        }
+                    };
+                    let relinked = async {
+                        tokio::select! {
+                            relinked = relinked => relinked,
+                            () = heard => Some(()),
                         }
                     };
                     match tokio::time::timeout_at(deadline, relinked).await {
