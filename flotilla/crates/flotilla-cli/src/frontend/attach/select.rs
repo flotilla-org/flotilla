@@ -25,6 +25,10 @@ pub struct Facet {
     pub address: String,
     pub recipe: String,
     pub endpoint: BTreeMap<String, serde_json::Value>,
+    /// The identity of its terminal_session row, which stays the facet's while its address
+    /// changes, as when an agent session comes to hold the terminal.
+    #[serde(skip)]
+    terminal: Vec<u8>,
 }
 
 impl Facet {
@@ -218,7 +222,12 @@ impl Candidate {
             names.extend(text(terminals, row, "launch_of"));
             names.extend(agent.map(|(_, session)| session));
             candidates.push(Candidate {
-                facet: Facet { address, recipe: offered.facet.recipe.clone(), endpoint },
+                facet: Facet {
+                    address,
+                    recipe: offered.facet.recipe.clone(),
+                    endpoint,
+                    terminal: terminals.row_identity(row).unwrap_or_default().to_vec(),
+                },
                 reachable: offered.reachable,
                 starting: !offered.reachable && matches!(text(terminals, row, "state").as_deref(), Some("Requested" | "Realised")),
                 reason: offered.reason.map(str::to_owned),
@@ -349,7 +358,7 @@ impl Selection {
 pub fn ended(tables: &Tables, facet: &Facet) -> Option<String> {
     let convoys = convoys(tables);
     let candidates = candidates(tables, &convoys);
-    match candidates.iter().find(|candidate| candidate.facet.address == facet.address && candidate.facet.recipe == facet.recipe) {
+    match candidates.iter().find(|candidate| candidate.facet.terminal == facet.terminal && candidate.facet.recipe == facet.recipe) {
         None => Some(format!("{} ended: its terminal session is gone", facet.address)),
         Some(candidate) if !candidate.reachable => {
             Some(format!("{} ended: {}", facet.address, candidate.listed().reason.unwrap_or_default()))
