@@ -21,11 +21,16 @@
 //! Threads: the caller's thread acquires, converts and encodes (libvpx is
 //! synchronous); a sender thread writes the media stream; a control thread
 //! answers clock pings and takes keyframe requests and targets; the scope's
-//! watcher turns a stop into closed streams and a cancelled arena wait. Drop happens
-//! at the sender, as in Porthole's bridge: one slot holds the newest keyframe
-//! with its configuration, one the newest delta; a keyframe replaces whatever
-//! is queued and a newer delta replaces a queued one. The receiver sees the
-//! sequence gap and asks for a keyframe.
+//! watcher turns a stop into closed streams and a cancelled arena wait.
+//!
+//! Under backlog, frames are dropped before encoding, not after: while the
+//! writer still has an encoded frame queued, the caller's thread waits, then
+//! encodes the newest frame the source has. Every delta encoded is sent, so
+//! the reference chain stays whole and a slow link costs frame rate, not
+//! keyframes. The queue keeps Porthole's bridge's slots: one holds the newest
+//! keyframe with its configuration, one the newest delta; a keyframe replaces
+//! whatever is queued and a newer delta replaces a queued one. The receiver
+//! sees any such gap and asks for a keyframe.
 
 use std::{
     io::{self, Write},
@@ -96,6 +101,9 @@ pub struct SenderReport {
     pub frames_sent: u64,
     pub frames_dropped_at_sender: u64,
     pub frames_skipped_for_rate: u64,
+    /// Times encoding waited for the writer to take a queued frame: the
+    /// link was behind, and the frames published meanwhile were never encoded.
+    pub waits_for_link: u64,
     pub keyframes: u64,
     pub keyframe_requests: u64,
     pub encoder_errors: u64,
@@ -184,6 +192,8 @@ struct SendSlots {
 struct Queue {
     slots: Mutex<SendSlots>,
     ready: Condvar,
+    /// The writer took the queued frames, or the queue closed.
+    drained: Condvar,
     sent: AtomicU64,
     bytes: AtomicU64,
     /// Set when the writer thread has ended.
@@ -209,6 +219,22 @@ impl Queue {
     fn close(&self) {
         self.slots.lock().expect("queue poisoned").closed = true;
         self.ready.notify_all();
+        self.drained.notify_all();
+    }
+
+    /// Whether an encoded frame is still waiting for the writer.
+    fn pending(&self) -> bool {
+        let s = self.slots.lock().expect("queue poisoned");
+        !s.closed && (s.keyframe.is_some() || s.delta.is_some())
+    }
+
+    /// Waits up to `timeout` for the writer to take what is queued.
+    fn wait_drained(&self, timeout: Duration) {
+        let s = self.slots.lock().expect("queue poisoned");
+        let _ = self
+            .drained
+            .wait_timeout_while(s, timeout, |s| !s.closed && (s.keyframe.is_some() || s.delta.is_some()))
+            .expect("queue poisoned");
     }
 
     fn run(&self, media: Socket) {
@@ -233,6 +259,7 @@ impl Queue {
                     s = self.ready.wait(s).expect("queue poisoned");
                 }
             };
+            self.drained.notify_all();
             let Some(messages) = next else { return };
             for m in messages {
                 if m.write_to(&mut media).is_err() {
@@ -442,12 +469,21 @@ pub fn run(
     let mut force_keyframe = true;
     let mut requested_epoch: Option<u64> = None;
     let mut failures = 0u32;
+    let mut waiting_for_link = false;
     let outcome = (|| -> Result<(), Error> {
         loop {
             if stop.load(Ordering::Relaxed) {
                 report.ended = "stopped (link or interrupt)".into();
                 return Ok(());
             }
+            // Encode only once the writer has taken the last frame, so a
+            // slow link skips source frames instead of dropping encoded ones.
+            if queue.pending() {
+                report.waits_for_link += u64::from(!std::mem::replace(&mut waiting_for_link, true));
+                queue.wait_drained(Duration::from_millis(50));
+                continue;
+            }
+            waiting_for_link = false;
             let before = consumer.events();
             let mut interest = WaitInterest::DATA;
             match consumer.acquire_latest(last_cursor).map_err(source_error)? {

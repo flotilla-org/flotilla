@@ -23,22 +23,9 @@ use support::{mean_abs_diff, pattern};
 
 mod support;
 
-#[test]
-fn sends_decodable_vp9_and_answers_control() {
-    let (width, height) = (320, 192);
-    let (source, endpoint) = support::start("sender", width, height);
-
-    let (media, mut far_media) = support::link_pair();
-    let (control, mut far_control) = support::link_pair();
-    let stop = Arc::new(AtomicBool::new(false));
-    let sender = {
-        let endpoint = endpoint.clone();
-        let stop = stop.clone();
-        std::thread::spawn(move || sender::run(&endpoint, media, control, SenderConfig::default(), stop))
-    };
-
-    // The receiving half's hello, after the sender's.
-    let hello = Message::read_from(&mut far_control).unwrap().unwrap();
+/// Reads the sender's hello and answers as the receiving half.
+fn answer_hello(far_control: &mut jackstay_net::link::Socket) {
+    let hello = Message::read_from(far_control).unwrap().unwrap();
     assert_eq!(hello.header.kind, Kind::Hello);
     let hello: Hello = wire::json_body(&hello).unwrap();
     assert_eq!(hello.role, Role::Egress);
@@ -55,8 +42,25 @@ fn sends_decodable_vp9_and_answers_control() {
         },
     )
     .unwrap()
-    .write_to(&mut far_control)
+    .write_to(far_control)
     .unwrap();
+}
+
+#[test]
+fn sends_decodable_vp9_and_answers_control() {
+    let (width, height) = (320, 192);
+    let (source, endpoint) = support::start("sender", width, height);
+
+    let (media, mut far_media) = support::link_pair();
+    let (control, mut far_control) = support::link_pair();
+    let stop = Arc::new(AtomicBool::new(false));
+    let sender = {
+        let endpoint = endpoint.clone();
+        let stop = stop.clone();
+        std::thread::spawn(move || sender::run(&endpoint, media, control, SenderConfig::default(), stop))
+    };
+
+    answer_hello(&mut far_control);
     // A clock ping is answered on the control stream.
     Message::new(Kind::ClockPing, 1, ClockPing { t1: 42 }.encode())
         .write_to(&mut far_control)
@@ -139,5 +143,80 @@ fn sends_decodable_vp9_and_answers_control() {
     assert!(report.keyframe_requests >= 1 && report.keyframe_requests <= requests, "{report:?}");
     assert!(report.frames_sent >= 40 && report.keyframes >= 2, "{report:?}");
     assert_eq!(report.decision.unwrap().codec, Codec::Vp9);
+    source.stop().unwrap();
+}
+
+/// Shrinks a socket's kernel buffers so a slow reader backs the writer up.
+fn small_buffers(socket: &std::os::unix::net::UnixStream) {
+    use std::os::fd::AsRawFd;
+    let size: libc::c_int = 4096;
+    for option in [libc::SO_SNDBUF, libc::SO_RCVBUF] {
+        // SAFETY: a valid descriptor and an int-sized option value.
+        let rc = unsafe {
+            libc::setsockopt(
+                socket.as_raw_fd(),
+                libc::SOL_SOCKET,
+                option,
+                (&raw const size).cast(),
+                size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
+        assert_eq!(rc, 0, "setsockopt: {}", std::io::Error::last_os_error());
+    }
+}
+
+/// A link slower than the source: the sender skips source frames before
+/// encoding, so every frame that arrives is the next in sequence, no
+/// keyframe beyond the first is needed, and each one decodes.
+#[test]
+fn a_slow_link_skips_source_frames_instead_of_encoded_ones() {
+    let (width, height) = (320, 192);
+    let (source, endpoint) = support::start("sender-slow", width, height);
+
+    let (media, far_media) = std::os::unix::net::UnixStream::pair().unwrap();
+    small_buffers(&media);
+    small_buffers(&far_media);
+    let (media, mut far_media): (jackstay_net::link::Socket, jackstay_net::link::Socket) = (media.into(), far_media.into());
+    let (control, mut far_control) = support::link_pair();
+    let stop = Arc::new(AtomicBool::new(false));
+    let sender = {
+        let endpoint = endpoint.clone();
+        let stop = stop.clone();
+        std::thread::spawn(move || sender::run(&endpoint, media, control, SenderConfig::default(), stop))
+    };
+    answer_hello(&mut far_control);
+
+    let mut decoder = Decoder::new(1).unwrap();
+    let mut pixels = Vec::new();
+    let (mut frames, mut keyframes, mut last_seq) = (0, 0, 0);
+    let started = Instant::now();
+    // The source publishes every 16 ms; this reader takes a frame every 40.
+    while frames < 30 {
+        assert!(started.elapsed() < Duration::from_secs(30), "too slow: {frames} frames");
+        let m = Message::read_from(&mut far_media).unwrap().unwrap();
+        if m.header.kind != Kind::Frame {
+            continue;
+        }
+        assert!(
+            last_seq == 0 || m.header.seq == last_seq + 1,
+            "gap after {last_seq}: {}",
+            m.header.seq
+        );
+        last_seq = m.header.seq;
+        keyframes += u32::from(m.header.flags & flags::KEYFRAME != 0);
+        let body = FrameBody::decode(&m.body).unwrap();
+        let Op::Video { access_unit, .. } = &body.ops[0];
+        decoder.decode(access_unit, Rgb::Bgra, &mut pixels).unwrap().unwrap();
+        let diff = mean_abs_diff(&pixels, &pattern(width, height, body.descriptor.sequence));
+        assert!(diff < 6.0, "source sequence {}: diff {diff}", body.descriptor.sequence);
+        frames += 1;
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    assert_eq!(keyframes, 1, "only the first frame is a keyframe");
+
+    stop.store(true, Ordering::Relaxed);
+    let report = sender.join().unwrap().unwrap();
+    assert_eq!(report.frames_dropped_at_sender, 0, "{report:?}");
+    assert!(report.waits_for_link > 0, "{report:?}");
     source.stop().unwrap();
 }
