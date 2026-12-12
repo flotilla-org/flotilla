@@ -13,6 +13,7 @@ name = "glyph_showcase"
 test = false
 
 [dependencies]
+flotilla-address = { path = "../flotilla-address" }
 flotilla-cli = { path = "../flotilla-cli" }
 flotilla-config = { path = "../flotilla-config" }
 flotilla-discovery-api = { path = "../flotilla-discovery-api" }

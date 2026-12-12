@@ -207,9 +207,9 @@ pub async fn run_event_loop(mut terminal: ratatui::DefaultTerminal, mut app: App
         while let Some((cmd, pending_ctx)) = app.proto_commands.take_next() {
             app::executor::dispatch(cmd, &mut app, pending_ctx, events.sender());
         }
-        if let Some((convoy, viewer_args)) = app.pending_attach.take().zip(app.viewer_args.clone()) {
+        if let Some(attach) = app.pending_attach.take() {
             events.pause_terminal_input().await;
-            let (next_terminal, result) = crate::terminal::run_temporary_attach(&viewer_args, &convoy);
+            let (next_terminal, result) = crate::terminal::run_temporary_attach(&app.viewer_args, &attach.reference, attach.follow);
             terminal = next_terminal;
             terminal_title = None;
             events.resume_terminal_input();

@@ -723,7 +723,7 @@ mod tests {
                     crew: vec![],
                     host: None,
                     carried_by: None,
-                    materialize_ref: None,
+                    attach: None,
                     completion_target: None,
                     ready_at: None,
                     started_at: None,
