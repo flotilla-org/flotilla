@@ -16,6 +16,6 @@ FROM scratch AS probe
 COPY --from=build /src/target/release/examples/tools_probe /tools_probe
 
 # No OS, init, entrypoint or command: this image is a files-only tools layer.
+# One COPY puts both tools in one layer; acceptance requires exactly one.
 FROM scratch
-COPY --from=build /src/target/release/drydock-agent /opt/drydock/drydock-agent
-COPY --from=build /src/target/release/drydock-init /opt/drydock/drydock-init
+COPY --from=build /src/target/release/drydock-agent /src/target/release/drydock-init /opt/drydock/
