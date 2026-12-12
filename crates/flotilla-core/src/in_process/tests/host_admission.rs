@@ -5,7 +5,7 @@ use flotilla_config::ConfigStore;
 use flotilla_protocol::{HostName, PlacementDecision, PlacementTargetHost};
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
-    CapabilityNeed, Convoy as ResourceConvoy, ConvoyPhase, ConvoySpec, ConvoyStatus, FulfilmentFacts, FulfilmentGrant, FulfilmentKind,
+    CapabilityNeed, Convoy as ResourceConvoy, ConvoySpec, ConvoyStatus, FulfilmentFacts, FulfilmentGrant, FulfilmentKind,
     FulfilmentKindSpec, FulfilmentRealisation, HarnessFacts, Host as ResourceHost, HostSpec, HostStatus, InputMeta, WorkflowTemplateSpec,
 };
 
@@ -635,11 +635,10 @@ async fn admit_placed(daemon: &InProcessDaemon, name: &str, decision: PlacementD
 }
 
 // #3793 acceptance: three SSH hosts that each declare `max_vessels = 1`
-// take unpinned convoys, one per host. A fourth waits with "no free vessel
-// slots", and only a finished teardown of a vessel on its host lets it start:
-// a vessel still tearing down keeps its slot.
+// take unpinned convoys, one per host. A fourth is still admitted, onto a
+// host its allocation records as full: the host's home holds its lease.
 #[tokio::test(start_paused = true)]
-async fn capped_ssh_hosts_spread_unpinned_convoys_and_queue_beyond_their_cap() {
+async fn capped_ssh_hosts_spread_unpinned_convoys_and_admit_beyond_their_cap() {
     let temp = tempfile::tempdir().expect("tempdir");
     let daemon = ssh_host_owner(&temp).await;
     let resources = daemon.resource_reads();
@@ -648,10 +647,8 @@ async fn capped_ssh_hosts_spread_unpinned_convoys_and_queue_beyond_their_cap() {
     }
     let workflow = WorkflowTemplateSpec::builder().vessels(Vec::new()).build();
     let unpinned = flotilla_protocol::ConvoyStartIntent::builder().project_ref("project".to_string()).build();
-    let convoys = resources.listed::<ResourceConvoy>();
     let engine = super::test_engine(&daemon);
     let mut placed: Vec<(String, PlacementDecision)> = Vec::new();
-    let mut provisioned = BTreeMap::new();
     for index in 0..4 {
         if index == 3 {
             // The first three provision: their vessels, not their admissions,
@@ -659,7 +656,6 @@ async fn capped_ssh_hosts_spread_unpinned_convoys_and_queue_beyond_their_cap() {
             for (name, decision) in &placed {
                 let vessel = engine.vessels.request(name, "work", decision.target_host.reference.as_str());
                 engine.vessels.ready(&vessel, &format!("{name}-environment"));
-                provisioned.insert(name.clone(), vessel);
             }
         }
         let (placement, _) = daemon
@@ -689,43 +685,6 @@ async fn capped_ssh_hosts_spread_unpinned_convoys_and_queue_beyond_their_cap() {
     let allocation = placed[3].1.allocation.as_ref().expect("fourth allocation");
     let chosen = allocation.candidates.iter().find(|candidate| candidate.kind == allocation.chosen_kind).expect("chosen candidate");
     assert_eq!((chosen.free_vessel_slots, chosen.max_vessels, chosen.available), (Some(0), Some(1), false), "{allocation:?}");
-
-    let reconciler = flotilla_crew::convoy::ConvoyReconciler::new(
-        Arc::new(flotilla_resources::lifecycle_reads::NoLifecycleReads),
-        daemon.host_records(),
-        daemon.convoy_engine_path(),
-        daemon.crew_message_path(),
-    )
-    .with_occupancy(occupancy(&resources), "flotilla");
-    let gate = |name: String| {
-        let reconciler = &reconciler;
-        let convoys = convoys.clone();
-        async move {
-            let convoy = convoys.get("flotilla", &name).await.expect("convoy");
-            reconciler.capacity_wait(&convoy).await.expect("capacity")
-        }
-    };
-    for (name, _) in &placed[..3] {
-        assert_eq!(gate(name.clone()).await, None, "{name} holds its host's slot");
-    }
-    let waiting = gate(placed[3].0.clone()).await.expect("the fourth convoy waits");
-    assert!(waiting.contains("no free vessel slots"), "{waiting}");
-
-    // Land the convoy on the fourth's host: its vessel holds the slot until
-    // its teardown finishes and it is released.
-    let (holder, _) = placed[..3].iter().find(|(_, decision)| decision.target_host == placed[3].1.target_host).expect("holder");
-    let holder_convoy = convoys.get("flotilla", holder).await.expect("holder");
-    flotilla_engine_convoys_testkit::land(&daemon.convoy_engine_path(), &holder_convoy).await;
-    assert_eq!(convoys.get("flotilla", holder).await.expect("holder").status.expect("holder status").phase, ConvoyPhase::Landed);
-    let vessels = resources.listed::<flotilla_resources::Vessel>();
-    let vessel = &provisioned[holder];
-    vessels.get("flotilla", vessel).await.expect("the landed convoy's vessel is still tearing down");
-    assert!(gate(placed[3].0.clone()).await.is_some(), "a vessel mid-teardown still holds its slot");
-
-    engine.vessels.step(vessel, flotilla_resources::vessel_records::VesselStep::Released);
-    let gone = vessels.local("flotilla").await.expect("vessels");
-    assert!(gone.iter().all(|listed| &listed.metadata.name != vessel), "the released vessel is gone: {gone:?}");
-    assert_eq!(gate(placed[3].0.clone()).await, None, "a finished teardown admits the waiting convoy");
 }
 
 // #3793: a host without `max_vessels` keeps the pin-only rule, even beside a
@@ -801,62 +760,6 @@ async fn capped_ssh_host_refuses_a_convoy_with_more_vessels_than_its_cap() {
         .await
         .expect_err("two vessels cannot fit a cap of one");
     assert!(refused.contains("convoy needs 2 vessels here, more than the host's cap of 1"), "{refused}");
-}
-
-// #3793: admission prepares outside its guard, so two concurrent admissions
-// can both pick the one free slot on a host. Both are admitted; the gate lets
-// the older provision and holds the newer until that slot frees, so the cap
-// holds.
-#[tokio::test(start_paused = true)]
-async fn concurrent_admissions_onto_one_free_slot_provision_in_admission_order() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let daemon = ssh_host_owner(&temp).await;
-    let resources = daemon.resource_reads();
-    ssh_host(&daemon, "b1", Some(1)).await;
-    let workflow = WorkflowTemplateSpec::builder().vessels(Vec::new()).build();
-    let unpinned = flotilla_protocol::ConvoyStartIntent::builder().project_ref("project".to_string()).build();
-    // Both placements are decided before either convoy exists.
-    let mut decisions = Vec::new();
-    for _ in 0..2 {
-        let (placement, _) = daemon
-            .resolve_capability_placement("flotilla", "project", &[], &workflow, &BTreeSet::new(), &unpinned)
-            .await
-            .expect("placement");
-        let selected = placement.selected.expect("unpinned placement");
-        decisions.push(PlacementDecision {
-            provider_instance: None,
-            provider_storage_host: None,
-            provider_capture: None,
-            minimal_alternatives: Vec::new(),
-            escalation_reason: None,
-            kind: selected.metadata.name.clone(),
-            target_host: placement_target_host(&*resources.listed::<ResourceHost>(), "flotilla", &selected).await.expect("target host"),
-            refused_candidates: Vec::new(),
-            viable_not_selected: Vec::new(),
-            allocation: placement.allocation,
-            provider_workspace_root: None,
-        });
-    }
-    assert!(decisions.iter().all(|decision| decision.target_host.reference.as_str() == "b1"), "both raced onto b1");
-    let convoys = resources.listed::<ResourceConvoy>();
-    let mut launches = Vec::new();
-    for (index, decision) in decisions.into_iter().enumerate() {
-        launches.push(admit_placed(&daemon, &format!("convoy-{index}"), decision).await);
-    }
-    let reconciler = flotilla_crew::convoy::ConvoyReconciler::new(
-        Arc::new(flotilla_resources::lifecycle_reads::NoLifecycleReads),
-        daemon.host_records(),
-        daemon.convoy_engine_path(),
-        daemon.crew_message_path(),
-    )
-    .with_occupancy(occupancy(&resources), "flotilla");
-    let mut waits = Vec::new();
-    for name in &launches {
-        let convoy = convoys.get("flotilla", name).await.expect("convoy");
-        let wait = reconciler.capacity_wait(&convoy).await.expect("capacity");
-        waits.push(wait.is_some_and(|wait| wait.contains("no free vessel slots")));
-    }
-    assert_eq!(waits, [false, true], "the older admission provisions; the newer waits for the slot");
 }
 
 /// A daemon host holding its Docker crew image, with the Docker kind derived
@@ -970,9 +873,9 @@ async fn capped_docker_host_at_its_cap_overflows_to_a_box() {
 }
 
 // #4002: when every contained candidate is at its cap, the convoy is still
-// admitted and waits at the capacity gate, as for a full SSH host.
+// admitted, as for a full SSH host: the host's home holds its lease.
 #[tokio::test(start_paused = true)]
-async fn all_candidates_full_means_the_convoy_waits() {
+async fn all_candidates_full_still_admits_the_convoy() {
     let temp = tempfile::tempdir().expect("tempdir");
     let daemon = ssh_host_owner(&temp).await;
     let resources = daemon.resource_reads();
@@ -984,21 +887,6 @@ async fn all_candidates_full_means_the_convoy_waits() {
     let (launch, third) = admit(&daemon, &resources, "third", None).await;
     let allocation = third.allocation.as_ref().expect("allocation");
     assert!(allocation.candidates.iter().all(|candidate| !candidate.available), "{allocation:?}");
-    // Equal candidates break ties by name, so the Docker host's gate is the one under test.
-    assert_eq!(third.kind, "docker-feta");
-    let reconciler = flotilla_crew::convoy::ConvoyReconciler::new(
-        Arc::new(flotilla_resources::lifecycle_reads::NoLifecycleReads),
-        daemon.host_records(),
-        daemon.convoy_engine_path(),
-        daemon.crew_message_path(),
-    )
-    .with_occupancy(occupancy(&resources), "flotilla");
-    let convoy = resources.keyed::<ResourceConvoy>().get("flotilla", &launch).await.expect("third convoy");
-    let wait = reconciler.capacity_wait(&convoy).await.expect("capacity");
-    assert!(wait.as_ref().is_some_and(|wait| wait.contains("no free vessel slots")), "{wait:?}");
-}
-
-/// The convoys, vessels and workflows the capacity gate counts, as `reads` serves them.
-fn occupancy(reads: &ResourceReads) -> flotilla_store::occupancy::OccupancyReads {
-    flotilla_store::occupancy::OccupancyReads { convoys: reads.listed(), vessels: reads.listed(), templates: reads.listed() }
+    assert_eq!(third.kind, "docker-feta", "equal candidates break ties by name");
+    assert!(resources.keyed::<ResourceConvoy>().get("flotilla", &launch).await.is_ok(), "the third convoy is admitted");
 }
