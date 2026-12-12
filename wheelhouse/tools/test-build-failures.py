@@ -21,6 +21,11 @@ class BuildFailures(unittest.TestCase):
             # A prior successful build must not make a failed rebuild look green.
             (root / 'build/wheelhouse').write_text('previous build')
             (root / 'deps/.tools/ghostty-install/lib/libghostty-vt.dylib.dSYM').mkdir(parents=True)
+            # The fake checkouts supply the member manifests read by the build preflight.
+            for crate in ('cleat', 'jackstay'):
+                manifest = root / 'deps/crates' / crate / 'Cargo.toml'
+                manifest.parent.mkdir(parents=True)
+                manifest.touch()
             bin_dir = root / 'bin'
             bin_dir.mkdir()
             tool = bin_dir / 'tool'
@@ -49,6 +54,8 @@ elif name == 'rustc':
     print('host: test-target')
 elif name == 'git':
     print('test-revision')
+elif name == 'python3' and sys.argv[1].endswith('cargo_target.py'):
+    print(Path(os.environ['BUILD_TEST_LOG']).parent / 'cargo outputs')
 elif name == 'cc':
     Path(sys.argv[sys.argv.index('-o') + 1]).write_text('new ' + stage)
 ''')
@@ -66,7 +73,7 @@ elif name == 'cc':
                        WHEELHOUSE_JACKSTAY_DIR=str(root / 'deps'))
             result = subprocess.run(['bash', str(root / 'native/build.sh'), 'wheelhouse'],
                                     env=env, capture_output=True, text=True, timeout=10)
-            calls = log.read_text().splitlines()
+            calls = log.read_text().splitlines() if log.exists() else []
             artifact = (root / 'build/wheelhouse').read_text()
             return result, calls, artifact
 

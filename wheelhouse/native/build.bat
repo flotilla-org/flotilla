@@ -76,9 +76,9 @@ if "%wheelhouse%"=="1" set cleat=1
 if "%cleat%"=="1" (
   if "%WHEELHOUSE_CLEAT_DIR%"=="" (set cleat_dir=%root%..\cleat) else (set cleat_dir=%WHEELHOUSE_CLEAT_DIR%)
   if "%WHEELHOUSE_CLEAT_FEATURES%"=="" (set cleat_features=ghostty-vt) else (set cleat_features=%WHEELHOUSE_CLEAT_FEATURES%)
-  if "%WHEELHOUSE_CLEAT_TARGET_DIR%"=="" (set cleat_target_dir=!cleat_dir!\target) else (set cleat_target_dir=%WHEELHOUSE_CLEAT_TARGET_DIR%)
+  for %%i in ("!cleat_dir!") do set "cleat_dir=%%~fi"
+  set "cleat_manifest=!cleat_dir!\crates\cleat\Cargo.toml"
   set cleat_include_dir=!cleat_dir!\crates\cleat\include
-  set cleat_lib_dir=!cleat_target_dir!\!cargo_profile!
   set cleat_feature_flags=
   if not "!cleat_features!"=="none" set cleat_feature_flags=--features "!cleat_features!"
   echo [cleat provider: !cleat_dir!]
@@ -87,8 +87,14 @@ if "%cleat%"=="1" (
   rem conpty.dll, OpenConsole.exe and the licence beside cleat.dll for the copy below.
   if not exist "!cleat_dir!\tools\prepare-conpty.ps1" (echo [ERROR] !cleat_dir! has no tools\prepare-conpty.ps1 ^(Wheelhouse needs cleat with the bundled ConPTY, cleat PR 235^) && exit /b 1)
   powershell -NoProfile -ExecutionPolicy Bypass -File "!cleat_dir!\tools\prepare-conpty.ps1" >nul || (echo [ERROR] preparing the bundled ConPTY failed && exit /b 1)
+  set "cleat_target_dir=%WHEELHOUSE_CLEAT_TARGET_DIR%"
+  if not defined cleat_target_dir set "cleat_target_dir=%CARGO_TARGET_DIR%"
+  if defined cleat_target_dir for %%i in ("!cleat_target_dir!") do set "cleat_target_dir=%%~fi"
   pushd "!cleat_dir!" || exit /b 1
-  cargo build -p cleat --locked --no-default-features !cargo_profile_flags! !cleat_feature_flags! || exit /b 1
+  if not defined cleat_target_dir for /f "delims=" %%i in ('python "%root%tools\cargo_target.py" "!cleat_manifest!"') do set "cleat_target_dir=%%i"
+  if not defined cleat_target_dir exit /b 1
+  set "cleat_lib_dir=!cleat_target_dir!\!cargo_profile!"
+  cargo build --manifest-path "!cleat_manifest!" -p cleat --target-dir "!cleat_target_dir!" --locked --no-default-features !cargo_profile_flags! !cleat_feature_flags! || exit /b 1
   popd
   rem cl accepts -I as well as /I, so one spelling serves both compilers; this must
   rem land in auto_compile_flags (not cl_common/clang_common) because the compile
@@ -102,10 +108,15 @@ if "%wheelhouse%"=="1" (
   if not "%WHEELHOUSE_ANDAMENTO_DIR%"=="" echo build.bat: ignoring WHEELHOUSE_ANDAMENTO_DIR: the core is in this repo now ^(#440^) 1>&2
   for /f "tokens=2" %%t in ('rustc -vV ^| findstr /b "host:"') do set core_target=%%t
   rem WHEELHOUSE_ANDAMENTO_TARGET_DIR stays a while as an alias for CARGO_TARGET_DIR.
-  if not "%WHEELHOUSE_ANDAMENTO_TARGET_DIR%"=="" (set core_target_dir=%WHEELHOUSE_ANDAMENTO_TARGET_DIR%) else if not "%CARGO_TARGET_DIR%"=="" (set core_target_dir=%CARGO_TARGET_DIR%) else (set core_target_dir=%root%target)
+  set "core_manifest=%root%crates\wheelhouse-ffi\Cargo.toml"
+  set "core_target_dir=%WHEELHOUSE_ANDAMENTO_TARGET_DIR%"
+  if not defined core_target_dir set "core_target_dir=%CARGO_TARGET_DIR%"
+  if not defined core_target_dir for /f "delims=" %%i in ('python "%root%tools\cargo_target.py" "!core_manifest!"') do set "core_target_dir=%%i"
+  if not defined core_target_dir exit /b 1
+  for %%i in ("!core_target_dir!") do set "core_target_dir=%%~fi"
   set core_lib_dir=!core_target_dir!\!core_target!\!cargo_profile!
   rem DAILY_DRIVER_WATCHER: daily-driver.py relies on this build including the native git watcher.
-  cargo build --manifest-path "%root%Cargo.toml" -p wheelhouse-ffi -p wheelhouse-ingress -p wheelhouse-git-watcher --locked --target !core_target! --target-dir "!core_target_dir!" !cargo_profile_flags! || exit /b 1
+  cargo build --manifest-path "!core_manifest!" -p wheelhouse-ffi -p wheelhouse-ingress -p wheelhouse-git-watcher --locked --target !core_target! --target-dir "!core_target_dir!" !cargo_profile_flags! || exit /b 1
   rem binnacle.h comes with the binnacle-ffi the core links (#506).
   for /f "delims=" %%i in ('python "%root%tools\binnacle-include.py"') do set binnacle_include=%%i
   set auto_compile_flags=!auto_compile_flags! -I"%root%crates\wheelhouse-ffi\include" -I"%root%crates\wheelhouse-ingress\include" -I"!binnacle_include!"
@@ -116,13 +127,17 @@ if "%wheelhouse%"=="1" (
 set jackstay_link=
 if "%wheelhouse%"=="1" (
   if "%WHEELHOUSE_JACKSTAY_DIR%"=="" (set jackstay_dir=%root%..\jackstay) else (set jackstay_dir=%WHEELHOUSE_JACKSTAY_DIR%)
-  if "%WHEELHOUSE_JACKSTAY_TARGET_DIR%"=="" (set jackstay_target_dir=!jackstay_dir!\target) else (set jackstay_target_dir=%WHEELHOUSE_JACKSTAY_TARGET_DIR%)
+  set "jackstay_manifest=!jackstay_dir!\crates\jackstay\Cargo.toml"
+  set "jackstay_target_dir=%WHEELHOUSE_JACKSTAY_TARGET_DIR%"
+  if not defined jackstay_target_dir for /f "delims=" %%i in ('python "%root%tools\cargo_target.py" "!jackstay_manifest!"') do set "jackstay_target_dir=%%i"
+  if not defined jackstay_target_dir exit /b 1
+  for %%i in ("!jackstay_target_dir!") do set "jackstay_target_dir=%%~fi"
   set jackstay_lib_dir=!jackstay_target_dir!\!cargo_profile!
   echo [jackstay: !jackstay_dir!]
   rem Jackstay views connect by Local Endpoint (ADR 0011): named pipes on Windows.
   rem backend-windows adds the D3D11 frame calls (C ABI 0.10+) the view imports.
   if not exist "!jackstay_dir!\crates\jackstay\include\jackstay_handshake.h" (echo [ERROR] no Jackstay checkout at !jackstay_dir! ^(set WHEELHOUSE_JACKSTAY_DIR^) && exit /b 1)
-  cargo build --manifest-path "!jackstay_dir!\Cargo.toml" -p jackstay --features backend-windows --locked --target-dir "!jackstay_target_dir!" !cargo_profile_flags! || exit /b 1
+  cargo build --manifest-path "!jackstay_manifest!" -p jackstay --features backend-windows --locked --target-dir "!jackstay_target_dir!" !cargo_profile_flags! || exit /b 1
   set auto_compile_flags=!auto_compile_flags! -DWHEELHOUSE_JACKSTAY=1 -I"!jackstay_dir!\crates\jackstay\include"
   set jackstay_link="!jackstay_lib_dir!\jackstay.dll.lib"
 )
@@ -216,7 +231,7 @@ rem docs\research\fontique-parity.md's evidence. It uses no Hegel, so
 rem HEGEL_C_LIB_DIR skips building Hegel's engine.
 if "%wheelhouse%"=="1" if "%docking_tests%"=="1" (
   set "HEGEL_C_LIB_DIR=!core_target_dir!"
-  cargo test --manifest-path "%root%Cargo.toml" -p wheelhouse-text --test parity --locked --target !core_target! --target-dir "!core_target_dir!" !cargo_profile_flags! -- --ignored --nocapture || exit /b 1
+  cargo test --manifest-path "%root%crates\wheelhouse-text\Cargo.toml" -p wheelhouse-text --test parity --locked --target !core_target! --target-dir "!core_target_dir!" !cargo_profile_flags! -- --ignored --nocapture || exit /b 1
 )
 rem The embedded fonts and icon (~15 MB of generated byte arrays) are their own
 rem object, rebuilt only when their sources change. Metagen rewrites them on every

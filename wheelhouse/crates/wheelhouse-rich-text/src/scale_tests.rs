@@ -2,9 +2,9 @@
 //! timings print with `--nocapture`; run in release for real numbers.
 use std::time::{Duration, Instant};
 
-use super::generate::{self, Choose, Seeded};
 use super::heights::{Entry as Row, HeightIndex, CHUNK};
 use super::*;
+use wheelhouse_testkit::rich_text::{self as generate, Choose, Seeded};
 
 /// The index of a top-level paragraph near the middle: one whose first
 /// character is a letter.

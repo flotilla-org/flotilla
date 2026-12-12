@@ -20,14 +20,13 @@ import tempfile
 import threading
 import time
 
+from cargo_target import target_directory
+
 ROOT = Path(__file__).resolve().parent.parent
 JACKSTAY = Path(
     os.environ.get("WHEELHOUSE_JACKSTAY_DIR", ROOT.parent / "jackstay")
 ).resolve()
-LIB = (
-    Path(os.environ.get("WHEELHOUSE_JACKSTAY_TARGET_DIR", JACKSTAY / "target"))
-    / "debug"
-)
+MANIFEST = JACKSTAY / "crates/jackstay/Cargo.toml"
 WINDOWS = sys.platform == "win32"
 INCLUDE = JACKSTAY / "crates/jackstay/include"
 SOURCE_C = JACKSTAY / "tools/capture-viewer-sdl/src/input_source.c"
@@ -176,10 +175,10 @@ def run(consumer, source, mode, address):
 def build_navigation_producer():
     """Jackstay's navigation example, which reports and takes affordances."""
     subprocess.run(
-        ["cargo", "build", "--manifest-path", str(JACKSTAY / "Cargo.toml"),
+        ["cargo", "build", "--manifest-path", str(JACKSTAY / "crates/jackstay-producer/Cargo.toml"),
          "-p", "jackstay-producer", "--example", "navigation", "--locked",
          "--target-dir", str(LIB.parent)],
-        check=True,
+        cwd=ROOT, check=True,
     )
     return LIB / "examples" / ("navigation.exe" if WINDOWS else "navigation")
 
@@ -235,10 +234,10 @@ def run_ui_navigation(binary, producer_path):
 def build_d3d11_source():
     """Jackstay's D3D11 reference source, from the library's own build."""
     subprocess.run(
-        ["cargo", "build", "--manifest-path", str(JACKSTAY / "Cargo.toml"),
+        ["cargo", "build", "--manifest-path", str(MANIFEST),
          "-p", "jackstay", "--features", "backend-windows", "--example",
          "d3d11_source", "--locked", "--target-dir", str(LIB.parent)],
-        check=True,
+        cwd=ROOT, check=True,
     )
     return LIB / "examples" / "d3d11_source.exe"
 
@@ -294,6 +293,9 @@ parser.add_argument("--macos-service", help="also test native media with an unav
 args = parser.parse_args()
 if args.macos_service and sys.platform != "darwin":
     parser.error("--macos-service requires macOS and a backend-macos Jackstay build")
+
+override = os.environ.get("WHEELHOUSE_JACKSTAY_TARGET_DIR")
+LIB = ((ROOT / override).resolve() if override else target_directory(MANIFEST, cwd=ROOT)) / "debug"
 
 with tempfile.TemporaryDirectory(prefix="wh-js-", dir=None if WINDOWS else "/tmp") as temporary:
     work = Path(temporary)

@@ -26,8 +26,6 @@ jobs:
         with:
           components: rustfmt
       - run: cargo fmt --check
-      # tools/scenario is a workspace of its own.
-      - run: cargo fmt --check --manifest-path tools/scenario/Cargo.toml
 
   clippy:
     name: Clippy

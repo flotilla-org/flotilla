@@ -57,11 +57,11 @@ os = ["linux", "macos"]
 # VT engine, and the Linux job builds Cleat without one (vt: none). Running
 # them there needs a ghostty-vt build.
 [[diagnostic]]
-command = "bash tools/test-remote-terminal.sh ./build/wheelhouse ../cleat/target/debug/cleat"
+command = "bash tools/test-remote-terminal.sh ./build/wheelhouse"
 os = ["macos"]
 
 [[diagnostic]]
-command = "bash tools/test-shared-terminals.sh ./build/wheelhouse ../cleat/target/debug/cleat"
+command = "bash tools/test-shared-terminals.sh ./build/wheelhouse"
 os = ["macos"]
 
 [[diagnostic]]

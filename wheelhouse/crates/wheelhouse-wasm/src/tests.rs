@@ -187,8 +187,8 @@ fn intents_with_bad_keys_are_rejected() {
 #[hegel::test(test_cases = 200)]
 fn an_arrangement_edit_through_the_binding_is_the_cores(tc: TestCase) {
     use crate::arrangement::{apply_edit, ArrangementEdit, EditDoc, EditOutcome};
-    use wheelhouse_core::arrangement::generate::{build, edit_step, Step};
     use wheelhouse_core::arrangement::{apply, Arrangement, Edit, Panel};
+    use wheelhouse_testkit::arrangement::{build, edit_step, Step};
 
     fn named(p: &Panel<u64>) -> Panel<String> {
         Panel {

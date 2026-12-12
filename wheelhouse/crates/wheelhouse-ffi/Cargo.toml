@@ -15,8 +15,7 @@ json = ["dep:serde_json"]
 wheelhouse-core = { path = "../wheelhouse-core" }
 fearnought-client.workspace = true
 conversation-events.workspace = true
-# test-support: the synthetic markdown wheelhouse_rich_text_generate gives.
-wheelhouse-rich-text = { workspace = true, features = ["test-support"] }
+wheelhouse-rich-text.workspace = true
 wheelhouse-tables.workspace = true
 binnacle-core.workspace = true
 binnacle-memory.workspace = true
@@ -26,10 +25,10 @@ tender-types.workspace = true
 serde_json = { version = "1", optional = true }
 
 [dev-dependencies]
+wheelhouse-testkit.workspace = true
 hegeltest = "0.49.2"
 fearnought.workspace = true
 tokio = { version = "1", features = ["rt", "macros", "sync"] }
-wheelhouse-core = { path = "../wheelhouse-core", features = ["test-support"] }
 
 [[bench]]
 name = "text"

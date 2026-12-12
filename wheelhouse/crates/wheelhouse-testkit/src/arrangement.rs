@@ -8,10 +8,13 @@
 //! don't (no panel, an unallocated ID, an unknown tab), weights across the
 //! boundaries the rules test (zero, negative, one, ties of the weight
 //! format), and random tabs hidden.
+//!
+//! Core unit tests also compile this module against their local arrangement
+//! types. Keep its dependencies limited to Core and Hegel.
 use hegel::generators as gs;
 use hegel::TestCase;
 
-use super::{apply, Arrangement, Dir, Edit, Outcome, PanelId};
+use wheelhouse_core::arrangement::{apply, Arrangement, Dir, Edit, Outcome, PanelId};
 
 pub type Tab = u64;
 

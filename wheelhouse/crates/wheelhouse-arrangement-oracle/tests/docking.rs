@@ -8,12 +8,12 @@
 use hegel::generators as gs;
 use hegel::TestCase;
 use wheelhouse_arrangement_oracle::{rule_message, weight_bits, Docking, Oracle};
-use wheelhouse_core::arrangement::generate::{build_step, tabs, Tab};
 use wheelhouse_core::arrangement::Arrangement;
 use wheelhouse_core::dock::{
     check, closure, creation, placement, registration, restore, traits, view_level, Document, Documents, Host, HostKind, Proposal,
     Registration, Rule, View, SIDEBAR_SECTION,
 };
+use wheelhouse_testkit::arrangement::{build_step, tabs, Step, Tab};
 
 /// The traits the rule reads, in every combination.
 const RULE_TRAITS: [u32; 6] = [
@@ -132,10 +132,10 @@ fn restore_matches_the_c(tc: TestCase) {
             let step = build_step(&tc, &a, &mut next_tab);
             step.apply(&mut a);
             match &step {
-                wheelhouse_core::arrangement::generate::Step::Edit { edit, hidden } => {
+                Step::Edit { edit, hidden } => {
                     c.apply(edit, hidden);
                 }
-                wheelhouse_core::arrangement::generate::Step::Name { panel, name } => {
+                Step::Name { panel, name } => {
                     if a.panel(*panel).is_some() {
                         c.set_named(*panel, *name);
                     }

@@ -23,6 +23,8 @@ import tempfile
 import time
 import uuid
 
+from cargo_target import target_directory
+
 ROOT = Path(__file__).resolve().parents[1]
 WINDOWS = sys.platform == 'win32'
 EXE = '.exe' if WINDOWS else ''
@@ -255,14 +257,15 @@ def main():
             else:
                 version = subprocess.check_output(['rustc', '-vV'], text=True)
                 host = next(line.split(': ', 1)[1] for line in version.splitlines() if line.startswith('host: '))
-                target = Path(os.environ.get('WHEELHOUSE_ANDAMENTO_TARGET_DIR',
-                              os.environ.get('CARGO_TARGET_DIR', ROOT / 'target'))).resolve()
+                manifest = ROOT / 'crates/wheelhouse-git-watcher/Cargo.toml'
+                override = os.environ.get('WHEELHOUSE_ANDAMENTO_TARGET_DIR') or os.environ.get('CARGO_TARGET_DIR')
+                target = (ROOT / override).resolve() if override else target_directory(manifest, cwd=ROOT)
                 # The host build above uses the default debug profile; keep this path in sync.
                 args.watcher = target / host / ('debug/wheelhouse-git-watcher' + EXE)
                 if not args.no_build and not watcher_built:
-                    subprocess.run(['cargo', 'build', '--manifest-path', str(ROOT / 'Cargo.toml'),
+                    subprocess.run(['cargo', 'build', '--manifest-path', str(manifest),
                                     '-p', 'wheelhouse-git-watcher', '--bin', 'wheelhouse-git-watcher', '--locked', '--target', host,
-                                    '--target-dir', str(target)], check=True)
+                                    '--target-dir', str(target)], cwd=ROOT, check=True)
             if not os.access(args.watcher, os.X_OK):
                 parser.error(f'git watcher not found: {args.watcher}; build wheelhouse-git-watcher or set WHEELHOUSE_GIT_WATCHER_BIN')
         if not os.access(binary, os.X_OK):

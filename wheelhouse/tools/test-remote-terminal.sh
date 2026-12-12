@@ -3,13 +3,20 @@
 # shell session, and Wheelhouse's --remote_terminal_diagnostics attaches a
 # Terminal View to it through `ssh <host> cleat proxy`.
 #
-#   tools/test-remote-terminal.sh WHEELHOUSE CLEAT [-- RUNNER...]
+#   tools/test-remote-terminal.sh WHEELHOUSE [CLEAT [-- RUNNER...]]
+#
+# Without CLEAT, use Cargo's debug binary, or its release binary when release
+# is exported. Pass CLEAT for builds made with a one-off profile argument.
 #
 # By default `ssh` is a PATH shim that runs the remote command here, so no
 # sshd is needed. WH_REMOTE_HOST=<destination> uses the real ssh instead; that
 # host must reach the same runtime root (e.g. localhost).
 set -euo pipefail
 wheelhouse=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+if [ "$#" -eq 1 ]; then
+  cleat_bin=$(python3 "$(dirname "$0")/cargo_target.py" --cleat-bin)
+  set -- "$1" "$cleat_bin"
+fi
 cleat=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
 shift 2
 [ "${1-}" = "--" ] && shift

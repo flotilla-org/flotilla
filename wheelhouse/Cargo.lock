@@ -1594,7 +1594,7 @@ dependencies = [
  "miette-derive",
  "once_cell",
  "thiserror 1.0.69",
- "unicode-width",
+ "unicode-width 0.1.14",
 ]
 
 [[package]]
@@ -3043,6 +3043,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7dd6e30e90baa6f72411720665d41d89b9a3d039dc45b8faea1ddd07f617f6af"
 
 [[package]]
+name = "unicode-width"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
+
+[[package]]
 name = "unicode-xid"
 version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3253,6 +3259,7 @@ dependencies = [
  "cc",
  "hegeltest",
  "wheelhouse-core",
+ "wheelhouse-testkit",
 ]
 
 [[package]]
@@ -3265,7 +3272,7 @@ dependencies = [
  "kdl",
  "serde",
  "serde_json",
- "unicode-width",
+ "unicode-width 0.2.3",
  "wheelhouse-stream",
 ]
 
@@ -3286,6 +3293,7 @@ dependencies = [
  "wheelhouse-core",
  "wheelhouse-rich-text",
  "wheelhouse-tables",
+ "wheelhouse-testkit",
  "wheelhouse-text",
 ]
 
@@ -3348,6 +3356,7 @@ dependencies = [
  "serde_json",
  "wheelhouse-stream",
  "wheelhouse-surface",
+ "wheelhouse-testkit",
 ]
 
 [[package]]
@@ -3395,8 +3404,18 @@ dependencies = [
  "ansi_term",
  "insta",
  "serde_json",
- "unicode-width",
+ "unicode-width 0.2.3",
  "wheelhouse-core",
+]
+
+[[package]]
+name = "wheelhouse-testkit"
+version = "0.1.0"
+dependencies = [
+ "conversation-events",
+ "hegeltest",
+ "wheelhouse-core",
+ "wheelhouse-rich-text",
 ]
 
 [[package]]
@@ -3434,6 +3453,7 @@ dependencies = [
  "tsify",
  "wasm-bindgen",
  "wheelhouse-core",
+ "wheelhouse-testkit",
 ]
 
 [[package]]

@@ -110,7 +110,7 @@ FLOTILLAD_TABLES = {
 # one has binnacle-testkit as a test dependency alone.
 metadata = json.loads(subprocess.check_output(['cargo', 'metadata', '--format-version=1', '--locked'], cwd=ROOT, text=True))
 testkit = Path(next(p['manifest_path'] for p in metadata['packages'] if p['name'] == 'binnacle-testkit'))
-subprocess.run(['cargo', 'build', '--manifest-path', str(testkit.parents[2] / 'Cargo.toml'), '-p', 'binnacle-testkit',
+subprocess.run(['cargo', 'build', '--manifest-path', str(testkit), '-p', 'binnacle-testkit',
                 '--features', 'fake-tables', '--bin', 'fake-tables', '--locked', '--target-dir', str(BUILD / 'fake-tables')], check=True)
 fake_tables = BUILD / 'fake-tables/debug/fake-tables'
 

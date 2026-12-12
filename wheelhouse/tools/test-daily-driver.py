@@ -6,6 +6,7 @@ for a subscription, so these check what it passes.
 """
 import importlib.util
 import itertools
+import json
 import os
 from pathlib import Path
 import shutil
@@ -68,10 +69,10 @@ class WatcherBuildTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('daily_driver', ROOT / 'tools/daily-driver.py')
         launcher = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(launcher)
-        for supplied_host, supplied_watcher, no_build, no_git, release_value in itertools.product(
-                (False, True), (False, True), (False, True), (False, True), (None, '', '1')):
+        for supplied_host, supplied_watcher, no_build, no_git, release_value, override_target in itertools.product(
+                (False, True), (False, True), (False, True), (False, True), (None, '', '1'), (False, True)):
             with self.subTest(supplied_host=supplied_host, supplied_watcher=supplied_watcher,
-                              no_build=no_build, no_git=no_git, release=release_value), tempfile.TemporaryDirectory() as directory:
+                              no_build=no_build, no_git=no_git, release=release_value, override_target=override_target), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 (root / 'data/sidebar').mkdir(parents=True)
                 (root / 'data/sidebar/daily-driver.kdl').write_text('')
@@ -86,8 +87,9 @@ class WatcherBuildTests(unittest.TestCase):
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.touch()
                     path.chmod(0o755)
-                environment = {'WHEELHOUSE_DAILY_DIR': str(root / 'state'),
-                               'WHEELHOUSE_ANDAMENTO_TARGET_DIR': str(target)}
+                environment = {'WHEELHOUSE_DAILY_DIR': str(root / 'state')}
+                if override_target:
+                    environment['WHEELHOUSE_ANDAMENTO_TARGET_DIR'] = target.name
                 if release_value is not None:
                     environment['release'] = release_value
                 if supplied_host:
@@ -97,12 +99,18 @@ class WatcherBuildTests(unittest.TestCase):
                 options = ['daily-driver.py', '--no-git'] if no_git else ['daily-driver.py', '--repo', str(ROOT)]
                 if no_build:
                     options.append('--no-build')
+                # Cargo's selected output directory and an explicit override both drive the launched watcher.
+                def command_output(command, **kwargs):
+                    if command[0] == 'cargo':
+                        return json.dumps({'target_directory': str(target)})
+                    return f'host: {host}\n'
+
                 # Doubles stand at compiler/git subprocess and UI/producer launch boundaries.
                 with mock.patch.object(launcher, 'ROOT', root), \
                         mock.patch.dict(os.environ, environment, clear=True), \
                         mock.patch.object(sys, 'argv', options), \
                         mock.patch.object(launcher.subprocess, 'run') as commands, \
-                        mock.patch.object(launcher.subprocess, 'check_output', return_value=f'host: {host}\n') as rustc, \
+                        mock.patch.object(launcher.subprocess, 'check_output', side_effect=command_output) as output, \
                         mock.patch.object(launcher, 'run', return_value=0) as launch:
                     self.assertEqual(launcher.main(), 0)
                 expected = []
@@ -113,7 +121,7 @@ class WatcherBuildTests(unittest.TestCase):
                     self.assertNotIn('release', host_build.kwargs['env'])
                 if supplied_host and not (supplied_watcher or no_build or no_git):
                     expected.extend([
-                        ['cargo', 'build', '--manifest-path', str(root / 'Cargo.toml'),
+                        ['cargo', 'build', '--manifest-path', str(root / 'crates/wheelhouse-git-watcher/Cargo.toml'),
                          '-p', 'wheelhouse-git-watcher', '--bin', 'wheelhouse-git-watcher', '--locked',
                          '--target', host, '--target-dir', str(target)],
                     ])
@@ -122,7 +130,9 @@ class WatcherBuildTests(unittest.TestCase):
                                   if call.args[0][0] == 'cargo'
                                   or call.args[0][:2] == ['bash', 'native/build.sh']]
                 self.assertEqual(build_commands, expected)
-                self.assertEqual(rustc.call_count, int(not (supplied_watcher or no_git)))
+                probes = [call.args[0][0] for call in output.call_args_list]
+                expected_probes = [] if supplied_watcher or no_git else ['rustc'] if override_target else ['rustc', 'cargo']
+                self.assertEqual(probes, expected_probes)
                 launch.assert_called_once()
                 args, actual_binary, _, _ = launch.call_args.args
                 self.assertEqual(actual_binary, binary)

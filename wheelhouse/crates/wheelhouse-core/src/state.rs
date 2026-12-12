@@ -1474,7 +1474,7 @@ impl ControllerState {
         tabs_changed || claimed_materialization
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub fn update_tabs(&mut self, tabs: Vec<ControllerTab>) {
         self.tabs = tabs;
         self.tabs.sort_by_key(|tab| tab.position);
@@ -1517,12 +1517,12 @@ impl ControllerState {
         pane_topology_changed || metadata_changed
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub fn set_pane_tab(&mut self, pane_id: PaneTarget, tab_id: WorkspaceId) {
         self.pane_to_tab.insert(pane_id, tab_id);
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub fn set_test_pane(&mut self, pane_id: PaneTarget, tab_id: WorkspaceId, is_selectable: bool, is_focused: bool, ordinal: i64) {
         self.pane_to_tab.insert(pane_id, tab_id);
         self.panes.insert(pane_id, ControllerPane { pane_id, tab_id, is_selectable, is_focused, ordinal, cwd: None, cwd_requested: false });

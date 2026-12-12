@@ -1016,9 +1016,9 @@ mod arrangement_abi {
     use hegel::generators as gs;
     use hegel::TestCase;
     use std::ffi::c_void;
-    use wheelhouse_core::arrangement::generate::{draw_dir, draw_panel, draw_tab, edit_step, tabs, Step};
     use wheelhouse_core::arrangement::{apply, apply_intent, Arrangement, Dir, Edit, Intent, Outcome, Owner, OwnerKind, Panel, PanelId};
     use wheelhouse_core::WorkspaceId;
+    use wheelhouse_testkit::arrangement::{draw_dir, draw_panel, draw_tab, edit_step, tabs, Step};
 
     type Tab = u64;
 
@@ -1174,9 +1174,9 @@ mod arrangement_abi {
 
     #[hegel::test(test_cases = 300)]
     fn every_edit_crosses_the_abi_and_matches_the_core(tc: TestCase) {
-        let (mut a, _, next_tab) = wheelhouse_core::arrangement::generate::build(&tc, 20);
+        let (mut a, _, next_tab) = wheelhouse_testkit::arrangement::build(&tc, 20);
         // A dock restore's marks cross too.
-        for id in wheelhouse_core::arrangement::generate::panel_ids(&a) {
+        for id in wheelhouse_testkit::arrangement::panel_ids(&a) {
             a.panel_mut(id).expect("there").restore_emptied = tc.draw(gs::booleans());
         }
         for _ in 0..tc.draw(gs::integers::<usize>().max_value(8)) {
@@ -1248,8 +1248,8 @@ mod arrangement_abi {
     /// arrangement.
     #[hegel::test(test_cases = 300)]
     fn every_intent_crosses_the_abi_and_matches_the_core(tc: TestCase) {
-        let (mut a, _, next_tab) = wheelhouse_core::arrangement::generate::build(&tc, 16);
-        let (b, _, _) = wheelhouse_core::arrangement::generate::build(&tc, 10);
+        let (mut a, _, next_tab) = wheelhouse_testkit::arrangement::build(&tc, 16);
+        let (b, _, _) = wheelhouse_testkit::arrangement::build(&tc, 10);
         // The second arrangement's tabs are its own.
         let mut b = map(&b, &|t: &Tab| t + 1000);
         let owner = Owner {

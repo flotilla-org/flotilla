@@ -37,9 +37,11 @@ pub fn boundary_partner(weights: &[f32], i: usize) -> Option<usize> {
     weights[i + 1..].iter().position(|w| *w > 0.0).map(|p| i + 1 + p)
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub mod generate;
-
+// Unit tests use the local core types, which differ from the library types
+// Cargo links into the testkit for integration tests.
+#[cfg(test)]
+#[path = "../../wheelhouse-testkit/src/arrangement.rs"]
+pub(crate) mod generate;
 #[cfg(test)]
 mod tests;
 

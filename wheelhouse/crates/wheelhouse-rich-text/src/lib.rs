@@ -10,7 +10,7 @@ pub use wheelhouse_surface::{Input, Item as SurfaceItem, ItemKind as SurfaceKind
 mod conversation;
 mod documents;
 mod find;
-#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
 pub mod generate;
 pub mod heights;
 mod ingest;

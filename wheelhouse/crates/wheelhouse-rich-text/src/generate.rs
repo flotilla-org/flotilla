@@ -171,6 +171,7 @@ pub fn block(c: &mut impl Choose) -> String {
     }
 }
 
+#[doc(hidden)]
 /// Perhaps with front matter.
 pub fn document(c: &mut impl Choose, blocks: usize) -> Vec<String> {
     let mut out = vec![];
@@ -199,44 +200,6 @@ pub fn large(seed: u64, lines: usize) -> Vec<String> {
         out.push(block);
     }
     out
-}
-
-pub fn edit(c: &mut impl Choose, blocks: &mut Vec<String>) {
-    let front = blocks.first().is_some_and(|b| b.starts_with("---\n"));
-    let first = usize::from(front);
-    let len = blocks.len();
-    match c.below(6) {
-        0 if len > first => {
-            let at = first + c.below(len - first);
-            blocks[at] = block(c);
-        }
-        1 if len > first => {
-            let at = first + c.below(len - first);
-            blocks.remove(at);
-        }
-        2 if len > first + 1 => {
-            let from = first + c.below(len - first);
-            let to = first + c.below(len - first);
-            let b = blocks.remove(from);
-            blocks.insert(to, b);
-        }
-        3 if len > first => {
-            let at = first + c.below(len - first);
-            let words: Vec<&str> = blocks[at].split(' ').collect();
-            let i = c.below(words.len());
-            let changed: String = words
-                .iter()
-                .enumerate()
-                .map(|(j, w)| if i == j { format!("{w}{}", word(c)) } else { (*w).to_owned() })
-                .collect::<Vec<_>>()
-                .join(" ");
-            blocks[at] = changed;
-        }
-        _ => {
-            let at = first + c.below(len - first + 1);
-            blocks.insert(at, block(c));
-        }
-    }
 }
 
 /// Synthetic conversations in the contract's stream form (#548).
@@ -556,7 +519,8 @@ pub mod conversation {
     }
 
     /// Text in up to four deltas, cut at character boundaries.
-    fn pieces(c: &mut impl Choose, text: &str) -> Vec<String> {
+    #[doc(hidden)]
+    pub fn pieces(c: &mut impl Choose, text: &str) -> Vec<String> {
         let mut cuts: Vec<usize> = (0..c.below(4)).map(|_| c.below(text.len() + 1)).filter(|&i| text.is_char_boundary(i)).collect();
         cuts.sort_unstable();
         let mut out = vec![];
@@ -595,34 +559,6 @@ pub mod conversation {
             w.item(c, "t0", 1, true);
         }
         w.events
-    }
-
-    pub fn jsonl(events: &[Event]) -> Vec<u8> {
-        let mut out = vec![];
-        conversation_events::write(&mut out, events).expect("a Vec takes writes");
-        out
-    }
-
-    /// The same conversation with its deltas cut into more events.
-    pub fn split_deltas(c: &mut impl Choose, events: &[Event]) -> Vec<Event> {
-        let mut out = vec![];
-        for event in events {
-            match event {
-                Event::TextMessageContent(e) => out.extend(
-                    pieces(c, &e.delta).into_iter().map(|delta| Event::TextMessageContent(TextMessageContent { delta, ..e.clone() })),
-                ),
-                Event::ReasoningMessageContent(e) => out.extend(
-                    pieces(c, &e.delta)
-                        .into_iter()
-                        .map(|delta| Event::ReasoningMessageContent(ReasoningMessageContent { delta, ..e.clone() })),
-                ),
-                Event::ToolCallArgs(e) => {
-                    out.extend(pieces(c, &e.delta).into_iter().map(|delta| Event::ToolCallArgs(ToolCallArgs { delta, ..e.clone() })))
-                }
-                e => out.push(e.clone()),
-            }
-        }
-        out
     }
 
     /// A transcript of at least `bytes` bytes, for scale.

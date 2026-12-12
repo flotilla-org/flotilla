@@ -10,8 +10,8 @@
 use hegel::generators as gs;
 use hegel::TestCase;
 use wheelhouse_arrangement_oracle::{quantize as c_quantize, weight_bits, Oracle};
-use wheelhouse_core::arrangement::generate::{build_step, draw_dir, draw_hidden, draw_tab, edit_step, Step, Tab};
 use wheelhouse_core::arrangement::{drop_across, problem, quantize, Arrangement};
+use wheelhouse_testkit::arrangement::{build_step, draw_dir, draw_hidden, draw_panel, draw_tab, edit_step, Step, Tab};
 
 /// Applies `step` to both, then asserts they agree.
 fn step_both(rust: &mut Arrangement<Tab>, c: &mut Oracle, step: &Step) {
@@ -74,7 +74,7 @@ fn drops_from_another_arrangement_match_the_c(tc: TestCase) {
             hidden.extend(draw_hidden(&tc, &b));
             draw_tab(&tc, &b, next_tab)
         };
-        let to = wheelhouse_core::arrangement::generate::draw_panel(&tc, &a);
+        let to = draw_panel(&tc, &a);
         let dir = tc.draw(gs::booleans()).then(|| draw_dir(&tc));
         let after = tc.draw(gs::booleans()).then(|| draw_tab(&tc, &a, next_tab));
         let (out, settled) = drop_across(&mut a, &mut b, &tab, to, dir, after, &|t| hidden.contains(t));
