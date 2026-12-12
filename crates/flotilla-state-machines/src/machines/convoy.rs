@@ -571,6 +571,11 @@ pub struct ConvoyRequest {
     pub priority: Priority,
     /// The promise kinds in force at admission, frozen into the convoy.
     pub kinds: Frozen<PromiseKinds>,
+    /// The branches it works on, one per repository. Shim `convoy-request-branches-default`: empty
+    /// for a request an older build stored in a Message. Retires when no stored Message holds such a
+    /// request.
+    #[serde(default)]
+    pub branches: Vec<HeldBranch>,
 }
 
 /// The authority class a caller works out from seat relations, as the spec's
@@ -1318,6 +1323,9 @@ impl Machine for Convoy {
             seats: Records::new(),
             promises: Records::new(),
         };
+        for branch in request.branches {
+            spec.branches.append(0, branch).expect("a request holds fewer than 2^32 branches");
+        }
         for mut seat in request.seats {
             seat.failed = None;
             seat.retired = false;
