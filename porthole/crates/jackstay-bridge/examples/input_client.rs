@@ -102,13 +102,12 @@ mod unix {
                     let deadline = Instant::now() + Duration::from_secs(8);
                     'wait: while Instant::now() < deadline {
                         while let Some(s) = client.poll() {
-                            if let jackstay::input::Status::Completed { sequence, .. }
-                            | jackstay::input::Status::Rejected { sequence, .. } = &s
+                            if let jackstay::input::Status::Completed { sequence, .. } | jackstay::input::Status::Rejected { sequence, .. } =
+                                &s
+                                && *sequence == seq
                             {
-                                if *sequence == seq {
-                                    eprintln!("bench[{i}] seq={seq} {:?} in {:?}", s, t.elapsed());
-                                    break 'wait;
-                                }
+                                eprintln!("bench[{i}] seq={seq} {:?} in {:?}", s, t.elapsed());
+                                break 'wait;
                             }
                         }
                         std::thread::sleep(Duration::from_millis(2));

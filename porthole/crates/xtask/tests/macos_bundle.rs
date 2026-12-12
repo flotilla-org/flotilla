@@ -1,4 +1,8 @@
-use std::{fs, path::PathBuf, process::Command};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 use xtask::{
     macos_bundle::{build_command_args, parse_apple_development_identity, profile_name, validate_sign_identity},
@@ -16,29 +20,31 @@ fn workspace_root() -> PathBuf {
 #[test]
 fn refresh_requires_bridge_before_replacing_existing_bundle() {
     let root = tempfile::tempdir().unwrap();
+    let target_dir = root.path().join("custom artifacts");
+    fs::write(root.path().join("Cargo.toml"), "[workspace]\nresolver = \"3\"\n").unwrap();
+    let existing_bundle = target_dir.join("debug/Porthole.app/keep-existing-bundle");
     for path in [
-        PathBuf::from("target/debug/portholed"),
-        PathBuf::from("target/debug/porthole"),
-        xtask::macos_helper::built_helper_path(false),
-        PathBuf::from("target/debug/Porthole.app/keep-existing-bundle"),
+        target_dir.join("debug/portholed"),
+        target_dir.join("debug/porthole"),
+        target_dir.join("swift/PortholeHelper/debug/PortholeHelper"),
+        existing_bundle.clone(),
     ] {
-        let path = root.path().join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, "existing").unwrap();
     }
     let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
         .args(["bundle", "--platform", "macos", "--refresh", "--sign", "test identity"])
         .env_remove("JACKSTAY_BRIDGE_BIN")
+        .env("CARGO_TARGET_DIR", &target_dir)
+        .env_remove("PORTHOLE_SWIFT_SCRATCH_PATH")
         .current_dir(root.path())
         .output()
         .unwrap();
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("missing binary:") && stderr.contains("jackstay-bridge"), "{stderr}");
-    assert_eq!(
-        fs::read_to_string(root.path().join("target/debug/Porthole.app/keep-existing-bundle")).unwrap(),
-        "existing"
-    );
+    // A missing required executable leaves the existing bundle intact.
+    assert_eq!(fs::read_to_string(existing_bundle).unwrap(), "existing");
 }
 
 #[test]
@@ -131,14 +137,17 @@ fn library_rejects_conflicting_signing_options_before_building() {
 fn unsigned_refresh_assembles_without_security_or_codesign() {
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path();
+    fs::create_dir(root.join(".cargo")).unwrap();
+    fs::write(root.join(".cargo/config.toml"), "[build]\ntarget-dir = \"custom artifacts\"\n").unwrap();
+    fs::write(root.join("Cargo.toml"), "[workspace]\nresolver = \"3\"\n").unwrap();
     for relative in [
         "apps/macos/bundle/Info.plist",
         "apps/macos/bundle/Resources/icon.png",
         "apps/macos/bundle/LaunchAgents/work.flotilla.porthole.daemon.plist",
-        "target/debug/porthole",
-        "target/debug/portholed",
-        "target/debug/jackstay-bridge",
-        "target/swift/PortholeHelper/debug/PortholeHelper",
+        "custom artifacts/debug/porthole",
+        "custom artifacts/debug/portholed",
+        "custom artifacts/debug/jackstay-bridge",
+        "custom artifacts/swift/PortholeHelper/debug/PortholeHelper",
     ] {
         let path = root.join(relative);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -146,7 +155,8 @@ fn unsigned_refresh_assembles_without_security_or_codesign() {
     }
     let result = std::process::Command::new(env!("CARGO_BIN_EXE_xtask"))
         .current_dir(root)
-        .env("PATH", "")
+        .env_remove("CARGO_TARGET_DIR")
+        .env_remove("CARGO_BUILD_TARGET_DIR")
         .env_remove("JACKSTAY_BRIDGE_BIN")
         .env_remove("PORTHOLE_SWIFT_SCRATCH_PATH")
         .args(["bundle", "--platform", "macos", "--refresh", "--unsigned"])
@@ -156,9 +166,10 @@ fn unsigned_refresh_assembles_without_security_or_codesign() {
     let stdout = String::from_utf8_lossy(&result.stdout);
     assert!(stdout.contains("Central signing and promotion are required"));
     assert!(!stdout.contains("install/restart:"));
+    // Refresh assembles from the target directory set in Cargo configuration.
     for name in ["PortholeHelper", "porthole", "portholed", "jackstay-bridge"] {
         assert_eq!(
-            fs::read_to_string(root.join("target/debug/Porthole.app/Contents/MacOS").join(name)).unwrap(),
+            fs::read_to_string(root.join("custom artifacts/debug/Porthole.app/Contents/MacOS").join(name)).unwrap(),
             "fixture"
         );
     }
@@ -173,7 +184,7 @@ fn swift_build_configuration_tracks_rust_profile() {
 #[test]
 fn swift_build_uses_package_path_and_scratch_path() {
     assert_eq!(
-        swift_build_args(false),
+        swift_build_args(Path::new("build-output"), false),
         vec![
             "build",
             "--package-path",
@@ -181,10 +192,7 @@ fn swift_build_uses_package_path_and_scratch_path() {
             "--product",
             "PortholeHelper",
             "--scratch-path",
-            &std::path::Path::new("target")
-                .join("swift")
-                .join("PortholeHelper")
-                .to_string_lossy(),
+            &Path::new("build-output").join("swift").join("PortholeHelper").to_string_lossy(),
             "-c",
             "debug",
         ]
@@ -194,7 +202,7 @@ fn swift_build_uses_package_path_and_scratch_path() {
 #[test]
 fn swift_build_release_uses_release_configuration() {
     assert_eq!(
-        swift_build_args(true),
+        swift_build_args(Path::new("build-output"), true),
         vec![
             "build",
             "--package-path",
@@ -202,10 +210,7 @@ fn swift_build_release_uses_release_configuration() {
             "--product",
             "PortholeHelper",
             "--scratch-path",
-            &std::path::Path::new("target")
-                .join("swift")
-                .join("PortholeHelper")
-                .to_string_lossy(),
+            &Path::new("build-output").join("swift").join("PortholeHelper").to_string_lossy(),
             "-c",
             "release",
         ]

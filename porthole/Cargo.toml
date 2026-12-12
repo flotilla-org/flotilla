@@ -15,16 +15,16 @@ members = [
 
 [workspace.package]
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.99"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/flotilla-org/porthole"
 
 [workspace.dependencies]
-jackstay = { git = "https://github.com/flotilla-org/jackstay", rev = "5ed4d438e24b06950e5f7844b36296dadd5aea63" }
+jackstay = { git = "https://github.com/flotilla-org/jackstay", rev = "3a84f7d852f5f6ac5eec2a6c2a8d197d1de27cfd" }
 # Graph-manager vocabulary; bridge execution lives in this workspace.
-jackstay-graph = { git = "https://github.com/flotilla-org/jackstay", rev = "5ed4d438e24b06950e5f7844b36296dadd5aea63" }
+jackstay-graph = { git = "https://github.com/flotilla-org/jackstay", rev = "3a84f7d852f5f6ac5eec2a6c2a8d197d1de27cfd" }
 # Cross-host framing, clock mapping and input relay the bridge is built on.
-jackstay-net = { git = "https://github.com/flotilla-org/jackstay", rev = "5ed4d438e24b06950e5f7844b36296dadd5aea63" }
+jackstay-net = { git = "https://github.com/flotilla-org/jackstay", rev = "3a84f7d852f5f6ac5eec2a6c2a8d197d1de27cfd" }
 async-trait = "0.1"
 async-stream = "0.3"
 base64 = "0.22"
@@ -38,7 +38,7 @@ hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
 hyperlocal = "0.9"
 image = { version = "0.25", default-features = false, features = ["png"] }
 regex = "1"
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
