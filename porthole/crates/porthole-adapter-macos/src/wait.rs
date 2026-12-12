@@ -51,10 +51,10 @@ pub async fn wait(
                 .map_err(|e| timeout_from_err(start, PortholeError::new(ErrorCode::InvalidArgument, format!("bad regex: {e}"))))?;
             loop {
                 let title = current_title(surface).map_err(|e| timeout_from_err(start, e))?;
-                if let Some(t) = &title {
-                    if re.is_match(t) {
-                        return Ok(outcome("title_matches", start));
-                    }
+                if let Some(t) = &title
+                    && re.is_match(t)
+                {
+                    return Ok(outcome("title_matches", start));
                 }
                 if Instant::now() >= deadline {
                     return Err(WaitTimeout {

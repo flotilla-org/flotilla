@@ -193,15 +193,16 @@ mod consumer {
         let (width, height) = (width as usize, height as usize);
         let total = (width * height).max(1);
         let mut histogram: HashMap<[u8; 4], usize> = HashMap::new();
-        for pixel in pixels.chunks_exact(4) {
-            *histogram.entry(pixel.try_into().expect("4 bytes")).or_default() += 1;
+        let (packed_pixels, _) = pixels.as_chunks::<4>();
+        for &pixel in packed_pixels {
+            *histogram.entry(pixel).or_default() += 1;
         }
         let mut colours: Vec<([u8; 4], usize)> = histogram.into_iter().collect();
         colours.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         let dominant = colours.first().map_or([0; 4], |(colour, _)| *colour);
         let fixture_only = colours.iter().all(|(colour, _)| is_fixture(*colour));
         let (mut left, mut top, mut right, mut bottom, mut others) = (usize::MAX, usize::MAX, 0, 0, 0usize);
-        for (index, pixel) in pixels.chunks_exact(4).enumerate() {
+        for (index, &pixel) in packed_pixels.iter().enumerate() {
             if pixel != dominant {
                 let (x, y) = (index % width, index / width);
                 left = left.min(x);

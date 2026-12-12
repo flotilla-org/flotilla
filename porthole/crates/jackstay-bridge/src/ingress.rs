@@ -44,6 +44,7 @@ use jackstay::{
 use jackstay_graph::{ChromaPolicy, CodecDecision, Target, decide};
 
 use crate::{
+    bridge_hello::BridgeHello,
     clock::{ClockEstimator, Estimate, Sample},
     cpu_publication::{CpuPublication, CpuPublicationError},
     input_relay::{InputListener, InputRelay},
@@ -235,10 +236,10 @@ fn control_loop(
     relay: Arc<InputRelay>,
 ) {
     let mut seq = 0u64;
-    if let Ok(m) = wire::json_message(Kind::Target, seq, &target) {
-        if m.write_to(&mut *writer.lock().expect("control writer poisoned")).is_err() {
-            return;
-        }
+    if let Ok(m) = wire::json_message(Kind::Target, seq, &target)
+        && m.write_to(&mut *writer.lock().expect("control writer poisoned")).is_err()
+    {
+        return;
     }
     let pending: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(None));
     let reader_pending = pending.clone();
@@ -336,7 +337,7 @@ pub fn run(
     if peer.header.kind != Kind::Hello {
         return Err(IngressError::BadHello(peer.header.kind));
     }
-    let peer: Hello = wire::json_body(&peer)?;
+    let peer: BridgeHello = wire::json_body(&peer)?;
     if peer.token != config.token {
         return Err(IngressError::Token);
     }
@@ -344,18 +345,21 @@ pub fn run(
     wire::json_message(
         Kind::Hello,
         0,
-        &Hello {
-            role: Role::Ingress,
-            protocol_version: wire::VERSION,
-            capabilities: mine,
-            chroma_policy: config.chroma_policy,
+        &BridgeHello {
+            link: Hello {
+                role: Role::Ingress,
+                protocol_version: wire::VERSION,
+                capabilities: mine,
+                chroma_policy: config.chroma_policy,
+                input: false,
+            },
             token: config.token.clone(),
         },
     )?
     .write_to(&mut control_writer)?;
     drop(control_writer);
     drop(control_reader);
-    let decision = decide(peer.chroma_policy, peer.capabilities, mine)?;
+    let decision = decide(peer.link.chroma_policy, peer.link.capabilities, mine)?;
     report.decision = Some(decision.clone());
 
     // 2. control thread, and the input relay sharing its writer

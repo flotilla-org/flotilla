@@ -118,10 +118,10 @@ pub async fn screenshot(adapter: &MacOsAdapter, surface: &SurfaceInfo) -> Result
 fn locate_cg_window_id(pid: i32, title: Option<&str>) -> Result<u32, PortholeError> {
     let windows = crate::enumerate::list_windows()?;
     let mut matching: Vec<_> = windows.iter().filter(|w| w.owner_pid == pid).collect();
-    if let Some(t) = title {
-        if matching.iter().any(|w| w.title.as_deref() == Some(t)) {
-            matching.retain(|w| w.title.as_deref() == Some(t));
-        }
+    if let Some(t) = title
+        && matching.iter().any(|w| w.title.as_deref() == Some(t))
+    {
+        matching.retain(|w| w.title.as_deref() == Some(t));
     }
     match matching.first() {
         Some(w) => Ok(w.cg_window_id),
