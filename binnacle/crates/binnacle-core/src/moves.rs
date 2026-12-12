@@ -90,7 +90,7 @@ impl Grid {
             self.moves.queued.push_back((axis, keys));
             return true;
         }
-        let measure = &self.axis(axis).measure;
+        let measure = self.axis(axis).measure();
         let in_place = (keys.iter().enumerate()).all(|(p, &k)| measure.key_at(p as u64) == Some(k));
         if in_place {
             self.moves.arranged[axis.index()] = keys;
@@ -131,7 +131,7 @@ impl Grid {
     pub(crate) fn arranged_after(&self, axis: Axis, keys: &[Key], to: Position) -> Vec<Key> {
         let was = &self.moves.arranged[axis.index()];
         let moving: HashSet<Key> = keys.iter().copied().collect();
-        let measure = &self.axis(axis).measure;
+        let measure = self.axis(axis).measure();
         let before: Option<Vec<Key>> = (0..to.min(measure.count()))
             .map(|p| measure.key_at(p))
             .collect();

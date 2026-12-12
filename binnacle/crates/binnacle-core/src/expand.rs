@@ -19,7 +19,7 @@ fn grouped(spec: &ViewSpec, axis: Axis) -> Option<&Grouping> {
 impl Grid {
     /// The outline of the item with `key` on `axis`, if the Window holds it.
     fn outline_of(&self, axis: Axis, key: Key) -> Option<&Outline> {
-        self.axis(axis).outlines.get(&key)
+        self.outlines[axis.index()].get(&key)
     }
 
     /// The level of the Group Item `key` on `axis`, if the Grid holds its
@@ -32,10 +32,10 @@ impl Grid {
                 .then_some(outline.depth);
         }
         let st = self.axis(axis);
-        (st.outlines.iter())
+        (self.outlines[axis.index()].iter())
             .filter_map(|(&k, o)| {
                 let level = o.ancestors.iter().position(|&a| a == key)?;
-                Some((st.measure.position_of(k), level as u32))
+                Some((st.measure().position_of(k), level as u32))
             })
             .min()
             .map(|(_, level)| level)
@@ -47,11 +47,11 @@ impl Grid {
     fn known_under(&self, axis: Axis, key: Key) -> Vec<(Option<Position>, u32, Key)> {
         let st = self.axis(axis);
         let mut under: Vec<(Option<Position>, u32, Key)> = Vec::new();
-        for (&k, o) in &st.outlines {
+        for (&k, o) in &self.outlines[axis.index()] {
             if !o.ancestors.contains(&key) {
                 continue;
             }
-            let at = st.measure.position_of(k);
+            let at = st.measure().position_of(k);
             if o.kind == ItemKind::Group && o.open != OpenState::CantOpen {
                 under.push((at, o.depth, k));
             }
@@ -447,7 +447,7 @@ impl Grid {
     /// Focus steps to the row at `position`, keeping its column.
     fn step_rows(&mut self, position: Position) {
         let Some(mut cell) = self.focus else { return };
-        if position >= self.axis(Axis::Rows).measure.count() {
+        if position >= self.axis(Axis::Rows).measure().count() {
             return;
         }
         cell[Axis::Rows.index()] = FocusEnd::at(self.axis(Axis::Rows), position);

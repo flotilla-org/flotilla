@@ -239,7 +239,7 @@ impl Grid {
         } else {
             let col = (self.focus.and_then(|f| f[Axis::Cols.index()].key)).or_else(|| {
                 self.axis(Axis::Cols)
-                    .key_at(self.axis(Axis::Cols).anchor.position)
+                    .key_at(self.axis(Axis::Cols).anchor().position)
             });
             if let Some(col) = col {
                 self.place_focus(found.row, col, false);
@@ -249,7 +249,7 @@ impl Grid {
         }
         for axis in Axis::ALL {
             let key = found.key(axis);
-            if self.axis(axis).measure.position_of(key).is_none() {
+            if self.axis(axis).measure().position_of(key).is_none() {
                 self.find_locate(axis);
             }
         }
@@ -307,7 +307,7 @@ impl Grid {
             return;
         }
         self.find.locating[i] -= 1;
-        let count = self.axis(axis).measure.count();
+        let count = self.axis(axis).measure().count();
         if self.find.locating[i] == 0 && placement(answer, count).is_err() {
             self.drop_match();
         }

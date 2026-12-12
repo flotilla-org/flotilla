@@ -120,8 +120,8 @@ impl Grid {
         for axis in Axis::ALL {
             let grouping = header_form(self.view.applied.grouping.as_ref(), axis);
             let levels = grouping.map_or(0, |g| g.levels(axis).len());
-            let thickness = self.axis(axis.other()).header;
-            let tiers = tier_ranges(&self.axis(axis).tier_sizes, levels, thickness);
+            let thickness = self.axis(axis.other()).header();
+            let tiers = tier_ranges(&self.tier_sizes[axis.index()], levels, thickness);
             let fields: Vec<Option<Key>> = (grouping.map_or(&[][..], |g| g.levels(axis)).iter())
                 .map(|l| l.field_key())
                 .collect();
@@ -129,15 +129,9 @@ impl Grid {
             if levels > 0 {
                 let st = self.axis(axis);
                 let strips: [(&[StripItem], Range<f32>); 3] = [
-                    (
-                        &st.pinned[Edge::Leading.index()],
-                        st.regions[Edge::Leading.index()].clone(),
-                    ),
-                    (&st.strip, scrolling(st)),
-                    (
-                        &st.pinned[Edge::Trailing.index()],
-                        st.regions[Edge::Trailing.index()].clone(),
-                    ),
+                    (st.pinned_strip(Edge::Leading), st.region(Edge::Leading)),
+                    (st.strip(), scrolling(st)),
+                    (st.pinned_strip(Edge::Trailing), st.region(Edge::Trailing)),
                 ];
                 for (items, region) in strips {
                     for (tier, across) in tiers.iter().enumerate() {
@@ -187,7 +181,7 @@ impl Grid {
             if lo < hi {
                 let continues = |p: Option<Position>| {
                     p.is_some_and(|p| {
-                        p < self.axis(axis).measure.count()
+                        p < self.axis(axis).measure().count()
                             && self.span_key(axis, p, tier) == Some(key)
                     })
                 };
@@ -216,7 +210,7 @@ impl Grid {
 
 /// Where the scrolling Strip of `st` draws, as [`crate::Snapshot::scrolling`] says.
 fn scrolling(st: &AxisState) -> Range<f32> {
-    let end = st.scroll_end().clamp(0.0, st.extent);
+    let end = st.scroll_end().clamp(0.0, st.extent());
     st.scroll_start().min(end)..end
 }
 

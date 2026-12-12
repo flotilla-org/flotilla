@@ -4,7 +4,7 @@
 //! counting only the pins whose Positions the Grid trusts, so every Position
 //! has one place in it.
 
-use crate::axis::AxisState;
+use super::AxisState;
 use crate::focus::FocusEnd;
 use std::ops::Range;
 
@@ -29,14 +29,14 @@ impl AxisState {
     }
 
     /// How many items are drawn in drawn order, on screen or not.
-    pub fn drawn_len(&self) -> u64 {
+    pub(crate) fn drawn_len(&self) -> u64 {
         self.pinned_len(Edge::Leading) + self.scrolling_len() + self.pinned_len(Edge::Trailing)
     }
 
     /// Where `end` sits in drawn order: on its pin if its Key is drawn
     /// pinned, or on the pin drawn at its Position, else in the scrolling
     /// Strip.
-    pub fn slot_of(&self, end: FocusEnd) -> Slot {
+    pub(crate) fn slot_of(&self, end: FocusEnd) -> Slot {
         for edge in Edge::ALL {
             let mut pins = self.trusted_pins(edge);
             if let Some(i) = pins.position(|(k, _)| Some(k) == end.key) {
@@ -55,7 +55,7 @@ impl AxisState {
 
     /// `end` at the Position of its pin if its Key is drawn pinned, as
     /// [`AxisState::slot_of`] places it.
-    pub fn placed(&self, end: FocusEnd) -> FocusEnd {
+    pub(crate) fn placed(&self, end: FocusEnd) -> FocusEnd {
         let mut pinned = Edge::ALL
             .into_iter()
             .flat_map(|edge| self.trusted_pins(edge));
@@ -66,7 +66,7 @@ impl AxisState {
     }
 
     /// The index of `slot` in drawn order.
-    pub fn drawn_index(&self, slot: Slot) -> u64 {
+    pub(crate) fn drawn_index(&self, slot: Slot) -> u64 {
         let leading = self.pinned_len(Edge::Leading);
         match slot {
             Slot::Pinned(Edge::Leading, i) => i as u64,
@@ -79,7 +79,7 @@ impl AxisState {
     /// edge's drawn pins if `key` is pinned, else among the scrolling items
     /// at `suggest`, the Position the Table Source suggests for it. The
     /// item there is the next one drawn after it.
-    pub fn drawn_gap(&self, key: Key, suggest: Position) -> u64 {
+    pub(crate) fn drawn_gap(&self, key: Key, suggest: Position) -> u64 {
         for edge in Edge::ALL {
             let pins = &self.pins[edge.index()];
             if let Some(j) = pins.iter().position(|pin| pin.key == key) {
@@ -96,7 +96,7 @@ impl AxisState {
     }
 
     /// The slot at `index` in drawn order, clamped to the last.
-    pub fn slot_at(&self, index: u64) -> Slot {
+    pub(crate) fn slot_at(&self, index: u64) -> Slot {
         let index = index.min(self.drawn_len().saturating_sub(1));
         let leading = self.pinned_len(Edge::Leading);
         if index < leading {
@@ -111,7 +111,7 @@ impl AxisState {
 
     /// The focus end on `slot`: a pin's Key at its Position, or the
     /// scrolling item at its Position with whatever Key the Window holds.
-    pub fn end_at(&self, slot: Slot) -> FocusEnd {
+    pub(crate) fn end_at(&self, slot: Slot) -> FocusEnd {
         match slot {
             Slot::Pinned(edge, i) => match self.trusted_pins(edge).nth(i) {
                 Some((key, position)) => FocusEnd {
@@ -126,7 +126,7 @@ impl AxisState {
 
     /// The first item drawn at `indices` (the last if not `forward`) whose
     /// Position is outside `gone`, as it is before `gone` is removed.
-    pub fn drawn_survivor(
+    pub(crate) fn drawn_survivor(
         &self,
         indices: Range<u64>,
         gone: Range<Position>,
@@ -159,7 +159,7 @@ impl AxisState {
     /// The scrolling item nearest `p` that is not pinned: `p` itself, else
     /// the next one towards the end if `forward` (the previous otherwise),
     /// else the nearest the other way.
-    pub fn unpinned_near(&self, p: Position, forward: bool) -> Option<Position> {
+    pub(crate) fn unpinned_near(&self, p: Position, forward: bool) -> Option<Position> {
         let n = self.measure.skipped_before(p);
         let shown = self.scrolling_len();
         if shown == 0 {
@@ -179,7 +179,7 @@ impl AxisState {
 
     /// The Positions of the items at `indices` in drawn order, as sorted
     /// runs apart from each other.
-    pub fn drawn_runs(&self, indices: Range<u64>) -> Vec<Range<Position>> {
+    pub(crate) fn drawn_runs(&self, indices: Range<u64>) -> Vec<Range<Position>> {
         let mut runs = self.runs_in_drawn_order(indices);
         runs.sort_by_key(|r| r.start);
         let mut merged: Vec<Range<Position>> = Vec::with_capacity(runs.len());
@@ -194,7 +194,7 @@ impl AxisState {
 
     /// The Positions of the items at `indices` in drawn order, as runs in
     /// that order: the leading pins, the scrolling items, the trailing pins.
-    pub fn runs_in_drawn_order(&self, indices: Range<u64>) -> Vec<Range<Position>> {
+    pub(crate) fn runs_in_drawn_order(&self, indices: Range<u64>) -> Vec<Range<Position>> {
         let indices = indices.start..indices.end.min(self.drawn_len());
         let mut runs: Vec<Range<Position>> = Vec::new();
         let (leading, scrolling) = (self.pinned_len(Edge::Leading), self.scrolling_len());

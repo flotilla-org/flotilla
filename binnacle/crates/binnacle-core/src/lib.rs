@@ -12,7 +12,6 @@ mod actions;
 mod axis;
 mod corner;
 mod distinct;
-mod drawn;
 mod edit;
 mod effect;
 mod expand;
@@ -40,6 +39,7 @@ pub use actions::{
     FacetSubject, ParamType, ParamValue, PickSubject, Picks, ROW_SUBJECT, RowAction, RowConfirm,
     RowForm, RowMenu, RowMenuEntry,
 };
+pub use axis::AxisState;
 pub use corner::{CornerGrid, CornerLevel, CornerTier};
 pub use distinct::{Blanks, Distinct, DistinctQuery, DistinctValue};
 pub use edit::EditEnd;

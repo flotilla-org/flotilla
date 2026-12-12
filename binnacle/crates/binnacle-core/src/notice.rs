@@ -10,7 +10,6 @@ use crate::gesture::{Before, Gesture, Mode, Press};
 use crate::grid::Grid;
 use crate::grouping::ItemKind;
 use crate::selection::Span;
-use crate::snapshot::ScrollAnchor;
 use crate::sort::Located;
 use crate::types::{Axis, Edge, Key, Position};
 
@@ -121,7 +120,7 @@ pub(crate) fn placement(answer: Located, count: u64) -> Result<Position, Option<
 /// else its last known `position`, clamped to the count; `None` when the
 /// axis is empty.
 fn fallback_end(st: &AxisState, position: Position, suggest: Option<Position>) -> Option<FocusEnd> {
-    let last = st.measure.count().checked_sub(1)?;
+    let last = st.measure().count().checked_sub(1)?;
     Some(FocusEnd::at(st, suggest.unwrap_or(position).min(last)))
 }
 
@@ -133,7 +132,7 @@ impl Grid {
     /// shown items of `axis`.
     pub fn notify(&mut self, axis: Axis, notice: ChangeNotice) {
         // A freeze waiting for the Window named Positions that may have moved.
-        self.axis_mut(axis).freezing = None;
+        self.freezing[axis.index()] = None;
         // Items may have been shown or hidden.
         let shown = !matches!(
             notice,
@@ -170,13 +169,13 @@ impl Grid {
             }
             ChangeNotice::Refiltered(count) => self.refiltered(axis, count, toggled),
             ChangeNotice::Inserted { at, n } | ChangeNotice::Expanded { at, n } => {
-                let count = self.axis(axis).measure.count();
+                let count = self.axis(axis).measure().count();
                 let at = at.min(count);
                 let n = n.min(u64::MAX - count);
                 if n > 0 {
                     // In header form a group opening before its Subtotal at
                     // the Scroll Anchor shows what it opened.
-                    let anchor = self.axis(axis).anchor;
+                    let anchor = self.axis(axis).anchor();
                     let reveal = folding
                         && self.header_levels(axis) > 0
                         && anchor.position == at
@@ -184,8 +183,7 @@ impl Grid {
                             .is_some_and(|o| o.kind == ItemKind::Subtotal);
                     self.inserted_or_removed(axis, Shift::Inserted { at, n });
                     if reveal {
-                        self.axis_mut(axis).anchor = anchor;
-                        self.axis_mut(axis).clamp_anchor();
+                        self.axis_mut(axis).restore_anchor(anchor);
                     }
                     if folding {
                         self.refetch(axis);
@@ -194,7 +192,7 @@ impl Grid {
                 }
             }
             ChangeNotice::Removed { at, n } | ChangeNotice::Collapsed { at, n } => {
-                let count = self.axis(axis).measure.count();
+                let count = self.axis(axis).measure().count();
                 let at = at.min(count);
                 let n = n.min(count - at);
                 if n > 0 {
@@ -278,23 +276,23 @@ impl Grid {
             (self.selection.span).and_then(|span| shift_span(span, axis, shift, self.axis(axis)));
         let gone = match shift {
             Shift::Inserted { at, n } => {
-                self.axis_mut(axis).measure.insert(at, n);
+                self.axis_mut(axis).insert(at, n);
                 Vec::new()
             }
             Shift::Removed { at, n } | Shift::Collapsed { at, n, .. } => {
-                self.axis_mut(axis).measure.remove(at, n)
+                self.axis_mut(axis).remove(at, n)
             }
         };
         self.shift_pins(axis, |p| shift.map(p));
         if matches!(shift, Shift::Inserted { .. }) {
             self.locate_dormant_pins(axis);
         }
-        let count = self.axis(axis).measure.count();
+        let count = self.axis(axis).measure().count();
         let mut selection = self.selection.clone();
         selection.span = span;
         if let Shift::Removed { .. } = shift {
             for &key in &gone {
-                self.axis_mut(axis).measure.clear_size(key);
+                self.axis_mut(axis).forget_size(key);
             }
         }
         selection.picks[i].retain(|k| !gone.contains(k));
@@ -321,18 +319,7 @@ impl Grid {
         self.shift_focus(axis, shift, count);
         self.rebase_gesture();
         let st = self.axis_mut(axis);
-        st.anchor = match shift.map(st.anchor.position) {
-            Some(position) if position == st.anchor.position => st.anchor,
-            Some(position) => ScrollAnchor {
-                position,
-                ..st.anchor
-            },
-            None => ScrollAnchor {
-                position: shift.landing(),
-                offset: 0.0,
-            },
-        };
-        st.clamp_anchor();
+        st.shift_anchor(|p| shift.map(p), shift.landing());
         self.pending_damage.layout = true;
         self.pending_damage.positions = true;
     }
@@ -345,7 +332,7 @@ impl Grid {
             return;
         };
         let key = keys[axis.index()];
-        let measure = &self.axis(axis).measure;
+        let measure = self.axis(axis).measure();
         if measure.count() == 0 || gone.contains(&key) {
             self.end_edit();
         } else if measure.position_of(key).is_none() {
@@ -420,9 +407,8 @@ impl Grid {
     /// The outlines of `axis` changed with a group opening or closing: the
     /// Window is fetched again.
     fn refetch(&mut self, axis: Axis) {
-        self.axis_mut(axis).measure.set_keys(0, &[]);
-        self.axis_mut(axis).outlines.clear();
-        self.axis_mut(axis).sync_pins();
+        self.axis_mut(axis).clear_window();
+        self.outlines[axis.index()].clear();
         self.pending_damage.positions = true;
     }
 
@@ -434,14 +420,13 @@ impl Grid {
         if (Edge::ALL.into_iter()).any(|e| st.drawn_pins(e).any(|(_, p)| range.contains(&p))) {
             self.pending_damage.positions = true;
         }
-        let m = &self.axis(axis).measure;
+        let m = self.axis(axis).measure();
         let start = m.window_start();
         let end = start + m.window_len() as u64;
         if range.start < end && start < range.end {
             // Without the Window, sizes known by Key fall back to the
             // default, and a pin waiting for `Locate` is no longer skipped.
-            let change = self.axis_mut(axis).measure.set_keys(0, &[]);
-            let skipped = self.axis_mut(axis).sync_pins();
+            let (change, skipped) = self.axis_mut(axis).clear_window();
             self.pending_damage.layout |= change.sizes || skipped;
             self.pending_damage.positions = true;
         }
@@ -464,11 +449,11 @@ impl Grid {
         let st = self.axis_mut(axis);
         match count {
             None => {
-                st.measure.set_keys(0, &[]);
+                st.clear_window();
             }
             Some(count) => {
-                let resized = st.measure.count() != count;
-                st.measure.set_count(count);
+                let resized = st.measure().count() != count;
+                st.set_count(count);
                 self.clamp_positions(axis, count);
                 // A range whole on this axis now spans a different count.
                 if resized && self.selection.span.is_some() {
@@ -571,7 +556,7 @@ impl Grid {
     /// A `located` answer about the focused Key on `axis`.
     fn focus_located(&mut self, axis: Axis, key: Key, answer: Located) {
         let i = axis.index();
-        let count = self.axis(axis).measure.count();
+        let count = self.axis(axis).measure().count();
         let focused = self.locating.waiting[i] && self.focus.and_then(|f| f[i].key) == Some(key);
         let Some(w) = &mut self.locating.whereabouts[i] else {
             return;
@@ -841,7 +826,7 @@ fn shift_span(mut span: Span, axis: Axis, shift: Shift, st: &AxisState) -> Optio
             // A whole axis keeps its corners on the item that took their
             // place, or the last.
             (None, None) if span.whole[i] => {
-                let p = if at + n < st.measure.count() {
+                let p = if at + n < st.measure().count() {
                     at + n
                 } else {
                     at.saturating_sub(1)

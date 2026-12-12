@@ -235,7 +235,7 @@ impl Grid {
             self.gesture = Gesture::ResizingBand {
                 axis,
                 from: along(axis, x, y),
-                start_thickness: self.axis(axis).header,
+                start_thickness: self.axis(axis).header(),
             };
             self.pending_damage.selection = true;
             return;
@@ -251,8 +251,8 @@ impl Grid {
                 key,
                 from: along(axis, x, y),
                 before: st.drawn_pins(Edge::Trailing).any(|(k, _)| k == key),
-                start_size: st.measure.size_of(key),
-                start_override: st.measure.size_override(key),
+                start_size: st.measure().size_of(key),
+                start_override: st.measure().size_override(key),
             };
             self.gesture = resizing;
             self.pending_damage.selection = true;
@@ -359,7 +359,7 @@ impl Grid {
                 }
                 // Clamped here as `set_size` would, so a drag pinned at the
                 // range's edge compares equal to an item that started there.
-                let m = &self.axis(axis).measure;
+                let m = self.axis(axis).measure();
                 let size = (f64::from(start_size) + moved)
                     .clamp(f64::from(m.min_size()), f64::from(m.max_size()))
                     as f32;
@@ -375,7 +375,7 @@ impl Grid {
                 start_thickness,
             } => {
                 let moved = f64::from(along(axis, x, y)) - f64::from(from);
-                let m = &self.axis(axis).measure;
+                let m = self.axis(axis).measure();
                 // A band the host set outside the size range keeps its
                 // thickness until the pointer moves along the axis.
                 let thickness = if moved == 0.0 {
@@ -427,7 +427,7 @@ impl Grid {
         {
             self.gesture = Gesture::Idle;
             self.pending_damage.selection = true;
-            let thickness = self.axis(axis).header;
+            let thickness = self.axis(axis).header();
             if thickness != start_thickness {
                 self.push(Effect::BandSizeChanged { axis, thickness });
             }
@@ -463,7 +463,7 @@ impl Grid {
             return;
         }
         let st = self.axis(axis);
-        let measure = &st.measure;
+        let measure = st.measure();
         let Some(key) = st.key_at(position) else {
             return;
         };
@@ -543,7 +543,10 @@ impl Grid {
     /// Table Source decides.
     fn move_refusal(&self, axis: Axis, keys: &[Key], to: Position) -> Option<MoveRefusal> {
         let st = self.axis(axis);
-        let outlines: Vec<&Outline> = keys.iter().filter_map(|k| st.outlines.get(k)).collect();
+        let outlines: Vec<&Outline> = keys
+            .iter()
+            .filter_map(|k| self.outlines[axis.index()].get(k))
+            .collect();
         if outlines.iter().any(|o| o.kind.is_summary()) {
             return Some(MoveRefusal::Summary);
         }
@@ -553,7 +556,7 @@ impl Grid {
         }
         let beside = [to.checked_sub(1), Some(to)].map(|p| {
             let key = st.key_at(p?)?;
-            st.outlines.get(&key)
+            self.outlines[axis.index()].get(&key)
         });
         if beside.iter().all(Option::is_none) {
             return None;
@@ -573,12 +576,12 @@ impl Grid {
         let st = self.axis(axis);
         let body_end = f32::from_bits(st.scroll_end().to_bits().saturating_sub(1));
         match st.hit(v.min(body_end).max(st.scroll_start())) {
-            crate::pointer::AxisHit::Item(at) => {
+            crate::axis::AxisHit::Item(at) => {
                 let after =
-                    at.in_gap || at.within >= f64::from(st.measure.size_at(at.position)) / 2.0;
+                    at.in_gap || at.within >= f64::from(st.measure().size_at(at.position)) / 2.0;
                 at.position + u64::from(after)
             }
-            _ => st.measure.count(),
+            _ => st.measure().count(),
         }
     }
 
@@ -586,15 +589,15 @@ impl Grid {
     /// the body on an axis counts as over the nearest visible item there.
     fn drag_selection(&mut self, x: f32, y: f32) {
         let nearest = |st: &crate::axis::AxisState, v: f32| -> Option<ItemAt> {
-            let count = st.measure.count();
+            let count = st.measure().count();
             if count == 0 {
                 return None;
             }
-            let body_end = f32::from_bits(st.extent.to_bits().saturating_sub(1));
-            let v = v.min(body_end).max(st.header);
+            let body_end = f32::from_bits(st.extent().to_bits().saturating_sub(1));
+            let v = v.min(body_end).max(st.header());
             match st.hit(v) {
-                crate::pointer::AxisHit::Item(at) => Some(at),
-                _ => st.measure.locate(count - 1, 0.0),
+                crate::axis::AxisHit::Item(at) => Some(at),
+                _ => st.measure().locate(count - 1, 0.0),
             }
         };
         let (Some(r), Some(c)) = (
@@ -672,14 +675,16 @@ impl Grid {
         }
         // A Reset during the press may have left `position` past the count.
         if click == HeaderClick::None
-            || Axis::ALL.iter().any(|&a| self.axis(a).measure.count() == 0)
-            || position >= self.axis(axis).measure.count()
+            || Axis::ALL
+                .iter()
+                .any(|&a| self.axis(a).measure().count() == 0)
+            || position >= self.axis(axis).measure().count()
         {
             return;
         }
         self.reveal = false;
         let mut cell = self.focus.unwrap_or_else(|| {
-            let at = |a: Axis| self.axis(a).anchor.position;
+            let at = |a: Axis| self.axis(a).anchor().position;
             self.cell_at(at(Axis::Rows), at(Axis::Cols))
         });
         cell[axis.index()] = FocusEnd::at(self.axis(axis), position);

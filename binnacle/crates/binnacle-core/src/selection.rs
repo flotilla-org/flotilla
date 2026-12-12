@@ -116,7 +116,7 @@ impl Span {
         runs: fn(&AxisState, Range<u64>) -> Vec<Range<Position>>,
     ) -> Vec<Range<Position>> {
         let (i, st) = (axis.index(), &axes[axis.index()]);
-        let count = st.measure.count();
+        let count = st.measure().count();
         if self.whole[i] {
             return std::iter::once(0..count)
                 .filter(|r| !r.is_empty())

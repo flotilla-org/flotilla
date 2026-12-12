@@ -73,7 +73,7 @@ impl Grid {
     pub(crate) fn lay_out_corner(&mut self) {
         let grouping = self.view.applied.grouping.as_ref();
         let tiers = Axis::ALL.map(|axis| {
-            let thickness = self.axis(axis.other()).header;
+            let thickness = self.axis(axis.other()).header();
             let levels = grouping.map_or(&[][..], |g| g.levels(axis));
             let named = |i: usize| CornerLevel {
                 index: i as u32,

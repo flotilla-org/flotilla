@@ -1,5 +1,5 @@
 use crate::axis::AxisState;
-use crate::drawn::Slot;
+use crate::axis::Slot;
 use crate::effect::FocusStep;
 use crate::types::{Axis, Edge, Key, Position};
 
@@ -55,7 +55,7 @@ pub(crate) fn target(
         return match by {
             FocusStep::Edge => edge(forward),
             _ => {
-                let p = st.anchor.position.min(st.measure.count() - 1);
+                let p = st.anchor().position.min(st.measure().count() - 1);
                 match st.unpinned_near(p, true) {
                     Some(p) => FocusEnd::at(st, p),
                     None => edge(false),

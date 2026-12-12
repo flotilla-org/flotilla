@@ -91,9 +91,7 @@ impl Grid {
         let i = axis.index();
         let st = &self.axes[i];
         let mut shown = self.refiltering.shown[i].take().unwrap_or_else(|| Shown {
-            asked: st
-                .strip
-                .iter()
+            asked: (st.strip().iter())
                 .filter_map(|item| item.key)
                 .map(|key| Asked {
                     key,
@@ -101,17 +99,16 @@ impl Grid {
                     at: None,
                 })
                 .collect(),
-            anchor: st
-                .strip
-                .iter()
-                .find(|item| item.position == st.anchor.position)
+            anchor: (st.strip().iter())
+                .find(|item| item.position == st.anchor().position)
                 .and_then(|item| item.key)
-                .map(|key| (key, st.anchor.offset)),
+                .map(|key| (key, st.anchor().offset)),
             group: None,
         });
         if let (Some(group), None) = (toggled, shown.group) {
             let within = |k: Key| {
-                k == group || (st.outlines.get(&k)).is_some_and(|o| o.ancestors.contains(&group))
+                k == group
+                    || (self.outlines[i].get(&k)).is_some_and(|o| o.ancestors.contains(&group))
             };
             let scroll = shown.anchor.is_some_and(|(k, _)| within(k));
             let focus = self.focus.and_then(|f| f[i].key).filter(|&k| within(k));
@@ -200,7 +197,7 @@ impl Grid {
     pub(crate) fn refilter_located(&mut self, axis: Axis, key: Key, answer: Located) {
         let i = axis.index();
         self.corner_located(axis, key, answer);
-        let count = self.axis(axis).measure.count();
+        let count = self.axis(axis).measure().count();
         let placed = placement(answer, count);
         let at = placed.ok();
         let answered = |a: &mut Asked| {
@@ -348,8 +345,7 @@ impl Grid {
         }
         // A corner pulls in past the pins drawn beside it, so their
         // Positions must be known first.
-        let mut pins = self.axes[i].pins.iter().flatten();
-        if corners.ends.iter().any(|e| e.answer.is_none()) || pins.any(|p| p.due > 0) {
+        if corners.ends.iter().any(|e| e.answer.is_none()) || self.axes[i].pins_waiting() {
             return;
         }
         let corners = self.refiltering.corners[i].take().expect("checked above");
@@ -358,7 +354,7 @@ impl Grid {
             return;
         };
         let st = self.axis(axis);
-        let count = st.measure.count();
+        let count = st.measure().count();
         let first = usize::from(!corners.anchor_first);
         let mut placed = [None; 2];
         for (n, end) in corners.ends.iter().enumerate() {

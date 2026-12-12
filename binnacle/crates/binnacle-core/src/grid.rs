@@ -1,7 +1,8 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 
 use crate::actions::ActionState;
+use crate::axis::AxisHit;
 use crate::axis::AxisState;
 use crate::corner::CornerGrid;
 use crate::effect::{Action, Effect, FocusStep, Stamped};
@@ -12,7 +13,7 @@ use crate::grouping::{ItemKind, Outline};
 use crate::measure::{AxisMeasure, WindowChange};
 use crate::moves::MoveState;
 use crate::notice::{Locating, placement};
-use crate::pointer::{AxisHit, Hit};
+use crate::pointer::Hit;
 use crate::refilter::Refiltering;
 use crate::selection::{Cell, CellRange, HeaderClick, Selection, SelectionUnit, Span};
 use crate::snapshot::{Damage, Rect, Snapshot};
@@ -132,6 +133,14 @@ pub(crate) struct Revealing {
 /// The view controller for one table.
 pub struct Grid {
     pub(crate) axes: [AxisState; 2],
+    /// The outlines the Table Source sent with each axis's Window, by Key.
+    pub(crate) outlines: [HashMap<Key, Outline>; 2],
+    /// The sizes of the tiers of the Header Band heading each axis's items
+    /// in header form, as the host set them (see [`Grid::set_tiers`]).
+    pub(crate) tier_sizes: [Vec<f32>; 2],
+    /// A "freeze up to here" on each axis waiting for the Window: the last
+    /// Position it pins.
+    pub(crate) freezing: [Option<Position>; 2],
     pub(crate) generation: Generation,
     pub(crate) effects: VecDeque<Stamped>,
     pub(crate) pending_damage: Damage,
@@ -198,20 +207,11 @@ pub const DEFAULT_DRAG_THRESHOLD: f32 = 1.0;
 
 impl Grid {
     pub fn new(rows: AxisConfig, cols: AxisConfig) -> Self {
-        let axis = |c: AxisConfig| {
-            AxisState::new(
-                AxisMeasure::with_size_range(
-                    c.count,
-                    c.default_size,
-                    c.gap,
-                    c.min_size,
-                    c.max_size,
-                ),
-                c.header.max(0.0),
-            )
-        };
         Grid {
-            axes: [axis(rows), axis(cols)],
+            axes: [AxisState::new(rows), AxisState::new(cols)],
+            outlines: [HashMap::new(), HashMap::new()],
+            tier_sizes: [Vec::new(), Vec::new()],
+            freezing: [None; 2],
             generation: 0,
             effects: VecDeque::new(),
             pending_damage: Damage::ALL,
@@ -301,10 +301,7 @@ impl Grid {
         self.generation += 1;
         let mut requests = WindowRequests::default();
         for axis in Axis::ALL {
-            let extent = viewport.extent(axis);
-            let st = self.axis_mut(axis);
-            if st.extent != extent {
-                st.extent = extent;
+            if self.axis_mut(axis).set_extent(viewport.extent(axis)) {
                 self.pending_damage.layout = true;
             }
             self.refilter_settle(axis);
@@ -316,9 +313,7 @@ impl Grid {
             self.reveal_focus();
         }
         for axis in Axis::ALL {
-            let st = self.axis(axis);
-            let needed = st.needed();
-            if !st.window_covers(&needed) {
+            if let Some(needed) = self.axis(axis).window_request() {
                 requests.0[axis.index()] = Some((axis, needed));
             }
         }
@@ -328,7 +323,8 @@ impl Grid {
     /// Fills the Window on `axis` with the Keys for Positions `start..`. Keys
     /// past the count are ignored; Positions left unfilled draw as loading.
     pub fn set_window(&mut self, axis: Axis, start: Position, keys: &[Key]) {
-        let change = self.axis_mut(axis).measure.set_keys(start, keys);
+        self.outlines[axis.index()].clear();
+        let change = self.axis_mut(axis).set_window(start, keys);
         self.window_changed(axis, change);
     }
 
@@ -345,10 +341,8 @@ impl Grid {
         sizes: &[f32],
         min_size: f32,
     ) {
-        let change = self
-            .axis_mut(axis)
-            .measure
-            .set_keys_sized(start, keys, sizes, min_size);
+        self.outlines[axis.index()].clear();
+        let change = (self.axis_mut(axis)).set_window_sized(start, keys, sizes, min_size);
         self.window_changed(axis, change);
     }
 
@@ -356,11 +350,11 @@ impl Grid {
     /// sent after the Window they belong to ([`Grid::set_window`] drops
     /// them); Positions outside the Window are ignored.
     pub fn set_outlines(&mut self, axis: Axis, start: Position, outlines: &[Outline]) {
-        let st = self.axis_mut(axis);
+        let m = self.axes[axis.index()].measure();
         for (i, outline) in outlines.iter().enumerate() {
             let position = start.checked_add(i as u64);
-            if let Some(key) = position.and_then(|p| st.measure.key_at(p)) {
-                st.outlines.insert(key, outline.clone());
+            if let Some(key) = position.and_then(|p| m.key_at(p)) {
+                self.outlines[axis.index()].insert(key, outline.clone());
             }
         }
         self.pending_damage.positions = true;
@@ -381,7 +375,7 @@ impl Grid {
         let st = self.axis(axis);
         let keys: Vec<Key> = (outlines.iter().enumerate())
             .filter(|(_, o)| o.kind == ItemKind::GrandTotal)
-            .filter_map(|(i, _)| st.measure.key_at(start.checked_add(i as u64)?))
+            .filter_map(|(i, _)| st.measure().key_at(start.checked_add(i as u64)?))
             .filter(|k| !self.view.totals_pinned[axis.index()].contains(k))
             .collect();
         for key in keys {
@@ -391,9 +385,6 @@ impl Grid {
     }
 
     fn window_changed(&mut self, axis: Axis, change: WindowChange) {
-        self.axis_mut(axis).outlines.clear();
-        self.axis_mut(axis).scale_deferred();
-        self.axis_mut(axis).sync_pins();
         self.finish_freeze(axis);
         self.pending_damage.positions |= change.keys;
         self.pending_damage.layout |= change.sizes;
@@ -450,7 +441,7 @@ impl Grid {
         if !(thickness.is_finite() && thickness >= 0.0) {
             return;
         }
-        let thickness = thickness.min(self.axis(axis).measure.max_size());
+        let thickness = thickness.min(self.axis(axis).measure().max_size());
         self.put_header(axis, thickness);
         self.rebase_band_drag(axis, thickness);
     }
@@ -458,9 +449,7 @@ impl Grid {
     /// Sets the band's thickness as given, which may be one the Grid was
     /// built with outside the size range.
     pub(crate) fn put_header(&mut self, axis: Axis, thickness: f32) {
-        let st = self.axis_mut(axis);
-        if st.header != thickness {
-            st.header = thickness;
+        if self.axis_mut(axis).set_header(thickness) {
             self.pending_damage.layout = true;
         }
     }
@@ -475,9 +464,9 @@ impl Grid {
         let sizes: Vec<f32> = (sizes.iter())
             .map(|&s| if s.is_finite() && s >= 0.0 { s } else { 0.0 })
             .collect();
-        let st = self.axis_mut(axis);
-        if st.tier_sizes != sizes {
-            st.tier_sizes = sizes;
+        let tiers = &mut self.tier_sizes[axis.index()];
+        if *tiers != sizes {
+            *tiers = sizes;
             self.pending_damage.layout = true;
         }
     }
@@ -485,7 +474,7 @@ impl Grid {
     /// The thickness of the Header Band leading `axis`, as the next
     /// Snapshot will show it.
     pub fn header(&self, axis: Axis) -> f32 {
-        self.axis(axis).header
+        self.axis(axis).header()
     }
 
     /// Sets the default size of `axis`'s items, the size of those with no
@@ -517,7 +506,7 @@ impl Grid {
 
     /// The default size of `axis`'s items.
     pub fn default_size(&self, axis: Axis) -> f32 {
-        self.axis(axis).measure.default_size()
+        self.axis(axis).measure().default_size()
     }
 
     /// Sets the Gap between items on `axis`, keeping the Scroll Anchor's item
@@ -565,19 +554,19 @@ impl Grid {
 
     /// The Size Override for the item with `key` on `axis`, if any.
     pub fn size_override(&self, axis: Axis, key: Key) -> Option<f32> {
-        self.axis(axis).measure.size_override(key)
+        self.axis(axis).measure().size_override(key)
     }
 
     /// The Keys pinned to `edge` of `axis`, in pin order, dormant pins
     /// included, as the next Snapshot lists them ([`Snapshot::pins`]).
     pub fn pins(&self, axis: Axis, edge: Edge) -> impl Iterator<Item = Key> + '_ {
-        self.axis(axis).pins[edge.index()].iter().map(|p| p.key)
+        self.axis(axis).pins(edge)
     }
 
     /// Every Size Override on `axis` in Key order, for Keys shown or not:
     /// what a saved layout keeps.
     pub fn size_overrides(&self, axis: Axis) -> impl Iterator<Item = (Key, f32)> + '_ {
-        self.axis(axis).measure.size_overrides()
+        self.axis(axis).measure().size_overrides()
     }
 
     /// Whether the Grid's state rules `action` out, so that [`Grid::action`]
@@ -587,7 +576,9 @@ impl Grid {
     /// outside the Header Band, and Find Next or Previous while find is
     /// closed. Typing, `Cancel` and scrolling are never refused.
     pub fn refuses(&self, action: &Action) -> bool {
-        let empty = Axis::ALL.iter().any(|&a| self.axis(a).measure.count() == 0);
+        let empty = Axis::ALL
+            .iter()
+            .any(|&a| self.axis(a).measure().count() == 0);
         let idle = self.locating.moves.is_empty();
         match action {
             Action::Activate => self.band().is_none() && self.focused_keys().is_none(),
@@ -737,12 +728,12 @@ impl Grid {
             .into_iter()
             .find(|&(axis, along, across)| {
                 let (st, other) = (self.axis(axis), self.axis(axis.other()));
-                let (h, grab) = (st.header, self.border_grab);
-                let start = h - st.measure.gap() - grab;
+                let (h, grab) = (st.header(), self.border_grab);
+                let start = h - st.measure().gap() - grab;
                 h > 0.0
                     && matches!(other.hit(across), AxisHit::Header)
                     && along >= start.max(0.0)
-                    && along < (h + grab).min(st.extent)
+                    && along < (h + grab).min(st.extent())
             })
             .map(|(axis, ..)| axis)
     }
@@ -776,21 +767,24 @@ impl Grid {
     /// As [`Grid::set_focus`], selecting the focus as a focus move does only
     /// if `select`; the view follows either way.
     pub(crate) fn place_focus(&mut self, row: Key, col: Key, select: bool) {
-        if Axis::ALL.iter().any(|&a| self.axis(a).measure.count() == 0) {
+        if Axis::ALL
+            .iter()
+            .any(|&a| self.axis(a).measure().count() == 0)
+        {
             return;
         }
         let keys = [row, col];
         let mut cell = self.focus.unwrap_or_else(|| {
-            let at = |a: Axis| self.axis(a).anchor.position;
+            let at = |a: Axis| self.axis(a).anchor().position;
             self.cell_at(at(Axis::Rows), at(Axis::Cols))
         });
         let mut unknown = Vec::new();
         for axis in Axis::ALL {
             let i = axis.index();
             let st = self.axis(axis);
-            let position = st.measure.position_of(keys[i]).unwrap_or_else(|| {
+            let position = st.measure().position_of(keys[i]).unwrap_or_else(|| {
                 unknown.push(axis);
-                cell[i].position.min(st.measure.count() - 1)
+                cell[i].position.min(st.measure().count() - 1)
             });
             cell[i] = FocusEnd {
                 position,
@@ -820,7 +814,7 @@ impl Grid {
     /// (its start, if it is longer than the body), leaving focus where it is.
     /// A Position past the end is ignored.
     pub fn reveal(&mut self, axis: Axis, position: Position) {
-        if position >= self.axis(axis).measure.count() {
+        if position >= self.axis(axis).measure().count() {
             return;
         }
         self.reveal = false;
@@ -831,7 +825,7 @@ impl Grid {
     /// Scrolls `axis` so the item at `position` starts the body, or as near
     /// as the end allows. A Position past the end is ignored.
     pub fn scroll_to_item(&mut self, axis: Axis, position: Position) {
-        if position >= self.axis(axis).measure.count() {
+        if position >= self.axis(axis).measure().count() {
             return;
         }
         self.reveal = false;
@@ -846,7 +840,7 @@ impl Grid {
     /// waiting.
     pub fn reveal_key(&mut self, axis: Axis, key: Key, align: Align) {
         let i = axis.index();
-        if let Some(position) = self.axis(axis).measure.position_of(key) {
+        if let Some(position) = self.axis(axis).measure().position_of(key) {
             self.revealing[i] = None;
             self.reveal_aligned(axis, position, align);
             return;
@@ -881,7 +875,7 @@ impl Grid {
         }
         let align = r.align;
         self.revealing[i] = None;
-        if let Ok(position) = placement(answer, self.axis(axis).measure.count()) {
+        if let Ok(position) = placement(answer, self.axis(axis).measure().count()) {
             self.reveal_aligned(axis, position, align);
         }
     }
@@ -901,7 +895,10 @@ impl Grid {
 
     /// Moves focus; returns false if it cannot be placed (an empty axis).
     fn move_focus(&mut self, axis: Axis, by: FocusStep, forward: bool, times: u64) -> bool {
-        if Axis::ALL.iter().any(|&a| self.axis(a).measure.count() == 0) {
+        if Axis::ALL
+            .iter()
+            .any(|&a| self.axis(a).measure().count() == 0)
+        {
             return false;
         }
         // Unfocused, the first move only places focus; the rest go from there.
@@ -1038,7 +1035,10 @@ impl Grid {
 
     fn select_all(&mut self) {
         self.locating.moves.clear();
-        if Axis::ALL.iter().any(|&a| self.axis(a).measure.count() == 0) {
+        if Axis::ALL
+            .iter()
+            .any(|&a| self.axis(a).measure().count() == 0)
+        {
             return;
         }
         let cell = self.focus.unwrap_or_else(|| self.cell_at(0, 0));
@@ -1192,21 +1192,23 @@ impl Grid {
         // scrolling one's items are left unclipped.
         let strips = |axis: Axis| {
             let st = self.axis(axis);
-            let [leading, trailing] = &st.pinned;
-            let [lead, trail] = st.regions.clone();
+            let (leading, trailing) = (Edge::Leading, Edge::Trailing);
             let all = f32::NEG_INFINITY..f32::INFINITY;
-            [(leading, lead), (&st.strip, all), (trailing, trail)]
+            [
+                (st.pinned_strip(leading), st.region(leading)),
+                (st.strip(), all),
+                (st.pinned_strip(trailing), st.region(trailing)),
+            ]
         };
         let (rows, cols) = (strips(Axis::Rows), strips(Axis::Cols));
-        let extent =
-            |(items, region): &(&Vec<crate::snapshot::StripItem>, std::ops::Range<f32>),
-             keep: &dyn Fn(&crate::snapshot::StripItem) -> bool| {
-                let mut items = items.iter().filter(|i| keep(i));
-                let first = items.next()?;
-                let last = items.last().unwrap_or(first);
-                let (start, end) = (first.offset.max(region.start), last.end().min(region.end));
-                (start < end).then_some((start, end - start))
-            };
+        let extent = |(items, region): &(&[crate::snapshot::StripItem], std::ops::Range<f32>),
+                      keep: &dyn Fn(&crate::snapshot::StripItem) -> bool| {
+            let mut items = items.iter().filter(|i| keep(i));
+            let first = items.next()?;
+            let last = items.last().unwrap_or(first);
+            let (start, end) = (first.offset.max(region.start), last.end().min(region.end));
+            (start < end).then_some((start, end - start))
+        };
         if let Some(range) = &self.range {
             for rows in &rows {
                 for cols in &cols {
@@ -1269,7 +1271,7 @@ impl Grid {
         self.follow_row_menu();
         for axis in Axis::ALL {
             let focused = self.focus.and_then(|f| f[axis.index()].key);
-            self.axis_mut(axis).focused = focused;
+            self.axis_mut(axis).set_focused(focused);
         }
         for st in &mut self.axes {
             // The Window may have brought sizes that move the anchor's bounds.

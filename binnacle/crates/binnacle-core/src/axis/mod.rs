@@ -1,60 +1,73 @@
-use std::collections::HashMap;
+//! The Axis: one run of items with sizes, a Scroll Anchor, a Window, a
+//! Strip and pins. The Grid holds two; a chart's band axis is one on its
+//! own.
+
+mod drawn;
+mod hit;
+mod pins;
+
+pub(crate) use drawn::Slot;
+pub(crate) use hit::AxisHit;
+
 use std::ops::Range;
 
-use crate::grouping::Outline;
-use crate::measure::{AxisMeasure, ItemAt};
-use crate::pin::Pin;
+use crate::grid::AxisConfig;
+use crate::measure::{AxisMeasure, ItemAt, WindowChange};
 use crate::snapshot::{ScrollAnchor, StripItem, Thumb};
 use crate::types::{Edge, Key, Position};
+use pins::Pin;
 
 /// Positions fetched either side of the visible ones, so small scrolls need no
 /// new Window.
 const OVERSCAN: u64 = 2;
 
-/// One axis's layout, Scroll Anchor and Window. Holds nothing proportional to
-/// the count.
-pub(crate) struct AxisState {
-    pub measure: AxisMeasure,
-    pub header: f32,
+/// One Axis: its items' sizes ([`AxisMeasure`]), the length it is shown in,
+/// its Scroll Anchor, the Window of Keys it needs, its pins and the Strips
+/// it lays out. Holds nothing proportional to the count.
+///
+/// Lengths are in the host's unit along the axis, from the viewport's start:
+/// a leading Header Band of [`AxisState::header`] comes first, then the
+/// leading pinned Strip, the scrolling Strip and the trailing pinned Strip.
+/// A frame goes: [`AxisState::set_extent`] (and after a new count,
+/// [`AxisState::set_count`]), [`AxisState::clamp_anchor`],
+/// then [`AxisState::window_request`]; fill it with
+/// [`AxisState::set_window`], then [`AxisState::layout`] and read
+/// [`AxisState::drawn`]. The Grid drives each of its two axes this way.
+#[derive(Clone, Debug)]
+pub struct AxisState {
+    measure: AxisMeasure,
+    header: f32,
     /// The viewport's length along this axis, header band included.
-    pub extent: f32,
-    pub anchor: ScrollAnchor,
+    extent: f32,
+    anchor: ScrollAnchor,
     /// The last scroll reached the end clamp. Re-clamping then follows the end
     /// rather than keep an anchor computed from older sizes: the end is found
     /// in f64 along whatever path the Window allows, and paths round apart.
     at_end: bool,
     /// The scrolling Strip.
-    pub strip: Vec<StripItem>,
+    strip: Vec<StripItem>,
     /// The pinned Keys per edge (leading, trailing), in pin order.
-    pub pins: [Vec<Pin>; 2],
+    pins: [Vec<Pin>; 2],
     /// The pinned Strips per edge, as last laid out.
-    pub pinned: [Vec<StripItem>; 2],
-    /// A "freeze up to here" waiting for the Window: the last Position it
-    /// pins.
-    pub freezing: Option<Position>,
+    pinned: [Vec<StripItem>; 2],
     /// The least space between a pinned Strip and the scrolling Strip (see
     /// [`AxisState::edge_gap`]).
-    pub edge_gap: f32,
+    edge_gap: f32,
     /// The room kept past the last item at the end of the axis (see
-    /// [`crate::Grid::set_end_gap`]).
-    pub end_gap: f32,
+    /// [`AxisState::set_end_gap`]).
+    end_gap: f32,
     /// How far each end's pin zone reaches (see [`crate::Grid::set_pin_zone`]).
-    pub pin_zone: f32,
+    pin_zone: f32,
     /// The least length the pinned Strips leave the scrolling region.
-    pub min_scrolling: f32,
-    /// The focused Key on this axis, as of the last Snapshot: a clipped
+    min_scrolling: f32,
+    /// The focused Key on this axis, as of the last layout: a clipped
     /// pinned item with it is shown.
-    pub focused: Option<Key>,
+    focused: Option<Key>,
     /// How far each pinned Strip has slid (towards its outside edge) to
     /// show its focused item, as last laid out.
-    pub slide: [f32; 2],
+    slide: [f32; 2],
     /// Where the pinned Strips draw, as last laid out.
-    pub regions: [Range<f32>; 2],
-    /// The outlines the Table Source sent with the Window, by Key.
-    pub outlines: HashMap<Key, Outline>,
-    /// The sizes of the tiers of the Header Band heading this axis's items
-    /// in header form, as the host set them (see [`crate::Grid::set_tiers`]).
-    pub tier_sizes: Vec<f32>,
+    regions: [Range<f32>; 2],
     /// Size changes made while the Window lacked the anchor's item, to be
     /// scaled into the anchor once the Window gives it.
     unscaled: Option<Unscaled>,
@@ -73,18 +86,33 @@ struct Unscaled {
 }
 
 impl AxisState {
-    pub fn new(measure: AxisMeasure, header: f32) -> Self {
+    /// An axis as `config` describes it, with no viewport yet. A negative
+    /// header counts as none, and the default size is clamped into the
+    /// size range.
+    ///
+    /// # Panics
+    ///
+    /// When `default_size` or `min_size` is not positive and finite, `gap`
+    /// is negative or not finite, or `max_size` is not finite or is below
+    /// `min_size`.
+    pub fn new(config: AxisConfig) -> Self {
+        let measure = AxisMeasure::with_size_range(
+            config.count,
+            config.default_size,
+            config.gap,
+            config.min_size,
+            config.max_size,
+        );
         let measure_default = measure.default_size();
         AxisState {
             measure,
-            header,
+            header: config.header.max(0.0),
             extent: 0.0,
             anchor: ScrollAnchor::default(),
             at_end: false,
             strip: Vec::new(),
             pins: [Vec::new(), Vec::new()],
             pinned: [Vec::new(), Vec::new()],
-            freezing: None,
             edge_gap: 0.0,
             end_gap: 0.0,
             pin_zone: measure_default / 4.0,
@@ -92,10 +120,177 @@ impl AxisState {
             focused: None,
             slide: [0.0; 2],
             regions: [0.0..0.0, 0.0..0.0],
-            outlines: HashMap::new(),
-            tier_sizes: Vec::new(),
             unscaled: None,
         }
+    }
+
+    /// The items' count, sizes and Window.
+    pub fn measure(&self) -> &AxisMeasure {
+        &self.measure
+    }
+
+    /// The thickness of the Header Band leading the axis.
+    pub fn header(&self) -> f32 {
+        self.header
+    }
+
+    /// Sets the Header Band's thickness, as given, even outside the size
+    /// range. Values that are not finite and non-negative are ignored, as
+    /// [`AxisState::new`] takes a negative one as none. Returns whether it
+    /// changed.
+    pub fn set_header(&mut self, thickness: f32) -> bool {
+        if !(thickness.is_finite() && thickness >= 0.0) || self.header == thickness {
+            return false;
+        }
+        self.header = thickness;
+        true
+    }
+
+    /// The viewport's length along the axis, Header Band included.
+    pub fn extent(&self) -> f32 {
+        self.extent
+    }
+
+    /// Sets the viewport's length along the axis. A negative or non-finite
+    /// length counts as zero, as [`crate::Viewport::extent`] counts it. The
+    /// anchor is kept until [`AxisState::clamp_anchor`]. Returns whether it
+    /// changed.
+    pub fn set_extent(&mut self, extent: f32) -> bool {
+        let extent = if extent.is_finite() {
+            extent.max(0.0)
+        } else {
+            0.0
+        };
+        if self.extent == extent {
+            return false;
+        }
+        self.extent = extent;
+        true
+    }
+
+    /// The Scroll Anchor.
+    pub fn anchor(&self) -> ScrollAnchor {
+        self.anchor
+    }
+
+    /// The scrolling Strip, as last laid out.
+    pub fn strip(&self) -> &[StripItem] {
+        &self.strip
+    }
+
+    /// The pinned Strip of `edge`, as last laid out.
+    pub fn pinned_strip(&self, edge: Edge) -> &[StripItem] {
+        &self.pinned[edge.index()]
+    }
+
+    /// Every item as last laid out, in drawn order: the leading pinned
+    /// Strip, the scrolling Strip, then the trailing pinned Strip.
+    pub fn drawn(&self) -> impl Iterator<Item = &StripItem> + '_ {
+        let [leading, trailing] = &self.pinned;
+        leading.iter().chain(&self.strip).chain(trailing)
+    }
+
+    /// Where the pinned Strip of `edge` draws, as last laid out: its items
+    /// clip to it.
+    pub fn region(&self, edge: Edge) -> Range<f32> {
+        self.regions[edge.index()].clone()
+    }
+
+    /// How far each end's pin zone reaches while headers are dragged.
+    pub fn pin_zone(&self) -> f32 {
+        self.pin_zone
+    }
+
+    /// Sets how far each end's pin zone reaches. Values that are not
+    /// finite and non-negative are ignored. Returns whether it changed.
+    pub fn set_pin_zone(&mut self, size: f32) -> bool {
+        if !(size.is_finite() && size >= 0.0) || self.pin_zone == size {
+            return false;
+        }
+        self.pin_zone = size;
+        true
+    }
+
+    /// Sets the focused Key, which a pinned Strip slides to show at the
+    /// next [`AxisState::layout`].
+    pub fn set_focused(&mut self, key: Option<Key>) {
+        self.focused = key;
+    }
+
+    /// The Window this axis lacks for the current viewport, if any: what
+    /// [`AxisState::needed`] asks for when the Window does not cover it.
+    pub fn window_request(&self) -> Option<Range<Position>> {
+        let needed = self.needed();
+        (!self.window_covers(&needed)).then_some(needed)
+    }
+
+    /// Fills the Window with the Keys for Positions `start..`. Keys past the
+    /// count are ignored. Pins follow their Keys into it, and a size change
+    /// waiting for the anchor's item is applied once it holds that item.
+    pub fn set_window(&mut self, start: Position, keys: &[Key]) -> WindowChange {
+        let change = self.measure.set_keys(start, keys);
+        self.window_changed();
+        change
+    }
+
+    /// Like [`AxisState::set_window`], with each item's content size and a
+    /// hint that none on this axis is below `min_size` (see
+    /// [`AxisMeasure::set_keys_sized`]).
+    pub fn set_window_sized(
+        &mut self,
+        start: Position,
+        keys: &[Key],
+        sizes: &[f32],
+        min_size: f32,
+    ) -> WindowChange {
+        let change = self.measure.set_keys_sized(start, keys, sizes, min_size);
+        self.window_changed();
+        change
+    }
+
+    /// Empties the Window, as when the Keys may have moved: sizes known by
+    /// Key fall back to the default until it is filled again.
+    ///
+    /// Returns what changed, and `true` when the Positions the scrolling
+    /// Strip skips (pins' Positions the Window shows no other Key at)
+    /// changed too, which can happen with an empty [`WindowChange`].
+    pub fn clear_window(&mut self) -> (WindowChange, bool) {
+        let change = self.measure.set_keys(0, &[]);
+        (change, self.sync_pins())
+    }
+
+    /// Sets the count and empties the Window, whose Keys may now sit
+    /// anywhere. Call [`AxisState::clamp_anchor`] next, so the anchor is
+    /// back inside the axis. Pins keep their Positions until a Window holds
+    /// their Keys or [`AxisState::place_pin`] moves them: [`AxisState::pins`]
+    /// still lists one whose Position the count no longer reaches, but the
+    /// next [`AxisState::layout`] draws only those inside it.
+    pub fn set_count(&mut self, count: u64) {
+        self.measure.set_count(count);
+    }
+
+    /// `n` items were inserted before `at` (see [`AxisMeasure::insert`]).
+    /// Pins and the anchor are shifted by the caller.
+    pub(crate) fn insert(&mut self, at: Position, n: u64) {
+        self.measure.insert(at, n);
+    }
+
+    /// The `n` items from `at` were removed (see [`AxisMeasure::remove`]).
+    /// Returns the Keys the Window dropped. Pins and the anchor are shifted
+    /// by the caller.
+    pub(crate) fn remove(&mut self, at: Position, n: u64) -> Vec<Key> {
+        self.measure.remove(at, n)
+    }
+
+    /// Drops the Size Override of a Key gone from the axis, leaving the
+    /// anchor alone.
+    pub(crate) fn forget_size(&mut self, key: Key) {
+        self.measure.clear_size(key);
+    }
+
+    fn window_changed(&mut self) {
+        self.scale_deferred();
+        self.sync_pins();
     }
 
     /// The space between a pinned Strip and the scrolling Strip: the Edge
@@ -130,7 +325,7 @@ impl AxisState {
 
     /// Where the axis's content may end: the End Gap before the viewport's
     /// far end, though never before the Header Band.
-    pub fn far_end(&self) -> f32 {
+    pub(crate) fn far_end(&self) -> f32 {
         (self.extent - self.end_gap).max(self.header.min(self.extent))
     }
 
@@ -461,6 +656,34 @@ impl AxisState {
         moved
     }
 
+    /// Puts back an anchor taken before a change, then re-applies its
+    /// bounds as [`Self::clamp_anchor`] does, following the end if it did.
+    pub(crate) fn restore_anchor(&mut self, to: ScrollAnchor) {
+        self.anchor = to;
+        self.clamp_anchor();
+    }
+
+    /// Items were inserted or removed: the anchor moves with its item, or
+    /// to the start of `landing` if its item went, then its bounds are
+    /// re-applied.
+    pub(crate) fn shift_anchor(
+        &mut self,
+        map: impl Fn(Position) -> Option<Position>,
+        landing: Position,
+    ) {
+        self.anchor = match map(self.anchor.position) {
+            Some(position) => ScrollAnchor {
+                position,
+                ..self.anchor
+            },
+            None => ScrollAnchor {
+                position: landing,
+                offset: 0.0,
+            },
+        };
+        self.clamp_anchor();
+    }
+
     /// Puts the anchor at `to`, then re-applies its bounds as
     /// [`Self::clamp_anchor`] does.
     pub fn place_anchor(&mut self, to: ScrollAnchor) {
@@ -539,7 +762,7 @@ impl AxisState {
     /// its item, once the Window holds it, unless the anchor moved since.
     /// A Window without the item leaves the note waiting. An anchor moved
     /// away and back to the same Position and offset is taken as unmoved.
-    pub fn scale_deferred(&mut self) {
+    pub(crate) fn scale_deferred(&mut self) {
         let p = self.anchor.position;
         let m = &self.measure;
         let Some(key) = m.key_at(p) else { return };
@@ -591,7 +814,7 @@ impl AxisState {
     /// Sets the Size Override for `key` as a drag of its border does, or
     /// removes it (`None`): the anchor's offset stays, so the length of its
     /// item scrolled past does, and the border moves with the pointer.
-    pub fn drag_size(&mut self, key: Key, size: Option<f32>) {
+    pub(crate) fn drag_size(&mut self, key: Key, size: Option<f32>) {
         self.resizing(false, |m| match size {
             Some(size) => m.set_size(key, size),
             None => m.clear_size(key),

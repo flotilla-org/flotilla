@@ -95,7 +95,7 @@ _Avoid_: Mock server, stub, test server
 ### Axes and identity
 
 **Axis**:
-One of the Grid's two symmetric dimensions (rows or columns), each described by a count, a window of keys and a size measure.
+A run of items along one dimension, described by a count, a size measure, a Window of Keys, a Scroll Anchor and pins, from which it lays out its Strips. The Grid has two symmetric ones (rows and columns); a chart's band axis is one on its own, driven through the same public API. `AxisState` in `binnacle-core`; the `Axis` enum names which of the Grid's two.
 _Avoid_: Dimension, direction
 
 **Position**:

@@ -23,7 +23,7 @@ impl Grid {
     /// The outline of the item with `key` on `axis`, if the Window holds it.
     /// A grouped axis's Grand Total has its outline wherever it is.
     pub(crate) fn outline_by_key(&self, axis: Axis, key: Key) -> Option<&Outline> {
-        match self.axis(axis).outlines.get(&key) {
+        match self.outlines[axis.index()].get(&key) {
             None if key == GRAND_TOTAL && self.grouped(axis) => Some(&GRAND),
             found => found,
         }
@@ -57,7 +57,10 @@ impl Grid {
 
     /// Asks the host to copy the range, or the focused cell without one.
     pub(crate) fn copy(&mut self) {
-        if Axis::ALL.iter().any(|&a| self.axis(a).measure.count() == 0) {
+        if Axis::ALL
+            .iter()
+            .any(|&a| self.axis(a).measure().count() == 0)
+        {
             return;
         }
         let focused = self.focus.map(|f| Span {
@@ -86,7 +89,7 @@ impl Grid {
         let st = self.axis(axis);
         let key = st.key_at(position)?;
         let outline = self.outline_by_key(axis, key)?;
-        let last = st.measure.count().checked_sub(1)?;
+        let last = st.measure().count().checked_sub(1)?;
         (outline.kind == ItemKind::Group).then(|| position.saturating_add(outline.span).min(last))
     }
 

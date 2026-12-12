@@ -45,7 +45,7 @@ impl Grid {
     /// axis, as the outlines in the Windows say.
     pub(crate) fn summary_cell(&self, row: Key, col: Key) -> bool {
         let summary = |axis: Axis, key| {
-            (self.axis(axis).outlines.get(&key)).is_some_and(|o| o.kind.is_summary())
+            (self.outlines[axis.index()].get(&key)).is_some_and(|o| o.kind.is_summary())
         };
         summary(Axis::Rows, row) || summary(Axis::Cols, col)
     }
@@ -90,7 +90,7 @@ impl Grid {
     /// for the edited Key and that Key has left, the edit is cancelled.
     pub(crate) fn edit_located(&mut self, axis: Axis, key: Key, answer: &Located) {
         let i = axis.index();
-        let count = self.axis(axis).measure.count();
+        let count = self.axis(axis).measure().count();
         let Gesture::Editing { keys, due } = &mut self.gesture else {
             return;
         };

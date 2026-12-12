@@ -233,22 +233,22 @@ impl<'a> Snapshot<'a> {
     }
 
     pub fn count(&self, axis: Axis) -> u64 {
-        self.grid.axis(axis).measure.count()
+        self.grid.axis(axis).measure().count()
     }
 
     /// The viewport's length along `axis`, header band included.
     pub fn extent(&self, axis: Axis) -> f32 {
-        self.grid.axis(axis).extent
+        self.grid.axis(axis).extent()
     }
 
     /// The thickness of the header band leading `axis`: on [`Axis::Rows`] the
     /// column header band's height, on [`Axis::Cols`] the row header band's width.
     pub fn header(&self, axis: Axis) -> f32 {
-        self.grid.axis(axis).header
+        self.grid.axis(axis).header()
     }
 
     pub fn scroll_anchor(&self, axis: Axis) -> ScrollAnchor {
-        self.grid.axis(axis).anchor
+        self.grid.axis(axis).anchor()
     }
 
     pub fn thumb(&self, axis: Axis) -> Thumb {
@@ -257,7 +257,7 @@ impl<'a> Snapshot<'a> {
 
     /// The Gap between items on `axis`.
     pub fn gap(&self, axis: Axis) -> f32 {
-        self.grid.axis(axis).measure.gap()
+        self.grid.axis(axis).measure().gap()
     }
 
     /// The outline the Table Source sent for the item at `position` on
@@ -291,22 +291,20 @@ impl<'a> Snapshot<'a> {
     /// Scroll Anchor, pinned items left out. Its items are drawn clipped to
     /// [`Snapshot::scrolling`].
     pub fn strip(&self, axis: Axis) -> &'a [StripItem] {
-        &self.grid.axis(axis).strip
+        self.grid.axis(axis).strip()
     }
 
     /// The pinned Strip at `edge` of `axis`: the pinned items in pin order,
     /// laid out from the Header Band with a Gap after each, whatever the
     /// scroll. Its items carry their Positions, like the scrolling Strip's.
     pub fn pinned(&self, axis: Axis, edge: Edge) -> &'a [StripItem] {
-        &self.grid.axis(axis).pinned[edge.index()]
+        self.grid.axis(axis).pinned_strip(edge)
     }
 
     /// The Keys pinned to `edge` of `axis`, in pin order, dormant pins
     /// included: what a saved layout keeps, and what `PinsChanged` reports.
     pub fn pins(&self, axis: Axis, edge: Edge) -> impl Iterator<Item = Key> + 'a {
-        self.grid.axis(axis).pins[edge.index()]
-            .iter()
-            .map(|p| p.key)
+        self.grid.axis(axis).pins(edge)
     }
 
     /// Where the scrolling Strip of `axis` draws along it: past the Header
@@ -315,7 +313,7 @@ impl<'a> Snapshot<'a> {
     /// part-scrolled items reach outside it.
     pub fn scrolling(&self, axis: Axis) -> Range<f32> {
         let st = self.grid.axis(axis);
-        let end = st.scroll_end().clamp(0.0, st.extent);
+        let end = st.scroll_end().clamp(0.0, st.extent());
         st.scroll_start().min(end)..end
     }
 
@@ -325,15 +323,13 @@ impl<'a> Snapshot<'a> {
     /// still in [`Snapshot::pinned`]. Unclipped, it ends where its items
     /// do (empty if there are none).
     pub fn pinned_region(&self, axis: Axis, edge: Edge) -> Range<f32> {
-        self.grid.axis(axis).regions[edge.index()].clone()
+        self.grid.axis(axis).region(edge)
     }
 
     /// Every drawn item of `axis` in drawn order: the leading pinned Strip,
     /// the scrolling Strip, then the trailing pinned Strip.
     pub fn drawn(&self, axis: Axis) -> impl Iterator<Item = &'a StripItem> + 'a {
-        let st = self.grid.axis(axis);
-        let [leading, trailing] = &st.pinned;
-        leading.iter().chain(&st.strip).chain(trailing)
+        self.grid.axis(axis).drawn()
     }
 
     pub fn rows(&self) -> &'a [StripItem] {
@@ -782,10 +778,10 @@ impl<'a> Snapshot<'a> {
                 });
             }
         }
-        let position = st.measure.position_of(key)?;
-        let size = st.measure.size_at(position);
-        let start = f64::from(st.scroll_start()) - f64::from(st.anchor.offset)
-            + st.measure.distance(st.anchor.position, position);
+        let position = st.measure().position_of(key)?;
+        let size = st.measure().size_at(position);
+        let start = f64::from(st.scroll_start()) - f64::from(st.anchor().offset)
+            + st.measure().distance(st.anchor().position, position);
         Some(ResizeGuide {
             axis,
             key: Some(key),
@@ -831,13 +827,13 @@ impl<'a> Snapshot<'a> {
             return None;
         };
         let st = self.grid.axis(axis);
-        let gap = f64::from(st.measure.gap());
+        let gap = f64::from(st.measure().gap());
         let in_body = |p: Position| {
-            f64::from(st.scroll_start()) - f64::from(st.anchor.offset)
-                + st.measure.distance(st.anchor.position, p)
+            f64::from(st.scroll_start()) - f64::from(st.anchor().offset)
+                + st.measure().distance(st.anchor().position, p)
                 - gap / 2.0
         };
-        let last = f64::from(f32::from_bits(st.extent.to_bits().saturating_sub(1)).max(0.0));
+        let last = f64::from(f32::from_bits(st.extent().to_bits().saturating_sub(1)).max(0.0));
         let offset = match target {
             DropTarget::Stay => return None,
             DropTarget::Move { to, .. } | DropTarget::Refused { to, .. } => in_body(to),
@@ -854,8 +850,8 @@ impl<'a> Snapshot<'a> {
                 let offset = match (at, items.last(), edge) {
                     (Some(it), _, _) => f64::from(it.offset) - gap / 2.0,
                     (None, Some(end), _) => f64::from(end.end()) + gap / 2.0,
-                    (None, None, Edge::Leading) => f64::from(st.header) - gap / 2.0,
-                    (None, None, Edge::Trailing) => f64::from(st.extent) - gap / 2.0,
+                    (None, None, Edge::Leading) => f64::from(st.header()) - gap / 2.0,
+                    (None, None, Edge::Trailing) => f64::from(st.extent()) - gap / 2.0,
                 };
                 offset.clamp(0.0, last)
             }
@@ -877,12 +873,12 @@ impl<'a> Snapshot<'a> {
         let st = self.grid.axis(axis);
         let hot = |edge| matches!(target, DropTarget::Pin { edge: e, .. } if e == edge);
         (Edge::ALL.into_iter())
-            .filter(|&edge| st.drawn_pins(edge).next().is_none() && st.pin_zone > 0.0)
+            .filter(|&edge| st.drawn_pins(edge).next().is_none() && st.pin_zone() > 0.0)
             .map(|edge| {
-                let size = st.pin_zone.min((st.extent - st.header).max(0.0));
+                let size = st.pin_zone().min((st.extent() - st.header()).max(0.0));
                 let offset = match edge {
-                    Edge::Leading => st.header,
-                    Edge::Trailing => st.extent - size,
+                    Edge::Leading => st.header(),
+                    Edge::Trailing => st.extent() - size,
                 };
                 PinZone {
                     axis,
