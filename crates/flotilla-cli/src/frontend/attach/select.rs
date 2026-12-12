@@ -144,7 +144,7 @@ struct Convoy {
     message: Option<String>,
     /// The vessel and role it enters at: its frozen workflow's first vessel's first crew member.
     entry: Option<(String, String)>,
-    /// Whether its entry's crew has yet to finish its work.
+    /// Whether its entry is an agent whose crew has yet to finish its work.
     entry_due: bool,
 }
 
@@ -158,11 +158,17 @@ impl Convoy {
             let vessel = status.pointer("/workflow_snapshot/vessels/0")?;
             Some((vessel.get("name")?.as_str()?.to_owned(), vessel.pointer("/crew/0/role")?.as_str()?.to_owned()))
         });
-        let entry_due = entry.as_ref().is_some_and(|(vessel, role)| {
-            let crew = status.as_ref().and_then(|status| status.pointer(&format!("/crew_work/{vessel}/{role}/phase")));
-            let phase = crew.and_then(|phase| serde_json::from_value::<CrewWorkPhase>(phase.clone()).ok());
-            !phase.is_some_and(CrewWorkPhase::is_terminal)
-        });
+        // Only an agent's work is tracked to its end: a tool entry is never held out for.
+        let agent_entry = status
+            .as_ref()
+            .and_then(|status| status.pointer("/workflow_snapshot/vessels/0/crew/0"))
+            .is_some_and(|crew| crew.get("command").is_none());
+        let entry_due = agent_entry
+            && entry.as_ref().is_some_and(|(vessel, role)| {
+                let crew = status.as_ref().and_then(|status| status.pointer(&format!("/crew_work/{vessel}/{role}/phase")));
+                let phase = crew.and_then(|phase| serde_json::from_value::<CrewWorkPhase>(phase.clone()).ok());
+                !phase.is_some_and(CrewWorkPhase::is_terminal)
+            });
         let phase_text = text(convoys, row, "status.phase").unwrap_or_default();
         Some(Convoy {
             entry_due,
