@@ -356,28 +356,24 @@ max_vessels = 1
 ```
 
 The owning daemon is the only daemon that places on its SSH hosts, and it
-counts their vessels. A vessel holds its slot from its convoy's admission until
-its teardown finishes, so a crash mid-teardown does not free the slot early.
-Every vessel a convoy's workflow places on the host counts, created or not, and
-a host is refused for a convoy that would hold more vessels there than its cap.
-If a convoy's frozen workflow snapshot record is missing, its vessels are
-counted from its placement pins and convoy-wide decision instead, which can
-undercount a convoy with several vessels. The owning daemon logs a warning
-naming the convoy when that happens.
+holds the cap as it places each vessel's lease: the lease's write counts the
+host's live leases, and at the cap nothing is written and the convoy waits. A
+lease holds its slot until its teardown finishes, so a crash mid-teardown does
+not free the slot early. A waiting convoy is placed when a lease at that daemon
+ends or a host's cap changes. A host is refused at admission for a convoy that
+would hold more vessels there than its cap.
 Among otherwise equal hosts, placement prefers the one with the most free
-slots; a host with none is chosen only when no host has room. A convoy admitted
-to a full host waits before provisioning, with "no free vessel slots" in
-`convoy explain`, and starts in admission order once a vessel on that host
-finishes teardown. The order is strict: an older convoy waiting for two slots
-holds back a newer one-vessel convoy even while one slot is free, so a large
-convoy is never starved by smaller ones. `convoy explain` and `fulfilment list` show each capped
-host's free slots as `<free> of <cap>`. The cap counts vessels only: memory
-and CPU are not considered.
+slots. That figure counts every vessel an admitted convoy's workflow places on
+the host, created or not, and is only a preference: a host with none is chosen
+when no host has room, and its convoys wait for their leases. If a convoy's
+frozen workflow snapshot record is missing, its vessels are counted from its
+placement pins and convoy-wide decision instead, and the owning daemon logs a
+warning naming the convoy. `convoy explain` and `fulfilment list` show each
+capped host's free slots as `<free> of <cap>`. The cap counts vessels only:
+memory and CPU are not considered.
 
-The cap is read when a convoy is admitted. Lowering `max_vessels` later does
-not move convoys already admitted to the host: one that now needs more slots
-than the new cap stays in its capacity wait until it is abandoned or the cap
-is raised.
+The cap is read as each lease is placed. Lowering `max_vessels` holds new
+leases until the host's live leases fall below it; leases already placed stay.
 
 #### Single-tenant hosts
 
@@ -418,18 +414,20 @@ field, in that host's `~/.config/flotilla/daemon.toml` (#4002):
 max_vessels = 6
 ```
 
-Its Docker kinds' free slots are then counted from the vessels placed on the
-host, as for an SSH host, and a convoy that finds every candidate full
-waits in the same capacity stall. Host-direct placements on the daemon's host
+Its Docker leases are then held to the cap as an SSH host's are, and its Docker
+kinds' free slots are counted the same way. Host-direct placements on the daemon's host
 are not capped, though its vessels count against the Docker cap. Without a cap
 Docker placement stays unbounded. The daemon reads `max_vessels` from
 `daemon.toml` at startup, so a changed cap takes effect after a restart.
 
-The admission free-space floor below is checked against the SSH host's
+The free-space floor below is measured on the SSH host's
 `~/dev/flotilla-repos` checkout volume using its remote `df` result.
 
-Each daemon host refuses new convoy placement when the volume containing its Flotilla
-state directory is below a free-space floor. The default is 20 GiB. Override it
+A host's daemon holds each new vessel lease on the host while the volume
+containing its Flotilla state directory is below a free-space floor. The convoy
+is still admitted; its lease is placed once the host's next observation finds
+free space above the floor, and the refusal is logged at the host's daemon
+naming the host and the remedies. The default is 20 GiB. Override it
 per host in that host's `~/.config/flotilla/daemon.toml`:
 
 ```toml
@@ -443,8 +441,8 @@ Hosts that separate those volumes should provide an equivalent capacity guard
 for each checkout volume.
 
 If Flotilla cannot identify the state-directory volume or measure its available
-space, placement is refused. This fail-closed behavior prevents an unavailable
-measurement from silently disabling admission.
+space, leases are held. This fail-closed behavior prevents an unavailable
+measurement from silently disabling the floor.
 
 Set the floor to `0` only when an external system provides an equivalent
 capacity guard.
