@@ -228,6 +228,9 @@ impl VesselRequests {
             .blocking(move |vessels| {
                 let plan = plan(&wanted, held(vessels, &here)?, now);
                 let mut pass = VesselRequestPass { next: plan.next, due: plan.due, ..Default::default() };
+                for (launch, realisation) in &plan.realise {
+                    vessels.realise(launch, *realisation)?;
+                }
                 for request in plan.request {
                     match vessels.request(&request)? {
                         Some(launch) => pass.requested.push(launch),
@@ -340,6 +343,8 @@ struct Plan {
     request: Vec<VesselLaunchRequest>,
     /// Live launches no work wants, each with its convoy: released once that has ended.
     unwanted: Vec<(String, ConvoyKey)>,
+    /// Live launches storing no realisation, each with its work's.
+    realise: Vec<(String, flotilla_resources::vessel_records::LeaseRealisation)>,
     next: Option<DateTime<Utc>>,
     /// Each convoy's earliest waiting replacement.
     due: BTreeMap<ConvoyKey, DateTime<Utc>>,
@@ -358,7 +363,13 @@ fn plan(wanted: &BTreeMap<(String, String, String), Wanted>, held: Vec<VesselRec
         work.sort_by_key(VesselRecord::launch_number);
         match work.last() {
             None => plan.request.push(wanted.request.clone()),
-            Some(newest) if !newest.ended() => {}
+            Some(newest) if !newest.ended() => {
+                // Shim `vessel-unstored-realisation`: a lease placed before its realisation was
+                // stored takes its work's, so its host's cap counts it.
+                if let (None, Some(realisation)) = (newest.realisation, wanted.request.realisation) {
+                    plan.realise.push((newest.name.clone(), realisation));
+                }
+            }
             // A failed vessel fails its work; it is not replaced.
             Some(newest) if matches!(newest.reading, LifecycleReading::Failed { .. } | LifecycleReading::GaveUp { .. }) => {}
             Some(newest) if newest.reading == LifecycleReading::Released => plan.request.push(wanted.request.clone()),
@@ -431,6 +442,7 @@ mod tests {
             requested_at: at(since),
             since: at(since),
             reading,
+            realisation: None,
         }
     }
 

@@ -46,6 +46,9 @@ pub struct VesselRecord {
     /// When it entered its current state.
     pub since: DateTime<Utc>,
     pub reading: LifecycleReading,
+    /// How its vessel is realised on its host. Shim `vessel-unstored-realisation`: None only on a
+    /// lease placed before the realisation was stored.
+    pub realisation: Option<LeaseRealisation>,
 }
 
 /// The work a vessel launch of `launch_of` serves in convoy `convoy`: the inverse of
@@ -292,6 +295,10 @@ pub trait VesselRecords: Send + Sync {
     fn request(&self, request: &VesselLaunchRequest) -> Result<Option<String>, String>;
     /// Writes `step` on launch `name` at this home; returns the launch as it now reads.
     fn step(&self, name: &str, step: &VesselStep) -> Result<VesselRecord, String>;
+    /// Stores `realisation` on launch `name` at this home, which stores none: a lease placed
+    /// before its realisation was stored, so its host's cap counts it from now on. A launch that
+    /// stores one keeps it. Shim `vessel-unstored-realisation`.
+    fn realise(&self, name: &str, realisation: LeaseRealisation) -> Result<(), String>;
     /// The vessels' changes from now on, as their records are written or replicated here. Where
     /// none are followed, the channel is closed.
     fn changes(&self) -> tokio::sync::broadcast::Receiver<VesselChange> {
@@ -685,6 +692,7 @@ mod tests {
             requested_at: at(10),
             since: at(20),
             reading,
+            realisation: None,
         }
     }
 

@@ -36,7 +36,7 @@ use flotilla_resources::{
     attentions::Reclaiming,
     checkout_records::CheckoutHolder,
     convoy::admission::AdmissionDocument,
-    vessel_records::{VesselChange, VesselLaunchRequest, VesselRecord, VesselRecords, VesselStep},
+    vessel_records::{LeaseRealisation, VesselChange, VesselLaunchRequest, VesselRecord, VesselRecords, VesselStep},
 };
 use flotilla_schema::{Identity, Kind, Text, Timestamp};
 use flotilla_schema_sqlite::{stream::Service, StoreHandle};
@@ -190,6 +190,8 @@ pub struct EngineVessels {
     lifecycles: Arc<dyn Lifecycles<VesselKind>>,
     /// Where a lease's cap is armed for its create; without it no lease is capped.
     caps: Option<Caps>,
+    /// The store a lease's realisation is stored through, where the lease stores none.
+    store: Arc<StoreHandle>,
     reads: StoreReads,
     homes: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
     changes: tokio::sync::broadcast::Sender<VesselChange>,
@@ -212,6 +214,7 @@ impl EngineVessels {
         Self {
             lifecycles,
             caps: None,
+            store: Arc::clone(&store),
             reads: StoreReads::new(store),
             homes: Arc::new(homes),
             changes: tokio::sync::broadcast::channel(CHANGES).0,
@@ -445,6 +448,12 @@ impl VesselRecords for EngineVessels {
         }
     }
 
+    fn realise(&self, name: &str, realisation: LeaseRealisation) -> Result<(), String> {
+        let at = Timestamp::from_datetime(&flotilla_resources::clock::now());
+        super::leasing::realise(&self.store, self.home(), name, super::leasing::realisation(realisation), at)
+            .map_err(|error| format!("vessel {name}'s realisation: {error}"))
+    }
+
     fn step(&self, name: &str, step: &VesselStep) -> Result<VesselRecord, String> {
         let step = match step {
             VesselStep::Realised { environment } => Step::Realised { identity: environment.clone() },
@@ -530,6 +539,7 @@ fn record(view: View<VesselKind>) -> VesselRecord {
         requested_at,
         since: time(view.since),
         reading: view.judgement.reading(),
+        realisation: request.realisation.map(super::leasing::leased),
         name: view.name,
         home: view.home,
     }

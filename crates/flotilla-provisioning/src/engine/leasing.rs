@@ -11,8 +11,8 @@ use std::{ops::ControlFlow, sync::Arc};
 
 use flotilla_engine_store::deciding::{walk, Decide, DecidingLog, Rules};
 use flotilla_resources::vessel_records::{HostCap, LeaseRealisation};
-use flotilla_schema::Kind;
-use flotilla_schema_sqlite::Write;
+use flotilla_schema::{Kind, NewChange, Timestamp};
+use flotilla_schema_sqlite::{StoreError, StoreHandle, Write};
 use flotilla_state_machines::{
     machines::{
         lifecycle::Lifecycle,
@@ -102,6 +102,32 @@ impl super::LiveLog<VesselKind> for LeasingLog {
     fn live(&self) -> Result<Vec<Arc<Resource<Lifecycle<VesselKind>>>>, LogError> {
         super::LiveLog::<VesselKind>::live(self.log())
     }
+}
+
+/// How a lease the engine realises as `of` is realised.
+pub fn leased(of: Realisation) -> LeaseRealisation {
+    match of {
+        Realisation::HostDirect => LeaseRealisation::HostDirect,
+        Realisation::DockerPerVessel => LeaseRealisation::DockerPerVessel,
+        Realisation::Drydock => LeaseRealisation::Drydock,
+    }
+}
+
+/// Stores `of` on lease `name` at `home`, the writer, where it stores no realisation: one placed
+/// before the realisation was stored. A spec edit, logged and replicated as any write; a lease that
+/// stores one, or none of that name, is left as it is. Shim `vessel-unstored-realisation`.
+pub fn realise(store: &StoreHandle, home: &str, name: &str, of: Realisation, at: Timestamp) -> Result<(), StoreError> {
+    let mut store = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut write = store.write()?;
+    let Some(id) = write.resolve(<Resource<Vessel> as Kind>::CODE, name, home)? else { return Ok(()) };
+    let Some(current) = write.load::<Resource<Vessel>>(id)? else { return Ok(()) };
+    if current.value.spec().realisation.is_some() {
+        return Ok(());
+    }
+    let next = current.value.clone().with_spec(VesselSpec { realisation: Some(of), ..current.value.spec().clone() });
+    let change = write.open_change(&NewChange::new(home, at))?;
+    write.update(&current, &next, change)?;
+    write.commit()
 }
 
 /// The engine's realisation of a lease realised as `of`.

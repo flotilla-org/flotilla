@@ -220,6 +220,10 @@ impl VesselRecords for CountedVessels {
         self.port().step(name, step)
     }
 
+    fn realise(&self, name: &str, realisation: flotilla_resources::vessel_records::LeaseRealisation) -> Result<(), String> {
+        self.port().realise(name, realisation)
+    }
+
     fn changes(&self) -> tokio::sync::broadcast::Receiver<VesselChange> {
         self.port().changes()
     }
