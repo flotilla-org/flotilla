@@ -195,6 +195,7 @@ pub fn handle_result(result: CommandValue, app: &mut App) {
         | CommandValue::ImageBuildRetried { .. }
         | CommandValue::FleetList(_)
         | CommandValue::CrewStalls(_)
+        | CommandValue::Blob { .. }
         | CommandValue::CrewCapabilities { .. }
         | CommandValue::MessageContacts { .. }
         | CommandValue::CrewList(_)

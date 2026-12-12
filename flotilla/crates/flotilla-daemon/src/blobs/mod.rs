@@ -840,6 +840,13 @@ impl BlobStore for TieredBlobStore {
     }
 }
 
+#[async_trait]
+impl flotilla_core::in_process::HeldBlobs for TieredBlobStore {
+    async fn held(&self, digest: &str) -> Result<Option<Vec<u8>>, String> {
+        TieredBlobStore::held(self, &BlobDigest::parse(digest)?).await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -1311,12 +1318,5 @@ mod tests {
                 assert!(fleet.has(digest).await.expect("fleet copy"), "round {round}: blob {index}'s fleet copy swept");
             }
         }
-    }
-}
-
-#[async_trait]
-impl flotilla_core::in_process::HeldBlobs for TieredBlobStore {
-    async fn held(&self, digest: &str) -> Result<Option<Vec<u8>>, String> {
-        TieredBlobStore::held(self, &BlobDigest::parse(digest)?).await
     }
 }
