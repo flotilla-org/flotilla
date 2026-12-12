@@ -580,8 +580,9 @@ impl WebDescribed {
         decoder.feed(bytes);
         let mut fed = Fed::default();
         while let Some(message) = decoder.next() {
-            fed.take(&mut self.source, message);
+            fed.take(message);
         }
+        fed.apply(&mut self.source);
         Ok(fed.finish(&mut self.source, Vec::new()))
     }
 
@@ -590,8 +591,9 @@ impl WebDescribed {
     pub fn ended(&mut self) -> JsValue {
         let mut fed = Fed::default();
         if let Some(message) = self.decoder.as_mut().and_then(Decoder::finish) {
-            fed.take(&mut self.source, message);
+            fed.take(message);
         }
+        fed.apply(&mut self.source);
         self.decoder = None;
         let notices = match self.source.ended() {
             Received::Applied(notices) => notices,
@@ -828,6 +830,8 @@ impl WebDescribed {
 /// What the messages of one `feed` or `ended` did.
 #[derive(Default)]
 struct Fed {
+    /// The messages decoded, for the source to take in one batch.
+    messages: Vec<Message>,
     notices: Vec<(Axis, binnacle_core::ChangeNotice)>,
     columns_changed: bool,
     resyncs: u32,
@@ -836,11 +840,7 @@ struct Fed {
 }
 
 impl Fed {
-    fn take(
-        &mut self,
-        source: &mut DescribedSource,
-        message: Result<Message, binnacle_described::DecodeError>,
-    ) {
+    fn take(&mut self, message: Result<Message, binnacle_described::DecodeError>) {
         let message = match message {
             Ok(m) => m,
             Err(e) => {
@@ -854,9 +854,13 @@ impl Fed {
             Message::Resync => self.resyncs += 1,
             _ => {}
         }
-        if let Received::Applied(notices) = source.receive(message) {
-            self.notices.extend(notices);
-        }
+        self.messages.push(message);
+    }
+
+    /// The source takes the messages decoded, regrouping once.
+    fn apply(&mut self, source: &mut DescribedSource) {
+        let all = source.receive_all(std::mem::take(&mut self.messages));
+        self.notices.extend(all.notices);
     }
 
     fn finish(

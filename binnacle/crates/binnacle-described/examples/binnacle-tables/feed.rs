@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use binnacle_core::{Axis, ChangeNotice};
-use binnacle_described::{DescribedSource, HostRequest, Received};
+use binnacle_described::{DescribedSource, HostRequest, Message};
 use binnacle_described_http::Event as Wire;
 
 /// What the feed has to say, for the status line (or stderr, piped).
@@ -42,10 +42,12 @@ impl Notes {
 
 /// Feeds `source` the events `next` gives while it has any, for up to
 /// `budget`, so a burst of changes still lets frames draw and keys work
-/// between its parts. `open` serves the requests the source makes (the
-/// watch again after an end). Keeps `notes` up to date; returns the Change
-/// Notices, or why there is no watch: the server's answer if it refused
-/// the watch or the retries ran out, or what the transport could not send.
+/// between its parts. The messages in a row are taken in one batch, so a
+/// grouped table regroups once for them. `open` serves the requests the
+/// source makes (the watch again after an end). Keeps `notes` up to date;
+/// returns the Change Notices, or why there is no watch: the server's
+/// answer if it refused the watch or the retries ran out, or what the
+/// transport could not send.
 pub fn drain(
     source: &mut DescribedSource,
     mut next: impl FnMut() -> Option<Wire>,
@@ -54,19 +56,35 @@ pub fn drain(
     budget: Duration,
 ) -> Result<Vec<(Axis, ChangeNotice)>, String> {
     let mut notices = Vec::new();
+    let mut batch = Vec::new();
     let until = Instant::now() + budget;
-    while Instant::now() < until {
-        let Some(event) = next() else {
+    loop {
+        let event = match Instant::now() < until {
+            true => next(),
+            false => None,
+        };
+        if let Some(Wire::Message(message)) = event {
+            notes.reconnecting = None;
+            // A `table` may ask for a new watch, opened before the next
+            // message.
+            let table = matches!(message, Message::Table(_));
+            batch.push(message);
+            if table {
+                notices.extend(source.receive_all(std::mem::take(&mut batch)).notices);
+                if let Some(request) = source.poll_request() {
+                    open(request);
+                }
+            }
+            continue;
+        }
+        if !batch.is_empty() {
+            // Unhandled (a type this source does not know) changes nothing.
+            notices.extend(source.receive_all(std::mem::take(&mut batch)).notices);
+        }
+        let Some(event) = event else {
             break;
         };
         match event {
-            Wire::Message(message) => {
-                notes.reconnecting = None;
-                // Unhandled (a type this source does not know) changes nothing.
-                if let Received::Applied(n) = source.receive(message) {
-                    notices.extend(n);
-                }
-            }
             Wire::Undecodable(e) => {
                 notes.undecodable = notes.undecodable.saturating_add(1);
                 notes.latest = Some(e.to_string());

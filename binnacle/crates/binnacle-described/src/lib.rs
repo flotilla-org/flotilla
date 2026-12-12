@@ -32,8 +32,8 @@ pub use message::{
 };
 pub use scope::{CommandRequest, HostRequest, ROW_CAP, Scope, VerbRequest, WatchRequest};
 pub use source::{
-    Column, DescribedSource, Opening, PresentationRoutes, Received, Reference, Related, RowFacet,
-    Status, Unhandled, Values, group_by_presentation, typed,
+    Column, DescribedSource, Opening, PresentationRoutes, Received, ReceivedAll, Reference,
+    Related, RowFacet, Status, Unhandled, Values, group_by_presentation, typed,
 };
 pub use verbs::Verbs;
 pub use wire::{Wire, deterministic_cbor};

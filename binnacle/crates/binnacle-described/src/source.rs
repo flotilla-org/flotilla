@@ -222,6 +222,17 @@ pub enum Unhandled {
     Message(Message),
 }
 
+/// What a source did with a batch of messages
+/// ([`DescribedSource::receive_all`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct ReceivedAll {
+    /// The Change Notices the Grid needs, in order.
+    pub notices: Vec<(Axis, ChangeNotice)>,
+    /// The messages of a type this source does not know, in order.
+    pub unhandled: Vec<Unhandled>,
+}
+
 /// How far the rows have come.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -341,6 +352,12 @@ pub struct DescribedSource {
     running: Vec<Running>,
     /// The random bytes of each invocation id.
     random: fn() -> [u8; 16],
+    /// While a batch is taken, each axis whose groups are to be worked out
+    /// again once it ends. Until then the groups are stale: nothing taking
+    /// a message may read them to decide what to do.
+    held: Option<[bool; 2]>,
+    /// How many times the groups were worked out again for changed rows.
+    regroups: u64,
 }
 
 /// A verb's run waiting on its subjects' outcomes.
@@ -390,6 +407,8 @@ impl DescribedSource {
             verbs: None,
             running: Vec::new(),
             random: std_random,
+            held: None,
+            regroups: 0,
         };
         source.open_watch();
         source
@@ -551,6 +570,38 @@ impl DescribedSource {
     /// it replaces, whose `table`, `count`, `values` and rows the new one
     /// sends afresh. A host slow to poll reads them twice.
     pub fn receive(&mut self, message: Message) -> Received {
+        // A batch that panicked holds nothing back from here on.
+        self.held = None;
+        self.take(message)
+    }
+
+    /// Takes every pending message of the stream, in order, as
+    /// [`DescribedSource::receive`] takes each, but works out the groups of
+    /// a grouped axis once, after the last, and answers it one `Reset`
+    /// rather than one per message. An axis that is not grouped gets the
+    /// notices `receive` would give.
+    pub fn receive_all(&mut self, messages: impl IntoIterator<Item = Message>) -> ReceivedAll {
+        let mut all = ReceivedAll::default();
+        self.held = Some([false; 2]);
+        for message in messages {
+            match self.take(message) {
+                Received::Applied(notices) => all.notices.extend(notices),
+                Received::Unhandled(unhandled) => all.unhandled.push(unhandled),
+            }
+        }
+        all.notices.extend(self.release());
+        self.held = None;
+        all
+    }
+
+    /// How many times the groups were worked out again for changed rows:
+    /// once per message by [`DescribedSource::receive`], once per batch by
+    /// [`DescribedSource::receive_all`].
+    pub fn regroups(&self) -> u64 {
+        self.regroups
+    }
+
+    fn take(&mut self, message: Message) -> Received {
         if self.reopening && !matches!(message, Message::Other { .. }) {
             return Received::Applied(Vec::new());
         }
@@ -1587,9 +1638,32 @@ impl DescribedSource {
         if !grouped.contains(&true) {
             return notices;
         }
+        let axes =
+            Axis::ALL.map(|axis| grouped[axis.index()] || notices.iter().any(|(a, _)| *a == axis));
+        if let Some(held) = &mut self.held {
+            for (held, axis) in held.iter_mut().zip(axes) {
+                *held |= axis;
+            }
+            return Vec::new();
+        }
+        self.reset_groups(axes)
+    }
+
+    /// Works out the groups held back in a batch, if any, and `Reset`s
+    /// the axes they touched.
+    fn release(&mut self) -> Vec<(Axis, ChangeNotice)> {
+        match self.held.as_mut().map(std::mem::take) {
+            Some(axes) if axes.contains(&true) => self.reset_groups(axes),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The groups worked out again, and a `Reset` for each of `axes`.
+    fn reset_groups(&mut self, axes: [bool; 2]) -> Vec<(Axis, ChangeNotice)> {
         self.grouped.refresh(&self.rows);
+        self.regroups += 1;
         (Axis::ALL.into_iter())
-            .filter(|&axis| grouped[axis.index()] || notices.iter().any(|(a, _)| *a == axis))
+            .filter(|&axis| axes[axis.index()])
             .map(|axis| (axis, ChangeNotice::Reset(self.count(axis))))
             .collect()
     }
