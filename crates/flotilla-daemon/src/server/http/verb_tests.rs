@@ -34,7 +34,7 @@ use tracing_subscriber::layer::SubscriberExt;
 use super::{auth::PeerEvidence, CallerAuth, HttpRouter, ListenerOrigin, LoginStore};
 use crate::server::{
     caller::PeerCredential,
-    tables,
+    tables::{self, Held},
     verbs::{
         self,
         catalog::Subjects,
@@ -103,8 +103,8 @@ impl Subjects for Rows {
         (kind == Kind::Convoy).then(|| tables::descriptor("convoys", tables::SubjectTables::registered().of_table("convoys").as_ref()))
     }
 
-    async fn row(&self, _namespace: &str, address: &Address) -> Result<Option<Row>, String> {
-        Ok(self.0.get(address.as_str()).cloned())
+    async fn held(&self, _namespace: &str, address: &Address) -> Result<Held, String> {
+        Ok(self.0.get(address.as_str()).cloned().map_or(Held::Nowhere, Held::Here))
     }
 }
 
@@ -141,7 +141,7 @@ async fn fixture() -> Fixture {
     registry.register(counted).unwrap();
     registry.register(Looked).unwrap();
     registry.present([presentation]).unwrap();
-    let verbs = verbs::serve(registry, subjects);
+    let verbs = verbs::serve(registry, subjects, Arc::new(verbs::commands::NoHomes));
     let router = HttpRouter::builder()
         .reads(flotilla_read_surface::ResourceReads::new())
         .daemon(Arc::clone(&daemon))

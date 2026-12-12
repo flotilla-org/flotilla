@@ -1,8 +1,7 @@
 //! The convoy verbs whose effects this crate performs: `convoy.abandon` and `convoy.resume`, each
-//! a thin wrapper over its crew operation, presented by `verbs/convoy.yaml`. Each runs as the
-//! convoy's command, routed to its home as the CLI's command is, so a convoy homed elsewhere is
-//! abandoned or resumed there. The operation decides: its refusal is the subject's `refused`
-//! outcome, with its reason.
+//! a thin wrapper over its crew operation, presented by `verbs/convoy.yaml`. The verb route runs
+//! a verb at its convoy's home, and each runs there as the convoy's command. The operation
+//! decides: its refusal is the subject's `refused` outcome, with its reason.
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -13,11 +12,11 @@ use serde_json::Value;
 
 flotilla_verbs::baked!();
 
-/// Runs a convoy's command as a caller, wherever the convoy is homed.
+/// Runs a convoy's command as a caller at the convoy's home, where the verb runs.
 #[async_trait]
 pub trait ConvoyCommands: Send + Sync {
-    /// The value `action` came to, run as `caller` at its convoy's home. `Err` is why it did
-    /// not run to a value: the home was not reached, or the daemon stopped.
+    /// The value `action` came to, run as `caller` here. `Err` is why it did not run to a value,
+    /// such as the daemon stopping.
     async fn run(&self, caller: &CommandCaller, action: CommandAction) -> Result<CommandValue, String>;
 }
 
