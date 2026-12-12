@@ -11,7 +11,7 @@ use binnacle_core::Key;
 use binnacle_described::{DescribedSource, Opening, Wire};
 use binnacle_format::Value;
 use flotilla_address::{Address, BuiltinForges, Kind};
-use flotilla_resources::{convoy::launch_of, convoy_address::RoleAddress, vessel_records::work_of, ConvoyPhase};
+use flotilla_resources::{convoy::launch_of, convoy_address::RoleAddress, vessel_records::work_of, ConvoyPhase, CrewWorkPhase};
 use serde::Serialize;
 
 use super::tables::Tables;
@@ -56,6 +56,8 @@ pub enum Refusal {
     Unmatched { reference: String },
     /// No match runs yet, and at least one is starting.
     Starting { reference: String, matches: Vec<Match> },
+    /// The convoy it names enters at `role`, whose session does not run yet.
+    EntryNotRunning { reference: String, convoy: String, role: String },
     /// Every match has ended.
     Ended { reference: String, matches: Vec<Match> },
     /// Several live matches, none the one its convoy enters at.
@@ -69,12 +71,12 @@ pub enum Refusal {
 impl Refusal {
     /// Whether a later change to the tables could make the reference select one facet.
     pub fn may_resolve(&self) -> bool {
-        matches!(self, Refusal::Unmatched { .. } | Refusal::Starting { .. } | Refusal::Ended { .. })
+        matches!(self, Refusal::Unmatched { .. } | Refusal::Starting { .. } | Refusal::EntryNotRunning { .. } | Refusal::Ended { .. })
     }
 
     /// Whether the reference's session has yet to appear or start, rather than having ended.
     pub fn is_starting(&self) -> bool {
-        matches!(self, Refusal::Unmatched { .. } | Refusal::Starting { .. })
+        matches!(self, Refusal::Unmatched { .. } | Refusal::Starting { .. } | Refusal::EntryNotRunning { .. })
     }
 }
 
@@ -85,6 +87,9 @@ impl std::fmt::Display for Refusal {
             Refusal::Starting { reference, matches } => {
                 write!(f, "no terminal session matching {reference} runs yet:")?;
                 matches.iter().try_for_each(|found| write!(f, "\n  {}: {}", found.address, found.reason.as_deref().unwrap_or_default()))
+            }
+            Refusal::EntryNotRunning { convoy, role, .. } => {
+                write!(f, "convoy {convoy} enters at its {role}, whose session does not run yet")
             }
             Refusal::Ended { reference, matches } => {
                 write!(f, "every terminal session matching {reference} has ended:")?;
@@ -139,6 +144,8 @@ struct Convoy {
     message: Option<String>,
     /// The vessel and role it enters at: its frozen workflow's first vessel's first crew member.
     entry: Option<(String, String)>,
+    /// Whether its entry's crew has yet to finish its work.
+    entry_due: bool,
 }
 
 impl Convoy {
@@ -151,8 +158,14 @@ impl Convoy {
             let vessel = status.pointer("/workflow_snapshot/vessels/0")?;
             Some((vessel.get("name")?.as_str()?.to_owned(), vessel.pointer("/crew/0/role")?.as_str()?.to_owned()))
         });
+        let entry_due = entry.as_ref().is_some_and(|(vessel, role)| {
+            let crew = status.as_ref().and_then(|status| status.pointer(&format!("/crew_work/{vessel}/{role}/phase")));
+            let phase = crew.and_then(|phase| serde_json::from_value::<CrewWorkPhase>(phase.clone()).ok());
+            !phase.is_some_and(CrewWorkPhase::is_terminal)
+        });
         let phase_text = text(convoys, row, "status.phase").unwrap_or_default();
         Some(Convoy {
+            entry_due,
             phase: serde_json::from_value(serde_json::Value::String(phase_text.clone())).ok(),
             phase_text,
             message: status.as_ref().and_then(|status| status.get("message")?.as_str().map(str::to_owned)),
@@ -299,12 +312,25 @@ impl Selection {
     pub fn select(&mut self, tables: &Tables) -> Result<Facet, Refusal> {
         let convoys = convoys(tables);
         let candidates = candidates(tables, &convoys);
-        let matched: Vec<&Candidate> = candidates.iter().filter(|candidate| candidate.matches(&self.named)).collect();
-        let live: Vec<&Candidate> = matched.iter().copied().filter(|candidate| candidate.reachable).collect();
+        let mut matched: Vec<&Candidate> = candidates.iter().filter(|candidate| candidate.matches(&self.named)).collect();
         let named: Vec<&Convoy> =
             convoys.iter().filter(|convoy| self.seen.contains(&convoy.record) || self.names(convoy, &matched)).collect();
         self.seen.extend(named.iter().map(|convoy| convoy.record.clone()));
         let reference = self.reference.clone();
+        // A reference to one whole running convoy selects the session it enters at, whichever of
+        // its sessions started first: until that one runs, it selects none. Once its entry's crew
+        // has finished, it selects among the rest.
+        let whole: Vec<&Convoy> = convoys.iter().filter(|convoy| self.is(convoy)).collect();
+        if let [convoy] = whole.as_slice() {
+            if let Some((_, role)) = convoy.entry.as_ref().filter(|_| convoy.entry_due && !convoy.ended()) {
+                let entry: Vec<&Candidate> = matched.iter().copied().filter(|candidate| candidate.is_entry()).collect();
+                if !entry.iter().any(|candidate| candidate.reachable) {
+                    return Err(Refusal::EntryNotRunning { reference, convoy: convoy.record.clone(), role: role.clone() });
+                }
+                matched = entry;
+            }
+        }
+        let live: Vec<&Candidate> = matched.iter().copied().filter(|candidate| candidate.reachable).collect();
         match live.as_slice() {
             [one] => return Ok(one.facet.clone()),
             [] => {}
@@ -342,6 +368,14 @@ impl Selection {
             return Err(Refusal::Starting { reference, matches });
         }
         Err(Refusal::Ended { reference, matches })
+    }
+
+    /// Whether the reference is `convoy` itself: one of its addresses, or its record's name.
+    fn is(&self, convoy: &Convoy) -> bool {
+        match &self.named {
+            Named::Address(address) => convoy.places.iter().any(|place| place == address),
+            Named::Plain(parts) => matches!(parts.as_slice(), [one] if *one == convoy.record),
+        }
     }
 
     /// Whether the reference names `convoy`: it, or a place in it, or a facet in it it matched.
