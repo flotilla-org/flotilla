@@ -298,6 +298,18 @@ pub struct HeldBranch {
     pub branch: Text,
 }
 
+/// Where one of a convoy's features came from (#4783). A name both sources give is the
+/// dispatcher's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Stored)]
+pub enum FeatureSource {
+    /// One of the issue's labels at dispatch.
+    #[store(code = "lb")]
+    Label,
+    /// The dispatcher named it (`--feature`).
+    #[store(code = "dp")]
+    Dispatcher,
+}
+
 /// Why a convoy ended without delivering.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Stored)]
 pub enum AbandonCause {
@@ -438,6 +450,12 @@ pub struct ConvoySpec {
     pub seats: Records<Seat>,
     #[store(records)]
     pub promises: Records<Promise>,
+    /// The features admission fixed, by name, each with where it came from (#4783): the issue's
+    /// labels at dispatch and the dispatcher's `--feature`s. A name with no row in the dispatch
+    /// weights multiplies by 1. Empty on a launch admitted before features were stored.
+    #[store(child)]
+    #[serde(default)]
+    pub features: BTreeMap<Text, FeatureSource>,
 }
 
 states! {
@@ -1322,6 +1340,7 @@ impl Machine for Convoy {
             duties: request.duties,
             seats: Records::new(),
             promises: Records::new(),
+            features: BTreeMap::new(),
         };
         for branch in request.branches {
             spec.branches.append(0, branch).expect("a request holds fewer than 2^32 branches");
