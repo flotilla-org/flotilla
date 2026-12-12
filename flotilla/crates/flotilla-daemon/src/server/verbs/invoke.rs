@@ -1,12 +1,15 @@
 //! One invocation (#4182 rulings 6 and 7): check the request against the verb's declaration,
 //! then for each subject check that it exists, that the caller may run the verb on it, and that
 //! its `when` holds of its current row, and run the verb once per subject (`one`, `each`) or once
-//! with them all (`set`). The invocation id flows into the verb's effect; the route keeps no
-//! record of past invocations, so a repeat runs again and the effect does nothing new.
+//! with them all (`set`). A subject homed elsewhere is not checked here: the verb runs at its
+//! home, called with the subjects held there, and the home's outcomes are theirs. The invocation
+//! id flows into the verb's effect; the route keeps no record of past invocations, so a repeat
+//! runs again and the effect does nothing new.
 use std::{collections::BTreeMap, sync::Arc};
 
 use flotilla_address::Address;
 use flotilla_protocol::{
+    table::Row,
     verbs::{Invocation, Invoked, Outcome},
     CommandCaller,
 };
@@ -15,6 +18,7 @@ use serde_json::{Map, Value};
 use tracing::Instrument;
 
 use super::catalog::{Catalog, Entry, Subjects};
+use crate::server::tables::Held;
 
 /// Why an invocation was refused as a whole, before any subject ran.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,6 +29,15 @@ pub(crate) enum Refusal {
     Invalid(String),
     /// The verb failed its load check.
     Conflict(String),
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnknownVerb(name) => write!(f, "no verb `{name}`"),
+            Self::Invalid(message) | Self::Conflict(message) => f.write_str(message),
+        }
+    }
 }
 
 /// Whether a caller may run a verb on a subject (#4182 ruling 6): `Err` carries the reason a
@@ -46,11 +59,40 @@ pub(crate) const INVOCATION_LIMIT: usize = 256;
 /// The most subjects one invocation names.
 pub(crate) const SUBJECT_LIMIT: usize = 1024;
 
-/// The verb route over a catalog, the subjects' rows and the policy.
+/// The way to the homes holding subjects this host does not.
+#[async_trait::async_trait]
+pub(crate) trait Homes: Send + Sync {
+    /// What `request` came to at `home`, run there for `caller`.
+    async fn invoke(&self, home: &str, caller: &CommandCaller, namespace: &str, verb: &str, request: Invocation)
+        -> Result<Invoked, NotRun>;
+
+    /// The name of `home`'s host, for a refusal naming it.
+    async fn name(&self, home: &str) -> String;
+}
+
+/// Why a home did not run a verb it was called with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum NotRun {
+    /// The home answered, refusing it for this reason.
+    Refused(String),
+    /// The home gave no answer, for this reason.
+    Unreached(String),
+}
+
+/// Where an invocation came from: a client of this host, whose subjects homed elsewhere are
+/// called at their homes, or another host's call, which is not passed on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Arrival {
+    Client,
+    Call,
+}
+
+/// The verb route over a catalog, the subjects' rows, the policy and the way to other homes.
 pub(crate) struct Verbs {
     pub catalog: Catalog,
     pub subjects: Arc<dyn Subjects>,
     pub policy: Policy,
+    pub homes: Arc<dyn Homes>,
 }
 
 impl Verbs {
@@ -63,6 +105,7 @@ impl Verbs {
     /// handed the caller the span names.
     pub(crate) async fn invoke(
         &self,
+        arrival: Arrival,
         caller: &CommandCaller,
         namespace: &str,
         name: &str,
@@ -82,7 +125,7 @@ impl Verbs {
             verb.outcomes = tracing::field::Empty,
             verb.refusal = tracing::field::Empty,
         );
-        let invoked = self.invoke_inner(caller, namespace, name, request).instrument(span.clone()).await;
+        let invoked = self.invoke_inner(arrival, caller, namespace, name, request).instrument(span.clone()).await;
         span.in_scope(|| match &invoked {
             Ok(invoked) => {
                 let outcomes: Vec<_> = invoked.outcomes.iter().map(|outcome| Outcome { result: None, ..outcome.clone() }).collect();
@@ -98,14 +141,23 @@ impl Verbs {
         invoked
     }
 
-    async fn invoke_inner(&self, caller: &CommandCaller, namespace: &str, name: &str, request: Invocation) -> Result<Invoked, Refusal> {
+    async fn invoke_inner(
+        &self,
+        arrival: Arrival,
+        caller: &CommandCaller,
+        namespace: &str,
+        name: &str,
+        request: Invocation,
+    ) -> Result<Invoked, Refusal> {
         let entry = self.catalog.get(name).ok_or_else(|| Refusal::UnknownVerb(name.to_owned()))?;
         if let Some(broken) = &entry.broken {
             return Err(Refusal::Conflict(format!("verb `{name}` is broken: {broken}")));
         }
         let addresses = self.addresses(entry, &request)?;
+        let given = request.params.clone();
         let params = params(entry, request.params)?;
-        let outcomes = self.run(caller, namespace, entry, &addresses, &params, &request.invocation).await;
+        let run = Run { arrival, caller, namespace, entry, params: &params, given: &given, invocation: &request.invocation };
+        let outcomes = self.run(run, &addresses).await;
         Ok(Invoked { invocation: request.invocation, outcomes })
     }
 
@@ -141,36 +193,60 @@ impl Verbs {
         Ok(addresses)
     }
 
-    async fn run(
-        &self,
-        caller: &CommandCaller,
-        namespace: &str,
-        entry: &Entry,
-        addresses: &[Address],
-        params: &Params,
-        invocation: &str,
-    ) -> Vec<Outcome> {
+    async fn run(&self, run: Run<'_>, addresses: &[Address]) -> Vec<Outcome> {
+        let Run { arrival, caller, namespace, entry, params, invocation, .. } = run;
         let mut ready = Vec::new();
+        let mut away: BTreeMap<String, Vec<Address>> = BTreeMap::new();
         let mut outcomes = BTreeMap::new();
         for address in addresses {
-            match self.check(caller, namespace, entry, address).await {
-                Ok(subject) => ready.push(subject),
-                Err(outcome) => {
-                    outcomes.insert(address.to_string(), *outcome);
+            let subject = address.to_string();
+            let held = match self.subjects.held(namespace, address).await {
+                Ok(held) => held,
+                Err(error) => {
+                    outcomes.insert(subject.clone(), Outcome::failed(subject, error));
+                    continue;
+                }
+            };
+            match held {
+                Held::Here(row) => match self.check(caller, entry, address, row) {
+                    Ok(subject) => ready.push(subject),
+                    Err(outcome) => {
+                        outcomes.insert(subject, *outcome);
+                    }
+                },
+                Held::At(home) if arrival == Arrival::Client => away.entry(home).or_default().push(address.clone()),
+                Held::At(home) => {
+                    let named = self.homes.name(&home).await;
+                    let reason = format!("{subject} is held at its home on {named} (home {home}), not here: call that home's front door");
+                    outcomes.insert(subject.clone(), Outcome::refused(subject, reason));
+                }
+                Held::Nowhere => {
+                    let error = format!("no {} at `{address}`", entry.declaration.subject);
+                    outcomes.insert(subject.clone(), Outcome::failed(subject, error));
                 }
             }
         }
         if entry.picks() == Picks::Set {
-            if outcomes.is_empty() {
-                // `ready` is not empty: the request names at least one subject, and none failed.
-                let ran = entry.handler.run(Call { caller, subjects: &ready, invocation }, params).await;
-                for subject in &ready {
-                    outcomes.insert(subject.address.to_string(), outcome(subject, ran.clone()));
+            let places = away.len() + usize::from(!ready.is_empty());
+            if outcomes.is_empty() && places == 1 {
+                if let Some((home, subjects)) = away.pop_first() {
+                    outcomes.extend(self.at_home(&run, &home, &subjects).await);
+                } else {
+                    // `ready` is not empty: the request names at least one subject, and none failed.
+                    let ran = entry.handler.run(Call { caller, subjects: &ready, invocation }, params).await;
+                    for subject in &ready {
+                        outcomes.insert(subject.address.to_string(), outcome(subject, ran.clone()));
+                    }
                 }
             } else {
-                for subject in &ready {
-                    let error = "not run: another subject of the set did not pass its checks".to_owned();
-                    outcomes.insert(subject.address.to_string(), Outcome::failed(subject.address.to_string(), error));
+                let error = if outcomes.is_empty() {
+                    "not run: the set's subjects are held at different homes"
+                } else {
+                    "not run: another subject of the set did not pass its checks"
+                };
+                let unrun = ready.iter().map(|subject| subject.address.clone()).chain(away.into_values().flatten());
+                for address in unrun {
+                    outcomes.insert(address.to_string(), Outcome::failed(address.to_string(), error.to_owned()));
                 }
             }
         } else {
@@ -178,24 +254,64 @@ impl Verbs {
                 let ran = entry.handler.run(Call { caller, subjects: std::slice::from_ref(&subject), invocation }, params).await;
                 outcomes.insert(subject.address.to_string(), outcome(&subject, ran));
             }
+            for (home, subjects) in &away {
+                outcomes.extend(self.at_home(&run, home, subjects).await);
+            }
         }
         addresses.iter().filter_map(|address| outcomes.remove(&address.to_string())).collect()
     }
 
-    /// The subject's current row, once it exists, policy allows the caller and `when` holds.
-    async fn check(&self, caller: &CommandCaller, namespace: &str, entry: &Entry, address: &Address) -> Result<Subject, Box<Outcome>> {
-        let subject = address.to_string();
-        let row = match self.subjects.row(namespace, address).await {
-            Ok(Some(row)) => row,
-            Ok(None) => return Err(Box::new(Outcome::failed(subject, format!("no {} at `{address}`", entry.declaration.subject)))),
-            Err(error) => return Err(Box::new(Outcome::failed(subject, error))),
+    /// The outcomes of `subjects`, run at `home`, which holds them: the home's own, or, where it
+    /// ran none, why not.
+    async fn at_home(&self, run: &Run<'_>, home: &str, subjects: &[Address]) -> BTreeMap<String, Outcome> {
+        let request = Invocation {
+            invocation: run.invocation.to_owned(),
+            subjects: subjects.iter().map(ToString::to_string).collect(),
+            params: run.given.clone(),
         };
+        let answered = self.homes.invoke(home, run.caller, run.namespace, run.entry.declaration.name, request).await;
+        let mut answers: BTreeMap<String, Outcome> = match &answered {
+            Ok(invoked) => invoked.outcomes.iter().map(|outcome| (outcome.subject.clone(), outcome.clone())).collect(),
+            Err(_) => BTreeMap::new(),
+        };
+        subjects
+            .iter()
+            .map(|address| {
+                let subject = address.to_string();
+                let outcome = match &answered {
+                    Ok(_) => answers
+                        .remove(&subject)
+                        .unwrap_or_else(|| Outcome::failed(subject.clone(), "its home answered with no outcome for it".into())),
+                    Err(NotRun::Refused(reason)) => Outcome::refused(subject.clone(), reason.clone()),
+                    Err(NotRun::Unreached(reason)) => Outcome::failed(subject.clone(), reason.clone()),
+                };
+                (subject, outcome)
+            })
+            .collect()
+    }
+
+    /// The subject held here with its current row, once policy allows the caller and `when` holds.
+    fn check(&self, caller: &CommandCaller, entry: &Entry, address: &Address, row: Row) -> Result<Subject, Box<Outcome>> {
+        let subject = address.to_string();
         (self.policy)(caller, entry, address).map_err(|reason| Box::new(Outcome::refused(subject.clone(), reason)))?;
         if let Some(failing) = entry.when.iter().find(|condition| !condition.holds(&row)) {
             return Err(Box::new(Outcome::not_applicable(subject, failing.text.clone())));
         }
         Ok(Subject { address: address.clone(), row })
     }
+}
+
+/// One invocation's run: where it came from, for whom, its verb and its parameters, both as the
+/// verb's own type and as given, which a call to a subject's home passes on.
+#[derive(Clone, Copy)]
+struct Run<'a> {
+    arrival: Arrival,
+    caller: &'a CommandCaller,
+    namespace: &'a str,
+    entry: &'a Entry,
+    params: &'a Params,
+    given: &'a Map<String, Value>,
+    invocation: &'a str,
 }
 
 /// `text` cut to at most [`FIELD_LIMIT`] bytes on a character boundary, ending in `…` when cut.

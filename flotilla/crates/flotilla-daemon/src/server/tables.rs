@@ -644,46 +644,69 @@ impl Catalog {
         Self { reads, service, subjects, derived: Vec::new(), memory: Vec::new(), queries: None, incarnation, positions: Arc::default() }
     }
 
-    /// The row of the subject at `address`, read from `table`, the table its kind's owner
-    /// registered (#4355): from the engine's store at this daemon's home for an engine kind, by
-    /// its record name (`flotilla_address::record_name`), or from the resource store in
-    /// `namespace` for a kind not yet moved (`flotilla_store::subject_record_name`, whose lookup
-    /// decides which addresses name a record). A record name ignores the address's parents, so an
-    /// engine row is the subject's only when the address it carries is `address`.
-    pub(crate) async fn subject_row(&self, table: &Table, namespace: &str, address: &Address) -> Result<Option<Row>, String> {
+    /// Where the subject at `address` is held, read from `table`, the table its kind's owner
+    /// registered (#4355): its row when its record is this daemon's own, else the home whose
+    /// record it is. An engine kind's record is found by its record name
+    /// (`flotilla_address::record_name`) among every home's, and is the subject's only when the
+    /// address it carries is `address`; a kind not yet moved is read from the resource store in
+    /// `namespace` (`flotilla_store::subject_record_name`, whose lookup decides which addresses
+    /// name a record), its replicas carrying their home.
+    pub(crate) async fn subject_held(&self, table: &Table, namespace: &str, address: &Address) -> Result<Held, String> {
         let Some(subject) = self.subjects.iter().find(|subject| subject.kind == address.kind()) else {
             return Err(format!("no table serves `{}` subjects", address.kind()));
         };
         match TableSource::open(subject.table.to_owned(), self).map_err(|failure| failure.to_string())? {
             TableSource::Resource { reads, name, subject, .. } => {
-                let Some(record) = subject_record_name(&reads, namespace, address).await? else { return Ok(None) };
-                let query = StoreQuery::names([record.clone()], false);
-                let document = reads.query(namespace, &name, &query).await.map_err(|error| error.to_string())?;
-                if let Some(row) = resource_rows(&document, table, subject.as_ref())?.into_iter().next() {
-                    return Ok(Some(row));
-                }
-                // A record its listing leaves out, such as a retired convoy, still reads by name.
-                let read = match reads.get(namespace, &name, &record).await {
-                    Ok(read) => read.value,
-                    Err(ResourceError::NotFound { .. }) => return Ok(None),
-                    Err(error) => return Err(error.to_string()),
+                let Some(record) = subject_record_name(&reads, namespace, address).await? else { return Ok(Held::Nowhere) };
+                let query = StoreQuery::names([record.clone()], true);
+                let mut document = reads.query(namespace, &name, &query).await.map_err(|error| error.to_string())?;
+                one_per_name(&mut document);
+                let copy = match document["items"].as_array().and_then(|items| items.first()) {
+                    Some(copy) => copy.clone(),
+                    // A record its listing leaves out, such as a retired convoy, still reads by name.
+                    None => match reads.get_including_replicas(namespace, &name, &record).await {
+                        Ok(read) => read.value,
+                        Err(ResourceError::NotFound { .. }) => return Ok(Held::Nowhere),
+                        Err(error) => return Err(error.to_string()),
+                    },
                 };
-                Ok(resource_rows(&json!({ "items": [read] }), table, subject.as_ref())?.into_iter().next())
+                let origin = copy.pointer("/metadata/annotations").and_then(|annotations| annotations.get(ORIGIN_ROOT_ANNOTATION));
+                if let Some(home) = origin.and_then(Value::as_str) {
+                    return Ok(Held::At(home.to_owned()));
+                }
+                let row = resource_rows(&json!({ "items": [copy] }), table, subject.as_ref())?.into_iter().next();
+                Ok(row.map_or(Held::Nowhere, Held::Here))
             }
             TableSource::Decided { service, name, subject } => {
-                let Some(record) = flotilla_address::record_name(address) else { return Ok(None) };
-                // An engine subject is this daemon's own record: read at the store's home.
-                let condition = format!("resource.home == {} && resource.name == {}", json!(service.home()), json!(record));
+                let Some(record) = flotilla_address::record_name(address) else { return Ok(Held::Nowhere) };
+                let here = service.home().to_owned();
                 let source = TableSource::Decided { service, name, subject };
-                let params = [("where".into(), condition)];
+                let params = [("where".into(), format!("resource.name == {}", json!(record)))];
                 let mut query = Query::parse(&params, table).map_err(|failure| failure.to_string())?;
                 query.retired = Retired::Read;
                 let rows = source.read(table, &query).await.map_err(|failure| failure.to_string())?.rows;
-                Ok(rows.into_iter().find(|row| row.get(ADDRESS).and_then(Value::as_str) == Some(address.as_str())))
+                let mut homes = Vec::new();
+                for row in rows.into_iter().filter(|row| row.get(ADDRESS).and_then(Value::as_str) == Some(address.as_str())) {
+                    match row.get("resource.home").and_then(Value::as_str) {
+                        Some(home) if home == here => return Ok(Held::Here(row)),
+                        Some(home) => homes.push(home.to_owned()),
+                        None => {}
+                    }
+                }
+                Ok(homes.into_iter().next().map_or(Held::Nowhere, Held::At))
             }
             _ => Err(format!("`{}` is not a stored table", subject.table)),
         }
     }
+}
+
+/// Where a subject is held: its row here, or the home whose record it is.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Held {
+    Here(Row),
+    /// The home, by its node id, whose record the subject is.
+    At(String),
+    Nowhere,
 }
 
 /// A watch of every home's copies from now, with no members listed first.
