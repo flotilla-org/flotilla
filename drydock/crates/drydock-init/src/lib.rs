@@ -26,10 +26,13 @@ pub const MOUNT_DIRECTORIES: [&str; 5] =
 pub const COMMAND_LINE_LIMIT: usize = 2048;
 /// What Firecracker appends on x86_64: `root=/dev/vda ro` for the root
 /// drive, `pci=off` without PCI, and one
-/// `virtio_mmio.device=<size>K@0x<address>:<irq>` per virtio device (36 bytes
-/// with the addresses it allocates; 48 is budgeted).
+/// `virtio_mmio.device=<size>K@0x<address>:<irq>` per virtio device. Measured
+/// with v1.18.0 on 2026-12-11 (drydock#414): 200 bytes for 5 devices, 35 a
+/// device and 36 from the sixth on. Each device is reserved 40 bytes, the
+/// longest measured plus 4 for a longer address or interrupt. Measure again
+/// when the Firecracker drydock is tested with changes.
 pub fn firecracker_appends(devices: usize) -> usize {
-    " root=/dev/vda ro".len() + " pci=off".len() + 48 * devices
+    " root=/dev/vda ro".len() + " pci=off".len() + 40 * devices
 }
 /// The kernel parameters every drydock guest boots with: Firecracker's
 /// defaults without `8250.nr_uarts=0`, so the serial console is the init's
@@ -37,8 +40,12 @@ pub fn firecracker_appends(devices: usize) -> usize {
 /// a kernel panic ends the VMM. The root is the read-only base.
 /// `dummy.numdummies=0`: the built-in dummy driver makes no `dummy0` of its
 /// own beside the init's `drydock0`.
-const BOOT_PARAMETERS: &str =
-    "console=ttyS0 reboot=k panic=1 nomodule i8042.noaux i8042.nomux i8042.dumbkbd swiotlb=noforce dummy.numdummies=0 ro";
+/// `clocksource=kvm-clock`: the kernel otherwise moves to `tsc` once it finds
+/// the TSC stable, and the wall-clock correction Firecracker makes on a
+/// snapshot load (`clock_realtime`) reaches kvm-clock only, so a resumed
+/// guest would stay behind by the time it was suspended.
+const BOOT_PARAMETERS: &str = "console=ttyS0 reboot=k panic=1 nomodule i8042.noaux i8042.nomux i8042.dumbkbd swiotlb=noforce \
+     dummy.numdummies=0 clocksource=kvm-clock ro";
 
 /// One directory of the data drive mounted at a guest path.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -364,6 +371,44 @@ mod tests {
                 assert!(length > COMMAND_LINE_LIMIT);
                 assert_eq!(error, ConfigError::TooLong { length, limit: COMMAND_LINE_LIMIT });
             }
+        }
+    }
+
+    fn example() -> Config {
+        Config {
+            hostname: "vm".into(),
+            vsock_port: 1024,
+            upper: "/dev/vdb".into(),
+            data: "/dev/vdc".into(),
+            binds: vec![Bind { source: "home".into(), target: "/home".into() }],
+            path: "/usr/bin:/bin".into(),
+            nofile: 1 << 20,
+            capabilities: u64::MAX >> 23,
+        }
+    }
+
+    // The guest keeps kvm-clock as its clocksource, the one Firecracker's
+    // `clock_realtime` moves on a snapshot load, and the init still reads its
+    // configuration from the line that says so.
+    #[test]
+    fn guests_boot_on_kvm_clock() {
+        let line = example().command_line(5).unwrap();
+        assert!(line.split_ascii_whitespace().any(|parameter| parameter == "clocksource=kvm-clock"), "{line}");
+        assert_eq!(Config::decode(&line), Ok(example()));
+    }
+
+    // What Firecracker v1.18.0 appended on feta (drydock#414): 25 bytes, 35 a
+    // device for the first five and 36 from the sixth on. The reserve covers
+    // it with room to spare for any VM, which has at least its root drive.
+    #[test]
+    fn the_reserve_covers_what_firecracker_was_measured_to_append() {
+        for devices in 1..=8usize {
+            let measured = 25 + 35 * devices.min(5) + 36 * devices.saturating_sub(5);
+            assert!(
+                firecracker_appends(devices) > measured,
+                "{devices} devices: {} reserved, {measured} measured",
+                firecracker_appends(devices)
+            );
         }
     }
 
