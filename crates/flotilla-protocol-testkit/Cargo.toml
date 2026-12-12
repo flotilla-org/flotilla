@@ -15,5 +15,5 @@ flotilla-protocol = { path = "../flotilla-protocol" }
 workspace = true
 
 [dev-dependencies]
-hegeltest = "=0.48.1"
+hegeltest = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }

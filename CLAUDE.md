@@ -161,7 +161,7 @@ User actions flow: **TableIntent/UI action → Command → daemon executor → p
 | `flotilla-tui` | The `flotilla-tui` sibling binary (#4263): UI rendering (widget tree), input handling, binding table, keymap and event loop; `flotilla` with no subcommand and `flotilla view` hand off to it |
 | `flotilla-daemon` | Runtime supervision, socket server and the one HTTP router on every listener, replication composition, front-door calls and multi-host command routing |
 | `flotilla-address` | Addresses: typed `kind:value` segments, canonical encoding, forge-kind normalisation, lenient input through a Forge lookup, `record_name`, references and the condition/template grammar; no flotilla dependencies |
-| `flotilla-cbor` | The CBOR profile over `cbor2`: deterministic writers, safe readers, limits, framing and the conformance corpus; no flotilla dependencies; moving to the shared [rigging](https://github.com/flotilla-org/rigging) repo, where sibling projects take it from |
+| `flotilla-cbor` | The CBOR profile over `cbor2`: deterministic writers, safe readers, limits, framing and the conformance corpus; no flotilla dependencies; taken from the shared [rigging](https://github.com/flotilla-org/rigging) repo as a git dependency |
 | `flotilla-capability-contract` | Session capability contract: `CredentialCapability`, `SessionCapabilitySource`, endpoint and credential-card helpers; no flotilla dependencies |
 | `flotilla-credentials` | Host-local credential minting/delivery, agent homes and skills, private vessel configuration composition |
 | `flotilla-projections` | Surface read models, host/fleet views, dispatch board, query actions, durable/observed aggregation and demand-backed issue materialization; reads host inputs through ports |

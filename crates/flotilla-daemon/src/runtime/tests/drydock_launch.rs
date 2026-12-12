@@ -824,8 +824,11 @@ async fn a_vessels_teardown_closes_its_feeders_session_log_first() {
     held(logs.follow(vec![CrewLaunch::feeder(&feeder).expect("a crew's feeder")], Vec::new())).await;
     logs.turn_ended(&session).await;
     append_to(&rollout, b"{\"type\":\"turn\",\"n\":1}\n");
-    // The agent finds the append on a timer of its own; nothing ships it before the teardown.
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    // The shipper finds the append on its poll, every `poll_interval` (a second), and the turn's
+    // end is already marked, so that poll would ship it. Stop short of the poll: sleeping the whole
+    // interval lands on the tick itself, and which of the two runs first is the runtime's to order.
+    // Nothing ships the append before the teardown.
+    tokio::time::sleep(Settings::default().poll_interval / 2).await;
     assert_eq!(read(store.as_ref(), &key).await.expect("a stream")[0].bytes, b"{\"type\":\"session_meta\"}\n");
 
     let backing = stand_in.handle().await.expect("provisioned handle").backing_id().to_owned();

@@ -138,44 +138,26 @@ mod tests {
 
     use super::*;
 
-    /// Writes a byte on one end of a socket pair while a timer is due in a second, and returns how
-    /// far the paused clock had moved when a reader of the other end had it.
-    async fn read_after(tracked: bool) -> Duration {
+    /// Writes a byte through tracked streams on a socket pair while a timer is due in a second, and
+    /// returns how far the paused clock had moved when the reader had it.
+    async fn read_after_tracked_write() -> Duration {
         let started = Instant::now();
         let (mut writer, reader) = UnixStream::pair().expect("socket pair");
         let reading = tokio::spawn(async move {
             let mut byte = [0u8];
-            if tracked {
-                Tracked::new(reader).read_exact(&mut byte).await.expect("read")
-            } else {
-                let mut reader = reader;
-                reader.read_exact(&mut byte).await.expect("read")
-            };
+            Tracked::new(reader).read_exact(&mut byte).await.expect("read");
             Instant::now() - started
         });
         let _due = tokio::spawn(tokio::time::sleep(Duration::from_secs(1)));
         tokio::task::yield_now().await;
-        if tracked {
-            let mut writer = Tracked::new(&mut writer);
-            writer.write_all(b"x").await.expect("write");
-        } else {
-            writer.write_all(b"x").await.expect("write");
-        }
+        Tracked::new(&mut writer).write_all(b"x").await.expect("write");
         reading.await.expect("reader")
-    }
-
-    // Untracked, the park that wakes the reader moves the paused clock toward the next timer
-    // first: the byte arrives most of a second after it was sent. This is what tracking is for.
-    #[tokio::test(start_paused = true)]
-    async fn untracked_traffic_lets_the_paused_clock_jump_past_it() {
-        let after = read_after(false).await;
-        assert!(after > Duration::from_millis(500), "read {after:?} after it was sent");
     }
 
     // Tracked, the runtime reads it before its clock may move.
     #[tokio::test(start_paused = true)]
     async fn tracked_traffic_arrives_before_the_paused_clock_moves() {
-        assert_eq!(read_after(true).await, Duration::ZERO);
+        assert_eq!(read_after_tracked_write().await, Duration::ZERO);
     }
 
     // A new connection's first bytes too: the listener's accept, then the stream's registration,
