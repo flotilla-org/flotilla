@@ -53,13 +53,18 @@ impl LifecycleKind for TerminalSessionKind {
         // its own subject under it.
         Described::Joined { table: "vessel", on: Some("vessel"), columns: &[("convoy", "convoy")] },
         Described::Parent { column: "convoy", table: "convoys", key: "metadata.name" },
-        // The Tender publication of a vessel's Cleat daemon, as `CleatEndpoint::publication` names
-        // it. A session in no vessel is published under its host's instance scope, which no record
-        // holds, so it has none.
+        // The Tender publication of the session's Cleat daemon: a vessel's, as
+        // `CleatEndpoint::publication` names it; for a session in no vessel, the home's, as
+        // `CleatEndpoint::home_publication_name` names it, under that home's own instance scope,
+        // which its front door's Binding names, so it has no scope here.
         Described::Computed { column: "scope", parts: &[Part::Text("vessel/"), Part::Field { field: "vessel", after: "", until: None }] },
         Described::Computed {
             column: "name",
-            parts: &[Part::Present("scope"), Part::Text("cleat/"), Part::Field { field: "daemon", after: "", until: Some('@') }],
+            parts: &[
+                Part::Text("cleat/"),
+                Part::Unless { field: "scope", parts: &[Part::Field { field: "resource.home", after: "", until: None }, Part::Text("/")] },
+                Part::Field { field: "daemon", after: "", until: Some('@') },
+            ],
         },
         Described::Computed { column: "label", parts: &[Part::Present("name"), Part::Text(CLEAT_PUBLICATION_LABEL)] },
         // Reachable only while it is realised and its daemon's endpoint is observed: the
