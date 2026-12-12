@@ -11,7 +11,7 @@ use binnacle_core::Key;
 use binnacle_described::{DescribedSource, Opening, Wire};
 use binnacle_format::Value;
 use flotilla_address::{Address, BuiltinForges, Kind};
-use flotilla_resources::{convoy_address::RoleAddress, ConvoyPhase};
+use flotilla_resources::{convoy::launch_of, convoy_address::RoleAddress, vessel_records::work_of, ConvoyPhase};
 use serde::Serialize;
 
 use super::tables::Tables;
@@ -122,9 +122,8 @@ struct Convoy {
     phase: Option<ConvoyPhase>,
     phase_text: String,
     message: Option<String>,
-    /// The role it enters at: its frozen workflow's first vessel's first crew member. A role is
-    /// unique in its convoy, so it names the session alone.
-    entry: Option<String>,
+    /// The vessel and role it enters at: its frozen workflow's first vessel's first crew member.
+    entry: Option<(String, String)>,
 }
 
 impl Convoy {
@@ -133,8 +132,10 @@ impl Convoy {
         let mut places: Vec<Address> = convoys.row_subject(row).and_then(|subject| subject.parse().ok()).into_iter().collect();
         places.extend(Address::convoy(&record).ok());
         let status = nested(convoys, row, "status");
-        let entry =
-            status.as_ref().and_then(|status| status.pointer("/workflow_snapshot/vessels/0/crew/0/role")?.as_str().map(str::to_owned));
+        let entry = status.as_ref().and_then(|status| {
+            let vessel = status.pointer("/workflow_snapshot/vessels/0")?;
+            Some((vessel.get("name")?.as_str()?.to_owned(), vessel.pointer("/crew/0/role")?.as_str()?.to_owned()))
+        });
         let phase_text = text(convoys, row, "status.phase").unwrap_or_default();
         Some(Convoy {
             phase: serde_json::from_value(serde_json::Value::String(phase_text.clone())).ok(),
@@ -172,6 +173,11 @@ impl Candidate {
             .row_parent(row)
             .and_then(|parent| parent.values.first()?.as_str().map(str::to_owned))
             .and_then(|record| convoys.iter().find(|convoy| convoy.record == record).cloned());
+        // The work its vessel serves, as the convoy's workflow names it.
+        let work = text(terminals, row, "vessel").map(|vessel| match &convoy {
+            Some(convoy) => work_of(&convoy.record, launch_of(&vessel)).to_owned(),
+            None => vessel,
+        });
         let mut candidates = Vec::new();
         for offered in terminals.row_facets(row) {
             let Opening::Endpoint(fields) = &offered.opening else { continue };
@@ -204,7 +210,7 @@ impl Candidate {
                 reason: offered.reason.map(str::to_owned),
                 names,
                 role: text(terminals, row, "role").unwrap_or_default(),
-                vessel: text(terminals, row, "vessel"),
+                vessel: work.clone(),
                 convoy: convoy.clone(),
             });
         }
@@ -240,7 +246,8 @@ impl Candidate {
     }
 
     fn is_entry(&self) -> bool {
-        self.convoy.as_ref().and_then(|convoy| convoy.entry.as_ref()).is_some_and(|entry| self.role == *entry)
+        let entry = self.convoy.as_ref().and_then(|convoy| convoy.entry.as_ref());
+        entry.is_some_and(|(vessel, role)| self.vessel.as_ref() == Some(vessel) && self.role == *role)
     }
 
     fn listed(&self) -> Match {
