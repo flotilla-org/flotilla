@@ -13,7 +13,8 @@ use std::collections::BTreeMap;
 use flotilla_protocol::AttachBinding;
 
 use crate::{
-    keys::{KEY_FACET, KEY_SOURCE, SOURCE_ATTACH, SOURCE_FLOTILLA},
+    entity::{facet, Error},
+    keys::{KEY_ENTITY_ID, KEY_ENTITY_KIND, KEY_SOURCE, SOURCE_ATTACH, SOURCE_FLOTILLA},
     wire::{MetadataPatch, MetadataTarget, MetadataValue, MetadataValueUpdate, PaneTarget},
 };
 
@@ -25,12 +26,18 @@ pub fn parse_pane_id(value: &str) -> Option<u32> {
     text.parse().ok()
 }
 
-/// The Pane-target patch `flotilla attach` publishes at the binding moment: the facet's address
-/// alone. The pane manager reads the convoy, vessel, role and phase live from it.
-pub fn pane_stamp(pane: PaneTarget, binding: &AttachBinding) -> MetadataPatch {
+/// The Pane-target patch `flotilla attach` publishes at the binding moment: the facet it views as
+/// the pane's entity, by its address alone. The pane manager reads the convoy, vessel, role and
+/// phase live from it. An address the grammar refuses is an error, and nothing is stamped.
+pub fn pane_stamp(pane: PaneTarget, binding: &AttachBinding) -> Result<MetadataPatch, Error> {
+    let entity = facet(&binding.address.parse()?);
     let fact = |value: &str| MetadataValueUpdate::new(MetadataValue::text(value.to_owned()), None);
-    let set = BTreeMap::from([(KEY_SOURCE.to_owned(), fact(SOURCE_FLOTILLA)), (KEY_FACET.to_owned(), fact(&binding.address))]);
-    MetadataPatch { target: MetadataTarget::Pane(pane), source_id: SOURCE_ATTACH.to_owned(), set, unset: vec![] }
+    let set = BTreeMap::from([
+        (KEY_SOURCE.to_owned(), fact(SOURCE_FLOTILLA)),
+        (KEY_ENTITY_KIND.to_owned(), fact(&entity.kind)),
+        (KEY_ENTITY_ID.to_owned(), fact(&entity.id)),
+    ]);
+    Ok(MetadataPatch { target: MetadataTarget::Pane(pane), source_id: SOURCE_ATTACH.to_owned(), set, unset: vec![] })
 }
 
 #[cfg(test)]
@@ -46,14 +53,16 @@ mod tests {
     }
 
     #[test]
-    fn a_pane_is_stamped_with_the_facets_address_alone() {
+    fn a_pane_is_stamped_with_the_facet_it_views_as_its_entity() {
         let address = "host:feta/convoy:fix%239/role:coder/session:fix%239-coder";
-        let patch = pane_stamp(PaneTarget::Terminal(42), &AttachBinding { address: address.into() });
+        let patch = pane_stamp(PaneTarget::Terminal(42), &AttachBinding { address: address.into() }).expect("a stamp");
 
         assert_eq!(patch.target, MetadataTarget::Pane(PaneTarget::Terminal(42)));
         assert_eq!(patch.source_id, SOURCE_ATTACH);
-        assert_eq!(patch.set.keys().map(String::as_str).collect::<Vec<_>>(), [KEY_FACET, KEY_SOURCE]);
-        assert_eq!(patch.set[KEY_FACET].value, MetadataValue::text(address));
+        assert_eq!(patch.set.keys().map(String::as_str).collect::<Vec<_>>(), [KEY_ENTITY_ID, KEY_ENTITY_KIND, KEY_SOURCE]);
+        assert_eq!(patch.set[KEY_ENTITY_ID].value, MetadataValue::text(address));
+        assert_eq!(patch.set[KEY_ENTITY_KIND].value, MetadataValue::text("session"));
         assert!(patch.set.values().all(|update| update.ttl_ms.is_none()), "pane stamps carry no TTL");
+        assert!(pane_stamp(PaneTarget::Terminal(42), &AttachBinding { address: "not an address".into() }).is_err());
     }
 }

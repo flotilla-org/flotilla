@@ -40,6 +40,12 @@ pub fn vessel(home: &str, launch: &str, vessel_name: &str) -> Result<EntityRef, 
     Ok(EntityRef::new("vessel", convoy_address(home, launch)?.child(Kind::Vessel, vessel_name)?.to_string()))
 }
 
+/// The facet a viewer opens, by its address: an agent session (`…/role:<r>/session:<s>`) or a
+/// terminal no agent session holds (`host:<home>/terminal:<name>`), its kind its address's.
+pub fn facet(address: &Address) -> EntityRef {
+    EntityRef::new(address.kind().as_str(), address.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -48,6 +54,8 @@ mod tests {
     fn constructors_build_canonical_address_text() {
         assert_eq!(convoy("feta", "convoy-7da0#8661").expect("convoy").id, "host:feta/convoy:convoy-7da0%238661");
         assert_eq!(vessel("feta", "fix#8", "work").expect("vessel").id, "host:feta/convoy:fix%238/vessel:work");
+        let terminal = Address::root(Kind::Host, "feta").and_then(|host| host.child(Kind::Terminal, "shell#2")).expect("terminal");
+        assert_eq!(facet(&terminal), EntityRef::new("terminal", "host:feta/terminal:shell%232"));
     }
 
     #[test]
