@@ -66,6 +66,7 @@ pub async fn view_from_cli(cli: &Cli, reference: &str, mode: AttachMode, follow:
         }
         Note::Reconnecting(facet) => eprintln!("flotilla: the connection to {} dropped; reconnecting", facet.address),
         Note::Followed(why) => eprintln!("flotilla: {why}; selecting {reference} again"),
+        Note::Lost(why) => eprintln!("flotilla: {why}; reaching it again"),
     };
     match view(&attach, &reach, &[&Cleat::default()], &mut note).await {
         Ok(Ended::Exited(status)) => std::process::exit(status.unwrap_or(1)),

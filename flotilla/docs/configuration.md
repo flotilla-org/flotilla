@@ -949,11 +949,16 @@ The reference is an address (a session, `host:<home>/terminal:<name>`, a role, v
 project or host, or a lenient short form such as `convoy/<name>`); `role@project`, the
 project's standing convoy of that role, as everywhere in the CLI; a terminal or agent session
 name; or a convoy name, `convoy/role`, `convoy/vessel/role` or a role, a vessel named by the
-work its workflow names. Exactly one running session must match. When several do in one convoy,
-the convoy's entry is selected, its workflow's first vessel's first crew member; otherwise they
-are refused and listed. When every match has ended each is named with why. `--watch`, `--strict`
-and `--take` choose the seat, which the client enforces. A dropped connection reconnects to the
-same session after a backoff, which starts again once a connection has lasted. When the session
+work its workflow names. A reference to a whole running convoy selects its entry, its
+workflow's first vessel's first crew member, until that crew has finished: while the entry's
+session has yet to run it selects none, whichever of the convoy's sessions started first, so a
+convoy start's attach always opens the entry. Otherwise exactly one running session must match.
+When several do in one convoy, the convoy's entry is selected; otherwise they are refused and
+listed. When every match has ended each is named with why. `--watch`, `--strict` and `--take`
+choose the seat, which the client enforces. A dropped connection reconnects to the same session
+after a backoff, which starts again once a connection has lasted. A daemon or Tender that
+cannot be reached, as while it restarts, is reached again after the same backoff; an open
+client keeps its seat meanwhile, so a fleet roll does not end the viewer. When the session
 ends the viewer stops and says what ended it, or with `--follow` selects again by the reference,
 waiting while nothing matches. A convoy the reference names that fails, is abandoned or ends in
 any other terminal phase, or is deleted, stops the viewer, naming it, whether it was viewing or

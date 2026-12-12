@@ -12,7 +12,7 @@ use std::{
 use clap::Parser;
 use flotilla_cli::{
     cli::args::Cli,
-    frontend::attach::{reach, select_once, view, Attach, Cleat, Ended, Reach, Refusal},
+    frontend::attach::{reach, select_once, view, Attach, Cleat, Ended, Note, Reach, Refusal},
 };
 use flotilla_daemon_testkit::daemon::{MainSocket, TestDaemon};
 use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FULFILMENT_KIND, FLEET_PROJECT};
@@ -48,6 +48,45 @@ fn stand_in_client(dir: &Path, hold: bool) -> Cleat {
     std::fs::write(&program, script).expect("the stand-in client");
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("an executable client");
     Cleat::at(program.display().to_string())
+}
+
+/// The daemon's process as its clients meet it: its socket at `at`, carried to the one it serves at
+/// `to`. Dropping it ends every connection, as the process ending does.
+struct Process(PathBuf, tokio::task::JoinHandle<()>);
+
+impl Process {
+    fn serve(at: &Path, to: &Path) -> Process {
+        let listener = tokio::net::UnixListener::bind(at).expect("the process's socket");
+        let to = to.to_owned();
+        Process(
+            at.to_owned(),
+            tokio::spawn(async move {
+                let mut connections = tokio::task::JoinSet::new();
+                while let Ok((mut client, _)) = listener.accept().await {
+                    let to = to.clone();
+                    connections.spawn(async move {
+                        if let Ok(mut daemon) = tokio::net::UnixStream::connect(&to).await {
+                            let _ = tokio::io::copy_bidirectional(&mut client, &mut daemon).await;
+                        }
+                    });
+                }
+            }),
+        )
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        self.1.abort();
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Once `done`, looked at as virtual time passes.
+async fn until(done: impl Fn() -> bool) {
+    while !done() {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
 }
 
 fn recorded_argv(dir: &Path) -> Option<Vec<String>> {
@@ -195,6 +234,39 @@ async fn a_convoy_selects_the_session_it_enters_at() {
     assert!(selected.endpoint.contains_key("session") && selected.endpoint.contains_key("name"), "{:?}", selected.endpoint);
 }
 
+// A convoy's attach selects the session it enters at whichever of its sessions runs first: with
+// only its coder's running it selects none yet, and with only its governor's, that one. (A
+// stalled crew's lost session is not relaunched, so each state holds.)
+#[tokio::test(start_paused = true)]
+async fn a_convoy_selects_its_entry_whichever_session_runs_first() {
+    for first in ["coder", "governor"] {
+        let daemon = TestDaemon::builder().host_direct(true).agent("stall_rate = 1.0").start().await;
+        let convoy = daemon.dispatch(CrewMix::CoderSupervisor, &host_direct_kind(&daemon).await).await;
+        let sessions = running_sessions(&daemon, 2).await;
+        let other = sessions.into_iter().find(|row| text(row, "role") != first).expect("the other session");
+        let lost = text(&other, "resource.name");
+        assert!(daemon.lose_crew(&convoy, &text(&other, "role")), "its session vanishes from its pool");
+        daemon
+            .wait_row("only one session running", "terminal_session", "", |row| text(row, "resource.name") == lost && !realised(row))
+            .await;
+        let sockets = socket_dir();
+        let (reach, _socket) = reached(&daemon, sockets.path(), false);
+
+        let selected = select_once(&reach, &convoy).await.expect("the tables are read");
+
+        match first {
+            "coder" => assert!(
+                matches!(&selected, Err(refusal) if refusal.is_starting() && refusal.to_string().contains("governor")),
+                "with only the coder's session running: {selected:?}"
+            ),
+            _ => {
+                let facet = selected.expect("with only the governor's session running, it");
+                assert!(facet.address.contains("/role:governor/session:"), "{}", facet.address);
+            }
+        }
+    }
+}
+
 // Viewing what was just created waits for its session to start, then opens it, as `environment
 // shell` and a convoy start's attach do.
 #[tokio::test(start_paused = true)]
@@ -255,6 +327,62 @@ async fn a_facet_ending_stops_the_viewer_and_names_why() {
 
     let Ok(Ended::Facet(why)) = ended else { panic!("the facet's end stops the viewer: {ended:?}") };
     assert!(why.contains("/role:coder/session:") && why.contains("ended: "), "{why}");
+}
+
+// Neither Tender being out of reach nor the daemon restarting ends the viewer: each is reached
+// again, the client opens once Tender is there, and the facet's end is still seen after the
+// daemon's restart.
+#[tokio::test(start_paused = true)]
+async fn the_viewer_reaches_its_tender_and_daemon_again() {
+    let cleat = socket_dir();
+    let daemon = TestDaemon::builder()
+        .host_direct(true)
+        .tender(true)
+        .terminal(&format!("runtime_root = \"{}\"", cleat.path().display()))
+        .start()
+        .await;
+    let _daemon = stand_in_daemon(cleat.path());
+    let convoy = daemon.dispatch(CrewMix::Coder, &host_direct_kind(&daemon).await).await;
+    running_sessions(&daemon, 1).await;
+    let sockets = socket_dir();
+    let (_, socket) = reached(&daemon, sockets.path(), false);
+    let served_at = sockets.path().join("p.sock");
+    let process = Process::serve(&served_at, &sockets.path().join("d.sock"));
+    let tender = socket_dir();
+    let cli = Cli::try_parse_from(["flotilla", "--socket", &served_at.display().to_string()]).expect("the CLI's arguments");
+    let reach = Reach { daemon: reach(&cli, &Host(None)).expect("the CLI reaches it").daemon, tender: tender.path().to_owned() };
+
+    let client = stand_in_client(sockets.path(), true);
+    let attach = Attach { reference: convoy.clone(), mode: AttachMode::Shared, follow: false, wait: false };
+    let clients: [&dyn flotilla_cli::frontend::attach::TerminalClient; 1] = [&client];
+    let lost = std::cell::Cell::new(0);
+    let mut counted = |note: Note<'_>| {
+        if let Note::Lost(_) = note {
+            lost.set(lost.get() + 1);
+        }
+    };
+    let viewing = view(&attach, &reach, &clients, &mut counted);
+    let restarting = async {
+        until(|| lost.get() > 0).await;
+        let control = tender_types::paths::control_socket(tender.path());
+        std::fs::create_dir_all(control.parent().expect("its directory")).expect("Tender's directory");
+        std::os::unix::fs::symlink(tender_types::paths::control_socket(&daemon.tender_runtime()), &control).expect("Tender, reachable");
+        until(|| recorded_argv(sockets.path()).is_some()).await;
+        drop((process, socket));
+        let daemon = daemon.restart().await;
+        let socket = daemon.serve_socket(&sockets.path().join("d.sock"));
+        let _process = Process::serve(&served_at, &sockets.path().join("d.sock"));
+        assert!(daemon.lose_crew(&convoy, "coder"), "the crew runs on");
+        let _held = (daemon, socket);
+        std::future::pending::<()>().await
+    };
+    let ended = tokio::select! {
+        ended = viewing => ended,
+        () = restarting => unreachable!(),
+    };
+
+    let Ok(Ended::Facet(why)) = ended else { panic!("the facet's end stops the viewer: {ended:?}") };
+    assert!(why.contains("/role:coder/session:") && why.contains("ended"), "{why}");
 }
 
 // Following a convoy whose work fails stops once it has failed, naming it, rather than waiting
