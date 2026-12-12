@@ -242,7 +242,11 @@ async fn following_a_convoy_that_fails_stops_and_names_its_failure() {
     let (reach, _socket) = reached(&daemon, sockets.path(), false);
 
     let attach = Attach { reference: convoy.clone(), mode: AttachMode::Shared, follow: true };
-    let ended = view(&attach, &reach, &[&Cleat::default()], &mut |_| {}).await;
+    let cleat = Cleat::default();
+    let clients: [&dyn flotilla_cli::frontend::attach::TerminalClient; 1] = [&cleat];
+    let mut quiet = |_: flotilla_cli::frontend::attach::Note<'_>| {};
+    let following = view(&attach, &reach, &clients, &mut quiet);
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(600), following).await.expect("the follow ends");
 
     let why = ended.expect_err("a failed convoy ends the follow");
     assert!(why.starts_with(&format!("convoy {convoy} has ended: Failed")), "{why}");
