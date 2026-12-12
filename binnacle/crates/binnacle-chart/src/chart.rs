@@ -1,12 +1,14 @@
 //! The Chart: geometry, scales and marks for one chart, holding values only
 //! for the Window of bands it shows.
 
-use std::collections::{HashMap, VecDeque};
+mod interact;
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ops::Range;
 
 use binnacle_core::{
-    AggregateValue, Axis, AxisConfig, AxisState, ChangeNotice, Generation, Key, Position, Rect,
-    ViewSpec,
+    AggregateValue, Axis, AxisConfig, AxisState, ChangeNotice, Condition, DrillDown, Generation,
+    Key, Position, Rect, Value as Listed, ViewSpec,
 };
 use binnacle_format::{
     FixedOffset, FormatContext, FormatOptions, Role, Timestamp, Value, Zone, format_stable,
@@ -14,10 +16,12 @@ use binnacle_format::{
 
 use crate::scale::Scale;
 use crate::snapshot::{
-    BarMark, ChartDamage, ChartSnapshot, LegendEntry, MarkFlags, Paint, TextPlacement,
+    BarMark, ChartDamage, ChartSnapshot, ChartSummary, LegendEntry, MarkFlags, MarkId, Paint,
+    TextPlacement, Tooltip,
 };
 use crate::spec::ChartSpec;
 use crate::text::{Measurer, TextMeasure, TextStyle};
+use interact::Focus;
 
 /// The most columns (bars per band) a chart reads.
 pub const MAX_SERIES: u64 = 64;
@@ -39,6 +43,17 @@ pub enum ChartEffect {
     /// Measure these texts, each in its style, and answer with
     /// [`Chart::measured`].
     MeasureText(Vec<(String, TextStyle)>),
+    /// Where is the band with this Key now? The focused band left the
+    /// Window; answer with [`Chart::located`].
+    Locate(Key),
+    /// The chart changed the source's row picks: the host pushes them to
+    /// every view of the source with `set_picks`.
+    PicksChanged(Vec<Key>),
+    /// The chart's slice selection changed.
+    SlicesChanged(Vec<MarkId>),
+    /// An aggregated mark was activated: the rows it aggregates, as a
+    /// Summary Item's cell drills down.
+    Activated { mark: MarkId, drill_down: DrillDown },
 }
 
 /// The Windows [`Chart::begin_frame`] asks the host to fill: `rows` the
@@ -166,6 +181,22 @@ pub struct Chart {
     texts: Vec<TextPlacement>,
     legend: Vec<LegendEntry>,
     drawn: bool,
+    focus: Option<Focus>,
+    hovered: Option<MarkId>,
+    /// The source's row picks, as the host last set them: held for raw
+    /// marks to show (#486), and cleared by Esc; no bar reads them.
+    picks: Vec<Key>,
+    slices: Vec<MarkId>,
+    linked: Vec<Condition>,
+    bindings: BTreeMap<String, Listed>,
+    unbound: Vec<String>,
+    /// The View Spec last asked for. While the chart is unavailable it is
+    /// left stale, at the last one asked for, and nothing reads it then.
+    requested: Option<ViewSpec>,
+    /// The focused band's Key, asked for with `Locate`.
+    locating: Option<Key>,
+    tooltip: Option<Tooltip>,
+    summary: ChartSummary,
 }
 
 /// The row of the Window holding `position`, or `None` before the Window
@@ -175,12 +206,13 @@ fn window_row(position: Position, window: Position) -> Option<usize> {
 }
 
 impl Chart {
-    /// A chart of `spec`, which asks for its Grouping at once.
+    /// A chart of `spec`, which asks for its Grouping at once, unless its
+    /// filter has variables to bind.
     pub fn new(spec: impl Into<ChartSpec>) -> Self {
         let spec = spec.into();
-        let effects = VecDeque::from([ChartEffect::ViewRequested(Box::new(spec.view_spec()))]);
+        let effects = VecDeque::new();
         let config = AxisConfig::new(0, 1.0).min_size(1.0 / 1024.0);
-        Chart {
+        let mut chart = Chart {
             spec,
             fields: HashMap::new(),
             bands: AxisState::new(config),
@@ -199,7 +231,20 @@ impl Chart {
             texts: Vec::new(),
             legend: Vec::new(),
             drawn: false,
-        }
+            focus: None,
+            hovered: None,
+            picks: Vec::new(),
+            slices: Vec::new(),
+            linked: Vec::new(),
+            bindings: BTreeMap::new(),
+            unbound: Vec::new(),
+            requested: None,
+            locating: None,
+            tooltip: None,
+            summary: ChartSummary::default(),
+        };
+        chart.request_view();
+        chart
     }
 
     pub fn spec(&self) -> &ChartSpec {
@@ -315,12 +360,14 @@ impl Chart {
             Axis::Rows => {
                 self.bands.set_window(start, keys);
                 self.labels = vec![None; self.bands.measure().window_len()];
+                self.refocus_bands();
             }
             Axis::Cols => {
                 let n = self.cols.count.min(MAX_SERIES).saturating_sub(start) as usize;
                 if start == 0 {
                     self.cols.keys = keys[..keys.len().min(n)].to_vec();
                     self.cols.labels = vec![None; self.cols.keys.len()];
+                    self.refocus_columns();
                 }
             }
         }
@@ -387,13 +434,30 @@ impl Chart {
         self.bands.layout();
         let (bars, texts, legend) = self.marks();
         let first = !self.drawn;
-        let damage = ChartDamage {
-            layout: first || texts != self.texts || legend != self.legend,
-            marks: first || bars != self.bars,
-            overlay: first,
+        let unflagged = |bars: &[BarMark]| -> Vec<BarMark> {
+            (bars.iter())
+                .map(|b| BarMark {
+                    flags: MarkFlags {
+                        pending: b.flags.pending,
+                        ..MarkFlags::default()
+                    },
+                    ..*b
+                })
+                .collect()
         };
+        let marks = unflagged(&bars) != unflagged(&self.bars);
+        let flags = |bars: &[BarMark]| bars.iter().map(|b| b.flags).collect::<Vec<_>>();
+        let overlay_was = (flags(&self.bars), self.tooltip.clone());
+        let layout = texts != self.texts || legend != self.legend;
         self.drawn = true;
         (self.bars, self.texts, self.legend) = (bars, texts, legend);
+        self.tooltip = self.tooltip_model();
+        self.summary = self.summary_model();
+        let damage = ChartDamage {
+            layout: first || layout,
+            marks: first || marks,
+            overlay: first || overlay_was != (flags(&self.bars), self.tooltip.clone()),
+        };
         let wanted = self.measurer.take_wanted();
         if !wanted.is_empty() {
             self.effects.push_back(ChartEffect::MeasureText(wanted));
@@ -408,6 +472,9 @@ impl Chart {
             bars: &self.bars,
             texts: &self.texts,
             legend: &self.legend,
+            tooltip: self.tooltip.as_ref(),
+            summary: &self.summary,
+            unbound: &self.unbound,
         }
     }
 
@@ -542,6 +609,12 @@ impl Chart {
             .collect()
     }
 
+    /// The paint column `col` has had, if any.
+    fn paints_of(&self, col: Key) -> Option<Paint> {
+        let i = self.paints.iter().position(|&k| k == col)?;
+        Some(Paint::Series(i as u32))
+    }
+
     fn paint(&mut self, col: Key) -> Paint {
         let i = match self.paints.iter().position(|&k| k == col) {
             Some(i) => i,
@@ -559,6 +632,10 @@ impl Chart {
         let Some(g) = self.geometry.clone() else {
             return (bars, texts, legend);
         };
+        if !self.unbound.is_empty() {
+            return (bars, texts, legend);
+        }
+        let focused = self.focus();
         let s = self.surface;
         let (lh, cw) = (self.measurer.line_height(), self.measurer.char_width());
         let snap_x = |v: f32| (v * s.dots_x).round() / s.dots_x;
@@ -601,7 +678,11 @@ impl Chart {
                     paint,
                     flags: MarkFlags {
                         pending,
-                        ..MarkFlags::default()
+                        hovered: self.hovered == Some(MarkId { key, series: col }),
+                        focused: focused == Some(MarkId { key, series: col }),
+                        // Row picks hold row Keys, never a band's: they show
+                        // on raw marks only (#486).
+                        picked: self.slices.contains(&MarkId { key, series: col }),
                     },
                 });
             }
@@ -689,9 +770,7 @@ impl Chart {
     /// each band shows several values.
     fn legend_text(&self, col: usize) -> String {
         let values = self.spec.values();
-        let series = match self.spec {
-            ChartSpec::Bar(ref bar) => bar.series,
-        };
+        let series = self.spec.series();
         let label = self.cols.labels.get(col).cloned().flatten();
         // The values level is the innermost column level (`ChartSpec::grouping`),
         // so column `col` shows value `col % values.len()`.

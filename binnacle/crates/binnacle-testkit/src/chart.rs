@@ -7,10 +7,10 @@
 use std::ops::Range;
 
 use binnacle_chart::{
-    BarMark, Chart, ChartDamage, ChartEffect, ChartSnapshot, LegendEntry, Surface, TextPlacement,
-    TextStyle,
+    BarMark, Chart, ChartDamage, ChartEffect, ChartSnapshot, ChartSummary, LegendEntry, MarkId,
+    Surface, TextPlacement, TextStyle, Tooltip,
 };
-use binnacle_core::{Axis, ChangeNotice, Key, Position, Rect, ViewSpec};
+use binnacle_core::{Axis, ChangeNotice, Key, Located, Position, Rect, ViewSpec};
 use binnacle_described::DescribedSource;
 use binnacle_format::Value;
 use binnacle_group::{Figure, GroupedMemory, Path};
@@ -26,6 +26,8 @@ pub trait ChartSource {
     fn path(&self, key: Key) -> Option<Path>;
     /// The figure where the row `row` meets the column `col`.
     fn figure(&self, row: Key, col: Key) -> Option<Figure>;
+    /// Where the item `key` on `axis` is now.
+    fn locate(&mut self, axis: Axis, key: Key) -> Located;
 }
 
 impl ChartSource for DescribedSource {
@@ -43,6 +45,10 @@ impl ChartSource for DescribedSource {
 
     fn figure(&self, row: Key, col: Key) -> Option<Figure> {
         self.pivot_cell(row, col)
+    }
+
+    fn locate(&mut self, axis: Axis, key: Key) -> Located {
+        PumpSource::locate(self, axis, key)
     }
 }
 
@@ -67,6 +73,10 @@ impl<R> ChartSource for Grouped<'_, R> {
 
     fn figure(&self, row: Key, col: Key) -> Option<Figure> {
         self.source.cell(row, col)
+    }
+
+    fn locate(&mut self, axis: Axis, key: Key) -> Located {
+        self.source.locate(self.rows, axis, key)
     }
 }
 
@@ -93,14 +103,25 @@ fn label(source: &impl ChartSource, key: Key) -> Value {
 }
 
 /// Hands the chart's Effects to `source` and the notices back, answering
-/// `MeasureText` with each character one `char_width` wide.
-pub fn settle(chart: &mut Chart, source: &mut impl ChartSource, char_width: f32) {
+/// `MeasureText` with each character one `char_width` wide. Returns every
+/// Effect polled, for the host's own to act on.
+pub fn settle(
+    chart: &mut Chart,
+    source: &mut impl ChartSource,
+    char_width: f32,
+) -> Vec<ChartEffect> {
+    let mut polled = Vec::new();
     while let Some(effect) = chart.poll_effect() {
+        polled.push(effect.clone());
         match effect {
             ChartEffect::ViewRequested(spec) => {
                 for (axis, notice) in source.view(&spec).notices {
                     chart.notice(axis, notice);
                 }
+            }
+            ChartEffect::Locate(key) => {
+                let at = source.locate(Axis::Rows, key);
+                chart.located(key, at);
             }
             ChartEffect::MeasureText(texts) => {
                 let widths: Vec<(String, TextStyle, f32)> = (texts.into_iter())
@@ -114,6 +135,7 @@ pub fn settle(chart: &mut Chart, source: &mut impl ChartSource, char_width: f32)
             _ => {}
         }
     }
+    polled
 }
 
 /// Runs one frame on `surface`: settles the Effects, fills the Windows the
@@ -123,7 +145,7 @@ pub fn frame<'c>(
     source: &mut impl ChartSource,
     surface: Surface,
 ) -> ChartSnapshot<'c> {
-    settle(chart, source, 1.0);
+    let _ = settle(chart, source, 1.0);
     let requests = chart.begin_frame(surface);
     for (axis, range) in [(Axis::Cols, requests.cols), (Axis::Rows, requests.rows)] {
         let Some(range) = range else { continue };
@@ -141,6 +163,8 @@ pub fn frame<'c>(
             .collect();
         chart.set_values(rows.start, cols.start, col_keys.len(), &values);
     }
+    // The Windows may have asked where the focused band went.
+    let _ = settle(chart, source, 1.0);
     chart.snapshot()
 }
 
@@ -153,6 +177,9 @@ pub struct ChartFrame {
     pub bars: Vec<BarMark>,
     pub texts: Vec<TextPlacement>,
     pub legend: Vec<LegendEntry>,
+    pub tooltip: Option<Tooltip>,
+    pub summary: ChartSummary,
+    pub unbound: Vec<String>,
     /// Each bar's band label and series label (empty without one), parallel
     /// to `bars`.
     pub labels: Vec<(String, String)>,
@@ -164,6 +191,20 @@ impl ChartFrame {
         (self.labels.iter())
             .position(|(b, s)| b == band && s == series)
             .map(|i| &self.bars[i])
+    }
+
+    /// The band and series labels of the mark `mark`, if drawn.
+    pub fn labels_of(&self, mark: MarkId) -> Option<(&str, &str)> {
+        let i = self.bars.iter().position(|b| b.id() == mark)?;
+        Some((self.labels[i].0.as_str(), self.labels[i].1.as_str()))
+    }
+
+    /// The labels of the bars drawn with `flag` set.
+    pub fn flagged(&self, flag: impl Fn(&BarMark) -> bool) -> Vec<(String, String)> {
+        (self.bars.iter().zip(&self.labels))
+            .filter(|(b, _)| flag(b))
+            .map(|(_, l)| l.clone())
+            .collect()
     }
 
     /// The texts in `style`, in order.
@@ -184,6 +225,8 @@ pub struct ChartScenario<R> {
     pub surface: Surface,
     /// The width a character measures when the chart asks.
     pub char_width: f32,
+    /// Every Effect the chart emitted, in order.
+    pub effects: Vec<ChartEffect>,
 }
 
 impl<R> ChartScenario<R> {
@@ -194,6 +237,7 @@ impl<R> ChartScenario<R> {
             chart,
             surface,
             char_width: 1.0,
+            effects: Vec::new(),
         }
     }
 
@@ -203,7 +247,8 @@ impl<R> ChartScenario<R> {
             source: &mut self.source,
             rows: &self.rows,
         };
-        settle(&mut self.chart, &mut source, self.char_width);
+        let polled = settle(&mut self.chart, &mut source, self.char_width);
+        self.effects.extend(polled);
     }
 
     /// Runs one frame and returns its Snapshot.
@@ -212,7 +257,8 @@ impl<R> ChartScenario<R> {
             source: &mut self.source,
             rows: &self.rows,
         };
-        settle(&mut self.chart, &mut source, self.char_width);
+        let polled = settle(&mut self.chart, &mut source, self.char_width);
+        self.effects.extend(polled);
         let s = frame(&mut self.chart, &mut source, self.surface);
         let name = |key: Key| match source.path(key).and_then(|p| p.last().cloned()) {
             Some((_, binnacle_core::Value::Text(text))) => text,
@@ -230,6 +276,9 @@ impl<R> ChartScenario<R> {
             bars: s.bars.to_vec(),
             texts: s.texts.to_vec(),
             legend: s.legend.to_vec(),
+            tooltip: s.tooltip.cloned(),
+            summary: s.summary.clone(),
+            unbound: s.unbound.to_vec(),
             labels,
         }
     }
@@ -241,6 +290,28 @@ impl<R> ChartScenario<R> {
         for (axis, notice) in self.source.edited(&self.rows, row, column) {
             self.chart.notice(axis, notice);
         }
+    }
+
+    /// Sends the chart `action`, as the host's keymap maps a key.
+    pub fn act(&mut self, action: binnacle_core::Action) {
+        self.chart.action(&action);
+    }
+
+    /// The Effects emitted since the last call, other than the ones the
+    /// harness answers (View Specs and text to measure).
+    pub fn take_effects(&mut self) -> Vec<ChartEffect> {
+        self.settle();
+        std::mem::take(&mut self.effects)
+            .into_iter()
+            .filter(|e| {
+                !matches!(
+                    e,
+                    ChartEffect::ViewRequested(_)
+                        | ChartEffect::MeasureText(_)
+                        | ChartEffect::Locate(_)
+                )
+            })
+            .collect()
     }
 
     /// The rows are now `rows`, as after upserts and deletes on a live

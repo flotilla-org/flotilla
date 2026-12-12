@@ -9,6 +9,7 @@
 //! Stable Text, and semantic paint the host's theme colours.
 
 mod chart;
+mod filter;
 mod scale;
 mod snapshot;
 mod spec;
@@ -17,8 +18,10 @@ mod text;
 pub use chart::{
     Chart, ChartEffect, ChartField, ChartRequests, EMPTY_LABEL, MAX_SERIES, NULL_LABEL, Surface,
 };
+pub use filter::BIND_PREFIX;
 pub use snapshot::{
-    BarMark, ChartDamage, ChartSnapshot, LegendEntry, MarkFlags, Paint, TextPlacement,
+    BarMark, ChartDamage, ChartSnapshot, ChartSummary, LegendEntry, MarkFlags, MarkId, Paint,
+    SummarySeries, TextPlacement, Tooltip, TooltipRow,
 };
 pub use spec::{BarSpec, ChartSpec};
 pub use text::{TextMeasure, TextStyle};

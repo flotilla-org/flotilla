@@ -15,6 +15,15 @@ pub enum Paint {
     Category(u32),
 }
 
+/// Which mark: the Key of the Summary Item it shows (its band's row) and
+/// of its series (its column). Focus, hover and slices hold marks by these
+/// Keys, so they follow a mark through updates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct MarkId {
+    pub key: Key,
+    pub series: Key,
+}
+
 /// How a mark is drawn beyond its paint.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -38,6 +47,51 @@ pub struct BarMark {
     pub value: Option<f64>,
     pub paint: Paint,
     pub flags: MarkFlags,
+}
+
+impl BarMark {
+    pub fn id(&self) -> MarkId {
+        MarkId {
+            key: self.key,
+            series: self.series,
+        }
+    }
+}
+
+/// One row of a tooltip: the mark's paint, the field title (its series, or
+/// its value's title) and its value as Stable Text.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TooltipRow {
+    pub paint: Paint,
+    pub title: String,
+    pub value: String,
+}
+
+/// The tooltip for the hovered mark, else the focused one: the same model
+/// for every host. `anchor` is the middle of the mark's top edge.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tooltip {
+    pub mark: MarkId,
+    pub anchor: (f32, f32),
+    /// The mark's category, as Stable Text.
+    pub title: String,
+    pub rows: Vec<TooltipRow>,
+}
+
+/// One series of the accessible data summary: its title, paint, and each
+/// band's category and value, as Stable Text.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SummarySeries {
+    pub title: String,
+    pub paint: Option<Paint>,
+    pub values: Vec<(String, String)>,
+}
+
+/// The chart's data as text for assistive tech: every series with the
+/// values of the bands the chart holds (its Window).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ChartSummary {
+    pub series: Vec<SummarySeries>,
 }
 
 /// A text to draw: its top-left corner, its measured width and style.
@@ -98,4 +152,9 @@ pub struct ChartSnapshot<'a> {
     pub bars: &'a [BarMark],
     pub texts: &'a [TextPlacement],
     pub legend: &'a [LegendEntry],
+    pub tooltip: Option<&'a Tooltip>,
+    pub summary: &'a ChartSummary,
+    /// The unbound variables of the chart's filter, by name: while any is
+    /// unbound the chart is unavailable and draws no marks.
+    pub unbound: &'a [String],
 }

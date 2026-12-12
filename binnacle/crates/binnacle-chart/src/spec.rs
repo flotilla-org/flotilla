@@ -1,7 +1,7 @@
 //! The Chart Spec: what a chart shows, by channel, and the Grouping it
 //! compiles to.
 
-use binnacle_core::{AggregateValue, Grouping, Key, Level, ViewSpec};
+use binnacle_core::{AggregateValue, FilterSpec, Grouping, Key, Level, ViewSpec};
 
 /// What a chart shows: its type and channels, each naming a base field of
 /// the Table Source by Key. A chart stores no Grouping of its own; it
@@ -22,6 +22,10 @@ pub struct BarSpec {
     /// Never empty: a spec built with none counts.
     pub y: Vec<AggregateValue>,
     pub series: Option<Key>,
+    /// The chart's own filter, ANDed with a linked view's: its Conditions,
+    /// the quick filter unread. A value whose whole text is `bind.<name>`
+    /// is a variable the host binds.
+    pub filter: FilterSpec,
 }
 
 impl BarSpec {
@@ -31,6 +35,7 @@ impl BarSpec {
             x,
             y: vec![AggregateValue::count()],
             series: None,
+            filter: FilterSpec::default(),
         }
     }
 
@@ -41,6 +46,12 @@ impl BarSpec {
         } else {
             y
         };
+        self
+    }
+
+    /// Keeps only the rows `filter` keeps.
+    pub fn filter(mut self, filter: FilterSpec) -> Self {
+        self.filter = filter;
         self
     }
 
@@ -77,8 +88,22 @@ impl ChartSpec {
         }
     }
 
-    /// The View Spec the chart asks its Table Source for: its Grouping,
-    /// and nothing filtered or sorted.
+    /// The chart's own filter, variables unbound.
+    pub fn own_filter(&self) -> &FilterSpec {
+        match self {
+            ChartSpec::Bar(bar) => &bar.filter,
+        }
+    }
+
+    /// The series field, if the chart has one.
+    pub fn series(&self) -> Option<Key> {
+        match self {
+            ChartSpec::Bar(bar) => bar.series,
+        }
+    }
+
+    /// The View Spec the chart asks its Table Source for with no filter:
+    /// its Grouping, nothing filtered or sorted.
     pub fn view_spec(&self) -> ViewSpec {
         ViewSpec {
             grouping: Some(self.grouping()),

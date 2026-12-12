@@ -1,17 +1,19 @@
 //! A live bar chart in the terminal: jobs counted by phase, over the
 //! testkit's fake described tables, as a script upserts and deletes rows.
 //!
-//! `cargo run -p binnacle-ratatui --example bar-chart`; `q` quits.
+//! `cargo run -p binnacle-ratatui --example bar-chart`. The arrows move
+//! focus across the bars, Space picks a slice, Enter drills down, Esc
+//! clears; `q` quits.
 
 use std::collections::BTreeMap;
 use std::io;
 use std::thread;
 use std::time::Duration;
 
-use binnacle_chart::{BarSpec, Chart, Surface};
+use binnacle_chart::{BarSpec, Chart, ChartEffect, Surface};
 use binnacle_described::{DescribedSource, Received, Scope, Wire};
 use binnacle_described_http::{Blocking, Endpoint, Event as Feed, Options};
-use binnacle_ratatui::{ChartTheme, ColorSupport, render_chart};
+use binnacle_ratatui::{ChartTheme, ColorSupport, Keymap, render_chart};
 use binnacle_testkit::chart::frame;
 use binnacle_testkit::fake_tables::{FakeTables, Running, Step};
 use ratatui::crossterm::event::{self, Event, KeyCode};
@@ -20,6 +22,18 @@ use ratatui::style::{Modifier, Style};
 
 const TABLE: &str = "jobs";
 const PHASES: [&str; 5] = ["Pending", "Running", "Stalled", "Done", "Failed"];
+
+/// What the status line says of an Effect the host acts on.
+fn said(effect: &ChartEffect) -> Option<String> {
+    match effect {
+        ChartEffect::SlicesChanged(slices) => Some(format!("{} slices picked", slices.len())),
+        ChartEffect::Activated { drill_down, .. } => Some(format!(
+            "drill down: {} conditions",
+            drill_down.conditions.len()
+        )),
+        _ => None,
+    }
+}
 
 /// Gives the source what has come, opening each watch it asks for, and the
 /// chart the notices that follow.
@@ -81,6 +95,23 @@ fn play(fake: &Running) {
     }
 }
 
+/// Hands an Effect the pump answers to the source, as `frame` would.
+fn requeue(chart: &mut Chart, source: &mut DescribedSource, effect: ChartEffect) {
+    use binnacle_testkit::chart::ChartSource;
+    match effect {
+        ChartEffect::ViewRequested(spec) => {
+            for (axis, notice) in source.view(&spec).notices {
+                chart.notice(axis, notice);
+            }
+        }
+        ChartEffect::Locate(key) => {
+            let at = source.locate(binnacle_core::Axis::Rows, key);
+            chart.located(key, at);
+        }
+        _ => {}
+    }
+}
+
 fn main() -> io::Result<()> {
     let fake = FakeTables::new().generate(TABLE, 60).start()?;
     let url = fake.url().expect("a TCP server");
@@ -89,6 +120,8 @@ fn main() -> io::Result<()> {
     let mut chart: Option<Chart> = None;
     let colours = ColorSupport::from_colorterm(std::env::var("COLORTERM").ok().as_deref());
     let theme = ChartTheme::for_support(colours);
+    let keymap = Keymap::default();
+    let mut status = String::from("q quits");
     thread::scope(|scope| {
         scope.spawn(|| play(&fake));
         let mut terminal = ratatui::init();
@@ -103,10 +136,21 @@ fn main() -> io::Result<()> {
                 let size = terminal.size()?;
                 let area = Rect::new(0, 1, size.width, size.height.saturating_sub(1));
                 let surface = Surface::new(area.width.into(), area.height.into()).dots(1.0, 8.0);
+                if let Some(c) = chart.as_mut() {
+                    // The pump answers the Effects it can; the rest are the host's.
+                    let effects: Vec<ChartEffect> =
+                        std::iter::from_fn(|| c.poll_effect()).collect();
+                    for effect in effects {
+                        match said(&effect) {
+                            Some(text) => status = text,
+                            None => requeue(c, &mut source, effect),
+                        }
+                    }
+                }
                 let snapshot = chart.as_mut().map(|c| frame(c, &mut source, surface));
                 let rows = source.row_count();
                 terminal.draw(|f| {
-                    let title = format!("Jobs by phase, {rows} rows (q quits)");
+                    let title = format!("Jobs by phase, {rows} rows. {status}");
                     let bold = Style::new().add_modifier(Modifier::BOLD);
                     f.buffer_mut().set_string(0, 0, title, bold);
                     if let Some(snapshot) = &snapshot {
@@ -115,9 +159,13 @@ fn main() -> io::Result<()> {
                 })?;
                 if event::poll(Duration::from_millis(100))?
                     && let Event::Key(key) = event::read()?
-                    && matches!(key.code, KeyCode::Char('q') | KeyCode::Esc)
                 {
-                    return Ok(());
+                    if key.code == KeyCode::Char('q') {
+                        return Ok(());
+                    }
+                    if let (Some(action), Some(c)) = (keymap.action(&key), chart.as_mut()) {
+                        c.action(&action);
+                    }
                 }
             }
         })();

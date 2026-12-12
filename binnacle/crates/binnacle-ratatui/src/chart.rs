@@ -6,6 +6,8 @@ use binnacle_format::palette::{self, Ansi16, Swatch};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Clear, Widget};
 
 use crate::theme::ColorSupport;
 
@@ -18,6 +20,10 @@ pub struct ChartTheme {
     pub series: Vec<Color>,
     pub tick: Style,
     pub legend: Style,
+    /// Behind the focused (or hovered) bar, the plot's height.
+    pub focus: Style,
+    /// The tooltip's box and text.
+    pub tooltip: Style,
 }
 
 fn rgb(c: palette::Rgb) -> Color {
@@ -51,6 +57,8 @@ impl ChartTheme {
             series: palette::SERIES.iter().map(|&s| colour(s)).collect(),
             tick: Style::new().add_modifier(Modifier::DIM),
             legend: Style::new(),
+            focus: Style::new().bg(Color::DarkGray),
+            tooltip: Style::new(),
         }
     }
 
@@ -94,13 +102,79 @@ const LOWER: [char; 8] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇'];
 const UPPER: [char; 8] = [' ', '▔', '▔', '▀', '▀', '▀', '▀', '▀'];
 
 /// Draws `snapshot` into `area` of `buf`: the Chart laid out in whole
-/// cells, its bars at eighths of a cell high.
+/// cells, its bars at eighths of a cell high. The focused or hovered bar
+/// has the focus style behind it down the plot, a picked bar is shaded
+/// `▓`, and the tooltip is a box beside its mark. Only a bar's full cells
+/// can be shaded, as an eighth block has no shaded form, so a pick on a bar
+/// shorter than a cell does not show.
 pub fn render_chart(
     snapshot: &ChartSnapshot<'_>,
     theme: &ChartTheme,
     area: Rect,
     buf: &mut Buffer,
 ) {
+    let area = area.intersection(buf.area);
+    let plot = snapshot.plot;
+    for bar in snapshot.bars {
+        if !(bar.flags.focused || bar.flags.hovered) {
+            continue;
+        }
+        let x0 = bar.rect.x.round() as i64;
+        let x1 = (bar.rect.x + bar.rect.width).round() as i64;
+        let (y0, y1) = (plot.y.round() as i64, (plot.y + plot.height).round() as i64);
+        for y in y0.max(0)..y1.min(i64::from(area.height)) {
+            for x in x0.max(0)..x1.min(i64::from(area.width)) {
+                buf[(area.x + x as u16, area.y + y as u16)].set_style(theme.focus);
+            }
+        }
+    }
+    draw(snapshot, theme, area, buf);
+    if let Some(tooltip) = snapshot.tooltip {
+        draw_tooltip(tooltip, theme, area, buf);
+    }
+}
+
+/// The tooltip's box: its title, then a row per mark with its swatch.
+fn draw_tooltip(
+    tooltip: &binnacle_chart::Tooltip,
+    theme: &ChartTheme,
+    area: Rect,
+    buf: &mut Buffer,
+) {
+    let bold = theme.tooltip.add_modifier(Modifier::BOLD);
+    let mut lines = vec![Line::styled(tooltip.title.clone(), bold)];
+    for row in &tooltip.rows {
+        let swatch = Span::styled("■ ", Style::new().fg(theme.paint(row.paint)));
+        let text = Span::styled(format!("{}  {}", row.title, row.value), theme.tooltip);
+        lines.push(Line::from(vec![swatch, text]));
+    }
+    let inner = lines.iter().map(Line::width).max().unwrap_or(0) as u16;
+    let width = (inner + 2).min(area.width);
+    let height = (lines.len() as u16 + 2).min(area.height);
+    if width < 3 || height < 3 {
+        return;
+    }
+    // Beside the mark's top: right of it where it fits, else left.
+    let (ax, ay) = (
+        tooltip.anchor.0.round() as i64,
+        tooltip.anchor.1.round() as i64,
+    );
+    let x = match ax + 2 + i64::from(width) <= i64::from(area.width) {
+        true => ax + 2,
+        false => (ax - 2 - i64::from(width)).max(0),
+    };
+    let y = (ay - 1).clamp(0, i64::from(area.height - height));
+    let rect = Rect::new(area.x + x as u16, area.y + y as u16, width, height);
+    Clear.render(rect, buf);
+    let block = Block::bordered().style(theme.tooltip);
+    let inside = block.inner(rect);
+    block.render(rect, buf);
+    for (i, line) in lines.iter().enumerate().take(inside.height as usize) {
+        buf.set_line(inside.x, inside.y + i as u16, line, inside.width);
+    }
+}
+
+fn draw(snapshot: &ChartSnapshot<'_>, theme: &ChartTheme, area: Rect, buf: &mut Buffer) {
     let area = area.intersection(buf.area);
     let (right, bottom) = (area.right() as i64, area.bottom() as i64);
     let mut put = |x: i64, y: i64, symbol: &str, style: Style| {
@@ -121,7 +195,9 @@ pub fn render_chart(
         for row in top.div_euclid(8)..=(end - 1).div_euclid(8) {
             let (cell_top, cell_end) = (row * 8, row * 8 + 8);
             let filled = end.min(cell_end) - top.max(cell_top);
-            let symbol = if filled >= 8 {
+            let symbol = if filled >= 8 && bar.flags.picked {
+                '▓'
+            } else if filled >= 8 {
                 '█'
             } else if end >= cell_end {
                 LOWER[filled as usize]
