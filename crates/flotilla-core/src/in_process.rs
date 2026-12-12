@@ -671,6 +671,13 @@ const COMMANDS: &str = "commands";
 /// The caller the daemon's composition and its runtime's start read as.
 pub const DAEMON_STARTUP: &str = "daemon startup";
 
+/// The blobs this host holds in its own tiers.
+#[async_trait]
+pub trait HeldBlobs: Send + Sync {
+    /// `digest`'s bytes, if this host's tiers hold them; never asked of another host in turn.
+    async fn held(&self, digest: &str) -> Result<Option<Vec<u8>>, String>;
+}
+
 /// How long a convoy start waits for its project's home: to be reached, and once reached, to hear
 /// from the homes it links. A start whose home is not reached within it is refused, saying so.
 pub const START_HOME_WAIT: Duration = Duration::from_secs(300);
@@ -737,6 +744,8 @@ pub struct InProcessDaemon {
     owners: Arc<dyn flotilla_resources::ownership::Owners>,
     /// The way to another home, once the runtime installs it.
     owner_calls: std::sync::OnceLock<Arc<dyn crate::owner_calls::OwnerCalls>>,
+    /// The blobs this host holds, read for another host, once the runtime installs its store.
+    held_blobs: std::sync::OnceLock<Arc<dyn HeldBlobs>>,
     /// What admits a message at its receiver's home; the crew refers to it weakly.
     message_publisher: std::sync::OnceLock<Arc<dyn flotilla_crew::leaf_engine::ResourceIntentPublisher>>,
     /// The engine's provisioning readings (#3629 layer 4), installed with the decided store's
@@ -1601,6 +1610,7 @@ impl InProcessDaemon {
             owners: Arc::clone(&engine.owners) as Arc<dyn flotilla_resources::ownership::Owners>,
             message_publisher: std::sync::OnceLock::new(),
             owner_calls: std::sync::OnceLock::new(),
+            held_blobs: std::sync::OnceLock::new(),
             change_stream_rounds: Default::default(),
             lifecycle_reads: Arc::clone(&lifecycle_reads),
             accounts,
@@ -5042,6 +5052,16 @@ impl InProcessDaemon {
 
     /// Installs the way to other homes: operator commands about their records run there, and
     /// messages to their inboxes are admitted there.
+    /// Installs the blobs this host holds; the first install stands.
+    pub fn install_held_blobs(&self, blobs: Arc<dyn HeldBlobs>) {
+        let _ = self.held_blobs.set(blobs);
+    }
+
+    /// The bytes of blob `digest` this host holds, for another host's read.
+    pub async fn held_blob(&self, digest: &str) -> Result<Option<Vec<u8>>, String> {
+        self.held_blobs.get().ok_or("the blob store is not running")?.held(digest).await
+    }
+
     pub fn install_owner_calls(&self, calls: Arc<dyn crate::owner_calls::OwnerCalls>) -> Result<(), String> {
         self.owner_calls.set(Arc::clone(&calls)).map_err(|_| "the way to other homes is already installed".to_owned())?;
         self.message_primitives().install_delivery(Arc::new(crate::owner_calls::CallDelivery(calls)))

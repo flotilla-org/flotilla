@@ -163,3 +163,12 @@ async fn a_start_whose_projects_home_stays_down_is_refused_once_its_wait_runs_ou
     assert!(message.contains("was not reached within 5 minutes, so nothing was started"), "{message}");
     assert!(convoys(&here, "abandoned").await.is_empty(), "nothing is opened in the home's place");
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_convoy_admitted_at_the_projects_home_runs_its_crew_on_the_host_its_vessels_are_placed_on() {
+    let (here, there) = here_and_there().await;
+    let travelled = placed_here(&here, &there, "travelled").await;
+    started(&there.execute(travelled).await);
+    here.wait("the crew here run its brief", |_: &ResourceObject<Convoy>| here.counts().crews_completed > 0).await;
+    assert_eq!(there.counts().sessions_launched, 0, "the crew runs where its vessel is placed");
+}
