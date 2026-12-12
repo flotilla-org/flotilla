@@ -589,19 +589,23 @@ fn pending_key(id: &str) -> Key {
 }
 
 // Remove is offered only for a queued prompt, and only by a thread that lets
-// one be withdrawn. Until the pinned conversation-events has fearnought#18's
-// `withdraw`, none does, whatever its hello says.
+// one be withdrawn.
 #[test]
 fn only_a_queued_prompt_of_a_thread_that_withdraws_offers_remove() {
-    let hello = r#"{"type":"Hello","contract":2,"threadId":"t","capabilities":{"input":true,"modes":["steer","queue"],"withdraw":true}}"#;
-    let mut rich =
-        RichText::open_conversation(&[line(hello), line(r#"{"type":"RunStarted","threadId":"t","seq":1,"runId":"r"}"#)].concat());
-    rich.pend_user_message("wh-1", "Steer", Pending::Steering);
-    rich.pend_user_message("wh-2", "Next", Pending::Queued);
-    rich.pend_user_message("wh-3", "Plain", Pending::Sent);
+    let pending = |hello: &str| {
+        let mut rich =
+            RichText::open_conversation(&[line(hello), line(r#"{"type":"RunStarted","threadId":"t","seq":1,"runId":"r"}"#)].concat());
+        rich.pend_user_message("wh-1", "Steer", Pending::Steering);
+        rich.pend_user_message("wh-2", "Next", Pending::Queued);
+        rich.pend_user_message("wh-3", "Plain", Pending::Sent);
+        rich
+    };
+    let rich = pending(MODES);
     assert!(!rich.conversation_withdraws());
     assert_eq!(["wh-1", "wh-2", "wh-3"].map(|id| rich.removable(pending_key(id))), [None; 3]);
-    rich.conversation.as_mut().unwrap().withdraw = true;
+    let mut rich =
+        pending(r#"{"type":"Hello","contract":2,"threadId":"t","capabilities":{"input":true,"modes":["steer","queue"],"withdraw":true}}"#);
+    assert!(rich.conversation_withdraws());
     assert_eq!(["wh-1", "wh-2", "wh-3"].map(|id| rich.removable(pending_key(id))), [None, Some("wh-2"), None]);
     // Once it starts, it is the producer's message: nothing to withdraw.
     rich.append(&[start("wh-2", "user"), content("wh-2", "Next"), end("wh-2")].concat());

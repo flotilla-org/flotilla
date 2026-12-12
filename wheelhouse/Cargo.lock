@@ -331,7 +331,7 @@ dependencies = [
 [[package]]
 name = "conversation-events"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/fearnought?branch=main#cbea62f1aa470a27ab2940b7605fafedf86bc4d6"
+source = "git+https://github.com/flotilla-org/fearnought?branch=main#ba4aab95d65d1127930028c6cdd4fd815b9190a9"
 dependencies = [
  "serde",
  "serde_json",
@@ -508,11 +508,12 @@ dependencies = [
 [[package]]
 name = "fearnought"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/fearnought?branch=main#cbea62f1aa470a27ab2940b7605fafedf86bc4d6"
+source = "git+https://github.com/flotilla-org/fearnought?branch=main#ba4aab95d65d1127930028c6cdd4fd815b9190a9"
 dependencies = [
  "axum",
  "conversation-events",
  "futures-util",
+ "libc",
  "rigging-http-serve",
  "rigging-http-wire",
  "rigging-process",
@@ -524,7 +525,7 @@ dependencies = [
 [[package]]
 name = "fearnought-client"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/fearnought?branch=main#cbea62f1aa470a27ab2940b7605fafedf86bc4d6"
+source = "git+https://github.com/flotilla-org/fearnought?branch=main#ba4aab95d65d1127930028c6cdd4fd815b9190a9"
 dependencies = [
  "conversation-events",
  "flotilla-cbor",
@@ -556,7 +557,7 @@ dependencies = [
 [[package]]
 name = "flotilla-cbor"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#cdc88264155f03e480cc23f5111f6c99d1882c36"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#c68e22025148658f376ffb7f362b0e1c52ec97e3"
 dependencies = [
  "cbor2",
  "serde",
@@ -1671,7 +1672,7 @@ dependencies = [
 [[package]]
 name = "rigging-http-client"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#cdc88264155f03e480cc23f5111f6c99d1882c36"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#c68e22025148658f376ffb7f362b0e1c52ec97e3"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1684,7 +1685,7 @@ dependencies = [
 [[package]]
 name = "rigging-http-serve"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#cdc88264155f03e480cc23f5111f6c99d1882c36"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#c68e22025148658f376ffb7f362b0e1c52ec97e3"
 dependencies = [
  "axum",
  "getrandom 0.3.4",
@@ -1701,7 +1702,7 @@ dependencies = [
 [[package]]
 name = "rigging-http-wire"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#cdc88264155f03e480cc23f5111f6c99d1882c36"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#c68e22025148658f376ffb7f362b0e1c52ec97e3"
 dependencies = [
  "axum",
  "flotilla-cbor",
@@ -1721,7 +1722,7 @@ dependencies = [
 [[package]]
 name = "rigging-process"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#cdc88264155f03e480cc23f5111f6c99d1882c36"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#c68e22025148658f376ffb7f362b0e1c52ec97e3"
 dependencies = [
  "async-trait",
  "libc",
@@ -1735,7 +1736,7 @@ dependencies = [
 [[package]]
 name = "rigging-stream"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#cdc88264155f03e480cc23f5111f6c99d1882c36"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#c68e22025148658f376ffb7f362b0e1c52ec97e3"
 dependencies = [
  "rigging-process",
  "tokio",

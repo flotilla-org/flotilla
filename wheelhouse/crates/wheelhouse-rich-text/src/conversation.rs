@@ -776,8 +776,6 @@ pub(crate) struct Conversation {
     unsupported: bool,
     /// What a watch stream's hello says the thread offers.
     capabilities: Option<Capabilities>,
-    /// Whether the hello offers `withdraw` (fearnought#18).
-    pub(crate) withdraw: bool,
     /// A watch stream's completed items not loaded yet, and the oldest
     /// `seq` loaded: older pages are asked for before it.
     earlier: u64,
@@ -948,7 +946,7 @@ impl Conversation {
 
     /// Whether a queued prompt can be withdrawn before it starts.
     pub fn withdraws(&self) -> bool {
-        self.withdraw
+        self.capabilities.as_ref().is_some_and(|c| c.withdraw)
     }
 
     /// The message id of a queued prompt that can still be withdrawn, by its
@@ -1141,9 +1139,6 @@ impl Conversation {
         let order = (at, 0);
         match event {
             Event::Hello(hello) => {
-                // Until the pinned conversation-events has fearnought#18's
-                // `Capabilities::withdraw`, no thread offers it.
-                self.withdraw = false;
                 self.capabilities = hello.capabilities;
                 self.thread = hello.thread_id;
                 if let Some(snapshot) = hello.snapshot {

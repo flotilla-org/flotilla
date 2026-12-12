@@ -75,14 +75,7 @@ pub unsafe extern "C" fn wheelhouse_agent_input_status(ticket: u64, why_out: *mu
 /// and when the prompt had already started.
 #[no_mangle]
 pub extern "C" fn wheelhouse_agent_input_withdrawn(ticket: u64) -> u32 {
-    TICKETS.lock().unwrap().as_ref().and_then(|t| t.get(&ticket)).and_then(reply).is_some_and(|r| withdrawn(&r)) as u32
-}
-
-/// An accepted post's reply. The pinned fearnought-client keeps none
-/// (fearnought#20), so until it does a withdrawal reads as not taken, and
-/// the prompt starts.
-fn reply(_post: &Post) -> Option<Vec<u8>> {
-    None
+    TICKETS.lock().unwrap().as_ref().and_then(|t| t.get(&ticket)).and_then(Post::reply).is_some_and(|r| withdrawn(&r)) as u32
 }
 
 #[cfg(feature = "json")]

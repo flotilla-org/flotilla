@@ -2816,8 +2816,8 @@ uishell_rich_text_queue_diagnostics(RD_WindowState *ws)
     {
       char *error = 0;
       U32 offers = wheelhouse_rich_text_conversation_offers(s->doc, &error);
-      RichCheck(offers == (WHEELHOUSE_RICH_OFFERS_STEER|WHEELHOUSE_RICH_OFFERS_QUEUE),
-                "the thread offers both modes, and no withdraw until the pinned contract has it");
+      RichCheck(offers == (WHEELHOUSE_RICH_OFFERS_STEER|WHEELHOUSE_RICH_OFFERS_QUEUE|WHEELHOUSE_RICH_OFFERS_WITHDRAW),
+                "the thread offers both modes and withdraw");
       uishell_rt_diag_pend(s, "wh-queued", "Then draft the harbour notice from the new chart.", WHEELHOUSE_RICH_PENDING_QUEUED);
       uishell_rt_diag_pend(s, "wh-steer", "Also mark the wreck by the north buoy.", WHEELHOUSE_RICH_PENDING_STEERING);
       s = uishell_rt_diag_frames(d, 4);
@@ -2836,17 +2836,16 @@ uishell_rich_text_queue_diagnostics(RD_WindowState *ws)
                 str8_match(uishell_rt_diag_text(uishell_rt_diag_named(queued_header, str8_lit("###rt_label"))), str8_lit("Queued"), 0),
                 "their headers say Steering and Queued");
 
-      //- Remove: hovered, the queued prompt offers what the core grants it.
-      // Without `withdraw` that is no Remove; with it (granted here as the
-      // core will once fearnought#18 is pinned), Remove shows in its header.
-      if(queued && !ui_box_is_nil(queued_header))
+      //- Remove: hovered, a pending prompt offers what the core grants it,
+      // which is Remove for the queued one only.
+      if(queued && !ui_box_is_nil(queued_header) && steer && !ui_box_is_nil(steer_header))
       {
+        d->mouse = v2f32(steer_header->rect.x0 + 40, center_2f32(steer_header->rect).y);
+        s = uishell_rt_diag_frames(d, 3);
+        RichCheck(s->hover_key == steer->key && ui_box_is_nil(uishell_rt_diag_box_named(str8_lit("###rt_action_8"))),
+                  "a steering prompt offers no Remove");
         d->mouse = v2f32(queued_header->rect.x0 + 40, center_2f32(queued_header->rect).y);
         s = uishell_rt_diag_frames(d, 3);
-        RichCheck(s->hover_key == queued->key && ui_box_is_nil(uishell_rt_diag_box_named(str8_lit("###rt_action_8"))),
-                  "without withdraw, a queued prompt offers no Remove");
-        s->actions_mask |= WHEELHOUSE_RICH_ACTION_REMOVE;
-        s = uishell_rt_diag_frame(d, 0);
         UI_Box *remove = uishell_rt_diag_box_named(str8_lit("###rt_action_8"));
         RichCheck(!ui_box_is_nil(remove) && str8_match(uishell_rt_diag_text(remove), str8_lit("Remove"), 0) &&
                   contains_2f32(queued_header->rect, center_2f32(remove->rect)),
@@ -2860,13 +2859,13 @@ uishell_rich_text_queue_diagnostics(RD_WindowState *ws)
         {
           RichCheck(uishell_rt_diag_screenshot(d, uishell_rt_diag_screenshot_path), "the View reads back as a screenshot");
         }
-        // Granted only here, the core still refuses it, and the command
-        // leaves the prompt where it was.
+        // Pended straight into the core, this prompt was never posted, so
+        // there is nothing to withdraw: the command leaves it where it was.
         s = uishell_rt_diag_cmd(d, str8_lit("remove_queued_prompt"), str8_zero());
         s = uishell_rt_diag_frames(d, 2);
         RichCheck(uishell_rt_diag_turn(s, str8_lit("Then draft"), &queued_at) != 0 &&
                   str8_match(str8(s->notice, s->notice_size), str8_lit("No queued prompt to remove"), 0),
-                  "Remove the core doesn't grant withdraws nothing, and says so");
+                  "Remove of a prompt this View never posted withdraws nothing, and says so");
       }
 
       //- A prompt taken out (withdrawn, or not sent) goes back to the
