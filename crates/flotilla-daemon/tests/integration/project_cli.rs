@@ -115,7 +115,7 @@ impl RepositoryInspector for DeclarationInspector {
         let repository = self.inspect_path(path, None).await?;
         let yaml = std::fs::read_to_string(path.join("project.yaml")).map_err(|error| error.to_string())?;
         let commit = self.commit.read().expect("commit lock should not be poisoned").clone();
-        Ok(ProjectDeclarationInspection { repository, yaml, commit })
+        Ok(ProjectDeclarationInspection { repository, yaml, commit, directory: None })
     }
 
     async fn resolve_remote(&self, remote: &str) -> Result<RepositorySpec, String> {
@@ -396,6 +396,8 @@ async fn project_declarations_register_single_and_multi_member_projects_with_pro
     assert_eq!(flotilla.metadata.annotations.get(BOOTSTRAP_REPOSITORY_ANNOTATION), Some(&bootstrap.key().to_string()));
     assert_eq!(flotilla.metadata.annotations.get(BOOTSTRAP_COMMIT_ANNOTATION).map(String::as_str), Some("0123456789abcdef"));
 
+    // One declaration backs one Project (#4792): the file declares another only once the first is gone.
+    backend.keyed::<Project>().delete("flotilla", "flotilla").await.expect("delete the first project");
     std::fs::write(
         tmp.path().join("project.yaml"),
         "name: split\ndefault_workflow: single-agent\nmembers:\n  - alias: app\n    url: https://github.com/example/app\n    roles: [code]\n  - alias: operations\n    url: https://github.com/example/ops\n    roles: [ops]\n",
