@@ -455,8 +455,8 @@ async fn a_failed_work_ends_the_launch_and_an_ended_launch_is_forgotten() {
     assert_eq!(engine.memory.get("c"), Default::default(), "an ended launch's notes are dropped");
 }
 
-// Behaviour: a convoy whose placement chose a full host notes a capacity stall in its home's
-// memory and sets no timer: a change wakes it (a_host_change_wakes_only_the_convoys_waiting_on_it).
+// Behaviour: a convoy whose placement chose a host that is not ready notes a capacity stall in its
+// home's memory and sets no timer: a change wakes it (a_host_change_wakes_only_the_convoys_waiting_on_it).
 // A sleeping host's wake is its one deadline. Once the host has room the stall is cleared.
 // Nothing is written to the convoy.
 #[tokio::test(start_paused = true)]
@@ -467,7 +467,7 @@ async fn a_capacity_wait_is_a_note() {
     let hosts = Arc::new(HeldHosts::default());
     let slots = |free| host_with_slots("feta", free).status.expect("status");
     let at = |status: HostStatus| HostFacts { status: Some(status), ..host_with_slots("feta", 0) };
-    hosts.put(host_with_slots("feta", 0));
+    hosts.put(at(HostStatus { ready: false, ..slots(1) }));
     let mut convoy = ledger_convoy(&store).await;
     convoy.status.as_mut().expect("status").placement_decision = Some(PlacementDecision {
         provider_instance: None,
@@ -500,11 +500,11 @@ async fn a_capacity_wait_is_a_note() {
     });
     let engine = Arc::new(Recording { holds: true, ..Default::default() });
     let reconciler = reconciler_on(&store, Arc::clone(&engine), hosts.clone());
-    let outcome = reconciler.pass(&convoy).await.expect("prepare full");
+    let outcome = reconciler.pass(&convoy).await.expect("prepare unready");
     assert_eq!(outcome.requeue_after(), None, "no timer: a change wakes it");
     let stall = engine.memory.get("c").stalls.about(None).cloned().expect("a capacity stall is noted");
     assert_eq!(stall.cause, Some(StallCause::Capacity));
-    assert!(stall.evidence.contains("no free vessel slots"), "{}", stall.evidence);
+    assert!(stall.evidence.contains("on host `feta` is unavailable"), "{}", stall.evidence);
     assert!(engine.promises.lock().expect("promises").is_empty(), "a waiting convoy observes nothing yet");
 
     // The host sleeps for an hour: its wake is the deadline.
@@ -577,20 +577,21 @@ fn host_with_slots(name: &str, free: u32) -> HostFacts {
 async fn a_capacity_wait_notes_the_host_it_waits_on() {
     let store = store();
     let hosts = Arc::new(HeldHosts::default());
-    hosts.put(host_with_slots("feta", 0));
+    let unready = host_with_slots("feta", 1);
+    hosts.put(HostFacts { status: unready.status.map(|status| flotilla_resources::HostStatus { ready: false, ..status }), ..unready });
     let mut convoy = ledger_convoy(&store).await;
     convoy.status.as_mut().expect("status").placement_decision = Some(placement_on("feta"));
     let engine = Arc::new(Recording { holds: true, ..Default::default() });
     let reconciler = reconciler_on(&store, Arc::clone(&engine), hosts.clone());
 
-    reconciler.pass(&convoy).await.expect("prepare full");
+    reconciler.pass(&convoy).await.expect("prepare unready");
     assert!(engine.memory.get("c").waits_for_capacity());
     assert_eq!(engine.memory.reading("Host", "feta"), ["c"]);
 
-    // The view shows the note; the host frees a slot.
+    // The view shows the note; the host is ready.
     engine.memory.get("c").write_into(convoy.status.as_mut().expect("status"));
     hosts.put(host_with_slots("feta", 1));
-    reconciler.pass(&convoy).await.expect("prepare free");
+    reconciler.pass(&convoy).await.expect("prepare ready");
     assert!(!engine.memory.get("c").waits_for_capacity());
     assert!(engine.memory.readers("Host").is_empty(), "a convoy with room waits on no host");
 }

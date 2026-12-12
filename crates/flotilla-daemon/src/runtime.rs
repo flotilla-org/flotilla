@@ -84,7 +84,7 @@ use self::terminal::TerminalControllerRuntime;
 use crate::server::{change_stream::Replication, environment_sockets::EnvironmentSocketService};
 use crate::{
     blobs::TieredBlobStore,
-    kind_reads::{cascade_catalog, credential_reads, ensure_reads, occupancy_reads, receiver_catalog},
+    kind_reads::{cascade_catalog, credential_reads, ensure_reads, receiver_catalog},
     resource_manifest::manifest_root_name,
     startup::{phase, result_phase},
     supervisor::ControllerSupervision,
@@ -1507,7 +1507,6 @@ fn spawn_convoy_controller(
                 daemon.convoy_engine_path(),
                 daemon.crew_message_path(),
             )
-            .with_occupancy(occupancy_reads(&surface), &namespace_string)
             .with_forges(daemon.forge_records())
             .with_change_requests(surface.keyed(), daemon.change_request_stale_after())
             .with_artifacts(surface.keyed())
