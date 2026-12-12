@@ -1,12 +1,15 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use flotilla_admission::reconcilers::vessel_requests::{
-    ConvoyKey, ConvoyStanding, ConvoyWorks, ConvoyWorksRead, VesselRequests, WorkNeedingVessel,
+    ConvoyKey, ConvoyStanding, ConvoyWorks, ConvoyWorksRead, LeaseTerms, VesselRequests, WorkNeedingVessel,
 };
 use flotilla_engine_convoys_testkit::EngineHome;
 use flotilla_protocol::{CanonicalHostId, LifecycleReading, PlacementDecision, PlacementTargetHost};
 use flotilla_provisioning_testkit::VesselsFixture;
-use flotilla_resources::{vessel_records::VesselRecords, ConvoyPhase, ConvoySpec, ConvoyStatus, WorkPhase, WorkState, WorkflowSnapshot};
+use flotilla_resources::{
+    vessel_records::{HostCap, LeaseRealisation, VesselRecords},
+    ConvoyPhase, ConvoySpec, ConvoyStatus, WorkPhase, WorkState, WorkflowSnapshot,
+};
 use flotilla_store::load_metrics::{measure, KindReadCounts};
 use std::collections::BTreeSet;
 
@@ -347,4 +350,34 @@ async fn a_convoy_not_read_here_keeps_its_launches_until_its_end_is() {
     let pass = requests(&missing).sync_convoys(&key, flotilla_resources::clock::now()).await.expect("pass");
     assert_eq!(pass.released, vec![launch.clone()]);
     assert_eq!(vessels.vessels.get(&launch, None).expect("read").expect("launch").reading, LifecycleReading::Released);
+}
+
+/// Terms giving every lease realisation `realisation` and no cap.
+struct Realised(LeaseRealisation);
+
+#[async_trait::async_trait]
+impl LeaseTerms for Realised {
+    async fn terms(&self, _: Option<&str>, _: &str) -> Result<(Option<LeaseRealisation>, Option<HostCap>), String> {
+        Ok((Some(self.0), None))
+    }
+}
+
+// A live lease the previous generation placed, storing no realisation, takes its work's at the next
+// pass, so its host's cap counts it; it is kept, not launched again.
+#[tokio::test(start_paused = true)]
+async fn a_lease_placed_before_its_realisation_was_stored_takes_its_works() {
+    let held = Arc::new(HeldWorks::default());
+    *held.works.lock().expect("works") = vec![placed("c#3")];
+    held.standing.lock().expect("standing").insert(("c#3".into(), "kiwi".into()), ConvoyStanding::Live);
+    let vessels = VesselsFixture::at("home");
+    let previous = VesselRequests::new(held.clone(), Arc::clone(&vessels.reads), CanonicalHostId::resolved("home-host"), []);
+    let [launch] = previous.sync_once(flotilla_resources::clock::now()).await.expect("pass").requested.try_into().expect("one launch");
+    assert_eq!(vessels.vessels.get(&launch, None).expect("read").expect("launch").realisation, None);
+
+    let requests = VesselRequests::new(held, Arc::clone(&vessels.reads), CanonicalHostId::resolved("home-host"), [])
+        .with_terms(Arc::new(Realised(LeaseRealisation::DockerPerVessel)));
+    let pass = requests.sync_once(flotilla_resources::clock::now()).await.expect("pass");
+    assert!(pass.requested.is_empty(), "the lease is kept: {pass:?}");
+    let realised = vessels.vessels.get(&launch, None).expect("read").expect("launch");
+    assert_eq!(realised.realisation, Some(LeaseRealisation::DockerPerVessel));
 }
