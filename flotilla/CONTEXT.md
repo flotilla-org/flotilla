@@ -74,6 +74,10 @@ else.)*
 `host:<h>/convoy:<launch>`, naming one launch of it, with the launch's `#`
 percent-encoded, as in `host:kiwi/convoy:coder%235`. A checkout's holder is
 written this way (#3108).)*
+*(ADR 0066 amendment, 2026-12-12: a terminal session is addressed under its
+home host by its record name, `host:<h>/terminal:<name>`, valid nowhere else.
+It is the facet `flotilla attach` opens for a terminal no agent session
+holds; an agent's terminal is reached through its session address (#4166).)*
 
 **Resource**:
 A thing with its own identity that others refer to, which someone wants to
