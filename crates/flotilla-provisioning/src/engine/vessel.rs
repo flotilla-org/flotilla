@@ -36,7 +36,7 @@ use flotilla_resources::{
     attentions::Reclaiming,
     checkout_records::CheckoutHolder,
     convoy::admission::AdmissionDocument,
-    vessel_records::{LeaseRealisation, VesselChange, VesselLaunchRequest, VesselRecord, VesselRecords, VesselStep},
+    vessel_records::{VesselChange, VesselLaunchRequest, VesselRecord, VesselRecords, VesselStep},
 };
 use flotilla_schema::{Identity, Kind, Text, Timestamp};
 use flotilla_schema_sqlite::{stream::Service, StoreHandle};
@@ -44,7 +44,7 @@ use flotilla_state_machines::{
     machines::{
         convoy::{Convoy, ConvoyId, Priority, VesselClass},
         lifecycle::{BeginRelease, Lifecycle, LifecycleEdge, Realise, Release, Vanish, VanishCause},
-        vessel::{live_leases, Realisation, Vessel, VesselKind, VesselSpec},
+        vessel::{live_leases, Vessel, VesselKind, VesselSpec},
     },
     placement::{Host, LedgerError, PlacementError, Placements, Units, VesselId},
     Cause, CauseCategory, Home, Log, Outcome, Ref, Resource, WriteError,
@@ -53,7 +53,7 @@ use flotilla_state_machines::{
 use super::{
     checkouts::holder_of,
     evidence,
-    leasing::{self, Cap, Caps},
+    leasing::{self, realisation, Caps, Leasing},
     reads::{indexed, keyed, view, ReadError, Reading, StoreReads, View},
     viewed_read, EngineError, Gather, Lifecycles, ReleaseEvidence, Step,
 };
@@ -435,7 +435,7 @@ impl VesselRecords for EngineVessels {
             realisation: request.realisation.map(realisation),
         };
         let cap = self.caps.as_ref().zip(request.cap);
-        let _armed = cap.map(|(caps, cap)| caps.arm(&launch_of, Cap { limit: cap.limit, of: cap.of.map(realisation) }));
+        let _armed = cap.map(|(caps, cap)| caps.arm(launch_of.clone(), Leasing(cap)));
         match self.lifecycles.request(&launch_of, spec, Self::now()) {
             Ok(launch) => Ok(Some(launch.name().to_owned())),
             Err(EngineError::AtCap(_)) => Ok(None),
@@ -513,14 +513,6 @@ pub(crate) fn reclaiming(read: &Reading, vessel: &str, home: &str) -> Option<(St
     let work = spec.launch_of.strip_prefix(&of)?;
     let what = Reclaiming::Vessel { vessel: work.to_owned() };
     Some((convoy.into(), what))
-}
-
-fn realisation(of: LeaseRealisation) -> Realisation {
-    match of {
-        LeaseRealisation::HostDirect => Realisation::HostDirect,
-        LeaseRealisation::DockerPerVessel => Realisation::DockerPerVessel,
-        LeaseRealisation::Drydock => Realisation::Drydock,
-    }
 }
 
 /// `view` as a reader sees it.
