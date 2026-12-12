@@ -509,7 +509,12 @@ mod live {
                             .device
                             .read_pixels(&texture, &[(&ready, descriptor.fence_value)], Duration::from_secs(2))
                             .unwrap();
-                        if pixels.chunks_exact(4).all(|pixel| pixel == [rgb[2], rgb[1], rgb[0], 255]) {
+                        if pixels
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .all(|pixel| *pixel == [rgb[2], rgb[1], rgb[0], 255])
+                        {
                             return Some((descriptor.width, descriptor.height));
                         }
                     }

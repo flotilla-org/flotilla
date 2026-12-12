@@ -147,7 +147,7 @@ mod consumer {
     fn uniform(pixels: &[u8]) -> Option<&'static str> {
         FIXTURE_COLOURS
             .into_iter()
-            .find(|(_, bgra)| pixels.chunks_exact(4).all(|pixel| pixel == bgra))
+            .find(|(_, bgra)| pixels.as_chunks::<4>().0.iter().all(|pixel| pixel == bgra))
             .map(|(name, _)| name)
     }
 
@@ -213,7 +213,7 @@ mod consumer {
             }
         }
         let row = |y: usize| &pixels[y * width * 4..(y + 1) * width * 4];
-        let row_runs = line_runs((0..height).map(|y| uniform_line(row(y).chunks_exact(4))));
+        let row_runs = line_runs((0..height).map(|y| uniform_line(row(y).as_chunks::<4>().0.iter().map(|pixel| pixel.as_slice()))));
         let column_runs = line_runs((0..width).map(|x| uniform_line((0..height).map(|y| &row(y)[x * 4..x * 4 + 4]))));
         let two_runs = |runs: &Option<Runs>| runs.as_ref().is_some_and(|runs| runs.len() == 2);
         let (box_width, box_height) = (right.saturating_sub(left), bottom.saturating_sub(top));
@@ -261,7 +261,9 @@ mod consumer {
 
     fn save_png(path: &Path, pixels: &[u8], width: u32, height: u32) -> Result<(), String> {
         let rgba: Vec<u8> = pixels
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .flat_map(|pixel| [pixel[2], pixel[1], pixel[0], pixel[3]])
             .collect();
         image::save_buffer(path, &rgba, width, height, image::ExtendedColorType::Rgba8).map_err(|error| error.to_string())
