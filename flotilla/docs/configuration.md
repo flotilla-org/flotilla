@@ -598,7 +598,10 @@ requires a separate daemon credential declaration and this host configuration.
 ## Blob stores
 
 Every daemon stores blobs by SHA-256 beneath its state directory in
-`blobs/sha256/`. A fleet store is optional. To replicate local blobs to one or
+`blobs/sha256/`. A blob a daemon's own tiers miss, such as the brief of a convoy
+admitted at its project's home whose vessel runs here, is read from the homes it
+links through their front doors and kept locally. A fleet store is optional. To
+replicate local blobs to one or
 more S3-compatible stores, add an entry per store to the daemon's
 `~/.config/flotilla/daemon.toml`:
 
