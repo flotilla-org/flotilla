@@ -138,8 +138,8 @@ pub trait RepositoryInspector: Send + Sync {
     /// (#4792), whose repository is the checkout's.
     async fn inspect_project_declaration(&self, path: &Path) -> Result<ProjectDeclarationInspection, String> {
         let repository = self.inspect_path(path, None).await?;
-        let physical = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        let directory = declaration_directory_in(&physical(&repository.checkout.path), &physical(path))?;
+        let physical = |path: &Path| std::fs::canonicalize(path).map_err(|error| format!("resolve {}: {error}", path.display()));
+        let directory = declaration_directory_in(&physical(&repository.checkout.path)?, &physical(path)?)?;
         let declaration_path = repository.checkout.path.join(flotilla_charter::project_declaration::declaration_file(directory.as_deref()));
         let yaml = std::fs::read_to_string(&declaration_path).map_err(|error| format!("read {}: {error}", declaration_path.display()))?;
         Ok(ProjectDeclarationInspection { commit: repository.checkout.git_ref.clone(), repository, yaml, directory })
