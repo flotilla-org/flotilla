@@ -47,7 +47,6 @@ pub fn dispatch(cmd: Command, app: &mut App, pending_ctx: Option<PendingActionCo
     }
 
     let attach = match &cmd.action {
-        CommandAction::ConvoyStart { .. } if app.viewer_args.is_none() => false,
         CommandAction::ConvoyStart { intent } => match intent.auto_attach {
             ConvoyAutoAttach::Always => true,
             ConvoyAutoAttach::Never => false,
@@ -74,7 +73,7 @@ pub fn handle_dispatch_completion(
         return;
     }
     if let Some(convoy) = app.local_attach_effects.acknowledge(&result, attach) {
-        app.pending_attach = Some(convoy);
+        app.pending_attach = Some(super::PendingAttach::started_convoy(convoy));
     }
     if pending_ctx.is_some() {
         debug_assert!(app.pending_dispatch_acks > 0, "pending-action acknowledgement without a tracked dispatch");

@@ -1,7 +1,7 @@
 use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use flotilla_protocol::{CommandAction, ConvoyStartIntent, HostName, IssueSelector, NodeId};
 
-use super::{ui_state::PendingActionContext, App};
+use super::{ui_state::PendingActionContext, App, PendingAttach};
 use crate::{
     app::{ui_state::ProjectIssueStartContext, view_kind::binding_mode},
     binding_table::{BindingModeId, KeyBindingMode},
@@ -145,6 +145,10 @@ impl App {
 
     pub(super) fn execute_table_intent(&mut self, intent: TableIntent) {
         let (mut command, host) = match intent {
+            TableIntent::Attach { reference } => {
+                self.pending_attach = Some(PendingAttach { reference, follow: false });
+                return;
+            }
             TableIntent::OpenChangeRequest { id, repository_key, host } => {
                 let Some(repo_identity) = self
                     .model

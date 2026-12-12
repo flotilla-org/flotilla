@@ -25,9 +25,9 @@ static ATTACH_PANIC_HOOK: Once = Once::new();
 #[cfg(unix)]
 static ATTACH_SIGNAL_HANDLER: Once = Once::new();
 
-/// Leave the TUI to view `convoy` with `flotilla attach --follow`, reaching the daemon through
-/// `options`, then restore it when the viewer ends.
-pub fn run_temporary_attach(options: &[OsString], convoy: &str) -> (ratatui::DefaultTerminal, Result<(), String>) {
+/// Leave the TUI to view `reference` with `flotilla attach`, following it when `follow`, reaching
+/// the daemon through `options`, then restore it when the viewer ends.
+pub fn run_temporary_attach(options: &[OsString], reference: &str, follow: bool) -> (ratatui::DefaultTerminal, Result<(), String>) {
     restore_terminal();
     let result = flotilla_client::sibling::running_binary()
         .and_then(|binary| {
@@ -37,12 +37,21 @@ pub fn run_temporary_attach(options: &[OsString], convoy: &str) -> (ratatui::Def
         .and_then(|flotilla| {
             let status = Command::new(&flotilla)
                 .args(options)
-                .args(["attach", "--follow", convoy])
+                .args(attach_args(reference, follow))
                 .status()
                 .map_err(|error| format!("could not start {}: {error}", flotilla.display()))?;
-            status.success().then_some(()).ok_or_else(|| format!("flotilla attach {convoy} exited with status {status}"))
+            status.success().then_some(()).ok_or_else(|| format!("flotilla attach {reference} exited with status {status}"))
         });
     (reinitialize_terminal(), result)
+}
+
+fn attach_args(reference: &str, follow: bool) -> Vec<&str> {
+    let mut args = vec!["attach"];
+    if follow {
+        args.push("--follow");
+    }
+    args.push(reference);
+    args
 }
 
 /// Install a panic hook that restores the terminal before printing the panic.
@@ -102,4 +111,15 @@ pub fn suspend_and_resume() -> ratatui::DefaultTerminal {
     }
     // Resumed — re-initialise terminal
     reinitialize_terminal()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::attach_args;
+
+    #[test]
+    fn attach_follows_only_when_asked() {
+        assert_eq!(attach_args("tables@flotilla", true), ["attach", "--follow", "tables@flotilla"]);
+        assert_eq!(attach_args("host:kiwi/terminal:scratch", false), ["attach", "host:kiwi/terminal:scratch"]);
+    }
 }

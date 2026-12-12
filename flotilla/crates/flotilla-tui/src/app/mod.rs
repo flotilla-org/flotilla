@@ -494,12 +494,25 @@ pub struct App {
     /// Set when the open-view set changed and the daemon subscription no
     /// longer matches it. The event loop re-subscribes and clears this.
     pub subscriptions_dirty: bool,
-    /// A convoy this TUI started, waiting for the event loop to leave raw
-    /// mode, view it with `flotilla attach --follow`, and then restore the TUI.
-    pub pending_attach: Option<String>,
-    /// The `flotilla` options that reach this TUI's daemon, passed to the viewer it runs; none
-    /// when the daemon is another host's, whose sessions this host's viewer does not reach.
-    pub viewer_args: Option<Vec<std::ffi::OsString>>,
+    /// A terminal to view, waiting for the event loop to leave raw mode, run
+    /// `flotilla attach` on it, and then restore the TUI.
+    pub pending_attach: Option<PendingAttach>,
+    /// The `flotilla` options that reach this TUI's daemon, passed to the viewer it runs.
+    pub viewer_args: Vec<std::ffi::OsString>,
+}
+
+/// What `flotilla attach` is to view: `reference`, following it to its next launch when `follow`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingAttach {
+    pub reference: String,
+    pub follow: bool,
+}
+
+impl PendingAttach {
+    /// A convoy this TUI started, followed as it starts its sessions.
+    pub fn started_convoy(convoy: String) -> Self {
+        Self { reference: convoy, follow: true }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -600,7 +613,7 @@ impl App {
             query_seqs: HashMap::new(),
             subscriptions_dirty: true,
             pending_attach: None,
-            viewer_args: None,
+            viewer_args: Vec::new(),
             local_attach_effects: LocalAttachEffects::default(),
         }
     }
@@ -1103,7 +1116,7 @@ impl App {
                         _ => None,
                     };
                     if let Some(convoy) = self.local_attach_effects.finish(command_id, started) {
-                        self.pending_attach = Some(convoy);
+                        self.pending_attach = Some(PendingAttach::started_convoy(convoy));
                     }
                     executor::handle_result(result.clone(), self);
                     if let Some(ctx) = project_issue_start {
@@ -1460,7 +1473,7 @@ mod command_effect_tests {
         initiator.local_attach_effects.begin();
         executor::handle_dispatch_completion(initiator.session_id, Ok(42), None, true, &mut initiator);
         broadcast_convoy_start(&mut initiator);
-        assert!(initiator.pending_attach.is_some());
+        assert_eq!(initiator.pending_attach, Some(PendingAttach { reference: "codex-auth-fail-loud".into(), follow: true }));
     }
 
     #[test]
@@ -1470,6 +1483,6 @@ mod command_effect_tests {
         broadcast_convoy_start(&mut initiator);
         assert!(initiator.pending_attach.is_none());
         executor::handle_dispatch_completion(initiator.session_id, Ok(42), None, true, &mut initiator);
-        assert!(initiator.pending_attach.is_some());
+        assert_eq!(initiator.pending_attach, Some(PendingAttach { reference: "codex-auth-fail-loud".into(), follow: true }));
     }
 }

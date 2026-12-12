@@ -4345,6 +4345,7 @@ dependencies = [
  "crokey",
  "crossterm",
  "dirs",
+ "flotilla-address",
  "flotilla-build-features",
  "flotilla-build-features-async",
  "flotilla-build-features-base",
