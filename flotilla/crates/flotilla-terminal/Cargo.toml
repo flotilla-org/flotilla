@@ -35,7 +35,7 @@ flotilla-discovery-testkit = { path = "../flotilla-discovery-testkit" }
 flotilla-environment = { path = "../flotilla-environment" }
 flotilla-replay-testkit = { path = "../flotilla-replay-testkit" }
 tempfile.workspace = true
-hegeltest = "=0.48.1"
+hegeltest = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 
 [target.'cfg(unix)'.dev-dependencies]

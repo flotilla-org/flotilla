@@ -20,7 +20,7 @@ urlencoding.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 [dev-dependencies]
-hegeltest = "=0.48.1"
+hegeltest = { workspace = true }
 flotilla-replay-testkit = { path = "../flotilla-replay-testkit" }
 flotilla-build-features-logging = { path = "../flotilla-build-features-logging" }
 tempfile.workspace = true

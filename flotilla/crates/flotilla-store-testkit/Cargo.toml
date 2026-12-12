@@ -32,7 +32,7 @@ flotilla-read-surface = { path = "../flotilla-read-surface" }
 flotilla-build-features-logging = { path = "../flotilla-build-features-logging" }
 tracing.workspace = true
 serde_yml = "0.0.12"
-hegeltest = "=0.48.1"
+hegeltest = { workspace = true }
 tempfile = "3"
 tracing-subscriber = { version = "0.3", features = ["fmt"] }
 

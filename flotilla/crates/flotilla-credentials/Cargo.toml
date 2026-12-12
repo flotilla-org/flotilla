@@ -53,7 +53,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
 bytes = { workspace = true }
 http = { workspace = true }
-hegeltest = "=0.48.1"
+hegeltest = { workspace = true }
 
 [lints]
 workspace = true

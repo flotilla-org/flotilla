@@ -720,7 +720,19 @@ impl VesselAgent for Arc<AgentRunner> {
                             // observes viewer loss and releases its controller seat.
                             let (mut vr, mut vw) = tokio::io::split(&mut viewer);
                             let (mut gr, mut gw) = tokio::io::split(&mut stream);
-                            tokio::select! { _ = tokio::io::copy(&mut vr, &mut gw) => {}, _ = tokio::io::copy(&mut gr, &mut vw) => {} }
+                            // EOF from the guest ends the forward at once. EOF from the viewer is passed on
+                            // to the guest, which is given a moment to answer it, so the viewer's last
+                            // bytes are delivered before the streams close.
+                            let down = tokio::io::copy(&mut gr, &mut vw);
+                            tokio::pin!(down);
+                            let up = async {
+                                let _ = tokio::io::copy(&mut vr, &mut gw).await;
+                                let _ = tokio::io::AsyncWriteExt::shutdown(&mut gw).await;
+                            };
+                            tokio::select! {
+                                _ = &mut down => {}
+                                _ = up => { let _ = tokio::time::timeout(Duration::from_secs(1), &mut down).await; }
+                            }
                         }
                     }
                 });

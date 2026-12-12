@@ -49,7 +49,7 @@ flotilla-store-testkit = { path = "../flotilla-store-testkit" }
 flotilla-discovery-testkit = { path = "../flotilla-discovery-testkit" }
 tokio = { workspace = true, features = ["test-util"] }
 serde = { workspace = true }
-hegeltest = "=0.48.1"
+hegeltest = { workspace = true }
 tempfile = { workspace = true }
 
 [lints]
