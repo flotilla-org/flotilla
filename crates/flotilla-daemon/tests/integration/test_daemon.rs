@@ -312,10 +312,10 @@ async fn a_crew_members_row_shows_its_agent_session_at_another_home() {
 #[tokio::test(start_paused = true)]
 async fn another_homes_convoy_and_session_are_rows_here_and_its_changes_reach_a_watch() {
     // Fleet hosts trust each other's Tender: either may observe a forge source the other asks about.
-    let (a, b) = tokio::join!(
-        TestDaemon::builder().settings("host_name = \"tables-a\"\n").tender(true).start(),
-        TestDaemon::builder().settings("host_name = \"tables-b\"\n").tender(true).start()
-    );
+    // a starts first, so its copy of the Fleet project is the earliest and a is the project's home.
+    let a = TestDaemon::builder().settings("host_name = \"tables-a\"\n").tender(true).start().await;
+    tokio::time::advance(std::time::Duration::from_secs(1)).await;
+    let b = TestDaemon::builder().settings("host_name = \"tables-b\"\n").tender(true).start().await;
     TestDaemon::trust(&a, &b).await;
     // Read before the peering, while a holds only its own Host.
     let a_home = home(&a).await;
