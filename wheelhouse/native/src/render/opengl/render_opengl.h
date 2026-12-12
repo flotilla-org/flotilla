@@ -355,6 +355,12 @@ struct R_OGL_State
   GLuint mesh_vao;    // the mesh pass's vertex and instance attributes
   R_OGL_Buffer *free_buffer;
   R_OGL_InstanceRing instance_ring;
+  GLuint blur_surface_fbo; // a surface target attached for a blur pass to write back to
+  R_OGL_RenderTarget blur_scratch[R_BLUR_SCRATCH_SLOT_COUNT]; // a surface blur's scratch, one per surface size
+  Vec2S32 blur_scratch_size[R_BLUR_SCRATCH_SLOT_COUNT];
+  U64 blur_scratch_used[R_BLUR_SCRATCH_SLOT_COUNT];
+  U64 blur_scratch_clock;
+  R_AdapterInfo adapter; // GL_RENDERER, read once at r_init
 };
 
 ////////////////////////////////

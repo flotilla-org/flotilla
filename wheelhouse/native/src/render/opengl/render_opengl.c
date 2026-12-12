@@ -280,6 +280,75 @@ r_ogl_blur(R_PassParams_Blur *params, F32 backing_scale, Vec2F32 viewport_dim, V
   glDisable(GL_SCISSOR_TEST);
 }
 
+// A scratch target the size of a surface, for a blur of it: kept by size, as
+// a window keeps its stage's, so a surface blurred every frame allocates once.
+internal R_OGL_RenderTarget *
+r_ogl_blur_scratch_from_size(Vec2S32 size)
+{
+  B32 hit = 0;
+  U64 idx = r_core_blur_scratch_slot(r_ogl_state->blur_scratch_size, r_ogl_state->blur_scratch_used,
+                                     &r_ogl_state->blur_scratch_clock, size, &hit);
+  R_OGL_RenderTarget *result = &r_ogl_state->blur_scratch[idx];
+  if(!hit)
+  {
+    if(result->fbo == 0)
+    {
+      glGenFramebuffers(1, &result->fbo);
+      glGenTextures(1, &result->color_texture);
+    }
+    glBindFramebufferScope(GL_FRAMEBUFFER, result->fbo)
+      glBindTextureScope(GL_TEXTURE_2D, result->color_texture)
+    {
+      glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, Max(size.x, 1), Max(size.y, 1), 0, GL_RGBA, GL_HALF_FLOAT, 0);
+      glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, result->color_texture, 0);
+      // A failed allocation leaves the slot free, so the next blur of this
+      // size retries it rather than taking a texture with no storage.
+      if(glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+      {
+        r_ogl_state->blur_scratch_used[idx] = 0;
+      }
+    }
+  }
+  return result;
+}
+
+// A blur pass: of its surface target in place, through a scratch target the
+// size of the surface, so it sees only the surface's contents, clamped at its
+// edge; else of the stage. Leaves the viewport on the stage's pixel_dim.
+internal void
+r_ogl_blur_pass(R_PassParams_Blur *params, F32 backing_scale, Vec2F32 viewport_dim, Vec2S32 pixel_dim,
+                R_OGL_RenderTarget *stage, R_OGL_RenderTarget *stage_scratch)
+{
+  if(r_handle_match(params->target, r_handle_zero()))
+  {
+    r_ogl_blur(params, backing_scale, viewport_dim, pixel_dim, stage, stage_scratch);
+    return;
+  }
+  R_OGL_Tex2D *target = r_ogl_tex2d_from_handle(params->target);
+  if(params->preserve || target == 0 || target->id == 0)
+  {
+    return;
+  }
+  if(r_ogl_state->blur_surface_fbo == 0)
+  {
+    glGenFramebuffers(1, &r_ogl_state->blur_surface_fbo);
+  }
+  glBindFramebufferScope(GL_FRAMEBUFFER, r_ogl_state->blur_surface_fbo)
+  {
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target->id, 0);
+  }
+  F32 scale = 1.f;
+  R_PassParams_Blur local = r_core_blur_params_in_surface(params, target->size, &scale);
+  R_OGL_RenderTarget surface = {r_ogl_state->blur_surface_fbo, target->id};
+  r_ogl_blur(&local, scale, dim_2f32(params->target_rect), target->size, &surface, r_ogl_blur_scratch_from_size(target->size));
+  // Detached, so the fbo never names a surface texture released after this.
+  glBindFramebufferScope(GL_FRAMEBUFFER, r_ogl_state->blur_surface_fbo)
+  {
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+  }
+  glViewport(0, 0, pixel_dim.x, pixel_dim.y);
+}
+
 // (Re)makes a Geo3D target: 8-bit colour, as Metal's, and a 24-bit depth
 // texture, both size pixels.
 internal void
@@ -519,6 +588,22 @@ r_init(CmdLine *cmdln)
 #define X(name, r, p) name = (name##_FunctionType *)r_ogl_os_load_procedure(#name);
   R_OGL_ProcedureXList
 #undef X
+  
+  //- the adapter: Mesa's CPU rasterizers name themselves in GL_RENDERER, and
+  // the shell caps glass at tint on them (shell_glass.h)
+  {
+    char *renderer_cstr = (char *)glGetString(GL_RENDERER);
+    String8 renderer = renderer_cstr ? str8_cstring(renderer_cstr) : str8_zero();
+    MemoryCopy(r_ogl_state->adapter.description, renderer.str, Min(renderer.size, sizeof(r_ogl_state->adapter.description)-1));
+    String8 software[] = {str8_lit("llvmpipe"), str8_lit("softpipe"), str8_lit("swrast")};
+    for EachElement(idx, software)
+    {
+      if(str8_find_needle(renderer, 0, software[idx], StringMatchFlag_CaseInsensitive) < renderer.size)
+      {
+        r_ogl_state->adapter.software = 1;
+      }
+    }
+  }
   
   //- rjf: build all shaders
   for EachEnumVal(R_OGL_ShaderKind, k)
@@ -1366,7 +1451,7 @@ r_window_submit(WM_Window window, R_Handle window_equip, R_PassList *passes)
       //
       case R_PassKind_Blur:
       {
-        r_ogl_blur(pass->params_blur, backing_scale, viewport_dim, pixel_dim, &w->stage_target, &w->stage_scratch_target);
+        r_ogl_blur_pass(pass->params_blur, backing_scale, viewport_dim, pixel_dim, &w->stage_target, &w->stage_scratch_target);
       }break;
       
       
@@ -1424,8 +1509,8 @@ r_pass_list_readback(Arena *arena, Vec2S32 size, R_PassList *passes)
           if(pass->kind == R_PassKind_Blur && pass->params_blur != 0 &&
              r_ogl_state->shaders[R_OGL_ShaderKind_Blur] != 0)
           {
-            // Blur the stage in place, as window submission does, through a
-            // scratch target made the first time a blur needs one.
+            // Blur the stage (or a surface) in place, as window submission
+            // does, through a scratch target made the first time a blur needs one.
             if(scratch.fbo == 0)
             {
               glGenFramebuffers(1, &scratch.fbo);
@@ -1437,7 +1522,7 @@ r_pass_list_readback(Arena *arena, Vec2S32 size, R_PassList *passes)
                 glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, scratch.color_texture, 0);
               }
             }
-            r_ogl_blur(pass->params_blur, 1.f, viewport_dim, size, &stage, &scratch);
+            r_ogl_blur_pass(pass->params_blur, 1.f, viewport_dim, size, &stage, &scratch);
             continue;
           }
           if(pass->kind == R_PassKind_Geo3D && pass->params_geo3d != 0)
@@ -1520,6 +1605,7 @@ r_hook R_AdapterInfo
 r_adapter_info(void)
 {
   R_AdapterInfo info = {0};
+  if(r_ogl_state != 0) { info = r_ogl_state->adapter; }
   return info;
 }
 

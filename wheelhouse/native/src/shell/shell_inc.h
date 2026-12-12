@@ -5,6 +5,7 @@
 #define SHELL_INC_H
 
 #include "shell_popup_slots.h"
+#include "shell_glass.h"
 #include "shell_core.h"
 #include "shell_commands.h"
 #include "shell_eval.h"

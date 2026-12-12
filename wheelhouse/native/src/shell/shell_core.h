@@ -1051,6 +1051,7 @@ struct RD_State
   B32 palette_at_launch;
   RD_FrameMetrics *frame_metrics;
   RD_FrameReplay frame_replay;
+  B32 glass_software_renderer; // GL rasterizes on the CPU (r_adapter_info, read once at launch)
   B32 preview_render_budget;
   B32 preview_surface_budget;
   B32 preview_refresh_budget; // terminal previews rebuild at render admission's rate
@@ -1453,6 +1454,8 @@ internal String8 rd_default_setting_from_names(String8 schema_name, String8 sett
 
 internal String8 rd_setting_from_name(String8 name);
 internal B32 rd_setting_b32_from_name(String8 name);
+internal RD_GlassLevel rd_glass_level(UI_Theme *theme);
+internal void rd_glass_migrate_cfg(CFG_Node *root);
 internal U64 rd_setting_u64_from_name(String8 name);
 internal F32 rd_setting_f32_from_name(String8 name);
 

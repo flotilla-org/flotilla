@@ -63,7 +63,7 @@ def application(popup_windows):
                                         [workspace_seed.terminal("read line")], size=(560, 440))
         (dashboard / "id").write_text("popup")
         user = directory / "user"
-        user.write_text(f'// uishell 0.1.0 user file\n\npopup_windows: {int(popup_windows)}\nopaque_backgrounds: 1\n')
+        user.write_text(f'// uishell 0.1.0 user file\n\npopup_windows: {int(popup_windows)}\nglass: off\n')
         endpoint = directory / "automation.sock"
         with tempfile.TemporaryFile(mode="w+") as log:
             process = subprocess.Popen(

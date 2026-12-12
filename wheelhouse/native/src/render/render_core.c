@@ -279,6 +279,53 @@ r_core_blur_pass(R_CoreBlurUniforms *uniforms, R_PassParams_Blur *params, Axis2 
   }
 }
 
+// A blur of a surface target, in the target's own points: its rect and clip
+// moved to the target's top-left, so it blurs the target in place as a
+// window's blur does its stage. out_scale is the target's pixels per point.
+internal R_PassParams_Blur
+r_core_blur_params_in_surface(R_PassParams_Blur *params, Vec2S32 target_size, F32 *out_scale)
+{
+  R_PassParams_Blur result = *params;
+  Vec2F32 origin = params->target_rect.p0;
+  Vec2F32 target_dim = dim_2f32(params->target_rect);
+  result.rect = shift_2f32(params->rect, v2f32(-origin.x, -origin.y));
+  if(params->clip.x0 != 0 || params->clip.y0 != 0 || params->clip.x1 != 0 || params->clip.y1 != 0)
+  {
+    result.clip = shift_2f32(params->clip, v2f32(-origin.x, -origin.y));
+    // An all-zero clip reads as none; an empty one must still blur nothing.
+    if(result.clip.x0 == 0 && result.clip.y0 == 0 && result.clip.x1 == 0 && result.clip.y1 == 0)
+    {
+      result.clip = r2f32p(-1, -1, -1, -1);
+    }
+  }
+  // Surfaces are allocated at one scale on both axes (rd_workspace_surface_size).
+  *out_scale = (target_dim.x > 0 ? (F32)target_size.x/target_dim.x : 1.f);
+  return result;
+}
+
+// The scratch slot for a surface of `size`: the one holding that size, else
+// the least recently used (an empty one first), which the caller remakes.
+internal U64
+r_core_blur_scratch_slot(Vec2S32 *sizes, U64 *last_used, U64 *clock, Vec2S32 size, B32 *out_hit)
+{
+  U64 result = 0;
+  *out_hit = 0;
+  for(U64 idx = 0; idx < R_BLUR_SCRATCH_SLOT_COUNT; idx += 1)
+  {
+    if(last_used[idx] != 0 && sizes[idx].x == size.x && sizes[idx].y == size.y)
+    {
+      result = idx;
+      *out_hit = 1;
+      break;
+    }
+    if(last_used[idx] < last_used[result]) { result = idx; }
+  }
+  *clock += 1;
+  last_used[result] = *clock;
+  sizes[result] = size;
+  return result;
+}
+
 // Where a Geo3D pass's colour target lands. viewport is the pass's rect in
 // window points. The destination is that rect in the target (the stage, or a
 // surface whose top-left is at target_origin), in target_scale pixels per

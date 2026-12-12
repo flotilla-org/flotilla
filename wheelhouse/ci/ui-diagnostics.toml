@@ -220,6 +220,19 @@ os = ["macos"]
 command = "timeout 120s xvfb-run -a python3 tools/test-x11-popup.py"
 os = ["linux"]
 
+# Glass levels and caps on a menu, and the old keys' migration (#923). Xvfb's
+# GL is llvmpipe, which caps glass at tint.
+[[diagnostic]]
+flag = "glass"
+prefix = "glass"
+args = ["--glass_expect_software:1"]
+os = ["linux"]
+
+[[diagnostic]]
+flag = "glass"
+prefix = "glass"
+os = ["macos", "windows"]
+
 # Menus in popup windows past the window's edge: clicked there (#851), and
 # see-through with clicks on their shadow left to the app below (#875, #876).
 # Keep it last: it narrows the window, and the presentation it saves is the

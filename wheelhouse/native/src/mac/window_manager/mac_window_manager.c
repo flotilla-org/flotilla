@@ -2348,3 +2348,15 @@ wm_reduce_motion(void)
 {
   return [[NSWorkspace sharedWorkspace] accessibilityDisplayShouldReduceMotion];
 }
+
+internal B32
+wm_reduce_transparency(void)
+{
+  return [[NSWorkspace sharedWorkspace] accessibilityDisplayShouldReduceTransparency];
+}
+
+internal B32
+wm_increase_contrast(void)
+{
+  return [[NSWorkspace sharedWorkspace] accessibilityDisplayShouldIncreaseContrast];
+}

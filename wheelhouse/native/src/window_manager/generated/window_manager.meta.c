@@ -69,6 +69,8 @@ internal String8 wm_graphical_pick_file(Arena *arena, String8 initial_path) { re
 internal void wm_show_in_filesystem_ui(String8 path) { return wm_backend->show_in_filesystem_ui(path); }
 internal void wm_open_in_browser(String8 url) { return wm_backend->open_in_browser(url); }
 internal B32 wm_reduce_motion(void) { return wm_backend->reduce_motion( ); }
+internal B32 wm_reduce_transparency(void) { return wm_backend->reduce_transparency( ); }
+internal B32 wm_increase_contrast(void) { return wm_backend->increase_contrast( ); }
 #endif
 C_LINKAGE_BEGIN
 String8 wm_key_display_name_table[143] =

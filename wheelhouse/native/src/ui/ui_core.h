@@ -240,6 +240,7 @@ struct UI_Theme
   UI_ThemePattern *patterns;
   U64 patterns_count;
   U64 hash;
+  String8 glass; // the theme's `glass` level for floating surfaces; empty leaves the shell's default
 };
 
 typedef struct UI_ThemeScopeNode UI_ThemeScopeNode;

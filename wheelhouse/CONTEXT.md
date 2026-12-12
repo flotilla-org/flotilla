@@ -267,6 +267,10 @@ _Avoid_: Texture (the raw resource), framebuffer, transport names (e.g. jackstay
 The declarative visual parameter set the shell applies to what it draws — colors today, extending to metrics, density, assets, and post-effects on **View Surfaces**. Attached per **Workspace** ("mood per workspace") with a user-level default.
 _Avoid_: Skin, metaphor view, layout
 
+**Glass**:
+The quality cap for floating surfaces (menus, hover cards, a **View**'s bars): `off < tint < blur < liquid`. The **Theme** sets the default and the user's `glass` setting replaces it either way; a software GL renderer, reduce transparency and increase contrast only lower it. A blurred surface inside a **View Surface** blurs that surface's own content.
+_Avoid_: Background blur, opaque backgrounds (the settings it replaced)
+
 **Metaphor View**:
 A **View** that presents the shared model — sessions, **Entry Metadata**, the **Grouping Projection** — through an alternative representation (map, RTS, dashboard, aquarium). Supplied by a **Content Provider**, typically an external process (e.g. Godot or a small custom engine), and able to embed live **View Surfaces** such as terminals inside itself.
 _Avoid_: Theme, skin, easter egg

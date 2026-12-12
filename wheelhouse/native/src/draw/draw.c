@@ -481,6 +481,13 @@ dr_blur(Rng2F32 rect, F32 blur_size, F32 corner_radius)
   params->corner_radii[Corner_01] = corner_radius;
   params->corner_radii[Corner_10] = corner_radius;
   params->corner_radii[Corner_11] = corner_radius;
+  // blur the open surface in place, if any (otherwise the window's stage);
+  // the next draw's UI pass carries on into that surface (dr_ui_pass)
+  if(bucket->top_surface != 0)
+  {
+    params->target = bucket->top_surface->target;
+    params->target_rect = bucket->top_surface->rect;
+  }
   return params;
 }
 
@@ -841,6 +848,18 @@ dr_surface_end_cached(U64 *io_content_hash, B32 force_render, B32 shape_only, U6
         }
         continue;
       }
+      //- blurs of this surface: what's behind them is the surface's own
+      // content, hashed with it, so only where and how much they blur
+      if(pass_n->v.kind == R_PassKind_Blur &&
+         r_handle_match(pass_n->v.params_blur->target, node->target))
+      {
+        R_PassParams_Blur *blur_params = pass_n->v.params_blur;
+        hash = u64_hash_from_seed_str8(hash, str8_struct(&blur_params->rect));
+        hash = u64_hash_from_seed_str8(hash, str8_struct(&blur_params->clip));
+        hash = u64_hash_from_seed_str8(hash, str8_struct(&blur_params->blur_size));
+        hash = u64_hash_from_seed_str8(hash, str8_struct(&blur_params->corner_radii));
+        continue;
+      }
       if(pass_n->v.kind != R_PassKind_UI)
       {
         continue;
@@ -900,6 +919,12 @@ dr_surface_end_cached(U64 *io_content_hash, B32 force_render, B32 shape_only, U6
         if(pass_n->v.kind == R_PassKind_Geo3D && r_handle_match(pass_n->v.params_geo3d->target, node->target))
         {
           pass_n->v.params_geo3d->preserve = 1;
+        }
+        // the preserved content is already blurred; blurring it again would
+        // blur it more each frame
+        if(pass_n->v.kind == R_PassKind_Blur && r_handle_match(pass_n->v.params_blur->target, node->target))
+        {
+          pass_n->v.params_blur->preserve = 1;
         }
       }
     }

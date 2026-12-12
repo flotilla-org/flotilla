@@ -458,5 +458,10 @@ internal void           wm_open_in_browser(String8 url);
 // The system asks for less motion (macOS Reduce Motion, Windows client
 // area animations off); animations that move things should cut instead.
 internal B32            wm_reduce_motion(void);
+// The system asks for less transparency (macOS Reduce Transparency, Windows
+// transparency effects off), or for more contrast (macOS Increase Contrast,
+// Windows high contrast); glass is capped for them (shell_glass.h).
+internal B32            wm_reduce_transparency(void);
+internal B32            wm_increase_contrast(void);
 
 #endif // WINDOW_MANAGER_H

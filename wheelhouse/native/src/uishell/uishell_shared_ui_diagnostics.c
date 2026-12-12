@@ -977,6 +977,149 @@ uishell_check_view_surface_effects(U32 *failures)
   scratch_end(scratch);
 }
 
+// #923: a blur inside a View Surface blurs that surface in place, and what is
+// drawn after it lands in the surface. The stage is green; the surface holds
+// grey stripes, a blur at its left edge, then a red bar reaching past its
+// right edge. In the composite the blur has averaged the stripes without a
+// trace of the green stage (it sees only the surface, clamped at its edge),
+// stripes outside it keep their contrast, and the red bar stops at the
+// surface's edge. At 2x the surface has twice the stage's pixels per point.
+// Then the surface is cached: the same draw again is unchanged, preserves the
+// blur with the rest (so it isn't blurred twice) and reads back the same; a
+// moved or resized blur changes it.
+internal B32
+uishell_surface_blur_draw(R_Handle target, Rng2F32 view_rect, Rng2F32 blur_rect, F32 blur_size, U64 *io_hash)
+{
+  dr_rect(r2f32p(0, 0, 96, 64), v4f32(0, 1, 0, 1), 0, 0, 0);
+  dr_surface_begin(target, view_rect);
+  for(F32 x = view_rect.x0; x < view_rect.x1; x += 1)
+  {
+    F32 v = (F32)((S32)x & 1);
+    dr_rect(r2f32p(x, view_rect.y0, x + 1, view_rect.y1), v4f32(v, v, v, 1), 0, 0, 0);
+  }
+  dr_blur(blur_rect, blur_size, 4);
+  dr_rect(r2f32p(64, 20, 100, 30), v4f32(1, 0, 0, 1), 0, 0, 0);
+  B32 changed = 1;
+  if(io_hash != 0) { changed = dr_surface_end_composite_cached(io_hash, 0); }
+  else { dr_surface_end_composite(); }
+  return changed;
+}
+
+internal B32
+uishell_surface_blur_preserved(DR_Bucket *bucket)
+{
+  B32 result = 0;
+  for(R_PassNode *p = bucket->passes.first; p != 0; p = p->next)
+  {
+    if(p->v.kind == R_PassKind_Blur) { result = !r_handle_match(p->v.params_blur->target, r_handle_zero()) && p->v.params_blur->preserve; }
+  }
+  return result;
+}
+
+internal void
+uishell_check_surface_blur(U32 *failures)
+{
+  Temp scratch = scratch_begin(0, 0);
+  String8 backend = r_backend_name();
+  Vec2S32 size = v2s32(96, 64);
+  Rng2F32 view_rect = r2f32p(16, 8, 80, 56);
+  Rng2F32 blur_rect = r2f32p(16, 16, 56, 48);
+  for(S32 scale = 1; scale <= 2; scale += 1)
+  {
+    R_Handle target = r_tex2d_alloc_render_target(v2s32(64*scale, 48*scale));
+    R_Readback first = {0};
+    U64 hash = 0;
+    struct { char *label; Rng2F32 blur_rect; F32 blur_size; B32 changed; } frames[] =
+    {
+      {"first draw", blur_rect, 8, 1},
+      {"same draw, cached", blur_rect, 8, 0},
+      {"blur moved", shift_2f32(blur_rect, v2f32(4, 0)), 8, 1},
+      {"blur resized", shift_2f32(blur_rect, v2f32(4, 0)), 6, 1},
+    };
+    for EachElement(frame_idx, frames)
+    {
+      DR_Bucket *bucket = dr_bucket_make();
+      B32 changed = 0;
+      DR_BucketScope(bucket) { changed = uishell_surface_blur_draw(target, view_rect, frames[frame_idx].blur_rect, frames[frame_idx].blur_size, &hash); }
+      B32 preserved = uishell_surface_blur_preserved(bucket);
+      R_Readback pixels = r_pass_list_readback(scratch.arena, size, &bucket->passes);
+      B32 ok = (pixels.format == R_Tex2DFormat_BGRA8 && pixels.size.x == size.x && pixels.size.y == size.y &&
+                pixels.data.size >= (U64)size.x*size.y*4);
+      UIImportCheck(ok);
+      if(!ok) { continue; }
+      B32 pass = (changed == frames[frame_idx].changed && preserved == !frames[frame_idx].changed);
+      if(frame_idx == 0)
+      {
+        first = pixels;
+        S32 blurred = uishell_blur_contrast(&pixels, 36, 32);
+        // black and white stripes average to mid grey, not to nothing
+        F32 grey = uishell_rect_semantics_linear(&pixels, 36, 32, 1);
+        S32 stripes = uishell_blur_contrast(&pixels, 70, 44);
+        // the most any pixel of the blur leans green: none came from the stage
+        F32 green = 0;
+        for(S32 y = 17; y < 47; y += 1)
+        for(S32 x = 16; x < 55; x += 1)
+        {
+          green = Max(green, uishell_rect_semantics_linear(&pixels, x, y, 1) - uishell_rect_semantics_linear(&pixels, x, y, 0));
+        }
+        F32 inside_red = uishell_rect_semantics_linear(&pixels, 74, 25, 0);
+        F32 inside_green = uishell_rect_semantics_linear(&pixels, 74, 25, 1);
+        F32 past_red = uishell_rect_semantics_linear(&pixels, 90, 25, 0);
+        F32 past_green = uishell_rect_semantics_linear(&pixels, 90, 25, 1);
+        pass = (pass && blurred < 64 && grey > 0.3f && grey < 0.7f && stripes > 200 && green < 0.05f &&
+                inside_red > 0.8f && inside_green < 0.1f && past_red < 0.1f && past_green > 0.8f);
+        fprintf(stderr, "%.*s surface blur %dx: %s (stripe contrast blurred %d at grey %.2f, unblurred %d; green lean %.2f; "
+                "red bar in the surface rg %.2f %.2f, past it rg %.2f %.2f)\n",
+                str8_varg(backend), scale, pass ? "ok" : "DIFFERS", blurred, grey, stripes, green,
+                inside_red, inside_green, past_red, past_green);
+      }
+      else
+      {
+        if(frame_idx == 1) { pass = pass && MemoryMatch(first.data.str, pixels.data.str, (U64)size.x*size.y*4); }
+        fprintf(stderr, "%.*s surface blur %dx %s: %s (%s, blur %s)\n", str8_varg(backend), scale, frames[frame_idx].label,
+                pass ? "ok" : "DIFFERS", changed ? "redrawn" : "kept", preserved ? "preserved" : "run");
+      }
+      if(!pass) { *failures += 1; }
+    }
+    r_tex2d_release(target);
+  }
+  // More surface sizes than the renderer keeps scratch targets for, blurred
+  // in turn twice over, so every blur past the first few evicts one: each
+  // still blurs its own surface alone.
+  {
+    U32 sizes = R_BLUR_SCRATCH_SLOT_COUNT + 4, worst_blurred = 0;
+    F32 worst_green = 0, worst_grey = 0.5f;
+    for(U32 round = 0; round < 2; round += 1)
+    for(U32 k = 0; k < sizes; k += 1)
+    {
+      Temp temp = temp_begin(scratch.arena);
+      Vec2S32 px = v2s32(64*(8 + (S32)k)/8, 48*(8 + (S32)k)/8);
+      R_Handle target = r_tex2d_alloc_render_target(px);
+      DR_Bucket *bucket = dr_bucket_make();
+      DR_BucketScope(bucket) { uishell_surface_blur_draw(target, view_rect, blur_rect, 8, 0); }
+      R_Readback pixels = r_pass_list_readback(temp.arena, size, &bucket->passes);
+      if(pixels.format == R_Tex2DFormat_BGRA8 && pixels.data.size >= (U64)size.x*size.y*4)
+      {
+        worst_blurred = Max(worst_blurred, (U32)uishell_blur_contrast(&pixels, 36, 32));
+        F32 grey = uishell_rect_semantics_linear(&pixels, 36, 32, 1);
+        if(abs_f32(grey - 0.5f) > abs_f32(worst_grey - 0.5f)) { worst_grey = grey; }
+        worst_green = Max(worst_green, uishell_rect_semantics_linear(&pixels, 17, 32, 1) - uishell_rect_semantics_linear(&pixels, 17, 32, 0));
+      }
+      else
+      {
+        worst_blurred = 255;
+      }
+      r_tex2d_release(target);
+      temp_end(temp);
+    }
+    B32 pass = (worst_blurred < 64 && worst_grey > 0.3f && worst_grey < 0.7f && worst_green < 0.05f);
+    if(!pass) { *failures += 1; }
+    fprintf(stderr, "%.*s surface blur, %u sizes twice over: %s (worst stripe contrast blurred %u, grey %.2f, green lean %.2f)\n",
+            str8_varg(backend), sizes, pass ? "ok" : "DIFFERS", worst_blurred, worst_grey, worst_green);
+  }
+  scratch_end(scratch);
+}
+
 // Check raster coverage through every platform provider, including descenders.
 internal void
 uishell_check_raster_baselines(Arena *arena, U32 *failures)
@@ -1269,6 +1412,7 @@ uishell_shared_ui_diagnostics(RD_WindowState *ws)
   U32 failures_before_blur = failures;
   uishell_check_blur_mask(&failures);
   uishell_check_blur_scratch(&failures);
+  uishell_check_surface_blur(&failures);
   fprintf(stderr, "blur mask and scratch: %u failures\n", failures - failures_before_blur);
   U32 failures_before_effects = failures;
   uishell_check_effects_compile(&failures);

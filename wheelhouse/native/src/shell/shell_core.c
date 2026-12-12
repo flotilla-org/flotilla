@@ -638,6 +638,61 @@ rd_setting_b32_from_name(String8 name)
   return result;
 }
 
+// Diagnostics set this to stand in for the renderer and the system's
+// accessibility settings: -1 reads them, else it is the RD_GlassCaps to apply.
+global S32 rd_glass_caps_force = -1;
+// The system's accessibility caps, re-read at most once a second: they change
+// rarely, and reading them costs a registry read on Windows every frame.
+global RD_GlassCaps rd_glass_system_caps;
+global U64 rd_glass_system_caps_read_us;
+
+// The window's glass: the Theme's default, the `glass` setting where the
+// registers point, then the hard caps (shell_glass.h).
+internal RD_GlassLevel
+rd_glass_level(UI_Theme *theme)
+{
+  RD_GlassCaps caps = 0;
+  if(rd_glass_caps_force >= 0)
+  {
+    caps = (RD_GlassCaps)rd_glass_caps_force;
+  }
+  else
+  {
+    U64 now_us = now_time_us();
+    if(rd_glass_system_caps_read_us == 0 || now_us - rd_glass_system_caps_read_us >= Million(1))
+    {
+      rd_glass_system_caps_read_us = now_us;
+      rd_glass_system_caps = ((wm_reduce_transparency() ? RD_GlassCap_ReduceTransparency : 0) |
+                              (wm_increase_contrast() ? RD_GlassCap_IncreaseContrast : 0));
+    }
+    caps = rd_glass_system_caps;
+    if(rd_state->glass_software_renderer) { caps |= RD_GlassCap_SoftwareRenderer; }
+  }
+  String8 theme_default = (theme != 0 ? theme->glass : str8_zero());
+  return rd_glass_level_resolve(theme_default, rd_setting_from_name(str8_lit("glass")), caps);
+}
+
+// Translates the old keys a config file may still carry into `glass`, and
+// drops them, as the file is read (#908).
+internal void
+rd_glass_migrate_cfg(CFG_Node *root)
+{
+  CFG_Node *blur = cfg_node_child_from_string(root, str8_lit("background_blur"));
+  CFG_Node *opaque = cfg_node_child_from_string(root, str8_lit("opaque_backgrounds"));
+  if(blur != &cfg_nil_node || opaque != &cfg_nil_node)
+  {
+    CFG_Node *glass = cfg_node_child_from_string(root, str8_lit("glass"));
+    String8 value = rd_glass_from_legacy(glass->first->string, blur->first->string, opaque->first->string);
+    if(glass == &cfg_nil_node && value.size != 0)
+    {
+      glass = cfg_node_new(rd_state->cfg, root, str8_lit("glass"));
+      cfg_node_new(rd_state->cfg, glass, value);
+    }
+    cfg_node_release(rd_state->cfg, blur);
+    cfg_node_release(rd_state->cfg, opaque);
+  }
+}
+
 internal U64
 rd_setting_u64_from_name(String8 name)
 {
@@ -10587,6 +10642,7 @@ rd_window_frame(void)
   //- rjf: @window_frame_part draw UI
   //
   ws->draw_bucket = dr_bucket_make();
+  RD_GlassLevel glass = rd_glass_level(ws->theme);
   // Parts of the UI shown in popups (an open menu, a
   // tooltip, the cards that registered themselves) draw into their popup's
   // bucket, in its coordinates. Each group of parts takes a popup of its
@@ -10730,7 +10786,7 @@ rd_window_frame(void)
           if(p->flags & UI_BoxFlag_DrawBackgroundBlur) { b = p; }
           else if(!ui_box_is_nil(p->first) && p->first->flags & UI_BoxFlag_DrawBackgroundBlur) { b = p->first; }
         }
-        B32 blur = (!ui_box_is_nil(b) && b->blur_size > 0 && rd_setting_b32_from_name(str8_lit("background_blur")));
+        B32 blur = (!ui_box_is_nil(b) && b->blur_size > 0 && glass.glass >= RD_Glass_Blur);
         wm_window_popup_blur(ws->popups[i].os, blur ? b->rect : r2f32p(0, 0, 0, 0), blur ? b->corner_radii[Corner_00] : 0,
                              blur ? Clamp(0.f, 1-b->transparency, 1.f) : 0);
       }
@@ -10761,8 +10817,8 @@ rd_window_frame(void)
     // background softness independent: using its two-point transition for a
     // one-point stroke spreads both edges together and weakens the border.
     F32 stroke_softness = 0.5f/Max(1.f, wm_backing_scale_from_window(ws->os));
-    B32 do_background_blur = rd_setting_b32_from_name(str8_lit("background_blur"));
-    B32 force_opaque_floating_backgrounds = rd_setting_b32_from_name(str8_lit("opaque_backgrounds"));
+    // `liquid` draws as `blur` until the lens lands.
+    B32 do_background_blur = (glass.glass >= RD_Glass_Blur);
     B32 do_drop_shadows = 
       rd_setting_b32_from_name(str8_lit("drop_shadows"));
     Vec4F32 base_background_color = ui_color_from_name(str8_lit("background"));
@@ -10960,9 +11016,9 @@ rd_window_frame(void)
       }
       
       // rjf: blur background
-      // (skipped inside a surface bracket - a blur pass would sever the surface's
-      // UI pass & its result would composite under, not into, the surface)
-      if(do_background_blur && box->flags & UI_BoxFlag_DrawBackgroundBlur && surface_box_count == 0 && !in_popup && !capture)
+      // Inside a surface bracket the blur is of that surface, in place, and
+      // the draws after it carry on into the surface (dr_blur, #909).
+      if(do_background_blur && box->flags & UI_BoxFlag_DrawBackgroundBlur && !in_popup && !capture)
       {
         R_PassParams_Blur *params = dr_blur(pad_2f32(box->rect, 1.f), box->blur_size*(1-box->transparency), 0);
         MemoryCopyArray(params->corner_radii, box_corner_radii);
@@ -10998,10 +11054,19 @@ rd_window_frame(void)
       F32 t = box->hot_t*(1-effective_active_t);
       
       // rjf: compute background color
+      // A floating surface (a menu, a hover card, a View's bar) is drawn as
+      // the glass level says: opaque at off, nearer opaque under reduce
+      // transparency.
       Vec4F32 box_background_color = box->background_color;
-      if(force_opaque_floating_backgrounds && box->flags & UI_BoxFlag_Floating && box->flags & UI_BoxFlag_DrawDropShadow)
+      B32 glass_box = (box->flags & UI_BoxFlag_DrawDropShadow &&
+                       box->flags & (UI_BoxFlag_DrawBackgroundBlur|UI_BoxFlag_Floating));
+      if(glass_box && glass.glass == RD_Glass_Off)
       {
         box_background_color.w = 1.f;
+      }
+      else if(glass_box && glass.more_opaque)
+      {
+        box_background_color.w += (1.f - box_background_color.w)*0.6f;
       }
       
       // rjf: draw background
@@ -11024,6 +11089,16 @@ rd_window_frame(void)
         // rjf: draw background
         R_Rect2DInst *inst = dr_rect(pad_2f32(box_bg_rect, 1.f), box_background_color, 0, 0, border_softness*1.f);
         MemoryCopyArray(inst->corner_radii, box_corner_radii);
+        
+        // increase contrast: an opaque floating surface is edged, so it stands
+        // apart from what it covers without the blur and shadow doing so
+        if(glass_box && glass.border)
+        {
+          Vec4F32 edge_color = base_border_color;
+          edge_color.w = 1.f;
+          R_Rect2DInst *edge = dr_rect(box_bg_rect, edge_color, 0, 1.f, stroke_softness);
+          MemoryCopyArray(edge->corner_radii, box_corner_radii);
+        }
         
         // rjf: hot effect extension
         if(box->flags & UI_BoxFlag_DrawHotEffects)
@@ -12021,11 +12096,16 @@ rd_theme_from_name_and_colors(Arena *scratch_arena, Access *access, String8 them
   ThemePatternNode *first_pattern = 0;
   ThemePatternNode *last_pattern = 0;
   U64 pattern_count = 0;
+  String8 glass = {0};
   for(ThemeTask *t = first_task; t != 0; t = t->next)
   {
     MD_Node *tree_root = t->tree;
     for(MD_Node *n = tree_root; !md_node_is_nil(n); n = md_node_rec_depth_first_pre(n, tree_root).next)
     {
+      if(t->tree == theme_tree && str8_match(n->string, str8_lit("glass"), 0))
+      {
+        glass = n->first->string;
+      }
       if(str8_match(n->string, str8_lit("theme_color"), 0))
       {
         MD_Node *tags_child = md_child_from_string(n, str8_lit("tags"), 0);
@@ -12048,6 +12128,7 @@ rd_theme_from_name_and_colors(Arena *scratch_arena, Access *access, String8 them
   theme->patterns_count = pattern_count;
   theme->patterns = push_array(rd_frame_arena(), UI_ThemePattern, theme->patterns_count);
   theme->hash = theme_hash;
+  theme->glass = glass.size != 0 ? push_str8_copy(rd_frame_arena(), glass) : str8_zero();
   U64 idx = 0;
   for(ThemePatternNode *n = first_pattern; n != 0; n = n->next, idx += 1)
   {
@@ -12727,6 +12808,10 @@ rd_init(CmdLine *cmdln)
   Arena *arena = arena_alloc();
   rd_state = push_array(arena, RD_State, 1);
   rd_state->arena = arena;
+  // Only a software GL renderer caps glass (#908); D3D11 also reports WARP.
+#if R_BACKEND == R_BACKEND_OPENGL
+  rd_state->glass_software_renderer = r_adapter_info().software;
+#endif
   rd_state->quit_after_success = (cmd_line_has_flag(cmdln, str8_lit("quit_after_success")) ||
                                   cmd_line_has_flag(cmdln, str8_lit("q")));
   rd_state->terminal_glyph_trace_enabled = (cmd_line_has_flag(cmdln, str8_lit("terminal_glyph_trace")) ||

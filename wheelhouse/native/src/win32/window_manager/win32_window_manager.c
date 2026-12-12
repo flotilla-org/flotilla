@@ -2146,3 +2146,22 @@ wm_reduce_motion(void)
   BOOL animate = 1;
   return SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animate, 0) && !animate;
 }
+
+// Settings > Personalization > Colors > Transparency effects, which has no
+// SystemParametersInfo query; unset reads as on.
+internal B32
+wm_reduce_transparency(void)
+{
+  DWORD enabled = 1;
+  DWORD size = sizeof(enabled);
+  LSTATUS status = RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                                L"EnableTransparency", RRF_RT_REG_DWORD, 0, &enabled, &size);
+  return status == ERROR_SUCCESS && enabled == 0;
+}
+
+internal B32
+wm_increase_contrast(void)
+{
+  HIGHCONTRASTW high_contrast = {sizeof(high_contrast)};
+  return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(high_contrast), &high_contrast, 0) && (high_contrast.dwFlags & HCF_HIGHCONTRASTON);
+}

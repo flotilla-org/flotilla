@@ -1674,6 +1674,76 @@ r_d3d11_blur(R_PassParams_Blur *params, Vec2S32 resolution,
   }
 }
 
+// A scratch target the size of a surface, for a blur of it: kept by size, so a
+// surface blurred every frame allocates once. Matching by size alone is enough
+// as every render target is RGBA16F (r_tex2d_alloc_render_target).
+// Returns the slot, or -1 when the device can't make one.
+internal S64
+r_d3d11_blur_scratch_from_target(R_D3D11_Tex2D *target)
+{
+  R_D3D11_State *s = r_d3d11_state;
+  B32 hit = 0;
+  U64 idx = r_core_blur_scratch_slot(s->blur_scratch_size, s->blur_scratch_used, &s->blur_scratch_clock, target->size, &hit);
+  if(hit && s->blur_scratch_rtv[idx] != 0 && s->blur_scratch_srv[idx] != 0)
+  {
+    return (S64)idx;
+  }
+  if(s->blur_scratch_srv[idx] != 0) { s->blur_scratch_srv[idx]->lpVtbl->Release(s->blur_scratch_srv[idx]); }
+  if(s->blur_scratch_rtv[idx] != 0) { s->blur_scratch_rtv[idx]->lpVtbl->Release(s->blur_scratch_rtv[idx]); }
+  if(s->blur_scratch[idx] != 0) { s->blur_scratch[idx]->lpVtbl->Release(s->blur_scratch[idx]); }
+  s->blur_scratch[idx] = 0;
+  s->blur_scratch_rtv[idx] = 0;
+  s->blur_scratch_srv[idx] = 0;
+  D3D11_TEXTURE2D_DESC desc = {0};
+  target->texture->lpVtbl->GetDesc(target->texture, &desc);
+  desc.BindFlags = D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
+  desc.MiscFlags = 0;
+  s->device->lpVtbl->CreateTexture2D(s->device, &desc, 0, &s->blur_scratch[idx]);
+  if(s->blur_scratch[idx] != 0)
+  {
+    s->device->lpVtbl->CreateRenderTargetView(s->device, (ID3D11Resource *)s->blur_scratch[idx], 0, &s->blur_scratch_rtv[idx]);
+    s->device->lpVtbl->CreateShaderResourceView(s->device, (ID3D11Resource *)s->blur_scratch[idx], 0, &s->blur_scratch_srv[idx]);
+  }
+  return (s->blur_scratch_rtv[idx] != 0 && s->blur_scratch_srv[idx] != 0) ? (S64)idx : -1;
+}
+
+// A blur pass: of its surface target in place, through a scratch target the
+// size of the surface, so it sees only the surface's contents, clamped at its
+// edge; else of the stage.
+internal void
+r_d3d11_blur_pass(R_PassParams_Blur *params, Vec2S32 resolution,
+                  ID3D11RenderTargetView *stage_rtv, ID3D11ShaderResourceView *stage_srv,
+                  ID3D11RenderTargetView *scratch_rtv, ID3D11ShaderResourceView *scratch_srv)
+{
+  if(r_handle_match(params->target, r_handle_zero()))
+  {
+    if(scratch_rtv != 0 && scratch_srv != 0)
+    {
+      r_d3d11_blur(params, resolution, stage_rtv, stage_srv, scratch_rtv, scratch_srv);
+    }
+    return;
+  }
+  R_D3D11_Tex2D *target = r_d3d11_tex2d_from_handle(params->target);
+  if(params->preserve || target == &r_d3d11_tex2d_nil || target->rtv == 0 || target->view == 0 || target->texture == 0)
+  {
+    return;
+  }
+  S64 scratch = r_d3d11_blur_scratch_from_target(target);
+  if(scratch < 0)
+  {
+    return;
+  }
+  // r_d3d11_blur works in its targets' pixels.
+  F32 scale = 1.f;
+  R_PassParams_Blur px = r_core_blur_params_in_surface(params, target->size, &scale);
+  px.rect = r2f32p(px.rect.x0*scale, px.rect.y0*scale, px.rect.x1*scale, px.rect.y1*scale);
+  px.clip = r2f32p(px.clip.x0*scale, px.clip.y0*scale, px.clip.x1*scale, px.clip.y1*scale);
+  px.blur_size *= scale;
+  for EachElement(idx, px.corner_radii) { px.corner_radii[idx] *= scale; }
+  r_d3d11_blur(&px, target->size, target->rtv, target->view,
+               r_d3d11_state->blur_scratch_rtv[scratch], r_d3d11_state->blur_scratch_srv[scratch]);
+}
+
 //- render passes shared by window submission and readback, so the
 // diagnostics read back what windows draw
 
@@ -1973,9 +2043,9 @@ r_window_submit(WM_Window window, R_Handle window_equip, R_PassList *passes)
         //
         case R_PassKind_Blur:
         {
-          r_d3d11_blur(pass->params_blur, wnd->last_resolution,
-                       wnd->stage_color_rtv, wnd->stage_color_srv,
-                       wnd->stage_scratch_color_rtv, wnd->stage_scratch_color_srv);
+          r_d3d11_blur_pass(pass->params_blur, wnd->last_resolution,
+                            wnd->stage_color_rtv, wnd->stage_color_srv,
+                            wnd->stage_scratch_color_rtv, wnd->stage_scratch_color_srv);
         }break;
         
         
@@ -2083,8 +2153,8 @@ r_pass_list_readback(Arena *arena, Vec2S32 size, R_PassList *passes)
           R_Pass *pass = &pass_n->v;
           if(pass->kind == R_PassKind_Blur && pass->params_blur != 0)
           {
-            // Blur the stage in place, as window submission does, through a
-            // scratch target made the first time a blur needs one.
+            // Blur the stage (or a surface) in place, as window submission
+            // does, through a scratch target made the first time a blur needs one.
             if(scratch_color == 0)
             {
               device->lpVtbl->CreateTexture2D(device, &stage_desc, 0, &scratch_color);
@@ -2094,10 +2164,7 @@ r_pass_list_readback(Arena *arena, Vec2S32 size, R_PassList *passes)
                 device->lpVtbl->CreateShaderResourceView(device, (ID3D11Resource *)scratch_color, &stage_srv_desc, &scratch_color_srv);
               }
             }
-            if(scratch_color_rtv != 0 && scratch_color_srv != 0)
-            {
-              r_d3d11_blur(pass->params_blur, size, stage_color_rtv, stage_color_srv, scratch_color_rtv, scratch_color_srv);
-            }
+            r_d3d11_blur_pass(pass->params_blur, size, stage_color_rtv, stage_color_srv, scratch_color_rtv, scratch_color_srv);
             continue;
           }
           if(pass->kind == R_PassKind_Geo3D && pass->params_geo3d != 0)

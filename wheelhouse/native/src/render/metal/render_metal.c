@@ -760,6 +760,63 @@ r_mtl_encode_blur(id<MTLCommandBuffer> command_buffer, R_PassParams_Blur *params
   }
 }
 
+// A scratch texture the size of a surface, for a blur of it: kept by size, as
+// a window keeps its stage's, so a surface blurred every frame allocates once.
+internal id<MTLTexture>
+r_mtl_blur_scratch_from_size(Vec2S32 size)
+{
+  B32 hit = 0;
+  U64 idx = r_core_blur_scratch_slot(r_mtl_state->blur_scratch_size, r_mtl_state->blur_scratch_used,
+                                     &r_mtl_state->blur_scratch_clock, size, &hit);
+  if(hit && r_mtl_state->blur_scratch[idx] != 0)
+  {
+    return r_mtl_state->blur_scratch[idx];
+  }
+  // A command buffer still in flight may sample the one it replaces.
+  r_mtl_retire_object(r_mtl_state->blur_scratch[idx]);
+  MTLTextureDescriptor *descriptor = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
+                                                                                       width:Max(size.x, 1)
+                                                                                      height:Max(size.y, 1)
+                                                                                   mipmapped:NO];
+  descriptor.usage = MTLTextureUsageShaderRead|MTLTextureUsageRenderTarget;
+  descriptor.storageMode = MTLStorageModePrivate;
+  r_mtl_state->blur_scratch[idx] = [r_mtl_state->device newTextureWithDescriptor:descriptor];
+  return r_mtl_state->blur_scratch[idx];
+}
+
+// A blur pass: of its surface target in place, through a scratch texture the
+// size of the surface, so it sees only the surface's contents, clamped at its
+// edge; else of the stage.
+internal void
+r_mtl_encode_blur_pass(id<MTLCommandBuffer> command_buffer, R_PassParams_Blur *params,
+                       Vec2F32 viewport_dim, Vec2S32 drawable_size, F32 scale,
+                       id<MTLTexture> stage, id<MTLTexture> scratch,
+                       MTLRenderPassDescriptor *pass_descriptor)
+{
+  if(r_handle_match(params->target, r_handle_zero()))
+  {
+    if(scratch != 0)
+    {
+      r_mtl_encode_blur(command_buffer, params, viewport_dim, drawable_size, scale, stage, scratch, pass_descriptor);
+    }
+    return;
+  }
+  R_MTL_Tex2D *target = r_mtl_tex2d_from_handle(params->target);
+  if(params->preserve || target == 0 || target->texture == 0)
+  {
+    return;
+  }
+  id<MTLTexture> surface_scratch = r_mtl_blur_scratch_from_size(target->size);
+  if(surface_scratch == 0)
+  {
+    return;
+  }
+  F32 surface_scale = 1.f;
+  R_PassParams_Blur local = r_core_blur_params_in_surface(params, target->size, &surface_scale);
+  r_mtl_encode_blur(command_buffer, &local, dim_2f32(params->target_rect), target->size, surface_scale,
+                    target->texture, surface_scratch, pass_descriptor);
+}
+
 r_hook void
 r_init(CmdLine *cmdln)
 {
@@ -1637,8 +1694,8 @@ r_window_submit(WM_Window window, R_Handle window_equip, R_PassList *passes)
           {
             if(r_mtl_state->blur_pipeline != 0)
             {
-              r_mtl_encode_blur(command_buffer, render_pass->params_blur, viewport_dim, mtl_window->drawable_size, scale,
-                                mtl_window->stage_color, mtl_window->stage_scratch_color, mtl_window->blur_pass);
+              r_mtl_encode_blur_pass(command_buffer, render_pass->params_blur, viewport_dim, mtl_window->drawable_size, scale,
+                                     mtl_window->stage_color, mtl_window->stage_scratch_color, mtl_window->blur_pass);
             }
           }break;
           case R_PassKind_Geo3D:
@@ -1764,17 +1821,14 @@ r_pass_list_readback(Arena *arena, Vec2S32 size, R_PassList *passes)
           R_Pass *render_pass = &pass_n->v;
           if(render_pass->kind == R_PassKind_Blur && render_pass->params_blur != 0 && r_mtl_state->blur_pipeline != 0)
           {
-            // Blur the stage in place, as window submission does, through a
-            // scratch texture made the first time a blur needs one.
+            // Blur the stage (or a surface) in place, as window submission
+            // does, through a scratch texture made the first time a blur needs one.
             if(scratch_color == 0)
             {
               scratch_color = [r_mtl_state->device newTextureWithDescriptor:stage_descriptor];
               [scratch_color setLabel:@"RAD readback stage scratch color"];
             }
-            if(scratch_color != 0)
-            {
-              r_mtl_encode_blur(command_buffer, render_pass->params_blur, viewport_dim, size, 1.f, stage_color, scratch_color, 0);
-            }
+            r_mtl_encode_blur_pass(command_buffer, render_pass->params_blur, viewport_dim, size, 1.f, stage_color, scratch_color, 0);
             continue;
           }
           if(render_pass->kind == R_PassKind_Geo3D && render_pass->params_geo3d != 0 &&

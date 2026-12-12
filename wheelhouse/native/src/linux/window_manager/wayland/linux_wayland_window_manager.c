@@ -1694,3 +1694,16 @@ wm_reduce_motion(void)
 {
   return 0;
 }
+
+// On Linux our own `glass` setting stands in (#908).
+internal B32
+wm_reduce_transparency(void)
+{
+  return 0;
+}
+
+internal B32
+wm_increase_contrast(void)
+{
+  return 0;
+}

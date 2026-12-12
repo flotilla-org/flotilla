@@ -222,6 +222,8 @@ WM_Key_COUNT,
 #define wm_show_in_filesystem_ui WM_HOOK_NAME(show_in_filesystem_ui)
 #define wm_open_in_browser WM_HOOK_NAME(open_in_browser)
 #define wm_reduce_motion WM_HOOK_NAME(reduce_motion)
+#define wm_reduce_transparency WM_HOOK_NAME(reduce_transparency)
+#define wm_increase_contrast WM_HOOK_NAME(increase_contrast)
 #define WM_HookDecls \
 internal B32 wm_init(CmdLine *cmdln);\
 internal WM_SystemInfo * wm_get_system_info(void);\
@@ -289,6 +291,8 @@ internal String8 wm_graphical_pick_file(Arena *arena, String8 initial_path);\
 internal void wm_show_in_filesystem_ui(String8 path);\
 internal void wm_open_in_browser(String8 url);\
 internal B32 wm_reduce_motion(void);\
+internal B32 wm_reduce_transparency(void);\
+internal B32 wm_increase_contrast(void);\
 /* WM_HookDecls */
 #define WM_HookFields \
 WM_SystemInfo * (*get_system_info)(void);\
@@ -356,6 +360,8 @@ String8 (*graphical_pick_file)(Arena *arena, String8 initial_path);\
 void (*show_in_filesystem_ui)(String8 path);\
 void (*open_in_browser)(String8 url);\
 B32 (*reduce_motion)(void);\
+B32 (*reduce_transparency)(void);\
+B32 (*increase_contrast)(void);\
 /* WM_HookFields */
 #define WM_HookTableInit(prefix) \
 wm_##prefix##_get_system_info,\
@@ -423,6 +429,8 @@ wm_##prefix##_graphical_pick_file,\
 wm_##prefix##_show_in_filesystem_ui,\
 wm_##prefix##_open_in_browser,\
 wm_##prefix##_reduce_motion,\
+wm_##prefix##_reduce_transparency,\
+wm_##prefix##_increase_contrast,\
 /* WM_HookTableInit */
 #endif
 C_LINKAGE_BEGIN

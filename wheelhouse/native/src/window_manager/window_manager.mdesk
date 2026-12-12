@@ -225,6 +225,8 @@ WM_HookTable:
   {show_in_filesystem_ui                        `void` `String8 path` `path`}
   {open_in_browser                              `void` `String8 url` `url`}
   {reduce_motion                                `B32` `void` ` `}
+  {reduce_transparency                          `B32` `void` ` `}
+  {increase_contrast                            `B32` `void` ` `}
 }
 
 ////////////////////////////////

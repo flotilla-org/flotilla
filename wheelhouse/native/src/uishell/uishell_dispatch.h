@@ -173,6 +173,7 @@ uishell_dispatch_config_command(String8 name)
       {
         cfg_node_insert_child(rd_state->cfg, file_root, file_root->last, n->v);
       }
+      rd_glass_migrate_cfg(file_root);
     }
     if(file_is_okay && is_user) { uishell_dashboard_load_windows(file_root, file_path); }
     
