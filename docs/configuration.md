@@ -938,21 +938,54 @@ When this is unset, `review_requested_from_owner` remains Unknown rather than as
 
 ## Attaching to a terminal
 
-`flotilla attach REFERENCE` selects one running terminal session from this host's daemon's
-tables and views it as a `cleat` client over this host's Tender Binding of the Cleat daemon that
-publishes it. It works from any host whose Tender reaches the publishing host, including one that
-is only dialled into: it reads no `hosts.toml` and opens no SSH of its own. Pair the hosts'
-Tender instances as [fleet install](fleet-install.md) describes.
+`flotilla attach REFERENCE` selects one running terminal session from a daemon's described
+tables and views it with the client its facet's recipe names (`cleat` for a `cleat-session`
+facet), over this host's Tender Binding of the publication the facet's endpoint names. It works
+from any host whose Tender reaches the publishing host, including one that is only dialled
+into: it reads no `hosts.toml` and opens no SSH route to the session. Pair the hosts' Tender
+instances as [fleet install](fleet-install.md) describes.
 
-The reference is a session, role, convoy, vessel or project address; a terminal or agent session
-name; or a convoy name, `convoy/role`, `convoy/vessel/role`, `role@project` or a role. Exactly
-one running session must match: several are refused and listed, and when every match has ended
-each is named with why. `--watch`, `--strict` and `--take` choose the seat, which cleat enforces.
-A dropped connection reconnects to the same session; when the session ends the viewer stops and
-says what ended it, or with `--follow` selects again by the reference, waiting while nothing
-matches. `--json` prints the session selected without viewing it.
+The reference is an address (a session, `host:<home>/terminal:<name>`, a role, vessel, convoy,
+project or host, or a lenient short form such as `convoy/<name>`); `role@project`, the
+project's standing convoy of that role, as everywhere in the CLI; a terminal or agent session
+name; or a convoy name, `convoy/role`, `convoy/vessel/role` or a role, a vessel named by the
+work its workflow names. Exactly one running session must match. When several do in one convoy,
+the convoy's entry is selected, its workflow's first vessel's first crew member; otherwise they
+are refused and listed. When every match has ended each is named with why. `--watch`, `--strict`
+and `--take` choose the seat, which the client enforces. A dropped connection reconnects to the
+same session after a backoff, which starts again once a connection has lasted. When the session
+ends the viewer stops and says what ended it, or with `--follow` selects again by the reference,
+waiting while nothing matches. A convoy the reference names that fails, is abandoned or ends in
+any other terminal phase, or is deleted, stops the viewer, naming it, whether it was viewing or
+waiting; this is how a convoy start's attach learns its work failed.
 
-Attach reads this host's daemon and Tender, so it refuses a remote `--daemon` endpoint.
+`--json` prints the facet selected without viewing it: `{address, recipe, endpoint}`, the
+endpoint's fields as the `terminal_session` table describes them. A refusal prints its `message`
+and kind (`refusal`) with the structured `matches` (each `address`, `recipe` and, for one that
+has ended, `reason`), and exits 1.
+
+With `--daemon ssh://…` or `FLOTILLA_DAEMON`, the tables are read from that daemon through
+`ssh … flotilla daemon-bridge` and the Binding is still this host's Tender's, so the viewer is
+the same on every platform.
+
+### Windows viewers
+
+On Windows the viewer is the same: `flotilla attach` reads the tables from a daemon, here
+usually another host's through native Windows OpenSSH, and opens `cleat` on this account's
+Tender Binding, a named pipe. For example, in PowerShell:
+
+```powershell
+$env:FLOTILLA_DAEMON = "ssh://crew@kiwi"
+flotilla attach coder@flotilla
+```
+
+Run Tender for the account on the Windows machine and pair it with the fleet's instances, as
+[fleet install](fleet-install.md) describes; no `hosts.toml` entry is needed. Use Windows
+Terminal (ConPTY), with `ssh.exe` and a Windows `cleat` client on PATH. Authenticate and accept the daemon
+host's key with an interactive `ssh crew@kiwi` first: the table bridge uses batch
+authentication, and the remote account must find `flotilla` in its login-shell PATH. The
+viewer inherits the real console handles; Flotilla scopes raw input mode to the `cleat` child
+and restores it after exit or a spawn or wait error.
 
 `flotilla environment ENV shell` starts a login shell in a live environment, at the
 environment's home, as a terminal session in no vessel (in its `cleat` pool), then views it
