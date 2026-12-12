@@ -1,6 +1,7 @@
 //! HTTP/1.1 over a local endpoint (a Unix socket, or a named pipe on Windows) or a remote
 //! daemon's socket through ssh, a response's body read a line at a time as it streams. No
-//! request is timed out or retried: a refusal or a broken stream is the caller's to report.
+//! request is timed out or retried: a refusal or a broken stream is the caller's to act on, and
+//! each says which it is.
 
 use std::path::{Path, PathBuf};
 
@@ -12,6 +13,29 @@ use hyper_util::rt::TokioIo;
 use rigging_stream::ByteStream;
 
 use crate::frontend::daemon_http::refusal_message;
+
+/// Why a request failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Failure {
+    /// Its endpoint could not be reached, or the stream to it broke: reaching it again may serve it.
+    Unreachable(String),
+    /// It was answered with a refusal, or with what cannot be read: asking again will not help.
+    Refused(String),
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Failure::Unreachable(why) | Failure::Refused(why) => f.write_str(why),
+        }
+    }
+}
+
+impl From<Failure> for String {
+    fn from(failure: Failure) -> String {
+        failure.to_string()
+    }
+}
 
 /// Where a daemon's HTTP router is reached.
 #[derive(Clone, Debug)]
@@ -33,24 +57,28 @@ impl std::fmt::Display for Daemon {
 
 impl Daemon {
     /// `GET target` from the daemon, accepting NDJSON; a refusal is an error naming its message.
-    pub async fn get(&self, target: &str) -> Result<Lines, String> {
+    pub async fn get(&self, target: &str) -> Result<Lines, Failure> {
         let stream: ByteStream = match self {
             Daemon::Local(socket) => connect(socket).await?,
-            Daemon::Remote(endpoint) => Box::new(endpoint.bridge()?),
+            Daemon::Remote(endpoint) => Box::new(endpoint.bridge().map_err(Failure::Unreachable)?),
         };
-        get(stream, "flotilla.local", target, "application/x-ndjson").await.map_err(|error| format!("{self}: {error}"))
+        get(stream, "flotilla.local", target, "application/x-ndjson").await.map_err(|failure| match failure {
+            Failure::Unreachable(why) => Failure::Unreachable(format!("{self}: {why}")),
+            Failure::Refused(why) => Failure::Refused(format!("{self}: {why}")),
+        })
     }
 }
 
 /// A stream to the local endpoint at `path`.
-pub async fn connect(path: &Path) -> Result<ByteStream, String> {
-    rigging_stream::local::connect(path).await.map_err(|error| format!("could not reach {}: {error}", path.display()))
+pub async fn connect(path: &Path) -> Result<ByteStream, Failure> {
+    rigging_stream::local::connect(path).await.map_err(|error| Failure::Unreachable(format!("could not reach {}: {error}", path.display())))
 }
 
 /// `GET target` over `stream` as `host`, accepting `accept`: the body as it streams, or the refusal.
-pub async fn get(stream: ByteStream, host: &str, target: &str, accept: &str) -> Result<Lines, String> {
-    let (mut sender, connection) =
-        hyper::client::conn::http1::handshake(TokioIo::new(stream)).await.map_err(|error| format!("open HTTP: {error}"))?;
+pub async fn get(stream: ByteStream, host: &str, target: &str, accept: &str) -> Result<Lines, Failure> {
+    let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        .await
+        .map_err(|error| Failure::Unreachable(format!("open HTTP: {error}")))?;
     let driver = tokio::spawn(async move {
         let _ = connection.await;
     });
@@ -58,15 +86,15 @@ pub async fn get(stream: ByteStream, host: &str, target: &str, accept: &str) -> 
         .header(hyper::header::HOST, host)
         .header(hyper::header::ACCEPT, accept)
         .body(Empty::<Bytes>::new())
-        .map_err(|error| format!("request {target}: {error}"))?;
-    let response = sender.send_request(request).await.map_err(|error| format!("request {target}: {error}"))?;
+        .map_err(|error| Failure::Refused(format!("request {target}: {error}")))?;
+    let response = sender.send_request(request).await.map_err(|error| Failure::Unreachable(format!("request {target}: {error}")))?;
     let status = response.status();
     let mut lines = Lines { body: response.into_body(), buffer: Vec::new(), _driver: AbortOnDrop(driver) };
     if status.is_success() {
         return Ok(lines);
     }
     let body = lines.rest().await;
-    Err(format!("{target} refused ({status}): {}", refusal_message(&body)))
+    Err(Failure::Refused(format!("{target} refused ({status}): {}", refusal_message(&body))))
 }
 
 /// Aborts the connection's task when the body it serves is dropped.

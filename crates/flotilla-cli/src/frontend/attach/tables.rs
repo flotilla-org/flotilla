@@ -1,11 +1,11 @@
 //! The described tables selection reads, kept live: each is a source fed by its own watch on the
 //! daemon, so a change arrives as the rows that changed and nothing is listed again. A watch that
 //! ends is opened again once, as the source asks; a daemon that cannot be reached then is the
-//! viewer's error.
+//! viewer's to reach again.
 
 use binnacle_described::{decode_json_line, DescribedSource, HostRequest, Received, Scope, WatchRequest};
 
-use super::http::{Daemon, Lines};
+use super::http::{Daemon, Failure, Lines};
 
 pub const TERMINALS: &str = "terminal_session";
 pub const AGENTS: &str = "agent_session";
@@ -26,7 +26,7 @@ impl Watched {
     }
 
     /// Serves what the source asks: its watch, opened (again).
-    async fn serve(&mut self, daemon: &Daemon) -> Result<(), String> {
+    async fn serve(&mut self, daemon: &Daemon) -> Result<(), Failure> {
         while let Some(HostRequest::OpenWatch(watch)) = self.source.poll_request() {
             self.pending = Some(watch);
         }
@@ -39,16 +39,16 @@ impl Watched {
     }
 
     /// Takes the watch's next message; whether it changed the rows.
-    async fn next(&mut self, daemon: &Daemon) -> Result<bool, String> {
+    async fn next(&mut self, daemon: &Daemon) -> Result<bool, Failure> {
         self.serve(daemon).await?;
         let table = self.source.table().to_owned();
         let line = match self.lines.as_mut() {
-            Some(lines) => lines.next().await.map_err(|error| format!("the {table} watch: {error}"))?,
+            Some(lines) => lines.next().await.map_err(|error| Failure::Unreachable(format!("the {table} watch: {error}")))?,
             None => None,
         };
         let applied = match line {
             Some(line) => {
-                let message = decode_json_line(&line).map_err(|error| format!("the {table} watch: {error}"))?;
+                let message = decode_json_line(&line).map_err(|error| Failure::Refused(format!("the {table} watch: {error}")))?;
                 matches!(self.source.receive(message), Received::Applied(_))
             }
             None => {
@@ -59,7 +59,9 @@ impl Watched {
         };
         self.serve(daemon).await?;
         if self.source.status().partial {
-            return Err(format!("the {table} table holds more rows than one watch carries; name the session by its address"));
+            return Err(Failure::Refused(format!(
+                "the {table} table holds more rows than one watch carries; name the session by its address"
+            )));
         }
         Ok(applied)
     }
@@ -75,7 +77,7 @@ pub struct Tables {
 
 impl Tables {
     /// Opens the three watches on `daemon` and takes each one's rows.
-    pub async fn open(daemon: Daemon) -> Result<Tables, String> {
+    pub async fn open(daemon: Daemon) -> Result<Tables, Failure> {
         let mut tables =
             Tables { daemon, terminals: Watched::new(TERMINALS), agents: Watched::new(AGENTS), convoys: Watched::new(CONVOYS) };
         for watched in [&mut tables.terminals, &mut tables.agents, &mut tables.convoys] {
@@ -88,7 +90,7 @@ impl Tables {
     }
 
     /// Resolves once a watch has changed the rows.
-    pub async fn changed(&mut self) -> Result<(), String> {
+    pub async fn changed(&mut self) -> Result<(), Failure> {
         loop {
             let daemon = &self.daemon;
             let changed = tokio::select! {
@@ -100,6 +102,11 @@ impl Tables {
                 return Ok(());
             }
         }
+    }
+
+    /// The daemon they are read from.
+    pub fn daemon(&self) -> &Daemon {
+        &self.daemon
     }
 
     pub fn terminals(&self) -> &DescribedSource {

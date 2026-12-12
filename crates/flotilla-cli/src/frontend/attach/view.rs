@@ -1,8 +1,9 @@
 //! The terminal viewer: the client its facet's recipe names, opened on this host's Tender
 //! Binding of the publication the facet's endpoint names. Drops reconnect to the same facet after
-//! a backoff, the one clock here; the facet ending, seen through the tables' watches, stops it.
+//! a backoff, the one clock here, and a daemon or Tender that cannot be reached is reached again
+//! after it; the facet ending, seen through the tables' watches, stops it.
 
-use std::{collections::BTreeMap, path::PathBuf, time::Duration};
+use std::{cell::RefCell, collections::BTreeMap, path::PathBuf, time::Duration};
 
 use async_trait::async_trait;
 use flotilla_protocol::{commands::AttachMode, result_set::front_door_publication_name};
@@ -13,7 +14,7 @@ use tender_types::{
 };
 
 use super::{
-    http::{connect, get, Daemon},
+    http::{connect, get, Daemon, Failure},
     select::{ended, Facet, Refusal, Selection},
     tables::Tables,
 };
@@ -77,6 +78,8 @@ pub enum Note<'a> {
     Waiting(&'a Refusal),
     Reconnecting(&'a Facet),
     Followed(&'a str),
+    /// The daemon or Tender could not be reached, as this says; it is reached again.
+    Lost(&'a str),
 }
 
 /// The facet `reference` selects in `reach`'s tables now, or why none.
@@ -86,13 +89,15 @@ pub async fn select_once(reach: &Reach, reference: &str) -> Result<Result<Facet,
 }
 
 /// Views the facet `attach` selects, through the client of its recipe among `clients`, until it
-/// ends.
+/// ends. The daemon or Tender restarting does not end it: each is reached again after the backoff,
+/// while an open client keeps its seat.
 pub async fn view(
     attach: &Attach,
     reach: &Reach,
     clients: &[&dyn TerminalClient],
     note: &mut dyn FnMut(Note<'_>),
 ) -> Result<Ended, String> {
+    let notes = Notes(RefCell::new(note));
     let tender = Tender { runtime: reach.tender.clone() };
     let mut selection = Selection::new(&attach.reference)?;
     let mut tables = Tables::open(reach.daemon.clone()).await?;
@@ -101,8 +106,8 @@ pub async fn view(
             match selection.select(&tables) {
                 Ok(facet) => break facet,
                 Err(refusal) if (attach.follow && refusal.may_resolve()) || (attach.wait && refusal.is_starting()) => {
-                    note(Note::Waiting(&refusal));
-                    tables.changed().await?;
+                    notes.say(Note::Waiting(&refusal));
+                    changed(&mut tables, &notes).await?;
                 }
                 Err(refusal) => return Err(refusal.to_string()),
             }
@@ -110,12 +115,12 @@ pub async fn view(
         let Some(client) = clients.iter().find(|client| client.recipe() == facet.recipe) else {
             return Err(format!("{} is a {} facet, which no viewer here opens", facet.address, facet.recipe));
         };
-        note(Note::Selected(&facet));
-        let mut drops = 0;
+        notes.say(Note::Selected(&facet));
+        let mut retry = Retry::default();
         loop {
             let socket = tokio::select! {
-                bound = tender.bound(&facet) => bound?,
-                why = facet_end(&mut tables, &facet) => match follows(attach, why?, note) {
+                bound = tender.bound(&facet, &notes) => bound?,
+                why = facet_end(&mut tables, &facet, &notes) => match follows(attach, why?, &notes) {
                     Some(ended) => return Ok(ended),
                     None => continue 'select,
                 },
@@ -124,9 +129,9 @@ pub async fn view(
             let mut seat = client.open(&socket, &facet, attach.mode).await?;
             let status = tokio::select! {
                 status = seat.ended() => status?,
-                why = facet_end(&mut tables, &facet) => {
+                why = facet_end(&mut tables, &facet, &notes) => {
                     seat.stop().await;
-                    match follows(attach, why?, note) {
+                    match follows(attach, why?, &notes) {
                         Some(ended) => return Ok(ended),
                         None => continue 'select,
                     }
@@ -135,14 +140,10 @@ pub async fn view(
             if status != Some(RECONNECT_STATUS) {
                 return Ok(Ended::Exited(status));
             }
-            if opened.elapsed() >= BACKOFF_CAP {
-                drops = 0;
-            }
-            drops += 1;
-            note(Note::Reconnecting(&facet));
+            notes.say(Note::Reconnecting(&facet));
             tokio::select! {
-                () = tokio::time::sleep(backoff(drops)) => {}
-                why = facet_end(&mut tables, &facet) => match follows(attach, why?, note) {
+                () = tokio::time::sleep(retry.after(opened)) => {}
+                why = facet_end(&mut tables, &facet, &notes) => match follows(attach, why?, &notes) {
                     Some(ended) => return Ok(ended),
                     None => continue 'select,
                 },
@@ -151,27 +152,78 @@ pub async fn view(
     }
 }
 
+/// The person's notes, said one at a time from whichever wait is running.
+struct Notes<'a, 'b>(RefCell<&'a mut (dyn FnMut(Note<'_>) + 'b)>);
+
+impl Notes<'_, '_> {
+    fn say(&self, note: Note<'_>) {
+        (self.0.borrow_mut())(note);
+    }
+}
+
 /// What the facet's end `why` does: ends viewing, or with `follow`, selects again.
-fn follows(attach: &Attach, why: String, note: &mut dyn FnMut(Note<'_>)) -> Option<Ended> {
+fn follows(attach: &Attach, why: String, notes: &Notes<'_, '_>) -> Option<Ended> {
     if !attach.follow {
         return Some(Ended::Facet(why));
     }
-    note(Note::Followed(&why));
+    notes.say(Note::Followed(&why));
     None
 }
 
+/// The drops in a row of one connection, and the wait before reaching it again.
+#[derive(Default)]
+struct Retry {
+    drops: u32,
+}
+
+impl Retry {
+    /// The wait after the connection opened at `opened` dropped. One that lasted the longest wait
+    /// was healthy, and the count starts again after it.
+    fn after(&mut self, opened: tokio::time::Instant) -> Duration {
+        if opened.elapsed() >= BACKOFF_CAP {
+            self.drops = 0;
+        }
+        self.drops += 1;
+        backoff(self.drops)
+    }
+}
+
 /// The wait before reconnecting after the `drops`th drop in a row: doubling from a quarter
-/// second, at most five. A seat that lasted the longest wait was healthy, and the count starts
-/// again after it.
+/// second, at most five.
 fn backoff(drops: u32) -> Duration {
     (Duration::from_millis(250) * (1 << drops.saturating_sub(1).min(5))).min(BACKOFF_CAP)
 }
 
-/// Resolves, saying why, once `facet` is no longer open in the tables; an error once they cannot
-/// be watched.
-async fn facet_end(tables: &mut Tables, facet: &Facet) -> Result<String, String> {
+/// Resolves once the tables change. A daemon that cannot be reached is reached again after the
+/// backoff, and its tables read afresh are the change.
+async fn changed(tables: &mut Tables, notes: &Notes<'_, '_>) -> Result<(), String> {
+    let mut retry = Retry::default();
+    let mut opened = tokio::time::Instant::now();
+    let mut lost = match tables.changed().await {
+        Ok(()) => return Ok(()),
+        Err(Failure::Refused(why)) => return Err(why),
+        Err(Failure::Unreachable(why)) => why,
+    };
     loop {
-        tables.changed().await?;
+        notes.say(Note::Lost(&lost));
+        tokio::time::sleep(retry.after(opened)).await;
+        opened = tokio::time::Instant::now();
+        match Tables::open(tables.daemon().clone()).await {
+            Ok(reopened) => {
+                *tables = reopened;
+                return Ok(());
+            }
+            Err(Failure::Refused(why)) => return Err(why),
+            Err(Failure::Unreachable(why)) => lost = why,
+        }
+    }
+}
+
+/// Resolves, saying why, once `facet` is no longer open in the tables; an error once they cannot
+/// be read.
+async fn facet_end(tables: &mut Tables, facet: &Facet, notes: &Notes<'_, '_>) -> Result<String, String> {
+    loop {
+        changed(tables, notes).await?;
         if let Some(why) = ended(tables, facet) {
             return Ok(why);
         }
@@ -186,15 +238,33 @@ struct Tender {
 impl Tender {
     /// The local endpoint of this host's Binding of the publication `facet`'s endpoint names, once
     /// it is available: its `name` under its `scope`, or with no scope, under the scope of the
-    /// instance whose front door serves its `host`.
-    async fn bound(&self, facet: &Facet) -> Result<PathBuf, String> {
-        let name = facet.field("name").ok_or_else(|| format!("{} names no publication", facet.address))?;
+    /// instance whose front door serves its `host`. A Tender that cannot be reached is reached
+    /// again after the backoff.
+    async fn bound(&self, facet: &Facet, notes: &Notes<'_, '_>) -> Result<PathBuf, String> {
+        let mut retry = Retry::default();
+        loop {
+            let opened = tokio::time::Instant::now();
+            match self.watch(facet).await {
+                Ok(endpoint) => return Ok(endpoint),
+                Err(Failure::Refused(why)) => return Err(why),
+                Err(Failure::Unreachable(why)) => {
+                    notes.say(Note::Lost(&why));
+                    tokio::time::sleep(retry.after(opened)).await;
+                }
+            }
+        }
+    }
+
+    /// [`Tender::bound`], through one connection to Tender's change feed.
+    async fn watch(&self, facet: &Facet) -> Result<PathBuf, Failure> {
+        let refused = |why: String| Failure::Refused(why);
+        let name = facet.field("name").ok_or_else(|| refused(format!("{} names no publication", facet.address)))?;
         let front_door = facet.field("host").map(front_door_publication_name);
         let mut instance = None;
         let mut available = BTreeMap::new();
         let mut lines = get(connect(&control_socket(&self.runtime)).await?, "tender", EVENTS, "application/jsonl").await?;
-        while let Some(line) = lines.next().await? {
-            match serde_json::from_slice(&line).map_err(|error| format!("Tender's change feed: {error}"))? {
+        while let Some(line) = lines.next().await.map_err(|error| Failure::Unreachable(format!("Tender's change feed: {error}")))? {
+            match serde_json::from_slice(&line).map_err(|error| refused(format!("Tender's change feed: {error}")))? {
                 Event::Binding { binding } => {
                     let publication = &binding.publication;
                     if Some(&publication.name) == front_door.as_ref() && publication.scope.owner().is_some() {
@@ -217,7 +287,7 @@ impl Tender {
                 return Ok(endpoint.clone());
             }
         }
-        Err(format!("Tender stopped before {name} of {} was available", facet.address))
+        Err(Failure::Unreachable(format!("Tender stopped before {name} of {} was available", facet.address)))
     }
 }
 
