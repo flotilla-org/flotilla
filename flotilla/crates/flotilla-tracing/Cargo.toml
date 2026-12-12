@@ -17,7 +17,7 @@ sha2 = { workspace = true }
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
 opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace"] }
-hegeltest = "=0.48.1"
+hegeltest = { workspace = true }
 
 [lints]
 workspace = true

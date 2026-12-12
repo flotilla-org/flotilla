@@ -11,7 +11,7 @@ default = []
 [dependencies]
 uuid = { workspace = true, features = ["v4"] }
 flotilla-address = { path = "../flotilla-address" }
-flotilla-cbor = { path = "../flotilla-cbor" }
+flotilla-cbor = { workspace = true }
 flotilla-protocol = { path = "../flotilla-protocol" }
 flotilla-schema = { path = "../flotilla-schema" }
 serde = { workspace = true, features = ["derive"] }
@@ -29,7 +29,7 @@ serde_yml = "0.0.12"
 [dev-dependencies]
 flotilla-build-features-logging = { path = "../flotilla-build-features-logging" }
 tokio = { workspace = true, features = ["test-util"] }
-hegeltest = "=0.48.1"
+hegeltest = { workspace = true }
 rstest = { workspace = true }
 tempfile = { workspace = true }
 tracing-subscriber = { version = "0.3", features = ["fmt"] }

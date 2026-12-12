@@ -4,22 +4,14 @@
 
 use std::{collections::BTreeMap, env, fs, path::Path};
 
-use wheelhouse_core::{
-    EntityRef, ExternalMessage, MetadataPatch, MetadataTarget, MetadataValue,
-    MetadataValueUpdate, PaneTarget,
-};
+use wheelhouse_core::{EntityRef, ExternalMessage, MetadataPatch, MetadataTarget, MetadataValue, MetadataValueUpdate, PaneTarget};
 
 fn text(value: &str) -> MetadataValue {
     MetadataValue::Text(value.into())
 }
 
 fn update(value: MetadataValue, ttl_ms: Option<u64>) -> MetadataValueUpdate {
-    MetadataValueUpdate {
-        value,
-        ttl_ms,
-        precedence: None,
-        ordinal: None,
-    }
+    MetadataValueUpdate { value, ttl_ms, precedence: None, ordinal: None }
 }
 
 fn patch(target: MetadataTarget, source_id: &str, set: Vec<(&str, MetadataValueUpdate)>, unset: Vec<&str>) -> ExternalMessage {
@@ -110,11 +102,11 @@ fn main() {
         vec![
             ("status.attention", update(MetadataValue::Bool(true), Some(30_000))),
             ("ordinal", ordinal_update),
-            ("entity.references", update(MetadataValue::EntityRefs(vec![EntityRef::new("fixture-provider", "vessel", "dev/example@fleet")]), None)),
             (
-                "flotilla.crew.roles",
-                update(MetadataValue::StringList(vec!["coder".to_owned(), "reviewer".to_owned()]), Some(30_000)),
+                "entity.references",
+                update(MetadataValue::EntityRefs(vec![EntityRef::new("fixture-provider", "vessel", "dev/example@fleet")]), None),
             ),
+            ("flotilla.crew.roles", update(MetadataValue::StringList(vec!["coder".to_owned(), "reviewer".to_owned()]), Some(30_000))),
         ],
         vec![],
     );

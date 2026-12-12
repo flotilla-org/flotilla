@@ -28,7 +28,7 @@ flotilla-resources = { path = "../flotilla-resources" }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
 http.workspace = true
 reqwest = { workspace = true }
-hegeltest = "=0.48.1"
+hegeltest = { workspace = true }
 libc.workspace = true
 flotilla-log-testkit = { path = "../flotilla-log-testkit" }
 tempfile.workspace = true
