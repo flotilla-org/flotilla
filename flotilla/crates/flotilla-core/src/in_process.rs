@@ -89,11 +89,10 @@ use flotilla_protocol::{
 use flotilla_resources::{
     host_direct_environment_name, observed_change_request_subjects, ChangeRequest as ResourceChangeRequest,
     CheckoutSpec as ResourceCheckoutSpec, Clock, Convoy as ResourceConvoy, ConvoyEnsure, ConvoyRepositorySpec, ConvoySpec,
-    ConvoyStatusPatch, CredentialConsumer, CredentialGrant, CredentialSource, CredentialSpec, Forge, ForgeKind, FulfilmentKind,
-    Host as ResourceHost, InputMeta, IssueSourceResolution, IssueSourceUnavailable, LandingCredentialScope, ObservedChangeRequestState,
-    Project, ReadWatchEvent, Repository, RepositoryIdentity, RepositoryKey, RepositorySpec, ResourceError, ResourceObject,
-    ResourceProvenance, SystemClock, TerminalSessionTarget, TurnDeliveryRung, WorkPhase as ResourceWorkPhase, WorkflowTemplate,
-    WorkflowTemplateSpec, CONVOY_LABEL,
+    ConvoyStatusPatch, CredentialConsumer, CredentialGrant, CredentialSource, CredentialSpec, Forge, ForgeKind, Host as ResourceHost,
+    InputMeta, IssueSourceResolution, IssueSourceUnavailable, LandingCredentialScope, ObservedChangeRequestState, Project, ReadWatchEvent,
+    Repository, RepositoryIdentity, RepositoryKey, RepositorySpec, ResourceError, ResourceObject, ResourceProvenance, SystemClock,
+    TerminalSessionTarget, TurnDeliveryRung, WorkflowTemplate, WorkflowTemplateSpec,
 };
 #[cfg(test)]
 use flotilla_resources::{ConditionValue, TerminalSessionIdentity};
@@ -672,6 +671,10 @@ const COMMANDS: &str = "commands";
 /// The caller the daemon's composition and its runtime's start read as.
 pub const DAEMON_STARTUP: &str = "daemon startup";
 
+/// How long a convoy start waits for its project's home: to be reached, and once reached, to hear
+/// from the homes it links. A start whose home is not reached within it is refused, saying so.
+pub const START_HOME_WAIT: Duration = Duration::from_secs(300);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExistingConvoyTarget {
     pub home: HostName,
@@ -791,6 +794,9 @@ pub struct InProcessDaemon {
     active_commands: Arc<Mutex<HashMap<u64, CancellationToken>>>,
     /// Keyed requests, so a retried request follows its first execution.
     request_keys: std::sync::Mutex<request_keys::RequestKeys>,
+    /// The convoy starts each client session asked for, cancelled when it ends: nothing waiting
+    /// to be admitted is admitted for a caller that has gone.
+    session_starts: std::sync::Mutex<HashMap<uuid::Uuid, Vec<u64>>>,
     self_weak: Weak<InProcessDaemon>,
     admission: ConvoyAdmission,
     convoy_ensure_reconciler: RwLock<Option<Arc<dyn ConvoyEnsureReconciler>>>,
@@ -1546,6 +1552,7 @@ impl InProcessDaemon {
             repository_providers: Mutex::new(HashMap::new()),
             active_commands: Arc::new(Mutex::new(HashMap::new())),
             request_keys: Default::default(),
+            session_starts: Default::default(),
             self_weak: self_weak.clone(),
             admission: ConvoyAdmission::builder()
                 .lifecycle_reads(lifecycle_reads.clone() as Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>)
@@ -3780,18 +3787,84 @@ impl InProcessDaemon {
 
     async fn supervise_convoy_start(&self, task: ConvoyStartTask) {
         let ConvoyStartTask { command_id, intent, dispatching_principal_ref } = task;
-        let result = match AssertUnwindSafe(self.run_convoy_start(intent, dispatching_principal_ref)).catch_unwind().await {
+        let cancelled = CancellationToken::new();
+        self.active_commands.lock().await.insert(command_id, cancelled.clone());
+        let started = async {
+            tokio::select! {
+                () = cancelled.cancelled() => return flotilla_protocol::CommandValue::Cancelled,
+                () = self.heard_from_linked_homes() => {}
+            }
+            self.run_convoy_start(intent, dispatching_principal_ref).await
+        };
+        let result = match AssertUnwindSafe(started).catch_unwind().await {
             Ok(result) => result,
             Err(_) => {
                 warn!(command_id, "convoy start worker panicked");
                 flotilla_protocol::CommandValue::Error { message: "convoy start worker panicked".to_string() }
             }
         };
+        self.active_commands.lock().await.remove(&command_id);
         // The caller gets the refusal; the daemon's log keeps it too.
         if let flotilla_protocol::CommandValue::Error { message } = &result {
             warn!(command_id, %message, "convoy admission refused");
         }
         self.finish_context_free_command(command_id, empty_repo_identity(), result);
+    }
+
+    /// Waits, up to [`START_HOME_WAIT`], until every home this daemon links has been heard from
+    /// within a heartbeat's freshness: a start is decided on the evidence of its hosts' homes once
+    /// this home holds it, never refused for evidence it has not received yet, as just after it is
+    /// back. A home not linked is not waited for, and a wait that runs out decides on what is held.
+    async fn heard_from_linked_homes(&self) {
+        let Ok(mut heard) = flotilla_engine_store::watch::EngineWatch::start_hearing(self.decided_store(), []) else { return };
+        let mut linked = self.linked_homes();
+        let deadline = tokio::time::Instant::now() + START_HOME_WAIT;
+        loop {
+            let unheard = self.unheard(&linked.borrow_and_update());
+            if unheard.is_empty() {
+                return;
+            }
+            debug!(?unheard, "the start waits to hear from the homes this home links");
+            tokio::select! {
+                () = heard.woken() => drop(heard.take()),
+                changed = linked.changed() => if changed.is_err() { return },
+                () = tokio::time::sleep_until(deadline) => return,
+            }
+        }
+    }
+
+    /// The homes among `linked` not heard from within a heartbeat's freshness.
+    fn unheard(&self, linked: &std::collections::BTreeSet<NodeId>) -> Vec<NodeId> {
+        let now = flotilla_resources::clock::now();
+        let fresh = chrono::Duration::seconds(flotilla_resources::host::HEARTBEAT_READY_TTL_SECS);
+        linked
+            .iter()
+            .filter(|home| **home != self.node_id)
+            .filter(|home| {
+                let heard = self.decided_store.watermark(home.as_str()).ok().map(|watermark| watermark.applied_through);
+                let heard =
+                    heard.filter(|heard| *heard != flotilla_schema::Timestamp::ZERO).and_then(flotilla_schema::Timestamp::to_datetime);
+                !heard.is_some_and(|heard| now.signed_duration_since(heard) <= fresh)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Holds convoy start `command_id` for client session `session`, which cancels it on ending.
+    pub fn start_for_session(&self, session: uuid::Uuid, command_id: u64) {
+        self.session_starts.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(session).or_default().push(command_id);
+    }
+
+    /// Cancels the convoy starts client session `session` asked for that are still running: one
+    /// waiting for its project's home, or for that home to hear from the homes it links, admits
+    /// nothing. One already deciding finishes as it would.
+    pub async fn cancel_session_starts(&self, session: uuid::Uuid) {
+        let starts = self.session_starts.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&session).unwrap_or_default();
+        for command_id in starts {
+            if self.cancel_typed(command_id).await.is_ok() {
+                info!(command_id, "a convoy start is cancelled: its caller has gone");
+            }
+        }
     }
 
     fn project_service(&self) -> ProjectService<'_> {
