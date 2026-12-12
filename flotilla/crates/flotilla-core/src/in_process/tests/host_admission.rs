@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use flotilla_config::ConfigStore;
-use flotilla_protocol::{HostName, PlacementDecision, PlacementTargetHost};
+use flotilla_protocol::{HostName, PlacementDecision};
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
     CapabilityNeed, Convoy as ResourceConvoy, ConvoySpec, ConvoyStatus, FulfilmentFacts, FulfilmentGrant, FulfilmentKind,
@@ -183,71 +183,6 @@ async fn fulfilment_list_joins_host_facts_and_fleet_health_shows_local_kinds() {
     assert_eq!(local.fulfilments[0].gui_session_logged_in, Some(true));
 }
 
-// The local Host is written only here, its home, so no other copy of it can be stale.
-#[tokio::test(start_paused = true)]
-async fn self_targeted_admission_uses_live_local_host() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"local-host\"\n").expect("daemon config");
-    let daemon =
-        InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), fake_discovery(false), HostName::new("local-host"))
-            .await;
-    let resources = daemon.resource_reads();
-    let host_id = daemon.local_host_id().expect("local host identity").to_string();
-
-    let hosts = resources.listed::<ResourceHost>();
-    let local = hosts
-        .create(
-            "flotilla",
-            &test_meta(&host_id),
-            HostSpec { display_name: "local-host".to_string(), connection: Default::default(), ..HostSpec::default() },
-        )
-        .await
-        .expect("authoritative local host");
-    hosts
-        .set_status(
-            "flotilla",
-            &host_id,
-            &local.metadata.resource_version,
-            &HostStatus {
-                capabilities: [(
-                    flotilla_resources::ENVIRONMENT_PROVIDERS_CAPABILITY.into(),
-                    serde_json::json!(flotilla_discovery_testkit::environment::ready_placement_advertisements()),
-                )]
-                .into_iter()
-                .collect(),
-                disk_free_bytes: Some(100 * 1024 * 1024 * 1024),
-                admission_free_space_floor_bytes: Some(20 * 1024 * 1024 * 1024),
-                ..HostStatus::default()
-            },
-        )
-        .await
-        .expect("publish live local capacity");
-    host_direct_kind(&resources, "self-targeted", &host_id).await;
-
-    daemon
-        .check_remote_placement_free_space_floor(
-            "flotilla",
-            Some(&PlacementDecision {
-                provider_instance: None,
-                provider_workspace_root: None,
-                provider_storage_host: None,
-                provider_capture: None,
-                minimal_alternatives: Vec::new(),
-                escalation_reason: None,
-                kind: "self-targeted".to_string(),
-                target_host: PlacementTargetHost {
-                    reference: flotilla_protocol::CanonicalHostId::resolved(host_id),
-                    display_name: "local-host".to_string(),
-                },
-                refused_candidates: Vec::new(),
-                viable_not_selected: Vec::new(),
-                allocation: None,
-            }),
-        )
-        .await
-        .expect("healthy authoritative local capacity should admit self-targeted placement");
-}
-
 #[tokio::test(start_paused = true)]
 async fn resource_host_routing_refuses_unresolved_host_ref() {
     let temp = tempfile::tempdir().expect("tempdir");
@@ -307,25 +242,6 @@ async fn self_targeted_admission_resolves_display_name_policy_to_live_local_host
         .await
         .expect("resolve display-name host reference");
     assert_eq!(target.reference.as_str(), host_id);
-    daemon
-        .check_remote_placement_free_space_floor(
-            "flotilla",
-            Some(&PlacementDecision {
-                provider_instance: None,
-                provider_workspace_root: None,
-                provider_storage_host: None,
-                provider_capture: None,
-                minimal_alternatives: Vec::new(),
-                escalation_reason: None,
-                kind: "self-targeted".to_string(),
-                target_host: target,
-                refused_candidates: Vec::new(),
-                viable_not_selected: Vec::new(),
-                allocation: None,
-            }),
-        )
-        .await
-        .expect("healthy authoritative local capacity should admit self-targeted placement");
 }
 
 #[tokio::test(start_paused = true)]
@@ -413,44 +329,6 @@ async fn capability_admission_places_on_ssh_hosts_only_when_pinned() {
     assert!(refused.contains("agent adapter `codex`"), "{refused}");
 }
 
-struct NearlyFullDisk;
-
-impl flotilla_provider_runtime::available_space::AvailableSpaceProbe for NearlyFullDisk {
-    fn measure(&self, _path: &std::path::Path) -> Option<u64> {
-        Some(1024 * 1024 * 1024)
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn admitting_host_floor_gates_only_work_that_lands_on_it() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"nearly-full-admitter\"\n").expect("daemon config");
-    let mut discovery = fake_discovery(false);
-    discovery.available_space_probe = Arc::new(NearlyFullDisk);
-    let daemon = InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), discovery, HostName::new("udder")).await;
-    let local = daemon.local_host_id().expect("host id").to_string();
-    let decision = |host: &str| PlacementDecision {
-        provider_instance: None,
-        provider_workspace_root: None,
-        provider_storage_host: None,
-        provider_capture: None,
-        kind: format!("host-direct-{host}"),
-        target_host: PlacementTargetHost { reference: flotilla_protocol::CanonicalHostId::resolved(host), display_name: host.into() },
-        minimal_alternatives: Vec::new(),
-        escalation_reason: None,
-        refused_candidates: Vec::new(),
-        viable_not_selected: Vec::new(),
-        allocation: None,
-    };
-    let remote = decision("b1");
-    let here = decision(&local);
-
-    daemon.admission.check_admitting_host_floor([&remote]).await.expect("remote work is judged by its target's floor");
-    let refused = daemon.admission.check_admitting_host_floor([&remote, &here]).await.expect_err("a vessel lands on the admitter");
-    assert!(refused.contains("below the 20.0 GiB floor"), "{refused}");
-    daemon.admission.check_admitting_host_floor([]).await.expect_err("work without a placement decision defaults to the admitter");
-}
-
 // Health uses the event-maintained Aggregator projection, never Convoy bodies.
 // Background watchers are excluded: this counts this request's reads only.
 #[tokio::test(start_paused = true)]
@@ -531,20 +409,15 @@ async fn parallel_daemons_have_independent_free_space_probe_capacity() {
         ));
         dirs.push(temp);
     }
-    // Cover both admission routes and both shared harness constructors.
-    for report_only in [false, true] {
-        *gate.0.lock().unwrap() = false;
+    // Cover both shared harness constructors.
+    {
         let mut checks = tokio::task::JoinSet::new();
         for daemon in &daemons {
             let daemon = Arc::clone(daemon);
             checks.spawn(async move {
-                if report_only {
-                    daemon.admission.free_space_bytes().await.map(|bytes| {
-                        assert_eq!(bytes, Some(100 * 1024 * 1024 * 1024));
-                    })
-                } else {
-                    daemon.admission.check_local_free_space_floor().await
-                }
+                daemon.admission.free_space_bytes().await.map(|bytes| {
+                    assert_eq!(bytes, Some(100 * 1024 * 1024 * 1024));
+                })
             });
         }
         let all_started = tokio::time::timeout(Duration::from_secs(4), async {
@@ -560,7 +433,7 @@ async fn parallel_daemons_have_independent_free_space_probe_capacity() {
         while let Some(result) = checks.join_next().await {
             results.push(result.unwrap());
         }
-        assert!(all_started.is_ok(), "all nine independent probes must start (report_only={report_only}): {results:?}");
+        assert!(all_started.is_ok(), "all nine independent probes must start: {results:?}");
         assert!(results.iter().all(Result::is_ok), "{results:?}");
     }
 }

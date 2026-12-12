@@ -236,8 +236,9 @@ pub enum EngineError {
     /// A record the step read moved before it was written: the write that moved it wakes the
     /// resource, which is stepped again against what it is now.
     Moved(String),
-    /// The host's live leases fill its cap; one ending frees a slot. Nothing was written.
-    AtCap(String),
+    /// The host's home held the lease: its disk is below the free-space floor, or its live leases
+    /// fill its cap. Nothing was written.
+    Held(String),
     /// The log or the declaration failed; nothing was written.
     Failed(String),
 }
@@ -249,7 +250,7 @@ impl std::fmt::Display for EngineError {
             EngineError::Unknown => write!(f, "not held by the engine"),
             EngineError::Raced { latest } => write!(f, "another write launched {latest} first"),
             EngineError::Moved(moved) => write!(f, "{moved}"),
-            EngineError::AtCap(error) | EngineError::Failed(error) => write!(f, "{error}"),
+            EngineError::Held(error) | EngineError::Failed(error) => write!(f, "{error}"),
         }
     }
 }

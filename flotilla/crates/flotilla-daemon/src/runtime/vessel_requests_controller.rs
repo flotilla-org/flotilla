@@ -9,7 +9,8 @@
 //! - a convoy, at a commit of its record, its own home's or replicated;
 //! - a launch's convoy, at a commit of a launch here;
 //! - an ended convoy whose launches wait for its checkouts to go, at a commit of a checkout it holds;
-//! - a convoy whose launch a host's cap holds, at a commit of any launch here or of any host's spec;
+//! - a convoy whose launch a host holds, at a commit of any launch here, of any host's spec, or of
+//!   a host's observation here;
 //! - a convoy at the time its waiting replacement falls due, and after a failed pass at a backoff
 //!   that doubles from a second to a minute.
 //!
@@ -22,8 +23,9 @@ use async_trait::async_trait;
 use flotilla_admission::reconcilers::vessel_requests::{ConvoyKey, VesselRequests};
 use flotilla_engine_store::follow::Followed;
 use flotilla_provisioning::engine::controller::{Policy, Runner, Trigger};
+use flotilla_provisioning::stored::host::{HostObservation, HostRecord};
 use flotilla_resources::{checkout_records::CheckoutHolder, lifecycle_reads::LifecycleReads};
-use flotilla_schema::{Identity, KindCode, Timestamp};
+use flotilla_schema::{Identity, Kind, KindCode, Timestamp};
 use tracing::{info_span, warn, Instrument};
 
 pub(super) struct VesselRequestsPolicy {
@@ -32,13 +34,14 @@ pub(super) struct VesselRequestsPolicy {
     here: String,
     vessels: Vec<KindCode>,
     checkouts: Vec<KindCode>,
-    /// A host's spec, which holds its cap.
-    hosts: KindCode,
+    /// A host's spec, which holds its cap, and this home's observation of a host, which holds its
+    /// free-space judgement.
+    hosts: [KindCode; 2],
     /// The ended convoys whose launches wait for their checkouts to go: passed again as those
     /// checkouts change.
     waiting: BTreeSet<ConvoyKey>,
-    /// The convoys whose launch a host's cap holds: passed again as a launch here changes, since
-    /// one ending frees a slot.
+    /// The convoys whose launch a host holds: passed again as a launch here changes, since one
+    /// ending frees a slot, and as a host's spec or observation changes.
     held: BTreeSet<ConvoyKey>,
     /// Failed passes in a row.
     failures: u32,
@@ -50,7 +53,7 @@ impl VesselRequestsPolicy {
         let vessels = reads.vessels()?;
         let (here, vessel_codes) = (vessels.home().to_owned(), vessels.codes());
         let checkouts = reads.checkouts()?.codes();
-        let hosts = <flotilla_provisioning::stored::host::HostRecord as flotilla_schema::Kind>::CODE;
+        let hosts = [<HostRecord as Kind>::CODE, <HostObservation as Kind>::CODE];
         Ok(Self {
             requests,
             reads,
@@ -66,7 +69,7 @@ impl VesselRequestsPolicy {
 
     /// The kinds the runner follows beside the convoys.
     pub(super) fn followed(&self) -> Vec<KindCode> {
-        self.vessels.iter().chain(&self.checkouts).chain([&self.hosts]).copied().collect()
+        self.vessels.iter().chain(&self.checkouts).chain(&self.hosts).copied().collect()
     }
 
     pub(super) fn home(&self) -> &str {
@@ -131,7 +134,10 @@ impl Policy for VesselRequestsPolicy {
                 convoys
             }
             Followed::Changed(identity) if self.checkouts.contains(&identity.kind) && !self.waiting.is_empty() => self.holding(identity),
-            Followed::Changed(identity) if identity.kind == self.hosts => self.held.iter().cloned().collect(),
+            Followed::Changed(identity) if self.hosts[0] == identity.kind => self.held.iter().cloned().collect(),
+            Followed::Changed(identity) if self.hosts[1] == identity.kind && identity.home == self.here => {
+                self.held.iter().cloned().collect()
+            }
             Followed::Changed(_) => Vec::new(),
             // Another home's convoys moved unseen; this home's rescan reads what is live already.
             Followed::Rescan(home) if *home != self.here => self.live().unwrap_or_else(|error| {

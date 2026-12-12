@@ -155,16 +155,6 @@ impl AdmissionActions<'_> {
                 self.finish_admission(id, empty_identity, result);
                 return Ok(id);
             }
-            // An adopted checkout is on this host, and adoption writes its
-            // record before placement is known, so check this host first.
-            let adopts_checkout = adopted_checkout.is_some();
-            if adopts_checkout {
-                if let Err(message) = self.admission.check_local_free_space_floor().await {
-                    let result = CommandValue::Error { message };
-                    self.finish_admission(id, empty_identity, result);
-                    return Ok(id);
-                }
-            }
             let kinds = self.admission.kinds();
             // The launch is named before anything keyed by it is written.
             let record_name = match self.admission.reserve_launch(&convoy_record_name()).await {
@@ -306,16 +296,6 @@ impl AdmissionActions<'_> {
                 },
                 None => None,
             };
-            if !adopts_checkout {
-                if let Err(message) = self.admission.check_admitting_host_floor(placement_decision.iter()).await {
-                    self.finish_admission(id, empty_identity, CommandValue::Error { message });
-                    return Ok(id);
-                }
-            }
-            if let Err(message) = self.admission.check_remote_placement_free_space_floor(&namespace, placement_decision.as_ref()).await {
-                self.finish_admission(id, empty_identity, CommandValue::Error { message });
-                return Ok(id);
-            }
             let (vessel_placements, image_builds) = match self
                 .admission
                 .join_convoy_placement_builds(&namespace, project_identity, &workflow.spec, &mut placement, placement_decision.as_ref())

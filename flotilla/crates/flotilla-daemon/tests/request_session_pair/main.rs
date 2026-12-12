@@ -2897,100 +2897,6 @@ async fn governor_crew_caller_routes_admission_to_its_projects_home_over_peer_se
     assert_convoy_start_routes_through_peer_session(Some(caller)).await;
 }
 
-#[tokio::test]
-async fn placement_host_convoy_start_enforces_capacity_before_persistence() {
-    placement_host_capacity_scenario().await;
-}
-
-// Behaviour (#3599): the placement host, here the project's home, admits the start and refuses its
-// own insufficient capacity before persisting a Convoy.
-async fn placement_host_capacity_scenario() {
-    let leader = empty_daemon_named("leader").await;
-    let follower = empty_daemon_named_with_floor("follower", Some(1_000_000)).await;
-    seed_host_capacity(&follower, 0, 1_000_000 * 1024 * 1024 * 1024).await;
-    follower.set_local_placement_capabilities(&BTreeSet::from(["codex".to_string()]), &["cleat".to_string()]).await;
-    let topology = spawn_in_memory_request_topology_stateful(leader, follower).await.expect("spawn stateful topology");
-    let namespace = "flotilla";
-    let remote_host_id = topology.follower.local_host_id().expect("follower host identity").to_string();
-    let placement_policy = format!("host-direct-{remote_host_id}");
-
-    seed_target_fulfilment_kind(&topology, namespace, &placement_policy).await;
-    await_host_capacity(&topology.leader, &remote_host_id).await;
-    // The project is defined at the follower alone, so the follower admits its convoys.
-    seed_trusted_remote_convoy_project(&topology.follower, namespace).await;
-    eventually(Duration::from_secs(5), Duration::from_millis(10), "the leader holds the project", || async {
-        project_copies(&topology.leader).await == 1
-    })
-    .await;
-
-    let mut events = topology.leader.subscribe();
-    let command_id = topology
-        .client
-        .execute(
-            Command::builder()
-                .action(CommandAction::ConvoyStart {
-                    intent: Box::new(
-                        ConvoyStartIntent::builder()
-                            .project_ref("flotilla".to_string())
-                            .name("remote-disk-hungry".to_string())
-                            .branch("fix/remote-disk-hungry".to_string())
-                            .placement_policy(placement_policy)
-                            .escalation_reason("remote capacity check".to_string())
-                            .auto_attach(flotilla_protocol::ConvoyAutoAttach::Never)
-                            .build(),
-                    ),
-                })
-                .build(),
-        )
-        .await
-        .expect("admitting store should evaluate the convoy");
-
-    let result = await_command_result(&mut events, command_id).await;
-    let CommandValue::Error { message } = result else {
-        panic!("expected target free-space refusal, got {result:?}");
-    };
-    assert!(message.contains(&format!("host `{}`", topology.follower_host)), "{message}");
-    assert!(message.contains("free is below the 1000000.0 GiB floor"), "{message}");
-    assert!(message.contains("reap settled convoys"), "{message}");
-    assert!(message.contains("scripts/prune-target.sh"), "{message}");
-    assert!(message.contains("pick another host"), "{message}");
-    assert!(
-        matches!(
-            topology.leader.resource_reads().keyed::<Convoy>().get(namespace, "remote-disk-hungry").await,
-            Err(ResourceError::NotFound { .. })
-        ),
-        "refused admission must not create a convoy on the admitting store"
-    );
-    assert!(
-        matches!(
-            topology.follower.resource_reads().keyed::<Convoy>().get(namespace, "remote-disk-hungry").await,
-            Err(ResourceError::NotFound { .. })
-        ),
-        "refused admission must not create a convoy on the placement host"
-    );
-}
-
-#[tokio::test]
-async fn remote_docker_admission_fails_closed_without_target_capacity() {
-    remote_docker_admission_refusal_scenario(None, false, false).await;
-}
-
-// Behaviour (#3108 owner ruling): a remote host whose free disk it reports below its admission
-// floor is refused through both start and create, naming the floor and the remedies and no
-// figures, before persisting a convoy.
-#[tokio::test]
-async fn remote_docker_admission_refuses_a_host_below_its_floor() {
-    remote_docker_admission_refusal_scenario(None, false, true).await;
-}
-
-// Behaviour (#3578): an admitter below its own floor still judges work placed
-// on a remote host by that host's evidence, through both start and create
-// without an adopted checkout. Its own floor must not preempt the refusal.
-#[tokio::test]
-async fn full_admitter_judges_remote_placement_by_target_evidence() {
-    remote_docker_admission_refusal_scenario(None, true, false).await;
-}
-
 // Admission refuses provider deficiencies at the target host through both
 // public start/create routes, before persisting a convoy. Generate all readiness,
 // missing-capability and ambiguity rows on the existing in-memory router harness.
@@ -3002,13 +2908,11 @@ fn remote_provider_refusals_fail_closed(tc: hegel::TestCase) {
         .start_paused(true)
         .build()
         .unwrap()
-        .block_on(remote_docker_admission_refusal_scenario(Some(case), false, false));
+        .block_on(remote_docker_admission_refusal_scenario(case));
 }
 
-/// `below_floor`: the remote host reports free disk below its floor; otherwise it reports no
-/// free-space figures, so whether it has room is unknown.
-async fn remote_docker_admission_refusal_scenario(provider_case: Option<usize>, admitter_full: bool, below_floor: bool) {
-    let daemon = empty_daemon_named_with_floor("leader", Some(if admitter_full { 1_000_000 } else { 0 })).await;
+async fn remote_docker_admission_refusal_scenario(provider_case: usize) {
+    let daemon = empty_daemon_named("leader").await;
     let namespace = "flotilla";
     seed_trusted_remote_convoy_project(&daemon, namespace).await;
 
@@ -3030,10 +2934,6 @@ async fn remote_docker_admission_refusal_scenario(provider_case: Option<usize>, 
         fulfilment_facts: BTreeMap::from([("remote-docker".into(), compatible_codex_facts())]),
         heartbeat_at: Some(flotilla_resources::clock::now()),
         ready: true,
-        // The figures the host reports, if any; the engine keeps only whether free disk is below
-        // the floor, unknown without both.
-        disk_free_bytes: below_floor.then_some(0),
-        admission_free_space_floor_bytes: below_floor.then_some(1),
         ..HostStatus::default()
     };
     daemon
@@ -3057,37 +2957,30 @@ async fn remote_docker_admission_refusal_scenario(provider_case: Option<usize>, 
         .await
         .expect("remote Docker kind");
 
-    let mut expected = if below_floor {
-        "placement refused on host `remote-docker`: free space is below the admission floor; reap settled convoys, run scripts/prune-target.sh, or pick another host"
-    } else {
-        "placement refused on host `remote-docker`: free space is unavailable"
-    };
-    if let Some(case) = provider_case {
-        use flotilla_protocol::provider::{MaterialMode, ProviderReadiness};
-        let mut providers = flotilla_discovery_testkit::environment::ready_placement_advertisements();
-        match case {
-            0 => {
-                providers[1].readiness = ProviderReadiness::MissingCredential { reason: "sandbox token absent".into() };
-                expected = "missing credential: sandbox token absent";
-            }
-            1 => {
-                providers[1].readiness = ProviderReadiness::default();
-                expected = "readiness unknown";
-            }
-            2 => {
-                // A Docker kind checks out a worktree on the host, which needs Shared material.
-                providers[1].capabilities.material_modes.retain(|mode| *mode != MaterialMode::Shared);
-                expected = "ready but no Shared material";
-            }
-            _ => {
-                let mut other = providers[1].clone();
-                other.instance = "other".into();
-                providers.push(other);
-                expected = "ambiguous provider instances";
-            }
+    use flotilla_protocol::provider::{MaterialMode, ProviderReadiness};
+    let mut providers = flotilla_discovery_testkit::environment::ready_placement_advertisements();
+    let expected = match provider_case {
+        0 => {
+            providers[1].readiness = ProviderReadiness::MissingCredential { reason: "sandbox token absent".into() };
+            "missing credential: sandbox token absent"
         }
-        host_status.capabilities.insert(flotilla_resources::ENVIRONMENT_PROVIDERS_CAPABILITY.into(), serde_json::json!(providers));
-    }
+        1 => {
+            providers[1].readiness = ProviderReadiness::default();
+            "readiness unknown"
+        }
+        2 => {
+            // A Docker kind checks out a worktree on the host, which needs Shared material.
+            providers[1].capabilities.material_modes.retain(|mode| *mode != MaterialMode::Shared);
+            "ready but no Shared material"
+        }
+        _ => {
+            let mut other = providers[1].clone();
+            other.instance = "other".into();
+            providers.push(other);
+            "ambiguous provider instances"
+        }
+    };
+    host_status.capabilities.insert(flotilla_resources::ENVIRONMENT_PROVIDERS_CAPABILITY.into(), serde_json::json!(providers));
     flotilla_provisioning_testkit::put_host_at_its_home(&daemon.decided_store(), "remote-docker-host", &host_spec, Some(&host_status))
         .await;
     let mut events = daemon.subscribe();
