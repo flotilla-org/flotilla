@@ -2,6 +2,7 @@
 //! elsewhere is followed here under a command id of this daemon's, from the call's stream of its
 //! progress; cancelling it ends the call, which cancels it there.
 
+use base64::Engine as _;
 use std::sync::{Arc, OnceLock};
 
 use flotilla_core::{
@@ -123,8 +124,20 @@ impl RemoteCommandRouter {
         Self { inner: Arc::new(RemoteCommandRouterInner { daemon, blob_store: Arc::new(OnceLock::new()) }) }
     }
 
+    /// Installs this host's blob store, which reads a blob its tiers miss from the homes this host
+    /// links.
     pub fn install_blob_store(&self, store: Arc<TieredBlobStore>) -> Result<(), String> {
+        store.install_peers(Arc::new(LinkedHomes(Arc::downgrade(&self.daemon))));
+        self.daemon.install_held_blobs(Arc::clone(&store) as _);
         self.blob_store.set(store).map_err(|_| "blob store already installed".to_string())
+    }
+
+    /// The bytes of blob `digest` this host's tiers hold, for another host's read.
+    async fn held_blob(&self, digest: &str) -> CommandValue {
+        match self.daemon.held_blob(digest).await {
+            Ok(bytes) => CommandValue::Blob { content: bytes.map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes)) },
+            Err(message) => CommandValue::Error { message },
+        }
     }
 
     pub(super) fn blob_store(&self) -> Result<Arc<TieredBlobStore>, String> {
@@ -341,6 +354,11 @@ impl RemoteCommandRouter {
     ) -> Result<mpsc::Receiver<CallEvent>, DispatcherError> {
         self.here(&mut command).await?;
         let (events, receiver) = mpsc::channel(64);
+        if let CommandAction::QueryBlob { digest } = &command.action {
+            let result = self.held_blob(digest).await;
+            let _ = events.send(CallEvent::Finished { result }).await;
+            return Ok(receiver);
+        }
         if command.action.is_query() {
             let router = self.clone();
             tokio::spawn(
@@ -473,5 +491,39 @@ pub(super) fn extract_command_repo_identity(command: &Command) -> Option<RepoIde
         CommandAction::UntrackRepo { repo: RepoSelector::Identity(identity) } => Some(identity.clone()),
         CommandAction::Refresh { repo: Some(RepoSelector::Identity(identity)) } => Some(identity.clone()),
         _ => None,
+    }
+}
+
+/// The homes this host links, each asked through its front door for a blob this host's tiers miss.
+struct LinkedHomes(std::sync::Weak<InProcessDaemon>);
+
+#[async_trait::async_trait]
+impl crate::blobs::BlobPeers for LinkedHomes {
+    async fn read(&self, digest: &crate::blobs::BlobDigest) -> Result<Option<Vec<u8>>, String> {
+        let Some(daemon) = self.0.upgrade() else { return Ok(None) };
+        let calls = daemon.owner_calls()?;
+        let homes: Vec<NodeId> = daemon.linked_homes().borrow().iter().filter(|home| *home != daemon.node_id()).cloned().collect();
+        let mut failure = None;
+        for home in homes {
+            let action = CommandAction::QueryBlob { digest: digest.as_str().to_owned() };
+            let call = CommandCall { command: Command::builder().action(action).build(), on_behalf_of: None };
+            match calls.call(home.as_str(), call, &mut |_| {}).await {
+                Called::Answered(value) => match *value {
+                    CommandValue::Blob { content: Some(content) } => {
+                        let bytes = base64::engine::general_purpose::STANDARD.decode(content).map_err(|error| error.to_string())?;
+                        return Ok(Some(bytes));
+                    }
+                    CommandValue::Blob { content: None } => {}
+                    other => failure = Some(format!("{home} answered a blob read with {other:?}")),
+                },
+                Called::Refused(reason) | Called::Incompatible(reason) | Called::Lost(reason) | Called::Unreachable(reason) => {
+                    failure = Some(format!("{home}: {reason}"))
+                }
+            }
+        }
+        match failure {
+            Some(failure) => Err(failure),
+            None => Ok(None),
+        }
     }
 }

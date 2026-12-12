@@ -126,6 +126,7 @@ impl InProcessDaemon {
             | A::QueryImageBuild { .. }
             | A::QueryFleetList { .. }
             | A::QueryCrewStalls { .. }
+            | A::QueryBlob { .. }
             | A::QueryMessageContacts { .. }
             | A::QueryCrewList { .. }
             | A::PersonInbox { .. }
