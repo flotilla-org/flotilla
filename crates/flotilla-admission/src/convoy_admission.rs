@@ -28,8 +28,8 @@ use flotilla_protocol::agent_choice::{fed_shape, segments_of, FEARNOUGHT_NEED};
 use flotilla_protocol::result_set::ConvoyChangeRequest;
 use flotilla_protocol::NodeId;
 use flotilla_protocol::{
-    CanonicalHostId, CommandValue, ConvoyNaming, EnvironmentId, FulfilmentAllocation, FulfilmentAllocationCandidate, HostName,
-    PlacementDecision, PlacementRefusal, PlacementTargetHost, PlacementViableCandidate, PrincipalRef, ViewAddress,
+    CanonicalHostId, CommandValue, ConvoyNaming, EnvironmentId, FulfilmentAllocation, FulfilmentAllocationCandidate, PlacementDecision,
+    PlacementRefusal, PlacementTargetHost, PlacementViableCandidate, PrincipalRef, ViewAddress,
 };
 use flotilla_provider_runtime::{CommandRunner, ObservationError};
 use flotilla_resources::address::{record_name, remote_change_request_address};
@@ -63,9 +63,9 @@ use crate::account_access::AccountAccessReads;
 use crate::kinds::{selected_definitions, AdmissionKinds};
 use crate::project_ops;
 use crate::support::{
-    authoritative_placement_host, check_placement_capacity, ensure_prepared_placement_snapshot, ensure_prepared_workflow_snapshot,
-    home_copy_wins_by_name, host_generation, is_ssh_host, named_placement_host, placement_host_not_ready_reason, placement_target_host,
-    prepared_snapshot_name, resolve_placement_provider, unready_placement_refusal, SSH_HOST_PIN_ONLY,
+    authoritative_placement_host, ensure_prepared_placement_snapshot, ensure_prepared_workflow_snapshot, home_copy_wins_by_name,
+    host_generation, is_ssh_host, named_placement_host, placement_host_not_ready_reason, placement_target_host, prepared_snapshot_name,
+    resolve_placement_provider, unready_placement_refusal, SSH_HOST_PIN_ONLY,
 };
 use flotilla_store::occupancy::{host_occupancies, host_occupancy};
 
@@ -137,7 +137,6 @@ pub struct ConvoyAdmission {
     change_request_observation_source: Arc<ProviderChangeRequestObservationSource>,
     brief_artifact_writer: Arc<RwLock<Option<Arc<dyn BriefArtifactWriter>>>>,
     admission_free_space_path: Arc<std::sync::RwLock<PathBuf>>,
-    host_name: HostName,
     clock: Arc<dyn Clock>,
     /// The draw that selects a requester's account (#3884); tests fix the seed.
     #[builder(default = std::sync::RwLock::new(Arc::new(crate::random::SeededRandom::from_entropy())))]
@@ -168,7 +167,6 @@ struct AdmissionRuntime<'a> {
     discovery: &'a DiscoveryRuntime,
     environments: &'a dyn Environments,
     local_environment_id: &'a EnvironmentId,
-    local_host: Option<CanonicalHostId>,
     namespace: String,
     repository_change_requests: &'a RwLock<HashMap<RepositoryKey, RepositoryChangeRequestProvider>>,
     change_request_port: &'a dyn ChangeRequestQueryPort,
@@ -219,7 +217,6 @@ impl ConvoyAdmission {
                 discovery: &self.discovery,
                 environments: self.environments.as_ref(),
                 local_environment_id: &self.local_environment_id,
-                local_host: self.canonical_local_host_id(),
                 namespace: self.provisioning_namespace.read().expect("provisioning namespace lock poisoned").clone(),
                 repository_change_requests: &self.repository_change_requests,
                 change_request_port: self.change_request_port.as_ref(),
@@ -246,10 +243,6 @@ impl ConvoyAdmission {
 
     async fn provisioning_namespace(&self) -> String {
         self.provisioning_namespace.read().expect("provisioning namespace lock poisoned").clone()
-    }
-
-    fn canonical_local_host_id(&self) -> Option<CanonicalHostId> {
-        self.environments.host_id_for_environment(&self.local_environment_id).map(|host_id| CanonicalHostId::resolved(host_id.as_str()))
     }
 }
 
@@ -638,7 +631,6 @@ impl ConvoyAdmission {
         dispatching_principal_ref: &PrincipalRef,
     ) -> Result<(String, String, Option<ConvoyNaming>, Vec<String>), String> {
         let mut admission = self.prepare_convoy_admission(namespace, intent, dispatching_principal_ref).await?;
-        self.check_prepared_placement_floors(namespace, &admission).await?;
         let inventory = convoy_admission_inventory(
             &*self.kinds.convoys,
             namespace,
@@ -685,71 +677,9 @@ impl ConvoyAdmission {
         Ok((admission.name, address, admission.naming, warnings))
     }
 
-    pub async fn check_local_free_space_floor(&self) -> Result<(), String> {
-        let config = Arc::clone(&self.config);
-        let available_space_probe = Arc::clone(&self.discovery.available_space_probe);
-        let admission_free_space_path = self.admission_free_space_path.read().expect("admission free-space path lock poisoned").clone();
-        let host_name = self.host_name.to_string();
-        self.discovery
-            .blocking_probe
-            .run("free-space admission", flotilla_provider_runtime::probe::PROBE_TIMEOUT, move || {
-                let daemon_config = config.load_daemon_config()?;
-                crate::admission::check_free_space_floor(
-                    &*available_space_probe,
-                    &host_name,
-                    &admission_free_space_path,
-                    daemon_config.admission.free_space_floor_gib,
-                )
-            })
-            .await
-            .map_err(|error| format!("free-space check failed on host `{}`: {error}", self.host_name))
-    }
-
-    /// The admitting daemon's own floor gates only work that lands on it; a
-    /// remote target is judged by the floor it publishes. Work with no
-    /// placement decision, or an unknown local identity, counts as local.
-    pub async fn check_admitting_host_floor<'a>(&self, decisions: impl IntoIterator<Item = &'a PlacementDecision>) -> Result<(), String> {
-        let local = self.canonical_local_host_id();
-        let mut decisions = decisions.into_iter().peekable();
-        let lands_here = decisions.peek().is_none()
-            || decisions.any(|decision| local.as_ref().is_none_or(|local| local == &decision.target_host.reference));
-        if lands_here {
-            self.check_local_free_space_floor().await?;
-        }
-        Ok(())
-    }
-
-    fn prepared_placement_decisions(admission: &PreparedConvoyAdmission) -> Vec<&PlacementDecision> {
-        if admission.vessel_placements.is_empty() {
-            admission.placement_decision.iter().collect()
-        } else {
-            admission.vessel_placements.values().map(|(_, decision)| decision).collect()
-        }
-    }
-
     pub fn admission_free_space_floor_bytes(&self) -> Result<u64, String> {
         let floor_gib = self.config.load_daemon_config()?.admission.free_space_floor_gib;
         crate::admission::free_space_floor_bytes(floor_gib)
-    }
-
-    pub async fn check_remote_placement_free_space_floor(
-        &self,
-        namespace: &str,
-        placement: Option<&PlacementDecision>,
-    ) -> Result<(), String> {
-        self.reads(self.kinds.clone()).check_remote_placement_free_space_floor(namespace, placement).await
-    }
-
-    pub async fn check_prepared_placement_floors(&self, namespace: &str, admission: &PreparedConvoyAdmission) -> Result<(), String> {
-        self.check_admitting_host_floor(Self::prepared_placement_decisions(admission)).await?;
-        let reads = self.reads(admission.evidence.clone());
-        if admission.vessel_placements.is_empty() {
-            reads.check_remote_placement_free_space_floor(namespace, admission.placement_decision.as_ref()).await?;
-        }
-        for (_, decision) in admission.vessel_placements.values() {
-            reads.check_remote_placement_free_space_floor(namespace, Some(decision)).await?;
-        }
-        Ok(())
     }
 
     /// A convoy's own snapshot of `kind`, at its own origin: one shared with another convoy would
@@ -1721,40 +1651,6 @@ impl AdmissionRuntime<'_> {
 }
 
 impl AdmissionReadContext<'_> {
-    async fn check_remote_placement_free_space_floor(&self, namespace: &str, placement: Option<&PlacementDecision>) -> Result<(), String> {
-        let Some(placement) = placement else {
-            return Ok(());
-        };
-        let target_host = &placement.target_host;
-
-        let sources = self
-            .kinds
-            .hosts
-            .query(namespace, &StoreQuery::names([target_host.reference.to_string()], true))
-            .await
-            .map_err(|error| error.to_string())?;
-        let matching_sources =
-            sources.into_iter().filter(|source| source.object.metadata.name == target_host.reference.as_str()).collect::<Vec<_>>();
-        let has_replica = matching_sources.iter().any(|source| matches!(source.provenance, ResourceProvenance::Replica { .. }));
-        let is_host_targeted_placement = self.kinds.fulfilment_kinds.get_read(namespace, &placement.kind).await.is_ok();
-        if !has_replica && !is_host_targeted_placement {
-            return Ok(());
-        }
-
-        let owns_target_identity = self.runtime.local_host.as_ref().is_some_and(|host_id| host_id == &target_host.reference);
-        let knows = |status: &&flotilla_resources::HostStatus| status.below_free_space_floor.is_some();
-        let status = if owns_target_identity {
-            matching_sources
-                .iter()
-                .find(|source| matches!(source.provenance, ResourceProvenance::Local))
-                .and_then(|source| source.object.status.as_ref())
-                .filter(knows)
-        } else {
-            matching_sources.iter().filter_map(|source| source.object.status.as_ref()).find(knows)
-        };
-        check_placement_capacity(target_host, status)
-    }
-
     async fn load<'a>(
         owner: &'a ConvoyAdmission,
         namespace: &str,
@@ -4640,7 +4536,6 @@ pub async fn handler_contract_fixture() -> HandlerContractFixture {
     let brief_artifact_writer = Arc::new(RwLock::new(None));
     let admission_free_space_path = Arc::new(std::sync::RwLock::new(temp.path().to_path_buf()));
     let clock: Arc<dyn Clock> = Arc::new(flotilla_store_testkit::PausedClock::start());
-    let host_name = HostName::new("host");
     let admission = ConvoyAdmission::builder()
         .kinds(crate::test_support::kinds_of(&engine.engine))
         .home(NodeId::new(engine.engine.home()))
@@ -4658,7 +4553,6 @@ pub async fn handler_contract_fixture() -> HandlerContractFixture {
         .change_request_observation_source(Arc::clone(&observation_source))
         .brief_artifact_writer(Arc::clone(&brief_artifact_writer))
         .admission_free_space_path(Arc::clone(&admission_free_space_path))
-        .host_name(host_name.clone())
         .clock(Arc::clone(&clock))
         .fulfilment_decider(Arc::new(StaticFulfilmentDecider))
         // The engine's readings, as composition installs them; none is held here.
@@ -5066,62 +4960,6 @@ mod tests {
         }
         assert_eq!(outcomes[0], outcomes[1]);
         assert_eq!(outcomes[2], outcomes[3]);
-    }
-
-    // Preparation captures capacity evidence; later native writes cannot silently
-    // replace that evidence or add reads during the per-vessel capacity check.
-    #[tokio::test(start_paused = true)]
-    async fn prepared_capacity_uses_captured_evidence() {
-        use flotilla_resources::{HostSpec, HostStatus};
-        for (captured, current) in [(100, 0), (0, 100)] {
-            let fixture = handler_contract_fixture().await;
-            let counted = fixture.engine.reads();
-            let capacity =
-                |bytes| HostStatus { disk_free_bytes: Some(bytes), admission_free_space_floor_bytes: Some(20), ..Default::default() };
-            // The host is written at its own home, as its daemon publishes it.
-            fixture.engine.put_host_at_its_home("remote", &HostSpec::default(), Some(&capacity(captured))).await;
-            fixture
-                .engine
-                .reads()
-                .listed::<FulfilmentKind>()
-                .create(
-                    "flotilla",
-                    &InputMeta::builder().name("remote-policy".into()).build(),
-                    FulfilmentKindSpec::builder()
-                        .host_ref("remote".into())
-                        .pool("fake-terminals".into())
-                        .realisation(FulfilmentRealisation::HostDirect)
-                        .build(),
-                )
-                .await
-                .unwrap();
-            let mut evidence = flotilla_store::RequestSnapshot::new(NodeId::new("host"), "flotilla");
-            evidence.copy::<ResourceHost>(&*counted.listed()).await.unwrap();
-            evidence.copy::<FulfilmentKind>(&*counted.listed()).await.unwrap();
-            let admission = PreparedConvoyAdmission::builder()
-                .evidence(AdmissionKinds::of_snapshot(&evidence.finish()))
-                .name("prepared".into())
-                .spec(ConvoySpec::builder().workflow_ref("scratch".into()).project_ref("flotilla".into()).build())
-                .workflow(WorkflowTemplateSpec::builder().build())
-                .placement_decision(PlacementDecision {
-                    provider_instance: None,
-                    provider_workspace_root: None,
-                    provider_storage_host: None,
-                    provider_capture: None,
-                    kind: "remote-policy".into(),
-                    target_host: PlacementTargetHost { reference: CanonicalHostId::resolved("remote"), display_name: "remote".into() },
-                    minimal_alternatives: Vec::new(),
-                    escalation_reason: None,
-                    refused_candidates: Vec::new(),
-                    viable_not_selected: Vec::new(),
-                    allocation: None,
-                })
-                .build();
-            fixture.engine.put_host_at_its_home("remote", &HostSpec::default(), Some(&capacity(current))).await;
-            let (result, reads, _) = engine_reads(fixture.owner.check_prepared_placement_floors("flotilla", &admission)).await;
-            assert_eq!(result.is_ok(), captured >= 20, "captured={captured}, current={current}: {result:?}");
-            assert!(reads.is_empty(), "capacity validation must not reread the native store\n{reads:?}");
-        }
     }
 
     // Admission's frozen snapshot kinds live beside the live kinds but are never
@@ -6362,7 +6200,6 @@ impl ConvoyAdmission {
                 Some(&ensure.spec.repositories),
             )
             .await?;
-        self.check_prepared_placement_floors(namespace, &admission).await?;
         if admission.workflow.exit.is_some() {
             return Err(format!(
                 "workflow template {} declares an exit table; standing convoys require no exit declaration",

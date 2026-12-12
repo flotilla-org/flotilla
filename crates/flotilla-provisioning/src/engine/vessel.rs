@@ -100,7 +100,7 @@ impl<L: Log<Vessel>> PlacementLifecycles<L> {
 impl From<PlacementError> for EngineError {
     fn from(error: PlacementError) -> Self {
         match error {
-            PlacementError::Write(WriteError::Log(error)) if leasing::at_cap(&error) => EngineError::AtCap(error.to_string()),
+            PlacementError::Write(WriteError::Log(error)) if leasing::refused(&error).is_some() => EngineError::Held(error.to_string()),
             PlacementError::Write(error) => error.into(),
             PlacementError::Ledger(LedgerError::UnknownVessel(_)) => EngineError::Unknown,
             PlacementError::Ledger(error) => EngineError::Failed(format!("placement: {error:?}")),
@@ -434,11 +434,13 @@ impl VesselRecords for EngineVessels {
             host: Host::new(request.host.clone()),
             realisation: request.realisation.map(realisation),
         };
-        let cap = self.caps.as_ref().zip(request.cap);
-        let _armed = cap.map(|(caps, cap)| caps.arm(launch_of.clone(), Leasing(cap)));
+        let _armed = self.caps.as_ref().map(|caps| caps.arm(launch_of.clone(), Leasing { cap: request.cap }));
         match self.lifecycles.request(&launch_of, spec, Self::now()) {
             Ok(launch) => Ok(Some(launch.name().to_owned())),
-            Err(EngineError::AtCap(_)) => Ok(None),
+            Err(EngineError::Held(reason)) => {
+                tracing::info!(%launch_of, %reason, "the host holds the lease");
+                Ok(None)
+            }
             Err(error) => Err(format!("request vessel {launch_of}: {error}")),
         }
     }

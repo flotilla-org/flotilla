@@ -13,8 +13,6 @@ use flotilla_agent::brief_artifact::BriefArtifactWriter;
 use flotilla_observation::sources::{
     ChangeRequestQueryPort, IssueQueryPort, ProviderChangeRequestObservationSource, ProviderIssueObservationSource,
 };
-#[cfg(test)]
-use flotilla_protocol::PlacementDecision;
 use flotilla_provisioning::engine::checkout_actuator::BranchLookupError;
 use flotilla_resources::address::{remote_change_request_subject, same_subject};
 #[cfg(test)]
@@ -1566,7 +1564,6 @@ impl InProcessDaemon {
                 .change_request_observation_source(Arc::clone(&observation_source))
                 .brief_artifact_writer(Arc::clone(&brief_artifact_writer))
                 .admission_free_space_path(Arc::clone(&admission_free_space_path))
-                .host_name(host_name.clone())
                 .clock(Arc::clone(&clock))
                 .fulfilment_decider(Arc::new(StaticFulfilmentDecider))
                 .convoys(Arc::clone(&convoy_engine_path))
@@ -3759,11 +3756,6 @@ impl InProcessDaemon {
         pin: Option<&str>,
     ) -> Result<flotilla_resources::AccountBindingSpec, String> {
         self.admission.rebind_account(namespace, convoy, role, pin).await
-    }
-
-    #[cfg(test)]
-    async fn check_remote_placement_free_space_floor(&self, namespace: &str, placement: Option<&PlacementDecision>) -> Result<(), String> {
-        self.admission.check_remote_placement_free_space_floor(namespace, placement).await
     }
 
     async fn run_convoy_start(

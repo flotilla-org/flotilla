@@ -287,8 +287,8 @@ pub trait VesselRecords: Send + Sync {
         Ok(self.every()?.into_iter().filter(|record| record.convoy == convoy).collect())
     }
     /// The launch that serves `request` at this home: the newest launch when that has not ended,
-    /// else the next launch, requested now. None while the host's cap holds it: its live leases
-    /// fill the cap, and one ending frees a slot.
+    /// else the next launch, requested now. None while the host holds it: its disk is below the
+    /// free-space floor, or its live leases fill its cap.
     fn request(&self, request: &VesselLaunchRequest) -> Result<Option<String>, String>;
     /// Writes `step` on launch `name` at this home; returns the launch as it now reads.
     fn step(&self, name: &str, step: &VesselStep) -> Result<VesselRecord, String>;

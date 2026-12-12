@@ -1,4 +1,4 @@
-//! A host's vessel cap, held by the host's home as it places each lease.
+//! A host's free-space floor and vessel cap, each held by the host's home as it places a lease.
 
 use std::time::Duration;
 
@@ -47,4 +47,26 @@ async fn placements_racing_for_a_hosts_last_slot_never_exceed_its_cap() {
         .await;
     let held = live(&daemon).await;
     assert_eq!(held.len(), 1, "the slot passed on, never shared: {held:#?}");
+}
+
+/// Sets the admission floor in `daemon`'s `daemon.toml`, as an operator edits it.
+fn floor(daemon: &TestDaemon, gib: u64) {
+    let path = daemon.config_dir().join("daemon.toml");
+    let mut config: toml::Table = std::fs::read_to_string(&path).expect("daemon.toml").parse().expect("daemon.toml parses");
+    let admission = config.entry("admission").or_insert_with(|| toml::Table::new().into());
+    admission.as_table_mut().expect("admission table").insert("free_space_floor_gib".into(), i64::try_from(gib).expect("floor").into());
+    std::fs::write(&path, toml::to_string(&config).expect("daemon.toml")).expect("write daemon.toml");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lease_onto_a_host_below_its_floor_waits_until_the_host_has_room() {
+    let daemon =
+        TestDaemon::builder().settings("[admission]\nfree_space_floor_gib = 1000000\n").agent("turn_delay_ms = 600000").start().await;
+    start(&daemon, "work").await;
+    tokio::time::sleep(Duration::from_secs(300)).await;
+    let held = daemon.rows("vessel", "").await;
+    assert!(held.is_empty(), "no lease on a host below its floor: {held:#?}");
+
+    floor(&daemon, 0);
+    daemon.wait_row("the convoy's vessel", "vessel", "", |row| text(row, "state") == "Realised").await;
 }

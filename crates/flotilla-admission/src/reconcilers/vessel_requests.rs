@@ -113,8 +113,7 @@ pub struct VesselRequestPass {
     /// The ended convoys whose launches wait for the checkouts held for them to go: passed again
     /// as those checkouts change.
     pub waiting: BTreeSet<ConvoyKey>,
-    /// The convoys whose launch the host's cap holds: passed again as a launch here changes, since
-    /// one ending frees a slot.
+    /// The convoys whose launch its host holds, below its free-space floor or at its cap.
     pub held: BTreeSet<ConvoyKey>,
 }
 
@@ -233,7 +232,7 @@ impl VesselRequests {
                     match vessels.request(&request)? {
                         Some(launch) => pass.requested.push(launch),
                         None => {
-                            debug!(launch_of = %request.launch_of(), host = %request.host, "the host's cap holds the launch");
+                            debug!(launch_of = %request.launch_of(), host = %request.host, "the host holds the launch");
                             pass.held.insert((request.convoy, request.convoy_home));
                         }
                     }
