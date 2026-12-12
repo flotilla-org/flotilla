@@ -1,214 +1,344 @@
 //! Selection: which one existing facet a reference names, read from the daemon's described tables.
-//! A facet is a terminal session's `cleat-session` facet; a convoy, vessel or role only narrows
-//! which sessions are candidates.
+//! A facet is one a terminal session's row offers, of whatever recipe; a convoy, vessel or role
+//! only narrows which sessions are candidates.
 
-use std::path::Path;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    str::FromStr,
+};
 
 use binnacle_core::Key;
-use binnacle_described::{decode_json_line, DescribedSource, Opening, Scope, Wire};
+use binnacle_described::{DescribedSource, Opening, Wire};
 use binnacle_format::Value;
-use flotilla_address::{Address, Kind as AddressKind};
-use flotilla_protocol::result_set::CleatEndpoint;
+use flotilla_address::{Address, BuiltinForges, Kind};
+use flotilla_resources::{convoy_address::RoleAddress, ConvoyPhase};
 use serde::Serialize;
 
-/// The recipe of the facet attach views.
-pub const CLEAT_SESSION: &str = "cleat-session";
-const TERMINALS: &str = "terminal_session";
-const AGENTS: &str = "agent_session";
-const CONVOYS: &str = "convoys";
-const NAMESPACE: &str = "flotilla";
+use super::tables::Tables;
 
-/// One terminal facet: where it is published and the session it opens there.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+/// One facet, as `--json` prints it: its address, its recipe, and its endpoint as the table
+/// describes it, each field by the recipe's name for it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Facet {
-    /// Its address: its agent session's subject address, or `<home>/<name>` for a session no
+    /// Its agent session's subject address, or `host:<home>/terminal:<name>` for a session no
     /// agent session holds.
     pub address: String,
-    /// The home whose record it is, and the record's name.
-    pub home: String,
-    pub name: String,
-    /// The cleat session it opens.
-    pub session: String,
-    /// The Tender scope of its Cleat daemon's publication, for a session in a vessel. A session
-    /// in no vessel is published under its host's instance scope, which no record holds.
-    pub scope: Option<String>,
-    /// The name of its Cleat daemon's publication.
-    pub publication: String,
+    pub recipe: String,
+    pub endpoint: BTreeMap<String, serde_json::Value>,
 }
 
-/// A terminal session's facet with what selects it.
-#[derive(Clone, Debug)]
-pub struct Candidate {
-    pub facet: Facet,
-    /// Whether it can be opened now, and why not when it cannot.
-    pub reachable: bool,
+impl Facet {
+    /// The endpoint's `field`, as text.
+    pub fn field(&self, field: &str) -> Option<&str> {
+        self.endpoint.get(field).and_then(serde_json::Value::as_str).filter(|value| !value.is_empty())
+    }
+}
+
+/// A facet a selection matched, as a refusal lists it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Match {
+    pub address: String,
+    pub recipe: String,
+    /// Why it cannot be opened now, when it cannot.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-    names: Vec<String>,
-    role: String,
-    vessel: Option<String>,
-    convoy: Option<String>,
-    convoy_address: Option<String>,
-    project: Option<String>,
 }
 
 /// Why a reference selects no one facet.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "refusal", rename_all = "snake_case")]
 pub enum Refusal {
     /// Nothing matches it.
-    Unmatched(String),
-    /// Every match has ended: each one's address and why.
-    Ended(String, Vec<(String, String)>),
-    /// Several live matches, none a clear winner: their addresses.
-    Ambiguous(String, Vec<String>),
+    Unmatched { reference: String },
+    /// Every match has ended.
+    Ended { reference: String, matches: Vec<Match> },
+    /// Several live matches, none the one its convoy enters at.
+    Ambiguous { reference: String, matches: Vec<Match> },
+    /// The convoy it names has ended, in this phase.
+    ConvoyEnded { reference: String, convoy: String, phase: String, message: Option<String> },
+    /// The convoy it named is gone.
+    ConvoyDeleted { reference: String, convoy: String },
 }
 
 impl Refusal {
     /// Whether a later change to the tables could make the reference select one facet.
     pub fn may_resolve(&self) -> bool {
-        !matches!(self, Refusal::Ambiguous(..))
+        matches!(self, Refusal::Unmatched { .. } | Refusal::Ended { .. })
     }
 }
 
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Refusal::Unmatched(reference) => write!(f, "no terminal session matches {reference}"),
-            Refusal::Ended(reference, ended) => {
+            Refusal::Unmatched { reference } => write!(f, "no terminal session matches {reference}"),
+            Refusal::Ended { reference, matches } => {
                 write!(f, "every terminal session matching {reference} has ended:")?;
-                ended.iter().try_for_each(|(address, reason)| write!(f, "\n  {address}: {reason}"))
+                matches.iter().try_for_each(|found| write!(f, "\n  {}: {}", found.address, found.reason.as_deref().unwrap_or_default()))
             }
-            Refusal::Ambiguous(reference, live) => {
-                write!(f, "{reference} matches {} terminal sessions; name one:", live.len())?;
-                live.iter().try_for_each(|address| write!(f, "\n  {address}"))
+            Refusal::Ambiguous { reference, matches } => {
+                write!(f, "{reference} matches {} terminal sessions; name one:", matches.len())?;
+                matches.iter().try_for_each(|found| write!(f, "\n  {}", found.address))
             }
+            Refusal::ConvoyEnded { convoy, phase, message, .. } => {
+                write!(f, "convoy {convoy} has ended: {phase}")?;
+                message.iter().try_for_each(|message| write!(f, ": {message}"))
+            }
+            Refusal::ConvoyDeleted { convoy, .. } => write!(f, "convoy {convoy} was deleted"),
         }
     }
 }
 
-/// The described tables selection reads.
-pub struct Tables {
-    terminals: DescribedSource,
-    agents: DescribedSource,
-    convoys: DescribedSource,
+/// What a reference names: an address, a facet or one of the places it lies under; or a plain
+/// name of a session, a convoy, `convoy/role`, `convoy/vessel/role` or a role.
+#[derive(Clone, Debug)]
+enum Named {
+    Address(Address),
+    Plain(Vec<String>),
 }
 
-impl Tables {
-    /// Reads them from the daemon on `socket`.
-    pub async fn read(socket: &Path) -> Result<Tables, String> {
-        Ok(Tables {
-            terminals: described(socket, TERMINALS).await?,
-            agents: described(socket, AGENTS).await?,
-            convoys: described(socket, CONVOYS).await?,
+impl Named {
+    /// `role@project` is the standing convoy `project:<project>/convoy:<role>`, as everywhere in
+    /// the CLI; an address or lenient short form resolves to its address; anything else is plain.
+    fn parse(reference: &str) -> Result<Named, String> {
+        if reference.contains('@') && !reference.contains(':') {
+            let role = RoleAddress::from_str(reference)?;
+            let convoy = Address::project(&role.project).and_then(|project| project.child(Kind::Convoy, &role.role));
+            return convoy.map(Named::Address).map_err(|error| format!("{reference}: {error}"));
+        }
+        match flotilla_address::resolve(reference, &BuiltinForges) {
+            Ok(address) => Ok(Named::Address(address)),
+            Err(error) if reference.contains(':') => Err(format!("{reference}: {error}")),
+            Err(_) => Ok(Named::Plain(reference.split('/').map(str::to_owned).collect())),
+        }
+    }
+}
+
+/// A convoy row.
+#[derive(Clone, Debug)]
+struct Convoy {
+    record: String,
+    /// Its subject address, and its record's.
+    places: Vec<Address>,
+    phase: Option<ConvoyPhase>,
+    phase_text: String,
+    message: Option<String>,
+    /// The role it enters at: its frozen workflow's first vessel's first crew member. A role is
+    /// unique in its convoy, so it names the session alone.
+    entry: Option<String>,
+}
+
+impl Convoy {
+    fn read(convoys: &DescribedSource, row: Key) -> Option<Convoy> {
+        let record = text(convoys, row, "metadata.name")?;
+        let mut places: Vec<Address> = convoys.row_subject(row).and_then(|subject| subject.parse().ok()).into_iter().collect();
+        places.extend(Address::convoy(&record).ok());
+        let status = nested(convoys, row, "status");
+        let entry =
+            status.as_ref().and_then(|status| status.pointer("/workflow_snapshot/vessels/0/crew/0/role")?.as_str().map(str::to_owned));
+        let phase_text = text(convoys, row, "status.phase").unwrap_or_default();
+        Some(Convoy {
+            phase: serde_json::from_value(serde_json::Value::String(phase_text.clone())).ok(),
+            phase_text,
+            message: status.as_ref().and_then(|status| status.get("message")?.as_str().map(str::to_owned)),
+            entry,
+            places,
+            record,
         })
     }
 
-    /// Every terminal session's facet.
-    pub fn candidates(&self) -> Vec<Candidate> {
-        self.terminals.row_keys().iter().filter_map(|&row| self.candidate(row)).collect()
+    fn ended(&self) -> bool {
+        self.phase.is_some_and(ConvoyPhase::is_terminal)
     }
+}
 
-    fn candidate(&self, row: Key) -> Option<Candidate> {
-        let terminals = &self.terminals;
-        let facet = terminals.row_facets(row).into_iter().find(|facet| facet.facet.recipe == CLEAT_SESSION)?;
-        let Opening::Endpoint(fields) = &facet.opening else { return None };
-        let field = |name: &str| fields.get(name).and_then(|value| value.as_str()).filter(|value| !value.is_empty()).map(str::to_owned);
-        let home = field("host").or_else(|| text(terminals, row, "resource.home"))?;
-        let name = text(terminals, row, "resource.name")?;
-        let agent = facet.of.as_ref().and_then(|of| {
-            let key = self.agents.row_key(&of.values.iter().map(|value| (*value).clone()).collect::<Vec<Wire>>())?;
-            Some((self.agents.row_subject(key)?.to_owned(), of.values.get(1)?.as_str()?.to_owned()))
-        });
-        let convoy = terminals.row_parent(row).and_then(|parent| parent.values.first()?.as_str().map(str::to_owned));
-        let convoy_row = convoy.as_ref().and_then(|convoy| self.convoys.row_key(&[Wire::Text(convoy.clone())]));
-        let publication = field("name").or_else(|| {
-            let daemon = field("daemon")?;
-            Some(CleatEndpoint { runtime_root: String::new(), daemon, session: String::new() }.home_publication_name(&home))
-        });
-        let mut names = vec![name.clone(), format!("{home}/{name}")];
-        names.extend(text(terminals, row, "launch_of"));
-        names.extend(agent.as_ref().map(|(_, session)| session.clone()));
-        Some(Candidate {
-            facet: Facet {
-                address: agent.as_ref().map_or_else(|| format!("{home}/{name}"), |(address, _)| address.clone()),
-                session: field("session").unwrap_or_default(),
-                scope: field("scope"),
-                publication: publication.unwrap_or_default(),
-                home,
-                name,
-            },
-            reachable: facet.reachable,
-            reason: facet.reason.map(str::to_owned),
-            names,
-            role: text(terminals, row, "role").unwrap_or_default(),
-            vessel: text(terminals, row, "vessel"),
-            convoy_address: convoy_row.and_then(|key| self.convoys.row_subject(key)).map(str::to_owned),
-            project: convoy_row.and_then(|key| text(&self.convoys, key, "spec.project_ref")),
-            convoy,
-        })
-    }
+/// A terminal session's facet with what selects it.
+#[derive(Clone, Debug)]
+struct Candidate {
+    facet: Facet,
+    reachable: bool,
+    reason: Option<String>,
+    /// The names of its session: its record's, the launch it is of, its agent session's.
+    names: Vec<String>,
+    role: String,
+    vessel: Option<String>,
+    convoy: Option<Convoy>,
 }
 
 impl Candidate {
-    /// Whether `reference` names this facet or narrows to it: an address of it, its role, its
-    /// convoy or a project holding it; a name of its session; or its convoy's name, `convoy/role`,
-    /// `convoy/vessel/role`, `role@project` or its role.
-    pub fn matches(&self, reference: &str) -> bool {
-        if reference.contains(':') {
-            let session = self.facet.address.as_str();
-            let role = session.rsplit_once("/session:").map(|(role, _)| role);
-            let convoy = self.convoy_address.as_deref();
-            let vessel = convoy.zip(self.vessel.as_deref()).map(|(convoy, vessel)| format!("{convoy}/vessel:{vessel}"));
-            let under = |address: &str| reference == address || address.starts_with(&format!("{reference}/"));
-            return under(session) || role.is_some_and(under) || convoy.is_some_and(under) || vessel.as_deref().is_some_and(under);
+    fn read(tables: &Tables, row: Key, convoys: &[Convoy]) -> Vec<Candidate> {
+        let terminals = tables.terminals();
+        let Some(name) = text(terminals, row, "resource.name") else { return Vec::new() };
+        let convoy = terminals
+            .row_parent(row)
+            .and_then(|parent| parent.values.first()?.as_str().map(str::to_owned))
+            .and_then(|record| convoys.iter().find(|convoy| convoy.record == record).cloned());
+        let mut candidates = Vec::new();
+        for offered in terminals.row_facets(row) {
+            let Opening::Endpoint(fields) = &offered.opening else { continue };
+            let endpoint: BTreeMap<String, serde_json::Value> =
+                fields.iter().map(|(field, value)| ((*field).to_owned(), value.to_json())).collect();
+            let agent = offered.of.as_ref().and_then(|of| {
+                let key = tables.agents().row_key(&of.values.iter().map(|value| (*value).clone()).collect::<Vec<Wire>>())?;
+                Some((tables.agents().row_subject(key)?.to_owned(), of.values.get(1)?.as_str()?.to_owned()))
+            });
+            let home = endpoint
+                .get("host")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .or_else(|| text(terminals, row, "resource.home"));
+            let address = match &agent {
+                Some((address, _)) => address.clone(),
+                None => {
+                    match home.as_deref().map(|home| Address::root(Kind::Host, home).and_then(|host| host.child(Kind::Terminal, &name))) {
+                        Some(Ok(address)) => address.to_string(),
+                        _ => continue,
+                    }
+                }
+            };
+            let mut names = vec![name.clone()];
+            names.extend(text(terminals, row, "launch_of"));
+            names.extend(agent.map(|(_, session)| session));
+            candidates.push(Candidate {
+                facet: Facet { address, recipe: offered.facet.recipe.clone(), endpoint },
+                reachable: offered.reachable,
+                reason: offered.reason.map(str::to_owned),
+                names,
+                role: text(terminals, row, "role").unwrap_or_default(),
+                vessel: text(terminals, row, "vessel"),
+                convoy: convoy.clone(),
+            });
         }
-        if self.names.iter().any(|name| name == reference) {
-            return true;
+        candidates
+    }
+
+    /// The places it lies under: its own address, and its convoy's, vessel's and role's.
+    fn places(&self) -> Vec<Address> {
+        let mut places: Vec<Address> = self.facet.address.parse().ok().into_iter().collect();
+        for convoy in self.convoy.iter().flat_map(|convoy| &convoy.places) {
+            places.push(convoy.clone());
+            places.extend(self.vessel.as_ref().and_then(|vessel| convoy.child(Kind::Vessel, vessel).ok()));
+            places.extend((!self.role.is_empty()).then(|| convoy.child(Kind::Role, &self.role).ok()).flatten());
         }
-        let role = self.role.as_str();
-        let mut forms = vec![role.to_owned()];
-        let address = self.convoy_address.as_deref().and_then(|address| address.parse::<Address>().ok());
-        let shown =
-            address.as_ref().and_then(|address| address.get(AddressKind::Convoy)).filter(|shown| self.convoy.as_deref() != Some(*shown));
-        for convoy in self.convoy.as_deref().into_iter().chain(shown) {
-            forms.push(convoy.to_owned());
-            forms.push(format!("{convoy}/{role}"));
-            forms.extend(self.vessel.as_ref().map(|vessel| format!("{convoy}/{vessel}/{role}")));
+        places
+    }
+
+    fn matches(&self, named: &Named) -> bool {
+        match named {
+            Named::Address(address) => self.places().iter().any(|place| place.is_under(address)),
+            Named::Plain(parts) => {
+                let convoy = self.convoy.as_ref().map(|convoy| &convoy.record);
+                match parts.as_slice() {
+                    [one] => self.names.contains(one) || convoy == Some(one) || self.role == *one,
+                    [convoy_name, role] => convoy == Some(convoy_name) && self.role == *role,
+                    [convoy_name, vessel, role] => {
+                        convoy == Some(convoy_name) && self.vessel.as_ref() == Some(vessel) && self.role == *role
+                    }
+                    _ => false,
+                }
+            }
         }
-        forms.extend(self.project.as_ref().map(|project| format!("{role}@{project}")));
-        forms.iter().any(|form| form == reference)
+    }
+
+    fn is_entry(&self) -> bool {
+        self.convoy.as_ref().and_then(|convoy| convoy.entry.as_ref()).is_some_and(|entry| self.role == *entry)
+    }
+
+    fn listed(&self) -> Match {
+        let reason = (!self.reachable).then(|| self.reason.clone().unwrap_or_else(|| "it is not running".to_owned()));
+        Match { address: self.facet.address.clone(), recipe: self.facet.recipe.clone(), reason }
     }
 }
 
-/// The one facet `reference` selects among `candidates`: the one live match.
-pub fn choose(candidates: &[Candidate], reference: &str) -> Result<Facet, Refusal> {
-    let matched: Vec<&Candidate> = candidates.iter().filter(|candidate| candidate.matches(reference)).collect();
-    let live: Vec<&Candidate> = matched.iter().copied().filter(|candidate| candidate.reachable).collect();
-    match live.as_slice() {
-        [one] => Ok(one.facet.clone()),
-        [] if matched.is_empty() => Err(Refusal::Unmatched(reference.to_owned())),
-        [] => Err(Refusal::Ended(
-            reference.to_owned(),
-            matched.iter().map(|candidate| (candidate.facet.address.clone(), ended_reason(candidate))).collect(),
-        )),
-        several => {
-            let mut addresses: Vec<String> = several.iter().map(|candidate| candidate.facet.address.clone()).collect();
-            addresses.sort();
-            Err(Refusal::Ambiguous(reference.to_owned(), addresses))
+/// A reference, and the convoys it has been seen to name, so one that goes is told apart from
+/// one never there.
+#[derive(Clone, Debug)]
+pub struct Selection {
+    reference: String,
+    named: Named,
+    seen: BTreeSet<String>,
+}
+
+impl Selection {
+    pub fn new(reference: &str) -> Result<Selection, String> {
+        Ok(Selection { reference: reference.to_owned(), named: Named::parse(reference)?, seen: BTreeSet::new() })
+    }
+
+    /// The one facet the reference selects in `tables` now: its one live match, or among several
+    /// live matches in one convoy, the one at that convoy's entry. A convoy the reference names
+    /// that has ended or gone, with nothing live, refuses for good.
+    pub fn select(&mut self, tables: &Tables) -> Result<Facet, Refusal> {
+        let convoys = convoys(tables);
+        let candidates = candidates(tables, &convoys);
+        let matched: Vec<&Candidate> = candidates.iter().filter(|candidate| candidate.matches(&self.named)).collect();
+        let live: Vec<&Candidate> = matched.iter().copied().filter(|candidate| candidate.reachable).collect();
+        let named: Vec<&Convoy> =
+            convoys.iter().filter(|convoy| self.seen.contains(&convoy.record) || self.names(convoy, &matched)).collect();
+        self.seen.extend(named.iter().map(|convoy| convoy.record.clone()));
+        let reference = self.reference.clone();
+        match live.as_slice() {
+            [one] => return Ok(one.facet.clone()),
+            [] => {}
+            several => {
+                let convoy = several[0].convoy.as_ref().map(|convoy| &convoy.record);
+                let one_convoy =
+                    convoy.is_some() && several.iter().all(|candidate| candidate.convoy.as_ref().map(|convoy| &convoy.record) == convoy);
+                let entries: Vec<&&Candidate> = several.iter().filter(|candidate| candidate.is_entry()).collect();
+                if let (true, [entry]) = (one_convoy, entries.as_slice()) {
+                    return Ok(entry.facet.clone());
+                }
+                let mut matches: Vec<Match> = several.iter().map(|candidate| candidate.listed()).collect();
+                matches.sort_by(|a, b| a.address.cmp(&b.address));
+                return Err(Refusal::Ambiguous { reference, matches });
+            }
         }
+        if named.iter().all(|convoy| convoy.ended()) {
+            if let Some(gone) = self.seen.iter().find(|record| !convoys.iter().any(|convoy| &convoy.record == *record)) {
+                return Err(Refusal::ConvoyDeleted { reference, convoy: gone.clone() });
+            }
+            if let Some(ended) = named.first() {
+                return Err(Refusal::ConvoyEnded {
+                    reference,
+                    convoy: ended.record.clone(),
+                    phase: ended.phase_text.clone(),
+                    message: ended.message.clone(),
+                });
+            }
+        }
+        if matched.is_empty() {
+            return Err(Refusal::Unmatched { reference });
+        }
+        Err(Refusal::Ended { reference, matches: matched.iter().map(|candidate| candidate.listed()).collect() })
+    }
+
+    /// Whether the reference names `convoy`: it, or a place in it, or a facet in it it matched.
+    fn names(&self, convoy: &Convoy, matched: &[&Candidate]) -> bool {
+        let direct = match &self.named {
+            Named::Address(address) => convoy.places.iter().any(|place| place.is_under(address) || address.is_under(place)),
+            Named::Plain(parts) => parts.first() == Some(&convoy.record),
+        };
+        direct || matched.iter().any(|candidate| candidate.convoy.as_ref().is_some_and(|of| of.record == convoy.record))
     }
 }
 
-/// Why the facet `facet` is not open now among `candidates`, or none while it is.
-pub fn ended(candidates: &[Candidate], facet: &Facet) -> Option<String> {
-    match candidates.iter().find(|candidate| candidate.facet.home == facet.home && candidate.facet.name == facet.name) {
+/// Why `facet` is not open now in `tables`, or none while it is.
+pub fn ended(tables: &Tables, facet: &Facet) -> Option<String> {
+    let convoys = convoys(tables);
+    let candidates = candidates(tables, &convoys);
+    match candidates.iter().find(|candidate| candidate.facet.address == facet.address && candidate.facet.recipe == facet.recipe) {
         None => Some(format!("{} ended: its terminal session is gone", facet.address)),
-        Some(candidate) if !candidate.reachable => Some(format!("{} ended: {}", facet.address, ended_reason(candidate))),
+        Some(candidate) if !candidate.reachable => {
+            Some(format!("{} ended: {}", facet.address, candidate.listed().reason.unwrap_or_default()))
+        }
         Some(_) => None,
     }
 }
 
-fn ended_reason(candidate: &Candidate) -> String {
-    candidate.reason.clone().unwrap_or_else(|| "it is not running".to_owned())
+fn convoys(tables: &Tables) -> Vec<Convoy> {
+    tables.convoys().row_keys().iter().filter_map(|&row| Convoy::read(tables.convoys(), row)).collect()
+}
+
+fn candidates(tables: &Tables, convoys: &[Convoy]) -> Vec<Candidate> {
+    tables.terminals().row_keys().iter().flat_map(|&row| Candidate::read(tables, row, convoys)).collect()
 }
 
 /// `field` of `row`, as text.
@@ -221,15 +351,10 @@ fn text(source: &DescribedSource, row: Key, field: &str) -> Option<String> {
     (!value.is_empty()).then_some(value)
 }
 
-/// The table `table`'s rows now, read once.
-async fn described(socket: &Path, table: &str) -> Result<DescribedSource, String> {
-    let mut source = DescribedSource::new(table, Scope::new(NAMESPACE));
-    source.poll_request();
-    let body = super::stream::get(socket, &format!("/tables/{table}/rows?limit=10000")).await?.bytes().await;
-    let body = body.map_err(|error| format!("read the {table} table: {error}"))?;
-    for line in body.split(|byte| *byte == b'\n').filter(|line| !line.is_empty()) {
-        source.receive(decode_json_line(line).map_err(|error| format!("the {table} table: {error}"))?);
-        while source.poll_request().is_some() {}
+/// `field` of `row`, a nested document.
+fn nested(source: &DescribedSource, row: Key, field: &str) -> Option<serde_json::Value> {
+    match source.cell(row, source.column_key(field)?)? {
+        Value::Nested(value) => Some(value.clone()),
+        _ => None,
     }
-    Ok(source)
 }

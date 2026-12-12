@@ -21,6 +21,13 @@ binnacle-core = { workspace = true }
 binnacle-described = { workspace = true }
 binnacle-format = { workspace = true }
 tender-types = { workspace = true }
+# HTTP/1.1 over a local endpoint or an ssh bridge, with no timeout or retry of its own.
+bytes = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+rigging-process = { workspace = true }
+rigging-stream = { workspace = true }
 flotilla-commands = { path = "../flotilla-commands" }
 flotilla-manifest = { path = "../flotilla-manifest" }
 flotilla-address = { path = "../flotilla-address" }

@@ -1,36 +1,35 @@
-//! The terminal viewer: a client of the facet's Cleat daemon over this host's Tender Binding of
-//! its publication. Drops reconnect to the same facet after a backoff, the one clock here; the
-//! facet ending, seen through the terminal_session table's watch, stops it.
+//! The terminal viewer: the client its facet's recipe names, opened on this host's Tender
+//! Binding of the publication the facet's endpoint names. Drops reconnect to the same facet after
+//! a backoff, the one clock here; the facet ending, seen through the tables' watches, stops it.
 
-use std::path::{Path, PathBuf};
+use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 
 use async_trait::async_trait;
-use flotilla_protocol::commands::AttachMode;
+use flotilla_protocol::{commands::AttachMode, result_set::front_door_publication_name};
 use tender_types::{
     api::{Event, EVENTS},
     paths::control_socket,
-    BindingState, PublicationId,
+    BindingState,
 };
 
 use super::{
-    select::{choose, ended, Facet, Refusal, Tables},
-    stream::{get, get_from, Lines},
+    http::{connect, get, Daemon},
+    select::{ended, Facet, Refusal, Selection},
+    tables::Tables,
 };
 
 /// A client's exit status for "the session moved or the path to it broke": reconnect.
 pub const RECONNECT_STATUS: i32 = 75;
-const BACKOFF_CAP_MS: u64 = 5_000;
+const BACKOFF_CAP: Duration = Duration::from_secs(5);
 
-/// A terminal viewer: opens a session of a Cleat daemon reached at a socket. Seat modes are its
-/// options, and it enforces none of them itself.
+/// A terminal viewer: opens the facets of one recipe, at the local endpoint Tender binds their
+/// publication to.
 #[async_trait(?Send)]
 pub trait TerminalClient {
-    /// Its name, as a refusal names it.
-    fn name(&self) -> &str;
-    /// Whether it can take `mode`'s seat.
-    fn supports(&self, mode: AttachMode) -> bool;
-    /// Opens `session` of the daemon at `socket` in `mode`'s seat.
-    async fn open(&self, socket: &Path, session: &str, mode: AttachMode) -> Result<Box<dyn Seat>, String>;
+    /// The recipe whose facets it opens.
+    fn recipe(&self) -> &str;
+    /// Opens `facet` at `socket` in `mode`'s seat.
+    async fn open(&self, socket: &std::path::Path, facet: &Facet, mode: AttachMode) -> Result<Box<dyn Seat>, String>;
 }
 
 /// One open client.
@@ -51,12 +50,11 @@ pub struct Attach {
     pub follow: bool,
 }
 
-/// Where this host's daemon and Tender are.
+/// Where the tables are read and the Bindings held.
 #[derive(Clone, Debug)]
 pub struct Reach {
-    /// The daemon's main socket.
-    pub daemon: PathBuf,
-    /// Tender's runtime directory.
+    pub daemon: Daemon,
+    /// This host's Tender's runtime directory.
     pub tender: PathBuf,
 }
 
@@ -78,133 +76,103 @@ pub enum Note<'a> {
     Followed(&'a str),
 }
 
-/// The seat `mode` takes, as a person names it.
-pub fn seat_name(mode: AttachMode) -> &'static str {
-    match mode {
-        AttachMode::Shared => "shared",
-        AttachMode::Watch => "watch",
-        AttachMode::Strict => "strict",
-        AttachMode::Take => "take",
-    }
+/// The facet `reference` selects in `reach`'s tables now, or why none.
+pub async fn select_once(reach: &Reach, reference: &str) -> Result<Result<Facet, Refusal>, String> {
+    let tables = Tables::open(reach.daemon.clone()).await?;
+    Ok(Selection::new(reference)?.select(&tables))
 }
 
-/// Views the facet `attach` selects through `client` until it ends.
-pub async fn view(attach: &Attach, reach: &Reach, client: &dyn TerminalClient, note: &mut dyn FnMut(Note<'_>)) -> Result<Ended, String> {
-    if !client.supports(attach.mode) {
-        return Err(format!("the {} viewer has no {} seat", client.name(), seat_name(attach.mode)));
-    }
+/// Views the facet `attach` selects, through the client of its recipe among `clients`, until it
+/// ends.
+pub async fn view(
+    attach: &Attach,
+    reach: &Reach,
+    clients: &[&dyn TerminalClient],
+    note: &mut dyn FnMut(Note<'_>),
+) -> Result<Ended, String> {
     let tender = Tender { runtime: reach.tender.clone() };
-    let mut watch = TerminalWatch::open(&reach.daemon).await?;
+    let mut selection = Selection::new(&attach.reference)?;
+    let mut tables = Tables::open(reach.daemon.clone()).await?;
     'select: loop {
         let facet = loop {
-            match choose(&Tables::read(&reach.daemon).await?.candidates(), &attach.reference) {
+            match selection.select(&tables) {
                 Ok(facet) => break facet,
                 Err(refusal) if attach.follow && refusal.may_resolve() => {
                     note(Note::Waiting(&refusal));
-                    watch.reopened(&reach.daemon).await?;
-                    watch.changed().await;
+                    tables.changed().await?;
                 }
                 Err(refusal) => return Err(refusal.to_string()),
             }
+        };
+        let Some(client) = clients.iter().find(|client| client.recipe() == facet.recipe) else {
+            return Err(format!("{} is a {} facet, which no viewer here opens", facet.address, facet.recipe));
         };
         note(Note::Selected(&facet));
         let mut drops = 0;
         loop {
             let socket = tokio::select! {
                 bound = tender.bound(&facet) => bound?,
-                why = facet_end(&mut watch, &reach.daemon, &facet) => {
-                    if !attach.follow {
-                        return Ok(Ended::Facet(why?));
+                why = facet_end(&mut tables, &facet) => match follows(attach, why?, note) {
+                    Some(ended) => return Ok(ended),
+                    None => continue 'select,
+                },
+            };
+            let opened = tokio::time::Instant::now();
+            let mut seat = client.open(&socket, &facet, attach.mode).await?;
+            let status = tokio::select! {
+                status = seat.ended() => status?,
+                why = facet_end(&mut tables, &facet) => {
+                    seat.stop().await;
+                    match follows(attach, why?, note) {
+                        Some(ended) => return Ok(ended),
+                        None => continue 'select,
                     }
-                    note(Note::Followed(&why?));
-                    continue 'select;
                 }
             };
-            let mut seat = client.open(&socket, &facet.session, attach.mode).await?;
+            if status != Some(RECONNECT_STATUS) {
+                return Ok(Ended::Exited(status));
+            }
+            if opened.elapsed() >= BACKOFF_CAP {
+                drops = 0;
+            }
+            drops += 1;
+            note(Note::Reconnecting(&facet));
             tokio::select! {
-                status = seat.ended() => match status? {
-                    Some(RECONNECT_STATUS) => {
-                        drops += 1;
-                        note(Note::Reconnecting(&facet));
-                        tokio::time::sleep(backoff(drops)).await;
-                        let _ = watch.reopened(&reach.daemon).await;
-                    }
-                    other => return Ok(Ended::Exited(other)),
+                () = tokio::time::sleep(backoff(drops)) => {}
+                why = facet_end(&mut tables, &facet) => match follows(attach, why?, note) {
+                    Some(ended) => return Ok(ended),
+                    None => continue 'select,
                 },
-                why = facet_end(&mut watch, &reach.daemon, &facet) => {
-                    seat.stop().await;
-                    if !attach.follow {
-                        return Ok(Ended::Facet(why?));
-                    }
-                    note(Note::Followed(&why?));
-                    continue 'select;
-                }
             }
         }
     }
+}
+
+/// What the facet's end `why` does: ends viewing, or with `follow`, selects again.
+fn follows(attach: &Attach, why: String, note: &mut dyn FnMut(Note<'_>)) -> Option<Ended> {
+    if !attach.follow {
+        return Some(Ended::Facet(why));
+    }
+    note(Note::Followed(&why));
+    None
 }
 
 /// The wait before reconnecting after the `drops`th drop in a row: doubling from a quarter
-/// second, at most five.
-fn backoff(drops: u32) -> std::time::Duration {
-    std::time::Duration::from_millis((250u64 << drops.saturating_sub(1).min(5)).min(BACKOFF_CAP_MS))
+/// second, at most five. A seat that lasted the longest wait was healthy, and the count starts
+/// again after it.
+fn backoff(drops: u32) -> Duration {
+    (Duration::from_millis(250) * (1 << drops.saturating_sub(1).min(5))).min(BACKOFF_CAP)
 }
 
-/// Resolves, saying why, once `facet` is no longer open in the tables.
-async fn facet_end(watch: &mut TerminalWatch, daemon: &Path, facet: &Facet) -> Result<String, String> {
+/// Resolves, saying why, once `facet` is no longer open in the tables; an error once they cannot
+/// be watched.
+async fn facet_end(tables: &mut Tables, facet: &Facet) -> Result<String, String> {
     loop {
-        if !watch.changed().await {
-            return std::future::pending().await;
-        }
-        if let Some(why) = ended(&Tables::read(daemon).await?.candidates(), facet) {
+        tables.changed().await?;
+        if let Some(why) = ended(tables, facet) {
             return Ok(why);
         }
     }
-}
-
-/// The terminal_session table's watch, a wake signal for each change to it. While the daemon is
-/// away it signals nothing; a reconnect opens it again.
-struct TerminalWatch {
-    lines: Option<Lines>,
-    synced: bool,
-}
-
-impl TerminalWatch {
-    async fn open(daemon: &Path) -> Result<Self, String> {
-        let mut watch = Self { lines: None, synced: false };
-        watch.reopened(daemon).await?;
-        Ok(watch)
-    }
-
-    /// Opens the watch again if it ended.
-    async fn reopened(&mut self, daemon: &Path) -> Result<(), String> {
-        if self.lines.is_none() {
-            let response = get(daemon, "/tables/terminal_session/rows?limit=10000&watch=true").await?;
-            self.lines = Some(Lines::new(response));
-            self.synced = false;
-        }
-        Ok(())
-    }
-
-    /// Resolves true at the next change after the watch's first rows, false once it has ended.
-    async fn changed(&mut self) -> bool {
-        while let Some(lines) = self.lines.as_mut() {
-            match lines.next().await {
-                Ok(Some(line)) => {
-                    if self.synced {
-                        return true;
-                    }
-                    self.synced = is_synced(&line);
-                }
-                Ok(None) | Err(_) => self.lines = None,
-            }
-        }
-        false
-    }
-}
-
-fn is_synced(line: &[u8]) -> bool {
-    matches!(binnacle_described::decode_json_line(line), Ok(binnacle_described::Message::Synced { .. }))
 }
 
 /// This host's Tender, through its control API.
@@ -213,46 +181,70 @@ struct Tender {
 }
 
 impl Tender {
-    /// The local endpoint of this host's Binding of `facet`'s publication, once it is available.
+    /// The local endpoint of this host's Binding of the publication `facet`'s endpoint names, once
+    /// it is available: its `name` under its `scope`, or with no scope, under the scope of the
+    /// instance whose front door serves its `host`.
     async fn bound(&self, facet: &Facet) -> Result<PathBuf, String> {
-        let response = get_from(&control_socket(&self.runtime), "tender", EVENTS, "application/jsonl").await?;
-        let mut lines = Lines::new(response);
+        let name = facet.field("name").ok_or_else(|| format!("{} names no publication", facet.address))?;
+        let front_door = facet.field("host").map(front_door_publication_name);
+        let mut instance = None;
+        let mut available = BTreeMap::new();
+        let mut lines = get(connect(&control_socket(&self.runtime)).await?, "tender", EVENTS, "application/jsonl").await?;
         while let Some(line) = lines.next().await? {
-            let event: Event = serde_json::from_slice(&line).map_err(|error| format!("Tender's change feed: {error}"))?;
-            if let Event::Binding { binding } = event {
-                if publishes(facet, &binding.publication) && matches!(binding.state, BindingState::Available { .. }) {
-                    return Ok(binding.local_endpoint);
+            match serde_json::from_slice(&line).map_err(|error| format!("Tender's change feed: {error}"))? {
+                Event::Binding { binding } => {
+                    let publication = &binding.publication;
+                    if Some(&publication.name) == front_door.as_ref() && publication.scope.owner().is_some() {
+                        instance = Some(publication.scope.0.clone());
+                    }
+                    if publication.name == name {
+                        match binding.state {
+                            BindingState::Available { .. } => available.insert(publication.scope.0.clone(), binding.local_endpoint.clone()),
+                            _ => available.remove(&publication.scope.0),
+                        };
+                    }
                 }
+                Event::BindingRemoved { publication } if publication.name == name => {
+                    available.remove(&publication.scope.0);
+                }
+                _ => {}
+            }
+            let scope = facet.field("scope").map(str::to_owned).or_else(|| instance.clone());
+            if let Some(endpoint) = scope.and_then(|scope| available.get(&scope)) {
+                return Ok(endpoint.clone());
             }
         }
-        Err(format!("Tender stopped before {} of {} was available", facet.publication, facet.address))
+        Err(format!("Tender stopped before {name} of {} was available", facet.address))
     }
 }
 
-/// Whether `publication` is `facet`'s Cleat daemon's: the vessel's scope and name, or for a
-/// session in no vessel, its name under some instance's own scope.
-fn publishes(facet: &Facet, publication: &PublicationId) -> bool {
-    publication.name == facet.publication
-        && match &facet.scope {
-            Some(scope) => publication.scope.0 == *scope,
-            None => publication.scope.owner().is_some(),
-        }
+/// The cleat client, run as a child that holds the terminal: the viewer of `cleat-session`
+/// facets.
+pub struct Cleat {
+    program: String,
 }
 
-/// The cleat client, run as a child that holds the terminal.
-pub struct Cleat;
+impl Cleat {
+    /// The client at `program`.
+    pub fn at(program: impl Into<String>) -> Self {
+        Self { program: program.into() }
+    }
+}
+
+impl Default for Cleat {
+    fn default() -> Self {
+        Self::at("cleat")
+    }
+}
 
 #[async_trait(?Send)]
 impl TerminalClient for Cleat {
-    fn name(&self) -> &str {
-        "cleat"
+    fn recipe(&self) -> &str {
+        "cleat-session"
     }
 
-    fn supports(&self, _mode: AttachMode) -> bool {
-        true
-    }
-
-    async fn open(&self, socket: &Path, session: &str, mode: AttachMode) -> Result<Box<dyn Seat>, String> {
+    async fn open(&self, socket: &std::path::Path, facet: &Facet, mode: AttachMode) -> Result<Box<dyn Seat>, String> {
+        let session = facet.field("session").ok_or_else(|| format!("{} names no cleat session", facet.address))?;
         let verb = if mode == AttachMode::Watch { "watch" } else { "attach" };
         let mut args = vec![verb.to_owned(), "--socket".to_owned(), socket.display().to_string(), "--no-create".to_owned()];
         args.extend(match mode {
@@ -261,7 +253,7 @@ impl TerminalClient for Cleat {
             AttachMode::Shared | AttachMode::Watch => None,
         });
         args.push(session.to_owned());
-        Ok(Box::new(crate::terminal::ChildSeat::spawn("cleat", &args)?))
+        Ok(Box::new(crate::terminal::ChildSeat::spawn(&self.program, &args)?))
     }
 }
 
