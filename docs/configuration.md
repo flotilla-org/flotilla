@@ -842,6 +842,18 @@ members:
         path: operations
 ```
 
+One ops repository can hold several Projects, each declared by the
+`project.yaml` in a directory of its own (for example `porthole/project.yaml`).
+Register each from its directory, as in `flotilla project register
+~/ops/porthole`: the repository is the checkout holding that directory, and
+`flotilla project refresh` rereads the same file. A declaration in a directory
+reads its ops entries from that directory: its own repository, as an ops
+member, loads only the entries under it, and a `charter_store` repository
+source of that member that names no `path` reads that directory. A declaration
+at the repository's root reads the whole repository, as before. One
+declaration backs one Project: registering a second Project from a file that
+already declares one is refused, naming the Project that holds it.
+
 The designated host reconciles these ops stores periodically without an ops
 checkout. Use `kind: local_directory` and an absolute `directory` for local ops
 inputs. A project's ops stores must share one home host so the operational

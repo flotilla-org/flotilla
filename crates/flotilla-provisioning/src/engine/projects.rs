@@ -145,7 +145,10 @@ const JUDGEMENT_BITS: u32 = 24;
 fn held(read: &ViewRead, roots: &mut provenance::Roots, name: &str, home: &str) -> Held {
     let project = read.found::<ProjectDefinition>(name, home).map(|found| {
         let change = read.held(PROJECT, name, home).and_then(|held| held.cause.clone());
-        let origin = provenance::origin_of(read, roots, KIND, name, change.as_deref(), None);
+        let mut origin = provenance::origin_of(read, roots, KIND, name, change.as_deref(), None);
+        if let DefinitionOrigin::ProjectDeclaration { directory, .. } = &mut origin {
+            *directory = found.value.declaration_directory.as_deref().map(str::to_owned);
+        }
         (found, origin)
     });
     let ops = read.found::<ProjectOpsRecord>(name, home).map(|found| (found.version, found.value));
@@ -447,7 +450,11 @@ impl KindRecords<Project> for EngineProjects {
         spec: &ProjectSpec,
     ) -> Result<Record<Project>, WriteError> {
         let origin = provenance::resolve_stamped_root(&self.reads, &self.home, origin(labels, annotations)?)?;
-        let value = ProjectDefinition::new(spec).map_err(|error| format!("{KIND} {name}: {error}"))?;
+        let directory = match &origin {
+            DefinitionOrigin::ProjectDeclaration { directory, .. } => directory.as_deref(),
+            _ => None,
+        };
+        let value = ProjectDefinition::new(spec, directory).map_err(|error| format!("{KIND} {name}: {error}"))?;
         let _writing = locked(&self.writing);
         if version.is_some() {
             WriteError::unless_at(version, self.current(name).ok().map(|current| current.version))?;
