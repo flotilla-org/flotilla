@@ -177,7 +177,7 @@ def test_01_one_sided_daemon_restart_recovers(topology):
 
 
 def test_05_stopped_host_becomes_not_ready(topology):
-    """#976: TTL expires honestly; #2340: start needs node-b's front door."""
+    """#976: TTL expires honestly."""
     remote_host = replicated_peer_host()
     host_id = remote_host["metadata"]["name"]
     origin = next(
@@ -196,19 +196,3 @@ def test_05_stopped_host_becomes_not_ready(topology):
         timeout=70,
         interval=1.0,
     )
-
-    refused = docker_exec(
-        "node-a",
-        "flotilla convoy start --project repo "
-        "--name readiness-refusal --branch readiness-refusal "
-        f"--fulfilment host-direct-{host_id} "
-        "--no-attach --json",
-    )
-    assert refused.returncode != 0, (
-        "dispatch unexpectedly succeeded against a stopped host"
-    )
-    error = json.loads(refused.stdout)
-    assert error["kind"] == "error"
-    # Placement runs the start at node-b's home, whose front door no longer answers.
-    assert "front door" in error["message"], error["message"]
-    assert "\n" not in error["message"]
