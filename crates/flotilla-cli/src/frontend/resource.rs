@@ -39,14 +39,14 @@ pub async fn run_control_command(cli: &Cli, mut command: Command, format: Output
     }
     if let CommandValue::TerminalStarted { address } = &result {
         if format == OutputFormat::Human {
-            return super::attach::view_from_cli(cli, address, flotilla_protocol::commands::AttachMode::Shared, false).await;
+            return super::attach::view_from_cli(cli, address, flotilla_protocol::commands::AttachMode::Shared, false, true).await;
         }
     }
     if let CommandValue::ConvoyStarted { name, .. } = result {
         let configured = cli.client_paths().map(|paths| ConfigStore::with_base(&paths.config_dir).load_config().convoy.auto_attach);
         let configured = configured.ok().flatten().unwrap_or(true);
         if should_exec_convoy_attach(format, std::io::stdin().is_terminal(), convoy_auto_attach, configured) {
-            return super::attach::view_from_cli(cli, &name, flotilla_protocol::commands::AttachMode::Shared, true).await;
+            return super::attach::view_from_cli(cli, &name, flotilla_protocol::commands::AttachMode::Shared, true, true).await;
         }
     }
     Ok(())

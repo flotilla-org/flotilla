@@ -48,6 +48,9 @@ pub struct Attach {
     pub mode: AttachMode,
     /// When the facet ends, select again, waiting while nothing is selected.
     pub follow: bool,
+    /// Before the first selection, wait while the session has yet to appear or start, as after
+    /// creating it; one that has ended still refuses.
+    pub wait: bool,
 }
 
 /// Where the tables are read and the Bindings held.
@@ -93,11 +96,12 @@ pub async fn view(
     let tender = Tender { runtime: reach.tender.clone() };
     let mut selection = Selection::new(&attach.reference)?;
     let mut tables = Tables::open(reach.daemon.clone()).await?;
+    let mut selected = false;
     'select: loop {
         let facet = loop {
             match selection.select(&tables) {
                 Ok(facet) => break facet,
-                Err(refusal) if attach.follow && refusal.may_resolve() => {
+                Err(refusal) if (attach.follow && refusal.may_resolve()) || (attach.wait && !selected && refusal.is_starting()) => {
                     note(Note::Waiting(&refusal));
                     tables.changed().await?;
                 }
@@ -107,6 +111,7 @@ pub async fn view(
         let Some(client) = clients.iter().find(|client| client.recipe() == facet.recipe) else {
             return Err(format!("{} is a {} facet, which no viewer here opens", facet.address, facet.recipe));
         };
+        selected = true;
         note(Note::Selected(&facet));
         let mut drops = 0;
         loop {

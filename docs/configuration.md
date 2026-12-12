@@ -988,7 +988,7 @@ viewer inherits the real console handles; Flotilla scopes raw input mode to the 
 and restores it after exit or a spawn or wait error.
 
 `flotilla environment ENV shell` starts a login shell in a live environment, at the
-environment's home, as a terminal session in no vessel (in its `cleat` pool), then views it
+environment's home, as a terminal session in no vessel (in its `cleat` pool), then waits for it to start and views it
 as `flotilla attach` does. An unknown or not-live environment is refused, naming why. `--json`
 prints the new session's address without viewing it.
 
