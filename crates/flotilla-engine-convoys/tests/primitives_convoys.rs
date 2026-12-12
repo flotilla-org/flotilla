@@ -21,6 +21,7 @@ fn address(text: &str) -> Address {
 
 fn request() -> ConvoyRequest {
     ConvoyRequest {
+        branches: Vec::new(),
         role: String::new(),
         launch_of: "c".into(),
         workflow_ref: "w".into(),

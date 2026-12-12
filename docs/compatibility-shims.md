@@ -29,6 +29,7 @@ An optional field that an older record omits is not a shim: absent stays absent.
 | `convoy-ensure-status-import` | `crates/flotilla-resources/src/convoy_ensure.rs`, `ConvoyEnsureStatus` | The old stored ConvoyEnsure status, read by the first-start import | No store awaiting the import holds one |
 | `convoy-phase-anchored-cancelled-alias` | `crates/flotilla-resources/src/convoy.rs`, `ConvoyPhase` | Phases `Anchored` and `Cancelled` | No stored convoy holds them |
 | `convoy-request-role-default` | `crates/flotilla-state-machines/src/machines/convoy.rs`, `ConvoyRequest::role` | A convoy request stored in a Message without its role | No stored Message holds such a request |
+| `convoy-request-branches-default` | `crates/flotilla-state-machines/src/machines/convoy.rs`, `ConvoyRequest::branches` | A convoy request stored in a Message without its branches | No stored Message holds such a request |
 | `convoy-spec-issues-change-request` | `crates/flotilla-resources/src/convoy.rs`, `ConvoySpecRecord` | The pre-subject `issues` and `change_request` fields | No stored convoy spec holds them |
 | `convoy-unstored-branches` | `crates/flotilla-state-machines/src/machines/convoy.rs`, `ConvoySpec::branches` | A launch admitted before its held branches were stored | No open convoy lacks its branches |
 | `convoy-unstored-role` | `crates/flotilla-state-machines/src/machines/convoy.rs`, `ConvoySpec::role`; `crates/flotilla-engine-convoys/src/convoy_records.rs` | A launch admitted before its role was stored | No open convoy lacks a role |

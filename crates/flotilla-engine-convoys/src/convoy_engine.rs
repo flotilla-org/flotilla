@@ -61,8 +61,8 @@ impl ConvoyEngine {
         Self { convoys, forges, clock, changes: tokio::sync::broadcast::channel(CHANGES).0 }
     }
 
-    /// What `convoy`'s launch must hold alone among this home's open convoys: its project's role
-    /// and, for a continuation, the change requests it continues.
+    /// What `convoy`'s launch must hold alone among this home's open convoys: its project's role,
+    /// its branches and, for a continuation, the change requests it continues.
     async fn uniqueness(&self, convoy: &ResourceObject<OldConvoy>, request: &ConvoyRequest) -> Result<Uniqueness, String> {
         let produced: Vec<Subject> = match convoy.spec.continuation {
             Some(_) => convoy
@@ -80,6 +80,8 @@ impl ConvoyEngine {
             role: (!request.role.is_empty()).then(|| request.role.as_str().into()),
             address: flotilla_resources::convoy_address::convoy_address(&convoy.spec.role, &convoy.spec.project_ref),
             continues: produced.iter().map(|subject| subject_address(subject, &forges)).collect::<Result<_, _>>()?,
+            branches: request.branches.clone(),
+            continuation: convoy.spec.continuation.is_some(),
         })
     }
 

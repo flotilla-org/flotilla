@@ -129,6 +129,7 @@ fn request(n: usize) -> ConvoyRequest {
         owner: seat("coder"),
     };
     ConvoyRequest {
+        branches: Vec::new(),
         role: String::new(),
         launch_of: format!("c{n}"),
         workflow_ref: "w".into(),
