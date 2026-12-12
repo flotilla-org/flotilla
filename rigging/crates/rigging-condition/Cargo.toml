@@ -19,7 +19,9 @@ thiserror = "2"
 cel = { version = "=0.15.0", default-features = false, features = ["chrono"] }
 chrono = { version = "0.4", default-features = false, features = ["alloc"] }
 hegeltest.workspace = true
-rusqlite = { version = "0.41", features = ["bundled"] }
+# Held at 0.37 to share one libsqlite3-sys (links = "sqlite3") with flotilla and
+# porthole in the combined lock; re-bump when they move.
+rusqlite = { version = "0.37", features = ["bundled"] }
 serde_json = "1"
 
 [lints]

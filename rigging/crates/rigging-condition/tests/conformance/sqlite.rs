@@ -205,7 +205,14 @@ pub fn run(case: &Case, checked: &Checked<Condition>) {
 
     if let Some(plan) = spec.get("plan") {
         let mut explain = db.prepare(&format!("EXPLAIN QUERY PLAN SELECT id FROM t WHERE {text}")).unwrap();
-        let details: Vec<String> = explain.query_map(params_from_iter(params), |r| r.get(3)).unwrap().map(Result::unwrap).collect();
+        // Some bundled SQLite versions add a "CREATE BLOOM FILTER" step that others omit. It is
+        // planner noise, not part of the access path the corpus pins.
+        let details: Vec<String> = explain
+            .query_map(params_from_iter(params), |r| r.get(3))
+            .unwrap()
+            .map(Result::unwrap)
+            .filter(|line: &String| !line.starts_with("CREATE BLOOM FILTER"))
+            .collect();
         let expected: Vec<&str> = plan.as_array().unwrap().iter().map(|line| line.as_str().unwrap()).collect();
         assert_eq!(details, expected, "{}: query plan of {query}", case.name);
     }
