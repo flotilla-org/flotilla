@@ -1659,6 +1659,8 @@ fn crew_vessel(
         convoy_home: home.node_id().as_str().into(),
         work: "work".into(),
         host: crew_host.node_id().as_str().into(),
+        realisation: None,
+        cap: None,
     })
 }
 
@@ -4203,6 +4205,8 @@ async fn capabilities_routing_scenario(remote: bool, workflows: bool) {
         convoy_home: topology.leader.node_id().as_str().into(),
         work: "work".into(),
         host: "session-host".into(),
+        realisation: None,
+        cap: None,
     });
     owner_environments.request(
         "capabilities-env",

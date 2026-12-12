@@ -168,6 +168,38 @@ pub struct VesselLaunchRequest {
     pub work: String,
     /// The host it is leased on.
     pub host: String,
+    /// How its vessel is realised there, as its work's fulfilment kind says.
+    pub realisation: Option<LeaseRealisation>,
+    /// The host's cap on the leases it counts, when it declares one.
+    pub cap: Option<HostCap>,
+}
+
+/// How a lease's vessel is realised on its host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LeaseRealisation {
+    HostDirect,
+    DockerPerVessel,
+    Drydock,
+}
+
+impl LeaseRealisation {
+    /// None for a retired realisation, which places nothing.
+    pub fn of(realisation: &crate::FulfilmentRealisation) -> Option<LeaseRealisation> {
+        match realisation {
+            crate::FulfilmentRealisation::HostDirect => Some(LeaseRealisation::HostDirect),
+            crate::FulfilmentRealisation::DockerPerVessel { .. } => Some(LeaseRealisation::DockerPerVessel),
+            crate::FulfilmentRealisation::Drydock { .. } => Some(LeaseRealisation::Drydock),
+            crate::FulfilmentRealisation::RetiredCloudSandbox => None,
+        }
+    }
+}
+
+/// A host's cap: at most `limit` live leases on it, of realisation `of` alone, or of every
+/// realisation when `of` is none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HostCap {
+    pub limit: u32,
+    pub of: Option<LeaseRealisation>,
 }
 
 impl VesselLaunchRequest {
@@ -255,8 +287,9 @@ pub trait VesselRecords: Send + Sync {
         Ok(self.every()?.into_iter().filter(|record| record.convoy == convoy).collect())
     }
     /// The launch that serves `request` at this home: the newest launch when that has not ended,
-    /// else the next launch, requested now.
-    fn request(&self, request: &VesselLaunchRequest) -> Result<String, String>;
+    /// else the next launch, requested now. None while the host's cap holds it: its live leases
+    /// fill the cap, and one ending frees a slot.
+    fn request(&self, request: &VesselLaunchRequest) -> Result<Option<String>, String>;
     /// Writes `step` on launch `name` at this home; returns the launch as it now reads.
     fn step(&self, name: &str, step: &VesselStep) -> Result<VesselRecord, String>;
     /// The vessels' changes from now on, as their records are written or replicated here. Where
@@ -832,6 +865,8 @@ mod tests {
             convoy_home: "kiwi".into(),
             work: "build".into(),
             host: "pear".into(),
+            realisation: None,
+            cap: None,
         };
         assert_eq!(request("project:P/convoy:coder#3").launch_of(), "project:P/convoy:coder-build");
         assert_eq!(request("project:P/convoy:coder#4").launch_of(), "project:P/convoy:coder-build");

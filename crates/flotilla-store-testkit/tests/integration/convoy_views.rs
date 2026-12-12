@@ -438,7 +438,7 @@ impl VesselRecords for Vessels {
     fn every(&self) -> Result<Vec<VesselRecord>, String> {
         Ok(self.records())
     }
-    fn request(&self, _request: &VesselLaunchRequest) -> Result<String, String> {
+    fn request(&self, _request: &VesselLaunchRequest) -> Result<Option<String>, String> {
         Err("not requested here".into())
     }
     fn step(&self, _name: &str, _step: &VesselStep) -> Result<VesselRecord, String> {

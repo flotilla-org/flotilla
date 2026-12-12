@@ -893,7 +893,12 @@ fn spawn_controller_loops(
                 state.daemon.lifecycle_reads(),
                 CanonicalHostId::resolved(state.local_host_ref.clone()),
                 state.ssh_host_refs(),
-            ),
+            )
+            .with_terms(std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::RecordLeaseTerms::new(
+                state.daemon.resource_reads().keyed::<flotilla_resources::FulfilmentKind>(),
+                state.daemon.host_records(),
+                namespace_string.clone(),
+            ))),
             state.daemon.lifecycle_reads(),
             state.daemon.clock_for_scenarios(),
             state.daemon.decided_store(),
@@ -1652,6 +1657,7 @@ async fn open_provisioning_lifecycles(
         feeders::EngineFeeders,
         image_builds::EngineImageBuilds,
         launch_log::{LaunchLog, StagedFacts},
+        leasing::LeasingLog,
         reads::{LifecycleReadPort, StoreReads},
         terminals::EngineTerminals,
         vessel::{EngineVessels, PlacementLifecycles},
@@ -1716,6 +1722,7 @@ async fn open_provisioning_lifecycles(
         let feeder_records = Arc::new(EngineFeeders::over(Arc::clone(&processes), Arc::clone(&service), sessions));
         let image_builds: Arc<dyn flotilla_provisioning::engine::Lifecycles<_>> = Arc::new(LifecycleHome::new(&home, homed(&home, log())?));
         let image_build_records = Arc::new(EngineImageBuilds::over(Arc::clone(&image_builds), service));
+        let (leasing, vessel_caps) = LeasingLog::new(log());
         Ok::<_, String>(ProvisioningLifecycles {
             environments: Arc::new(LifecycleHome::new(
                 &home,
@@ -1738,7 +1745,8 @@ async fn open_provisioning_lifecycles(
             processes,
             process_facts,
             feeder_records,
-            vessels: Arc::new(PlacementLifecycles::new(&home, homed(&home, log())?)?),
+            vessels: Arc::new(PlacementLifecycles::new(&home, homed(&home, leasing)?)?),
+            vessel_caps,
         })
     }))
     .await
@@ -1758,7 +1766,8 @@ async fn open_provisioning_lifecycles(
     let feeders = Arc::clone(&lifecycles.feeder_records);
     let feeder_changes = feeders.follow(daemon.decided_store())?;
     // Every vessel reader goes through the engine's launches; this home's are written only here.
-    let vessels = Arc::new(EngineVessels::over(Arc::clone(&lifecycles.vessels), daemon.decided_store()));
+    let vessels =
+        Arc::new(EngineVessels::over(Arc::clone(&lifecycles.vessels), daemon.decided_store()).capped(lifecycles.vessel_caps.clone()));
     let vessel_changes = vessels.follow(daemon.decided_store())?;
     // Capability cards follow a build's launches: a built image's verified tools are on them.
     let image_build_changes = lifecycles.image_build_records.follow(daemon.decided_store())?;

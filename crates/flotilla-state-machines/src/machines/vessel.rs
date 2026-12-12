@@ -125,6 +125,19 @@ pub enum Realisation {
 }
 
 impl VesselSpec {
+    /// The live leases on `host`, of realisation `of` alone or of every realisation: through
+    /// `live_by_host_realisation`, or its `host` prefix.
+    pub fn live_on(host: &Host, of: Option<Realisation>) -> flotilla_schema::IndexQuery<VesselSpec> {
+        let values = || {
+            let mut values = vec![flotilla_schema::interned_value(host)];
+            if let Some(of) = of {
+                values.push(flotilla_schema::key_value(&of)?);
+            }
+            Ok(values)
+        };
+        flotilla_schema::IndexQuery::new(<Self as flotilla_schema::KindSpec>::CODE, "live_by_host_realisation", values())
+    }
+
     /// The lease the vessel was created with.
     pub fn lease(&self) -> Lease {
         let request =

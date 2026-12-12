@@ -114,6 +114,8 @@ impl Home {
             convoy_home: self.home.engine.home().into(),
             work: "work".into(),
             host: "third".into(),
+            realisation: None,
+            cap: None,
         });
         placed.vessels.ready(&vessel, "env-third");
         let session = placed.terminals.request(&TerminalsFixture::agent(&vessel, "coder", "env-third"));
