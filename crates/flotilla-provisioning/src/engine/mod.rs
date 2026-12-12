@@ -24,6 +24,7 @@ pub mod image_builds;
 pub mod kind_cursor;
 pub mod kinds;
 pub mod launch_log;
+pub mod leasing;
 pub mod manifest_root;
 pub mod observations;
 pub mod plain_controlled;
@@ -100,6 +101,8 @@ pub struct ProvisioningLifecycles {
     pub feeder_records: Arc<feeders::EngineFeeders>,
     /// Vessel, its lease placed on its pinned host (layer 7, Q6).
     pub vessels: Arc<dyn Lifecycles<VesselKind>>,
+    /// Where each lease's host cap is armed for its create.
+    pub vessel_caps: leasing::Caps,
 }
 
 /// One thing a reconciler observed about a resource's realisation, with the evidence the
@@ -233,6 +236,8 @@ pub enum EngineError {
     /// A record the step read moved before it was written: the write that moved it wakes the
     /// resource, which is stepped again against what it is now.
     Moved(String),
+    /// The host's live leases fill its cap; one ending frees a slot. Nothing was written.
+    AtCap(String),
     /// The log or the declaration failed; nothing was written.
     Failed(String),
 }
@@ -244,7 +249,7 @@ impl std::fmt::Display for EngineError {
             EngineError::Unknown => write!(f, "not held by the engine"),
             EngineError::Raced { latest } => write!(f, "another write launched {latest} first"),
             EngineError::Moved(moved) => write!(f, "{moved}"),
-            EngineError::Failed(error) => write!(f, "{error}"),
+            EngineError::AtCap(error) | EngineError::Failed(error) => write!(f, "{error}"),
         }
     }
 }

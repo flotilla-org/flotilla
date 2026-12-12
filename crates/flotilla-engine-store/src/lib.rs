@@ -294,7 +294,48 @@ impl StoreLog {
         self.insert_created(&change, resource, reads)
     }
 
+    /// [`Log::create_resource`], with `check` reading the store in the create's own transaction
+    /// before the insert: what it reads cannot move before the create commits, and its refusal
+    /// commits nothing.
+    pub fn create_resource_and<M>(
+        &self,
+        writer: &str,
+        at: Timestamp,
+        resource: Resource<M>,
+        reads: &[InputRead],
+        check: impl FnOnce(&mut Write<'_>) -> Result<(), LogError>,
+    ) -> Result<Resource<M>, LogError>
+    where
+        M: Machine,
+        M::Spec: KindSpec<State = M::State>,
+        M::State: StateData + Labelled<Label = Label<M>>,
+        M::Write: StoredWrite<Resource<M>>,
+        EdgePayload<M::Edge>: Cbor,
+        M::Edge: Cbor,
+    {
+        let change = self.change(writer, at, reads);
+        self.insert_created_and(&change, resource, reads, check)
+    }
+
     fn insert_created<M>(&self, change: &NewChange, resource: Resource<M>, reads: &[InputRead]) -> Result<Resource<M>, LogError>
+    where
+        M: Machine,
+        M::Spec: KindSpec<State = M::State>,
+        M::State: StateData + Labelled<Label = Label<M>>,
+        M::Write: StoredWrite<Resource<M>>,
+        EdgePayload<M::Edge>: Cbor,
+        M::Edge: Cbor,
+    {
+        self.insert_created_and(change, resource, reads, |_| Ok(()))
+    }
+
+    fn insert_created_and<M>(
+        &self,
+        change: &NewChange,
+        resource: Resource<M>,
+        reads: &[InputRead],
+        check: impl FnOnce(&mut Write<'_>) -> Result<(), LogError>,
+    ) -> Result<Resource<M>, LogError>
     where
         M: Machine,
         M::Spec: KindSpec<State = M::State>,
@@ -306,6 +347,7 @@ impl StoreLog {
         let mut store = lock_store(&self.store);
         let mut write = store.write().map_err(refused)?;
         self.validate(&mut write, M::NAME, CREATE, reads)?;
+        check(&mut write)?;
         let change = write.open_change(change).map_err(refused)?;
         // The insert below takes the next home sequence: the launch's number and its version.
         let next = write.last_sequence(&self.home).map_err(refused)? + 1;

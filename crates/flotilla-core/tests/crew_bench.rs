@@ -194,6 +194,8 @@ fn pinned(n: usize) -> VesselLaunchRequest {
         convoy_home: "local".into(),
         work: "implement".into(),
         host: format!("host-{}", (n as u32) % HOSTS),
+        realisation: None,
+        cap: None,
     }
 }
 
@@ -395,7 +397,7 @@ fn crew_load() {
     let records = EngineVessels::new(pinned_vessels, local.clone(), || vec!["local".to_owned()]);
     let started = Instant::now();
     for n in &locals {
-        let launch = records.request(&pinned(*n)).expect("requested");
+        let launch = records.request(&pinned(*n)).expect("requested").expect("uncapped");
         records.step(&launch, &VesselStep::Realised { environment: format!("env-{n}") }).expect("realised");
         records.step(&launch, &VesselStep::Lost { reason: "environment disappeared".into() }).expect("lost");
     }
