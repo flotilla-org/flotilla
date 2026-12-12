@@ -9,7 +9,6 @@ use std::{
     path::Path,
 };
 
-use flotilla_address::{Address, Kind as AddressKind};
 use flotilla_protocol::{
     issue_query::READY_ISSUE_LABEL,
     result_set::{SurfaceState, Timestamp},
@@ -1541,12 +1540,10 @@ fn independent_description(row: &IndependentRow) -> Vec<DetailField> {
     ]
 }
 
-/// `host:<home>/terminal:<record>`, while the session can be attached to.
+/// The session's facet address as its row carries it, while the session can be attached to.
 fn attach_independent(row: &IndependentRow) -> Option<TableIntent> {
     row.attach.as_ref()?;
-    let address =
-        Address::root(AddressKind::Host, row.host.as_str()).and_then(|host| host.child(AddressKind::Terminal, &row.resource.name));
-    Some(TableIntent::Attach { reference: address.ok()?.to_string() })
+    Some(TableIntent::Attach { reference: row.facet.clone()? })
 }
 
 #[cfg(test)]
@@ -1633,6 +1630,7 @@ mod tests {
             .repo(RepoKey("flotilla-org/flotilla".to_string()))
             .host(HostName::new(host))
             .maybe_attach(attach.map(ToString::to_string))
+            .facet(format!("host:home-{host}/terminal:{name}%231"))
             .phase(SessionPhase::Running)
             .build()
     }
@@ -2118,7 +2116,7 @@ mod tests {
         assert_eq!(view.columns.iter().map(|column| column.id).collect::<Vec<_>>(), vec!["name", "repo", "host", "phase", "attach"]);
         assert_eq!(view.rows.iter().map(|row| row.cells[0].text.as_str()).collect::<Vec<_>>(), vec!["scratch", "wedged"]);
         assert_eq!(view.rows[0].cells[4], CellValue::toned("available", CellTone::Success));
-        assert_eq!(view.rows[0].actions[0].intent, TableIntent::Attach { reference: "host:kiwi/terminal:scratch".into() });
+        assert_eq!(view.rows[0].actions[0].intent, TableIntent::Attach { reference: "host:home-kiwi/terminal:scratch%231".into() });
         assert_eq!(view.rows[1].cells[4], CellValue::toned("unavailable", CellTone::Muted));
         assert!(view.rows[1].actions.is_empty(), "an unavailable attach must not render as an action");
     }
@@ -2232,7 +2230,10 @@ mod tests {
                 },
             }
         );
-        assert_eq!(panels[3].table.rows[0].actions[0].intent, TableIntent::Attach { reference: "host:feta/terminal:governor".into() });
+        assert_eq!(
+            panels[3].table.rows[0].actions[0].intent,
+            TableIntent::Attach { reference: "host:home-feta/terminal:governor%231".into() }
+        );
     }
 
     #[test]

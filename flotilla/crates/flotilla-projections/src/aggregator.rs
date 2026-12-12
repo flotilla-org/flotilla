@@ -2009,6 +2009,14 @@ impl Aggregator {
         let resource = self.terminal_session_ref(session)?;
         let host = resource.host.clone().expect("terminal session read reference is host-qualified");
         let attachable = self.attachable(session);
+        // The session's facet as `flotilla attach` selects it: its launch under its home.
+        let facet = self.agent_session_home_of(session).zip(flotilla_resources::terminal_records::launch_of(&session.object)).and_then(
+            |(home, launch)| {
+                let address = flotilla_address::Address::root(flotilla_address::Kind::Host, home.as_str())
+                    .and_then(|host| host.child(flotilla_address::Kind::Terminal, launch));
+                address.ok().map(|address| address.to_string())
+            },
+        );
         let session = &session.object;
         if !is_independent_session(session) {
             return None;
@@ -2035,6 +2043,7 @@ impl Aggregator {
                 .maybe_repository_key(repository_key)
                 .host(host)
                 .maybe_attach(attach)
+                .maybe_facet(facet)
                 .maybe_cleat_endpoint(session.status.as_ref().and_then(|status| status.cleat_endpoint.clone()))
                 .phase(SessionPhase::Running)
                 .build(),
