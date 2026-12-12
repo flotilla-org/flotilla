@@ -716,13 +716,11 @@ impl VesselAgent for Arc<AgentRunner> {
                 tokio::spawn(async move {
                     if let Ok(client) = agent.client().await {
                         if let Ok(mut stream) = client.open_inward(&id).await {
-                            // EOF in either direction drops both streams, so cleat
-                            // observes viewer loss and releases its controller seat.
                             let (mut vr, mut vw) = tokio::io::split(&mut viewer);
                             let (mut gr, mut gw) = tokio::io::split(&mut stream);
-                            // EOF from the guest ends the forward at once. EOF from the viewer is passed on
-                            // to the guest, which is given a moment to answer it, so the viewer's last
-                            // bytes are delivered before the streams close.
+                            // The guest's close ends the forward. Viewer EOF is passed on as a half-close, and
+                            // cleat answers it by closing its side and releasing its controller seat, so the
+                            // viewer's last bytes are delivered before the streams drop.
                             let down = tokio::io::copy(&mut gr, &mut vw);
                             tokio::pin!(down);
                             let up = async {
@@ -731,7 +729,7 @@ impl VesselAgent for Arc<AgentRunner> {
                             };
                             tokio::select! {
                                 _ = &mut down => {}
-                                _ = up => { let _ = tokio::time::timeout(Duration::from_secs(1), &mut down).await; }
+                                _ = up => { let _ = down.await; }
                             }
                         }
                     }
