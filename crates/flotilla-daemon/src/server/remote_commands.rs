@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock};
 
 use flotilla_core::{
     command_target::{CommandTarget, TargetError, TargetHost, TargetReason},
-    in_process::InProcessDaemon,
+    in_process::{InProcessDaemon, START_HOME_WAIT},
     owner_calls::Called,
 };
 use flotilla_daemon_api::daemon::DaemonHandle;
@@ -238,7 +238,8 @@ impl RemoteCommandRouter {
 
     /// [`Self::call`], except that an admission its project's home does not reach waits for that
     /// home to be linked again and calls it then: no other home decides in its place, and the
-    /// admission is not failed for the home being down. Only a link of the home wakes the wait.
+    /// admission is not failed for the home being down. Only a link of the home wakes the wait,
+    /// and a home not linked within [`START_HOME_WAIT`] refuses it, saying nothing was started.
     async fn call_until_reached(
         &self,
         route: &Route,
@@ -249,6 +250,7 @@ impl RemoteCommandRouter {
         if route.target.reason != TargetReason::Admission {
             return self.call(route, command, caller, progress).await;
         }
+        let deadline = tokio::time::Instant::now() + START_HOME_WAIT;
         loop {
             // Watched before the call, so a link landing while the call fails is not missed.
             let mut linked = self.daemon.linked_homes();
@@ -264,8 +266,16 @@ impl RemoteCommandRouter {
                             }
                         }
                     };
-                    if relinked.await.is_none() {
-                        return Err(NotRun::Unsent(reason));
+                    match tokio::time::timeout_at(deadline, relinked).await {
+                        Ok(Some(())) => {}
+                        Ok(None) => return Err(NotRun::Unsent(reason)),
+                        Err(_) => {
+                            let home = self.daemon.home_named(route.home.as_str()).await;
+                            let waited = format!("{} minutes", START_HOME_WAIT.as_secs() / 60);
+                            return Err(NotRun::Refused(format!(
+                                "the project's home on {home} was not reached within {waited}, so nothing was started: {reason}"
+                            )));
+                        }
                     }
                 }
                 outcome => return outcome,

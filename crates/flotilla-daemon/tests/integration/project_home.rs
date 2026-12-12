@@ -6,7 +6,7 @@ use std::time::Duration;
 use flotilla_daemon_testkit::daemon::TestDaemon;
 use flotilla_dummy_fleet::catalog::{self, CrewMix, DUMMY_FULFILMENT_KIND};
 use flotilla_protocol::{table::Row, CommandAction, CommandValue};
-use flotilla_resources::{Convoy, ConvoyPhase, ResourceObject};
+use flotilla_resources::{Convoy, ConvoyPhase, FulfilmentKind, Host, ResourceObject};
 
 /// `there`, the Fleet project's home since its copy of the project is the earliest, and `here`,
 /// trusting each other and each holding what the other has written.
@@ -71,17 +71,37 @@ async fn launches_of_one_name_from_two_homes_take_distinct_increasing_numbers() 
     assert!(numbers.windows(2).all(|pair| pair[0] < pair[1]), "launch numbers increase in launch order: {numbers:?}");
 }
 
+/// A start of `name` whose vessels the project's home, `there`, places on `here`'s host, through a kind `here` declares.
+async fn placed_here(here: &TestDaemon, there: &TestDaemon, name: &str) -> CommandAction {
+    let own = here.get::<FulfilmentKind>(DUMMY_FULFILMENT_KIND).await.expect("here's own kind");
+    here.apply::<FulfilmentKind>("on-here", catalog::fulfilment_kind(&own.spec.host_ref)).await;
+    there
+        .wait("here's host probed for the kind", |host: &ResourceObject<Host>| {
+            host.metadata.name == own.spec.host_ref
+                && host
+                    .status
+                    .as_ref()
+                    .and_then(|status| status.fulfilment_facts.get("on-here"))
+                    .is_some_and(|facts| !facts.harnesses.is_empty())
+        })
+        .await;
+    catalog::dispatch(name, CrewMix::Coder.workflow_name(), "on-here")
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_start_waits_while_the_projects_home_is_down_and_is_admitted_there_once_it_is_back() {
     let (here, there) = here_and_there().await;
     let there_home = there.home();
+    let patient = placed_here(&here, &there, "patient").await;
     let stopped = there.stop().await;
     let here = std::sync::Arc::new(here);
     let pending = tokio::spawn({
         let here = std::sync::Arc::clone(&here);
-        async move { here.execute(start("patient")).await }
+        async move { here.execute(patient).await }
     });
-    tokio::time::sleep(Duration::from_secs(300)).await;
+    // Longer than the home holds the heartbeat of here's host fresh: once back, it hears from here
+    // before it decides, and is not refused for evidence it has not received yet.
+    tokio::time::sleep(Duration::from_secs(120)).await;
     assert!(!pending.is_finished(), "the start neither fails nor is decided elsewhere while the home is down");
     assert!(convoys(&here, "patient").await.is_empty(), "no convoy is opened here in the home's place");
     let there = stopped.start().await;
@@ -132,4 +152,14 @@ async fn a_role_address_verb_reaches_a_convoy_homed_away_from_the_projects_home(
         record.spec.role == "elder" && record.status.as_ref().is_some_and(|status| status.phase == ConvoyPhase::Abandoned)
     })
     .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_start_whose_projects_home_stays_down_is_refused_once_its_wait_runs_out() {
+    let (here, there) = here_and_there().await;
+    let _stopped = there.stop().await;
+    let refused = here.execute(start("abandoned")).await;
+    let CommandValue::Error { message } = &refused else { panic!("a start waiting past its deadline: {refused:?}") };
+    assert!(message.contains("was not reached within 5 minutes, so nothing was started"), "{message}");
+    assert!(convoys(&here, "abandoned").await.is_empty(), "nothing is opened in the home's place");
 }

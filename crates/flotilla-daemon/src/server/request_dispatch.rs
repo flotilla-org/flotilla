@@ -397,9 +397,15 @@ impl<'a> RequestDispatcher<'a> {
                 Ok(principal_ref) => {
                     let mut caller = self.caller.clone();
                     caller.principal_ref = principal_ref.unwrap_or_else(|| self.caller.principal_ref.clone());
+                    let start = matches!(command.action, CommandAction::ConvoyStart { .. });
                     let execute = self.remote_command_router.dispatch_execute_for_caller_typed(command, Some(caller.clone()));
                     match self.daemon.execute_keyed(request_key.as_deref(), Some(&caller), execute).await {
-                        Ok(command_id) => Message::ok_response(id, Response::Execute { command_id }),
+                        Ok(command_id) => {
+                            if start {
+                                self.daemon.start_for_session(self.session_id, command_id);
+                            }
+                            Message::ok_response(id, Response::Execute { command_id })
+                        }
                         Err(e) => Message::error_response(id, e),
                     }
                 }
