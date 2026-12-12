@@ -265,29 +265,6 @@ impl ConvoyAdmission {
         self.reads(self.kinds.clone()).resolve_continuation(repositories, continuation).await
     }
 
-    fn refuse_live_continuation_holder(spec: &ConvoySpec, inventory: &[ReadResourceObject<ResourceConvoy>]) -> Result<(), String> {
-        let Some(repository) = &spec.continuation else { return Ok(()) };
-        let requested_subjects = spec
-            .declared_subjects()?
-            .into_iter()
-            .filter(|entry| entry.relationship == flotilla_protocol::Relationship::Produces)
-            .map(|entry| entry.subject)
-            .collect::<BTreeSet<_>>();
-        for source in inventory {
-            let other = &source.object;
-            if other.metadata.deletion_timestamp.is_some() || other.status.as_ref().is_some_and(|status| status.phase.is_terminal()) {
-                continue;
-            }
-            let same_branch = other.spec.r#ref == spec.r#ref && other.spec.repositories.iter().any(|repo| &repo.repo_ref == repository);
-            let same_pr =
-                flotilla_resources::active_change_request_subjects(other)?.iter().any(|subject| requested_subjects.contains(subject));
-            if same_branch || same_pr {
-                return Err(format!("continuation is held by live convoy {}; release it before continuing", other.metadata.name));
-            }
-        }
-        Ok(())
-    }
-
     #[doc(hidden)]
     pub async fn resolve_convoy_change_request_admission(
         &self,
@@ -670,8 +647,6 @@ impl ConvoyAdmission {
             self.prepared_brief_query(namespace, &admission).await?,
         )
         .await?;
-        Self::refuse_live_continuation_holder(&admission.spec, &inventory)?;
-        refuse_held_branch(&inventory, &admission.spec)?;
         admission.name = self.reserve_launch(&convoy_record_name()).await?;
         let bindings = self
             .choose_account_bindings(
@@ -3652,39 +3627,6 @@ async fn convoy_admission_inventory(
             ..Default::default()
         });
     }
-    if let Some(reference) = &spec.r#ref {
-        for repository in &spec.repositories {
-            selections.push(StoreQuery {
-                fields: BTreeMap::from([
-                    ("spec.repositories.*.repo_ref".into(), repository.repo_ref.to_string()),
-                    ("spec.ref".into(), reference.clone()),
-                ]),
-                ..Default::default()
-            });
-        }
-    }
-    if let Some(repository) = &spec.continuation {
-        // With a branch, the repositories' selection above already covers the continuation.
-        if spec.r#ref.is_none() {
-            selections.push(StoreQuery {
-                fields: BTreeMap::from([("spec.repositories.*.repo_ref".into(), repository.to_string())]),
-                missing_fields: BTreeSet::from(["spec.ref".into()]),
-                ..Default::default()
-            });
-        }
-        let subjects = spec
-            .declared_subjects()?
-            .into_iter()
-            .filter(|entry| entry.relationship == flotilla_protocol::Relationship::Produces)
-            .map(|entry| serde_json::to_value(entry.subject).map(|value| value.to_string()).map_err(|error| error.to_string()))
-            .collect::<Result<BTreeSet<_>, _>>()?;
-        for path in ["spec.subjects.*.subject", "status.subjects.*.subject"] {
-            selections.push(StoreQuery {
-                field_values: BTreeMap::from([(path.into(), subjects.clone().into_iter().collect())]),
-                ..Default::default()
-            });
-        }
-    }
     convoys
         .query(
             namespace,
@@ -3692,24 +3634,6 @@ async fn convoy_admission_inventory(
         )
         .await
         .map_err(|error| error.to_string())
-}
-
-/// Refuses a branch that a live convoy holds in any repository the new convoy uses.
-fn refuse_held_branch(inventory: &[ReadResourceObject<ResourceConvoy>], spec: &ConvoySpec) -> Result<(), String> {
-    let Some(branch) = &spec.r#ref else { return Ok(()) };
-    for source in inventory {
-        let other = &source.object;
-        let live = other.metadata.deletion_timestamp.is_none() && other.status.as_ref().is_none_or(|status| !status.phase.is_terminal());
-        let shares_repository =
-            other.spec.repositories.iter().any(|held| spec.repositories.iter().any(|new| new.repo_ref == held.repo_ref));
-        if live && shares_repository && other.spec.r#ref.as_ref() == Some(branch) {
-            return Err(format!(
-                "branch `{branch}` is already held by live convoy {}; pass --branch to choose another",
-                convoy_address(&other.spec.role, &other.spec.project_ref)
-            ));
-        }
-    }
-    Ok(())
 }
 
 #[derive(Clone, Copy)]

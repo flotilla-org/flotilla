@@ -79,6 +79,7 @@ fn promise() -> AdmittedPromise {
 /// A convoy whose seat `coder` owns promise 0 and a lifetime duty.
 fn convoy_request() -> ConvoyRequest {
     ConvoyRequest {
+        branches: Vec::new(),
         role: String::new(),
         launch_of: "c".into(),
         workflow_ref: "w".into(),

@@ -1,7 +1,7 @@
 //! The rules only this home decides for its convoys, decided inside each launch's create.
 //!
 //! A project's convoys are all admitted at the project's home, so what a launch must not share
-//! with an open convoy is read from this home's own convoys through their indexes, in the create's
+//! with an open convoy (its role, its branches, the change requests it continues) is read from this home's own convoys through their indexes, in the create's
 //! transaction: no other write can open a convoy in between, and an ended convoy frees what it held.
 
 use std::{
@@ -14,7 +14,7 @@ use flotilla_engine_store::StoreLog;
 use flotilla_schema::{IndexQuery, Text, Timestamp};
 use flotilla_schema_sqlite::{StoreError, Write};
 use flotilla_state_machines::{
-    machines::convoy::{Convoy, ConvoyLabel, ConvoySpec},
+    machines::convoy::{Convoy, ConvoyLabel, ConvoySpec, HeldBranch},
     EdgeEventOf, InputRead, Log, LogError, Resource, StoredState, Version,
 };
 
@@ -28,16 +28,23 @@ pub struct Uniqueness {
     pub address: String,
     /// The change requests it continues.
     pub continues: Vec<Address>,
+    /// The branches it works on, each held by one open convoy at a time.
+    pub branches: Vec<HeldBranch>,
+    /// Whether it continues work, which a refusal of a held branch says.
+    pub continuation: bool,
 }
 
 impl Uniqueness {
-    /// The rule of `request`'s project and role, continuing nothing, named by its launch name.
+    /// The rule of `request`'s project, role and branches, continuing nothing, named by its launch
+    /// name.
     pub fn of(request: &flotilla_state_machines::machines::convoy::ConvoyRequest) -> Uniqueness {
         Uniqueness {
             project: request.project.clone(),
             role: (!request.role.is_empty()).then(|| request.role.as_str().into()),
             address: request.launch_of.clone(),
             continues: Vec::new(),
+            branches: request.branches.clone(),
+            continuation: false,
         }
     }
 }
@@ -168,6 +175,23 @@ fn decide(write: &mut Write<'_>, home: &str, rule: &Uniqueness) -> Result<(), Lo
     if let Some(role) = &rule.role {
         if let Some(open) = open_at(write, home, &ConvoySpec::open_by_role(&rule.project, role), |_| true).map_err(unread)? {
             return Err(LogError::new(Held(format!("live convoy {} generation {} already exists", rule.address, open.spec().launch))));
+        }
+    }
+    for branch in &rule.branches {
+        let query = ConvoySpec::holding_branch(&branch.repository, &branch.branch);
+        let holds = |convoy: &Resource<Convoy>| convoy.spec().branches.iter().any(|held| held.record == *branch);
+        if let Some(open) = open_at(write, home, &query, holds).map_err(unread)? {
+            let spec = open.spec();
+            return Err(LogError::new(Held(if rule.continuation {
+                format!(
+                    "continuation is held by live convoy {}; release it before continuing",
+                    flotilla_state_machines::launch_name(&spec.launch_of, spec.launch)
+                )
+            } else {
+                let role = spec.role.as_deref().unwrap_or_default();
+                let project = spec.project.get(flotilla_address::Kind::Project).unwrap_or_default();
+                format!("branch `{}` is already held by live convoy {role}@{project}; pass --branch to choose another", branch.branch)
+            })));
         }
     }
     for subject in &rule.continues {

@@ -179,6 +179,7 @@ impl CheckoutFixture {
             replacements: 0,
         };
         let request = ConvoyRequest {
+            branches: Vec::new(),
             role: String::new(),
             launch_of: name.into(),
             workflow_ref: "w".into(),
