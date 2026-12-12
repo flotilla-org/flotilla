@@ -1,7 +1,8 @@
 //! Drawing a Chart Snapshot: bars in block characters to an eighth of a
-//! cell, ticks, and the legend.
+//! cell, rings in braille, ticks, the legend and the band axis's
+//! scrollbar.
 
-use binnacle_chart::{ChartSnapshot, Paint, TextStyle};
+use binnacle_chart::{ArcMark, ChartSnapshot, Paint, TextStyle};
 use binnacle_format::palette::{self, Ansi16, Swatch};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -24,6 +25,13 @@ pub struct ChartTheme {
     pub focus: Style,
     /// The tooltip's box and text.
     pub tooltip: Style,
+    /// A stat's or a gauge's value, and its title or label.
+    pub value: Style,
+    pub label: Style,
+    /// A gauge's unfilled track, and the scrollbar's.
+    pub track: Style,
+    /// The scrollbar's thumb.
+    pub thumb: Style,
 }
 
 fn rgb(c: palette::Rgb) -> Color {
@@ -59,6 +67,10 @@ impl ChartTheme {
             legend: Style::new(),
             focus: Style::new().bg(Color::DarkGray),
             tooltip: Style::new(),
+            value: Style::new().add_modifier(Modifier::BOLD),
+            label: Style::new(),
+            track: Style::new().fg(Color::DarkGray),
+            thumb: Style::new(),
         }
     }
 
@@ -101,12 +113,16 @@ impl ChartTheme {
 const LOWER: [char; 8] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇'];
 const UPPER: [char; 8] = [' ', '▔', '▔', '▀', '▀', '▀', '▀', '▀'];
 
+/// Eighths of a cell filled from the left.
+const LEFT: [char; 8] = [' ', '▏', '▎', '▍', '▌', '▋', '▊', '▉'];
+
 /// Draws `snapshot` into `area` of `buf`: the Chart laid out in whole
-/// cells, its bars at eighths of a cell high. The focused or hovered bar
-/// has the focus style behind it down the plot, a picked bar is shaded
-/// `▓`, and the tooltip is a box beside its mark. Only a bar's full cells
-/// can be shaded, as an eighth block has no shaded form, so a pick on a bar
-/// shorter than a cell does not show.
+/// cells, its bars at eighths of a cell (a bar gauge's across, the others'
+/// up), its rings in braille dots. The focused or hovered mark has the
+/// focus style behind it (down the plot for a bar), a picked bar is
+/// shaded `▓`, and the tooltip is a box beside its mark. Only a bar's full
+/// cells can be shaded, as an eighth block has no shaded form, so a pick on
+/// a bar shorter than a cell does not show.
 pub fn render_chart(
     snapshot: &ChartSnapshot<'_>,
     theme: &ChartTheme,
@@ -115,18 +131,32 @@ pub fn render_chart(
 ) {
     let area = area.intersection(buf.area);
     let plot = snapshot.plot;
-    for bar in snapshot.bars {
-        if !(bar.flags.focused || bar.flags.hovered) {
-            continue;
-        }
-        let x0 = bar.rect.x.round() as i64;
-        let x1 = (bar.rect.x + bar.rect.width).round() as i64;
-        let (y0, y1) = (plot.y.round() as i64, (plot.y + plot.height).round() as i64);
+    let mut highlight = |r: binnacle_core::Rect| {
+        let (x0, x1) = (r.x.round() as i64, (r.x + r.width).round() as i64);
+        let (y0, y1) = (r.y.round() as i64, (r.y + r.height).round() as i64);
         for y in y0.max(0)..y1.min(i64::from(area.height)) {
             for x in x0.max(0)..x1.min(i64::from(area.width)) {
                 buf[(area.x + x as u16, area.y + y as u16)].set_style(theme.focus);
             }
         }
+    };
+    let lit = |f: binnacle_chart::MarkFlags| f.focused || f.hovered;
+    for (i, bar) in snapshot.bars.iter().enumerate() {
+        if !lit(bar.flags) {
+            continue;
+        }
+        // A bar gauge's line, else the bar's column down the plot.
+        highlight(match snapshot.tracks.get(i) {
+            Some(&track) => track,
+            None => binnacle_core::Rect {
+                y: plot.y,
+                height: plot.height,
+                ..bar.rect
+            },
+        });
+    }
+    for arc in snapshot.arcs.iter().filter(|a| lit(a.flags)) {
+        highlight(arc.bounds());
     }
     draw(snapshot, theme, area, buf);
     if let Some(tooltip) = snapshot.tooltip {
@@ -185,7 +215,55 @@ fn draw(snapshot: &ChartSnapshot<'_>, theme: &ChartTheme, area: Rect, buf: &mut 
                 .set_style(style);
         }
     };
-    for bar in snapshot.bars {
+    for track in snapshot.tracks {
+        let y = track.y.round() as i64;
+        for x in track.x.round() as i64..(track.x + track.width).round() as i64 {
+            put(x, y, "░", theme.track);
+        }
+    }
+    if snapshot.vertical {
+        // A bar gauge's fills run across, to an eighth of a cell.
+        for bar in snapshot.bars {
+            let colour = Style::new().fg(theme.paint(bar.paint));
+            let r = bar.rect;
+            let (x0, end) = (r.x.round() as i64, ((r.x + r.width) * 8.0).round() as i64);
+            let y = r.y.round() as i64;
+            for x in x0..end.div_euclid(8) {
+                put(x, y, if bar.flags.picked { "▓" } else { "█" }, colour);
+            }
+            let part = end.rem_euclid(8) as usize;
+            if part > 0 {
+                put(end.div_euclid(8), y, &LEFT[part].to_string(), colour);
+            }
+        }
+    }
+    for arc in snapshot.arcs {
+        draw_arc(arc, theme, &mut put);
+    }
+    if let Some(bar) = snapshot.scrollbar {
+        let along = |r: binnacle_core::Rect| match snapshot.vertical {
+            true => (r.y, r.height),
+            false => (r.x, r.width),
+        };
+        let (start, length) = along(bar);
+        let t = snapshot.thumb;
+        let size = ((t.size as f32) * length).round().max(1.0);
+        let first = start + ((t.fraction as f32) * (length - size)).round();
+        for i in start.round() as i64..(start + length).round() as i64 {
+            let on = i as f32 >= first && (i as f32) < first + size;
+            let (symbol, style) = match (on, snapshot.vertical) {
+                (true, true) => ("┃", theme.thumb),
+                (true, false) => ("━", theme.thumb),
+                (false, true) => ("│", theme.track),
+                (false, false) => ("─", theme.track),
+            };
+            match snapshot.vertical {
+                true => put(bar.x.round() as i64, i, symbol, style),
+                false => put(i, bar.y.round() as i64, symbol, style),
+            }
+        }
+    }
+    for bar in snapshot.bars.iter().filter(|_| !snapshot.vertical) {
         let colour = Style::new().fg(theme.paint(bar.paint));
         let r = bar.rect;
         // In eighths of a cell, the bar's top and bottom.
@@ -226,6 +304,8 @@ fn draw(snapshot: &ChartSnapshot<'_>, theme: &ChartTheme, area: Rect, buf: &mut 
         let style = match text.style {
             TextStyle::Tick => theme.tick,
             TextStyle::Legend => theme.legend,
+            TextStyle::Value => theme.value,
+            TextStyle::Label => theme.label,
         };
         let (x, y) = (text.x.round() as i64, text.y.round() as i64);
         if y < 0 || y >= i64::from(area.height) || x < 0 || x >= i64::from(area.width) {
@@ -239,5 +319,60 @@ fn draw(snapshot: &ChartSnapshot<'_>, theme: &ChartTheme, area: Rect, buf: &mut 
             width,
             style,
         );
+    }
+}
+
+/// The braille dot bits of a cell's two columns and four rows.
+const BRAILLE: [[u32; 4]; 2] = [[0x01, 0x02, 0x04, 0x40], [0x08, 0x10, 0x20, 0x80]];
+
+/// A ring sector in braille, each cell coloured as most of its dots are:
+/// the filled share in the mark's paint, the rest as the track. A share
+/// smaller than half a cell's dots therefore shows as an empty ring; the
+/// value beside it still says it.
+fn draw_arc(arc: &ArcMark, theme: &ChartTheme, put: &mut impl FnMut(i64, i64, &str, Style)) {
+    let b = arc.bounds();
+    let (rx, ry) = arc.radius;
+    if rx <= 0.0 || ry <= 0.0 {
+        return;
+    }
+    let tau = std::f32::consts::TAU;
+    let fill = Style::new().fg(theme.paint(arc.paint));
+    for y in b.y.floor() as i64..(b.y + b.height).ceil() as i64 {
+        for x in b.x.floor() as i64..(b.x + b.width).ceil() as i64 {
+            let (mut bits, mut filled, mut dots) = (0u32, 0, 0);
+            for (col, rows) in BRAILLE.iter().enumerate() {
+                for (row, bit) in rows.iter().enumerate() {
+                    let px = x as f32 + (col as f32 + 0.5) / 2.0;
+                    let py = y as f32 + (row as f32 + 0.5) / 4.0;
+                    let (nx, ny) = ((px - arc.centre.0) / rx, (py - arc.centre.1) / ry);
+                    let r = (nx * nx + ny * ny).sqrt();
+                    if r > 1.0 || r < arc.inner {
+                        continue;
+                    }
+                    // Counter-clockwise from +x with y down the surface;
+                    // the sector runs clockwise from `start`.
+                    let angle = (-ny).atan2(nx);
+                    let along = (arc.start - angle).rem_euclid(tau);
+                    if along > arc.sweep + 1e-4 {
+                        continue;
+                    }
+                    bits |= bit;
+                    dots += 1;
+                    if along <= arc.fraction * arc.sweep {
+                        filled += 1;
+                    }
+                }
+            }
+            if bits == 0 {
+                continue;
+            }
+            let symbol = char::from_u32(0x2800 + bits).unwrap_or(' ').to_string();
+            let style = if 2 * filled >= dots && filled > 0 {
+                fill
+            } else {
+                theme.track
+            };
+            put(x, y, &symbol, style);
+        }
     }
 }

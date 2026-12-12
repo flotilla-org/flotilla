@@ -23,6 +23,10 @@ pub enum TextStyle {
     Tick,
     /// A legend entry's label.
     Legend,
+    /// A stat's or a gauge's value, drawn large where the host can.
+    Value,
+    /// What a stat or a gauge shows: its title or its label.
+    Label,
 }
 
 /// Texts measured are kept up to this many; past it the cache starts over.

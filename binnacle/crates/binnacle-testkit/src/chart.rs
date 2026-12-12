@@ -7,10 +7,10 @@
 use std::ops::Range;
 
 use binnacle_chart::{
-    BarMark, Chart, ChartDamage, ChartEffect, ChartSnapshot, ChartSummary, LegendEntry, MarkId,
-    Surface, TextPlacement, TextStyle, Tooltip,
+    ArcMark, BarMark, Chart, ChartDamage, ChartEffect, ChartSnapshot, ChartSummary, LegendEntry,
+    MarkId, Surface, TextPlacement, TextStyle, Tooltip,
 };
-use binnacle_core::{Axis, ChangeNotice, Key, Located, Position, Rect, ViewSpec};
+use binnacle_core::{Axis, ChangeNotice, Key, Located, Position, Rect, StripItem, Thumb, ViewSpec};
 use binnacle_described::DescribedSource;
 use binnacle_format::Value;
 use binnacle_group::{Figure, GroupedMemory, Path};
@@ -28,6 +28,11 @@ pub trait ChartSource {
     fn figure(&self, row: Key, col: Key) -> Option<Figure>;
     /// Where the item `key` on `axis` is now.
     fn locate(&mut self, axis: Axis, key: Key) -> Located;
+    /// The table's own live row count, where it keeps one apart from the
+    /// rows it holds.
+    fn row_count(&self) -> Option<u64> {
+        None
+    }
 }
 
 impl ChartSource for DescribedSource {
@@ -49,6 +54,46 @@ impl ChartSource for DescribedSource {
 
     fn locate(&mut self, axis: Axis, key: Key) -> Located {
         PumpSource::locate(self, axis, key)
+    }
+
+    /// The `Count` the server last sent.
+    fn row_count(&self) -> Option<u64> {
+        self.status().count.map(|(n, _)| n)
+    }
+}
+
+/// A source that logs the ranges read from it, with a row count of its own
+/// if `count` gives one.
+struct Logged<'s, S> {
+    source: &'s mut S,
+    reads: Vec<(Axis, Range<Position>)>,
+    count: Option<u64>,
+}
+
+impl<S: ChartSource> ChartSource for Logged<'_, S> {
+    fn view(&mut self, spec: &ViewSpec) -> Viewed {
+        self.source.view(spec)
+    }
+
+    fn keys(&mut self, axis: Axis, range: Range<Position>) -> Vec<Key> {
+        self.reads.push((axis, range.clone()));
+        self.source.keys(axis, range)
+    }
+
+    fn path(&self, key: Key) -> Option<Path> {
+        self.source.path(key)
+    }
+
+    fn figure(&self, row: Key, col: Key) -> Option<Figure> {
+        self.source.figure(row, col)
+    }
+
+    fn locate(&mut self, axis: Axis, key: Key) -> Located {
+        self.source.locate(axis, key)
+    }
+
+    fn row_count(&self) -> Option<u64> {
+        self.count.or_else(|| self.source.row_count())
     }
 }
 
@@ -146,6 +191,8 @@ pub fn frame<'c>(
     surface: Surface,
 ) -> ChartSnapshot<'c> {
     let _ = settle(chart, source, 1.0);
+    // The source's own count, or none since it went: the chart follows.
+    chart.set_source_count(source.row_count());
     let requests = chart.begin_frame(surface);
     for (axis, range) in [(Axis::Cols, requests.cols), (Axis::Rows, requests.rows)] {
         let Some(range) = range else { continue };
@@ -180,9 +227,17 @@ pub struct ChartFrame {
     pub tooltip: Option<Tooltip>,
     pub summary: ChartSummary,
     pub unbound: Vec<String>,
+    pub arcs: Vec<ArcMark>,
+    pub tracks: Vec<Rect>,
+    pub bands: Vec<StripItem>,
+    pub thumb: Thumb,
+    pub scrollbar: Option<Rect>,
+    pub vertical: bool,
     /// Each bar's band label and series label (empty without one), parallel
     /// to `bars`.
     pub labels: Vec<(String, String)>,
+    /// The ranges of Keys the frame read from the source, by axis.
+    pub reads: Vec<(Axis, Range<Position>)>,
 }
 
 impl ChartFrame {
@@ -227,6 +282,11 @@ pub struct ChartScenario<R> {
     pub char_width: f32,
     /// Every Effect the chart emitted, in order.
     pub effects: Vec<ChartEffect>,
+    /// Every range of Keys read from the source, by axis, in order.
+    pub reads: Vec<(Axis, Range<Position>)>,
+    /// A row count the source keeps apart from its rows, as a Described
+    /// Table's `Count`; `None` for none, or one that went.
+    pub source_count: Option<u64>,
 }
 
 impl<R> ChartScenario<R> {
@@ -238,6 +298,8 @@ impl<R> ChartScenario<R> {
             surface,
             char_width: 1.0,
             effects: Vec::new(),
+            reads: Vec::new(),
+            source_count: None,
         }
     }
 
@@ -253,12 +315,17 @@ impl<R> ChartScenario<R> {
 
     /// Runs one frame and returns its Snapshot.
     pub fn frame(&mut self) -> ChartFrame {
-        let mut source = Grouped {
+        let mut grouped = Grouped {
             source: &mut self.source,
             rows: &self.rows,
         };
-        let polled = settle(&mut self.chart, &mut source, self.char_width);
+        let polled = settle(&mut self.chart, &mut grouped, self.char_width);
         self.effects.extend(polled);
+        let mut source = Logged {
+            source: &mut grouped,
+            reads: Vec::new(),
+            count: self.source_count,
+        };
         let s = frame(&mut self.chart, &mut source, self.surface);
         let name = |key: Key| match source.path(key).and_then(|p| p.last().cloned()) {
             Some((_, binnacle_core::Value::Text(text))) => text,
@@ -269,7 +336,7 @@ impl<R> ChartScenario<R> {
             .iter()
             .map(|b| (name(b.key), name(b.series)))
             .collect();
-        ChartFrame {
+        let frame = ChartFrame {
             generation: s.generation,
             damage: s.damage,
             plot: s.plot,
@@ -279,8 +346,17 @@ impl<R> ChartScenario<R> {
             tooltip: s.tooltip.cloned(),
             summary: s.summary.clone(),
             unbound: s.unbound.to_vec(),
+            arcs: s.arcs.to_vec(),
+            tracks: s.tracks.to_vec(),
+            bands: s.bands.to_vec(),
+            thumb: s.thumb,
+            scrollbar: s.scrollbar,
+            vertical: s.vertical,
             labels,
-        }
+            reads: source.reads.clone(),
+        };
+        self.reads.extend(frame.reads.iter().cloned());
+        frame
     }
 
     /// Changes `column` of row `row` in place, as an edit does: the

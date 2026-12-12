@@ -20,8 +20,8 @@ pub use chart::{
 };
 pub use filter::BIND_PREFIX;
 pub use snapshot::{
-    BarMark, ChartDamage, ChartSnapshot, ChartSummary, LegendEntry, MarkFlags, MarkId, Paint,
-    SummarySeries, TextPlacement, Tooltip, TooltipRow,
+    ArcMark, BarMark, ChartDamage, ChartSnapshot, ChartSummary, LegendEntry, MarkFlags, MarkId,
+    Paint, SummarySeries, TextPlacement, Tooltip, TooltipRow,
 };
-pub use spec::{BarSpec, ChartSpec};
+pub use spec::{BarSpec, ChartSpec, GaugeSpec, GaugeStyle, StatSpec};
 pub use text::{TextMeasure, TextStyle};

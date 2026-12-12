@@ -1,7 +1,9 @@
-//! A bar chart drawn: block bars to an eighth of a cell, ticks under the
-//! bands and beside the value axis, and a legend once there are series.
+//! Charts drawn: block bars to an eighth of a cell, ticks under the bands
+//! and beside the value axis, a legend once there are series, a stat's
+//! figure, gauges as braille half rings or bars, and the band axis's
+//! scrollbar.
 
-use binnacle_chart::{BarSpec, Chart, ChartSpec, Surface};
+use binnacle_chart::{BarSpec, Chart, ChartSpec, GaugeSpec, GaugeStyle, StatSpec, Surface};
 use binnacle_core::{AggregateValue, Key};
 use binnacle_group::GroupedMemory;
 use binnacle_memory::MemorySource;
@@ -58,7 +60,17 @@ fn drawn_after(
     height: u16,
     drive: impl FnOnce(&mut Chart),
 ) -> String {
-    let jobs = jobs();
+    drawn_over(jobs(), spec, width, height, drive)
+}
+
+/// As [`drawn_after`], over the rows `jobs`.
+fn drawn_over(
+    jobs: Vec<Job>,
+    spec: impl Into<ChartSpec>,
+    width: u16,
+    height: u16,
+    drive: impl FnOnce(&mut Chart),
+) -> String {
     let mut grouped = source(&jobs);
     let mut source = Grouped {
         source: &mut grouped,
@@ -148,6 +160,48 @@ fn a_picked_bar_is_shaded_and_a_tooltip_near_the_edge_opens_left() {
         c.action(&binnacle_core::Action::TypeText(" ".into()));
         press(c, "lll");
     }));
+}
+
+#[test]
+fn a_stat_draws_its_figure_over_its_title() {
+    insta::assert_snapshot!(drawn(StatSpec::new(AggregateValue::count()), 16, 4));
+}
+
+#[test]
+fn a_gauge_per_state_draws_a_braille_half_ring_filled_to_its_share() {
+    let spec = GaugeSpec::new(vec![AggregateValue::count()])
+        .label(STATE)
+        .range(Some(0.0), Some(10.0));
+    insta::assert_snapshot!(drawn(spec, 48, 7));
+}
+
+#[test]
+fn a_bar_gauge_draws_a_line_per_state_its_fill_across_the_track() {
+    let spec = GaugeSpec::new(vec![AggregateValue::count()])
+        .label(STATE)
+        .range(Some(0.0), Some(10.0))
+        .style(GaugeStyle::Bar);
+    insta::assert_snapshot!(drawn(spec, 30, 4));
+}
+
+#[test]
+fn a_bar_chart_of_300_states_scrolled_by_focus_shows_where_it_is() {
+    let jobs: Vec<Job> = (0..300)
+        .flat_map(|i: usize| {
+            let state: &'static str = format!("s{i:03}").leak();
+            std::iter::repeat_n((state, "build"), 1 + i % 5)
+        })
+        .collect();
+    let drive = |c: &mut Chart| {
+        // Focus to the last band scrolls the axis to its end.
+        c.action(&binnacle_core::Action::MoveFocus {
+            axis: binnacle_core::Axis::Cols,
+            by: binnacle_core::FocusStep::Edge,
+            forward: true,
+            extend: false,
+        });
+    };
+    insta::assert_snapshot!(drawn_over(jobs, BarSpec::new(STATE), 40, 10, drive));
 }
 
 #[test]

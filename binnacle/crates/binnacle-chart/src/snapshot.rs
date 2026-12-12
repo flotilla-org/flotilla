@@ -1,6 +1,6 @@
 //! What a host draws each frame.
 
-use binnacle_core::{Generation, Key, Rect};
+use binnacle_core::{Generation, Key, Rect, StripItem, Thumb};
 
 use crate::text::TextStyle;
 
@@ -54,6 +54,48 @@ impl BarMark {
         MarkId {
             key: self.key,
             series: self.series,
+        }
+    }
+}
+
+/// One gauge drawn as a ring sector: from angle `start` (radians from the
+/// positive x axis, counter-clockwise, with y down the surface) it sweeps
+/// `sweep` clockwise; the first `fraction` of it is filled in its paint and
+/// the rest is the track. `radius` is the outer radius across and down in
+/// host units, which differ where the unit is not square (a terminal cell
+/// is about twice as tall as wide), and `inner` the inner edge as a share
+/// of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ArcMark {
+    pub centre: (f32, f32),
+    pub radius: (f32, f32),
+    pub inner: f32,
+    pub start: f32,
+    pub sweep: f32,
+    pub fraction: f32,
+    pub key: Key,
+    pub series: Key,
+    pub value: Option<f64>,
+    pub paint: Paint,
+    pub flags: MarkFlags,
+}
+
+impl ArcMark {
+    pub fn id(&self) -> MarkId {
+        MarkId {
+            key: self.key,
+            series: self.series,
+        }
+    }
+
+    /// The rect the whole sector lies in.
+    pub fn bounds(&self) -> Rect {
+        let (rx, ry) = self.radius;
+        Rect {
+            x: self.centre.0 - rx,
+            y: self.centre.1 - ry,
+            width: 2.0 * rx,
+            height: ry,
         }
     }
 }
@@ -152,6 +194,21 @@ pub struct ChartSnapshot<'a> {
     pub bars: &'a [BarMark],
     pub texts: &'a [TextPlacement],
     pub legend: &'a [LegendEntry],
+    /// A gauge chart's half rings.
+    pub arcs: &'a [ArcMark],
+    /// A bar gauge's tracks, parallel to `bars` (its fills).
+    pub tracks: &'a [Rect],
+    /// The band axis's Strip: the bands in view, their Positions, Keys,
+    /// offsets from the plot's start and sizes.
+    pub bands: &'a [StripItem],
+    /// The band axis's scroll state.
+    pub thumb: Thumb,
+    /// Where to draw the band axis's scrollbar, along the bands, when they
+    /// outgrow the plot and scroll; the thumb is `thumb` within it.
+    pub scrollbar: Option<Rect>,
+    /// Whether the bands run down the plot (a bar gauge's lines) rather
+    /// than across it.
+    pub vertical: bool,
     pub tooltip: Option<&'a Tooltip>,
     pub summary: &'a ChartSummary,
     /// The unbound variables of the chart's filter, by name: while any is

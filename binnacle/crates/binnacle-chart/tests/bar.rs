@@ -5,7 +5,9 @@ use binnacle_chart::{
     BarSpec, Chart, ChartDamage, ChartEffect, ChartSpec, EMPTY_LABEL, Paint, Surface, TextMeasure,
     TextStyle,
 };
-use binnacle_core::{AggregateValue, Grouping, Key, Level};
+use std::ops::Range;
+
+use binnacle_core::{AggregateValue, Axis, Grouping, Key, Level, StripItem};
 use binnacle_group::GroupedMemory;
 use binnacle_memory::MemorySource;
 use binnacle_testkit::chart::{ChartFrame, ChartScenario};
@@ -300,7 +302,7 @@ fn a_window_sent_again_wants_its_values_again() {
         .iter()
         .filter_map(|i| i.key)
         .collect();
-    s.chart.set_window(binnacle_core::Axis::Rows, window, &keys);
+    s.chart.set_window(Axis::Rows, window, &keys);
     let (rows, cols) = s
         .chart
         .missing_values()
@@ -318,15 +320,105 @@ fn the_columns_are_read_whole_and_a_partial_answer_is_asked_again() {
     let surface = Surface::new(40.0, 12.0).dots(1.0, 8.0);
     let asked = s.chart.begin_frame(surface);
     assert_eq!(asked.cols, Some(0..2));
-    let keys: Vec<Key> = s
-        .source
-        .window(&s.rows, binnacle_core::Axis::Cols, 1..2)
-        .keys;
-    s.chart.set_window(binnacle_core::Axis::Cols, 1, &keys);
+    let keys: Vec<Key> = s.source.window(&s.rows, Axis::Cols, 1..2).keys;
+    s.chart.set_window(Axis::Cols, 1, &keys);
     assert!(s.chart.snapshot().bars.is_empty(), "no columns yet");
     assert_eq!(s.chart.begin_frame(surface).cols, Some(0..2), "asked again");
     let f = s.frame();
     assert_eq!(f.texts(TextStyle::Legend), ["build", "test"]);
+}
+
+/// One job in each of `n` states, named `s000`, `s001` and so on.
+fn states(n: usize) -> Vec<Job> {
+    (0..n)
+        .map(|i| (&*format!("s{i:03}").leak(), "build", 10))
+        .collect()
+}
+
+#[test]
+fn three_hundred_bars_scroll_at_a_fixed_width_and_read_only_their_window() {
+    let mut s = scenario(BarSpec::new(STATE), states(300));
+    s.frame();
+    let f = s.frame();
+    // Every band the same width, and a bar no thinner than a character.
+    let widths: Vec<f32> = f.bands.iter().map(|b| b.size).collect();
+    assert!(widths.windows(2).all(|w| w[0] == w[1]), "{widths:?}");
+    assert!(f.bars.iter().all(|b| b.rect.width >= 1.0));
+    assert!(f.bands.len() < 40, "{} bands in view", f.bands.len());
+    assert_eq!(f.bands[0].position, 0);
+    // The Snapshot says how far through the axis the view is.
+    assert_eq!(f.thumb.fraction, 0.0);
+    assert!(f.thumb.size > 0.0 && f.thumb.size < 0.2, "{:?}", f.thumb);
+    let bar = f.scrollbar.expect("a scrollbar under the ticks");
+    assert_eq!(bar.y, f.plot.y + f.plot.height + 1.0);
+    // The bands read are the ones in view and a few either side, never
+    // the 300.
+    for r in rows(&s.reads) {
+        assert!(
+            near(&f.bands, &r),
+            "read {r:?} with {} in view",
+            f.bands.len()
+        );
+    }
+    let read = s.reads.len();
+
+    // Scrolled to the end, the last bands show and the thumb is at the end.
+    let end = binnacle_core::Action::MoveFocus {
+        axis: Axis::Cols,
+        by: binnacle_core::FocusStep::Edge,
+        forward: true,
+        extend: false,
+    };
+    s.chart.action(&end);
+    s.frame();
+    let f = s.frame();
+    assert_eq!(f.bands.last().unwrap().position, 299);
+    assert_eq!(f.thumb.fraction, 1.0);
+    assert_eq!(counts(&f).last().unwrap().0, "s299");
+    let late = rows(&s.reads[read..]);
+    assert!(!late.is_empty(), "the end's bands were read");
+    for r in late {
+        assert!(near(&f.bands, &r), "read {r:?} at the end");
+    }
+}
+
+/// The ranges of bands read.
+fn rows(reads: &[(Axis, Range<u64>)]) -> Vec<Range<u64>> {
+    (reads.iter())
+        .filter(|(axis, _)| *axis == Axis::Rows)
+        .map(|(_, r)| r.clone())
+        .collect()
+}
+
+/// Whether `r` lies within a few bands of the ones in view.
+fn near(shown: &[StripItem], r: &Range<u64>) -> bool {
+    let (first, last) = (shown[0].position, shown.last().unwrap().position);
+    r.start + 4 >= first && r.end <= last + 1 + 4
+}
+
+#[test]
+fn focus_moving_past_the_visible_bars_scrolls_the_band_axis() {
+    let mut s = scenario(BarSpec::new(STATE), states(300));
+    s.frame();
+    let shown = s.frame().bands.len();
+    let right = binnacle_core::Action::MoveFocus {
+        axis: Axis::Cols,
+        by: binnacle_core::FocusStep::Item,
+        forward: true,
+        extend: false,
+    };
+    // The first move focuses the first bar; `shown` more pass the last.
+    for _ in 0..=shown {
+        s.chart.action(&right);
+        s.frame();
+    }
+    let f = s.frame();
+    let focused = f.flagged(|b| b.flags.focused);
+    assert_eq!(focused[0].0, format!("s{shown:03}"));
+    assert_eq!(f.bands[0].position, 1, "scrolled by one band");
+    assert!(f.thumb.fraction > 0.0);
+    let bar = f.bars.iter().find(|b| b.flags.focused).unwrap();
+    assert!(bar.rect.x + bar.rect.width <= f.plot.x + f.plot.width);
 }
 
 #[test]

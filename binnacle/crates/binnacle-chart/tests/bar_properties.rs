@@ -103,3 +103,54 @@ fn marks_never_exceed_the_plot_whatever_the_row_count(tc: TestCase) {
     }
     assert!(p.x + p.width <= f32::from(width) + 1e-3 && p.y + p.height <= f32::from(height) + 1e-3);
 }
+
+/// Whatever moves focus makes along a band axis wider than the plot, the
+/// focused bar is drawn inside the plot at the bars' one width.
+#[hegel::test(test_cases = 100)]
+fn focus_anywhere_on_a_scrolling_axis_stays_drawn_at_the_fixed_width(tc: TestCase) {
+    use binnacle_core::{Action, Axis, FocusStep};
+    let categories = tc.draw(gs::integers::<i64>().min_value(1).max_value(400));
+    let rows: Vec<Row> = (0..categories).map(|i| (i, 0)).collect();
+    let width = tc.draw(gs::integers::<u16>().min_value(8).max_value(120));
+    let source = GroupedMemory::new(
+        MemorySource::<Row>::new(rows.len(), 2)
+            .i64_column(Key(0), |r: &Row| Some(r.0))
+            .i64_column(Key(1), |r: &Row| Some(r.1)),
+    );
+    let spec = ChartSpec::from(BarSpec::new(Key(0)));
+    let surface = Surface::new(width.into(), 10.0).dots(1.0, 8.0);
+    let mut s = ChartScenario::new(rows, source, Chart::new(spec), surface);
+    s.frame();
+    let moves = tc.draw(
+        gs::vecs(gs::sampled_from(vec![
+            (FocusStep::Item, true),
+            (FocusStep::Item, false),
+            (FocusStep::Page, true),
+            (FocusStep::Page, false),
+            (FocusStep::Edge, true),
+            (FocusStep::Edge, false),
+        ]))
+        .min_size(1)
+        .max_size(30),
+    );
+    for (by, forward) in moves {
+        s.act(Action::MoveFocus {
+            axis: Axis::Cols,
+            by,
+            forward,
+            extend: false,
+        });
+        s.frame();
+        let f = s.frame();
+        let p = f.plot;
+        let focused: Vec<_> = f.bars.iter().filter(|b| b.flags.focused).collect();
+        assert_eq!(focused.len(), 1, "one focused bar drawn");
+        let r = focused[0].rect;
+        assert!(
+            r.x >= p.x && r.x + r.width <= p.x + p.width + 1e-3,
+            "{r:?} outside {p:?}"
+        );
+        let sizes: Vec<f32> = f.bands.iter().map(|b| b.size).collect();
+        assert!(sizes.windows(2).all(|w| w[0] == w[1]), "{sizes:?}");
+    }
+}

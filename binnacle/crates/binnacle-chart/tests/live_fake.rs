@@ -4,8 +4,9 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use binnacle_chart::{BarSpec, Chart, Surface};
-use binnacle_described::{DescribedSource, Received, Scope, Wire};
+use binnacle_chart::{BarSpec, Chart, StatSpec, Surface, TextStyle};
+use binnacle_core::AggregateValue;
+use binnacle_described::{DescribedSource, ROW_CAP, Received, Scope, Wire};
 use binnacle_described_http::{Blocking, Endpoint, Event, Options};
 use binnacle_testkit::chart::frame;
 use binnacle_testkit::fake_tables::{FakeTables, Step};
@@ -125,4 +126,52 @@ fn a_count_by_phase_follows_upserts_and_deletes_on_the_watch() {
         after = counts(&mut chart, &mut source);
     }
     assert_eq!(after, want);
+}
+
+#[test]
+fn a_count_stat_shows_the_tables_live_count_past_the_rows_it_holds() {
+    let fake = FakeTables::new()
+        .generate("jobs", ROW_CAP as usize + 50)
+        .start()
+        .unwrap();
+    let transport = Blocking::new(Options::new(Endpoint::Tcp(fake.url().unwrap()))).unwrap();
+    let mut source = DescribedSource::new("jobs", Scope::new("flotilla"));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !source.status().synced || source.has_request() {
+        assert!(Instant::now() < deadline, "synced in time");
+        pump(&mut source, None, &transport, Duration::from_millis(50));
+    }
+    let mut chart = Chart::new(StatSpec::new(AggregateValue::count()));
+    let surface = Surface::new(20.0, 4.0).dots(1.0, 8.0);
+    let figure = |chart: &mut Chart, source: &mut DescribedSource| {
+        frame(chart, source, surface);
+        let texts = frame(chart, source, surface).texts.to_vec();
+        (texts.into_iter())
+            .find(|t| t.style == TextStyle::Value)
+            .map(|t| t.text)
+    };
+    assert_eq!(source.status().count.map(|c| c.0), Some(ROW_CAP + 50));
+    // The source holds its first ROW_CAP rows; the stat shows the Count.
+    assert!(source.status().partial);
+    assert_eq!(
+        figure(&mut chart, &mut source).as_deref(),
+        Some(&*(ROW_CAP + 50).to_string())
+    );
+    for id in [4, 9] {
+        fake.push(Step::Delete {
+            table: "jobs".into(),
+            key: vec![Wire::Int(id.into())],
+        });
+    }
+    let mut shown = None;
+    while shown.as_deref() != Some(&*(ROW_CAP + 48).to_string()) && Instant::now() < deadline {
+        pump(
+            &mut source,
+            Some(&mut chart),
+            &transport,
+            Duration::from_millis(50),
+        );
+        shown = figure(&mut chart, &mut source);
+    }
+    assert_eq!(shown, Some((ROW_CAP + 48).to_string()));
 }

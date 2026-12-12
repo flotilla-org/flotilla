@@ -57,7 +57,7 @@ The core's view controller for one chart, beside the Grid in `binnacle-chart`: g
 _Avoid_: Plot, graph, chart widget
 
 **Chart Spec**:
-What a chart shows: its type and channels, each naming a base field by Key (for `bar`, a category `x`, the aggregates `y` and an optional `series`). It compiles to a pivot Grouping, the category channel on the rows and the series and values on the columns.
+What a chart shows: its type and channels, each naming a base field by Key (for `bar`, a category `x`, the aggregates `y` and an optional `series`; for `stat`, one aggregate; for `gauge`, aggregates, an optional `label`, `min`, `max` and a `style` of gauge or bar gauge). It compiles to a pivot Grouping, the category (or `label`) channel on the rows and the series and values on the columns; with no row channel the one row is the Grand Total.
 _Avoid_: Chart config, chart options
 
 **Chart Spec filter**:
@@ -68,12 +68,16 @@ _Avoid_: Chart query, chart where clause
 An aggregated Mark picked in a chart, held by its Keys (the Summary Item's Path Key and its series'). A Slice whose band leaves the source stays picked until cleared, as a row pick does, and shows again if the band comes back. Slices stay per chart (`SlicesChanged`) and reach other views only as Conditions, through a Drill-Down Spec; row picks, by contrast, are one set per source that the host pushes to every view (`set_picks`, `PicksChanged`).
 _Avoid_: Selection (for slices), chart pick
 
+**Band axis**:
+A chart axis of one band per Summary Item (a bar chart's categories, a gauge chart's labels), built on the Grid's Axis API: Positions, Keys, a fixed band size, a Window and a Strip. Bands keep their least width (a character for a bar) and scroll past the plot rather than squeeze; focus moving past the bands in view scrolls them, and the Chart reads only the Window's.
+_Avoid_: Category scale, x scale (for a scrolling one)
+
 **Chart Snapshot**:
-The Chart's per-frame, read-only description of what to draw: the plot area, the Marks, the tick and legend texts with their measured widths, stamped with a generation and `layout`, `marks` and `overlay` damage.
+The Chart's per-frame, read-only description of what to draw: the plot area, the Marks, the tick and legend texts with their measured widths, the band axis's Strip, scroll state (`Thumb`) and scrollbar rect, stamped with a generation and `layout`, `marks` and `overlay` damage.
 _Avoid_: Chart frame, render list
 
 **Mark**:
-One drawn datum in a Chart Snapshot, such as a bar: a rect in host units at the host's resolution, with the Key of the Summary Item it shows, the value it plots, its Paint and flags (hovered, picked, focused, pending).
+One drawn datum in a Chart Snapshot, such as a bar (a bar gauge's fill is one, over its track) or a gauge's ring sector (an arc with its fill share): a rect in host units at the host's resolution, with the Key of the Summary Item it shows, the value it plots, its Paint and flags (hovered, picked, focused, pending).
 _Avoid_: Shape, glyph, element
 
 **Paint**:

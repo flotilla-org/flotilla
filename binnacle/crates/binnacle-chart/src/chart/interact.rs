@@ -2,13 +2,15 @@
 //! picks and slices, activation, and the filter wiring.
 
 use binnacle_core::{
-    Action, Axis, Condition, DrillDown, FocusStep, Key, Located, Position, Value as Listed,
+    Action, Axis, Condition, DrillDown, FilterSpec, FocusStep, Key, Located, Position,
+    Value as Listed,
 };
 use binnacle_format::{FormatOptions, Role, Value, format_stable};
 
-use super::{Chart, ChartEffect};
+use super::{Chart, ChartEffect, window_row};
 use crate::filter::{bind, rows_filter};
-use crate::snapshot::{ChartSummary, MarkId, SummarySeries, Tooltip, TooltipRow};
+use crate::snapshot::{ChartSummary, MarkId, Paint, SummarySeries, Tooltip, TooltipRow};
+use crate::spec::ChartSpec;
 
 /// Where focus is: a band by Position and, once a Window holds it, Key; a
 /// column by index and, once the columns are read, Key.
@@ -98,10 +100,43 @@ impl Chart {
         }
     }
 
+    /// The Table Source's own live row count, where the host has one (a
+    /// Described Table's `Count`), for a stat that counts every row: a
+    /// count with no field, no filter of its own and no linked filter.
+    /// `None` returns the stat to the count the Grouping gives.
+    pub fn set_source_count(&mut self, count: Option<u64>) {
+        self.source_count = count.map(Value::UInt);
+    }
+
+    /// The source count, if the stat may show it.
+    fn counted(&self) -> Option<&Value> {
+        let ChartSpec::Stat(stat) = &self.spec else {
+            return None;
+        };
+        let whole = stat.value.aggregate == "count"
+            && stat.value.field.is_none()
+            && stat.filter == FilterSpec::default()
+            && self.linked.is_empty();
+        whole.then_some(self.source_count.as_ref()).flatten()
+    }
+
+    /// Every mark drawn, with the rect it answers the pointer in and its
+    /// paint: a bar, a bar gauge's track, a ring's bounds.
+    fn drawn(&self) -> Vec<(MarkId, binnacle_core::Rect, Paint)> {
+        let vertical = self.geometry.as_ref().is_some_and(|g| g.vertical);
+        let tracks = vertical && self.tracks.len() == self.bars.len();
+        let bars = self.bars.iter().enumerate().map(|(i, b)| {
+            let rect = if tracks { self.tracks[i] } else { b.rect };
+            (b.id(), rect, b.paint)
+        });
+        let arcs = (self.arcs.iter()).map(|a| (a.id(), a.bounds(), a.paint));
+        bars.chain(arcs).collect()
+    }
+
     /// The mark nearest the point (`x`, `y`) in the plot, by its distance
-    /// from each bar drawn (a scan, over at most `MAX_SERIES` bars a band
-    /// in view); `None` outside the plot or with no bars. Any
-    /// point in the plot has a nearest bar, so a pointer over the empty
+    /// from each mark drawn (a scan, over at most `MAX_SERIES` marks a band
+    /// in view); `None` outside the plot or with no marks. Any
+    /// point in the plot has a nearest mark, so a pointer over the empty
     /// space above a short bar, or between bands, still shows a tooltip.
     pub fn hit(&self, x: f32, y: f32) -> Option<MarkId> {
         let p = self.geometry.as_ref()?.plot;
@@ -113,9 +148,9 @@ impl Chart {
             let dy = (r.y - y).max(y - (r.y + r.height)).max(0.0);
             dx * dx + dy * dy
         };
-        (self.bars.iter())
-            .min_by(|a, b| distance(&a.rect).total_cmp(&distance(&b.rect)))
-            .map(|b| b.id())
+        (self.drawn().into_iter())
+            .min_by(|a, b| distance(&a.1).total_cmp(&distance(&b.1)))
+            .map(|m| m.0)
     }
 
     /// The pointer moved to (`x`, `y`), or left the chart for `None`: the
@@ -125,11 +160,15 @@ impl Chart {
     }
 
     /// A semantic input, as the Grid's keymap maps keys: a focus move along
-    /// the columns steps along x, along the rows between series, and to an
-    /// edge (Home or End, on either axis) to the first or last band; Space
-    /// (`TypeText(" ")`) picks, Activate activates, Cancel clears picks.
-    /// The row menu opens only on a raw mark, so `OpenRowMenu` does nothing
-    /// on bars. While a `Locate` is out, moves and Activate are dropped.
+    /// the band axis (the columns, or the rows where the bands run down, as
+    /// a bar gauge's do) steps between bands, along the other between
+    /// series, and to an edge (Home or End, on either axis) to the first or
+    /// last band; Space (`TypeText(" ")`) picks, Activate activates, Cancel
+    /// clears picks. The row menu opens only on a raw mark, so
+    /// `OpenRowMenu` does nothing on bars. With nothing focused, the first
+    /// move focuses the first band in view whatever its direction, and an
+    /// edge move goes on to that edge. While a `Locate` is out, moves and
+    /// Activate are dropped.
     /// Activate also does nothing until the focused band's label is in the
     /// Window, since a Drill-Down Spec lists it.
     pub fn action(&mut self, action: &Action) {
@@ -152,28 +191,37 @@ impl Chart {
         if count == 0 || columns == 0 || self.locating.is_some() {
             return;
         }
-        let Some(mut focus) = self.focus else {
-            // The first move focuses the first band in view.
-            let first = (self.bands.strip().iter())
-                .find(|i| i.key.is_some())
-                .map_or(0, |i| i.position);
-            self.set_focus(first, 0);
-            return;
+        let first = (self.bands.strip().iter())
+            .find(|i| i.key.is_some())
+            .map_or(0, |i| i.position);
+        let mut focus = match self.focus {
+            Some(focus) => focus,
+            // The first move focuses the first band in view; a move to an
+            // edge goes on to it.
+            None if by == FocusStep::Edge => Focus {
+                position: first,
+                key: None,
+                column: 0,
+                series: None,
+            },
+            None => return self.set_focus(first, 0),
         };
         let step = |at: u64, by: u64, last: u64| match forward {
             true => at.saturating_add(by).min(last),
             false => at.saturating_sub(by),
         };
-        match (axis, by) {
+        let vertical = self.geometry.as_ref().is_some_and(|g| g.vertical);
+        let along = axis == if vertical { Axis::Rows } else { Axis::Cols };
+        match (along, by) {
             (_, FocusStep::Edge) => focus.position = if forward { count - 1 } else { 0 },
-            (Axis::Cols, FocusStep::Item) => {
+            (true, FocusStep::Item) => {
                 focus.position = step(focus.position, 1, count - 1);
             }
-            (Axis::Cols, FocusStep::Page) => {
+            (true, FocusStep::Page) => {
                 let page = (self.bands.strip().len() as u64).max(1);
                 focus.position = step(focus.position, page, count - 1);
             }
-            (Axis::Rows, _) => {
+            (false, _) => {
                 focus.column = step(focus.column as u64, 1, columns as u64 - 1) as usize;
             }
         }
@@ -334,10 +382,9 @@ impl Chart {
         let mut conditions = (self.requested.as_ref())
             .map(|s| s.rows.filter.conditions.conditions().to_vec())
             .unwrap_or_default();
-        conditions.push(Condition::one_of(
-            self.spec.category(),
-            vec![self.listed(band)],
-        ));
+        if let Some(category) = self.spec.category() {
+            conditions.push(Condition::one_of(category, vec![self.listed(band)]));
+        }
         if let Some(series) = self.spec.series() {
             let label = self.cols.labels.get(focus.column)?.as_ref()?;
             conditions.push(Condition::one_of(series, vec![self.listed(label)]));
@@ -368,7 +415,7 @@ impl Chart {
     }
 
     /// A plotted value as Stable Text in the value axis's unit.
-    fn value_text(&self, value: Option<&Value>) -> String {
+    pub(super) fn value_text(&self, value: Option<&Value>) -> String {
         match value {
             Some(v) => {
                 let unit = self.value_unit();
@@ -380,7 +427,10 @@ impl Chart {
     }
 
     /// The value held where band row `row` of the Window meets column `col`.
-    fn held(&self, row: usize, col: usize) -> Option<&Value> {
+    pub(super) fn held(&self, row: usize, col: usize) -> Option<&Value> {
+        if let Some(count) = self.counted() {
+            return Some(count);
+        }
         self.values
             .get(row * self.cols.keys.len() + col)
             .and_then(Option::as_ref)
@@ -388,23 +438,21 @@ impl Chart {
 
     /// The tooltip for the hovered mark, else the focused one, if drawn.
     pub(super) fn tooltip_model(&self) -> Option<Tooltip> {
-        let drawn = |m: Option<MarkId>| m.filter(|m| self.bars.iter().any(|b| b.id() == *m));
-        let mark = drawn(self.hovered).or_else(|| drawn(self.focus()))?;
-        let bar = self.bars.iter().find(|b| b.id() == mark)?;
+        let drawn = self.drawn();
+        let find = |m: Option<MarkId>| drawn.iter().find(|d| Some(d.0) == m);
+        let &(mark, rect, paint) = find(self.hovered).or_else(|| find(self.focus()))?;
         let m = self.bands.measure();
-        let row = m.position_of(mark.key)? - m.window_start();
+        let row = window_row(m.position_of(mark.key)?, m.window_start())?;
         let col = self.cols.keys.iter().position(|&k| k == mark.series)?;
-        let category = Some(self.spec.category());
-        let title = (self.labels.get(row as usize).cloned().flatten())
-            .map_or_else(String::new, |l| self.stable(&l, category));
+        let title = self.band_label(row);
         let row_text = TooltipRow {
-            paint: bar.paint,
+            paint,
             title: self.legend_text(col),
-            value: self.value_text(self.held(row as usize, col)),
+            value: self.value_text(self.held(row, col)),
         };
         Some(Tooltip {
             mark,
-            anchor: (bar.rect.x + bar.rect.width / 2.0, bar.rect.y),
+            anchor: (rect.x + rect.width / 2.0, rect.y),
             title,
             rows: vec![row_text],
         })
@@ -413,15 +461,14 @@ impl Chart {
     /// Every column with the values of the bands in the Window that have
     /// come with their labels.
     pub(super) fn summary_model(&self) -> ChartSummary {
-        let category = Some(self.spec.category());
         let series = (0..self.cols.keys.len())
             .map(|c| SummarySeries {
                 title: self.legend_text(c),
                 paint: self.paints_of(self.cols.keys[c]),
                 values: (self.labels.iter().enumerate())
                     .filter_map(|(r, label)| {
-                        let label = self.stable(label.as_ref()?, category);
-                        Some((label, self.value_text(self.held(r, c))))
+                        label.as_ref()?;
+                        Some((self.band_label(r), self.value_text(self.held(r, c))))
                     })
                     .collect(),
             })

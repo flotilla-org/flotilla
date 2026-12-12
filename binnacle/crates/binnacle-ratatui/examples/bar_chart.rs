@@ -3,14 +3,18 @@
 //!
 //! `cargo run -p binnacle-ratatui --example bar-chart`. The arrows move
 //! focus across the bars, Space picks a slice, Enter drills down, Esc
-//! clears; `q` quits.
+//! clears; `t` turns the chart into the next type (bar, stat, gauge, bar
+//! gauge); `q` quits.
 
 use std::collections::BTreeMap;
 use std::io;
 use std::thread;
 use std::time::Duration;
 
-use binnacle_chart::{BarSpec, Chart, ChartEffect, Surface};
+use binnacle_chart::{
+    BarSpec, Chart, ChartEffect, ChartSpec, GaugeSpec, GaugeStyle, StatSpec, Surface,
+};
+use binnacle_core::{AggregateValue, Key};
 use binnacle_described::{DescribedSource, Received, Scope, Wire};
 use binnacle_described_http::{Blocking, Endpoint, Event as Feed, Options};
 use binnacle_ratatui::{ChartTheme, ColorSupport, Keymap, render_chart};
@@ -22,6 +26,23 @@ use ratatui::style::{Modifier, Style};
 
 const TABLE: &str = "jobs";
 const PHASES: [&str; 5] = ["Pending", "Running", "Stalled", "Done", "Failed"];
+
+/// The chart types `t` steps through, over the phase field.
+fn spec(kind: usize, phase: Key) -> (ChartSpec, &'static str) {
+    let count = || vec![AggregateValue::count()];
+    match kind % 4 {
+        0 => (BarSpec::new(phase).into(), "Jobs by phase"),
+        1 => (StatSpec::new(AggregateValue::count()).into(), "Jobs"),
+        2 => (
+            GaugeSpec::new(count()).label(phase).into(),
+            "Jobs by phase, gauges",
+        ),
+        _ => {
+            let bars = GaugeSpec::new(count()).label(phase).style(GaugeStyle::Bar);
+            (bars.into(), "Jobs by phase, bar gauges")
+        }
+    }
+}
 
 /// What the status line says of an Effect the host acts on.
 fn said(effect: &ChartEffect) -> Option<String> {
@@ -121,7 +142,9 @@ fn main() -> io::Result<()> {
     let colours = ColorSupport::from_colorterm(std::env::var("COLORTERM").ok().as_deref());
     let theme = ChartTheme::for_support(colours);
     let keymap = Keymap::default();
-    let mut status = String::from("q quits");
+    let mut status = String::from("t changes the type, q quits");
+    let mut kind = 0;
+    let mut title = "Jobs by phase";
     thread::scope(|scope| {
         scope.spawn(|| play(&fake));
         let mut terminal = ratatui::init();
@@ -131,7 +154,8 @@ fn main() -> io::Result<()> {
                 if chart.is_none()
                     && let Some(phase) = source.column_key("phase")
                 {
-                    chart = Some(Chart::new(BarSpec::new(phase)));
+                    let (spec, named) = spec(kind, phase);
+                    (chart, title) = (Some(Chart::new(spec)), named);
                 }
                 let size = terminal.size()?;
                 let area = Rect::new(0, 1, size.width, size.height.saturating_sub(1));
@@ -150,7 +174,7 @@ fn main() -> io::Result<()> {
                 let snapshot = chart.as_mut().map(|c| frame(c, &mut source, surface));
                 let rows = source.row_count();
                 terminal.draw(|f| {
-                    let title = format!("Jobs by phase, {rows} rows. {status}");
+                    let title = format!("{title}, {rows} rows. {status}");
                     let bold = Style::new().add_modifier(Modifier::BOLD);
                     f.buffer_mut().set_string(0, 0, title, bold);
                     if let Some(snapshot) = &snapshot {
@@ -162,6 +186,11 @@ fn main() -> io::Result<()> {
                 {
                     if key.code == KeyCode::Char('q') {
                         return Ok(());
+                    }
+                    if key.code == KeyCode::Char('t') {
+                        // The next frame opens the next type afresh.
+                        (kind, chart) = (kind + 1, None);
+                        continue;
                     }
                     if let (Some(action), Some(c)) = (keymap.action(&key), chart.as_mut()) {
                         c.action(&action);

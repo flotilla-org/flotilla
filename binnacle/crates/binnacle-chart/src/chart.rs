@@ -1,6 +1,7 @@
 //! The Chart: geometry, scales and marks for one chart, holding values only
 //! for the Window of bands it shows.
 
+mod gauge;
 mod interact;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -16,8 +17,8 @@ use binnacle_format::{
 
 use crate::scale::Scale;
 use crate::snapshot::{
-    BarMark, ChartDamage, ChartSnapshot, ChartSummary, LegendEntry, MarkFlags, MarkId, Paint,
-    TextPlacement, Tooltip,
+    ArcMark, BarMark, ChartDamage, ChartSnapshot, ChartSummary, LegendEntry, MarkFlags, MarkId,
+    Paint, TextPlacement, Tooltip,
 };
 use crate::spec::ChartSpec;
 use crate::text::{Measurer, TextMeasure, TextStyle};
@@ -146,6 +147,20 @@ struct Geometry {
     /// The value ticks' labels and widths, parallel to the scale's ticks.
     ticks: Vec<(String, f32)>,
     legend: bool,
+    /// The band axis runs down the plot.
+    vertical: bool,
+    /// Where a host draws the band axis's scrollbar, when it scrolls.
+    scrollbar: Option<Rect>,
+}
+
+/// One frame's marks and texts, as the chart's type lays them out.
+#[derive(Default)]
+struct Marks {
+    bars: Vec<BarMark>,
+    arcs: Vec<ArcMark>,
+    tracks: Vec<Rect>,
+    texts: Vec<TextPlacement>,
+    legend: Vec<LegendEntry>,
 }
 
 /// The view controller for one chart. It reads nothing itself: it asks for
@@ -178,6 +193,8 @@ pub struct Chart {
     paints: Vec<Key>,
     geometry: Option<Geometry>,
     bars: Vec<BarMark>,
+    arcs: Vec<ArcMark>,
+    tracks: Vec<Rect>,
     texts: Vec<TextPlacement>,
     legend: Vec<LegendEntry>,
     drawn: bool,
@@ -188,6 +205,7 @@ pub struct Chart {
     picks: Vec<Key>,
     slices: Vec<MarkId>,
     linked: Vec<Condition>,
+    source_count: Option<Value>,
     bindings: BTreeMap<String, Listed>,
     unbound: Vec<String>,
     /// The View Spec last asked for. While the chart is unavailable it is
@@ -228,6 +246,8 @@ impl Chart {
             paints: Vec::new(),
             geometry: None,
             bars: Vec::new(),
+            arcs: Vec::new(),
+            tracks: Vec::new(),
             texts: Vec::new(),
             legend: Vec::new(),
             drawn: false,
@@ -236,6 +256,7 @@ impl Chart {
             picks: Vec::new(),
             slices: Vec::new(),
             linked: Vec::new(),
+            source_count: None,
             bindings: BTreeMap::new(),
             unbound: Vec::new(),
             requested: None,
@@ -432,31 +453,48 @@ impl Chart {
     pub fn snapshot(&mut self) -> ChartSnapshot<'_> {
         self.lay_out_axes();
         self.bands.layout();
-        let (bars, texts, legend) = self.marks();
+        let new = self.marks();
         let first = !self.drawn;
-        let unflagged = |bars: &[BarMark]| -> Vec<BarMark> {
-            (bars.iter())
+        // Marks compared without their overlay flags, which are damage of
+        // their own.
+        let bare = |f: MarkFlags| MarkFlags {
+            pending: f.pending,
+            ..MarkFlags::default()
+        };
+        let unflagged = |bars: &[BarMark], arcs: &[ArcMark]| {
+            let bars: Vec<BarMark> = (bars.iter())
                 .map(|b| BarMark {
-                    flags: MarkFlags {
-                        pending: b.flags.pending,
-                        ..MarkFlags::default()
-                    },
+                    flags: bare(b.flags),
                     ..*b
                 })
+                .collect();
+            let arcs: Vec<ArcMark> = (arcs.iter())
+                .map(|a| ArcMark {
+                    flags: bare(a.flags),
+                    ..*a
+                })
+                .collect();
+            (bars, arcs)
+        };
+        let marks = unflagged(&new.bars, &new.arcs) != unflagged(&self.bars, &self.arcs)
+            || new.tracks != self.tracks;
+        let flags = |bars: &[BarMark], arcs: &[ArcMark]| -> Vec<MarkFlags> {
+            (bars.iter().map(|b| b.flags))
+                .chain(arcs.iter().map(|a| a.flags))
                 .collect()
         };
-        let marks = unflagged(&bars) != unflagged(&self.bars);
-        let flags = |bars: &[BarMark]| bars.iter().map(|b| b.flags).collect::<Vec<_>>();
-        let overlay_was = (flags(&self.bars), self.tooltip.clone());
-        let layout = texts != self.texts || legend != self.legend;
+        let overlay_was = (flags(&self.bars, &self.arcs), self.tooltip.clone());
+        let layout = new.texts != self.texts || new.legend != self.legend;
         self.drawn = true;
-        (self.bars, self.texts, self.legend) = (bars, texts, legend);
+        (self.bars, self.arcs, self.tracks) = (new.bars, new.arcs, new.tracks);
+        (self.texts, self.legend) = (new.texts, new.legend);
         self.tooltip = self.tooltip_model();
         self.summary = self.summary_model();
+        let overlay_now = (flags(&self.bars, &self.arcs), self.tooltip.clone());
         let damage = ChartDamage {
             layout: first || layout,
             marks: first || marks,
-            overlay: first || overlay_was != (flags(&self.bars), self.tooltip.clone()),
+            overlay: first || overlay_was != overlay_now,
         };
         let wanted = self.measurer.take_wanted();
         if !wanted.is_empty() {
@@ -472,6 +510,12 @@ impl Chart {
             bars: &self.bars,
             texts: &self.texts,
             legend: &self.legend,
+            arcs: &self.arcs,
+            tracks: &self.tracks,
+            bands: self.bands.strip(),
+            thumb: self.bands.thumb(),
+            vertical: self.geometry.as_ref().is_some_and(|g| g.vertical),
+            scrollbar: self.geometry.as_ref().and_then(|g| g.scrollbar),
             tooltip: self.tooltip.as_ref(),
             summary: &self.summary,
             unbound: &self.unbound,
@@ -531,11 +575,29 @@ impl Chart {
     /// Works out the plot area and value scale from the values held, and
     /// sizes the band axis to the plot.
     fn lay_out_axes(&mut self) {
+        if !matches!(self.spec, ChartSpec::Bar(_)) {
+            self.geometry = self.lay_out_whole();
+            return;
+        }
+        self.lay_out_bars(false);
+        // Bands the plot cannot hold at their least width scroll, with a
+        // line under the ticks for the scrollbar.
+        if self
+            .geometry
+            .as_ref()
+            .is_some_and(|g| g.scrollbar.is_none())
+            && self.bands.thumb().size < 1.0
+        {
+            self.lay_out_bars(true);
+        }
+    }
+
+    fn lay_out_bars(&mut self, scrollbar: bool) {
         let s = self.surface;
         let (lh, cw) = (self.measurer.line_height(), self.measurer.char_width());
         let legend = self.cols.keys.len() > 1;
         let top = if legend { lh } else { 0.0 };
-        let height = s.height - top - lh;
+        let height = s.height - top - lh - if scrollbar { lh } else { 0.0 };
         if height <= 0.0 || s.width <= 0.0 {
             self.geometry = None;
             return;
@@ -563,8 +625,10 @@ impl Chart {
             height: bottom - top,
         };
         let count = self.bands.measure().count();
+        // Bars keep a fixed least width, a character or a dot, whichever is
+        // wider; past that the band axis outgrows the plot and scrolls.
         let bars = self.cols.keys.len().max(1) as f32;
-        let least = bars / s.dots_x / BAR_SHARE;
+        let least = bars * cw.max(1.0 / s.dots_x) / BAR_SHARE;
         let band = match count {
             0 => plot.width,
             n => (plot.width / n as f32).max(least),
@@ -577,6 +641,13 @@ impl Chart {
             scale,
             ticks: labels,
             legend,
+            vertical: false,
+            scrollbar: scrollbar.then_some(Rect {
+                x: plot.x,
+                y: plot.y + plot.height + lh,
+                width: plot.width,
+                height: lh,
+            }),
         });
     }
 
@@ -626,15 +697,56 @@ impl Chart {
         Paint::Series(i as u32)
     }
 
-    /// The bars, texts and legend for the frame.
-    fn marks(&mut self) -> (Vec<BarMark>, Vec<TextPlacement>, Vec<LegendEntry>) {
-        let (mut bars, mut texts, mut legend) = (Vec::new(), Vec::new(), Vec::new());
+    /// How a mark is flagged: focused, hovered, picked (a Slice; row picks
+    /// hold row Keys, never a band's, and show on raw marks only, #486),
+    /// pending.
+    fn flags(&self, mark: MarkId, pending: bool, focused: Option<MarkId>) -> MarkFlags {
+        MarkFlags {
+            pending,
+            hovered: self.hovered == Some(mark),
+            focused: focused == Some(mark),
+            picked: self.slices.contains(&mark),
+        }
+    }
+
+    /// The label of band row `row` of the Window, as Stable Text; empty
+    /// where the band is the Grand Total, or its label has not come.
+    fn band_label(&self, row: usize) -> String {
+        let Some(category) = self.spec.category() else {
+            return String::new();
+        };
+        (self.labels.get(row).cloned().flatten())
+            .map_or_else(String::new, |l| self.stable(&l, Some(category)))
+    }
+
+    /// The marks and texts for the frame, as the chart's type lays them out.
+    fn marks(&mut self) -> Marks {
+        let mut marks = Marks::default();
         let Some(g) = self.geometry.clone() else {
-            return (bars, texts, legend);
+            return marks;
         };
         if !self.unbound.is_empty() {
-            return (bars, texts, legend);
+            return marks;
         }
+        match self.spec {
+            ChartSpec::Bar(_) => {
+                let (bars, texts, legend) = self.bar_marks(&g);
+                (marks.bars, marks.texts, marks.legend) = (bars, texts, legend);
+            }
+            ChartSpec::Stat(_) => self.stat_marks(&g, &mut marks),
+            ChartSpec::Gauge(_) => self.gauge_marks(&g, &mut marks),
+        }
+        if self.measurer.cells() {
+            for text in &mut marks.texts {
+                (text.x, text.y) = (text.x.round(), text.y.round());
+            }
+        }
+        marks
+    }
+
+    /// A bar chart's bars, texts and legend.
+    fn bar_marks(&mut self, g: &Geometry) -> (Vec<BarMark>, Vec<TextPlacement>, Vec<LegendEntry>) {
+        let (mut bars, mut texts, mut legend) = (Vec::new(), Vec::new(), Vec::new());
         let focused = self.focus();
         let s = self.surface;
         let (lh, cw) = (self.measurer.line_height(), self.measurer.char_width());
@@ -676,14 +788,7 @@ impl Chart {
                     series: col,
                     value: plotted,
                     paint,
-                    flags: MarkFlags {
-                        pending,
-                        hovered: self.hovered == Some(MarkId { key, series: col }),
-                        focused: focused == Some(MarkId { key, series: col }),
-                        // Row picks hold row Keys, never a band's: they show
-                        // on raw marks only (#486).
-                        picked: self.slices.contains(&MarkId { key, series: col }),
-                    },
+                    flags: self.flags(MarkId { key, series: col }, pending, focused),
                 });
             }
         }
@@ -700,7 +805,7 @@ impl Chart {
         }
         // Category ticks under their bands, every `stride`th so the widest
         // fits.
-        let x = Some(self.spec.category());
+        let x = self.spec.category();
         let mut named: Vec<(Position, f32, f32, String, f32)> = Vec::new();
         for item in &strip {
             let Some(Some(label)) =
@@ -756,11 +861,6 @@ impl Chart {
                     style: TextStyle::Legend,
                 });
                 x = end + cw * 2.0;
-            }
-        }
-        if self.measurer.cells() {
-            for text in &mut texts {
-                (text.x, text.y) = (text.x.round(), text.y.round());
             }
         }
         (bars, texts, legend)
