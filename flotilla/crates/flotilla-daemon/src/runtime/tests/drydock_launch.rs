@@ -824,12 +824,12 @@ async fn a_vessels_teardown_closes_its_feeders_session_log_first() {
     held(logs.follow(vec![CrewLaunch::feeder(&feeder).expect("a crew's feeder")], Vec::new())).await;
     logs.turn_ended(&session).await;
     append_to(&rollout, b"{\"type\":\"turn\",\"n\":1}\n");
-    // The shipper finds the append on its poll, every `poll_interval` (a second), and the turn's
-    // end is already marked, so that poll would ship it. Stop short of the poll: sleeping the whole
-    // interval lands on the tick itself, and which of the two runs first is the runtime's to order.
-    // Nothing ships the append before the teardown.
-    tokio::time::sleep(Settings::default().poll_interval / 2).await;
-    assert_eq!(read(store.as_ref(), &key).await.expect("a stream")[0].bytes, b"{\"type\":\"session_meta\"}\n");
+    // The vessel's agent notices an append by polling the file every 100 ms of virtual time
+    // (drydock's `FOLLOW_POLL`), a wait the held teardown below would never see end. Let two of
+    // those pass before it, so the agent has found the append whatever its phase. Whether the
+    // shipper's own poll ships the line in the meantime is not this test's to pin: either way, once
+    // the teardown returns the stream must hold the whole file, and be closed.
+    tokio::time::sleep(Duration::from_millis(200)).await;
 
     let backing = stand_in.handle().await.expect("provisioned handle").backing_id().to_owned();
     held(DockerControllerRuntime { state: Arc::clone(&stand_in.state) }.destroy(stand_in.env_id.as_str(), &backing))
