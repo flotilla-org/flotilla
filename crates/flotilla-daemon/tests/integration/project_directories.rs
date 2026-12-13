@@ -134,7 +134,7 @@ async fn projects_declared_in_directories_of_one_repository_converge_each_from_i
 
     for (project, directory) in [("a", "a"), ("b", "b")] {
         let registered = daemon.execute(CommandAction::ProjectRegister { target: ops.target(directory) }).await;
-        assert_eq!(registered, CommandValue::ProjectRegistered { name: project.into(), members: 1 });
+        assert_eq!(registered, CommandValue::ProjectRegistered { name: project.into(), members: 1, moved_from: None });
     }
     assert_eq!(declaration_file(&daemon, "a").await.as_deref(), Some("a/project.yaml"));
     assert_eq!(declaration_file(&daemon, "b").await.as_deref(), Some("b/project.yaml"));
@@ -183,7 +183,7 @@ async fn a_root_declaration_registers_and_refreshes_as_before() {
     let daemon = daemon().await;
 
     let registered = daemon.execute(CommandAction::ProjectRegister { target: ops.target("") }).await;
-    assert_eq!(registered, CommandValue::ProjectRegistered { name: "root".into(), members: 1 });
+    assert_eq!(registered, CommandValue::ProjectRegistered { name: "root".into(), members: 1, moved_from: None });
     assert_eq!(declaration_file(&daemon, "root").await.as_deref(), Some("project.yaml"));
     assert_eq!(workflows(&daemon, "root").await, names(&["alpha", "beta"]));
 

@@ -376,7 +376,7 @@ async fn project_declarations_register_single_and_multi_member_projects_with_pro
     assert_eq!(
         execute_project_command(&daemon, &mut rx, CommandAction::ProjectRegister { target: tmp.path().to_string_lossy().into_owned() },)
             .await,
-        CommandValue::ProjectRegistered { name: "flotilla".to_string(), members: 1 }
+        CommandValue::ProjectRegistered { name: "flotilla".to_string(), members: 1, moved_from: None }
     );
     let flotilla = backend.keyed::<Project>().get("flotilla", "flotilla").await.expect("flotilla project");
     // Issue #2484: only portable provenance may be replicated.
@@ -406,7 +406,7 @@ async fn project_declarations_register_single_and_multi_member_projects_with_pro
     assert_eq!(
         execute_project_command(&daemon, &mut rx, CommandAction::ProjectRegister { target: tmp.path().to_string_lossy().into_owned() },)
             .await,
-        CommandValue::ProjectRegistered { name: "split".to_string(), members: 2 }
+        CommandValue::ProjectRegistered { name: "split".to_string(), members: 2, moved_from: None }
     );
     let split = backend.keyed::<Project>().get("flotilla", "split").await.expect("split project");
     assert_eq!(split.spec.default_workflow_ref, "single-agent");
@@ -492,7 +492,7 @@ async fn selected_detached_ops_checkout_loads_without_rederiving_identity() {
         execute_project_command(&daemon, &mut rx, CommandAction::ProjectRegister { target: bootstrap.to_string_lossy().into_owned() })
             .await;
     let backend = daemon.resource_reads();
-    assert_eq!(result, CommandValue::ProjectRegistered { name: "detached-ops".into(), members: 2 });
+    assert_eq!(result, CommandValue::ProjectRegistered { name: "detached-ops".into(), members: 2, moved_from: None });
     let key = RepositorySpec::remote("https://github.com/example/bootstrap").expect("repository").key();
     let repository = backend.keyed::<Repository>().get("flotilla", &key.to_string()).await.expect("code repository");
     assert_eq!(repository.spec.verification_commands().get("test").map(String::as_str), Some("cargo test --workspace"));
@@ -521,7 +521,7 @@ async fn declaration_adoption_survives_whole_repository_project_reconciliation()
     assert_eq!(
         execute_project_command(&daemon, &mut rx, CommandAction::ProjectRegister { target: checkout.to_string_lossy().into_owned() },)
             .await,
-        CommandValue::ProjectRegistered { name: "flotilla".to_string(), members: 1 }
+        CommandValue::ProjectRegistered { name: "flotilla".to_string(), members: 1, moved_from: None }
     );
     let projects = backend.listed::<Project>();
     let registered = projects.get("flotilla", "flotilla").await.expect("registered project");
@@ -828,7 +828,7 @@ async fn ops_entries_materialization_scenario() {
     assert_eq!(
         execute_project_command(&daemon, &mut rx, CommandAction::ProjectRegister { target: tmp.path().to_string_lossy().into_owned() })
             .await,
-        CommandValue::ProjectRegistered { name: "demo".to_string(), members: 3 }
+        CommandValue::ProjectRegistered { name: "demo".to_string(), members: 3, moved_from: None }
     );
     let project = backend.keyed::<Project>().get(NAMESPACE, "demo").await.expect("project");
     let app = project.spec.repositories.iter().find(|member| member.alias.as_deref() == Some("app")).expect("app");

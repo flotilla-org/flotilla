@@ -259,9 +259,10 @@ pub fn handle_result(result: CommandValue, app: &mut App) {
             info!(%name, "project applied");
             app.set_status_message(Some(format!("Project applied: {name}")));
         }
-        CommandValue::ProjectRegistered { name, members } => {
-            info!(%name, %members, "project registered from declaration");
-            app.set_status_message(Some(format!("Project registered: {name} ({members} members)")));
+        CommandValue::ProjectRegistered { name, members, moved_from } => {
+            info!(%name, %members, ?moved_from, "project registered from declaration");
+            let moved = moved_from.map(|from| format!("; moved from {from}")).unwrap_or_default();
+            app.set_status_message(Some(format!("Project registered: {name} ({members} members){moved}")));
         }
         CommandValue::ProjectRefreshed { name, members, converged, changes, operational_entries } => {
             info!(%name, %members, %converged, ?changes, ?operational_entries, "project declaration refreshed");
