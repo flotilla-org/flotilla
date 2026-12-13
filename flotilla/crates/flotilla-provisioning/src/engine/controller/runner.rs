@@ -237,13 +237,16 @@ struct AwaitingRecords<N> {
     /// record's latest; kept only while a flight that may wait on them is out.
     taken: u64,
     recent: BTreeMap<Identity, u64>,
-    /// The count when each resource's latest flight started.
+    /// The count when each resource's flight still out started.
     flown_at: BTreeMap<N, u64>,
+    /// The count when each resource's flight now landing started: set aside as it lands, since
+    /// its landing may start the resource's next flight.
+    landing: BTreeMap<N, u64>,
 }
 
 impl<N> Default for AwaitingRecords<N> {
     fn default() -> Self {
-        Self { waiting: BTreeMap::new(), taken: 0, recent: BTreeMap::new(), flown_at: BTreeMap::new() }
+        Self { waiting: BTreeMap::new(), taken: 0, recent: BTreeMap::new(), flown_at: BTreeMap::new(), landing: BTreeMap::new() }
     }
 }
 
@@ -254,7 +257,7 @@ impl<N: Ord + Clone> AwaitingRecords<N> {
 
     /// Takes a commit of `record`: the resources waiting on it, which no longer wait.
     fn changed(&mut self, record: &Identity) -> BTreeSet<N> {
-        if !self.flown_at.is_empty() {
+        if !self.flown_at.is_empty() || !self.landing.is_empty() {
             self.taken += 1;
             self.recent.insert(record.clone(), self.taken);
         }
@@ -274,7 +277,7 @@ impl<N: Ord + Clone> AwaitingRecords<N> {
     where
         N: std::borrow::Borrow<Q>,
     {
-        let changed_since = match (self.recent.get(&record), self.flown_at.get(name)) {
+        let changed_since = match (self.recent.get(&record), self.landing.get(name).or_else(|| self.flown_at.get(name))) {
             (Some(changed), Some(flown)) => changed > flown,
             _ => false,
         };
@@ -284,14 +287,18 @@ impl<N: Ord + Clone> AwaitingRecords<N> {
         !changed_since
     }
 
+    /// `name`'s flight lands: what it started at is set aside for the wait its landing may start.
+    fn landing(&mut self, name: &N) {
+        if let Some(flown) = self.flown_at.remove(name) {
+            self.landing.insert(name.clone(), flown);
+        }
+    }
+
     /// `name`'s flight has landed and its wait, if any, is recorded: the commits no flight still
     /// out could have missed are forgotten.
-    fn landed<Q: Ord + ?Sized>(&mut self, name: &Q)
-    where
-        N: std::borrow::Borrow<Q>,
-    {
-        self.flown_at.remove(name);
-        match self.flown_at.values().min() {
+    fn landed(&mut self, name: &N) {
+        self.landing.remove(name);
+        match self.flown_at.values().chain(self.landing.values()).min() {
             Some(&oldest) => self.recent.retain(|_, taken| *taken > oldest),
             None => self.recent.clear(),
         }
@@ -509,6 +516,7 @@ impl<D: Send + 'static, N: Clone + Ord + Debug + Send + Sync + 'static> Runner<D
                 Some(joined) = self.flights.join_next(), if !self.flights.is_empty() => match joined {
                     Ok((name, done)) => {
                         self.in_flight.remove(&name);
+                        self.records.landing(&name);
                         let written = self.written.clone();
                         written.collecting(policy.landed(&mut self, name.clone(), done)).await;
                         self.records.landed(&name);
@@ -561,16 +569,19 @@ impl<D: Send + 'static, N: Clone + Ord + Debug + Send + Sync + 'static> Runner<D
             }
             match followed {
                 Followed::Changed(identity) => {
-                    for name in self.records.changed(&identity) {
-                        touch(&name, Trigger::Dependency);
+                    // A launch (`<of>#<n>`) also touches what depends on, or waits on, `<of>`: its
+                    // newest launch.
+                    let of = Identity { name: super::super::launched(&identity.name).to_owned(), ..identity.clone() };
+                    let launch_of = (of != identity).then_some(&of);
+                    for record in [Some(&identity), launch_of].into_iter().flatten() {
+                        for name in self.records.changed(record) {
+                            touch(&name, Trigger::Dependency);
+                        }
                     }
                     if let Some(name) = (identity.kind == self.code).then(|| policy.own(&identity, &self.home)).flatten() {
                         touch(&name, Trigger::Own);
                         continue;
                     }
-                    // A launch (`<of>#<n>`) also touches what depends on `<of>`: its newest launch.
-                    let of = Identity { name: super::super::launched(&identity.name).to_owned(), ..identity.clone() };
-                    let launch_of = (of != identity).then_some(&of);
                     for name in [Some(&identity), launch_of].into_iter().flatten().filter_map(|key| self.dependents.get(key)).flatten() {
                         touch(name, Trigger::Dependency);
                     }
