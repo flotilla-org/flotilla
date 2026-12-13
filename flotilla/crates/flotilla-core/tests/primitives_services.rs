@@ -207,11 +207,12 @@ async fn shared_at(dir: &tempfile::TempDir, at: &str) -> (Arc<MessagePrimitives>
     (Arc::new(primitives), engine)
 }
 
-// Behaviour (#4472): a branch lookup is admitted at the home that observes the repository, in its
-// forge observer's inbox, and answered there: the asker reads the answer once that home's log
-// reaches it.
+// Behaviour (#4472, #4800): a branch lookup is admitted at the home that observes the repository,
+// in its forge observer's inbox, and answered there. Until it is, asking says what it waits on:
+// the request, its home and how that home's record of it stands; asking again once that home's
+// log brings the answer reads it, the same request asked again.
 #[tokio::test(start_paused = true)]
-async fn a_branch_lookup_is_admitted_and_answered_at_its_owner() {
+async fn a_branch_lookup_waits_on_its_owner_naming_the_request_until_answered() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (asker, _asker_engine) = shared_at(&dir, "home-a").await;
     let (owner, _owner_engine) = shared_at(&dir, "home-b").await;
@@ -220,21 +221,38 @@ async fn a_branch_lookup_is_admitted_and_answered_at_its_owner() {
     let inbox = forge_observer("home-b").expect("the owner's forge observer");
     owner.inbox().bind(inbox.clone(), observer.clone()).await.expect("bind");
     let repository = repository();
-    let asked = asker.observe_branch(NAMESPACE, "home-b", &repository, "topic", "launch#0");
-    let answering = async {
-        let pending = loop {
-            if let Some((_, message)) = owner.pending_in(&inbox).expect("pending").into_iter().next() {
-                break message.name().to_owned();
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        };
-        owner.inbox().receive(&observer, &pending, Transport::Turn).await.expect("receipt");
-        owner.inbox().deliver(&pending, Deliver { receiver: observer.clone(), transport: Transport::Turn }).await.expect("deliver");
-        flotilla_provisioning_testkit::replicate_home(owner.service(), "home-b", asker.service());
-    };
-    let (asked, ()) = tokio::join!(asked, answering);
-    asked.expect("answered at its owner");
+    let unanswered = asker.observe_branch(NAMESPACE, "home-b", &repository, "topic", "launch#0").await.expect_err("not answered yet");
+    let Unanswered::Waiting(waiting) = unanswered else { panic!("waits on its owner: {unanswered:?}") };
+    let pending = owner.pending_in(&inbox).expect("pending");
+    assert_eq!(pending.len(), 1, "one request, admitted at its owner");
+    assert_eq!((waiting.message.as_str(), waiting.home.as_str(), &waiting.inbox), (pending[0].1.name(), "home-b", &inbox));
+    assert!(waiting.reason.contains(&waiting.message) && waiting.reason.contains("home-b"), "{}", waiting.reason);
+
+    owner.inbox().receive(&observer, &waiting.message, Transport::Turn).await.expect("receipt");
+    owner.inbox().deliver(&waiting.message, Deliver { receiver: observer.clone(), transport: Transport::Turn }).await.expect("deliver");
+    flotilla_provisioning_testkit::replicate_home(owner.service(), "home-b", asker.service());
+    asker.observe_branch(NAMESPACE, "home-b", &repository, "topic", "launch#0").await.expect("answered at its owner");
+    assert_eq!(owner.pending_in(&inbox).expect("pending").len(), 0, "asked again, the same request");
     assert!(asker.pending_in(&forge_observer("home-a").expect("inbox")).expect("pending").is_empty(), "nothing was asked here");
+}
+
+// Behaviour (#4800): a lookup in the inbox of a forge observer that stopped is refused at its
+// home with the observer's reason, rather than left waiting for nobody.
+#[tokio::test(start_paused = true)]
+async fn a_lookup_to_a_stopped_forge_observer_is_refused_with_its_reason() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (asker, _asker_engine) = shared_at(&dir, "home-a").await;
+    let (owner, _owner_engine) = shared_at(&dir, "home-b").await;
+    asker.install_delivery(Arc::new(AdmitAt(Arc::clone(&owner)))).expect("delivery");
+    let inbox = forge_observer("home-b").expect("the owner's forge observer");
+    owner.role_serving(&inbox);
+    owner.role_ended(&inbox, "the watch of its inbox kept failing");
+    let unanswered = asker.observe_branch(NAMESPACE, "home-b", &repository(), "topic", "launch#0").await.expect_err("refused");
+    assert!(
+        matches!(&unanswered, Unanswered::Failed(reason) if reason.contains("stopped") && reason.contains("the watch of its inbox kept failing")),
+        "{unanswered:?}"
+    );
+    assert!(owner.pending_in(&inbox).expect("pending").is_empty(), "nothing admitted for nobody to answer");
 }
 
 // Behaviour (#4472): a lookup whose owner cannot be reached admits nothing and says which home it

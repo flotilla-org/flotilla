@@ -3,8 +3,14 @@
 //! service's receipt, which its sender reads as the answer, or dropped as failed, with the
 //! service's own reason, when the service could not do what it asked. It wakes on the inbox's
 //! watch only.
+//!
+//! A role does not stop quietly (#4800). A watch whose cursor the log can no longer bridge, as an
+//! archive's expunge makes it, is opened again at the log's head and the inbox read afresh, which
+//! is what an expired cursor asks for; a request whose handling panics fails alone. A role that
+//! cannot go on ends loudly: requests to it are refused here from then, and those it holds are
+//! dropped with its reason, so whoever waits on one is told.
 
-use std::sync::Arc;
+use std::{panic::AssertUnwindSafe, sync::Arc};
 
 use async_trait::async_trait;
 use flotilla_address::Address;
@@ -12,11 +18,11 @@ use flotilla_engine_messages::MessagePrimitives;
 use flotilla_inbox::{InboxBackend, Pending};
 use flotilla_schema::Timestamp;
 use flotilla_state_machines::machines::{consumer::Receiver, message::Deliver};
-use futures::TryStreamExt;
-use tracing::{error, warn};
+use futures::{FutureExt, TryStreamExt};
+use tracing::{error, info, warn};
 
-/// How many times running a broken inbox watch is opened again, with no request answered
-/// between, before the role stops.
+/// How many times in a row a role's inbox watch may fail to open, or fail other than by expiring,
+/// with no request answered between, before the role ends.
 const WATCH_ATTEMPTS: usize = 3;
 
 /// What the role's service made of one request.
@@ -38,20 +44,34 @@ pub(super) trait RoleRequests: Send + Sync {
     async fn handle(&self, item: &Pending, home: &str) -> Handled;
 }
 
-/// Serves `requests` until its inbox cannot be watched.
+/// Serves `requests` until it cannot go on, then ends the role loudly: refused here from then,
+/// and every request it holds dropped with the reason.
 pub(super) async fn serve_role(primitives: Arc<MessagePrimitives>, requests: Arc<dyn RoleRequests>) {
-    if let Err(error) = serve(&primitives, requests.as_ref()).await {
-        error!(role = requests.role(), %error, "a service role stopped; requests to it here go unanswered");
-    }
+    let reason = match AssertUnwindSafe(serve(&primitives, requests.as_ref())).catch_unwind().await {
+        Ok(reason) => reason,
+        Err(panic) => format!("it panicked: {}", panic_message(panic.as_ref())),
+    };
+    end(&primitives, requests.as_ref(), &reason).await;
 }
 
-async fn serve(primitives: &MessagePrimitives, requests: &dyn RoleRequests) -> Result<(), String> {
+/// Serves `requests`; why it could not go on.
+async fn serve(primitives: &MessagePrimitives, requests: &dyn RoleRequests) -> String {
     let home = primitives.home().to_owned();
-    let address = requests.inbox(&home)?;
-    let consumer = primitives.register_service(requests.role(), Timestamp::from_datetime(&flotilla_resources::clock::now())).await?;
+    let address = match requests.inbox(&home) {
+        Ok(address) => address,
+        Err(error) => return error,
+    };
+    let now = Timestamp::from_datetime(&flotilla_resources::clock::now());
+    let consumer = match primitives.register_service(requests.role(), now).await {
+        Ok(consumer) => consumer,
+        Err(error) => return format!("register its consumer: {error}"),
+    };
     let inbox = primitives.inbox();
     // Bound here as well as by the delivery pass: binding is an idempotent insert.
-    inbox.bind(address.clone(), consumer.clone()).await.map_err(|error| error.to_string())?;
+    if let Err(error) = inbox.bind(address.clone(), consumer.clone()).await {
+        return format!("bind {address}: {error}");
+    }
+    primitives.role_serving(&address);
     let mut failures = 0;
     loop {
         // The watch is opened before pending is read, so a request admitted between the two
@@ -61,8 +81,9 @@ async fn serve(primitives: &MessagePrimitives, requests: &dyn RoleRequests) -> R
             Err(error) => {
                 failures += 1;
                 if failures >= WATCH_ATTEMPTS {
-                    return Err(format!("watch {address}: {error}"));
+                    return format!("watch {address}: {error}");
                 }
+                warn!(%address, %error, "a service role's inbox watch could not be opened; it is opened again");
                 continue;
             }
         };
@@ -70,20 +91,59 @@ async fn serve(primitives: &MessagePrimitives, requests: &dyn RoleRequests) -> R
             answer_pending(primitives, requests, &address, &consumer, &home).await;
             match futures::StreamExt::next(&mut watch).await {
                 Some(Ok(_)) => failures = 0,
+                // The log cannot bridge the cursor any more (an archive expunged what lay past it):
+                // a new watch at its head, and the inbox read afresh, miss nothing. Not a failure.
+                Some(Err(flotilla_inbox::Error::CursorExpired)) => {
+                    info!(%address, "a service role's inbox watch expired; it is opened again and its inbox read afresh");
+                    break;
+                }
                 Some(Err(error)) => {
                     warn!(%address, %error, "a service role's inbox watch failed; it is opened again");
                     failures += 1;
                     break;
                 }
                 None => {
+                    warn!(%address, "a service role's inbox watch ended; it is opened again");
                     failures += 1;
                     break;
                 }
             }
         }
         if failures >= WATCH_ATTEMPTS {
-            return Err(format!("the watch of {address} kept ending"));
+            return format!("the watch of {address} kept failing");
         }
+    }
+}
+
+/// Ends the role at this home for `reason`, loudly: it is refused here from now, and every request
+/// it holds is dropped with the reason, which ends its sender's wait.
+async fn end(primitives: &MessagePrimitives, requests: &dyn RoleRequests, reason: &str) {
+    let (role, home) = (requests.role(), primitives.home().to_owned());
+    error!(role, %reason, "a service role stopped; requests to it here are refused, and those it held are dropped");
+    let address = match requests.inbox(&home) {
+        Ok(address) => address,
+        Err(error) => return error!(role, %error, "a stopped service role has no inbox to refuse"),
+    };
+    primitives.role_ended(&address, reason);
+    let dropped = format!("the {role} at {home} stopped: {reason}");
+    match primitives.pending_in(&address) {
+        Ok(pending) => {
+            for (_, message) in pending.into_iter().filter(|(held, _)| *held == home) {
+                if let Err(error) = primitives.fail_request(message.name(), &dropped).await {
+                    warn!(role, message = %message.name(), %error, "a stopped service role's request could not be dropped");
+                }
+            }
+        }
+        Err(error) => warn!(role, %error, "a stopped service role's requests could not be read to drop them"),
+    }
+}
+
+/// What a panic said, when it said it as text.
+fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
+    match (panic.downcast_ref::<&str>(), panic.downcast_ref::<String>()) {
+        (Some(message), _) => (*message).to_owned(),
+        (_, Some(message)) => message.clone(),
+        _ => "no message".to_owned(),
     }
 }
 
@@ -96,7 +156,13 @@ async fn answer_pending(primitives: &MessagePrimitives, requests: &dyn RoleReque
     match pending {
         Ok(pending) => {
             for item in pending {
-                let handled = requests.handle(&item, home).await;
+                // A request whose handling panics fails alone: the role goes on with the next.
+                let handled = match AssertUnwindSafe(requests.handle(&item, home)).catch_unwind().await {
+                    Ok(handled) => handled,
+                    Err(panic) => {
+                        Handled::Failed(format!("the {} panicked handling it: {}", requests.role(), panic_message(panic.as_ref())))
+                    }
+                };
                 answer(primitives, &item, consumer, handled).await;
             }
         }
