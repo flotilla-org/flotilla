@@ -47,6 +47,9 @@ pub struct CheckoutRecord<I = Option<Integration>> {
     pub reading: LifecycleReading,
     /// How it was made short of what was asked, as its launch found when it was realised.
     pub degraded: Option<String>,
+    /// Why its latest try did not finish, when that try was not counted (#4800): what it waits
+    /// on, such as a request another role has not answered. None once a try counts or succeeds.
+    pub waiting: Option<String>,
     /// Its home's inspection, if one has been written; `()` where it was not read.
     pub integration: I,
 }
@@ -65,6 +68,7 @@ impl CheckoutLaunch {
             requested_at: self.requested_at,
             reading: self.reading,
             degraded: self.degraded,
+            waiting: self.waiting,
             integration,
         }
     }
@@ -151,7 +155,7 @@ impl<I> CheckoutRecord<I> {
             LifecycleReading::Lost { reason } => (CheckoutPhase::Gone, reason.clone()),
             LifecycleReading::Failed { reason } => (CheckoutPhase::Failed, Some(reason.clone())),
             LifecycleReading::GaveUp { cause } => (CheckoutPhase::Failed, Some(cause.clone())),
-            LifecycleReading::InProgress => (CheckoutPhase::Pending, None),
+            LifecycleReading::InProgress => (CheckoutPhase::Pending, self.waiting.clone()),
             LifecycleReading::Retrying { cause, .. } | LifecycleReading::Exhausted { cause } => {
                 (CheckoutPhase::Pending, Some(cause.clone()))
             }

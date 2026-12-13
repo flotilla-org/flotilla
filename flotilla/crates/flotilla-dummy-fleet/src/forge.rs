@@ -47,6 +47,7 @@ pub(crate) struct DummyForge {
     close_rate: f64,
     checks_after: Option<Duration>,
     checks_fail_rate: f64,
+    branch_lookup: Duration,
     repositories: Mutex<HashMap<String, BTreeMap<u64, DummyChangeRequest>>>,
 }
 
@@ -63,6 +64,7 @@ impl DummyForge {
             close_rate: config.change_request.close_rate,
             checks_after: config.change_request.checks_after_ms.map(Duration::from_millis),
             checks_fail_rate: config.change_request.checks_fail_rate,
+            branch_lookup: Duration::from_millis(config.change_request.branch_lookup_ms),
             repositories: Mutex::new(HashMap::new()),
         }
     }
@@ -263,6 +265,9 @@ impl ChangeRequestTracker for DummyChangeRequestTracker {
 
     async fn find_change_request_by_branch(&self, branch: &str) -> Result<Option<(String, ChangeRequest)>, ObservationError> {
         let forge = &self.fleet.forge;
+        if !forge.branch_lookup.is_zero() {
+            tokio::time::sleep(forge.branch_lookup).await;
+        }
         let repositories = forge.repositories();
         Ok(repositories.get(&self.repository).and_then(|requests| {
             requests
