@@ -439,6 +439,24 @@ pub struct VesselJoins<'a> {
     pub checkouts: &'a [CheckoutLaunch],
 }
 
+/// Why the first of `checkouts` of `repositories` that is still being made is not ready, by its
+/// newest launch: what it waits on, when its latest try said, or its reading's reason.
+fn unready_checkout(checkouts: &[CheckoutLaunch], repositories: &BTreeSet<crate::RepositoryKey>) -> Option<String> {
+    let latest = crate::checkout_records::latest_launches(
+        checkouts.iter().filter(|checkout| repositories.contains(checkout.spec.repo_ref())).cloned(),
+    );
+    latest.into_values().find_map(|checkout| {
+        let making = matches!(
+            checkout.reading,
+            LifecycleReading::InProgress | LifecycleReading::Retrying { .. } | LifecycleReading::Exhausted { .. }
+        );
+        making.then(|| {
+            let reason = checkout.waiting.clone().or_else(|| checkout.reading.reason()).unwrap_or_default();
+            format!("its convoy's checkout {} is not ready: {reason}", checkout.checkout_name())
+        })
+    })
+}
+
 impl VesselRecord {
     /// What this launch says about the terminal sessions held for it: all from the launch itself,
     /// so a session's view needs no join of the vessel's.
@@ -511,10 +529,14 @@ impl VesselRecord {
         } else if self.ended() || matches!(self.reading, LifecycleReading::Retrying { .. } | LifecycleReading::Exhausted { .. }) {
             self.reading.reason()
         } else if !ready {
-            environment.filter(|environment| !environment.is_ready()).map(|environment| match environment.reading.reason() {
-                Some(reason) => format!("environment {}: {reason}", environment.name),
-                None => format!("environment {} to become ready", environment.name),
-            })
+            match environment {
+                Some(environment) => (!environment.is_ready()).then(|| match environment.reading.reason() {
+                    Some(reason) => format!("environment {}: {reason}", environment.name),
+                    None => format!("environment {} to become ready", environment.name),
+                }),
+                // No environment is made until its checkouts are (#4800): what one waits on.
+                None => unready_checkout(joins.checkouts, &repositories),
+            }
         } else {
             None
         };

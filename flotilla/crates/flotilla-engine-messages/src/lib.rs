@@ -572,7 +572,7 @@ pub enum Unanswered {
     Failed(String),
     /// Admitted, and not answered yet: what it waits on (#4800). Asking again with the same key
     /// reads the same request; its record's next change is when to look again.
-    Waiting(Waiting),
+    Waiting(Box<Waiting>),
 }
 
 /// A request admitted to a service's inbox and not answered yet (#4800): which request, where it
@@ -603,7 +603,7 @@ impl Unanswered {
             Self::Unreached { home, reason } => Self::Unreached { home, reason: reword(reason) },
             Self::Dropped(reason) => Self::Dropped(reword(reason)),
             Self::Failed(reason) => Self::Failed(reword(reason)),
-            Self::Waiting(waiting) => Self::Waiting(Waiting { reason: reword(waiting.reason), ..waiting }),
+            Self::Waiting(waiting) => Self::Waiting(Box::new(Waiting { reason: reword(waiting.reason), ..*waiting })),
         }
     }
 }
@@ -1108,7 +1108,7 @@ impl MessagePrimitives {
                 Some(RequestAnswer::Answered { .. }) => Ok(()),
                 Some(RequestAnswer::Dropped { reason }) => Err(Unanswered::Dropped(reason)),
                 Some(RequestAnswer::Failed { reason }) => Err(Unanswered::Failed(reason)),
-                Some(RequestAnswer::Waiting) | None => Err(Unanswered::Waiting(self.waiting(sent))),
+                Some(RequestAnswer::Waiting) | None => Err(Unanswered::Waiting(Box::new(self.waiting(sent)))),
             }
         };
         looked_up.await.map_err(|unanswered| match unanswered {
