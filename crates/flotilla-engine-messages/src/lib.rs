@@ -583,8 +583,6 @@ pub struct Waiting {
     pub message: String,
     /// The home that holds the request: its inbox's.
     pub home: String,
-    /// The inbox it waits in.
-    pub inbox: Address,
     /// What it waits on, said for a person.
     pub reason: String,
 }
@@ -1108,7 +1106,7 @@ impl MessagePrimitives {
                 Some(RequestAnswer::Answered { .. }) => Ok(()),
                 Some(RequestAnswer::Dropped { reason }) => Err(Unanswered::Dropped(reason)),
                 Some(RequestAnswer::Failed { reason }) => Err(Unanswered::Failed(reason)),
-                Some(RequestAnswer::Waiting) | None => Err(Unanswered::Waiting(Box::new(self.waiting(sent)))),
+                held => Err(Unanswered::Waiting(Box::new(self.waiting(sent, held.is_some())))),
             }
         };
         looked_up.await.map_err(|unanswered| match unanswered {
@@ -1119,8 +1117,8 @@ impl MessagePrimitives {
 
     /// What request `sent`, not answered yet, waits on, as this home knows it (#4800). A request
     /// held here names how its service role stands here; one held at another home is known only
-    /// by its record, once that home's log brings it.
-    fn waiting(&self, sent: Sent) -> Waiting {
+    /// by its record, `recorded` once that home's log has brought it.
+    fn waiting(&self, sent: Sent, recorded: bool) -> Waiting {
         let Sent { home, message, inbox } = sent;
         let state = if home == self.home {
             match self.role_state(&inbox) {
@@ -1128,13 +1126,13 @@ impl MessagePrimitives {
                 Some(RoleState::Ended(reason)) => format!("its consumer here stopped: {reason}"),
                 None => "no consumer of it has started here".to_owned(),
             }
-        } else if self.answer_at(&home, &message).ok().flatten().is_some() {
+        } else if recorded {
             format!("{home} holds it and has not answered it")
         } else {
             format!("{home} admitted it, and its record has not reached this home yet")
         };
         let reason = format!("request {message} waits in {inbox} at {home}: {state}");
-        Waiting { message, home, inbox, reason }
+        Waiting { message, home, reason }
     }
 
     /// The fleet roles once the FleetDesignation is designated: while it is missing or invalid,

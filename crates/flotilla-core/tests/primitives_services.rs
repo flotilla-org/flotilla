@@ -225,8 +225,9 @@ async fn a_branch_lookup_waits_on_its_owner_naming_the_request_until_answered() 
     let Unanswered::Waiting(waiting) = unanswered else { panic!("waits on its owner: {unanswered:?}") };
     let pending = owner.pending_in(&inbox).expect("pending");
     assert_eq!(pending.len(), 1, "one request, admitted at its owner");
-    assert_eq!((waiting.message.as_str(), waiting.home.as_str(), &waiting.inbox), (pending[0].1.name(), "home-b", &inbox));
-    assert!(waiting.reason.contains(&waiting.message) && waiting.reason.contains("home-b"), "{}", waiting.reason);
+    assert_eq!((waiting.message.as_str(), waiting.home.as_str()), (pending[0].1.name(), "home-b"));
+    let named = [waiting.message.as_str(), "home-b", &inbox.to_string()].into_iter().all(|part| waiting.reason.contains(part));
+    assert!(named, "names the request, its home and its inbox: {}", waiting.reason);
 
     owner.inbox().receive(&observer, &waiting.message, Transport::Turn).await.expect("receipt");
     owner.inbox().deliver(&waiting.message, Deliver { receiver: observer.clone(), transport: Transport::Turn }).await.expect("deliver");

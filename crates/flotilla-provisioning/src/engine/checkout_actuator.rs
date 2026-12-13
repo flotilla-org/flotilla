@@ -130,9 +130,9 @@ pub enum BranchLookupError {
     /// `host` names `home` to a person.
     Unreached { home: String, host: String, repository: String, reason: String },
     /// The lookup was asked and is not answered yet (#4800): request `message`, held at
-    /// `message_home`, waits for the forge observer at `home` (`host` to a person), as `reason`
-    /// says. Its record's next change is when to ask again.
-    Waiting { home: String, host: String, message: String, message_home: String, reason: String },
+    /// `message_home`, waits for the forge observer at `host`, as `reason` says. Its record's next
+    /// change is when to ask again.
+    Waiting { host: String, message: String, message_home: String, reason: String },
     /// The lookup failed.
     Failed(String),
 }
@@ -533,7 +533,7 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
             )),
             // Not counted: asked again when the request's record changes, which its answer, or its
             // drop by an observer that stopped, does.
-            Err(BranchLookupError::Waiting { host, message, message_home, reason, .. }) => Err(ProviderFailure::awaiting(
+            Err(BranchLookupError::Waiting { host, message, message_home, reason }) => Err(ProviderFailure::awaiting(
                 transient_cause(format!(
                     "validate checkout branch {}: waiting for the forge observer at {host}: {reason}; asked again when that request changes",
                     request.branch
