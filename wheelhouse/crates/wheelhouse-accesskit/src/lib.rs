@@ -1,21 +1,56 @@
-//! Wheelhouse's AccessKit shim (#948; docs/accessibility.md): each window's
-//! Placement Tree records as its accessibility tree, and the actions
-//! assistive tools ask for, routed by Automation ID on the UI thread. The C
-//! boundary is include/accesskit.h.
+//! Wheelhouse's AccessKit shim (docs/accessibility.md); its C boundary is
+//! include/accesskit.h.
+mod names;
 mod platform;
 mod records;
 mod shim;
 mod tree;
 
+use std::cell::{Cell, UnsafeCell};
 use std::ffi::c_void;
 use std::slice::from_raw_parts;
 
 use accesskit::Rect;
+#[cfg(target_os = "windows")]
+use accesskit_windows::LRESULT;
 use records::{IdParts, Parts, Record, Text, View};
 use shim::{Place, Shim, Wake};
 use tree::Route;
 
-pub struct WheelhouseAccessKit(Shim);
+pub struct WheelhouseAccessKit {
+    shim: UnsafeCell<Shim>,
+    /// A call is in the shim. A platform may call back in while it is, as
+    /// Windows does with `WM_GETOBJECT` from a message pumped mid-update;
+    /// that call is refused, as a second `&mut Shim` would alias the first.
+    busy: Cell<bool>,
+}
+
+impl WheelhouseAccessKit {
+    fn new(shim: Shim) -> WheelhouseAccessKit {
+        WheelhouseAccessKit { shim: UnsafeCell::new(shim), busy: Cell::new(false) }
+    }
+
+    fn enter<R>(&self, f: impl FnOnce(&mut Shim) -> R) -> Option<R> {
+        if self.busy.replace(true) {
+            return None;
+        }
+        // Cleared even if `f` unwinds, should a caller ever catch it.
+        struct Leave<'a>(&'a Cell<bool>);
+        impl Drop for Leave<'_> {
+            fn drop(&mut self) {
+                self.0.set(false);
+            }
+        }
+        let _leave = Leave(&self.busy);
+        // SAFETY: `busy` was clear, so no other reference to the shim lives.
+        Some(f(unsafe { &mut *self.shim.get() }))
+    }
+
+    #[cfg(test)]
+    fn shim(&mut self) -> &mut Shim {
+        self.shim.get_mut()
+    }
+}
 
 #[repr(C)]
 pub struct WindowSpec {
@@ -74,7 +109,7 @@ fn routed(route: Route<'_>, focus: bool) -> RoutedAction {
 
 #[no_mangle]
 pub extern "C" fn wheelhouse_accesskit_new(wake: Option<Wake>) -> *mut WheelhouseAccessKit {
-    Box::into_raw(Box::new(WheelhouseAccessKit(Shim::new(wake))))
+    Box::into_raw(Box::new(WheelhouseAccessKit::new(Shim::new(wake))))
 }
 
 /// # Safety
@@ -90,46 +125,52 @@ pub unsafe extern "C" fn wheelhouse_accesskit_free(ak: *mut WheelhouseAccessKit)
 /// A live handle, and a spec valid for the call.
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_accesskit_open(ak: *mut WheelhouseAccessKit, spec: *const WindowSpec) {
-    let (Some(ak), Some(spec)) = (ak.as_mut(), spec.as_ref()) else { return };
-    // Every frame opens every window: one already open costs nothing.
-    if ak.0.has(spec.key) {
-        return;
-    }
-    let mut id = String::new();
-    let window = Parts { id: spec.id, ..Parts::default() };
-    if window.write_id(records::WINDOW, &mut id).is_ok() {
-        ak.0.open(spec.key, &id, spec.handle);
-    }
+    let (Some(ak), Some(spec)) = (ak.as_ref(), spec.as_ref()) else { return };
+    ak.enter(|shim| {
+        // Every frame opens every window: one already open costs nothing.
+        if shim.has(spec.key) {
+            return;
+        }
+        let mut id = String::new();
+        let window = Parts { id: spec.id, ..Parts::default() };
+        if window.write_id(records::WINDOW, &mut id).is_ok() {
+            shim.open(spec.key, &id, spec.handle);
+        }
+    });
 }
 
 /// # Safety
 /// A live handle, and `count` keys valid for the call.
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_accesskit_keep(ak: *mut WheelhouseAccessKit, keys: *const u64, count: usize) {
-    let Some(ak) = ak.as_mut() else { return };
-    ak.0.keep(if keys.is_null() || count == 0 { &[] } else { from_raw_parts(keys, count) });
+    let Some(ak) = ak.as_ref() else { return };
+    let keys = if keys.is_null() || count == 0 { &[][..] } else { from_raw_parts(keys, count) };
+    ak.enter(|shim| shim.keep(keys));
 }
 
 /// # Safety
 /// A live handle, or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_accesskit_active(ak: *const WheelhouseAccessKit) -> u32 {
-    ak.as_ref().is_some_and(|ak| ak.0.active()).into()
+    ak.as_ref().and_then(|ak| ak.enter(|shim| shim.active())).unwrap_or(false).into()
 }
 
 /// # Safety
 /// A live handle, or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_accesskit_pending(ak: *const WheelhouseAccessKit) -> u32 {
-    ak.as_ref().is_some_and(|ak| ak.0.pending()).into()
+    ak.as_ref().and_then(|ak| ak.enter(|shim| shim.pending())).unwrap_or(false).into()
 }
 
 /// # Safety
 /// A live handle, and a place valid for the call.
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_accesskit_place(ak: *mut WheelhouseAccessKit, key: u64, place: *const WindowPlace) {
-    let (Some(ak), Some(p)) = (ak.as_mut(), place.as_ref()) else { return };
-    ak.0.place(key, Place { outer: rect(p.outer), inner: rect(p.inner), focused: p.focused != 0 });
+    let (Some(ak), Some(p)) = (ak.as_ref(), place.as_ref()) else { return };
+    let place = Place { outer: rect(p.outer), inner: rect(p.inner), focused: p.focused != 0 };
+    if let Some(events) = ak.enter(|shim| shim.place(key, place)).flatten() {
+        events.raise();
+    }
 }
 
 /// # Safety
@@ -137,13 +178,40 @@ pub unsafe extern "C" fn wheelhouse_accesskit_place(ak: *mut WheelhouseAccessKit
 /// the call.
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_accesskit_update(ak: *mut WheelhouseAccessKit, key: u64, records: *const Record, count: usize) {
-    let Some(ak) = ak.as_mut() else { return };
+    let Some(ak) = ak.as_ref() else { return };
     let records = if records.is_null() || count == 0 { &[][..] } else { from_raw_parts(records, count) };
-    ak.0.update(key, records);
+    if let Some(events) = ak.enter(|shim| shim.update(key, records)).flatten() {
+        events.raise();
+    }
 }
 
-/// Called with the window's model locked: it must not call back into this
-/// crate for that window.
+/// Answers `WM_GETOBJECT` for the window `key`, from its window procedure:
+/// whether it did, and if so its result in `out`. When it didn't, or the
+/// message came while another call was in the shim, it goes to
+/// `DefWindowProc`.
+///
+/// # Safety
+/// A live handle, or NULL, and `out` writable.
+#[cfg(target_os = "windows")]
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_accesskit_get_object(
+    ak: *mut WheelhouseAccessKit,
+    key: u64,
+    wparam: usize,
+    lparam: isize,
+    out: *mut isize,
+) -> u32 {
+    let Some(ak) = ak.as_ref() else { return 0 };
+    // The shim's borrow ends here: making the result may re-enter.
+    let Some(answer) = ak.enter(|shim| shim.get_object(key, wparam, lparam)).flatten() else { return 0 };
+    let result: LRESULT = answer.into();
+    if let Some(out) = out.as_mut() {
+        *out = result.0;
+    }
+    1
+}
+
+/// Called inside the shim: a call it makes back into this crate is refused.
 pub type RouteFn = unsafe extern "C" fn(*mut c_void, *const RoutedAction);
 
 /// # Safety
@@ -151,10 +219,12 @@ pub type RouteFn = unsafe extern "C" fn(*mut c_void, *const RoutedAction);
 /// its call.
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_accesskit_drain(ak: *mut WheelhouseAccessKit, route: Option<RouteFn>, context: *mut c_void) {
-    let (Some(ak), Some(route)) = (ak.as_mut(), route) else { return };
-    ak.0.drain(|r, focus| {
-        let action = routed(r, focus);
-        route(context, &action);
+    let (Some(ak), Some(route)) = (ak.as_ref(), route) else { return };
+    ak.enter(|shim| {
+        shim.drain(|r, focus| {
+            let action = routed(r, focus);
+            route(context, &action);
+        })
     });
 }
 

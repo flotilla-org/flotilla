@@ -67,11 +67,13 @@ struct Fenwick<T> {
     tree: Vec<T>,
 }
 
+// `isolate_lowest_one` needs a newer toolchain than the 1.95 the macOS build uses.
+#[allow(unknown_lints, clippy::manual_isolate_lowest_one)]
 impl<T: Copy + Default + AddAssign + Sub<Output = T> + PartialOrd> Fenwick<T> {
     fn build(values: impl Iterator<Item = T>) -> Self {
         let mut tree: Vec<T> = values.collect();
         for i in 1..=tree.len() {
-            let j = i + i.isolate_lowest_one();
+            let j = i + (i & i.wrapping_neg());
             if j <= tree.len() {
                 let v = tree[i - 1];
                 tree[j - 1] += v;
@@ -84,7 +86,7 @@ impl<T: Copy + Default + AddAssign + Sub<Output = T> + PartialOrd> Fenwick<T> {
         let mut i = index + 1;
         while i <= self.tree.len() {
             self.tree[i - 1] += delta;
-            i += i.isolate_lowest_one();
+            i += i & i.wrapping_neg();
         }
     }
 
@@ -101,7 +103,7 @@ impl<T: Copy + Default + AddAssign + Sub<Output = T> + PartialOrd> Fenwick<T> {
 
     fn push(&mut self, value: T, probes: &Cell<u64>) {
         let i = self.tree.len() + 1;
-        let low = i.isolate_lowest_one();
+        let low = i & i.wrapping_neg();
         let covered = self.prefix(i - 1, probes) - self.prefix(i - low, probes);
         let mut node = value;
         node += covered;

@@ -1,6 +1,8 @@
 //! Walks as the UI gives them, from a description of a window: the records
 //! and everything they point at, owned here as the frame arena would own
 //! them.
+use std::ptr::null;
+
 use hegel::generators as gs;
 use hegel::TestCase;
 
@@ -88,7 +90,7 @@ fn props() -> Props {
         workspace: [0; 16],
         has_query: 0,
         query: Text::EMPTY,
-        items: std::ptr::null(),
+        items: null(),
         item_count: 0,
         has_screen: 0,
         screen_x: 0.0,
@@ -98,7 +100,7 @@ fn props() -> Props {
         placeholder_color: 0,
         has_expanded: 0,
         expanded: 0,
-        item_names: std::ptr::null(),
+        item_names: null(),
         item_highlighted: 0,
     }
 }
@@ -174,7 +176,23 @@ impl Walk {
             if w.active { ACTIVE } else { 0 },
             window_props,
         );
-        let ws = walk.push(WORKSPACE, 0, w.workspace, "", 0, "", "work", win, [0.0, 0.0, w.width, 600.0], SELECTED, std::ptr::null());
+        // The sidebar's region, drawn before the workspace as the window
+        // draws it, and in two pieces, its header and its body.
+        walk.push(SECTION, 0, w.id, ".section:workspaces", 0, "", "Workspaces", win, [0.0, 30.0, 280.0, 50.0], 0, null());
+        let body = walk.push(SECTION, 0, w.id, ".section:workspaces", 0, "", "Workspaces", win, [0.0, 50.0, 280.0, 500.0], 0, null());
+        for (r, row) in w.rows.iter().enumerate() {
+            let y = 50.0 + r as f32 * 20.0;
+            let p = walk.props(Props {
+                has_depth: 1,
+                depth: row.depth,
+                has_expanded: u32::from(row.expanded.is_some()),
+                expanded: u32::from(row.expanded == Some(true)),
+                ..props()
+            });
+            let state = if row.selected { SELECTED } else { 0 };
+            walk.push(ROW, 0, w.id, ".section:workspaces", 0, &row.key, &row.name, body, [0.0, y, 280.0, y + 20.0], state, p);
+        }
+        let ws = walk.push(WORKSPACE, 0, w.workspace, "", 0, "", "work", win, [0.0, 0.0, w.width, 600.0], SELECTED, null());
         for (p, panel) in w.panels.iter().enumerate() {
             let x = 300.0 + p as f32 * 100.0;
             let focused = w.focused == Some(p);
@@ -187,39 +205,17 @@ impl Walk {
                 "",
                 "",
                 ws,
-                [x, 30.0, x + 100.0, 600.0],
+                // Its body: the tab strip above it is its own box.
+                [x, 60.0, x + 100.0, 600.0],
                 if focused { ACTIVE } else { 0 },
-                std::ptr::null(),
+                null(),
             );
             if let Some(tab) = panel.tabs.get(panel.selected) {
                 let state = SELECTED | if focused { FOCUSED } else { 0 };
-                walk.push(
-                    VIEW,
-                    OWNER_WORKSPACE,
-                    w.workspace,
-                    &tab.key,
-                    0,
-                    "",
-                    "",
-                    pi,
-                    [x, 60.0, x + 100.0, 600.0],
-                    state,
-                    std::ptr::null(),
-                );
+                walk.push(VIEW, OWNER_WORKSPACE, w.workspace, &tab.key, 0, "", "", pi, [x, 60.0, x + 100.0, 600.0], state, null());
             }
-            let strip = walk.push(
-                TAB_STRIP,
-                OWNER_WORKSPACE,
-                w.workspace,
-                "",
-                panel.number,
-                "",
-                "",
-                ws,
-                [x, 30.0, x + 100.0, 60.0],
-                0,
-                std::ptr::null(),
-            );
+            let strip =
+                walk.push(TAB_STRIP, OWNER_WORKSPACE, w.workspace, "", panel.number, "", "", ws, [x, 30.0, x + 100.0, 60.0], 0, null());
             for (t, tab) in panel.tabs.iter().enumerate() {
                 let tx = x + t as f32 * 10.0;
                 let state = if t == panel.selected { SELECTED } else { 0 };
@@ -234,28 +230,12 @@ impl Walk {
                     strip,
                     [tx, 30.0, tx + 10.0, 60.0],
                     state,
-                    std::ptr::null(),
+                    null(),
                 );
             }
         }
-        // A region drawn in two pieces, its header and its body.
-        walk.push(SECTION, 0, w.id, ".section:workspaces", 0, "", "Workspaces", win, [0.0, 30.0, 280.0, 50.0], 0, std::ptr::null());
-        let body =
-            walk.push(SECTION, 0, w.id, ".section:workspaces", 0, "", "Workspaces", win, [0.0, 50.0, 280.0, 500.0], 0, std::ptr::null());
-        for (r, row) in w.rows.iter().enumerate() {
-            let y = 50.0 + r as f32 * 20.0;
-            let p = walk.props(Props {
-                has_depth: 1,
-                depth: row.depth,
-                has_expanded: u32::from(row.expanded.is_some()),
-                expanded: u32::from(row.expanded == Some(true)),
-                ..props()
-            });
-            let state = if row.selected { SELECTED } else { 0 };
-            walk.push(ROW, 0, w.id, ".section:workspaces", 0, &row.key, &row.name, body, [0.0, y, 280.0, y + 20.0], state, p);
-        }
         if w.card {
-            walk.push(CARD, 0, w.id, "card-1", 0, "", "", win, [10.0, 10.0, 50.0, 50.0], 0, std::ptr::null());
+            walk.push(CARD, 0, w.id, "card-1", 0, "", "", win, [10.0, 10.0, 50.0, 50.0], 0, null());
         }
         if let Some(palette) = &w.palette {
             let keys = palette.items.iter().map(|(k, _)| walk.text(k)).collect();
@@ -274,7 +254,8 @@ impl Walk {
         }
         for (t, (workspace, name)) in w.tiles.iter().enumerate() {
             let x = t as f32 * 50.0;
-            walk.push(TILE, 0, w.id, "", 0, "", name, win, [x, 0.0, x + 40.0, 40.0], 0, std::ptr::null());
+            let state = if *workspace == w.workspace { SELECTED } else { 0 };
+            walk.push(TILE, 0, w.id, "", 0, "", name, win, [x, 0.0, x + 40.0, 40.0], state, null());
             let last = walk.records.len() - 1;
             walk.records[last].id.other = [*workspace; 16];
         }
@@ -308,7 +289,7 @@ pub fn example() -> Window {
             ],
             highlighted: Some(1),
         }),
-        tiles: vec![(10, "other".into())],
+        tiles: vec![(9, "work".into()), (10, "other".into())],
         card: true,
         width: 900.0,
         scale: 2.0,
@@ -322,7 +303,7 @@ fn word(tc: &TestCase, words: &[&str]) -> String {
 /// A window of up to three panels of up to three tabs (none too), up to
 /// five rows at depths 0 to 2 with and without disclosures, the palette or
 /// not with up to five items whose keys collide, a card or not, up to three
-/// tiles, and a scale of 1 or 2. Names come from a few words, so they
+/// tiles with the current workspace's or not, and a scale of 1 or 2. Names come from a few words, so they
 /// change between draws often enough to matter.
 pub fn draw_window(tc: &TestCase, id: u8) -> Window {
     let names = ["a", "b", "build", "tests"];
@@ -363,7 +344,11 @@ pub fn draw_window(tc: &TestCase, id: u8) -> Window {
         };
         Palette { items, highlighted }
     });
-    let tiles = (0..tc.draw(gs::integers::<u8>().max_value(3))).map(|t| (t + 10, word(tc, &names))).collect();
+    let mut tiles: Vec<(u8, String)> = (0..tc.draw(gs::integers::<u8>().max_value(3))).map(|t| (t + 10, word(tc, &names))).collect();
+    if !tiles.is_empty() && tc.draw(gs::booleans()) {
+        let current = tc.draw(gs::integers::<usize>().max_value(tiles.len() - 1));
+        tiles[current].0 = 9;
+    }
     Window {
         id,
         title: word(tc, &["Wheelhouse", "Wheelhouse — work"]),

@@ -50,6 +50,7 @@ UIShell_VocabTable:
   {agent_tasks         ""                     "Agent Tasks"                      ""                        Threads}
   {agent_output        ""                     "Task Output"                      ""                        Machine}
   {binary              ""                     "Binary"                           ""                        Grid}
+  {table               ""                     "Table"                            ""                        Null}
   {output              _                      "Output"                           _                         List}
   {command             _                      "Command"                          _                         Palette}
   {tab_command         _                      "Tab Command"                      _                         Palette}

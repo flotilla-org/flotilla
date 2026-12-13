@@ -7305,11 +7305,15 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
             if(uishell_placement_annotating)
             {
               UI_Box *strip_box = ui_box_from_key(tl->key);
-              if(strip_box->last_touched_build_index == ui_state->build_index) { uishell_placement_annotate_tab_strip(strip_box, panel->address); }
-              for(U64 i = 0; i < tl->count; i++)
+              // Its tabs' titles are built only for a strip this frame placed.
+              if(strip_box->last_touched_build_index == ui_state->build_index)
               {
-                RD_TabItem *item = &tl->items[i];
-                uishell_placement_annotate_tab(sig.boxes[i], item->view, dr_string_from_fstrs(ui_build_arena(), &item->title), item->selected);
+                uishell_placement_annotate_tab_strip(strip_box, panel->address);
+                for(U64 i = 0; i < tl->count; i++)
+                {
+                  RD_TabItem *item = &tl->items[i];
+                  uishell_placement_annotate_tab(sig.boxes[i], item->view, dr_string_from_fstrs(ui_build_arena(), &item->title), item->selected);
+                }
               }
             }
 

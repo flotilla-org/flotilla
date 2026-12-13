@@ -211,7 +211,8 @@ uishell_placement_annotate_view(UI_Box *box, RD_ViewAddress view, UI_AnnotationF
 }
 
 // A tab in a panel's tab strip, standing for its View: its ID is the View's
-// with `/tab`, so a View one can't name has none.
+// with `/tab`, so a View one can't name has none. label is kept, not copied:
+// it must last the build (the build arena).
 internal void
 uishell_placement_annotate_tab(UI_Box *box, RD_ViewAddress view, String8 label, B32 selected)
 {
@@ -223,7 +224,7 @@ uishell_placement_annotate_tab(UI_Box *box, RD_ViewAddress view, String8 label, 
   WheelhouseIngressPlacementNode *node = uishell_placement_node(WHEELHOUSE_PLACEMENT_TAB, owner, view.id);
   node->id.view.key = uishell_placement_copy(rd_view_key_from_cfg(cfg, 0));
   node->id.view.previous = (view.instance == RD_ViewInstance_Previous);
-  node->name = uishell_placement_copy(label);
+  node->name = uishell_placement_text(label);
   uishell_placement_props(node, !uishell_workspace_id_is_zero(view.id));
   uishell_placement_annotate(box, node, selected ? UI_AnnotationFlag_Selected : 0);
 }
@@ -249,6 +250,9 @@ uishell_placement_annotate_overlay(UI_Box *box, RD_WindowState *ws, String8 name
   if(!uishell_placement_annotating) { return 0; }
   WheelhouseIngressPlacementNode *node = uishell_placement_node(WHEELHOUSE_PLACEMENT_OVERLAY, 0, uishell_placement_window_id(ws));
   node->id.view.key = uishell_placement_copy(name);
+  // Named by the command whose query it is; the palette's own ("query") has
+  // no prompt text to give it.
+  node->name = uishell_placement_copy(uishell_app_cmd_info_from_string(name).display_name);
   WheelhouseIngressPlacementProps *props = uishell_placement_props(node, 0);
   props->has_query = 1;
   props->query = uishell_placement_copy(query);

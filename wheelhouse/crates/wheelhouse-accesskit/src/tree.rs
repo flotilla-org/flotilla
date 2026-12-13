@@ -1,10 +1,14 @@
 //! One window's accessibility tree, kept from frame to frame so that only
 //! what changed is sent (docs/accessibility.md).
 use std::collections::HashMap;
+use std::fmt::Write;
 use std::hash::{BuildHasherDefault, Hash, Hasher};
+use std::mem::{swap, take};
+use std::slice::from_raw_parts;
 
 use accesskit::{Action, Node, NodeId, Rect, Role, TreeId, TreeInfo, TreeUpdate};
 
+use crate::names::{COMMANDS, COMMAND_PALETTE, EMPTY_PANEL, TABS, WORKSPACES};
 use crate::records::{
     node_id, Fnv, Parts, Props, Record, ACTIVE, CARD, FOCUSED, OVERLAY, PANEL, ROOT, ROW, SECTION, SELECTED, TAB, TAB_STRIP, TILE, VIEW,
     WINDOW, WORKSPACE,
@@ -18,7 +22,6 @@ pub const ITEM: u32 = 101;
 const NONE: u32 = u32::MAX;
 const GONE: u32 = u32::MAX - 1;
 
-/// Where a text is in a [`Frame`]'s `text`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Span(u32, u32);
 
@@ -47,14 +50,12 @@ struct Entry {
     id: Span,
     name: Span,
     parts: StoredParts,
-    /// An item's key.
     item: Span,
     bounds: [f32; 4],
     state: u32,
     /// A row's level, 1 at its section's top; 0 for none.
     level: u32,
-    /// 0 for no disclosure, 1 collapsed, 2 expanded.
-    expanded: u8,
+    expanded: Option<bool>,
     children: Span,
     /// A tab's View, or a View's tab.
     related: u64,
@@ -109,7 +110,6 @@ impl Frame {
         Span(start, s.len() as u32)
     }
 
-    /// Appends the text at `span` to the text, and returns where it starts.
     fn copy(&mut self, span: Span) -> usize {
         let start = self.text.len();
         let range = span.0 as usize..(span.0 + span.1) as usize;
@@ -139,7 +139,6 @@ impl Frame {
         self.at.get(&node).map(|&i| i as usize)
     }
 
-    /// The nearest ancestor of `index` of kind `kind`.
     fn ancestor(&self, mut index: usize, kind: u32) -> Option<usize> {
         loop {
             let parent = self.entries[index].parent;
@@ -197,7 +196,6 @@ pub struct Model {
 }
 
 impl Model {
-    /// A model for the window whose Automation ID is `window`.
     pub fn new(window: &str) -> Model {
         Model { root: node_id(window.as_bytes()), full: true, ..Model::default() }
     }
@@ -208,6 +206,7 @@ impl Model {
 
     /// Forgets the tree: an assistive tool that left takes nothing with
     /// it, and the next to come is sent the whole tree.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn clear(&mut self) {
         self.last.clear();
         self.changed.clear();
@@ -229,14 +228,14 @@ impl Model {
             }
         }
         let moved = !self.changed.is_empty() || last.focus != next.focus || self.full;
-        std::mem::swap(&mut self.last, &mut self.next);
+        swap(&mut self.last, &mut self.next);
         moved
     }
 
     /// What changed since the last update, or the whole tree when the
     /// adapter needs it; a window alone while there is no tree yet.
     pub fn update(&mut self) -> TreeUpdate {
-        let full = std::mem::take(&mut self.full);
+        let full = take(&mut self.full);
         let frame = &self.last;
         if frame.entries.is_empty() {
             let mut window = Node::new(Role::Window);
@@ -265,11 +264,10 @@ impl Model {
     /// The whole tree as it was last taken, for an adapter that asks for it
     /// when it activates; `None` before the first.
     pub fn initial(&mut self) -> Option<TreeUpdate> {
+        self.full = true;
         if self.is_empty() {
-            self.full = true;
             return None;
         }
-        self.full = true;
         Some(self.update())
     }
 
@@ -287,7 +285,7 @@ impl Model {
         Some(match e.kind {
             TAB => Route::SelectTab { view: parts(index), panel: parts(frame.ancestor(index, PANEL)?) },
             PANEL => Route::FocusPanel { panel: parts(index) },
-            VIEW => Route::FocusPanel { panel: parts(frame.ancestor(index, PANEL)?) },
+            VIEW if !click => Route::FocusPanel { panel: parts(frame.ancestor(index, PANEL)?) },
             ROW if click => Route::ActivateRow { row: parts(index) },
             ITEM if click => Route::RunItem { overlay: parts(frame.ancestor(index, OVERLAY)?), item: frame.str(e.item) },
             TILE if click => Route::OpenWorkspace { tile: parts(index) },
@@ -346,6 +344,7 @@ impl Model {
                 }
             }
         }
+        contain(&mut frame.entries, cursor);
         relate(frame);
         frame.focus = focus(frame);
         for i in 0..frame.entries.len() {
@@ -400,12 +399,12 @@ unsafe fn add(frame: &mut Frame, r: &Record, parent: u32, scale: f32) -> Option<
         Some(p) if r.kind == ROW && p.has_depth != 0 => p.depth.saturating_add(1),
         _ => 0,
     };
-    let expanded = match props {
-        Some(p) if r.kind == ROW && p.has_expanded != 0 => 1 + u8::from(p.expanded != 0),
-        _ => 0,
-    };
+    let expanded = props.filter(|p| r.kind == ROW && p.has_expanded != 0).map(|p| p.expanded != 0);
     let stored =
         StoredParts { owner: parts.owner, id: parts.id, key, previous: parts.previous, number: parts.number, row, other: parts.other };
+    if r.kind == TILE {
+        parent = overview(frame, id, parent, bounds, stored);
+    }
     let index = frame.entries.len() as u32;
     frame.entries.push(Entry {
         node,
@@ -430,6 +429,38 @@ unsafe fn add(frame: &mut Frame, r: &Record, parent: u32, scale: f32) -> Option<
     Some(index)
 }
 
+/// The list the overview's tiles are options of, `<window>/overview`.
+fn overview(frame: &mut Frame, tile: Span, parent: u32, bounds: [f32; 4], parts: StoredParts) -> u32 {
+    let at = frame.str(tile).rfind("/tile/").unwrap_or(0) as u32;
+    let prefix = Span(tile.0, at);
+    if let Some(list) = frame.index(node_id(frame.str(prefix).as_bytes())) {
+        let e = &mut frame.entries[list];
+        e.bounds = [e.bounds[0].min(bounds[0]), e.bounds[1].min(bounds[1]), e.bounds[2].max(bounds[2]), e.bounds[3].max(bounds[3])];
+        return list as u32;
+    }
+    let id = Span(frame.copy(prefix) as u32, at);
+    let node = node_id(frame.str(id).as_bytes());
+    let list = frame.entries.len() as u32;
+    frame.entries.push(Entry {
+        node,
+        kind: LIST,
+        parent,
+        id,
+        name: Span::default(),
+        parts,
+        item: Span::default(),
+        bounds,
+        state: 0,
+        level: 0,
+        expanded: None,
+        children: Span::default(),
+        related: 0,
+        hash: 0,
+    });
+    frame.at.insert(node, list);
+    list
+}
+
 /// The overlay's list and its items: `<overlay>/items`, then
 /// `<overlay>/item/<key>` each, a repeat (two rows standing for one thing)
 /// with `#2`, `#3`... after it.
@@ -451,14 +482,14 @@ unsafe fn add_items(frame: &mut Frame, overlay: u32, p: &Props, parts: StoredPar
         bounds: o.bounds,
         state: o.state & !SELECTED,
         level: 0,
-        expanded: 0,
+        expanded: None,
         children: Span::default(),
         related: 0,
         hash: 0,
     });
     frame.at.insert(node, list);
-    let items = std::slice::from_raw_parts(p.items, p.item_count);
-    let names = if p.item_names.is_null() { &[][..] } else { std::slice::from_raw_parts(p.item_names, p.item_count) };
+    let items = from_raw_parts(p.items, p.item_count);
+    let names = if p.item_names.is_null() { &[][..] } else { from_raw_parts(p.item_names, p.item_count) };
     for (i, item) in items.iter().enumerate() {
         let Some(key) = item.str() else { continue };
         let start = frame.copy(o.id);
@@ -473,7 +504,7 @@ unsafe fn add_items(frame: &mut Frame, overlay: u32, p: &Props, parts: StoredPar
             }
             repeat += 1;
             frame.text.truncate(bare);
-            write_repeat(&mut frame.text, repeat);
+            let _ = write!(frame.text, "#{repeat}");
         };
         let id = Span(start as u32, (frame.text.len() - start) as u32);
         let item_key = Span((bare - key.len()) as u32, key.len() as u32);
@@ -487,10 +518,12 @@ unsafe fn add_items(frame: &mut Frame, overlay: u32, p: &Props, parts: StoredPar
             name,
             parts,
             item: item_key,
-            bounds: [0.0; 4],
+            // The walk has no box for an item, and its row's isn't laid out
+            // when it's recorded: the list's, so a tool has a place to go.
+            bounds: o.bounds,
             state: if p.item_highlighted == i + 1 { SELECTED } else { 0 },
             level: 0,
-            expanded: 0,
+            expanded: None,
             children: Span::default(),
             related: 0,
             hash: 0,
@@ -499,19 +532,40 @@ unsafe fn add_items(frame: &mut Frame, overlay: u32, p: &Props, parts: StoredPar
     }
 }
 
-fn write_repeat(text: &mut String, n: u32) {
-    use std::fmt::Write;
-    let _ = write!(text, "#{n}");
+/// Each node's bounds hold its children's, as the Placement Tree nests them
+/// (a panel holds its tab strip). A workspace's are its children's alone:
+/// its box spans the window, which would hide the sidebar from a hit test.
+/// A node's descendants come after it, so each is whole before its parent
+/// takes it in.
+fn contain(entries: &mut [Entry], taken: &mut Vec<u32>) {
+    taken.clear();
+    taken.resize(entries.len(), 0);
+    for i in (1..entries.len()).rev() {
+        let child = entries[i];
+        let p = child.parent as usize;
+        let parent = &mut entries[p];
+        let b = child.bounds;
+        parent.bounds = if parent.kind == WORKSPACE && taken[p] == 0 {
+            b
+        } else {
+            let a = parent.bounds;
+            [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
+        };
+        taken[p] = 1;
+    }
 }
 
 /// A tab controls its View, and a View is labelled by its tab, when both
-/// are placed.
+/// are placed. A panel the walk gives no name is named by its selected tab,
+/// else by its first section (a sidebar panel's).
 fn relate(frame: &mut Frame) {
     for i in 0..frame.entries.len() {
         let e = frame.entries[i];
         let related = match e.kind {
             TAB => frame.str(e.id).strip_suffix("/tab").map(|view| node_id(view.as_bytes())),
             VIEW => {
+                // FNV-1a goes byte by byte, so the tab's `<view>/tab` hash
+                // carries on from the View's, with no ID text written.
                 let mut h = Fnv(node_id(frame.str(e.id).as_bytes()));
                 h.write(b"/tab");
                 Some(h.finish())
@@ -519,18 +573,35 @@ fn relate(frame: &mut Frame) {
             _ => None,
         };
         frame.entries[i].related = related.filter(|r| frame.index(*r).is_some()).unwrap_or(0);
+        if e.kind == TAB && e.state & SELECTED != 0 {
+            if let Some(panel) = frame.ancestor(i, PANEL).filter(|&p| frame.entries[p].name.1 == 0) {
+                frame.entries[panel].name = e.name;
+            }
+        }
+    }
+    for i in 0..frame.entries.len() {
+        let e = frame.entries[i];
+        if e.kind == SECTION {
+            if let Some(panel) = frame.ancestor(i, PANEL).filter(|&p| frame.entries[p].name.1 == 0) {
+                frame.entries[panel].name = e.name;
+            }
+        }
     }
 }
 
 /// Keyboard focus as the Placement Tree has it: the palette's highlighted
-/// item while it is open, else the palette; the focused View, else the
-/// active panel; else the window.
+/// item while it is open, else the palette; the current workspace's tile
+/// while the overview is open; the focused View, else the active panel;
+/// else the window. The highlight and the current tile are focus, not
+/// `selected`: UI Automation neither invokes a selected node nor selects
+/// it again, so a tool couldn't run either.
 fn focus(frame: &Frame) -> u64 {
     let focused = |i: u32| frame.entries[i as usize].state & FOCUSED != 0;
     let rank = |e: &Entry| match e.kind {
         // An item's parent is its list, the list's its overlay.
-        ITEM if e.state & SELECTED != 0 && focused(frame.entries[e.parent as usize].parent) => 4,
-        OVERLAY if e.state & FOCUSED != 0 => 3,
+        ITEM if e.state & SELECTED != 0 && focused(frame.entries[e.parent as usize].parent) => 5,
+        OVERLAY if e.state & FOCUSED != 0 => 4,
+        TILE if e.state & SELECTED != 0 => 3,
         VIEW if e.state & FOCUSED != 0 => 2,
         PANEL if e.state & ACTIVE != 0 => 1,
         _ => 0,
@@ -555,7 +626,7 @@ fn content_hash(frame: &Frame, i: usize) -> u64 {
         v.to_bits().hash(&mut h);
     }
     // Focus and activity are sent as the update's focus, not on nodes.
-    (e.state & SELECTED).hash(&mut h);
+    (shows_selected(e.kind) && e.state & SELECTED != 0).hash(&mut h);
     e.level.hash(&mut h);
     e.expanded.hash(&mut h);
     e.related.hash(&mut h);
@@ -565,11 +636,29 @@ fn content_hash(frame: &Frame, i: usize) -> u64 {
     h.finish()
 }
 
+/// Re-selecting the shown tab or the selected row rightly does nothing.
+fn shows_selected(kind: u32) -> bool {
+    matches!(kind, TAB | ROW)
+}
+
+/// The name of a node the walk gives no text.
+fn fallback_name(frame: &Frame, e: &Entry) -> &'static str {
+    match e.kind {
+        PANEL => EMPTY_PANEL,
+        OVERLAY => COMMAND_PALETTE,
+        TAB_STRIP => TABS,
+        LIST if frame.entries[e.parent as usize].kind == OVERLAY => COMMANDS,
+        LIST => WORKSPACES,
+        _ => "",
+    }
+}
+
 fn role(kind: u32) -> Role {
     match kind {
         WINDOW => Role::Window,
         WORKSPACE | CARD => Role::Group,
-        PANEL => Role::Pane,
+        // Pane is AXUnknown on macOS; Group reads as a group everywhere.
+        PANEL => Role::Group,
         TAB_STRIP => Role::TabList,
         TAB => Role::Tab,
         VIEW => Role::TabPanel,
@@ -578,24 +667,24 @@ fn role(kind: u32) -> Role {
         OVERLAY => Role::Dialog,
         LIST => Role::ListBox,
         ITEM => Role::ListBoxOption,
-        TILE => Role::Button,
+        TILE => Role::ListBoxOption,
         _ => Role::GenericContainer,
     }
 }
 
-/// Entry `i` as an AccessKit node.
 fn node(frame: &Frame, i: usize) -> Node {
     let e = &frame.entries[i];
     let mut node = Node::new(role(e.kind));
-    let name = frame.str(e.name);
+    let name = match frame.str(e.name) {
+        "" => fallback_name(frame, e),
+        name => name,
+    };
     if !name.is_empty() {
         node.set_label(name);
     }
     node.set_author_id(frame.str(e.id));
     let [x0, y0, x1, y1] = e.bounds.map(f64::from);
-    if e.kind != ITEM {
-        node.set_bounds(Rect { x0, y0, x1, y1 });
-    }
+    node.set_bounds(Rect { x0, y0, x1, y1 });
     let kids = frame.kids(e);
     if !kids.is_empty() {
         node.set_children(kids.iter().map(|&k| NodeId(frame.entries[k as usize].node)).collect::<Vec<_>>());
@@ -625,19 +714,12 @@ fn node(frame: &Frame, i: usize) -> Node {
             if e.level > 0 {
                 node.set_level(e.level as usize);
             }
-            if e.expanded > 0 {
-                node.set_expanded(e.expanded == 2);
+            if let Some(expanded) = e.expanded {
+                node.set_expanded(expanded);
             }
             node.add_action(Action::Click);
         }
-        ITEM => {
-            node.set_selected(selected);
-            node.add_action(Action::Click);
-        }
-        TILE => {
-            node.set_selected(selected);
-            node.add_action(Action::Click);
-        }
+        ITEM | TILE => node.add_action(Action::Click),
         _ => {}
     }
     node

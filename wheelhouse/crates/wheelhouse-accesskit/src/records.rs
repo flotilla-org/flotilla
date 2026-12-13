@@ -1,7 +1,12 @@
 //! The Placement Tree's records as C hands them over (`ingress.h`), read
 //! in place; docs/accessibility.md says what AccessKit makes of them.
+//! Copied from wheelhouse-ingress, not depended on: as a cdylib this crate
+//! would re-export the ingress's `#[no_mangle]` symbols next to its own.
 use std::fmt::{self, Write};
+use std::hash::Hasher;
+use std::ptr::null;
 use std::slice::from_raw_parts;
+use std::str::from_utf8;
 
 use wheelhouse_core::WorkspaceId;
 
@@ -13,7 +18,7 @@ pub struct Text {
 }
 
 impl Text {
-    pub const EMPTY: Text = Text { data: std::ptr::null(), len: 0 };
+    pub const EMPTY: Text = Text { data: null(), len: 0 };
 
     /// # Safety
     /// `data` valid for `len` bytes, for `'a`.
@@ -28,7 +33,7 @@ impl Text {
     /// # Safety
     /// As [`Text::bytes`].
     pub unsafe fn str<'a>(&self) -> Option<&'a str> {
-        std::str::from_utf8(self.bytes()).ok()
+        from_utf8(self.bytes()).ok()
     }
 
     pub fn borrow(s: &str) -> Text {
@@ -202,12 +207,9 @@ impl<'a> Parts<'a> {
 /// FNV-1a over `bytes`: a node's ID from its Automation ID, the same in
 /// every run, which a `HashMap`'s seeded hash isn't.
 pub fn node_id(bytes: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for &b in bytes {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
-    h
+    let mut h = Fnv::default();
+    h.write(bytes);
+    h.finish()
 }
 
 /// FNV-1a, for the hash each node's content is compared by.
@@ -220,7 +222,7 @@ impl Default for Fnv {
     }
 }
 
-impl std::hash::Hasher for Fnv {
+impl Hasher for Fnv {
     fn finish(&self) -> u64 {
         self.0
     }

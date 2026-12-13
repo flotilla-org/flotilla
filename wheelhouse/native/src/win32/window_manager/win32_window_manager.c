@@ -496,6 +496,14 @@ w32_wm_wnd_proc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
         result = DefWindowProcW(hwnd, uMsg, wParam, lParam);
       }break;
       
+      case WM_GETOBJECT:
+      {
+        if(w32_wm_get_object_hook == 0 || !w32_wm_get_object_hook(hwnd, wParam, lParam, &result))
+        {
+          result = DefWindowProcW(hwnd, uMsg, wParam, lParam);
+        }
+      }break;
+      
       case WM_ENTERSIZEMOVE:
       {
         w32_wm_resizing = 1;

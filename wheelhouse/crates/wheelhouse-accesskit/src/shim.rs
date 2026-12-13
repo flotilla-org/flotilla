@@ -1,14 +1,18 @@
-//! An adapter per native window, its tree, and the actions its assistive
-//! tool asks for, queued until the UI thread drains them
-//! (docs/accessibility.md).
-// Only Linux has an adapter to give the handlers to, so far (#948).
-#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
+//! Each window's adapter, and the actions its tool asks for, queued for the
+//! UI thread (docs/accessibility.md).
+// Platforms without an adapter never give the handlers to one.
+#![cfg_attr(not(any(target_os = "linux", target_os = "macos", target_os = "windows")), allow(dead_code))]
+use std::mem::swap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+#[cfg(test)]
+use accesskit::TreeId;
 use accesskit::{Action, ActionHandler, ActionRequest, ActivationHandler, DeactivationHandler, NodeId, Rect, TreeUpdate};
+#[cfg(target_os = "windows")]
+use accesskit_windows::LRESULT;
 
-use crate::platform::{Adapter, Native};
+use crate::platform::{Adapter, Events, Native};
 use crate::records::Record;
 use crate::tree::{Model, Route};
 
@@ -67,9 +71,11 @@ impl ActivationHandler for Activation {
     fn request_initial_tree(&mut self) -> Option<TreeUpdate> {
         self.shared.active.store(true, Ordering::Release);
         let mut model = self.shared.model();
+        // No frame has walked the window since a tool last came: one must.
+        let waits = model.is_empty();
         let tree = model.initial().or_else(|| self.at_once.then(|| model.update()));
         drop(model);
-        if tree.is_none() {
+        if waits {
             self.shared.awaiting.store(true, Ordering::Release);
         }
         self.queue.wake();
@@ -77,11 +83,15 @@ impl ActivationHandler for Activation {
     }
 }
 
+// Only AT-SPI says when a tool has left; AppKit and UI Automation don't.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub struct Deactivation(pub Arc<Shared>);
 
 impl DeactivationHandler for Deactivation {
     fn deactivate_accessibility(&mut self) {
         self.0.active.store(false, Ordering::Release);
+        // A tool that came and went before any frame walked: no frame is owed.
+        self.0.awaiting.store(false, Ordering::Release);
         self.0.model().clear();
     }
 }
@@ -142,12 +152,9 @@ impl Shim {
         self.windows.iter().any(|w| w.key == key)
     }
 
-    /// Gives the window `key`, whose Automation ID is `id`, an adapter, once.
-    /// Without one for its platform it has a tree but no tool reads it.
+    /// Gives the window `key`, not yet open, whose Automation ID is `id`, an
+    /// adapter. Without one for its platform it has a tree but no tool reads it.
     pub fn open(&mut self, key: u64, id: &str, native: Native) {
-        if self.has(key) {
-            return;
-        }
         let shared = self.shared_for(id);
         let adapter = Adapter::new(native, &shared, &self.queue, key);
         self.windows.push(Window { key, shared, adapter, place: None });
@@ -166,7 +173,6 @@ impl Shim {
         self.windows.push(Window { key, shared, adapter: None, place: None });
     }
 
-    /// Closes every window but `keys`, dropping their adapters.
     pub fn keep(&mut self, keys: &[u64]) {
         self.windows.retain(|w| keys.contains(&w.key));
     }
@@ -182,50 +188,55 @@ impl Shim {
         self.windows.iter().any(|w| w.shared.awaiting.load(Ordering::Acquire)) || !self.queue.lock().is_empty()
     }
 
-    /// Takes the window's place; the adapter hears only of a change.
-    pub fn place(&mut self, key: u64, place: Place) {
-        let Some(w) = self.window(key) else { return };
+    /// Takes the window's place; the adapter hears only of a change. The
+    /// caller raises the events once the shim is no longer borrowed.
+    pub fn place(&mut self, key: u64, place: Place) -> Option<Events> {
+        let w = self.window(key)?;
         if w.place == Some(place) {
-            return;
+            return None;
         }
         let was = w.place.replace(place);
-        if let Some(adapter) = w.adapter.as_mut() {
-            if was.is_none_or(|was| was.outer != place.outer || was.inner != place.inner) {
-                adapter.set_bounds(place.outer, place.inner);
-            }
-            if was.is_none_or(|was| was.focused != place.focused) {
-                adapter.set_focused(place.focused);
-            }
+        let adapter = w.adapter.as_mut()?;
+        if was.is_none_or(|was| was.outer != place.outer || was.inner != place.inner) {
+            adapter.set_bounds(place.outer, place.inner);
         }
+        if was.is_none_or(|was| was.focused != place.focused) {
+            return adapter.set_focused(place.focused);
+        }
+        None
     }
 
     /// Takes a frame's walk of the window while a tool wants its tree, and
     /// sends what changed. A frame that changed nothing allocates nothing.
+    /// The caller raises the events once the shim is no longer borrowed.
     ///
     /// # Safety
     /// The records, and all they point at, valid for the call.
-    pub unsafe fn update(&mut self, key: u64, records: &[Record]) {
-        let Some(w) = self.window(key) else { return };
+    pub unsafe fn update(&mut self, key: u64, records: &[Record]) -> Option<Events> {
+        let w = self.window(key)?;
         if !w.shared.active.load(Ordering::Acquire) {
-            return;
+            return None;
         }
         let moved = w.shared.model().take(records);
         let awaiting = w.shared.awaiting.swap(false, Ordering::AcqRel);
         if !(moved || awaiting) {
-            return;
+            return None;
         }
         // The adapter is locked first, then the model, as when it activates.
         let shared = &w.shared;
         match w.adapter.as_mut() {
             Some(adapter) => adapter.update(|| shared.model().update()),
-            None => drop(shared.model().update()),
+            None => {
+                drop(shared.model().update());
+                None
+            }
         }
     }
 
     /// Routes each queued action, oldest first, by its node's Automation
     /// ID; one on a node that has gone is dropped.
     pub fn drain(&mut self, mut route: impl FnMut(Route<'_>, bool)) {
-        std::mem::swap(&mut *self.queue.lock(), &mut self.draining);
+        swap(&mut *self.queue.lock(), &mut self.draining);
         for request in self.draining.drain(..) {
             let Some(w) = self.windows.iter().find(|w| w.key == request.window) else { continue };
             let model = w.shared.model();
@@ -235,11 +246,25 @@ impl Shim {
         }
     }
 
+    /// The window's answer to `WM_GETOBJECT`, if AccessKit gives one. The
+    /// shim is no longer borrowed when the caller turns it into an
+    /// `LRESULT`, which may send the window another.
+    #[cfg(target_os = "windows")]
+    pub fn get_object(&mut self, key: u64, wparam: usize, lparam: isize) -> Option<impl Into<LRESULT> + use<>> {
+        self.window(key)?.adapter.as_mut()?.get_object(wparam, lparam)
+    }
+
     /// Activates the window as its adapter would when a tool comes.
     #[cfg(test)]
-    pub fn activate(&self, key: u64) -> Option<TreeUpdate> {
+    pub fn activate(&self, key: u64, at_once: bool) -> Option<TreeUpdate> {
         let w = self.windows.iter().find(|w| w.key == key)?;
-        Activation { shared: Arc::clone(&w.shared), queue: Arc::clone(&self.queue), at_once: false }.request_initial_tree()
+        Activation { shared: Arc::clone(&w.shared), queue: Arc::clone(&self.queue), at_once }.request_initial_tree()
+    }
+
+    #[cfg(test)]
+    pub fn deactivate(&self, key: u64) {
+        let Some(w) = self.windows.iter().find(|w| w.key == key) else { return };
+        Deactivation(Arc::clone(&w.shared)).deactivate_accessibility();
     }
 
     /// Asks for `action` on `node`, as the window's adapter would.
@@ -247,7 +272,7 @@ impl Shim {
     pub fn ask(&self, window: u64, node: NodeId, action: Action) {
         Actions { window, queue: Arc::clone(&self.queue) }.do_action(ActionRequest {
             action,
-            target_tree: accesskit::TreeId::ROOT,
+            target_tree: TreeId::ROOT,
             target_node: node,
             data: None,
         });

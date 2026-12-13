@@ -958,6 +958,17 @@ class IngressTests(unittest.TestCase):
         self.assertEqual(kinds, ['snapshot', 'placement'])
         connection.close()
 
+    @unittest.skipUnless(os.environ.get('WHEELHOUSE_TEST_BINARY'), 'native executable not selected')
+    def test_a_table_views_tab_has_a_name(self):
+        # open_table with no table yet (the canned tables' picker) and with
+        # one: either way the tab says something, and its node is named by it.
+        for name, arg in (('table-none', '--table:'), ('table-records', '--table:records')):
+            with self.subTest(arg=arg):
+                path, workspace, _ = self.start_automation(name, arg)
+                tab = 'workspace/%s/view/u:3/tab' % workspace
+                node = self.node(self.placed(path, [tab])['nodes'], tab)
+                self.assertTrue(node.get('name'), node)
+
     def image(self, path, target, accept=None):
         """GETs an image: the status, then for a 200 its pixels (decode_png's,
         or the bytes of another format) and its metadata, else no pixels and

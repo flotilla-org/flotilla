@@ -94,6 +94,17 @@
 }
 @end
 
+@implementation MAC_WM_NSWindow
+// AppKit keeps keyboard focus on the window, so a tool asks it: the content
+// view (AccessKit's) says which node has focus. AccessKit names none when
+// focus is the tree's root, the window, so then the window answers itself.
+- (id)accessibilityFocusedUIElement
+{
+  id element = [[self contentView] accessibilityFocusedUIElement];
+  return element != 0 ? element : self;
+}
+@end
+
 @implementation MAC_WM_ContentView
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender
 {
@@ -997,10 +1008,10 @@ wm_window_open(Rng2F32 rect, WM_WindowFlags flags, String8 title)
   {
     style_mask |= NSWindowStyleMaskFullSizeContentView;
   }
-  window->ns_window = [[NSWindow alloc] initWithContentRect:ns_rect
-                                                   styleMask:style_mask
-                                                     backing:NSBackingStoreBuffered
-                                                       defer:NO];
+  window->ns_window = [[MAC_WM_NSWindow alloc] initWithContentRect:ns_rect
+                                                           styleMask:style_mask
+                                                             backing:NSBackingStoreBuffered
+                                                               defer:NO];
   window->chrome_mode = chrome_mode;
   window->custom_border = custom_border;
   window->delegate = [MAC_WM_WindowDelegate new];
@@ -1329,6 +1340,17 @@ wm_backing_scale_from_window(WM_Window handle)
 internal void
 wm_window_presented(WM_Window handle)
 {
+}
+
+// The window's MAC_WM_ContentView, which AccessKit subclasses to answer
+// for the window (docs/accessibility.md). Nothing may observe the view with
+// key-value observing before AccessKit subclasses it: its adapter panics on
+// a view so observed, which aborts the app across the FFI.
+internal void *
+mac_wm_content_view(WM_Window handle)
+{
+  MAC_WM_Window *window = mac_wm_window_from_handle(handle);
+  return window != 0 ? (void *)[window->ns_window contentView] : 0;
 }
 
 internal NSView *

@@ -1,13 +1,16 @@
 //! The model's trees, read back through `accesskit_consumer` as a platform
 //! adapter would apply them.
-use accesskit::{Action, NodeId, Role, TreeId, TreeUpdate};
-use accesskit_consumer::{NodeRef, Tree, TreeChangeHandler};
+use std::collections::HashSet;
+
+use accesskit::{Action, Node, NodeId, Point, Role, TreeId, TreeUpdate};
+use accesskit_consumer::{FilterResult, NodeRef, Tree, TreeChangeHandler};
 use hegel::generators as gs;
 use hegel::TestCase;
 
 use super::*;
 use crate::fixture::{draw_window, example, Tab, Walk, Window};
-use crate::records::Parts;
+use crate::records::{Parts, OWNER_WORKSPACE};
+use wheelhouse_core::WorkspaceId;
 
 struct Ignore;
 
@@ -19,8 +22,8 @@ impl TreeChangeHandler for Ignore {
 }
 
 /// Every node reachable from the root: its ID, its node, and its parent's ID.
-fn dump(tree: &Tree) -> Vec<(NodeId, accesskit::Node, Option<NodeId>)> {
-    fn walk(node: NodeRef<'_>, out: &mut Vec<(NodeId, accesskit::Node, Option<NodeId>)>) {
+fn dump(tree: &Tree) -> Vec<(NodeId, Node, Option<NodeId>)> {
+    fn walk(node: NodeRef<'_>, out: &mut Vec<(NodeId, Node, Option<NodeId>)>) {
         out.push((node.locate().0, node.data().clone(), node.parent().map(|p| p.locate().0)));
         for child in node.children() {
             walk(child, out);
@@ -45,19 +48,13 @@ fn full(window: &Window) -> (Model, TreeUpdate) {
     (model, update)
 }
 
-// The issue's role table: every annotated kind maps to its role, under the
-// parent the Placement Tree gives it, except that a panel's tab strip is
-// read first in its panel (as the Placement Tree nests it too). A section
-// drawn in two pieces is one node. A tab controls its View and the View is
-// labelled by it. The palette is a dialog holding a list box of its items,
-// a repeated item kept apart; the highlighted item is selected and, with
-// the palette open, has focus. Bounds are in the window's pixels: points
-// times its scale.
+// The role table (docs/accessibility.md, "Nodes"), the tab strip read first
+// in its panel.
 #[test]
 fn every_kind_maps_to_its_role_under_its_parent() {
     let window = example();
     let w = window.id_string();
-    let ws = format!("workspace/{}", wheelhouse_core::WorkspaceId::from_bytes([9; 16]));
+    let ws = format!("workspace/{}", WorkspaceId::from_bytes([9; 16]));
     let (_, update) = full(&window);
     let tree = Tree::new(update, true);
     let node = |id: &str| by_author(&tree, id);
@@ -67,7 +64,7 @@ fn every_kind_maps_to_its_role_under_its_parent() {
     let panel = format!("{ws}/panel/1");
     let cases = [
         (ws.clone(), Role::Group, Some(w.clone())),
-        (panel.clone(), Role::Pane, Some(ws.clone())),
+        (panel.clone(), Role::Group, Some(ws.clone())),
         (format!("{panel}/tabs"), Role::TabList, Some(panel.clone())),
         (format!("{ws}/view/u:1/tab"), Role::Tab, Some(format!("{panel}/tabs"))),
         (format!("{ws}/view/u:2"), Role::TabPanel, Some(panel.clone())),
@@ -77,7 +74,8 @@ fn every_kind_maps_to_its_role_under_its_parent() {
         (format!("{w}/overlay/query"), Role::Dialog, Some(w.clone())),
         (format!("{w}/overlay/query/items"), Role::ListBox, Some(format!("{w}/overlay/query"))),
         (format!("{w}/overlay/query/item/command/close_tab"), Role::ListBoxOption, Some(format!("{w}/overlay/query/items"))),
-        (format!("{w}/overview/tile/{}", wheelhouse_core::WorkspaceId::from_bytes([10; 16])), Role::Button, Some(w.clone())),
+        (format!("{w}/overview"), Role::ListBox, Some(w.clone())),
+        (format!("{w}/overview/tile/{}", WorkspaceId::from_bytes([10; 16])), Role::ListBoxOption, Some(format!("{w}/overview"))),
     ];
     for (id, role, up) in &cases {
         assert_eq!((node(id).role(), parent(id)), (*role, up.clone()), "{id}");
@@ -93,6 +91,8 @@ fn every_kind_maps_to_its_role_under_its_parent() {
     assert!(tab.is_selected() == Some(true) && node(&format!("{ws}/view/u:1/tab")).is_selected() == Some(false));
     assert_eq!(tab.data().controls(), [node(&format!("{ws}/view/u:2")).locate().0]);
     assert_eq!(node(&format!("{ws}/view/u:2")).labelled_by().next().map(|n| n.locate().0), Some(tab.locate().0));
+    // A panel the walk leaves unnamed takes its selected tab's name.
+    assert_eq!(node(&panel).label(), tab.label());
     // Rows: level from depth, and a disclosure's state.
     let group = node(&format!("{w}/section/.section:workspaces/row/1:a"));
     let work = node(&format!("{w}/section/.section:workspaces/row/1:b"));
@@ -106,19 +106,26 @@ fn every_kind_maps_to_its_role_under_its_parent() {
     assert_eq!(tree.state().focus().map(|f| f.data().author_id().unwrap().to_owned()), Some(item("close_tab")));
 }
 
-// Focus follows the Placement Tree: without the palette, the focused View;
-// without a focused View, the active panel... and the window when nothing
-// holds it.
+// Focus follows the Placement Tree: the palette's highlighted item, else
+// the palette; without the palette, the current workspace's tile while the
+// overview shows; then the focused View; without a focused View, the
+// active panel... and the window when nothing holds it.
 #[test]
 fn focus_follows_the_focused_and_active_state() {
     let mut window = example();
-    window.palette = None;
-    let ws = format!("workspace/{}", wheelhouse_core::WorkspaceId::from_bytes([9; 16]));
+    let w = window.id_string();
+    let ws = format!("workspace/{}", WorkspaceId::from_bytes([9; 16]));
     let focus = |window: &Window| {
         let (_, update) = full(window);
         let tree = Tree::new(update, true);
         tree.state().focus().map(|f| f.data().author_id().unwrap().to_owned())
     };
+    assert_eq!(focus(&window), Some(format!("{w}/overlay/query/item/command/close_tab")));
+    window.palette.as_mut().unwrap().highlighted = None;
+    assert_eq!(focus(&window), Some(format!("{w}/overlay/query")));
+    window.palette = None;
+    assert_eq!(focus(&window), Some(format!("{w}/overview/tile/{ws_id}", ws_id = WorkspaceId::from_bytes([9; 16]))));
+    window.tiles.clear();
     assert_eq!(focus(&window), Some(format!("{ws}/view/u:2")));
     window.panels[0].tabs.clear();
     assert_eq!(focus(&window), Some(format!("{ws}/panel/1")));
@@ -181,7 +188,7 @@ fn node_ids_are_their_automation_ids_hashed(tc: TestCase) {
     let (_, update) = full(&window);
     let tree = Tree::new(update, true);
     let nodes = dump(&tree);
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     for (id, node, _) in &nodes {
         let author = node.author_id().unwrap();
         assert_eq!(id.0, node_id(author.as_bytes()), "{author}");
@@ -196,6 +203,7 @@ fn node_ids_are_their_automation_ids_hashed(tc: TestCase) {
 fn a_changed_name_or_selected_tab_sends_only_that() {
     let mut window = example();
     window.palette = None;
+    window.tiles.clear();
     window.panels[0].tabs.push(Tab { key: "u:3".into(), label: "logs".into() });
     let (mut model, _) = full(&window);
     let sent = |model: &mut Model, window: &Window| {
@@ -205,7 +213,7 @@ fn a_changed_name_or_selected_tab_sends_only_that() {
         ids.sort();
         ids
     };
-    let ws = format!("workspace/{}", wheelhouse_core::WorkspaceId::from_bytes([9; 16]));
+    let ws = format!("workspace/{}", WorkspaceId::from_bytes([9; 16]));
     window.panels[0].tabs[2].label = "log".into();
     assert_eq!(sent(&mut model, &window), [format!("{ws}/view/u:3/tab")]);
     // The selected View is the only one placed: selecting u:1 swaps it in.
@@ -221,6 +229,19 @@ fn a_changed_name_or_selected_tab_sends_only_that() {
     assert_eq!((update.nodes.len(), update.focus), (0, NodeId(node_id(window.id_string().as_bytes()))));
 }
 
+// The palette's highlight is focus, not a node's state: moving it sends
+// only the update's new focus.
+#[test]
+fn moving_the_highlight_sends_no_node() {
+    let mut window = example();
+    let (mut model, _) = full(&window);
+    window.palette.as_mut().unwrap().highlighted = Some(0);
+    assert!(model.take(&Walk::of(&window).records));
+    let update = model.update();
+    let item = format!("{}/overlay/query/item/command/split_panel", window.id_string());
+    assert_eq!((update.nodes.len(), update.focus), (0, NodeId(node_id(item.as_bytes()))));
+}
+
 // Actions route by Automation ID: a tab's Click or Focus selects its View
 // in its panel; a panel's focuses it, as a View's focuses its panel; a
 // row's Click activates it, an item's runs it by key in its overlay, a
@@ -232,22 +253,24 @@ fn actions_route_by_automation_id() {
     let (model, _) = full(&window);
     let id = |s: &str| NodeId(node_id(s.as_bytes()));
     let w = window.id_string();
-    let ws = format!("workspace/{}", wheelhouse_core::WorkspaceId::from_bytes([9; 16]));
-    let panel = Parts { owner: crate::records::OWNER_WORKSPACE, id: [9; 16], number: 1, ..Parts::default() };
-    let view = |key| Parts { owner: crate::records::OWNER_WORKSPACE, id: [9; 16], key, ..Parts::default() };
+    let ws = format!("workspace/{}", WorkspaceId::from_bytes([9; 16]));
+    let panel = Parts { owner: OWNER_WORKSPACE, id: [9; 16], number: 1, ..Parts::default() };
+    let view = |key| Parts { owner: OWNER_WORKSPACE, id: [9; 16], key, ..Parts::default() };
     let tab = format!("{ws}/view/u:1/tab");
     for action in [Action::Click, Action::Focus] {
         assert_eq!(model.route(id(&tab), action), Some(Route::SelectTab { view: view("u:1"), panel }));
         assert_eq!(model.route(id(&format!("{ws}/panel/1")), action), Some(Route::FocusPanel { panel }));
-        assert_eq!(model.route(id(&format!("{ws}/view/u:2")), action), Some(Route::FocusPanel { panel }));
     }
+    let shown = id(&format!("{ws}/view/u:2"));
+    assert_eq!(model.route(shown, Action::Focus), Some(Route::FocusPanel { panel }));
+    assert_eq!(model.route(shown, Action::Click), None);
     let row = format!("{w}/section/.section:workspaces/row/1:b");
     let row_parts = Parts { id: [1; 16], key: ".section:workspaces", row: "1:b", ..Parts::default() };
     assert_eq!(model.route(id(&row), Action::Click), Some(Route::ActivateRow { row: row_parts }));
     let overlay = Parts { id: [1; 16], key: "query", ..Parts::default() };
     let repeat = format!("{w}/overlay/query/item/command/split_panel#2");
     assert_eq!(model.route(id(&repeat), Action::Click), Some(Route::RunItem { overlay, item: "command/split_panel" }));
-    let tile = format!("{w}/overview/tile/{}", wheelhouse_core::WorkspaceId::from_bytes([10; 16]));
+    let tile = format!("{w}/overview/tile/{}", WorkspaceId::from_bytes([10; 16]));
     let tile_parts = Parts { id: [1; 16], other: [10; 16], ..Parts::default() };
     assert_eq!(model.route(id(&tile), Action::Click), Some(Route::OpenWorkspace { tile: tile_parts }));
     for node in [&row, &repeat, &tile] {
@@ -256,4 +279,95 @@ fn actions_route_by_automation_id() {
     assert_eq!(model.route(id(&tab), Action::ScrollDown), None);
     assert_eq!(model.route(id(&format!("{ws}/view/u:9/tab")), Action::Click), None);
     assert_eq!(model.route(id(&format!("{w}/section/.section:workspaces")), Action::Click), None);
+}
+
+// Every node a route takes Click on can be reached by a tool, as
+// accesskit_windows 0.35.3 exposes it: Invoke for an invocable node, or
+// SelectionItem (whose Select is a Click) for a selectable one in a role
+// that has it. A selected Button has neither, as tiles once were. A node
+// that is focused, or is the current workspace's tile, is invocable: UI
+// Automation sends no Click for a Select on a node already selected.
+#[hegel::test(test_cases = 50)]
+fn every_clickable_node_is_invocable_or_selectable(tc: TestCase) {
+    const SELECTION_ITEM: [Role; 5] = [Role::ListBoxOption, Role::ListItem, Role::MenuListOption, Role::Tab, Role::TreeItem];
+    let window = draw_window(&tc, 1);
+    let (model, update) = full(&window);
+    let tree = Tree::new(update, true);
+    let all = |_: &NodeRef| FilterResult::Include;
+    let focus = tree.state().focus().map(|f| f.locate().0);
+    let current = format!("{}/overview/tile/{}", window.id_string(), WorkspaceId::from_bytes([window.workspace; 16]));
+    for (id, node, _) in dump(&tree) {
+        if model.route(id, Action::Click).is_none() {
+            continue;
+        }
+        assert!(node.supports_action(Action::Click), "{:?}", node.author_id());
+        let n = tree.state().node_by_tree_local_id(id, TreeId::ROOT).unwrap();
+        if focus == Some(n.locate().0) || node.author_id() == Some(current.as_str()) {
+            assert!(n.is_invocable(&all), "{:?}, focused or current, can't be invoked", node.author_id());
+        }
+        let reachable = n.is_invocable(&all) || (n.is_selectable() && SELECTION_ITEM.contains(&n.role()));
+        assert!(reachable, "{:?} as {:?} can't be reached", node.author_id(), n.role());
+    }
+}
+
+// Every node has a name a screen reader can say: its own, or for a View
+// its tab's. One the walk gives no text has its kind's. A Detached Card
+// is left out: the walk gives it no text and it has no name yet.
+#[hegel::test(test_cases = 50)]
+fn every_node_has_a_name(tc: TestCase) {
+    let window = draw_window(&tc, 1);
+    let (_, update) = full(&window);
+    let tree = Tree::new(update, true);
+    for (id, node, _) in dump(&tree) {
+        if node.author_id().is_some_and(|a| a.contains("/card/")) {
+            continue;
+        }
+        let n = tree.state().node_by_tree_local_id(id, TreeId::ROOT).unwrap();
+        let named = n.label().is_some_and(|l| !l.is_empty()) || n.labelled_by().next().is_some();
+        assert!(named, "{:?} as {:?} has no name", node.author_id(), n.role());
+    }
+}
+
+// Every node's bounds hold its children's, as the Placement Tree nests
+// them: a panel holds the tab strip drawn above its body, and a workspace
+// is where its panels are, not the whole window its box spans. Every node
+// has an area, so a tool that goes by position (VoiceOver's cursor) has
+// somewhere to go: a palette item has its list's.
+#[hegel::test(test_cases = 50)]
+fn every_node_holds_its_childrens_bounds(tc: TestCase) {
+    let window = draw_window(&tc, 1);
+    let (_, update) = full(&window);
+    let tree = Tree::new(update, true);
+    for (id, node, _) in dump(&tree) {
+        let outer = node.bounds().unwrap_or_else(|| panic!("{:?} has no bounds", node.author_id()));
+        assert!(outer.x1 > outer.x0 && outer.y1 > outer.y0, "{:?} {outer:?} has no area", node.author_id());
+        let n = tree.state().node_by_tree_local_id(id, TreeId::ROOT).unwrap();
+        for child in n.children() {
+            let inner = child.data().bounds().unwrap();
+            let holds = outer.x0 <= inner.x0 && outer.y0 <= inner.y0 && outer.x1 >= inner.x1 && outer.y1 >= inner.y1;
+            assert!(holds, "{:?} {outer:?} doesn't hold {:?} {inner:?}", node.author_id(), child.data().author_id());
+        }
+    }
+}
+
+// A tool's hit test finds what is drawn there: a row at its centre, not
+// the workspace drawn after the sidebar; a tab at its centre, not its panel.
+#[test]
+fn a_hit_test_finds_the_row_or_tab_under_it() {
+    let window = example();
+    let w = window.id_string();
+    let ws = format!("workspace/{}", WorkspaceId::from_bytes([9; 16]));
+    let (_, update) = full(&window);
+    let tree = Tree::new(update, true);
+    let all = |_: &NodeRef| FilterResult::Include;
+    let rows = window.rows.iter().map(|r| format!("{w}/section/.section:workspaces/row/{}", r.key));
+    let tabs = window.panels.iter().flat_map(|p| p.tabs.iter().map(|t| format!("{ws}/view/{}/tab", t.key)));
+    let ids: Vec<String> = rows.chain(tabs).collect();
+    assert!(ids.len() >= 4);
+    for id in ids {
+        let b = by_author(&tree, &id).data().bounds().unwrap();
+        let centre = Point { x: (b.x0 + b.x1) / 2.0, y: (b.y0 + b.y1) / 2.0 };
+        let hit = tree.state().root().node_at_point(centre, &all).and_then(|n| n.data().author_id().map(str::to_owned));
+        assert_eq!(hit.as_deref(), Some(id.as_str()), "at {centre:?}");
+    }
 }

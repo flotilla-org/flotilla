@@ -89,6 +89,11 @@ struct MAC_WM_FileDropNode
 - (void)macLiveResizeStopDisplayLink;
 @end
 
+// Wheelhouse's own window class: it asks its content view which
+// accessibility element has focus, as keyboard focus stays on the window.
+@interface MAC_WM_NSWindow : NSWindow
+@end
+
 @interface MAC_WM_ContentView : NSView<NSDraggingDestination>
 {
 @public
@@ -200,6 +205,7 @@ internal Rng2F32 mac_wm_rect_from_ns_rect(NSRect rect);
 internal Vec2F32 mac_wm_client_pos_from_ns_point(MAC_WM_Window *window, NSPoint point);
 internal Vec2F32 mac_wm_client_pos_from_event(MAC_WM_Window *window, NSEvent *event);
 internal NSView *mac_wm_render_view(MAC_WM_Window *window);
+internal void *mac_wm_content_view(WM_Window handle);
 // Whether a popup takes the pointer at a point on the screen (AppKit's
 // coordinates); where it doesn't, it ignores mouse events.
 internal B32 mac_wm_popup_takes_pointer_at(MAC_WM_Window *popup, NSPoint screen_point);

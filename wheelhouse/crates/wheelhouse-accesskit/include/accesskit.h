@@ -4,13 +4,8 @@
 #include <stdint.h>
 #include "ingress.h"
 
-// The AccessKit shim (crates/wheelhouse-accesskit; docs/accessibility.md).
-// Each native window gets one adapter (open), and its tree from the
-// Placement Tree's records of its walk (update), sent only while an
-// assistive tool wants it (active) and only as far as it changed. wake runs
-// on any thread when a tool connects or asks for an action: it must only
-// wake the UI loop, whose next frame then sees pending. Every other call is
-// on the UI thread.
+// The AccessKit shim (docs/accessibility.md). wake runs on any thread and
+// must only wake the UI loop; every other call is on the UI thread.
 typedef struct WheelhouseAccessKit WheelhouseAccessKit;
 extern WheelhouseAccessKit *wheelhouse_accesskit_new(void (*wake)(void));
 extern void wheelhouse_accesskit_free(WheelhouseAccessKit *);
@@ -39,12 +34,8 @@ extern void wheelhouse_accesskit_place(WheelhouseAccessKit *, uint64_t key, cons
 // The window's walk, as the Placement Tree has it (ingress.h); it need last
 // only the call. A walk that doesn't start at the window is ignored.
 extern void wheelhouse_accesskit_update(WheelhouseAccessKit *, uint64_t key, const WheelhouseIngressPlacementNode *, size_t count);
-// Each queued Focus or Click, routed by its node's Automation ID: a tab's
-// selects its View (node, the View, in panel); a panel's, or a View's,
-// focuses the panel (node); a row's activates it (node); an overlay item's
-// runs it (item, the key, in the overlay node); a tile's shows its
-// workspace (node). focus says it was Focus, not Click. An action on a node
-// that has gone is dropped. Its texts last only the call.
+// A queued Focus or Click, routed (docs/accessibility.md, "Actions"). Its
+// texts last only the call.
 #define WHEELHOUSE_ACCESSKIT_SELECT_TAB 1u
 #define WHEELHOUSE_ACCESSKIT_FOCUS_PANEL 2u
 #define WHEELHOUSE_ACCESSKIT_ACTIVATE_ROW 3u
@@ -57,7 +48,13 @@ typedef struct {
   WheelhouseIngressAutomationId panel;
   WheelhouseIngressText item;
 } WheelhouseAccessKitAction;
-// route runs with the window's tree locked: it must not call
-// wheelhouse_accesskit_* for that window.
+#if defined(_WIN32)
+// WM_GETOBJECT for the window key, from its window procedure: 1 and the
+// result in out when answered, else 0, for DefWindowProc. It is not answered
+// when it comes during another wheelhouse_accesskit_* call.
+extern uint32_t wheelhouse_accesskit_get_object(WheelhouseAccessKit *, uint64_t key, uintptr_t wparam, intptr_t lparam, intptr_t *out);
+#endif
+// route runs inside the shim: a wheelhouse_accesskit_* call it makes is
+// refused, and does nothing or answers 0.
 extern void wheelhouse_accesskit_drain(WheelhouseAccessKit *, void (*route)(void *, const WheelhouseAccessKitAction *), void *);
 #endif

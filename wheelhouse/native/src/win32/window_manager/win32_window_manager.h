@@ -105,6 +105,10 @@ struct W32_WM_State
 global W32_WM_State *w32_wm_state = 0;
 global WM_EventList w32_wm_event_list = {0};
 global Arena *w32_wm_event_arena = 0;
+// Answers WM_GETOBJECT for an accessibility layer (docs/accessibility.md):
+// whether it did, with its result. Unset, or not answered, DefWindowProc does.
+typedef B32 W32_WM_GetObjectHook(HWND hwnd, WPARAM wparam, LPARAM lparam, LRESULT *result);
+global W32_WM_GetObjectHook *w32_wm_get_object_hook = 0;
 global B32 w32_wm_resizing = 0;
 global B32 w32_wm_new_window_custom_border = 0;
 global Arena *w32_wm_selection_arena = 0;

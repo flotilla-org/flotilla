@@ -103,6 +103,9 @@ if "%cleat%"=="1" (
 )
 
 set core_link=
+rem AccessKit (#948) is on unless WHEELHOUSE_ACCESSKIT=0.
+set accesskit_package=
+if not "%WHEELHOUSE_ACCESSKIT%"=="0" set accesskit_package=-p wheelhouse-accesskit
 if "%wheelhouse%"=="1" (
   rem The core and the ingress are members of this repo's Cargo workspace (#440).
   if not "%WHEELHOUSE_ANDAMENTO_DIR%"=="" echo build.bat: ignoring WHEELHOUSE_ANDAMENTO_DIR: the core is in this repo now ^(#440^) 1>&2
@@ -116,11 +119,13 @@ if "%wheelhouse%"=="1" (
   for %%i in ("!core_target_dir!") do set "core_target_dir=%%~fi"
   set core_lib_dir=!core_target_dir!\!core_target!\!cargo_profile!
   rem DAILY_DRIVER_WATCHER: daily-driver.py relies on this build including the native git watcher.
-  cargo build --manifest-path "!core_manifest!" -p wheelhouse-ffi -p wheelhouse-ingress -p wheelhouse-git-watcher --locked --target !core_target! --target-dir "!core_target_dir!" !cargo_profile_flags! || exit /b 1
+  cargo build --manifest-path "!core_manifest!" -p wheelhouse-ffi -p wheelhouse-ingress !accesskit_package! -p wheelhouse-git-watcher --locked --target !core_target! --target-dir "!core_target_dir!" !cargo_profile_flags! || exit /b 1
   rem binnacle.h comes with the binnacle-ffi the core links (#506).
   for /f "delims=" %%i in ('python "%root%tools\binnacle-include.py"') do set binnacle_include=%%i
   set auto_compile_flags=!auto_compile_flags! -I"%root%crates\wheelhouse-ffi\include" -I"%root%crates\wheelhouse-ingress\include" -I"!binnacle_include!"
   set core_link="!core_lib_dir!\wheelhouse_ffi.dll.lib" "!core_lib_dir!\wheelhouse_ingress.dll.lib"
+  if defined accesskit_package set auto_compile_flags=!auto_compile_flags! -DWHEELHOUSE_ACCESSKIT=1 -I"%root%crates\wheelhouse-accesskit\include"
+  if defined accesskit_package set core_link=!core_link! "!core_lib_dir!\wheelhouse_accesskit.dll.lib"
   python tools\embed-sidebar-fixture.py || exit /b 1
 )
 
@@ -263,6 +268,7 @@ if "%wheelhouse%"=="1" if "%cleat%"=="1" for %%f in (conpty.dll OpenConsole.exe 
 )
 if "%wheelhouse%"=="1" copy /y "!core_lib_dir!\wheelhouse_ffi.dll" . >nul
 if "%wheelhouse%"=="1" copy /y "!core_lib_dir!\wheelhouse_ingress.dll" . >nul
+if "%wheelhouse%"=="1" if defined accesskit_package copy /y "!core_lib_dir!\wheelhouse_accesskit.dll" . >nul
 if "%wheelhouse%"=="1" copy /y "!jackstay_lib_dir!\jackstay.dll" . >nul || (echo [ERROR] copying jackstay.dll failed && exit /b 1)
 popd
 
