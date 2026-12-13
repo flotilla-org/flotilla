@@ -112,7 +112,7 @@ pub struct ProviderFailure {
     /// The record whose change could answer what the try waited on (#4800), such as a request to
     /// another role: the failure says nothing about the resource, so it is not counted, and it is
     /// tried again once that record changes.
-    pub awaiting: Option<Identity>,
+    pub awaiting: Option<Box<Identity>>,
 }
 
 impl ProviderFailure {
@@ -129,7 +129,7 @@ impl ProviderFailure {
 
     /// A try waiting on `record` (#4800): not counted, and tried again once `record` changes.
     pub fn awaiting(cause: Cause, record: Identity) -> Self {
-        Self { cause, retryable: true, retry_at: None, unreached: None, awaiting: Some(record) }
+        Self { cause, retryable: true, retry_at: None, unreached: None, awaiting: Some(Box::new(record)) }
     }
 }
 
@@ -1055,7 +1055,7 @@ where
             if let Some(at) = scheduled {
                 runner.retry_at(name, at);
             }
-            runner.when_record_changes(name, record);
+            runner.when_record_changes(name, *record);
             return true;
         }
         match judge::<K>(state) {

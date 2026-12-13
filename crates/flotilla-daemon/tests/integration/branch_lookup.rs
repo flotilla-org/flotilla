@@ -6,15 +6,16 @@ use std::time::Duration;
 
 use flotilla_daemon_testkit::daemon::TestDaemon;
 use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FULFILMENT_KIND};
-use flotilla_resources::{Checkout, CheckoutPhase, ResourceObject};
+use flotilla_resources::{Checkout, CheckoutPhase, ResourceObject, Vessel, VesselPhase};
 
 /// How long the dummy forge takes to look a branch up: longer than the checkout's backoffs reach
 /// in that time, within the harness's wait.
 const LOOKUP: Duration = Duration::from_secs(5 * 60);
 
 // #4800: a checkout whose new branch the forge observer has not looked up yet says so in its
-// status, naming the observer and its request, rather than nothing; once the observer answers,
-// the checkout is made. The answer, not a timer, moves it on: the wait outlasts every backoff.
+// status, naming the observer and its request, rather than nothing, and so does the vessel that
+// waits on it; once the observer answers, the checkout is made. The answer, not a timer, moves it
+// on: the wait outlasts every backoff.
 #[tokio::test(start_paused = true)]
 async fn a_checkout_waiting_on_its_branch_lookup_says_so_until_it_is_answered() {
     let daemon = TestDaemon::builder().change_request(&format!("branch_lookup_ms = {}", LOOKUP.as_millis())).start().await;
@@ -30,6 +31,17 @@ async fn a_checkout_waiting_on_its_branch_lookup_says_so_until_it_is_answered() 
     assert_eq!(status.phase, CheckoutPhase::Pending);
     assert!(message.contains("validate checkout branch") && message.contains("role:forge-observer/message:"), "{message}");
     assert!(message.contains("serving and has not answered it"), "{message}");
+    // The vessel, which waits on its checkouts before any environment is made, names the checkout
+    // and what that waits on.
+    let checkout = waiting.metadata.name.clone();
+    daemon
+        .wait("the vessel says which checkout it waits on", |vessel: &ResourceObject<Vessel>| {
+            vessel.status.as_ref().is_some_and(|status| {
+                status.phase == VesselPhase::Provisioning
+                    && status.message.as_deref().is_some_and(|message| message.contains(&checkout) && message.contains("forge observer"))
+            })
+        })
+        .await;
 
     daemon
         .wait("the checkout made once its branch is looked up", |checkout: &ResourceObject<Checkout>| {
