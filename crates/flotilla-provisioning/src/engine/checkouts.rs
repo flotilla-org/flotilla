@@ -30,7 +30,10 @@ use flotilla_resources::{
 use flotilla_schema::{ChangeItem, Identity, Kind, NewChange, Ref, Text, Timestamp};
 use flotilla_schema_sqlite::StoreHandle;
 use flotilla_state_machines::{
-    machines::convoy::{Convoy as EngineConvoy, ConvoyLabel},
+    machines::{
+        convoy::{Convoy as EngineConvoy, ConvoyLabel},
+        lifecycle::LifecycleState,
+    },
     Resource, StateValue,
 };
 
@@ -296,7 +299,13 @@ impl EngineCheckouts {
     /// `view` as a reader sees it, with its launch's facts; its inspection is not read.
     fn launch(&self, read: &Reading, view: View<CheckoutKind>) -> Result<CheckoutLaunch, ReadError> {
         let degraded = read.get::<CheckoutFacts>(&view.name, &view.home).and_then(|found| found.value.degraded.clone());
+        // An uncounted try's cause stands on a launch with no counted failure: what it waits on.
+        let waiting = match &view.state {
+            LifecycleState::Requested { failures: 0, last_failure: Some(last) } => Some(last.cause.detail.to_string()),
+            _ => None,
+        };
         Ok(CheckoutLaunch {
+            waiting,
             requested_at: view.created,
             reading: view.judgement.reading(),
             spec: spec_of(&view.request),
