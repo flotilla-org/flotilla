@@ -5,12 +5,16 @@
 //! view, a user's saved layout is another, and [`Layout::layered`] lays the
 //! second over the first.
 //!
-//! As JSON it is version 2 of the web's `Layout` (`web/src/layout.ts`),
+//! It also holds the table's charts, each a Chart Spec with an `id`
+//! ([`chart`]).
+//!
+//! As JSON it is version 3 of the web's `Layout` (`web/src/layout.ts`),
 //! byte for byte: the same fields, and numbers written as JavaScript writes
-//! them. It reads and writes as CBOR too. Version 1, the same document
-//! without `order`, still reads. `layout.schema.json` beside this crate is
+//! them. It reads and writes as CBOR too. Versions 1 (the same document
+//! without `order` and `charts`) and 2 (without `charts`) still read. `layout.schema.json` beside this crate is
 //! its JSON Schema, with IDs as [`JsonId`] has them.
 
+pub mod chart;
 mod grid;
 mod id;
 mod ids;
@@ -28,7 +32,8 @@ pub use ids::{IdMap, IdTable};
 pub use view::ViewSpec;
 
 /// The version a Layout is written as.
-pub const LAYOUT_VERSION: u32 = 2;
+pub const LAYOUT_VERSION: u32 = 3;
+const LAYOUT_VERSION_U64: u64 = LAYOUT_VERSION as u64;
 
 /// How a table is presented, by the Table Source's IDs. A part left out is
 /// not set: restoring leaves the Grid's own, and layering keeps the
@@ -72,6 +77,41 @@ pub struct Layout<RowId, ColId> {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = absent_not_null)]
     pub bands: Option<Bands>,
+    /// The table's charts, each with an `id` unique among them; where a
+    /// host places them is its own.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "charts_with_ids"
+    )]
+    #[schemars(transform = absent_not_null, transform = each_with_an_id)]
+    pub charts: Option<Vec<chart::ChartSpec<ColId>>>,
+}
+
+/// A Layout's charts: each must have an `id`, and no two the same.
+fn charts_with_ids<'de, D: Deserializer<'de>, Id: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<chart::ChartSpec<Id>>>, D::Error> {
+    let charts = Vec::<chart::ChartSpec<Id>>::deserialize(deserializer)?;
+    let mut seen = std::collections::HashSet::new();
+    for c in &charts {
+        let id = c
+            .id()
+            .ok_or_else(|| de::Error::custom("a Layout's chart has no `id`"))?;
+        if !seen.insert(id) {
+            return Err(de::Error::custom(format_args!(
+                "two of a Layout's charts have the id {id:?}"
+            )));
+        }
+    }
+    Ok(Some(charts))
+}
+
+/// A Layout's charts' schema: each with an `id`.
+fn each_with_an_id(schema: &mut schemars::Schema) {
+    if let Some(items) = schema.get_mut("items").and_then(|i| i.as_object_mut()) {
+        items.insert("required".into(), serde_json::json!(["id"]));
+    }
 }
 
 impl<RowId, ColId> Default for Layout<RowId, ColId> {
@@ -83,6 +123,7 @@ impl<RowId, ColId> Default for Layout<RowId, ColId> {
             pins: None,
             sizes: None,
             bands: None,
+            charts: None,
         }
     }
 }
@@ -111,8 +152,8 @@ fn absent_not_null(schema: &mut schemars::Schema) {
     }
 }
 
-/// A Layout's version: written as [`LAYOUT_VERSION`], read as it or as 1,
-/// whose documents are the same less `order`.
+/// A Layout's version: written as [`LAYOUT_VERSION`], read as it, as 2
+/// (the same less `charts`) or as 1 (less `order` too).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Version;
 
@@ -129,12 +170,12 @@ impl<'de> Deserialize<'de> for Version {
             type Value = Version;
 
             fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                write!(f, "Layout version 1 or {LAYOUT_VERSION}")
+                write!(f, "Layout version 1, 2 or {LAYOUT_VERSION}")
             }
 
             fn visit_u64<E: de::Error>(self, v: u64) -> Result<Version, E> {
                 match v {
-                    1 | 2 => Ok(Version),
+                    1..=LAYOUT_VERSION_U64 => Ok(Version),
                     _ => Err(E::custom(format_args!("unknown Layout version {v}"))),
                 }
             }
@@ -148,7 +189,7 @@ impl<'de> Deserialize<'de> for Version {
 
             fn visit_f64<E: de::Error>(self, v: f64) -> Result<Version, E> {
                 match v {
-                    1.0 | 2.0 => Ok(Version),
+                    1.0 | 2.0 | 3.0 => Ok(Version),
                     _ => Err(E::custom(format_args!("unknown Layout version {v}"))),
                 }
             }
@@ -164,8 +205,8 @@ impl JsonSchema for Version {
 
     fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
         schemars::json_schema!({
-            "description": "The version the document is written as. Version 1, the same document less `order`, also reads.",
-            "enum": [1, LAYOUT_VERSION],
+            "description": "The version the document is written as. Versions 1 (the same document less `order` and `charts`) and 2 (less `charts`) also read.",
+            "enum": [1, 2, LAYOUT_VERSION],
         })
     }
 }
@@ -312,7 +353,7 @@ pub struct Bands {
 
 impl<RowId: PartialEq, ColId: PartialEq> Layout<RowId, ColId> {
     /// `user` laid over `default`: each part `user` sets (the View Spec,
-    /// the pins, the bands) replaces the default's whole part, each axis
+    /// the pins, the bands, the charts) replaces the default's whole part, each axis
     /// of the order `user` sets replaces the default's, and Size Overrides
     /// merge per ID, `user`'s winning, so one resized column keeps the
     /// default widths of the others. A part or order axis `user` leaves
@@ -339,6 +380,7 @@ impl<RowId: PartialEq, ColId: PartialEq> Layout<RowId, ColId> {
             pins: user.pins.or(default.pins),
             sizes,
             bands: user.bands.or(default.bands),
+            charts: user.charts.or(default.charts),
         }
     }
 }

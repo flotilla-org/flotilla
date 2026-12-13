@@ -71,3 +71,21 @@ pub mod pairs {
         Ok(pairs.into_iter().map(|In(id, n)| (id, n)).collect())
     }
 }
+
+/// An optional number, written as [`serialize`] writes one.
+pub mod option {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    struct Js(#[serde(with = "super")] f64);
+
+    pub fn serialize<S: Serializer>(n: &Option<f64>, serializer: S) -> Result<S::Ok, S::Error> {
+        n.map(Js).serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<f64>, D::Error> {
+        Ok(Option::<Js>::deserialize(deserializer)?.map(|Js(n)| n))
+    }
+}

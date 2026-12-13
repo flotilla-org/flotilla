@@ -80,6 +80,54 @@
       ],
       "type": "object"
     },
+    "BinnedChannel": {
+      "additionalProperties": false,
+      "description": "A histogram's number channel and its bins (ten, unless it says).",
+      "properties": {
+        "bins": {
+          "$ref": "#/$defs/Bins"
+        },
+        "field": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "field"
+      ],
+      "type": "object"
+    },
+    "Bins": {
+      "description": "Bins of a width, or about a count of them.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "width": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "width"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "count": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "count"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "Bucket": {
       "additionalProperties": false,
       "description": "How a level buckets its field's values: `interval` (a duration and a zone) or `width` (a width and an optional origin), or a name the Table Source declares, with its parameters.",
@@ -97,6 +145,254 @@
       "required": [
         "name"
       ],
+      "type": "object"
+    },
+    "ChartSpec": {
+      "description": "What a chart shows: its `type`, its channels by column ID, an optional `filter` in the View Spec's filter form, and its `options`. The types and channels are a closed list: one the document does not define is an error, and a new one is a new Layout version.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A bar chart: aggregates `y` of each category `x`, split by an optional `series`.",
+          "properties": {
+            "filter": {
+              "$ref": "#/$defs/FilterSpec"
+            },
+            "id": {
+              "description": "The chart's identity in its Layout: unique there, keying its live state and a host's placement. A spec that stands alone needs none.",
+              "type": "string"
+            },
+            "options": {
+              "$ref": "#/$defs/Options"
+            },
+            "series": {
+              "$ref": "#/$defs/Field"
+            },
+            "type": {
+              "const": "bar",
+              "type": "string"
+            },
+            "x": {
+              "$ref": "#/$defs/Field"
+            },
+            "y": {
+              "items": {
+                "$ref": "#/$defs/AggregateValue"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "One number: an aggregate, or the `last` value by a time field.",
+          "properties": {
+            "filter": {
+              "$ref": "#/$defs/FilterSpec"
+            },
+            "id": {
+              "type": "string"
+            },
+            "options": {
+              "$ref": "#/$defs/Options"
+            },
+            "type": {
+              "const": "stat",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/AggregateValue"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Aggregates against a range, one gauge each or one per `label`.",
+          "properties": {
+            "filter": {
+              "$ref": "#/$defs/FilterSpec"
+            },
+            "id": {
+              "type": "string"
+            },
+            "label": {
+              "$ref": "#/$defs/Field"
+            },
+            "options": {
+              "$ref": "#/$defs/GaugeOptions"
+            },
+            "type": {
+              "const": "gauge",
+              "type": "string"
+            },
+            "value": {
+              "items": {
+                "$ref": "#/$defs/AggregateValue"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Measures `y` over a time `x`, bucketed or raw, split by an optional `series`, over a `window`.",
+          "properties": {
+            "filter": {
+              "$ref": "#/$defs/FilterSpec"
+            },
+            "id": {
+              "type": "string"
+            },
+            "options": {
+              "$ref": "#/$defs/TimeSeriesOptions"
+            },
+            "series": {
+              "$ref": "#/$defs/Field"
+            },
+            "type": {
+              "const": "time-series",
+              "type": "string"
+            },
+            "window": {
+              "$ref": "#/$defs/Window"
+            },
+            "x": {
+              "$ref": "#/$defs/TimeChannel"
+            },
+            "y": {
+              "items": {
+                "$ref": "#/$defs/YChannel"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The counts of a number `value`'s bins, split by an optional `series`.",
+          "properties": {
+            "filter": {
+              "$ref": "#/$defs/FilterSpec"
+            },
+            "id": {
+              "type": "string"
+            },
+            "options": {
+              "$ref": "#/$defs/Options"
+            },
+            "series": {
+              "$ref": "#/$defs/Field"
+            },
+            "type": {
+              "const": "histogram",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/BinnedChannel"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Each entity `row`'s `state` over time: its current run starting at `time`, an optional `end`, over a `window`.",
+          "properties": {
+            "end": {
+              "$ref": "#/$defs/Field"
+            },
+            "filter": {
+              "$ref": "#/$defs/FilterSpec"
+            },
+            "id": {
+              "type": "string"
+            },
+            "options": {
+              "$ref": "#/$defs/Options"
+            },
+            "row": {
+              "$ref": "#/$defs/Field"
+            },
+            "state": {
+              "$ref": "#/$defs/Field"
+            },
+            "time": {
+              "$ref": "#/$defs/Field"
+            },
+            "type": {
+              "const": "state-timeline",
+              "type": "string"
+            },
+            "window": {
+              "$ref": "#/$defs/Window"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "ChartSpec"
+    },
+    "Colors": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "pattern": "^#[0-9A-Fa-f]{6}$",
+            "type": "string"
+          },
+          {
+            "enum": [
+              "ok",
+              "warn",
+              "critical",
+              "neutral"
+            ]
+          },
+          {
+            "maximum": 5,
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "dark": {
+                "pattern": "^#[0-9A-Fa-f]{6}$",
+                "type": "string"
+              },
+              "light": {
+                "pattern": "^#[0-9A-Fa-f]{6}$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "light",
+              "dark"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "description": "Colours by label: `#rrggbb` for both themes, a light and a dark one, a level's name, or a palette index from 0 to 5.",
       "type": "object"
     },
     "Comparison": {
@@ -340,11 +636,25 @@
       ],
       "description": "How many levels are open: a number, or `\"all\"`."
     },
+    "Detail": {
+      "description": "How a time series reads its rows: as the source can (`auto`), always raw (`rows`), or always bucketed (`buckets`).",
+      "enum": [
+        "auto",
+        "rows",
+        "buckets"
+      ],
+      "type": "string"
+    },
     "Direction": {
       "enum": [
         "ascending",
         "descending"
       ],
+      "type": "string"
+    },
+    "Duration": {
+      "description": "An ISO 8601 duration: a fixed length (`PT6H`, `PT0.25S`) or one calendar unit (`P1D`, `P2W`, `P1M`, `P1Y`).",
+      "pattern": "^P",
       "type": "string"
     },
     "EdgePins": {
@@ -389,6 +699,27 @@
       ],
       "type": "object"
     },
+    "Field": {
+      "additionalProperties": false,
+      "description": "A channel naming a field.",
+      "properties": {
+        "field": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "field"
+      ],
+      "type": "object"
+    },
+    "Fill": {
+      "enum": [
+        "zero",
+        "gap",
+        "previous"
+      ],
+      "type": "string"
+    },
     "FilterSpec": {
       "additionalProperties": false,
       "description": "Which items of an axis to keep: the quick filter (`null` for none) and the conditions, every one of which must keep an item.",
@@ -416,6 +747,34 @@
       "enum": [
         "outline",
         "header"
+      ],
+      "type": "string"
+    },
+    "GaugeOptions": {
+      "additionalProperties": false,
+      "description": "A gauge's drawing choices: its `style`, its range, and `colors`.",
+      "properties": {
+        "colors": {
+          "$ref": "#/$defs/Colors"
+        },
+        "max": {
+          "format": "double",
+          "type": "number"
+        },
+        "min": {
+          "format": "double",
+          "type": "number"
+        },
+        "style": {
+          "$ref": "#/$defs/GaugeStyle"
+        }
+      },
+      "type": "object"
+    },
+    "GaugeStyle": {
+      "enum": [
+        "gauge",
+        "bar-gauge"
       ],
       "type": "string"
     },
@@ -550,6 +909,16 @@
       ],
       "description": "One level of an axis's grouping: a field with its Subtotal's place and the bucket its values fall in, if any, or `{ \"values\": true }` for the values pseudo-level."
     },
+    "Options": {
+      "additionalProperties": false,
+      "description": "The drawing choices every type takes: `colors`.",
+      "properties": {
+        "colors": {
+          "$ref": "#/$defs/Colors"
+        }
+      },
+      "type": "object"
+    },
     "Order": {
       "additionalProperties": false,
       "description": "Per axis, the items to place first, in this order; the rest follow in the Table Source's order. An axis left out is not set.",
@@ -644,6 +1013,15 @@
         }
       ],
       "description": "The items a Text Query searches: `\"shown\"`, or those listed."
+    },
+    "SeriesStyle": {
+      "enum": [
+        "line",
+        "area",
+        "points",
+        "bars"
+      ],
+      "type": "string"
     },
     "Shown": {
       "description": "The word `\"shown\"`.",
@@ -756,14 +1134,50 @@
       ],
       "type": "object"
     },
+    "TimeChannel": {
+      "additionalProperties": false,
+      "description": "A time series's time channel, and the bucket its rows group by (none reads them raw).",
+      "properties": {
+        "bucket": {
+          "$ref": "#/$defs/Bucket"
+        },
+        "field": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "field"
+      ],
+      "type": "object"
+    },
+    "TimeSeriesOptions": {
+      "additionalProperties": false,
+      "description": "A time series's drawing choices: its `style`, whether its series `stack`, its `detail`, and `colors`.",
+      "properties": {
+        "colors": {
+          "$ref": "#/$defs/Colors"
+        },
+        "detail": {
+          "$ref": "#/$defs/Detail"
+        },
+        "stack": {
+          "type": "boolean"
+        },
+        "style": {
+          "$ref": "#/$defs/SeriesStyle"
+        }
+      },
+      "type": "object"
+    },
     "True": {
       "const": true
     },
     "Version": {
-      "description": "The version the document is written as. Version 1, the same document less `order`, also reads.",
+      "description": "The version the document is written as. Versions 1 (the same document less `order` and `charts`) and 2 (less `charts`) also read.",
       "enum": [
         1,
-        2
+        2,
+        3
       ]
     },
     "ViewSpec": {
@@ -788,6 +1202,73 @@
         }
       },
       "type": "object"
+    },
+    "Window": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "last": {
+              "$ref": "#/$defs/Duration"
+            }
+          },
+          "required": [
+            "last"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "from": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "to": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "from",
+            "to"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "The time a chart shows by default: the last duration up to now (`{\"last\": \"PT6H\"}`, an ISO 8601 duration), or a fixed range in milliseconds since the Unix epoch (`{\"from\", \"to\"}`). Left out, all rows. A range must run forwards: one whose `to` is not past its `from` is an error."
+    },
+    "YChannel": {
+      "additionalProperties": false,
+      "description": "A time series measure: an aggregate (`null` field for a count), and how a bucket with no rows draws.",
+      "properties": {
+        "aggregate": {
+          "type": "string"
+        },
+        "field": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fill": {
+          "$ref": "#/$defs/Fill"
+        },
+        "params": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "aggregate"
+      ],
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -797,6 +1278,16 @@
     "bands": {
       "$ref": "#/$defs/Bands",
       "description": "The thickness of the Header Band leading each axis: `rows` is the column header band along the top, `cols` the row header band down the left."
+    },
+    "charts": {
+      "description": "The table's charts, each with an `id` unique among them; where a host places them is its own.",
+      "items": {
+        "$ref": "#/$defs/ChartSpec",
+        "required": [
+          "id"
+        ]
+      },
+      "type": "array"
     },
     "order": {
       "$ref": "#/$defs/Order",

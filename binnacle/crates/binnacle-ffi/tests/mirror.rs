@@ -5391,7 +5391,7 @@ fn a_layout_loads_and_saves_through_c_as_through_rust(tc: TestCase) {
         // Bytes that are not a Layout (a misspelt field too), a name that
         // is not an ID's JSON and a NULL output change nothing.
         for bad in [
-            &b"{\"version\":3}"[..],
+            &b"{\"version\":4}"[..],
             b"{\"version\":2,\"oder\":{}}",
             b"not json",
             b"",

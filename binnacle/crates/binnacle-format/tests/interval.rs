@@ -83,3 +83,26 @@ fn a_bucket_name_reads_back_as_its_start(tc: TestCase) {
     let local = parse_bucket_label(&name).expect("a name reads back");
     assert_eq!(local_start(&zone, local), start, "{name}");
 }
+
+#[hegel::test(test_cases = 300)]
+fn a_step_writes_as_a_duration_that_reads_back_as_it(tc: TestCase) {
+    let n = |max| tc.draw(gs::integers::<i64>().min_value(1).max_value(max));
+    let step = match tc.draw(gs::integers::<u8>().max_value(3)) {
+        0 => Step::Millis(n(10_000 * 365 * 86_400_000)),
+        1 => Step::Days(n(3_650_000)),
+        2 => Step::Weeks(n(520_000)),
+        _ => Step::Months(n(100_000)),
+    };
+    assert_eq!(Step::parse(&step.iso()), Some(step), "{}", step.iso());
+}
+
+#[test]
+fn a_step_writes_in_its_largest_whole_unit() {
+    let iso = |s: &str| Step::parse(s).unwrap().iso();
+    assert_eq!(iso("PT6H"), "PT6H");
+    assert_eq!(iso("PT1H30M"), "PT90M");
+    assert_eq!(iso("PT0.25S"), "PT0.25S");
+    assert_eq!(iso("PT1.005S"), "PT1.005S");
+    assert_eq!(iso("P1Y"), "P12M");
+    assert_eq!(iso("P2W"), "P2W");
+}

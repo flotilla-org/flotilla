@@ -33,16 +33,25 @@ fn absent_parts_are_left_out_and_numbers_write_as_javascript_does() {
     };
     assert_eq!(
         String::from_utf8(layout.to_json()).unwrap(),
-        r#"{"version":2,"sizes":{"rows":[],"cols":[["a",150],["b",77.5]]},"bands":{"rows":24,"cols":0}}"#
+        r#"{"version":3,"sizes":{"rows":[],"cols":[["a",150],["b",77.5]]},"bands":{"rows":24,"cols":0}}"#
     );
 }
 
 #[test]
-fn a_version_1_layout_reads_and_another_version_does_not() {
+fn version_1_and_2_layouts_read_and_another_version_does_not() {
     let v1 = br#"{"version":1,"pins":{"rows":{"leading":[],"trailing":[]},"cols":{"leading":["a"],"trailing":[]}}}"#;
     let layout = Layout::<String, String>::from_json(v1).unwrap();
     assert_eq!(layout.pins.unwrap().cols.leading, ["a"]);
-    for version in ["0", "3", "\"2\""] {
+    let v2 = br#"{"version":2,"order":{"cols":["b","a"]}}"#;
+    let layout = Layout::<String, String>::from_json(v2).unwrap();
+    assert_eq!(layout.order.unwrap().cols.unwrap(), ["b", "a"]);
+    assert_eq!(layout.charts, None);
+    // Written as version 3.
+    assert_eq!(
+        Layout::<String, String>::default().to_json(),
+        br#"{"version":3}"#
+    );
+    for version in ["0", "4", "\"2\""] {
         let doc = format!(r#"{{"version":{version}}}"#);
         assert!(
             Layout::<String, String>::from_json(doc.as_bytes()).is_err(),
@@ -102,6 +111,11 @@ fn a_part_the_user_sets_replaces_the_defaults_whole_and_an_unset_one_keeps_it(tc
     );
     assert_eq!(layered.pins, user.pins.clone().or(default.pins.clone()));
     assert_eq!(layered.bands, user.bands.or(default.bands));
+    // A user's list of charts replaces the default's, never merged.
+    assert_eq!(
+        layered.charts,
+        user.charts.clone().or(default.charts.clone())
+    );
     if user.sizes.is_none() || default.sizes.is_none() {
         assert_eq!(layered.sizes, user.sizes.or(default.sizes));
     }
@@ -234,7 +248,7 @@ fn a_field_the_document_does_not_define_is_an_error_at_any_depth() {
 
 #[test]
 fn ids_read_as_json_values_so_a_row_may_be_named_by_a_key_of_several_values() {
-    let doc = br#"{"version":2,"order":{"rows":[["ns","a"],["ns",2]],"cols":["name",7]}}"#;
+    let doc = br#"{"version":3,"order":{"rows":[["ns","a"],["ns",2]],"cols":["name",7]}}"#;
     let layout = Layout::<JsonId, JsonId>::from_json(doc).unwrap();
     let order = layout.order.as_ref().unwrap();
     assert_eq!(order.rows.as_ref().unwrap()[1].to_string(), r#"["ns",2]"#);

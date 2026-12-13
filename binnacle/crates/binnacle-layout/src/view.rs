@@ -440,25 +440,8 @@ fn axis_keys<CrossId, Id>(
             })
         })
         .collect();
-    let quick = part.filter.quick.as_ref().map(|q| {
-        let searches = match &q.searches {
-            Searched::Shown(_) => core::Searched::Shown,
-            Searched::Items(items) => {
-                core::Searched::Keys(items.iter().filter_map(cross).collect())
-            }
-        };
-        core::TextQuery::new(q.text.clone())
-            .case_sensitive(q.case_sensitive)
-            .regex(q.regex)
-            .searching(searches)
-    });
-    let conditions: Vec<core::Condition> = (part.filter.conditions.iter())
-        .filter_map(|c| condition_key(c, cross))
-        .collect();
     core::AxisView {
-        filter: core::FilterSpec::default()
-            .with_quick(quick)
-            .with_conditions(conditions.into()),
+        filter: filter_keys(&part.filter, cross),
         sort: core::SortSpec::new(sort),
         hidden: part.hidden.iter().filter_map(own).collect(),
     }
@@ -469,24 +452,8 @@ fn axis_ids<CrossId, Id>(
     cross: impl Fn(Key) -> Option<CrossId> + Copy,
     own: impl Fn(Key) -> Option<Id>,
 ) -> AxisView<CrossId, Id> {
-    let quick = part.filter.quick.as_ref().map(|q| TextQuery {
-        text: q.text.clone(),
-        case_sensitive: q.case_sensitive,
-        regex: q.regex,
-        searches: match &q.searches {
-            core::Searched::Shown => Searched::Shown(Shown::Shown),
-            core::Searched::Keys(keys) => {
-                Searched::Items(keys.iter().filter_map(|&k| cross(k)).collect())
-            }
-        },
-    });
     AxisView {
-        filter: FilterSpec {
-            quick,
-            conditions: (part.filter.conditions.conditions().iter())
-                .filter_map(|c| condition_id(c, cross))
-                .collect(),
-        },
+        filter: filter_ids(&part.filter, cross),
         sort: (part.sort.columns().iter())
             .filter_map(|c| {
                 Some(SortColumn {
@@ -496,6 +463,55 @@ fn axis_ids<CrossId, Id>(
             })
             .collect(),
         hidden: part.hidden.iter().filter_map(|&k| own(k)).collect(),
+    }
+}
+
+/// A filter by Keys, `key` naming the items it searches and its
+/// conditions test; whatever names an ID it does not know is left out.
+pub(crate) fn filter_keys<Id>(
+    filter: &FilterSpec<Id>,
+    key: impl Fn(&Id) -> Option<Key> + Copy,
+) -> core::FilterSpec {
+    let quick = filter.quick.as_ref().map(|q| {
+        let searches = match &q.searches {
+            Searched::Shown(_) => core::Searched::Shown,
+            Searched::Items(items) => core::Searched::Keys(items.iter().filter_map(key).collect()),
+        };
+        core::TextQuery::new(q.text.clone())
+            .case_sensitive(q.case_sensitive)
+            .regex(q.regex)
+            .searching(searches)
+    });
+    let conditions: Vec<core::Condition> = (filter.conditions.iter())
+        .filter_map(|c| condition_key(c, key))
+        .collect();
+    core::FilterSpec::default()
+        .with_quick(quick)
+        .with_conditions(conditions.into())
+}
+
+/// A filter by IDs, `id` naming each Key; whatever names a Key it does
+/// not know is left out, and so is a condition of a kind this document
+/// does not hold.
+pub(crate) fn filter_ids<Id>(
+    filter: &core::FilterSpec,
+    id: impl Fn(Key) -> Option<Id> + Copy,
+) -> FilterSpec<Id> {
+    FilterSpec {
+        quick: filter.quick.as_ref().map(|q| TextQuery {
+            text: q.text.clone(),
+            case_sensitive: q.case_sensitive,
+            regex: q.regex,
+            searches: match &q.searches {
+                core::Searched::Shown => Searched::Shown(Shown::Shown),
+                core::Searched::Keys(keys) => {
+                    Searched::Items(keys.iter().filter_map(|&k| id(k)).collect())
+                }
+            },
+        }),
+        conditions: (filter.conditions.conditions().iter())
+            .filter_map(|c| condition_id(c, id))
+            .collect(),
     }
 }
 

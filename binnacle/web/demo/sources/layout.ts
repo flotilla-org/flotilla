@@ -3,15 +3,15 @@
 // restored as the grid mounts, before its data arrives, as an app would. The
 // buttons sit at the end of the page's second toolbar line (`#layout`).
 
-import type { GridWidget, Layout, LayoutOrder, LayoutV1 } from "../../src";
+import type { AnyLayout, GridWidget, LayoutOrder } from "../../src";
 
 const storageKey = (demo: string) => `binnacle-demo-layout:${demo}`;
 
 /** The saved layout: version 2, or version 1 from before the order. */
-function load<R, C>(demo: string): Layout<R, C> | LayoutV1<R, C> | null {
+function load<R, C>(demo: string): AnyLayout<R, C> | null {
   try {
     const text = localStorage.getItem(storageKey(demo));
-    return text ? (JSON.parse(text) as Layout<R, C> | LayoutV1<R, C>) : null;
+    return text ? (JSON.parse(text) as AnyLayout<R, C>) : null;
   } catch {
     return null;
   }
@@ -41,7 +41,7 @@ export function layoutControls<R, C>(widget: GridWidget<R, C>, demo: string): { 
     unmoved += (rows?.length ?? 0) + (cols?.length ?? 0);
     restored();
   };
-  const put = (layout: Layout<R, C> | LayoutV1<R, C>): boolean => {
+  const put = (layout: AnyLayout<R, C>): boolean => {
     unmoved = 0;
     if (!widget.restoreLayout(layout, { unplaced })) return false;
     restored();

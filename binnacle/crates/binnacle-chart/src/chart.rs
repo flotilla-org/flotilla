@@ -414,6 +414,20 @@ impl Chart {
         &self.asked
     }
 
+    /// What a user's save writes: [`Chart::spec`], with the window shown
+    /// ([`Chart::time_window`]) as its window, where a zoom, a pan or a
+    /// pause has moved it. The spec's own window stays the default until
+    /// then, so a chart saved for any other reason keeps it.
+    pub fn save(&self) -> ChartSpec {
+        let mut spec = self.asked.clone();
+        match &mut spec {
+            ChartSpec::TimeSeries(ts) => ts.window = self.time.window,
+            ChartSpec::StateTimeline(st) => st.window = self.time.window,
+            _ => {}
+        }
+        spec
+    }
+
     /// The source's schema and Grouping Support, as charts see them: each
     /// field's title, unit, role and facts, and what the source can
     /// answer. The spec's missing channels are filled from it

@@ -239,7 +239,7 @@ static void layout(void) {
                              {c_text("\"c2\""), 2002}, {c_text("\"c3\""), 2003}};
   BinnacleNames names = {{{rows, 2}, {cols, 4}}};
 
-  CHECK(!load(grid, &names, "{\"version\":3}"));
+  CHECK(!load(grid, &names, "{\"version\":4}"));
   CHECK(!load(grid, &names, "not a layout"));
   CHECK(!load(grid, &names, "{\"version\":2,\"oder\":{}}"));
   CHECK(load(grid, &names,
@@ -258,7 +258,7 @@ static void layout(void) {
   CHECK(overrides.len == 1 && overrides.keys[0] == 2003 && overrides.sizes[0] == 12);
 
   static const char saved[] =
-      "{\"version\":2,\"view\":{"
+      "{\"version\":3,\"view\":{"
       "\"rows\":{\"filter\":{\"quick\":null,\"conditions\":[]},\"sort\":[],\"hidden\":[]},"
       "\"cols\":{\"filter\":{\"quick\":null,\"conditions\":[]},\"sort\":[],\"hidden\":[]},"
       "\"grouping\":null},"

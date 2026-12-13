@@ -76,9 +76,9 @@ import {
   migrateLayout,
   readLayout,
   restoreLayout,
+  type AnyLayout,
   type Layout,
   type LayoutParts,
-  type LayoutV1,
   type ReadLayout,
   type RestoreOptions,
 } from "./layout";
@@ -1640,8 +1640,9 @@ export class GridWidget<RowId = unknown, ColId = unknown, V = unknown> {
 
   /**
    * Puts back a layout from `layout`, before or after the data loads, each
-   * part it sets; a version 1 layout, saved before the order, restores as
-   * it did. Pins, sizes and band thicknesses apply at once; the View Spec
+   * part it sets; a version 1 or 2 layout, saved before the order or the
+   * charts, restores as it did. Its charts are the host's to open, and
+   * `layout()` keeps them. Pins, sizes and band thicknesses apply at once; the View Spec
    * goes to the Table Source as an ordinary request, so the rows in view
    * stay until it answers; the order asks the source to move the listed
    * items to the front, as a header drag does. It never fails on what the
@@ -1653,7 +1654,7 @@ export class GridWidget<RowId = unknown, ColId = unknown, V = unknown> {
    * refused) go to `options.unplaced`. Returns `false`, changing nothing,
    * for a layout of another version.
    */
-  restoreLayout(layout: Layout<RowId, ColId> | LayoutV1<RowId, ColId>, options: RestoreOptions<RowId, ColId> = {}): boolean {
+  restoreLayout(layout: AnyLayout<RowId, ColId>, options: RestoreOptions<RowId, ColId> = {}): boolean {
     if (this.destroyed || !restoreLayout(layout, this.layoutParts(), options)) return false;
     this.restored = migrateLayout(layout);
     // A restored row-number band stands: no fitting it to the labels later.

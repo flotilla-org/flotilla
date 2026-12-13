@@ -25,22 +25,30 @@ fn layout_schema_json_is_the_generated_schema() {
 }
 
 /// Documents the crate reads, each valid against the schema.
-const READ: [&str; 5] = [
+const READ: [&str; 8] = [
     include_str!("fixtures/layout.json"),
     r#"{"version":1,"pins":{"rows":{"leading":[],"trailing":[]},"cols":{"leading":["a"],"trailing":[]}}}"#,
     r#"{"version":2}"#,
     r#"{"version":2,"order":{"rows":[["ns","a"],["ns",2]]},"pins":{"rows":{"leading":[["ns","a"]],"trailing":[]},"cols":{"leading":[],"trailing":[]}}}"#,
     r#"{"version":2,"view":{"rows":{"sort":[{"id":"a","direction":"ascending"}]}},"sizes":{"rows":[[["k",1],30]],"cols":[]}}"#,
+    r#"{"version":3,"charts":[]}"#,
+    r#"{"version":3,"charts":[{"type":"bar","id":"a"},{"type":"state-timeline","id":"b","row":{"field":["ns",1]},"state":{"field":"s"},"window":{"from":0,"to":10}}]}"#,
+    r##"{"version":3,"charts":[{"type":"histogram","id":"h","value":{"field":"x","bins":{"count":20}},"options":{"colors":{"a":"#00FF00","b":{"light":"#000000","dark":"#FFFFFF"},"c":"ok","d":5}}}]}"##,
 ];
 
 /// Documents it refuses, each invalid: misspelt fields at any depth, an
 /// unknown version, and IDs of no ID's shape.
-const REFUSED: [&str; 7] = [
+const REFUSED: [&str; 12] = [
     r#"{"version":2,"view":{"rows":{"sorts":[{"id":"a","direction":"ascending"}]}},"oder":{"cols":["a"]}}"#,
     r#"{"version":2,"oder":{"cols":["a"]}}"#,
     r#"{"version":2,"view":{"rows":{"sorts":[]}}}"#,
     r#"{"version":2,"bands":{"rows":1,"cols":2,"corner":3}}"#,
-    r#"{"version":3}"#,
+    r#"{"version":4}"#,
+    r#"{"version":3,"charts":[{"type":"bar"}]}"#,
+    r#"{"version":3,"charts":[{"type":"pie","id":"a"}]}"#,
+    r#"{"version":3,"charts":[{"type":"bar","id":"a","xx":{"field":"a"}}]}"#,
+    r#"{"version":3,"charts":[{"type":"bar","id":"a","options":{"colours":{}}}]}"#,
+    r#"{"version":3,"charts":[{"type":"bar","id":"a","options":{"colors":{"a":6}}}]}"#,
     r#"{"version":2,"order":{"cols":[{"a":1}]}}"#,
     r#"{"version":2,"order":{"cols":[[[1]]]}}"#,
 ];

@@ -271,7 +271,9 @@ dependencies = [
 name = "binnacle-layout"
 version = "0.1.0"
 dependencies = [
+ "binnacle-chart",
  "binnacle-core",
+ "binnacle-format",
  "binnacle-memory",
  "binnacle-testkit",
  "ciborium",

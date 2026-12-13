@@ -1,17 +1,19 @@
 // A Layout: the portable document of how a grid presents its table, by the
 // Table Source's IDs so the value is plain and serialisable. Version 2 adds
-// the order of items to version 1 and makes every part optional; the Rust
+// the order of items to version 1 and makes every part optional; version 3
+// adds the table's charts, each a Chart Spec with an `id`; the Rust
 // `binnacle-layout` crate reads and writes the same JSON, and
 // `crates/binnacle-layout/layout.schema.json` is its schema.
 
 import { AXES, AXIS_CODE, EDGE_CODE, GRAND_TOTAL, type AxisName, type PinEdge } from "./codes";
+import type { ChartSpec } from "./chartspec";
 import type { Feed } from "./feed";
 import type { Snapshot } from "./snapshot";
 import type { ViewSpec } from "./source";
 import type { WebGrid } from "./wasm";
 
-/** The format `layout()` writes; `restoreLayout` restores it and version 1, nothing of another. */
-export const LAYOUT_VERSION = 2;
+/** The format `layout()` writes; `restoreLayout` restores it and versions 1 and 2, nothing of another. */
+export const LAYOUT_VERSION = 3;
 
 /**
  * Each edge's pinned items, in pin order, and whether the axis's Grand Total
@@ -40,7 +42,9 @@ export interface LayoutOrder<RowId, ColId> {
  * left out is not set, and restoring leaves the grid's own. Plain data: it
  * survives `JSON.stringify` whenever the IDs do. The IDs name every item
  * of their axis as the source does, Group Items included (the View Spec's
- * open groups name them).
+ * open groups name them). `charts` are the table's charts, each with an
+ * `id` unique among them: the grid neither restores nor reads them, and a
+ * layout read after a restore keeps the restored ones.
  */
 export interface Layout<RowId, ColId> {
   version: typeof LAYOUT_VERSION;
@@ -49,6 +53,12 @@ export interface Layout<RowId, ColId> {
   pins?: { rows: LayoutPins<RowId>; cols: LayoutPins<ColId> };
   sizes?: { rows: [RowId, number][]; cols: [ColId, number][] };
   bands?: { rows: number; cols: number };
+  charts?: ChartSpec<ColId>[];
+}
+
+/** A version 2 layout, as saved before charts: the same parts less `charts`. */
+export interface LayoutV2<RowId, ColId> extends Omit<Layout<RowId, ColId>, "version" | "charts"> {
+  version: 2;
 }
 
 /** A version 1 layout, as saved before the order: every part but the order, each one set. */
@@ -60,8 +70,8 @@ export interface LayoutV1<RowId, ColId> {
   bands: { rows: number; cols: number };
 }
 
-/** A layout as `readLayout` reads it: every part set but the order, which is set where the grid has one. */
-export type ReadLayout<RowId, ColId> = Required<Omit<Layout<RowId, ColId>, "order">> & Pick<Layout<RowId, ColId>, "order">;
+/** A layout as `readLayout` reads it: every part set but the order, which is set where the grid has one, and the charts, set where the restored layout had them. */
+export type ReadLayout<RowId, ColId> = Required<Omit<Layout<RowId, ColId>, "order" | "charts">> & Pick<Layout<RowId, ColId>, "order" | "charts">;
 
 export interface LayoutParts<RowId, ColId> {
   readonly grid: WebGrid;
@@ -70,7 +80,7 @@ export interface LayoutParts<RowId, ColId> {
   computed?(axis: AxisName, key: bigint, size: number): boolean;
   /** The last Snapshot drawn, if any: the View Spec in force. */
   readonly shown?: Snapshot | null | undefined;
-  /** The layout last restored, if any: an order axis the grid has none on (sorted, or its move refused) keeps its. */
+  /** The layout last restored, if any: an order axis the grid has none on (sorted, or its move refused) keeps its, and its charts are kept. */
   readonly restored?: Layout<RowId, ColId> | undefined;
 }
 
@@ -114,8 +124,9 @@ function placedAfter(view: ViewSpec<unknown, unknown>, axis: AxisName): boolean 
  * not, less the sizes the widget computed itself, each set; and an axis's
  * order where the grid has arranged one, the items a restored order and
  * the header moves since placed first, unless a sort or grouping orders
- * the axis. An axis with none keeps the restored layout's order. Anything
- * whose ID the grid no longer knows is left out.
+ * the axis. An axis with none keeps the restored layout's order, and the
+ * restored layout's charts are kept as they were. Anything whose ID the
+ * grid no longer knows is left out.
  */
 export function readLayout<RowId, ColId>(s: Snapshot, { grid, feed, computed, restored }: LayoutParts<RowId, ColId>): ReadLayout<RowId, ColId> {
   const id = (axis: AxisName, key: bigint) => (axis === "rows" ? feed.rowId(key) : feed.colId(key));
@@ -152,16 +163,21 @@ export function readLayout<RowId, ColId>(s: Snapshot, { grid, feed, computed, re
     pins: { rows: pins<RowId>("rows"), cols: pins<ColId>("cols") },
     sizes: { rows: sizes<RowId>("rows"), cols: sizes<ColId>("cols") },
     bands: { rows: plain(s.rows.header), cols: plain(s.cols.header) },
+    ...(restored?.charts ? { charts: restored.charts } : {}),
   };
 }
 
+/** Any layout `restoreLayout` restores: of this version, 2 or 1. */
+export type AnyLayout<RowId, ColId> = Layout<RowId, ColId> | LayoutV2<RowId, ColId> | LayoutV1<RowId, ColId>;
+
 /**
- * `layout` as version 2: itself, or a version 1 layout, which has the same
- * parts less the order; `undefined` for a layout of another version.
+ * `layout` as version 3: itself, or a version 2 layout (the same parts
+ * less the charts) or a version 1 one (less the order too); `undefined`
+ * for a layout of another version.
  */
-export function migrateLayout<RowId, ColId>(layout: Layout<RowId, ColId> | LayoutV1<RowId, ColId>): Layout<RowId, ColId> | undefined {
+export function migrateLayout<RowId, ColId>(layout: AnyLayout<RowId, ColId>): Layout<RowId, ColId> | undefined {
   if (layout.version === LAYOUT_VERSION) return layout;
-  if (layout.version === 1) return { ...layout, version: LAYOUT_VERSION };
+  if (layout.version === 1 || layout.version === 2) return { ...layout, version: LAYOUT_VERSION };
   return undefined;
 }
 
@@ -177,11 +193,11 @@ export function migrateLayout<RowId, ColId>(layout: Layout<RowId, ColId> | Layou
  * appears, the source leaves hidden IDs it does not know out of its answer,
  * a condition on a missing item shows as not applied, and a size waits for
  * its item. An order it can't place goes to `unplaced`. Returns `false`,
- * restoring nothing, for a layout of another version than 1 or 2. Drain the
- * grid's Effects afterwards.
+ * restoring nothing, for a layout of another version than 1, 2 or 3. Its
+ * charts are the host's to open. Drain the grid's Effects afterwards.
  */
 export function restoreLayout<RowId, ColId>(
-  layout: Layout<RowId, ColId> | LayoutV1<RowId, ColId>,
+  layout: AnyLayout<RowId, ColId>,
   { grid, feed, computed, shown }: LayoutParts<RowId, ColId>,
   { unplaced }: RestoreOptions<RowId, ColId> = {},
 ): boolean {

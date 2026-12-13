@@ -88,13 +88,29 @@ export { rowsBy } from "./source";
 export {
   LAYOUT_VERSION,
   migrateLayout,
+  type AnyLayout,
   type Layout,
   type LayoutOrder,
   type LayoutPins,
   type LayoutV1,
+  type LayoutV2,
   type ReadLayout,
   type RestoreOptions,
 } from "./layout";
+export type {
+  BarChartSpec,
+  ChartColor,
+  ChartField,
+  ChartMeasure,
+  ChartOptions,
+  ChartSpec,
+  ChartWindow,
+  GaugeChartSpec,
+  HistogramChartSpec,
+  StatChartSpec,
+  StateTimelineChartSpec,
+  TimeSeriesChartSpec,
+} from "./chartspec";
 export {
   fromRows,
   type RowsColId,

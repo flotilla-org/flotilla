@@ -9,7 +9,7 @@ import * as gs from "@hegeldev/hegel/generators";
 import { beforeAll, describe, expect, test } from "vitest";
 import { AXIS_CODE, EDGE_CODE, GRAND_TOTAL } from "../src/codes";
 import { readFileSync } from "node:fs";
-import { migrateLayout, readLayout, restoreLayout, LAYOUT_VERSION, type Layout, type LayoutOrder, type LayoutV1 } from "../src/layout";
+import { migrateLayout, readLayout, restoreLayout, LAYOUT_VERSION, type AnyLayout, type Layout, type LayoutOrder, type LayoutV1, type LayoutV2 } from "../src/layout";
 import { rows as DEMO_ROWS } from "../demo/sources/records-data";
 import { fromRows } from "../src/rows";
 import { rowsBy, type AppliedView, type Comparison, type Condition, type Scalar, type TableSink, type TableSource, type ViewSpec } from "../src/source";
@@ -34,7 +34,7 @@ const RECORDS: Rec[] = Array.from({ length: 12 }, (_, i) => ({ a: (i * 7) % 5, b
 const harness = (rows: Rec[] = RECORDS) => new Harness(fromRows(rows, COLUMNS));
 
 /** Restores `layout` as the widget does, answering what it asks, and settles a frame. */
-function restore<R, C>(h: Harness<R, C, unknown>, layout: Layout<R, C> | LayoutV1<R, C>): boolean {
+function restore<R, C>(h: Harness<R, C, unknown>, layout: AnyLayout<R, C>): boolean {
   const done = restoreLayout(layout, h);
   h.drain();
   h.settled();
@@ -144,7 +144,7 @@ describe("a layout restored onto another grid over the same data reads back the 
       h.settled();
       const layout = read(h);
       expect(layout).toEqual({
-        version: 2,
+        version: LAYOUT_VERSION,
         view: {
           rows: { sort: [{ id: "a", direction: "descending" }], filter: { quick: null, conditions: [] }, hidden: [] },
           cols: { sort: [], filter: { quick: null, conditions: [] }, hidden: ["c"] },
@@ -223,7 +223,7 @@ describe("restoring a layout that names what the source lacks", () => {
     try {
       h.settled();
       const before = read(h);
-      expect(restore(h, { ...missing, version: 3 } as unknown as typeof missing)).toBe(false);
+      expect(restore(h, { ...missing, version: 4 } as unknown as typeof missing)).toBe(false);
       expect(read(h)).toEqual(before);
     } finally {
       h.destroy();
@@ -373,7 +373,7 @@ test("a layout leaves out the widths the widget fitted or filled, and restoring 
   }
 });
 
-describe("version 2: the order, every part optional, and version 1 migrated", () => {
+describe("versions 2 and 3: the order, every part optional, the charts, and versions 1 and 2 migrated", () => {
   /** A layout saved before the order, as version 1 wrote it: every part set. */
   const V1 = {
     version: 1,
@@ -387,7 +387,7 @@ describe("version 2: the order, every part optional, and version 1 migrated", ()
     bands: { rows: 30, cols: 44 },
   } as const satisfies LayoutV1<number, Field>;
 
-  test("a version 1 layout restores after migration, as a version 2 one with no order", () => {
+  test("a version 1 layout restores after migration, as a version 3 one with no order", () => {
     const h = harness();
     try {
       h.settled();
@@ -395,8 +395,35 @@ describe("version 2: the order, every part optional, and version 1 migrated", ()
       expect(restore(h, saved)).toBe(true);
       const { version: _, ...parts } = V1;
       // Nothing arranged, there is no order.
-      expect(read(h)).toEqual({ ...parts, version: 2 });
-      expect(migrateLayout(saved)).toEqual({ ...V1, version: 2 });
+      expect(read(h)).toEqual({ ...parts, version: LAYOUT_VERSION });
+      expect(migrateLayout(saved)).toEqual({ ...V1, version: LAYOUT_VERSION });
+    } finally {
+      h.destroy();
+    }
+  });
+
+  test("a version 2 layout migrates as it is, with no charts", () => {
+    const v2: LayoutV2<number, Field> = { version: 2, order: { cols: ["c", "a"] } };
+    expect(migrateLayout(v2)).toEqual({ version: LAYOUT_VERSION, order: { cols: ["c", "a"] } });
+  });
+
+  test("a layout's charts are the host's: restoring leaves the grid as it was, and the next read keeps them", () => {
+    const h = harness();
+    try {
+      h.settled();
+      const before = read(h);
+      const layout: Layout<number, Field> = {
+        version: LAYOUT_VERSION,
+        charts: [
+          { type: "bar", id: "by-b", x: { field: "b" }, y: [{ field: "a", aggregate: "sum" }], options: { colors: { x: "#1F77B4", y: { light: "#AA3377", dark: "#EE99CC" }, "": "warn" } } },
+          { type: "time-series", id: "c", x: { field: "c", bucket: { name: "width", params: ["2"] } }, window: { last: "PT6H" }, options: { style: "bars" } },
+        ],
+      };
+      expect(restore(h, layout)).toBe(true);
+      expect(read(h)).toEqual(before);
+      const kept = readLayout(h.snapshot, { grid: h.grid, feed: h.feed, restored: migrateLayout(layout) });
+      expect(kept.charts).toEqual(layout.charts);
+      expect(JSON.parse(JSON.stringify(kept)).charts).toEqual(layout.charts);
     } finally {
       h.destroy();
     }
@@ -532,6 +559,9 @@ describe("version 2: the order, every part optional, and version 1 migrated", ()
       h.settled();
       expect(restore(h, layout)).toBe(true);
       expect(read(h).sizes.cols).toEqual(layout.sizes!.cols);
+      // Its charts, as the Rust crate wrote them, come back on the next read.
+      expect(layout.charts!.map((c) => c.type)).toEqual(["bar", "time-series", "gauge"]);
+      expect(readLayout(h.snapshot, { grid: h.grid, feed: h.feed, restored: layout }).charts).toEqual(layout.charts);
     } finally {
       h.destroy();
     }

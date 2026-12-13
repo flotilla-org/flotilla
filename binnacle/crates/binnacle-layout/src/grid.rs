@@ -10,7 +10,7 @@ use crate::{Bands, EdgePins, IdMap, Layout, Order, Pins, Sizes, Version};
 impl<RowId: Clone, ColId: Clone> Layout<RowId, ColId> {
     /// The layout of `grid` as it stands: the View Spec last asked for
     /// (else the one applied), the pins, dormant or not, every Size
-    /// Override and the band thicknesses. An axis's order is the Grid's
+    /// Override and the band thicknesses, and no charts. An axis's order is the Grid's
     /// arrangement ([`Grid::arranged`]: the items a restored order and the
     /// moves since placed first), unset while there is none or a sort or
     /// grouping orders the axis. An item dropped past both the Window and
@@ -61,6 +61,8 @@ impl<RowId: Clone, ColId: Clone> Layout<RowId, ColId> {
                 rows: f64::from(s.header(Axis::Rows)),
                 cols: f64::from(s.header(Axis::Cols)),
             }),
+            // A Grid has no charts: a host saving them sets them.
+            charts: None,
         }
     }
 
@@ -136,6 +138,8 @@ impl<RowId: Clone + PartialEq, ColId: Clone + PartialEq> Layout<RowId, ColId> {
     /// IDs come back, and so do unknown IDs in an order axis that still
     /// starts with the known ones `before` listed. An order axis unset now
     /// (sorted, say, or its move refused) comes back as `before` set it.
+    /// Charts unset now come back as `before` had them: a host that means
+    /// to save none sets `Some(vec![])`.
     pub fn keeping(mut self, before: &Self, ids: &impl IdMap<RowId, ColId>) -> Self {
         let row = |id: &RowId| ids.row_key(id).is_some();
         let col = |id: &ColId| ids.col_key(id).is_some();
@@ -177,6 +181,11 @@ impl<RowId: Clone + PartialEq, ColId: Clone + PartialEq> Layout<RowId, ColId> {
         if let (Some(now), Some(was)) = (&mut self.sizes, &before.sizes) {
             keep_sizes(&mut now.rows, &was.rows, row);
             keep_sizes(&mut now.cols, &was.cols, col);
+        }
+        // The Grid holds no charts, so a layout read from one keeps those
+        // restored, unless the host has set its own.
+        if self.charts.is_none() {
+            self.charts = before.charts.clone();
         }
         self
     }
