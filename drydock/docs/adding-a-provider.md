@@ -4,7 +4,7 @@ How to add a provider module to drydock, as the code stands today. It was
 written while adding the Docker Cloud Sandboxes module
 ([`docker_sandboxes.rs`](../crates/drydock-host/src/docker_sandboxes.rs)), which
 is the worked example throughout; "Docker" below means that module. The
-Runtime, E2B, Tensorlake and Daytona modules in the same directory are the
+Runtime, E2B, Tensorlake, Daytona, Sail and Sprites modules in the same directory are the
 other Rust examples of hosted vendors; Namespace and Modal are the TypeScript
 ones. The Docker Engine module
 ([`docker_engine.rs`](../crates/drydock-host/src/docker_engine.rs)) is the
@@ -215,7 +215,13 @@ egress, so its routes lack `None`.
   environment's label for that.
 - **`ways_in`.** `WayIn::Poll { interval_ms }` from a `poll_seconds` setting.
   A vendor with webhooks also declares `WayIn::Webhook` and implements
-  `VendorEvents`; see the Tensorlake and E2B modules.
+  `VendorEvents`; see the Tensorlake and E2B modules. A vendor with an
+  event stream it says to follow (open it, then list, and list again after
+  each reopening) declares `WayIn::Feed { heartbeat_ms }` and implements
+  `VendorFeed` and `VendorEvents`: `open` returns the stream, opened once,
+  and each line drydockd reads from it reaches `event`. drydockd opens it,
+  lists, reopens it when it ends or stays silent for three heartbeats, and
+  reconnects with backoff; the module holds no loop. See the Sprites module.
 - **Usage, quota, export** are false unless the vendor has an API for them.
   Usage is passed through as the vendor reports it, or not declared. It is
   never derived. Quota likewise carries only what the vendor states: Docker

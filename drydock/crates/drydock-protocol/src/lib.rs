@@ -314,6 +314,9 @@ pub struct Ports {
     /// [`ImageRoute::ProviderPush`] route.
     #[serde(default)]
     pub push_access: bool,
+    /// Opens the vendor's event stream: the [`WayIn::Feed`] way in.
+    #[serde(default)]
+    pub feed: bool,
     /// Opens a stream to an endpoint on the provider's machine, of a form in
     /// [`Capabilities::carries`]: what makes the provider a parent.
     #[serde(default)]
@@ -331,6 +334,16 @@ pub enum WayIn {
     /// `registration` lists every way the vendor offers to register the
     /// webhook; drydockd registers none itself.
     Webhook { registration: Vec<WebhookRegistration>, events: Vec<String>, delivery: DeliveryGuarantee },
+    /// The vendor pushes its events on a stream drydockd opens through the
+    /// module's feed port, and the module translates each line. drydockd
+    /// lists after each open, since events before it are not on the stream,
+    /// and opens it again whenever it ends. `heartbeat_ms` is how often the
+    /// vendor writes to a stream with nothing else to say, when it says: a
+    /// stream silent for three heartbeats is opened again.
+    Feed {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        heartbeat_ms: Option<u64>,
+    },
 }
 /// Where a webhook is registered with the vendor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -1326,6 +1339,8 @@ pub struct ObservedBy {
 #[serde(rename_all = "snake_case")]
 pub enum ObservedWay {
     Webhook,
+    /// A line of the vendor's event stream ([`WayIn::Feed`]).
+    Feed,
     VendorLog,
     LongPoll,
     Poll,

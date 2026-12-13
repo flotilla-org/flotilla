@@ -51,13 +51,17 @@ pub(super) fn spawn(
     let mut credentials = instance.credential_changes.subscribe();
     let observed = instance.observed.clone();
     let mut relay = instance.relay.clone().map(|stream| relay::Reader::new(stream, state.as_deref(), &instance.name));
+    let mut feed = instance.feed.map(feed::Reader::new);
     let name = instance.name.clone();
     let weak: Weak<Instance> = Arc::downgrade(&instance);
     drop(instance);
     tokio::spawn(async move {
         let mut seen: BTreeMap<String, Environment> = BTreeMap::new();
         let mut pushed = Pushed::default();
-        let mut clock = tokio::time::interval_at(tokio::time::Instant::now(), interval);
+        // Beside a feed, the first list is the one its opening asks for:
+        // the vendor's events are on the stream only from then on.
+        let first = tokio::time::Instant::now() + if feed.is_some() { interval } else { Duration::ZERO };
+        let mut clock = tokio::time::interval_at(first, interval);
         clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             if *stopping.borrow() {
@@ -69,8 +73,17 @@ pub(super) fn spawn(
                     None => std::future::pending().await,
                 }
             };
+            let line = async {
+                match feed.as_mut() {
+                    Some(reader) => reader.next(&weak).await,
+                    None => std::future::pending().await,
+                }
+            };
             let mut way = ObservedWay::Poll;
             let mut gap = None;
+            // A list the feed's opening asks for: one that fails is asked for
+            // again by opening the feed again.
+            let mut opened = false;
             let probe = async {
                 match observed.next_probe() {
                     Some(at) => tokio::time::sleep_until(at).await,
@@ -81,7 +94,16 @@ pub(super) fn spawn(
                 // A due list goes first, so the first list precedes a relay's backlog.
                 biased;
                 _ = clock.tick() => {},
-                result = credentials.changed() => { if result.is_err() { break; } clock.reset(); },
+                result = credentials.changed() => {
+                    if result.is_err() { break; }
+                    clock.reset();
+                    // A new credential lists now; beside a feed, once the feed
+                    // has opened under it.
+                    if let Some(reader) = feed.as_mut() {
+                        reader.reopen();
+                        continue;
+                    }
+                },
                 // A wait asks for a poll now; the next one is an interval later.
                 _ = observed.poll_now.notified() => clock.reset(),
                 _ = observed.claimed_now.notified() => {
@@ -103,9 +125,26 @@ pub(super) fn spawn(
                         let Some(instance) = weak.upgrade() else { break };
                         let reader = relay.as_mut().expect("a frame came from the relay");
                         let read_from = tokio::time::Instant::now();
-                        match deliver(&instance, &mut seen, &mut pushed, &delivery).await {
+                        match relayed(&instance, &mut seen, &mut pushed, &delivery).await {
                             Ok(()) => reader.commit(delivery.cursor),
                             Err(()) => reader.reconnect(),
+                        }
+                        settle(&instance, read_from);
+                        continue;
+                    }
+                },
+                next = line => match next {
+                    feed::Next::Opened => (way, opened) = (ObservedWay::Reconstruction, true),
+                    feed::Next::Delivery(delivery) => {
+                        let Some(instance) = weak.upgrade() else { break };
+                        let read_from = tokio::time::Instant::now();
+                        let observed = ObservedBy { way: ObservedWay::Feed, delivery_id: None };
+                        // A line that could not be read now is lost from the
+                        // stream: opening it again lists what it said.
+                        let reader = feed.as_mut().expect("a line came from the feed");
+                        match deliver(&instance, &mut seen, &mut pushed, delivery, &observed).await {
+                            Ok(_) => reader.delivered(),
+                            Err(_) => reader.reconnect(),
                         }
                         settle(&instance, read_from);
                         continue;
@@ -121,6 +160,9 @@ pub(super) fn spawn(
                 // A gap is listed once the provider can be called again.
                 if gap.is_some() {
                     relay.as_mut().expect("a gap came from the relay").reconnect();
+                }
+                if opened {
+                    feed.as_mut().expect("the feed opened").reconnect();
                 }
                 continue;
             }
@@ -142,6 +184,9 @@ pub(super) fn spawn(
                         observed.polls.send_replace(Some(error_for_waits));
                         if gap.is_some() {
                             relay.as_mut().expect("a gap came from the relay").reconnect();
+                        }
+                        if opened {
+                            feed.as_mut().expect("the feed opened").reconnect();
                         }
                         continue;
                     },
@@ -241,9 +286,8 @@ async fn probe(instance: &Instance) -> bool {
     futures::future::join_all(probes).await.into_iter().any(|settled| settled)
 }
 
-/// Apply one relay delivery, as the module reads it. A delivery the module
-/// cannot read is skipped; one it could not be asked about now is read again.
-async fn deliver(
+/// Apply one relay delivery, as [`deliver`] does.
+async fn relayed(
     instance: &Instance,
     seen: &mut BTreeMap<String, Environment>,
     pushed: &mut Pushed,
@@ -255,6 +299,21 @@ async fn deliver(
         return Ok(());
     };
     let request = VendorDelivery { event: delivery.event.clone(), delivery_id: delivery.delivery_id.clone(), received_at, body };
+    let observed = ObservedBy { way: ObservedWay::Webhook, delivery_id: Some(delivery.delivery_id.clone()) };
+    deliver(instance, seen, pushed, request, &observed).await
+}
+
+/// Apply one vendor delivery, as the module reads it. A delivery the module
+/// cannot read is skipped; one it could not be asked about now is an error,
+/// for the caller to read again.
+async fn deliver(
+    instance: &Instance,
+    seen: &mut BTreeMap<String, Environment>,
+    pushed: &mut Pushed,
+    request: VendorDelivery,
+    observed: &ObservedBy,
+) -> std::result::Result<(), ()> {
+    let delivery_id = request.delivery_id.clone();
     let port = instance.provider.clone();
     let read = async {
         let events = port.operations().events.ok_or_else(|| refused("operation port unavailable"))?;
@@ -271,13 +330,12 @@ async fn deliver(
             return Err(());
         }
         Ok(Err(error)) => {
-            tracing::warn!(provider = %instance.name, delivery_id = %delivery.delivery_id, error = %instance.diagnostic_error(error, "event"), "vendor event skipped");
+            tracing::warn!(provider = %instance.name, %delivery_id, error = %instance.diagnostic_error(error, "event"), "vendor event skipped");
             return Ok(());
         }
     };
-    let observed = ObservedBy { way: ObservedWay::Webhook, delivery_id: Some(delivery.delivery_id.clone()) };
     for observation in observations {
-        apply(instance, seen, pushed, observation, &observed);
+        apply(instance, seen, pushed, observation, observed);
     }
     Ok(())
 }

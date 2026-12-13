@@ -28,12 +28,50 @@ pub struct Framing<T> {
     pub output: fn(T) -> Option<Frame>,
 }
 
+/// A vendor's binary frames, each message one frame.
+pub struct BinaryFraming {
+    pub vendor: Vendor,
+    /// The frame carrying these stdin bytes; for none, the frame closing stdin.
+    pub stdin: fn(&[u8]) -> Vec<u8>,
+    /// What an output frame says; None when the relay cannot read it.
+    pub output: fn(&[u8]) -> Option<Frame>,
+}
+
 /// The process's stdin and stdout as a byte stream, until the process exits,
 /// the vendor ends the stream, or either side fails. Stdin closes at the
 /// stream's end.
 pub fn relay<T: DeserializeOwned + Send + 'static>(socket: WebSocket, framing: Framing<T>) -> ByteStream {
-    let (near, far) = tokio::io::duplex(1 << 16);
     let vendor = framing.vendor;
+    let stdin = move |bytes: &[u8]| Message::text((framing.stdin)(bytes).to_string());
+    let output = move |message: Message| match message {
+        Message::Text(text) => serde_json::from_str::<T>(text.as_str()).ok().and_then(framing.output),
+        _ => {
+            tracing::debug!("{vendor} sent a frame that is not text; the relay ends");
+            None
+        }
+    };
+    carry(socket, vendor, stdin, output)
+}
+/// [`relay`], over a WebSocket whose binary messages are the process's
+/// frames. A text message is the vendor's own word about the session, and
+/// carries nothing of the process's.
+pub fn binary(socket: WebSocket, framing: BinaryFraming) -> ByteStream {
+    let vendor = framing.vendor;
+    let stdin = move |bytes: &[u8]| Message::binary((framing.stdin)(bytes));
+    let output = move |message: Message| match message {
+        Message::Binary(bytes) => (framing.output)(&bytes),
+        Message::Text(_) => Some(Frame::Other),
+        _ => None,
+    };
+    carry(socket, vendor, stdin, output)
+}
+fn carry(
+    socket: WebSocket,
+    vendor: Vendor,
+    stdin: impl Fn(&[u8]) -> Message + Send + 'static,
+    output: impl Fn(Message) -> Option<Frame> + Send + 'static,
+) -> ByteStream {
+    let (near, far) = tokio::io::duplex(1 << 16);
     let (mut frames_out, mut frames_in) = socket.split();
     let (mut reader, mut writer) = tokio::io::split(far);
     let input = async move {
@@ -42,8 +80,7 @@ pub fn relay<T: DeserializeOwned + Send + 'static>(socket: WebSocket, framing: F
             // Reading the local end of a duplex does not fail; if it did, its
             // end would be stdin's end all the same.
             let read = reader.read(&mut buffer).await.unwrap_or(0);
-            let frame = (framing.stdin)(&buffer[..read]);
-            if frames_out.send(Message::text(frame.to_string())).await.is_err() || read == 0 {
+            if frames_out.send(stdin(&buffer[..read])).await.is_err() || read == 0 {
                 break;
             }
         }
@@ -52,16 +89,12 @@ pub fn relay<T: DeserializeOwned + Send + 'static>(socket: WebSocket, framing: F
     };
     let output = async move {
         while let Some(Ok(message)) = frames_in.next().await {
-            let text = match message {
-                Message::Text(text) => text,
+            match message {
                 Message::Ping(_) | Message::Pong(_) => continue,
                 Message::Close(_) => break,
-                _ => {
-                    tracing::debug!("{vendor} sent a frame that is not text; the relay ends");
-                    break;
-                }
-            };
-            match serde_json::from_str::<T>(text.as_str()).ok().and_then(framing.output) {
+                _ => {}
+            }
+            match output(message) {
                 Some(Frame::Stdout(bytes)) if writer.write_all(&bytes).await.is_ok() => {}
                 Some(Frame::Stdout(_) | Frame::End) => break,
                 Some(Frame::Other) => {}

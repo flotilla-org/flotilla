@@ -24,6 +24,8 @@ pub(super) struct Instance {
     pub(super) ways_in: Vec<WayIn>,
     /// The relay stream this instance reads, when the installation names one.
     pub(super) relay: Option<relay::Stream>,
+    /// The vendor's heartbeat, when the module declares a feed this instance reads.
+    pub(super) feed: Option<Option<u64>>,
     /// On a shared account, a vendor event alone cannot say whose an
     /// environment is: the module leaves ownership to drydockd's tag check.
     pub(super) foreign_possible: bool,
@@ -99,6 +101,7 @@ pub(super) enum Gate {
     Quota,
     Stream,
     Mounts,
+    Feed,
 }
 impl Gate {
     pub(super) fn name(self) -> &'static str {
@@ -121,6 +124,7 @@ impl Gate {
             Self::Quota => "quota",
             Self::Stream => "stream",
             Self::Mounts => "mounts",
+            Self::Feed => "feed",
         }
     }
     /// Long mutations keep the deadline the Daemon gave its POST routes.
@@ -156,7 +160,7 @@ impl Gate {
             Self::Export => c.export,
             Self::Exec => c.fallback_runner,
             // The port itself is the declaration.
-            Self::Files | Self::PushAccess => true,
+            Self::Files | Self::PushAccess | Self::Feed => true,
             Self::Usage => c.usage,
             Self::Quota => c.quota,
             Self::Stream => !c.carries.is_empty(),

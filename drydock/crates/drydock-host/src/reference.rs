@@ -79,6 +79,10 @@ struct ReferenceSettings {
     rate_limits: Vec<RateLimit>,
     #[serde(default = "default_poll_interval")]
     poll_interval_ms: u64,
+    /// Declare the feed way in, not polling: the modelled vendor's stream is
+    /// one line per environment, as it holds it, and then ends.
+    #[serde(default)]
+    feed: bool,
     /// The workspace root to declare. Tests whose stand-in vessel is the
     /// test host point it at a directory of their own.
     #[serde(default = "default_workspace_root")]
@@ -235,7 +239,10 @@ impl Provider for Reference {
         self.settings.rate_limits.clone()
     }
     fn ways_in(&self) -> Vec<WayIn> {
-        vec![WayIn::Poll { interval_ms: self.settings.poll_interval_ms }]
+        match self.settings.feed {
+            true => vec![WayIn::Feed { heartbeat_ms: None }],
+            false => vec![WayIn::Poll { interval_ms: self.settings.poll_interval_ms }],
+        }
     }
     fn operations(&self) -> Operations<'_> {
         Operations {
@@ -247,7 +254,8 @@ impl Provider for Reference {
             quota: Some(self),
             files: None,
             push_access: None,
-            events: None,
+            feed: self.settings.feed.then_some(self),
+            events: self.settings.feed.then_some(self),
             streams: None,
             mounts: self.capabilities().attaches_running().then_some(self),
         }
@@ -432,6 +440,35 @@ impl Provider for Reference {
     }
 }
 
+/// The modelled vendor's stream: each environment as a delivery would state
+/// it, a line each, opened with the credential readiness asks for.
+#[async_trait]
+impl VendorFeed for Reference {
+    async fn open(&self, c: &Credentials) -> Result<ByteStream> {
+        self.check()?;
+        if let Readiness::MissingCredential { reason } = self.readiness(c) {
+            return Err(ProtocolError::CredentialRejected { reason });
+        }
+        let mut state = self.state.recover();
+        state.switch();
+        let mut lines = Vec::new();
+        for e in state.environments.values() {
+            let vendor = e.vendor.clone().unwrap_or(VendorState { state: "held".into(), reason: None, tags: None });
+            let line = VendorObservation { id: e.id.clone(), state: Some(e.state.clone()), vendor, timestamp: e.timestamp.clone() };
+            lines.extend(serde_json::to_vec(&line).expect("an observation serializes"));
+            lines.push(b'\n');
+        }
+        Ok(Box::new(std::io::Cursor::new(lines)))
+    }
+}
+#[async_trait]
+impl VendorEvents for Reference {
+    async fn event(&self, delivery: VendorDelivery) -> Result<Vec<VendorObservation>> {
+        let line = serde_json::from_value(delivery.body)
+            .map_err(|_| ProtocolError::Internal { reason: "incomplete reference feed line".into(), provider_error: String::new() })?;
+        Ok(vec![line])
+    }
+}
 #[async_trait::async_trait]
 impl Exec for Reference {
     async fn exec(&self, id: &str, r: ExecRequest, c: &Credentials) -> Result<ByteStream> {

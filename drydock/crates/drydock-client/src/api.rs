@@ -102,6 +102,11 @@ pub trait ProviderApi: Send + Sync {
     async fn event(&self, _provider: &str, _delivery: &VendorDelivery) -> Result<Vec<VendorObservation>, Error> {
         Err(ProtocolError::not_found("unknown route").into())
     }
+    /// Host only: the vendor's event stream, through the provider's feed
+    /// port. drydockd opens it for its own observer and does not serve this.
+    async fn feed(&self, _provider: &str) -> Result<ByteStream, Error> {
+        Err(ProtocolError::not_found("unknown route").into())
+    }
     /// The same API, using `credential` instead of any held one for each call.
     fn with_credential(&self, credential: Secret) -> Arc<dyn ProviderApi>;
     /// Server only: replace the held credential.
@@ -294,6 +299,9 @@ impl ProviderApi for Client {
     async fn event(&self, provider: &str, delivery: &VendorDelivery) -> Result<Vec<VendorObservation>, Error> {
         self.call(Method::POST, &["v1", "providers", provider, "event"], Some(delivery)).await
     }
+    async fn feed(&self, provider: &str) -> Result<ByteStream, Error> {
+        self.open_feed(provider).await
+    }
     async fn put_provider(&self, provider: &str, carry: &Carry) -> Result<Provisioned<ProviderDeclaration>, ProvisionError> {
         let request = self.request(Method::PUT, &["v1", "providers", provider])?.json(carry);
         let (status, declaration) = self.execute_provision(request).await?;
@@ -432,6 +440,7 @@ fn routes() -> OpenApiRouter<Surface> {
         .routes(routes!(put_file))
         .routes(routes!(push_access))
         .routes(routes!(event))
+        .routes(routes!(feed))
         .routes(routes!(suspend))
         .routes(routes!(pause))
         .routes(routes!(resume))
@@ -929,6 +938,15 @@ async fn event(
     ApiJson(delivery): ApiJson<VendorDelivery>,
 ) -> ApiResult<Json<Vec<VendorObservation>>> {
     Ok(Json(api.event(&p, &delivery).await?))
+}
+#[utoipa::path(get, tag = "host", path = "/v1/providers/{provider}/feed",
+params(("provider" = String, Path, description = "Opaque provider")),
+responses((status = 101, description = "Raw byte-stream upgrade to the vendor's event stream, its bytes as the vendor sends them; request Connection: Upgrade and Upgrade: drydock-stream", headers(("Connection" = String, description = "Upgrade"), ("Upgrade" = String, description = "drydock-stream"))), ErrorResponses)
+)]
+async fn feed(State(s): State<Surface>, Api(api): Api, ApiPath(p): ApiPath<String>, mut request: Request) -> ApiResult<Response> {
+    let on = upgrade(&mut request, "drydock-stream").map_err(|refusal| refusal.0)?;
+    let stream = api.feed(&p).await?;
+    Ok(switch(on, "drydock-stream", stream, s.stopping))
 }
 
 #[derive(Deserialize)]

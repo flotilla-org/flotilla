@@ -6,6 +6,7 @@ pub use drydock_provider as module;
 mod diagnostics;
 mod events;
 mod evidence;
+mod feed;
 mod instance;
 mod observer;
 mod operations;
@@ -187,8 +188,17 @@ impl Runtime {
             let (credential_changes, _) = watch::channel(credentials.clone());
             let auth = Arc::new(Mutex::new(Authentication { credentials, rejected: false, rejection_error: None, generation: 0 }));
             // A watch of what drydockd starts lasts as long as a settling wait may.
-            let observed =
-                Observed::new(&self.events, name, relay.is_some(), auth.clone(), std::time::Duration::from_secs(p.semantics.wait_seconds));
+            let fed = provider.ways_in().iter().find_map(|w| match w {
+                WayIn::Feed { heartbeat_ms } => Some(*heartbeat_ms),
+                _ => None,
+            });
+            let observed = Observed::new(
+                &self.events,
+                name,
+                relay.is_some() || fed.is_some(),
+                auth.clone(),
+                std::time::Duration::from_secs(p.semantics.wait_seconds),
+            );
             let declared = provider.capabilities().semantics;
             let foreign_possible = p.ownership == Ownership::SharedAccount && !declared.owner_scoped;
             let exclusive = provider.capabilities().exclusive_label;
@@ -215,7 +225,18 @@ impl Runtime {
             if relay.is_some() && !(ways_in.iter().any(|w| matches!(w, WayIn::Webhook { .. })) && provider.operations().events.is_some()) {
                 return Err(refused(format!("provider {name}: a relay is configured, but its module reads no webhooks")));
             }
-            let interval = observer::listing_interval(&ways_in, p.events.as_ref(), relay.is_some())?;
+            let feed_ports = provider.operations().feed.is_some() && provider.operations().events.is_some();
+            if fed.is_some() != feed_ports {
+                return Err(refused(format!(
+                    "provider {name}: a feed way in needs the feed and events ports, and the feed port a feed way in"
+                )));
+            }
+            if fed == Some(Some(0)) {
+                return Err(refused(format!(
+                    "provider {name}: a feed's heartbeat must be longer than zero; a feed without one names none"
+                )));
+            }
+            let interval = observer::listing_interval(&ways_in, p.events.as_ref(), relay.is_some() || fed.is_some())?;
             let poll_interval = observer::poll_interval(interval, &rate_limits)?;
             additions.insert(
                 name.clone(),
@@ -230,6 +251,7 @@ impl Runtime {
                     events: sink,
                     ways_in,
                     relay,
+                    feed: fed,
                     foreign_possible,
                     poll_interval,
                     poll_error: Mutex::new(None),

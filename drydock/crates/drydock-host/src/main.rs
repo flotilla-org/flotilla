@@ -18,6 +18,7 @@ async fn main() -> std::io::Result<()> {
     registry.insert("runtime".into(), std::sync::Arc::new(drydock_host::runtime::RuntimeModule));
     registry.insert("archil".into(), std::sync::Arc::new(drydock_host::archil::ArchilModule::new()?));
     registry.insert("sail".into(), std::sync::Arc::new(drydock_host::sail::SailModule::new()?));
+    registry.insert("sprites".into(), std::sync::Arc::new(drydock_host::sprites::SpritesModule::new()?));
     registry.insert("ssh_host".into(), std::sync::Arc::new(drydock_host::ssh_host::SshHostModule));
     registry.insert("tensorlake".into(), std::sync::Arc::new(drydock_host::tensorlake::TensorlakeModule::new()?));
     let host = Host::new(registry);

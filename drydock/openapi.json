@@ -3081,6 +3081,83 @@
         }
       }
     },
+    "/v1/providers/{provider}/feed": {
+      "get": {
+        "tags": [
+          "host"
+        ],
+        "operationId": "feed",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "description": "Opaque provider",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Drydock-Credential",
+            "in": "header",
+            "description": "Opaque provider credential for this request only, passed as-is; never stored or logged",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "101": {
+            "description": "Raw byte-stream upgrade to the vendor's event stream, its bytes as the vendor sends them; request Connection: Upgrade and Upgrade: drydock-stream",
+            "headers": {
+              "Connection": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Upgrade"
+              },
+              "Upgrade": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "drydock-stream"
+              }
+            }
+          },
+          "401": {
+            "description": "Loopback bearer authentication required; not used on managed UDS"
+          },
+          "402": {
+            "$ref": "#/components/responses/Error402"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "424": {
+            "$ref": "#/components/responses/Error424"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        }
+      }
+    },
     "/v1/providers/{provider}/prepare": {
       "post": {
         "tags": [
@@ -5466,6 +5543,7 @@
         "description": "A `poll` or `reconstruction` event compares two lists: transitions\nbetween them may be missed.",
         "enum": [
           "webhook",
+          "feed",
           "vendor_log",
           "long_poll",
           "poll",
@@ -5686,6 +5764,10 @@
           },
           "export": {
             "type": "boolean"
+          },
+          "feed": {
+            "type": "boolean",
+            "description": "Opens the vendor's event stream: the [`WayIn::Feed`] way in."
           },
           "files": {
             "type": "boolean",
@@ -7382,6 +7464,29 @@
                 "type": "string",
                 "enum": [
                   "webhook"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The vendor pushes its events on a stream drydockd opens through the\nmodule's feed port, and the module translates each line. drydockd\nlists after each open, since events before it are not on the stream,\nand opens it again whenever it ends. `heartbeat_ms` is how often the\nvendor writes to a stream with nothing else to say, when it says: a\nstream silent for three heartbeats is opened again.",
+            "required": [
+              "way"
+            ],
+            "properties": {
+              "heartbeat_ms": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "minimum": 0
+              },
+              "way": {
+                "type": "string",
+                "enum": [
+                  "feed"
                 ]
               }
             }

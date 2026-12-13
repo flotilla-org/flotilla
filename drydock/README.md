@@ -1093,10 +1093,18 @@ there is no watch.
 
 ### Vendor events
 
-A module declares its `ways_in`: how drydockd can hear of a change. Every
-module has `poll` (list at an interval); Daytona also declares `webhook`, its
+A module declares its `ways_in`: how drydockd can hear of a change. Most
+modules have `poll` (list at an interval); Daytona also declares `webhook`, its
 `sandbox.created` and `sandbox.state.updated` deliveries, and E2B its six
-`sandbox.lifecycle.*` deliveries. The installation
+`sandbox.lifecycle.*` deliveries. Sprites declares `feed` alone: a stream of
+the vendor's events that drydockd follows itself, with no relay. drydockd
+opens the stream through the module, lists once it is open (as Fly says to,
+so no change falls between the list and the stream), reads each line as an
+event observed by `feed`, and opens it again, and lists again, when it ends
+or stays silent for three of its heartbeats. It waits a second before
+opening a failed feed again, twice as long after each failure up to a
+minute, and between feeds lists every `poll_seconds` (300 by default) to
+fill gaps. For webhooks the installation
 chooses: an instance reads its vendor's webhooks from a
 [webhook relay](https://github.com/flotilla-org/flotilla.work) stream when
 given one:
@@ -1112,8 +1120,8 @@ poll_seconds = 300
 `relay`, `source` and `token` go together; `poll_seconds` may be given alone,
 to change the listing interval. With a relay drydockd still lists, every
 `poll_seconds` (300 by default), to fill gaps. Each event says how it was
-observed (`observed.way`: `webhook` with its `delivery_id`, `poll`, or
-`reconstruction`) and carries the vendor's state verbatim (`vendor`, without
+observed (`observed.way`: `webhook` with its `delivery_id`, `feed`, `poll`,
+or `reconstruction`) and carries the vendor's state verbatim (`vendor`, without
 tags). What a delivery does not state stays absent: Daytona's body gives no
 cause for a stop or a destruction (`cause` is then absent, unless drydockd
 asked for the change), and no labels or

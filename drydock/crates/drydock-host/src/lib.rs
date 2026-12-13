@@ -13,6 +13,7 @@ pub mod archil;
 pub mod reference;
 pub mod runtime;
 pub mod sail;
+pub mod sprites;
 pub mod ssh_host;
 pub mod tensorlake;
 use axum::{
@@ -278,6 +279,10 @@ impl ProviderApi for Host {
     async fn event(&self, p: &str, delivery: &VendorDelivery) -> ApiResult<Vec<VendorObservation>> {
         let provider = self.instance(p).await?;
         Ok(port(provider.operations().events)?.event(delivery.clone()).await?)
+    }
+    async fn feed(&self, p: &str) -> ApiResult<ByteStream> {
+        let provider = self.instance(p).await?;
+        Ok(port(provider.operations().feed)?.open(&self.credentials).await?)
     }
     fn with_credential(&self, credential: Secret) -> Arc<dyn ProviderApi> {
         Arc::new(Self { credentials: Credentials::new(Some(credential)), ..self.clone() })

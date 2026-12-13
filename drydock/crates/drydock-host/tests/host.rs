@@ -346,3 +346,33 @@ async fn external_host_restart_reconfigures_it() {
     assert_eq!(raw.providers().await.unwrap().len(), 1);
     server.abort();
 }
+
+// A host declares the feed port and serves a module's stream, its bytes as
+// the module gives them, opened with the request's credential.
+#[tokio::test]
+async fn the_host_serves_a_modules_feed() {
+    use tokio::io::AsyncReadExt;
+    let (_dir, client) = serve(drydock_host::Host::new(drydock_host::reference::registry())).await;
+    let document = serde_json::json!({"providers":{"a":{"module":"reference","settings":{"feed":true}}}});
+    client.configure(ConfigUpdate::Replace(configuration(document))).await.unwrap();
+    let declaration = client.provider("a").await.unwrap();
+    assert!(declaration.ports.feed);
+    assert_eq!(declaration.ways_in, Some(vec![WayIn::Feed { heartbeat_ms: None }]));
+    let refused = client.feed("a").await.map(|_| ());
+    assert!(matches!(refused, Err(drydock::client::Error::Protocol(ProtocolError::CredentialRejected { .. }))), "{refused:?}");
+    let client = client.credentialed(Some(Secret::new("token")));
+    let prepared = client.prepare("a", &preparation()).await.unwrap();
+    let request = ProvisionRequest {
+        label: "fed".into(),
+        prepared,
+        size: Size { cpus: 1., memory_bytes: 1024, disk_bytes: None },
+        egress: EgressRequest::Open,
+        ssh_public_key: None,
+        mounts: vec![],
+    };
+    let environment = client.provision("a", &request).await.unwrap().into_inner();
+    let mut text = String::new();
+    client.feed("a").await.unwrap().read_to_string(&mut text).await.unwrap();
+    let line: VendorObservation = serde_json::from_str(text.trim_end()).unwrap();
+    assert_eq!((line.id, line.state), (environment.id, Some(environment.state)));
+}

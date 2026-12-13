@@ -182,6 +182,8 @@ pub struct Api {
     http: Arc<dyn HttpClient>,
     classify: fn(&Failure) -> ProtocolError,
     retry_after: fn(&HeaderMap) -> Option<u64>,
+    /// Sent with every request, before the caller's own.
+    headers: Vec<(HeaderName, HeaderValue)>,
 }
 impl Api {
     /// `base` must be an HTTPS URL without credentials or query.
@@ -192,7 +194,15 @@ impl Api {
     /// An API on a client that dials its own endpoint
     /// ([`super::endpoint::Endpoint`]), `base` under that endpoint's origin.
     pub fn over(vendor: Vendor, base: Url, auth: Auth, http: Arc<dyn HttpClient>) -> Self {
-        Self { vendor, base, auth, http, classify: |f| f.standard(f.reason(&f.message())), retry_after: retry_after_header }
+        Self {
+            vendor,
+            base,
+            auth,
+            http,
+            classify: |f| f.standard(f.reason(&f.message())),
+            retry_after: retry_after_header,
+            headers: Vec::new(),
+        }
     }
     /// The vendor's status table, in place of [`Failure::standard`] on its message.
     pub fn classify(mut self, classify: fn(&Failure) -> ProtocolError) -> Self {
@@ -203,6 +213,16 @@ impl Api {
     pub fn retry_after(mut self, retry_after: fn(&HeaderMap) -> Option<u64>) -> Self {
         self.retry_after = retry_after;
         self
+    }
+    /// A header the vendor wants on every request, as a version it pins. A
+    /// header of the same name a call passes replaces it for that call.
+    pub fn header(mut self, name: HeaderName, value: HeaderValue) -> Self {
+        self.headers.push((name, value));
+        self
+    }
+    /// The headers sent with every request.
+    pub fn headers(&self) -> &[(HeaderName, HeaderValue)] {
+        &self.headers
     }
     pub fn http(&self) -> &Arc<dyn HttpClient> {
         &self.http
@@ -252,7 +272,7 @@ impl Api {
         let operation = operation(&method, &url);
         let mut request = reqwest::Request::new(method, url);
         *request.timeout_mut() = deadline;
-        for (name, value) in headers {
+        for (name, value) in self.headers.iter().chain(headers) {
             request.headers_mut().insert(name.clone(), value.clone());
         }
         let name = match &self.auth {
@@ -561,6 +581,24 @@ mod tests {
     // Typed answers: a body that is not JSON, a missing field, an empty
     // string or a negative amount is one error naming the operation and
     // quoting nothing; 404 is absent to `find`. A typed body goes as JSON.
+    // A header the Api pins goes on every request; one of the same name a
+    // call passes replaces it for that call.
+    #[tokio::test]
+    async fn a_calls_header_replaces_a_pinned_one() {
+        let (api, script) = api(Auth::Bearer, vec![(200, vec![], "{}"), (200, vec![], "{}")]);
+        let api = api.header(HeaderName::from_static("x-version"), HeaderValue::from_static("pinned"));
+        let url = api.url(&["a"]).unwrap();
+        api.send(Method::GET, url.clone(), Body::None, &key(), true, &[]).await.unwrap();
+        let own = [(HeaderName::from_static("x-version"), HeaderValue::from_static("call"))];
+        api.send(Method::GET, url, Body::None, &key(), true, &own).await.unwrap();
+        let asked = script.asked.lock().unwrap();
+        assert_eq!(
+            (asked[0].headers()["x-version"].as_bytes(), asked[1].headers()["x-version"].as_bytes()),
+            (&b"pinned"[..], &b"call"[..])
+        );
+        assert_eq!(asked[1].headers().get_all("x-version").iter().count(), 1);
+    }
+
     #[tokio::test]
     async fn typed_answers_and_bodies() {
         let (api, script) = api(

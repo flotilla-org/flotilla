@@ -207,6 +207,9 @@ pub struct Operations<'a> {
     pub files: Option<&'a dyn GuestFiles>,
     pub push_access: Option<&'a dyn PushAccessOperation>,
     pub events: Option<&'a dyn VendorEvents>,
+    /// Present exactly when the ways in declare [`WayIn::Feed`]; the feed's
+    /// lines are read through `events`.
+    pub feed: Option<&'a dyn VendorFeed>,
     pub streams: Option<&'a dyn Streams>,
     /// Present exactly when some declared storage kind attaches while running.
     pub mounts: Option<&'a dyn Mounts>,
@@ -240,6 +243,15 @@ pub trait VendorEvents: Send + Sync {
     /// What one delivery says: each environment it is about, in the vendor's
     /// state. A delivery about nothing drydock follows says nothing.
     async fn event(&self, delivery: VendorDelivery) -> Result<Vec<VendorObservation>>;
+}
+/// Opens the vendor's own event stream, the [`WayIn::Feed`] way in.
+#[async_trait]
+pub trait VendorFeed: Send + Sync {
+    /// The vendor's stream, its bytes as the vendor sends them: one JSON
+    /// value per line, each read by [`VendorEvents::event`]. Answers once the
+    /// vendor has accepted the stream. drydockd reads it, lists, and opens it
+    /// again when it ends; the module never reopens it.
+    async fn open(&self, c: &Credentials) -> Result<ByteStream>;
 }
 #[async_trait]
 pub trait Exec: Send + Sync {
@@ -297,6 +309,7 @@ impl From<Operations<'_>> for Ports {
             quota: p.quota.is_some(),
             files: p.files.is_some(),
             push_access: p.push_access.is_some(),
+            feed: p.feed.is_some(),
             streams: p.streams.is_some(),
         }
     }

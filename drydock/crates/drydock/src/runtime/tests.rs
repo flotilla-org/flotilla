@@ -1140,3 +1140,278 @@ mod semantics_layer {
         assert!(matches!(result, Err(ProtocolError::Refused { .. })), "{result:?}");
     }
 }
+
+mod feed {
+    use super::module::*;
+    use super::*;
+    use crate::api::ProviderApi;
+    use futures::StreamExt;
+    use tokio::{io::AsyncWriteExt, sync::mpsc};
+
+    // A vendor with a feed: each open hands the test the stream's far end,
+    // and opens and lists are recorded in order. A line `{"id", "state"}`
+    // says the environment is stopped or running; a line `{"error"}` is the
+    // feed's own failure, as a vendor's error line is.
+    struct Fed {
+        inner: Arc<dyn Provider>,
+        heartbeat_ms: Option<u64>,
+        port: bool,
+        failing_lists: Arc<std::sync::atomic::AtomicU32>,
+        calls: mpsc::UnboundedSender<&'static str>,
+        streams: mpsc::UnboundedSender<tokio::io::DuplexStream>,
+    }
+    #[async_trait::async_trait]
+    impl Provider for Fed {
+        fn operations(&self) -> Operations<'_> {
+            Operations { events: Some(self), feed: self.port.then_some(self as &dyn VendorFeed), ..Default::default() }
+        }
+        fn ways_in(&self) -> Vec<WayIn> {
+            vec![WayIn::Feed { heartbeat_ms: self.heartbeat_ms }]
+        }
+        fn capabilities(&self) -> Capabilities {
+            let c = self.inner.capabilities();
+            let semantics = Semantics { owner_scoped: false, ..c.semantics.clone() };
+            Capabilities {
+                fallback_runner: false,
+                suspend_resume: false,
+                pause: false,
+                export: false,
+                usage: false,
+                quota: false,
+                semantics,
+                ..c
+            }
+        }
+        async fn prepare(&self, r: PrepareRequest, c: &Credentials) -> Result<Prepared> {
+            self.inner.prepare(r, c).await
+        }
+        async fn provision(&self, r: ProvisionRequest, c: &Credentials) -> module::ProvisionResult {
+            self.inner.provision(r, c).await
+        }
+        async fn list(&self, c: &Credentials) -> Result<Vec<Environment>> {
+            let _ = self.calls.send("list");
+            let failing = self
+                .failing_lists
+                .try_update(std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok();
+            if failing {
+                return Err(ProtocolError::unavailable("list failed", None));
+            }
+            self.inner.list(c).await
+        }
+        async fn inspect(&self, id: &str, c: &Credentials) -> Result<Environment> {
+            self.inner.inspect(id, c).await
+        }
+        async fn destroy(&self, id: &str, c: &Credentials) -> Result<()> {
+            self.inner.destroy(id, c).await
+        }
+        async fn reach(&self, id: &str, c: &Credentials) -> Result<Reach> {
+            self.inner.reach(id, c).await
+        }
+        async fn relay(&self, id: &str, c: &Credentials) -> Result<ByteStream> {
+            self.inner.relay(id, c).await
+        }
+    }
+    #[async_trait::async_trait]
+    impl VendorFeed for Fed {
+        async fn open(&self, _: &Credentials) -> Result<ByteStream> {
+            let (near, far) = tokio::io::duplex(1 << 12);
+            let _ = self.calls.send("open");
+            let _ = self.streams.send(far);
+            Ok(Box::new(near))
+        }
+    }
+    #[async_trait::async_trait]
+    impl VendorEvents for Fed {
+        async fn event(&self, delivery: VendorDelivery) -> Result<Vec<VendorObservation>> {
+            if let Some(error) = delivery.body["error"].as_str() {
+                return Err(ProtocolError::unavailable(error, None));
+            }
+            let id = delivery.body["id"].as_str().unwrap().to_owned();
+            let word = delivery.body["state"].as_str().unwrap().to_owned();
+            let state = if word == "running" { Observation::Running } else { Observation::Stopped { cause: None, kept: None } };
+            Ok(vec![VendorObservation {
+                id,
+                state: Some(state),
+                vendor: VendorState { state: word, reason: None, tags: None },
+                timestamp: None,
+            }])
+        }
+    }
+    struct FedModule {
+        heartbeat_ms: Option<u64>,
+        port: bool,
+        failing_lists: Arc<std::sync::atomic::AtomicU32>,
+        calls: mpsc::UnboundedSender<&'static str>,
+        streams: mpsc::UnboundedSender<tokio::io::DuplexStream>,
+    }
+    #[async_trait::async_trait]
+    impl module::Module for FedModule {
+        fn version(&self) -> &str {
+            "test"
+        }
+        async fn configure(&self, name: &str, config: &ProviderConfiguration, http: Arc<dyn HttpClient>) -> Result<Arc<dyn Provider>> {
+            Ok(Arc::new(Fed {
+                inner: reference::ReferenceModule.configure(name, config, http).await?,
+                heartbeat_ms: self.heartbeat_ms,
+                port: self.port,
+                failing_lists: self.failing_lists.clone(),
+                calls: self.calls.clone(),
+                streams: self.streams.clone(),
+            }))
+        }
+    }
+    struct Harness {
+        host: Runtime,
+        calls: mpsc::UnboundedReceiver<&'static str>,
+        streams: mpsc::UnboundedReceiver<tokio::io::DuplexStream>,
+    }
+    async fn fed(heartbeat_ms: Option<u64>, port: bool) -> (Runtime, Result<()>, Harness) {
+        fed_failing(heartbeat_ms, port, 0).await
+    }
+    async fn fed_failing(heartbeat_ms: Option<u64>, port: bool, failing_lists: u32) -> (Runtime, Result<()>, Harness) {
+        let (calls, calls_rx) = mpsc::unbounded_channel();
+        let (streams, streams_rx) = mpsc::unbounded_channel();
+        let failing_lists = Arc::new(std::sync::atomic::AtomicU32::new(failing_lists));
+        let module = FedModule { heartbeat_ms, port, failing_lists, calls, streams };
+        let host = Runtime::new(Registry::from([("fed".into(), Arc::new(module) as Arc<dyn module::Module>)]));
+        let request = serde_json::json!({"providers": {"a": {"module": "fed", "settings": {}, "ownership": "owned_account"}}});
+        let configured = host.configure(ConfigUpdate::Replace(serde_json::from_value(request).unwrap())).await;
+        (host.clone(), configured, Harness { host, calls: calls_rx, streams: streams_rx })
+    }
+    impl Harness {
+        async fn next(&mut self) -> &'static str {
+            self.calls.recv().await.unwrap()
+        }
+    }
+
+    // Fly's rule: open the feed, then list, and list again after each
+    // reopening. No list comes before the first open, and a stream that ends
+    // is opened again and followed by a list.
+    #[tokio::test(start_paused = true)]
+    async fn the_feed_opens_before_each_list_it_asks_for() {
+        let (_, configured, mut h) = fed(None, true).await;
+        configured.unwrap();
+        h.host.credential("a", Secret::new("token")).await.unwrap();
+        assert_eq!((h.next().await, h.next().await), ("open", "list"));
+        drop(h.streams.recv().await.unwrap());
+        assert_eq!((h.next().await, h.next().await), ("open", "list"));
+    }
+
+    // A stream silent for three of the vendor's heartbeats is opened again,
+    // and listed after.
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_feed_is_opened_again() {
+        let (_, configured, mut h) = fed(Some(1000), true).await;
+        configured.unwrap();
+        h.host.credential("a", Secret::new("token")).await.unwrap();
+        assert_eq!((h.next().await, h.next().await), ("open", "list"));
+        let _silent = h.streams.recv().await.unwrap();
+        let start = tokio::time::Instant::now();
+        assert_eq!((h.next().await, h.next().await), ("open", "list"));
+        assert!(start.elapsed() >= std::time::Duration::from_secs(3), "{:?}", start.elapsed());
+    }
+
+    // Each line is read by the module, a blank one skipped, and what it says
+    // arrives as events observed by the feed.
+    #[tokio::test(start_paused = true)]
+    async fn feed_lines_arrive_as_events() {
+        let (host, configured, mut h) = fed(None, true).await;
+        configured.unwrap();
+        host.credential("a", Secret::new("token")).await.unwrap();
+        let mut records = ProviderApi::observe(&host, None).await.unwrap();
+        assert!(matches!(records.next().await, Some(Ok(ObserveRecord::Snapshot { .. }))));
+        let mut stream = h.streams.recv().await.unwrap();
+        stream.write_all(b"{\"id\":\"x\",\"state\":\"running\"}\n").await.unwrap();
+        stream.write_all(b"\n{\"id\":\"x\",\"state\":\"stopped\"}\n").await.unwrap();
+        let mut kinds = vec![];
+        while kinds.len() < 3 {
+            if let Some(Ok(ObserveRecord::Event { event })) = records.next().await {
+                assert_eq!(event.observed, Some(ObservedBy { way: ObservedWay::Feed, delivery_id: None }));
+                kinds.push(event.event);
+            }
+        }
+        assert_eq!(kinds, [EventKind::Created, EventKind::Running { granted_size: None }, EventKind::Stopped { cause: None, kept: None }]);
+    }
+
+    // The feed's backoff: a stream that cannot be followed is opened again,
+    // and listed after, a second later and then twice as long each time,
+    // whatever failed. A list that fails after the open leaves a gap the feed
+    // cannot fill; a line the module cannot deliver (a vendor's error line
+    // among them) is lost from the stream. A line delivered on a stream that
+    // fails within the minute does not reset the pauses; a stream that has
+    // stayed open a minute and delivers is working, and starts them again.
+    #[tokio::test(start_paused = true)]
+    async fn a_feed_that_cannot_be_followed_opens_again_with_growing_pauses() {
+        let (_, configured, mut h) = fed_failing(None, true, 2).await;
+        configured.unwrap();
+        h.host.credential("a", Secret::new("token")).await.unwrap();
+        let mut opened = vec![];
+        let mut streams = vec![];
+        for n in 0..5 {
+            assert_eq!(h.next().await, "open");
+            opened.push(tokio::time::Instant::now());
+            assert_eq!(h.next().await, "list");
+            let mut stream = h.streams.recv().await.unwrap();
+            // Opens 0 and 1 fail at their lists.
+            if n == 2 {
+                stream.write_all(b"{\"id\":\"x\",\"state\":\"running\"}\n").await.unwrap();
+            }
+            if n == 3 {
+                tokio::time::sleep(std::time::Duration::from_secs(61)).await;
+                stream.write_all(b"{\"id\":\"x\",\"state\":\"running\"}\n").await.unwrap();
+            }
+            if n >= 2 {
+                stream.write_all(b"{\"error\":\"feed failed\"}\n").await.unwrap();
+            }
+            streams.push(stream);
+        }
+        let pauses: Vec<_> = opened.windows(2).map(|w| (w[1] - w[0]).as_secs()).collect();
+        assert_eq!(pauses, [1, 2, 4, 61 + 1]);
+    }
+
+    // A line longer than the feed may send ends the stream: it is opened
+    // again, and listed after.
+    #[tokio::test(start_paused = true)]
+    async fn a_line_too_long_opens_the_feed_again() {
+        let (_, configured, mut h) = fed(None, true).await;
+        configured.unwrap();
+        h.host.credential("a", Secret::new("token")).await.unwrap();
+        assert_eq!((h.next().await, h.next().await), ("open", "list"));
+        let mut stream = h.streams.recv().await.unwrap();
+        let writer = tokio::spawn(async move {
+            let _ = stream.write_all(&vec![b'x'; (1 << 20) + 1]).await;
+            stream
+        });
+        assert_eq!((h.next().await, h.next().await), ("open", "list"));
+        drop(writer);
+    }
+
+    // A new credential opens the feed again at once, and lists only once it
+    // is open.
+    #[tokio::test(start_paused = true)]
+    async fn a_new_credential_opens_the_feed_again_before_it_lists() {
+        let (_, configured, mut h) = fed(None, true).await;
+        configured.unwrap();
+        h.host.credential("a", Secret::new("token")).await.unwrap();
+        assert_eq!((h.next().await, h.next().await), ("open", "list"));
+        let _first = h.streams.recv().await.unwrap();
+        h.host.credential("a", Secret::new("rotated")).await.unwrap();
+        assert_eq!((h.next().await, h.next().await), ("open", "list"));
+    }
+
+    // A feed's heartbeat is longer than zero, or not named.
+    #[tokio::test]
+    async fn a_feed_heartbeat_of_zero_is_refused() {
+        let (_, configured, _h) = fed(Some(0), true).await;
+        assert!(matches!(configured, Err(ProtocolError::Refused { .. })));
+    }
+
+    // A feed way in needs the feed port.
+    #[tokio::test]
+    async fn a_feed_needs_its_port() {
+        let (host, configured, _h) = fed(None, false).await;
+        assert!(matches!(configured, Err(ProtocolError::Refused { .. })));
+        assert!(host.config.read().await.providers.is_empty());
+    }
+}
